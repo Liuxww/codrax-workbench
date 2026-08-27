@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://perfsage.internal/contracts/optimization-proposal.schema.json",
+  "title": "PerfSage OptimizationProposal",
+  "type": "object",
+  "required": ["status", "issue_id", "problem", "causal_chain", "solutions", "missing_evidence", "required_queries", "warnings", "metadata"],
+  "properties": {
+    "status": {
+      "enum": ["READY_FOR_REVIEW", "NEED_MORE_EVIDENCE", "NOT_ACTIONABLE", "LOW_VALUE"]
+    },
+    "issue_id": {"type": "string"},
+    "problem": {"type": "object"},
+    "causal_chain": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["stage", "statement", "evidence"],
+        "properties": {
+          "stage": {"type": "string"},
+          "statement": {"type": "string"},
+          "evidence": {"type": "array", "items": {"type": "string"}}
+        },
+        "additionalProperties": true
+      }
+    },
+    "solutions": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "required": ["title", "mechanism", "change_scope", "evidence", "expected_benefit", "risks", "validation"],
+        "properties": {
+          "title": {"type": "string"},
+          "mechanism": {"type": ["array", "string"]},
+          "change_scope": {"type": "object"},
+          "evidence": {"type": "array", "items": {"type": "string"}},
+          "expected_benefit": {
+            "type": "object",
+            "required": ["basis"],
+            "properties": {
+              "basis": {"enum": ["MEASURED", "CALCULATED", "ESTIMATED", "UNKNOWN"]}
+            },
+            "additionalProperties": true
+          },
+          "risks": {"type": "array"},
+          "validation": {"type": "array"},
+          "score": {"type": "number"},
+          "rank": {"type": "integer", "minimum": 1}
+        },
+        "additionalProperties": true
+      }
+    },
+    "missing_evidence": {"type": "array", "items": {"type": "string"}},
+    "required_queries": {"type": "array", "items": {"type": "string"}},
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "metadata": {"type": "object"}
+  },
+  "additionalProperties": true
+}
