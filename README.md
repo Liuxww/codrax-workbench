@@ -140,6 +140,14 @@ python run.py analyze-frames examples\frame_batch.json --mock --pretty
 
 模型只接收最多12个确定性聚合后的候选问题和对应模式卡。方案引用的根因、恢复比例范围和输出结构均经过程序校验；可优化时长区间、完全解决帧数、展示层级和优先级由程序计算。
 
+### 优化案例库
+
+PerfSage 内置了 13 条来自 Android Developers 与 Perfetto 官方资料的可追溯工程模式。方案生成时只检索与当前候选根因相关的少量案例，案例用于约束适用条件、改法、风险和验证，不会把公开资料的描述当成当前设备上的已验证收益。
+
+内部历史方案可以通过 `scripts/extract_solution_cases.py` 从长篇 `.txt`、`.md`、`.html`、`.docx` 或 `.pdf` 中提炼并与公开库合并。提炼结果默认是 `pending`，人工改为 `verified` 前不会进入方案生成。完整命令、审核规则和接入代码见 `docs/case-library.md`；结构契约见 `contracts/solution-case.schema.json`。
+
+需要交给内部 Agent 单独适配案例库时，使用 `docs/internal-agent-case-library-adaptation-prompt.md`；该提示词可以直接复制执行，不依赖此前对话。
+
 内部工程适配时，直接使用 `docs/internal-agent-integration-prompt.md` 的完整提示词。它覆盖Codrax必达JSON、后校验字段、根因来源、PerfSage调用、ReportData挂接、失败隔离和验收测试。
 
 ## 丢帧报告前端

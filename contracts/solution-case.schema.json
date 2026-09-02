@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PerfSage solution case library",
+  "type": "object",
+  "required": ["schema_version", "library_id", "cases"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "library_id": {"type": "string", "minLength": 1},
+    "generated_at": {"type": "string"},
+    "cases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "case_id",
+          "title",
+          "source_type",
+          "review_status",
+          "root_cause_categories",
+          "mechanism",
+          "recommendation",
+          "source_refs"
+        ],
+        "properties": {
+          "case_id": {"type": "string", "minLength": 1},
+          "title": {"type": "string", "minLength": 1},
+          "source_type": {"enum": ["public_official", "internal_document"]},
+          "review_status": {"enum": ["pending", "curated", "verified", "rejected"]},
+          "domains": {"type": "array", "items": {"type": "string"}},
+          "root_cause_categories": {"type": "array", "items": {"type": "string"}},
+          "mechanism": {"type": "string", "minLength": 1},
+          "keywords": {"type": "array", "items": {"type": "string"}},
+          "applicability": {"type": "object"},
+          "recommendation": {"type": "object"},
+          "contraindications": {"type": "array"},
+          "validation": {"type": "array"},
+          "historical_benefit": {"type": "object"},
+          "source_refs": {"type": "array", "minItems": 1, "items": {"type": "object"}}
+        }
+      }
+    }
+  }
+}

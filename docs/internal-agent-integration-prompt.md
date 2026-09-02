@@ -64,13 +64,22 @@ Android W源码根目录（可为多个）：[ANDROID_W_SOURCE_ROOTS]
 
 ## 3. PerfSage放置和导入方式
 
-优先把PerfSage作为内部主工程中的独立源码依赖保存，例如：
+默认将PerfSage与内部主工程平级放置，保持两个工程边界独立：
 
 ```text
-[INTERNAL_ENGINEERING_ROOT]/third_party/PerfSage
+[INTERNAL_WORKSPACE_ROOT]/
+  xxx_engineering/
+  PerfSage/
 ```
 
-也可以使用内部Python包方式安装，但不要复制散落的单个文件。必须保留`src/perfsage`、`templates`、`static`、`contracts`和`knowledge`之间的相对关系。
+此时：
+
+```text
+[INTERNAL_ENGINEERING_ROOT] = [INTERNAL_WORKSPACE_ROOT]/xxx_engineering
+[PERFSAGE_ROOT] = [INTERNAL_WORKSPACE_ROOT]/PerfSage
+```
+
+只有内部依赖管理制度明确要求源码必须随主工程归档时，才可选择`[INTERNAL_ENGINEERING_ROOT]/third_party/PerfSage`。无论采用哪种布局，都不要复制散落的单个文件，必须保留`src/perfsage`、`templates`、`static`、`contracts`和`knowledge`之间的相对关系。
 
 导入方式选择一种即可：
 
@@ -348,7 +357,9 @@ FrameReportService.generate(frame_df, app_summary_df, ...) -> html_path
 [PERFSAGE_ROOT]/static/report.js
 ```
 
-不要盲目覆盖内部工程已经完成的数据映射和页面逻辑；合并PerfSage新增的DOM、CSS和JavaScript，并确保最终HTML中只有一个正确闭合的公共IIFE。
+生产运行时只使用内部工程现有的FrameReportService和内部模板目录。PerfSage中的模板、CSS和JavaScript是外部维护的上游参考实现，不作为生产运行时的第二套模板，也不要让代码根据环境在两套模板之间切换。
+
+内部Agent应把PerfSage新增的DOM、CSS和JavaScript合并到内部工程模板中。不要盲目整文件覆盖内部工程已经完成的数据映射和页面逻辑；合并后由内部工程自己的Jinja入口生成最终HTML，并确保最终HTML中只有一个正确闭合的公共IIFE。
 
 ### 11.1 总览页
 
@@ -476,6 +487,14 @@ python -m unittest discover -s tests -p "test_*.py"
 - 禁止为显示方便把局部建议错误提升到总览。
 - 禁止破坏现有离线报告、Trace跳转和旧调用兼容性。
 - 禁止为了让测试通过而删除原有业务逻辑或降低校验标准。
+
+## 16. 优化案例库适配
+
+1. 默认使用`[PERFSAGE_ROOT]/src/perfsage/knowledge/public_cases.json`；若存在内部组合库，则由配置给出绝对路径并通过`CaseLibrary.from_file`加载，禁止复制出多份失去同步关系的模板。
+2. 内部长文只能在内网执行`[PERFSAGE_ROOT]/scripts/extract_solution_cases.py`，模型配置必须指向内网Qwen；禁止把内部方案、源码或Trace发送给DeepSeek等公网模型。
+3. 提炼结果先保存为`pending`审核文件。只有人工确认后改成`verified`的案例才允许进入方案生成，`pending`和`rejected`必须被检索层过滤。
+4. 每个方案若复用历史案例，保留真实`case_refs`；不得把历史收益直接写成当前版本收益，当前预计优化时长仍由帧归因耗时和恢复比例计算。
+5. 案例库缺失、损坏或没有命中时，降级使用原有模式卡和当前证据继续生成，不得阻断报告。
 
 开始执行：先输出第2节要求的真实代码定位结果，再实施最小改动，完成全部测试后按第14节汇报。
 

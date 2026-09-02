@@ -197,6 +197,11 @@ class MockModelClient(ModelClient):
                     ],
                     "missing_code_context": ["根因对应线程的关键调用栈与所属模块"],
                     "source_refs": source_refs,
+                    "case_refs": [
+                        item["case_id"]
+                        for item in payload.get("historical_cases", [])[:1]
+                        if item.get("case_id")
+                    ],
                 }
             ],
             "deferred_aggregate_ids": [

@@ -11,6 +11,7 @@ from .model import MockModelClient, ModelClient
 from .model import ModelError
 from .external_validation import assert_external_frame_is_safe
 from .code_workspace import LocalCodeWorkspace
+from .case_library import CaseLibrary
 
 
 BATCH_SYSTEM_PROMPT = """你是PerfSage，Android系统性能方案专家。输入已经由程序聚合，禁止重新统计或篡改数值。
@@ -28,6 +29,8 @@ BATCH_SYSTEM_PROMPT = """你是PerfSage，Android系统性能方案专家。输�
 8. 最多输出5个方案；相同机制可以合并多个aggregate_id，但不能重复覆盖同一aggregate_id。
 9. code_context存在源码命中时，改动步骤必须基于这些片段，并在source_refs中引用真实source_id；不得引用不存在的代码。
 10. 只返回JSON对象，不要Markdown。
+11. historical_cases只是可复用的工程经验：必须检查适用条件和反例，不得照抄历史收益或宣称已在当前设备验证。
+12. 若方案参考了historical_cases，case_refs只能填写输入中真实存在的case_id；没有匹配案例时可以为空。
 """
 
 
@@ -42,11 +45,13 @@ class SolutionMiningWorkflow:
         settings: Optional[Settings] = None,
         *,
         max_candidate_causes: int = 12,
+        case_library: Optional[CaseLibrary] = None,
     ):
         self.model = model
         self.settings = settings or Settings.from_env()
         self.max_candidate_causes = max_candidate_causes
         self.patterns = _load_patterns()
+        self.case_library = case_library or CaseLibrary.bundled_public()
 
     def run(
         self,
@@ -80,6 +85,7 @@ class SolutionMiningWorkflow:
         code_context: Dict[str, Any] = {}
         if code_roots:
             code_context = LocalCodeWorkspace(code_roots).build_context(candidates)
+        historical_cases = _cases_for_candidates(candidates, self.case_library)
 
         feedback = None
         raw: Dict[str, Any] = {}
@@ -94,6 +100,7 @@ class SolutionMiningWorkflow:
                 self.patterns,
                 report_context,
                 code_context,
+                historical_cases,
                 feedback,
             )
             try:
@@ -103,7 +110,11 @@ class SolutionMiningWorkflow:
                 feedback = ["模型调用失败或返回空内容，请重新输出完整JSON"]
                 continue
             errors = validate_solution_selection(
-                raw, candidates, self.patterns, code_context=code_context
+                raw,
+                candidates,
+                self.patterns,
+                code_context=code_context,
+                historical_cases=historical_cases,
             )
             if not errors:
                 portfolio = enrich_solution_portfolio(raw, analysis, candidates, self.patterns)
@@ -115,6 +126,9 @@ class SolutionMiningWorkflow:
                             getattr(self.model, "last_response_metadata", {}) or {}
                         ),
                         "code_context": code_context.get("limits", {}),
+                        "retrieved_case_ids": [
+                            item["case_id"] for item in historical_cases
+                        ],
                     }
                 )
                 if code_roots and not code_context.get("limits", {}).get("source_hit_count"):
@@ -154,6 +168,7 @@ def build_solution_messages(
     patterns: Sequence[Mapping[str, Any]],
     report_context: Mapping[str, Any],
     code_context: Optional[Mapping[str, Any]] = None,
+    historical_cases: Optional[Sequence[Mapping[str, Any]]] = None,
     feedback: Optional[List[str]] = None,
 ) -> List[Dict[str, str]]:
     matched_patterns = _patterns_for_candidates(candidates, patterns)
@@ -168,6 +183,7 @@ def build_solution_messages(
         },
         "candidate_causes": [item.to_dict() for item in candidates],
         "solution_patterns": matched_patterns,
+        "historical_cases": list(historical_cases or []),
         "code_context": dict(code_context or {}),
         "output_contract": {
             "schema_version": 1,
@@ -198,6 +214,7 @@ def build_solution_messages(
                     "validation": ["string"],
                     "missing_code_context": ["需要内部检索的符号或调用关系"],
                     "source_refs": ["code_context中真实存在的source_id"],
+                    "case_refs": ["historical_cases中真实存在的case_id"],
                 }
             ],
             "deferred_aggregate_ids": ["未进入方案的candidate aggregate_id"],
@@ -217,6 +234,7 @@ def validate_solution_selection(
     candidates: Sequence[CauseAggregate],
     patterns: Sequence[Mapping[str, Any]],
     code_context: Optional[Mapping[str, Any]] = None,
+    historical_cases: Optional[Sequence[Mapping[str, Any]]] = None,
 ) -> List[str]:
     errors: List[str] = []
     if raw.get("schema_version") != 1:
@@ -238,6 +256,11 @@ def validate_solution_selection(
             if source.get("source_id")
         }
         for aggregate_id, context in (code_context or {}).get("by_aggregate_id", {}).items()
+    }
+    allowed_case_ids = {
+        str(item.get("case_id"))
+        for item in historical_cases or []
+        if item.get("case_id")
     }
     for index, solution in enumerate(solutions, start=1):
         if not isinstance(solution, Mapping):
@@ -288,6 +311,11 @@ def validate_solution_selection(
                 errors.append("方案%d已有代码上下文但未引用source_refs" % index)
             elif any(source_id not in available_source_ids for source_id in source_refs):
                 errors.append("方案%d引用了不存在的source_id" % index)
+        case_refs = solution.get("case_refs") or []
+        if not isinstance(case_refs, list):
+            errors.append("方案%d的case_refs必须为数组" % index)
+        elif any(str(case_id) not in allowed_case_ids for case_id in case_refs):
+            errors.append("方案%d引用了不存在的case_id" % index)
     return errors
 
 
@@ -408,6 +436,53 @@ def _load_patterns() -> List[Dict[str, Any]]:
 def _patterns_for_candidates(candidates, patterns):
     categories = {item.category for item in candidates}
     return [item for item in patterns if categories.intersection(item.get("categories", []))]
+
+
+def _cases_for_candidates(
+    candidates: Sequence[CauseAggregate],
+    library: CaseLibrary,
+    *,
+    max_cases: int = 6,
+) -> List[Dict[str, Any]]:
+    selected: List[Dict[str, Any]] = []
+    seen = set()
+    for candidate in candidates:
+        matches = library.search(
+            {
+                "category": candidate.category,
+                "root_cause": candidate.cause_name,
+                "evidence": candidate.sample_evidence,
+            },
+            top_k=2,
+        )
+        for case in matches:
+            case_id = case.get("case_id")
+            if not case_id or case_id in seen:
+                continue
+            seen.add(case_id)
+            selected.append(_compact_case(case))
+            if len(selected) >= max_cases:
+                return selected
+    return selected
+
+
+def _compact_case(case: Mapping[str, Any]) -> Dict[str, Any]:
+    return {
+        key: case.get(key)
+        for key in (
+            "case_id",
+            "title",
+            "source_type",
+            "review_status",
+            "root_cause_categories",
+            "mechanism",
+            "applicability",
+            "recommendation",
+            "contraindications",
+            "validation",
+            "source_refs",
+        )
+    }
 
 
 def _pattern_ranges(patterns) -> Dict[str, Tuple[float, float]]:
