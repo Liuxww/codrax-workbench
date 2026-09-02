@@ -1,0 +1,6 @@
+This workshop deck is based on the user's stated target-state vision and workspace-authored PerfSage materials:
+- Conversation requirements: integrate production telemetry and negative user feedback into solution insight.
+- F:/Pythonproject/PerfSage/README.md
+- F:/Pythonproject/PerfSage/docs/architecture-v0.1.md
+
+No external claims or third-party visual assets are used.

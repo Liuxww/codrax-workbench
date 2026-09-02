@@ -17,6 +17,7 @@ PerfSage v0.1 将 Codrax 结论、固定程序提取的系统性能事实、局�
 
 ```text
 Codrax + 批量性能数据
+        -> CodraxContractAdapter（必达 envelope + v2 动态根因）
         -> 确定性聚合器（现有系统）
         -> IssueCard
         -> EvidenceChecker
@@ -29,6 +30,28 @@ Codrax + 批量性能数据
 ```
 
 ## 4. 模块
+
+### CodraxContractAdapter
+
+生产调用使用 Codrax `--root-causes-out` 的 guaranteed-delivery envelope。适配器严格区分 `available`、`unavailable` 和“模型明确输出空 `root_causes`”三种语义，校验 schema v2、连续 rank、封闭根因类别、影响时长和证据数量。完整动态根因保存到 `codrax_root_causes_json`；固定三组 cause/evidence 列仅作为现有 DataFrame 与前端的兼容投影。
+
+### FrameDataAdapter
+
+接收100至1500行的全量帧DataFrame，完成字段别名兼容、有效根因标准化、影响时长数值化和分层聚合。根因来源分为 `rule_confirmed`、`codrax_validated` 和 `oss_fallback`；OSS补位不参与正式方案挖掘。根因类别采用可扩展字符串，未知类别标记为 `unmapped`，不会阻断批次。
+
+同一帧多个根因的归因区间可能重叠，因此禁止跨根因直接累加影响时长。同一模板根因跨不同帧的影响时长可以汇总，用于候选问题排序。聚合器根据覆盖范围将问题落到 overview、app、test_scene、atom_operation 或 frame 层级，并向模型只提供聚合结果与代表证据，不发送完整DataFrame。
+
+### SolutionMiningWorkflow
+
+最多选择12个确定性聚合候选和匹配的Android系统优化模式卡，单次调用Qwen生成不超过5个方案。模型只能引用已有 `aggregate_id`，不得编造根因或代码符号；非法引用、重复覆盖、越界恢复比例和缺失风险/验证字段会被拒绝，并最多重试一次。
+
+程序根据模型选择计算收益：同帧多根因的归因耗时下界取最大单项、上界取求和后由帧耗时封顶，再乘模式卡约束内的恢复比例区间。由此计算预计可优化毫秒、完全解决帧数、页面层级和优先级。模型不拥有这些最终数值。
+
+### LocalCodeWorkspace
+
+调用方只提供一个或多个源码根路径。PerfSage从根因证据与调用栈文本提取路径、Java/Kotlin符号和C/C++符号，再用ripgrep按需检索源码。默认排除 `out`、`.git` 和 `prebuilts`，每个根因限制锚点数、命中数、片段行数和检索超时，不预先把Android全仓读入内存或发送给模型。
+
+每个代码片段带稳定 `source_id`、相对路径和行号。存在代码上下文时，模型方案必须引用真实 `source_id`；找不到锚点时返回补充调用栈要求，不进行全仓语义猜测。公网模型配置禁止同时提供代码根路径。
 
 ### Schema
 
@@ -100,4 +123,3 @@ Codrax + 批量性能数据
 ## 8. 验收
 
 使用15至20个已解决历史案例盲测：根因方向正确率目标80%，有效方向Top-3召回率70%，证据引用正确率90%，泛泛方案低于20%，明显危险建议低于5%。
-

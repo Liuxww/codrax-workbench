@@ -1,0 +1,6 @@
+This draft uses only user/workspace-authored project sources:
+- F:/Pythonproject/PerfSage/README.md
+- F:/Pythonproject/PerfSage/docs/architecture-v0.1.md
+- F:/Pythonproject/PerfSage/examples/issue_card.json
+
+No external claims or third-party visual assets are used.

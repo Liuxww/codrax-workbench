@@ -1,0 +1,35 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from perfsage.reporting import ReportRenderError, ReportRenderer
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ReportingTest(unittest.TestCase):
+    def test_renders_self_contained_report(self):
+        data = json.loads((ROOT / "sample_report_data.json").read_text(encoding="utf-8"))
+        html = ReportRenderer(project_root=ROOT).render(data, report_title="PerfSage Test")
+        self.assertIn("<title>PerfSage Test</title>", html)
+        self.assertIn("const REPORT_DATA =", html)
+        self.assertIn('id="page-overview"', html)
+        self.assertNotIn("{{ report_data", html)
+
+    def test_rejects_missing_section(self):
+        with self.assertRaises(ReportRenderError):
+            ReportRenderer(project_root=ROOT).render({"overview": {}})
+
+    def test_render_file_creates_parent(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output = Path(temp_dir) / "nested" / "report.html"
+            rendered = ReportRenderer(project_root=ROOT).render_file(
+                ROOT / "sample_report_data.json", output
+            )
+            self.assertTrue(rendered.is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

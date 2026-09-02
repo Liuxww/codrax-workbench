@@ -1,0 +1,47 @@
+{
+  "jank_threshold_ms": 16.67,
+  "report_context": {
+    "target_version": "目标版本",
+    "baseline_version": "基线版本"
+  },
+  "frames": [
+    {
+      "trace_path_id": "trace-target-001",
+      "function_name": "frame-1001",
+      "matched_trace_path_id": "trace-base-001",
+      "matched_function_name": "frame-901",
+      "app_name": "桌面",
+      "test_scene_name": "连续滑动列表",
+      "atom_scene_operation": "快速滑动",
+      "function_cost": 24.8,
+      "matched_function_cost": 14.1,
+      "matched_status": "基线未丢帧",
+      "codrax_cause_1": "RenderThread线程IO阻塞",
+      "codrax_category_1": "io_blocking",
+      "evidence_1": "RenderThread在目标帧内频繁被IO打断（影响时差10.2ms）",
+      "codrax_impact_ms_1": 10.2,
+      "cause_source_1": "codrax_validated",
+      "trace_url": "https://internal/trace/target-001",
+      "base_trace_url": "https://internal/trace/base-001"
+    },
+    {
+      "trace_path_id": "trace-target-002",
+      "function_name": "frame-1002",
+      "matched_trace_path_id": "trace-base-002",
+      "matched_function_name": "frame-902",
+      "app_name": "设置",
+      "test_scene_name": "进入设置页",
+      "atom_scene_operation": "页面启动",
+      "function_cost": 22.4,
+      "matched_function_cost": 13.8,
+      "matched_status": "基线未丢帧",
+      "codrax_cause_1": "RenderThread线程IO阻塞",
+      "codrax_category_1": "io_blocking",
+      "evidence_1": "RenderThread存在同步文件读取（影响时长8.6ms）",
+      "codrax_impact_ms_1": 8.6,
+      "cause_source_1": "rule_confirmed",
+      "trace_url": "https://internal/trace/target-002",
+      "base_trace_url": "https://internal/trace/base-002"
+    }
+  ]
+}

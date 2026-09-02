@@ -1,0 +1,22 @@
+{
+  "model": {
+    "endpoint": "https://api.deepseek.com/chat/completions",
+    "name": "deepseek-v4-pro",
+    "api_key": "",
+    "timeout_seconds": 180,
+    "max_tokens": 8000,
+    "external": true
+  },
+  "workflow": {
+    "context_char_budget": 30000,
+    "max_model_retries": 1,
+    "max_code_anchors": 5,
+    "max_source_queries": 3,
+    "max_call_graph_queries": 3,
+    "max_config_queries": 2,
+    "max_source_lines": 200
+  },
+  "external_validation": {
+    "redaction_salt": ""
+  }
+}

@@ -1,0 +1,65 @@
+[
+  {
+    "id": "io-critical-path",
+    "categories": ["io_blocking"],
+    "candidate_actions": ["将关键路径同步I/O移至异步准备阶段", "合并同源小I/O并批量提交", "对稳定输入引入有界版本化缓存"],
+    "required_checks": ["数据新鲜度与失效条件", "进程重启和多用户隔离", "峰值内存与写放大"],
+    "recovery_ratio": {"low": 0.25, "high": 0.65}
+  },
+  {
+    "id": "lock-critical-section",
+    "categories": ["lock_contention", "priority_inversion"],
+    "candidate_actions": ["把耗时计算和跨进程调用移出临界区", "按资源域拆分全局锁", "用不可变快照缩短读侧持锁"],
+    "required_checks": ["锁顺序", "内存可见性", "异常路径释放", "高并发一致性"],
+    "recovery_ratio": {"low": 0.2, "high": 0.55}
+  },
+  {
+    "id": "binder-critical-path",
+    "categories": ["synchronous_binder"],
+    "candidate_actions": ["合并同帧重复Binder请求", "用版本化状态快照替代关键路径查询", "将非强一致请求改为异步推送或预取"],
+    "required_checks": ["服务死亡恢复", "多用户切换", "异常返回语义", "服务端容量"],
+    "recovery_ratio": {"low": 0.2, "high": 0.6}
+  },
+  {
+    "id": "cpu-scheduling",
+    "categories": ["cpu_scheduling_delay", "compute_supply_shortage"],
+    "candidate_actions": ["隔离关键线程与后台批处理任务", "拆分或延后同阶段非关键计算", "通过真机阶梯实验搜索优先级或并发参数"],
+    "required_checks": ["整机公平性", "功耗与温升", "前后台回归", "下游队列容量"],
+    "recovery_ratio": {"low": 0.15, "high": 0.45}
+  },
+  {
+    "id": "phase-load-shaping",
+    "categories": ["phase_high_load"],
+    "candidate_actions": ["把非首屏工作延后到交互稳定点", "对同阶段任务进行分批和限流", "预计算稳定结果并按版本失效"],
+    "required_checks": ["任务完成时限", "后台积压", "内存驻留", "场景切换取消"],
+    "recovery_ratio": {"low": 0.2, "high": 0.5}
+  },
+  {
+    "id": "runtime-compilation",
+    "categories": ["jit_compilation"],
+    "candidate_actions": ["补充热点路径Profile并推动AOT编译", "在非关键阶段预热稳定热点", "减少热路径动态代码形态"],
+    "required_checks": ["包体与安装时间", "Profile命中率", "版本升级失效", "低频路径回归"],
+    "recovery_ratio": {"low": 0.3, "high": 0.7}
+  },
+  {
+    "id": "shader-preparation",
+    "categories": ["shader_compilation"],
+    "candidate_actions": ["在进入交互前预编译高频Shader", "复用兼容的编译产物并版本化失效", "削减首帧Shader变体数量"],
+    "required_checks": ["GPU驱动与版本兼容", "缓存大小", "冷启动开销转移", "低端机回归"],
+    "recovery_ratio": {"low": 0.3, "high": 0.7}
+  },
+  {
+    "id": "gc-allocation",
+    "categories": ["gc_long_pause"],
+    "candidate_actions": ["消除帧关键路径临时对象和大数组分配", "复用生命周期明确的缓冲区", "把批量对象构造移出交互窗口"],
+    "required_checks": ["对象生命周期", "内存峰值", "池化泄漏", "不同堆压力场景"],
+    "recovery_ratio": {"low": 0.2, "high": 0.6}
+  },
+  {
+    "id": "event-driven-wait",
+    "categories": ["sleep_blocking"],
+    "candidate_actions": ["用事件或Future完成通知替代固定sleep", "为等待增加可取消超时", "把非必要等待移出帧关键路径"],
+    "required_checks": ["竞态和丢通知", "超时语义", "生命周期取消", "异常恢复"],
+    "recovery_ratio": {"low": 0.35, "high": 0.8}
+  }
+]

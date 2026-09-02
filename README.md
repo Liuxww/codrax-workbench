@@ -1,43 +1,188 @@
 # PerfSage
 
-PerfSage 是面向大型 Android 系统代码仓的轻量性能方案专家。第一版以单个 `IssueCard` 为工作单元，使用确定性规则检查证据、按需构建局部代码上下文，再调用内网 Qwen 生成候选优化方案。
+PerfSage 是面向大型 Android 系统代码仓的性能方案专家。它承接 Codrax 的分析结论和结构化性能数据，检查证据、构建局部代码上下文，并调用内网模型生成可审查的候选优化方案。
 
-## v0.1 范围
+项目同时包含一套丢帧分析报告前端，用于把上游统计结果生成自包含、可离线打开的 HTML 报告。
 
-- 支持启动/主线程阻塞、Binder、锁与线程池、重复计算/缓存/I/O 场景。
+## 项目结构
+
+```text
+src/perfsage/                     Agent、模型适配、校验、评分及报告渲染
+contracts/                        IssueCard 和 OptimizationProposal 契约
+templates/                        Jinja2 报告模板
+templates/pages/                  总览页和帧分析页
+static/                           报告 CSS 与 JavaScript
+sample_report_data.json           前端 ReportData 示例
+unified_preview.html              可直接打开的完整前端预览
+docs/architecture-v0.1.md         Agent 架构
+docs/frontend-report-contract.md  前端数据契约和演进约束
+docs/internal-agent-integration-prompt.md  可直接交给内部Agent的适配提示词
+src/perfsage/codrax_contract.py   Codrax 结构化根因兼容适配器
+src/perfsage/frame_data.py        全量帧DataFrame标准化与分层聚合
+tests/                            自动化测试
+```
+
+## Agent v0.1
+
+- 支持启动/主线程阻塞、Binder、锁与线程池、重复计算、缓存和 I/O 场景。
 - 输出性能因果链、最多三个候选方案、风险、待确认项和验证计划。
 - 所有重要结论要求关联证据；证据不足时返回 `NEED_MORE_EVIDENCE`。
-- 核心 CLI 只依赖 Python 标准库，兼容 Python 3.8。
-- 提供 OpenAI-compatible Qwen HTTP 适配器和离线 mock 模型。
+- 提供 OpenAI-compatible Qwen 接口和离线 Mock 模型。
+- 默认围绕最多 5 个代码锚点构建上下文，避免直接读取大型系统仓库。
 
-完整架构见 `docs/architecture-v0.1.md`。
-
-## 快速运行
-
-无需安装：
+### 离线验证
 
 ```powershell
+python run.py analyze examples\issue_card.json --mock --pretty
 $env:PYTHONPATH='src'
-python -m perfsage.cli analyze examples/issue_card.json --mock --pretty
 python -m unittest discover -s tests -v
 ```
 
-接入 OpenAI-compatible 的内网 Qwen：
+### 接入内网 Qwen
 
 ```powershell
 $env:PERFSAGE_MODEL_ENDPOINT='http://qwen.internal/v1/chat/completions'
-$env:PERFSAGE_MODEL_NAME='qwen'
+$env:PERFSAGE_MODEL_NAME='实际部署模型名'
 $env:PERFSAGE_MODEL_API_KEY='optional-key'
-$env:PYTHONPATH='src'
-python -m perfsage.cli analyze examples/issue_card.json --pretty
+python run.py analyze examples\issue_card.json --pretty
 ```
-
-## 接入点
 
 生产接入主要替换两个边界：
 
-1. 实现 `perfsage.tools.ToolProvider`，连接代码搜索、调用图、配置和历史案例服务。
-2. 如内部模型协议不是 OpenAI-compatible，实现 `perfsage.model.ModelClient`。
+1. 实现 `perfsage.tools.ToolProvider`，连接内部代码搜索、调用图、配置和历史案例服务。
+2. 如果内部模型不是 OpenAI-compatible 协议，实现 `perfsage.model.ModelClient`。
 
-Agent 不直接读取整个仓库；默认只围绕最多 5 个代码锚点构建局部上下文，并限制源码与调用关系查询数量。
+### 使用DeepSeek做外部效果验证
 
+只允许使用合成数据，或经过组织审批且由PerfSage脱敏器生成的数据。不要上传真实Trace、代码、URL、应用/场景名称、Codrax原始回答或原始证据。
+
+首先编辑本地配置文件 `config/perfsage.local.json`，填写：
+
+```json
+{
+  "model": {
+    "endpoint": "https://api.deepseek.com/chat/completions",
+    "name": "deepseek-v4-pro",
+    "api_key": "填写DeepSeek API Key",
+    "timeout_seconds": 180,
+    "max_tokens": 8000,
+    "external": true
+  },
+  "external_validation": {
+    "redaction_salt": "填写仅本机使用的随机字符串"
+  }
+}
+```
+
+该文件已加入 `.gitignore`。不要删除忽略规则，也不要把真实密钥复制到示例配置、README或日志中。
+
+```powershell
+python run.py sanitize-frames examples\frame_batch.json outputs\external_validation_frames.json
+python run.py analyze-frames outputs\external_validation_frames.json --pretty --output outputs\deepseek_solution_portfolio.json
+```
+
+默认读取 `config/perfsage.local.json`；使用其他配置时，在命令末尾添加 `--config <文件路径>`。
+
+当端点为DeepSeek公网或 `PERFSAGE_EXTERNAL_MODEL=true` 时，PerfSage会在请求发出前强制检查 `external_validation=true` 和脱敏字段；未通过时直接拒绝调用。脱敏器会删除原始证据并散列业务标识，因此它适合验证方案架构、类别推理和JSON稳定性，不适合评价基于真实代码细节的精确修改能力。脱敏工具不能替代公司的数据出网审批。
+
+### 接收 Codrax 结构化根因
+
+内部编排调用 Codrax 时应显式指定 `--root-causes-out <精确路径>`，再把生成的 JSON 交给 `load_codrax_root_causes`。PerfSage 同时支持必达 envelope 和旧的裸 v2 sidecar，但生产流程只应依赖前者：
+
+```python
+from perfsage.codrax_contract import load_codrax_root_causes
+
+artifact = load_codrax_root_causes("root-causes.json")
+frame_fields = artifact.to_frame_fields()
+```
+
+`frame_fields` 会保留完整动态数组到 `codrax_root_causes_json`，并派生现有的 `codrax_cause_1..3`、`evidence_1..3` 兼容列。超过三条的根因不会丢失，只是不进入旧展示列。`status=unavailable` 表示本轮没有可消费的结构化选择，不能解释为 Codrax 结论是“没有根因”。
+
+### 接收全量帧DataFrame
+
+```python
+from perfsage.frame_data import FrameDataAdapter
+
+analysis_input = FrameDataAdapter(jank_threshold_ms=16.67).build(frame_df)
+model_input = analysis_input.to_dict()
+```
+
+`jank_threshold_ms` 是首版可替换变量，内部接入时传入真实统一阈值。正式根因通过 `cause_source_1..3` 标识为 `rule_confirmed` 或 `codrax_validated`；`oss_fallback` 只用于展示，不进入正式方案聚合。归因耗时优先读取 `codrax_impact_ms_1..3`，旧数据可兼容解析证据末尾的“影响时长/影响时差 xxxms”。
+
+### 生成版本级优化方案
+
+```python
+from perfsage.solution_mining import SolutionMiningWorkflow
+
+portfolio = SolutionMiningWorkflow(model).run(
+    frame_df,
+    jank_threshold_ms=16.67,
+    report_context={"target_version": "", "baseline_version": ""},
+    code_roots=[r"F:\android\workspace"],
+)
+```
+
+`code_roots` 可以传一个Android源码根目录，也可以传多个仓库根目录。PerfSage从根因证据和调用栈文本提取文件/符号锚点，通过ripgrep按需检索源码，并为每段局部代码生成 `source_id`。默认每个根因最多使用6个锚点、4个源码命中和命中点前后各12行，不扫描 `out`、`.git`、`prebuilts`。模型只有引用真实 `source_id` 后，代码级方案才能通过校验。
+
+源码接入仅允许使用内网模型配置：
+
+```powershell
+python run.py analyze-frames internal_frames.json --config config\perfsage.internal.json --code-root F:\android\workspace --pretty --output outputs\internal_solution_portfolio.json
+```
+
+外部DeepSeek配置与 `--code-root` 同时出现时，PerfSage会在请求发出前拒绝执行。
+
+也可以用JSON记录离线验证：
+
+```powershell
+python run.py analyze-frames examples\frame_batch.json --mock --pretty
+```
+
+模型只接收最多12个确定性聚合后的候选问题和对应模式卡。方案引用的根因、恢复比例范围和输出结构均经过程序校验；可优化时长区间、完全解决帧数、展示层级和优先级由程序计算。
+
+内部工程适配时，直接使用 `docs/internal-agent-integration-prompt.md` 的完整提示词。它覆盖Codrax必达JSON、后校验字段、根因来源、PerfSage调用、ReportData挂接、失败隔离和验收测试。
+
+## 丢帧报告前端
+
+当前前端采用 Jinja2 + 原生 HTML/CSS/JavaScript，不依赖 React 或 Vue。它包含：
+
+- 总览：版本丢帧对比、核心问题、根因/应用分布、问题透视表和问题清单；
+- 帧分析：目标帧与基线同义帧对比、基线状态、调度状态、最多三条分析结果、筛选和 Trace 跳转；
+- 根因、应用、测试用例和原子操作页签目前为占位状态。
+
+前端只展示上游结构化数据，不重新计算业务结论，也不为单帧再次调用 LLM。统一数据入口为：
+
+```python
+report_data = {
+    "overview": {...},
+    "frame": {...},
+}
+```
+
+完整字段、匹配语义、劣化标记和页面约束见 `docs/frontend-report-contract.md`。
+
+### 查看现有预览
+
+直接使用浏览器打开 `unified_preview.html`。该文件包含示例数据、CSS和JavaScript，不需要启动服务。
+
+### 重新生成离线报告
+
+当前环境已安装 Jinja2 时可直接运行；新环境可安装报告依赖：
+
+```powershell
+python -m pip install -e ".[report]"
+python run.py render-report sample_report_data.json outputs\report.html
+```
+
+将方案结果挂到报告中进行联调：
+
+```powershell
+python run.py analyze-frames examples\frame_batch.json --mock --pretty --output outputs\solution_portfolio.json
+python run.py render-report sample_report_data.json outputs\report_with_solutions.html --solutions outputs\solution_portfolio.json
+```
+
+渲染器使用固定安全规则：内部 CSS/JS 通过 `safe` 内嵌，业务数据只通过 Jinja2 `tojson` 序列化，不对业务数据使用 `safe`。
+
+## 设计边界
+
+PerfSage 的模型层负责解释因果关系和生成候选方案；统计、基线匹配、指标劣化判断、DataFrame 聚合和证据引用应由确定性 Python 代码完成。前端只消费最终 `ReportData` 并提供展示、筛选、复制和跳转能力。

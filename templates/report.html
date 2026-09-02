@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{ report_title | default("丢帧分析报告") }}</title>
+<style>{{ report_css | safe }}</style>
+</head>
+<body>
+<div class="app-shell">
+<header class="top-nav">
+  <div class="brand">
+    <div class="brand-mark"></div>
+    <div>
+      <div class="brand-title">丢帧分析报告</div>
+      <div class="brand-subtitle">目标版本与基线版本对比</div>
+    </div>
+  </div>
+  <nav class="tabs" aria-label="报告页面">
+    <button class="tab active" type="button" data-page-target="overview">总览</button>
+    <button class="tab disabled" type="button" disabled title="暂未开发">根因分析</button>
+    <button class="tab disabled" type="button" disabled title="暂未开发">应用分析</button>
+    <button class="tab disabled" type="button" disabled title="暂未开发">测试用例分析</button>
+    <button class="tab disabled" type="button" disabled title="暂未开发">原子操作分析</button>
+    <button class="tab" type="button" data-page-target="frame">帧分析</button>
+  </nav>
+</header>
+
+<main class="page-container">
+  {% include "pages/overview.html" %}
+  {% include "pages/frame.html" %}
+</main>
+</div>
+
+<script>const REPORT_DATA = {{ report_data | tojson }};</script>
+<script>{{ report_js | safe }}</script>
+</body>
+</html>

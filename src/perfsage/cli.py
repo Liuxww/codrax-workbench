@@ -5,9 +5,10 @@ import json
 import sys
 from pathlib import Path
 
-from .config import Settings
+from .config import DEFAULT_CONFIG_PATH, Settings
 from .model import MockModelClient, OpenAICompatibleClient
 from .schemas import IssueCard
+from .solution_mining import SolutionMiningWorkflow
 from .workflow import OptimizationWorkflow
 
 
@@ -19,18 +20,131 @@ def build_parser() -> argparse.ArgumentParser:
     analyze.add_argument("--output", type=Path)
     analyze.add_argument("--mock", action="store_true", help="use offline smoke-test model")
     analyze.add_argument("--pretty", action="store_true")
+    analyze.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
+    render = subparsers.add_parser("render-report", help="render one offline HTML report")
+    render.add_argument("input", type=Path, help="ReportData JSON")
+    render.add_argument("output", type=Path, help="output HTML")
+    render.add_argument("--title", default="丢帧分析报告")
+    render.add_argument(
+        "--solutions", type=Path, help="optional PerfSage solution portfolio JSON"
+    )
+    frames = subparsers.add_parser(
+        "analyze-frames", help="mine optimization solutions from frame records JSON"
+    )
+    frames.add_argument("input", type=Path)
+    frames.add_argument("--output", type=Path)
+    frames.add_argument("--threshold-ms", type=float, default=None)
+    frames.add_argument("--mock", action="store_true")
+    frames.add_argument("--pretty", action="store_true")
+    frames.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
+    frames.add_argument(
+        "--code-root", type=Path, action="append", default=[], help="local source root; repeatable"
+    )
+    sanitize = subparsers.add_parser(
+        "sanitize-frames", help="create a lossy frame JSON for approved external validation"
+    )
+    sanitize.add_argument("input", type=Path)
+    sanitize.add_argument("output", type=Path)
+    sanitize.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
     return parser
 
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "render-report":
+        try:
+            from .reporting import ReportRenderer
+
+            renderer = ReportRenderer()
+            if args.solutions:
+                from .report_integration import attach_solution_portfolio
+
+                report_data = json.loads(args.input.read_text(encoding="utf-8"))
+                portfolio = json.loads(args.solutions.read_text(encoding="utf-8"))
+                report_data = attach_solution_portfolio(report_data, portfolio)
+                html = renderer.render(report_data, report_title=args.title)
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                args.output.write_text(html, encoding="utf-8")
+                output = args.output
+            else:
+                output = renderer.render_file(args.input, args.output, report_title=args.title)
+            print(str(output))
+            return 0
+        except Exception as exc:
+            print("PerfSage failed: %s" % exc, file=sys.stderr)
+            return 1
+    if args.command == "analyze-frames":
+        try:
+            raw = json.loads(args.input.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                frame_rows = raw
+                report_context = {}
+                threshold = args.threshold_ms if args.threshold_ms is not None else 16.67
+            elif isinstance(raw, dict):
+                frame_rows = raw.get("frames", [])
+                report_context = raw.get("report_context", {})
+                threshold = (
+                    args.threshold_ms
+                    if args.threshold_ms is not None
+                    else float(raw.get("jank_threshold_ms", 16.67))
+                )
+            else:
+                raise ValueError("frame input must be an array or object containing frames")
+            settings = Settings.load(args.config)
+            model = MockModelClient() if args.mock else OpenAICompatibleClient(settings)
+            result = SolutionMiningWorkflow(model, settings).run(
+                frame_rows,
+                jank_threshold_ms=threshold,
+                report_context=report_context,
+                code_roots=args.code_root,
+            )
+            rendered = json.dumps(result, ensure_ascii=False, indent=2 if args.pretty else None)
+            if args.output:
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                args.output.write_text(rendered + "\n", encoding="utf-8")
+            else:
+                print(rendered)
+            return 0
+        except Exception as exc:
+            print("PerfSage failed: %s" % exc, file=sys.stderr)
+            return 1
+    if args.command == "sanitize-frames":
+        try:
+            from .external_validation import sanitize_frame_records_for_external_validation
+            from .config import load_redaction_salt
+
+            raw = json.loads(args.input.read_text(encoding="utf-8"))
+            frames = raw if isinstance(raw, list) else raw.get("frames", [])
+            salt = load_redaction_salt(args.config)
+            sanitized = sanitize_frame_records_for_external_validation(frames, salt=salt)
+            payload = {
+                "jank_threshold_ms": (
+                    raw.get("jank_threshold_ms", 16.67) if isinstance(raw, dict) else 16.67
+                ),
+                "report_context": {
+                    "target_version": "redacted-target",
+                    "baseline_version": "redacted-baseline",
+                    "external_validation": True,
+                },
+                "frames": sanitized,
+            }
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            print(str(args.output))
+            return 0
+        except Exception as exc:
+            print("PerfSage failed: %s" % exc, file=sys.stderr)
+            return 1
     if args.command != "analyze":
         build_parser().print_help()
         return 2
     try:
         raw = json.loads(args.input.read_text(encoding="utf-8"))
         issue = IssueCard.from_dict(raw)
-        settings = Settings.from_env()
+        settings = Settings.load(args.config)
         model = MockModelClient() if args.mock else OpenAICompatibleClient(settings)
         result = OptimizationWorkflow(model=model, settings=settings).run(issue).to_dict()
         rendered = json.dumps(result, ensure_ascii=False, indent=2 if args.pretty else None)

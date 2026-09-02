@@ -1,0 +1,374 @@
+{
+  "overview": {
+    "version_comparison": {
+      "target_version_name": "目标版本 V2.0",
+      "baseline_version_name": "基线版本 V1.9",
+      "target_frame_count": 486,
+      "baseline_frame_count": 352,
+      "frame_count_delta": 134,
+      "frame_count_delta_ratio": 38.1
+    },
+    "core_issues": [
+      {
+        "root_cause": "CPU调度延迟",
+        "summary": "目标版本该问题明显劣化，主要集中在桌面连续滑动场景。",
+        "main_app_name": "桌面",
+        "main_test_scene_name": "连续滑动列表",
+        "main_atom_scene_operation": "快速滑动",
+        "affected_frames": 135,
+        "total_frame_ratio": 9.5,
+        "main_atom_operations": [
+          {
+            "atom_scene_operation": "快速滑动",
+            "affected_frames": 22,
+            "app_name": "桌面",
+            "test_scene_name": "连续滑动列表"
+          },
+          {
+            "atom_scene_operation": "列表惯性滚动",
+            "affected_frames": 9,
+            "app_name": "桌面",
+            "test_scene_name": "连续滑动列表"
+          },
+          {
+            "atom_scene_operation": "触摸跟手滑动",
+            "affected_frames": 4,
+            "app_name": "桌面",
+            "test_scene_name": "连续滑动列表"
+          }
+        ]
+      },
+      {
+        "root_cause": "Binder阻塞",
+        "summary": "Binder阻塞虽然总量低于CPU调度，但相对基线增幅更明显。",
+        "main_app_name": "设置",
+        "main_test_scene_name": "进入设置页",
+        "main_atom_scene_operation": "页面启动",
+        "affected_frames": 47,
+        "total_frame_ratio": 3.3,
+        "main_atom_operations": [
+          {
+            "atom_scene_operation": "页面启动",
+            "affected_frames": 11,
+            "app_name": "设置",
+            "test_scene_name": "进入设置页"
+          },
+          {
+            "atom_scene_operation": "首屏布局",
+            "affected_frames": 5,
+            "app_name": "设置",
+            "test_scene_name": "进入设置页"
+          },
+          {
+            "atom_scene_operation": "首帧提交",
+            "affected_frames": 2,
+            "app_name": "设置",
+            "test_scene_name": "进入设置页"
+          }
+        ]
+      },
+      {
+        "root_cause": "IO阻塞",
+        "summary": "IO问题规模较大，但相对基线变化有限。",
+        "main_app_name": "相机",
+        "main_test_scene_name": "打开预览页",
+        "main_atom_scene_operation": "进入页面",
+        "affected_frames": 82,
+        "total_frame_ratio": 5.7,
+        "main_atom_operations": [
+          {
+            "atom_scene_operation": "进入页面",
+            "affected_frames": 7,
+            "app_name": "相机",
+            "test_scene_name": "打开预览页"
+          },
+          {
+            "atom_scene_operation": "预览初始化",
+            "affected_frames": 3,
+            "app_name": "相机",
+            "test_scene_name": "打开预览页"
+          }
+        ]
+      }
+    ],
+    "root_cause_distribution": [
+      {
+        "root_cause": "CPU调度延迟",
+        "affected_frames": 135,
+        "total_frame_ratio": 9.5
+      },
+      {
+        "root_cause": "IO阻塞",
+        "affected_frames": 82,
+        "total_frame_ratio": 5.7
+      },
+      {
+        "root_cause": "锁竞争",
+        "affected_frames": 61,
+        "total_frame_ratio": 4.3
+      },
+      {
+        "root_cause": "Binder阻塞",
+        "affected_frames": 47,
+        "total_frame_ratio": 3.3
+      },
+      {
+        "root_cause": "GPU负载",
+        "affected_frames": 32,
+        "total_frame_ratio": 2.2
+      }
+    ],
+    "application_distribution": [
+      {
+        "target_count": 108,
+        "baseline_count": 61,
+        "app_name": "桌面"
+      },
+      {
+        "target_count": 72,
+        "baseline_count": 69,
+        "app_name": "设置"
+      },
+      {
+        "target_count": 51,
+        "baseline_count": 22,
+        "app_name": "相机"
+      },
+      {
+        "target_count": 45,
+        "baseline_count": 39,
+        "app_name": "图库"
+      },
+      {
+        "target_count": 31,
+        "baseline_count": 27,
+        "app_name": "浏览器"
+      }
+    ],
+    "pivot_rows": [
+      {
+        "root_cause": "CPU调度延迟",
+        "affected_frames": 42,
+        "total_frame_ratio": 8.6,
+        "app_name": "桌面",
+        "test_scene_name": "连续滑动列表",
+        "atom_scene_operation": "快速滑动"
+      },
+      {
+        "root_cause": "IO阻塞",
+        "affected_frames": 31,
+        "total_frame_ratio": 6.4,
+        "app_name": "相机",
+        "test_scene_name": "打开预览页",
+        "atom_scene_operation": "进入页面"
+      },
+      {
+        "root_cause": "Binder阻塞",
+        "affected_frames": 27,
+        "total_frame_ratio": 5.6,
+        "app_name": "设置",
+        "test_scene_name": "进入设置页",
+        "atom_scene_operation": "页面启动"
+      },
+      {
+        "root_cause": "锁竞争",
+        "affected_frames": 21,
+        "total_frame_ratio": 4.3,
+        "app_name": "图库",
+        "test_scene_name": "图片浏览",
+        "atom_scene_operation": "左右滑动"
+      }
+    ],
+    "issue_list": [
+      {
+        "issue_id": "ISSUE-001",
+        "app_name": "桌面",
+        "test_scene_name": "连续滑动列表",
+        "atom_scene_operation": "快速滑动",
+        "root_cause": "CPU调度延迟",
+        "affected_frames": 36,
+        "total_frame_ratio": 2.8,
+        "owner_domain": "调度性能",
+        "representative_frame_ids": [
+          "T-001",
+          "T-014",
+          "T-021"
+        ],
+        "evidence_summary": "目标帧 Runnable 时间明显高于匹配基线，同时间窗存在更强 CPU 竞争。"
+      },
+      {
+        "issue_id": "ISSUE-002",
+        "app_name": "设置",
+        "test_scene_name": "进入设置页",
+        "atom_scene_operation": "页面启动",
+        "root_cause": "Binder阻塞",
+        "affected_frames": 18,
+        "total_frame_ratio": 1.4,
+        "owner_domain": "Binder / IPC",
+        "representative_frame_ids": [
+          "T-031",
+          "T-044"
+        ],
+        "evidence_summary": "目标版本主线程 Binder wait 明显增加，关键调用链集中在同步 IPC。"
+      },
+      {
+        "issue_id": "ISSUE-003",
+        "app_name": "相机",
+        "test_scene_name": "打开预览页",
+        "atom_scene_operation": "进入页面",
+        "root_cause": "IO阻塞",
+        "affected_frames": 11,
+        "total_frame_ratio": 0.9,
+        "owner_domain": "IO / 存储",
+        "representative_frame_ids": [
+          "T-052"
+        ],
+        "evidence_summary": "未找到可靠基线匹配帧；目标帧关键线程 IO wait 29ms。"
+      }
+    ]
+  },
+  "frame": {
+    "overview": {
+      "target_frame_count": 3,
+      "matched_frame_count": 2,
+      "unmatched_frame_count": 1,
+      "match_ratio": 66.7,
+      "unmatched_ratio": 33.3
+    },
+    "items": [
+      {
+        "pair_id": "pair-001",
+        "baseline_match": {
+          "matched": true,
+          "score": 0.95,
+          "reason": "执行场景、原子操作和时间位置一致，判定为相同含义帧。"
+        },
+        "target": {
+          "frame_id": "T-001",
+          "frame_duration_ms": 68,
+          "match_reason": "执行场景、原子操作和时间位置一致，判定为相同含义帧。",
+          "metrics": [
+            {
+              "name": "Runnable",
+              "value": 31,
+              "unit": "ms",
+              "degraded": true
+            },
+            {
+              "name": "Running",
+              "value": 14,
+              "unit": "ms",
+              "degraded": true
+            }
+          ],
+          "trace_url": "trace://open?frame=T-001"
+        },
+        "baseline": {
+          "frame_id": "B-017",
+          "frame_duration_ms": 22,
+          "match_reason": "执行场景、原子操作和时间位置一致，判定为相同含义帧。",
+          "frame_status": "normal",
+          "metrics": [
+            {
+              "name": "Runnable",
+              "value": 4,
+              "unit": "ms",
+              "degraded": false
+            },
+            {
+              "name": "Running",
+              "value": 13,
+              "unit": "ms",
+              "degraded": false
+            }
+          ],
+          "trace_url": "trace://open?frame=B-017"
+        },
+        "app_name": "桌面",
+        "test_scene_name": "连续滑动列表",
+        "atom_scene_operation": "快速滑动",
+        "difference_results": [
+          {
+            "root_cause": "CPU调度延迟",
+            "evidence": "目标版本相对基线版本新增约 27ms Runnable 等待，是本帧时长增加的主要来源。劣化主要发生在 RenderThread 调度阶段，目标版本关键时间窗口内 CPU 竞争明显增强。"
+          },
+          {
+            "root_cause": "CPU竞争加剧",
+            "evidence": "同时间窗口高优先级任务占用增加，目标帧关键线程获得 CPU 的等待时间变长。"
+          }
+        ]
+      },
+      {
+        "pair_id": "pair-001b",
+        "baseline_match": {
+          "matched": true,
+          "score": 0.91,
+          "reason": "应用、测试用例、原子操作和执行位置一致，判定为相同含义帧。"
+        },
+        "target": {
+          "frame_id": "T-001B",
+          "frame_duration_ms": 74,
+          "match_reason": "应用、测试用例、原子操作和执行位置一致，判定为相同含义帧。",
+          "metrics": [
+            {
+              "name": "Binder Wait",
+              "value": 24,
+              "unit": "ms",
+              "degraded": true
+            }
+          ],
+          "trace_url": "trace://open?frame=T-001B"
+        },
+        "baseline": {
+          "frame_id": "B-031",
+          "frame_duration_ms": 49,
+          "match_reason": "应用、测试用例、原子操作和执行位置一致，判定为相同含义帧。",
+          "frame_status": "jank",
+          "metrics": [
+            {
+              "name": "Binder Wait",
+              "value": 11,
+              "unit": "ms",
+              "degraded": false
+            }
+          ],
+          "trace_url": "trace://open?frame=B-031"
+        },
+        "app_name": "设置",
+        "test_scene_name": "进入设置页",
+        "atom_scene_operation": "页面启动",
+        "difference_results": [
+          {
+            "root_cause": "Binder阻塞",
+            "evidence": "基线版本该同义帧本身也属于丢帧，但目标版本 Binder 等待进一步增加 13ms，说明该问题属于已有问题继续恶化，而不是目标版本全新出现。"
+          }
+        ]
+      },
+      {
+        "pair_id": "pair-002",
+        "baseline_match": {
+          "matched": false,
+          "score": null,
+          "reason": "候选基线帧在执行进度、开始时间偏移和帧时长约束下均未达到匹配阈值。"
+        },
+        "target": {
+          "frame_id": "T-002",
+          "frame_duration_ms": 81,
+          "root_cause_description": "目标帧关键线程发生较长 IO 等待。",
+          "metrics": [],
+          "analysis_results": [
+            {
+              "root_cause": "IO阻塞",
+              "evidence": "关键线程 IO wait 29ms；目标帧总时长 81ms。"
+            }
+          ],
+          "trace_url": "trace://open?frame=T-002"
+        },
+        "baseline": null,
+        "app_name": "相机",
+        "test_scene_name": "打开预览页",
+        "atom_scene_operation": "进入页面"
+      }
+    ]
+  }
+}

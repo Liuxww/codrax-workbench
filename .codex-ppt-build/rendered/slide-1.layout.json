@@ -1,0 +1,1565 @@
+{
+  "schema": "openai.presentation.layout/v4",
+  "unit": "px",
+  "slide": {
+    "aid": "sl/bm60o8",
+    "id": "bm60o8",
+    "slide": 1,
+    "layoutId": "943db5b8-9a7f-4b74-95b9-297bf4eae932",
+    "layoutName": "Title Slide",
+    "layoutType": "title",
+    "masterLayoutId": "4657ac0e-80ad-428b-86cf-2cab24b82482",
+    "masterLayoutName": "Master",
+    "frame": {
+      "left": 0,
+      "top": 0,
+      "width": 1280,
+      "height": 720
+    }
+  },
+  "theme": {
+    "colorSchemeName": "ChatGPT",
+    "colors": {
+      "accent1": "#156082",
+      "accent2": "#E97132",
+      "accent3": "#196B24",
+      "accent4": "#0F9ED5",
+      "accent5": "#A02B93",
+      "accent6": "#4EA72E",
+      "bg1": "#FFFFFF",
+      "bg2": "#000000",
+      "tx1": "#1F1F1F",
+      "tx2": "#FFFFFF",
+      "dk1": "#000000",
+      "lt1": "#FFFFFF",
+      "dk2": "#0E2841",
+      "lt2": "#E8E8E8",
+      "hlink": "#467886",
+      "folHlink": "#96607D"
+    },
+    "typefaces": [
+      "Helvetica Neue",
+      "Microsoft YaHei"
+    ]
+  },
+  "inheritedLayers": [
+    {
+      "scope": "layout",
+      "id": "943db5b8-9a7f-4b74-95b9-297bf4eae932",
+      "name": "Title Slide",
+      "type": "title",
+      "parentLayoutId": "4657ac0e-80ad-428b-86cf-2cab24b82482",
+      "elements": []
+    },
+    {
+      "scope": "master",
+      "id": "4657ac0e-80ad-428b-86cf-2cab24b82482",
+      "name": "Master",
+      "type": "master",
+      "elements": []
+    }
+  ],
+  "elements": [
+    {
+      "order": 1,
+      "kind": "shape",
+      "scope": "slide",
+      "aid": "sh/its7edov",
+      "id": "1",
+      "name": "Rounded-Rectangle-5-1",
+      "bbox": [
+        41.33,
+        317.33,
+        374.67,
+        312
+      ],
+      "composeSource": {
+        "run": 1,
+        "path": "0.0"
+      },
+      "geometry": "roundRect",
+      "fillColor": "#F2F2F2"
+    },
+    {
+      "order": 2,
+      "kind": "shape",
+      "scope": "slide",
+      "aid": "sh/5wj6p8n6",
+      "id": "2",
+      "name": "Rounded-Rectangle-6-2",
+      "bbox": [
+        452.67,
+        317.33,
+        374.67,
+        312
+      ],
+      "composeSource": {
+        "run": 1,
+        "path": "0.1"
+      },
+      "geometry": "roundRect",
+      "fillColor": "#F2F2F2"
+    },
+    {
+      "order": 3,
+      "kind": "shape",
+      "scope": "slide",
+      "aid": "sh/4vapg36l",
+      "id": "3",
+      "name": "Rounded-Rectangle-7-3",
+      "bbox": [
+        864.28,
+        317.33,
+        374.67,
+        312
+      ],
+      "composeSource": {
+        "run": 1,
+        "path": "0.2"
+      },
+      "geometry": "roundRect",
+      "fillColor": "#F2F2F2"
+    },
+    {
+      "order": 4,
+      "kind": "shape",
+      "scope": "slide",
+      "aid": "sh/rylori5c",
+      "id": "4",
+      "name": "Slide-Number-Placeholder-1-4",
+      "bbox": [
+        1184.18,
+        659.24,
+        54.48,
+        25.33
+      ],
+      "composeSource": {
+        "run": 1,
+        "path": "0.3"
+      },
+      "geometry": "rect",
+      "text": "01",
+      "textPreview": "01",
+      "resolvedFontSize": 13.33,
+      "resolvedTextStyle": {
+        "anchor": 3,
+        "fontSize": 13.33,
+        "typeface": "Helvetica Neue",
+        "color": "#000000",
+        "alignment": "right",
+        "verticalAlignment": "bottom",
+        "insets": {
+          "top": 0,
+          "right": 0,
+          "bottom": 0,
+          "left": 0
+        }
+      },
+      "textLayout": {
+        "lineCount": 1,
+        "lines": [
+          {
+            "index": 1,
+            "text": "01"
+          }
+        ]
+      },
+      "paragraphs": [
+        {
+          "index": 1,
+          "text": "01",
+          "resolvedTextStyle": {
+            "anchor": 3,
+            "fontSize": 13.33,
+            "typeface": "Helvetica Neue",
+            "color": "#000000",
+            "alignment": "right",
+            "verticalAlignment": "bottom",
+            "insets": {
+              "top": 0,
+              "right": 0,
+              "bottom": 0,
+              "left": 0
+            }
+          },
+          "runs": [
+            {
+              "index": 1,
+              "text": "01",
+              "anchor": 3,
+              "fontSize": 13.33,
+              "typeface": "Helvetica Neue",
+              "color": "#000000",
+              "alignment": "right",
+              "verticalAlignment": "bottom",
+              "insets": {
+                "top": 0,
+                "right": 0,
+                "bottom": 0,
+                "left": 0
+              }
+            }
+          ],
+          "marginLeft": 0
+        }
+      ]
+    },
+    {
+      "order": 5,
+      "kind": "shape",
+      "scope": "slide",
+      "aid": "sh/qxc7idor",
+      "id": "5",
+      "name": "Title-2-5",
+      "bbox": [
+        41.33,
+        36.12,
+        1197.33,
+        109.97
+      ],
+      "composeSource": {
+        "run": 1,
+        "path": "0.4"
+      },
+      "geometry": "rect",
+      "text": "PerfSage：把性能定位结果转成可落地的优化方案",
+      "textPreview": "PerfSage：把性能定位结果转成可落地的优化方案",
+      "resolvedFontSize": 38.67,
+      "resolvedTextStyle": {
+        "anchor": 1,
+        "fontSize": 38.67,
+        "typeface": "Helvetica Neue",
+        "color": "#000000",
+        "alignment": "left",
+        "verticalAlignment": "top",
+        "autoFit": "shrinkText",
+        "autoFitScale": 1,
+        "insets": {
+          "top": 0,
+          "right": 0,
+          "bottom": 0,
+          "left": 0
+        }
+      },
+      "textLayout": {
+        "lineCount": 1,
+        "lines": [
+          {
+            "index": 1,
+            "text": "PerfSage：把性能定位结果转成可落地的优化方案"
+          }
+        ]
+      },
+      "paragraphs": [
+        {
+          "index": 1,
+          "text": "PerfSage：把性能定位结果转成可落地的优化方案",
+          "lineSpacingPercent": 112000,
+          "spaceAfter": 450,
+          "resolvedTextStyle": {
+            "anchor": 1,
+            "fontSize": 38.67,
+            "typeface": "Helvetica Neue",
+            "color": "#000000",
+            "alignment": "left",
+            "verticalAlignment": "top",
+            "autoFit": "shrinkText",
+            "insets": {
+              "top": 0,
+              "right": 0,
+              "bottom": 0,
+              "left": 0
+            }
+          },
+          "runs": [
+            {
+              "index": 1,
+              "text": "PerfSage：把性能定位结果转成可落地的优化方案",
+              "fontSize": 39,
+              "typeface": "Microsoft YaHei",
+              "color": "#000000",
+              "bold": true
+            }
+          ],
+          "marginLeft": 0
+        }
+      ]
+    },
+    {
+      "order": 6,
+      "kind": "shape",
+      "scope": "slide",
+      "aid": "sh/d036tsni",
+      "id": "6",
+      "name": "Content-Placeholder-9-6",
+      "bbox": [
+        73.74,
+        514.5,
+        309.67,
+        86
+      ],
+      "composeSource": {
+        "run": 1,
+        "path": "0.5"
+      },
+      "geometry": "rect",
+      "text": "缩短从问题发现到方案初稿的时间，把专家精力留给关键判断。",
+      "textPreview": "缩短从问题发现到方案初稿的时间，把专家精力留给关键判断。",
+      "resolvedFontSize": 32,
+      "resolvedTextStyle": {
+        "fontSize": 32,
+        "typeface": "Helvetica Neue",
+        "color": "#000000",
+        "alignment": "left",
+        "autoFit": "shrinkText",
+        "autoFitScale": 1,
+        "insets": {
+          "top": 4.8,
+          "right": 9.6,
+          "bottom": 4.8,
+          "left": 9.6
+        }
+      },
+      "textLayout": {
+        "lineCount": 2,
+        "lines": [
+          {
+            "index": 1,
+            "text": "缩短从问题发现到方案初稿的时"
+          },
+          {
+            "index": 2,
+            "text": "间，把专家精力留给关键判断。"
+          }
+        ]
+      },
+      "paragraphs": [
+        {
+          "index": 1,
+          "text": "缩短从问题发现到方案初稿的时间，把专家精力留给关键判断。",
+          "lineSpacingPercent": 112000,
+          "spaceAfter": 450,
+          "resolvedTextStyle": {
+            "fontSize": 32,
+            "typeface": "Helvetica Neue",
+            "color": "#000000",
+            "alignment": "left",
+            "autoFit": "shrinkText",
+            "insets": {
+              "top": 4.8,
+              "right": 9.6,
+              "bottom": 4.8,
+              "left": 9.6
+            }
+          },
+          "runs": [
+            {
+              "index": 1,
+              "text": "缩短从问题发现到方案初稿的时间，把专家精力留给关键判断。",
+              "fontSize": 20,
+              "typeface": "Microsoft YaHei",
+              "color": "#000000"
+            }
+          ],
+          "marginLeft": 0
+        }
+      ]
+    },
+    {
+      "order": 7,
+      "kind": "shape",
+      "scope": "slide",
+      "aid": "sh/szupkn6x",
+      "id": "7",
+      "name": "Content-Placeholder-10-7",
+      "bbox": [
+        896.78,
+        514.5,
+        309.67,
+        86
+      ],
+      "composeSource": {
+        "run": 1,
+        "path": "0.6"
+      },
+      "geometry": "rect",
+      "text": "将优秀工程师的分析路径沉淀为规则、模式卡和统一验收口径。",
+      "textPreview": "将优秀工程师的分析路径沉淀为规则、模式卡和统一验收口径。",
+      "resolvedFontSize": 32,
+      "resolvedTextStyle": {
+        "fontSize": 32,
+        "typeface": "Helvetica Neue",
+        "color": "#000000",
+        "alignment": "left",
+        "autoFit": "shrinkText",
+        "autoFitScale": 1,
+        "insets": {
+          "top": 4.8,
+          "right": 9.6,
+          "bottom": 4.8,
+          "left": 9.6
+        }
+      },
+      "textLayout": {
+        "lineCount": 2,
+        "lines": [
+          {
+            "index": 1,
+            "text": "将优秀工程师的分析路径沉淀为"
+          },
+          {
+            "index": 2,
+            "text": "规则、模式卡和统一验收口径。"
+          }
+        ]
+      },
+      "paragraphs": [
+        {
+          "index": 1,
+          "text": "将优秀工程师的分析路径沉淀为规则、模式卡和统一验收口径。",
+          "lineSpacingPercent": 112000,
+          "spaceAfter": 450,
+          "resolvedTextStyle": {
+            "fontSize": 32,
+            "typeface": "Helvetica Neue",
+            "color": "#000000",
+            "alignment": "left",
+            "autoFit": "shrinkText",
+            "insets": {
+              "top": 4.8,
+              "right": 9.6,
+              "bottom": 4.8,
+              "left": 9.6
+            }
+          },
+          "runs": [
+            {
+              "index": 1,
+              "text": "将优秀工程师的分析路径沉淀为规则、模式卡和统一验收口径。",
+              "fontSize": 20,
+              "typeface": "Microsoft YaHei",
+              "color": "#000000"
+            }
+          ],
+          "marginLeft": 0
+        }
+      ]
+    },
+    {
+      "order": 8,
+      "kind": "shape",
+      "scope": "slide",
+      "aid": "sh/72hofyp8",
+      "id": "8",
+      "name": "Content-Placeholder-11-8",
+      "bbox": [
+        485.17,
+        514.5,
+        309.67,
+        86
+      ],
+      "composeSource": {
+        "run": 1,
+        "path": "0.7"
+      },
+      "geometry": "rect",
+      "text": "每条重要结论绑定证据；证据不足就明确补证，不让模型“猜答案”。",
+      "textPreview": "每条重要结论绑定证据；证据不足就明确补证，不让模型“猜答案”。",
+      "resolvedFontSize": 30.32,
+      "resolvedTextStyle": {
+        "fontSize": 32,
+        "typeface": "Helvetica Neue",
+        "color": "#000000",
+        "alignment": "left",
+        "autoFit": "shrinkText",
+        "autoFitScale": 0.95,
+        "insets": {
+          "top": 4.8,
+          "right": 9.6,
+          "bottom": 4.8,
+          "left": 9.6
+        }
+      },
+      "textLayout": {
+        "lineCount": 3,
+        "lines": [
+          {
+            "index": 1,
+            "text": "每条重要结论绑定证据；证据不足"
+          },
+          {
+            "index": 2,
+            "text": "就明确补证，不让模型“猜答案”"
+          },
+          {
+            "index": 3,
+            "text": "。"
+          }
+        ]
+      },
+      "paragraphs": [
+        {
+          "index": 1,
+          "text": "每条重要结论绑定证据；证据不足就明确补证，不让模型“猜答案”。",
+          "lineSpacingPercent": 112000,
+          "spaceAfter": 450,
+          "resolvedTextStyle": {
+            "fontSize": 32,
+            "typeface": "Helvetica Neue",
+            "color": "#000000",
+            "alignment": "left",
+            "autoFit": "shrinkText",
+            "insets": {
+              "top": 4.8,
+              "right": 9.6,
+              "bottom": 4.8,
+              "left": 9.6
+            }
+          },
+          "runs": [
+            {
+              "index": 1,
+              "text": "每条重要结论绑定证据；证据不足就明确补证，不让模型“猜答案”。",
+              "fontSize": 20,
+              "typeface": "Microsoft YaHei",
+              "color": "#000000"
+            }
+          ],
+          "marginLeft": 0
+        }
+      ]
+    },
+    {
+      "order": 9,
+      "kind": "shape",
+      "scope": "slide",
+      "aid": "sh/618nmton",
+      "id": "9",
+      "name": "Content-Placeholder-9-9",
+      "bbox": [
+        73.74,
+        360,
+        308.67,
+        142.71
+      ],
+      "composeSource": {
+        "run": 1,
+        "path": "0.8"
+      },
+      "geometry": "rect",
+      "text": "更快",
+      "textPreview": "更快",
+      "resolvedFontSize": 32,
+      "resolvedTextStyle": {
+        "anchor": 3,
+        "fontSize": 32,
+        "typeface": "Helvetica Neue",
+        "color": "#000000",
+        "alignment": "left",
+        "verticalAlignment": "bottom",
+        "autoFit": "shrinkText",
+        "autoFitScale": 1,
+        "insets": {
+          "top": 0,
+          "right": 0,
+          "bottom": 0,
+          "left": 0
+        }
+      },
+      "textLayout": {
+        "lineCount": 1,
+        "lines": [
+          {
+            "index": 1,
+            "text": "更快"
+          }
+        ]
+      },
+      "paragraphs": [
+        {
+          "index": 1,
+          "text": "更快",
+          "lineSpacingPercent": 112000,
+          "spaceAfter": 450,
+          "resolvedTextStyle": {
+            "anchor": 3,
+            "fontSize": 32,
+            "typeface": "Helvetica Neue",
+            "color": "#000000",
+            "alignment": "left",
+            "verticalAlignment": "bottom",
+            "autoFit": "shrinkText",
+            "insets": {
+              "top": 0,
+              "right": 0,
+              "bottom": 0,
+              "left": 0
+            }
+          },
+          "runs": [
+            {
+              "index": 1,
+              "text": "更快",
+              "fontSize": 44,
+              "typeface": "Microsoft YaHei",
+              "color": "#1769AA",
+              "bold": true
+            }
+          ],
+          "marginLeft": 0
+        }
+      ]
+    },
+    {
+      "order": 10,
+      "kind": "shape",
+      "scope": "slide",
+      "aid": "sh/0vq14n2t",
+      "id": "10",
+      "name": "Content-Placeholder-9-10",
+      "bbox": [
+        484.3,
+        360,
+        308.67,
+        142.71
+      ],
+      "composeSource": {
+        "run": 1,
+        "path": "0.9"
+      },
+      "geometry": "rect",
+      "text": "更稳",
+      "textPreview": "更稳",
+      "resolvedFontSize": 32,
+      "resolvedTextStyle": {
+        "anchor": 3,
+        "fontSize": 32,
+        "typeface": "Helvetica Neue",
+        "color": "#000000",
+        "alignment": "left",
+        "verticalAlignment": "bottom",
+        "autoFit": "shrinkText",
+        "autoFitScale": 1,
+        "insets": {
+          "top": 0,
+          "right": 0,
+          "bottom": 0,
+          "left": 0
+        }
+      },
+      "textLayout": {
+        "lineCount": 1,
+        "lines": [
+          {
+            "index": 1,
+            "text": "更稳"
+          }
+        ]
+      },
+      "paragraphs": [
+        {
+          "index": 1,
+          "text": "更稳",
+          "lineSpacingPercent": 112000,
+          "spaceAfter": 450,
+          "resolvedTextStyle": {
+            "anchor": 3,
+            "fontSize": 32,
+            "typeface": "Helvetica Neue",
+            "color": "#000000",
+            "alignment": "left",
+            "verticalAlignment": "bottom",
+            "autoFit": "shrinkText",
+            "insets": {
+              "top": 0,
+              "right": 0,
+              "bottom": 0,
+              "left": 0
+            }
+          },
+          "runs": [
+            {
+              "index": 1,
+              "text": "更稳",
+              "fontSize": 44,
+              "typeface": "Microsoft YaHei",
+              "color": "#1769AA",
+              "bold": true
+            }
+          ],
+          "marginLeft": 0
+        }
+      ]
+    },
+    {
+      "order": 11,
+      "kind": "shape",
+      "scope": "slide",
+      "aid": "sh/1wz2xsje",
+      "id": "11",
+      "name": "Content-Placeholder-9-11",
+      "bbox": [
+        898.94,
+        360,
+        308.67,
+        142.71
+      ],
+      "composeSource": {
+        "run": 1,
+        "path": "0.10"
+      },
+      "geometry": "rect",
+      "text": "可复用",
+      "textPreview": "可复用",
+      "resolvedFontSize": 32,
+      "resolvedTextStyle": {
+        "anchor": 3,
+        "fontSize": 32,
+        "typeface": "Helvetica Neue",
+        "color": "#000000",
+        "alignment": "left",
+        "verticalAlignment": "bottom",
+        "autoFit": "shrinkText",
+        "autoFitScale": 1,
+        "insets": {
+          "top": 0,
+          "right": 0,
+          "bottom": 0,
+          "left": 0
+        }
+      },
+      "textLayout": {
+        "lineCount": 1,
+        "lines": [
+          {
+            "index": 1,
+            "text": "可复用"
+          }
+        ]
+      },
+      "paragraphs": [
+        {
+          "index": 1,
+          "text": "可复用",
+          "lineSpacingPercent": 112000,
+          "spaceAfter": 450,
+          "resolvedTextStyle": {
+            "anchor": 3,
+            "fontSize": 32,
+            "typeface": "Helvetica Neue",
+            "color": "#000000",
+            "alignment": "left",
+            "verticalAlignment": "bottom",
+            "autoFit": "shrinkText",
+            "insets": {
+              "top": 0,
+              "right": 0,
+              "bottom": 0,
+              "left": 0
+            }
+          },
+          "runs": [
+            {
+              "index": 1,
+              "text": "可复用",
+              "fontSize": 44,
+              "typeface": "Microsoft YaHei",
+              "color": "#1769AA",
+              "bold": true
+            }
+          ],
+          "marginLeft": 0
+        }
+      ]
+    },
+    {
+      "order": 12,
+      "kind": "shape",
+      "scope": "slide",
+      "aid": "sh/et8j2dk3",
+      "id": "12",
+      "name": "Content-Placeholder-15-12",
+      "bbox": [
+        41.33,
+        119.51,
+        1197.33,
+        167.92
+      ],
+      "composeSource": {
+        "run": 1,
+        "path": "0.11"
+      },
+      "geometry": "rect",
+      "text": "当前断点\n现有系统已经能发现问题、沉淀性能事实，但从“发现异常”到“形成可信方案”，仍高度依赖资深工程师串联证据、理解代码并设计验证。PerfSage补齐的是这一段方案生产能力。",
+      "textPreview": "当前断点 | 现有系统已经能发现问题、沉淀性能事实，但从“发现异常”到“形成可信方案”，仍高度依赖资深工程师串联证据、理解代码并设计验证。PerfSage补齐的是这一段方案生产能力。",
+      "resolvedFontSize": 21.33,
+      "resolvedTextStyle": {
+        "fontSize": 21.33,
+        "typeface": "Helvetica Neue",
+        "color": "#000000",
+        "alignment": "left",
+        "autoFit": "none",
+        "insets": {
+          "top": 0,
+          "right": 0,
+          "bottom": 0,
+          "left": 0
+        }
+      },
+      "textLayout": {
+        "lineCount": 3,
+        "lines": [
+          {
+            "index": 1,
+            "text": "当前断点"
+          },
+          {
+            "index": 2,
+            "text": "现有系统已经能发现问题、沉淀性能事实，但从“发现异常”到“形成可信方案”，仍高度依赖资深工程师串联证据、理解"
+          },
+          {
+            "index": 3,
+            "text": "代码并设计验证。PerfSage补齐的是这一段方案生产能力。"
+          }
+        ]
+      },
+      "paragraphs": [
+        {
+          "index": 1,
+          "text": "当前断点",
+          "lineSpacingPercent": 112000,
+          "spaceAfter": 450,
+          "resolvedTextStyle": {
+            "fontSize": 21.33,
+            "typeface": "Helvetica Neue",
+            "color": "#000000",
+            "alignment": "left",
+            "autoFit": "none",
+            "insets": {
+              "top": 0,
+              "right": 0,
+              "bottom": 0,
+              "left": 0
+            }
+          },
+          "runs": [
+            {
+              "index": 1,
+              "text": "当前断点",
+              "fontSize": 22,
+              "typeface": "Microsoft YaHei",
+              "color": "#1769AA",
+              "bold": true
+            }
+          ],
+          "marginLeft": 0
+        },
+        {
+          "index": 2,
+          "text": "现有系统已经能发现问题、沉淀性能事实，但从“发现异常”到“形成可信方案”，仍高度依赖资深工程师串联证据、理解代码并设计验证。PerfSage补齐的是这一段方案生产能力。",
+          "lineSpacingPercent": 112000,
+          "spaceAfter": 450,
+          "resolvedTextStyle": {
+            "fontSize": 21.33,
+            "typeface": "Helvetica Neue",
+            "color": "#000000",
+            "alignment": "left",
+            "autoFit": "none",
+            "insets": {
+              "top": 0,
+              "right": 0,
+              "bottom": 0,
+              "left": 0
+            }
+          },
+          "runs": [
+            {
+              "index": 1,
+              "text": "现有系统已经能发现问题、沉淀性能事实，但从“发现异常”到“形成可信方案”，仍高度依赖资深工程师串联证据、理解代码并设计验证。PerfSage补齐的是这一段方案生产能力。",
+              "fontSize": 22,
+              "typeface": "Microsoft YaHei",
+              "color": "#000000"
+            }
+          ],
+          "marginLeft": 0
+        }
+      ]
+    }
+  ],
+  "composeRuns": [
+    {
+      "index": 1,
+      "frame": {
+        "left": 0,
+        "top": 0,
+        "width": 1280,
+        "height": 720
+      },
+      "baseUnit": 1,
+      "root": {
+        "path": "0",
+        "kind": "layers",
+        "name": "codex-grid-layout-library#slide-19",
+        "requestedSize": {
+          "width": {
+            "mode": "fill",
+            "value": 1
+          },
+          "height": {
+            "mode": "fill",
+            "value": 1
+          }
+        },
+        "intrinsicSize": {
+          "width": 1238.95,
+          "height": 684.57
+        },
+        "frame": {
+          "left": 0,
+          "top": 0,
+          "width": 1280,
+          "height": 720
+        },
+        "children": [
+          {
+            "path": "0.0",
+            "kind": "shape",
+            "name": "Rounded-Rectangle-5-1",
+            "position": {
+              "left": 41.33,
+              "top": 317.33
+            },
+            "requestedSize": {
+              "width": {
+                "mode": "fixed",
+                "value": 374.67
+              },
+              "height": {
+                "mode": "fixed",
+                "value": 312
+              }
+            },
+            "intrinsicSize": {
+              "width": 374.67,
+              "height": 312
+            },
+            "frame": {
+              "left": 41.33,
+              "top": 317.33,
+              "width": 374.67,
+              "height": 312
+            },
+            "snappedFrame": {
+              "left": 41.33,
+              "top": 317.33,
+              "width": 374.67,
+              "height": 312
+            },
+            "children": [],
+            "geometry": "roundRect",
+            "element": {
+              "aid": "sh/its7edov",
+              "id": "1",
+              "kind": "shape"
+            }
+          },
+          {
+            "path": "0.1",
+            "kind": "shape",
+            "name": "Rounded-Rectangle-6-2",
+            "position": {
+              "left": 452.67,
+              "top": 317.33
+            },
+            "requestedSize": {
+              "width": {
+                "mode": "fixed",
+                "value": 374.67
+              },
+              "height": {
+                "mode": "fixed",
+                "value": 312
+              }
+            },
+            "intrinsicSize": {
+              "width": 374.67,
+              "height": 312
+            },
+            "frame": {
+              "left": 452.67,
+              "top": 317.33,
+              "width": 374.67,
+              "height": 312
+            },
+            "snappedFrame": {
+              "left": 452.67,
+              "top": 317.33,
+              "width": 374.67,
+              "height": 312
+            },
+            "children": [],
+            "geometry": "roundRect",
+            "element": {
+              "aid": "sh/5wj6p8n6",
+              "id": "2",
+              "kind": "shape"
+            }
+          },
+          {
+            "path": "0.2",
+            "kind": "shape",
+            "name": "Rounded-Rectangle-7-3",
+            "position": {
+              "left": 864.28,
+              "top": 317.33
+            },
+            "requestedSize": {
+              "width": {
+                "mode": "fixed",
+                "value": 374.67
+              },
+              "height": {
+                "mode": "fixed",
+                "value": 312
+              }
+            },
+            "intrinsicSize": {
+              "width": 374.67,
+              "height": 312
+            },
+            "frame": {
+              "left": 864.28,
+              "top": 317.33,
+              "width": 374.67,
+              "height": 312
+            },
+            "snappedFrame": {
+              "left": 864.28,
+              "top": 317.33,
+              "width": 374.67,
+              "height": 312
+            },
+            "children": [],
+            "geometry": "roundRect",
+            "element": {
+              "aid": "sh/4vapg36l",
+              "id": "3",
+              "kind": "shape"
+            }
+          },
+          {
+            "path": "0.3",
+            "kind": "text",
+            "name": "Slide-Number-Placeholder-1-4",
+            "position": {
+              "left": 1184.18,
+              "top": 659.24
+            },
+            "requestedSize": {
+              "width": {
+                "mode": "fixed",
+                "value": 54.48
+              },
+              "height": {
+                "mode": "fixed",
+                "value": 25.33
+              }
+            },
+            "intrinsicSize": {
+              "width": 54.48,
+              "height": 25.33
+            },
+            "frame": {
+              "left": 1184.18,
+              "top": 659.24,
+              "width": 54.48,
+              "height": 25.33
+            },
+            "snappedFrame": {
+              "left": 1184.18,
+              "top": 659.24,
+              "width": 54.48,
+              "height": 25.33
+            },
+            "children": [],
+            "text": "01",
+            "transform": "none",
+            "element": {
+              "aid": "sh/rylori5c",
+              "id": "4",
+              "kind": "shape"
+            }
+          },
+          {
+            "path": "0.4",
+            "kind": "text",
+            "name": "Title-2-5",
+            "position": {
+              "left": 41.33,
+              "top": 36.12
+            },
+            "requestedSize": {
+              "width": {
+                "mode": "fixed",
+                "value": 1197.33
+              },
+              "height": {
+                "mode": "fixed",
+                "value": 109.97
+              }
+            },
+            "intrinsicSize": {
+              "width": 1197.33,
+              "height": 109.97
+            },
+            "frame": {
+              "left": 41.33,
+              "top": 36.12,
+              "width": 1197.33,
+              "height": 109.97
+            },
+            "snappedFrame": {
+              "left": 41.33,
+              "top": 36.12,
+              "width": 1197.33,
+              "height": 109.97
+            },
+            "children": [],
+            "text": "PerfSage：把性能定位结果转成可落地的优化方案",
+            "transform": "none",
+            "element": {
+              "aid": "sh/qxc7idor",
+              "id": "5",
+              "kind": "shape"
+            }
+          },
+          {
+            "path": "0.5",
+            "kind": "text",
+            "name": "Content-Placeholder-9-6",
+            "position": {
+              "left": 73.74,
+              "top": 514.5
+            },
+            "requestedSize": {
+              "width": {
+                "mode": "fixed",
+                "value": 309.67
+              },
+              "height": {
+                "mode": "fixed",
+                "value": 86
+              }
+            },
+            "intrinsicSize": {
+              "width": 309.67,
+              "height": 86
+            },
+            "frame": {
+              "left": 73.74,
+              "top": 514.5,
+              "width": 309.67,
+              "height": 86
+            },
+            "snappedFrame": {
+              "left": 73.74,
+              "top": 514.5,
+              "width": 309.67,
+              "height": 86
+            },
+            "children": [],
+            "text": "缩短从问题发现到方案初稿的时间，把专家精力留给关键判断。",
+            "transform": "none",
+            "element": {
+              "aid": "sh/d036tsni",
+              "id": "6",
+              "kind": "shape"
+            }
+          },
+          {
+            "path": "0.6",
+            "kind": "text",
+            "name": "Content-Placeholder-10-7",
+            "position": {
+              "left": 896.78,
+              "top": 514.5
+            },
+            "requestedSize": {
+              "width": {
+                "mode": "fixed",
+                "value": 309.67
+              },
+              "height": {
+                "mode": "fixed",
+                "value": 86
+              }
+            },
+            "intrinsicSize": {
+              "width": 309.67,
+              "height": 86
+            },
+            "frame": {
+              "left": 896.78,
+              "top": 514.5,
+              "width": 309.67,
+              "height": 86
+            },
+            "snappedFrame": {
+              "left": 896.78,
+              "top": 514.5,
+              "width": 309.67,
+              "height": 86
+            },
+            "children": [],
+            "text": "将优秀工程师的分析路径沉淀为规则、模式卡和统一验收口径。",
+            "transform": "none",
+            "element": {
+              "aid": "sh/szupkn6x",
+              "id": "7",
+              "kind": "shape"
+            }
+          },
+          {
+            "path": "0.7",
+            "kind": "text",
+            "name": "Content-Placeholder-11-8",
+            "position": {
+              "left": 485.17,
+              "top": 514.5
+            },
+            "requestedSize": {
+              "width": {
+                "mode": "fixed",
+                "value": 309.67
+              },
+              "height": {
+                "mode": "fixed",
+                "value": 86
+              }
+            },
+            "intrinsicSize": {
+              "width": 309.67,
+              "height": 86
+            },
+            "frame": {
+              "left": 485.17,
+              "top": 514.5,
+              "width": 309.67,
+              "height": 86
+            },
+            "snappedFrame": {
+              "left": 485.17,
+              "top": 514.5,
+              "width": 309.67,
+              "height": 86
+            },
+            "children": [],
+            "text": "每条重要结论绑定证据；证据不足就明确补证，不让模型“猜答案”。",
+            "transform": "none",
+            "element": {
+              "aid": "sh/72hofyp8",
+              "id": "8",
+              "kind": "shape"
+            }
+          },
+          {
+            "path": "0.8",
+            "kind": "text",
+            "name": "Content-Placeholder-9-9",
+            "position": {
+              "left": 73.74,
+              "top": 360
+            },
+            "requestedSize": {
+              "width": {
+                "mode": "fixed",
+                "value": 308.67
+              },
+              "height": {
+                "mode": "fixed",
+                "value": 142.71
+              }
+            },
+            "intrinsicSize": {
+              "width": 308.67,
+              "height": 142.71
+            },
+            "frame": {
+              "left": 73.74,
+              "top": 360,
+              "width": 308.67,
+              "height": 142.71
+            },
+            "snappedFrame": {
+              "left": 73.74,
+              "top": 360,
+              "width": 308.67,
+              "height": 142.71
+            },
+            "children": [],
+            "text": "更快",
+            "transform": "none",
+            "element": {
+              "aid": "sh/618nmton",
+              "id": "9",
+              "kind": "shape"
+            }
+          },
+          {
+            "path": "0.9",
+            "kind": "text",
+            "name": "Content-Placeholder-9-10",
+            "position": {
+              "left": 484.3,
+              "top": 360
+            },
+            "requestedSize": {
+              "width": {
+                "mode": "fixed",
+                "value": 308.67
+              },
+              "height": {
+                "mode": "fixed",
+                "value": 142.71
+              }
+            },
+            "intrinsicSize": {
+              "width": 308.67,
+              "height": 142.71
+            },
+            "frame": {
+              "left": 484.3,
+              "top": 360,
+              "width": 308.67,
+              "height": 142.71
+            },
+            "snappedFrame": {
+              "left": 484.3,
+              "top": 360,
+              "width": 308.67,
+              "height": 142.71
+            },
+            "children": [],
+            "text": "更稳",
+            "transform": "none",
+            "element": {
+              "aid": "sh/0vq14n2t",
+              "id": "10",
+              "kind": "shape"
+            }
+          },
+          {
+            "path": "0.10",
+            "kind": "text",
+            "name": "Content-Placeholder-9-11",
+            "position": {
+              "left": 898.94,
+              "top": 360
+            },
+            "requestedSize": {
+              "width": {
+                "mode": "fixed",
+                "value": 308.67
+              },
+              "height": {
+                "mode": "fixed",
+                "value": 142.71
+              }
+            },
+            "intrinsicSize": {
+              "width": 308.67,
+              "height": 142.71
+            },
+            "frame": {
+              "left": 898.94,
+              "top": 360,
+              "width": 308.67,
+              "height": 142.71
+            },
+            "snappedFrame": {
+              "left": 898.94,
+              "top": 360,
+              "width": 308.67,
+              "height": 142.71
+            },
+            "children": [],
+            "text": "可复用",
+            "transform": "none",
+            "element": {
+              "aid": "sh/1wz2xsje",
+              "id": "11",
+              "kind": "shape"
+            }
+          },
+          {
+            "path": "0.11",
+            "kind": "text",
+            "name": "Content-Placeholder-15-12",
+            "position": {
+              "left": 41.33,
+              "top": 119.51
+            },
+            "requestedSize": {
+              "width": {
+                "mode": "fixed",
+                "value": 1197.33
+              },
+              "height": {
+                "mode": "fixed",
+                "value": 167.92
+              }
+            },
+            "intrinsicSize": {
+              "width": 1197.33,
+              "height": 167.92
+            },
+            "frame": {
+              "left": 41.33,
+              "top": 119.51,
+              "width": 1197.33,
+              "height": 167.92
+            },
+            "snappedFrame": {
+              "left": 41.33,
+              "top": 119.51,
+              "width": 1197.33,
+              "height": 167.92
+            },
+            "children": [],
+            "text": "当前断点\n现有系统已经能发现问题、沉淀性能事实，但从“发现异常”到“形成可信方案”，仍高度依赖资深工程师串联证据、理解代码并设计验证。PerfSage补齐的是这一段方案生产能力。",
+            "transform": "none",
+            "element": {
+              "aid": "sh/et8j2dk3",
+              "id": "12",
+              "kind": "shape"
+            }
+          }
+        ],
+        "padding": {
+          "top": 0,
+          "right": 0,
+          "bottom": 0,
+          "left": 0
+        },
+        "alignItems": "stretch",
+        "justifyItems": "stretch",
+        "contentFrame": {
+          "left": 0,
+          "top": 0,
+          "width": 1280,
+          "height": 720
+        },
+        "items": [
+          {
+            "path": "0.0",
+            "frame": {
+              "left": 41.33,
+              "top": 317.33,
+              "width": 374.67,
+              "height": 312
+            }
+          },
+          {
+            "path": "0.1",
+            "frame": {
+              "left": 452.67,
+              "top": 317.33,
+              "width": 374.67,
+              "height": 312
+            }
+          },
+          {
+            "path": "0.2",
+            "frame": {
+              "left": 864.28,
+              "top": 317.33,
+              "width": 374.67,
+              "height": 312
+            }
+          },
+          {
+            "path": "0.3",
+            "frame": {
+              "left": 1184.18,
+              "top": 659.24,
+              "width": 54.48,
+              "height": 25.33
+            }
+          },
+          {
+            "path": "0.4",
+            "frame": {
+              "left": 41.33,
+              "top": 36.12,
+              "width": 1197.33,
+              "height": 109.97
+            }
+          },
+          {
+            "path": "0.5",
+            "frame": {
+              "left": 73.74,
+              "top": 514.5,
+              "width": 309.67,
+              "height": 86
+            }
+          },
+          {
+            "path": "0.6",
+            "frame": {
+              "left": 896.78,
+              "top": 514.5,
+              "width": 309.67,
+              "height": 86
+            }
+          },
+          {
+            "path": "0.7",
+            "frame": {
+              "left": 485.17,
+              "top": 514.5,
+              "width": 309.67,
+              "height": 86
+            }
+          },
+          {
+            "path": "0.8",
+            "frame": {
+              "left": 73.74,
+              "top": 360,
+              "width": 308.67,
+              "height": 142.71
+            }
+          },
+          {
+            "path": "0.9",
+            "frame": {
+              "left": 484.3,
+              "top": 360,
+              "width": 308.67,
+              "height": 142.71
+            }
+          },
+          {
+            "path": "0.10",
+            "frame": {
+              "left": 898.94,
+              "top": 360,
+              "width": 308.67,
+              "height": 142.71
+            }
+          },
+          {
+            "path": "0.11",
+            "frame": {
+              "left": 41.33,
+              "top": 119.51,
+              "width": 1197.33,
+              "height": 167.92
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

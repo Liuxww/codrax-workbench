@@ -11,6 +11,7 @@ dependencies = []
 
 [project.optional-dependencies]
 api = ["fastapi>=0.100", "uvicorn>=0.22"]
+report = ["Jinja2>=2.11"]
 dev = ["pytest>=7"]
 
 [project.scripts]

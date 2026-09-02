@@ -1,0 +1,112 @@
+<section id="page-overview" class="report-page active">
+  <div class="page-heading">
+    <div>
+      <h1>总览</h1>
+      <p>快速识别目标版本问题集中位置、主要根因及整体应用分布。</p>
+    </div>
+  </div>
+
+  <section class="metric-grid">
+    <article class="metric-card">
+      <div class="metric-label">目标版本丢帧</div>
+      <div class="metric-value">{{ report_data.overview.version_comparison.target_frame_count }}</div>
+      <div class="metric-footnote">{{ report_data.overview.version_comparison.target_version_name | default("目标版本") }}</div>
+    </article>
+    <article class="metric-card">
+      <div class="metric-label">基线版本丢帧</div>
+      <div class="metric-value">{{ report_data.overview.version_comparison.baseline_frame_count }}</div>
+      <div class="metric-footnote">{{ report_data.overview.version_comparison.baseline_version_name | default("基线版本") }}</div>
+    </article>
+    <article class="metric-card metric-card-emphasis">
+      <div class="metric-label">丢帧变化</div>
+      <div class="metric-value">{{ "%+d"|format(report_data.overview.version_comparison.frame_count_delta) }}</div>
+      <div class="metric-footnote">{{ "%+.1f%%"|format(report_data.overview.version_comparison.frame_count_delta_ratio) }}</div>
+    </article>
+  </section>
+
+  <section class="panel core-issue-panel">
+    <div class="panel-header">
+      <div>
+        <div class="panel-kicker">核心问题</div>
+        <h2>本批次主要问题</h2>
+      </div>
+      <div class="core-issue-count">共 <span id="coreIssueCount">0</span> 项</div>
+    </div>
+
+    <div id="coreIssueList" class="core-issue-list"></div>
+    <div id="coreIssuePager" class="core-issue-pager" aria-label="核心问题分页"></div>
+  </section>
+
+  <section class="panel solution-panel">
+    <div class="panel-header">
+      <div>
+        <div class="panel-kicker">PerfSage方案</div>
+        <h2>版本级优化建议</h2>
+        <p>仅展示跨应用或系统级方案；收益为保守区间，需经代码确认与真机实验。</p>
+      </div>
+      <div class="core-issue-count">共 <span id="solutionCount">0</span> 项</div>
+    </div>
+    <div id="solutionList" class="solution-list"></div>
+  </section>
+
+  <section class="distribution-grid">
+    <article class="panel chart-panel">
+      <div class="panel-header">
+        <div><h2>根因分布</h2><p>目标版本问题根因占比</p></div>
+      </div>
+      <div id="rootCauseChart" class="comparison-chart"></div>
+    </article>
+    <article class="panel chart-panel">
+      <div class="panel-header">
+        <div><h2>应用分布</h2><p>目标版本 vs 基线版本</p></div>
+      </div>
+      <div id="applicationChart" class="comparison-chart"></div>
+    </article>
+  </section>
+
+  <section class="panel pivot-panel">
+    <div class="panel-header">
+      <div>
+        <h2>问题分布透视表</h2>
+        <p>从应用、测试用例、原子操作和根因组合定位问题。</p>
+      </div>
+      <div class="table-summary"><span id="pivotRowCount">0</span> 条组合</div>
+    </div>
+
+    <div class="filters overview-filters">
+      <label><span>应用</span><select id="ovFilterApplication"></select></label>
+      <label><span>测试用例</span><select id="ovFilterTestCase"></select></label>
+      <label><span>原子操作</span><select id="ovFilterAtomicOperation"></select></label>
+      <label><span>根因</span><select id="ovFilterRootCause"></select></label>
+      <label class="wide"><span>搜索</span><input id="ovSearch" type="search" placeholder="搜索任意字段"></label>
+    </div>
+
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>应用</th><th>测试用例</th><th>原子操作</th><th>根因</th>
+            <th class="numeric sortable" data-sort="affected_frames">影响帧数</th>
+            <th class="numeric sortable" data-sort="total_frame_ratio">占目标总帧</th>
+          </tr>
+        </thead>
+        <tbody id="pivotTableBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel issue-list-section">
+    <div class="panel-header">
+      <div>
+        <div class="panel-kicker">问题传递</div>
+        <h2>问题清单</h2>
+        <p>按应用 / 测试用例 / 原子操作 / 根因聚合，可直接复制给对应领域。</p>
+      </div>
+      <div class="issue-toolbar">
+        <input id="issueSearch" type="search" placeholder="搜索应用 / 场景 / 根因 / 领域">
+        <select id="issueDomainFilter"><option value="">全部领域</option></select>
+      </div>
+    </div>
+    <div id="issueList" class="issue-list"></div>
+  </section>
+</section>

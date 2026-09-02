@@ -6,6 +6,7 @@ from .config import Settings
 from .model import MockModelClient, OpenAICompatibleClient
 from .schemas import IssueCard
 from .workflow import OptimizationWorkflow
+from .solution_mining import SolutionMiningWorkflow
 
 try:
     from fastapi import FastAPI, HTTPException
@@ -24,10 +25,24 @@ def health():
 @app.post("/v1/analyze")
 def analyze(payload: dict, mock: bool = False):
     try:
-        settings = Settings.from_env()
+        settings = Settings.load()
         model = MockModelClient() if mock else OpenAICompatibleClient(settings)
         result = OptimizationWorkflow(model=model, settings=settings).run(IssueCard.from_dict(payload))
         return result.to_dict()
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
+
+@app.post("/v1/analyze-frames")
+def analyze_frames(payload: dict, mock: bool = False):
+    try:
+        settings = Settings.load()
+        model = MockModelClient() if mock else OpenAICompatibleClient(settings)
+        return SolutionMiningWorkflow(model=model, settings=settings).run(
+            payload.get("frames", []),
+            jank_threshold_ms=float(payload.get("jank_threshold_ms", 16.67)),
+            report_context=payload.get("report_context", {}),
+            code_roots=payload.get("code_roots", []),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
