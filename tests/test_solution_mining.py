@@ -1,3 +1,4 @@
+import json
 import unittest
 import shutil
 import tempfile
@@ -54,6 +55,73 @@ class SolutionMiningTest(unittest.TestCase):
         )
         self.assertEqual("NEED_MORE_EVIDENCE", result["status"])
         self.assertEqual([], result["solutions"])
+
+    def test_unknown_internal_category_uses_conservative_fallback(self):
+        value = frame("1", "app-a")
+        value["codrax_category_1"] = "internal_custom_stall"
+        result = SolutionMiningWorkflow(MockModelClient(), Settings()).run(
+            [value], jank_threshold_ms=16.67
+        )
+        self.assertEqual("READY_FOR_REVIEW", result["status"])
+        self.assertEqual(
+            "generic_fallback",
+            result["metadata"]["category_resolution"][0]["resolution"],
+        )
+        self.assertEqual(
+            {"low": 0.1, "high": 0.3},
+            {
+                "low": result["solutions"][0]["recovery_ratio"]["low"],
+                "high": result["solutions"][0]["recovery_ratio"]["high"],
+            },
+        )
+        self.assertTrue(any("internal_custom_stall" in item for item in result["warnings"]))
+
+    def test_internal_category_alias_uses_matching_pattern(self):
+        value = frame("1", "app-a")
+        value["codrax_category_1"] = "内部IO等待"
+        settings = Settings(category_aliases={"内部IO等待": "io_blocking"})
+        result = SolutionMiningWorkflow(MockModelClient(), settings).run(
+            [value], jank_threshold_ms=16.67
+        )
+        self.assertEqual("READY_FOR_REVIEW", result["status"])
+        resolution = result["metadata"]["category_resolution"][0]
+        self.assertEqual("io_blocking", resolution["canonical_category"])
+        self.assertEqual("alias", resolution["resolution"])
+        self.assertEqual(0.25, result["solutions"][0]["recovery_ratio"]["low"])
+
+    def test_binder_without_minimum_context_is_deferred_not_rejected(self):
+        value = frame("1", "app-a")
+        value["codrax_category_1"] = "synchronous_binder"
+        result = SolutionMiningWorkflow(MockModelClient(), Settings()).run(
+            [value], jank_threshold_ms=16.67
+        )
+        self.assertEqual("NEED_MORE_EVIDENCE", result["status"])
+        self.assertEqual([], result["solutions"])
+        self.assertEqual(1, len(result["deferred_aggregate_ids"]))
+
+    def test_io_context_and_file_semantics_reach_bounded_model_payload(self):
+        class RecordingMock(MockModelClient):
+            def generate_json(self, messages):
+                self.payload = json.loads(messages[-1]["content"])
+                return super().generate_json(messages)
+
+        value = frame("1", "app-a")
+        value["io_files_json_1"] = '[{"path":"/data/system/users/0/settings_system.xml","count":9},{"path":"/data/x.log","count":2}]'
+        model = RecordingMock()
+        result = SolutionMiningWorkflow(model, Settings()).run(
+            [value], jank_threshold_ms=16.67
+        )
+        self.assertEqual("READY_FOR_REVIEW", result["status"])
+        context = model.payload["candidate_causes"][0]["context_summary"]
+        self.assertEqual(
+            "/data/system/users/0/settings_system.xml",
+            context["io_top_file"]["path"],
+        )
+        self.assertEqual(
+            "system_settings_persistent_state",
+            context["io_top_file"]["semantic_resolution"]["semantic_type"],
+        )
+        self.assertNotIn("io_files", context)
 
     def test_external_endpoint_rejects_unmarked_data_before_model_call(self):
         class ExternalStubModel(ModelClient):

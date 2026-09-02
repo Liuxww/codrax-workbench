@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import re
 import hashlib
+import json
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
@@ -31,10 +32,12 @@ class EffectiveCause:
     rank: int
     name: str
     category: str
+    source_category: str
     evidence: str
     impact_ms: Optional[float]
     source: str
     actionable: bool
+    context: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,7 @@ class CauseAggregate:
     aggregate_id: str
     cause_name: str
     category: str
+    source_categories: List[str]
     sources: List[str]
     scope_level: str
     scope_key: str
@@ -71,6 +75,7 @@ class CauseAggregate:
     max_frame_impact_ms: Optional[float]
     sample_frame_keys: List[str]
     sample_evidence: List[str]
+    context_summary: Dict[str, Any]
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -183,16 +188,23 @@ class FrameDataAdapter:
         impact = _optional_float(row.get("codrax_impact_ms_%d" % rank))
         if impact is None:
             impact = parse_impact_ms(evidence)
-        category = _text(row.get("codrax_category_%d" % rank)) or "unmapped"
+        source_category = _text(row.get("codrax_category_%d" % rank)) or "unmapped"
+        category = (
+            _text(row.get("perfsage_category_%d" % rank))
+            or source_category
+            or "unmapped"
+        )
         source = source or "unknown"
         return EffectiveCause(
             rank=rank,
             name=name,
             category=category,
+            source_category=source_category,
             evidence=evidence,
             impact_ms=impact,
             source=source,
             actionable=source != "oss_fallback",
+            context=_cause_context(row, rank),
         )
 
 
@@ -228,6 +240,9 @@ def aggregate_causes(frames: Sequence[FrameRecord]) -> List[CauseAggregate]:
                 aggregate_id=_aggregate_id(name, category),
                 cause_name=name,
                 category=category,
+                source_categories=sorted(
+                    {cause.source_category for cause in member_causes}
+                ),
                 sources=sorted({cause.source for cause in member_causes}),
                 scope_level=scope_level,
                 scope_key=scope_key,
@@ -246,6 +261,7 @@ def aggregate_causes(frames: Sequence[FrameRecord]) -> List[CauseAggregate]:
                 max_frame_impact_ms=max(impacts) if impacts else None,
                 sample_frame_keys=[item.frame_key for item in member_frames[:3]],
                 sample_evidence=evidence,
+                context_summary=_aggregate_context(member_frames, member_causes),
             )
         )
     return sorted(
@@ -342,3 +358,209 @@ def _required_float(value: Any, field_name: str, row_index: int) -> float:
     if number is None or number < 0:
         raise FrameDataError("row %d requires non-negative numeric %s" % (row_index, field_name))
     return number
+
+
+def _cause_context(row: Mapping[str, Any], rank: int) -> Dict[str, Any]:
+    raw = _json_mapping(row.get("cause_context_json_%d" % rank))
+    context = dict(raw)
+    direct_fields = {
+        "thread_name": "cause_thread_name_%d" % rank,
+        "thread_role": "cause_thread_role_%d" % rank,
+        "process_name": "cause_process_name_%d" % rank,
+        "resource_name": "cause_resource_name_%d" % rank,
+        "phase_name": "cause_phase_name_%d" % rank,
+        "main_blocked_function": "main_blocked_function_%d" % rank,
+        "gc_name": "gc_name_%d" % rank,
+        "target_supply": "target_supply_%d" % rank,
+        "baseline_supply": "baseline_supply_%d" % rank,
+        "caller": "binder_caller_%d" % rank,
+        "server": "binder_server_%d" % rank,
+        "transaction": "binder_transaction_%d" % rank,
+        "wait_ms": "binder_wait_ms_%d" % rank,
+        "source_category_id": "codrax_category_id_%d" % rank,
+    }
+    for target, source in direct_fields.items():
+        value = row.get(source)
+        if target not in context and _text(value):
+            context[target] = value
+    list_fields = {
+        "io_files": "io_files_json_%d" % rank,
+        "blocking_threads": "blocking_threads_json_%d" % rank,
+        "high_load_threads": "high_load_threads_json_%d" % rank,
+        "wakeup_chain": "wakeup_chain_json_%d" % rank,
+    }
+    for target, source in list_fields.items():
+        if target not in context:
+            value = _json_list(row.get(source))
+            if value:
+                context[target] = value
+    context.setdefault("main_blocked_function", _text(row.get("function_name")))
+    context.setdefault("scenario", _scenario(row))
+    if _text(row.get("device_model")):
+        context.setdefault("device_model", _text(row.get("device_model")))
+    if _text(row.get("gpu_model")):
+        context.setdefault("gpu_model", _text(row.get("gpu_model")))
+    return {key: value for key, value in context.items() if value not in (None, "", [], {})}
+
+
+def _aggregate_context(
+    frames: Sequence[FrameRecord], causes: Sequence[EffectiveCause]
+) -> Dict[str, Any]:
+    contexts = [cause.context for cause in causes]
+    summary: Dict[str, Any] = {
+        "scenarios": _unique_context_values(contexts, "scenario", 5),
+        "main_blocked_functions": _unique_context_values(
+            contexts, "main_blocked_function", 5
+        ),
+        "thread_names": _unique_context_values(contexts, "thread_name", 5),
+        "thread_roles": _unique_context_values(contexts, "thread_role", 5),
+        "process_names": _unique_context_values(contexts, "process_name", 5),
+        "resource_names": _unique_context_values(contexts, "resource_name", 5),
+        "phase_names": _unique_context_values(contexts, "phase_name", 5),
+        "gc_names": _unique_context_values(contexts, "gc_name", 5),
+        "source_category_ids": _unique_context_values(
+            contexts, "source_category_id", 5
+        ),
+        "device_models": _unique_context_values(contexts, "device_model", 5),
+        "gpu_models": _unique_context_values(contexts, "gpu_model", 5),
+    }
+    io_files = _merge_counted_items(contexts, "io_files", "path", "count")
+    if io_files:
+        summary["io_top_file"] = io_files[0]
+        summary["io_other_file_count"] = max(0, len(io_files) - 1)
+        summary["io_other_occurrences"] = sum(
+            _count(item.get("count")) for item in io_files[1:]
+        )
+    blockers = _merge_counted_items(
+        contexts, "blocking_threads", "thread_name", "blocked_main_ms"
+    )
+    if blockers:
+        summary["top_blocking_thread"] = blockers[0]
+        summary["other_blocking_thread_count"] = max(0, len(blockers) - 1)
+    competitors = _merge_counted_items(
+        contexts, "high_load_threads", "thread_name", "cpu_load_ms"
+    )
+    if competitors:
+        summary["top_cpu_competitors"] = competitors[:5]
+    wakeup_chains = [
+        value
+        for context in contexts
+        for value in [context.get("wakeup_chain")]
+        if isinstance(value, list) and value
+    ]
+    if wakeup_chains:
+        summary["wakeup_chains"] = wakeup_chains[:3]
+    supplies = []
+    for context in contexts:
+        target = _optional_float(context.get("target_supply"))
+        baseline = _optional_float(context.get("baseline_supply"))
+        if target is not None or baseline is not None:
+            supplies.append({"target": target, "baseline": baseline})
+    if supplies:
+        summary["supply_samples"] = supplies[:5]
+    binder_calls = []
+    for context in contexts:
+        item = {
+            key: context.get(key)
+            for key in ("caller", "server", "transaction", "wait_ms")
+            if context.get(key) not in (None, "")
+        }
+        if item:
+            binder_calls.append(item)
+    if binder_calls:
+        summary["binder_calls"] = binder_calls[:5]
+    return {key: value for key, value in summary.items() if value not in (None, "", [], {})}
+
+
+def _merge_counted_items(
+    contexts: Sequence[Mapping[str, Any]],
+    field_name: str,
+    identity_field: str,
+    count_field: str,
+) -> List[Dict[str, Any]]:
+    merged: Dict[str, Dict[str, Any]] = {}
+    order: List[str] = []
+    for context in contexts:
+        values = context.get(field_name)
+        if not isinstance(values, list):
+            continue
+        for raw in values:
+            if not isinstance(raw, Mapping):
+                continue
+            identity = _text(raw.get(identity_field))
+            if not identity:
+                continue
+            if identity not in merged:
+                merged[identity] = dict(raw)
+                merged[identity][identity_field] = identity
+                merged[identity][count_field] = 0.0
+                order.append(identity)
+            merged[identity][count_field] = _count(
+                merged[identity].get(count_field)
+            ) + _count(raw.get(count_field))
+            for key, value in raw.items():
+                if key not in merged[identity] and value not in (None, "", [], {}):
+                    merged[identity][key] = value
+    position = {identity: index for index, identity in enumerate(order)}
+    return sorted(
+        merged.values(),
+        key=lambda item: (-_count(item.get(count_field)), position[item[identity_field]]),
+    )
+
+
+def _unique_context_values(
+    contexts: Sequence[Mapping[str, Any]], field_name: str, limit: int
+) -> List[Any]:
+    result: List[Any] = []
+    markers = set()
+    for context in contexts:
+        value = context.get(field_name)
+        if value in (None, "", [], {}):
+            continue
+        marker = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+        if marker in markers:
+            continue
+        markers.add(marker)
+        result.append(value)
+        if len(result) >= limit:
+            break
+    return result
+
+
+def _json_mapping(value: Any) -> Dict[str, Any]:
+    parsed = _json_value(value)
+    return dict(parsed) if isinstance(parsed, Mapping) else {}
+
+
+def _json_list(value: Any) -> List[Any]:
+    parsed = _json_value(value)
+    return list(parsed) if isinstance(parsed, list) else []
+
+
+def _json_value(value: Any) -> Any:
+    if isinstance(value, (Mapping, list)):
+        return value
+    text = _text(value)
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+
+
+def _scenario(row: Mapping[str, Any]) -> Dict[str, str]:
+    return {
+        key: value
+        for key, value in {
+            "app_name": _text(row.get("app_name")),
+            "test_scene_name": _text(row.get("test_scene_name")),
+            "atom_scene_operation": _text(row.get("atom_scene_operation")),
+        }.items()
+        if value
+    }
+
+
+def _count(value: Any) -> float:
+    number = _optional_float(value)
+    return max(0.0, number or 0.0)

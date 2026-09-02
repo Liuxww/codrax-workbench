@@ -74,7 +74,10 @@ class LocalCodeWorkspace:
         for candidate in candidates[:max_candidates]:
             anchors = extract_code_anchors(
                 [candidate.cause_name] + list(candidate.sample_evidence)
-            )[: self.max_anchors_per_cause]
+            )
+            for anchor in _context_anchors(candidate.context_summary):
+                _append_unique(anchors, anchor)
+            anchors = anchors[: self.max_anchors_per_cause]
             hits = self.search(anchors)
             total_hits += len(hits)
             contexts[candidate.aggregate_id] = {
@@ -198,6 +201,8 @@ def _search_token(anchor: str) -> str:
     normalized = anchor.replace("\\", "/")
     if "/" in normalized and "." in normalized.rsplit("/", 1)[-1]:
         return normalized.rsplit("/", 1)[-1]
+    if re.search(r"\.(?:xml|json|db|sqlite|log|dat|bin|pb|prop|conf|cfg|txt)$", normalized, re.I):
+        return normalized
     if "::" in normalized:
         return normalized.rsplit("::", 1)[-1]
     if "." in normalized:
@@ -209,3 +214,31 @@ def _append_unique(values: List[str], value: str) -> None:
     value = value.strip()
     if value and value not in values:
         values.append(value)
+
+
+def _context_anchors(context: Dict[str, Any]) -> List[str]:
+    values: List[str] = []
+    for field in ("main_blocked_functions", "thread_names", "resource_names"):
+        for item in context.get(field, []) or []:
+            _append_unique(values, str(item))
+    io_top = context.get("io_top_file") or {}
+    if isinstance(io_top, dict) and io_top.get("path"):
+        _append_unique(values, str(io_top["path"]).replace("\\", "/").rsplit("/", 1)[-1])
+    blocker = context.get("top_blocking_thread") or {}
+    if isinstance(blocker, dict):
+        for field in (
+            "waiting_function",
+            "owner_function",
+            "function_name",
+            "executing_function",
+            "lock_name",
+        ):
+            if blocker.get(field):
+                _append_unique(values, str(blocker[field]))
+    for item in context.get("top_cpu_competitors", []) or []:
+        if not isinstance(item, dict):
+            continue
+        for field in ("function_name", "executing_function"):
+            if item.get(field):
+                _append_unique(values, str(item[field]))
+    return values

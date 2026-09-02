@@ -22,6 +22,7 @@ _CATEGORY_LABELS = {
     "shader_compilation": "Shader编译耗时",
     "sleep_blocking": "线程等待阻塞",
     "compute_supply_shortage": "计算供给不足",
+    "gpu_long_task": "GPU耗时",
 }
 
 _FORBIDDEN_KEYS = {
@@ -34,6 +35,16 @@ _FORBIDDEN_KEYS = {
     "source_code",
     "code_context",
 }
+
+_FORBIDDEN_PREFIXES = (
+    "cause_context_json_",
+    "io_files_json_",
+    "blocking_threads_json_",
+    "high_load_threads_json_",
+    "wakeup_chain_json_",
+    "main_blocked_function_",
+    "cause_resource_name_",
+)
 
 
 def sanitize_frame_records_for_external_validation(
@@ -93,6 +104,9 @@ def sanitize_frame_records_for_external_validation(
 
 def assert_external_frame_is_safe(row: Mapping[str, Any]) -> None:
     present = sorted(_FORBIDDEN_KEYS.intersection(row))
+    present.extend(
+        key for key in row if any(key.startswith(prefix) for prefix in _FORBIDDEN_PREFIXES)
+    )
     if present:
         raise ExternalDataSafetyError(
             "external validation row contains forbidden fields: " + ", ".join(present)

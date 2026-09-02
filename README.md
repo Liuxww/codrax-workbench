@@ -148,6 +148,9 @@ PerfSage 内置了 13 条来自 Android Developers 与 Perfetto 官方资料的�
 
 需要交给内部 Agent 单独适配案例库时，使用 `docs/internal-agent-case-library-adaptation-prompt.md`；该提示词可以直接复制执行，不依赖此前对话。
 
+数据库根因到PerfSage机制分类的12类全集、线程/文件/阶段上下文和已确认的建议倾向见`docs/recommendation-taxonomy-v1.md`。
+需要内部Agent实施这部分映射和字段接入时，直接使用`docs/internal-agent-recommendation-taxonomy-prompt.md`。
+
 内部工程适配时，直接使用 `docs/internal-agent-integration-prompt.md` 的完整提示词。它覆盖Codrax必达JSON、后校验字段、根因来源、PerfSage调用、ReportData挂接、失败隔离和验收测试。
 
 ## 丢帧报告前端

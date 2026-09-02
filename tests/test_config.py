@@ -19,7 +19,10 @@ class ConfigTest(unittest.TestCase):
                             "api_key": "secret",
                             "external": True,
                         },
-                        "workflow": {"max_model_retries": 2},
+                        "workflow": {
+                            "max_model_retries": 2,
+                            "category_aliases": {"主线程IO阻塞": "io_blocking"},
+                        },
                         "external_validation": {"redaction_salt": "private-salt"},
                     }
                 ),
@@ -29,6 +32,9 @@ class ConfigTest(unittest.TestCase):
             self.assertEqual("test-model", settings.model_name)
             self.assertEqual(2, settings.max_model_retries)
             self.assertTrue(settings.external_model)
+            self.assertEqual(
+                "io_blocking", settings.category_aliases["主线程IO阻塞"]
+            )
             self.assertEqual("private-salt", load_redaction_salt(path))
 
 

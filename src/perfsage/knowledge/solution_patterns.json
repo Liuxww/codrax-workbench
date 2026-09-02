@@ -1,65 +1,141 @@
 [
   {
-    "id": "io-critical-path",
+    "id": "io-file-critical-path",
     "categories": ["io_blocking"],
-    "candidate_actions": ["将关键路径同步I/O移至异步准备阶段", "合并同源小I/O并批量提交", "对稳定输入引入有界版本化缓存"],
-    "required_checks": ["数据新鲜度与失效条件", "进程重启和多用户隔离", "峰值内存与写放大"],
+    "selection_policy": "跨帧聚合文件出现次数，只深入分析Top 1；次数相同时保持输入顺序。Top 1表示最频繁，不代表耗时最高。",
+    "main_recommendation": "先用完整文件路径检索内部源码确定读写语义；未命中时使用AOSP文件知识，仍未覆盖时由内网LLM推理文件语义。针对Top 1文件输出一个最可能有效的处理方向。",
+    "candidate_actions": ["重复读取时缓存解析结果或在场景前预取", "频繁小写时使用有界内存缓冲并批量异步落盘", "日志、统计、临时文件只作为候选剔除并要求业务确认"],
+    "conditional_alternatives_limit": 2,
+    "required_checks": ["文件用途与读写语义", "数据新鲜度和失效条件", "掉电、进程重启和多用户一致性", "内存峰值、写放大和队列背压"],
+    "prohibited_claims": ["没有调用点时断言具体读写操作", "仅凭文件名直接删除文件", "把出现次数等同于耗时"],
     "recovery_ratio": {"low": 0.25, "high": 0.65}
   },
   {
-    "id": "lock-critical-section",
-    "categories": ["lock_contention", "priority_inversion"],
-    "candidate_actions": ["把耗时计算和跨进程调用移出临界区", "按资源域拆分全局锁", "用不可变快照缩短读侧持锁"],
-    "required_checks": ["锁顺序", "内存可见性", "异常路径释放", "高并发一致性"],
+    "id": "lock-owner-first",
+    "categories": ["lock_contention"],
+    "selection_policy": "优先分析累计阻塞时长最大的锁关系，并先识别kernel_memory_lock、kernel_filesystem_lock、java_monitor、native_mutex、binder_or_futex_wait或unknown_lock。",
+    "main_recommendation": "优先修改持锁方正在执行的真实函数，将I/O、Binder或耗时计算移出临界区。",
+    "candidate_actions": ["缩小临界区并保持锁顺序", "按资源域拆锁或使用不可变快照缩短读侧持锁", "内核锁按缺页、映射、回收或文件系统路径治理，不套用业务锁拆分"],
+    "conditional_alternatives_limit": 2,
+    "required_checks": ["等待方和持锁方函数", "锁域与资源", "锁顺序、内存可见性和异常释放", "高并发一致性"],
+    "prohibited_claims": ["未识别锁域时直接建议拆锁", "优先修改等待方", "把内核锁当作Java锁"],
     "recovery_ratio": {"low": 0.2, "high": 0.55}
   },
   {
-    "id": "binder-critical-path",
+    "id": "binder-evidence-deferred",
     "categories": ["synchronous_binder"],
-    "candidate_actions": ["合并同帧重复Binder请求", "用版本化状态快照替代关键路径查询", "将非强一致请求改为异步推送或预取"],
-    "required_checks": ["服务死亡恢复", "多用户切换", "异常返回语义", "服务端容量"],
-    "recovery_ratio": {"low": 0.2, "high": 0.6}
+    "generation_policy": "defer_until_context",
+    "required_context": ["caller", "server", "transaction", "wait_ms"],
+    "main_recommendation": "首版证据不足时不生成具体Binder改动，只保留影响统计并说明后续需要调用方、服务端、事务和等待信息。",
+    "candidate_actions": ["在调用方和服务端真实函数中定位同步事务关键路径", "移出事务中的非必要I/O、锁内计算或大对象序列化", "只有语义允许时才评估异步事务、推送或版本化快照"],
+    "required_checks": ["调用方和服务端", "同步或异步事务", "事务语义和等待时长"],
+    "prohibited_claims": ["无事务证据时建议改oneway", "无一致性证据时缓存Binder结果", "盲目调整Binder线程池"],
+    "recovery_ratio": {"low": 0.1, "high": 0.3}
   },
   {
-    "id": "cpu-scheduling",
-    "categories": ["cpu_scheduling_delay", "compute_supply_shortage"],
-    "candidate_actions": ["隔离关键线程与后台批处理任务", "拆分或延后同阶段非关键计算", "通过真机阶梯实验搜索优先级或并发参数"],
-    "required_checks": ["整机公平性", "功耗与温升", "前后台回归", "下游队列容量"],
+    "id": "priority-inversion-chain",
+    "categories": ["priority_inversion"],
+    "selection_policy": "按累计阻塞主线程时长选择Top 1阻塞线程；有Codrax唤醒链时分析整条链，没有时不得用累计数据虚构依赖关系。",
+    "main_recommendation": "结合Top 1线程的running、runnable、sleep、io、d、优先级和准确CPU供给判断翻转发生位置，优先使用仅在依赖期间生效的有界继承或治理真正末端阻塞。",
+    "candidate_actions": ["Runnable占主导时检查调度组、优先级继承和中优先级任务抢占", "Running但供给低时检查核心、频率、调度组和温控", "IO、锁或sleep占主导时转入对应机制治理"],
+    "conditional_alternatives_limit": 2,
+    "required_checks": ["跷跷板和翻转向下游传递", "其他关键线程延迟", "整机公平性、功耗与温升"],
+    "prohibited_claims": ["只提升第一层线程并宣称解决整条链", "无实验给唯一优先级数值", "没有唤醒链时编造传递关系"],
+    "recovery_ratio": {"low": 0.1, "high": 0.4}
+  },
+  {
+    "id": "cpu-runnable-competition",
+    "categories": ["cpu_scheduling_delay"],
+    "selection_policy": "使用当前帧时间范围内Top 5高负载线程；按线程池、进程、执行函数和任务机制归并。",
+    "main_recommendation": "从关键线程Runnable窗口定位真实竞争任务组，检索其执行函数，将非关键工作延后、分批或限流。",
+    "candidate_actions": ["降低同阶段非关键任务并发或错峰执行", "调度组、task profile、uclamp或优先级只做有界阶梯实验", "竞争来自同一线程池时从任务入口治理而非逐线程调整"],
+    "conditional_alternatives_limit": 2,
+    "required_checks": ["时间窗重叠和核心分布", "整机公平性", "功耗、温升和其他关键线程", "下游队列容量"],
+    "prohibited_claims": ["把Top 5负载相加为可优化时长", "仅凭高负载降低线程优先级", "没有实验直接绑核"],
     "recovery_ratio": {"low": 0.15, "high": 0.45}
   },
   {
-    "id": "phase-load-shaping",
+    "id": "running-compute-supply",
+    "categories": ["compute_supply_shortage"],
+    "selection_policy": "供给值只表示Running期间的归一化CPU算力，1.0为大核满频；优先比较目标帧与基线匹配帧同线程供给。",
+    "main_recommendation": "目标供给低于基线时，从当前值向基线水平做核心分配、调度组、uclamp、频率或温控的阶梯恢复实验。",
+    "candidate_actions": ["供给接近1但仍耗时时转向具体函数计算量优化", "供给低且Runnable长时转为调度竞争分析", "基线也不足时只把基线作为最低复现实验参照"],
+    "conditional_alternatives_limit": 2,
+    "required_checks": ["目标与基线供给可比性", "功耗和温升", "迁核和频率变化", "其他关键线程退化"],
+    "prohibited_claims": ["自行设定统一供给阈值", "把非Running时间计入算力供给", "直接给唯一uclamp或频率值"],
+    "recovery_ratio": {"low": 0.15, "high": 0.45}
+  },
+  {
+    "id": "android-render-phase",
     "categories": ["phase_high_load"],
-    "candidate_actions": ["把非首屏工作延后到交互稳定点", "对同阶段任务进行分批和限流", "预计算稳定结果并按版本失效"],
-    "required_checks": ["任务完成时限", "后台积压", "内存驻留", "场景切换取消"],
-    "recovery_ratio": {"low": 0.2, "high": 0.5}
+    "selection_policy": "统一使用phase_high_load分类，以phase_name区分Measure、Layout、Draw、Sync、dequeueBuffer、queueBuffer、GPU completion和SurfaceFlinger合成。",
+    "main_recommendation": "按真实绘制阶段和Trace点位检索源码，使用阶段专用优化方向。",
+    "candidate_actions": ["Measure/Layout治理重复测量、深层布局和大范围requestLayout", "Draw/Record治理复杂绘制、过度绘制和DisplayList重复构建", "dequeueBuffer、queueBuffer或Fence阶段检查BufferQueue、消费者释放、GPU或SurfaceFlinger背压"],
+    "conditional_alternatives_limit": 2,
+    "required_checks": ["phase_name和真实Trace点位", "应用与SurfaceFlinger责任", "功能、画质和不同刷新率回归"],
+    "prohibited_claims": ["把所有绘制阶段都解释为CPU高负载", "dequeueBuffer耗时直接归因应用计算", "忽略缓冲队列和GPU背压"],
+    "recovery_ratio": {"low": 0.15, "high": 0.5}
   },
   {
-    "id": "runtime-compilation",
+    "id": "jit-profile-guided",
     "categories": ["jit_compilation"],
-    "candidate_actions": ["补充热点路径Profile并推动AOT编译", "在非关键阶段预热稳定热点", "减少热路径动态代码形态"],
-    "required_checks": ["包体与安装时间", "Profile命中率", "版本升级失效", "低频路径回归"],
-    "recovery_ratio": {"low": 0.3, "high": 0.7}
+    "generation_policy": "generic_conditional",
+    "main_recommendation": "围绕JIT线程时间窗定位编译方法和Profile命中，确认关键路径热点代码是否未提前编译。",
+    "candidate_actions": ["应用或系统应用热点路径补充Baseline Profile", "启动关键路径评估Startup Profile、DEX布局或产品侧AOT策略"],
+    "conditional_alternatives_limit": 2,
+    "required_checks": ["包体和安装时间", "Profile命中率", "版本升级失效", "低频路径和内存回归"],
+    "prohibited_claims": ["没有方法证据时编造热点方法", "无边界预热所有代码", "无评估扩大AOT范围"],
+    "recovery_ratio": {"low": 0.2, "high": 0.55}
   },
   {
-    "id": "shader-preparation",
+    "id": "shader-prebuilt-artifact",
     "categories": ["shader_compilation"],
-    "candidate_actions": ["在进入交互前预编译高频Shader", "复用兼容的编译产物并版本化失效", "削减首帧Shader变体数量"],
-    "required_checks": ["GPU驱动与版本兼容", "缓存大小", "冷启动开销转移", "低端机回归"],
-    "recovery_ratio": {"low": 0.3, "high": 0.7}
+    "main_recommendation": "将目标场景涉及的Shader编译产物随系统版本预置，避免首次进入场景时现场编译。",
+    "candidate_actions": ["建立机型和GPU型号到预置产物的适用关系", "为产物记录来源版本并在不兼容或校验失败时回退运行时编译", "未覆盖Shader使用版本化运行时缓存"],
+    "conditional_alternatives_limit": 2,
+    "required_checks": ["机型、GPU、驱动、图形API和系统版本兼容", "OTA失效", "镜像和缓存空间", "加载失败降级"],
+    "prohibited_claims": ["一个机型的产物无条件用于所有设备", "把运行时预编译当作已确认方案", "忽略驱动版本兼容"],
+    "recovery_ratio": {"low": 0.25, "high": 0.65}
   },
   {
-    "id": "gc-allocation",
+    "id": "gc-evidence-guided",
     "categories": ["gc_long_pause"],
-    "candidate_actions": ["消除帧关键路径临时对象和大数组分配", "复用生命周期明确的缓冲区", "把批量对象构造移出交互窗口"],
-    "required_checks": ["对象生命周期", "内存峰值", "池化泄漏", "不同堆压力场景"],
-    "recovery_ratio": {"low": 0.2, "high": 0.6}
+    "generation_policy": "generic_conditional",
+    "main_recommendation": "围绕GC时间窗检查帧关键路径突发分配、大对象和高频临时对象；GC名称存在时用于解释机制，不把推测写成事实。",
+    "candidate_actions": ["高频临时分配成立时减少分配或复用生命周期明确的缓冲区", "存在显式GC时评估移除或移出交互阶段"],
+    "conditional_alternatives_limit": 2,
+    "required_checks": ["对象生命周期", "内存峰值和泄漏", "不同堆压力场景", "显式GC证据"],
+    "prohibited_claims": ["无调用栈时编造分配函数", "直接给唯一堆参数", "无证据要求对象池化"],
+    "recovery_ratio": {"low": 0.15, "high": 0.4}
   },
   {
-    "id": "event-driven-wait",
+    "id": "sleep-wakeup-mechanism",
     "categories": ["sleep_blocking"],
-    "candidate_actions": ["用事件或Future完成通知替代固定sleep", "为等待增加可取消超时", "把非必要等待移出帧关键路径"],
-    "required_checks": ["竞态和丢通知", "超时语义", "生命周期取消", "异常恢复"],
-    "recovery_ratio": {"low": 0.35, "high": 0.8}
+    "main_recommendation": "检索Top 1睡眠线程和主线程阻塞函数源码，定位实际等待原语、等待事件和唤醒方。",
+    "candidate_actions": ["确认固定sleep或轮询时改为事件驱动并增加有界超时", "合法异步任务等待时取消主线程同步依赖、提前准备或使用版本化快照"],
+    "conditional_alternatives_limit": 2,
+    "required_checks": ["等待原语和唤醒条件", "竞态与丢通知", "生命周期取消", "超时和异常恢复"],
+    "prohibited_claims": ["仅凭sleep调度状态断言代码调用sleep", "没有源码证据直接删除等待", "无限要求补充Trace字段而不检索源码"],
+    "recovery_ratio": {"low": 0.15, "high": 0.45}
+  },
+  {
+    "id": "gpu-long-task-generic",
+    "categories": ["gpu_long_task"],
+    "generation_policy": "generic_conditional",
+    "main_recommendation": "首版仅根据GPU归因耗时、发生场景、机型和GPU型号输出通用候选建议，不判断应用渲染、SurfaceFlinger、HWC或Fence责任。",
+    "candidate_actions": ["通过GPU切片和FrameTimeline定位最重阶段", "条件式检查复杂Shader、过度绘制、资源上传和队列积压"],
+    "conditional_alternatives_limit": 2,
+    "required_checks": ["画质和功能", "GPU频率、功耗与温升", "不同机型和GPU回归"],
+    "prohibited_claims": ["只凭GPU总耗时建议提频", "无证据断言Shader或SurfaceFlinger责任", "给出确定的GPU参数"],
+    "recovery_ratio": {"low": 0.1, "high": 0.3}
+  },
+  {
+    "id": "generic-evidence-driven",
+    "categories": ["*"],
+    "candidate_actions": ["从Trace点位自动定位源码并沿有限调用链补齐语义", "只对当前证据支持的关键路径工作给出一个主建议", "源码不可访问时结合AOSP知识和内网LLM输出带置信度的条件式建议"],
+    "required_checks": ["根因分类与实际机制", "改动是否只是转移耗时", "功能、功耗、温升和整机回归"],
+    "prohibited_claims": ["无限要求补充信息而不检索源码", "编造不可访问代码", "无实验给唯一参数"],
+    "recovery_ratio": {"low": 0.1, "high": 0.3},
+    "fallback_only": true
   }
 ]

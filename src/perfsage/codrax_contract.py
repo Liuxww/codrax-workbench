@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Union
@@ -194,8 +195,8 @@ def _parse_cause(raw: Any, expected_rank: int) -> CodraxRootCause:
             "root cause rank=%r, expected contiguous rank %d" % (rank, expected_rank)
         )
     category = str(raw.get("category") or "").strip()
-    if category not in VALID_ROOT_CAUSE_CATEGORIES:
-        raise CodraxContractError("unsupported Codrax root cause category %r" % category)
+    if not category or len(category) > 80 or re.search(r"[\x00-\x1f\x7f]", category):
+        raise CodraxContractError("invalid Codrax root cause category %r" % category)
     thread_name = str(raw.get("thread_name") or "").strip()
     resource_name = str(raw.get("resource_name") or "").strip()
     phase_name = str(raw.get("phase_name") or "").strip()

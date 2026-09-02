@@ -214,6 +214,8 @@ cause_source_1..3
 - `codrax_cause_N`和`evidence_N`仍是前端最终展示根因及证据。
 - `codrax_impact_ms_N`必须是数值毫秒；原证据末尾的`（影响时差xxxms）`可保留，但统计优先读取独立数值列。
 - `codrax_category_N`是可扩展机器类别，不直接展示给用户。
+- 在PerfSage配置`workflow.category_aliases`中维护内部类别到机制类别的显式映射。未映射类别保留原值并使用保守通用模式，不能因为新增内部类别拒绝整帧或整批；结果中的`metadata.category_resolution`必须能看到`native`、`alias`或`generic_fallback`状态。
+- 正式接入时优先按数据库稳定分类ID生成`perfsage_category_N`，不要覆盖`codrax_category_N`。12类全集、上下文字段和Top N规则必须遵循`[PERFSAGE_ROOT]/docs/recommendation-taxonomy-v1.md`。
 - `cause_source_N`只能是：
   - `rule_confirmed`：确定性规则直接确认，或Codrax校验后为空时由规则补充；
   - `codrax_validated`：Codrax输出经后校验后保留或修正；

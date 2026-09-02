@@ -37,6 +37,12 @@ class ExternalValidationTest(unittest.TestCase):
         with self.assertRaises(ExternalDataSafetyError):
             assert_external_frame_is_safe({"evidence_1": "raw"})
 
+    def test_rejects_internal_structured_context(self):
+        with self.assertRaises(ExternalDataSafetyError):
+            assert_external_frame_is_safe(
+                {"io_files_json_1": '[{"path":"/data/internal/file"}]'}
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

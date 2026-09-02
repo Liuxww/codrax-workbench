@@ -55,6 +55,12 @@ class CodraxContractTest(unittest.TestCase):
         with self.assertRaises(CodraxContractError):
             load_codrax_root_causes(invalid)
 
+    def test_contract_preserves_extensible_internal_category(self):
+        value = json.loads(json.dumps(AVAILABLE))
+        value["trace_root_causes"]["root_causes"][0]["category"] = "internal_animation_stall"
+        artifact = load_codrax_root_causes(value)
+        self.assertEqual("internal_animation_stall", artifact.root_causes[0].category)
+
 
 if __name__ == "__main__":
     unittest.main()

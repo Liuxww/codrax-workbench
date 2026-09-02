@@ -12,6 +12,7 @@ from .model import ModelError
 from .external_validation import assert_external_frame_is_safe
 from .code_workspace import LocalCodeWorkspace
 from .case_library import CaseLibrary
+from .file_semantics import FileSemanticCatalog
 
 
 BATCH_SYSTEM_PROMPT = """你是PerfSage，Android系统性能方案专家。输入已经由程序聚合，禁止重新统计或篡改数值。
@@ -31,6 +32,9 @@ BATCH_SYSTEM_PROMPT = """你是PerfSage，Android系统性能方案专家。输�
 10. 只返回JSON对象，不要Markdown。
 11. historical_cases只是可复用的工程经验：必须检查适用条件和反例，不得照抄历史收益或宣称已在当前设备验证。
 12. 若方案参考了historical_cases，case_refs只能填写输入中真实存在的case_id；没有匹配案例时可以为空。
+13. 每个方案只给一个主建议；读写语义、等待机制或代码责任不确定时，可在conditional_alternatives中给最多两个带前提的备选。
+14. candidate_causes.context_summary是程序从当前帧数据聚合的上下文。Top文件代表出现次数最多，不代表耗时最大；Top阻塞线程按累计阻塞主线程时长选择；CPU竞争线程最多5个。
+15. 默认先从Trace点位和code_context真实源码补齐语义，不要把“继续补充信息”作为主要建议。只有代码不可访问或高风险语义无法确认时才列入missing_code_context。
 """
 
 
@@ -46,12 +50,22 @@ class SolutionMiningWorkflow:
         *,
         max_candidate_causes: int = 12,
         case_library: Optional[CaseLibrary] = None,
+        category_aliases: Optional[Mapping[str, str]] = None,
     ):
         self.model = model
         self.settings = settings or Settings.from_env()
         self.max_candidate_causes = max_candidate_causes
         self.patterns = _load_patterns()
         self.case_library = case_library or CaseLibrary.bundled_public()
+        self.file_semantics = FileSemanticCatalog.bundled()
+        configured_aliases = category_aliases
+        if configured_aliases is None:
+            configured_aliases = self.settings.category_aliases
+        self.category_aliases = {
+            str(source).strip(): str(target).strip()
+            for source, target in (configured_aliases or {}).items()
+            if str(source).strip() and str(target).strip()
+        }
 
     def run(
         self,
@@ -72,20 +86,32 @@ class SolutionMiningWorkflow:
             for row in _raw_records(frame_data):
                 assert_external_frame_is_safe(row)
         analysis = FrameDataAdapter(jank_threshold_ms).build(frame_data)
-        candidates = analysis.cause_aggregates[: self.max_candidate_causes]
+        all_candidates = analysis.cause_aggregates[: self.max_candidate_causes]
+        candidates, policy_deferred = _filter_policy_deferred(
+            all_candidates, self.patterns, self.category_aliases
+        )
         if not candidates:
             return {
                 "schema_version": 1,
                 "status": "NEED_MORE_EVIDENCE",
-                "summary": "没有具备证据与归因耗时的正式根因，OSS补位不能单独生成优化方案。",
+                "summary": (
+                    "候选根因当前缺少该分类生成具体建议所需的最小上下文。"
+                    if policy_deferred
+                    else "没有具备证据与归因耗时的正式根因，OSS补位不能单独生成优化方案。"
+                ),
                 "solutions": [],
                 "warnings": analysis.warnings,
+                "deferred_aggregate_ids": [
+                    item.aggregate_id for item in policy_deferred
+                ],
             }
 
         code_context: Dict[str, Any] = {}
         if code_roots:
             code_context = LocalCodeWorkspace(code_roots).build_context(candidates)
-        historical_cases = _cases_for_candidates(candidates, self.case_library)
+        historical_cases = _cases_for_candidates(
+            candidates, self.case_library, self.category_aliases
+        )
 
         feedback = None
         raw: Dict[str, Any] = {}
@@ -101,6 +127,8 @@ class SolutionMiningWorkflow:
                 report_context,
                 code_context,
                 historical_cases,
+                self.category_aliases,
+                self.file_semantics,
                 feedback,
             )
             try:
@@ -115,6 +143,7 @@ class SolutionMiningWorkflow:
                 self.patterns,
                 code_context=code_context,
                 historical_cases=historical_cases,
+                category_aliases=self.category_aliases,
             )
             if not errors:
                 portfolio = enrich_solution_portfolio(raw, analysis, candidates, self.patterns)
@@ -129,22 +158,44 @@ class SolutionMiningWorkflow:
                         "retrieved_case_ids": [
                             item["case_id"] for item in historical_cases
                         ],
+                        "category_resolution": _category_resolution_metadata(
+                            candidates, self.patterns, self.category_aliases
+                        ),
                     }
                 )
+                fallback_categories = [
+                    item["source_category"]
+                    for item in portfolio["metadata"]["category_resolution"]
+                    if item["resolution"] == "generic_fallback"
+                ]
+                if fallback_categories:
+                    portfolio["warnings"].append(
+                        "以下内部根因分类未配置精确映射，已使用保守通用模式：%s"
+                        % ", ".join(fallback_categories)
+                    )
                 if code_roots and not code_context.get("limits", {}).get("source_hit_count"):
                     portfolio["warnings"].append(
-                        "已提供代码路径，但根因证据中没有可定位符号或未检索到源码；需要补充调用栈或代码锚点。"
+                        "已提供代码路径但未检索到源码；当前建议已降级为基于Trace证据、AOSP知识和条件假设的建议。"
                     )
+                portfolio["deferred_aggregate_ids"] = _unique(
+                    list(portfolio.get("deferred_aggregate_ids", []))
+                    + [item.aggregate_id for item in policy_deferred]
+                )
                 return portfolio
             validation_history.append(errors)
             feedback = errors
+        final_errors = feedback or []
+        failure_detail = "；".join(final_errors[:3])
         return {
             "schema_version": 1,
             "status": "NEED_MORE_EVIDENCE",
-            "summary": "模型输出未通过确定性校验。",
+            "summary": "模型输出未通过确定性校验%s。"
+            % (("：" + failure_detail) if failure_detail else ""),
             "solutions": [],
-            "required_queries": feedback or [],
-            "warnings": analysis.warnings + model_errors,
+            "required_queries": final_errors,
+            "warnings": analysis.warnings
+            + model_errors
+            + (["确定性校验失败：" + failure_detail] if failure_detail else []),
             "metadata": {
                 "rejected_model_output": raw,
                 "model_attempts": attempt_count,
@@ -169,9 +220,11 @@ def build_solution_messages(
     report_context: Mapping[str, Any],
     code_context: Optional[Mapping[str, Any]] = None,
     historical_cases: Optional[Sequence[Mapping[str, Any]]] = None,
+    category_aliases: Optional[Mapping[str, str]] = None,
+    file_semantics: Optional[FileSemanticCatalog] = None,
     feedback: Optional[List[str]] = None,
 ) -> List[Dict[str, str]]:
-    matched_patterns = _patterns_for_candidates(candidates, patterns)
+    matched_patterns = _patterns_for_candidates(candidates, patterns, category_aliases)
     payload: Dict[str, Any] = {
         "task": "从版本级候选根因中生成并排序可评审的优化方案",
         "report_context": dict(report_context),
@@ -181,7 +234,12 @@ def build_solution_messages(
             "unmatched_frame_count": analysis.unmatched_frame_count,
             "jank_threshold_ms": analysis.jank_threshold_ms,
         },
-        "candidate_causes": [item.to_dict() for item in candidates],
+        "candidate_causes": [
+            _candidate_payload(item, file_semantics) for item in candidates
+        ],
+        "category_resolution": _category_resolution_metadata(
+            candidates, patterns, category_aliases
+        ),
         "solution_patterns": matched_patterns,
         "historical_cases": list(historical_cases or []),
         "code_context": dict(code_context or {}),
@@ -215,6 +273,9 @@ def build_solution_messages(
                     "missing_code_context": ["需要内部检索的符号或调用关系"],
                     "source_refs": ["code_context中真实存在的source_id"],
                     "case_refs": ["historical_cases中真实存在的case_id"],
+                    "conditional_alternatives": [
+                        {"condition": "成立条件", "recommendation": "条件式备选"}
+                    ],
                 }
             ],
             "deferred_aggregate_ids": ["未进入方案的candidate aggregate_id"],
@@ -235,6 +296,7 @@ def validate_solution_selection(
     patterns: Sequence[Mapping[str, Any]],
     code_context: Optional[Mapping[str, Any]] = None,
     historical_cases: Optional[Sequence[Mapping[str, Any]]] = None,
+    category_aliases: Optional[Mapping[str, str]] = None,
 ) -> List[str]:
     errors: List[str] = []
     if raw.get("schema_version") != 1:
@@ -288,7 +350,14 @@ def validate_solution_selection(
         if low is None or high is None or not 0 <= low <= high <= 1:
             errors.append("方案%d的recovery_ratio区间非法" % index)
         elif aggregate_ids:
-            limits = [pattern_ranges.get(allowed[item].category) for item in aggregate_ids if item in allowed]
+            limits = [
+                pattern_ranges.get(
+                    _canonical_category(allowed[item].category, category_aliases)
+                )
+                or pattern_ranges.get("*")
+                for item in aggregate_ids
+                if item in allowed
+            ]
             limits = [item for item in limits if item]
             if limits:
                 allowed_low = min(item[0] for item in limits)
@@ -316,6 +385,11 @@ def validate_solution_selection(
             errors.append("方案%d的case_refs必须为数组" % index)
         elif any(str(case_id) not in allowed_case_ids for case_id in case_refs):
             errors.append("方案%d引用了不存在的case_id" % index)
+        alternatives = solution.get("conditional_alternatives") or []
+        if not isinstance(alternatives, list):
+            errors.append("方案%d的conditional_alternatives必须为数组" % index)
+        elif len(alternatives) > 2:
+            errors.append("方案%d的条件式备选不得超过2个" % index)
     return errors
 
 
@@ -433,14 +507,31 @@ def _load_patterns() -> List[Dict[str, Any]]:
         return json.load(handle)
 
 
-def _patterns_for_candidates(candidates, patterns):
-    categories = {item.category for item in candidates}
-    return [item for item in patterns if categories.intersection(item.get("categories", []))]
+def _patterns_for_candidates(candidates, patterns, category_aliases=None):
+    categories = {
+        _canonical_category(item.category, category_aliases) for item in candidates
+    }
+    explicit = [
+        item
+        for item in patterns
+        if "*" not in item.get("categories", [])
+        and categories.intersection(item.get("categories", []))
+    ]
+    covered = {
+        category
+        for item in explicit
+        for category in item.get("categories", [])
+        if category in categories
+    }
+    if categories.difference(covered):
+        explicit.extend(item for item in patterns if "*" in item.get("categories", []))
+    return explicit
 
 
 def _cases_for_candidates(
     candidates: Sequence[CauseAggregate],
     library: CaseLibrary,
+    category_aliases: Optional[Mapping[str, str]] = None,
     *,
     max_cases: int = 6,
 ) -> List[Dict[str, Any]]:
@@ -449,7 +540,10 @@ def _cases_for_candidates(
     for candidate in candidates:
         matches = library.search(
             {
-                "category": candidate.category,
+                "root_cause_categories": [
+                    candidate.category,
+                    _canonical_category(candidate.category, category_aliases),
+                ],
                 "root_cause": candidate.cause_name,
                 "evidence": candidate.sample_evidence,
             },
@@ -464,6 +558,66 @@ def _cases_for_candidates(
             if len(selected) >= max_cases:
                 return selected
     return selected
+
+
+def _canonical_category(
+    category: str, category_aliases: Optional[Mapping[str, str]]
+) -> str:
+    return str((category_aliases or {}).get(category, category)).strip() or "unmapped"
+
+
+def _category_resolution_metadata(candidates, patterns, category_aliases):
+    explicit_categories = {
+        category
+        for pattern in patterns
+        if "*" not in pattern.get("categories", [])
+        for category in pattern.get("categories", [])
+    }
+    values = []
+    for source in sorted({item.category for item in candidates}):
+        canonical = _canonical_category(source, category_aliases)
+        values.append(
+            {
+                "source_category": source,
+                "canonical_category": canonical,
+                "resolution": (
+                    "alias"
+                    if canonical != source
+                    else "native"
+                    if canonical in explicit_categories
+                    else "generic_fallback"
+                ),
+            }
+        )
+    return values
+
+
+def _filter_policy_deferred(candidates, patterns, category_aliases):
+    deferred = []
+    ready = []
+    by_category = {
+        category: pattern
+        for pattern in patterns
+        if "*" not in pattern.get("categories", [])
+        for category in pattern.get("categories", [])
+    }
+    for candidate in candidates:
+        category = _canonical_category(candidate.category, category_aliases)
+        pattern = by_category.get(category, {})
+        if pattern.get("generation_policy") != "defer_until_context":
+            ready.append(candidate)
+            continue
+        required = pattern.get("required_context", [])
+        calls = candidate.context_summary.get("binder_calls", [])
+        if any(
+            isinstance(call, Mapping)
+            and all(call.get(field) not in (None, "") for field in required)
+            for call in calls
+        ):
+            ready.append(candidate)
+        else:
+            deferred.append(candidate)
+    return ready, deferred
 
 
 def _compact_case(case: Mapping[str, Any]) -> Dict[str, Any]:
@@ -483,6 +637,22 @@ def _compact_case(case: Mapping[str, Any]) -> Dict[str, Any]:
             "source_refs",
         )
     }
+
+
+def _candidate_payload(
+    candidate: CauseAggregate,
+    file_semantics: Optional[FileSemanticCatalog],
+) -> Dict[str, Any]:
+    value = candidate.to_dict()
+    context = value.get("context_summary") or {}
+    io_top = context.get("io_top_file")
+    if isinstance(io_top, dict) and io_top.get("path"):
+        io_top["semantic_resolution"] = (
+            file_semantics.resolve(str(io_top["path"]))
+            if file_semantics
+            else {"resolution": "llm_required", "semantic_type": "unknown"}
+        )
+    return value
 
 
 def _pattern_ranges(patterns) -> Dict[str, Tuple[float, float]]:

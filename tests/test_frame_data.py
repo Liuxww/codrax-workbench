@@ -51,6 +51,27 @@ class FrameDataTest(unittest.TestCase):
         result = FrameDataAdapter().build([value])
         self.assertEqual(30, result.frames[0].function_cost_ms)
 
+    def test_prefers_perfsage_category_and_aggregates_context_limits(self):
+        value = row("1", "app-a", "scene", "tap", "主线程IO阻塞", 5)
+        value["codrax_category_1"] = "主线程IO阻塞"
+        value["perfsage_category_1"] = "io_blocking"
+        value["io_files_json_1"] = '[{"path":"/data/a.xml","count":2},{"path":"/data/b.log","count":5}]'
+        value["blocking_threads_json_1"] = '[{"thread_name":"worker-a","blocked_main_ms":7},{"thread_name":"worker-b","blocked_main_ms":3}]'
+        value["high_load_threads_json_1"] = "[" + ",".join(
+            '{"thread_name":"cpu-%d","cpu_load_ms":%d}' % (index, index)
+            for index in range(1, 8)
+        ) + "]"
+        result = FrameDataAdapter().build([value])
+        aggregate = result.cause_aggregates[0]
+        self.assertEqual("io_blocking", aggregate.category)
+        self.assertEqual(["主线程IO阻塞"], aggregate.source_categories)
+        self.assertEqual("/data/b.log", aggregate.context_summary["io_top_file"]["path"])
+        self.assertEqual(
+            "worker-a",
+            aggregate.context_summary["top_blocking_thread"]["thread_name"],
+        )
+        self.assertEqual(5, len(aggregate.context_summary["top_cpu_competitors"]))
+
 
 if __name__ == "__main__":
     unittest.main()

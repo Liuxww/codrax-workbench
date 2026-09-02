@@ -136,6 +136,14 @@ class MockModelClient(ModelClient):
             }
         candidate = candidates[0]
         category = candidate.get("category", "unmapped")
+        category = next(
+            (
+                item.get("canonical_category", category)
+                for item in payload.get("category_resolution", [])
+                if item.get("source_category") == category
+            ),
+            category,
+        )
         pattern = next(
             (
                 item
@@ -144,6 +152,15 @@ class MockModelClient(ModelClient):
             ),
             None,
         )
+        if pattern is None:
+            pattern = next(
+                (
+                    item
+                    for item in payload.get("solution_patterns", [])
+                    if "*" in item.get("categories", [])
+                ),
+                None,
+            )
         pattern = pattern or {
             "candidate_actions": ["检索根因对应关键路径并缩减同步工作"],
             "required_checks": ["功能正确性与整机回归"],
@@ -202,6 +219,7 @@ class MockModelClient(ModelClient):
                         for item in payload.get("historical_cases", [])[:1]
                         if item.get("case_id")
                     ],
+                    "conditional_alternatives": [],
                 }
             ],
             "deferred_aggregate_ids": [

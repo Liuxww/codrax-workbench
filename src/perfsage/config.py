@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
 
@@ -25,6 +25,7 @@ class Settings:
     max_source_lines: int = 200
     context_char_budget: int = 30000
     max_model_retries: int = 1
+    category_aliases: Dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -61,6 +62,11 @@ class Settings:
             max_source_lines=int(workflow.get("max_source_lines", 200)),
             context_char_budget=int(workflow.get("context_char_budget", 30000)),
             max_model_retries=int(workflow.get("max_model_retries", 1)),
+            category_aliases={
+                str(source).strip(): str(target).strip()
+                for source, target in (workflow.get("category_aliases") or {}).items()
+                if str(source).strip() and str(target).strip()
+            },
         )
 
     @classmethod

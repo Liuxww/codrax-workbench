@@ -153,12 +153,17 @@ portfolio = workflow.run(
     "external": false
   },
   "workflow": {
-    "max_model_retries": 1
+    "max_model_retries": 1,
+    "category_aliases": {
+      "[INTERNAL_CATEGORY]": "[PERFSAGE_CANONICAL_CATEGORY]"
+    }
   }
 }
 ```
 
 禁止在源码、日志、示例文件或最终回复中输出真实密钥。
+
+`category_aliases`用于把内部已有分类映射到PerfSage机制分类。只能根据内部分类定义显式配置，不能按中文名称猜测。当前规范分类包括`io_blocking`、`lock_contention`、`synchronous_binder`、`priority_inversion`、`gc_long_pause`、`cpu_scheduling_delay`、`phase_high_load`、`jit_compilation`、`shader_compilation`、`sleep_blocking`和`compute_supply_shortage`。未映射分类会使用恢复比例0.10至0.30的保守通用模式，并在结果`metadata.category_resolution`和`warnings`中标记，不再导致整批失败。
 
 执行示例：
 
