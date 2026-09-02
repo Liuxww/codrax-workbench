@@ -276,7 +276,7 @@ report_data = {
 - `main_test_scene_name`
 - `main_atom_scene_operation`
 
-### PerfSage优化方案
+### 优化建议
 
 PerfSage通过顶层 `solutions` 写入分层方案：
 
@@ -288,18 +288,23 @@ solutions.atom_operation[scope_key][]
 solutions.frame[frame_key][]
 ```
 
-当前总览页只渲染 `overview.optimization_solutions`，它与 `solutions.overview` 内容相同。局部方案保留在对应数据槽，等待应用、测试用例和原子操作页面启用；不得把局部方案提升到总览以绕过页面状态。
+总览页渲染 `overview.optimization_solutions`，它与 `solutions.overview` 内容相同。帧分析页按每条帧数据的唯一 `frame_key` 读取 `solutions.frame[frame_key]`；应用、测试用例和原子操作级建议继续保留在对应数据槽，等待相应页面启用。不得把局部建议提升到总览以绕过页面状态。
 
 方案卡主要字段：
 
 - `solution_id`、`rank`、`title`、`mechanism`
-- `root_causes`、`affected_frames`、`priority_score`
+- `root_causes`、`affected_frames`
 - `target`、`actions`
 - `optimizable_ms.low/high`
 - `fully_solved_frames.low/high`
 - `risk_level`、`risks`、`validation`、`missing_code_context`
 
 收益是区间估算，不应在前端改写为精确承诺。
+同一层级内的优化建议按 `affected_frames` 从高到低排序；相同时保持原始顺序。不展示人工合成的评分。
+
+每帧根据该帧已有“差异分析”（已匹配）或“单帧分析”（未匹配）生成一条优化建议，并固定渲染在分析结果下方。帧卡只展示建议标题、简短机制说明和该帧的 `optimizable_ms.low/high`，不展示影响帧数、完全解决帧数、评分或步骤清单。没有可靠建议时整个区域不渲染空状态。
+
+相同优化建议复用同一 `solution_id`，Python通过 `evidence_summary.affected_frame_keys` 去重计算 `affected_frames`，用于总览及更高层级的范围统计；`estimated_result.per_frame_optimizable_ms[frame_key]` 保存每帧自己的预计优化时长。关联必须使用 `frame_key = trace_path_id + "::" + function_name`，不得只使用可能重复的显示帧号。同一帧匹配多条建议时只保留按影响范围排序后的第一条。
 
 ### overview.application_distribution
 固定使用：

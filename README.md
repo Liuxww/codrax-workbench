@@ -7,7 +7,7 @@ PerfSage 是面向大型 Android 系统代码仓的性能方案专家。它承�
 ## 项目结构
 
 ```text
-src/perfsage/                     Agent、模型适配、校验、评分及报告渲染
+src/perfsage/                     Agent、模型适配、校验、排序及报告渲染
 contracts/                        IssueCard 和 OptimizationProposal 契约
 templates/                        Jinja2 报告模板
 templates/pages/                  总览页和帧分析页

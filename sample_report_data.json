@@ -238,6 +238,7 @@
     "items": [
       {
         "pair_id": "pair-001",
+        "frame_key": "trace-demo::T-001",
         "baseline_match": {
           "matched": true,
           "score": 0.95,
@@ -300,6 +301,7 @@
       },
       {
         "pair_id": "pair-001b",
+        "frame_key": "trace-demo::T-001B",
         "baseline_match": {
           "matched": true,
           "score": 0.91,
@@ -346,6 +348,7 @@
       },
       {
         "pair_id": "pair-002",
+        "frame_key": "trace-demo::T-002",
         "baseline_match": {
           "matched": false,
           "score": null,

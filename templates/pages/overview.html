@@ -40,9 +40,9 @@
   <section class="panel solution-panel">
     <div class="panel-header">
       <div>
-        <div class="panel-kicker">PerfSage方案</div>
+        <div class="panel-kicker">优化建议</div>
         <h2>版本级优化建议</h2>
-        <p>仅展示跨应用或系统级方案；收益为保守区间，需经代码确认与真机实验。</p>
+        <p id="solutionSummary">{{ report_data.solution_summary | default("仅展示跨应用或系统级优化建议；收益为保守区间，需经代码确认与真机实验。", true) }}</p>
       </div>
       <div class="core-issue-count">共 <span id="solutionCount">0</span> 项</div>
     </div>

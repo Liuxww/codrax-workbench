@@ -41,6 +41,8 @@ class SolutionMiningTest(unittest.TestCase):
         self.assertEqual("overview", solution["scope"]["level"])
         self.assertEqual({"low": 5.0, "high": 13.0}, solution["estimated_result"]["optimizable_ms"])
         self.assertEqual({"low": 0, "high": 2}, solution["estimated_result"]["fully_solved_frames"])
+        self.assertEqual(2, len(solution["evidence_summary"]["affected_frame_keys"]))
+        self.assertEqual(2, len(solution["estimated_result"]["per_frame_optimizable_ms"]))
         self.assertEqual(1, solution["rank"])
         self.assertEqual(1, result["metadata"]["model_attempts"])
         self.assertEqual(0, result["metadata"]["validation_rejections"])

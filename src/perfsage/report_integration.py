@@ -26,6 +26,20 @@ def attach_solution_portfolio(
             slots["overview"].append(card)
         elif level in slots:
             slots[level].setdefault(key, []).append(card)
+        evidence = solution.get("evidence_summary") or {}
+        estimate = solution.get("estimated_result") or {}
+        per_frame_gain = estimate.get("per_frame_optimizable_ms") or {}
+        for frame_key in evidence.get("affected_frame_keys", []):
+            projected = _solution_card(solution)
+            if frame_key in per_frame_gain:
+                projected["optimizable_ms"] = dict(per_frame_gain[frame_key])
+            _append_unique(slots["frame"].setdefault(frame_key, []), projected)
+    slots["overview"].sort(key=_affected_frames, reverse=True)
+    for level in ("app", "test_scene", "atom_operation", "frame"):
+        for cards in slots[level].values():
+            cards.sort(key=_affected_frames, reverse=True)
+    for frame_key, cards in slots["frame"].items():
+        slots["frame"][frame_key] = cards[:1]
     result["solutions"] = slots
     result["overview"]["optimization_solutions"] = slots["overview"]
     result["solution_status"] = portfolio.get("status", "NEED_MORE_EVIDENCE")
@@ -44,7 +58,6 @@ def _solution_card(solution: Mapping[str, Any]) -> Dict[str, Any]:
         "mechanism": solution.get("mechanism", ""),
         "root_causes": list(evidence.get("root_causes", [])),
         "affected_frames": evidence.get("affected_frames", 0),
-        "priority_score": solution.get("priority_score", 0),
         "target": dict(solution.get("target") or {}),
         "actions": list(solution.get("actions", [])),
         "optimizable_ms": dict(estimate.get("optimizable_ms") or {}),
@@ -55,3 +68,17 @@ def _solution_card(solution: Mapping[str, Any]) -> Dict[str, Any]:
         "missing_code_context": list(solution.get("missing_code_context", [])),
         "source_refs": list(solution.get("source_refs", [])),
     }
+
+
+def _affected_frames(card: Mapping[str, Any]) -> int:
+    try:
+        return int(card.get("affected_frames", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _append_unique(cards: list, card: Dict[str, Any]) -> None:
+    solution_id = card.get("solution_id")
+    if solution_id and any(item.get("solution_id") == solution_id for item in cards):
+        return
+    cards.append(card)

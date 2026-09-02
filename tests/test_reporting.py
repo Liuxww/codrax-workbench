@@ -17,6 +17,8 @@ class ReportingTest(unittest.TestCase):
         self.assertIn("const REPORT_DATA =", html)
         self.assertIn('id="page-overview"', html)
         self.assertNotIn("{{ report_data", html)
+        self.assertIn('id="solutionSummary"', html)
+        self.assertIn('id="solutionList"', html)
 
     def test_rejects_missing_section(self):
         with self.assertRaises(ReportRenderError):

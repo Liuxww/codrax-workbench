@@ -230,6 +230,48 @@ function versionPanel(kind,data,title,showAnalysisFields){
     </div>`;
   }
 
+  function solutionCardMarkup(s,index){
+    const gain=s.optimizable_ms||{};
+    const solved=s.fully_solved_frames||{};
+    const actions=(s.actions||[]).slice(0,3).map(a=>`<li>${esc(a.change||"")}</li>`).join("");
+    const causes=(s.root_causes||[]).map(x=>`<span class="solution-badge">${esc(x)}</span>`).join("");
+    return `<article class="solution-card">
+      <div class="solution-card-head"><div><h3>#${index+1} ${esc(s.title||"优化建议")}</h3><div>${esc(s.mechanism||"")}</div></div></div>
+      <div class="solution-badges">${causes}</div>
+      <div class="solution-metrics">
+        <div class="solution-metric">影响范围<strong>${esc(s.affected_frames||0)} 帧</strong></div>
+        <div class="solution-metric">预计可优化<strong>${esc(gain.low??"-")}～${esc(gain.high??"-")} ms</strong></div>
+        <div class="solution-metric">预计完全解决<strong>${esc(solved.low??0)}～${esc(solved.high??0)} 帧</strong></div>
+      </div>
+      <ol class="solution-actions">${actions}</ol>
+    </article>`;
+  }
+
+  function frameSolutionList(item){
+    const frameKey=String(item?.frame_key||item?.target?.frame_key||"");
+    if(!frameKey)return "";
+    const rows=[...(REPORT_DATA?.solutions?.frame?.[frameKey]||[])].sort(
+      (a,b)=>Number(b.affected_frames||0)-Number(a.affected_frames||0)
+    ).slice(0,1);
+    if(!rows.length)return "";
+    return `<section class="frame-solution-group">
+      <div class="frame-solution-group-title">优化建议</div>
+      <div class="frame-solution-list">${rows.map(s=>{
+        const gain=s.optimizable_ms||{};
+        return `<article class="frame-suggestion-card">
+          <div class="frame-suggestion-copy">
+            <h3>${esc(s.title||"优化建议")}</h3>
+            ${s.mechanism?`<p>${esc(s.mechanism)}</p>`:""}
+          </div>
+          <div class="frame-suggestion-gain">
+            <span>预计优化时长</span>
+            <strong>${esc(gain.low??"-")}～${esc(gain.high??"-")} ms</strong>
+          </div>
+        </article>`;
+      }).join("")}</div>
+    </section>`;
+  }
+
 
   function traceOpenButton(frameData){
     const traceUrl = frameData?.trace_url || "";
@@ -292,6 +334,7 @@ function frameCard(i,idx){
         ${matched
           ? analysisResultList(i.difference_results||[],"差异分析")
           : analysisResultList(i.target?.analysis_results||[],"单帧分析")}
+        ${frameSolutionList(i)}
       </div>
     </article>`;
   }
@@ -731,29 +774,20 @@ function frameCard(i,idx){
   function renderSolutions(){
     const list=document.getElementById("solutionList");
     if(!list)return;
-    const solutions=REPORT_DATA?.overview?.optimization_solutions||[];
+    const solutions=[...(REPORT_DATA?.overview?.optimization_solutions||[])].sort(
+      (a,b)=>Number(b.affected_frames||0)-Number(a.affected_frames||0)
+    );
+    const summary=document.getElementById("solutionSummary");
+    if(summary && REPORT_DATA?.solution_summary){
+      summary.textContent=String(REPORT_DATA.solution_summary);
+    }
     const count=document.getElementById("solutionCount");
     if(count)count.textContent=String(solutions.length);
     if(!solutions.length){
-      list.innerHTML='<div class="solution-empty">本批次暂无跨应用的正式优化方案；局部方案将进入对应层级页面。</div>';
+      list.innerHTML='<div class="solution-empty">本批次暂无跨应用的优化建议；局部建议将进入对应层级页面。</div>';
       return;
     }
-    list.innerHTML=solutions.map(s=>{
-      const gain=s.optimizable_ms||{};
-      const solved=s.fully_solved_frames||{};
-      const actions=(s.actions||[]).slice(0,3).map(a=>`<li>${esc(a.change||"")}</li>`).join("");
-      const causes=(s.root_causes||[]).map(x=>`<span class="solution-badge">${esc(x)}</span>`).join("");
-      return `<article class="solution-card">
-        <div class="solution-card-head"><div><h3>#${esc(s.rank||"-")} ${esc(s.title||"优化方案")}</h3><div>${esc(s.mechanism||"")}</div></div><strong>${esc(s.priority_score||0)}分</strong></div>
-        <div class="solution-badges">${causes}</div>
-        <div class="solution-metrics">
-          <div class="solution-metric">影响范围<strong>${esc(s.affected_frames||0)} 帧</strong></div>
-          <div class="solution-metric">预计可优化<strong>${esc(gain.low??"-")}～${esc(gain.high??"-")} ms</strong></div>
-          <div class="solution-metric">预计完全解决<strong>${esc(solved.low??0)}～${esc(solved.high??0)} 帧</strong></div>
-        </div>
-        <ol class="solution-actions">${actions}</ol>
-      </article>`;
-    }).join("");
+    list.innerHTML=solutions.map(solutionCardMarkup).join("");
   }
 
   if(document.readyState==="loading"){

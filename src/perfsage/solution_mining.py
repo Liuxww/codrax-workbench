@@ -306,9 +306,11 @@ def enrich_solution_portfolio(
         selected = [by_id[value] for value in item["aggregate_ids"]]
         ratio = item["recovery_ratio"]
         derived = _estimate_solution(selected, analysis.frames, analysis.jank_threshold_ms, ratio)
+        affected_frame_keys = derived.pop("frame_keys")
         item["scope"] = _solution_scope(selected)
         item["evidence_summary"] = {
-            "affected_frames": len(derived.pop("frame_keys")),
+            "affected_frames": len(affected_frame_keys),
+            "affected_frame_keys": affected_frame_keys,
             "aggregate_count": len(selected),
             "sources": sorted(
                 {source for aggregate in selected for source in aggregate.sources}
@@ -319,9 +321,13 @@ def enrich_solution_portfolio(
             "root_causes": [aggregate.cause_name for aggregate in selected],
         }
         item["estimated_result"] = derived
-        item["priority_score"] = _priority_score(item, analysis.frame_count)
         enriched.append(item)
-    enriched.sort(key=lambda item: item["priority_score"], reverse=True)
+    # 影响帧数是用户可直接理解、可从输入数据复核的排序依据。
+    # Python 的稳定排序会在影响帧数相同时保留模型原始顺序。
+    enriched.sort(
+        key=lambda item: item["evidence_summary"]["affected_frames"],
+        reverse=True,
+    )
     for rank, item in enumerate(enriched, start=1):
         item["rank"] = rank
     result["solutions"] = enriched
@@ -351,6 +357,7 @@ def _estimate_solution(
     solved_low = 0
     solved_high = 0
     frame_keys = []
+    per_frame_optimizable_ms = {}
     for frame in frames:
         impacts = [
             cause.impact_ms
@@ -366,6 +373,10 @@ def _estimate_solution(
         attributable_high = min(sum(impacts), frame.function_cost_ms)
         gain_low = attributable_low * low_ratio
         gain_high = attributable_high * high_ratio
+        per_frame_optimizable_ms[frame.frame_key] = {
+            "low": round(gain_low, 3),
+            "high": round(gain_high, 3),
+        }
         total_low += gain_low
         total_high += gain_high
         if frame.function_cost_ms - gain_low < threshold_ms:
@@ -377,17 +388,8 @@ def _estimate_solution(
         "fully_solved_frames": {"low": solved_low, "high": solved_high},
         "calculation_basis": "归因耗时×保守恢复比例；同帧多根因按重叠未知区间处理",
         "frame_keys": frame_keys,
+        "per_frame_optimizable_ms": per_frame_optimizable_ms,
     }
-
-
-def _priority_score(solution: Mapping[str, Any], total_frames: int) -> float:
-    evidence = solution["evidence_summary"]
-    estimate = solution["estimated_result"]
-    affected = evidence["affected_frames"] / max(1, total_frames)
-    solved = estimate["fully_solved_frames"]["high"] / max(1, total_frames)
-    gain = min(1.0, estimate["optimizable_ms"]["high"] / max(1.0, total_frames * 5.0))
-    risk_penalty = {"low": 0.0, "medium": 0.1, "high": 0.25}[solution["risk_level"]]
-    return round(max(0.0, (0.45 * affected + 0.3 * solved + 0.25 * gain - risk_penalty) * 100), 2)
 
 
 def _solution_scope(selected: Sequence[CauseAggregate]) -> Dict[str, str]:
