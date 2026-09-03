@@ -1,16 +1,15 @@
 # PerfSage v1 根因机制与优化建议倾向
 
-本文是内部数据库根因映射到PerfSage建议机制的首版冻结约定。数据库分类仍是根因事实来源，PerfSage分类只负责匹配方案模式和案例。
+本文是内部统一根因类别驱动PerfSage建议机制的首版约定。Codrax与PerfSage直接使用同一个`perfsage_category`，不再维护类别映射。
 
-## 双分类字段
+## 根因字段
 
 ```text
-codrax_category_id_N   数据库稳定分类ID
-codrax_category_N      数据库原始分类名称
-perfsage_category_N    PerfSage机制分类
+root_cause_id_N        数据库稳定根因ID
+perfsage_category_N    Codrax与PerfSage统一类别
 ```
 
-前端展示数据库根因名称，不展示PerfSage英文机制分类。内部映射优先按数据库稳定ID维护；未映射时写`unmapped`并使用保守通用模式。
+前端展示根因名称，不展示类别字段。PerfSage不得生成另一套问题类型ID或进行二次类别映射。
 
 ## 12类机制
 
@@ -18,8 +17,8 @@ perfsage_category_N    PerfSage机制分类
 |---|---|
 | `io_blocking` | 聚合文件次数并分析Top 1；源码→AOSP知识→内网LLM；一个主建议和最多两个条件式备选；删除只能作为候选 |
 | `lock_contention` | 识别锁域，优先优化持锁方函数，把I/O、Binder和计算移出临界区 |
-| `synchronous_binder` | 当前证据不足时延迟该类建议，不建议oneway、结果缓存或线程池调整 |
-| `priority_inversion` | 按累计阻塞主线程时长分析Top 1；有唤醒链时分析整链；防止提优后的跷跷板传递 |
+| `synchronous_binder` | 证据不足时仍给条件式帧级建议，不直接断言oneway、结果缓存或线程池调整 |
+| `priority_inversion` | 使用阻塞线程统计识别主要贡献者；无唤醒边时不得虚构链路，调优先级需检查跷跷板传递风险 |
 | `gc_long_pause` | 使用GC耗时和可选GC名称输出通用条件式建议，不编造分配函数和堆参数 |
 | `jit_compilation` | 通用主建议；条件式考虑Baseline Profile、Startup Profile、DEX布局或产品AOT |
 | `shader_compilation` | 优先建议随系统版本预置Shader编译产物，检查机型/GPU/驱动兼容和降级 |
@@ -72,7 +71,7 @@ wakeup_chain_json_N
   "process_name": "system_server",
   "phase_name": "dequeueBuffer",
   "main_blocked_function": "android.view.ViewRootImpl.performTraversals",
-  "io_files": [
+  "io_file": [
     {"path": "/data/system/example.xml", "count": 12}
   ],
   "blocking_threads": [
@@ -92,7 +91,7 @@ wakeup_chain_json_N
   "high_load_threads": [
     {
       "thread_name": "pool-1",
-      "cpu_load_ms": 9.4,
+      "cpu_load": 0.94,
       "executing_function": "example::backgroundTask"
     }
   ],
@@ -103,8 +102,8 @@ wakeup_chain_json_N
 
 规则：
 
-- `io_files`按`count`跨帧聚合，只向模型提供Top 1和其余摘要。
+- `io_file`按`count`在当前帧内排序，只向模型提供Top 1和其余摘要。字段名为单数，但值是多个文件组成的数组。
 - `blocking_threads`按`blocked_main_ms`聚合，只深入分析Top 1。
-- `high_load_threads`按`cpu_load_ms`聚合，最多向模型提供Top 5。
+- `high_load_threads`按`cpu_load`排序，最多向模型提供Top 5。该字段是算力负载比例，`1.0`表示一颗大核跑满，不是毫秒。
 - 供给范围为`0.0..1.0`，只统计Running期间；`1.0`代表大核满频供给。
-- 累计统计不能用于虚构线程间唤醒关系；只有`wakeup_chain`存在时才能分析依赖链传播。
+- `wakeup_chain_json_N`当前承载阻塞主线程的线程统计集合，可以用于分析各线程阻塞贡献、优先级、供给和调度状态；它没有“谁唤醒谁”的边，列表顺序不得解释为唤醒链路。

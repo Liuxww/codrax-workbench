@@ -6,4 +6,7 @@ dist/
 build/
 *.egg-info/
 outputs/
+cache/
 config/perfsage.local.json
+evaluation/*.sqlite*
+evaluation/*_result.json

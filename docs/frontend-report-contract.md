@@ -292,19 +292,21 @@ solutions.frame[frame_key][]
 
 方案卡主要字段：
 
-- `solution_id`、`rank`、`title`、`mechanism`
+- `solution_id`、`rank`、`title`、`mechanism`、`generation_source`（`model`、`deterministic_pattern`或`deterministic_code_pattern`）
+- `root_cause_refs[].frame_key`、`root_cause_refs[].root_cause_id`
 - `root_causes`、`affected_frames`
 - `target`、`actions`
 - `optimizable_ms.low/high`
 - `fully_solved_frames.low/high`
 - `risk_level`、`risks`、`validation`、`missing_code_context`
+- `code_changes`：可选代码修改蓝图；源码命中时展示真实相对路径、行号、目标符号、修改说明、实现草图、前置条件和置信度。为空时不展示代码区块，不得用虚构占位内容补齐。
 
 收益是区间估算，不应在前端改写为精确承诺。
 同一层级内的优化建议按 `affected_frames` 从高到低排序；相同时保持原始顺序。不展示人工合成的评分。
 
-每帧根据该帧已有“差异分析”（已匹配）或“单帧分析”（未匹配）生成一条优化建议，并固定渲染在分析结果下方。帧卡只展示建议标题、简短机制说明和该帧的 `optimizable_ms.low/high`，不展示影响帧数、完全解决帧数、评分或步骤清单。没有可靠建议时整个区域不渲染空状态。
+每帧根据该帧已有“差异分析”（已匹配）或“单帧分析”（未匹配）生成一条优化建议，并固定渲染在分析结果下方。帧卡只展示建议标题、简短机制说明和该帧的 `optimizable_ms.low/high`，不展示影响帧数、完全解决帧数、评分或步骤清单。模型漏帧或失败时展示`generation_source=deterministic_pattern`的保守建议；若已由真实源码和确定性机制生成代码级初稿，则为`generation_source=deterministic_code_pattern`。缺少归因耗时时只隐藏预计时长，不能让整条帧建议消失。
 
-相同优化建议复用同一 `solution_id`，Python通过 `evidence_summary.affected_frame_keys` 去重计算 `affected_frames`，用于总览及更高层级的范围统计；`estimated_result.per_frame_optimizable_ms[frame_key]` 保存每帧自己的预计优化时长。关联必须使用 `frame_key = trace_path_id + "::" + function_name`，不得只使用可能重复的显示帧号。同一帧匹配多条建议时只保留按影响范围排序后的第一条。
+根因引用只使用内部`root_cause_id`与`frame_key`，不得生成`aggregate_id`。每帧建议产生后，Python才按相同修改机制和修改目标向上归并；相同建议复用同一 `solution_id`，并通过 `evidence_summary.affected_frame_keys` 去重计算 `affected_frames`。`estimated_result.per_frame_optimizable_ms[frame_key]`保存每帧自己的预计优化时长。关联必须使用 `frame_key = trace_path_id + "::" + function_name`，不得只使用可能重复的显示帧号。
 
 ### overview.application_distribution
 固定使用：

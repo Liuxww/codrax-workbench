@@ -53,6 +53,8 @@ def _solution_card(solution: Mapping[str, Any]) -> Dict[str, Any]:
     evidence = solution.get("evidence_summary") or {}
     return {
         "solution_id": solution.get("solution_id", ""),
+        "generation_source": solution.get("generation_source", "model"),
+        "root_cause_refs": list(solution.get("root_cause_refs", [])),
         "rank": solution.get("rank"),
         "title": solution.get("title", ""),
         "mechanism": solution.get("mechanism", ""),
@@ -67,6 +69,7 @@ def _solution_card(solution: Mapping[str, Any]) -> Dict[str, Any]:
         "validation": list(solution.get("validation", [])),
         "missing_code_context": list(solution.get("missing_code_context", [])),
         "source_refs": list(solution.get("source_refs", [])),
+        "code_changes": list(solution.get("code_changes", [])),
     }
 
 

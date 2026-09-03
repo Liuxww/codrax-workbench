@@ -59,7 +59,7 @@
       "keywords": ["Runnable", "调度延迟", "CPU竞争", "sched", "优先级反转"],
       "applicability": {
         "conditions": ["关键线程处于Runnable但未及时获得CPU"],
-        "required_evidence": ["关键线程Runnable区间", "同时间窗运行任务", "CPU频率与核分布", "唤醒链"]
+        "required_evidence": ["关键线程Runnable区间", "同时间窗运行任务", "CPU频率与核分布", "阻塞线程统计"]
       },
       "recommendation": {
         "summary": "先定位关键窗口中的竞争任务和唤醒来源，再削减、错峰或隔离非关键工作；没有实验依据时不直接修改线程优先级或绑核。",
@@ -120,9 +120,10 @@
       "source_type": "public_official",
       "review_status": "curated",
       "domains": ["jank", "scrolling"],
-      "root_cause_categories": ["recyclerview_bind", "list_inflation"],
+      "root_cause_categories": ["phase_high_load", "recyclerview_bind", "list_inflation"],
       "mechanism": "minimal_bind_and_reuse",
-      "keywords": ["RecyclerView", "onBindViewHolder", "ListView", "inflate", "convertView", "滑动"],
+      "retrieval_requires_keywords": true,
+      "keywords": ["RecyclerView小更新触发全量重绑定与布局", "RecyclerView", "RV FullInvalidate", "notifyDataSetChanged", "DiffUtil", "onBindViewHolder", "ListView", "inflate", "convertView", "滑动"],
       "applicability": {
         "conditions": ["列表滑动慢帧集中在绑定、Inflate或布局"],
         "required_evidence": ["绑定耗时", "重复Inflate次数", "列表项数据转换和I/O"]
@@ -289,6 +290,98 @@
       "validation": ["修复前后同类jank type数量", "应用与SurfaceFlinger deadline miss分布"],
       "historical_benefit": {"status": "not_claimed"},
       "source_refs": [{"title": "Android Jank detection with FrameTimeline", "url": "https://perfetto.dev/docs/data-sources/frametimeline", "section": "Android Jank detection with FrameTimeline", "claim": "FrameTimeline提供应用和SurfaceFlinger的预期/实际时间线以及jank类型，用于区分责任阶段。"}]
+    },
+    {
+      "case_id": "public-android17-lock-free-messagequeue",
+      "title": "消除MessageQueue全局锁与间接优先级翻转",
+      "source_type": "public_official",
+      "review_status": "curated",
+      "domains": ["jank", "lock_contention", "priority_inversion", "launcher"],
+      "root_cause_categories": ["lock_contention", "priority_inversion"],
+      "mechanism": "lock_free_message_queue",
+      "retrieval_requires_keywords": true,
+      "keywords": ["Launcher主线程被低优先级MessageQueue持锁线程阻塞", "MessageQueue monitor", "BackgroundExecutor", "DeliQueue", "相机线程"],
+      "applicability": {
+        "conditions": ["主线程等待MessageQueue锁", "低优先级持锁线程被中优先级负载抢占"],
+        "required_evidence": ["主线程阻塞函数", "Top阻塞线程优先级和Runnable时长", "同窗口高负载线程"]
+      },
+      "recommendation": {
+        "summary": "先缩短或消除MessageQueue共享锁关键区；如果不能采用无锁结构，则把锁内非必要工作移出，并对低优先级持锁者被中优先级线程抢占的整条依赖链进行有界治理。",
+        "actions": ["识别等待者、持锁者和中优先级抢占者", "缩小临界区或采用等价无锁队列", "只在完整依赖链上评估临时优先级继承"]
+      },
+      "contraindications": ["无锁重构需要并发正确性证明，不能作为普通局部改动", "不得只提高等待主线程或把后台线程永久设为实时线程"],
+      "validation": ["使用现有阻塞、Runnable和高负载数据重算持锁者提前完成区间", "对中优先级竞争负载做敏感性分析", "使用单元、压力、竞态和模型检查验证队列不变量"],
+      "historical_benefit": {"status": "reported_but_not_transferable", "value": "Android 17公开数据：主线程锁竞争时间降低15%"},
+      "source_refs": [{"title": "Under the hood: Android 17's lock-free MessageQueue", "url": "https://developer.android.google.cn/blog/posts/under-the-hood-android-17-lock-free-message-queue?hl=en", "section": "Case study and Impact", "claim": "Launcher主线程因低优先级持锁者被相机工作抢占而阻塞18ms；DeliQueue通过无锁结构消除该共享锁。"}]
+    },
+    {
+      "case_id": "public-startup-static-loading-indicator",
+      "title": "用静态占位或延后动画释放启动关键窗口CPU",
+      "source_type": "public_official",
+      "review_status": "curated",
+      "domains": ["startup", "cpu_contention", "jank"],
+      "root_cause_categories": ["cpu_scheduling_delay", "compute_supply_shortage"],
+      "mechanism": "remove_nonessential_animation_from_startup_window",
+      "retrieval_requires_keywords": true,
+      "keywords": ["启动动画与首屏加载争抢CPU", "启动", "LoadingAnimation", "spinner", "shimmer", "CPU竞争", "首帧"],
+      "applicability": {
+        "conditions": ["非必要加载动画与首屏加载在同一CPU关键窗口竞争", "静态占位不影响功能正确性"],
+        "required_evidence": ["当前帧高负载线程", "目标与基线CPU供给", "发生场景"]
+      },
+      "recommendation": {
+        "summary": "优先用静态占位替代启动关键窗口中的非必要动画，或将动画延后到首屏数据就绪后，避免通过全局提优先级掩盖CPU竞争。",
+        "actions": ["确认动画是否为首屏功能依赖", "静态替代或延后非必要动画", "检查释放的负载是否转移到随后交互窗口"]
+      },
+      "contraindications": ["动画承载必须即时展示的状态时不能直接删除", "不得把延后任务无界堆积到首帧后"],
+      "validation": ["用现有线程负载和供给数据做移除动画的反事实重算", "对延后比例做保守/预期/乐观敏感性分析", "静态检查状态机和生命周期"],
+      "historical_benefit": {"status": "reported_but_not_transferable", "value": "公开Gmail Wear OS组合改动改善启动延迟50%"},
+      "source_refs": [{"title": "Case study: how the Gmail Wear OS team improved their app startup by 50%", "url": "https://developer.android.com/topic/performance/appstartup/case-study-gmail-wear?hl=en", "section": "Results", "claim": "以静态图替换spinner并延后shimmer以释放CPU资源，公开案例启动延迟改善50%；该数值不可迁移到当前设备。"}]
+    },
+    {
+      "case_id": "public-direct-critical-thread-hop",
+      "title": "移除关键路径中的多余跨线程中转",
+      "source_type": "public_official",
+      "review_status": "curated",
+      "domains": ["jank", "ipc", "critical_path"],
+      "root_cause_categories": ["phase_high_load", "synchronous_binder"],
+      "mechanism": "direct_delivery_to_final_consumer",
+      "retrieval_requires_keywords": true,
+      "keywords": ["关键IPC消息经过多余IO线程跳转", "wakeup chain", "线程跳转", "IO线程", "compositor", "Direct2Thread", "关键路径"],
+      "applicability": {
+        "conditions": ["源码或明确时序证据证明消息经过不承担业务处理的中转线程", "最终消费者可保持原有顺序和生命周期语义"],
+        "required_evidence": ["真实投递调用关系或源码调用图", "阶段名", "主线程阻塞函数"]
+      },
+      "recommendation": {
+        "summary": "从生产者直接投递到最终消费线程，移除只负责转发的中间线程跳转，同时保留消息顺序、取消、进程死亡和背压语义。",
+        "actions": ["确认每个中转线程是否包含必要处理", "为纯转发链设计直达最终消费者的通道", "保留有界队列、顺序和失败回退"]
+      },
+      "contraindications": ["中转线程承担隔离、鉴权、序列化或顺序保证时不能直接绕过", "不能把同步事务机械改为oneway"],
+      "validation": ["基于源码调用图模拟删除已确认的纯中转节点", "对单跳延迟未知部分给出区间而非确定收益", "静态检查消息顺序和进程死亡路径"],
+      "historical_benefit": {"status": "not_claimed"},
+      "source_refs": [{"title": "Smoother scrolling: How we halved scroll jank in Chrome on Android", "url": "https://blog.google/chromium/smoother-scrolling-how-we-halved-scroll-jank-in-chrome-on-android/", "section": "Direct2Thread", "claim": "Chrome将最多三个线程跳转的跨进程关键路径缩短为一次直达最终合成线程的跳转。"}]
+    },
+    {
+      "case_id": "public-vulkan-surface-prerotation",
+      "title": "通过应用预旋转避免SurfaceFlinger额外合成",
+      "source_type": "public_official",
+      "review_status": "curated",
+      "domains": ["gpu", "surfaceflinger", "jank"],
+      "root_cause_categories": ["gpu_long_task", "phase_high_load"],
+      "mechanism": "render_with_surface_pretransform",
+      "retrieval_requires_keywords": true,
+      "keywords": ["SurfaceFlinger旋转合成抢占应用GPU工作", "SurfaceFlinger", "orientation", "pre-rotation", "横屏", "GPU completion", "合成"],
+      "applicability": {
+        "conditions": ["已提取信息指向方向变换带来的SurfaceFlinger额外合成", "应用或系统渲染路径可按surface transform输出预旋转内容"],
+        "required_evidence": ["发生方向", "GPU型号", "阶段名", "方向合成资源名"]
+      },
+      "recommendation": {
+        "summary": "让渲染输出匹配当前surface transform，在应用或系统渲染侧预旋转，候选性消除SurfaceFlinger的额外旋转合成pass。",
+        "actions": ["确认方向合成是当前归因机制", "按surface transform修改投影和输出尺寸", "同步调整viewport、scissor和触摸坐标映射"]
+      },
+      "contraindications": ["没有方向合成证据时不能套用", "DPU已免费处理旋转或当前瓶颈不在合成时收益可能接近零"],
+      "validation": ["用现有阶段数据反事实扣除额外合成归因区间", "静态校验坐标、截图、录屏和横竖屏切换", "不同GPU按保守区间做敏感性分析"],
+      "historical_benefit": {"status": "reported_but_not_transferable", "value": "公开Pixel 4XL观察为1到3ms帧时间影响"},
+      "source_refs": [{"title": "Handle device orientation with Vulkan pre-rotation", "url": "https://developer.android.com/games/optimize/vulkan-prerotation", "section": "Which method should you use", "claim": "SurfaceFlinger旋转合成可抢占应用GPU；公开Pixel 4XL场景观察到1到3ms帧时间影响，不能直接迁移为当前收益。"}]
     }
   ]
 }

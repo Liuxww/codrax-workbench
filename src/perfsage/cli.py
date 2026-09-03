@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+from .code_index import CodeIndex
 from .config import DEFAULT_CONFIG_PATH, Settings
 from .model import MockModelClient, OpenAICompatibleClient
 from .schemas import IssueCard
@@ -40,6 +41,21 @@ def build_parser() -> argparse.ArgumentParser:
     frames.add_argument(
         "--code-root", type=Path, action="append", default=[], help="local source root; repeatable"
     )
+    frames.add_argument("--code-index", type=Path, help="optional persistent source symbol index")
+    index_code = subparsers.add_parser(
+        "index-code", help="build or incrementally refresh a local source symbol index"
+    )
+    index_code.add_argument(
+        "--code-root", type=Path, action="append", required=True, help="local source root; repeatable"
+    )
+    index_code.add_argument(
+        "--index", type=Path, default=Path("cache/code-index.sqlite")
+    )
+    index_code.add_argument(
+        "--include-non-production",
+        action="store_true",
+        help="also index tests, benchmarks, samples, fuzzers and mocks",
+    )
     sanitize = subparsers.add_parser(
         "sanitize-frames", help="create a lossy frame JSON for approved external validation"
     )
@@ -51,6 +67,18 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "index-code":
+        try:
+            stats = CodeIndex(args.index).build(
+                args.code_root,
+                progress=lambda message: print("PerfSage index: " + message, flush=True),
+                include_non_production=args.include_non_production,
+            )
+            print(json.dumps(stats.to_dict(), ensure_ascii=False, indent=2))
+            return 0
+        except Exception as exc:
+            print("PerfSage failed: %s" % exc, file=sys.stderr)
+            return 1
     if args.command == "render-report":
         try:
             from .reporting import ReportRenderer
@@ -97,6 +125,7 @@ def main(argv=None) -> int:
                 jank_threshold_ms=threshold,
                 report_context=report_context,
                 code_roots=args.code_root,
+                code_index_path=args.code_index,
             )
             rendered = json.dumps(result, ensure_ascii=False, indent=2 if args.pretty else None)
             if args.output:

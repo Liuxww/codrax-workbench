@@ -6,8 +6,9 @@ import shutil
 import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from .code_index import CodeIndex, source_exclude_globs
 from .frame_data import CauseAggregate
 
 
@@ -36,6 +37,10 @@ class SourceHit:
     line: int
     anchor: str
     content: str
+    retrieval_reason: str
+    parent_source_id: str
+    performance_signals: List[Dict[str, str]]
+    retrieval_confidence: str
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -50,8 +55,11 @@ class LocalCodeWorkspace:
         *,
         max_anchors_per_cause: int = 6,
         max_hits_per_cause: int = 4,
+        max_related_hits_per_cause: int = 4,
         snippet_context_lines: int = 12,
         search_timeout_seconds: int = 12,
+        index_path: Optional[Path] = None,
+        max_context_chars: int = 30000,
     ):
         if not roots:
             raise CodeWorkspaceError("at least one code root is required")
@@ -63,14 +71,20 @@ class LocalCodeWorkspace:
             raise CodeWorkspaceError("ripgrep (rg) is required for local code retrieval")
         self.max_anchors_per_cause = max_anchors_per_cause
         self.max_hits_per_cause = max_hits_per_cause
+        self.max_related_hits_per_cause = max_related_hits_per_cause
         self.snippet_context_lines = snippet_context_lines
         self.search_timeout_seconds = search_timeout_seconds
+        self.index = CodeIndex(index_path) if index_path else None
+        self.max_context_chars = max_context_chars
+        self._last_index_hit_count = 0
 
     def build_context(
         self, candidates: Sequence[CauseAggregate], *, max_candidates: int = 6
     ) -> Dict[str, Any]:
-        contexts: Dict[str, Any] = {}
+        contexts: List[Dict[str, Any]] = []
         total_hits = 0
+        total_index_hits = 0
+        total_source_chars = 0
         for candidate in candidates[:max_candidates]:
             anchors = extract_code_anchors(
                 [candidate.cause_name] + list(candidate.sample_evidence)
@@ -79,26 +93,74 @@ class LocalCodeWorkspace:
                 _append_unique(anchors, anchor)
             anchors = anchors[: self.max_anchors_per_cause]
             hits = self.search(anchors)
+            direct_index_hits = self._last_index_hit_count
+            hits.extend(self._expand_related_sources(hits))
+            bounded_hits = []
+            for hit in hits:
+                if total_source_chars + len(hit.content) > self.max_context_chars:
+                    break
+                bounded_hits.append(hit)
+                total_source_chars += len(hit.content)
+            hits = bounded_hits
             total_hits += len(hits)
-            contexts[candidate.aggregate_id] = {
+            total_index_hits += direct_index_hits
+            contexts.append({
+                "frame_key": candidate.frame_key,
+                "root_cause_id": candidate.root_cause_id,
                 "anchors": anchors,
                 "sources": [hit.to_dict() for hit in hits],
                 "status": "found" if hits else "anchor_or_source_not_found",
-            }
+            })
         return {
             "roots": ["code-root-%d" % (index + 1) for index in range(len(self.roots))],
-            "by_aggregate_id": contexts,
+            "by_cause_ref": contexts,
             "limits": {
                 "candidate_count": min(len(candidates), max_candidates),
                 "source_hit_count": total_hits,
                 "max_hits_per_cause": self.max_hits_per_cause,
+                "max_related_hits_per_cause": self.max_related_hits_per_cause,
                 "snippet_context_lines": self.snippet_context_lines,
+                "source_char_count": total_source_chars,
+                "max_context_chars": self.max_context_chars,
+                "retrieval_mode": (
+                    "symbol_index_then_rg"
+                    if self.index and self.index.exists
+                    else "rg_only"
+                ),
+                "index_configured": self.index is not None,
+                "index_available": bool(self.index and self.index.exists),
+                "index_hit_count": total_index_hits,
             },
         }
 
     def search(self, anchors: Sequence[str]) -> List[SourceHit]:
         hits: List[SourceHit] = []
         seen = set()
+        self._last_index_hit_count = 0
+        if self.index and self.index.exists:
+            allowed_roots = {root.resolve() for root in self.roots}
+            indexed = self.index.search(anchors, limit=self.max_hits_per_cause * 3)
+            for location in indexed:
+                root = location.root.resolve()
+                if root not in allowed_roots:
+                    continue
+                key = (root / location.relative_path, location.line)
+                if key in seen:
+                    continue
+                seen.add(key)
+                root_index = self.roots.index(root) + 1
+                hit = self._source_hit(
+                    root,
+                    root_index,
+                    root / location.relative_path,
+                    location.line,
+                    location.anchor,
+                )
+                if hit:
+                    hits.append(hit)
+                    self._last_index_hit_count += 1
+                if len(hits) >= self.max_hits_per_cause:
+                    return hits
         for anchor in anchors:
             for root_index, root in enumerate(self.roots, start=1):
                 for path, line, _ in self._rg(root, anchor):
@@ -126,15 +188,10 @@ class LocalCodeWorkspace:
             "--fixed-strings",
             "--glob",
             "*.{java,kt,cpp,cc,c,h,hpp,aidl,rs}",
-            "--glob",
-            "!out/**",
-            "--glob",
-            "!.git/**",
-            "--glob",
-            "!prebuilts/**",
-            query,
-            str(root),
         ]
+        for pattern in source_exclude_globs():
+            command.extend(["--glob", pattern])
+        command.extend([query, str(root)])
         try:
             completed = subprocess.run(
                 command,
@@ -163,6 +220,9 @@ class LocalCodeWorkspace:
         path: Path,
         line: int,
         anchor: str,
+        *,
+        retrieval_reason: str = "trace_anchor",
+        parent_source_id: str = "",
     ) -> SourceHit:
         try:
             resolved = path.resolve()
@@ -173,7 +233,7 @@ class LocalCodeWorkspace:
         start = max(0, line - 1 - self.snippet_context_lines)
         end = min(len(lines), line + self.snippet_context_lines)
         numbered = ["%d: %s" % (index + 1, lines[index]) for index in range(start, end)]
-        identity = "%s:%d" % (relative.as_posix(), line)
+        identity = "code-root-%d:%s:%d" % (root_index, relative.as_posix(), line)
         source_id = "source-" + hashlib.sha1(identity.encode("utf-8")).hexdigest()[:12]
         return SourceHit(
             source_id=source_id,
@@ -182,7 +242,62 @@ class LocalCodeWorkspace:
             line=line,
             anchor=anchor,
             content="\n".join(numbered),
+            retrieval_reason=retrieval_reason,
+            parent_source_id=parent_source_id,
+            performance_signals=_detect_performance_signals("\n".join(numbered)),
+            retrieval_confidence=("high" if retrieval_reason == "trace_anchor" else "medium"),
         )
+
+    def _expand_related_sources(self, direct_hits: Sequence[SourceHit]) -> List[SourceHit]:
+        related: List[SourceHit] = []
+        seen_locations = {(hit.root_id, hit.relative_path, hit.line) for hit in direct_hits}
+        for parent in direct_hits:
+            for symbol in _invoked_symbols(parent.content):
+                indexed = (
+                    self.index.search(
+                        [symbol],
+                        limit=3,
+                        preferred_path=Path(parent.relative_path).parent.as_posix(),
+                    )
+                    if self.index and self.index.exists
+                    else []
+                )
+                locations = [
+                    (location.root, location.relative_path, location.line, location.anchor)
+                    for location in indexed
+                ]
+                if not locations:
+                    locations = []
+                    for root in self.roots:
+                        for path, line, _ in self._rg(root, symbol)[:3]:
+                            try:
+                                relative = path.resolve().relative_to(root)
+                            except ValueError:
+                                continue
+                            locations.append((root, relative.as_posix(), line, symbol))
+                for root, relative, line, anchor in locations:
+                    resolved_root = Path(root).resolve()
+                    if resolved_root not in self.roots:
+                        continue
+                    root_index = self.roots.index(resolved_root) + 1
+                    marker = ("code-root-%d" % root_index, str(relative), int(line))
+                    if marker in seen_locations:
+                        continue
+                    hit = self._source_hit(
+                        resolved_root,
+                        root_index,
+                        resolved_root / relative,
+                        int(line),
+                        anchor,
+                        retrieval_reason="one_hop_callee",
+                        parent_source_id=parent.source_id,
+                    )
+                    if hit:
+                        seen_locations.add(marker)
+                        related.append(hit)
+                    if len(related) >= self.max_related_hits_per_cause:
+                        return related
+        return related
 
 
 def extract_code_anchors(texts: Iterable[str]) -> List[str]:
@@ -232,6 +347,7 @@ def _context_anchors(context: Dict[str, Any]) -> List[str]:
             "function_name",
             "executing_function",
             "lock_name",
+            "caller",
         ):
             if blocker.get(field):
                 _append_unique(values, str(blocker[field]))
@@ -241,4 +357,41 @@ def _context_anchors(context: Dict[str, Any]) -> List[str]:
         for field in ("function_name", "executing_function"):
             if item.get(field):
                 _append_unique(values, str(item[field]))
+    for item in context.get("call_stack_functions", []) or []:
+        _append_unique(values, str(item))
+    for item in context.get("frame_function_names", []) or []:
+        _append_unique(values, str(item))
     return values
+
+
+_CALL_RE = re.compile(r"(?<![A-Za-z0-9_$])([A-Za-z_][A-Za-z0-9_$]{3,})\s*\(")
+_IGNORED_CALLS = {
+    "if", "for", "while", "switch", "catch", "return", "super", "this",
+    "equals", "hashCode", "toString", "size", "get", "set", "add", "remove",
+}
+
+
+def _invoked_symbols(content: str) -> List[str]:
+    values = []
+    for symbol in _CALL_RE.findall(content or ""):
+        if symbol not in _IGNORED_CALLS:
+            _append_unique(values, symbol)
+    return values[:8]
+
+
+_PERFORMANCE_APIS = (
+    ("blocking_io", re.compile(r"\b(?:FileInputStream|FileOutputStream|RandomAccessFile|open|read|write|fsync|fdatasync)\b")),
+    ("blocking_wait", re.compile(r"\b(?:wait|sleep|join|await|park)\s*\(")),
+    ("lock_scope", re.compile(r"\b(?:synchronized|lock|tryLock)\b")),
+    ("binder_sync", re.compile(r"\b(?:transact|call)\s*\(")),
+    ("sync_persistence", re.compile(r"\b(?:commit|flush)\s*\(")),
+)
+
+
+def _detect_performance_signals(content: str) -> List[Dict[str, str]]:
+    signals = []
+    for signal_type, pattern in _PERFORMANCE_APIS:
+        match = pattern.search(content or "")
+        if match:
+            signals.append({"type": signal_type, "matched_token": match.group(0)})
+    return signals

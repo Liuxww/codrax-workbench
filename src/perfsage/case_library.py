@@ -107,6 +107,10 @@ class CaseLibrary:
             category_hits = sum(1 for term in category_terms if term in categories)
             mechanism_hits = sum(1 for term in mechanism_terms if term in mechanisms)
             keyword_hits = sum(1 for term in text_terms if term and term in haystack)
+            if case.get("retrieval_requires_keywords") and not (
+                mechanism_hits or keyword_hits
+            ):
+                continue
             if not (category_hits or mechanism_hits or keyword_hits):
                 continue
             official_or_verified = 1 if case.get("review_status") in {"curated", "verified"} else 0

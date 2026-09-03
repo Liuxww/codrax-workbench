@@ -46,6 +46,57 @@ _FORBIDDEN_PREFIXES = (
     "cause_resource_name_",
 )
 
+_SYNTHETIC_ALLOWED_COLUMNS = {
+    "trace_path_id",
+    "function_name",
+    "matched_trace_path_id",
+    "matched_function_name",
+    "app_name",
+    "test_scene_name",
+    "atom_scene_operation",
+    "function_cost",
+    "matched_function_cost",
+    "matched_status",
+    "codrax_cause_1",
+    "root_cause_id_1",
+    "perfsage_category_1",
+    "codrax_impact_ms_1",
+    "cause_source_1",
+    "evidence_1",
+    "cause_context_json_1",
+    "cause_phase_name_1",
+    "cause_resource_name_1",
+    "main_blocked_function_1",
+    "gc_name_1",
+    "gpu_model",
+}
+
+_SYNTHETIC_ALLOWED_CONTEXT_KEYS = {
+    "thread_name",
+    "thread_role",
+    "process_name",
+    "resource_name",
+    "phase_name",
+    "main_blocked_function",
+    "gc_name",
+    "target_supply",
+    "baseline_supply",
+    "caller",
+    "server",
+    "transaction",
+    "wait_ms",
+    "scenario",
+    "device_model",
+    "gpu_model",
+    "io_file",
+    "io_files",
+    "blocking_threads",
+    "high_load_threads",
+    "wakeup_blocking_threads",
+    "wakeup_chain",
+    "call_stack_functions",
+}
+
 
 def sanitize_frame_records_for_external_validation(
     frame_data: Iterable[Mapping[str, Any]], *, salt: str
@@ -81,7 +132,7 @@ def sanitize_frame_records_for_external_validation(
             "matched_status": row.get("matched_status", ""),
         }
         for rank in range(1, ROOT_CAUSE_SLOTS + 1):
-            category = str(row.get("codrax_category_%d" % rank) or "unmapped")
+            category = str(row.get("perfsage_category_%d" % rank) or "unmapped")
             impact = row.get("codrax_impact_ms_%d" % rank)
             source = str(row.get("cause_source_%d" % rank) or "unknown")
             original_cause = row.get("codrax_cause_%d" % rank)
@@ -89,7 +140,10 @@ def sanitize_frame_records_for_external_validation(
                 continue
             label = _CATEGORY_LABELS.get(category, "已确认性能根因")
             output["codrax_cause_%d" % rank] = label
-            output["codrax_category_%d" % rank] = category
+            output["root_cause_id_%d" % rank] = _token(
+                "root-cause", row.get("root_cause_id_%d" % rank), salt
+            )
+            output["perfsage_category_%d" % rank] = category
             output["codrax_impact_ms_%d" % rank] = impact
             output["cause_source_%d" % rank] = source
             output["evidence_%d" % rank] = (
@@ -114,6 +168,35 @@ def assert_external_frame_is_safe(row: Mapping[str, Any]) -> None:
     for key, value in row.items():
         if key.startswith("evidence_") and value and "原始证据已为外部验证删除" not in str(value):
             raise ExternalDataSafetyError("raw evidence must not be exported")
+
+
+def assert_public_synthetic_frame_is_safe(row: Mapping[str, Any]) -> None:
+    """Allow rich context only for the bundled public, fictional evaluation set."""
+    unknown = sorted(set(row) - _SYNTHETIC_ALLOWED_COLUMNS)
+    if unknown:
+        raise ExternalDataSafetyError(
+            "synthetic evaluation row contains unapproved columns: " + ", ".join(unknown)
+        )
+    for key in ("trace_path_id", "matched_trace_path_id", "app_name"):
+        value = str(row.get(key) or "")
+        if value and not value.startswith("synthetic-"):
+            raise ExternalDataSafetyError(
+                "synthetic evaluation identity must start with synthetic-: " + key
+            )
+    context = row.get("cause_context_json_1") or {}
+    if not isinstance(context, Mapping):
+        raise ExternalDataSafetyError("synthetic cause_context_json_1 must be an object")
+    unknown_context = sorted(set(context) - _SYNTHETIC_ALLOWED_CONTEXT_KEYS)
+    if unknown_context:
+        raise ExternalDataSafetyError(
+            "synthetic context contains unapproved keys: " + ", ".join(unknown_context)
+        )
+    serialized = str(row).lower()
+    for marker in ("trace_url", "base_trace_url", "codrax_original_answer", "source_code"):
+        if marker in serialized:
+            raise ExternalDataSafetyError(
+                "synthetic evaluation row contains forbidden marker: " + marker
+            )
 
 
 def _token(prefix: str, value: Any, salt: str) -> str:

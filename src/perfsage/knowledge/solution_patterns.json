@@ -24,9 +24,9 @@
   {
     "id": "binder-evidence-deferred",
     "categories": ["synchronous_binder"],
-    "generation_policy": "defer_until_context",
+    "generation_policy": "conditional_frame_advice",
     "required_context": ["caller", "server", "transaction", "wait_ms"],
-    "main_recommendation": "首版证据不足时不生成具体Binder改动，只保留影响统计并说明后续需要调用方、服务端、事务和等待信息。",
+    "main_recommendation": "证据不足时仍生成帧级条件式建议，但不直接断言oneway、缓存或线程池调整。",
     "candidate_actions": ["在调用方和服务端真实函数中定位同步事务关键路径", "移出事务中的非必要I/O、锁内计算或大对象序列化", "只有语义允许时才评估异步事务、推送或版本化快照"],
     "required_checks": ["调用方和服务端", "同步或异步事务", "事务语义和等待时长"],
     "prohibited_claims": ["无事务证据时建议改oneway", "无一致性证据时缓存Binder结果", "盲目调整Binder线程池"],
@@ -35,12 +35,12 @@
   {
     "id": "priority-inversion-chain",
     "categories": ["priority_inversion"],
-    "selection_policy": "按累计阻塞主线程时长选择Top 1阻塞线程；有Codrax唤醒链时分析整条链，没有时不得用累计数据虚构依赖关系。",
+    "selection_policy": "按累计阻塞主线程时长选择Top 1阻塞线程；wakeup_blocking_threads可作为全部阻塞线程统计，但没有唤醒边时不得虚构依赖传播关系。",
     "main_recommendation": "结合Top 1线程的running、runnable、sleep、io、d、优先级和准确CPU供给判断翻转发生位置，优先使用仅在依赖期间生效的有界继承或治理真正末端阻塞。",
     "candidate_actions": ["Runnable占主导时检查调度组、优先级继承和中优先级任务抢占", "Running但供给低时检查核心、频率、调度组和温控", "IO、锁或sleep占主导时转入对应机制治理"],
     "conditional_alternatives_limit": 2,
     "required_checks": ["跷跷板和翻转向下游传递", "其他关键线程延迟", "整机公平性、功耗与温升"],
-    "prohibited_claims": ["只提升第一层线程并宣称解决整条链", "无实验给唯一优先级数值", "没有唤醒链时编造传递关系"],
+    "prohibited_claims": ["只提升一个线程并宣称解决全部阻塞", "无实验给唯一优先级数值", "根据统计列表顺序编造唤醒传递关系"],
     "recovery_ratio": {"low": 0.1, "high": 0.4}
   },
   {
@@ -69,10 +69,10 @@
     "id": "android-render-phase",
     "categories": ["phase_high_load"],
     "selection_policy": "统一使用phase_high_load分类，以phase_name区分Measure、Layout、Draw、Sync、dequeueBuffer、queueBuffer、GPU completion和SurfaceFlinger合成。",
-    "main_recommendation": "按真实绘制阶段和Trace点位检索源码，使用阶段专用优化方向。",
+    "main_recommendation": "按已提取的真实绘制阶段和点位信息检索源码，使用阶段专用优化方向。",
     "candidate_actions": ["Measure/Layout治理重复测量、深层布局和大范围requestLayout", "Draw/Record治理复杂绘制、过度绘制和DisplayList重复构建", "dequeueBuffer、queueBuffer或Fence阶段检查BufferQueue、消费者释放、GPU或SurfaceFlinger背压"],
     "conditional_alternatives_limit": 2,
-    "required_checks": ["phase_name和真实Trace点位", "应用与SurfaceFlinger责任", "功能、画质和不同刷新率回归"],
+    "required_checks": ["phase_name和已有点位信息", "应用与SurfaceFlinger责任", "功能、画质和不同刷新率的模型边界"],
     "prohibited_claims": ["把所有绘制阶段都解释为CPU高负载", "dequeueBuffer耗时直接归因应用计算", "忽略缓冲队列和GPU背压"],
     "recovery_ratio": {"low": 0.15, "high": 0.5}
   },
@@ -123,7 +123,7 @@
     "categories": ["gpu_long_task"],
     "generation_policy": "generic_conditional",
     "main_recommendation": "首版仅根据GPU归因耗时、发生场景、机型和GPU型号输出通用候选建议，不判断应用渲染、SurfaceFlinger、HWC或Fence责任。",
-    "candidate_actions": ["通过GPU切片和FrameTimeline定位最重阶段", "条件式检查复杂Shader、过度绘制、资源上传和队列积压"],
+    "candidate_actions": ["使用已提取的GPU阶段、场景和机型信息判断当前可定位的最重阶段", "条件式检查复杂Shader、过度绘制、资源上传和队列积压"],
     "conditional_alternatives_limit": 2,
     "required_checks": ["画质和功能", "GPU频率、功耗与温升", "不同机型和GPU回归"],
     "prohibited_claims": ["只凭GPU总耗时建议提频", "无证据断言Shader或SurfaceFlinger责任", "给出确定的GPU参数"],
@@ -132,7 +132,7 @@
   {
     "id": "generic-evidence-driven",
     "categories": ["*"],
-    "candidate_actions": ["从Trace点位自动定位源码并沿有限调用链补齐语义", "只对当前证据支持的关键路径工作给出一个主建议", "源码不可访问时结合AOSP知识和内网LLM输出带置信度的条件式建议"],
+    "candidate_actions": ["从已有Trace点位信息自动定位源码并沿有限调用链补齐语义", "只对当前证据支持的关键路径工作给出一个主建议", "源码不可访问时结合AOSP知识和内网LLM输出带置信度的条件式建议"],
     "required_checks": ["根因分类与实际机制", "改动是否只是转移耗时", "功能、功耗、温升和整机回归"],
     "prohibited_claims": ["无限要求补充信息而不检索源码", "编造不可访问代码", "无实验给唯一参数"],
     "recovery_ratio": {"low": 0.1, "high": 0.3},

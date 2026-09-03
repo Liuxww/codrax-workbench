@@ -15,6 +15,24 @@ Android W源码根目录（可为多个）：[ANDROID_W_SOURCE_ROOTS]
 内网模型配置文件：[PERFSAGE_INTERNAL_CONFIG]
 ```
 
+开始实施前必须完整读取以下三个文件，三者必须与本提示词一起提供给内部Agent：
+
+```text
+[PERFSAGE_ROOT]/examples/perfsage_context_internal.json
+[PERFSAGE_ROOT]/contracts/perfsage-context.schema.json
+[PERFSAGE_ROOT]/docs/code-index.md
+```
+
+### 冲突处理优先级
+
+当本提示词、示例字段和内网真实工程存在冲突时，按以下顺序处理：
+
+1. 内网现有字段名、数据结构、单位和已经稳定运行的业务语义优先。
+2. 本次双方已确认的映射语义其次，例如`function_name`、`frame_func_info`、`main_thread_blocked_function`、`blocking_threads[].cost`、`mean_supply`和`io_file`。
+3. PerfSage示例及旧版兼容字段最后。
+
+不得为了匹配外部示例而在内网重复生产同义字段，不得伪造内网无法提供的数据。发现冲突时，在PerfSage边界适配层做最小映射，并在最终报告中列出“内网字段→PerfSage字段、单位、空值语义”；不要直接修改已经稳定的上游数据库和Codrax字段。如果某个嵌套结构本提示词未掌握完整，以内网真实结构原样透传，并只补充安全的读取适配。
+
 所有代码、Trace、DataFrame、Codrax原始回答、根因证据和源码片段都属于内网数据，禁止上传公网。不得调用外部DeepSeek或其他公网模型。若某些系统组件源码无权限且本地根本不存在，必须标记“源码不可用/待内部确认”，只能给机制级推测，禁止编造文件、类、函数、行号或精确参数。
 
 ## 1. 最终目标与职责边界
@@ -164,7 +182,19 @@ codrax_root_cause_count
 
 一行代表一个目标版本丢帧。一个目标帧在本表只出现一次，并通过目标Trace标识和目标帧函数标识关联其他DataFrame。
 
-必须支持的现有字段：
+新增数据只允许打包到单列`perfsage_context`，值为符合`contracts/perfsage-context.schema.json`的JSON对象或JSON字符串。PerfSage已经负责把该结构转换成内部帧模型；内部工程不要再为Trace点位、阻塞线程、IO文件等新增大量平铺列。报告显示和多表关联所需的原有列可以继续保留。迁移期间若JSON与旧列同时存在，旧列优先，仅用于兼容和对照排查；完成验证后应以JSON为唯一PerfSage输入事实源。
+
+实施前必须完整读取`examples/perfsage_context_internal.json`，并严格按该样例构造每帧输入。一个帧只有一个`perfsage_context`；三个根因统一放入`root_causes[]`，不得创建`perfsage_context_1..3`。根因专属的Trace点位、调用栈、IO文件、阻塞线程和高负载线程放入对应`root_causes[N].context`；确实适用于整帧且无法归属单个根因的信息才放入顶层`diagnostic_context`。根因不足三条时缩短数组，不得填空对象。
+
+内部没有`trace_points`和`call_stack_functions`字段，不得为了PerfSage新增。将内部已有`frame_func_info`原样放入`root_causes[].context.frame_func_info`；其中是主线程和渲染线程执行的函数、运行时长与总时长。PerfSage从其中真实存在的函数名以及根因证据提取源码锚点。字段只够定位入口时允许有限检索；无权限源码检索不到时明确降级。
+
+`root_causes[].context.main_thread_blocked_function`表示“主线程被阻塞时，主线程正在执行的函数”，不是阻塞线程执行的函数。当前只提供一个值，使用单数字符串。`blocking_threads[]`表示所有阻塞过主线程的线程统计：`cost`是累计阻塞主线程总时长；调度状态使用内网已有`running_time/runnable_time/sleep_time/d_time/io_time`；同时可提供`io_file`、`caller`、`priority`、`mean_supply`和等待锁。内部目前没有阻塞线程的`executing_function`，禁止生成或推断该字段；`caller`也不得解释成`executing_function`。
+
+帧标识字段固定为`frame_key.trace_path_id`和`frame_key.function_name`，不使用`frame_id`。IO文件字段固定为`root_causes[].context.io_file`；它虽然使用单数名称，但值是数组，每项至少包含`path`和`count`，用于表达多个文件及各自出现次数。
+
+高负载线程的正式字段为`high_load_threads[].cpu_load`，它是按算力折算的负载比例，`1.0`表示一颗CPU大核跑满，不得命名为`cpu_load_ms`。PerfSage只为迁移兼容读取旧`cpu_load_ms`，内部新增代码禁止继续输出旧名。
+
+以下为迁移期必须兼容的现有字段，不再作为新增接口：
 
 ```text
 trace_path_id
@@ -205,7 +235,8 @@ io
 
 ```text
 codrax_impact_ms_1..3
-codrax_category_1..3
+root_cause_id_1..3
+perfsage_category_1..3
 cause_source_1..3
 ```
 
@@ -213,9 +244,8 @@ cause_source_1..3
 
 - `codrax_cause_N`和`evidence_N`仍是前端最终展示根因及证据。
 - `codrax_impact_ms_N`必须是数值毫秒；原证据末尾的`（影响时差xxxms）`可保留，但统计优先读取独立数值列。
-- `codrax_category_N`是可扩展机器类别，不直接展示给用户。
-- 在PerfSage配置`workflow.category_aliases`中维护内部类别到机制类别的显式映射。未映射类别保留原值并使用保守通用模式，不能因为新增内部类别拒绝整帧或整批；结果中的`metadata.category_resolution`必须能看到`native`、`alias`或`generic_fallback`状态。
-- 正式接入时优先按数据库稳定分类ID生成`perfsage_category_N`，不要覆盖`codrax_category_N`。12类全集、上下文字段和Top N规则必须遵循`[PERFSAGE_ROOT]/docs/recommendation-taxonomy-v1.md`。
+- `root_cause_id_N`直接使用内部数据库已有稳定ID。PerfSage不得生成、映射或维护第二套问题类型ID。
+- `perfsage_category_N`直接使用Codrax与PerfSage统一后的类别。不得再传`codrax_category_N`，不得配置`category_aliases`或进行二次类别映射。
 - `cause_source_N`只能是：
   - `rule_confirmed`：确定性规则直接确认，或Codrax校验后为空时由规则补充；
   - `codrax_validated`：Codrax输出经后校验后保留或修正；
@@ -250,19 +280,23 @@ portfolio = workflow.run(
         "baseline_version": baseline_version if baseline_version_available else "",
     },
     code_roots=ANDROID_W_SOURCE_ROOTS,
+    code_index_path=PERFSAGE_CODE_INDEX_PATH,
 )
 ```
 
 要求：
 
 - `JANK_THRESHOLD_MS`直接使用内部现有统一阈值，不在PerfSage复制第二套阈值。
-- 调用方只传一个或多个Android W源码根路径。PerfSage按根因证据、函数名和调用栈锚点用ripgrep按需检索局部代码。
+- 在报告流程之外先用`python run.py index-code --code-root <源码根> --index <索引路径>`构建索引，并在代码版本变化后增量刷新；不要让首次全仓索引阻塞报告生成。
+- 调用方传一个或多个Android W源码根路径和同一份索引路径。PerfSage先按符号索引定位定义，未命中时再用ripgrep按需检索局部代码。
 - 不得预读取、拼接或发送整个Android代码仓。
-- 默认排除`out`、`.git`和`prebuilts`，限制锚点数、命中数、片段行数和总字符预算。
+- 默认排除测试、benchmark、sample、demo、fuzz、mock、`out`、`.git`、`.repo`和`prebuilts`等非生产目录；限制锚点数、命中数、片段行数和总字符预算。
 - 找不到源码时保留`missing_code_context`，输出机制级建议及需要内部补充的信息；不得伪造源码位置。
+- 有源码命中时保留方案中的`code_changes`并原样传入报告数据。每项包含`source_id`、`change_type`、`target_symbol`、`change_summary`、`implementation_sketch`、`preconditions`、`confidence`，以及PerfSage根据源码命中回填的`location`和`location_basis`。内部不得让模型自行覆盖`location.relative_path`或行号。
+- `code_changes`当前是代码修改蓝图，不是自动应用的补丁；内部实现Agent必须再次读取对应源码、确认前置条件后才能修改代码。
 - 无权限组件因为本地不存在而无法检索是正常状态，不应让整个批次失败。
 - 存在源码命中时，建议必须引用真实`source_id`，否则确定性校验拒绝该输出。
-- 全量DataFrame通常为100至1500行且直接在内存中传递。Python先标准化和聚合，模型最多接收12个候选根因、匹配的模式卡、代表证据和有界代码片段；禁止把完整DataFrame、`codrax_original_answer`全集或全部未裁剪证据直接发给Qwen。
+- 全量DataFrame通常为100至1500行且直接在内存中传递。Python先在每帧内部聚合根因，模型只精炼归因耗时最高的有限帧；其余帧使用确定性模式卡建议。禁止把完整DataFrame、`codrax_original_answer`全集或全部未裁剪证据直接发给Qwen。
 
 ## 8. 逐帧建议、相同建议归并与收益计算
 
@@ -289,7 +323,7 @@ estimated_result.per_frame_optimizable_ms[frame_key].high
 7. 每帧只能展示一条建议。如果多个已归并建议命中同一帧，优先匹配该帧第一分析根因；仍相同时选择整体影响帧数更多的建议，并保持稳定顺序。
 8. 可优化时长使用归因耗时乘以优化模式卡允许的保守恢复比例区间。不得把归因耗时直接当作100%可优化时长。
 9. `function_cost - optimizable_ms < JANK_THRESHOLD_MS`才计为预计完全解决；该统计只用于总览或更高层级，不在帧卡展示。
-10. 缺少归因耗时或可靠证据时，不编造预计时长；该帧建议可以不展示，并在批次元数据中记录缺口。
+10. 模型返回空、漏帧或校验失败时，必须使用`perfsage_category`对应模式卡生成保守帧级建议；缺少归因耗时时预计时长保持空，但帧级建议仍展示。
 
 Qwen只负责建议的机制、修改目标、实施方向、风险和验证计划。Python负责根因引用校验、帧集合、影响范围、收益区间、页面层级和最终排序。
 
@@ -299,7 +333,7 @@ Qwen只负责建议的机制、修改目标、实施方向、风险和验证计�
 
 同一层级的优化建议只按`affected_frames`从高到低排序；影响帧数相同时保持原始稳定顺序。不得让模型决定最终排序。
 
-建议层级由真实影响范围决定：
+建议必须先在帧级生成；只有修改机制和修改目标相同的帧级建议才能自下而上归并，归并后的真实影响范围决定层级：
 
 ```text
 solutions.overview[]
@@ -309,7 +343,7 @@ solutions.atom_operation[app_name::test_scene_name::atom_scene_operation][]
 solutions.frame[frame_key][]
 ```
 
-- 跨应用或系统级建议进入总览。
+- 相同建议实际跨应用后才进入总览，不能仅因根因名称相同直接提升。
 - 仅影响单应用的建议进入应用层。
 - 仅影响单测试用例的建议进入测试用例层。
 - 仅影响单原子操作的建议进入原子操作层。
@@ -399,7 +433,7 @@ solutionList
 - 每帧最多显示一条优化建议。
 - 只显示建议标题、简短机制说明和“预计优化时长 low～high ms”。
 - 不显示影响帧数、预计完全解决帧数、评分、根因徽标和步骤清单。
-- 无可靠建议时不渲染空卡片。
+- 模型失败或漏帧时渲染确定性模式卡的保守建议；缺少预计时长时仅隐藏时长字段。
 - 使用`report_data.solutions.frame[frame_key]`关联，绝不能仅用显示帧号。
 
 ### 11.3 离线约束
@@ -418,8 +452,8 @@ PerfSage失败不能破坏现有报告：
 3. 日志不得记录Trace全文、源码全文、Codrax原始回答、完整证据、API Key或完整DataFrame。
 4. 模型最多按配置重试一次；失败后不要无限循环。
 5. 保留原ReportData并继续生成HTML。
-6. 写入`solution_status=unavailable`或`NEED_MORE_EVIDENCE`及简短原因。
-7. 不得用OSS补位或模型自由文本伪造成功建议。
+6. 模型失败时写入降级原因；无源码时使用`generation_source=deterministic_pattern`，真实源码与确定性机制足以生成代码级初稿时使用`generation_source=deterministic_code_pattern`。两种情况都必须保持帧级建议可用；只有数据契约整体不可解析时才标记`unavailable`。
+7. 不得用模型自由文本伪造成功建议；确定性兜底只能来自已审核模式卡。
 8. 单个源码根不可访问时跳过该根并记录警告，不影响其他可访问组件。
 
 ## 13. 必须增加的测试
@@ -438,15 +472,19 @@ PerfSage失败不能破坏现有报告：
 10. 多条建议命中同帧时优先匹配该帧第一分析根因，再按影响帧数稳定选择。
 11. 跨应用建议进入overview，单应用/测试用例/原子操作建议不错误进入overview。
 12. 同层级建议按`affected_frames`降序，输出和HTML中不存在人工评分。
-13. Qwen返回未知aggregate ID、重复引用、非法恢复比例或虚假source_id时被拒绝并最多重试一次。
+13. Qwen返回未知`root_cause_id + frame_key`、重复引用、非法恢复比例或虚假source_id时被拒绝并最多重试一次，随后确定性降级。
 14. 提供源码根但没有锚点或没有权限时返回警告，不编造源码位置。
 15. PerfSage调用失败时原HTML仍能生成。
 16. 原有`FrameReportService.generate`调用保持兼容。
 17. 使用100至1500行合成数据验证聚合耗时和模型输入大小有界，不把完整DataFrame直接发送给Qwen。
 18. 总览HTML可见`solution_summary`和按影响帧数排序的建议卡。
 19. 帧HTML中的优化建议位于分析结果下方，且只显示标题、说明和预计优化时长。
-20. 没有帧级建议时不出现空白建议卡。
+20. 每个具有正式根因的帧恰好出现一条建议；模型失败场景也不能缺失。
 21. 使用浏览器打开离线HTML，控制台无JavaScript错误。
+22. 使用`examples/perfsage_context_internal.json`对应结构完成一帧三根因解析；验证`frame_func_info`没有被改写，`main_thread_blocked_function`没有被误认为阻塞线程函数。
+23. 验证阻塞线程只使用内网真实字段；`cost`、各调度状态时长、`priority`、`mean_supply`、`io_file`和`caller`正确进入模型输入，输出中不存在伪造的`executing_function`。
+24. 至少选择一条含真实`frame_func_info`且权限内能找到源码的内部脱敏测试帧，确认生成的`code_changes.location`指向真实文件和行号；再选择一条无权限源码帧，确认只降级、不编造位置。
+25. 模型正常、模型空输出、模型非法JSON和模型超时四种情况均完成测试；每个正式根因帧仍有一条帧级建议，且源码充分时允许`deterministic_code_pattern`兜底。
 
 建议执行：
 

@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://perfsage.internal/contracts/perfsage-context.schema.json",
+  "title": "PerfSage per-frame input context",
+  "type": "object",
+  "required": ["schema_version", "frame_key", "scene", "root_causes", "frame_metrics", "diagnostic_context", "comparison"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "frame_key": {
+      "type": "object",
+      "required": ["trace_path_id", "function_name"],
+      "properties": {
+        "trace_path_id": {"type": "string", "minLength": 1},
+        "function_name": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": true
+    },
+    "scene": {"type": "object"},
+    "root_causes": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "required": ["root_cause_id", "perfsage_category", "rank", "cause", "evidence", "impact_ms", "source"],
+        "properties": {
+          "root_cause_id": {"type": "string"},
+          "perfsage_category": {"type": "string", "minLength": 1},
+          "rank": {"type": "integer", "minimum": 1, "maximum": 3},
+          "cause": {"type": "string", "minLength": 1},
+          "evidence": {"type": "string"},
+          "impact_ms": {"type": ["number", "null"], "minimum": 0},
+          "source": {"enum": ["codrax", "rule", "oss", "codrax_validated", "rule_confirmed", "oss_fallback"]},
+          "context": {"$ref": "#/$defs/causeContext"}
+        },
+        "additionalProperties": true
+      }
+    },
+    "frame_metrics": {
+      "type": "object",
+      "required": ["function_cost_ms"],
+      "properties": {"function_cost_ms": {"type": "number", "minimum": 0}},
+      "additionalProperties": true
+    },
+    "diagnostic_context": {
+      "type": "object",
+      "properties": {
+        "frame_func_info": {"type": "array"},
+        "main_thread_blocked_function": {"type": "string"},
+        "io_file": {"type": "array"},
+        "blocking_threads": {"type": "array"},
+        "wakeup_blocking_threads": {"type": "array"},
+        "high_load_threads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["thread_name", "cpu_load"],
+            "properties": {
+              "thread_name": {"type": "string", "minLength": 1},
+              "cpu_load": {"type": "number", "minimum": 0},
+              "running_ms": {"type": "number", "minimum": 0},
+              "running_time": {"type": "number", "minimum": 0}
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "comparison": {"type": "object"},
+    "trace_url": {"type": "string"},
+    "base_trace_url": {"type": "string"}
+  },
+  "$defs": {
+    "causeContext": {
+      "type": "object",
+      "properties": {
+        "frame_func_info": {"type": "array"},
+        "main_thread_blocked_function": {"type": "string"},
+        "io_file": {"type": "array"},
+        "blocking_threads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["thread_name", "cost"],
+            "properties": {
+              "thread_name": {"type": "string"},
+              "cost": {"type": "number", "minimum": 0},
+              "running_time": {"type": "number", "minimum": 0},
+              "runnable_time": {"type": "number", "minimum": 0},
+              "sleep_time": {"type": "number", "minimum": 0},
+              "d_time": {"type": "number", "minimum": 0},
+              "io_time": {"type": "number", "minimum": 0},
+              "priority": {},
+              "mean_supply": {"type": ["number", "null"]},
+              "io_file": {"type": "array"},
+              "caller": {},
+              "waiting_lock": {}
+            },
+            "additionalProperties": true
+          }
+        },
+        "wakeup_blocking_threads": {"type": "array"},
+        "wakeup_relationship_available": {"const": false},
+        "high_load_threads": {"type": "array"},
+        "phase_name": {"type": "string"}
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

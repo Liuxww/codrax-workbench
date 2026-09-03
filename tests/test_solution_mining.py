@@ -7,6 +7,7 @@ from pathlib import Path
 from perfsage.config import Settings
 from perfsage.model import MockModelClient
 from perfsage.model import ModelClient
+from perfsage.report_integration import attach_solution_portfolio
 from perfsage.solution_mining import SolutionMiningWorkflow
 from perfsage.solution_mining import SolutionMiningError
 
@@ -24,7 +25,8 @@ def frame(frame_id, app, impact=10.0, source="codrax_validated"):
         "matched_function_cost": 12.0,
         "matched_status": "基线未丢帧",
         "codrax_cause_1": "RenderThread线程IO阻塞",
-        "codrax_category_1": "io_blocking",
+        "root_cause_id_1": "ROOT-IO",
+        "perfsage_category_1": "io_blocking",
         "evidence_1": "RenderThread频繁IO打断（影响时差10ms）",
         "codrax_impact_ms_1": impact,
         "cause_source_1": source,
@@ -58,15 +60,11 @@ class SolutionMiningTest(unittest.TestCase):
 
     def test_unknown_internal_category_uses_conservative_fallback(self):
         value = frame("1", "app-a")
-        value["codrax_category_1"] = "internal_custom_stall"
+        value["perfsage_category_1"] = "internal_custom_stall"
         result = SolutionMiningWorkflow(MockModelClient(), Settings()).run(
             [value], jank_threshold_ms=16.67
         )
         self.assertEqual("READY_FOR_REVIEW", result["status"])
-        self.assertEqual(
-            "generic_fallback",
-            result["metadata"]["category_resolution"][0]["resolution"],
-        )
         self.assertEqual(
             {"low": 0.1, "high": 0.3},
             {
@@ -76,28 +74,24 @@ class SolutionMiningTest(unittest.TestCase):
         )
         self.assertTrue(any("internal_custom_stall" in item for item in result["warnings"]))
 
-    def test_internal_category_alias_uses_matching_pattern(self):
+    def test_perfsage_category_uses_matching_pattern_directly(self):
         value = frame("1", "app-a")
-        value["codrax_category_1"] = "内部IO等待"
-        settings = Settings(category_aliases={"内部IO等待": "io_blocking"})
-        result = SolutionMiningWorkflow(MockModelClient(), settings).run(
-            [value], jank_threshold_ms=16.67
-        )
-        self.assertEqual("READY_FOR_REVIEW", result["status"])
-        resolution = result["metadata"]["category_resolution"][0]
-        self.assertEqual("io_blocking", resolution["canonical_category"])
-        self.assertEqual("alias", resolution["resolution"])
-        self.assertEqual(0.25, result["solutions"][0]["recovery_ratio"]["low"])
-
-    def test_binder_without_minimum_context_is_deferred_not_rejected(self):
-        value = frame("1", "app-a")
-        value["codrax_category_1"] = "synchronous_binder"
+        value["perfsage_category_1"] = "io_blocking"
         result = SolutionMiningWorkflow(MockModelClient(), Settings()).run(
             [value], jank_threshold_ms=16.67
         )
-        self.assertEqual("NEED_MORE_EVIDENCE", result["status"])
-        self.assertEqual([], result["solutions"])
-        self.assertEqual(1, len(result["deferred_aggregate_ids"]))
+        self.assertEqual("READY_FOR_REVIEW", result["status"])
+        self.assertEqual(["io_blocking"], result["metadata"]["categories"])
+        self.assertEqual(0.25, result["solutions"][0]["recovery_ratio"]["low"])
+
+    def test_binder_without_minimum_context_gets_conditional_frame_advice(self):
+        value = frame("1", "app-a")
+        value["perfsage_category_1"] = "synchronous_binder"
+        result = SolutionMiningWorkflow(MockModelClient(), Settings()).run(
+            [value], jank_threshold_ms=16.67
+        )
+        self.assertEqual("READY_FOR_REVIEW", result["status"])
+        self.assertEqual(1, len(result["solutions"]))
 
     def test_io_context_and_file_semantics_reach_bounded_model_payload(self):
         class RecordingMock(MockModelClient):
@@ -138,6 +132,37 @@ class SolutionMiningTest(unittest.TestCase):
                 jank_threshold_ms=16.67,
             )
 
+    def test_external_endpoint_rejects_code_without_public_evaluation_markers(self):
+        class ExternalStubModel(ModelClient):
+            def generate_json(self, messages):
+                raise AssertionError("external model must not be called")
+
+        settings = Settings(model_endpoint="https://api.deepseek.com/chat/completions", model_name="deepseek-v4-flash")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaises(SolutionMiningError):
+                SolutionMiningWorkflow(ExternalStubModel(), settings).run(
+                    [frame("1", "secret-app")], jank_threshold_ms=16.67,
+                    report_context={"external_validation": True},
+                    code_roots=[Path(temp_dir)],
+                )
+
+    def test_rejects_device_or_retrace_validation_steps(self):
+        class DeviceValidationMock(MockModelClient):
+            def generate_json(self, messages):
+                result = super().generate_json(messages)
+                result["solutions"][0]["validation"] = ["重新抓取Trace并进行真机A/B"]
+                return result
+
+        result = SolutionMiningWorkflow(
+            DeviceValidationMock(), Settings(max_model_retries=0)
+        ).run([frame("1", "app-a")], jank_threshold_ms=16.67)
+        self.assertEqual("READY_FOR_REVIEW", result["status"])
+        errors = result["metadata"]["validation_history"][0]
+        self.assertTrue(any("违反离线验证约束" in item for item in errors))
+        self.assertEqual(
+            "deterministic_pattern", result["solutions"][0]["generation_source"]
+        )
+
     @unittest.skipUnless(shutil.which("rg"), "ripgrep is required")
     def test_code_root_is_searched_and_model_cites_source(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -158,6 +183,131 @@ class SolutionMiningTest(unittest.TestCase):
             )
             self.assertEqual(1, result["metadata"]["code_context"]["source_hit_count"])
             self.assertTrue(result["solutions"][0]["source_refs"])
+            code_change = result["solutions"][0]["code_changes"][0]
+            self.assertEqual("RETRIEVED_SOURCE", code_change["location_basis"])
+            self.assertEqual(
+                "frameworks/base/RenderNode.java",
+                code_change["location"]["relative_path"],
+            )
+            self.assertEqual(1, code_change["location"]["line"])
+
+    @unittest.skipUnless(shutil.which("rg"), "ripgrep is required")
+    def test_rejects_code_change_that_invents_a_symbol(self):
+        class InventedSymbolModel(MockModelClient):
+            def generate_json(self, messages):
+                result = super().generate_json(messages)
+                result["solutions"][0]["code_changes"][0]["target_symbol"] = "FakeClass.fakeMethod"
+                return result
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "RenderNode.java"
+            source.write_text(
+                "class RenderNode { void prepareTree() { readState(); } }\n",
+                encoding="utf-8",
+            )
+            value = frame("1", "app-a")
+            value["evidence_1"] = "android.view.RenderNode.prepareTree发生同步IO（影响时差10ms）"
+            result = SolutionMiningWorkflow(
+                InventedSymbolModel(), Settings(max_model_retries=0)
+            ).run(
+                [value], jank_threshold_ms=16.67, code_roots=[Path(temp_dir)]
+            )
+            self.assertEqual("deterministic_code_pattern", result["solutions"][0]["generation_source"])
+            self.assertTrue(result["solutions"][0]["code_changes"])
+            self.assertTrue(
+                any(
+                    "target_symbol不在引用源码中" in error
+                    for error in result["metadata"]["validation_history"][0]
+                )
+            )
+
+    @unittest.skipUnless(shutil.which("rg"), "ripgrep is required")
+    def test_trace_point_to_one_hop_code_level_recommendation(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "FrameCoordinator.java").write_text(
+                "class FrameCoordinator { void prepareFrame() { loadState(); draw(); } }\n",
+                encoding="utf-8",
+            )
+            (root / "StateStore.java").write_text(
+                "class StateStore { void loadState() { FileInputStream.open(); } }\n",
+                encoding="utf-8",
+            )
+            context = {
+                "schema_version": "1.0",
+                "frame_key": {"trace_path_id": "public-trace", "function_name": "7"},
+                "scene": {"app_name": "public-app", "test_scene_name": "启动", "atom_scene_operation": "首帧"},
+                "root_causes": [{
+                    "root_cause_id": "ROOT-IO", "perfsage_category": "io_blocking",
+                    "rank": 1, "cause": "主线程同步IO", "impact_ms": 9.0,
+                    "evidence": "android.view.FrameCoordinator.prepareFrame执行同步IO（影响时差9ms）",
+                    "source": "codrax",
+                }],
+                "frame_metrics": {"function_cost_ms": 25.0, "matched_function_name": "base-7", "matched_function_cost_ms": 15.0},
+                "diagnostic_context": {"call_stack_functions": ["android.view.FrameCoordinator.prepareFrame"]},
+                "comparison": {"matched_status": "基线未丢帧", "matched_trace_path_id": "public-base", "match_reason": "同场景"},
+            }
+            index_path = root / "index.sqlite"
+            from perfsage.code_index import CodeIndex
+            CodeIndex(index_path).build([root])
+            result = SolutionMiningWorkflow(MockModelClient(), Settings()).run(
+                [{"perfsage_context": json.dumps(context)}],
+                jank_threshold_ms=16.67,
+                code_roots=[root],
+                code_index_path=index_path,
+            )
+            self.assertEqual("READY_FOR_REVIEW", result["status"])
+            self.assertGreaterEqual(result["metadata"]["code_context"]["source_hit_count"], 2)
+            io_changes = [
+                item for item in result["solutions"][0]["code_changes"]
+                if item["change_type"] == "cache"
+            ]
+            self.assertTrue(io_changes)
+            self.assertEqual("StateStore.java", io_changes[0]["location"]["relative_path"])
+            self.assertIn("缓存失效", " ".join(io_changes[0]["preconditions"]))
+            self.assertEqual([], result["solutions"][0]["missing_code_context"])
+
+    def test_model_omission_falls_back_and_every_frame_gets_recommendation(self):
+        class EmptyPortfolioModel(ModelClient):
+            def generate_json(self, messages):
+                return {
+                    "schema_version": 1,
+                    "status": "READY_FOR_REVIEW",
+                    "summary": "unstable empty output",
+                    "solutions": [],
+                    "deferred_root_causes": [],
+                }
+
+        frames = [frame(str(index), "app-a") for index in range(1, 4)]
+        portfolio = SolutionMiningWorkflow(
+            EmptyPortfolioModel(), Settings(max_model_retries=0)
+        ).run(frames, jank_threshold_ms=16.67)
+        attached = attach_solution_portfolio({"overview": {}}, portfolio)
+
+        self.assertEqual("READY_FOR_REVIEW", portfolio["status"])
+        self.assertEqual(3, len(attached["solutions"]["frame"]))
+        self.assertNotIn("aggregate_id", json.dumps(portfolio, ensure_ascii=False))
+        self.assertTrue(
+            all(
+                card[0]["generation_source"] == "deterministic_pattern"
+                for card in attached["solutions"]["frame"].values()
+            )
+        )
+
+    def test_same_frame_advice_is_promoted_only_after_bottom_up_merge(self):
+        first = frame("1", "app-a")
+        second = frame("2", "app-a")
+        second["root_cause_id_1"] = "ROOT-IO-ANOTHER"
+        second["atom_scene_operation"] = "页面切换"
+
+        portfolio = SolutionMiningWorkflow(MockModelClient(), Settings()).run(
+            [first, second], jank_threshold_ms=16.67
+        )
+
+        self.assertEqual(1, len(portfolio["solutions"]))
+        self.assertEqual("test_scene", portfolio["solutions"][0]["scope"]["level"])
+        self.assertEqual(2, portfolio["solutions"][0]["evidence_summary"]["affected_frames"])
+        self.assertEqual(2, portfolio["solutions"][0]["evidence_summary"]["root_cause_count"])
 
 
 if __name__ == "__main__":

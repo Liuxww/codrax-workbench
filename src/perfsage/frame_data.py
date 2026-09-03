@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import math
 import re
-import hashlib
 import json
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
@@ -30,9 +29,9 @@ class FrameDataError(ValueError):
 @dataclass(frozen=True)
 class EffectiveCause:
     rank: int
+    root_cause_id: str
     name: str
     category: str
-    source_category: str
     evidence: str
     impact_ms: Optional[float]
     source: str
@@ -60,10 +59,11 @@ class FrameRecord:
 
 @dataclass(frozen=True)
 class CauseAggregate:
-    aggregate_id: str
+    frame_key: str
+    root_cause_id: str
+    cause_rank: int
     cause_name: str
     category: str
-    source_categories: List[str]
     sources: List[str]
     scope_level: str
     scope_key: str
@@ -188,18 +188,27 @@ class FrameDataAdapter:
         impact = _optional_float(row.get("codrax_impact_ms_%d" % rank))
         if impact is None:
             impact = parse_impact_ms(evidence)
-        source_category = _text(row.get("codrax_category_%d" % rank)) or "unmapped"
-        category = (
-            _text(row.get("perfsage_category_%d" % rank))
-            or source_category
-            or "unmapped"
-        )
         source = source or "unknown"
+        root_cause_id = _text(row.get("root_cause_id_%d" % rank))
+        if not root_cause_id and rank == 1:
+            root_cause_id = _text(row.get("root_cause_id"))
+        if not root_cause_id and source != "oss_fallback":
+            raise FrameDataError("root_cause_id_%d is required for cause %s" % (rank, name))
+        category = _text(row.get("perfsage_category_%d" % rank))
+        if not category and rank == 1:
+            category = _text(row.get("perfsage_category"))
+        if not category and source == "oss_fallback":
+            category = "unmapped"
+        if not category:
+            raise FrameDataError(
+                "perfsage_category_%d is required for root_cause_id=%s"
+                % (rank, root_cause_id)
+            )
         return EffectiveCause(
             rank=rank,
+            root_cause_id=root_cause_id,
             name=name,
             category=category,
-            source_category=source_category,
             evidence=evidence,
             impact_ms=impact,
             source=source,
@@ -209,100 +218,50 @@ class FrameDataAdapter:
 
 
 def aggregate_causes(frames: Sequence[FrameRecord]) -> List[CauseAggregate]:
-    groups: Dict[tuple, List[tuple]] = {}
+    result = []
     for frame in frames:
-        seen = set()
+        groups: Dict[str, List[EffectiveCause]] = {}
         for cause in frame.causes:
             if not cause.actionable:
                 continue
-            key = (cause.name, cause.category)
-            if key in seen:
-                continue
-            seen.add(key)
-            groups.setdefault(key, []).append((frame, cause))
-
-    result = []
-    for (name, category), members in groups.items():
-        member_frames = [item[0] for item in members]
-        member_causes = [item[1] for item in members]
-        scope_level, scope_key = _scope(member_frames)
-        impacts = [
-            cause.impact_ms for cause in member_causes if cause.impact_ms is not None
-        ]
-        evidence = []
-        for cause in member_causes:
-            if cause.evidence and cause.evidence not in evidence:
-                evidence.append(cause.evidence)
-            if len(evidence) == 3:
-                break
-        result.append(
-            CauseAggregate(
-                aggregate_id=_aggregate_id(name, category),
-                cause_name=name,
-                category=category,
-                source_categories=sorted(
-                    {cause.source_category for cause in member_causes}
-                ),
-                sources=sorted({cause.source for cause in member_causes}),
-                scope_level=scope_level,
-                scope_key=scope_key,
-                affected_frames=len(member_frames),
-                affected_apps=len({item.app_name for item in member_frames}),
-                affected_tests=len(
-                    {(item.app_name, item.test_scene_name) for item in member_frames}
-                ),
-                affected_atoms=len(
-                    {
-                        (item.app_name, item.test_scene_name, item.atom_scene_operation)
-                        for item in member_frames
-                    }
-                ),
-                total_attributed_ms=sum(impacts) if impacts else None,
-                max_frame_impact_ms=max(impacts) if impacts else None,
-                sample_frame_keys=[item.frame_key for item in member_frames[:3]],
-                sample_evidence=evidence,
-                context_summary=_aggregate_context(member_frames, member_causes),
+            groups.setdefault(cause.root_cause_id, []).append(cause)
+        for root_cause_id, member_causes in groups.items():
+            primary = min(member_causes, key=lambda item: item.rank)
+            impacts = [
+                cause.impact_ms
+                for cause in member_causes
+                if cause.impact_ms is not None
+            ]
+            evidence = _unique(
+                cause.evidence for cause in member_causes if cause.evidence
+            )[:3]
+            result.append(
+                CauseAggregate(
+                    frame_key=frame.frame_key,
+                    root_cause_id=root_cause_id,
+                    cause_rank=primary.rank,
+                    cause_name=primary.name,
+                    category=primary.category,
+                    sources=sorted({cause.source for cause in member_causes}),
+                    scope_level="frame",
+                    scope_key=frame.frame_key,
+                    affected_frames=1,
+                    affected_apps=1,
+                    affected_tests=1,
+                    affected_atoms=1,
+                    total_attributed_ms=sum(impacts) if impacts else None,
+                    max_frame_impact_ms=max(impacts) if impacts else None,
+                    sample_frame_keys=[frame.frame_key],
+                    sample_evidence=evidence,
+                    context_summary=_aggregate_context([frame], member_causes),
+                )
             )
-        )
-    return sorted(
-        result,
-        key=lambda item: (
-            -item.affected_frames,
-            -(item.total_attributed_ms or 0),
-            item.cause_name,
-        ),
-    )
-
-
-def _aggregate_id(name: str, category: str) -> str:
-    raw = (name + "\x1f" + category).encode("utf-8")
-    return "cause-" + hashlib.sha1(raw).hexdigest()[:12]
+    return result
 
 
 def parse_impact_ms(evidence: str) -> Optional[float]:
     match = _IMPACT_SUFFIX.search(evidence or "")
     return float(match.group(1)) if match else None
-
-
-def _scope(frames: Sequence[FrameRecord]) -> tuple:
-    apps = {item.app_name for item in frames}
-    tests = {(item.app_name, item.test_scene_name) for item in frames}
-    atoms = {
-        (item.app_name, item.test_scene_name, item.atom_scene_operation)
-        for item in frames
-    }
-    if len(apps) > 1:
-        return "overview", "all"
-    app = next(iter(apps))
-    if len(tests) > 1:
-        return "app", app
-    _, test = next(iter(tests))
-    if len(atoms) > 1:
-        return "test_scene", app + "::" + test
-    _, _, atom = next(iter(atoms))
-    if len(frames) > 1:
-        return "atom_operation", app + "::" + test + "::" + atom
-    return "frame", frames[0].frame_key
 
 
 def _records(frame_data: Any) -> List[Mapping[str, Any]]:
@@ -321,7 +280,11 @@ def _records(frame_data: Any) -> List[Mapping[str, Any]]:
 
 
 def _with_aliases(raw: Mapping[str, Any]) -> Dict[str, Any]:
-    row = dict(raw)
+    context = _json_mapping(raw.get("perfsage_context"))
+    row = _expand_perfsage_context(context) if context else {}
+    # Existing columns win during migration. Production should eventually keep only
+    # the join/display columns plus perfsage_context.
+    row.update(dict(raw))
     for canonical, aliases in _COLUMN_ALIASES.items():
         if canonical in row:
             continue
@@ -329,6 +292,74 @@ def _with_aliases(raw: Mapping[str, Any]) -> Dict[str, Any]:
             if alias in row:
                 row[canonical] = row[alias]
                 break
+    return row
+
+
+def _expand_perfsage_context(context: Mapping[str, Any]) -> Dict[str, Any]:
+    version = _text(context.get("schema_version"))
+    if version and version != "1.0":
+        raise FrameDataError("unsupported perfsage_context.schema_version=%s" % version)
+    frame_key = context.get("frame_key") or {}
+    scene = context.get("scene") or {}
+    metrics = context.get("frame_metrics") or {}
+    comparison = context.get("comparison") or {}
+    diagnostic = context.get("diagnostic_context") or {}
+    device = diagnostic.get("device") or {}
+    row: Dict[str, Any] = {
+        "trace_path_id": frame_key.get("trace_path_id"),
+        "function_name": frame_key.get("function_name") or frame_key.get("frame_id"),
+        "app_name": scene.get("app_name"),
+        "test_scene_name": scene.get("test_scene_name"),
+        "atom_scene_operation": scene.get("atom_scene_operation"),
+        "function_cost": metrics.get("function_cost_ms"),
+        "matched_function_name": metrics.get("matched_function_name"),
+        "matched_function_cost": metrics.get("matched_function_cost_ms"),
+        "running": metrics.get("running_ms"),
+        "runnable": metrics.get("runnable_ms"),
+        "sleep": metrics.get("sleep_ms"),
+        "d": metrics.get("d_ms"),
+        "io": metrics.get("io_ms"),
+        "matched_status": comparison.get("matched_status"),
+        "matched_trace_path_id": comparison.get("matched_trace_path_id"),
+        "match_reason": comparison.get("match_reason"),
+        "trace_url": context.get("trace_url"),
+        "base_trace_url": context.get("base_trace_url"),
+        "device_model": device.get("model"),
+        "gpu_model": device.get("gpu_model"),
+    }
+    shared_cause_context = {
+        key: value
+        for key, value in diagnostic.items()
+        if key != "device" and value not in (None, "", [], {})
+    }
+    blocked_functions = diagnostic.get("main_thread_blocked_functions")
+    if isinstance(blocked_functions, list) and blocked_functions:
+        shared_cause_context.setdefault("main_blocked_function", blocked_functions[0])
+        shared_cause_context.setdefault("main_blocked_functions", blocked_functions)
+    causes = [item for item in (context.get("root_causes") or []) if isinstance(item, Mapping)]
+    causes.sort(key=lambda item: _optional_float(item.get("rank")) or ROOT_CAUSE_SLOTS + 1)
+    for rank, cause in enumerate(causes[:ROOT_CAUSE_SLOTS], 1):
+        source = _text(cause.get("source"))
+        source = {
+            "codrax": "codrax_validated",
+            "rule": "rule_confirmed",
+            "oss": "oss_fallback",
+        }.get(source, source)
+        cause_context = dict(shared_cause_context)
+        if isinstance(cause.get("context"), Mapping):
+            cause_context.update(cause["context"])
+        row.update(
+            {
+                "root_cause_id_%d" % rank: cause.get("root_cause_id"),
+                "perfsage_category_%d" % rank: cause.get("perfsage_category"),
+                "codrax_cause_%d" % rank: cause.get("cause"),
+                "oss_cause_%d" % rank: cause.get("cause") if source == "oss_fallback" else None,
+                "evidence_%d" % rank: cause.get("evidence"),
+                "codrax_impact_ms_%d" % rank: cause.get("impact_ms"),
+                "cause_source_%d" % rank: source,
+                "cause_context_json_%d" % rank: cause_context,
+            }
+        )
     return row
 
 
@@ -363,6 +394,16 @@ def _required_float(value: Any, field_name: str, row_index: int) -> float:
 def _cause_context(row: Mapping[str, Any], rank: int) -> Dict[str, Any]:
     raw = _json_mapping(row.get("cause_context_json_%d" % rank))
     context = dict(raw)
+    if "main_blocked_function" not in context and "main_thread_blocked_function" in context:
+        context["main_blocked_function"] = context["main_thread_blocked_function"]
+    if "wakeup_chain" in context and "wakeup_blocking_threads" not in context:
+        context["wakeup_blocking_threads"] = context.pop("wakeup_chain")
+    wakeup_blockers = context.get("wakeup_blocking_threads")
+    if isinstance(wakeup_blockers, list):
+        context["wakeup_blocking_threads"] = [
+            {"thread_name": item} if isinstance(item, str) else item
+            for item in wakeup_blockers
+        ]
     direct_fields = {
         "thread_name": "cause_thread_name_%d" % rank,
         "thread_role": "cause_thread_role_%d" % rank,
@@ -377,7 +418,6 @@ def _cause_context(row: Mapping[str, Any], rank: int) -> Dict[str, Any]:
         "server": "binder_server_%d" % rank,
         "transaction": "binder_transaction_%d" % rank,
         "wait_ms": "binder_wait_ms_%d" % rank,
-        "source_category_id": "codrax_category_id_%d" % rank,
     }
     for target, source in direct_fields.items():
         value = row.get(source)
@@ -387,13 +427,54 @@ def _cause_context(row: Mapping[str, Any], rank: int) -> Dict[str, Any]:
         "io_files": "io_files_json_%d" % rank,
         "blocking_threads": "blocking_threads_json_%d" % rank,
         "high_load_threads": "high_load_threads_json_%d" % rank,
-        "wakeup_chain": "wakeup_chain_json_%d" % rank,
+        # 该字段是经上游聚合后的阻塞线程统计，不再包含谁唤醒谁的有向关系。
+        "wakeup_blocking_threads": "wakeup_chain_json_%d" % rank,
     }
     for target, source in list_fields.items():
         if target not in context:
             value = _json_list(row.get(source))
             if value:
                 context[target] = value
+    high_load_threads = context.get("high_load_threads")
+    if isinstance(high_load_threads, list):
+        normalized_threads = []
+        for item in high_load_threads:
+            if not isinstance(item, Mapping):
+                continue
+            normalized = dict(item)
+            if "cpu_load" not in normalized and "cpu_load_ms" in normalized:
+                normalized["cpu_load"] = normalized.pop("cpu_load_ms")
+            normalized_threads.append(normalized)
+        context["high_load_threads"] = normalized_threads
+    for field in ("blocking_threads", "wakeup_blocking_threads"):
+        values = context.get(field)
+        if not isinstance(values, list):
+            continue
+        normalized_values = []
+        for item in values:
+            if not isinstance(item, Mapping):
+                continue
+            normalized = dict(item)
+            aliases = {
+                "blocked_main_ms": "cost",
+                "running_ms": "running_time",
+                "runnable_ms": "runnable_time",
+                "sleep_ms": "sleep_time",
+                "d_ms": "d_time",
+                "io_ms": "io_time",
+                "cpu_supply": "mean_supply",
+                "io_files": "io_file",
+            }
+            for old, new in aliases.items():
+                if new not in normalized and old in normalized:
+                    normalized[new] = normalized.pop(old)
+            # executing_function was previously guessed by PerfSage. It is not
+            # available in the internal blocking-thread statistics contract.
+            normalized.pop("executing_function", None)
+            normalized_values.append(normalized)
+        context[field] = normalized_values
+    if "io_file" not in context and "io_files" in context:
+        context["io_file"] = context.pop("io_files")
     context.setdefault("main_blocked_function", _text(row.get("function_name")))
     context.setdefault("scenario", _scenario(row))
     if _text(row.get("device_model")):
@@ -418,13 +499,40 @@ def _aggregate_context(
         "resource_names": _unique_context_values(contexts, "resource_name", 5),
         "phase_names": _unique_context_values(contexts, "phase_name", 5),
         "gc_names": _unique_context_values(contexts, "gc_name", 5),
-        "source_category_ids": _unique_context_values(
-            contexts, "source_category_id", 5
-        ),
         "device_models": _unique_context_values(contexts, "device_model", 5),
         "gpu_models": _unique_context_values(contexts, "gpu_model", 5),
     }
-    io_files = _merge_counted_items(contexts, "io_files", "path", "count")
+    explicit_blocked = []
+    for context in contexts:
+        for value in context.get("main_blocked_functions", []) or []:
+            if value not in explicit_blocked:
+                explicit_blocked.append(value)
+    if explicit_blocked:
+        summary["main_blocked_functions"] = _unique(
+            list(summary.get("main_blocked_functions", [])) + explicit_blocked
+        )[:5]
+    call_stack_functions = []
+    frame_func_info = []
+    for context in contexts:
+        # trace_points is a temporary compatibility alias. Internal production
+        # data only needs to provide call_stack_functions.
+        for field in ("call_stack_functions", "trace_points"):
+            for value in context.get(field, []) or []:
+                if value not in call_stack_functions:
+                    call_stack_functions.append(value)
+        for item in context.get("frame_func_info", []) or []:
+            marker = json.dumps(item, ensure_ascii=False, sort_keys=True, default=str)
+            if marker not in {
+                json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+                for value in frame_func_info
+            }:
+                frame_func_info.append(item)
+    if call_stack_functions:
+        summary["call_stack_functions"] = call_stack_functions[:10]
+    if frame_func_info:
+        summary["frame_func_info"] = frame_func_info[:20]
+        summary["frame_function_names"] = _function_names_from_info(frame_func_info)[:10]
+    io_files = _merge_counted_items(contexts, "io_file", "path", "count")
     if io_files:
         summary["io_top_file"] = io_files[0]
         summary["io_other_file_count"] = max(0, len(io_files) - 1)
@@ -432,24 +540,22 @@ def _aggregate_context(
             _count(item.get("count")) for item in io_files[1:]
         )
     blockers = _merge_counted_items(
-        contexts, "blocking_threads", "thread_name", "blocked_main_ms"
+        contexts, "blocking_threads", "thread_name", "cost"
     )
     if blockers:
         summary["top_blocking_thread"] = blockers[0]
         summary["other_blocking_thread_count"] = max(0, len(blockers) - 1)
     competitors = _merge_counted_items(
-        contexts, "high_load_threads", "thread_name", "cpu_load_ms"
+        contexts, "high_load_threads", "thread_name", "cpu_load"
     )
     if competitors:
         summary["top_cpu_competitors"] = competitors[:5]
-    wakeup_chains = [
-        value
-        for context in contexts
-        for value in [context.get("wakeup_chain")]
-        if isinstance(value, list) and value
-    ]
-    if wakeup_chains:
-        summary["wakeup_chains"] = wakeup_chains[:3]
+    wakeup_blockers = _merge_counted_items(
+        contexts, "wakeup_blocking_threads", "thread_name", "cost"
+    )
+    if wakeup_blockers:
+        summary["wakeup_blocking_threads"] = wakeup_blockers[:10]
+        summary["wakeup_relationship_available"] = False
     supplies = []
     for context in contexts:
         target = _optional_float(context.get("target_supply"))
@@ -524,6 +630,31 @@ def _unique_context_values(
         result.append(value)
         if len(result) >= limit:
             break
+    return result
+
+
+def _function_names_from_info(values: Sequence[Any]) -> List[str]:
+    result = []
+    for value in values:
+        if isinstance(value, str):
+            if value and value not in result:
+                result.append(value)
+            continue
+        if not isinstance(value, Mapping):
+            continue
+        for key in ("function_name", "func_name", "symbol", "name", "full_name"):
+            name = _text(value.get(key))
+            if name and name not in result:
+                result.append(name)
+                break
+    return result
+
+
+def _unique(values: Iterable[Any]) -> List[Any]:
+    result = []
+    for value in values:
+        if value not in result:
+            result.append(value)
     return result
 
 

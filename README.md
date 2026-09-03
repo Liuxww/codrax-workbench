@@ -62,10 +62,11 @@ python run.py analyze examples\issue_card.json --pretty
 {
   "model": {
     "endpoint": "https://api.deepseek.com/chat/completions",
-    "name": "deepseek-v4-pro",
+    "name": "deepseek-v4-flash",
     "api_key": "填写DeepSeek API Key",
     "timeout_seconds": 180,
     "max_tokens": 8000,
+    "thinking": "disabled",
     "external": true
   },
   "external_validation": {
@@ -122,7 +123,13 @@ portfolio = SolutionMiningWorkflow(model).run(
 )
 ```
 
-`code_roots` 可以传一个Android源码根目录，也可以传多个仓库根目录。PerfSage从根因证据和调用栈文本提取文件/符号锚点，通过ripgrep按需检索源码，并为每段局部代码生成 `source_id`。默认每个根因最多使用6个锚点、4个源码命中和命中点前后各12行，不扫描 `out`、`.git`、`prebuilts`。模型只有引用真实 `source_id` 后，代码级方案才能通过校验。
+`code_roots` 可以传一个Android源码根目录，也可以传多个仓库根目录。PerfSage从根因证据、`perfsage_context.root_causes[].context.call_stack_functions`和主线程阻塞函数提取锚点，先定位入口，再有界扩展一层被调用符号，并标注源码中的同步IO、等待、锁、Binder和同步持久化信号。检索预算由配置中的`max_code_anchors`、`max_source_queries`、`max_call_graph_queries`和`context_char_budget`控制；测试、benchmark、sample、demo、fuzz、mock、`out`、`.git`、`.repo`和`prebuilts`等目录默认排除。模型只有引用真实 `source_id` 和真实目标符号后，代码级建议才能通过校验；模型失败时，常见类别仍可生成`deterministic_code_pattern`代码级初稿。
+
+大型代码仓建议先运行`python run.py index-code --code-root <源码目录> --index <索引文件>`构建增量SQLite符号索引，再在`analyze-frames`中增加`--code-index <索引文件>`。索引只保存符号位置，源码正文仍按命中点即时读取，详见[大型Android代码仓索引](docs/code-index.md)。
+
+公开合成的“Trace点位→入口源码→一层调用→阻塞API→代码修改初稿”验收方法见[代码级优化建议初版验收](docs/code-level-evaluation.md)。
+
+内部单帧输入的完整结构样例见[perfsage_context_internal.json](examples/perfsage_context_internal.json)。一个帧使用一个`perfsage_context`，最多三个根因放在同一个`root_causes[]`中。
 
 源码接入仅允许使用内网模型配置：
 
@@ -142,14 +149,14 @@ python run.py analyze-frames examples\frame_batch.json --mock --pretty
 
 ### 优化案例库
 
-PerfSage 内置了 13 条来自 Android Developers 与 Perfetto 官方资料的可追溯工程模式。方案生成时只检索与当前候选根因相关的少量案例，案例用于约束适用条件、改法、风险和验证，不会把公开资料的描述当成当前设备上的已验证收益。
+PerfSage 内置了 17 条来自 Android Developers、AOSP、Perfetto与Chromium官方资料的可追溯工程模式。方案生成时只检索与当前候选根因相关的少量案例，案例用于约束适用条件、改法、风险和离线验证，不会把公开资料的描述当成当前设备上的已验证收益。
 
 内部历史方案可以通过 `scripts/extract_solution_cases.py` 从长篇 `.txt`、`.md`、`.html`、`.docx` 或 `.pdf` 中提炼并与公开库合并。提炼结果默认是 `pending`，人工改为 `verified` 前不会进入方案生成。完整命令、审核规则和接入代码见 `docs/case-library.md`；结构契约见 `contracts/solution-case.schema.json`。
 
 需要交给内部 Agent 单独适配案例库时，使用 `docs/internal-agent-case-library-adaptation-prompt.md`；该提示词可以直接复制执行，不依赖此前对话。
 
-数据库根因到PerfSage机制分类的12类全集、线程/文件/阶段上下文和已确认的建议倾向见`docs/recommendation-taxonomy-v1.md`。
-需要内部Agent实施这部分映射和字段接入时，直接使用`docs/internal-agent-recommendation-taxonomy-prompt.md`。
+统一`perfsage_category`的12类全集、线程/文件/阶段上下文和已确认的建议倾向见`docs/recommendation-taxonomy-v1.md`。
+需要内部Agent接入`root_cause_id`、统一类别和上下文字段时，直接使用`docs/internal-agent-recommendation-taxonomy-prompt.md`。
 
 内部工程适配时，直接使用 `docs/internal-agent-integration-prompt.md` 的完整提示词。它覆盖Codrax必达JSON、后校验字段、根因来源、PerfSage调用、ReportData挂接、失败隔离和验收测试。
 

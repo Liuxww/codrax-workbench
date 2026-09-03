@@ -37,6 +37,8 @@ class OpenAICompatibleClient(ModelClient):
             "response_format": {"type": "json_object"},
             "max_tokens": self.settings.model_max_tokens,
         }
+        if self.settings.model_thinking:
+            payload["thinking"] = {"type": self.settings.model_thinking}
         headers = {"Content-Type": "application/json"}
         if self.settings.model_api_key:
             headers["Authorization"] = "Bearer " + self.settings.model_api_key
@@ -132,88 +134,95 @@ class MockModelClient(ModelClient):
                 "status": "NEED_MORE_EVIDENCE",
                 "summary": "没有正式候选根因",
                 "solutions": [],
-                "deferred_aggregate_ids": [],
+                "deferred_root_causes": [],
             }
-        candidate = candidates[0]
-        category = candidate.get("category", "unmapped")
-        category = next(
-            (
-                item.get("canonical_category", category)
-                for item in payload.get("category_resolution", [])
-                if item.get("source_category") == category
-            ),
-            category,
-        )
-        pattern = next(
-            (
-                item
-                for item in payload.get("solution_patterns", [])
-                if category in item.get("categories", [])
-            ),
-            None,
-        )
-        if pattern is None:
+        solutions = []
+        code_entries = payload.get("code_context", {}).get("by_cause_ref", [])
+        for solution_index, candidate in enumerate(candidates, 1):
+            category = candidate.get("category", "unmapped")
             pattern = next(
                 (
                     item
                     for item in payload.get("solution_patterns", [])
-                    if "*" in item.get("categories", [])
+                    if category in item.get("categories", [])
                 ),
                 None,
             )
-        pattern = pattern or {
-            "candidate_actions": ["检索根因对应关键路径并缩减同步工作"],
-            "required_checks": ["功能正确性与整机回归"],
-            "recovery_ratio": {"low": 0.1, "high": 0.3},
-        }
-        actions = [
-            {
-                "step": index,
-                "change": action,
-                "implementation_hint": "结合代表帧证据定位内部模块和调用链",
+            if pattern is None:
+                pattern = next(
+                    (
+                        item
+                        for item in payload.get("solution_patterns", [])
+                        if "*" in item.get("categories", [])
+                    ),
+                    None,
+                )
+            pattern = pattern or {
+                "candidate_actions": ["根据现有证据缩减关键路径同步工作"],
+                "required_checks": ["功能正确性与整机回归"],
+                "recovery_ratio": {"low": 0.1, "high": 0.3},
             }
-            for index, action in enumerate(pattern["candidate_actions"][:3], start=1)
-        ]
-        code_entry = (
-            payload.get("code_context", {})
-            .get("by_aggregate_id", {})
-            .get(candidate["aggregate_id"], {})
-        )
-        source_refs = [
-            item.get("source_id")
-            for item in code_entry.get("sources", [])[:2]
-            if item.get("source_id")
-        ]
-        return {
-            "schema_version": 1,
-            "status": "READY_FOR_REVIEW",
-            "summary": "优先处理覆盖帧数最多且具备归因耗时的根因。",
-            "solutions": [
+            code_entry = next(
+                (
+                    item
+                    for item in code_entries
+                    if item.get("frame_key") == candidate.get("frame_key")
+                    and item.get("root_cause_id") == candidate.get("root_cause_id")
+                ),
+                {},
+            )
+            code_sources = code_entry.get("sources", [])[:2]
+            solutions.append(
                 {
-                    "solution_id": "solution-1",
-                    "title": candidate.get("cause_name", "性能根因") + "治理",
-                    "aggregate_ids": [candidate["aggregate_id"]],
-                    "mechanism": "缩减该根因在帧关键路径中的同步占时",
+                    "solution_id": "frame-solution-%d" % solution_index,
+                    "title": candidate.get("cause_name", "性能根因") + "优化建议",
+                    "root_cause_refs": [
+                        {
+                            "frame_key": candidate.get("frame_key", ""),
+                            "root_cause_id": candidate.get("root_cause_id", ""),
+                        }
+                    ],
+                    "mechanism": "缩减该根因在当前帧关键路径中的同步占时",
                     "target": {
                         "layer": "Android system",
                         "component_hint": candidate.get("cause_name", ""),
                     },
-                    "actions": actions,
+                    "actions": [
+                        {
+                            "step": index,
+                            "change": action,
+                            "implementation_hint": "结合当前帧证据定位内部模块和调用链",
+                        }
+                        for index, action in enumerate(
+                            pattern["candidate_actions"][:3], start=1
+                        )
+                    ],
                     "recovery_ratio": {
                         "low": pattern["recovery_ratio"]["low"],
                         "high": pattern["recovery_ratio"]["high"],
                         "basis": "ESTIMATED",
-                        "rationale": "首版按对应方案模式卡的保守区间估算",
+                        "rationale": "按当前帧归因耗时和对应模式卡保守估算",
                     },
                     "risk_level": "medium",
                     "risks": pattern["required_checks"],
                     "validation": [
-                        "固定目标与基线版本、设备状态和测试步骤重复回放",
-                        "比较丢帧数、帧耗时与对应根因归因耗时分布",
-                        "覆盖进程重启、多用户切换、前后台与温升场景",
+                        "使用当前帧已有特征进行反事实重算",
+                        "对恢复比例做保守、预期和乐观敏感性分析",
+                        "执行代码静态检查和单元/并发测试",
                     ],
-                    "missing_code_context": ["根因对应线程的关键调用栈与所属模块"],
-                    "source_refs": source_refs,
+                    "missing_code_context": (
+                        [] if code_sources else ["根因对应线程的关键调用栈与所属模块"]
+                    ),
+                    "source_refs": [
+                        item.get("source_id")
+                        for item in code_sources
+                        if item.get("source_id")
+                    ],
+                    "code_changes": [
+                        _mock_code_change(source)
+                        for source in code_sources
+                        if source.get("source_id") and source.get("anchor")
+                    ],
                     "case_refs": [
                         item["case_id"]
                         for item in payload.get("historical_cases", [])[:1]
@@ -221,11 +230,50 @@ class MockModelClient(ModelClient):
                     ],
                     "conditional_alternatives": [],
                 }
-            ],
-            "deferred_aggregate_ids": [
-                item["aggregate_id"] for item in candidates[1:]
-            ],
+            )
+        return {
+            "schema_version": 1,
+            "status": "READY_FOR_REVIEW",
+            "summary": "已为每个输入帧生成一条优化建议。",
+            "solutions": solutions,
+            "deferred_root_causes": [],
         }
+
+
+def _mock_code_change(source: Dict[str, Any]) -> Dict[str, Any]:
+    signal_types = {
+        item.get("type") for item in source.get("performance_signals", [])
+        if isinstance(item, dict)
+    }
+    if "blocking_io" in signal_types or "sync_persistence" in signal_types:
+        return {
+            "source_id": source.get("source_id"),
+            "change_type": "cache",
+            "target_symbol": source.get("anchor"),
+            "change_summary": "当前入口在帧关键路径同步读取或写入文件；改为复用内存快照并在非关键路径更新持久化结果，以消除同步IO等待。",
+            "implementation_sketch": "读取侧先检查带版本号的内存快照，未命中时由后台加载并原子发布；写入侧更新快照后排队落盘，进程退出前执行受控提交。",
+            "preconditions": ["能够定义数据版本与缓存失效时机", "调用方允许后台更新或使用上一份有效快照"],
+            "confidence": "medium",
+        }
+    if "lock_scope" in signal_types:
+        return {
+            "source_id": source.get("source_id"),
+            "change_type": "lock_scope",
+            "target_symbol": source.get("anchor"),
+            "change_summary": "当前符号在临界区执行可拆分工作；将数据准备移到锁外，仅在锁内提交共享状态，缩短主线程锁等待。",
+            "implementation_sketch": "先在局部变量构造不可变结果，再进入现有锁校验版本并交换引用；冲突时重算或重试，禁止在持锁期间执行IO和跨进程调用。",
+            "preconditions": ["共享状态支持版本校验或原子替换", "锁外计算不依赖可变中间状态"],
+            "confidence": "medium",
+        }
+    return {
+        "source_id": source.get("source_id"),
+        "change_type": "move_off_critical_path",
+        "target_symbol": source.get("anchor"),
+        "change_summary": "将当前帧关键路径上的同步准备工作与必须提交的操作拆分，减少入口函数同步执行时间。",
+        "implementation_sketch": "在该符号入口拆分数据准备与提交；准备阶段复用带版本校验的有效结果，提交阶段仅执行必须同步的最小操作。",
+        "preconditions": ["数据准备与提交可以分离且生命周期内结果仍然有效"],
+        "confidence": "medium",
+    }
 
 
 def _parse_json_content(content: str) -> Dict[str, Any]:

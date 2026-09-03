@@ -38,6 +38,25 @@ class CaseLibraryTest(unittest.TestCase):
             pending.search(query, include_pending=True)[0]["case_id"],
         )
 
+    def test_specific_case_requires_keyword_not_only_broad_category(self):
+        library = CaseLibrary.bundled_public()
+        generic_gpu = library.search(
+            {"category": "gpu_long_task", "root_cause": "GPU完成耗时长"}
+        )
+        self.assertNotIn(
+            "public-vulkan-surface-prerotation",
+            [item["case_id"] for item in generic_gpu],
+        )
+        orientation = library.search(
+            {
+                "category": "gpu_long_task",
+                "root_cause": "SurfaceFlinger旋转合成抢占应用GPU工作",
+            }
+        )
+        self.assertEqual(
+            "public-vulkan-surface-prerotation", orientation[0]["case_id"]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

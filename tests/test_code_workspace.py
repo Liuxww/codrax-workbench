@@ -30,6 +30,43 @@ class CodeWorkspaceTest(unittest.TestCase):
             self.assertEqual("frameworks/base/Foo.java", hits[0].relative_path)
             self.assertIn("prepareTree", hits[0].content)
 
+    @unittest.skipUnless(shutil.which("rg"), "ripgrep is required")
+    def test_expands_one_hop_and_extracts_performance_signals(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            entry = root / "Entry.java"
+            store = root / "StateStore.java"
+            entry.write_text(
+                "class Entry { void doFrame() { loadState(); } }\n",
+                encoding="utf-8",
+            )
+            store.write_text(
+                "class StateStore { void loadState() { FileInputStream.open(); } }\n",
+                encoding="utf-8",
+            )
+            workspace = LocalCodeWorkspace([root], snippet_context_lines=1)
+            context = workspace.build_context(
+                [
+                    type("Candidate", (), {
+                        "cause_name": "主线程IO阻塞",
+                        "sample_evidence": ["android.view.Entry.doFrame发生阻塞"],
+                        "context_summary": {},
+                        "frame_key": "trace::1",
+                        "root_cause_id": "ROOT-IO",
+                    })()
+                ]
+            )
+            sources = context["by_cause_ref"][0]["sources"]
+            related = [item for item in sources if item["retrieval_reason"] == "one_hop_callee"]
+            self.assertTrue(any(item["relative_path"] == "StateStore.java" for item in related))
+            self.assertTrue(
+                any(
+                    signal["type"] == "blocking_io"
+                    for item in sources
+                    for signal in item["performance_signals"]
+                )
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

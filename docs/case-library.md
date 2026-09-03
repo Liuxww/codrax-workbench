@@ -6,13 +6,14 @@
 
 ## 已内置的公开案例
 
-`src/perfsage/knowledge/public_cases.json` 首版收录 13 条 Android Developers 和 Perfetto 官方工程模式，覆盖：
+`src/perfsage/knowledge/public_cases.json` 当前收录 17 条 Android Developers、AOSP、Perfetto和Chromium官方工程模式，覆盖：
 
 - 主线程长任务、同步 Binder、Runnable 调度等待；
 - Measure/Layout、动画属性、RecyclerView 绑定、位图处理；
 - 启动关键路径、主线程 I/O、初始化器整合和延迟初始化；
 - Baseline Profile、Startup Profile/DEX 布局；
 - FrameTimeline 对应用与 SurfaceFlinger 责任的区分。
+- 启动动画CPU竞争、跨线程直达投递和Surface预旋转。
 
 公开资料没有提供特定产品上的确定收益，因此 `historical_benefit.status` 固定为 `not_claimed`。PerfSage 仍根据当前批次的归因耗时计算预计优化时长。
 

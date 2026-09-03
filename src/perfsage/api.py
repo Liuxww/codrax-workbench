@@ -43,6 +43,7 @@ def analyze_frames(payload: dict, mock: bool = False):
             jank_threshold_ms=float(payload.get("jank_threshold_ms", 16.67)),
             report_context=payload.get("report_context", {}),
             code_roots=payload.get("code_roots", []),
+            code_index_path=payload.get("code_index_path"),
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
