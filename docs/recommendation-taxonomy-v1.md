@@ -91,7 +91,7 @@ wakeup_chain_json_N
   "high_load_threads": [
     {
       "thread_name": "pool-1",
-      "cpu_load": 0.94,
+      "cpu_load": 4.94,
       "executing_function": "example::backgroundTask"
     }
   ],
@@ -104,6 +104,6 @@ wakeup_chain_json_N
 
 - `io_file`按`count`在当前帧内排序，只向模型提供Top 1和其余摘要。字段名为单数，但值是多个文件组成的数组。
 - `blocking_threads`按`blocked_main_ms`聚合，只深入分析Top 1。
-- `high_load_threads`按`cpu_load`排序，最多向模型提供Top 5。该字段是算力负载比例，`1.0`表示一颗大核跑满，不是毫秒。
+- `high_load_threads`按`cpu_load`排序，最多向模型提供Top 5。该字段表示当前帧范围内按算力折算的等效大核运行时长；内部原始微秒必须在Codax Engineering适配层转换为毫秒，不是0至1比例。
 - 供给范围为`0.0..1.0`，只统计Running期间；`1.0`代表大核满频供给。
 - `wakeup_chain_json_N`当前承载阻塞主线程的线程统计集合，可以用于分析各线程阻塞贡献、优先级、供给和调度状态；它没有“谁唤醒谁”的边，列表顺序不得解释为唤醒链路。

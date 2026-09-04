@@ -1,0 +1,31 @@
+{
+  "android16": {
+    "rendering": [
+      {"title": "Android Developers: Rendering", "url": "https://developer.android.com/topic/performance/rendering"},
+      {"title": "Android Developers: Slow rendering and jank", "url": "https://developer.android.com/topic/performance/vitals/render"},
+      {"title": "Android Developers: UI jank detection", "url": "https://developer.android.com/studio/profile/jank-detection"}
+    ],
+    "scheduling": [
+      {"title": "Android Developers: Slow rendering — thread scheduling delays", "url": "https://developer.android.com/topic/performance/vitals/render"}
+    ],
+    "memory": [
+      {"title": "Android Developers: Overview of measuring app performance", "url": "https://developer.android.com/topic/performance/measuring-performance"},
+      {"title": "Android Developers: App code is memory", "url": "https://developer.android.com/topic/performance/memory/guide/app-code"}
+    ],
+    "profiles": [
+      {"title": "Android Developers: Baseline Profiles overview", "url": "https://developer.android.com/topic/performance/baselineprofiles/overview"},
+      {"title": "Android Developers: Benchmark Baseline Profiles", "url": "https://developer.android.com/topic/performance/baselineprofiles/measure-baselineprofile"}
+    ]
+  },
+  "harmony": {
+    "concurrency": [
+      {"title": "Huawei Developer: Overview of Concurrency in Time-Consuming Tasks", "url": "https://developer.huawei.com/consumer/en/doc/harmonyos-guides-V14/time-consuming-task-overview-V14"}
+    ],
+    "performance_hint": [
+      {"title": "Huawei Developer: HarmonyOS system performance optimization", "url": "https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/fast-introduction"}
+    ],
+    "rendering": [
+      {"title": "Huawei Developer: Building a Rendering Node", "url": "https://developer.huawei.com/consumer/en/doc/harmonyos-guides/ndk-embed-render-components"}
+    ]
+  }
+}

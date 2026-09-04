@@ -1,111 +1,67 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://perfsage.internal/contracts/perfsage-context.schema.json",
-  "title": "PerfSage per-frame input context",
+  "title": "PerfSage per-frame input context v2",
   "type": "object",
-  "required": ["schema_version", "frame_key", "scene", "root_causes", "frame_metrics", "diagnostic_context", "comparison"],
+  "required": ["schema_version", "analysis_mode", "frame_key", "scene", "root_causes", "frame_metrics", "diagnostic_context", "comparison"],
   "properties": {
-    "schema_version": {"const": "1.0"},
-    "frame_key": {
-      "type": "object",
-      "required": ["trace_path_id", "function_name"],
-      "properties": {
-        "trace_path_id": {"type": "string", "minLength": 1},
-        "function_name": {"type": "string", "minLength": 1}
-      },
-      "additionalProperties": true
-    },
-    "scene": {"type": "object"},
+    "schema_version": {"const": "2.0"},
+    "analysis_mode": {"enum": ["single_version", "version_comparison"]},
+    "analysis_id": {"type": "string"},
+    "frame_key": {"type": "object", "required": ["trace_path_id", "function_name"], "properties": {"trace_path_id": {"type": "string", "minLength": 1}, "function_name": {"type": "string", "minLength": 1}}, "additionalProperties": false},
+    "scene": {"type": "object", "properties": {"app_name": {"type": "string"}, "test_scene_name": {"type": "string"}, "atom_scene_operation": {"type": "string"}}, "additionalProperties": false},
     "root_causes": {
-      "type": "array",
-      "maxItems": 3,
+      "type": "array", "maxItems": 3,
       "items": {
         "type": "object",
         "required": ["root_cause_id", "perfsage_category", "rank", "cause", "evidence", "impact_ms", "source"],
         "properties": {
-          "root_cause_id": {"type": "string"},
-          "perfsage_category": {"type": "string", "minLength": 1},
-          "rank": {"type": "integer", "minimum": 1, "maximum": 3},
-          "cause": {"type": "string", "minLength": 1},
-          "evidence": {"type": "string"},
+          "root_cause_id": {"type": "string", "minLength": 1}, "perfsage_category": {"type": "string", "minLength": 1},
+          "rank": {"type": "integer", "minimum": 1, "maximum": 3}, "cause": {"type": "string", "minLength": 1},
+          "evidence": {"type": "string"}, "evidence_refs": {"type": "array", "items": {"type": "string", "minLength": 1}},
           "impact_ms": {"type": ["number", "null"], "minimum": 0},
-          "source": {"enum": ["codrax", "rule", "oss", "codrax_validated", "rule_confirmed", "oss_fallback"]},
-          "context": {"$ref": "#/$defs/causeContext"}
-        },
-        "additionalProperties": true
+          "source": {"enum": ["rule_confirmed", "codrax_validated"]}, "context": {"$ref": "#/$defs/causeContext"}
+        }, "additionalProperties": false
       }
     },
+    "fallback_root_cause": {
+      "type": ["object", "null"],
+      "properties": {"cause": {"type": "string", "minLength": 1}, "evidence": {"type": "string"}, "perfsage_category": {"type": "string"}, "source": {"const": "oss_fallback"}, "context": {"$ref": "#/$defs/causeContext"}},
+      "required": ["cause", "source"], "additionalProperties": false
+    },
     "frame_metrics": {
-      "type": "object",
-      "required": ["function_cost_ms"],
-      "properties": {"function_cost_ms": {"type": "number", "minimum": 0}},
-      "additionalProperties": true
+      "type": "object", "required": ["function_cost_ms"],
+      "properties": {"function_cost_ms": {"type": "number", "minimum": 0}, "running_ms": {"type": "number", "minimum": 0}, "runnable_ms": {"type": "number", "minimum": 0}, "sleep_ms": {"type": "number", "minimum": 0}, "d_ms": {"type": "number", "minimum": 0}, "io_ms": {"type": "number", "minimum": 0}},
+      "additionalProperties": false
     },
-    "diagnostic_context": {
-      "type": "object",
+    "diagnostic_context": {"type": "object", "additionalProperties": true},
+    "comparison": {
+      "type": "object", "required": ["matched_status", "comparison_status"],
       "properties": {
-        "frame_func_info": {"type": "array"},
-        "main_thread_blocked_function": {"type": "string"},
-        "io_file": {"type": "array"},
-        "blocking_threads": {"type": "array"},
-        "wakeup_blocking_threads": {"type": "array"},
-        "high_load_threads": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["thread_name", "cpu_load"],
-            "properties": {
-              "thread_name": {"type": "string", "minLength": 1},
-              "cpu_load": {"type": "number", "minimum": 0},
-              "running_ms": {"type": "number", "minimum": 0},
-              "running_time": {"type": "number", "minimum": 0}
-            },
-            "additionalProperties": true
-          }
-        }
-      },
-      "additionalProperties": true
+        "matched_status": {"enum": ["基线丢帧", "基线未丢帧", "未匹配"]}, "comparison_status": {"enum": ["completed", "insufficient_data", "not_applicable"]},
+        "baseline_frame_key": {"type": ["object", "null"], "properties": {"trace_path_id": {"type": "string"}, "function_name": {"type": "string"}}, "required": ["trace_path_id", "function_name"], "additionalProperties": false},
+        "match_reason": {"type": "string"}, "target_cost_ms": {"type": ["number", "null"], "minimum": 0}, "baseline_cost_ms": {"type": ["number", "null"], "minimum": 0}, "delta_cost_ms": {"type": ["number", "null"]},
+        "baseline_detail_level": {"enum": ["full", "light", "enriched", "unavailable"]}
+      }, "additionalProperties": false
     },
-    "comparison": {"type": "object"},
-    "trace_url": {"type": "string"},
-    "base_trace_url": {"type": "string"}
+    "decision": {"type": "object", "properties": {"decision_reason": {"type": "string"}, "decision_version": {"type": "string"}, "audit_ref": {"type": "string"}}, "additionalProperties": false},
+    "trace_url": {"type": "string"}, "base_trace_url": {"type": "string"}, "extensions": {"type": "object"}
   },
   "$defs": {
     "causeContext": {
       "type": "object",
       "properties": {
-        "frame_func_info": {"type": "array"},
-        "main_thread_blocked_function": {"type": "string"},
-        "io_file": {"type": "array"},
-        "blocking_threads": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["thread_name", "cost"],
-            "properties": {
-              "thread_name": {"type": "string"},
-              "cost": {"type": "number", "minimum": 0},
-              "running_time": {"type": "number", "minimum": 0},
-              "runnable_time": {"type": "number", "minimum": 0},
-              "sleep_time": {"type": "number", "minimum": 0},
-              "d_time": {"type": "number", "minimum": 0},
-              "io_time": {"type": "number", "minimum": 0},
-              "priority": {},
-              "mean_supply": {"type": ["number", "null"]},
-              "io_file": {"type": "array"},
-              "caller": {},
-              "waiting_lock": {}
-            },
-            "additionalProperties": true
-          }
-        },
-        "wakeup_blocking_threads": {"type": "array"},
-        "wakeup_relationship_available": {"const": false},
-        "high_load_threads": {"type": "array"},
-        "phase_name": {"type": "string"}
-      },
-      "additionalProperties": true
+        "frame_func_info": {"type": "array"}, "main_thread_blocked_function": {"type": "string"}, "io_file": {"type": "array"}, "blocking_threads": {"type": "array"},
+        "wakeup_blocking_threads": {"type": "array"}, "wakeup_relationship_available": {"const": false},
+        "high_load_threads": {"type": "array", "description": "cpu_load is equivalent big-core running duration in ms; Codax Engineering converts internal us before delivery"},
+        "phase_name": {"type": "string"}, "facts": {"type": "array", "items": {"$ref": "#/$defs/traceFact"}}, "extensions": {"type": "object"}
+      }, "additionalProperties": true
+    },
+    "traceFact": {
+      "type": "object", "required": ["fact_id", "fact_type", "source", "unit"],
+      "properties": {"fact_id": {"type": "string", "minLength": 1}, "fact_type": {"type": "string", "minLength": 1}, "value": {}, "source": {"type": "string", "minLength": 1}, "unit": {"type": "string"}, "extractor_version": {"type": "string"}, "time_range": {"type": ["object", "null"]}, "time_range_unavailable": {"type": "boolean"}},
+      "additionalProperties": false
     }
   },
-  "additionalProperties": true
+  "additionalProperties": false
 }

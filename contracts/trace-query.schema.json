@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://perfsage.internal/contracts/trace-query.schema.json",
+  "title": "PerfSage bounded Trace query/result envelope",
+  "type": "object",
+  "required": ["analysis_id", "queries"],
+  "properties": {
+    "analysis_id": {"type": "string", "minLength": 1},
+    "queries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["query_id", "frame_key", "fact_type", "operation"],
+        "properties": {
+          "query_id": {"type": "string", "minLength": 1}, "frame_key": {"type": "object"}, "fact_type": {"type": "string", "minLength": 1},
+          "operation": {"enum": ["filter", "project", "aggregate", "group_by", "sort", "limit", "traverse", "overlap", "compare"]},
+          "parameters": {"type": "object"}
+        }, "additionalProperties": false
+      }
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["query_id", "status", "facts"],
+        "properties": {
+          "query_id": {"type": "string"}, "status": {"enum": ["available", "empty", "unsupported", "not_extracted", "error"]},
+          "facts": {"type": "array"}, "error_code": {"type": "string"}, "message": {"type": "string"}
+        }, "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

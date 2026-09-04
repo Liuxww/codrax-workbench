@@ -1,5 +1,7 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "2.0",
+  "analysis_id": "analysis-example-001",
+  "analysis_mode": "version_comparison",
   "frame_key": {
     "trace_path_id": "target-trace-path-id-001",
     "function_name": "target-frame-12345"
@@ -116,10 +118,7 @@
     }
   ],
   "frame_metrics": {
-    "function_name": "target-frame-12345",
     "function_cost_ms": 31.8,
-    "matched_function_name": "baseline-frame-67890",
-    "matched_function_cost_ms": 16.1,
     "running_ms": 12.4,
     "runnable_ms": 7.8,
     "sleep_ms": 5.0,
@@ -138,8 +137,21 @@
   },
   "comparison": {
     "matched_status": "基线未丢帧",
-    "matched_trace_path_id": "baseline-trace-path-id-001",
-    "match_reason": "基于启动完成事件和原子操作时间窗口匹配"
+    "comparison_status": "completed",
+    "baseline_frame_key": {
+      "trace_path_id": "baseline-trace-path-id-001",
+      "function_name": "baseline-frame-67890"
+    },
+    "match_reason": "基于启动完成事件和原子操作时间窗口匹配",
+    "target_cost_ms": 31.8,
+    "baseline_cost_ms": 16.1,
+    "delta_cost_ms": 15.7,
+    "baseline_detail_level": "enriched"
+  },
+  "decision": {
+    "decision_reason": "版本对比任务直接采用后校验后的差异根因Top3",
+    "decision_version": "codax-engineering-v1",
+    "audit_ref": "audit://analysis-example-001/target-frame-12345"
   },
   "trace_url": "https://internal.example/trace/target/001",
   "base_trace_url": "https://internal.example/trace/baseline/001"

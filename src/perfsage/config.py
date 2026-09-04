@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import json
+from urllib.parse import urlparse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
@@ -19,6 +20,8 @@ class Settings:
     model_max_tokens: int = 8000
     model_thinking: str = ""
     external_model: bool = False
+    runtime_mode: str = "internal"
+    internal_model_hosts: tuple = ()
     max_code_anchors: int = 5
     max_source_queries: int = 3
     max_call_graph_queries: int = 3
@@ -26,7 +29,9 @@ class Settings:
     max_source_lines: int = 200
     context_char_budget: int = 30000
     code_index_path: str = ""
+    solution_cache_path: str = ""
     max_model_retries: int = 1
+    enable_model_refinement: bool = True
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -39,8 +44,12 @@ class Settings:
             model_thinking=os.getenv("PERFSAGE_MODEL_THINKING", "").strip().lower(),
             external_model=os.getenv("PERFSAGE_EXTERNAL_MODEL", "").strip().lower()
             in {"1", "true", "yes", "on"},
+            runtime_mode=os.getenv("PERFSAGE_RUNTIME_MODE", "internal").strip().lower(),
+            internal_model_hosts=tuple(filter(None, os.getenv("PERFSAGE_INTERNAL_MODEL_HOSTS", "").split(","))),
             context_char_budget=int(os.getenv("PERFSAGE_CONTEXT_BUDGET", "30000")),
             code_index_path=os.getenv("PERFSAGE_CODE_INDEX", "").strip(),
+            solution_cache_path=os.getenv("PERFSAGE_SOLUTION_CACHE", "").strip(),
+            enable_model_refinement=os.getenv("PERFSAGE_ENABLE_MODEL_REFINEMENT", "true").strip().lower() not in {"0", "false", "no", "off"},
         )
 
     @classmethod
@@ -54,14 +63,18 @@ class Settings:
         thinking = str(model.get("thinking") or "").strip().lower()
         if thinking not in {"", "enabled", "disabled"}:
             raise ValueError("model.thinking must be enabled or disabled")
-        return cls(
+        runtime = raw.get("runtime") or {}
+        external_model = bool(model.get("external", False))
+        settings = cls(
             model_endpoint=str(model.get("endpoint") or "").strip(),
             model_name=str(model.get("name") or "qwen").strip(),
             model_api_key=api_key,
             model_timeout_seconds=int(model.get("timeout_seconds", 120)),
             model_max_tokens=int(model.get("max_tokens", 8000)),
             model_thinking=thinking,
-            external_model=bool(model.get("external", False)),
+            external_model=external_model,
+            runtime_mode=str(runtime.get("mode") or ("external_validation" if external_model else "internal")).strip().lower(),
+            internal_model_hosts=tuple(str(value).lower() for value in (runtime.get("internal_model_hosts") or []) if str(value).strip()),
             max_code_anchors=int(workflow.get("max_code_anchors", 5)),
             max_source_queries=int(workflow.get("max_source_queries", 3)),
             max_call_graph_queries=int(workflow.get("max_call_graph_queries", 3)),
@@ -69,8 +82,12 @@ class Settings:
             max_source_lines=int(workflow.get("max_source_lines", 200)),
             context_char_budget=int(workflow.get("context_char_budget", 30000)),
             code_index_path=str(workflow.get("code_index_path") or "").strip(),
+            solution_cache_path=str(workflow.get("solution_cache_path") or "").strip(),
             max_model_retries=int(workflow.get("max_model_retries", 1)),
+            enable_model_refinement=bool(workflow.get("enable_model_refinement", True)),
         )
+        validate_runtime_settings(settings)
+        return settings
 
     @classmethod
     def load(cls, path: Optional[Union[str, Path]] = None) -> "Settings":
@@ -97,3 +114,24 @@ def load_redaction_salt(path: Union[str, Path] = DEFAULT_CONFIG_PATH) -> str:
     if not value or value.startswith("请填写"):
         raise ValueError("external_validation.redaction_salt must be configured")
     return value
+
+
+def validate_runtime_settings(settings: Settings) -> None:
+    if settings.runtime_mode not in {"internal", "external_validation"}:
+        raise ValueError("runtime.mode must be internal or external_validation")
+    endpoint = settings.model_endpoint.strip()
+    if not endpoint:
+        return
+    host = (urlparse(endpoint).hostname or "").lower()
+    if not host:
+        raise ValueError("model.endpoint must be an absolute URL")
+    if settings.runtime_mode == "external_validation":
+        if not settings.external_model:
+            raise ValueError("external_validation mode requires model.external=true")
+        return
+    if settings.external_model:
+        raise ValueError("internal mode must not set model.external=true")
+    if not settings.internal_model_hosts:
+        raise ValueError("internal mode requires runtime.internal_model_hosts when model.endpoint is configured")
+    if host not in settings.internal_model_hosts:
+        raise ValueError("internal model endpoint host is not allowlisted")

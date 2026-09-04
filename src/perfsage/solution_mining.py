@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import math
+import hashlib
+from pathlib import Path
 from importlib import resources
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -16,16 +18,19 @@ from .external_validation import (
 from .code_workspace import LocalCodeWorkspace
 from .case_library import CaseLibrary
 from .file_semantics import FileSemanticCatalog
+from .knowledge_registry import KnowledgeRegistry
+from .conflicts import detect_solution_conflicts
+from .solution_cache import SolutionCache
 
 
-BATCH_SYSTEM_PROMPT = """你是PerfSage，Android系统性能方案专家。输入已经由程序聚合，禁止重新统计或篡改数值。
+BATCH_SYSTEM_PROMPT = """你是PerfSage，系统性能优化建议专家。输入已经由程序聚合，禁止重新统计或篡改数值。
 
 你的职责是从候选根因中选择最值得推进的问题，并给出普通系统性能工程师可继续细化的方案初稿。
 
 硬性约束：
 1. 只能引用candidate_causes中存在的frame_key与root_cause_id组合，不得创造根因或自定义问题类型ID。
 2. rule_confirmed和codrax_validated可作为正式证据；oss_fallback不会出现在候选中。
-3. 每个方案必须说明系统机制、修改目标、分步骤改动、风险控制和离线验证计划。
+3. 每个方案必须说明系统机制、修改目标、分步骤改动和风险控制；首版不生成验证方案。
 4. 没有代码上下文时，target只能写模块/线程/调用类型等定位提示，不得编造文件、类、函数或行号。
 5. 不得直接声称归因耗时可以100%消除。recovery_ratio只能给0到1的保守区间，且必须位于pattern给出的默认区间内。
 6. 精确优先级、线程数、缓存容量、TTL、绑核方案只能写成候选范围与阶梯实验；没有实验依据不得给唯一数值。
@@ -38,8 +43,8 @@ BATCH_SYSTEM_PROMPT = """你是PerfSage，Android系统性能方案专家。输�
 13. 每个方案只给一个主建议；读写语义、等待机制或代码责任不确定时，可在conditional_alternatives中给最多两个带前提的备选。
 14. candidate_causes.context_summary是程序从当前帧数据聚合的上下文。Top文件代表出现次数最多，不代表耗时最大；Top阻塞线程按累计阻塞主线程时长选择；CPU竞争线程最多5个。
 15. 默认先从Trace点位和code_context真实源码补齐语义，不要把“继续补充信息”作为主要建议。只有代码不可访问或高风险语义无法确认时才列入missing_code_context。
-16. 当前环境不能操作手机、不能重新访问或抓取Trace。输入是上游已从Trace提取的最终特征；不得把重抓Trace、补采点位、真机A/B或设备实验写成步骤、验证项或前置条件。
-17. validation只能使用现有特征反事实重算、参数敏感性分析、历史案例校准、代码静态检查和单元/并发/模型测试；必须称为预计收益或仿真收益，不得声称真机验证、实测收益或验证通过。
+16. 当前环境不能操作手机、不能重新访问或抓取Trace。输入是上游已从Trace提取的最终特征；不得把重抓Trace、补采点位、真机A/B或设备实验写成步骤或前置条件。
+17. 首版不建设验证或仿真能力，validation必须返回空数组；不得声称真机验证、实测收益或验证通过。
 18. 若现有字段不足以支持唯一改法，应给当前字段支持的主建议和条件式备选，或按策略降级；不得为了显得具体而编造线程数、队列容量、批次、优先级、时间窗口或GPU参数。
 19. wakeup_blocking_threads是阻塞当前主线程的线程统计集合，可以用于识别阻塞贡献和调度状态；它不包含谁唤醒谁的边，禁止把列表顺序解释为唤醒关系或传播链。
 20. 某根因存在code_context源码命中时，必须输出code_changes。每项只能引用该根因真实存在的source_id，并给出改动类型、目标符号、修改说明、实现草图、前置假设和置信度。不得输出可直接应用的完整补丁，不得编造源码片段之外的调用关系。
@@ -60,13 +65,16 @@ class SolutionMiningWorkflow:
         *,
         max_model_refined_frames: int = 12,
         case_library: Optional[CaseLibrary] = None,
+        knowledge_platform: str = "android16",
     ):
         self.model = model
         self.settings = settings or Settings.from_env()
         self.max_model_refined_frames = max_model_refined_frames
-        self.patterns = _load_patterns()
+        self.knowledge_platform = knowledge_platform
+        self.patterns = _load_patterns(knowledge_platform)
         self.case_library = case_library or CaseLibrary.bundled_public()
         self.file_semantics = FileSemanticCatalog.bundled()
+        self.cache = SolutionCache(Path(self.settings.solution_cache_path)) if self.settings.solution_cache_path else None
 
     def run(
         self,
@@ -78,6 +86,10 @@ class SolutionMiningWorkflow:
         code_index_path: Optional[Any] = None,
     ) -> Dict[str, Any]:
         report_context = dict(report_context or {})
+        if self.knowledge_platform == "harmony" and code_roots:
+            raise SolutionMiningError(
+                "public Harmony knowledge only supports mechanism recommendations; do not supply code_roots"
+            )
         if self._requires_external_safety():
             if report_context.get("external_validation") is not True:
                 raise SolutionMiningError(
@@ -102,8 +114,8 @@ class SolutionMiningWorkflow:
         candidates = all_candidates[: self.max_model_refined_frames]
         fallback_candidates = all_candidates[self.max_model_refined_frames :]
         if not candidates:
-            return {
-                "schema_version": 1,
+            return _attach_reference_solutions({
+                "schema_version": "2.0",
                 "status": "NEED_MORE_EVIDENCE",
                 "summary": (
                     "候选根因当前缺少该分类生成具体建议所需的最小上下文。"
@@ -112,7 +124,7 @@ class SolutionMiningWorkflow:
                 "solutions": [],
                 "warnings": analysis.warnings,
                 "deferred_root_causes": [],
-            }
+            }, analysis)
 
         code_context: Dict[str, Any] = {}
         if code_roots:
@@ -126,6 +138,30 @@ class SolutionMiningWorkflow:
                 max_context_chars=self.settings.context_char_budget,
             ).build_context(candidates)
         historical_cases = _cases_for_candidates(candidates, self.case_library)
+        cache_key = ""
+        if self.cache:
+            cache_key = self.cache.fingerprint({
+                "generator": "portfolio-v2", "analysis": analysis.to_dict(include_frames=True),
+                "patterns": self.patterns, "code_context": code_context,
+                "model": self.settings.model_name, "report_context": report_context,
+            })
+            cached = self.cache.get(cache_key)
+            if cached:
+                cached.setdefault("metadata", {})["cache_hit"] = True
+                return _attach_reference_solutions(cached, analysis)
+        if not self.settings.enable_model_refinement:
+            deterministic_raw = {
+                "schema_version": 1,
+                "status": "READY_FOR_REVIEW",
+                "summary": "模型精炼已关闭，已使用确定性知识卡生成每帧主建议。",
+                "solutions": [_fallback_solution(item, self.patterns, index, code_context) for index, item in enumerate(all_candidates, 1)],
+                "deferred_root_causes": [],
+            }
+            portfolio = enrich_solution_portfolio(deterministic_raw, analysis, all_candidates, self.patterns, code_context=code_context)
+            portfolio["metadata"].update({"model_skipped": "disabled", "model_refined_frame_count": 0, "deterministic_frame_count": len(all_candidates)})
+            if self.cache:
+                self.cache.put(cache_key, portfolio)
+            return _attach_reference_solutions(portfolio, analysis)
 
         feedback = None
         raw: Dict[str, Any] = {}
@@ -210,7 +246,9 @@ class SolutionMiningWorkflow:
                         "%d帧使用确定性模式卡建议；LLM只精炼归因耗时最高的%d帧。"
                         % (len(fallback_candidates), len(candidates))
                     )
-                return portfolio
+                if self.cache:
+                    self.cache.put(cache_key, portfolio)
+                return _attach_reference_solutions(portfolio, analysis)
             validation_history.append(errors)
             feedback = errors
         final_errors = feedback or []
@@ -250,13 +288,17 @@ class SolutionMiningWorkflow:
                 "deterministic_frame_count": len(all_candidates),
             }
         )
-        return portfolio
+        if self.cache:
+            self.cache.put(cache_key, portfolio)
+        return _attach_reference_solutions(portfolio, analysis)
 
     def _requires_external_safety(self) -> bool:
         if isinstance(self.model, MockModelClient):
             return False
         endpoint = self.settings.model_endpoint.lower()
-        return self.settings.external_model or "api.deepseek.com" in endpoint
+        if self.settings.runtime_mode == "internal" and (self.settings.external_model or "api.deepseek.com" in endpoint):
+            raise SolutionMiningError("internal runtime mode rejects public model endpoints")
+        return self.settings.runtime_mode == "external_validation" and self.settings.external_model
 
 
 def build_solution_messages(
@@ -313,7 +355,7 @@ def build_solution_messages(
                     },
                     "risk_level": "low | medium | high",
                     "risks": ["string"],
-                    "validation": ["基于现有提取特征的反事实重算、敏感性分析、历史校准或代码级测试"],
+                    "validation": [],
                     "missing_code_context": ["需要内部检索的符号或调用关系"],
                     "source_refs": ["code_context中真实存在的source_id"],
                     "code_changes": [
@@ -392,7 +434,7 @@ def validate_solution_selection(
         if not isinstance(solution, Mapping):
             errors.append("方案%d必须为对象" % index)
             continue
-        for key in ("solution_id", "title", "mechanism", "target", "actions", "recovery_ratio", "risks", "validation"):
+        for key in ("solution_id", "title", "mechanism", "target", "actions", "recovery_ratio", "risks"):
             if not solution.get(key):
                 errors.append("方案%d缺少%s" % (index, key))
         root_cause_refs = solution.get("root_cause_refs")
@@ -517,6 +559,8 @@ def validate_solution_selection(
             errors.append("方案%d的conditional_alternatives必须为数组" % index)
         elif len(alternatives) > 2:
             errors.append("方案%d的条件式备选不得超过2个" % index)
+        if solution.get("validation"):
+            errors.append("方案%d首版不得生成验证或仿真计划" % index)
         offline_text = json.dumps(
             {
                 "actions": solution.get("actions"),
@@ -563,7 +607,7 @@ def enrich_solution_portfolio(
     code_context: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     result = dict(raw)
-    result["schema_version"] = 1
+    result["schema_version"] = "2.0"
     by_ref = {_cause_ref_key(item): item for item in candidates}
     enriched = []
     for solution in raw.get("solutions", []):
@@ -593,6 +637,7 @@ def enrich_solution_portfolio(
             "root_causes": [aggregate.cause_name for aggregate in selected],
         }
         item["estimated_result"] = derived
+        _decorate_solution_contract(item, selected, analysis.frames, patterns)
         enriched.append(item)
     enriched = _merge_frame_solutions(enriched, analysis.frames)
     # 影响帧数是用户可直接理解、可从输入数据复核的排序依据。
@@ -620,6 +665,9 @@ def enrich_solution_portfolio(
             if isinstance(ref, Mapping) and ref.get("frame_key")
         }),
     }
+    result["conflicts"] = detect_solution_conflicts(enriched)
+    if result["conflicts"]:
+        result["warnings"].append("检测到跨建议资源冲突；请查看conflicts字段中的约束。")
     return result
 
 
@@ -659,9 +707,9 @@ def _estimate_solution(
         }
         total_low += gain_low
         total_high += gain_high
-        if frame.function_cost_ms - gain_low < threshold_ms:
+        if frame.function_cost_ms - gain_low <= threshold_ms:
             solved_low += 1
-        if frame.function_cost_ms - gain_high < threshold_ms:
+        if frame.function_cost_ms - gain_high <= threshold_ms:
             solved_high += 1
     return {
         "optimizable_ms": {"low": round(total_low, 3), "high": round(total_high, 3)},
@@ -729,11 +777,7 @@ def _fallback_solution(
         "risk_level": "medium",
         "risks": list(pattern.get("required_checks", []))
         or ["需要检查功能正确性、并发和生命周期风险"],
-        "validation": [
-            "使用当前帧已有特征进行反事实重算",
-            "对恢复比例进行敏感性分析",
-            "执行代码静态检查和单元/并发测试",
-        ],
+        "validation": [],
         "missing_code_context": code_details["missing_code_context"],
         "source_refs": code_details["source_refs"],
         "code_changes": code_details["code_changes"],
@@ -848,6 +892,129 @@ def _deterministic_code_details(
     }
 
 
+def _decorate_solution_contract(
+    item: Dict[str, Any],
+    selected: Sequence[CauseAggregate],
+    frames: Sequence[FrameRecord],
+    patterns: Sequence[Mapping[str, Any]],
+) -> None:
+    """Add deterministic v2 recommendation semantics to legacy/model output."""
+    primary = selected[0]
+    frame = next((value for value in frames if value.frame_key == primary.frame_key), None)
+    supporting = []
+    if frame:
+        supporting = [
+            cause.root_cause_id
+            for cause in sorted(frame.causes, key=lambda value: value.rank)
+            if cause.actionable and cause.root_cause_id != primary.root_cause_id
+        ]
+    action_type = "other"
+    code_changes = item.get("code_changes") or []
+    if code_changes and isinstance(code_changes[0], Mapping):
+        action_type = str(code_changes[0].get("change_type") or "other")
+    target = item.get("target") or {}
+    modification_target = str(target.get("component_hint") or "")
+    if code_changes and isinstance(code_changes[0], Mapping):
+        modification_target = str(code_changes[0].get("target_symbol") or modification_target)
+    pattern = next((value for value in patterns if primary.category in value.get("categories", [])), None)
+    pattern_id = str((pattern or {}).get("id") or primary.category)
+    primary_domain = "harmony" if (pattern or {}).get("platform") == "harmony" else "android"
+    fingerprint_payload = {
+        "category": primary.category,
+        "solution_pattern_id": item.get("solution_pattern_id") or pattern_id,
+        "modification_target": modification_target,
+        "action_type": action_type,
+        "primary_domain": primary_domain,
+    }
+    marker = json.dumps(fingerprint_payload, ensure_ascii=False, sort_keys=True)
+    item["solution_fingerprint"] = hashlib.sha256(marker.encode("utf-8")).hexdigest()[:24]
+    item["solution_pattern_id"] = pattern_id
+    item["knowledge_refs"] = [pattern_id]
+    item["official_knowledge_sources"] = list((pattern or {}).get("official_sources") or [])
+    item["primary_root_cause_id"] = primary.root_cause_id
+    item["supporting_root_cause_ids"] = supporting
+    item["recommendation_status"] = (
+        "conditional" if item.get("conditional_alternatives") else "confirmed"
+    )
+    item["recommendation_level"] = "code" if code_changes else "mechanism"
+    item["primary_domain"] = primary_domain
+    item["resource_effects"] = _resource_effects(primary.category, action_type)
+    item["conflict_tags"] = _conflict_tags(primary.category, action_type)
+
+
+def _resource_effects(category: str, action_type: str) -> Dict[str, str]:
+    effects = {"cpu": "unknown", "memory": "unknown", "io": "unknown", "latency": "decrease"}
+    if action_type == "cache":
+        effects.update({"cpu": "decrease", "memory": "increase", "io": "decrease"})
+    elif action_type in {"batch", "async_boundary", "move_off_critical_path"}:
+        effects.update({"cpu": "neutral", "memory": "neutral", "io": "neutral"})
+    elif action_type == "remove_redundant_work":
+        effects.update({"cpu": "decrease", "memory": "neutral", "io": "neutral"})
+    elif action_type == "scheduling" or category == "priority_inversion":
+        effects.update({"cpu": "neutral", "memory": "neutral", "io": "neutral"})
+    return effects
+
+
+def _conflict_tags(category: str, action_type: str) -> List[str]:
+    result = []
+    if action_type == "cache":
+        result.append("cache_memory_pressure")
+    if action_type == "async_boundary":
+        result.append("async_consistency")
+    if action_type == "scheduling" or category == "priority_inversion":
+        result.append("priority_seesaw")
+    if category == "shader_compilation":
+        result.append("precompile_storage_cost")
+    return result
+
+
+def _attach_reference_solutions(
+    portfolio: Dict[str, Any], analysis: FrameAnalysisInput
+) -> Dict[str, Any]:
+    """Add one non-aggregating, non-benefit OSS reference suggestion per fallback-only frame."""
+    solutions = list(portfolio.get("solutions", []))
+    covered = {
+        str(ref.get("frame_key"))
+        for solution in solutions
+        for ref in solution.get("root_cause_refs", [])
+        if isinstance(ref, Mapping)
+    }
+    for frame in analysis.frames:
+        if frame.frame_key in covered or any(cause.actionable for cause in frame.causes):
+            continue
+        fallback = next((cause for cause in frame.causes if cause.source == "oss_fallback"), None)
+        if fallback is None:
+            continue
+        marker = json.dumps(
+            {"category": fallback.category, "frame_key": frame.frame_key, "action": "diagnostic"},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        solutions.append({
+            "solution_id": "oss-reference-" + hashlib.sha256(marker.encode("utf-8")).hexdigest()[:16],
+            "solution_fingerprint": hashlib.sha256(marker.encode("utf-8")).hexdigest()[:24],
+            "generation_source": "oss_fallback_reference",
+            "recommendation_status": "reference_only",
+            "recommendation_level": "diagnostic",
+            "primary_root_cause_id": "",
+            "supporting_root_cause_ids": [],
+            "primary_domain": "android",
+            "title": fallback.name + "参考建议",
+            "mechanism": "该内容仅来自OSS前端补位结论，根因尚未得到正式确认。",
+            "target": {"layer": "Android system", "component_hint": "待正式根因确认后定位"},
+            "actions": [{"step": 1, "change": "基于该OSS线索检查对应关键路径", "implementation_hint": "不得视为已确认改法"}],
+            "root_cause_refs": [{"frame_key": frame.frame_key, "root_cause_id": ""}],
+            "resource_effects": {"cpu": "unknown", "memory": "unknown", "io": "unknown", "latency": "unknown"},
+            "conflict_tags": [],
+            "scope": {"level": "frame", "key": frame.frame_key},
+            "evidence_summary": {"affected_frames": 1, "affected_frame_keys": [frame.frame_key], "root_cause_count": 0, "sources": ["oss_fallback"], "sample_evidence": [fallback.evidence] if fallback.evidence else [], "root_causes": [fallback.name]},
+            "estimated_result": {"optimizable_ms": {}, "fully_solved_frames": {}, "calculation_basis": "oss_fallback不参与收益估算", "per_frame_optimizable_ms": {}},
+            "risks": ["根因尚未正式确认"], "validation": [], "missing_code_context": [], "source_refs": [], "code_changes": []
+        })
+    portfolio["solutions"] = solutions
+    return portfolio
+
+
 def _merge_frame_solutions(
     solutions: Sequence[Mapping[str, Any]],
     frames: Sequence[FrameRecord],
@@ -856,18 +1023,7 @@ def _merge_frame_solutions(
     order: List[Tuple[str, str, str]] = []
     for solution in solutions:
         refs = solution.get("root_cause_refs") or []
-        actions = solution.get("actions") or []
-        first_change = (
-            str(actions[0].get("change") or "")
-            if actions and isinstance(actions[0], Mapping)
-            else ""
-        )
-        target = solution.get("target") or {}
-        signature = (
-            _normalized_text(solution.get("mechanism")),
-            _normalized_text(target.get("component_hint")),
-            _normalized_text(first_change),
-        )
+        signature = (str(solution.get("solution_fingerprint") or ""), "", "")
         if signature not in groups:
             order.append(signature)
         groups.setdefault(signature, []).append(solution)
@@ -978,11 +1134,8 @@ def _fallback_target_hint(candidate: CauseAggregate) -> str:
     return candidate.cause_name + ((" / " + str(thread)) if thread else "")
 
 
-def _load_patterns() -> List[Dict[str, Any]]:
-    with resources.open_text(
-        "perfsage.knowledge", "solution_patterns.json", encoding="utf-8"
-    ) as handle:
-        return json.load(handle)
+def _load_patterns(platform: str = "android16") -> List[Dict[str, Any]]:
+    return KnowledgeRegistry.bundled(platform).cards
 
 
 def _patterns_for_candidates(candidates, patterns):

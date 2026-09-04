@@ -6,6 +6,21 @@
 
 你负责将 PerfSage 接入现有内网丢帧分析工程。请直接阅读代码、完成实现、运行测试并给出改动报告，不要只输出设计建议。
 
+正式适配目标使用`contracts/perfsage-context.schema.json`定义的2.0契约。1.0仅由PerfSage兼容读取，内部工程不得继续新增1.0生产数据。
+
+必须遵守以下冻结规则：
+
+1. `perfsage_context`是PerfSage唯一事实源，旧平铺列只服务旧前端；冲突时报告契约错误并以JSON为准。
+2. 每帧最多三个正式根因，来源只能是`rule_confirmed`或`codrax_validated`。版本对比直接使用差异根因，不与目标单帧根因混排。
+3. `oss_fallback`只写入独立`fallback_root_cause`，不进入正式根因；它只能生成帧级参考建议，不能聚合或计算收益。
+4. 每帧最多一条建议，使用Top1根因；Top2/3只提供约束和同动作支撑。
+5. 内部`cpu_load`原始微秒必须在适配处转换为毫秒；`mean_supply`保持0至1。
+6. PerfSage补查必须经Codax Engineering批量调用OSS适配器，每批最多一轮，返回`available/empty/unsupported/not_extracted/error`。
+7. 代码索引持久化且增量刷新；只围绕Top1根因检索。无权限或未命中时降级，禁止虚构代码位置。
+8. 每版本最多一次可选LLM精炼且最多12条。内部模式只能使用内网模型；公网模式只允许公开或合成数据并必须失败关闭。
+9. 普通日志记录阶段、状态、耗时、数量和错误码，不记录Trace、源码、内部URL、Codrax原文或密钥。
+10. 生成`analysis_manifest`并使用`analysis_id + frame_key`贯穿裁决、建议、日志和ReportData。
+
 已知路径：
 
 ```text
@@ -37,16 +52,18 @@ Android W源码根目录（可为多个）：[ANDROID_W_SOURCE_ROOTS]
 
 ## 1. 最终目标与职责边界
 
-保持现有稳定链路，在Codrax根因后处理完成后接入PerfSage：
+本提示词中的内部主工程正式称为`Codax Engineering`（当前项目名`codax_engineering`）。它不是简单调用壳，而是拥有跨版本分析语义和最终根因裁决权的系统工程。保持现有稳定链路，在Codax Engineering完成最终帧结论后接入PerfSage：
 
 ```text
-规则预分析
-  → 简单且确定的规则根因可跳过Codrax
-  → 复杂帧由Codrax分析
-  → Codrax结果后校验、剔除、修正
-  → Codrax校验后为空时用规则根因补充
+单帧小Trace → OSS前置规则分析和确定性事实
+  → OSS已知：Codax Engineering接收规则根因
+  → OSS未知：Codax Engineering调度Codrax分析
+  → Codax Engineering对Codrax结果后校验、剔除、修正
+  → Codrax校验后为空时由Codax Engineering用规则根因补充
+  → 版本对比时由Codax Engineering完成相同含义帧匹配
+  → Codax Engineering完成目标/基线帧差异分析结论
   → OSS根因仅在前端展示数量不足时补位
-  → 形成全量帧DataFrame
+  → Codax Engineering形成最终全量帧DataFrame和perfsage_context
   → PerfSage生成逐帧优化建议、相同建议归并结果和版本总结
   → 构建现有ReportData
   → attach_solution_portfolio
@@ -55,11 +72,13 @@ Android W源码根目录（可为多个）：[ANDROID_W_SOURCE_ROOTS]
 
 职责必须严格区分：
 
-- Codrax负责每帧根因和证据，不由PerfSage重新做一遍重型Trace根因分析。
+- OSS只负责单帧Trace的前置规则分析、确定性根因和事实提取，不负责版本匹配或版本差异结论。
+- Codrax只负责OSS规则覆盖外的单帧未知问题，输出候选根因和证据。
+- Codax Engineering负责流程编排、Codrax后校验、最终根因裁决、版本间相同含义帧匹配、版本间帧差异分析、最终输入装配、ReportData和HTML生成。
 - PerfSage负责根据每帧已经确认的分析结论生成一条优化建议、估算该帧可优化时长，并把相同建议归并为跨帧建议。
 - Python负责确定性统计、影响范围、收益区间、层级归属和排序；Qwen不得重新统计DataFrame中的数值。
 - 前端只展示ReportData，不调用模型、不重新推导业务结论，最终HTML必须可完全离线打开。
-- 内部Agent和现有系统负责流程编排、真实数据映射、权限内源码路径以及最终上线。
+- 内部Agent在Codax Engineering项目中完成真实数据映射、权限内源码路径、四方接口适配和最终上线。
 
 当前称为“优化建议”，不要在前端称为“PerfSage方案”或暗示已经形成可直接上线的完整方案。
 
@@ -67,16 +86,20 @@ Android W源码根目录（可为多个）：[ANDROID_W_SOURCE_ROOTS]
 
 先只读检查内部工程，给出真实文件路径、类名和函数名，再开始修改：
 
-1. Codrax单帧任务创建和调用入口。
-2. Codrax JSON解析入口。
-3. Codrax根因后校验、剔除、修正、规则补充入口。
-4. 最终全量帧DataFrame生成位置。
-5. 应用汇总DataFrame生成位置。
-6. `FrameReportService`及其`generate(frame_df, app_summary_df, ...)`真实签名。
-7. ReportData构建完成且进入Jinja渲染前的位置。
-8. 内网Qwen统一客户端或OpenAI-compatible调用封装。
-9. 现有HTML模板、CSS、JavaScript以及资源内嵌方式。
-10. 现有统一丢帧阈值的来源。
+1. Codax Engineering的单版本、版本对比和报告生成总入口。
+2. OSS单帧结果接收及已知/未知路由入口。
+3. Codrax单帧任务创建和调用入口。
+4. Codrax JSON解析入口。
+5. Codrax根因后校验、剔除、修正、规则补充入口。
+6. 版本间相同含义帧匹配入口、唯一关联键和匹配原因生成位置。
+7. 目标/基线帧差异分析及最大差异结论生成位置。
+8. 最终全量帧DataFrame和`perfsage_context`生成位置。
+9. 应用汇总DataFrame生成位置。
+10. `FrameReportService`及其`generate(frame_df, app_summary_df, ...)`真实签名。
+11. ReportData构建完成且进入Jinja渲染前的位置。
+12. 内网Qwen统一客户端或OpenAI-compatible调用封装。
+13. 现有HTML模板、CSS、JavaScript以及资源内嵌方式。
+14. 现有统一丢帧阈值的来源。
 
 若内部代码事实与本提示词中的示例名称不同，以真实代码为准，但不得改变下面定义的数据语义。不要重写已经稳定工作的Codrax调度、后校验、DataFrame统计和报告生成链路。
 
@@ -86,14 +109,14 @@ Android W源码根目录（可为多个）：[ANDROID_W_SOURCE_ROOTS]
 
 ```text
 [INTERNAL_WORKSPACE_ROOT]/
-  xxx_engineering/
+  codax_engineering/
   PerfSage/
 ```
 
 此时：
 
 ```text
-[INTERNAL_ENGINEERING_ROOT] = [INTERNAL_WORKSPACE_ROOT]/xxx_engineering
+[INTERNAL_ENGINEERING_ROOT] = [INTERNAL_WORKSPACE_ROOT]/codax_engineering
 [PERFSAGE_ROOT] = [INTERNAL_WORKSPACE_ROOT]/PerfSage
 ```
 
@@ -192,7 +215,7 @@ codrax_root_cause_count
 
 帧标识字段固定为`frame_key.trace_path_id`和`frame_key.function_name`，不使用`frame_id`。IO文件字段固定为`root_causes[].context.io_file`；它虽然使用单数名称，但值是数组，每项至少包含`path`和`count`，用于表达多个文件及各自出现次数。
 
-高负载线程的正式字段为`high_load_threads[].cpu_load`，它是按算力折算的负载比例，`1.0`表示一颗CPU大核跑满，不得命名为`cpu_load_ms`。PerfSage只为迁移兼容读取旧`cpu_load_ms`，内部新增代码禁止继续输出旧名。
+高负载线程的正式字段为`high_load_threads[].cpu_load`，它表示当前帧范围内按算力折算的等效大核运行时长。内部原始值为微秒，必须在Codax Engineering适配层转换为毫秒后再传入PerfSage。字段名沿用内部通用概念，不改为`cpu_load_ms`；不得将该值按0至1比例解释。
 
 以下为迁移期必须兼容的现有字段，不再作为新增接口：
 

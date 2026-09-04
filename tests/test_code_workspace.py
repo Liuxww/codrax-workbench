@@ -3,10 +3,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from perfsage.code_workspace import LocalCodeWorkspace, extract_code_anchors
+from perfsage.code_workspace import LocalCodeWorkspace, extract_code_anchors, _interop_symbols
 
 
 class CodeWorkspaceTest(unittest.TestCase):
+    def test_extracts_bounded_jni_and_aidl_navigation_hints(self):
+        hints = _interop_symbols("native void nativePrepare(); IRenderService service; onTransact(code);")
+        self.assertIn("nativePrepare", hints)
+        self.assertIn("IRenderService", hints)
+        self.assertIn("onTransact", hints)
     def test_extracts_symbols_and_paths(self):
         anchors = extract_code_anchors(
             ["at android.view.RenderNode.prepareTree and frameworks/base/Foo.java"]

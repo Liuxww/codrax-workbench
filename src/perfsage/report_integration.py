@@ -53,6 +53,14 @@ def _solution_card(solution: Mapping[str, Any]) -> Dict[str, Any]:
     evidence = solution.get("evidence_summary") or {}
     return {
         "solution_id": solution.get("solution_id", ""),
+        "solution_fingerprint": solution.get("solution_fingerprint", ""),
+        "recommendation_status": solution.get("recommendation_status", "conditional"),
+        "recommendation_level": solution.get("recommendation_level", "mechanism"),
+        "primary_root_cause_id": solution.get("primary_root_cause_id", ""),
+        "supporting_root_cause_ids": list(solution.get("supporting_root_cause_ids", [])),
+        "primary_domain": solution.get("primary_domain", "android"),
+        "resource_effects": dict(solution.get("resource_effects") or {}),
+        "conflict_tags": list(solution.get("conflict_tags", [])),
         "generation_source": solution.get("generation_source", "model"),
         "root_cause_refs": list(solution.get("root_cause_refs", [])),
         "rank": solution.get("rank"),

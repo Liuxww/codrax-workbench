@@ -281,10 +281,17 @@ def _records(frame_data: Any) -> List[Mapping[str, Any]]:
 
 def _with_aliases(raw: Mapping[str, Any]) -> Dict[str, Any]:
     context = _json_mapping(raw.get("perfsage_context"))
-    row = _expand_perfsage_context(context) if context else {}
-    # Existing columns win during migration. Production should eventually keep only
-    # the join/display columns plus perfsage_context.
-    row.update(dict(raw))
+    row = dict(raw)
+    # perfsage_context is the sole PerfSage fact source. Flat columns remain only
+    # for legacy report rendering and must never override the structured contract.
+    if context:
+        if _text(context.get("schema_version")) == "2.0":
+            from .contract_validation import ContractValidationError, validate_perfsage_context
+            try:
+                validate_perfsage_context(context)
+            except ContractValidationError as exc:
+                raise FrameDataError("perfsage_context 2.0 invalid: %s" % exc) from exc
+        row.update(_expand_perfsage_context(context))
     for canonical, aliases in _COLUMN_ALIASES.items():
         if canonical in row:
             continue
@@ -297,7 +304,7 @@ def _with_aliases(raw: Mapping[str, Any]) -> Dict[str, Any]:
 
 def _expand_perfsage_context(context: Mapping[str, Any]) -> Dict[str, Any]:
     version = _text(context.get("schema_version"))
-    if version and version != "1.0":
+    if version and version not in {"1.0", "2.0"}:
         raise FrameDataError("unsupported perfsage_context.schema_version=%s" % version)
     frame_key = context.get("frame_key") or {}
     scene = context.get("scene") or {}
@@ -305,6 +312,7 @@ def _expand_perfsage_context(context: Mapping[str, Any]) -> Dict[str, Any]:
     comparison = context.get("comparison") or {}
     diagnostic = context.get("diagnostic_context") or {}
     device = diagnostic.get("device") or {}
+    baseline_frame_key = comparison.get("baseline_frame_key") or {}
     row: Dict[str, Any] = {
         "trace_path_id": frame_key.get("trace_path_id"),
         "function_name": frame_key.get("function_name") or frame_key.get("frame_id"),
@@ -312,15 +320,15 @@ def _expand_perfsage_context(context: Mapping[str, Any]) -> Dict[str, Any]:
         "test_scene_name": scene.get("test_scene_name"),
         "atom_scene_operation": scene.get("atom_scene_operation"),
         "function_cost": metrics.get("function_cost_ms"),
-        "matched_function_name": metrics.get("matched_function_name"),
-        "matched_function_cost": metrics.get("matched_function_cost_ms"),
+        "matched_function_name": baseline_frame_key.get("function_name") or metrics.get("matched_function_name"),
+        "matched_function_cost": comparison.get("baseline_cost_ms", metrics.get("matched_function_cost_ms")),
         "running": metrics.get("running_ms"),
         "runnable": metrics.get("runnable_ms"),
         "sleep": metrics.get("sleep_ms"),
         "d": metrics.get("d_ms"),
         "io": metrics.get("io_ms"),
         "matched_status": comparison.get("matched_status"),
-        "matched_trace_path_id": comparison.get("matched_trace_path_id"),
+        "matched_trace_path_id": baseline_frame_key.get("trace_path_id") or comparison.get("matched_trace_path_id"),
         "match_reason": comparison.get("match_reason"),
         "trace_url": context.get("trace_url"),
         "base_trace_url": context.get("base_trace_url"),
@@ -358,6 +366,23 @@ def _expand_perfsage_context(context: Mapping[str, Any]) -> Dict[str, Any]:
                 "codrax_impact_ms_%d" % rank: cause.get("impact_ms"),
                 "cause_source_%d" % rank: source,
                 "cause_context_json_%d" % rank: cause_context,
+            }
+        )
+    fallback = context.get("fallback_root_cause")
+    if not causes and isinstance(fallback, Mapping) and fallback.get("cause"):
+        fallback_context = dict(shared_cause_context)
+        if isinstance(fallback.get("context"), Mapping):
+            fallback_context.update(fallback["context"])
+        row.update(
+            {
+                "root_cause_id_1": "",
+                "perfsage_category_1": fallback.get("perfsage_category") or "unmapped",
+                "codrax_cause_1": fallback.get("cause"),
+                "oss_cause_1": fallback.get("cause"),
+                "evidence_1": fallback.get("evidence"),
+                "codrax_impact_ms_1": None,
+                "cause_source_1": "oss_fallback",
+                "cause_context_json_1": fallback_context,
             }
         )
     return row

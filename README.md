@@ -1,6 +1,6 @@
 # PerfSage
 
-PerfSage 是面向大型 Android 系统代码仓的性能方案专家。它承接 Codrax 的分析结论和结构化性能数据，检查证据、构建局部代码上下文，并调用内网模型生成可审查的候选优化方案。
+PerfSage 是面向大型 Android 系统代码仓的性能解决方案专家。生产流程由Codax Engineering统一编排：OSS负责单帧确定性前置分析，Codrax负责OSS未知问题，Codax Engineering负责Codrax后校验、版本语义帧匹配、版本差异结论和最终数据装配；PerfSage只承接其最终问题结论，构建局部代码上下文并生成可审查的优化建议。
 
 项目同时包含一套丢帧分析报告前端，用于把上游统计结果生成自包含、可离线打开的 HTML 报告。
 
@@ -17,6 +17,8 @@ unified_preview.html              可直接打开的完整前端预览
 docs/architecture-v0.1.md         Agent 架构
 docs/frontend-report-contract.md  前端数据契约和演进约束
 docs/internal-agent-integration-prompt.md  可直接交给内部Agent的适配提示词
+docs/internal-tasks/             内部弱Agent按顺序执行的单任务提示词
+docs/delivery-v1.md              首版交付、验收与安全边界
 src/perfsage/codrax_contract.py   Codrax 结构化根因兼容适配器
 src/perfsage/frame_data.py        全量帧DataFrame标准化与分层聚合
 tests/                            自动化测试
@@ -39,6 +41,23 @@ python -m unittest discover -s tests -v
 ```
 
 ### 接入内网 Qwen
+
+生产优先使用配置文件；内网端点必须写入白名单。将`config/perfsage.example.json`复制为未提交的`config/perfsage.local.json`后填写实际值：
+
+```json
+{
+  "runtime": {"mode": "internal", "internal_model_hosts": ["qwen.internal"]},
+  "model": {"endpoint": "http://qwen.internal/v1/chat/completions", "name": "实际部署模型名", "external": false}
+}
+```
+
+然后执行：
+
+```powershell
+python run.py analyze-frames internal_frames.json --config config\perfsage.local.json --pretty
+```
+
+旧版环境变量模式仍兼容，但不建议作为生产配置来源。
 
 ```powershell
 $env:PERFSAGE_MODEL_ENDPOINT='http://qwen.internal/v1/chat/completions'
@@ -131,6 +150,8 @@ portfolio = SolutionMiningWorkflow(model).run(
 
 内部单帧输入的完整结构样例见[perfsage_context_internal.json](examples/perfsage_context_internal.json)。一个帧使用一个`perfsage_context`，最多三个根因放在同一个`root_causes[]`中。
 
+正式生产输入使用`perfsage_context 2.0`：每帧最多三个最终根因，但PerfSage只围绕Top1根因输出一条建议；Top2/3仅用于约束和冲突检查。`oss_fallback`使用独立字段，只生成不聚合、不计收益的帧级参考建议。1.0仅作为迁移期兼容输入。
+
 源码接入仅允许使用内网模型配置：
 
 ```powershell
@@ -156,9 +177,10 @@ PerfSage 内置了 17 条来自 Android Developers、AOSP、Perfetto与Chromium�
 需要交给内部 Agent 单独适配案例库时，使用 `docs/internal-agent-case-library-adaptation-prompt.md`；该提示词可以直接复制执行，不依赖此前对话。
 
 统一`perfsage_category`的12类全集、线程/文件/阶段上下文和已确认的建议倾向见`docs/recommendation-taxonomy-v1.md`。
+Android 16与HarmonyOS公开机制知识的范围、来源和代码建议边界见[official-knowledge-sources.md](docs/official-knowledge-sources.md)。
 需要内部Agent接入`root_cause_id`、统一类别和上下文字段时，直接使用`docs/internal-agent-recommendation-taxonomy-prompt.md`。
 
-内部工程适配时，直接使用 `docs/internal-agent-integration-prompt.md` 的完整提示词。它覆盖Codrax必达JSON、后校验字段、根因来源、PerfSage调用、ReportData挂接、失败隔离和验收测试。
+内部工程适配时，不要将完整提示词一次交给内部Agent。请从 [内部微任务目录](docs/internal-tasks/README.md) 的`I0-1`开始，逐个验收后再执行下一个；完整交付说明见[delivery-v1.md](docs/delivery-v1.md)。
 
 ## 丢帧报告前端
 

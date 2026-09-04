@@ -26,6 +26,63 @@ def row(frame, app, test, atom, cause, impact, source="codrax_validated"):
 
 
 class FrameDataTest(unittest.TestCase):
+    def test_accepts_v2_and_structured_context_overrides_flat_facts(self):
+        context = {
+            "schema_version": "2.0",
+            "analysis_mode": "version_comparison",
+            "frame_key": {"trace_path_id": "trace-v2", "function_name": "frame-v2"},
+            "scene": {"app_name": "app-v2"},
+            "root_causes": [{
+                "root_cause_id": "ROOT-V2", "perfsage_category": "io_blocking",
+                "rank": 1, "cause": "v2根因", "evidence": "证据", "impact_ms": 5.0,
+                "source": "rule_confirmed",
+            }],
+            "frame_metrics": {"function_cost_ms": 20.0},
+            "diagnostic_context": {},
+            "comparison": {
+                "matched_status": "基线丢帧", "comparison_status": "completed",
+                "baseline_frame_key": {"trace_path_id": "base-v2", "function_name": "base-frame-v2"},
+                "baseline_cost_ms": 12.0,
+            },
+        }
+        result = FrameDataAdapter().build([{
+            "perfsage_context": json.dumps(context),
+            "trace_path_id": "wrong-flat-value", "function_cost": 999,
+        }])
+        frame = result.frames[0]
+        self.assertEqual("trace-v2::frame-v2", frame.frame_key)
+        self.assertEqual(20.0, frame.function_cost_ms)
+        self.assertEqual("base-v2", frame.matched_trace_path_id)
+
+    def test_v2_fallback_is_separate_and_non_actionable(self):
+        context = {
+            "schema_version": "2.0", "analysis_mode": "single_version",
+            "frame_key": {"trace_path_id": "trace-v2", "function_name": "frame-v2"},
+            "scene": {}, "root_causes": [],
+            "fallback_root_cause": {"cause": "OSS原始结论", "evidence": "仅供参考", "source": "oss_fallback"},
+            "frame_metrics": {"function_cost_ms": 20.0}, "diagnostic_context": {},
+            "comparison": {"matched_status": "未匹配", "comparison_status": "not_applicable"},
+        }
+        result = FrameDataAdapter().build([{"perfsage_context": json.dumps(context)}])
+        self.assertEqual([], result.cause_aggregates)
+        self.assertEqual("oss_fallback", result.frames[0].causes[0].source)
+
+    def test_v2_contract_error_reports_exact_json_path(self):
+        context = {
+            "schema_version": "2.0", "analysis_mode": "single_version",
+            "frame_key": {"trace_path_id": "trace-v2", "function_name": "frame-v2"},
+            "scene": {},
+            "root_causes": [{
+                "root_cause_id": "ROOT", "perfsage_category": "io_blocking",
+                "rank": 1, "cause": "IO", "evidence": "e", "impact_ms": 1.0,
+                "source": "oss_fallback",
+            }],
+            "frame_metrics": {"function_cost_ms": 20.0}, "diagnostic_context": {},
+            "comparison": {"matched_status": "未匹配", "comparison_status": "not_applicable"},
+        }
+        with self.assertRaisesRegex(Exception, r"\$\.root_causes\[0\]\.source"):
+            FrameDataAdapter().build([{"perfsage_context": json.dumps(context)}])
+
     def test_accepts_single_perfsage_context_json_field(self):
         context = {
             "schema_version": "1.0",

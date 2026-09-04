@@ -252,7 +252,10 @@ class LocalCodeWorkspace:
         related: List[SourceHit] = []
         seen_locations = {(hit.root_id, hit.relative_path, hit.line) for hit in direct_hits}
         for parent in direct_hits:
-            for symbol in _invoked_symbols(parent.content):
+            symbols = _invoked_symbols(parent.content)
+            for symbol in _interop_symbols(parent.content):
+                _append_unique(symbols, symbol)
+            for symbol in symbols:
                 indexed = (
                     self.index.search(
                         [symbol],
@@ -365,6 +368,8 @@ def _context_anchors(context: Dict[str, Any]) -> List[str]:
 
 
 _CALL_RE = re.compile(r"(?<![A-Za-z0-9_$])([A-Za-z_][A-Za-z0-9_$]{3,})\s*\(")
+_JNI_METHOD_RE = re.compile(r"\bnative\s+[A-Za-z0-9_$<>\[\].]+\s+([A-Za-z_][A-Za-z0-9_$]*)\s*\(")
+_AIDL_INTERFACE_RE = re.compile(r"\b(I[A-Z][A-Za-z0-9_$]{2,})\b")
 _IGNORED_CALLS = {
     "if", "for", "while", "switch", "catch", "return", "super", "this",
     "equals", "hashCode", "toString", "size", "get", "set", "add", "remove",
@@ -377,6 +382,22 @@ def _invoked_symbols(content: str) -> List[str]:
         if symbol not in _IGNORED_CALLS:
             _append_unique(values, symbol)
     return values[:8]
+
+
+def _interop_symbols(content: str) -> List[str]:
+    """Bounded hints for Java/Kotlin↔JNI and Binder/AIDL navigation.
+
+    These are retrieval hints only; a hit never proves the runtime side or
+    transaction implementation, so code advice remains source-backed.
+    """
+    values: List[str] = []
+    for symbol in _JNI_METHOD_RE.findall(content or ""):
+        _append_unique(values, symbol)
+    for interface in _AIDL_INTERFACE_RE.findall(content or "")[:4]:
+        _append_unique(values, interface)
+    if "onTransact" in (content or ""):
+        _append_unique(values, "onTransact")
+    return values[:6]
 
 
 _PERFORMANCE_APIS = (

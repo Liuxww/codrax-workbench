@@ -39,6 +39,10 @@ def build_parser() -> argparse.ArgumentParser:
     frames.add_argument("--pretty", action="store_true")
     frames.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
     frames.add_argument(
+        "--knowledge-platform", choices=["android16", "harmony"], default="android16",
+        help="knowledge package; harmony is public mechanism advice only and rejects code roots",
+    )
+    frames.add_argument(
         "--code-root", type=Path, action="append", default=[], help="local source root; repeatable"
     )
     frames.add_argument("--code-index", type=Path, help="optional persistent source symbol index")
@@ -120,7 +124,9 @@ def main(argv=None) -> int:
                 raise ValueError("frame input must be an array or object containing frames")
             settings = Settings.load(args.config)
             model = MockModelClient() if args.mock else OpenAICompatibleClient(settings)
-            result = SolutionMiningWorkflow(model, settings).run(
+            result = SolutionMiningWorkflow(
+                model, settings, knowledge_platform=args.knowledge_platform
+            ).run(
                 frame_rows,
                 jank_threshold_ms=threshold,
                 report_context=report_context,

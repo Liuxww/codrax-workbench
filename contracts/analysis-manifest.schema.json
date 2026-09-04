@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://perfsage.internal/contracts/analysis-manifest.schema.json",
+  "title": "Codax Engineering analysis manifest",
+  "type": "object",
+  "required": ["analysis_id", "analysis_mode", "input_schema_version", "perfsage_version", "knowledge_version", "template_version", "config_fingerprint", "code_index_id", "started_at", "completed_at", "status"],
+  "properties": {
+    "analysis_id": {"type": "string", "minLength": 1},
+    "analysis_mode": {"enum": ["single_version", "version_comparison"]},
+    "input_schema_version": {"const": "2.0"},
+    "perfsage_version": {"type": "string"}, "knowledge_version": {"type": "string"}, "template_version": {"type": "string"},
+    "config_fingerprint": {"type": "string"}, "code_index_id": {"type": "string"},
+    "started_at": {"type": "string", "format": "date-time"}, "completed_at": {"type": "string", "format": "date-time"},
+    "status": {"enum": ["completed", "partial", "failed"]},
+    "extensions": {"type": "object"}
+  },
+  "additionalProperties": false
+}

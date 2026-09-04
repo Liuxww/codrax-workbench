@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from perfsage.config import Settings, load_redaction_salt
+from perfsage.config import Settings, load_redaction_salt, validate_runtime_settings
 
 
 class ConfigTest(unittest.TestCase):
@@ -32,8 +32,13 @@ class ConfigTest(unittest.TestCase):
             self.assertEqual("test-model", settings.model_name)
             self.assertEqual(2, settings.max_model_retries)
             self.assertTrue(settings.external_model)
+            self.assertEqual("external_validation", settings.runtime_mode)
             self.assertEqual("disabled", settings.model_thinking)
             self.assertEqual("private-salt", load_redaction_salt(path))
+
+    def test_internal_mode_rejects_unallowlisted_endpoint(self):
+        with self.assertRaisesRegex(ValueError, "allowlisted"):
+            validate_runtime_settings(Settings(model_endpoint="https://api.deepseek.com/chat", runtime_mode="internal", internal_model_hosts=("qwen.example",)))
 
 
 if __name__ == "__main__":

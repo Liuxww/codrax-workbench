@@ -8,7 +8,7 @@ import urllib.request
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List
 
-from .config import Settings
+from .config import Settings, validate_runtime_settings
 
 
 class ModelError(RuntimeError):
@@ -25,6 +25,7 @@ class OpenAICompatibleClient(ModelClient):
     def __init__(self, settings: Settings):
         if not settings.model_endpoint:
             raise ValueError("PERFSAGE_MODEL_ENDPOINT is required")
+        validate_runtime_settings(settings)
         self.settings = settings
         self.last_response_metadata: Dict[str, Any] = {}
 
@@ -205,11 +206,7 @@ class MockModelClient(ModelClient):
                     },
                     "risk_level": "medium",
                     "risks": pattern["required_checks"],
-                    "validation": [
-                        "使用当前帧已有特征进行反事实重算",
-                        "对恢复比例做保守、预期和乐观敏感性分析",
-                        "执行代码静态检查和单元/并发测试",
-                    ],
+                    "validation": [],
                     "missing_code_context": (
                         [] if code_sources else ["根因对应线程的关键调用栈与所属模块"]
                     ),

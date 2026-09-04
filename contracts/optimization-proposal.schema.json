@@ -1,59 +1,35 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://perfsage.internal/contracts/optimization-proposal.schema.json",
-  "title": "PerfSage OptimizationProposal",
+  "title": "PerfSage OptimizationProposal v2",
   "type": "object",
-  "required": ["status", "issue_id", "problem", "causal_chain", "solutions", "missing_evidence", "required_queries", "warnings", "metadata"],
+  "required": ["schema_version", "status", "issue_id", "problem", "causal_chain", "solutions", "missing_evidence", "required_queries", "warnings", "metadata"],
   "properties": {
-    "status": {
-      "enum": ["READY_FOR_REVIEW", "NEED_MORE_EVIDENCE", "NOT_ACTIONABLE", "LOW_VALUE"]
-    },
-    "issue_id": {"type": "string"},
-    "problem": {"type": "object"},
-    "causal_chain": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["stage", "statement", "evidence"],
-        "properties": {
-          "stage": {"type": "string"},
-          "statement": {"type": "string"},
-          "evidence": {"type": "array", "items": {"type": "string"}}
-        },
-        "additionalProperties": true
-      }
-    },
+    "schema_version": {"const": "2.0"},
+    "status": {"enum": ["READY_FOR_REVIEW", "NEED_MORE_EVIDENCE", "NOT_ACTIONABLE", "LOW_VALUE"]},
+    "issue_id": {"type": "string"}, "problem": {"type": "object"}, "causal_chain": {"type": "array"},
     "solutions": {
-      "type": "array",
-      "maxItems": 3,
+      "type": "array", "maxItems": 1,
       "items": {
         "type": "object",
-        "required": ["title", "mechanism", "change_scope", "evidence", "expected_benefit", "risks", "validation"],
+        "required": ["solution_id", "solution_fingerprint", "recommendation_status", "recommendation_level", "primary_root_cause_id", "supporting_root_cause_ids", "title", "mechanism", "resource_effects", "conflict_tags"],
         "properties": {
-          "title": {"type": "string"},
-          "mechanism": {"type": ["array", "string"]},
-          "change_scope": {"type": "object"},
-          "evidence": {"type": "array", "items": {"type": "string"}},
-          "expected_benefit": {
-            "type": "object",
-            "required": ["basis"],
-            "properties": {
-              "basis": {"enum": ["MEASURED", "CALCULATED", "ESTIMATED", "UNKNOWN"]}
-            },
-            "additionalProperties": true
+          "solution_id": {"type": "string", "minLength": 1}, "solution_fingerprint": {"type": "string", "minLength": 1},
+          "recommendation_status": {"enum": ["confirmed", "conditional", "reference_only", "unavailable"]},
+          "recommendation_level": {"enum": ["code", "mechanism", "diagnostic"]},
+          "primary_root_cause_id": {"type": "string"}, "supporting_root_cause_ids": {"type": "array", "items": {"type": "string"}},
+          "title": {"type": "string"}, "mechanism": {"type": ["array", "string"]},
+          "resource_effects": {
+            "type": "object", "required": ["cpu", "memory", "io", "latency"],
+            "properties": {"cpu": {"enum": ["increase", "decrease", "neutral", "unknown"]}, "memory": {"enum": ["increase", "decrease", "neutral", "unknown"]}, "io": {"enum": ["increase", "decrease", "neutral", "unknown"]}, "latency": {"enum": ["increase", "decrease", "neutral", "unknown"]}},
+            "additionalProperties": false
           },
-          "risks": {"type": "array"},
-          "validation": {"type": "array"},
-          "score": {"type": "number"},
-          "rank": {"type": "integer", "minimum": 1}
-        },
-        "additionalProperties": true
+          "conflict_tags": {"type": "array", "items": {"enum": ["priority_seesaw", "cache_memory_pressure", "async_consistency", "precompile_storage_cost"]}},
+          "expected_benefit": {"type": "object"}, "code_changes": {"type": "array"}, "evidence_refs": {"type": "array", "items": {"type": "string"}}
+        }, "additionalProperties": true
       }
     },
-    "missing_evidence": {"type": "array", "items": {"type": "string"}},
-    "required_queries": {"type": "array", "items": {"type": "string"}},
-    "warnings": {"type": "array", "items": {"type": "string"}},
-    "metadata": {"type": "object"}
+    "missing_evidence": {"type": "array", "items": {"type": "string"}}, "required_queries": {"type": "array"}, "warnings": {"type": "array", "items": {"type": "string"}}, "metadata": {"type": "object"}
   },
-  "additionalProperties": true
+  "additionalProperties": false
 }

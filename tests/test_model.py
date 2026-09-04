@@ -35,6 +35,8 @@ class ModelClientTest(unittest.TestCase):
             model_endpoint="https://api.deepseek.com/chat/completions",
             model_name="deepseek-v4-flash",
             model_thinking="disabled",
+            runtime_mode="external_validation",
+            external_model=True,
         )
 
         result = OpenAICompatibleClient(settings).generate_json(
@@ -51,6 +53,8 @@ class ModelClientTest(unittest.TestCase):
         settings = Settings(
             model_endpoint="https://qwen.example/chat/completions",
             model_name="qwen",
+            runtime_mode="internal",
+            internal_model_hosts=("qwen.example",),
         )
 
         OpenAICompatibleClient(settings).generate_json(

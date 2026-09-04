@@ -4,9 +4,28 @@
 
 PerfSage v0.1 将 Codrax 结论、固定程序提取的系统性能事实、局部代码上下文和真机约束转化为可审查的候选优化方案。目标质量是普通系统性能工程师的方案初稿，不替代最终业务决策。
 
+## 已冻结的首版设计
+
+- Codax Engineering保存OSS原始结果、Codrax原始结果、后校验结果、版本差异结果和最终裁决；PerfSage只消费最终结论。
+- 单版本最终来源为`rule_confirmed`或`codrax_validated`。版本对比直接以最多三个差异根因为最终结论，不与目标帧单帧根因混排。
+- `oss_fallback`是展示补位，独立于正式根因；仅在无正式根因时生成`reference_only + diagnostic`帧级参考建议，不聚合、不计算收益。
+- 一个帧最多一条建议：以Top1根因为主，第2、3根因只提供约束、冲突和同动作支撑。
+- 同帧不同根因收益禁止相加；相同建议跨帧可逐帧累加。建议按去重后的影响帧数排序。
+- 相同建议由类别、方案模式、修改目标、动作类型和责任域生成稳定指纹，不比较自然语言。
+- 首版层级由帧分布确定。操作/用例/应用/版本原生分析属于后续Codax Engineering能力，不由PerfSage发现根因。
+- 所有帧允许一次批量Trace事实补查；五态为`available/empty/unsupported/not_extracted/error`，只有`empty`是否定事实。
+- 首版只输出Android 16范围内的代码修改建议；HarmonyOS/卓易通只作为外部影响域，不推测无权限实现。
+- 每帧只围绕Top1根因进行有界源码检索；持久化SQLite索引首次全量、后续增量更新。
+- 全量建议先确定性生成，每版本最多一次可选LLM精炼，最多12条；模型失败保留确定性建议。
+- 建议可靠状态为`confirmed/conditional/reference_only/unavailable`，具体程度为`code/mechanism/diagnostic`。
+- `cpu_load`沿用内部名称，语义为帧范围内等效大核运行时长，Codax Engineering从微秒转换成毫秒；`mean_supply`为0至1供给比例。
+- 恢复比例只能来自知识卡；无比例时归因耗时只是理论上限。完全解决使用预计收益保守下限和内部阈值判断。
+- 首版不建设收益验证或仿真模块，不得声称结果已经实测或验证。
+- 内外网默认隔离且失败关闭；内部数据不得通过输入标记绕过安全控制发送公网。
+
 ## 2. 核心原则
 
-1. 程序负责统计、聚合、基线比较和Schema校验，模型不汇总原始批量数据。
+1. Codax Engineering负责流程编排、版本匹配、基线比较、最终结论裁决和Schema校验，模型不汇总原始批量数据。
 2. 一次只处理一个 `IssueCard`，避免跨场景和跨时间窗口污染。
 3. 代码按符号逐级查询，不向模型提供整个文件或模块。
 4. 没有完整因果链和证据引用的建议不得进入正式方案。
@@ -16,9 +35,12 @@ PerfSage v0.1 将 Codrax 结论、固定程序提取的系统性能事实、局�
 ## 3. 数据流
 
 ```text
-Codrax + 批量性能数据
-        -> CodraxContractAdapter（必达 envelope + v2 动态根因）
-        -> 确定性聚合器（现有系统）
+单帧小Trace -> OSS前置分析与事实
+        -> OSS未知时由Codax Engineering调度Codrax
+        -> Codax Engineering执行Codrax后校验
+        -> Codax Engineering执行版本语义帧匹配和差异分析
+        -> Codax Engineering生成最终perfsage_context
+        -> FrameDataAdapter
         -> IssueCard
         -> EvidenceChecker
         -> ContextBuilder
@@ -33,7 +55,7 @@ Codrax + 批量性能数据
 
 ### CodraxContractAdapter
 
-生产调用使用 Codrax `--root-causes-out` 的 guaranteed-delivery envelope。适配器严格区分 `available`、`unavailable` 和“模型明确输出空 `root_causes`”三种语义，校验 schema v2、连续 rank、封闭根因类别、影响时长和证据数量。完整动态根因保存到 `codrax_root_causes_json`；固定三组 cause/evidence 列仅作为现有 DataFrame 与前端的兼容投影。
+生产中的Codrax调用、结果解析和后校验属于Codax Engineering。PerfSage中的兼容适配器仅用于接收其最终投影或外部验证，不拥有最终根因裁决权。Codax Engineering必须严格区分`available`、`unavailable`和模型明确输出空根因，并分别保存Codrax原始结果与后校验结果。
 
 ### FrameDataAdapter
 

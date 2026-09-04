@@ -50,13 +50,25 @@ class SolutionMiningTest(unittest.TestCase):
         self.assertEqual(1, result["metadata"]["model_attempts"])
         self.assertEqual(0, result["metadata"]["validation_rejections"])
 
-    def test_only_oss_fallback_returns_need_more_evidence(self):
+    def test_only_oss_fallback_returns_reference_only_without_benefit(self):
         result = SolutionMiningWorkflow(MockModelClient(), Settings()).run(
             [frame("1", "app-a", source="oss_fallback")],
             jank_threshold_ms=16.67,
         )
         self.assertEqual("NEED_MORE_EVIDENCE", result["status"])
-        self.assertEqual([], result["solutions"])
+        self.assertEqual(1, len(result["solutions"]))
+        solution = result["solutions"][0]
+        self.assertEqual("reference_only", solution["recommendation_status"])
+        self.assertEqual("diagnostic", solution["recommendation_level"])
+        self.assertEqual({}, solution["estimated_result"]["optimizable_ms"])
+        self.assertEqual("frame", solution["scope"]["level"])
+
+    def test_disabled_model_keeps_full_deterministic_coverage(self):
+        result = SolutionMiningWorkflow(
+            MockModelClient(), Settings(enable_model_refinement=False)
+        ).run([frame("1", "app-a")], jank_threshold_ms=16.67)
+        self.assertEqual("disabled", result["metadata"]["model_skipped"])
+        self.assertEqual("deterministic_pattern", result["solutions"][0]["generation_source"])
 
     def test_unknown_internal_category_uses_conservative_fallback(self):
         value = frame("1", "app-a")
@@ -308,6 +320,22 @@ class SolutionMiningTest(unittest.TestCase):
         self.assertEqual("test_scene", portfolio["solutions"][0]["scope"]["level"])
         self.assertEqual(2, portfolio["solutions"][0]["evidence_summary"]["affected_frames"])
         self.assertEqual(2, portfolio["solutions"][0]["evidence_summary"]["root_cause_count"])
+
+    def test_harmony_uses_separate_knowledge_and_rejects_code_roots(self):
+        workflow = SolutionMiningWorkflow(
+            MockModelClient(), Settings(enable_model_refinement=False), knowledge_platform="harmony"
+        )
+        self.assertEqual("harmony", workflow.patterns[0]["platform"])
+        with self.assertRaises(SolutionMiningError):
+            workflow.run([frame("1", "app-a")], jank_threshold_ms=16.67, code_roots=[Path(".")])
+
+    def test_portfolio_carries_official_knowledge_source(self):
+        portfolio = SolutionMiningWorkflow(
+            MockModelClient(), Settings(enable_model_refinement=False)
+        ).run([frame("1", "app-a")], jank_threshold_ms=16.67)
+        sources = portfolio["solutions"][0]["official_knowledge_sources"]
+        self.assertTrue(sources)
+        self.assertTrue(sources[0]["url"].startswith("https://developer.android.com/"))
 
 
 if __name__ == "__main__":

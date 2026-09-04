@@ -30,8 +30,8 @@ class ProposalValidator:
                 errors.append("因果链缺少阶段: " + ", ".join(sorted(missing_stages)))
             if not proposal.solutions:
                 errors.append("READY_FOR_REVIEW必须包含方案")
-            if len(proposal.solutions) > 3:
-                errors.append("主方案不得超过三个")
+            if len(proposal.solutions) > 1:
+                errors.append("每个问题只能输出一个主建议")
             for index, solution in enumerate(proposal.solutions, 1):
                 self._validate_solution(solution, index, errors, warnings)
         elif proposal.status == "NEED_MORE_EVIDENCE":
