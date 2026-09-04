@@ -9,3 +9,5 @@
 禁止：调用模型、读取真实Trace正文、改动根因裁决。
 
 验收：四个样例全部通过Schema；每个失败样例能打印JSON路径；测试命令和输出可复现。
+
+阶段测试：由上述真实契约测试生成`stage1.json`，执行`verify-internal-stage --stage 1`；未PASS不得执行I2-1。

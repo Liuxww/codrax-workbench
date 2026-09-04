@@ -2,12 +2,15 @@
 
 本仓已完成外部首版实现。内网适配不是一次性合并任务：必须从`internal-tasks/README.md`指定的第一个任务开始，单任务验收后再交给内部Agent下一个文件。
 
+实际交付给内部Agent时只需让它完整读取仓库根目录的`INTERNAL_AGENT_START_HERE.md`；该提示词会引导它按顺序读取微任务和执行阶段验收。
+
 ## 交付物
 
 - `contracts/`：2.0最终上下文、Trace查询、知识卡、建议组合、分析Manifest的机器可校验契约。
 - `src/perfsage/`：确定性建议、知识卡选择、冲突检查、一次可选模型精炼、Trace按需查询、源码索引/有界检索、缓存、审计、评测和知识审核。
 - `templates/`、`static/`：唯一离线报告模板与建议展示数据接入。
 - `docs/internal-tasks/`：21份面向内部弱Agent的串行微任务提示词。
+- `docs/internal-stage-acceptance.md`：0至7阶段固定黑盒用例与强制门禁。
 - `examples/perfsage_context_internal.json`：不含涉密内容的2.0输入样例。
 
 ## 本地验收

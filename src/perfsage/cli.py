@@ -66,11 +66,26 @@ def build_parser() -> argparse.ArgumentParser:
     sanitize.add_argument("input", type=Path)
     sanitize.add_argument("output", type=Path)
     sanitize.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
+    verify = subparsers.add_parser(
+        "verify-internal-stage", help="verify Codax Engineering black-box stage artifacts"
+    )
+    verify.add_argument("--stage", type=int, required=True, choices=range(0, 8))
+    verify.add_argument("--artifacts", type=Path, required=True)
     return parser
 
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "verify-internal-stage":
+        try:
+            from .internal_acceptance import verify_internal_stage
+
+            result = verify_internal_stage(args.stage, args.artifacts)
+            print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+            return 0
+        except Exception as exc:
+            print("PerfSage internal acceptance failed: %s" % exc, file=sys.stderr)
+            return 1
     if args.command == "index-code":
         try:
             stats = CodeIndex(args.index).build(

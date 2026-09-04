@@ -62,3 +62,5 @@
 - 能区分Codrax原始结论、后校验结论和版本差异结论。
 - 能明确最终DataFrame写入发生在什么函数。
 - 没有任何代码变更；请附`git diff --stat`或等价证明。
+
+阶段测试：按`../internal-stage-acceptance.md`执行阶段0固定用例，由真实只读盘点测试生成`stage0.json`并运行PerfSage验收器；未PASS不得执行I1-1。

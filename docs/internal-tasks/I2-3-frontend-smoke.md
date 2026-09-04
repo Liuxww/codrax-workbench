@@ -9,3 +9,5 @@
 禁止：复制模板、修改原有根因显示逻辑、以真实涉密数据截图。
 
 验收：输出一份本地合成HTML路径、五个页面截图或DOM检查结果，以及浏览器控制台零错误证明。
+
+阶段测试：由真实PerfSage调用和HTML冒烟测试生成`stage2.json`，执行`verify-internal-stage --stage 2`；未PASS不得执行I3-1。

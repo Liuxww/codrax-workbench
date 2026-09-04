@@ -2,6 +2,8 @@
 
 PerfSage 是面向大型 Android 系统代码仓的性能解决方案专家。生产流程由Codax Engineering统一编排：OSS负责单帧确定性前置分析，Codrax负责OSS未知问题，Codax Engineering负责Codrax后校验、版本语义帧匹配、版本差异结论和最终数据装配；PerfSage只承接其最终问题结论，构建局部代码上下文并生成可审查的优化建议。
 
+内网Agent接入时只需要读取仓库根目录的[INTERNAL_AGENT_START_HERE.md](INTERNAL_AGENT_START_HERE.md)，该文件会约束其逐任务实现、逐阶段测试和失败停止。
+
 项目同时包含一套丢帧分析报告前端，用于把上游统计结果生成自包含、可离线打开的 HTML 报告。
 
 ## 项目结构
@@ -18,6 +20,8 @@ docs/architecture-v0.1.md         Agent 架构
 docs/frontend-report-contract.md  前端数据契约和演进约束
 docs/internal-agent-integration-prompt.md  可直接交给内部Agent的适配提示词
 docs/internal-tasks/             内部弱Agent按顺序执行的单任务提示词
+docs/internal-stage-acceptance.md 内部实现0至7阶段强制黑盒测试门禁
+INTERNAL_AGENT_START_HERE.md      内部Agent唯一启动提示词
 docs/delivery-v1.md              首版交付、验收与安全边界
 src/perfsage/codrax_contract.py   Codrax 结构化根因兼容适配器
 src/perfsage/frame_data.py        全量帧DataFrame标准化与分层聚合

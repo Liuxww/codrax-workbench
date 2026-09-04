@@ -9,3 +9,5 @@
 禁止：跨版本复用Trace事实；将`unsupported`缓存成`empty`；修改OSS规则结论。
 
 验收：构造含重复查询的脱敏批次，断言底层调用次数为一；验证混合成功/失败结果完整返回。
+
+阶段测试：由真实OSS适配器测试生成`stage3.json`，执行`verify-internal-stage --stage 3`；未PASS不得执行I4-1。
