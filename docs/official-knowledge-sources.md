@@ -4,7 +4,7 @@ PerfSage的知识卡不是根因分析器：它只在Codax Engineering已经给�
 
 ## Android 16
 
-内置12类统一问题的机制卡，覆盖IO、锁、同步Binder、优先级翻转、调度竞争、供给不足、绘制阶段、GPU、GC、JIT、Shader与等待。每张卡运行时都会携带官方来源引用，主要来自：[Rendering](https://developer.android.com/topic/performance/rendering)、[Slow rendering and jank](https://developer.android.com/topic/performance/vitals/render)、[UI jank detection](https://developer.android.com/studio/profile/jank-detection)、[performance measurement](https://developer.android.com/topic/performance/measuring-performance)、[Baseline Profiles](https://developer.android.com/topic/performance/baselineprofiles/overview)。
+内置12类统一问题的机制卡，覆盖IO、锁、同步Binder、优先级翻转、调度竞争、供给不足、绘制阶段、GPU、GC、JIT、Shader与等待。每张卡运行时都会携带官方来源引用，主要来自：[Rendering](https://developer.android.com/topic/performance/rendering)、[Slow rendering and jank](https://developer.android.com/topic/performance/vitals/render)、[UI jank detection](https://developer.android.com/studio/profile/jank-detection)、[performance measurement](https://developer.android.com/topic/performance/measuring-performance)、[Baseline Profiles](https://developer.android.com/topic/performance/baselineprofiles/overview)和[Vulkan shader compilers](https://developer.android.com/ndk/guides/graphics/shader-compilers)。
 
 这些卡可以给出Android代码级“修改蓝图”，但只有内部代码索引命中真实`source_id`、符号和行号后，才能给出代码位置；未命中或无权限必须降级为机制建议。
 

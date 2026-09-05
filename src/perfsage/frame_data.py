@@ -116,6 +116,7 @@ class FrameDataAdapter:
     def build(self, frame_data: Any) -> FrameAnalysisInput:
         rows = _records(frame_data)
         frames = [self._normalize_row(row, index) for index, row in enumerate(rows)]
+        _validate_batch_identity(frames)
         warnings: List[str] = []
         if any(
             cause.source == "unknown" for frame in frames for cause in frame.causes
@@ -264,6 +265,23 @@ def parse_impact_ms(evidence: str) -> Optional[float]:
     return float(match.group(1)) if match else None
 
 
+def _validate_batch_identity(frames: Sequence[FrameRecord]) -> None:
+    frame_keys = [frame.frame_key for frame in frames]
+    if len(frame_keys) != len(set(frame_keys)):
+        raise FrameDataError("frame_key must be unique within one input batch")
+    category_by_id: Dict[str, str] = {}
+    for frame in frames:
+        for cause in frame.causes:
+            if not cause.root_cause_id:
+                continue
+            previous = category_by_id.setdefault(cause.root_cause_id, cause.category)
+            if previous != cause.category:
+                raise FrameDataError(
+                    "root_cause_id=%s maps to multiple perfsage_category values: %s, %s"
+                    % (cause.root_cause_id, previous, cause.category)
+                )
+
+
 def _records(frame_data: Any) -> List[Mapping[str, Any]]:
     if hasattr(frame_data, "to_dict"):
         try:
@@ -285,12 +303,15 @@ def _with_aliases(raw: Mapping[str, Any]) -> Dict[str, Any]:
     # perfsage_context is the sole PerfSage fact source. Flat columns remain only
     # for legacy report rendering and must never override the structured contract.
     if context:
-        if _text(context.get("schema_version")) == "2.0":
+        if _text(context.get("schema_version")) in {"2.0", "2.1"}:
             from .contract_validation import ContractValidationError, validate_perfsage_context
             try:
                 validate_perfsage_context(context)
             except ContractValidationError as exc:
-                raise FrameDataError("perfsage_context 2.0 invalid: %s" % exc) from exc
+                raise FrameDataError(
+                    "perfsage_context %s invalid: %s"
+                    % (_text(context.get("schema_version")), exc)
+                ) from exc
         row.update(_expand_perfsage_context(context))
     for canonical, aliases in _COLUMN_ALIASES.items():
         if canonical in row:
@@ -304,7 +325,7 @@ def _with_aliases(raw: Mapping[str, Any]) -> Dict[str, Any]:
 
 def _expand_perfsage_context(context: Mapping[str, Any]) -> Dict[str, Any]:
     version = _text(context.get("schema_version"))
-    if version and version not in {"1.0", "2.0"}:
+    if version and version not in {"1.0", "2.0", "2.1"}:
         raise FrameDataError("unsupported perfsage_context.schema_version=%s" % version)
     frame_key = context.get("frame_key") or {}
     scene = context.get("scene") or {}
@@ -315,7 +336,7 @@ def _expand_perfsage_context(context: Mapping[str, Any]) -> Dict[str, Any]:
     baseline_frame_key = comparison.get("baseline_frame_key") or {}
     row: Dict[str, Any] = {
         "trace_path_id": frame_key.get("trace_path_id"),
-        "function_name": frame_key.get("function_name") or frame_key.get("frame_id"),
+        "function_name": frame_key.get("function_name"),
         "app_name": scene.get("app_name"),
         "test_scene_name": scene.get("test_scene_name"),
         "atom_scene_operation": scene.get("atom_scene_operation"),
@@ -460,6 +481,10 @@ def _cause_context(row: Mapping[str, Any], rank: int) -> Dict[str, Any]:
             value = _json_list(row.get(source))
             if value:
                 context[target] = value
+    if "blocking_threads" not in context:
+        key_threads = _json_list(row.get("key_thread_info_json_%d" % rank))
+        if key_threads:
+            context["blocking_threads"] = key_threads
     high_load_threads = context.get("high_load_threads")
     if isinstance(high_load_threads, list):
         normalized_threads = []
@@ -559,6 +584,7 @@ def _aggregate_context(
         summary["frame_function_names"] = _function_names_from_info(frame_func_info)[:10]
     io_files = _merge_counted_items(contexts, "io_file", "path", "count")
     if io_files:
+        summary["io_files"] = io_files[:20]
         summary["io_top_file"] = io_files[0]
         summary["io_other_file_count"] = max(0, len(io_files) - 1)
         summary["io_other_occurrences"] = sum(
@@ -568,6 +594,7 @@ def _aggregate_context(
         contexts, "blocking_threads", "thread_name", "cost"
     )
     if blockers:
+        summary["blocking_threads"] = blockers[:10]
         summary["top_blocking_thread"] = blockers[0]
         summary["other_blocking_thread_count"] = max(0, len(blockers) - 1)
     competitors = _merge_counted_items(

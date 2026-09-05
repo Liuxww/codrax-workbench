@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "purpose": "public research inspiration only; never read by frame runtime",
+  "cards": [
+    {
+      "schema_version": 1,
+      "id": "research-710539aa2dcf54cd5027",
+      "review_status": "candidate",
+      "promotion_policy": "never_auto_promote",
+      "paper": {
+        "title": "Principles and Methodologies for Serial Performance Optimization",
+        "abstract": "We define three principles—task removal, replacement, and reordering—and distill them into eight actionable methodologies: batching, caching, precomputing, deferring, relaxation, contextualization, hardware specialization, and layering.",
+        "url": "https://www.usenix.org/conference/osdi25/presentation/park-sujin",
+        "venue": "OSDI 2025",
+        "published_at": "2025-07-01"
+      },
+      "primary_evidence": {
+        "source_location": "abstract",
+        "verbatim_quote": "We define three principles—task removal, replacement, and reordering—and distill them into eight actionable methodologies: batching, caching, precomputing, deferring, relaxation, contextualization, hardware specialization, and layering.",
+        "quote_language": "original",
+        "source_url": "https://www.usenix.org/conference/osdi25/presentation/park-sujin"
+      },
+      "technical_point": {
+        "author_named_technique": "串行性能优化的移除、替换、重排框架",
+        "abstract_grounded_explanation": "作者不是笼统要求降低负载，而是把顺序任务的优化选择归为移除任务、替换任务或重排任务，再落到批处理、预计算、延后等具名方法。",
+        "mechanism_steps": [
+          "先识别顺序关键路径中的任务",
+          "将候选改造归入移除、替换或重排",
+          "从八种具名方法中选择且保持原有语义"
+        ],
+        "evidence_limit": "仅由摘要提炼；未阅读全文，不得补充摘要未陈述的算法细节。"
+      },
+      "topic_tags": [
+        "general_systems"
+      ],
+      "perfsage_transfer_hypothesis": {
+        "status": "unverified",
+        "possible_internal_equivalent": "待工程师结合具体 Trace 与代码填写；不得自动变成优化动作。",
+        "required_trace_facts": [],
+        "do_not_claim": [
+          "论文实验收益可直接迁移到当前设备",
+          "论文机制已适配 Android 或内部系统"
+        ]
+      },
+      "scanned_at": "2026-09-05T08:46:28.021994+00:00"
+    },
+    {
+      "schema_version": 1,
+      "id": "research-3c8cc0b12415989562fc",
+      "review_status": "candidate",
+      "promotion_policy": "never_auto_promote",
+      "paper": {
+        "title": "Tiered Memory Management Beyond Hotness",
+        "abstract": "We introduce amortized offcore latency (AOL), a novel metric that precisely captures the true performance impact of memory accesses by accounting for memory access latency and memory-level parallelism (MLP).",
+        "url": "https://www.usenix.org/conference/osdi25/presentation/liu",
+        "venue": "OSDI 2025",
+        "published_at": "2025-07-01"
+      },
+      "primary_evidence": {
+        "source_location": "abstract",
+        "verbatim_quote": "We introduce amortized offcore latency (AOL), a novel metric that precisely captures the true performance impact of memory accesses by accounting for memory access latency and memory-level parallelism (MLP).",
+        "quote_language": "original",
+        "source_url": "https://www.usenix.org/conference/osdi25/presentation/liu"
+      },
+      "technical_point": {
+        "author_named_technique": "AOL：将访问延迟与内存级并行度合并的内存影响指标",
+        "abstract_grounded_explanation": "作者反对仅按访问热度放置数据，提出同时考虑访存延迟与内存级并行度的 AOL 指标来衡量真实性能贡献。",
+        "mechanism_steps": [
+          "采集内存访问延迟",
+          "结合 memory-level parallelism 计算 AOL",
+          "按性能贡献而非单纯热度决定放置或迁移"
+        ],
+        "evidence_limit": "仅由摘要提炼；未阅读全文，不得补充摘要未陈述的算法细节。"
+      },
+      "topic_tags": [
+        "scheduling",
+        "memory"
+      ],
+      "perfsage_transfer_hypothesis": {
+        "status": "unverified",
+        "possible_internal_equivalent": "待工程师结合具体 Trace 与代码填写；不得自动变成优化动作。",
+        "required_trace_facts": [],
+        "do_not_claim": [
+          "论文实验收益可直接迁移到当前设备",
+          "论文机制已适配 Android 或内部系统"
+        ]
+      },
+      "scanned_at": "2026-09-05T08:46:28.021994+00:00"
+    },
+    {
+      "schema_version": 1,
+      "id": "research-6558fad0efd640e5dcf9",
+      "review_status": "candidate",
+      "promotion_policy": "never_auto_promote",
+      "paper": {
+        "title": "Resource Multiplexing in Tuning and Serving Large Language Models",
+        "abstract": "LLMStation adopts several novel approaches, including a new iteration-level multitasking scheduling mechanism, an Autograd engine that transforms a tuning task into a suspendable pipeline, and an inference engine capable of batching inference and tuning requests.",
+        "url": "https://www.usenix.org/conference/atc25/presentation/he-yongjun",
+        "venue": "USENIX ATC 2025",
+        "published_at": "2025-07-01"
+      },
+      "primary_evidence": {
+        "source_location": "abstract",
+        "verbatim_quote": "LLMStation adopts several novel approaches, including a new iteration-level multitasking scheduling mechanism, an Autograd engine that transforms a tuning task into a suspendable pipeline, and an inference engine capable of batching inference and tuning requests.",
+        "quote_language": "original",
+        "source_url": "https://www.usenix.org/conference/atc25/presentation/he-yongjun"
+      },
+      "technical_point": {
+        "author_named_technique": "迭代级可挂起流水线与时空复用调度",
+        "abstract_grounded_explanation": "作者把可中断的调优工作改造成可挂起流水线，并在迭代边界与时延敏感推理复用资源；这是一种有明确安全点的抢占，而非泛泛并行化。",
+        "mechanism_steps": [
+          "把后台工作转换为可在迭代边界挂起的流水线",
+          "在安全边界调度时延敏感工作",
+          "对可合并请求实施批处理"
+        ],
+        "evidence_limit": "仅由摘要提炼；未阅读全文，不得补充摘要未陈述的算法细节。"
+      },
+      "topic_tags": [
+        "scheduling"
+      ],
+      "perfsage_transfer_hypothesis": {
+        "status": "unverified",
+        "possible_internal_equivalent": "待工程师结合具体 Trace 与代码填写；不得自动变成优化动作。",
+        "required_trace_facts": [],
+        "do_not_claim": [
+          "论文实验收益可直接迁移到当前设备",
+          "论文机制已适配 Android 或内部系统"
+        ]
+      },
+      "scanned_at": "2026-09-05T08:46:28.021994+00:00"
+    }
+  ]
+}

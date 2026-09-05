@@ -6,7 +6,7 @@
 
 你负责将 PerfSage 接入现有内网丢帧分析工程。请直接阅读代码、完成实现、运行测试并给出改动报告，不要只输出设计建议。
 
-正式适配目标使用`contracts/perfsage-context.schema.json`定义的2.0契约。1.0仅由PerfSage兼容读取，内部工程不得继续新增1.0生产数据。
+正式适配目标使用`contracts/perfsage-context.schema.json`定义的2.1契约。1.0和2.0仅由PerfSage兼容读取，内部工程不得继续新增旧版本生产数据。
 
 必须遵守以下冻结规则：
 
@@ -15,6 +15,7 @@
 3. `oss_fallback`只写入独立`fallback_root_cause`，不进入正式根因；它只能生成帧级参考建议，不能聚合或计算收益。
 4. 每帧最多一条建议，使用Top1根因；Top2/3只提供约束和同动作支撑。
 5. 内部`cpu_load`原始微秒必须在适配处转换为毫秒；`mean_supply`保持0至1。
+6. `mean_supply`只基于线程Running区间计算。Runnable表示等待CPU，相关判断只使用Runnable时长、优先级和同窗口CPU竞争；禁止联合使用Runnable与`mean_supply`推断供给不足。
 6. PerfSage补查必须经Codax Engineering批量调用OSS适配器，每批最多一轮，返回`available/empty/unsupported/not_extracted/error`。
 7. 代码索引持久化且增量刷新；只围绕Top1根因检索。无权限或未命中时降级，禁止虚构代码位置。
 8. 每版本最多一次可选LLM精炼且最多12条。内部模式只能使用内网模型；公网模式只允许公开或合成数据并必须失败关闭。
@@ -205,17 +206,17 @@ codrax_root_cause_count
 
 一行代表一个目标版本丢帧。一个目标帧在本表只出现一次，并通过目标Trace标识和目标帧函数标识关联其他DataFrame。
 
-新增数据只允许打包到单列`perfsage_context`，值为符合`contracts/perfsage-context.schema.json`的JSON对象或JSON字符串。PerfSage已经负责把该结构转换成内部帧模型；内部工程不要再为Trace点位、阻塞线程、IO文件等新增大量平铺列。报告显示和多表关联所需的原有列可以继续保留。迁移期间若JSON与旧列同时存在，旧列优先，仅用于兼容和对照排查；完成验证后应以JSON为唯一PerfSage输入事实源。
+新增数据只允许打包到单列`perfsage_context`，值为符合`contracts/perfsage-context.schema.json`的JSON对象或JSON字符串。PerfSage已经负责把该结构转换成内部帧模型；内部工程不要再为Trace点位、阻塞线程、IO文件等新增大量平铺列。报告显示和多表关联所需的原有列可以继续保留。迁移期间若JSON与旧列同时存在，`perfsage_context`始终优先；旧列仅用于旧前端兼容和对照排查，不得覆盖JSON。发现同义字段值冲突时必须记录契约错误，不允许静默选择旧列。
 
 实施前必须完整读取`examples/perfsage_context_internal.json`，并严格按该样例构造每帧输入。一个帧只有一个`perfsage_context`；三个根因统一放入`root_causes[]`，不得创建`perfsage_context_1..3`。根因专属的Trace点位、调用栈、IO文件、阻塞线程和高负载线程放入对应`root_causes[N].context`；确实适用于整帧且无法归属单个根因的信息才放入顶层`diagnostic_context`。根因不足三条时缩短数组，不得填空对象。
 
 内部没有`trace_points`和`call_stack_functions`字段，不得为了PerfSage新增。将内部已有`frame_func_info`原样放入`root_causes[].context.frame_func_info`；其中是主线程和渲染线程执行的函数、运行时长与总时长。PerfSage从其中真实存在的函数名以及根因证据提取源码锚点。字段只够定位入口时允许有限检索；无权限源码检索不到时明确降级。
 
-`root_causes[].context.main_thread_blocked_function`表示“主线程被阻塞时，主线程正在执行的函数”，不是阻塞线程执行的函数。当前只提供一个值，使用单数字符串。`blocking_threads[]`表示所有阻塞过主线程的线程统计：`cost`是累计阻塞主线程总时长；调度状态使用内网已有`running_time/runnable_time/sleep_time/d_time/io_time`；同时可提供`io_file`、`caller`、`priority`、`mean_supply`和等待锁。内部目前没有阻塞线程的`executing_function`，禁止生成或推断该字段；`caller`也不得解释成`executing_function`。
+`root_causes[].context.main_thread_blocked_function`表示“主线程被阻塞时，主线程正在执行的函数”，不是阻塞线程执行的函数。当前只提供一个值，使用单数字符串。`blocking_threads[]`表示所有阻塞过主线程的线程统计：`cost`是累计阻塞主线程总时长；调度状态使用内网已有`running_time/runnable_time/sleep_time/d_time/io_time`；同时可提供`io_file`、`caller`、`priority`、`mean_supply`和等待锁。内部目前没有阻塞线程通用的`executing_function`，禁止生成或推断该字段；但当某线程`d_time`为其最长状态时，`caller`有特定语义：它是持锁线程当时正在执行的内核函数，必须传递，用作内核工作类型和源码检索线索。
 
 帧标识字段固定为`frame_key.trace_path_id`和`frame_key.function_name`，不使用`frame_id`。IO文件字段固定为`root_causes[].context.io_file`；它虽然使用单数名称，但值是数组，每项至少包含`path`和`count`，用于表达多个文件及各自出现次数。
 
-高负载线程的正式字段为`high_load_threads[].cpu_load`，它表示当前帧范围内按算力折算的等效大核运行时长。内部原始值为微秒，必须在Codax Engineering适配层转换为毫秒后再传入PerfSage。字段名沿用内部通用概念，不改为`cpu_load_ms`；不得将该值按0至1比例解释。
+高负载线程的正式字段为`high_load_threads[].cpu_load`，它表示当前帧范围内按算力折算的等效大核运行时长。内部原始值为微秒，必须在Codax Engineering适配层转换为毫秒后再传入PerfSage。字段名沿用内部通用概念，不改为`cpu_load_ms`；不得将该值按0至1比例解释。`cpu_scheduling_delay`必须把`availability.high_load_threads`设为`available`并提供至少一项、最多Top5；当前没有高负载线程执行函数时只传真实线程名和`cpu_load`，不得虚构函数。
 
 以下为迁移期必须兼容的现有字段，不再作为新增接口：
 
@@ -515,7 +516,17 @@ PerfSage失败不能破坏现有报告：
 cd [PERFSAGE_ROOT]
 node --check static\report.js
 $env:PYTHONPATH='src'
-python -m unittest discover -s tests -p "test_*.py"
+日常字段适配和单任务修改先运行快速验收：
+
+```bash
+python scripts/run_tests.py
+```
+
+一个阶段全部完成、修改代码索引/方案挖掘主流程或最终交付前，再运行完整回归：
+
+```bash
+python scripts/run_tests.py --full
+```
 ```
 
 同时运行内部主工程已有的报告回归测试和一个100至1500帧的脱敏/合成批次端到端测试。

@@ -11,7 +11,15 @@ perfsage_category_N    Codrax与PerfSage统一类别
 
 前端展示根因名称，不展示类别字段。PerfSage不得生成另一套问题类型ID或进行二次类别映射。
 
-## 12类机制
+## 12个兼容标签，不代表12个同级机制
+
+这些名称是与内部数据库兼容的根因标签，不应被解释为互斥、同层的本体分类。PerfSage另用`category_relations.json`描述父子与特化关系，但不会创造第二套类别ID。
+
+当前已确认：`priority_inversion`是`sleep_blocking`的特例。主线程处于Sleep并直接或间接等待其他线程，关键阻塞线程因优先级不足或同窗口CPU竞争长期处于Runnable时，内部可返回更具体的`priority_inversion`。Runnable不读取`mean_supply`；生成建议时继承等待治理，先根治同步依赖，再把有界优先级传递作为缓解；收益只按更具体类别计算一次。
+
+`lock_contention`不是看到D状态或“锁阻塞”文字后自动推导的子类。规则输出的`xxx函数被阻塞，xxx线程锁阻塞`与`xxx线程被锁阻塞`继续使用`sleep_blocking`；Codrax输出并经后校验的`xxx锁阻塞`使用`lock_contention`。详细路由见`category-routing-rules.md`。
+
+## 标签及建议入口
 
 | 分类 | 首版建议倾向 |
 |---|---|
@@ -19,14 +27,14 @@ perfsage_category_N    Codrax与PerfSage统一类别
 | `lock_contention` | 识别锁域，优先优化持锁方函数，把I/O、Binder和计算移出临界区 |
 | `synchronous_binder` | 证据不足时仍给条件式帧级建议，不直接断言oneway、结果缓存或线程池调整 |
 | `priority_inversion` | 使用阻塞线程统计识别主要贡献者；无唤醒边时不得虚构链路，调优先级需检查跷跷板传递风险 |
-| `gc_long_pause` | 使用GC耗时和可选GC名称输出通用条件式建议，不编造分配函数和堆参数 |
-| `jit_compilation` | 通用主建议；条件式考虑Baseline Profile、Startup Profile、DEX布局或产品AOT |
+| `gc_long_pause` | 按GC名称分流显式触发、挂起延迟、分配失败、Young、Full/压缩与收集器转换；HeapTaskDaemon高负载按并发CPU竞争处理，不把对象池、扩堆或ART参数作为万能方案 |
+| `jit_compilation` | 普通交互用可重复CUJ生成Baseline Profile；启动场景额外用Startup Profile优化DEX布局；system_server/boot classpath走系统Profile与dexpreopt，并识别Profile交付失败和JIT code cache压力 |
 | `shader_compilation` | 优先建议随系统版本预置Shader编译产物，检查机型/GPU/驱动兼容和降级 |
-| `sleep_blocking` | 从源码识别真实等待原语和唤醒方，不能仅凭sleep状态断言固定sleep |
-| `cpu_scheduling_delay` | 使用当前帧Top 5高负载线程，按线程池/函数归并，优先治理竞争任务 |
-| `compute_supply_shortage` | 比较Running期间目标与基线准确CPU供给，从当前值向基线做阶梯实验 |
-| `phase_high_load` | 统一分类，以`phase_name`区分Measure、Layout、Draw、dequeueBuffer等绘制阶段 |
-| `gpu_long_task` | 首版仅输出通用条件式建议，不判断应用、SurfaceFlinger、HWC或Fence责任 |
+| `sleep_blocking` | 区分正常消息队列空闲、固定sleep、Future/Condition、Binder、锁/D/IO及下游线程状态；无法证明可改问题时收益为0而非制造建议 |
+| `cpu_scheduling_delay` | Runnable不看供给；使用当前帧Top5高负载线程，分流到内存回收、编译、Binder或通用任务入口，优先错峰、合并和有界限流 |
+| `compute_supply_shortage` | 仅使用Running期间目标/基线供给；目标低于基线时在任务生命周期内选择应用PerformanceHint或平台task profile，目标不低于基线时拒绝供给调参 |
+| `phase_high_load` | 以Trace叶子`phase_name`分流input、animation、traversal、Measure、Layout、Draw/Record、RenderThread sync、BufferQueue、GPU Fence和SurfaceFlinger合成 |
+| `gpu_long_task` | 按Fence、BufferQueue、SurfaceFlinger/HWC、资源上传、填充率/混合和Shader执行分流；证据不足时不跨责任域归因 |
 
 另保留`unmapped`兼容状态，它不是正式机制分类。
 

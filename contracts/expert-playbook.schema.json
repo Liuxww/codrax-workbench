@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://perfsage.local/contracts/expert-playbook.schema.json",
+  "title": "PerfSage expert playbook package",
+  "type": "object",
+  "required": ["schema_version", "playbooks"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "playbooks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "category", "version", "principle", "global_prohibitions", "branches", "source_topics"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "category": {"type": "string", "minLength": 1},
+          "version": {"type": "string", "minLength": 1},
+          "principle": {"type": "string", "minLength": 1},
+          "global_prohibitions": {"type": "array", "items": {"type": "string", "minLength": 1}},
+          "source_topics": {"type": "array", "items": {"type": "string", "minLength": 1}},
+          "branches": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["id", "when", "recommendation_status", "mechanism", "actions", "required_action_terms", "code_strategy", "risks"],
+              "properties": {
+                "id": {"type": "string", "minLength": 1},
+                "when": {"type": "object"},
+                "recommendation_status": {"enum": ["confirmed", "conditional"]},
+                "mechanism": {"type": "string", "minLength": 1},
+                "actions": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+                "required_action_terms": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+                "code_strategy": {"type": "string", "minLength": 1},
+                "risks": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

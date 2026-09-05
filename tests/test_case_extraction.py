@@ -5,6 +5,7 @@ from pathlib import Path
 
 from perfsage.case_extraction import CaseDocumentExtractor, build_combined_library
 from perfsage.model import ModelClient
+from perfsage.research_radar import build_research_cards, merge_candidate_library, render_brief
 
 
 class ExtractionStub(ModelClient):
@@ -66,6 +67,16 @@ class CaseExtractionTest(unittest.TestCase):
                 [],
                 combined.search({"mechanism": "deduplicate_initialization"}),
             )
+            cards = build_research_cards([{
+                "title": "A Precise Critical-Path Scheduler",
+                "abstract": "We present PathWise, a scheduler that ranks work by its measured contribution to end-to-end critical-path latency. PathWise delays non-critical work until the latency-sensitive chain completes.",
+                "url": "https://example.org/pathwise", "venue": "ExampleSys", "published_at": "2026-01-01",
+            }])
+            self.assertEqual("candidate", cards[0]["review_status"])
+            self.assertEqual("never_auto_promote", cards[0]["promotion_policy"])
+            self.assertIn(cards[0]["primary_evidence"]["verbatim_quote"], cards[0]["paper"]["abstract"])
+            library = merge_candidate_library({"cards": []}, cards)
+            self.assertIn("PathWise", render_brief(library))
 
 
 if __name__ == "__main__":

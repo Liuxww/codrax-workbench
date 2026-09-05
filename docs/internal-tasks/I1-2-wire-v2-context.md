@@ -1,8 +1,8 @@
-# I1-2：把2.0 JSON写入最终帧DataFrame
+# I1-2：把2.1 JSON写入最终帧DataFrame
 
 前置：I1-1已验收。
 
-唯一目标：在最终帧DataFrame每行写入唯一`perfsage_context` JSON列，并输出“内网字段→2.0字段→单位→空值语义”表。
+唯一目标：在最终帧DataFrame每行写入唯一`perfsage_context` JSON列，并输出“内网字段→2.1字段→单位→空值语义”表。
 
 必须：JSON为PerfSage唯一事实源；旧平铺列继续服务旧前端但不得覆盖JSON；冲突记录契约错误；使用`trace_path_id + function_name`作为帧键。
 

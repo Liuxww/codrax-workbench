@@ -18,6 +18,7 @@ sample_report_data.json           前端 ReportData 示例
 unified_preview.html              可直接打开的完整前端预览
 docs/architecture-v0.1.md         Agent 架构
 docs/frontend-report-contract.md  前端数据契约和演进约束
+docs/debug-logging.md             关键节点日志、模型降级与报告渲染排障
 docs/internal-agent-integration-prompt.md  可直接交给内部Agent的适配提示词
 docs/internal-tasks/             内部弱Agent按顺序执行的单任务提示词
 docs/internal-stage-acceptance.md 内部实现0至7阶段强制黑盒测试门禁
@@ -41,7 +42,11 @@ tests/                            自动化测试
 ```powershell
 python run.py analyze examples\issue_card.json --mock --pretty
 $env:PYTHONPATH='src'
-python -m unittest discover -s tests -v
+# 默认快速验收：跳过代码索引和穷举降级等慢集成测试
+python scripts/run_tests.py
+
+# 阶段完成或提交前运行完整回归
+python scripts/run_tests.py --full
 ```
 
 ### 接入内网 Qwen
@@ -154,7 +159,7 @@ portfolio = SolutionMiningWorkflow(model).run(
 
 内部单帧输入的完整结构样例见[perfsage_context_internal.json](examples/perfsage_context_internal.json)。一个帧使用一个`perfsage_context`，最多三个根因放在同一个`root_causes[]`中。
 
-正式生产输入使用`perfsage_context 2.0`：每帧最多三个最终根因，但PerfSage只围绕Top1根因输出一条建议；Top2/3仅用于约束和冲突检查。`oss_fallback`使用独立字段，只生成不聚合、不计收益的帧级参考建议。1.0仅作为迁移期兼容输入。
+正式生产输入使用严格的`perfsage_context 2.1`：每帧最多三个最终根因，但PerfSage只围绕Top1根因输出一条建议；Top2/3仅用于约束和冲突检查。`oss_fallback`使用独立字段，只生成不聚合、不计收益的帧级参考建议。1.0和2.0仅作为只读兼容输入。
 
 源码接入仅允许使用内网模型配置：
 
@@ -182,6 +187,7 @@ PerfSage 内置了 17 条来自 Android Developers、AOSP、Perfetto与Chromium�
 
 统一`perfsage_category`的12类全集、线程/文件/阶段上下文和已确认的建议倾向见`docs/recommendation-taxonomy-v1.md`。
 Android 16与HarmonyOS公开机制知识的范围、来源和代码建议边界见[official-knowledge-sources.md](docs/official-knowledge-sources.md)。
+20例外部公开评测集及Sleep/Shader重点用例运行方式见[external-evaluation.md](docs/external-evaluation.md)。
 需要内部Agent接入`root_cause_id`、统一类别和上下文字段时，直接使用`docs/internal-agent-recommendation-taxonomy-prompt.md`。
 
 内部工程适配时，不要将完整提示词一次交给内部Agent。请从 [内部微任务目录](docs/internal-tasks/README.md) 的`I0-1`开始，逐个验收后再执行下一个；完整交付说明见[delivery-v1.md](docs/delivery-v1.md)。

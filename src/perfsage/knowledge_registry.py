@@ -87,6 +87,10 @@ def _attach_official_sources(cards: Sequence[Mapping[str, Any]], platform: str) 
         card = deepcopy(dict(raw))
         references: List[Dict[str, str]] = []
         topics = card.get("source_topics") or _source_topics_for_card(card, platform)
+        if "priority_inversion" in set(card.get("categories") or []):
+            topics = list(topics) + [
+                "priority_inheritance", "task_profiles", "performance_hints", "pi_locks"
+            ]
         for topic in topics:
             references.extend(sources.get(topic, []))
         card["official_sources"] = references
@@ -105,8 +109,10 @@ def _source_topics_for_card(card: Mapping[str, Any], platform: str) -> List[str]
         topics.append("scheduling")
     if categories.intersection({"io_blocking", "gc_long_pause"}):
         topics.append("memory")
-    if categories.intersection({"jit_compilation", "shader_compilation"}):
+    if "jit_compilation" in categories:
         topics.append("profiles")
+    if "shader_compilation" in categories:
+        topics.append("shader")
     return topics
 
 

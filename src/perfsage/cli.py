@@ -11,6 +11,7 @@ from .model import MockModelClient, OpenAICompatibleClient
 from .schemas import IssueCard
 from .solution_mining import SolutionMiningWorkflow
 from .workflow import OptimizationWorkflow
+from .diagnostics import configure_debug_logging
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -26,6 +27,8 @@ def build_parser() -> argparse.ArgumentParser:
     render.add_argument("input", type=Path, help="ReportData JSON")
     render.add_argument("output", type=Path, help="output HTML")
     render.add_argument("--title", default="丢帧分析报告")
+    render.add_argument("--debug", action="store_true", help="emit safe structured pipeline logs")
+    render.add_argument("--log-file", type=Path, help="write safe structured pipeline logs to this file")
     render.add_argument(
         "--solutions", type=Path, help="optional PerfSage solution portfolio JSON"
     )
@@ -37,6 +40,8 @@ def build_parser() -> argparse.ArgumentParser:
     frames.add_argument("--threshold-ms", type=float, default=None)
     frames.add_argument("--mock", action="store_true")
     frames.add_argument("--pretty", action="store_true")
+    frames.add_argument("--debug", action="store_true", help="emit safe structured pipeline logs")
+    frames.add_argument("--log-file", type=Path, help="write safe structured pipeline logs to this file")
     frames.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
     frames.add_argument(
         "--knowledge-platform", choices=["android16", "harmony"], default="android16",
@@ -71,11 +76,40 @@ def build_parser() -> argparse.ArgumentParser:
     )
     verify.add_argument("--stage", type=int, required=True, choices=range(0, 8))
     verify.add_argument("--artifacts", type=Path, required=True)
+    validate_context = subparsers.add_parser(
+        "validate-context", help="validate v2.1 contexts before invoking PerfSage"
+    )
+    validate_context.add_argument("input", type=Path)
     return parser
 
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "validate-context":
+        try:
+            from .frame_data import FrameDataAdapter
+
+            raw = json.loads(args.input.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("schema_version"):
+                rows = [{"perfsage_context": raw}]
+            elif isinstance(raw, dict):
+                rows = raw.get("frames", [])
+            elif isinstance(raw, list):
+                rows = raw
+            else:
+                raise ValueError("input must be a context, frame array, or object containing frames")
+            analysis = FrameDataAdapter().build(rows)
+            print(json.dumps({
+                "status": "PASS",
+                "schema_version": "2.1",
+                "frame_count": analysis.frame_count,
+                "formal_cause_count": len(analysis.cause_aggregates),
+                "warning_count": len(analysis.warnings),
+            }, ensure_ascii=False, indent=2))
+            return 0
+        except Exception as exc:
+            print("PerfSage context validation failed: %s" % exc, file=sys.stderr)
+            return 1
     if args.command == "verify-internal-stage":
         try:
             from .internal_acceptance import verify_internal_stage
@@ -100,6 +134,7 @@ def main(argv=None) -> int:
             return 1
     if args.command == "render-report":
         try:
+            configure_debug_logging(debug=args.debug, log_file=args.log_file)
             from .reporting import ReportRenderer
 
             renderer = ReportRenderer()
@@ -122,6 +157,7 @@ def main(argv=None) -> int:
             return 1
     if args.command == "analyze-frames":
         try:
+            configure_debug_logging(debug=args.debug, log_file=args.log_file)
             raw = json.loads(args.input.read_text(encoding="utf-8"))
             if isinstance(raw, list):
                 frame_rows = raw

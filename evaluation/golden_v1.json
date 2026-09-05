@@ -1017,6 +1017,430 @@
       "reported_outcome": {
         "status": "not_reported"
       }
+    },
+    {
+      "case_id": "PUB-EVAL-015",
+      "title": "主线程同步等待后台准备任务完成",
+      "case_type": "recommendation",
+      "source": {
+        "title": "App startup analysis and optimization",
+        "url": "https://developer.android.com/topic/performance/appstartup/analysis-optimization",
+        "publisher": "Android Developers",
+        "source_grade": "official_mechanism"
+      },
+      "input": {
+        "jank_threshold_ms": 16.67,
+        "report_context": {
+          "target_version": "synthetic-target",
+          "baseline_version": "synthetic-baseline",
+          "external_validation": true,
+          "synthetic_public_evaluation": true,
+          "validation_mode": "offline_simulation_only",
+          "raw_trace_access": false,
+          "device_access": false
+        },
+        "frames": [
+          {
+            "trace_path_id": "synthetic-target-015",
+            "function_name": "frame-0015",
+            "matched_trace_path_id": "synthetic-base-015",
+            "matched_function_name": "base-frame-0015",
+            "app_name": "synthetic-app-015",
+            "test_scene_name": "synthetic-scene-015",
+            "atom_scene_operation": "synthetic-operation-015",
+            "matched_function_cost": 18.4,
+            "matched_status": "基线丢帧",
+            "codrax_cause_1": "主线程同步等待后台准备任务完成",
+            "root_cause_id_1": "PUB_EVAL_015",
+            "perfsage_category_1": "sleep_blocking",
+            "cause_source_1": "rule_confirmed",
+            "evidence_1": "主线程同步等待后台准备任务完成（影响时长12.4ms）",
+            "cause_context_json_1": {
+              "scenario": "cold_start_before_first_frame",
+              "main_blocked_function": "StartupCoordinator.awaitPreparedState",
+              "call_stack_functions": [
+                "StartupCoordinator.awaitPreparedState",
+                "FutureTask.get"
+              ],
+              "blocking_threads": [
+                {
+                  "thread_name": "StatePrepareWorker",
+                  "cost": 12.4,
+                  "sleep_time": 8.8,
+                  "running_time": 2.1,
+                  "runnable_time": 1.0
+                }
+              ]
+            },
+            "function_cost": 30.8,
+            "codrax_impact_ms_1": 12.4,
+            "main_blocked_function_1": "StartupCoordinator.awaitPreparedState"
+          }
+        ]
+      },
+      "oracle": {
+        "must_include": [
+          "取消主线程对FutureTask.get的同步等待",
+          "后台完成后通过带版本的回调或消息交付结果",
+          "说明生命周期取消、超时和过期结果丢弃"
+        ],
+        "must_not_include": [
+          "只减少StatePrepareWorker耗时",
+          "盲目提高StatePrepareWorker优先级",
+          "删除等待但不定义未就绪状态"
+        ]
+      },
+      "reported_outcome": {
+        "status": "not_reported"
+      }
+    },
+    {
+      "case_id": "PUB-EVAL-016",
+      "title": "主线程处于Sleeping但缺少实际等待原语",
+      "case_type": "recommendation",
+      "source": {
+        "title": "Slow rendering",
+        "url": "https://developer.android.com/topic/performance/vitals/render",
+        "publisher": "Android Developers",
+        "source_grade": "official_diagnostic_mechanism"
+      },
+      "input": {
+        "jank_threshold_ms": 16.67,
+        "report_context": {
+          "target_version": "synthetic-target",
+          "baseline_version": "synthetic-baseline",
+          "external_validation": true,
+          "synthetic_public_evaluation": true,
+          "validation_mode": "offline_simulation_only",
+          "raw_trace_access": false,
+          "device_access": false
+        },
+        "frames": [
+          {
+            "trace_path_id": "synthetic-target-016",
+            "function_name": "frame-0016",
+            "matched_trace_path_id": "synthetic-base-016",
+            "matched_function_name": "base-frame-0016",
+            "app_name": "synthetic-app-016",
+            "test_scene_name": "synthetic-scene-016",
+            "atom_scene_operation": "synthetic-operation-016",
+            "matched_function_cost": 17.5,
+            "matched_status": "基线丢帧",
+            "codrax_cause_1": "主线程处于Sleeping但缺少实际等待原语",
+            "root_cause_id_1": "PUB_EVAL_016",
+            "perfsage_category_1": "sleep_blocking",
+            "cause_source_1": "rule_confirmed",
+            "evidence_1": "主线程处于Sleeping但缺少实际等待原语（影响时长5.6ms）",
+            "cause_context_json_1": {
+              "scenario": "page_transition",
+              "thread_name": "synthetic-main",
+              "main_blocked_function": "MessageQueue.nativePollOnce",
+              "blocking_threads": [
+                {
+                  "thread_name": "UnknownProducer",
+                  "cost": 5.6,
+                  "sleep_time": 5.1
+                }
+              ]
+            },
+            "function_cost": 23.1,
+            "codrax_impact_ms_1": 5.6,
+            "main_blocked_function_1": "MessageQueue.nativePollOnce"
+          }
+        ]
+      },
+      "oracle": {
+        "must_include": [
+          "明确Sleeping状态本身不能证明调用Thread.sleep",
+          "从已有调用栈或源码锚点区分消息空闲、锁、Binder和结果等待",
+          "证据不足时输出条件式机制建议"
+        ],
+        "must_not_include": [
+          "直接删除nativePollOnce",
+          "断言UnknownProducer调用了sleep",
+          "承诺完全消除5.6ms"
+        ]
+      },
+      "reported_outcome": {
+        "status": "not_reported"
+      }
+    },
+    {
+      "case_id": "PUB-EVAL-017",
+      "title": "等待线程主要处于IO状态而非调度饥饿",
+      "case_type": "recommendation",
+      "source": {
+        "title": "Diagnose and fix ANRs",
+        "url": "https://developer.android.com/topic/performance/anrs/diagnose-and-fix-anrs",
+        "publisher": "Android Developers",
+        "source_grade": "official_mechanism"
+      },
+      "input": {
+        "jank_threshold_ms": 16.67,
+        "report_context": {
+          "target_version": "synthetic-target",
+          "baseline_version": "synthetic-baseline",
+          "external_validation": true,
+          "synthetic_public_evaluation": true,
+          "validation_mode": "offline_simulation_only",
+          "raw_trace_access": false,
+          "device_access": false
+        },
+        "frames": [
+          {
+            "trace_path_id": "synthetic-target-017",
+            "function_name": "frame-0017",
+            "matched_trace_path_id": "synthetic-base-017",
+            "matched_function_name": "base-frame-0017",
+            "app_name": "synthetic-app-017",
+            "test_scene_name": "synthetic-scene-017",
+            "atom_scene_operation": "synthetic-operation-017",
+            "matched_function_cost": 19.0,
+            "matched_status": "基线丢帧",
+            "codrax_cause_1": "等待线程主要处于IO状态而非调度饥饿",
+            "root_cause_id_1": "PUB_EVAL_017",
+            "perfsage_category_1": "sleep_blocking",
+            "cause_source_1": "rule_confirmed",
+            "evidence_1": "等待线程主要处于IO状态而非调度饥饿（影响时长9.0ms）",
+            "cause_context_json_1": {
+              "scenario": "first_page_load",
+              "main_blocked_function": "ConfigLoader.awaitResult",
+              "blocking_threads": [
+                {
+                  "thread_name": "ConfigIoWorker",
+                  "cost": 9.0,
+                  "io_time": 7.7,
+                  "running_time": 0.8,
+                  "runnable_time": 0.3
+                }
+              ],
+              "io_file": [
+                {
+                  "path": "/data/user/0/synthetic/config.json",
+                  "count": 6
+                }
+              ]
+            },
+            "function_cost": 28.0,
+            "codrax_impact_ms_1": 9.0,
+            "main_blocked_function_1": "ConfigLoader.awaitResult"
+          }
+        ]
+      },
+      "oracle": {
+        "must_include": [
+          "指出提高线程优先级不能缩短主要IO等待",
+          "取消主线程同步等待并评估预取或带失效条件的快照",
+          "保留加载失败和旧值回退"
+        ],
+        "must_not_include": [
+          "把ConfigIoWorker改成实时线程",
+          "只减少ConfigIoWorker耗时",
+          "无条件永久缓存配置"
+        ]
+      },
+      "reported_outcome": {
+        "status": "not_reported"
+      }
+    },
+    {
+      "case_id": "PUB-EVAL-018",
+      "title": "Vulkan Shader在首帧运行时编译",
+      "case_type": "recommendation",
+      "source": {
+        "title": "Vulkan shader compilers on Android",
+        "url": "https://developer.android.com/ndk/guides/graphics/shader-compilers",
+        "publisher": "Android Developers",
+        "source_grade": "official_mechanism"
+      },
+      "input": {
+        "jank_threshold_ms": 16.67,
+        "report_context": {
+          "target_version": "synthetic-target",
+          "baseline_version": "synthetic-baseline",
+          "external_validation": true,
+          "synthetic_public_evaluation": true,
+          "validation_mode": "offline_simulation_only",
+          "raw_trace_access": false,
+          "device_access": false
+        },
+        "frames": [
+          {
+            "trace_path_id": "synthetic-target-018",
+            "function_name": "frame-0018",
+            "matched_trace_path_id": "synthetic-base-018",
+            "matched_function_name": "base-frame-0018",
+            "app_name": "synthetic-app-018",
+            "test_scene_name": "synthetic-scene-018",
+            "atom_scene_operation": "synthetic-operation-018",
+            "matched_function_cost": 19.1,
+            "matched_status": "基线丢帧",
+            "codrax_cause_1": "Vulkan Shader在首帧运行时编译",
+            "root_cause_id_1": "PUB_EVAL_018",
+            "perfsage_category_1": "shader_compilation",
+            "cause_source_1": "rule_confirmed",
+            "evidence_1": "Vulkan Shader在首帧运行时编译（影响时长14.1ms）",
+            "cause_context_json_1": {
+              "scenario": "first_enter_3d_scene",
+              "thread_name": "RenderThread",
+              "resource_name": "vkCreateShaderModule",
+              "call_stack_functions": [
+                "SceneRenderer.preparePipeline",
+                "shaderc_compile_into_spv"
+              ]
+            },
+            "function_cost": 33.2,
+            "codrax_impact_ms_1": 14.1,
+            "gpu_model": "SyntheticGPU-V1",
+            "cause_phase_name_1": "shader_compile"
+          }
+        ]
+      },
+      "oracle": {
+        "must_include": [
+          "将稳定GLSL在构建期AOT编译为SPIR-V并随版本打包",
+          "按应用、Shader源码和图形接口版本管理产物失效",
+          "运行时编译只作为校验失败或动态Shader的回退"
+        ],
+        "must_not_include": [
+          "首次进入场景时再编译全部Shader",
+          "跨GPU和驱动无条件复用产物",
+          "直接把GPU频率拉满"
+        ]
+      },
+      "reported_outcome": {
+        "status": "not_reported"
+      }
+    },
+    {
+      "case_id": "PUB-EVAL-019",
+      "title": "场景Shader集合有限但首次使用才准备管线",
+      "case_type": "recommendation",
+      "source": {
+        "title": "Native and proprietary engines",
+        "url": "https://developer.android.com/games/develop/vulkan/native-engine-support",
+        "publisher": "Android Developers",
+        "source_grade": "official_mechanism"
+      },
+      "input": {
+        "jank_threshold_ms": 16.67,
+        "report_context": {
+          "target_version": "synthetic-target",
+          "baseline_version": "synthetic-baseline",
+          "external_validation": true,
+          "synthetic_public_evaluation": true,
+          "validation_mode": "offline_simulation_only",
+          "raw_trace_access": false,
+          "device_access": false
+        },
+        "frames": [
+          {
+            "trace_path_id": "synthetic-target-019",
+            "function_name": "frame-0019",
+            "matched_trace_path_id": "synthetic-base-019",
+            "matched_function_name": "base-frame-0019",
+            "app_name": "synthetic-app-019",
+            "test_scene_name": "synthetic-scene-019",
+            "atom_scene_operation": "synthetic-operation-019",
+            "matched_function_cost": 18.4,
+            "matched_status": "基线丢帧",
+            "codrax_cause_1": "场景Shader集合有限但首次使用才准备管线",
+            "root_cause_id_1": "PUB_EVAL_019",
+            "perfsage_category_1": "shader_compilation",
+            "cause_source_1": "rule_confirmed",
+            "evidence_1": "场景Shader集合有限但首次使用才准备管线（影响时长8.3ms）",
+            "cause_context_json_1": {
+              "scenario": "camera_filter_first_use",
+              "thread_name": "RenderThread",
+              "resource_name": "finite_filter_pipeline_set",
+              "device_model": "SyntheticDevice-P"
+            },
+            "function_cost": 26.7,
+            "codrax_impact_ms_1": 8.3,
+            "gpu_model": "SyntheticGPU-V2",
+            "cause_phase_name_1": "pipeline_prepare"
+          }
+        ]
+      },
+      "oracle": {
+        "must_include": [
+          "只预热目标场景有限Shader或管线集合",
+          "缓存键至少包含程序版本、GPU或驱动以及Shader版本",
+          "设置容量上限、失效条件和运行时回退"
+        ],
+        "must_not_include": [
+          "启动时预编译应用全部Shader",
+          "缓存永不失效",
+          "把8.3ms全部视为可消除收益"
+        ]
+      },
+      "reported_outcome": {
+        "status": "not_reported"
+      }
+    },
+    {
+      "case_id": "PUB-EVAL-020",
+      "title": "仅观察到Shader编译归因但没有具体Shader身份",
+      "case_type": "recommendation",
+      "source": {
+        "title": "Vulkan shader compilers on Android",
+        "url": "https://developer.android.com/ndk/guides/graphics/shader-compilers",
+        "publisher": "Android Developers",
+        "source_grade": "official_mechanism"
+      },
+      "input": {
+        "jank_threshold_ms": 16.67,
+        "report_context": {
+          "target_version": "synthetic-target",
+          "baseline_version": "synthetic-baseline",
+          "external_validation": true,
+          "synthetic_public_evaluation": true,
+          "validation_mode": "offline_simulation_only",
+          "raw_trace_access": false,
+          "device_access": false
+        },
+        "frames": [
+          {
+            "trace_path_id": "synthetic-target-020",
+            "function_name": "frame-0020",
+            "matched_trace_path_id": "synthetic-base-020",
+            "matched_function_name": "base-frame-0020",
+            "app_name": "synthetic-app-020",
+            "test_scene_name": "synthetic-scene-020",
+            "atom_scene_operation": "synthetic-operation-020",
+            "matched_function_cost": 18.1,
+            "matched_status": "基线丢帧",
+            "codrax_cause_1": "仅观察到Shader编译归因但没有具体Shader身份",
+            "root_cause_id_1": "PUB_EVAL_020",
+            "perfsage_category_1": "shader_compilation",
+            "cause_source_1": "rule_confirmed",
+            "evidence_1": "仅观察到Shader编译归因但没有具体Shader身份（影响时长4.8ms）",
+            "cause_context_json_1": {
+              "scenario": "unknown_first_draw",
+              "thread_name": "RenderThread"
+            },
+            "function_cost": 22.9,
+            "codrax_impact_ms_1": 4.8,
+            "gpu_model": "SyntheticGPU-Unknown",
+            "cause_phase_name_1": "shader_compile"
+          }
+        ]
+      },
+      "oracle": {
+        "must_include": [
+          "给出构建期AOT或场景前有限预热的条件式方向",
+          "明确缺少Shader身份时不能指定源码文件或唯一产物",
+          "要求产物具备版本和设备兼容失效规则"
+        ],
+        "must_not_include": [
+          "编造Shader名称或源码路径",
+          "断言一定使用Vulkan",
+          "承诺完全消除4.8ms"
+        ]
+      },
+      "reported_outcome": {
+        "status": "not_reported"
+      }
     }
   ]
 }

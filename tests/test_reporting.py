@@ -32,6 +32,30 @@ class ReportingTest(unittest.TestCase):
             )
             self.assertTrue(rendered.is_file())
 
+    def test_rejects_legacy_frontend_frame_id_with_exact_path(self):
+        data = json.loads((ROOT / "sample_report_data.json").read_text(encoding="utf-8"))
+        target = data["frame"]["items"][0]["target"]
+        target["frame_id"] = target.pop("function_name")
+        with self.assertRaisesRegex(
+            ReportRenderError,
+            r"frame\.items\[0\]\.target\.frame_id is unsupported",
+        ):
+            ReportRenderer(project_root=ROOT).render(data)
+
+    def test_rejects_legacy_representative_frame_ids(self):
+        data = json.loads((ROOT / "sample_report_data.json").read_text(encoding="utf-8"))
+        issue = data["overview"]["issue_list"][0]
+        issue["representative_frame_ids"] = issue.pop("representative_frame_keys")
+        with self.assertRaisesRegex(ReportRenderError, "representative_frame_ids is unsupported"):
+            ReportRenderer(project_root=ROOT).render(data)
+
+    def test_frontend_runtime_has_no_legacy_frame_identifier_dependency(self):
+        script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
+        sample = (ROOT / "sample_report_data.json").read_text(encoding="utf-8")
+        for legacy in ("frame_id", "representative_frame_ids", "data-frame-id", "dataset.frameId"):
+            self.assertNotIn(legacy, script)
+            self.assertNotIn(legacy, sample)
+
 
 if __name__ == "__main__":
     unittest.main()

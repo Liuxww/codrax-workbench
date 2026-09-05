@@ -152,7 +152,7 @@ report_data = {
 ```json
 {
   "target": {
-    "frame_id": "...",
+    "function_name": "...",
     "frame_duration_ms": 68,
     "match_reason": "...",
     "metrics": [
@@ -160,7 +160,7 @@ report_data = {
     ]
   },
   "baseline": {
-    "frame_id": "...",
+    "function_name": "...",
     "frame_duration_ms": 22,
     "frame_status": "normal",
     "match_reason": "...",
@@ -287,6 +287,17 @@ solutions.test_scene[scope_key][]
 solutions.atom_operation[scope_key][]
 solutions.frame[frame_key][]
 ```
+
+帧分析页的正式帧标识契约为：
+
+```text
+frame.items[].frame_key                 唯一关联键：trace_path_id::function_name
+frame.items[].target.function_name      目标帧展示名
+frame.items[].baseline.function_name    基线帧展示名；未匹配时baseline为null
+overview.issue_list[].representative_frame_keys[]  典型帧唯一键
+```
+
+前端不得接收或兼容`target.frame_id`、`baseline.frame_id`和`representative_frame_ids`。渲染器会在生成HTML前以具体JSON路径拒绝这些旧字段，避免生成成功但页面静默缺失内容。
 
 总览页渲染 `overview.optimization_solutions`，它与 `solutions.overview` 内容相同。帧分析页按每条帧数据的唯一 `frame_key` 读取 `solutions.frame[frame_key]`；应用、测试用例和原子操作级建议继续保留在对应数据槽，等待相应页面启用。不得把局部建议提升到总览以绕过页面状态。
 
@@ -474,7 +485,7 @@ target["analysis_results"][:3]
 
 本版本对比 v8 后，恢复帧分析卡片原始视觉结构：
 - 使用 `frame-header / frame-title / context-line / frame-body`
-- 标题恢复为 `Frame <frame_id>`，匹配状态放在标题旁
+- 标题使用 `Frame <target.function_name>`，匹配状态放在标题旁；唯一关联仍使用顶层`frame_key`
 - 应用 / 测试用例 / 原子操作恢复为次级 context-line，不再使用过大的场景路径
 - `pair_id` 作为更弱的辅助信息单独显示
 - 左右版本卡片恢复放在 `frame-body` 内，保持原来的外层留白
@@ -619,11 +630,11 @@ Python 数据层按 `affected_frames` 降序：
 
 - 帧分析页面不再展示 `pair-001 / pair-006` 等 pair_id。
 - `pair_id` 字段仍保留在 `REPORT_DATA.frame.items` 中，供内部调试和定位使用。
-- 不影响 baseline matching、Root Cause 过滤、Frame ID 展示或任何业务逻辑。
+- 不影响 baseline matching、Root Cause过滤、`function_name`展示或任何业务逻辑。
 
 
 ## 帧分析全文搜索增强
-现有帧分析搜索框支持：Frame ID、应用、测试用例、原子操作、Root Cause、Evidence、匹配原因、调度状态名称。
+现有帧分析搜索框支持：`frame_key`、目标/基线`function_name`、应用、测试用例、原子操作、Root Cause、Evidence、匹配原因、调度状态名称。
 matched 证据来自 difference_results[].evidence；unmatched 证据来自 target.analysis_results[].evidence。
 调度状态只检索名称，不检索数值。
 

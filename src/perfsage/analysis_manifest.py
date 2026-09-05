@@ -23,7 +23,7 @@ class StageEvent:
 class AnalysisManifest:
     analysis_id: str
     analysis_mode: str
-    input_schema_version: str = "2.0"
+    input_schema_version: str = "2.1"
     perfsage_version: str = ""
     knowledge_version: str = ""
     template_version: str = ""

@@ -24,6 +24,9 @@
   {
     "id": "binder-evidence-deferred",
     "categories": ["synchronous_binder"],
+    "parent_category": "sleep_blocking",
+    "category_relation": "specialization",
+    "accounting_policy": "most_specific_only",
     "generation_policy": "conditional_frame_advice",
     "required_context": ["caller", "server", "transaction", "wait_ms"],
     "main_recommendation": "证据不足时仍生成帧级条件式建议，但不直接断言oneway、缓存或线程池调整。",
@@ -35,9 +38,12 @@
   {
     "id": "priority-inversion-chain",
     "categories": ["priority_inversion"],
+    "parent_category": "sleep_blocking",
+    "category_relation": "specialization",
+    "accounting_policy": "most_specific_only",
     "selection_policy": "按累计阻塞主线程时长选择Top 1阻塞线程；wakeup_blocking_threads可作为全部阻塞线程统计，但没有唤醒边时不得虚构依赖传播关系。",
-    "main_recommendation": "结合Top 1线程的running、runnable、sleep、io、d、优先级和准确CPU供给判断翻转发生位置，优先使用仅在依赖期间生效的有界继承或治理真正末端阻塞。",
-    "candidate_actions": ["Runnable占主导时检查调度组、优先级继承和中优先级任务抢占", "Running但供给低时检查核心、频率、调度组和温控", "IO、锁或sleep占主导时转入对应机制治理"],
+    "main_recommendation": "将其作为sleep_blocking的Runnable特例处理：先消除主线程同步依赖；无法移除时才使用仅在依赖期间生效的有界继承，并治理真正末端阻塞。",
+    "candidate_actions": ["Runnable占主导时，只依据Runnable等待、线程优先级和同窗口CPU竞争，在主线程依赖期间使用有界优先级继承或已有foreground task profile，并在完成、超时或取消后恢复", "Running且供给相对可比基线偏低时，对该笔依赖任务使用有生命周期的调度组或uclamp阶梯策略", "IO、锁或sleep占主导时禁止盲目提优，转入对应机制并移除主线程同步依赖"],
     "conditional_alternatives_limit": 2,
     "required_checks": ["跷跷板和翻转向下游传递", "其他关键线程延迟", "整机公平性、功耗与温升"],
     "prohibited_claims": ["只提升一个线程并宣称解决全部阻塞", "无实验给唯一优先级数值", "根据统计列表顺序编造唤醒传递关系"],
@@ -46,20 +52,20 @@
   {
     "id": "cpu-runnable-competition",
     "categories": ["cpu_scheduling_delay"],
-    "selection_policy": "使用当前帧时间范围内Top 5高负载线程；按线程池、进程、执行函数和任务机制归并。",
-    "main_recommendation": "从关键线程Runnable窗口定位真实竞争任务组，检索其执行函数，将非关键工作延后、分批或限流。",
-    "candidate_actions": ["降低同阶段非关键任务并发或错峰执行", "调度组、task profile、uclamp或优先级只做有界阶梯实验", "竞争来自同一线程池时从任务入口治理而非逐线程调整"],
+    "selection_policy": "使用当前帧Top5高负载线程；cpu_load是等效大核运行时长而非利用率。先按已知线程语义分流，再从线程名定位创建或任务提交入口；帧级汇总不宣称精确重叠。",
+    "main_recommendation": "关键线程Runnable时不读取mean_supply；从Top CPU任务入口将非本帧工作错峰、合并或放入有上限队列，同一线程池采用可恢复的并发预算。",
+    "candidate_actions": ["内存回收竞争先治理分配突发而不是停止回收", "编译竞争使用有限预热、Profile或错峰并定义产物失效", "通用线程池从任务入口错峰、合并和有界限流，调度只作为无法移除时的有生命周期缓解"],
     "conditional_alternatives_limit": 2,
     "required_checks": ["时间窗重叠和核心分布", "整机公平性", "功耗、温升和其他关键线程", "下游队列容量"],
-    "prohibited_claims": ["把Top 5负载相加为可优化时长", "仅凭高负载降低线程优先级", "没有实验直接绑核"],
-    "recovery_ratio": {"low": 0.15, "high": 0.45}
+    "prohibited_claims": ["把Top 5负载相加为可优化时长", "用mean_supply解释Runnable", "仅凭高负载降低线程优先级", "没有实验直接绑核"],
+    "recovery_ratio": {"low": 0.0, "high": 0.45}
   },
   {
     "id": "running-compute-supply",
     "categories": ["compute_supply_shortage"],
     "selection_policy": "供给值只表示Running期间的归一化CPU算力，1.0为大核满频；优先比较目标帧与基线匹配帧同线程供给。",
     "main_recommendation": "目标供给低于基线时，从当前值向基线水平做核心分配、调度组、uclamp、频率或温控的阶梯恢复实验。",
-    "candidate_actions": ["供给接近1但仍耗时时转向具体函数计算量优化", "供给低且Runnable长时转为调度竞争分析", "基线也不足时只把基线作为最低复现实验参照"],
+    "candidate_actions": ["供给接近1但Running仍耗时时转向具体函数计算量优化", "Runnable长时不读取供给值，独立转为调度等待与CPU竞争分析", "基线也不足时只把基线作为最低复现实验参照"],
     "conditional_alternatives_limit": 2,
     "required_checks": ["目标与基线供给可比性", "功耗和温升", "迁核和频率变化", "其他关键线程退化"],
     "prohibited_claims": ["自行设定统一供给阈值", "把非Running时间计入算力供给", "直接给唯一uclamp或频率值"],
@@ -111,12 +117,13 @@
   {
     "id": "sleep-wakeup-mechanism",
     "categories": ["sleep_blocking"],
-    "main_recommendation": "检索Top 1睡眠线程和主线程阻塞函数源码，定位实际等待原语、等待事件和唤醒方。",
+    "classification_note": "规则输出的“xxx函数被阻塞，xxx线程锁阻塞”和“xxx线程被锁阻塞”仍使用sleep_blocking；D状态最长不自动改成lock_contention。",
+    "main_recommendation": "检索Top阻塞线程和主线程阻塞函数源码，定位真实等待原语；规则D状态锁阻塞保留sleep_blocking类别。",
     "candidate_actions": ["确认固定sleep或轮询时改为事件驱动并增加有界超时", "合法异步任务等待时取消主线程同步依赖、提前准备或使用版本化快照"],
     "conditional_alternatives_limit": 2,
     "required_checks": ["等待原语和唤醒条件", "竞态与丢通知", "生命周期取消", "超时和异常恢复"],
     "prohibited_claims": ["仅凭sleep调度状态断言代码调用sleep", "没有源码证据直接删除等待", "无限要求补充Trace字段而不检索源码"],
-    "recovery_ratio": {"low": 0.15, "high": 0.45}
+    "recovery_ratio": {"low": 0.0, "high": 0.45}
   },
   {
     "id": "gpu-long-task-generic",

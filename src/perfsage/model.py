@@ -159,10 +159,15 @@ class MockModelClient(ModelClient):
                     None,
                 )
             pattern = pattern or {
-                "candidate_actions": ["根据现有证据缩减关键路径同步工作"],
+                "main_recommendation": "必须定位真实阻塞原语并选择具体干预机制，不能把降低耗时本身作为建议。",
+                "candidate_actions": ["从真实Trace锚点定位同步边界，再选择缓存、异步、锁范围或调度治理"],
                 "required_checks": ["功能正确性与整机回归"],
                 "recovery_ratio": {"low": 0.1, "high": 0.3},
             }
+            expert = candidate.get("expert_decision") or {}
+            mechanism = expert.get("mechanism") or pattern.get("main_recommendation") or "根据真实阻塞原语选择具体干预机制"
+            candidate_actions = expert.get("actions") or pattern["candidate_actions"]
+            required_checks = expert.get("risks") or pattern["required_checks"]
             code_entry = next(
                 (
                     item
@@ -183,7 +188,7 @@ class MockModelClient(ModelClient):
                             "root_cause_id": candidate.get("root_cause_id", ""),
                         }
                     ],
-                    "mechanism": "缩减该根因在当前帧关键路径中的同步占时",
+                    "mechanism": mechanism,
                     "target": {
                         "layer": "Android system",
                         "component_hint": candidate.get("cause_name", ""),
@@ -195,7 +200,7 @@ class MockModelClient(ModelClient):
                             "implementation_hint": "结合当前帧证据定位内部模块和调用链",
                         }
                         for index, action in enumerate(
-                            pattern["candidate_actions"][:3], start=1
+                            candidate_actions[:3], start=1
                         )
                     ],
                     "recovery_ratio": {
@@ -205,7 +210,7 @@ class MockModelClient(ModelClient):
                         "rationale": "按当前帧归因耗时和对应模式卡保守估算",
                     },
                     "risk_level": "medium",
-                    "risks": pattern["required_checks"],
+                    "risks": required_checks,
                     "validation": [],
                     "missing_code_context": (
                         [] if code_sources else ["根因对应线程的关键调用栈与所属模块"]

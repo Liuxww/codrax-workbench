@@ -30,7 +30,7 @@ python run.py verify-internal-stage --stage N --artifacts ..\codax_engineering\a
 | 阶段 | 必须执行的真实场景 | 黑盒产物重点 |
 |---|---|---|
 | 0 | 只读定位OSS、Codrax、后校验、版本匹配、版本差异、最终DataFrame、报告生成和模板 | 每个点都有真实文件与符号；`code_modified=false` |
-| 1 | `formal_top3`、`empty`、`fallback_only`、`codrax_validated` | 2.0 Schema、来源、补位隔离、单位和JSON优先级 |
+| 1 | `formal_top3`、`empty`、`fallback_only`、`codrax_validated` | 2.1 Schema、五态可用性、来源、补位隔离、单位和JSON优先级 |
 | 2 | `formal_frame`、`fallback_frame`、`model_timeout`、`hierarchy_sort` | 一帧一建议、确定性兜底、补位不聚合、五层页面 |
 | 3 | `io`、`thread_state`、`lock`、`binder`、`function`、`render_stage`、`dedup` | 五态、一次批查、重复查询只执行一次 |
 | 4 | 12类映射、未知类别、pending卡、verified卡 | 无第二套类别、未知降级、审核门禁 |

@@ -18,7 +18,7 @@ PerfSage v0.1 将 Codrax 结论、固定程序提取的系统性能事实、局�
 - 每帧只围绕Top1根因进行有界源码检索；持久化SQLite索引首次全量、后续增量更新。
 - 全量建议先确定性生成，每版本最多一次可选LLM精炼，最多12条；模型失败保留确定性建议。
 - 建议可靠状态为`confirmed/conditional/reference_only/unavailable`，具体程度为`code/mechanism/diagnostic`。
-- `cpu_load`沿用内部名称，语义为帧范围内等效大核运行时长，Codax Engineering从微秒转换成毫秒；`mean_supply`为0至1供给比例。
+- `cpu_load`沿用内部名称，语义为帧范围内等效大核运行时长，Codax Engineering从微秒转换成毫秒；`mean_supply`为0至1供给比例且只基于Running计算，不能用于解释Runnable等待。
 - 恢复比例只能来自知识卡；无比例时归因耗时只是理论上限。完全解决使用预计收益保守下限和内部阈值判断。
 - 首版不建设收益验证或仿真模块，不得声称结果已经实测或验证。
 - 内外网默认隔离且失败关闭；内部数据不得通过输入标记绕过安全控制发送公网。

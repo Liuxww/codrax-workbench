@@ -46,7 +46,7 @@ class CodeWorkspaceTest(unittest.TestCase):
                 encoding="utf-8",
             )
             store.write_text(
-                "class StateStore { void loadState() { FileInputStream.open(); } }\n",
+                "class StateStore { void loadState() { FileInputStream.open(); requestLayout(); dequeueBuffer(); glTexImage2D(); reportActualWorkDuration(); } }\n",
                 encoding="utf-8",
             )
             workspace = LocalCodeWorkspace([root], snippet_context_lines=1)
@@ -71,6 +71,15 @@ class CodeWorkspaceTest(unittest.TestCase):
                     for signal in item["performance_signals"]
                 )
             )
+            signal_types = {
+                signal["type"]
+                for item in sources
+                for signal in item["performance_signals"]
+            }
+            self.assertTrue({
+                "view_measure_layout", "bufferqueue_boundary",
+                "gpu_resource_upload", "performance_hint_session",
+            }.issubset(signal_types))
 
 
 if __name__ == "__main__":

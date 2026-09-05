@@ -8,9 +8,10 @@ from .trace_context import TraceQuery
 
 _CATEGORY_REQUIREMENTS = {
     "io_blocking": [("io_top_file", "io", "aggregate", {"by": "path", "metrics": ["count"]})],
-    "lock_contention": [("blocking_threads", "lock", "project", {"fields": ["thread_name", "cost", "waiting_lock"]})],
+    "lock_contention": [("blocking_threads", "lock", "project", {"fields": ["thread_name", "cost", "running_time", "runnable_time", "sleep_time", "d_time", "io_time", "waiting_lock", "caller"]})],
+    "sleep_blocking": [("blocking_threads", "thread_state", "project", {"fields": ["thread_name", "cost", "running_time", "runnable_time", "sleep_time", "d_time", "io_time", "waiting_lock", "caller"]})],
     "synchronous_binder": [("binder_calls", "binder", "project", {"fields": ["caller", "server", "transaction", "wait_ms"]})],
-    "priority_inversion": [("top_blocking_thread", "thread_state", "project", {"fields": ["thread_name", "running_time", "runnable_time", "sleep_time", "io_time", "priority", "mean_supply"]})],
+    "priority_inversion": [("top_blocking_thread", "thread_state", "project", {"fields": ["thread_name", "running_time", "runnable_time", "sleep_time", "io_time", "priority"]})],
     "cpu_scheduling_delay": [("top_cpu_competitors", "thread_state", "aggregate", {"by": "thread_name", "metrics": ["cpu_load"]})],
     "phase_high_load": [("phase_names", "render_stage", "project", {"fields": ["phase_name"]})],
 }

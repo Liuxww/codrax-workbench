@@ -7,7 +7,7 @@
   "properties": {
     "analysis_id": {"type": "string", "minLength": 1},
     "analysis_mode": {"enum": ["single_version", "version_comparison"]},
-    "input_schema_version": {"const": "2.0"},
+    "input_schema_version": {"const": "2.1"},
     "perfsage_version": {"type": "string"}, "knowledge_version": {"type": "string"}, "template_version": {"type": "string"},
     "config_fingerprint": {"type": "string"}, "code_index_id": {"type": "string"},
     "started_at": {"type": "string", "format": "date-time"}, "completed_at": {"type": "string", "format": "date-time"},

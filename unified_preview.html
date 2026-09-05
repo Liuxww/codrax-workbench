@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>丢帧分析报告 - 调度状态内收</title>
+<title>丢帧分析报告</title>
 <style>
 :root{
   --page-bg:#f5f7fa;--panel-bg:#fff;--text-strong:#18212f;--text-normal:#3f4b5a;
@@ -44,7 +44,7 @@ button,input,select{font:inherit}
 .panel-header h2{margin:0;font-size:18px;color:var(--text-strong)}
 .panel-header p{margin:5px 0 0;font-size:13px;color:var(--text-muted)}
 .panel-kicker{color:var(--primary);font-size:12px;font-weight:700}
-.core-issue-panel{margin-bottom:18px}
+.core-issue-panel,.solution-panel{margin-bottom:18px}
 .core-issue-count,.table-summary{font-size:12px;color:var(--text-muted)}
 .core-issue-list{display:flex;flex-direction:column}
 .core-issue-item{display:grid;grid-template-columns:34px minmax(0,1fr);gap:14px;padding:16px 0;border-top:1px solid var(--border)}
@@ -137,6 +137,30 @@ button,input,select{font:inherit}
 @media(max-width:1100px){.frame-filters{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:900px){.top-nav{align-items:flex-start;flex-direction:column}.metric-grid,.distribution-grid,.compare-grid{grid-template-columns:1fr}.overview-filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:640px){.page-container{width:min(calc(100% - 24px),var(--page-width))}.overview-filters,.frame-filters,.kv-grid{grid-template-columns:1fr}.frame-header{flex-direction:column}.core-issue-topline{align-items:flex-start;flex-direction:column}.core-location-row{flex-direction:column;gap:4px}}
+
+.solution-list{display:grid;gap:14px}
+.solution-card{border:1px solid var(--border);border-radius:14px;padding:18px;background:linear-gradient(135deg,#fff 0%,#f7fbff 100%)}
+.solution-card-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start}
+.solution-card h3{margin:0 0 6px;font-size:17px;color:var(--text)}
+.solution-badges{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0}
+.solution-badge{padding:3px 8px;border-radius:999px;background:#eaf2ff;color:#285ea8;font-size:12px}
+.solution-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}
+.solution-metric{padding:10px;border-radius:10px;background:#f4f7fb}
+.solution-metric strong{display:block;margin-top:4px;font-size:16px}
+.solution-actions{margin:10px 0 0;padding-left:22px;line-height:1.65;color:var(--text-secondary)}
+.solution-empty{padding:22px;text-align:center;color:var(--text-muted);background:#f7f9fc;border-radius:12px}
+.frame-solution-group{margin-top:16px;padding-top:14px;border-top:1px solid var(--border)}
+.frame-solution-group-title{margin-bottom:9px;font-size:12px;font-weight:750;color:var(--text-strong)}
+.frame-solution-list{display:grid;gap:10px}
+.frame-suggestion-card{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:14px 16px;border:1px solid #dbe5f8;border-radius:10px;background:#f8fbff}
+.frame-suggestion-copy{min-width:0}
+.frame-suggestion-copy h3{margin:0;font-size:14px;color:var(--text-strong)}
+.frame-suggestion-copy p{margin:5px 0 0;font-size:12px;line-height:1.6;color:var(--text-normal)}
+.frame-suggestion-gain{flex:0 0 auto;min-width:150px;padding-left:16px;border-left:1px solid var(--border)}
+.frame-suggestion-gain span{display:block;font-size:11px;color:var(--text-muted)}
+.frame-suggestion-gain strong{display:block;margin-top:4px;font-size:15px;color:var(--text-strong)}
+@media(max-width:760px){.solution-card-head{flex-direction:column}.solution-metrics{grid-template-columns:1fr}}
+@media(max-width:760px){.frame-suggestion-card{align-items:flex-start;flex-direction:column}.frame-suggestion-gain{width:100%;padding:10px 0 0;border-left:0;border-top:1px solid var(--border)}}
 
 .version-title-wrap{display:flex;align-items:center;gap:8px;min-width:0}
 .baseline-state{display:inline-flex;align-items:center;padding:3px 7px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap}
@@ -1021,7 +1045,7 @@ button,input,select{font:inherit}
 }
 
 
-/* Trace action occupies the former frame-id position in version panel header */
+/* Trace action is aligned to the right side of the version panel header. */
 .version-panel-header{
   display:flex;
   align-items:center;
@@ -1106,6 +1130,18 @@ button,input,select{font:inherit}
 
     <div id="coreIssueList" class="core-issue-list"></div>
     <div id="coreIssuePager" class="core-issue-pager" aria-label="核心问题分页"></div>
+  </section>
+
+  <section class="panel solution-panel">
+    <div class="panel-header">
+      <div>
+        <div class="panel-kicker">优化建议</div>
+        <h2>版本级优化建议</h2>
+        <p id="solutionSummary">仅展示跨应用或系统级优化建议；收益为保守区间，需经代码确认与真机实验。</p>
+      </div>
+      <div class="core-issue-count">共 <span id="solutionCount">0</span> 项</div>
+    </div>
+    <div id="solutionList" class="solution-list"></div>
   </section>
 
   <section class="distribution-grid">
@@ -1223,7 +1259,7 @@ button,input,select{font:inherit}
 </main>
 </div>
 
-<script>const REPORT_DATA = {"frame": {"items": [{"app_name": "\u684c\u9762", "atom_scene_operation": "\u5feb\u901f\u6ed1\u52a8", "baseline": {"frame_duration_ms": 22, "frame_id": "B-017", "frame_status": "normal", "match_reason": "\u6267\u884c\u573a\u666f\u3001\u539f\u5b50\u64cd\u4f5c\u548c\u65f6\u95f4\u4f4d\u7f6e\u4e00\u81f4\uff0c\u5224\u5b9a\u4e3a\u76f8\u540c\u542b\u4e49\u5e27\u3002", "metrics": [{"degraded": false, "name": "Runnable", "unit": "ms", "value": 4}, {"degraded": false, "name": "Running", "unit": "ms", "value": 13}], "trace_url": "trace://open?frame=B-017"}, "baseline_match": {"matched": true, "reason": "\u6267\u884c\u573a\u666f\u3001\u539f\u5b50\u64cd\u4f5c\u548c\u65f6\u95f4\u4f4d\u7f6e\u4e00\u81f4\uff0c\u5224\u5b9a\u4e3a\u76f8\u540c\u542b\u4e49\u5e27\u3002", "score": 0.95}, "difference_results": [{"evidence": "\u76ee\u6807\u7248\u672c\u76f8\u5bf9\u57fa\u7ebf\u7248\u672c\u65b0\u589e\u7ea6 27ms Runnable \u7b49\u5f85\uff0c\u662f\u672c\u5e27\u65f6\u957f\u589e\u52a0\u7684\u4e3b\u8981\u6765\u6e90\u3002\u52a3\u5316\u4e3b\u8981\u53d1\u751f\u5728 RenderThread \u8c03\u5ea6\u9636\u6bb5\uff0c\u76ee\u6807\u7248\u672c\u5173\u952e\u65f6\u95f4\u7a97\u53e3\u5185 CPU \u7ade\u4e89\u660e\u663e\u589e\u5f3a\u3002", "root_cause": "CPU\u8c03\u5ea6\u5ef6\u8fdf"}, {"evidence": "\u540c\u65f6\u95f4\u7a97\u53e3\u9ad8\u4f18\u5148\u7ea7\u4efb\u52a1\u5360\u7528\u589e\u52a0\uff0c\u76ee\u6807\u5e27\u5173\u952e\u7ebf\u7a0b\u83b7\u5f97 CPU \u7684\u7b49\u5f85\u65f6\u95f4\u53d8\u957f\u3002", "root_cause": "CPU\u7ade\u4e89\u52a0\u5267"}], "pair_id": "pair-001", "target": {"frame_duration_ms": 68, "frame_id": "T-001", "match_reason": "\u6267\u884c\u573a\u666f\u3001\u539f\u5b50\u64cd\u4f5c\u548c\u65f6\u95f4\u4f4d\u7f6e\u4e00\u81f4\uff0c\u5224\u5b9a\u4e3a\u76f8\u540c\u542b\u4e49\u5e27\u3002", "metrics": [{"degraded": true, "name": "Runnable", "unit": "ms", "value": 31}, {"degraded": true, "name": "Running", "unit": "ms", "value": 14}], "trace_url": "trace://open?frame=T-001"}, "test_scene_name": "\u8fde\u7eed\u6ed1\u52a8\u5217\u8868"}, {"app_name": "\u8bbe\u7f6e", "atom_scene_operation": "\u9875\u9762\u542f\u52a8", "baseline": {"frame_duration_ms": 49, "frame_id": "B-031", "frame_status": "jank", "match_reason": "\u5e94\u7528\u3001\u6d4b\u8bd5\u7528\u4f8b\u3001\u539f\u5b50\u64cd\u4f5c\u548c\u6267\u884c\u4f4d\u7f6e\u4e00\u81f4\uff0c\u5224\u5b9a\u4e3a\u76f8\u540c\u542b\u4e49\u5e27\u3002", "metrics": [{"degraded": false, "name": "Binder Wait", "unit": "ms", "value": 11}], "trace_url": "trace://open?frame=B-031"}, "baseline_match": {"matched": true, "reason": "\u5e94\u7528\u3001\u6d4b\u8bd5\u7528\u4f8b\u3001\u539f\u5b50\u64cd\u4f5c\u548c\u6267\u884c\u4f4d\u7f6e\u4e00\u81f4\uff0c\u5224\u5b9a\u4e3a\u76f8\u540c\u542b\u4e49\u5e27\u3002", "score": 0.91}, "difference_results": [{"evidence": "\u57fa\u7ebf\u7248\u672c\u8be5\u540c\u4e49\u5e27\u672c\u8eab\u4e5f\u5c5e\u4e8e\u4e22\u5e27\uff0c\u4f46\u76ee\u6807\u7248\u672c Binder \u7b49\u5f85\u8fdb\u4e00\u6b65\u589e\u52a0 13ms\uff0c\u8bf4\u660e\u8be5\u95ee\u9898\u5c5e\u4e8e\u5df2\u6709\u95ee\u9898\u7ee7\u7eed\u6076\u5316\uff0c\u800c\u4e0d\u662f\u76ee\u6807\u7248\u672c\u5168\u65b0\u51fa\u73b0\u3002", "root_cause": "Binder\u963b\u585e"}], "pair_id": "pair-001b", "target": {"frame_duration_ms": 74, "frame_id": "T-001B", "match_reason": "\u5e94\u7528\u3001\u6d4b\u8bd5\u7528\u4f8b\u3001\u539f\u5b50\u64cd\u4f5c\u548c\u6267\u884c\u4f4d\u7f6e\u4e00\u81f4\uff0c\u5224\u5b9a\u4e3a\u76f8\u540c\u542b\u4e49\u5e27\u3002", "metrics": [{"degraded": true, "name": "Binder Wait", "unit": "ms", "value": 24}], "trace_url": "trace://open?frame=T-001B"}, "test_scene_name": "\u8fdb\u5165\u8bbe\u7f6e\u9875"}, {"app_name": "\u76f8\u673a", "atom_scene_operation": "\u8fdb\u5165\u9875\u9762", "baseline": null, "baseline_match": {"matched": false, "reason": "\u5019\u9009\u57fa\u7ebf\u5e27\u5728\u6267\u884c\u8fdb\u5ea6\u3001\u5f00\u59cb\u65f6\u95f4\u504f\u79fb\u548c\u5e27\u65f6\u957f\u7ea6\u675f\u4e0b\u5747\u672a\u8fbe\u5230\u5339\u914d\u9608\u503c\u3002", "score": null}, "pair_id": "pair-002", "target": {"analysis_results": [{"evidence": "\u5173\u952e\u7ebf\u7a0b IO wait 29ms\uff1b\u76ee\u6807\u5e27\u603b\u65f6\u957f 81ms\u3002", "root_cause": "IO\u963b\u585e"}], "frame_duration_ms": 81, "frame_id": "T-002", "metrics": [], "root_cause_description": "\u76ee\u6807\u5e27\u5173\u952e\u7ebf\u7a0b\u53d1\u751f\u8f83\u957f IO \u7b49\u5f85\u3002", "trace_url": "trace://open?frame=T-002"}, "test_scene_name": "\u6253\u5f00\u9884\u89c8\u9875"}], "overview": {"match_ratio": 66.7, "matched_frame_count": 2, "target_frame_count": 3, "unmatched_frame_count": 1, "unmatched_ratio": 33.3}}, "overview": {"application_distribution": [{"app_name": "\u684c\u9762", "baseline_count": 61, "target_count": 108}, {"app_name": "\u8bbe\u7f6e", "baseline_count": 69, "target_count": 72}, {"app_name": "\u76f8\u673a", "baseline_count": 22, "target_count": 51}, {"app_name": "\u56fe\u5e93", "baseline_count": 39, "target_count": 45}, {"app_name": "\u6d4f\u89c8\u5668", "baseline_count": 27, "target_count": 31}], "core_issues": [{"affected_frames": 135, "main_app_name": "\u684c\u9762", "main_atom_operations": [{"affected_frames": 22, "app_name": "\u684c\u9762", "atom_scene_operation": "\u5feb\u901f\u6ed1\u52a8", "test_scene_name": "\u8fde\u7eed\u6ed1\u52a8\u5217\u8868"}, {"affected_frames": 9, "app_name": "\u684c\u9762", "atom_scene_operation": "\u5217\u8868\u60ef\u6027\u6eda\u52a8", "test_scene_name": "\u8fde\u7eed\u6ed1\u52a8\u5217\u8868"}, {"affected_frames": 4, "app_name": "\u684c\u9762", "atom_scene_operation": "\u89e6\u6478\u8ddf\u624b\u6ed1\u52a8", "test_scene_name": "\u8fde\u7eed\u6ed1\u52a8\u5217\u8868"}], "main_atom_scene_operation": "\u5feb\u901f\u6ed1\u52a8", "main_test_scene_name": "\u8fde\u7eed\u6ed1\u52a8\u5217\u8868", "root_cause": "CPU\u8c03\u5ea6\u5ef6\u8fdf", "summary": "\u76ee\u6807\u7248\u672c\u8be5\u95ee\u9898\u660e\u663e\u52a3\u5316\uff0c\u4e3b\u8981\u96c6\u4e2d\u5728\u684c\u9762\u8fde\u7eed\u6ed1\u52a8\u573a\u666f\u3002", "total_frame_ratio": 9.5}, {"affected_frames": 47, "main_app_name": "\u8bbe\u7f6e", "main_atom_operations": [{"affected_frames": 11, "app_name": "\u8bbe\u7f6e", "atom_scene_operation": "\u9875\u9762\u542f\u52a8", "test_scene_name": "\u8fdb\u5165\u8bbe\u7f6e\u9875"}, {"affected_frames": 5, "app_name": "\u8bbe\u7f6e", "atom_scene_operation": "\u9996\u5c4f\u5e03\u5c40", "test_scene_name": "\u8fdb\u5165\u8bbe\u7f6e\u9875"}, {"affected_frames": 2, "app_name": "\u8bbe\u7f6e", "atom_scene_operation": "\u9996\u5e27\u63d0\u4ea4", "test_scene_name": "\u8fdb\u5165\u8bbe\u7f6e\u9875"}], "main_atom_scene_operation": "\u9875\u9762\u542f\u52a8", "main_test_scene_name": "\u8fdb\u5165\u8bbe\u7f6e\u9875", "root_cause": "Binder\u963b\u585e", "summary": "Binder\u963b\u585e\u867d\u7136\u603b\u91cf\u4f4e\u4e8eCPU\u8c03\u5ea6\uff0c\u4f46\u76f8\u5bf9\u57fa\u7ebf\u589e\u5e45\u66f4\u660e\u663e\u3002", "total_frame_ratio": 3.3}, {"affected_frames": 82, "main_app_name": "\u76f8\u673a", "main_atom_operations": [{"affected_frames": 7, "app_name": "\u76f8\u673a", "atom_scene_operation": "\u8fdb\u5165\u9875\u9762", "test_scene_name": "\u6253\u5f00\u9884\u89c8\u9875"}, {"affected_frames": 3, "app_name": "\u76f8\u673a", "atom_scene_operation": "\u9884\u89c8\u521d\u59cb\u5316", "test_scene_name": "\u6253\u5f00\u9884\u89c8\u9875"}], "main_atom_scene_operation": "\u8fdb\u5165\u9875\u9762", "main_test_scene_name": "\u6253\u5f00\u9884\u89c8\u9875", "root_cause": "IO\u963b\u585e", "summary": "IO\u95ee\u9898\u89c4\u6a21\u8f83\u5927\uff0c\u4f46\u76f8\u5bf9\u57fa\u7ebf\u53d8\u5316\u6709\u9650\u3002", "total_frame_ratio": 5.7}], "issue_list": [{"affected_frames": 36, "app_name": "\u684c\u9762", "atom_scene_operation": "\u5feb\u901f\u6ed1\u52a8", "evidence_summary": "\u76ee\u6807\u5e27 Runnable \u65f6\u95f4\u660e\u663e\u9ad8\u4e8e\u5339\u914d\u57fa\u7ebf\uff0c\u540c\u65f6\u95f4\u7a97\u5b58\u5728\u66f4\u5f3a CPU \u7ade\u4e89\u3002", "issue_id": "ISSUE-001", "owner_domain": "\u8c03\u5ea6\u6027\u80fd", "representative_frame_ids": ["T-001", "T-014", "T-021"], "root_cause": "CPU\u8c03\u5ea6\u5ef6\u8fdf", "test_scene_name": "\u8fde\u7eed\u6ed1\u52a8\u5217\u8868", "total_frame_ratio": 2.8}, {"affected_frames": 18, "app_name": "\u8bbe\u7f6e", "atom_scene_operation": "\u9875\u9762\u542f\u52a8", "evidence_summary": "\u76ee\u6807\u7248\u672c\u4e3b\u7ebf\u7a0b Binder wait \u660e\u663e\u589e\u52a0\uff0c\u5173\u952e\u8c03\u7528\u94fe\u96c6\u4e2d\u5728\u540c\u6b65 IPC\u3002", "issue_id": "ISSUE-002", "owner_domain": "Binder / IPC", "representative_frame_ids": ["T-031", "T-044"], "root_cause": "Binder\u963b\u585e", "test_scene_name": "\u8fdb\u5165\u8bbe\u7f6e\u9875", "total_frame_ratio": 1.4}, {"affected_frames": 11, "app_name": "\u76f8\u673a", "atom_scene_operation": "\u8fdb\u5165\u9875\u9762", "evidence_summary": "\u672a\u627e\u5230\u53ef\u9760\u57fa\u7ebf\u5339\u914d\u5e27\uff1b\u76ee\u6807\u5e27\u5173\u952e\u7ebf\u7a0b IO wait 29ms\u3002", "issue_id": "ISSUE-003", "owner_domain": "IO / \u5b58\u50a8", "representative_frame_ids": ["T-052"], "root_cause": "IO\u963b\u585e", "test_scene_name": "\u6253\u5f00\u9884\u89c8\u9875", "total_frame_ratio": 0.9}], "pivot_rows": [{"affected_frames": 42, "app_name": "\u684c\u9762", "atom_scene_operation": "\u5feb\u901f\u6ed1\u52a8", "root_cause": "CPU\u8c03\u5ea6\u5ef6\u8fdf", "test_scene_name": "\u8fde\u7eed\u6ed1\u52a8\u5217\u8868", "total_frame_ratio": 8.6}, {"affected_frames": 31, "app_name": "\u76f8\u673a", "atom_scene_operation": "\u8fdb\u5165\u9875\u9762", "root_cause": "IO\u963b\u585e", "test_scene_name": "\u6253\u5f00\u9884\u89c8\u9875", "total_frame_ratio": 6.4}, {"affected_frames": 27, "app_name": "\u8bbe\u7f6e", "atom_scene_operation": "\u9875\u9762\u542f\u52a8", "root_cause": "Binder\u963b\u585e", "test_scene_name": "\u8fdb\u5165\u8bbe\u7f6e\u9875", "total_frame_ratio": 5.6}, {"affected_frames": 21, "app_name": "\u56fe\u5e93", "atom_scene_operation": "\u5de6\u53f3\u6ed1\u52a8", "root_cause": "\u9501\u7ade\u4e89", "test_scene_name": "\u56fe\u7247\u6d4f\u89c8", "total_frame_ratio": 4.3}], "root_cause_distribution": [{"affected_frames": 135, "root_cause": "CPU\u8c03\u5ea6\u5ef6\u8fdf", "total_frame_ratio": 9.5}, {"affected_frames": 82, "root_cause": "IO\u963b\u585e", "total_frame_ratio": 5.7}, {"affected_frames": 61, "root_cause": "\u9501\u7ade\u4e89", "total_frame_ratio": 4.3}, {"affected_frames": 47, "root_cause": "Binder\u963b\u585e", "total_frame_ratio": 3.3}, {"affected_frames": 32, "root_cause": "GPU\u8d1f\u8f7d", "total_frame_ratio": 2.2}], "version_comparison": {"baseline_frame_count": 352, "baseline_version_name": "\u57fa\u7ebf\u7248\u672c V1.9", "frame_count_delta": 134, "frame_count_delta_ratio": 38.1, "target_frame_count": 486, "target_version_name": "\u76ee\u6807\u7248\u672c V2.0"}}};</script>
+<script>const REPORT_DATA = {"frame": {"items": [{"app_name": "\u684c\u9762", "atom_scene_operation": "\u5feb\u901f\u6ed1\u52a8", "baseline": {"frame_duration_ms": 22, "frame_status": "normal", "function_name": "B-017", "match_reason": "\u6267\u884c\u573a\u666f\u3001\u539f\u5b50\u64cd\u4f5c\u548c\u65f6\u95f4\u4f4d\u7f6e\u4e00\u81f4\uff0c\u5224\u5b9a\u4e3a\u76f8\u540c\u542b\u4e49\u5e27\u3002", "metrics": [{"degraded": false, "name": "Runnable", "unit": "ms", "value": 4}, {"degraded": false, "name": "Running", "unit": "ms", "value": 13}], "trace_url": "trace://open?frame=B-017"}, "baseline_match": {"matched": true, "reason": "\u6267\u884c\u573a\u666f\u3001\u539f\u5b50\u64cd\u4f5c\u548c\u65f6\u95f4\u4f4d\u7f6e\u4e00\u81f4\uff0c\u5224\u5b9a\u4e3a\u76f8\u540c\u542b\u4e49\u5e27\u3002", "score": 0.95}, "difference_results": [{"evidence": "\u76ee\u6807\u7248\u672c\u76f8\u5bf9\u57fa\u7ebf\u7248\u672c\u65b0\u589e\u7ea6 27ms Runnable \u7b49\u5f85\uff0c\u662f\u672c\u5e27\u65f6\u957f\u589e\u52a0\u7684\u4e3b\u8981\u6765\u6e90\u3002\u52a3\u5316\u4e3b\u8981\u53d1\u751f\u5728 RenderThread \u8c03\u5ea6\u9636\u6bb5\uff0c\u76ee\u6807\u7248\u672c\u5173\u952e\u65f6\u95f4\u7a97\u53e3\u5185 CPU \u7ade\u4e89\u660e\u663e\u589e\u5f3a\u3002", "root_cause": "CPU\u8c03\u5ea6\u5ef6\u8fdf"}, {"evidence": "\u540c\u65f6\u95f4\u7a97\u53e3\u9ad8\u4f18\u5148\u7ea7\u4efb\u52a1\u5360\u7528\u589e\u52a0\uff0c\u76ee\u6807\u5e27\u5173\u952e\u7ebf\u7a0b\u83b7\u5f97 CPU \u7684\u7b49\u5f85\u65f6\u95f4\u53d8\u957f\u3002", "root_cause": "CPU\u7ade\u4e89\u52a0\u5267"}], "frame_key": "trace-demo::T-001", "pair_id": "pair-001", "target": {"frame_duration_ms": 68, "function_name": "T-001", "match_reason": "\u6267\u884c\u573a\u666f\u3001\u539f\u5b50\u64cd\u4f5c\u548c\u65f6\u95f4\u4f4d\u7f6e\u4e00\u81f4\uff0c\u5224\u5b9a\u4e3a\u76f8\u540c\u542b\u4e49\u5e27\u3002", "metrics": [{"degraded": true, "name": "Runnable", "unit": "ms", "value": 31}, {"degraded": true, "name": "Running", "unit": "ms", "value": 14}], "trace_url": "trace://open?frame=T-001"}, "test_scene_name": "\u8fde\u7eed\u6ed1\u52a8\u5217\u8868"}, {"app_name": "\u8bbe\u7f6e", "atom_scene_operation": "\u9875\u9762\u542f\u52a8", "baseline": {"frame_duration_ms": 49, "frame_status": "jank", "function_name": "B-031", "match_reason": "\u5e94\u7528\u3001\u6d4b\u8bd5\u7528\u4f8b\u3001\u539f\u5b50\u64cd\u4f5c\u548c\u6267\u884c\u4f4d\u7f6e\u4e00\u81f4\uff0c\u5224\u5b9a\u4e3a\u76f8\u540c\u542b\u4e49\u5e27\u3002", "metrics": [{"degraded": false, "name": "Binder Wait", "unit": "ms", "value": 11}], "trace_url": "trace://open?frame=B-031"}, "baseline_match": {"matched": true, "reason": "\u5e94\u7528\u3001\u6d4b\u8bd5\u7528\u4f8b\u3001\u539f\u5b50\u64cd\u4f5c\u548c\u6267\u884c\u4f4d\u7f6e\u4e00\u81f4\uff0c\u5224\u5b9a\u4e3a\u76f8\u540c\u542b\u4e49\u5e27\u3002", "score": 0.91}, "difference_results": [{"evidence": "\u57fa\u7ebf\u7248\u672c\u8be5\u540c\u4e49\u5e27\u672c\u8eab\u4e5f\u5c5e\u4e8e\u4e22\u5e27\uff0c\u4f46\u76ee\u6807\u7248\u672c Binder \u7b49\u5f85\u8fdb\u4e00\u6b65\u589e\u52a0 13ms\uff0c\u8bf4\u660e\u8be5\u95ee\u9898\u5c5e\u4e8e\u5df2\u6709\u95ee\u9898\u7ee7\u7eed\u6076\u5316\uff0c\u800c\u4e0d\u662f\u76ee\u6807\u7248\u672c\u5168\u65b0\u51fa\u73b0\u3002", "root_cause": "Binder\u963b\u585e"}], "frame_key": "trace-demo::T-001B", "pair_id": "pair-001b", "target": {"frame_duration_ms": 74, "function_name": "T-001B", "match_reason": "\u5e94\u7528\u3001\u6d4b\u8bd5\u7528\u4f8b\u3001\u539f\u5b50\u64cd\u4f5c\u548c\u6267\u884c\u4f4d\u7f6e\u4e00\u81f4\uff0c\u5224\u5b9a\u4e3a\u76f8\u540c\u542b\u4e49\u5e27\u3002", "metrics": [{"degraded": true, "name": "Binder Wait", "unit": "ms", "value": 24}], "trace_url": "trace://open?frame=T-001B"}, "test_scene_name": "\u8fdb\u5165\u8bbe\u7f6e\u9875"}, {"app_name": "\u76f8\u673a", "atom_scene_operation": "\u8fdb\u5165\u9875\u9762", "baseline": null, "baseline_match": {"matched": false, "reason": "\u5019\u9009\u57fa\u7ebf\u5e27\u5728\u6267\u884c\u8fdb\u5ea6\u3001\u5f00\u59cb\u65f6\u95f4\u504f\u79fb\u548c\u5e27\u65f6\u957f\u7ea6\u675f\u4e0b\u5747\u672a\u8fbe\u5230\u5339\u914d\u9608\u503c\u3002", "score": null}, "frame_key": "trace-demo::T-002", "pair_id": "pair-002", "target": {"analysis_results": [{"evidence": "\u5173\u952e\u7ebf\u7a0b IO wait 29ms\uff1b\u76ee\u6807\u5e27\u603b\u65f6\u957f 81ms\u3002", "root_cause": "IO\u963b\u585e"}], "frame_duration_ms": 81, "function_name": "T-002", "metrics": [], "root_cause_description": "\u76ee\u6807\u5e27\u5173\u952e\u7ebf\u7a0b\u53d1\u751f\u8f83\u957f IO \u7b49\u5f85\u3002", "trace_url": "trace://open?frame=T-002"}, "test_scene_name": "\u6253\u5f00\u9884\u89c8\u9875"}], "overview": {"match_ratio": 66.7, "matched_frame_count": 2, "target_frame_count": 3, "unmatched_frame_count": 1, "unmatched_ratio": 33.3}}, "overview": {"application_distribution": [{"app_name": "\u684c\u9762", "baseline_count": 61, "target_count": 108}, {"app_name": "\u8bbe\u7f6e", "baseline_count": 69, "target_count": 72}, {"app_name": "\u76f8\u673a", "baseline_count": 22, "target_count": 51}, {"app_name": "\u56fe\u5e93", "baseline_count": 39, "target_count": 45}, {"app_name": "\u6d4f\u89c8\u5668", "baseline_count": 27, "target_count": 31}], "core_issues": [{"affected_frames": 135, "main_app_name": "\u684c\u9762", "main_atom_operations": [{"affected_frames": 22, "app_name": "\u684c\u9762", "atom_scene_operation": "\u5feb\u901f\u6ed1\u52a8", "test_scene_name": "\u8fde\u7eed\u6ed1\u52a8\u5217\u8868"}, {"affected_frames": 9, "app_name": "\u684c\u9762", "atom_scene_operation": "\u5217\u8868\u60ef\u6027\u6eda\u52a8", "test_scene_name": "\u8fde\u7eed\u6ed1\u52a8\u5217\u8868"}, {"affected_frames": 4, "app_name": "\u684c\u9762", "atom_scene_operation": "\u89e6\u6478\u8ddf\u624b\u6ed1\u52a8", "test_scene_name": "\u8fde\u7eed\u6ed1\u52a8\u5217\u8868"}], "main_atom_scene_operation": "\u5feb\u901f\u6ed1\u52a8", "main_test_scene_name": "\u8fde\u7eed\u6ed1\u52a8\u5217\u8868", "root_cause": "CPU\u8c03\u5ea6\u5ef6\u8fdf", "summary": "\u76ee\u6807\u7248\u672c\u8be5\u95ee\u9898\u660e\u663e\u52a3\u5316\uff0c\u4e3b\u8981\u96c6\u4e2d\u5728\u684c\u9762\u8fde\u7eed\u6ed1\u52a8\u573a\u666f\u3002", "total_frame_ratio": 9.5}, {"affected_frames": 47, "main_app_name": "\u8bbe\u7f6e", "main_atom_operations": [{"affected_frames": 11, "app_name": "\u8bbe\u7f6e", "atom_scene_operation": "\u9875\u9762\u542f\u52a8", "test_scene_name": "\u8fdb\u5165\u8bbe\u7f6e\u9875"}, {"affected_frames": 5, "app_name": "\u8bbe\u7f6e", "atom_scene_operation": "\u9996\u5c4f\u5e03\u5c40", "test_scene_name": "\u8fdb\u5165\u8bbe\u7f6e\u9875"}, {"affected_frames": 2, "app_name": "\u8bbe\u7f6e", "atom_scene_operation": "\u9996\u5e27\u63d0\u4ea4", "test_scene_name": "\u8fdb\u5165\u8bbe\u7f6e\u9875"}], "main_atom_scene_operation": "\u9875\u9762\u542f\u52a8", "main_test_scene_name": "\u8fdb\u5165\u8bbe\u7f6e\u9875", "root_cause": "Binder\u963b\u585e", "summary": "Binder\u963b\u585e\u867d\u7136\u603b\u91cf\u4f4e\u4e8eCPU\u8c03\u5ea6\uff0c\u4f46\u76f8\u5bf9\u57fa\u7ebf\u589e\u5e45\u66f4\u660e\u663e\u3002", "total_frame_ratio": 3.3}, {"affected_frames": 82, "main_app_name": "\u76f8\u673a", "main_atom_operations": [{"affected_frames": 7, "app_name": "\u76f8\u673a", "atom_scene_operation": "\u8fdb\u5165\u9875\u9762", "test_scene_name": "\u6253\u5f00\u9884\u89c8\u9875"}, {"affected_frames": 3, "app_name": "\u76f8\u673a", "atom_scene_operation": "\u9884\u89c8\u521d\u59cb\u5316", "test_scene_name": "\u6253\u5f00\u9884\u89c8\u9875"}], "main_atom_scene_operation": "\u8fdb\u5165\u9875\u9762", "main_test_scene_name": "\u6253\u5f00\u9884\u89c8\u9875", "root_cause": "IO\u963b\u585e", "summary": "IO\u95ee\u9898\u89c4\u6a21\u8f83\u5927\uff0c\u4f46\u76f8\u5bf9\u57fa\u7ebf\u53d8\u5316\u6709\u9650\u3002", "total_frame_ratio": 5.7}], "issue_list": [{"affected_frames": 36, "app_name": "\u684c\u9762", "atom_scene_operation": "\u5feb\u901f\u6ed1\u52a8", "evidence_summary": "\u76ee\u6807\u5e27 Runnable \u65f6\u95f4\u660e\u663e\u9ad8\u4e8e\u5339\u914d\u57fa\u7ebf\uff0c\u540c\u65f6\u95f4\u7a97\u5b58\u5728\u66f4\u5f3a CPU \u7ade\u4e89\u3002", "issue_id": "ISSUE-001", "owner_domain": "\u8c03\u5ea6\u6027\u80fd", "representative_frame_keys": ["trace-demo::T-001", "trace-demo::T-014", "trace-demo::T-021"], "root_cause": "CPU\u8c03\u5ea6\u5ef6\u8fdf", "test_scene_name": "\u8fde\u7eed\u6ed1\u52a8\u5217\u8868", "total_frame_ratio": 2.8}, {"affected_frames": 18, "app_name": "\u8bbe\u7f6e", "atom_scene_operation": "\u9875\u9762\u542f\u52a8", "evidence_summary": "\u76ee\u6807\u7248\u672c\u4e3b\u7ebf\u7a0b Binder wait \u660e\u663e\u589e\u52a0\uff0c\u5173\u952e\u8c03\u7528\u94fe\u96c6\u4e2d\u5728\u540c\u6b65 IPC\u3002", "issue_id": "ISSUE-002", "owner_domain": "Binder / IPC", "representative_frame_keys": ["trace-demo::T-031", "trace-demo::T-044"], "root_cause": "Binder\u963b\u585e", "test_scene_name": "\u8fdb\u5165\u8bbe\u7f6e\u9875", "total_frame_ratio": 1.4}, {"affected_frames": 11, "app_name": "\u76f8\u673a", "atom_scene_operation": "\u8fdb\u5165\u9875\u9762", "evidence_summary": "\u672a\u627e\u5230\u53ef\u9760\u57fa\u7ebf\u5339\u914d\u5e27\uff1b\u76ee\u6807\u5e27\u5173\u952e\u7ebf\u7a0b IO wait 29ms\u3002", "issue_id": "ISSUE-003", "owner_domain": "IO / \u5b58\u50a8", "representative_frame_keys": ["trace-demo::T-052"], "root_cause": "IO\u963b\u585e", "test_scene_name": "\u6253\u5f00\u9884\u89c8\u9875", "total_frame_ratio": 0.9}], "pivot_rows": [{"affected_frames": 42, "app_name": "\u684c\u9762", "atom_scene_operation": "\u5feb\u901f\u6ed1\u52a8", "root_cause": "CPU\u8c03\u5ea6\u5ef6\u8fdf", "test_scene_name": "\u8fde\u7eed\u6ed1\u52a8\u5217\u8868", "total_frame_ratio": 8.6}, {"affected_frames": 31, "app_name": "\u76f8\u673a", "atom_scene_operation": "\u8fdb\u5165\u9875\u9762", "root_cause": "IO\u963b\u585e", "test_scene_name": "\u6253\u5f00\u9884\u89c8\u9875", "total_frame_ratio": 6.4}, {"affected_frames": 27, "app_name": "\u8bbe\u7f6e", "atom_scene_operation": "\u9875\u9762\u542f\u52a8", "root_cause": "Binder\u963b\u585e", "test_scene_name": "\u8fdb\u5165\u8bbe\u7f6e\u9875", "total_frame_ratio": 5.6}, {"affected_frames": 21, "app_name": "\u56fe\u5e93", "atom_scene_operation": "\u5de6\u53f3\u6ed1\u52a8", "root_cause": "\u9501\u7ade\u4e89", "test_scene_name": "\u56fe\u7247\u6d4f\u89c8", "total_frame_ratio": 4.3}], "root_cause_distribution": [{"affected_frames": 135, "root_cause": "CPU\u8c03\u5ea6\u5ef6\u8fdf", "total_frame_ratio": 9.5}, {"affected_frames": 82, "root_cause": "IO\u963b\u585e", "total_frame_ratio": 5.7}, {"affected_frames": 61, "root_cause": "\u9501\u7ade\u4e89", "total_frame_ratio": 4.3}, {"affected_frames": 47, "root_cause": "Binder\u963b\u585e", "total_frame_ratio": 3.3}, {"affected_frames": 32, "root_cause": "GPU\u8d1f\u8f7d", "total_frame_ratio": 2.2}], "version_comparison": {"baseline_frame_count": 352, "baseline_version_name": "\u57fa\u7ebf\u7248\u672c V1.9", "frame_count_delta": 134, "frame_count_delta_ratio": 38.1, "target_frame_count": 486, "target_version_name": "\u76ee\u6807\u7248\u672c V2.0"}}};</script>
 <script>(() => {
   const esc = v => String(v ?? "")
     .replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")
@@ -1456,6 +1492,58 @@ function versionPanel(kind,data,title,showAnalysisFields){
     </div>`;
   }
 
+  function solutionCardMarkup(s,index){
+    const gain=s.optimizable_ms||{};
+    const solved=s.fully_solved_frames||{};
+    const actions=(s.actions||[]).slice(0,3).map(a=>`<li>${esc(a.change||"")}</li>`).join("");
+    const causes=(s.root_causes||[]).map(x=>`<span class="solution-badge">${esc(x)}</span>`).join("");
+    return `<article class="solution-card">
+      <div class="solution-card-head"><div><h3>#${index+1} ${esc(s.title||"优化建议")}</h3><div>${esc(s.mechanism||"")}</div></div></div>
+      <div class="solution-badges">${causes}</div>
+      <div class="solution-metrics">
+        <div class="solution-metric">影响范围<strong>${esc(s.affected_frames||0)} 帧</strong></div>
+        <div class="solution-metric">预计可优化<strong>${esc(gain.low??"-")}～${esc(gain.high??"-")} ms</strong></div>
+        <div class="solution-metric">预计完全解决<strong>${esc(solved.low??0)}～${esc(solved.high??0)} 帧</strong></div>
+      </div>
+      <ol class="solution-actions">${actions}</ol>
+    </article>`;
+  }
+
+  function frameSolutionList(item){
+    const frameKey=String(item?.frame_key||item?.target?.frame_key||"");
+    if(!frameKey)return "";
+    const rows=[...(REPORT_DATA?.solutions?.frame?.[frameKey]||[])].sort(
+      (a,b)=>Number(b.affected_frames||0)-Number(a.affected_frames||0)
+    ).slice(0,1);
+    if(!rows.length)return "";
+    return `<section class="frame-solution-group">
+      <div class="frame-solution-group-title">优化建议</div>
+      <div class="frame-solution-list">${rows.map(s=>{
+        const gain=s.optimizable_ms||{};
+        return `<article class="frame-suggestion-card">
+          <div class="frame-suggestion-copy">
+            <h3>${esc(s.title||"优化建议")}</h3>
+            ${s.mechanism?`<p>${esc(s.mechanism)}</p>`:""}
+          </div>
+          <div class="frame-suggestion-gain">
+            <span>预计优化时长</span>
+            <strong>${esc(gain.low??"-")}～${esc(gain.high??"-")} ms</strong>
+          </div>
+        </article>`;
+      }).join("")}</div>
+    </section>`;
+  }
+
+  function functionNameFromFrameKey(frameKey){
+    const value=String(frameKey||"");
+    const separator=value.indexOf("::");
+    return separator>=0?value.slice(separator+2):value;
+  }
+
+  function frameDisplayName(item,index){
+    return item?.target?.function_name||functionNameFromFrameKey(item?.frame_key)||"#"+((index??0)+1);
+  }
+
 
   function traceOpenButton(frameData){
     const traceUrl = frameData?.trace_url || "";
@@ -1498,7 +1586,7 @@ function frameCard(i,idx){
       <div class="frame-header">
         <div>
           <div class="frame-title">
-            <h2>Frame ${esc(i.target?.frame_id||"#"+((idx??0)+1))}</h2>
+            <h2>Frame ${esc(frameDisplayName(i,idx))}</h2>
             ${badge}
           </div>
           <div class="context-line">
@@ -1518,6 +1606,7 @@ function frameCard(i,idx){
         ${matched
           ? analysisResultList(i.difference_results||[],"差异分析")
           : analysisResultList(i.target?.analysis_results||[],"单帧分析")}
+        ${frameSolutionList(i)}
       </div>
     </article>`;
   }
@@ -1559,7 +1648,7 @@ function frameCard(i,idx){
   cascadeFrame(); renderFrames();
 
   function getIssueCopyText(i){
-    const frames=(i.representative_frame_ids||[]).join("、");
+    const frames=(i.representative_frame_keys||[]).map(functionNameFromFrameKey).join("、");
     return [
       `【${i.root_cause||"性能问题"}】`,
       `应用：${i.app_name||"-"}`,
@@ -1585,7 +1674,7 @@ function frameCard(i,idx){
       const txt=[
         i.app_name,i.test_scene_name,i.atom_scene_operation,
         i.root_cause,i.owner_domain,i.evidence_summary,
-        ...(i.representative_frame_ids||[])
+        ...(i.representative_frame_keys||[])
       ].join(" ").toLowerCase();
       return txt.includes(search);
     });
@@ -1604,7 +1693,7 @@ function frameCard(i,idx){
           <div class="issue-stats">
             <span><strong>${esc(i.affected_frames??0)}</strong> 影响帧</span>
             <span><strong>${esc(i.total_frame_ratio??0)}%</strong> 占目标版本总帧</span>
-            <span><strong>${esc((i.representative_frame_ids||[]).length)}</strong> 典型帧</span>
+            <span><strong>${esc((i.representative_frame_keys||[]).length)}</strong> 典型帧</span>
           </div>
 
           <div class="issue-evidence">
@@ -1613,7 +1702,7 @@ function frameCard(i,idx){
           </div>
 
           <div class="issue-frames">
-            ${(i.representative_frame_ids||[]).map(f=>`<button class="frame-chip" type="button" data-frame-id="${esc(f)}">${esc(f)}</button>`).join("")}
+            ${(i.representative_frame_keys||[]).map(f=>`<button class="frame-chip" type="button" data-frame-key="${esc(f)}">${esc(functionNameFromFrameKey(f))}</button>`).join("")}
           </div>
         </div>
 
@@ -1641,12 +1730,12 @@ function frameCard(i,idx){
 
     list.querySelectorAll(".frame-chip").forEach(btn=>{
       btn.addEventListener("click", ()=>{
-        const frameId=btn.dataset.frameId;
+        const frameKey=btn.dataset.frameKey;
         const tab=document.querySelector('[data-tab="frame"]');
         if(tab)tab.click();
         const searchBox=document.getElementById("frSearch");
         if(searchBox){
-          searchBox.value=frameId;
+          searchBox.value=frameKey;
           searchBox.dispatchEvent(new Event("input",{bubbles:true}));
         }
       });
@@ -1800,8 +1889,9 @@ function frameCard(i,idx){
     ];
 
     return [
-      item?.target?.frame_id,
-      item?.baseline?.frame_id,
+      item?.frame_key,
+      item?.target?.function_name,
+      item?.baseline?.function_name,
       item?.app_name,
       item?.test_scene_name,
       item?.atom_scene_operation,
@@ -1895,14 +1985,14 @@ function frameCard(i,idx){
     pager.querySelector('[data-core-page-action="prev"]')?.addEventListener("click", () => {
       if(coreIssuePage > 1){
         coreIssuePage--;
-
+        renderCoreIssues();
       }
     });
 
     pager.querySelector('[data-core-page-action="next"]')?.addEventListener("click", () => {
       if(coreIssuePage < pageSizes.length){
         coreIssuePage++;
-
+        renderCoreIssues();
       }
     });
   }
@@ -1952,6 +2042,31 @@ function frameCard(i,idx){
     document.addEventListener("DOMContentLoaded", renderCoreIssues);
   }else{
     renderCoreIssues();
+  }
+
+  function renderSolutions(){
+    const list=document.getElementById("solutionList");
+    if(!list)return;
+    const solutions=[...(REPORT_DATA?.overview?.optimization_solutions||[])].sort(
+      (a,b)=>Number(b.affected_frames||0)-Number(a.affected_frames||0)
+    );
+    const summary=document.getElementById("solutionSummary");
+    if(summary && REPORT_DATA?.solution_summary){
+      summary.textContent=String(REPORT_DATA.solution_summary);
+    }
+    const count=document.getElementById("solutionCount");
+    if(count)count.textContent=String(solutions.length);
+    if(!solutions.length){
+      list.innerHTML='<div class="solution-empty">本批次暂无跨应用的优化建议；局部建议将进入对应层级页面。</div>';
+      return;
+    }
+    list.innerHTML=solutions.map(solutionCardMarkup).join("");
+  }
+
+  if(document.readyState==="loading"){
+    document.addEventListener("DOMContentLoaded", renderSolutions);
+  }else{
+    renderSolutions();
   }
 
 })();

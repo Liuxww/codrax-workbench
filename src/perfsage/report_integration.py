@@ -2,12 +2,21 @@ from __future__ import annotations
 
 from copy import deepcopy
 from typing import Any, Dict, Mapping
+import logging
+import json
+
+
+LOGGER = logging.getLogger("perfsage.pipeline")
 
 
 def attach_solution_portfolio(
     report_data: Mapping[str, Any], portfolio: Mapping[str, Any]
 ) -> Dict[str, Any]:
     """Attach PerfSage solutions without changing existing report calculations."""
+    LOGGER.info(json.dumps({
+        "stage": "report_merge", "status": "started",
+        "portfolio_solution_count": len(portfolio.get("solutions", [])),
+    }, ensure_ascii=False, sort_keys=True))
     result = deepcopy(dict(report_data))
     result.setdefault("overview", {})
     slots: Dict[str, Any] = {
@@ -45,6 +54,14 @@ def attach_solution_portfolio(
     result["solution_status"] = portfolio.get("status", "NEED_MORE_EVIDENCE")
     result["solution_summary"] = portfolio.get("summary", "")
     result["solution_warnings"] = list(portfolio.get("warnings", []))
+    LOGGER.info(json.dumps({
+        "stage": "report_merge", "status": "completed",
+        "overview_solution_count": len(slots["overview"]),
+        "frame_solution_count": len(slots["frame"]),
+        "app_scope_count": len(slots["app"]),
+        "test_scene_scope_count": len(slots["test_scene"]),
+        "atom_operation_scope_count": len(slots["atom_operation"]),
+    }, ensure_ascii=False, sort_keys=True))
     return result
 
 
@@ -78,6 +95,7 @@ def _solution_card(solution: Mapping[str, Any]) -> Dict[str, Any]:
         "missing_code_context": list(solution.get("missing_code_context", [])),
         "source_refs": list(solution.get("source_refs", [])),
         "code_changes": list(solution.get("code_changes", [])),
+        "reference_materials": list(solution.get("reference_materials", [])),
     }
 
 

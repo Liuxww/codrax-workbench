@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "description": "Public metadata feeds only. The scheduled task fetches titles and abstracts, never PDFs.",
+  "feeds": [
+    {"id": "arxiv-systems", "kind": "arxiv_atom", "url": "https://export.arxiv.org/api/query?search_query=cat:cs.OS+OR+cat:cs.PL+OR+cat:cs.DC&sortBy=submittedDate&sortOrder=descending&max_results=80"}
+  ]
+}

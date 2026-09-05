@@ -12,12 +12,12 @@ from perfsage.solution_mining import SolutionMiningWorkflow
 from perfsage.solution_mining import SolutionMiningError
 
 
-def frame(frame_id, app, impact=10.0, source="codrax_validated"):
+def frame(function_name, app, impact=10.0, source="codrax_validated"):
     return {
         "trace_path_id": "trace-" + app,
-        "function_name": frame_id,
+        "function_name": function_name,
         "matched_trace_path_id": "base-" + app,
-        "matched_function_name": "base-" + frame_id,
+        "matched_function_name": "base-" + function_name,
         "app_name": app,
         "test_scene_name": "滑动",
         "atom_scene_operation": "列表滑动",
@@ -69,6 +69,32 @@ class SolutionMiningTest(unittest.TestCase):
         ).run([frame("1", "app-a")], jank_threshold_ms=16.67)
         self.assertEqual("disabled", result["metadata"]["model_skipped"])
         self.assertEqual("deterministic_pattern", result["solutions"][0]["generation_source"])
+        events = result["metadata"]["pipeline_diagnostics"]
+        self.assertIn(
+            ("llm_call", "skipped", "MODEL_REFINEMENT_DISABLED"),
+            {(item["stage"], item["status"], item.get("reason_code")) for item in events},
+        )
+        self.assertEqual("completed", result["metadata"]["pipeline_status"])
+
+    def test_pipeline_diagnostics_distinguish_model_acceptance(self):
+        result = SolutionMiningWorkflow(MockModelClient(), Settings()).run(
+            [frame("1", "app-a")], jank_threshold_ms=16.67
+        )
+        events = result["metadata"]["pipeline_diagnostics"]
+        states = {(item["stage"], item["status"]) for item in events}
+        self.assertIn(("input_contract", "passed"), states)
+        self.assertIn(("llm_call", "completed"), states)
+        self.assertIn(("llm_validation", "passed"), states)
+        self.assertIn(("portfolio_build", "completed"), states)
+
+    def test_pipeline_diagnostics_explain_no_formal_candidate(self):
+        result = SolutionMiningWorkflow(MockModelClient(), Settings()).run(
+            [frame("1", "app-a", source="oss_fallback")],
+            jank_threshold_ms=16.67,
+        )
+        final = result["metadata"]["pipeline_diagnostics"][-1]
+        self.assertEqual("workflow_complete", final["stage"])
+        self.assertEqual("NO_FORMAL_CANDIDATE", final["reason_code"])
 
     def test_unknown_internal_category_uses_conservative_fallback(self):
         value = frame("1", "app-a")
@@ -127,7 +153,8 @@ class SolutionMiningTest(unittest.TestCase):
             "system_settings_persistent_state",
             context["io_top_file"]["semantic_resolution"]["semantic_type"],
         )
-        self.assertNotIn("io_files", context)
+        self.assertEqual(2, len(context["io_files"]))
+        self.assertEqual("/data/x.log", context["io_files"][1]["path"])
 
     def test_external_endpoint_rejects_unmarked_data_before_model_call(self):
         class ExternalStubModel(ModelClient):
@@ -328,6 +355,32 @@ class SolutionMiningTest(unittest.TestCase):
         self.assertEqual("harmony", workflow.patterns[0]["platform"])
         with self.assertRaises(SolutionMiningError):
             workflow.run([frame("1", "app-a")], jank_threshold_ms=16.67, code_roots=[Path(".")])
+
+    def test_rejects_restatement_and_priority_fallback_selects_real_intervention(self):
+        class RestatementModel(MockModelClient):
+            def generate_json(self, messages):
+                result = super().generate_json(messages)
+                result["solutions"][0]["mechanism"] = "缩减该线程在关键路径中的归因耗时"
+                result["solutions"][0]["actions"] = [
+                    {"step": 1, "change": "减少worker线程的耗时", "implementation_hint": "继续优化"}
+                ]
+                return result
+
+        value = frame("1", "app-a")
+        value["perfsage_category_1"] = "priority_inversion"
+        value["codrax_cause_1"] = "worker线程优先级翻转"
+        value["blocking_threads_json_1"] = json.dumps([
+            {"thread_name": "worker", "cost": 9.0, "running_time": 1.0, "runnable_time": 7.0,
+             "sleep_time": 0.5, "io_time": 0.0, "d_time": 0.0, "priority": 120, "mean_supply": 0.45}
+        ])
+        result = SolutionMiningWorkflow(
+            RestatementModel(), Settings(max_model_retries=0)
+        ).run([value], jank_threshold_ms=16.67)
+        self.assertEqual("deterministic_pattern", result["solutions"][0]["generation_source"])
+        self.assertTrue(any("只是复述优化目标" in error for error in result["metadata"]["validation_history"][0]))
+        rendered = json.dumps(result["solutions"][0], ensure_ascii=False)
+        self.assertNotIn("缩减其在关键路径中的归因耗时", rendered)
+        self.assertIn("有界优先级继承", rendered)
 
     def test_portfolio_carries_official_knowledge_source(self):
         portfolio = SolutionMiningWorkflow(

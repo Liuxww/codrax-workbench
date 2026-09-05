@@ -1,5 +1,5 @@
 {
-  "schema_version": "2.0",
+  "schema_version": "2.1",
   "analysis_id": "analysis-example-001",
   "analysis_mode": "version_comparison",
   "frame_key": {
@@ -21,6 +21,11 @@
       "impact_ms": 9.6,
       "source": "codrax_validated",
       "context": {
+        "availability": {
+          "frame_func_info": "available",
+          "main_thread_blocked_function": "available",
+          "io_file": "available"
+        },
         "frame_func_info": [
           {
             "function_name": "android.example.FrameCoordinator.prepareFrame",
@@ -55,6 +60,12 @@
       "impact_ms": 5.2,
       "source": "codrax_validated",
       "context": {
+        "availability": {
+          "frame_func_info": "available",
+          "main_thread_blocked_function": "available",
+          "blocking_threads": "available",
+          "wakeup_blocking_threads": "available"
+        },
         "frame_func_info": [
           {
             "function_name": "android.example.WorkCoordinator.waitForResult",
@@ -99,6 +110,11 @@
       "impact_ms": 3.4,
       "source": "rule_confirmed",
       "context": {
+        "availability": {
+          "phase_name": "available",
+          "frame_func_info": "available",
+          "high_load_threads": "available"
+        },
         "phase_name": "layout",
         "frame_func_info": [
           {
@@ -110,7 +126,7 @@
         "high_load_threads": [
           {
             "thread_name": "RenderWorker",
-            "cpu_load": 0.86,
+            "cpu_load": 8.63,
             "running_time": 4.8
           }
         ]

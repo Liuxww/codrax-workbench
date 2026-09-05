@@ -1,0 +1,107 @@
+import json
+import unittest
+from copy import deepcopy
+from pathlib import Path
+
+from perfsage.contract_validation import ContractValidationError, validate_perfsage_context
+from perfsage.frame_data import FrameDataAdapter, FrameDataError
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ContractV21Test(unittest.TestCase):
+    def setUp(self):
+        self.context = json.loads(
+            (ROOT / "examples" / "perfsage_context_internal.json").read_text(encoding="utf-8")
+        )
+
+    def test_reference_example_passes(self):
+        validate_perfsage_context(self.context)
+        analysis = FrameDataAdapter().build([{"perfsage_context": self.context}])
+        self.assertEqual(1, analysis.frame_count)
+
+    def test_rank_must_be_contiguous_and_ordered(self):
+        self.context["root_causes"][1]["rank"] = 3
+        with self.assertRaisesRegex(ContractValidationError, "rank must be contiguous"):
+            validate_perfsage_context(self.context)
+
+    def test_available_fact_requires_non_empty_data(self):
+        del self.context["root_causes"][0]["context"]["io_file"]
+        with self.assertRaisesRegex(ContractValidationError, "availability=available"):
+            validate_perfsage_context(self.context)
+
+    def test_io_blocking_requires_at_least_one_io_file(self):
+        cause_context = self.context["root_causes"][0]["context"]
+        cause_context["availability"]["io_file"] = "empty"
+        cause_context["io_file"] = []
+        with self.assertRaisesRegex(ContractValidationError, "io_blocking requires"):
+            validate_perfsage_context(self.context)
+
+    def test_non_io_category_may_have_explicit_empty_io_file(self):
+        cause = self.context["root_causes"][0]
+        cause["perfsage_category"] = "phase_high_load"
+        cause["context"]["availability"]["io_file"] = "empty"
+        cause["context"]["io_file"] = []
+        validate_perfsage_context(self.context)
+        cpu_cause = self.context["root_causes"][2]
+        cpu_cause["perfsage_category"] = "cpu_scheduling_delay"
+        cpu_cause["context"]["availability"]["high_load_threads"] = "empty"
+        cpu_cause["context"]["high_load_threads"] = []
+        with self.assertRaisesRegex(
+            ContractValidationError, "cpu_scheduling_delay requires"
+        ):
+            validate_perfsage_context(self.context)
+
+    def test_d_dominant_blocking_thread_requires_kernel_caller(self):
+        cause_context = self.context["root_causes"][0]["context"]
+        cause_context["availability"]["blocking_threads"] = "available"
+        cause_context["blocking_threads"] = [{
+            "thread_name": "worker", "cost": 7, "d_time": 6,
+            "running_time": 1, "runnable_time": 0, "sleep_time": 0, "io_time": 0,
+        }]
+        with self.assertRaisesRegex(ContractValidationError, "lock-holder kernel function"):
+            validate_perfsage_context(self.context)
+        cause_context["blocking_threads"][0]["caller"] = "mm_lock"
+        validate_perfsage_context(self.context)
+
+    def test_not_extracted_fact_cannot_carry_data(self):
+        self.context["root_causes"][0]["context"]["availability"]["io_file"] = "not_extracted"
+        with self.assertRaisesRegex(ContractValidationError, "availability=not_extracted"):
+            validate_perfsage_context(self.context)
+
+    def test_comparison_delta_is_checked(self):
+        self.context["comparison"]["delta_cost_ms"] = 999
+        with self.assertRaisesRegex(ContractValidationError, "delta_cost_ms"):
+            validate_perfsage_context(self.context)
+
+    def test_probable_microsecond_value_is_rejected(self):
+        self.context["root_causes"][2]["context"]["high_load_threads"][0]["cpu_load"] = 8630
+        with self.assertRaisesRegex(ContractValidationError, "check us→ms conversion"):
+            validate_perfsage_context(self.context)
+
+    def test_unknown_context_field_must_use_extensions(self):
+        self.context["root_causes"][0]["context"]["trace_point"] = "measure"
+        with self.assertRaisesRegex(ContractValidationError, "trace_point"):
+            validate_perfsage_context(self.context)
+
+    def test_batch_rejects_duplicate_frame_key(self):
+        with self.assertRaisesRegex(FrameDataError, "frame_key must be unique"):
+            FrameDataAdapter().build([
+                {"perfsage_context": deepcopy(self.context)},
+                {"perfsage_context": deepcopy(self.context)},
+            ])
+
+    def test_batch_rejects_one_root_id_mapping_to_multiple_categories(self):
+        second = deepcopy(self.context)
+        second["frame_key"]["function_name"] = "another-frame"
+        second["root_causes"][0]["perfsage_category"] = "lock_contention"
+        with self.assertRaisesRegex(FrameDataError, "maps to multiple perfsage_category"):
+            FrameDataAdapter().build([
+                {"perfsage_context": self.context},
+                {"perfsage_context": second},
+            ])
+
+
+if __name__ == "__main__":
+    unittest.main()

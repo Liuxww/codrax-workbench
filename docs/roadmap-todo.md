@@ -1,6 +1,6 @@
 # PerfSage 待办清单
 
-更新日期：2026-09-04
+更新日期：2026-09-05
 
 实际执行、依赖关系、阶段门禁和内部小任务入口见[`execution-plan.md`](execution-plan.md)。不要把本文件整体交给内部Agent。
 
@@ -115,16 +115,33 @@ knowledge/builtin/common_performance
 
 负责人：PerfSage外部实现
 
-- [ ] 从Android 16 AOSP和Android官方文档整理绘制主链路。
-- [ ] 覆盖VSync、Choreographer、input、animation、traversal、measure、layout、draw。
-- [ ] 覆盖DisplayList、ThreadedRenderer、RenderThread、HWUI和Shader准备。
-- [ ] 覆盖Android侧dequeueBuffer、queueBuffer、BufferQueue背压和提交边界。
-- [ ] 为每个阶段定义合法改法、禁止改法、风险、所需事实和代码检索目标。
-- [ ] 固化IO、锁竞争、同步Binder、等待、优先级反转和CPU供给不足方案。
-- [ ] 固化GC、JIT、类加载、Shader编译、GPU长任务和阶段高负载方案。
-- [ ] 固化内存分配、直接回收、缺页、系统回收CPU竞争、缓存工作集和GPU/buffer内存风险。
-- [ ] 缓存类建议必须包含容量边界、生命周期、失效、一致性和内存压力处理。
-- [ ] 所有版本相关知识绑定`android_version=16`，不得静默混用旧版本实现。
+- [x] 从Android 16 AOSP和Android官方文档整理绘制主链路。
+- [x] 覆盖VSync、Choreographer、input、animation、traversal、measure、layout、draw。
+- [x] 覆盖DisplayList、ThreadedRenderer、RenderThread、HWUI和Shader准备。
+- [x] 覆盖Android侧dequeueBuffer、queueBuffer、BufferQueue背压和提交边界。
+- [x] 为每个阶段定义合法改法、禁止改法、风险、所需事实和代码检索目标。
+- [x] 固化IO、锁竞争、同步Binder、等待、优先级反转和CPU供给不足方案。
+- [x] 固化GC、JIT、类加载、Shader编译、GPU长任务和阶段高负载方案。
+- [x] 固化内存分配、直接回收、缺页、系统回收CPU竞争、缓存工作集和GPU/buffer内存风险。
+- [x] 缓存类建议必须包含容量边界、生命周期、失效、一致性和内存压力处理。
+- [x] 所有版本相关知识绑定`android_version=16`，不得静默混用旧版本实现。
+
+逐项固化进度：
+
+- [x] `priority_inversion`专家决策树1.1：建模为`sleep_blocking`的Runnable特例；根治等待优先、调度缓解其次，并包含Binder继承、锁所有者、跷跷板风险和禁止项。
+- [x] `synchronous_binder`专家决策树1.0：建模为`sleep_blocking`的Binder线程集合特例，完整保留逐线程事实，按集合状态分流且禁止重复计量。
+- [x] 锁相关类别路由1.0：规则锁阻塞保留`sleep_blocking`，Codrax校验锁结论使用`lock_contention`；D状态只选择方案分支，不负责重新分类。
+- [x] `io_blocking`专家决策树1.0：IO状态最长且强制提供全部文件及次数，按Top1语义选择改法，缺文件直接契约失败。
+- [x] D状态`caller`语义1.0：强制传递持锁线程内核函数，并以可扩展目录识别内存映射/缺页、页缓存、回收、文件系统与Binder驱动方向。
+- [x] `cpu_scheduling_delay`专家决策树1.0：Runnable与Running供给严格分离，按当前帧Top5整机负载分流到内存回收、Shader/运行时编译、Binder和通用并发治理。
+- [x] `sleep_blocking`专家决策树1.1：区分消息队列正常空闲、固定sleep、Future/Condition、同步Binder、锁/D/IO以及下游Runnable/Running/Sleep；支持无害化拒绝错误优化。
+- [x] `shader_compilation`专家决策树1.0：区分构建期SPIR-V、有限场景预热、已识别变体和上下文不足；强制容量、兼容键、失效、取消及运行时回退。
+- [x] `gc_long_pause`专家决策树1.0：按显式GC、挂起延迟、分配失败、Young、Full/压缩、收集器转换和HeapTaskDaemon并发CPU分流；禁止万能对象池、扩堆、手动GC和压制回收线程。
+- [x] `jit_compilation`专家决策树1.0：区分Profile交付失败、应用启动/交互CUJ、JIT code cache压力和system_server/boot classpath；分离Baseline Profile、Startup Profile与系统dexpreopt职责。
+- [x] `compute_supply_shortage`专家决策树1.0：只解释Running供给，目标/基线决定恢复或拒绝调参；应用周期工作使用ADPF Hint，平台任务使用可恢复task profile。
+- [x] `phase_high_load`专家决策树1.0：以叶子phase_name覆盖完整UI、RenderThread、BufferQueue、GPU Fence和系统合成阶段，不强求更深函数。
+- [x] `gpu_long_task`专家决策树1.0：按Fence、BufferQueue、系统合成、资源上传、填充率和Shader执行分流，未知责任时安全降级。
+- [x] 12个统一类别全部具有Android 16专用知识卡、专家分支或受控父类机制，并拥有正例、反例和边界测试。
 
 验收条件：现有统一问题类别均至少有一张Android 16解决方案知识卡，并拥有正例、反例和边界测试。
 

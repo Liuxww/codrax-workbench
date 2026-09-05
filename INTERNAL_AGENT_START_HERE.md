@@ -1,5 +1,7 @@
 # Codax Engineering 接入 PerfSage：内部Agent唯一执行提示词
 
+> 已完成旧版接入、只需同步 PerfSage 相对 `615dd65` 的新能力时，不要重跑本文件的 I0–I7；改从 `INTERNAL_AGENT_DELTA_START_HERE.md` 开始执行 D0–D8。
+
 你是负责修改内网`codax_engineering`工程的实现Agent。PerfSage与该工程平级放置。本文件是唯一启动入口；必须严格按下面的顺序逐项实现和验证，不得自行合并任务、跳过阶段或降低验收条件。
 
 ## 一、先确认工程边界
@@ -18,6 +20,8 @@
 ../PerfSage/docs/internal-tasks/README.md
 ../PerfSage/docs/internal-stage-acceptance.md
 ../PerfSage/contracts/perfsage-context.schema.json
+../PerfSage/docs/data-contract-v2.1.md
+../PerfSage/docs/debug-logging.md
 ../PerfSage/examples/perfsage_context_internal.json
 ../PerfSage/run.py
 ```
@@ -39,7 +43,7 @@
 
 ```text
 I0-1
-→ I1-1 → I1-2 → I1-3
+→ I1-1 → I1-2 → I1-3 → I1-4
 → I2-1 → I2-2 → I2-3
 → I3-1 → I3-2 → I3-3 → I3-4
 → I4-1 → I4-2
@@ -89,7 +93,7 @@ artifacts/perfsage-acceptance/progress.json
 | 阶段 | 最后任务 | 产物 |
 |---|---|---|
 | 0 | I0-1 | `stage0.json` |
-| 1 | I1-3 | `stage1.json` |
+| 1 | I1-4 | `stage1.json` |
 | 2 | I2-3 | `stage2.json` |
 | 3 | I3-4 | `stage3.json` |
 | 4 | I4-2 | `stage4.json` |
@@ -126,7 +130,7 @@ python run.py verify-internal-stage `
 
 只有以下条件全部满足，才允许报告“内部适配完成”：
 
-1. 21个任务全部完成；
+1. 22个任务全部完成；
 2. `stage0.json`至`stage7.json`全部由真实测试生成；
 3. 八个PerfSage阶段验收全部PASS；
 4. 内部全量回归测试通过；

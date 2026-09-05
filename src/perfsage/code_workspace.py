@@ -357,7 +357,11 @@ def _context_anchors(context: Dict[str, Any]) -> List[str]:
     for item in context.get("top_cpu_competitors", []) or []:
         if not isinstance(item, dict):
             continue
-        for field in ("function_name", "executing_function"):
+        # high_load_threads currently guarantees a thread name but not an
+        # executing function. Thread names are still useful source anchors for
+        # Thread/Executor creation sites; bounded search keeps generic names
+        # from flooding the model context.
+        for field in ("thread_name", "function_name", "executing_function"):
             if item.get(field):
                 _append_unique(values, str(item[field]))
     for item in context.get("call_stack_functions", []) or []:
@@ -406,6 +410,19 @@ _PERFORMANCE_APIS = (
     ("lock_scope", re.compile(r"\b(?:synchronized|lock|tryLock)\b")),
     ("binder_sync", re.compile(r"\b(?:transact|call)\s*\(")),
     ("sync_persistence", re.compile(r"\b(?:commit|flush)\s*\(")),
+    ("explicit_gc", re.compile(r"\b(?:System\s*\.\s*gc|Runtime\s*\.\s*getRuntime\s*\(\s*\)\s*\.\s*gc|requestConcurrentGC)\s*\(")),
+    ("large_buffer_allocation", re.compile(r"\b(?:Bitmap\s*\.\s*createBitmap|ByteBuffer\s*\.\s*allocate(?:Direct)?|Array\s*\.\s*newInstance)\s*\(")),
+    # Keep allocation detection conservative: a generic C++ `new` or every
+    # constructor call would swamp framework searches with false positives.
+    ("managed_allocation", re.compile(r"\bnew\s+(?:[A-Z][A-Za-z0-9_$]*|(?:byte|char|short|int|long|float|double|boolean))\s*(?:\[|\()")),
+    ("baseline_profile", re.compile(r"\b(?:BaselineProfileRule|ProfileInstaller|baseline-prof\.txt|baseline\.prof)\b")),
+    ("startup_profile", re.compile(r"\b(?:includeInStartupProfile|startup-prof\.txt|dexLayoutOptimization)\b")),
+    ("dexpreopt_config", re.compile(r"\b(?:dex_preopt|PRODUCT_DEXPREOPT_SPEED_APPS|PRODUCT_SYSTEM_SERVER_COMPILER_FILTER|speed-profile)\b")),
+    ("performance_hint_session", re.compile(r"\b(?:PerformanceHintManager|createHintSession|reportActualWorkDuration|updateTargetWorkDuration)\b")),
+    ("view_measure_layout", re.compile(r"\b(?:onMeasure|onLayout|requestLayout|measureWithLargestChild)\b")),
+    ("view_draw_record", re.compile(r"\b(?:onDraw|dispatchDraw|invalidate|saveLayer|drawBitmap)\b")),
+    ("bufferqueue_boundary", re.compile(r"\b(?:dequeueBuffer|queueBuffer|eglSwapBuffers|ANativeWindow_dequeueBuffer|ANativeWindow_queueBuffer)\b")),
+    ("gpu_resource_upload", re.compile(r"\b(?:glTexImage\w*|glBufferData|vkCmdCopyBuffer|vkCmdCopyBufferToImage|AHardwareBuffer_allocate)\b")),
 )
 
 

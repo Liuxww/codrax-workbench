@@ -235,6 +235,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
     const solved=s.fully_solved_frames||{};
     const actions=(s.actions||[]).slice(0,3).map(a=>`<li>${esc(a.change||"")}</li>`).join("");
     const causes=(s.root_causes||[]).map(x=>`<span class="solution-badge">${esc(x)}</span>`).join("");
+    const references=referenceMarkup(s.reference_materials);
     return `<article class="solution-card">
       <div class="solution-card-head"><div><h3>#${index+1} ${esc(s.title||"优化建议")}</h3><div>${esc(s.mechanism||"")}</div></div></div>
       <div class="solution-badges">${causes}</div>
@@ -244,7 +245,20 @@ function versionPanel(kind,data,title,showAnalysisFields){
         <div class="solution-metric">预计完全解决<strong>${esc(solved.low??0)}～${esc(solved.high??0)} 帧</strong></div>
       </div>
       <ol class="solution-actions">${actions}</ol>
+      ${references}
     </article>`;
+  }
+
+  function referenceMarkup(materials){
+    const items=(materials||[]).slice(0,8);
+    if(!items.length)return "";
+    const rows=items.map(item=>{
+      const href=String(item.url||"");
+      const source=href.startsWith("https://")?`<a href="${esc(href)}" target="_blank" rel="noreferrer">${esc(item.title||"参考资料")}</a>`:esc(item.title||"参考资料");
+      const detail=[item.kind==="aosp_source"?"Android 16 源码":item.note, ...(item.symbols||[]), ...(item.lines||[]).map(line=>"L"+line)].filter(Boolean).join(" · ");
+      return `<li>${source}${detail?`<span>${esc(detail)}</span>`:""}</li>`;
+    }).join("");
+    return `<details class="solution-references"><summary>参考依据（文档 / Android 16 源码）</summary><ul>${rows}</ul></details>`;
   }
 
   function frameSolutionList(item){
@@ -258,6 +272,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
       <div class="frame-solution-group-title">优化建议</div>
       <div class="frame-solution-list">${rows.map(s=>{
         const gain=s.optimizable_ms||{};
+        const references=referenceMarkup(s.reference_materials);
         return `<article class="frame-suggestion-card">
           <div class="frame-suggestion-copy">
             <h3>${esc(s.title||"优化建议")}</h3>
@@ -267,9 +282,20 @@ function versionPanel(kind,data,title,showAnalysisFields){
             <span>预计优化时长</span>
             <strong>${esc(gain.low??"-")}～${esc(gain.high??"-")} ms</strong>
           </div>
+          ${references}
         </article>`;
       }).join("")}</div>
     </section>`;
+  }
+
+  function functionNameFromFrameKey(frameKey){
+    const value=String(frameKey||"");
+    const separator=value.indexOf("::");
+    return separator>=0?value.slice(separator+2):value;
+  }
+
+  function frameDisplayName(item,index){
+    return item?.target?.function_name||functionNameFromFrameKey(item?.frame_key)||"#"+((index??0)+1);
   }
 
 
@@ -314,7 +340,7 @@ function frameCard(i,idx){
       <div class="frame-header">
         <div>
           <div class="frame-title">
-            <h2>Frame ${esc(i.target?.frame_id||"#"+((idx??0)+1))}</h2>
+            <h2>Frame ${esc(frameDisplayName(i,idx))}</h2>
             ${badge}
           </div>
           <div class="context-line">
@@ -376,7 +402,7 @@ function frameCard(i,idx){
   cascadeFrame(); renderFrames();
 
   function getIssueCopyText(i){
-    const frames=(i.representative_frame_ids||[]).join("、");
+    const frames=(i.representative_frame_keys||[]).map(functionNameFromFrameKey).join("、");
     return [
       `【${i.root_cause||"性能问题"}】`,
       `应用：${i.app_name||"-"}`,
@@ -402,7 +428,7 @@ function frameCard(i,idx){
       const txt=[
         i.app_name,i.test_scene_name,i.atom_scene_operation,
         i.root_cause,i.owner_domain,i.evidence_summary,
-        ...(i.representative_frame_ids||[])
+        ...(i.representative_frame_keys||[])
       ].join(" ").toLowerCase();
       return txt.includes(search);
     });
@@ -421,7 +447,7 @@ function frameCard(i,idx){
           <div class="issue-stats">
             <span><strong>${esc(i.affected_frames??0)}</strong> 影响帧</span>
             <span><strong>${esc(i.total_frame_ratio??0)}%</strong> 占目标版本总帧</span>
-            <span><strong>${esc((i.representative_frame_ids||[]).length)}</strong> 典型帧</span>
+            <span><strong>${esc((i.representative_frame_keys||[]).length)}</strong> 典型帧</span>
           </div>
 
           <div class="issue-evidence">
@@ -430,7 +456,7 @@ function frameCard(i,idx){
           </div>
 
           <div class="issue-frames">
-            ${(i.representative_frame_ids||[]).map(f=>`<button class="frame-chip" type="button" data-frame-id="${esc(f)}">${esc(f)}</button>`).join("")}
+            ${(i.representative_frame_keys||[]).map(f=>`<button class="frame-chip" type="button" data-frame-key="${esc(f)}">${esc(functionNameFromFrameKey(f))}</button>`).join("")}
           </div>
         </div>
 
@@ -458,12 +484,12 @@ function frameCard(i,idx){
 
     list.querySelectorAll(".frame-chip").forEach(btn=>{
       btn.addEventListener("click", ()=>{
-        const frameId=btn.dataset.frameId;
+        const frameKey=btn.dataset.frameKey;
         const tab=document.querySelector('[data-tab="frame"]');
         if(tab)tab.click();
         const searchBox=document.getElementById("frSearch");
         if(searchBox){
-          searchBox.value=frameId;
+          searchBox.value=frameKey;
           searchBox.dispatchEvent(new Event("input",{bubbles:true}));
         }
       });
@@ -617,8 +643,9 @@ function frameCard(i,idx){
     ];
 
     return [
-      item?.target?.frame_id,
-      item?.baseline?.frame_id,
+      item?.frame_key,
+      item?.target?.function_name,
+      item?.baseline?.function_name,
       item?.app_name,
       item?.test_scene_name,
       item?.atom_scene_operation,

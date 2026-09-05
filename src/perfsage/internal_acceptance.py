@@ -74,6 +74,7 @@ def _verify_stage1(payload: Mapping[str, Any]) -> List[str]:
     for case_id, case in cases.items():
         context = case.get("perfsage_context")
         _assert(isinstance(context, Mapping), "%s missing perfsage_context" % case_id)
+        _assert(context.get("schema_version") == "2.1", "%s must use schema_version 2.1" % case_id)
         validate_perfsage_context(dict(context))
     _assert(len(cases["formal_top3"]["perfsage_context"]["root_causes"]) == 3, "formal_top3 must contain three causes")
     _assert(not cases["empty"]["perfsage_context"]["root_causes"], "empty must contain no formal causes")
