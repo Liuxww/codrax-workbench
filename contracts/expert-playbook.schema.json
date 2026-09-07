@@ -32,7 +32,37 @@
                 "actions": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
                 "required_action_terms": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
                 "code_strategy": {"type": "string", "minLength": 1},
-                "risks": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+                "risks": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+                "references": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 3,
+                  "items": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "required": ["kind", "topic", "title"],
+                        "properties": {
+                          "kind": {"const": "documentation"},
+                          "topic": {"type": "string", "minLength": 1},
+                          "title": {"type": "string", "minLength": 1}
+                        },
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "required": ["kind", "source", "id", "path"],
+                        "properties": {
+                          "kind": {"const": "aosp_source"},
+                          "source": {"enum": ["mechanism", "pack"]},
+                          "id": {"type": "string", "minLength": 1},
+                          "path": {"type": "string", "minLength": 1}
+                        },
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                }
               },
               "additionalProperties": false
             }

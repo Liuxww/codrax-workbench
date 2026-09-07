@@ -20,6 +20,38 @@ def context(**blocker):
 
 
 class ExpertPlaybookTest(unittest.TestCase):
+    def test_playbook_separates_guardrails_from_actions(self):
+        decision = evaluate_expert_playbook(
+            "shader_compilation", {"scenarios": ["unknown"], "gpu_models": ["GPU-X"]}
+        )
+        action_text = " ".join(decision["actions"])
+        self.assertNotIn("不得指定虚构Shader文件", action_text)
+        self.assertTrue(decision["generation_guardrails"])
+
+    def test_condition_only_thread_pool_boundary_does_not_become_an_action(self):
+        decision = evaluate_expert_playbook(
+            "synchronous_binder",
+            {"top_blocking_thread": {"runnable_time": 8.0}},
+        )
+        action_text = " ".join(decision["actions"])
+        self.assertNotIn("只有源码和队列事实共同证明", action_text)
+        self.assertTrue(any("只有源码和队列事实共同证明" in item for item in decision["generation_guardrails"]))
+
+    def test_decision_exposes_evidence_scored_branch_selection(self):
+        decision = evaluate_expert_playbook(
+            "priority_inversion",
+            context(runnable_time=8, waiting_lock="mm_lock"),
+            ["主线程等待worker锁（影响时差8ms）"],
+            sources=["codrax_validated"],
+        )
+        self.assertEqual("pi-lock-owner", decision["branch_id"])
+        self.assertGreater(decision["recommendation_match_score"], 0)
+        self.assertTrue(decision["recommendation_match_breakdown"])
+        self.assertTrue(any(
+            item["signal"] == "fact:waiting_lock"
+            for item in decision["recommendation_match_breakdown"]
+        ))
+
     def test_bundled_package_matches_schema(self):
         root = Path(__file__).resolve().parents[1]
         schema = json.loads((root / "contracts" / "expert-playbook.schema.json").read_text(encoding="utf-8"))
@@ -194,6 +226,27 @@ class ExpertPlaybookTest(unittest.TestCase):
                 {"move_off_critical_path", "cache", "batch", "remove_redundant_work", "async_boundary", "scheduling", "lock_scope", "lifecycle", "other"},
             )
 
+    def test_branch_references_descend_to_single_source_file(self):
+        decision = evaluate_expert_playbook(
+            "shader_compilation",
+            {"scenarios": ["camera"], "resource_names": ["finite_filter_pipeline_set"]},
+        )
+        self.assertEqual("shader-finite-scene-prewarm", decision["branch_id"])
+        evidence = decision["aosp_source_evidence"]
+        self.assertEqual(1, len(evidence))
+        self.assertEqual("hwui_render_submission", evidence[0]["id"])
+        self.assertEqual(1, len(evidence[0]["source_files"]))
+        self.assertEqual(
+            "core/java/android/view/ThreadedRenderer.java",
+            evidence[0]["source_files"][0]["path"],
+        )
+        docs = decision["official_sources"]
+        self.assertEqual(1, len(docs))
+        self.assertEqual(
+            "Android Developers: Vulkan shader compilers on Android",
+            docs[0]["title"],
+        )
+
     def test_priority_inversion_selects_each_state_specific_branch(self):
         cases = [
             ({}, (), "pi-no-blocker-facts"),
@@ -309,8 +362,7 @@ class ExpertPlaybookTest(unittest.TestCase):
         )
         error = _expert_decision_error(
             {
-                "mechanism": "Runnable是mean_supply不足导致",
-                "actions": [{"change": "提高供给"}],
+                "actions": [{"change": "依据mean_supply提高供给"}],
                 "code_changes": [],
             },
             candidate,
@@ -437,7 +489,7 @@ class ExpertPlaybookTest(unittest.TestCase):
         solution = result["solutions"][0]
         self.assertEqual("ROOT-BINDER", solution["primary_root_cause_id"])
         self.assertEqual(["sleep_blocking", "synchronous_binder"], solution["category_lineage"])
-        self.assertEqual("binder-running-set", solution["expert_decision"]["branch_id"])
+        self.assertNotIn("expert_decision", solution)
 
     def test_rule_lock_templates_remain_sleep_blocking(self):
         common = context(d_time=7, sleep_time=1, waiting_lock="page_lock")
@@ -504,7 +556,7 @@ class ExpertPlaybookTest(unittest.TestCase):
             MockModelClient(), Settings(enable_model_refinement=False)
         ).run([{"perfsage_context": payload}], jank_threshold_ms=16.67)
         idle_solution = portfolio["solutions"][0]
-        self.assertEqual("sleep-message-queue-idle", idle_solution["expert_decision"]["branch_id"])
+        self.assertNotIn("expert_decision", idle_solution)
         self.assertEqual({"low": 0.0, "high": 0.0}, {
             "low": idle_solution["recovery_ratio"]["low"],
             "high": idle_solution["recovery_ratio"]["high"],
@@ -571,6 +623,19 @@ class ExpertPlaybookTest(unittest.TestCase):
             sources=["rule_confirmed"],
         )
         self.assertEqual("io-thread-state-conflict", decision["branch_id"])
+
+    def test_evidence_limited_shader_branch_is_a_concrete_verification_plan(self):
+        decision = evaluate_expert_playbook(
+            "shader_compilation",
+            {"scenario": "冷启动", "gpu_model": "Mali-G715"},
+            evidence=["RenderThread Shader 编译 9ms"],
+            sources=["codrax_validated"],
+        )
+        self.assertEqual("shader-context-limited", decision["branch_id"])
+        self.assertEqual("verify", decision["recommendation_mode"])
+        self.assertTrue(decision["actions"][0].startswith("需核查："))
+        self.assertIn("命中shaderc", decision["actions"][1])
+        self.assertFalse(any(action.startswith("只有") for action in decision["actions"]))
 
     def test_d_dominant_caller_selects_kernel_work_direction(self):
         decision = evaluate_expert_playbook(

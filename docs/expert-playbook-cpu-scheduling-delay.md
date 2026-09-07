@@ -25,6 +25,6 @@
 
 ## 调度缓解边界
 
-只有同步工作无法移除且优先级事实充分时，才允许使用现有task profile做单笔任务生命周期内的有界调度。完成、超时、取消或宿主销毁时必须恢复，并检查RenderThread、系统服务和下游依赖是否退化。PerfSage不凭统计数据给出固定priority、uclamp、绑核或并发数。
+只有同步工作无法移除且优先级事实充分时，才允许使用现有task profile做单笔任务生命周期内的有界调度。完成、超时、取消或宿主销毁时必须恢复，并检查RenderThread、系统服务和下游依赖是否劣化。PerfSage不凭统计数据给出固定priority、uclamp、绑核或并发数。
 
 实现来源为`src/perfsage/knowledge/expert_playbooks.json`中的`android16-cpu-scheduling-delay`，执行器会输出命中分支、决策事实、禁止项、源码检索策略和官方知识引用。

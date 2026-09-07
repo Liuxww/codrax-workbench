@@ -299,7 +299,7 @@ overview.issue_list[].representative_frame_keys[]  典型帧唯一键
 
 前端不得接收或兼容`target.frame_id`、`baseline.frame_id`和`representative_frame_ids`。渲染器会在生成HTML前以具体JSON路径拒绝这些旧字段，避免生成成功但页面静默缺失内容。
 
-总览页渲染 `overview.optimization_solutions`，它与 `solutions.overview` 内容相同。帧分析页按每条帧数据的唯一 `frame_key` 读取 `solutions.frame[frame_key]`；应用、测试用例和原子操作级建议继续保留在对应数据槽，等待相应页面启用。不得把局部建议提升到总览以绕过页面状态。
+根因分析页渲染 `overview.optimization_solutions`，该字段为兼容旧契约保留，内容是从跨应用候选中通过证据感知选择的根因级建议，并与 `solutions.overview` 相同。总览页不再渲染这些单项根因建议，只展示跨层级系统性关注与排查方向。`overview.root_cause_solution_candidates`保留全部候选及未入选原因，`overview.root_cause_solution_selection`记录候选数、入选数、门槛与上限。帧分析页按唯一 `frame_key` 读取 `solutions.frame[frame_key]`；不得为了根因页展示而删除未入选候选对应的帧级建议。
 
 方案卡主要字段：
 
@@ -311,6 +311,7 @@ overview.issue_list[].representative_frame_keys[]  典型帧唯一键
 - `fully_solved_frames.low/high`
 - `risk_level`、`risks`、`validation`、`missing_code_context`
 - `code_changes`：可选代码修改蓝图；源码命中时展示真实相对路径、行号、目标符号、修改说明、实现草图、前置条件和置信度。为空时不展示代码区块，不得用虚构占位内容补齐。
+- `code_ownership`：责任归属审计信息。AOSP参考资料可以作为建议脚注，但只有`owner=android_system`且`aosp_code_change_allowed=true`时才允许展示“AOSP参考修改点”；应用/产品侧或归属不明时不得展示系统源码修改区块。
 
 收益是区间估算，不应在前端改写为精确承诺。
 同一层级内的优化建议按 `affected_frames` 从高到低排序；相同时保持原始顺序。不展示人工合成的评分。
@@ -769,5 +770,9 @@ Python 仍只负责提供完整且已排序的 core_issues，分页由 report.js
 - 右侧：traceOpenButton(data)
 
 并移除 versionPanel 内容区中重复的“帧ID”行。
+
+## 根因结论的比较边界
+
+已匹配基线帧的结论用于解释两帧差异；未匹配帧的结论用于解释目标帧自身问题。二者不能混为两个版本独立的根因分布进行相减，不能据此输出根因劣化或优化数量。禁止将一个操作的全部丢帧数分配给该操作出现的每个根因。根因页展示具体问题、支撑证据和处理建议；版本丢帧总量比较仍按原始丢帧表口径进行。
 
 因此原先 header 右侧的 T-001 / B-017 位置现在真正被“打开 Trace”按钮替换。

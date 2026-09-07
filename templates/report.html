@@ -18,16 +18,20 @@
   </div>
   <nav class="tabs" aria-label="报告页面">
     <button class="tab active" type="button" data-page-target="overview">总览</button>
-    <button class="tab disabled" type="button" disabled title="暂未开发">根因分析</button>
-    <button class="tab disabled" type="button" disabled title="暂未开发">应用分析</button>
-    <button class="tab disabled" type="button" disabled title="暂未开发">测试用例分析</button>
-    <button class="tab disabled" type="button" disabled title="暂未开发">原子操作分析</button>
+    <button class="tab" type="button" data-page-target="root-cause">根因分析</button>
+    <button class="tab" type="button" data-page-target="application">应用分析</button>
+    <button class="tab" type="button" data-page-target="test-case">用例分析</button>
+    <button class="tab" type="button" data-page-target="operation">操作分析</button>
     <button class="tab" type="button" data-page-target="frame">帧分析</button>
   </nav>
 </header>
 
 <main class="page-container">
   {% include "pages/overview.html" %}
+  {% include "pages/root_cause.html" %}
+  {% include "pages/application.html" %}
+  {% include "pages/test_case.html" %}
+  {% include "pages/operation.html" %}
   {% include "pages/frame.html" %}
 </main>
 </div>

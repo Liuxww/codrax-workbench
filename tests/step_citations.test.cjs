@@ -1,0 +1,16 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const source=fs.readFileSync('static/report.js','utf8');
+const body=source.slice(source.indexOf('  function matchScoreMarkup('),source.indexOf('  function frameSolutionList('));
+const context={esc:String};vm.createContext(context);vm.runInContext(body,context);
+const refs=Array.from({length:6},(_,i)=>({title:'source'+i,url:'https://example.org/'+i}));
+const cite=context.stepCitations({reference_materials:refs});
+assert.equal(cite({change:'same category only'}),'');
+const first=cite({reference_urls:refs.slice(0,3).map(r=>r.url)});
+const second=cite({reference_urls:refs.slice(3).map(r=>r.url)});
+assert(first.includes('［1］')&&first.includes('［3］'));
+assert(second.includes('［4］')&&second.includes('［6］'));
+assert.equal(cite({reference_urls:['https://unknown.org']}),'');
+assert.equal(context.matchScoreMarkup({evidence_match:{score:99}}),'');
+assert(!source.includes('该行号对应 Android 16 AOSP；内部存在派生实现时需映射后再修改。'));
+assert.equal((context.stepCitations({reference_materials:refs})({reference_urls:refs.map(r=>r.url)}).match(/class="solution-citation"/g)||[]).length,3);
+console.log('step citations: explicit binding, no padding, max 3, continuous numbers');

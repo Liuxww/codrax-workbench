@@ -10,6 +10,9 @@ from __future__ import annotations
 import json
 import logging
 import time
+import threading
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -42,9 +45,44 @@ class PipelineDiagnostics:
         self.started = time.perf_counter()
         self.events: List[Dict[str, Any]] = []
         self._logger = logging.getLogger(LOGGER_NAME)
+        self.run_id = uuid.uuid4().hex[:12]
+        self._stage = "workflow_start"
+        self._stage_started = self.started
+        # Library integrations often leave the root logger at WARNING.
+        # Make progress visible even when no CLI logging setup was called.
+        if not self._logger.handlers:
+            configure_debug_logging()
+
+    @contextmanager
+    def monitor(self, interval_seconds: float = 30.0):
+        stop = threading.Event()
+
+        def heartbeat():
+            while not stop.wait(interval_seconds):
+                self._logger.info(json.dumps({
+                    "run_id": self.run_id, "stage": self._stage,
+                    "status": "running", "event": "heartbeat",
+                    "elapsed_ms": round((time.perf_counter() - self.started) * 1000, 1),
+                    "stage_elapsed_ms": round((time.perf_counter() - self._stage_started) * 1000, 1),
+                }, sort_keys=True))
+
+        worker = threading.Thread(target=heartbeat, daemon=True, name="perfsage-progress")
+        worker.start()
+        try:
+            yield self
+        except Exception:
+            self.event(self._stage, "failed", reason_code="WORKFLOW_EXCEPTION")
+            raise
+        finally:
+            stop.set()
+            worker.join()
 
     def event(self, stage: str, status: str, **metrics: Any) -> None:
+        if stage != self._stage or status == "started":
+            self._stage = stage
+            self._stage_started = time.perf_counter()
         event: Dict[str, Any] = {
+            "run_id": self.run_id,
             "stage": stage,
             "status": status,
             "elapsed_ms": round((time.perf_counter() - self.started) * 1000, 1),
@@ -54,7 +92,11 @@ class PipelineDiagnostics:
                 event[key] = value
         self.events.append(event)
         level = logging.ERROR if status == "failed" else logging.INFO
-        self._logger.log(level, json.dumps(event, ensure_ascii=False, sort_keys=True))
+        # Identifiers and evidence may be retained in local diagnostics but
+        # must not leak into shared service logs.
+        safe = {key: value for key, value in event.items()
+                if key not in {"frame_key", "root_cause_id", "category", "required_fields"}}
+        self._logger.log(level, json.dumps(safe, ensure_ascii=False, sort_keys=True))
 
     def attach(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         metadata = payload.setdefault("metadata", {})

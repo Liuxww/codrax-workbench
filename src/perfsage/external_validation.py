@@ -47,6 +47,7 @@ _FORBIDDEN_PREFIXES = (
 )
 
 _SYNTHETIC_ALLOWED_COLUMNS = {
+    "perfsage_context",
     "trace_path_id",
     "function_name",
     "matched_trace_path_id",
@@ -177,6 +178,10 @@ def assert_public_synthetic_frame_is_safe(row: Mapping[str, Any]) -> None:
         raise ExternalDataSafetyError(
             "synthetic evaluation row contains unapproved columns: " + ", ".join(unknown)
         )
+    structured_context = row.get("perfsage_context")
+    if isinstance(structured_context, Mapping):
+        _assert_public_synthetic_perfsage_context(structured_context)
+        return
     for key in ("trace_path_id", "matched_trace_path_id", "app_name"):
         value = str(row.get(key) or "")
         if value and not value.startswith("synthetic-"):
@@ -196,6 +201,34 @@ def assert_public_synthetic_frame_is_safe(row: Mapping[str, Any]) -> None:
         if marker in serialized:
             raise ExternalDataSafetyError(
                 "synthetic evaluation row contains forbidden marker: " + marker
+            )
+
+
+def _assert_public_synthetic_perfsage_context(context: Mapping[str, Any]) -> None:
+    """Validate the canonical envelope used only by bundled synthetic fixtures.
+
+    Production external validation uses the lossy flat sanitizer.  This branch
+    exists so the checked-in fictional fixture can exercise the actual model
+    orchestration without weakening the production-data boundary.
+    """
+    from .contract_validation import ContractValidationError, validate_perfsage_context
+
+    try:
+        validate_perfsage_context(dict(context))
+    except ContractValidationError as exc:
+        raise ExternalDataSafetyError("synthetic perfsage_context is invalid") from exc
+    analysis_id = str(context.get("analysis_id") or "")
+    frame_key = context.get("frame_key") or {}
+    trace_path_id = str(frame_key.get("trace_path_id") or "") if isinstance(frame_key, Mapping) else ""
+    if not analysis_id.startswith("synthetic-") or not trace_path_id.startswith("synthetic-"):
+        raise ExternalDataSafetyError(
+            "synthetic perfsage_context must use synthetic analysis and trace identities"
+        )
+    serialized = str(context).lower()
+    for marker in ("trace_url", "base_trace_url", "codrax_original_answer", "source_code", "code_context"):
+        if marker in serialized:
+            raise ExternalDataSafetyError(
+                "synthetic perfsage_context contains forbidden marker: " + marker
             )
 
 

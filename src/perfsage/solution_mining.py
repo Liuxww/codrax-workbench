@@ -4,6 +4,7 @@ import json
 import math
 import hashlib
 import re
+from copy import deepcopy
 from pathlib import Path
 from importlib import resources
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -25,6 +26,7 @@ from .solution_cache import SolutionCache
 from .diagnostics import PipelineDiagnostics, model_error_code
 from .expert_playbooks import evaluate_expert_playbook
 from .category_taxonomy import category_lineage
+from .research_radar import select_reviewed_inspirations
 
 
 BATCH_SYSTEM_PROMPT = """你是PerfSage，系统性能优化建议专家。输入已经由程序聚合，禁止重新统计或篡改数值。
@@ -51,17 +53,20 @@ BATCH_SYSTEM_PROMPT = """你是PerfSage，系统性能优化建议专家。输�
 17. 首版不建设验证或仿真能力，validation必须返回空数组；不得声称真机验证、实测收益或验证通过。
 18. 若现有字段不足以支持唯一改法，应给当前字段支持的主建议和条件式备选，或按策略降级；不得为了显得具体而编造线程数、队列容量、批次、优先级、时间窗口或GPU参数。
 19. wakeup_blocking_threads是阻塞当前主线程的线程统计集合，可以用于识别阻塞贡献和调度状态；它不包含谁唤醒谁的边，禁止把列表顺序解释为唤醒关系或传播链。
-20. 某根因存在code_context源码命中时，必须输出code_changes。每项只能引用该根因真实存在的source_id，并给出改动类型、目标符号、修改说明、实现草图、前置假设和置信度。不得输出可直接应用的完整补丁，不得编造源码片段之外的调用关系。
+20. 只有某根因存在code_context源码命中且该根因的modification_allowed=true时，才必须输出code_changes。AOSP机制参考不等于责任代码：应用复杂逻辑、高负载阶段映射名或仅有运行时机制符号时，不得把AOSP参考文件写成修改点。每项只能引用该根因真实存在的source_id，并给出改动类型、目标符号、修改说明、实现草图、前置假设和置信度。不得输出可直接应用的完整补丁，不得编造源码片段之外的调用关系。
 21. 代码分析顺序固定为：先确认trace_anchor入口，再检查one_hop_callee；优先处理performance_signals标出的同步IO、等待、锁、Binder或同步持久化操作。修改说明必须指出“当前代码行为→建议行为→关键路径为何缩短”，不能只写“异步化/增加缓存/优化代码”。
 22. 对缓存必须说明失效或一致性条件；对异步边界必须说明结果交付与生命周期；对锁必须说明临界区边界；对调度只能在代码已证明工作不可移出关键路径时作为备选。
-23. candidate_causes.expert_decision是程序根据确定性事实命中的专家分支。必须遵守该分支的mechanism、code_strategy、risks和global_prohibitions；不得把priority_inversion统一改写为“提高优先级”。
+23. candidate_causes.expert_decision是程序根据确定性事实命中的专家分支。必须遵守该分支的code_strategy、risks和global_prohibitions；不得把priority_inversion统一改写为“提高优先级”。
 24. cpu_scheduling_delay表示Runnable等待，只能使用Runnable时长、优先级和Top5 CPU竞争事实；禁止读取或提及mean_supply。mean_supply只用于Running类问题。
 25. sleep_blocking必须遵守expert_decision识别的等待原语。Sleeping不等于调用sleep；nativePollOnce/epoll_wait且无下游阻塞事实时必须保持消息循环、收益为0，不得生成忙轮询或伪代码改动。
 26. gc_long_pause必须按gc_name和expert_decision区分显式GC、分配失败、Young、Full/压缩、time-to-suspend和HeapTaskDaemon并发CPU竞争。并发GC总时长不等于Stop-The-World暂停；不得统一建议对象池、扩大堆、手动GC、修改ART参数或压制HeapTaskDaemon。
 27. jit_compilation必须区分普通应用CUJ、启动DEX布局、Profile交付失败、JIT code cache压力与system_server/boot classpath。Baseline Profile规则必须来自可重复CUJ，不能凭一个方法名手写；Startup Profile只用于启动DEX布局；不得统一speed编译所有包、关闭JIT或修改全局ART阈值。
-28. compute_supply_shortage只允许使用Running期间的target_supply与baseline_supply；1表示大核满频等效供给。目标不低于基线时不得声称供给退化；不得写死频率、核心、affinity、priority或uclamp，应用周期工作优先使用正确生命周期的PerformanceHint Session。
+28. compute_supply_shortage只允许使用Running期间的target_supply与baseline_supply；1表示大核满频等效供给。目标不低于基线时不得声称供给劣化；不得写死频率、核心、affinity、priority或uclamp，应用周期工作优先使用正确生命周期的PerformanceHint Session。
 29. phase_high_load必须以phase_name选择专家分支，phase_name本身就是Trace叶子事实，不得要求更细函数才能给建议。measure/layout/draw不得移到后台；dequeueBuffer、queueBuffer、Fence和SurfaceFlinger必须遵守BufferQueue与合成责任边界。
 30. gpu_long_task必须先区分Fence、BufferQueue、应用GPU资源/填充率/Shader执行和SurfaceFlinger/HWC；GPU总时长、GPU型号不能证明责任。不得直接提频、扩缓冲、降画质或把Shader编译当作执行优化。
+31. candidate_causes.expert_decision中的generation_guardrails与global_prohibitions仅用于约束生成和校验，绝不能复制到actions、conditional_alternatives或code_changes。actions只能描述工程师实际执行的正向改动；前置条件写入code_changes.preconditions，风险写入risks。
+32. expert_decision.recommendation_mode=verify时，actions可以输出“需核查：对象、事实、命中后分流改法”；不得输出泛化的“继续检索后再决定”。mode=modify时，actions必须是实际运行时或代码改动。
+33. code_context.source_kind=aosp_upstream_fallback表示没有提供内部源码，当前片段来自Android 16 AOSP参考实现。它默认只用于解释机制；仅当对应根因modification_allowed=true，即Trace中的真实函数或服务符号能证明责任位于Android系统实现时，才输出具体AOSP修改点。provided_internal_source表示实际可检索代码仓，其命中仍需结合Trace锚点判断责任。
 """
 
 
@@ -75,12 +80,14 @@ class SolutionMiningWorkflow:
         model: ModelClient,
         settings: Optional[Settings] = None,
         *,
-        max_model_refined_frames: int = 12,
+        max_model_refined_frames: Optional[int] = None,
         case_library: Optional[CaseLibrary] = None,
         knowledge_platform: str = "android16",
     ):
         self.model = model
         self.settings = settings or Settings.from_env()
+        if max_model_refined_frames is not None and (isinstance(max_model_refined_frames, bool) or not isinstance(max_model_refined_frames, int) or max_model_refined_frames < 1):
+            raise ValueError("max_model_refined_frames must be None or a positive integer")
         self.max_model_refined_frames = max_model_refined_frames
         self.knowledge_platform = knowledge_platform
         self.patterns = _load_patterns(knowledge_platform)
@@ -89,6 +96,17 @@ class SolutionMiningWorkflow:
         self.cache = SolutionCache(Path(self.settings.solution_cache_path)) if self.settings.solution_cache_path else None
 
     def run(
+        self, frame_data: Any, *, jank_threshold_ms: float,
+        report_context: Optional[Mapping[str, Any]] = None,
+        code_roots: Optional[Sequence[Any]] = None,
+        code_index_path: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        with PipelineDiagnostics().monitor() as diagnostics:
+            return self._run(frame_data, jank_threshold_ms=jank_threshold_ms,
+                             report_context=report_context, code_roots=code_roots,
+                             code_index_path=code_index_path, diagnostics=diagnostics)
+
+    def _run(
         self,
         frame_data: Any,
         *,
@@ -96,8 +114,8 @@ class SolutionMiningWorkflow:
         report_context: Optional[Mapping[str, Any]] = None,
         code_roots: Optional[Sequence[Any]] = None,
         code_index_path: Optional[Any] = None,
+        diagnostics: PipelineDiagnostics,
     ) -> Dict[str, Any]:
-        diagnostics = PipelineDiagnostics()
         diagnostics.event(
             "workflow_start",
             "started",
@@ -126,6 +144,7 @@ class SolutionMiningWorkflow:
                     assert_public_synthetic_frame_is_safe(row)
                 else:
                     assert_external_frame_is_safe(row)
+        diagnostics.event("input_contract", "started")
         try:
             analysis = FrameDataAdapter(jank_threshold_ms).build(frame_data)
         except Exception:
@@ -137,16 +156,46 @@ class SolutionMiningWorkflow:
             frame_count=analysis.frame_count,
             warning_count=len(analysis.warnings),
         )
-        all_candidates = _primary_candidate_per_frame(analysis.cause_aggregates)
-        all_candidates.sort(
+        diagnostics.event("candidate_selection", "started")
+        candidate_pool = _primary_candidate_per_frame(analysis.cause_aggregates)
+        candidate_pool.sort(
             key=lambda item: -(item.total_attributed_ms or 0.0)
         )
+        # Missing target supply is an input-contract problem, not an
+        # optimization opportunity.  Keep it in machine-readable diagnostics
+        # and do not ask either the model or deterministic fallback to dress
+        # "find more facts" up as a recommendation.
+        all_candidates: List[CauseAggregate] = []
+        suppressed_candidates: List[Tuple[CauseAggregate, str]] = []
+        for item in candidate_pool:
+            strategy = str(_expert_decision(item).get("code_strategy") or "")
+            if strategy in {
+                "abstain_missing_target_supply",
+                "abstain_missing_supply_facts",
+            }:
+                suppressed_candidates.append((item, strategy))
+                diagnostics.event(
+                    "recommendation_eligibility",
+                    "skipped",
+                    reason_code="MISSING_TARGET_SUPPLY_FACTS",
+                    frame_key=item.frame_key,
+                    root_cause_id=item.root_cause_id,
+                    category=item.category,
+                    required_fields=(
+                        ["target_supply"]
+                        if strategy == "abstain_missing_target_supply"
+                        else ["target_supply", "baseline_supply"]
+                    ),
+                )
+                continue
+            all_candidates.append(item)
         candidates = all_candidates[: self.max_model_refined_frames]
-        fallback_candidates = all_candidates[self.max_model_refined_frames :]
+        fallback_candidates = all_candidates[self.max_model_refined_frames :] if self.max_model_refined_frames is not None else []
         diagnostics.event(
             "candidate_selection",
             "completed",
             candidate_count=len(all_candidates),
+            suppressed_candidate_count=len(suppressed_candidates),
             model_candidate_count=len(candidates),
             deterministic_candidate_count=len(fallback_candidates),
         )
@@ -159,38 +208,68 @@ class SolutionMiningWorkflow:
                     "没有具备证据与归因耗时的正式根因，OSS补位不能单独生成优化方案。"
                 ),
                 "solutions": [],
-                "warnings": analysis.warnings,
+                "warnings": analysis.warnings + (
+                    ["%d个根因因缺少目标Running供给事实，仅记录为输入诊断，未生成优化建议。" % len(suppressed_candidates)]
+                    if suppressed_candidates else []
+                ),
                 "deferred_root_causes": [],
             }, analysis)
             diagnostics.event("workflow_complete", "completed", reason_code="NO_FORMAL_CANDIDATE", solution_count=len(result.get("solutions", [])))
             return diagnostics.attach(result)
 
         code_context: Dict[str, Any] = {}
-        if code_roots:
+        user_code_roots = list(code_roots or [])
+        bundled_aosp_root = _bundled_aosp_source_root()
+        use_bundled_aosp = bool(
+            not user_code_roots
+            and self.knowledge_platform == "android16"
+            and bundled_aosp_root
+        )
+        effective_code_roots = (
+            user_code_roots
+            if user_code_roots
+            else [bundled_aosp_root] if use_bundled_aosp else []
+        )
+        if effective_code_roots:
             diagnostics.event("code_retrieval", "started")
             selected_index = code_index_path or self.settings.code_index_path or None
+            retrieval_candidates = all_candidates if use_bundled_aosp else candidates
             code_context = LocalCodeWorkspace(
-                code_roots,
+                effective_code_roots,
                 index_path=selected_index,
                 max_anchors_per_cause=self.settings.max_code_anchors,
                 max_hits_per_cause=self.settings.max_source_queries,
                 max_related_hits_per_cause=self.settings.max_call_graph_queries,
                 max_context_chars=self.settings.context_char_budget,
-            ).build_context(candidates)
+            ).build_context(
+                retrieval_candidates,
+                max_candidates=len(retrieval_candidates),
+                seed_locations_by_ref=(
+                    _aosp_seed_locations(retrieval_candidates)
+                    if use_bundled_aosp else None
+                ),
+            )
+            code_context["source_kind"] = (
+                "aosp_upstream_fallback" if use_bundled_aosp else "provided_internal_source"
+            )
             diagnostics.event(
                 "code_retrieval",
                 "completed",
                 source_hit_count=code_context.get("limits", {}).get("source_hit_count", 0),
                 index_available=bool(code_context.get("limits", {}).get("index_available")),
+                source_kind=code_context["source_kind"],
             )
         else:
             diagnostics.event("code_retrieval", "skipped", reason_code="NO_CODE_ROOTS")
+        diagnostics.event("knowledge_selection", "started")
         historical_cases = _cases_for_candidates(candidates, self.case_library)
         diagnostics.event("knowledge_selection", "completed", historical_case_count=len(historical_cases), category_count=len({item.category for item in candidates}))
         cache_key = ""
         if self.cache:
             cache_key = self.cache.fingerprint({
-                "generator": "portfolio-v2", "analysis": analysis.to_dict(include_frames=True),
+                "generator": "portfolio-v4-all-eligible-frames", "analysis": analysis.to_dict(include_frames=True),
+                "refinement_limit": self.max_model_refined_frames,
+                "refinement_enabled": self.settings.enable_model_refinement,
                 "patterns": self.patterns, "code_context": code_context,
                 "model": self.settings.model_name, "report_context": report_context,
             })
@@ -220,114 +299,111 @@ class SolutionMiningWorkflow:
             diagnostics.event("workflow_complete", "completed", solution_count=len(result.get("solutions", [])))
             return diagnostics.attach(result)
 
-        feedback = None
+        # Quality-first: full proposals contain actual changes, risks and
+        # source-backed code details.  Small batches prevent a length-truncated
+        # response from forcing the model to trade away those details.  The
+        # program still owns cross-frame merge after every batch is validated.
         raw: Dict[str, Any] = {}
         model_errors: List[str] = []
+        model_failure_codes: List[str] = []
         validation_history: List[List[str]] = []
         attempt_count = 0
-        for _ in range(self.settings.max_model_retries + 1):
-            attempt_count += 1
-            diagnostics.event("llm_call", "started", attempt=attempt_count, candidate_count=len(candidates))
-            messages = build_solution_messages(
-                analysis,
-                candidates,
-                self.patterns,
-                report_context,
-                code_context,
-                historical_cases,
-                self.file_semantics,
-                feedback,
-            )
-            try:
-                raw = self.model.generate_json(messages)
-            except ModelError as exc:
-                model_errors.append(str(exc))
-                diagnostics.event("llm_call", "failed", attempt=attempt_count, reason_code=model_error_code(exc))
-                feedback = ["模型调用失败或返回空内容，请重新输出完整JSON"]
-                continue
-            diagnostics.event(
-                "llm_call",
-                "completed",
-                attempt=attempt_count,
-                response_solution_count=len(raw.get("solutions", [])) if isinstance(raw, Mapping) else 0,
-                latency_ms=(getattr(self.model, "last_response_metadata", {}) or {}).get("elapsed_ms"),
-            )
-            errors = validate_solution_selection(
-                raw,
-                candidates,
-                self.patterns,
-                code_context=code_context,
-                historical_cases=historical_cases,
-            )
-            if not errors:
-                diagnostics.event("llm_validation", "passed", attempt=attempt_count)
-                combined_raw = dict(raw)
-                combined_raw["solutions"] = list(raw.get("solutions", [])) + [
+        model_solutions: List[Dict[str, Any]] = []
+        model_refined_candidates: List[CauseAggregate] = []
+        failed_model_candidates: List[CauseAggregate] = []
+        batch_size = max(1, self.settings.model_batch_size)
+        for batch_number, candidate_batch in enumerate(_chunks(candidates, batch_size), start=1):
+            feedback = None
+            batch_context = _code_context_for_candidates(code_context, candidate_batch)
+            batch_cases = _cases_for_candidates(candidate_batch, self.case_library)
+            batch_succeeded = False
+            for retry_number in range(self.settings.max_model_retries + 1):
+                attempt_count += 1
+                diagnostics.event("prompt_build", "started", batch=batch_number)
+                messages = build_solution_messages(
+                    analysis, candidate_batch, self.patterns, report_context, batch_context,
+                    batch_cases, self.file_semantics, feedback,
+                )
+                try:
+                    diagnostics.event("llm_call", "started", attempt=attempt_count, batch=batch_number, total_batches=math.ceil(len(candidates) / batch_size), retry=retry_number + 1, candidate_count=len(candidate_batch))
+                    raw = self.model.generate_json(messages)
+                except ModelError as exc:
+                    model_errors.append(str(exc))
+                    failure_code = model_error_code(exc)
+                    model_failure_codes.append(failure_code)
+                    diagnostics.event("llm_call", "failed", attempt=attempt_count, batch=batch_number, reason_code=failure_code)
+                    feedback = ["模型调用失败或返回空内容，请重新输出这个批次的完整JSON"]
+                    continue
+                raw, removed_alternative_count = _drop_invalid_optional_alternatives(raw)
+                if removed_alternative_count:
+                    diagnostics.event("llm_normalization", "completed", attempt=attempt_count, batch=batch_number, removed_conditional_alternative_count=removed_alternative_count)
+                diagnostics.event("llm_call", "completed", attempt=attempt_count, batch=batch_number, response_solution_count=len(raw.get("solutions", [])) if isinstance(raw, Mapping) else 0, latency_ms=(getattr(self.model, "last_response_metadata", {}) or {}).get("elapsed_ms"))
+                errors = validate_solution_selection(raw, candidate_batch, self.patterns, code_context=batch_context, historical_cases=batch_cases)
+                if not errors:
+                    diagnostics.event("llm_validation", "passed", attempt=attempt_count, batch=batch_number)
+                    model_solutions.extend(list(raw.get("solutions", [])))
+                    model_refined_candidates.extend(candidate_batch)
+                    batch_succeeded = True
+                    break
+                validation_history.append(errors)
+                diagnostics.event("llm_validation", "failed", attempt=attempt_count, batch=batch_number, reason_code="LLM_OUTPUT_REJECTED", error_count=len(errors))
+                feedback = errors
+            if not batch_succeeded:
+                failed_model_candidates.extend(candidate_batch)
+
+        if model_solutions:
+            deterministic_candidates = fallback_candidates + failed_model_candidates
+            combined_raw = {
+                "schema_version": 1,
+                "status": "READY_FOR_REVIEW",
+                "summary": "模型已精炼%d帧；其余帧由确定性专家决策补全。" % len(model_refined_candidates),
+                "solutions": model_solutions + [
                     _fallback_solution(item, self.patterns, index, code_context)
-                    for index, item in enumerate(fallback_candidates, 1)
-                ]
-                portfolio = enrich_solution_portfolio(
-                    combined_raw, analysis, all_candidates, self.patterns,
-                    code_context=code_context,
-                )
-                portfolio["metadata"].update(
-                    {
-                        "model_attempts": attempt_count,
-                        "validation_rejections": len(validation_history),
-                        "model_call": dict(
-                            getattr(self.model, "last_response_metadata", {}) or {}
-                        ),
-                        "code_context": code_context.get("limits", {}),
-                        "retrieved_case_ids": [
-                            item["case_id"] for item in historical_cases
-                        ],
-                        "categories": sorted({item.category for item in candidates}),
-                        "model_refined_frame_count": len(candidates),
-                        "deterministic_frame_count": len(fallback_candidates),
-                    }
-                )
-                fallback_categories = _unknown_categories(candidates, self.patterns)
-                if fallback_categories:
-                    portfolio["warnings"].append(
-                        "以下perfsage_category没有专用模式，已使用保守通用模式：%s"
-                        % ", ".join(fallback_categories)
-                    )
-                if not code_roots:
-                    portfolio["warnings"].append(
-                        "当前未接入源码，建议中的component_hint是定位入口，不是已确认代码位置。"
-                    )
-                if code_roots and not code_context.get("limits", {}).get("source_hit_count"):
-                    portfolio["warnings"].append(
-                        "已提供代码路径但未检索到源码；当前建议已降级为基于Trace证据、AOSP知识和条件假设的建议。"
-                    )
-                if (
-                    code_context.get("limits", {}).get("index_configured")
-                    and not code_context.get("limits", {}).get("index_available")
-                ):
-                    portfolio["warnings"].append(
-                        "配置的代码索引不存在，已回退到有界ripgrep检索；请先运行index-code。"
-                    )
-                portfolio["deferred_root_causes"] = []
-                if fallback_candidates:
-                    portfolio["warnings"].append(
-                        "%d帧使用确定性模式卡建议；LLM只精炼归因耗时最高的%d帧。"
-                        % (len(fallback_candidates), len(candidates))
-                    )
-                if self.cache:
-                    self.cache.put(cache_key, portfolio)
-                result = _attach_reference_solutions(portfolio, analysis)
-                diagnostics.event("portfolio_build", "completed", solution_count=len(result.get("solutions", [])), model_solution_count=len(candidates), deterministic_solution_count=len(fallback_candidates))
-                diagnostics.event("workflow_complete", "completed", solution_count=len(result.get("solutions", [])))
-                return diagnostics.attach(result)
-            validation_history.append(errors)
-            diagnostics.event("llm_validation", "failed", attempt=attempt_count, reason_code="LLM_OUTPUT_REJECTED", error_count=len(errors))
-            feedback = errors
-        final_errors = feedback or []
+                    for index, item in enumerate(deterministic_candidates, 1)
+                ],
+                "deferred_root_causes": [],
+            }
+            portfolio = enrich_solution_portfolio(combined_raw, analysis, all_candidates, self.patterns, code_context=code_context)
+            portfolio["metadata"].update({
+                "model_attempts": attempt_count,
+                "validation_rejections": len(validation_history),
+                "validation_history": validation_history,
+                "model_call": dict(getattr(self.model, "last_response_metadata", {}) or {}),
+                "code_context": code_context.get("limits", {}),
+                "retrieved_case_ids": [item["case_id"] for item in historical_cases],
+                "categories": sorted({item.category for item in candidates}),
+                "model_refined_frame_count": len(model_refined_candidates),
+                "deterministic_frame_count": len(deterministic_candidates),
+                "model_batch_size": batch_size,
+                "model_failed_batch_count": len(failed_model_candidates) // batch_size + (1 if len(failed_model_candidates) % batch_size else 0),
+            })
+            if failed_model_candidates:
+                portfolio["metadata"]["model_fallback_reason"] = "LLM_PARTIAL_REJECTED"
+            _append_model_result_warnings(
+                portfolio, effective_code_roots, code_context, candidates, self.patterns,
+                deterministic_candidates, len(model_refined_candidates),
+            )
+            if self.cache:
+                self.cache.put(cache_key, portfolio)
+            result = _attach_reference_solutions(portfolio, analysis)
+            diagnostics.event("portfolio_build", "completed", solution_count=len(result.get("solutions", [])), model_solution_count=len(model_refined_candidates), deterministic_solution_count=len(deterministic_candidates))
+            diagnostics.event("workflow_complete", "completed", solution_count=len(result.get("solutions", [])))
+            return diagnostics.attach(result)
+        final_errors = validation_history[-1] if validation_history else model_errors[-1:]
         failure_detail = "；".join(final_errors[:3])
+        if model_errors and not validation_history:
+            fallback_summary = "模型调用未成功，已为每帧生成可继续细化的确定性保守建议。"
+            fallback_reason = model_failure_codes[-1] if model_failure_codes else "MODEL_CALL_ERROR"
+        elif validation_history:
+            fallback_summary = "模型返回内容未通过确定性校验，已为每帧生成可继续细化的确定性保守建议。"
+            fallback_reason = "LLM_OUTPUT_REJECTED"
+        else:
+            fallback_summary = "模型未返回可用结果，已为每帧生成可继续细化的确定性保守建议。"
+            fallback_reason = "MODEL_RESULT_UNAVAILABLE"
         fallback_raw = {
             "schema_version": 1,
             "status": "READY_FOR_REVIEW",
-            "summary": "模型输出不稳定，已为每帧生成可继续细化的确定性保守建议。",
+            "summary": fallback_summary,
             "solutions": [
                 _fallback_solution(item, self.patterns, index, code_context)
                 for index, item in enumerate(all_candidates, 1)
@@ -338,12 +414,17 @@ class SolutionMiningWorkflow:
             fallback_raw, analysis, all_candidates, self.patterns,
             code_context=code_context,
         )
-        portfolio["required_queries"] = final_errors
+        portfolio["required_queries"] = final_errors if validation_history else []
         portfolio["warnings"].extend(
-            model_errors
-            + (["模型输出未通过确定性校验，已使用确定性建议：" + failure_detail] if failure_detail else [])
+            (["模型输出未通过确定性校验，已使用确定性建议：" + failure_detail] if validation_history and failure_detail else [])
         )
-        if not code_roots:
+        fallback_categories = _unknown_categories(all_candidates, self.patterns)
+        if fallback_categories:
+            portfolio["warnings"].append(
+                "以下perfsage_category没有专用模式，已使用保守通用模式：%s"
+                % ", ".join(fallback_categories)
+            )
+        if not effective_code_roots:
             portfolio["warnings"].append(
                 "当前未接入源码，建议中的component_hint是定位入口，不是已确认代码位置。"
             )
@@ -355,6 +436,7 @@ class SolutionMiningWorkflow:
                 "model_call": dict(
                     getattr(self.model, "last_response_metadata", {}) or {}
                 ),
+                "model_fallback_reason": fallback_reason,
                 "model_refined_frame_count": 0,
                 "deterministic_frame_count": len(all_candidates),
             }
@@ -362,7 +444,7 @@ class SolutionMiningWorkflow:
         if self.cache:
             self.cache.put(cache_key, portfolio)
         result = _attach_reference_solutions(portfolio, analysis)
-        diagnostics.event("deterministic_fallback", "completed", solution_count=len(result.get("solutions", [])), reason_code="LLM_ATTEMPTS_EXHAUSTED")
+        diagnostics.event("deterministic_fallback", "completed", solution_count=len(result.get("solutions", [])), reason_code=fallback_reason)
         diagnostics.event("workflow_complete", "completed", solution_count=len(result.get("solutions", [])))
         return diagnostics.attach(result)
 
@@ -373,6 +455,66 @@ class SolutionMiningWorkflow:
         if self.settings.runtime_mode == "internal" and (self.settings.external_model or "api.deepseek.com" in endpoint):
             raise SolutionMiningError("internal runtime mode rejects public model endpoints")
         return self.settings.runtime_mode == "external_validation" and self.settings.external_model
+
+
+def _chunks(values: Sequence[CauseAggregate], size: int) -> List[Sequence[CauseAggregate]]:
+    return [values[index : index + size] for index in range(0, len(values), size)]
+
+
+def _code_context_for_candidates(
+    code_context: Mapping[str, Any], candidates: Sequence[CauseAggregate]
+) -> Dict[str, Any]:
+    """Give a model batch only its own source snippets, not other frames' code."""
+    if not code_context:
+        return {}
+    allowed = {_cause_ref_key(item) for item in candidates}
+    contexts = [
+        item for item in code_context.get("by_cause_ref", []) or []
+        if _raw_cause_ref_key(item) in allowed
+    ]
+    return {
+        "roots": list(code_context.get("roots", []) or []),
+        "by_cause_ref": contexts,
+        "limits": dict(code_context.get("limits", {}) or {}),
+        "source_kind": code_context.get("source_kind", "provided_internal_source"),
+    }
+
+
+def _append_model_result_warnings(
+    portfolio: Dict[str, Any],
+    code_roots: Optional[Sequence[Any]],
+    code_context: Mapping[str, Any],
+    candidates: Sequence[CauseAggregate],
+    patterns: Sequence[Mapping[str, Any]],
+    deterministic_candidates: Sequence[CauseAggregate],
+    model_refined_count: int,
+) -> None:
+    fallback_categories = _unknown_categories(candidates, patterns)
+    if fallback_categories:
+        portfolio["warnings"].append(
+            "以下perfsage_category没有专用模式，已使用保守通用模式：%s"
+            % ", ".join(fallback_categories)
+        )
+    if not code_roots:
+        portfolio["warnings"].append(
+            "当前未接入源码，建议中的component_hint是定位入口，不是已确认代码位置。"
+        )
+    if code_roots and not code_context.get("limits", {}).get("source_hit_count"):
+        portfolio["warnings"].append(
+            "已提供代码路径但未检索到源码；当前建议已降级为基于Trace证据、AOSP知识和条件假设的建议。"
+        )
+    if (
+        code_context.get("limits", {}).get("index_configured")
+        and not code_context.get("limits", {}).get("index_available")
+    ):
+        portfolio["warnings"].append(
+            "配置的代码索引不存在，已回退到有界ripgrep检索；请先运行index-code。"
+        )
+    if deterministic_candidates:
+        portfolio["warnings"].append(
+            "%d帧使用确定性模式卡建议；LLM实际精炼%d帧。"
+            % (len(deterministic_candidates), model_refined_count)
+        )
 
 
 def build_solution_messages(
@@ -400,7 +542,7 @@ def build_solution_messages(
         ],
         "solution_patterns": matched_patterns,
         "historical_cases": list(historical_cases or []),
-        "code_context": dict(code_context or {}),
+        "code_context": _code_context_with_ownership(code_context or {}, candidates),
         "output_contract": {
             "schema_version": 1,
             "status": "READY_FOR_REVIEW | NEED_MORE_EVIDENCE | LOW_VALUE",
@@ -412,12 +554,11 @@ def build_solution_messages(
                     "root_cause_refs": [
                         {"frame_key": "candidate frame_key", "root_cause_id": "candidate root_cause_id"}
                     ],
-                    "mechanism": "string",
                     "target": {"layer": "string", "component_hint": "string"},
                     "actions": [
                         {
                             "step": 1,
-                            "change": "具体改动",
+                            "change": "工程师实际执行的正向改动；不得填写禁止、不得、不能、避免等约束语句",
                             "implementation_hint": "无代码时只写定位和改法，不编造符号",
                         }
                     ],
@@ -508,7 +649,7 @@ def validate_solution_selection(
         if not isinstance(solution, Mapping):
             errors.append("方案%d必须为对象" % index)
             continue
-        for key in ("solution_id", "title", "mechanism", "target", "actions", "recovery_ratio", "risks"):
+        for key in ("solution_id", "title", "target", "actions", "recovery_ratio", "risks"):
             if not solution.get(key):
                 errors.append("方案%d缺少%s" % (index, key))
         root_cause_refs = solution.get("root_cause_refs")
@@ -539,6 +680,22 @@ def validate_solution_selection(
             expert_error = _expert_decision_error(solution, candidate)
             if expert_error:
                 errors.append("方案%d%s" % (index, expert_error))
+        for action_index, action in enumerate(actions or [], start=1):
+            action_text = str(action.get("change") or "") if isinstance(action, Mapping) else str(action)
+            if _contains_output_guardrail(action_text):
+                errors.append(
+                    "方案%d的actions[%d]输出了生成约束；约束必须留在内部校验，actions只能写实际改动"
+                    % (index, action_index)
+                )
+            verification_allowed = bool(
+                ref_keys and ref_keys[0] in allowed
+                and _expert_decision(allowed[ref_keys[0]]).get("recommendation_mode") == "verify"
+            )
+            if _is_investigation_only_action(action_text) and not verification_allowed:
+                errors.append(
+                    "方案%d的actions[%d]只是检索、定位或补齐信息的思考步骤；必须改写为实际运行时改动"
+                    % (index, action_index)
+                )
         ratio = solution.get("recovery_ratio") or {}
         low = _number(ratio.get("low"))
         high = _number(ratio.get("high"))
@@ -568,7 +725,12 @@ def validate_solution_selection(
             errors.append("方案%d的risk_level非法" % index)
         available_source_ids = set()
         for ref_key in ref_keys:
-            available_source_ids.update(sources_by_ref.get(ref_key, set()))
+            candidate = allowed.get(ref_key)
+            if (
+                (code_context or {}).get("source_kind") != "aosp_upstream_fallback"
+                or (candidate and _candidate_code_ownership(candidate)["aosp_code_change_allowed"])
+            ):
+                available_source_ids.update(sources_by_ref.get(ref_key, set()))
         abstain_from_code_change = bool(
             ref_keys
             and ref_keys[0] in allowed
@@ -615,6 +777,12 @@ def validate_solution_selection(
             for field in ("target_symbol", "change_summary", "implementation_sketch"):
                 if not str(change.get(field) or "").strip():
                     errors.append("方案%d的code_changes[%d]缺少%s" % (index, change_index, field))
+            for field in ("change_summary", "implementation_sketch"):
+                if _contains_output_guardrail(str(change.get(field) or "")):
+                    errors.append(
+                        "方案%d的code_changes[%d].%s输出了生成约束；约束只能写入preconditions或内部校验"
+                        % (index, change_index, field)
+                    )
             source = source_details.get(source_id) or {}
             symbol = str(change.get("target_symbol") or "").strip()
             searchable = "%s\n%s" % (source.get("anchor", ""), source.get("content", ""))
@@ -651,6 +819,16 @@ def validate_solution_selection(
             errors.append("方案%d的conditional_alternatives必须为数组" % index)
         elif len(alternatives) > 2:
             errors.append("方案%d的条件式备选不得超过2个" % index)
+        else:
+            for alternative_index, alternative in enumerate(alternatives, start=1):
+                if not isinstance(alternative, Mapping):
+                    errors.append("方案%d的conditional_alternatives[%d]必须为对象" % (index, alternative_index))
+                    continue
+                if _contains_output_guardrail(str(alternative.get("recommendation") or "")):
+                    errors.append(
+                        "方案%d的conditional_alternatives[%d]输出了生成约束；应改写为条件成立后的实际改动"
+                        % (index, alternative_index)
+                    )
         if solution.get("validation"):
             errors.append("方案%d首版不得生成验证或仿真计划" % index)
         offline_text = json.dumps(
@@ -691,6 +869,36 @@ def validate_solution_selection(
     return errors
 
 
+def _drop_invalid_optional_alternatives(raw: Mapping[str, Any]) -> tuple[Dict[str, Any], int]:
+    """Remove optional alternatives that leak internal guardrails or investigation.
+
+    Conditional alternatives are non-essential elaborations.  They must never
+    cause an otherwise complete, actionable model response to be discarded
+    merely because the model copied a prompt constraint into one optional row.
+    Primary actions and code changes remain strictly validated.
+    """
+    normalized = deepcopy(dict(raw)) if isinstance(raw, Mapping) else {}
+    removed = 0
+    solutions = normalized.get("solutions")
+    if not isinstance(solutions, list):
+        return normalized, removed
+    for solution in solutions:
+        if not isinstance(solution, Mapping):
+            continue
+        alternatives = solution.get("conditional_alternatives")
+        if not isinstance(alternatives, list):
+            continue
+        retained = []
+        for alternative in alternatives:
+            recommendation = str((alternative or {}).get("recommendation") or "") if isinstance(alternative, Mapping) else ""
+            if not isinstance(alternative, Mapping) or _contains_output_guardrail(recommendation) or _is_investigation_only_action(recommendation):
+                removed += 1
+                continue
+            retained.append(dict(alternative))
+        solution["conditional_alternatives"] = retained[:2]
+    return normalized, removed
+
+
 def enrich_solution_portfolio(
     raw: Mapping[str, Any],
     analysis: FrameAnalysisInput,
@@ -699,6 +907,7 @@ def enrich_solution_portfolio(
     code_context: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     result = dict(raw)
+    model_stage_summary = str(result.get("summary") or "")
     result["schema_version"] = "2.0"
     by_ref = {_cause_ref_key(item): item for item in candidates}
     enriched = []
@@ -712,6 +921,39 @@ def enrich_solution_portfolio(
             by_ref[_raw_cause_ref_key(value)]
             for value in item["root_cause_refs"]
         ]
+        if (
+            selected
+            and (code_context or {}).get("source_kind") == "aosp_upstream_fallback"
+        ):
+            # The bundled snapshot is curated around expert branches.  Use the
+            # deterministic category-specific edit blueprint as the minimum
+            # quality floor; a model must not replace it with a generic
+            # "split preparation from commit" sentence merely because it saw
+            # a valid source_id.
+            aosp_details = _deterministic_code_details(selected[0], code_context or {})
+            if aosp_details.get("code_changes"):
+                item["source_refs"] = list(aosp_details.get("source_refs") or [])
+                item["code_changes"] = _resolve_code_changes(
+                    aosp_details["code_changes"], code_context or {}
+                )
+                primary_change = item["code_changes"][0]
+                item["actions"] = [
+                    {
+                        "step": 1,
+                        "change": primary_change.get("change_summary", ""),
+                        "implementation_hint": primary_change.get("implementation_sketch", ""),
+                    }
+                ]
+                item["missing_code_context"] = []
+            else:
+                # A curated AOSP mechanism reference is not proof that Android
+                # owns the defect. Clear model-authored system edits when the
+                # deterministic responsibility gate does not allow them.
+                item["source_refs"] = []
+                item["code_changes"] = []
+                item["missing_code_context"] = list(
+                    aosp_details.get("missing_code_context") or []
+                )
         ratio = item["recovery_ratio"]
         derived = _estimate_solution(selected, analysis.frames, analysis.jank_threshold_ms, ratio)
         affected_frame_keys = derived.pop("frame_keys")
@@ -738,12 +980,32 @@ def enrich_solution_portfolio(
         key=lambda item: item["evidence_summary"]["affected_frames"],
         reverse=True,
     )
+    _limit_research_repetition(enriched, max_uses_per_paper=1)
+    report_selection = _select_report_recommendations(enriched, analysis.frames)
     for rank, item in enumerate(enriched, start=1):
         item["rank"] = rank
     result["solutions"] = enriched
+    scope_counts: Dict[str, int] = {}
+    for item in enriched:
+        level = str((item.get("scope") or {}).get("level") or "frame")
+        scope_counts[level] = scope_counts.get(level, 0) + 1
+    result["summary"] = (
+        "已为%d个输入帧的主根因生成建议；程序已将相同建议跨帧归并为%d条（按实际证据对象区分），"
+        "其中%d条高价值候选进入根因级建议区。"
+        % (
+            analysis.frame_count,
+            len(enriched),
+            report_selection["selected_count"],
+        )
+    )
     result["warnings"] = list(analysis.warnings) + [
         "同一帧不同根因的归因耗时可能重叠；帧建议只使用该帧主根因估算收益。",
     ]
+    code_source_kind = str((code_context or {}).get("source_kind") or "none")
+    if code_source_kind == "aosp_upstream_fallback":
+        result["warnings"].append(
+            "未提供内部源码：Android 16 AOSP默认仅作为机制参考；只有Trace真实符号证明责任位于系统实现时才生成AOSP参考修改点，应用或归属不明的问题不会虚构系统侧修改。"
+        )
     result["metadata"] = {
         "frame_count": analysis.frame_count,
         "candidate_cause_count": len(candidates),
@@ -756,11 +1018,47 @@ def enrich_solution_portfolio(
             for ref in item.get("root_cause_refs", [])
             if isinstance(ref, Mapping) and ref.get("frame_key")
         }),
+        "model_stage_summary": model_stage_summary,
+        "scope_solution_counts": scope_counts,
+        "report_recommendation_selection": report_selection,
+        "code_source_kind": code_source_kind,
+        "code_ownership_counts": {
+            owner: sum(
+                1 for item in enriched
+                if (item.get("code_ownership") or {}).get("owner") == owner
+            )
+            for owner in ("android_system", "application_or_product", "unknown")
+        },
+        "aosp_mechanism_only_solution_count": sum(
+            1 for item in enriched
+            if code_source_kind == "aosp_upstream_fallback"
+            and not (item.get("code_ownership") or {}).get("aosp_code_change_allowed")
+            and item.get("reference_materials")
+        ),
+        "research_inspiration_solution_count": sum(
+            1 for item in enriched if item.get("research_inspirations")
+        ),
+        "research_inspiration_ids": sorted({
+            str(inspiration.get("research_id"))
+            for item in enriched
+            for inspiration in item.get("research_inspirations", [])
+            if isinstance(inspiration, Mapping) and inspiration.get("research_id")
+        }),
     }
     result["conflicts"] = detect_solution_conflicts(enriched)
     if result["conflicts"]:
         result["warnings"].append("检测到跨建议资源冲突；请查看conflicts字段中的约束。")
     return result
+
+
+def _scope_display_name(level: str) -> str:
+    return {
+        "overview": "总览",
+        "app": "应用",
+        "test_scene": "用例",
+        "atom_operation": "操作",
+        "frame": "帧级",
+    }.get(level, level)
 
 
 def _estimate_solution(
@@ -837,6 +1135,7 @@ def _fallback_solution(
             },
         )
     code_details = _deterministic_code_details(candidate, code_context or {})
+    ownership = _candidate_code_ownership(candidate)
     expert = _expert_decision(candidate)
     abstain = expert.get("code_strategy") in {
         "preserve_idle_message_loop",
@@ -852,21 +1151,31 @@ def _fallback_solution(
         ),
         "title": candidate.cause_name + "优化建议",
         "root_cause_refs": [_cause_ref(candidate)],
-        "mechanism": expert.get("mechanism") or _deterministic_mechanism(candidate, pattern),
         "target": {
-            "layer": "Android system",
+            "layer": {
+                "android_system": "Android system",
+                "application_or_product": "Application / product UI",
+            }.get(ownership["owner"], "Responsibility pending"),
             "component_hint": _fallback_target_hint(candidate),
         },
-        "actions": [
-            {
-                "step": step,
-                "change": action,
-                "implementation_hint": "结合当前帧证据和可访问源码进一步细化",
-            }
-            for step, action in enumerate(
-                expert.get("actions") or _deterministic_actions(candidate, pattern), start=1
-            )
-        ],
+        "actions": (
+            [{
+                "step": 1,
+                "change": code_details["code_changes"][0]["change_summary"],
+                "implementation_hint": code_details["code_changes"][0]["implementation_sketch"],
+            }]
+            if code_details["code_changes"] and ownership["owner"] == "android_system"
+            else [
+                {
+                    "step": step,
+                    "change": action,
+                    "implementation_hint": "结合当前帧证据和可访问源码进一步细化",
+                }
+                for step, action in enumerate(
+                    expert.get("actions") or _deterministic_actions(candidate, pattern), start=1
+                )
+            ]
+        ),
         "recovery_ratio": {
             "low": 0.0 if abstain else float((pattern.get("recovery_ratio") or {}).get("low", 0.1)),
             "high": 0.0 if abstain else float((pattern.get("recovery_ratio") or {}).get("high", 0.3)),
@@ -884,9 +1193,9 @@ def _fallback_solution(
         "missing_code_context": code_details["missing_code_context"],
         "source_refs": code_details["source_refs"],
         "code_changes": code_details["code_changes"],
+        "code_ownership": ownership,
         "case_refs": [],
         "conditional_alternatives": _deterministic_alternatives(candidate),
-        "expert_decision": expert,
     }
 
 
@@ -927,8 +1236,8 @@ def _deterministic_actions(candidate: CauseAggregate, pattern: Mapping[str, Any]
                 "缓存键至少包含程序版本、GPU或驱动及Shader版本；设置容量上限、OTA/驱动变化失效和运行时编译回退。",
             ]
         return [
-            "当前缺少Shader身份、图形API和源码入口，只能条件式评估构建期AOT或场景前有限预热；不得指定虚构Shader文件或断言一定使用Vulkan。",
-            "任何编译产物都必须定义程序版本、设备/GPU/驱动和Shader版本兼容键，以及校验失败后的运行时回退。",
+            "将首帧运行时Shader或管线准备移到场景进入前的有预算预热队列；只预热该场景参与首帧的有限变体，超过预算时保留按需编译回退。",
+            "为预热产物建立应用/资源版本、GPU/驱动和编译配置的兼容与失效管理；产物失配、加载失败或预热未完成时继续走现有按需路径。",
         ]
     if candidate.category != "priority_inversion":
         return actions
@@ -951,7 +1260,7 @@ def _deterministic_alternatives(candidate: CauseAggregate) -> List[Dict[str, str
     if candidate.category == "sleep_blocking" and not context.get("call_stack_functions"):
         return [{"condition": "源码确认存在主线程结果等待", "recommendation": "改为带版本和生命周期的异步结果交付；若只是MessageQueue正常空闲则不做优化。"}]
     if candidate.category == "shader_compilation" and not context.get("resource_names") and not context.get("call_stack_functions"):
-        return [{"condition": "代码确认使用运行时Shader编译", "recommendation": "再选择构建期AOT或场景前有限预热，不能在当前证据下指定唯一实现。"}]
+        return [{"condition": "代码确认使用运行时Shader编译", "recommendation": "根据真实Shader身份、图形接口和场景变体选择构建期AOT或场景前有限预热。"}]
     return []
 
 
@@ -968,7 +1277,7 @@ def _actionability_error(solution: Mapping[str, Any], category: str) -> str:
         str(item.get("change") or "") if isinstance(item, Mapping) else str(item)
         for item in actions
     )
-    text = "%s %s" % (solution.get("mechanism") or "", action_text)
+    text = action_text
     vague_outcome = re.search(
         r"(?:减少|降低|缩减|优化|提升|提高|避免).{0,24}(?:耗时|占时|时延|性能|效率|阻塞)",
         text,
@@ -983,6 +1292,40 @@ def _actionability_error(solution: Mapping[str, Any], category: str) -> str:
     return ""
 
 
+_OUTPUT_GUARDRAIL_MARKERS = ("不得", "禁止", "不要", "不应", "不能", "避免", "勿")
+_OUTPUT_GUARDRAIL_PREFIXES = ("只有", "仅当", "需先")
+_INVESTIGATION_MARKERS = ("检索", "排查", "定位", "确认", "收集", "补齐", "回填", "作为后续输入", "分析真实")
+_IMPLEMENTATION_ACTION_MARKERS = (
+    "缓存", "预热", "预编译", "异步", "移出", "拆锁", "锁外", "合并", "批量", "错峰", "限流", "复用",
+    "替换", "延后", "取消同步", "建立", "设置", "回退", "失效", "提交", "裁剪", "压缩", "分离", "清理", "释放",
+)
+
+
+def _contains_output_guardrail(text: str) -> bool:
+    """Return true for a constraint mistakenly emitted as a recommendation.
+
+    This intentionally operates on the structured ``actions.change`` field
+    only. Mechanism, risk, and code precondition fields have separate display
+    semantics and may legitimately state boundaries.
+    """
+    value = str(text or "").strip()
+    if not value:
+        return False
+    return (
+        any(marker in value for marker in _OUTPUT_GUARDRAIL_MARKERS)
+        or value.startswith(_OUTPUT_GUARDRAIL_PREFIXES)
+    )
+
+
+def _is_investigation_only_action(text: str) -> bool:
+    """A result must change runtime behaviour, not narrate the next analysis."""
+    value = str(text or "").strip()
+    return (
+        any(marker in value for marker in _INVESTIGATION_MARKERS)
+        and not any(marker in value for marker in _IMPLEMENTATION_ACTION_MARKERS)
+    )
+
+
 def _expert_decision(candidate: CauseAggregate) -> Dict[str, Any]:
     return evaluate_expert_playbook(
         candidate.category,
@@ -993,6 +1336,57 @@ def _expert_decision(candidate: CauseAggregate) -> Dict[str, Any]:
     )
 
 
+def _bundled_aosp_source_root() -> Optional[Path]:
+    root = Path(__file__).resolve().parents[2] / "resources" / "aosp-android16-core"
+    return root if (root / "manifest.json").is_file() else None
+
+
+def _aosp_seed_locations(
+    candidates: Sequence[CauseAggregate],
+) -> Dict[Tuple[str, str], List[Dict[str, Any]]]:
+    """Resolve each expert branch to trusted files in the bundled AOSP tree."""
+    result: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    for candidate in candidates:
+        seeds: List[Dict[str, Any]] = []
+        seen_paths = set()
+        decision = _expert_decision(candidate)
+        for evidence in decision.get("aosp_source_evidence", []) or []:
+            for source in evidence.get("source_files", []) or []:
+                relative_path = str(source.get("local_path") or "")
+                if not relative_path or relative_path in seen_paths:
+                    continue
+                local_anchors = list(source.get("local_anchors") or [])
+                symbols = list(source.get("symbols") or [])
+                if local_anchors:
+                    # Source manifests usually list the owning class first and
+                    # the operational method last.  A method body is a useful
+                    # modification anchor; a class declaration near line 1 is
+                    # not. Prefer the last resolved symbol for that reason.
+                    anchor = str(local_anchors[-1].get("symbol") or "")
+                    line = local_anchors[-1].get("line")
+                else:
+                    anchor = str(symbols[-1] if symbols else "")
+                    line = None
+                if not anchor:
+                    continue
+                seen_paths.add(relative_path)
+                seeds.append({
+                    "relative_path": relative_path,
+                    "anchor": anchor,
+                    "line": line,
+                })
+                # A branch-level playbook normally names one authoritative
+                # source file.  Two files are enough for cross-layer branches
+                # without flooding a model batch with framework code.
+                if len(seeds) >= 2:
+                    break
+            if len(seeds) >= 2:
+                break
+        if seeds:
+            result[(candidate.frame_key, candidate.root_cause_id)] = seeds
+    return result
+
+
 def _expert_decision_error(
     solution: Mapping[str, Any], candidate: CauseAggregate
 ) -> str:
@@ -1001,7 +1395,6 @@ def _expert_decision_error(
         return ""
     text = json.dumps(
         {
-            "mechanism": solution.get("mechanism"),
             "actions": solution.get("actions"),
             "code_changes": solution.get("code_changes"),
         },
@@ -1022,13 +1415,31 @@ def _expert_decision_error(
 def _deterministic_code_details(
     candidate: CauseAggregate, code_context: Mapping[str, Any]
 ) -> Dict[str, Any]:
+    ownership = _candidate_code_ownership(candidate)
+    if (
+        code_context.get("source_kind") == "aosp_upstream_fallback"
+        and not ownership["aosp_code_change_allowed"]
+    ):
+        return {
+            "source_refs": [],
+            "code_changes": [],
+            "missing_code_context": [
+                "当前Trace事实未证明修改点位于Android系统实现；AOSP仅作为机制参考，应在%s定位真实责任入口。"
+                % (
+                    "应用或产品代码中"
+                    if ownership["owner"] == "application_or_product"
+                    else "实际业务或系统代码中"
+                )
+            ],
+            "code_ownership": ownership,
+        }
     decision = _expert_decision(candidate)
     if decision.get("code_strategy") in {
         "preserve_idle_message_loop",
         "abstain_missing_target_supply",
         "abstain_missing_supply_facts",
     }:
-        return {"source_refs": [], "code_changes": [], "missing_code_context": []}
+        return {"source_refs": [], "code_changes": [], "missing_code_context": [], "code_ownership": ownership}
     entry = next(
         (
             value
@@ -1044,6 +1455,7 @@ def _deterministic_code_details(
             "source_refs": [],
             "code_changes": [],
             "missing_code_context": ["具体修改入口需要结合内部可访问源码确认"],
+            "code_ownership": ownership,
         }
     signaled = [source for source in sources if source.get("performance_signals")]
     source = (signaled or sources)[0]
@@ -1429,6 +1841,7 @@ def _deterministic_code_details(
         "source_refs": [source.get("source_id")],
         "code_changes": [change],
         "missing_code_context": [],
+        "code_ownership": ownership,
     }
 
 
@@ -1459,7 +1872,19 @@ def _decorate_solution_contract(
     pattern = next((value for value in patterns if primary.category in value.get("categories", [])), None)
     pattern_id = str((pattern or {}).get("id") or primary.category)
     expert = _expert_decision(primary)
+    ownership = _candidate_code_ownership(primary)
+    target = dict(target)
+    target["layer"] = {
+        "android_system": "Android system",
+        "application_or_product": "Application / product UI",
+    }.get(ownership["owner"], "Responsibility pending")
+    item["target"] = target
     expert_branch_id = str(expert.get("branch_id") or "")
+    evidence_identity = _recommendation_evidence_identity(primary)
+    # Titles are program-owned root-cause statements. The model may refine
+    # implementation prose, but it must not turn an internal taxonomy label
+    # into a user-visible "<category> optimization recommendation" heading.
+    item["title"] = _actual_root_cause_title(primary, evidence_identity)
     if expert.get("code_strategy") in {
         "preserve_idle_message_loop",
         "abstain_missing_target_supply",
@@ -1485,26 +1910,39 @@ def _decorate_solution_contract(
         "action_type": action_type,
         "primary_domain": primary_domain,
         "expert_branch_id": expert_branch_id,
+        # A category/branch identifies a family of actions, not one concrete
+        # recommendation.  Keep the observed object in the fingerprint so an
+        # IO file, blocker, phase or shader context cannot be collapsed into a
+        # generic category card merely because the batch is large.
+        "evidence_identity": evidence_identity,
     }
     marker = json.dumps(fingerprint_payload, ensure_ascii=False, sort_keys=True)
     item["solution_fingerprint"] = hashlib.sha256(marker.encode("utf-8")).hexdigest()[:24]
+    item["evidence_identity"] = fingerprint_payload["evidence_identity"]
+    item["code_ownership"] = ownership
     item["solution_pattern_id"] = pattern_id
     item["knowledge_refs"] = [pattern_id]
     if expert_branch_id:
         item["knowledge_refs"].append(expert_branch_id)
     item["official_knowledge_sources"] = list((pattern or {}).get("official_sources") or [])
-    if expert:
-        known_urls = {source.get("url") for source in item["official_knowledge_sources"]}
-        item["official_knowledge_sources"].extend(
-            source for source in expert.get("official_sources", [])
-            if source.get("url") not in known_urls
-        )
-        item["expert_decision"] = expert
-        item["aosp_source_evidence"] = list(expert.get("aosp_source_evidence") or [])
+    expert_docs = list(expert.get("official_sources") or [])
+    known_urls = {source.get("url") for source in item["official_knowledge_sources"]}
+    item["official_knowledge_sources"].extend(
+        source for source in expert_docs
+        if source.get("url") not in known_urls
+    )
+    item["aosp_source_evidence"] = list(expert.get("aosp_source_evidence") or [])
     item["reference_materials"] = _reference_materials(
-        item["official_knowledge_sources"], item.get("aosp_source_evidence") or []
+        documents=expert_docs,
+        aosp_evidence=item["aosp_source_evidence"],
+        fallback_documents=list((pattern or {}).get("official_sources") or []),
     )
     item["primary_root_cause_id"] = primary.root_cause_id
+    item["evidence_match"] = {
+        "score": int(expert.get("recommendation_match_score") or 0),
+        "factors": list(expert.get("recommendation_match_breakdown") or []),
+    }
+    item["recommendation_mode"] = expert.get("recommendation_mode") or "modify"
     item["category_lineage"] = expert.get("category_lineage") or [primary.category]
     item["accounting_category"] = primary.category
     item["supporting_root_cause_ids"] = supporting
@@ -1513,43 +1951,104 @@ def _decorate_solution_contract(
         or expert.get("recommendation_status") == "conditional"
     ) else "confirmed"
     item["recommendation_level"] = "code" if code_changes else "mechanism"
+    item["research_inspirations"] = (
+        select_reviewed_inspirations(
+            primary.category,
+            item["evidence_identity"],
+            primary.cause_name,
+            limit=1,
+            minimum_match_score=85,
+        )
+        if _is_research_inspiration_problem(item, expert, ownership)
+        else []
+    )
     item["primary_domain"] = primary_domain
     item["resource_effects"] = _resource_effects(primary.category, action_type)
     item["conflict_tags"] = _conflict_tags(primary.category, action_type)
+    # The branch id remains generator control flow; the evidence score/factors
+    # are retained as a reviewable property of the emitted recommendation.
+    item.pop("mechanism", None)
+    item.pop("expert_decision", None)
+
+
+def _is_research_inspiration_problem(
+    item: Mapping[str, Any],
+    expert: Mapping[str, Any],
+    ownership: Mapping[str, Any],
+) -> bool:
+    """Reserve papers for hard system problems that lack a safer code edit."""
+    if item.get("code_changes"):
+        return False
+    if ownership.get("owner") != "android_system":
+        return False
+    if not expert.get("aosp_source_evidence"):
+        return False
+    return int(expert.get("recommendation_match_score") or 0) >= 60
+
+
+def _limit_research_repetition(
+    solutions: Sequence[Dict[str, Any]], *, max_uses_per_paper: int
+) -> None:
+    """Keep one paper on the highest-impact matching recommendation per report."""
+    uses: Dict[str, int] = {}
+    for solution in solutions:
+        kept = []
+        for paper in solution.get("research_inspirations") or []:
+            paper_id = str(paper.get("research_id") or paper.get("url") or "")
+            if not paper_id or uses.get(paper_id, 0) >= max_uses_per_paper:
+                continue
+            uses[paper_id] = uses.get(paper_id, 0) + 1
+            kept.append(paper)
+        solution["research_inspirations"] = kept
 
 
 def _reference_materials(
-    documents: Sequence[Mapping[str, Any]], aosp_evidence: Sequence[Mapping[str, Any]]
+    documents: Sequence[Mapping[str, Any]],
+    aosp_evidence: Sequence[Mapping[str, Any]],
+    fallback_documents: Sequence[Mapping[str, Any]] = (),
+    limit: int = 3,
 ) -> List[Dict[str, Any]]:
-    """Make auditable, display-ready sources without exposing internal code."""
+    """Branch-level, display-ready sources, capped at ``limit``.
+
+    Ordering puts Android 16 source first (closest to the implementation),
+    then branch-level documentation, then pattern-level documentation as a
+    fallback.  This keeps each suggestion's evidence short and pointed.
+    """
     result: List[Dict[str, Any]] = []
     seen = set()
-    for source in documents:
+
+    def _append(source: Mapping[str, Any], kind: str, mechanism_id: str = "") -> None:
+        if len(result) >= limit:
+            return
         url = str(source.get("url") or "")
         if not url or url in seen:
-            continue
+            return
         seen.add(url)
-        result.append({
-            "kind": "documentation", "title": str(source.get("title") or "公开技术文档"),
-            "url": url, "note": "机制参考",
-        })
+        if kind == "aosp_source":
+            anchors = list(source.get("local_anchors") or [])
+            result.append({
+                "kind": kind, "title": "AOSP Android 16 · " + str(source.get("path") or "source"),
+                "url": url, "branch": str(source.get("branch") or "android16-release"),
+                "path": str(source.get("path") or ""), "local_path": str(source.get("local_path") or ""),
+                "mechanism_id": mechanism_id,
+                "symbols": [str(value.get("symbol")) for value in anchors if value.get("symbol")],
+                "lines": [str(value.get("line")) for value in anchors if value.get("line")],
+                "note": "Android 16 源码实现",
+            })
+        else:
+            result.append({
+                "kind": kind, "title": str(source.get("title") or "公开技术文档"),
+                "url": url, "note": "机制参考",
+            })
+
     for mechanism in aosp_evidence:
         mechanism_id = str(mechanism.get("id") or "android16_aosp")
         for source in mechanism.get("source_files") or []:
-            url = str(source.get("url") or "")
-            if not url or url in seen:
-                continue
-            seen.add(url)
-            anchors = list(source.get("local_anchors") or [])
-            symbols = [str(value.get("symbol")) for value in anchors if value.get("symbol")]
-            lines = [str(value.get("line")) for value in anchors if value.get("line")]
-            result.append({
-                "kind": "aosp_source", "title": "AOSP Android 16 · " + str(source.get("path") or "source"),
-                "url": url, "branch": str(source.get("branch") or "android16-release"),
-                "path": str(source.get("path") or ""), "local_path": str(source.get("local_path") or ""),
-                "mechanism_id": mechanism_id, "symbols": symbols, "lines": lines,
-                "note": "Android 16 源码实现",
-            })
+            _append(source, "aosp_source", mechanism_id)
+    for source in documents:
+        _append(source, "documentation")
+    for source in fallback_documents:
+        _append(source, "documentation")
     return result
 
 
@@ -1607,13 +2106,26 @@ def _attach_reference_solutions(
             "generation_source": "oss_fallback_reference",
             "recommendation_status": "reference_only",
             "recommendation_level": "diagnostic",
+            "recommendation_mode": "verify",
             "primary_root_cause_id": "",
             "supporting_root_cause_ids": [],
             "primary_domain": "android",
             "title": fallback.name + "参考建议",
-            "mechanism": "该内容仅来自OSS前端补位结论，根因尚未得到正式确认。",
             "target": {"layer": "Android system", "component_hint": "待正式根因确认后定位"},
-            "actions": [{"step": 1, "change": "基于该OSS线索检查对应关键路径", "implementation_hint": "不得视为已确认改法"}],
+            # OSS fallback is intentionally not a disguised implementation
+            # proposal.  Even so, make the next step executable: name the
+            # evidence to inspect and the mechanism-specific routes unlocked
+            # by that check.  A vague "check the critical path" gives neither
+            # an owner nor a useful hand-off.
+            "actions": [{
+                "step": 1,
+                "change": (
+                    "需核查：以“%s”的根因证据及该帧frame_func_info中的真实符号定位同步边界；"
+                    "命中IO、锁、Binder或结果等待后，分别进入版本化快照/批量写、缩短临界区、"
+                    "异步返回或带请求版本回调的对应改法。" % fallback.name
+                ),
+                "implementation_hint": "正式根因确认前仅用于确定后续分流，不计入收益承诺。",
+            }],
             "root_cause_refs": [{"frame_key": frame.frame_key, "root_cause_id": ""}],
             "resource_effects": {"cpu": "unknown", "memory": "unknown", "io": "unknown", "latency": "unknown"},
             "conflict_tags": [],
@@ -1705,8 +2217,290 @@ def _merge_frame_solutions(
             "calculation_basis": "逐帧估算后按相同建议归并",
             "per_frame_optimizable_ms": per_frame,
         }
+        match_scores = [
+            int((member.get("evidence_match") or {}).get("score") or 0)
+            for member in members
+        ]
+        item["evidence_match"] = {
+            "score": int(round(sum(match_scores) / len(match_scores))) if match_scores else 0,
+            "factors": _unique_dicts(
+                factor
+                for member in members
+                for factor in (member.get("evidence_match") or {}).get("factors", [])
+                if isinstance(factor, Mapping)
+            ),
+        }
         merged.append(item)
     return merged
+
+
+def _recommendation_evidence_identity(candidate: CauseAggregate) -> Dict[str, Any]:
+    """Return stable, actionable evidence that distinguishes concrete advice.
+
+    Counts and durations deliberately stay out of this identity: they affect
+    priority, while the object/mechanism determines whether two frames can
+    genuinely share an implementation.
+    """
+    context = candidate.context_summary or {}
+    identity: Dict[str, Any] = {}
+
+    def first(field: str) -> str:
+        values = context.get(field) or []
+        return str(values[0]) if isinstance(values, list) and values else ""
+
+    def keep(name: str, value: Any) -> None:
+        if value not in (None, "", [], {}):
+            identity[name] = value
+
+    category = candidate.category
+    blocker = context.get("top_blocking_thread") or {}
+    binder = (context.get("binder_calls") or [{}])[0]
+    competitor = (context.get("top_cpu_competitors") or [{}])[0]
+    io_file = context.get("io_top_file") or {}
+    blocking_threads = context.get("blocking_threads") or []
+    wakeup_blockers = context.get("wakeup_blocking_threads") or []
+    competitors = context.get("top_cpu_competitors") or []
+    # Count independently observed objects without inventing dependency edges.
+    keep("blocking_thread_count", max(len(blocking_threads), len(wakeup_blockers)))
+    keep("high_load_thread_count", len(competitors))
+    if context.get("wakeup_relationship_available") is not None:
+        keep("wakeup_relationship_available", context.get("wakeup_relationship_available"))
+    # A long GPU interval alone does not prove multi-context competition.
+    keep("gpu_competing_context_count", context.get("gpu_competing_context_count"))
+    if category == "io_blocking":
+        keep("io_path", io_file.get("path"))
+    elif category in {"sleep_blocking", "lock_contention", "priority_inversion"}:
+        keep("blocking_thread", blocker.get("thread_name"))
+        keep("kernel_caller", blocker.get("caller"))
+        states = {
+            name: _number(blocker.get(field)) or 0.0
+            for name, field in (
+                ("running", "running_time"), ("runnable", "runnable_time"),
+                ("sleep", "sleep_time"), ("d", "d_time"), ("io", "io_time"),
+            )
+        }
+        if any(states.values()):
+            dominant_state = max(states, key=states.get)
+            keep("blocking_state", dominant_state)
+            keep("dominant_state", dominant_state)
+    elif category == "synchronous_binder":
+        for key in ("caller", "server", "transaction"):
+            keep("binder_" + key, binder.get(key))
+        if not identity:
+            keep("binder_thread", blocker.get("thread_name"))
+            keep("kernel_caller", blocker.get("caller"))
+    elif category == "phase_high_load":
+        keep("phase", first("phase_names"))
+        keep("function", first("frame_function_names") or first("call_stack_functions"))
+    elif category == "shader_compilation":
+        keep("shader_or_resource", first("resource_names"))
+        keep("gpu_model", first("gpu_models"))
+        keep("function", first("frame_function_names") or first("call_stack_functions"))
+    elif category == "gc_long_pause":
+        keep("gc_name", first("gc_names"))
+        keep("function", first("frame_function_names") or first("call_stack_functions"))
+    elif category == "jit_compilation":
+        keep("thread", first("thread_names"))
+        keep("function", first("frame_function_names") or first("call_stack_functions"))
+    elif category in {"cpu_scheduling_delay", "compute_supply_shortage"}:
+        keep("competing_thread", competitor.get("thread_name"))
+        keep("affected_thread", first("thread_names"))
+        keep("function", first("frame_function_names") or first("call_stack_functions"))
+    elif category == "gpu_long_task":
+        keep("gpu_model", first("gpu_models"))
+        keep("phase", first("phase_names"))
+        keep("function", first("frame_function_names") or first("call_stack_functions"))
+
+    # A scene is a useful final discriminator when Trace facts identify a
+    # mechanism but not a named resource.  It is never treated as mechanism
+    # evidence by the report selector.
+    if not identity:
+        keep("scenario", first("scenarios"))
+    return identity
+
+
+def _actual_root_cause_title(
+    candidate: CauseAggregate, identity: Mapping[str, Any]
+) -> str:
+    """Describe the observed problem object, never the taxonomy bucket."""
+    category = candidate.category
+
+    def value(key: str, fallback: str = "") -> str:
+        return str(identity.get(key) or fallback).strip()
+
+    def state_label(raw: str) -> str:
+        return {
+            "running": "Running", "runnable": "Runnable", "sleep": "Sleeping",
+            "d": "D状态", "io": "IO状态",
+        }.get(raw.lower(), raw)
+
+    if category == "io_blocking" and value("io_path"):
+        parts = [part for part in value("io_path").replace("\\", "/").split("/") if part]
+        path = "/".join(parts[-3:]) or value("io_path")
+        return "同步访问%s阻塞帧关键路径" % path
+    if category == "sleep_blocking" and value("blocking_thread"):
+        state = state_label(value("blocking_state"))
+        return "主线程等待%s%s" % (
+            value("blocking_thread"), "（%s）" % state if state else "",
+        )
+    if category == "priority_inversion" and value("blocking_thread"):
+        return "%s长时间%s引发优先级反转" % (
+            value("blocking_thread"), state_label(value("blocking_state", "Runnable")),
+        )
+    if category == "lock_contention" and value("blocking_thread"):
+        caller = value("kernel_caller")
+        return "%s%s造成锁等待" % (
+            value("blocking_thread"), "在%s路径" % caller if caller else "",
+        )
+    if category == "synchronous_binder" and value("binder_thread"):
+        return "%s同步Binder调用阻塞主线程" % value("binder_thread")
+    if category == "synchronous_binder" and value("binder_server"):
+        transaction = value("binder_transaction")
+        return "%s%s同步调用阻塞主线程" % (
+            value("binder_server"), ".%s" % transaction if transaction else " Binder",
+        )
+    if category == "cpu_scheduling_delay":
+        competitor = value("competing_thread")
+        affected = value("affected_thread", "关键线程")
+        return "%s%s出现Runnable等待" % (
+            affected, "受%s竞争后" % competitor if competitor else "",
+        )
+    if category == "compute_supply_shortage":
+        affected = value("affected_thread", "关键线程")
+        competitor = value("competing_thread")
+        return "%s%s运行供给低于基线" % (
+            affected, "在%s竞争下" % competitor if competitor else "",
+        )
+    if category == "phase_high_load":
+        function = value("function")
+        phase = value("phase", "绘制")
+        return "%s在%s阶段负载异常" % (function or "叶子函数", phase)
+    if category == "shader_compilation":
+        shader = value("shader_or_resource") or value("function") or "Shader"
+        return "%s在渲染关键路径运行时编译" % shader
+    if category == "gc_long_pause":
+        return "%s触发关键窗口GC暂停" % (value("gc_name") or value("function") or "内存回收")
+    if category == "jit_compilation":
+        return "%s在交互窗口触发JIT编译" % (value("function") or value("thread") or "编译线程")
+    if category == "gpu_long_task":
+        target = value("function") or value("phase") or value("gpu_model") or "渲染任务"
+        return "%s形成GPU长任务" % target
+    title = str(candidate.cause_name or "根因待确认").strip()
+    for suffix in ("优化建议", "参考建议"):
+        if title.endswith(suffix):
+            title = title[: -len(suffix)].rstrip()
+    return title
+
+
+def _select_report_recommendations(
+    solutions: Sequence[Dict[str, Any]],
+    frames: Sequence[FrameRecord],
+    *,
+    limit: int = 5,
+    minimum_score: int = 45,
+) -> Dict[str, Any]:
+    """Select a small, evidence-specific report set from all frame advice.
+
+    This is an interpretable ranking, not a probability.  Frame-level advice
+    remains available even when a candidate is not promoted to the report.
+    """
+    frame_by_key = {frame.frame_key: frame for frame in frames}
+    candidates = [
+        item for item in solutions
+        if (item.get("scope") or {}).get("level") == "overview"
+    ]
+    max_affected = max(
+        [int((item.get("evidence_summary") or {}).get("affected_frames") or 0) for item in candidates]
+        or [1]
+    )
+    ranked = []
+    for item in candidates:
+        evidence = item.get("evidence_summary") or {}
+        frame_keys = list(evidence.get("affected_frame_keys") or [])
+        selected_frames = [frame_by_key[key] for key in frame_keys if key in frame_by_key]
+        affected = len(frame_keys)
+        match = int((item.get("evidence_match") or {}).get("score") or 0)
+        identity = item.get("evidence_identity") or {}
+        mechanism_keys = [key for key in identity if key != "scenario"]
+        new_vs_baseline = sum(
+            1 for frame in selected_frames if frame.matched_status == "基线未丢帧"
+        )
+        baseline_jank = sum(
+            1 for frame in selected_frames if frame.matched_status == "基线丢帧"
+        )
+        unmatched = sum(1 for frame in selected_frames if frame.matched_status == "未匹配")
+        comparable = max(1, new_vs_baseline + baseline_jank)
+        breakdown = [
+            {"signal": "evidence_match", "points": round(match * 0.45, 1)},
+            {
+                "signal": "affected_frames",
+                "points": round(18 * math.log1p(affected) / math.log1p(max_affected), 1),
+            },
+            {
+                "signal": "new_vs_baseline",
+                "points": round(17 * new_vs_baseline / comparable, 1),
+            },
+            {
+                "signal": "evidence_specificity",
+                "points": min(12, len(mechanism_keys) * 4),
+            },
+        ]
+        code_changes = item.get("code_changes") or []
+        if code_changes:
+            internal = any(
+                change.get("location_basis") != "AOSP_UPSTREAM_REFERENCE"
+                for change in code_changes if isinstance(change, Mapping)
+            )
+            breakdown.append({"signal": "code_anchor", "points": 10 if internal else 5})
+        if unmatched:
+            breakdown.append({"signal": "unmatched_uncertainty", "points": -min(6, unmatched * 2)})
+        if not mechanism_keys:
+            breakdown.append({"signal": "generic_context_only", "points": -15})
+        score = max(0, min(100, int(round(sum(float(x["points"]) for x in breakdown)))))
+        item["recommendation_priority"] = {
+            "score": score,
+            "minimum_score": minimum_score,
+            "breakdown": breakdown,
+            "new_vs_baseline_frames": new_vs_baseline,
+            "baseline_jank_frames": baseline_jank,
+            "unmatched_frames": unmatched,
+        }
+        ranked.append(item)
+
+    ranked.sort(key=lambda item: (
+        -int((item.get("recommendation_priority") or {}).get("score") or 0),
+        -int((item.get("evidence_summary") or {}).get("affected_frames") or 0),
+        str(item.get("solution_fingerprint") or ""),
+    ))
+    selected_keys = set()
+    category_counts: Dict[str, int] = {}
+    for item in ranked:
+        score = int((item.get("recommendation_priority") or {}).get("score") or 0)
+        category = str(item.get("accounting_category") or "unknown")
+        reason = ""
+        if score < minimum_score:
+            reason = "below_quality_threshold"
+        elif category_counts.get(category, 0) >= 2:
+            reason = "category_diversity_limit"
+        elif len(selected_keys) >= limit:
+            reason = "report_limit"
+        else:
+            # Model batches may restart solution_id from 1. The deterministic
+            # fingerprint is global to the merged portfolio and therefore must
+            # own the report limit accounting.
+            selected_keys.add(str(item.get("solution_fingerprint") or item.get("solution_id")))
+            category_counts[category] = category_counts.get(category, 0) + 1
+        item["report_selection"] = {
+            "selected": not reason,
+            "reason": reason or "selected",
+        }
+    return {
+        "candidate_count": len(ranked),
+        "selected_count": len(selected_keys),
+        "excluded_count": len(ranked) - len(selected_keys),
+        "limit": limit,
+        "minimum_score": minimum_score,
+    }
 
 
 def _scope_for_frame_keys(
@@ -1746,6 +2540,115 @@ def _fallback_target_hint(candidate: CauseAggregate) -> str:
     phase = phase_names[0] if phase_names else ""
     suffixes = [str(value) for value in (thread, phase) if value]
     return candidate.cause_name + ((" / " + " / ".join(suffixes)) if suffixes else "")
+
+
+def _candidate_code_ownership(candidate: CauseAggregate) -> Dict[str, Any]:
+    """Classify responsibility from Trace facts, never from the curated AOSP seed.
+
+    A framework mechanism appearing in an expert playbook explains *how* a frame
+    is processed; it does not establish that framework code caused this concrete
+    regression.  This conservative classifier is intentionally independent from
+    retrieved source content so source retrieval cannot prove its own relevance.
+    """
+    context = candidate.context_summary or {}
+    trace_anchors: List[str] = []
+
+    def add(value: Any) -> None:
+        text = str(value or "").strip()
+        if text and text not in trace_anchors:
+            trace_anchors.append(text)
+
+    for field in (
+        "frame_function_names", "call_stack_functions", "main_blocked_functions",
+        "thread_names", "process_names",
+    ):
+        for value in context.get(field) or []:
+            add(value)
+    for item in context.get("frame_func_info") or []:
+        if isinstance(item, Mapping):
+            add(item.get("function_name") or item.get("name"))
+    blocker = context.get("top_blocking_thread") or {}
+    if isinstance(blocker, Mapping):
+        add(blocker.get("caller"))
+        add(blocker.get("thread_name"))
+    for call in context.get("binder_calls") or []:
+        if isinstance(call, Mapping):
+            add(call.get("caller"))
+            add(call.get("server"))
+
+    system_tokens = (
+        "android.view.", "android.os.", "android.graphics.",
+        "com.android.server.", "frameworks/base/", "frameworks/native/",
+        "viewrootimpl.", "viewrootimpl::", "choreographer.",
+        "surfaceflinger::", "canvascontext::", "android::",
+    )
+    system_anchors = [
+        value for value in trace_anchors
+        if any(token in value.lower() for token in system_tokens)
+    ]
+    io_path = str((context.get("io_top_file") or {}).get("path") or "").lower()
+    app_private_io = any(
+        token in io_path
+        for token in ("/data/user/", "/data/data/", "/sdcard/", "shared_prefs", "/cache/")
+    )
+    category = candidate.category
+
+    if category == "io_blocking" and app_private_io:
+        owner = "application_or_product"
+        reason = "IO文件位于应用私有或应用数据路径，AOSP实现不是当前修改责任点"
+    elif category in {"shader_compilation", "gc_long_pause", "jit_compilation"} and not system_anchors:
+        owner = "application_or_product"
+        reason = "运行时机制符号只能解释执行机制，当前证据更应回到应用工作负载或产物治理"
+    elif category == "phase_high_load" and not system_anchors:
+        owner = "application_or_product"
+        reason = "阶段名或UI_/RT_/RS_映射叶子只证明阶段耗时，未证明Android框架实现存在缺陷"
+    elif system_anchors:
+        owner = "android_system"
+        reason = "Trace包含可归属到Android系统实现的真实函数或服务符号"
+    elif category in {"phase_high_load", "io_blocking", "shader_compilation", "gc_long_pause", "jit_compilation"}:
+        owner = "application_or_product"
+        reason = "现有证据指向应用工作负载，且没有Android系统责任锚点"
+    else:
+        owner = "unknown"
+        reason = "现有线程、状态或机制事实不足以区分业务代码与Android系统实现责任"
+
+    return {
+        "owner": owner,
+        "basis": reason,
+        "trace_anchors": system_anchors[:3],
+        "aosp_code_change_allowed": owner == "android_system",
+    }
+
+
+def _code_context_with_ownership(
+    code_context: Mapping[str, Any], candidates: Sequence[CauseAggregate]
+) -> Dict[str, Any]:
+    """Expose AOSP sources as mechanism-only when Trace cannot assign ownership."""
+    result = dict(code_context)
+    if result.get("source_kind") != "aosp_upstream_fallback":
+        return result
+    by_ref = {_cause_ref_key(candidate): candidate for candidate in candidates}
+    entries = []
+    for raw in result.get("by_cause_ref") or []:
+        entry = dict(raw)
+        key = (str(entry.get("frame_key") or ""), str(entry.get("root_cause_id") or ""))
+        candidate = by_ref.get(key)
+        ownership = _candidate_code_ownership(candidate) if candidate else {
+            "owner": "unknown", "basis": "未找到对应候选根因",
+            "trace_anchors": [], "aosp_code_change_allowed": False,
+        }
+        entry["responsibility"] = ownership
+        entry["modification_allowed"] = ownership["aosp_code_change_allowed"]
+        if not entry["modification_allowed"]:
+            entry["mechanism_sources"] = list(entry.get("sources") or [])
+            entry["sources"] = []
+        entries.append(entry)
+    result["by_cause_ref"] = entries
+    result["ownership_policy"] = (
+        "AOSP sources explain Android mechanisms. Use code_changes only when the "
+        "matching entry has modification_allowed=true."
+    )
+    return result
 
 
 def _load_patterns(platform: str = "android16") -> List[Dict[str, Any]]:
@@ -1869,7 +2772,11 @@ def _resolve_code_changes(
                 "line": source.get("line"),
                 "retrieval_anchor": source.get("anchor"),
             }
-            item["location_basis"] = "RETRIEVED_SOURCE"
+            item["location_basis"] = (
+                "AOSP_UPSTREAM_REFERENCE"
+                if code_context.get("source_kind") == "aosp_upstream_fallback"
+                else "RETRIEVED_SOURCE"
+            )
             item["retrieval_reason"] = source.get("retrieval_reason")
             item["retrieval_confidence"] = source.get("retrieval_confidence")
             item["parent_source_id"] = source.get("parent_source_id") or ""

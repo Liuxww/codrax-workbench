@@ -1,0 +1,52 @@
+const assert=require('node:assert/strict');
+require('../static/operation_evidence.js');
+const side={operation_duration_ms:100,timeline:{points:[
+  {index:0,t_ms:0,cost_ms:20,is_jank:true,frame_key:'a',is_display:false},
+  {index:1,t_ms:22,cost_ms:21,is_jank:false,frame_key:'b'},
+  {index:2,t_ms:50,cost_ms:10,is_jank:false,frame_key:'c'}
+]},consecutive_overrun_runs:[{start_index:0,end_index:1,length:2}],timeline_events:[{t_ms:0,end_ms:1,status:'resume',thread_name:'main'}]};
+let html=globalThis.PerfSageOperationEvidence.render({target:side,baseline:{...side,consecutive_overrun_runs:[]}});
+assert(html.includes('连续 2 帧超16.67ms'));
+assert(html.includes('计入 2 帧，其中丢帧 1 帧'));
+assert(html.includes('100.00 ms'));
+assert(html.includes('显示范围 0 ～ 61.80 ms'));
+assert(globalThis.PerfSageOperationEvidence.render({target:{...side,operation_duration_ms:1000}}).includes('显示范围 0 ～ 61.80 ms'));
+assert(globalThis.PerfSageOperationEvidence.render({target:{...side,timeline:{points:[{t_ms:1500,cost_ms:30}]}}}).includes('显示范围 0 ～ 1575.90 ms'));
+assert(html.includes('data-op-region="0-0"'));
+assert(html.includes('stroke-dasharray="3 2"'));
+assert(!html.includes('NaN'));
+html=globalThis.PerfSageOperationEvidence.render({target:{...side,timeline:{...side.timeline,sampled:true}},baseline:{}});
+assert(html.includes('不计算该区间全量帧数'));
+html=globalThis.PerfSageOperationEvidence.render({target:{...side,timeline:{points:side.timeline.points.slice(1)}},baseline:{}});
+assert(!html.includes('data-op-region="0-0"'));
+console.log('operation evidence: 8 assertions passed');
+const pairFor=(trial,ordinal)=>({target:{...side,operation_start_us:1000000+ordinal*1000000,trial_id:trial,operation_ordinal:ordinal,operation_name:'操作'+ordinal,jank_count:ordinal},baseline:{...side,operation_start_us:9000000+ordinal*2000000,trial_id:trial,jank_count:0}});
+const trialsHtml=globalThis.PerfSageOperationEvidence.renderTrials([pairFor('trial-A',2),pairFor('trial-B',1),pairFor('trial-A',1)]);
+assert.equal((trialsHtml.match(/class="application-data case-trial"/g)||[]).length,2);
+assert.equal((trialsHtml.match(/class="application-data trial-operation"/g)||[]).length,0);
+assert.equal((trialsHtml.match(/aria-label="用例级帧和事件证据时间轴"/g)||[]).length,2);
+assert(trialsHtml.includes('目标丢帧 3，基线 0'));
+assert(trialsHtml.includes('不拆成独立图'));
+const original=pairFor('trial-A',2),before=JSON.stringify(original);
+const merged=globalThis.PerfSageOperationEvidence.mergeTrial([original,pairFor('trial-A',1)]);
+assert.equal(merged.target.operation_spans[1].start,1000);
+assert.equal(merged.baseline.operation_spans[1].start,2000);
+assert.equal(merged.target.operation_duration_ms,1100);
+assert.equal(merged.target.timeline.points[3].t_ms,1000);
+assert.equal(JSON.stringify(original),before);
+assert.equal(merged.target.timeline.points.length,6);
+assert.equal(merged.target.timeline_events.length,2);
+assert(merged.conclusion.includes('第2步'));
+const missing=pairFor('trial-A',1);delete missing.target.operation_start_us;
+assert.equal(globalThis.PerfSageOperationEvidence.mergeTrial([missing]),null);
+assert(globalThis.PerfSageOperationEvidence.renderTrials([missing]).includes('缺少操作的真实开始时间'));
+console.log('trial evidence: 15 assertions passed');
+const advicePair={target:side,handling_advice:[{title:'设置读取',actions:['缓存设置文件并在更新时失效'],frame_keys:['a']},{title:'资源读取',actions:['移出首帧加载资源'],frame_keys:['b']}]};
+assert(globalThis.PerfSageOperationEvidence.handling(advicePair,new Set(['a'])).includes('缓存设置文件'));
+assert(!globalThis.PerfSageOperationEvidence.handling(advicePair,new Set(['a'])).includes('加载资源'));
+assert(globalThis.PerfSageOperationEvidence.handling(advicePair,new Set(['missing'])).includes('尚无'));
+const advisedTrial=pairFor('trial-A',1);
+advisedTrial.handling_advice=advicePair.handling_advice;
+advisedTrial.target.jank_count=9;
+assert(globalThis.PerfSageOperationEvidence.mergeTrial([advisedTrial]).target.evidence_regions[0].action.includes('缓存设置文件'));
+console.log('scope handling: 4 assertions passed');

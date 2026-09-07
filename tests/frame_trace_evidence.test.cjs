@@ -1,0 +1,31 @@
+const assert=require('node:assert/strict');
+require('../static/frame_trace_evidence.js');
+const tracks=['main','worker'].map((name,i)=>({thread_key:String(i),thread_name:name,kind:'state',events:[{name:'S',start_ms:0,end_ms:8,duration_ms:8,depth:0}]}));
+const w={duration_ms:10,tracks,relations:[{kind:'wakeup',label:'唤醒',source_thread:'1',target_thread:'0',source_ms:8,target_ms:8,evidence_id:'event:1'}]};
+let html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:w,description:'合成Trace'}});
+assert(html.includes('marker-end='));assert(html.includes('调度唤醒'));assert(html.includes('event:1'));
+assert(html.includes('main'));assert(html.includes('worker'));
+html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:{...w,relations:[]}}});
+assert(!html.includes('marker-end='));assert(html.includes('不绘制阻塞箭头'));
+assert.equal(globalThis.PerfSageFrameTraceEvidence.render({}), '');
+console.log('frame Trace evidence: 8 assertions passed');
+if(process.argv[2]){
+  const fs=require('node:fs');
+  const report=fs.readFileSync(process.argv[2],'utf8');
+  const match=report.match(/const REPORT_DATA = ([\s\S]*?);\s*<\/script>/);
+  assert(match,'report payload exists');
+  const data=JSON.parse(match[1]);
+  const frames=data.frame.items.filter(f=>f.trace_evidence);
+  const preview=Boolean(data.frame.evidence_preview_only);
+  assert.equal(frames.length,preview?3:1);
+  const frame=frames.find(f=>f.trace_evidence.target.tracks.some(t=>t.thread_name==='ResourceWorker'));
+  assert.equal(frame.target.frame_duration_ms,27);
+  assert.equal(frame.baseline.frame_duration_ms,12);
+  assert.equal(frame.trace_evidence.target.relations.length,3);
+  assert(/^frame_trace_demo\/[a-f0-9]{12}\/target.json$/.test(frame.target.trace_url));
+  assert.equal(new Set(frames.map(f=>f.target.trace_url)).size,frames.length);
+  assert(globalThis.PerfSageFrameTraceEvidence.render(frame).includes('ResourceWorker'));
+  assert(report.includes('各次执行丢帧差值'));
+  assert(report.includes('frTraceEvidenceOnly'));
+  console.log('generated report: 8 assertions passed');
+}

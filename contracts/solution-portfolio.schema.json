@@ -12,14 +12,25 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["solution_id", "solution_fingerprint", "recommendation_status", "recommendation_level", "primary_root_cause_id", "supporting_root_cause_ids", "root_cause_refs", "scope", "title", "mechanism", "resource_effects", "conflict_tags", "estimated_result"],
+        "required": ["solution_id", "solution_fingerprint", "recommendation_status", "recommendation_level", "primary_root_cause_id", "supporting_root_cause_ids", "root_cause_refs", "scope", "title", "resource_effects", "conflict_tags", "estimated_result"],
         "properties": {
           "solution_id": {"type": "string", "minLength": 1}, "solution_fingerprint": {"type": "string", "minLength": 1},
           "recommendation_status": {"enum": ["confirmed", "conditional", "reference_only", "unavailable"]},
           "recommendation_level": {"enum": ["code", "mechanism", "diagnostic"]},
           "primary_root_cause_id": {"type": "string"}, "supporting_root_cause_ids": {"type": "array", "items": {"type": "string"}},
-          "root_cause_refs": {"type": "array"}, "scope": {"type": "object"}, "title": {"type": "string"}, "mechanism": {"type": ["string", "array"]},
-          "resource_effects": {"type": "object"}, "conflict_tags": {"type": "array"}, "estimated_result": {"type": "object"}, "code_changes": {"type": "array"}
+          "root_cause_refs": {"type": "array"}, "scope": {"type": "object"}, "title": {"type": "string"},
+          "resource_effects": {"type": "object"}, "conflict_tags": {"type": "array"}, "estimated_result": {"type": "object"}, "code_changes": {"type": "array"}, "research_inspirations": {"type": "array"},
+          "code_ownership": {
+            "type": "object",
+            "required": ["owner", "basis", "aosp_code_change_allowed"],
+            "properties": {
+              "owner": {"enum": ["android_system", "application_or_product", "unknown"]},
+              "basis": {"type": "string"},
+              "trace_anchors": {"type": "array", "items": {"type": "string"}},
+              "aosp_code_change_allowed": {"type": "boolean"}
+            },
+            "additionalProperties": false
+          }
         }, "additionalProperties": true
       }
     },

@@ -119,7 +119,7 @@ def validate_artifact(gate: str, data: Mapping[str, Any]) -> None:
         _require(data.get("aggregate_sorted_by_affected_frames") is True, "aggregate recommendation order is wrong")
     elif gate == "D6":
         stages = set(data.get("diagnostic_stages") or [])
-        required = {"input_contract", "candidate_aggregation", "llm_call", "llm_validation", "workflow_complete"}
+        required = {"input_contract", "candidate_selection", "llm_call", "llm_validation", "workflow_complete"}
         _require(required <= stages, "required diagnostic stages are missing")
         _require(data.get("sensitive_payload_logged") is False, "diagnostics must not log sensitive payloads")
         _require(data.get("external_endpoint_used_for_internal_data") is False, "internal data must not reach public endpoints")

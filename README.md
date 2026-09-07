@@ -49,6 +49,16 @@ python scripts/run_tests.py
 python scripts/run_tests.py --full
 ```
 
+### Linux正式运行环境
+
+正式代码仓应使用系统安装的`ripgrep`，以支持有界检索和增量符号索引。执行：
+
+```bash
+bash scripts/setup_linux.sh
+```
+
+脚本会准备虚拟环境、检查/安装`rg`、安装项目依赖并运行检索与回归自检。内网离线源、既有系统依赖和无虚拟环境的用法见[Linux生产环境准备](docs/linux-environment-setup.md)。
+
 ### 接入内网 Qwen
 
 生产优先使用配置文件；内网端点必须写入白名单。将`config/perfsage.example.json`复制为未提交的`config/perfsage.local.json`后填写实际值：
@@ -112,6 +122,8 @@ python run.py analyze-frames outputs\external_validation_frames.json --pretty --
 
 默认读取 `config/perfsage.local.json`；使用其他配置时，在命令末尾添加 `--config <文件路径>`。
 
+`workflow.model_batch_size`默认是`2`：模型一次只为两个候选帧返回含代码修改的JSON，再由程序跨批合并。这是质量优先的默认值，给每条建议保留足够的输出预算以说明实际改动、风险和源码依据。只有吞吐量确实是首要约束且离线评测证明输出仍稳定时，才考虑提高到`4`；出现`finish_reason=length`时保持或进一步降低批大小，不要单纯增加重试次数。
+
 当端点为DeepSeek公网或 `PERFSAGE_EXTERNAL_MODEL=true` 时，PerfSage会在请求发出前强制检查 `external_validation=true` 和脱敏字段；未通过时直接拒绝调用。脱敏器会删除原始证据并散列业务标识，因此它适合验证方案架构、类别推理和JSON稳定性，不适合评价基于真实代码细节的精确修改能力。脱敏工具不能替代公司的数据出网审批。
 
 ### 接收 Codrax 结构化根因
@@ -152,6 +164,8 @@ portfolio = SolutionMiningWorkflow(model).run(
 ```
 
 `code_roots` 可以传一个Android源码根目录，也可以传多个仓库根目录。PerfSage从根因证据、`perfsage_context.root_causes[].context.call_stack_functions`和主线程阻塞函数提取锚点，先定位入口，再有界扩展一层被调用符号，并标注源码中的同步IO、等待、锁、Binder和同步持久化信号。检索预算由配置中的`max_code_anchors`、`max_source_queries`、`max_call_graph_queries`和`context_char_budget`控制；测试、benchmark、sample、demo、fuzz、mock、`out`、`.git`、`.repo`和`prebuilts`等目录默认排除。模型只有引用真实 `source_id` 和真实目标符号后，代码级建议才能通过校验；模型失败时，常见类别仍可生成`deterministic_code_pattern`代码级初稿。
+
+未传入`code_roots`且使用`android16`知识平台时，PerfSage自动以`resources/aosp-android16-core`作为缺省代码仓。专家分支会直接定位对应AOSP文件、真实符号与行号并生成`code_changes`；其`location_basis`为`AOSP_UPSTREAM_REFERENCE`。这表示“按照Android 16上游实现给出的具体参考改法”，不表示内部派生代码仍位于同一行。传入内部`code_roots`后始终优先使用内部源码，`location_basis`恢复为`RETRIEVED_SOURCE`。
 
 大型代码仓建议先运行`python run.py index-code --code-root <源码目录> --index <索引文件>`构建增量SQLite符号索引，再在`analyze-frames`中增加`--code-index <索引文件>`。索引只保存符号位置，源码正文仍按命中点即时读取，详见[大型Android代码仓索引](docs/code-index.md)。
 

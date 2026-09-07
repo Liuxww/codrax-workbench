@@ -12,13 +12,13 @@
       "type": "array", "maxItems": 1,
       "items": {
         "type": "object",
-        "required": ["solution_id", "solution_fingerprint", "recommendation_status", "recommendation_level", "primary_root_cause_id", "supporting_root_cause_ids", "title", "mechanism", "resource_effects", "conflict_tags"],
+        "required": ["solution_id", "solution_fingerprint", "recommendation_status", "recommendation_level", "primary_root_cause_id", "supporting_root_cause_ids", "title", "resource_effects", "conflict_tags"],
         "properties": {
           "solution_id": {"type": "string", "minLength": 1}, "solution_fingerprint": {"type": "string", "minLength": 1},
           "recommendation_status": {"enum": ["confirmed", "conditional", "reference_only", "unavailable"]},
           "recommendation_level": {"enum": ["code", "mechanism", "diagnostic"]},
           "primary_root_cause_id": {"type": "string"}, "supporting_root_cause_ids": {"type": "array", "items": {"type": "string"}},
-          "title": {"type": "string"}, "mechanism": {"type": ["array", "string"]},
+          "title": {"type": "string"},
           "resource_effects": {
             "type": "object", "required": ["cpu", "memory", "io", "latency"],
             "properties": {"cpu": {"enum": ["increase", "decrease", "neutral", "unknown"]}, "memory": {"enum": ["increase", "decrease", "neutral", "unknown"]}, "io": {"enum": ["increase", "decrease", "neutral", "unknown"]}, "latency": {"enum": ["increase", "decrease", "neutral", "unknown"]}},

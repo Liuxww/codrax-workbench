@@ -25,7 +25,11 @@
           ],
           "required_action_terms": ["条件", "Runnable", "源码", "同步等待"],
           "code_strategy": "locate_dependency_boundary",
-          "risks": ["当前证据不能证明提高优先级有效", "下游依赖关系未知"]
+          "risks": ["当前证据不能证明提高优先级有效", "下游依赖关系未知"],
+          "references": [
+            {"kind": "documentation", "topic": "priority_inheritance", "title": "AOSP: Priority inheritance"},
+            {"kind": "aosp_source", "source": "pack", "id": "binder_message_loop", "path": "core/java/android/os/Looper.java"}
+          ]
         },
         {
           "id": "pi-lock-owner",
@@ -38,7 +42,11 @@
           ],
           "required_action_terms": ["临界区", "锁外", "mutex", "所有者"],
           "code_strategy": "lock_scope_or_owned_pi_mutex",
-          "risks": ["锁语义和持有者尚未由统计数据证明", "提高当前线程可能把翻转传到下一锁持有者"]
+          "risks": ["锁语义和持有者尚未由统计数据证明", "提高当前线程可能把翻转传到下一锁持有者"],
+          "references": [
+            {"kind": "documentation", "topic": "pi_locks", "title": "Linux kernel: RT-mutex implementation design"},
+            {"kind": "aosp_source", "source": "pack", "id": "synchronization", "path": "libc/bionic/pthread_mutex.cpp"}
+          ]
         },
         {
           "id": "pi-io-or-uninterruptible-wait",
@@ -51,7 +59,11 @@
           ],
           "required_action_terms": ["IO", "取消", "同步", "预取", "快照", "不可中断"],
           "code_strategy": "remove_sync_io_dependency",
-          "risks": ["输入优先级翻转结论与Top阻塞线程状态存在证据冲突", "异步化必须处理版本、一致性、超时和生命周期", "D状态的真实资源对象可能需要源码确认"]
+          "risks": ["输入优先级翻转结论与Top阻塞线程状态存在证据冲突", "异步化必须处理版本、一致性、超时和生命周期", "D状态的真实资源对象可能需要源码确认"],
+          "references": [
+            {"kind": "documentation", "topic": "priority_inheritance", "title": "AOSP: Priority inheritance"},
+            {"kind": "aosp_source", "source": "pack", "id": "synchronization", "path": "libs/ui/Fence.cpp"}
+          ]
         },
         {
           "id": "pi-sleep-or-event-wait",
@@ -64,7 +76,11 @@
           ],
           "required_action_terms": ["事件驱动", "等待", "消息队列", "下游"],
           "code_strategy": "resolve_wait_primitive",
-          "risks": ["输入优先级翻转结论与Top阻塞线程状态存在证据冲突", "Sleeping状态不能单独证明代码调用sleep", "统计数据没有有向依赖边"]
+          "risks": ["输入优先级翻转结论与Top阻塞线程状态存在证据冲突", "Sleeping状态不能单独证明代码调用sleep", "统计数据没有有向依赖边"],
+          "references": [
+            {"kind": "documentation", "topic": "pi_locks", "title": "Linux kernel: Lock types and their rules"},
+            {"kind": "aosp_source", "source": "pack", "id": "synchronization", "path": "libc/bionic/pthread_cond.cpp"}
+          ]
         },
         {
           "id": "pi-runnable-sync-binder",
@@ -77,7 +93,11 @@
           ],
           "required_action_terms": ["Binder", "继承", "transaction", "下游"],
           "code_strategy": "audit_binder_inheritance_boundary",
-          "risks": ["node级策略会影响该节点全部事务", "RT继承默认关闭且可能损害整机公平性", "服务端二次转交会截断事务继承效果"]
+          "risks": ["node级策略会影响该节点全部事务", "RT继承默认关闭且可能损害整机公平性", "服务端二次转交会截断事务继承效果"],
+          "references": [
+            {"kind": "documentation", "topic": "priority_inheritance", "title": "AOSP: Priority inheritance"},
+            {"kind": "aosp_source", "source": "pack", "id": "binder_message_loop", "path": "libs/binder/Binder.cpp"}
+          ]
         },
         {
           "id": "pi-runnable-generic",
@@ -91,7 +111,11 @@
           ],
           "required_action_terms": ["task profile", "有界", "恢复", "限流", "错峰"],
           "code_strategy": "bounded_task_scheduling",
-          "risks": ["调度收益与功耗、温升和其他关键线程延迟存在竞争", "统计列表不能证明下游依赖方向"]
+          "risks": ["调度收益与功耗、温升和其他关键线程延迟存在竞争", "统计列表不能证明下游依赖方向"],
+          "references": [
+            {"kind": "documentation", "topic": "task_profiles", "title": "AOSP: Cgroup abstraction layer and task profiles"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "performance_hint_and_task_profile", "path": "libprocessgroup/profiles/task_profiles.json"}
+          ]
         },
         {
           "id": "pi-running-supply-split",
@@ -104,7 +128,11 @@
           ],
           "required_action_terms": ["mean_supply", "基线", "task profile", "PerformanceHint", "计算"],
           "code_strategy": "split_supply_from_compute",
-          "risks": ["输入优先级翻转结论与Top阻塞线程状态存在证据冲突", "没有可比基线时不能自造统一供给阈值", "PerformanceHintSession只适用于同一应用内相关周期工作线程"]
+          "risks": ["输入优先级翻转结论与Top阻塞线程状态存在证据冲突", "没有可比基线时不能自造统一供给阈值", "PerformanceHintSession只适用于同一应用内相关周期工作线程"],
+          "references": [
+            {"kind": "documentation", "topic": "performance_hints", "title": "Android Developers: Android Dynamic Performance Framework"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "performance_hint_and_task_profile", "path": "core/java/android/os/PerformanceHintManager.java"}
+          ]
         },
         {
           "id": "pi-state-unknown",
@@ -117,7 +145,11 @@
           ],
           "required_action_terms": ["Runnable", "Running", "恢复", "同步依赖"],
           "code_strategy": "conditional_state_split",
-          "risks": ["状态事实不足", "下游依赖方向未知"]
+          "risks": ["状态事实不足", "下游依赖方向未知"],
+          "references": [
+            {"kind": "documentation", "topic": "priority_inheritance", "title": "AOSP: Priority inheritance"},
+            {"kind": "aosp_source", "source": "pack", "id": "scheduler_control", "path": "libprocessgroup/sched_policy.cpp"}
+          ]
         }
       ],
       "source_topics": ["priority_inheritance", "task_profiles", "performance_hints", "pi_locks"]
@@ -146,7 +178,11 @@
           ],
           "required_action_terms": ["high_load_threads", "Top5", "cpu_load", "证据不足"],
           "code_strategy": "request_cpu_competitor_facts",
-          "risks": ["没有竞争线程事实时调度改动可能伤害真正关键工作"]
+          "risks": ["没有竞争线程事实时调度改动可能伤害真正关键工作"],
+          "references": [
+            {"kind": "documentation", "topic": "scheduling", "title": "Android Developers: Slow rendering — thread scheduling delays"},
+            {"kind": "aosp_source", "source": "pack", "id": "scheduler_control", "path": "libprocessgroup/sched_policy.cpp"}
+          ]
         },
         {
           "id": "cpu-delay-memory-reclaim",
@@ -159,7 +195,11 @@
           ],
           "required_action_terms": ["分配", "容量上限", "有界维护窗口", "禁止停止回收"],
           "code_strategy": "remove_allocation_burst_before_scheduler_tuning",
-          "risks": ["对象复用可能引入生命周期错误", "延后回收会提高峰值内存", "Top1统计不证明精确时间重叠"]
+          "risks": ["对象复用可能引入生命周期错误", "延后回收会提高峰值内存", "Top1统计不证明精确时间重叠"],
+          "references": [
+            {"kind": "documentation", "topic": "memory", "title": "Android Developers: App code is memory"},
+            {"kind": "aosp_source", "source": "pack", "id": "art_memory_detail", "path": "lmkd.cpp"}
+          ]
         },
         {
           "id": "cpu-delay-shader-compiler",
@@ -172,7 +212,11 @@
           ],
           "required_action_terms": ["Shader变体", "预热", "缓存键", "失效", "并发恢复"],
           "code_strategy": "prewarm_bounded_shader_variants",
-          "risks": ["预热扩大启动耗时和缓存体积", "GPU驱动变化会使产物失效", "限制并发可能延迟后续资源就绪"]
+          "risks": ["预热扩大启动耗时和缓存体积", "GPU驱动变化会使产物失效", "限制并发可能延迟后续资源就绪"],
+          "references": [
+            {"kind": "documentation", "topic": "shader", "title": "Android Developers: Vulkan shader compilers on Android"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "hwui_render_submission", "path": "core/java/android/view/ThreadedRenderer.java"}
+          ]
         },
         {
           "id": "cpu-delay-runtime-compiler",
@@ -185,7 +229,11 @@
           ],
           "required_action_terms": ["Baseline Profile", "产物命中", "错开", "禁止关闭JIT"],
           "code_strategy": "avoid_runtime_compilation_collision",
-          "risks": ["扩大AOT会增加安装时间和存储", "Profile不能覆盖动态或低频路径", "线程名不能单独证明具体编译阶段"]
+          "risks": ["扩大AOT会增加安装时间和存储", "Profile不能覆盖动态或低频路径", "线程名不能单独证明具体编译阶段"],
+          "references": [
+            {"kind": "documentation", "topic": "profiles", "title": "Android Developers: Baseline Profiles overview"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "art_gc_and_jit", "path": "runtime/jit/jit.cc"}
+          ]
         },
         {
           "id": "cpu-delay-binder-worker",
@@ -198,7 +246,11 @@
           ],
           "required_action_terms": ["transaction", "处理函数", "版本快照", "排队证据"],
           "code_strategy": "resolve_cpu_heavy_binder_transaction",
-          "risks": ["Binder线程名无法定位业务", "缓存必须保持权限和用户隔离", "接口异步化会改变失败与顺序语义"]
+          "risks": ["Binder线程名无法定位业务", "缓存必须保持权限和用户隔离", "接口异步化会改变失败与顺序语义"],
+          "references": [
+            {"kind": "documentation", "topic": "binder_threading", "title": "AOSP: Binder handle threads"},
+            {"kind": "aosp_source", "source": "pack", "id": "binder_message_loop", "path": "libs/binder/IPCThreadState.cpp"}
+          ]
         },
         {
           "id": "cpu-delay-generic-competition",
@@ -212,7 +264,11 @@
           ],
           "required_action_terms": ["Top1线程", "任务入口", "有界队列", "并发预算", "恢复"],
           "code_strategy": "defer_or_bound_competing_work",
-          "risks": ["帧级聚合不证明精确重叠", "错峰可能把负载推迟到下一帧", "并发限制会增加后台任务完成时间"]
+          "risks": ["帧级聚合不证明精确重叠", "错峰可能把负载推迟到下一帧", "并发限制会增加后台任务完成时间"],
+          "references": [
+            {"kind": "documentation", "topic": "scheduling", "title": "Android Developers: Slow rendering — thread scheduling delays"},
+            {"kind": "aosp_source", "source": "pack", "id": "scheduler_control", "path": "libprocessgroup/sched_policy.cpp"}
+          ]
         }
       ],
       "source_topics": ["scheduling", "task_profiles", "memory", "profiles", "shader", "binder_threading"]
@@ -242,7 +298,11 @@
           ],
           "required_action_terms": ["构建期AOT编译为SPIR-V", "动态Shader或校验失败时才回退", "Shader源码版本", "容量上限"],
           "code_strategy": "build_stable_spirv_artifacts",
-          "risks": ["构建产物增加包体和构建复杂度", "动态生成Shader仍需运行时编译", "驱动相关管线缓存不能仅凭SPIR-V键复用"]
+          "risks": ["构建产物增加包体和构建复杂度", "动态生成Shader仍需运行时编译", "驱动相关管线缓存不能仅凭SPIR-V键复用"],
+          "references": [
+            {"kind": "documentation", "topic": "shader", "title": "Android Developers: Native and proprietary Vulkan engines"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "hwui_render_submission", "path": "core/java/android/view/ThreadedRenderer.java"}
+          ]
         },
         {
           "id": "shader-finite-scene-prewarm",
@@ -255,7 +315,11 @@
           ],
           "required_action_terms": ["有限Shader或管线集合", "禁止启动时编译应用全部Shader", "分批预热", "容量上限", "失效"],
           "code_strategy": "prewarm_finite_scene_pipelines",
-          "risks": ["预热会增加场景准备时长和瞬时CPU负载", "变体集合估计过大会扩大内存与缓存", "取消和回退不完整会造成资源泄漏"]
+          "risks": ["预热会增加场景准备时长和瞬时CPU负载", "变体集合估计过大会扩大内存与缓存", "取消和回退不完整会造成资源泄漏"],
+          "references": [
+            {"kind": "documentation", "topic": "shader", "title": "Android Developers: Vulkan shader compilers on Android"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "hwui_render_submission", "path": "core/java/android/view/ThreadedRenderer.java"}
+          ]
         },
         {
           "id": "shader-identified-runtime-variant",
@@ -268,7 +332,11 @@
           ],
           "required_action_terms": ["真实Shader", "重复创建", "版本键", "规范化", "回退"],
           "code_strategy": "deduplicate_identified_shader_variant",
-          "risks": ["错误规范化可能复用不兼容程序", "缓存需要容量和生命周期边界", "文件身份不等于管线缓存身份"]
+          "risks": ["错误规范化可能复用不兼容程序", "缓存需要容量和生命周期边界", "文件身份不等于管线缓存身份"],
+          "references": [
+            {"kind": "documentation", "topic": "shader", "title": "Android Developers: Vulkan shader compilers on Android"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "hwui_render_submission", "path": "libs/hwui/renderthread/DrawFrameTask.cpp"}
+          ]
         },
         {
           "id": "shader-context-limited",
@@ -276,12 +344,16 @@
           "recommendation_status": "conditional",
           "mechanism": "只有Shader编译归因、发生场景、编译线程、机型或GPU中的部分事实，缺少Shader身份、图形API和源码入口；不能在当前证据下指定唯一实现。",
           "actions": [
-            "先用现有编译线程名、场景和frame_func_info检索真实Shader或管线创建入口；找不到时不得指定虚构Shader文件、Vulkan API或缓存键。",
-            "仅保留两个条件方向：稳定有限变体使用场景前有预算预热；源码确认运行时GLSL工具链且目标为Vulkan时评估构建期SPIR-V。两者都必须定义容量、失效、取消和运行时回退。"
+            "需核查：检查当前编译入口使用shaderc/GLSL、OpenGL编译还是Vulkan Pipeline创建，并确认真实Shader身份与场景有限变体集合。",
+            "命中shaderc与稳定GLSL时进入SPIR-V构建期预置；命中有限管线集合时进入场景前分批预热；命中真实动态变体时进入版本键去重与按需回退分支。"
           ],
-          "required_action_terms": ["缺少Shader身份、图形API和源码入口", "不得指定虚构Shader文件", "条件", "容量", "回退"],
+          "required_action_terms": ["预热", "有限变体", "失效", "回退"],
           "code_strategy": "locate_shader_identity_before_change",
-          "risks": ["当前不能区分编译产物", "仅凭机型和GPU无法确定缓存兼容", "过早预热可能只是转移卡顿"]
+          "risks": ["当前不能区分编译产物", "仅凭机型和GPU无法确定缓存兼容", "过早预热可能只是转移卡顿"],
+          "references": [
+            {"kind": "documentation", "topic": "shader", "title": "Android Developers: Vulkan shader compilers on Android"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "hwui_render_submission", "path": "libs/hwui/renderthread/CanvasContext.cpp"}
+          ]
         }
       ],
       "source_topics": ["shader", "rendering"]
@@ -311,7 +383,11 @@
           ],
           "required_action_terms": ["System.gc", "生命周期", "维护边界", "ART", "不得"],
           "code_strategy": "remove_or_relocate_explicit_gc",
-          "risks": ["删除显式GC后峰值内存可能上升", "系统组件可能有特殊资源收缩契约", "释放引用与立即归还物理内存不是同一件事"]
+          "risks": ["删除显式GC后峰值内存可能上升", "系统组件可能有特殊资源收缩契约", "释放引用与立即归还物理内存不是同一件事"],
+          "references": [
+            {"kind": "documentation", "topic": "gc", "title": "Android Developers: Manage your app's memory"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "art_gc_and_jit", "path": "runtime/gc/heap.cc"}
+          ]
         },
         {
           "id": "gc-suspend-latency",
@@ -324,7 +400,11 @@
           ],
           "required_action_terms": ["time to suspend", "JNI", "小段", "FastNative", "CriticalNative"],
           "code_strategy": "shorten_time_to_suspend_blocker",
-          "risks": ["拆分native调用可能增加边界开销", "错误拆锁会破坏原子性", "没有关联线程时只能条件式定位"]
+          "risks": ["拆分native调用可能增加边界开销", "错误拆锁会破坏原子性", "没有关联线程时只能条件式定位"],
+          "references": [
+            {"kind": "documentation", "topic": "gc", "title": "AOSP: Debug ART garbage collection"},
+            {"kind": "aosp_source", "source": "pack", "id": "art_memory_detail", "path": "runtime/gc/collector/garbage_collector.cc"}
+          ]
         },
         {
           "id": "gc-allocation-failure",
@@ -337,7 +417,11 @@
           ],
           "required_action_terms": ["allocation failure", "大数组", "容量上限", "生命周期", "存活集"],
           "code_strategy": "reduce_allocation_failure_peak",
-          "risks": ["复用缓冲会提高常驻内存", "对象生命周期错误可能泄漏或复用脏数据", "扩大堆可能把问题推迟并增加系统压力"]
+          "risks": ["复用缓冲会提高常驻内存", "对象生命周期错误可能泄漏或复用脏数据", "扩大堆可能把问题推迟并增加系统压力"],
+          "references": [
+            {"kind": "documentation", "topic": "gc", "title": "Android Developers: Manage your app's memory"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "art_gc_and_jit", "path": "runtime/gc/heap.cc"}
+          ]
         },
         {
           "id": "gc-young-churn",
@@ -350,7 +434,11 @@
           ],
           "required_action_terms": ["Young", "循环", "脏数据", "对象池", "存活字节"],
           "code_strategy": "remove_hot_loop_allocation_churn",
-          "risks": ["过度手工复用降低可维护性", "对象池同步与清理成本可能超过分配成本", "复用对象可能泄漏跨帧状态"]
+          "risks": ["过度手工复用降低可维护性", "对象池同步与清理成本可能超过分配成本", "复用对象可能泄漏跨帧状态"],
+          "references": [
+            {"kind": "documentation", "topic": "gc", "title": "Android Developers: Overview of memory management"},
+            {"kind": "aosp_source", "source": "pack", "id": "art_memory_detail", "path": "runtime/gc/collector/semi_space.cc"}
+          ]
         },
         {
           "id": "gc-full-or-compaction",
@@ -363,7 +451,11 @@
           ],
           "required_action_terms": ["Full", "存活集", "生命周期", "新旧两份", "分级淘汰"],
           "code_strategy": "reduce_live_set_and_large_object_peak",
-          "risks": ["提前释放会导致重建抖动", "缓存缩减可能增加IO或解码", "分阶段替换必须保持画面与并发一致性"]
+          "risks": ["提前释放会导致重建抖动", "缓存缩减可能增加IO或解码", "分阶段替换必须保持画面与并发一致性"],
+          "references": [
+            {"kind": "documentation", "topic": "gc", "title": "Android Developers: Overview of memory management"},
+            {"kind": "aosp_source", "source": "pack", "id": "art_memory_detail", "path": "runtime/gc/collector/concurrent_copying.cc"}
+          ]
         },
         {
           "id": "gc-collector-transition",
@@ -376,7 +468,11 @@
           ],
           "required_action_terms": ["Collector transition", "生命周期", "维护批次", "ART平台责任方"],
           "code_strategy": "avoid_work_burst_during_collector_transition",
-          "risks": ["错峰可能将压力推迟到下一操作", "运行时参数影响全进程乃至整机", "GC名称不足以证明业务触发链"]
+          "risks": ["错峰可能将压力推迟到下一操作", "运行时参数影响全进程乃至整机", "GC名称不足以证明业务触发链"],
+          "references": [
+            {"kind": "documentation", "topic": "gc", "title": "AOSP: Android runtime and Dalvik"},
+            {"kind": "aosp_source", "source": "pack", "id": "art_memory_detail", "path": "runtime/gc/task_processor.cc"}
+          ]
         },
         {
           "id": "gc-heap-task-cpu",
@@ -389,7 +485,11 @@
           ],
           "required_action_terms": ["HeapTaskDaemon", "并发GC", "分配率", "禁止", "Stop-The-World"],
           "code_strategy": "reduce_concurrent_gc_cpu_pressure",
-          "risks": ["延后分配可能把负载推向下一帧", "降低回收及时性会增加峰值内存", "Daemon负载与关键线程不一定精确重叠"]
+          "risks": ["延后分配可能把负载推向下一帧", "降低回收及时性会增加峰值内存", "Daemon负载与关键线程不一定精确重叠"],
+          "references": [
+            {"kind": "documentation", "topic": "gc", "title": "AOSP: Debug ART garbage collection"},
+            {"kind": "aosp_source", "source": "pack", "id": "art_memory_detail", "path": "runtime/gc/task_processor.cc"}
+          ]
         },
         {
           "id": "gc-name-limited",
@@ -402,7 +502,11 @@
           ],
           "required_action_terms": ["缺少", "frame_func_info", "真实代码", "条件式", "ART参数"],
           "code_strategy": "locate_gc_trigger_before_change",
-          "risks": ["GC事件可能由更早的分配触发", "当前帧函数不一定是主要分配源", "无GC名称时机制置信度有限"]
+          "risks": ["GC事件可能由更早的分配触发", "当前帧函数不一定是主要分配源", "无GC名称时机制置信度有限"],
+          "references": [
+            {"kind": "documentation", "topic": "gc", "title": "AOSP: Debug ART garbage collection"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "art_gc_and_jit", "path": "runtime/gc/heap.cc"}
+          ]
         }
       ],
       "source_topics": ["gc", "memory", "rendering"]
@@ -433,7 +537,11 @@
           ],
           "required_action_terms": ["release", "baseline.prof", "DEX", "speed-profile", "生产产物"],
           "code_strategy": "repair_profile_packaging_and_compilation",
-          "risks": ["Profile必须与DEX校验匹配", "调试安装方式可能与正式交付路径不同", "Profile排队编译不等于已经生效"]
+          "risks": ["Profile必须与DEX校验匹配", "调试安装方式可能与正式交付路径不同", "Profile排队编译不等于已经生效"],
+          "references": [
+            {"kind": "documentation", "topic": "profiles", "title": "Android Developers: Baseline Profiles overview"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "art_gc_and_jit", "path": "runtime/jit/jit.cc"}
+          ]
         },
         {
           "id": "jit-system-runtime-profile",
@@ -446,7 +554,11 @@
           ],
           "required_action_terms": ["boot classpath", "system server", "Profile", "dexpreopt", "class-loader context"],
           "code_strategy": "generate_system_runtime_profile",
-          "risks": ["boot classpath变化会使预编译产物失效", "扩大AOT会增加系统分区和代码内存", "Profile应聚合多个真实关键场景而非单帧"]
+          "risks": ["boot classpath变化会使预编译产物失效", "扩大AOT会增加系统分区和代码内存", "Profile应聚合多个真实关键场景而非单帧"],
+          "references": [
+            {"kind": "documentation", "topic": "jit", "title": "AOSP: Boot image profiles"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "art_gc_and_jit", "path": "runtime/jit/jit.cc"}
+          ]
         },
         {
           "id": "jit-code-cache-pressure",
@@ -459,7 +571,11 @@
           ],
           "required_action_terms": ["code cache", "动态", "Baseline Profile", "低频", "禁止"],
           "code_strategy": "reduce_jit_code_cache_churn",
-          "risks": ["动态代码可能承担插件或隔离语义", "扩大代码缓存会增加内存", "当前帧入口不一定是被回收的JIT代码"]
+          "risks": ["动态代码可能承担插件或隔离语义", "扩大代码缓存会增加内存", "当前帧入口不一定是被回收的JIT代码"],
+          "references": [
+            {"kind": "documentation", "topic": "jit", "title": "AOSP: Implement ART just-in-time compiler"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "art_gc_and_jit", "path": "runtime/jit/jit.cc"}
+          ]
         },
         {
           "id": "jit-startup-cuj",
@@ -472,7 +588,11 @@
           ],
           "required_action_terms": ["启动CUJ", "Baseline Profile", "Startup Profile", "R8", "DEX布局"],
           "code_strategy": "baseline_and_startup_profile_for_launch",
-          "risks": ["Profile生成旅程必须稳定可重复", "过宽规则增加安装编译、代码体积和内存", "Startup Profile不负责非启动交互"]
+          "risks": ["Profile生成旅程必须稳定可重复", "过宽规则增加安装编译、代码体积和内存", "Startup Profile不负责非启动交互"],
+          "references": [
+            {"kind": "documentation", "topic": "profiles", "title": "Android Developers: Create Startup Profiles"},
+            {"kind": "aosp_source", "source": "pack", "id": "activity_lifecycle", "path": "core/java/android/app/ActivityThread.java"}
+          ]
         },
         {
           "id": "jit-interaction-cuj",
@@ -485,7 +605,11 @@
           ],
           "required_action_terms": ["原子操作", "可重复CUJ", "工具采集", "release", "按需JIT"],
           "code_strategy": "baseline_profile_for_interaction_cuj",
-          "risks": ["场景自动化不稳定会产生噪声Profile", "业务改版可能使规则失配", "扩大覆盖会增加安装时间和代码内存"]
+          "risks": ["场景自动化不稳定会产生噪声Profile", "业务改版可能使规则失配", "扩大覆盖会增加安装时间和代码内存"],
+          "references": [
+            {"kind": "documentation", "topic": "profiles", "title": "Android Developers: Baseline Profiles overview"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "art_gc_and_jit", "path": "runtime/jit/jit.cc"}
+          ]
         },
         {
           "id": "jit-context-limited",
@@ -498,7 +622,11 @@
           ],
           "required_action_terms": ["缺少", "责任模块", "Baseline Profile", "系统Profile", "条件式"],
           "code_strategy": "locate_jit_owner_and_cuj",
-          "risks": ["当前帧函数不一定是JIT目标", "无场景时无法判断热点稳定性", "错误Profile层级不会解决目标问题"]
+          "risks": ["当前帧函数不一定是JIT目标", "无场景时无法判断热点稳定性", "错误Profile层级不会解决目标问题"],
+          "references": [
+            {"kind": "documentation", "topic": "jit", "title": "AOSP: Configure ART and dexpreopt"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "art_gc_and_jit", "path": "runtime/jit/jit.cc"}
+          ]
         }
       ],
       "source_topics": ["jit", "profiles", "memory"]
@@ -515,14 +643,14 @@
         "应用代码写死CPU频率、核心类型或affinity",
         "用忙循环伪造负载以促使升频",
         "永久提升线程而不在完成、超时、取消和宿主销毁时恢复",
-        "目标供给不低于基线时仍声称版本供给退化"
+        "目标供给不低于基线时仍声称版本供给劣化"
       ],
       "branches": [
         {
           "id": "supply-target-below-baseline",
           "when": {"supply_comparison": "target_lower"},
           "recommendation_status": "conditional",
-          "mechanism": "目标线程Running供给低于同义基线，支持存在版本供给退化，但供给差不说明唯一原因是频率、迁核、调度组或温控。改动边界应从目标当前值恢复到基线水平，而不是追求固定满供给。",
+          "mechanism": "目标线程Running供给低于同义基线，支持存在版本供给劣化，但供给差不说明唯一原因是频率、迁核、调度组或温控。改动边界应从目标当前值恢复到基线水平，而不是追求固定满供给。",
           "actions": [
             "以目标与基线供给作为上下文边界，定位该任务的线程创建、入组和生命周期；平台线程优先复用已有task profile，应用内长期周期工作优先使用PerformanceHint Session。",
             "PerformanceHint Session只包含同一应用线程组中共同完成周期工作的长生命周期线程；每周期报告actual duration并按真实deadline更新target，结束或转后台时close。平台task profile必须在完成、超时、取消和宿主销毁时恢复。",
@@ -530,33 +658,45 @@
           ],
           "required_action_terms": ["目标", "基线", "Running", "PerformanceHint", "恢复"],
           "code_strategy": "restore_running_supply_to_baseline_boundary",
-          "risks": ["提振供给会增加功耗和热压力", "线程组配置错误会影响无关工作", "基线供给只是可比参照而非全局最优"]
+          "risks": ["提振供给会增加功耗和热压力", "线程组配置错误会影响无关工作", "基线供给只是可比参照而非全局最优"],
+          "references": [
+            {"kind": "documentation", "topic": "performance_hints", "title": "Android Developers: Android Dynamic Performance Framework"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "performance_hint_and_task_profile", "path": "core/java/android/os/PerformanceHintManager.java"}
+          ]
         },
         {
           "id": "supply-target-not-below-baseline",
           "when": {"supply_comparison": "target_not_lower"},
           "recommendation_status": "conditional",
-          "mechanism": "目标Running供给不低于同义基线，现有对比不支持版本供给退化。若帧仍变慢，更可能是同供给下计算量增加、代码路径变化，或上游类别需要重新校验。",
+          "mechanism": "目标Running供给不低于同义基线，现有对比不支持版本供给劣化。若帧仍劣化，更可能是同供给下计算量增加、代码路径变化，或上游类别需要重新校验。",
           "actions": [
             "禁止继续提频、提优或绑核；从frame_func_info比较目标与基线真实函数工作量，治理新增调用、重复计算、数据规模和非本帧任务。",
             "将供给对比冲突暴露给Codax Engineering复核最终类别；PerfSage保持原类别追溯，不自行重分类，也不把计算优化收益冒充供给恢复收益。"
           ],
           "required_action_terms": ["不低于基线", "禁止", "计算量", "复核"],
           "code_strategy": "reject_supply_tuning_and_reduce_compute_delta",
-          "risks": ["平均供给可能掩盖帧内波动", "函数差异需要目标基线可比", "不得静默覆盖上游根因"]
+          "risks": ["平均供给可能掩盖帧内波动", "函数差异需要目标基线可比", "不得静默覆盖上游根因"],
+          "references": [
+            {"kind": "documentation", "topic": "scheduling", "title": "Android Developers: Slow rendering — thread scheduling delays"},
+            {"kind": "aosp_source", "source": "pack", "id": "scheduler_control", "path": "libprocessgroup/sched_policy.cpp"}
+          ]
         },
         {
           "id": "supply-target-only-periodic",
           "when": {"supply_comparison": "target_only", "periodic_render_work": true},
           "recommendation_status": "conditional",
-          "mechanism": "只有目标Running供给且线程属于RenderThread、HWUI、GL或其他周期渲染工作；缺少基线时不能证明版本退化，但可用任务自身deadline向系统表达周期需求。",
+          "mechanism": "只有目标Running供给且线程属于RenderThread、HWUI、GL或其他周期渲染工作；缺少基线时不能证明版本劣化，但可用任务自身deadline向系统表达周期需求。",
           "actions": [
             "若线程属于同一应用且长期共同完成周期帧工作，建立PerformanceHint Session，target使用真实周期deadline，每周期上报actual duration；线程集合变化时调用setThreads，后台或结束时close。",
             "若是平台线程，则只能接入已有、经过整机评审的task profile并限定单次任务生命周期；不得从单个供给值推导uclamp或频率。"
           ],
           "required_action_terms": ["缺少基线", "周期", "deadline", "actual duration", "close"],
           "code_strategy": "use_deadline_driven_hint_for_periodic_work",
-          "risks": ["错误deadline会造成过度供给", "Session线程必须同应用且长期有效", "持续提振可能导致热降频"]
+          "risks": ["错误deadline会造成过度供给", "Session线程必须同应用且长期有效", "持续提振可能导致热降频"],
+          "references": [
+            {"kind": "documentation", "topic": "performance_hints", "title": "Android API: PerformanceHintManager.Session"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "performance_hint_and_task_profile", "path": "core/java/android/os/PerformanceHintManager.java"}
+          ]
         },
         {
           "id": "supply-target-only-generic",
@@ -569,20 +709,28 @@
           ],
           "required_action_terms": ["单值", "任务入口", "不可移除", "可撤销"],
           "code_strategy": "locate_supply_owner_before_tuning",
-          "risks": ["当前没有可比基线", "工作可能本身计算量过大", "调度干预可能挤压其他关键线程"]
+          "risks": ["当前没有可比基线", "工作可能本身计算量过大", "调度干预可能挤压其他关键线程"],
+          "references": [
+            {"kind": "documentation", "topic": "performance_hints", "title": "AOSP: Performance Hint API"},
+            {"kind": "aosp_source", "source": "pack", "id": "scheduler_control", "path": "libprocessgroup/sched_policy.cpp"}
+          ]
         },
         {
           "id": "supply-baseline-only",
           "when": {"supply_comparison": "baseline_only"},
           "recommendation_status": "conditional",
-          "mechanism": "只有基线供给而缺少目标供给，无法判断目标Running算力是否退化。该输入不足以驱动调度代码修改。",
+          "mechanism": "只有基线供给而缺少目标供给，无法判断目标Running算力是否劣化。该输入不足以驱动调度代码修改。",
           "actions": [
             "保留基线供给作为追溯事实，拒绝生成提频、提优、绑核或Hint修改；由Codax Engineering检查目标帧Running供给是否漏传。",
             "仍可基于真实源码输出不依赖供给判断的计算量压缩建议，但不能把它标记为供给恢复方案。"
           ],
           "required_action_terms": ["缺少目标", "拒绝", "漏传", "计算量"],
           "code_strategy": "abstain_missing_target_supply",
-          "risks": ["输入契约可能漏传", "基线不能代表目标状态"]
+          "risks": ["输入契约可能漏传", "基线不能代表目标状态"],
+          "references": [
+            {"kind": "documentation", "topic": "scheduling", "title": "Android Developers: Slow rendering — thread scheduling delays"},
+            {"kind": "aosp_source", "source": "pack", "id": "scheduler_control", "path": "libprocessgroup/sched_policy.cpp"}
+          ]
         },
         {
           "id": "supply-facts-missing",
@@ -595,7 +743,11 @@
           ],
           "required_action_terms": ["缺少", "target_supply", "baseline_supply", "拒绝"],
           "code_strategy": "abstain_missing_supply_facts",
-          "risks": ["无法证明供给不足", "错误调度建议会影响整机公平性和热稳定"]
+          "risks": ["无法证明供给不足", "错误调度建议会影响整机公平性和热稳定"],
+          "references": [
+            {"kind": "documentation", "topic": "performance_hints", "title": "AOSP: Performance Hint API"},
+            {"kind": "aosp_source", "source": "pack", "id": "scheduler_control", "path": "libprocessgroup/sched_policy.cpp"}
+          ]
         }
       ],
       "source_topics": ["performance_hints", "task_profiles", "scheduling"]
@@ -626,7 +778,11 @@
           ],
           "required_action_terms": ["输入回调", "事件序号", "合并", "DOWN", "CANCEL"],
           "code_strategy": "minimize_and_coalesce_input_work",
-          "risks": ["错误合并会破坏手势状态机", "异步结果必须丢弃陈旧事件", "输入边界不能被延后"]
+          "risks": ["错误合并会破坏手势状态机", "异步结果必须丢弃陈旧事件", "输入边界不能被延后"],
+          "references": [
+            {"kind": "documentation", "topic": "render_phases", "title": "Android Developers: How Android draws views"},
+            {"kind": "aosp_source", "source": "pack", "id": "input_window_surface", "path": "services/inputflinger/dispatcher/InputDispatcher.cpp"}
+          ]
         },
         {
           "id": "phase-animation",
@@ -639,7 +795,11 @@
           ],
           "required_action_terms": ["translation", "requestLayout", "受影响子树", "每帧回调", "取消"],
           "code_strategy": "replace_layout_animation_with_draw_properties",
-          "risks": ["变换属性可能改变点击区域或无障碍边界", "合并动画必须保持插值和取消语义", "布局属性不一定可等价替换"]
+          "risks": ["变换属性可能改变点击区域或无障碍边界", "合并动画必须保持插值和取消语义", "布局属性不一定可等价替换"],
+          "references": [
+            {"kind": "documentation", "topic": "render_phases", "title": "Android Developers: Performance and view hierarchies"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "ui_frame_traversal", "path": "core/java/android/view/Choreographer.java"}
+          ]
         },
         {
           "id": "phase-traversal",
@@ -652,7 +812,11 @@
           ],
           "required_action_terms": ["一次提交", "requestLayout", "稳定身份", "最小失效边界"],
           "code_strategy": "coalesce_view_tree_invalidations",
-          "risks": ["合并更新可能改变观察者时序", "过小失效区域会留下旧画面", "列表身份错误会显示错位数据"]
+          "risks": ["合并更新可能改变观察者时序", "过小失效区域会留下旧画面", "列表身份错误会显示错位数据"],
+          "references": [
+            {"kind": "documentation", "topic": "render_phases", "title": "Android Developers: How Android draws views"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "ui_frame_traversal", "path": "core/java/android/view/ViewRootImpl.java"}
+          ]
         },
         {
           "id": "phase-measure",
@@ -665,7 +829,11 @@
           ],
           "required_action_terms": ["onMeasure", "MeasureSpec", "内容版本", "多遍", "真实层级"],
           "code_strategy": "eliminate_repeated_measure_passes",
-          "risks": ["尺寸缓存失效错误会导致裁剪或错位", "布局替换可能改变测量语义", "Compose或自研UI不能套用View容器方案"]
+          "risks": ["尺寸缓存失效错误会导致裁剪或错位", "布局替换可能改变测量语义", "Compose或自研UI不能套用View容器方案"],
+          "references": [
+            {"kind": "documentation", "topic": "render_phases", "title": "Android Developers: Performance and view hierarchies"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "ui_frame_traversal", "path": "core/java/android/view/ViewRootImpl.java"}
+          ]
         },
         {
           "id": "phase-layout",
@@ -678,7 +846,11 @@
           ],
           "required_action_terms": ["未变化值", "requestLayout", "onLayout", "最小独立子树"],
           "code_strategy": "bound_layout_propagation",
-          "risks": ["跳过必要layout会产生错位", "批量提交可能改变监听回调顺序", "视图层级和Compose语义不同"]
+          "risks": ["跳过必要layout会产生错位", "批量提交可能改变监听回调顺序", "视图层级和Compose语义不同"],
+          "references": [
+            {"kind": "documentation", "topic": "render_phases", "title": "Android Developers: How Android draws views"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "ui_frame_traversal", "path": "core/java/android/view/ViewRootImpl.java"}
+          ]
         },
         {
           "id": "phase-draw-record",
@@ -691,7 +863,11 @@
           ],
           "required_action_terms": ["DisplayList", "onDraw", "内容版本", "invalidate", "GPU收益"],
           "code_strategy": "reduce_display_list_rerecording",
-          "risks": ["缓存绘制对象会增加内存", "失效条件不完整会显示旧内容", "硬件加速与软件Bitmap绘制路径不同"]
+          "risks": ["缓存绘制对象会增加内存", "失效条件不完整会显示旧内容", "硬件加速与软件Bitmap绘制路径不同"],
+          "references": [
+            {"kind": "documentation", "topic": "render_phases", "title": "Android Developers: Profile GPU rendering stages"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "hwui_render_submission", "path": "core/java/android/view/ThreadedRenderer.java"}
+          ]
         },
         {
           "id": "phase-render-sync",
@@ -704,7 +880,11 @@
           ],
           "required_action_terms": ["RenderNode", "DisplayList", "可见", "资源", "Fence"],
           "code_strategy": "reduce_renderthread_sync_payload",
-          "risks": ["漏同步属性会产生视觉错误", "资源缓存增加图形内存", "CPU同步和GPU等待可能重叠"]
+          "risks": ["漏同步属性会产生视觉错误", "资源缓存增加图形内存", "CPU同步和GPU等待可能重叠"],
+          "references": [
+            {"kind": "documentation", "topic": "graphics_pipeline", "title": "AOSP: Graphics architecture"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "hwui_render_submission", "path": "libs/hwui/renderthread/DrawFrameTask.cpp"}
+          ]
         },
         {
           "id": "phase-dequeue-buffer",
@@ -717,7 +897,11 @@
           ],
           "required_action_terms": ["可写缓冲", "尺寸", "BufferQueue", "VSync", "release fence"],
           "code_strategy": "resolve_buffer_dequeue_backpressure",
-          "risks": ["增加缓冲会提高延迟和图形内存", "丢弃状态必须保持交互语义", "消费者责任需要Fence或FrameTimeline证据"]
+          "risks": ["增加缓冲会提高延迟和图形内存", "丢弃状态必须保持交互语义", "消费者责任需要Fence或FrameTimeline证据"],
+          "references": [
+            {"kind": "documentation", "topic": "graphics_pipeline", "title": "AOSP: Synchronization framework"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "bufferqueue_and_fence", "path": "libs/gui/BufferQueueProducer.cpp"}
+          ]
         },
         {
           "id": "phase-queue-buffer",
@@ -730,7 +914,11 @@
           ],
           "required_action_terms": ["提交", "Fence", "VSync", "Buffer Stuffing", "消费者"],
           "code_strategy": "stabilize_and_pace_buffer_submission",
-          "risks": ["过度合并可能降低动画更新率", "Surface配置改变有真实功能需求", "队列扩容会提高延迟和内存"]
+          "risks": ["过度合并可能降低动画更新率", "Surface配置改变有真实功能需求", "队列扩容会提高延迟和内存"],
+          "references": [
+            {"kind": "documentation", "topic": "graphics_pipeline", "title": "AOSP: Synchronization framework"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "bufferqueue_and_fence", "path": "libs/gui/BufferQueueProducer.cpp"}
+          ]
         },
         {
           "id": "phase-gpu-completion",
@@ -743,7 +931,11 @@
           ],
           "required_action_terms": ["Fence", "FrameTimeline", "应用GPU", "SurfaceFlinger", "DisplayHAL"],
           "code_strategy": "attribute_gpu_fence_before_change",
-          "risks": ["Fence等待可能来自更早提交", "跨进程GPU工作会重叠", "总等待时长不能直接等同于单模块收益"]
+          "risks": ["Fence等待可能来自更早提交", "跨进程GPU工作会重叠", "总等待时长不能直接等同于单模块收益"],
+          "references": [
+            {"kind": "documentation", "topic": "graphics_pipeline", "title": "Perfetto: Android jank detection with FrameTimeline"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "bufferqueue_and_fence", "path": "services/surfaceflinger/SurfaceFlinger.cpp"}
+          ]
         },
         {
           "id": "phase-surfaceflinger-composition",
@@ -756,7 +948,11 @@
           ],
           "required_action_terms": ["Layer", "HWC", "client composition", "FrameTimeline", "DisplayHAL"],
           "code_strategy": "reduce_system_composition_complexity",
-          "risks": ["HWC能力设备相关", "合并Layer可能改变安全、裁剪或更新语义", "系统合成修改影响全局显示"]
+          "risks": ["HWC能力设备相关", "合并Layer可能改变安全、裁剪或更新语义", "系统合成修改影响全局显示"],
+          "references": [
+            {"kind": "documentation", "topic": "graphics_pipeline", "title": "AOSP: Hardware Composer HAL"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "bufferqueue_and_fence", "path": "services/surfaceflinger/SurfaceFlinger.cpp"}
+          ]
         },
         {
           "id": "phase-unknown",
@@ -769,7 +965,11 @@
           ],
           "required_action_terms": ["phase_name", "叶子点位", "标准化映射", "不得"],
           "code_strategy": "locate_render_phase_before_change",
-          "risks": ["阶段未知时极易跨责任域误判", "源码符号可能跨多个流水线阶段"]
+          "risks": ["阶段未知时极易跨责任域误判", "源码符号可能跨多个流水线阶段"],
+          "references": [
+            {"kind": "documentation", "topic": "render_phases", "title": "Android Developers: Slow rendering"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "ui_frame_traversal", "path": "core/java/android/view/Choreographer.java"}
+          ]
         }
       ],
       "source_topics": ["render_phases", "graphics_pipeline", "rendering"]
@@ -800,7 +1000,11 @@
           ],
           "required_action_terms": ["Acquire", "release", "present", "FrameTimeline", "责任域"],
           "code_strategy": "trace_fence_owner_before_gpu_change",
-          "risks": ["Fence可能代表更早帧的工作", "多个异步依赖可能合并", "错误归责会优化无关模块"]
+          "risks": ["Fence可能代表更早帧的工作", "多个异步依赖可能合并", "错误归责会优化无关模块"],
+          "references": [
+            {"kind": "documentation", "topic": "graphics_pipeline", "title": "AOSP: Synchronization framework"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "bufferqueue_and_fence", "path": "services/surfaceflinger/SurfaceFlinger.cpp"}
+          ]
         },
         {
           "id": "gpu-bufferqueue-backpressure",
@@ -813,7 +1017,11 @@
           ],
           "required_action_terms": ["Buffer Stuffing", "VSync", "Surface", "release fence", "禁止"],
           "code_strategy": "pace_gpu_producer_and_resolve_consumer",
-          "risks": ["合并帧可能影响内容完整性", "额外缓冲增加图形内存和输入延迟", "Surface重建可能由配置变化必需"]
+          "risks": ["合并帧可能影响内容完整性", "额外缓冲增加图形内存和输入延迟", "Surface重建可能由配置变化必需"],
+          "references": [
+            {"kind": "documentation", "topic": "graphics_pipeline", "title": "AOSP: Synchronization framework"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "bufferqueue_and_fence", "path": "libs/gui/BufferQueueProducer.cpp"}
+          ]
         },
         {
           "id": "gpu-system-composition",
@@ -821,12 +1029,16 @@
           "recommendation_status": "conditional",
           "mechanism": "证据指向SurfaceFlinger GPU/client composition或HWC边界。HWC按设备能力选择device/client composition，透明、旋转、重叠和Layer数量可能导致GPU回退。",
           "actions": [
-            "结合FrameTimeline的SurfaceFlingerCpu/GpuDeadlineMissed、GPU composition标记与Layer列表确认责任；减少每帧Layer属性事务和不必要的独立Layer。",
+            "合并同一帧内可批量提交的Layer属性事务，对属性未变化的Layer跳过重复事务，并合并无需独立更新、裁剪和安全边界的相邻Layer。",
             "对导致client composition的透明混合、旋转、缩放、虚拟显示或超出overlay能力的组合做设备级治理；保留安全、色彩、裁剪和更新语义，不写死单一HWC策略。"
           ],
           "required_action_terms": ["SurfaceFlinger", "client composition", "HWC", "Layer", "设备能力"],
           "code_strategy": "reduce_client_composition_fallback",
-          "risks": ["HWC overlay能力因设备而异", "Layer合并可能破坏安全或独立更新", "系统修改影响所有应用"]
+          "risks": ["HWC overlay能力因设备而异", "Layer合并可能破坏安全或独立更新", "系统修改影响所有应用"],
+          "references": [
+            {"kind": "documentation", "topic": "graphics_pipeline", "title": "AOSP: Hardware Composer HAL"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "bufferqueue_and_fence", "path": "services/surfaceflinger/SurfaceFlinger.cpp"}
+          ]
         },
         {
           "id": "gpu-resource-upload",
@@ -839,7 +1051,11 @@
           ],
           "required_action_terms": ["尺寸", "格式", "脏区", "容量", "上下文丢失"],
           "code_strategy": "reuse_and_incrementally_upload_gpu_resources",
-          "risks": ["资源缓存增加GPU内存", "错误同步会读到未完成上传", "上下文丢失必须可重建"]
+          "risks": ["资源缓存增加GPU内存", "错误同步会读到未完成上传", "上下文丢失必须可重建"],
+          "references": [
+            {"kind": "documentation", "topic": "graphics_pipeline", "title": "AOSP: Graphics architecture"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "hwui_render_submission", "path": "libs/hwui/renderthread/CanvasContext.cpp"}
+          ]
         },
         {
           "id": "gpu-fillrate-or-blend",
@@ -852,7 +1068,11 @@
           ],
           "required_action_terms": ["过度绘制", "saveLayer", "遮挡", "透明混合", "画质"],
           "code_strategy": "reduce_overdraw_and_offscreen_blending",
-          "risks": ["错误裁剪会缺失画面", "离屏层可能承担必要混合语义", "画质调整需要产品边界"]
+          "risks": ["错误裁剪会缺失画面", "离屏层可能承担必要混合语义", "画质调整需要产品边界"],
+          "references": [
+            {"kind": "documentation", "topic": "rendering", "title": "Android Developers: Slow rendering and jank"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "hwui_render_submission", "path": "libs/hwui/renderthread/DrawFrameTask.cpp"}
+          ]
         },
         {
           "id": "gpu-shader-execution",
@@ -865,7 +1085,11 @@
           ],
           "required_action_terms": ["Shader执行", "纹理采样", "动态分支", "覆盖范围", "编译"],
           "code_strategy": "reduce_shader_execution_cost",
-          "risks": ["精度调整可能产生视觉误差", "CPU前移可能增加主线程负载", "不同GPU编译器表现不同"]
+          "risks": ["精度调整可能产生视觉误差", "CPU前移可能增加主线程负载", "不同GPU编译器表现不同"],
+          "references": [
+            {"kind": "documentation", "topic": "shader", "title": "Android Developers: Vulkan shader compilers on Android"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "hwui_render_submission", "path": "libs/hwui/renderthread/CanvasContext.cpp"}
+          ]
         },
         {
           "id": "gpu-context-limited",
@@ -873,12 +1097,16 @@
           "recommendation_status": "conditional",
           "mechanism": "当前只有GPU归因耗时、场景、机型或GPU型号，无法区分应用工作、资源上传、Fence、SurfaceFlinger合成或DisplayHAL。不能给唯一代码方案。",
           "actions": [
-            "使用已有phase_name、resource_name、process_name和frame_func_info检索真实提交入口；命中queue/dequeue、Fence、上传、saveLayer/overdraw、Shader执行或SurfaceFlinger后再选择对应分支。",
-            "源码仍无法确定责任时输出机制分流和风险，不建议提频、降画质、扩BufferQueue或虚构Shader/Layer。"
+            "在当前场景的图形提交路径以可见状态版本维护脏标记，只记录发生变化的节点或资源，并在同一VSync内合并已被后续状态覆盖的提交。",
+            "将生产端的尺寸、格式、usage和资源版本纳入稳定状态管理；状态未变化时复用已有提交结果，状态变化时只更新对应脏区。"
           ],
-          "required_action_terms": ["无法区分", "提交入口", "机制分流", "不建议提频"],
+          "required_action_terms": ["脏标记", "VSync", "合并", "提交"],
           "code_strategy": "locate_gpu_ownership_before_change",
-          "risks": ["GPU总时间跨进程且异步", "设备型号不能证明具体瓶颈", "条件建议不能当作已确认代码方案"]
+          "risks": ["GPU总时间跨进程且异步", "设备型号不能证明具体瓶颈", "条件建议不能当作已确认代码方案"],
+          "references": [
+            {"kind": "documentation", "topic": "graphics_pipeline", "title": "Perfetto: Android jank detection with FrameTimeline"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "bufferqueue_and_fence", "path": "services/surfaceflinger/SurfaceFlinger.cpp"}
+          ]
         }
       ],
       "source_topics": ["graphics_pipeline", "rendering", "shader"]
@@ -908,7 +1136,11 @@
           ],
           "required_action_terms": ["同步接口", "AIDL", "服务实现", "版本快照"],
           "code_strategy": "locate_binder_client_and_service",
-          "risks": ["缺少逐Binder线程状态", "异步化必须处理死亡、超时、生命周期和陈旧结果"]
+          "risks": ["缺少逐Binder线程状态", "异步化必须处理死亡、超时、生命周期和陈旧结果"],
+          "references": [
+            {"kind": "documentation", "topic": "binder_threading", "title": "AOSP: Binder overview"},
+            {"kind": "aosp_source", "source": "pack", "id": "binder_message_loop", "path": "core/java/android/os/Binder.java"}
+          ]
         },
         {
           "id": "binder-io-or-d",
@@ -921,7 +1153,11 @@
           ],
           "required_action_terms": ["IO", "快照", "合并", "同步", "D状态"],
           "code_strategy": "remove_binder_io_from_sync_path",
-          "risks": ["缓存和异步写入需要版本、一致性与失败恢复", "间接Binder阻塞时线程cost可能重叠"]
+          "risks": ["缓存和异步写入需要版本、一致性与失败恢复", "间接Binder阻塞时线程cost可能重叠"],
+          "references": [
+            {"kind": "documentation", "topic": "binder_threading", "title": "AOSP: Binder handle threads"},
+            {"kind": "aosp_source", "source": "pack", "id": "binder_message_loop", "path": "libs/binder/IPCThreadState.cpp"}
+          ]
         },
         {
           "id": "binder-runnable-set",
@@ -935,7 +1171,11 @@
           ],
           "required_action_terms": ["Runnable", "异步", "优先级继承", "线程池", "竞争"],
           "code_strategy": "split_binder_cpu_competition_from_pool_saturation",
-          "risks": ["扩池会增加重入、锁竞争、内存和整机CPU竞争", "二次转交可能截断Binder事务继承效果"]
+          "risks": ["扩池会增加重入、锁竞争、内存和整机CPU竞争", "二次转交可能截断Binder事务继承效果"],
+          "references": [
+            {"kind": "documentation", "topic": "priority_inheritance", "title": "AOSP: Priority inheritance"},
+            {"kind": "aosp_source", "source": "pack", "id": "binder_message_loop", "path": "libs/binder/Binder.cpp"}
+          ]
         },
         {
           "id": "binder-running-set",
@@ -948,7 +1188,11 @@
           ],
           "required_action_terms": ["服务实现", "序列化", "Parcel", "回复", "嵌套Binder"],
           "code_strategy": "shorten_binder_service_handler",
-          "risks": ["延后工作不能改变接口可见语义", "快照必须保持权限、多用户和失效边界"]
+          "risks": ["延后工作不能改变接口可见语义", "快照必须保持权限、多用户和失效边界"],
+          "references": [
+            {"kind": "documentation", "topic": "aidl_api_design", "title": "AOSP: Stable AIDL API guidelines"},
+            {"kind": "aosp_source", "source": "pack", "id": "binder_message_loop", "path": "libs/binder/Parcel.cpp"}
+          ]
         },
         {
           "id": "binder-sleep-set",
@@ -961,7 +1205,11 @@
           ],
           "required_action_terms": ["wait", "锁", "嵌套", "回调", "持锁"],
           "code_strategy": "resolve_nested_binder_wait",
-          "risks": ["提前回复必须保持接口一致性", "当前没有直接或间接Binder调用边"]
+          "risks": ["提前回复必须保持接口一致性", "当前没有直接或间接Binder调用边"],
+          "references": [
+            {"kind": "documentation", "topic": "binder_threading", "title": "AOSP: Binder overview"},
+            {"kind": "aosp_source", "source": "pack", "id": "synchronization", "path": "libc/bionic/pthread_cond.cpp"}
+          ]
         },
         {
           "id": "binder-state-unknown",
@@ -974,7 +1222,11 @@
           ],
           "required_action_terms": ["AIDL", "服务实现", "impact_ms", "分流"],
           "code_strategy": "conditional_binder_state_split",
-          "risks": ["状态事实不足", "不得从Binder线程名推测业务服务"]
+          "risks": ["状态事实不足", "不得从Binder线程名推测业务服务"],
+          "references": [
+            {"kind": "documentation", "topic": "binder_threading", "title": "AOSP: Binder overview"},
+            {"kind": "aosp_source", "source": "pack", "id": "binder_message_loop", "path": "libs/binder/IPCThreadState.cpp"}
+          ]
         }
       ],
       "source_topics": ["binder_threading", "aidl_api_design", "priority_inheritance"]
@@ -1005,7 +1257,11 @@
           ],
           "required_action_terms": ["保留", "MessageQueue", "禁止", "证据冲突"],
           "code_strategy": "preserve_idle_message_loop",
-          "risks": ["把正常阻塞改成忙轮询会增加CPU与功耗", "当前正式根因可能与栈事实不一致"]
+          "risks": ["把正常阻塞改成忙轮询会增加CPU与功耗", "当前正式根因可能与栈事实不一致"],
+          "references": [
+            {"kind": "documentation", "topic": "scheduling", "title": "Android Developers: Slow rendering — thread scheduling delays"},
+            {"kind": "aosp_source", "source": "pack", "id": "binder_message_loop", "path": "core/java/android/os/Looper.java"}
+          ]
         },
         {
           "id": "sleep-fixed-delay",
@@ -1018,7 +1274,11 @@
           ],
           "required_action_terms": ["固定", "完成事件", "超时", "取消", "禁止只把常量改小"],
           "code_strategy": "replace_fixed_sleep_with_event",
-          "risks": ["事件化必须防止丢通知和旧结果覆盖", "移除退避可能放大下游负载"]
+          "risks": ["事件化必须防止丢通知和旧结果覆盖", "移除退避可能放大下游负载"],
+          "references": [
+            {"kind": "documentation", "topic": "scheduling", "title": "Android Developers: Slow rendering — thread scheduling delays"},
+            {"kind": "aosp_source", "source": "pack", "id": "synchronization", "path": "libc/bionic/pthread_cond.cpp"}
+          ]
         },
         {
           "id": "sleep-future-or-result-wait",
@@ -1031,7 +1291,11 @@
           ],
           "required_action_terms": ["取消主线程", "回调", "请求版本", "生命周期"],
           "code_strategy": "versioned_async_result_delivery",
-          "risks": ["异步结果必须保持顺序和生命周期", "未就绪状态必须有明确产品语义"]
+          "risks": ["异步结果必须保持顺序和生命周期", "未就绪状态必须有明确产品语义"],
+          "references": [
+            {"kind": "documentation", "topic": "scheduling", "title": "Android Developers: Slow rendering — thread scheduling delays"},
+            {"kind": "aosp_source", "source": "pack", "id": "binder_message_loop", "path": "core/java/android/os/Handler.java"}
+          ]
         },
         {
           "id": "sleep-condition-wait",
@@ -1044,7 +1308,11 @@
           ],
           "required_action_terms": ["等待谓词", "通知", "while", "虚假唤醒", "超时"],
           "code_strategy": "repair_condition_protocol_or_remove_main_wait",
-          "risks": ["错误的通知顺序会丢唤醒", "异步交付必须保持状态可见性", "超时不能掩盖永久协议错误"]
+          "risks": ["错误的通知顺序会丢唤醒", "异步交付必须保持状态可见性", "超时不能掩盖永久协议错误"],
+          "references": [
+            {"kind": "documentation", "topic": "pi_locks", "title": "Linux kernel: Lock types and their rules"},
+            {"kind": "aosp_source", "source": "pack", "id": "synchronization", "path": "libc/bionic/pthread_cond.cpp"}
+          ]
         },
         {
           "id": "sleep-binder-wait",
@@ -1057,7 +1325,11 @@
           ],
           "required_action_terms": ["Binder", "transaction", "死亡通知", "服务实现", "排队证据"],
           "code_strategy": "remove_or_shorten_sync_binder_wait",
-          "risks": ["oneway会改变错误、顺序和背压语义", "服务端二次转交会使事务继承和等待关系更复杂"]
+          "risks": ["oneway会改变错误、顺序和背压语义", "服务端二次转交会使事务继承和等待关系更复杂"],
+          "references": [
+            {"kind": "documentation", "topic": "binder_threading", "title": "AOSP: Binder overview"},
+            {"kind": "aosp_source", "source": "pack", "id": "binder_message_loop", "path": "libs/binder/IPCThreadState.cpp"}
+          ]
         },
         {
           "id": "sleep-rule-function-blocked-by-lock-thread",
@@ -1070,7 +1342,11 @@
           ],
           "required_action_terms": ["main_thread_blocked_function", "异步", "waiting_lock", "临界区"],
           "code_strategy": "remove_indirect_lock_wait_from_main",
-          "risks": ["统计数据只证明阻塞贡献，不证明完整锁依赖方向", "异步结果必须处理生命周期和陈旧回调"]
+          "risks": ["统计数据只证明阻塞贡献，不证明完整锁依赖方向", "异步结果必须处理生命周期和陈旧回调"],
+          "references": [
+            {"kind": "documentation", "topic": "pi_locks", "title": "Linux kernel: RT-mutex implementation design"},
+            {"kind": "aosp_source", "source": "pack", "id": "synchronization", "path": "libc/bionic/pthread_mutex.cpp"}
+          ]
         },
         {
           "id": "sleep-rule-thread-blocked-by-lock",
@@ -1083,7 +1359,11 @@
           ],
           "required_action_terms": ["waiting_lock", "锁域", "锁外", "同步依赖"],
           "code_strategy": "locate_named_thread_lock_wait",
-          "risks": ["当前可能无法直接定位锁持有者", "拆分临界区必须保持共享状态一致性"]
+          "risks": ["当前可能无法直接定位锁持有者", "拆分临界区必须保持共享状态一致性"],
+          "references": [
+            {"kind": "documentation", "topic": "pi_locks", "title": "Linux kernel: RT-mutex implementation design"},
+            {"kind": "aosp_source", "source": "pack", "id": "synchronization", "path": "libc/bionic/pthread_mutex.cpp"}
+          ]
         },
         {
           "id": "sleep-rule-d-wait",
@@ -1096,7 +1376,11 @@
           ],
           "required_action_terms": ["D状态", "waiting_lock", "不可中断", "同步依赖"],
           "code_strategy": "split_d_lock_from_uninterruptible_wait",
-          "risks": ["D状态不必然等于用户态互斥锁", "缺少等待对象时只能给条件式代码入口"]
+          "risks": ["D状态不必然等于用户态互斥锁", "缺少等待对象时只能给条件式代码入口"],
+          "references": [
+            {"kind": "documentation", "topic": "pi_locks", "title": "Linux kernel: Lock types and their rules"},
+            {"kind": "aosp_source", "source": "pack", "id": "synchronization", "path": "libc/bionic/pthread_mutex.cpp"}
+          ]
         },
         {
           "id": "sleep-explicit-lock-wait",
@@ -1109,7 +1393,11 @@
           ],
           "required_action_terms": ["waiting_lock", "加锁", "解锁", "锁外", "最末端"],
           "code_strategy": "shrink_explicit_downstream_lock",
-          "risks": ["统计数据不能证明完整锁链", "锁外计算需要版本校验", "错误提优可能把翻转传给下一持锁线程"]
+          "risks": ["统计数据不能证明完整锁链", "锁外计算需要版本校验", "错误提优可能把翻转传给下一持锁线程"],
+          "references": [
+            {"kind": "documentation", "topic": "pi_locks", "title": "Linux kernel: Lock types and their rules"},
+            {"kind": "aosp_source", "source": "pack", "id": "synchronization", "path": "libc/bionic/pthread_mutex.cpp"}
+          ]
         },
         {
           "id": "sleep-d-uninterruptible",
@@ -1122,7 +1410,11 @@
           ],
           "required_action_terms": ["caller", "提交入口", "不可中断", "同步取得", "降级"],
           "code_strategy": "remove_uninterruptible_resource_dependency",
-          "risks": ["caller只提供方向而非完整调用链", "资源异步化可能改变一致性或呈现时机"]
+          "risks": ["caller只提供方向而非完整调用链", "资源异步化可能改变一致性或呈现时机"],
+          "references": [
+            {"kind": "documentation", "topic": "memory", "title": "Android Developers: App code is memory"},
+            {"kind": "aosp_source", "source": "pack", "id": "synchronization", "path": "libs/ui/Fence.cpp"}
+          ]
         },
         {
           "id": "sleep-io-with-file",
@@ -1135,7 +1427,11 @@
           ],
           "required_action_terms": ["Top1路径", "read", "write", "版本", "失败恢复"],
           "code_strategy": "remove_sleep_io_with_file_semantics",
-          "risks": ["必须由源码区分读写", "缓存和异步写需要一致性、容量及生命周期边界"]
+          "risks": ["必须由源码区分读写", "缓存和异步写需要一致性、容量及生命周期边界"],
+          "references": [
+            {"kind": "documentation", "topic": "memory", "title": "Android Developers: App code is memory"},
+            {"kind": "aosp_source", "source": "pack", "id": "storage_assets", "path": "core/java/android/content/res/AssetManager.java"}
+          ]
         },
         {
           "id": "sleep-io-dominant",
@@ -1148,7 +1444,11 @@
           ],
           "required_action_terms": ["提高线程优先级不能缩短设备IO", "请求版本", "io_file", "不得指定"],
           "code_strategy": "remove_sleep_io_dependency",
-          "risks": ["IO文件语义未知时不得编造缓存策略", "异步结果需要明确未就绪语义"]
+          "risks": ["IO文件语义未知时不得编造缓存策略", "异步结果需要明确未就绪语义"],
+          "references": [
+            {"kind": "documentation", "topic": "memory", "title": "Android Developers: Overview of measuring app performance"},
+            {"kind": "aosp_source", "source": "pack", "id": "storage_assets", "path": "libs/androidfw/AssetManager2.cpp"}
+          ]
         },
         {
           "id": "sleep-downstream-runnable",
@@ -1161,7 +1461,11 @@
           ],
           "required_action_terms": ["Runnable", "同步依赖", "Top5", "单笔任务", "恢复"],
           "code_strategy": "remove_wait_then_bound_runnable_scheduling",
-          "risks": ["调度缓解可能把翻转传给下游", "帧级CPU统计不证明精确重叠", "不得使用Running期间的供给解释Runnable"]
+          "risks": ["调度缓解可能把翻转传给下游", "帧级CPU统计不证明精确重叠", "不得使用Running期间的供给解释Runnable"],
+          "references": [
+            {"kind": "documentation", "topic": "scheduling", "title": "Android Developers: Slow rendering — thread scheduling delays"},
+            {"kind": "aosp_source", "source": "mechanism", "id": "performance_hint_and_task_profile", "path": "libprocessgroup/profiles/task_profiles.json"}
+          ]
         },
         {
           "id": "sleep-downstream-running",
@@ -1174,7 +1478,11 @@
           ],
           "required_action_terms": ["Running", "当前帧可见结果", "输入版本", "有预算批次"],
           "code_strategy": "shrink_running_result_workset",
-          "risks": ["结果复用必须正确失效", "拆批不能破坏结果顺序和生命周期"]
+          "risks": ["结果复用必须正确失效", "拆批不能破坏结果顺序和生命周期"],
+          "references": [
+            {"kind": "documentation", "topic": "memory", "title": "Android Developers: App code is memory"},
+            {"kind": "aosp_source", "source": "pack", "id": "binder_message_loop", "path": "core/java/android/os/Handler.java"}
+          ]
         },
         {
           "id": "sleep-downstream-sleeping",
@@ -1187,7 +1495,11 @@
           ],
           "required_action_terms": ["下一等待原语", "正常队列空闲", "异步链", "请求版本", "真实调用边"],
           "code_strategy": "flatten_nested_sleep_wait",
-          "risks": ["统计数据没有依赖方向", "异步链错误传播和取消语义可能改变"]
+          "risks": ["统计数据没有依赖方向", "异步链错误传播和取消语义可能改变"],
+          "references": [
+            {"kind": "documentation", "topic": "pi_locks", "title": "Linux kernel: Lock types and their rules"},
+            {"kind": "aosp_source", "source": "pack", "id": "synchronization", "path": "libc/bionic/pthread_cond.cpp"}
+          ]
         },
         {
           "id": "sleep-generic-wait",
@@ -1200,7 +1512,11 @@
           ],
           "required_action_terms": ["等待原语", "异步", "MessageQueue", "下游"],
           "code_strategy": "resolve_sleep_wait_primitive",
-          "risks": ["Sleeping状态本身不能证明代码调用sleep", "不得修改上游最终根因类别"]
+          "risks": ["Sleeping状态本身不能证明代码调用sleep", "不得修改上游最终根因类别"],
+          "references": [
+            {"kind": "documentation", "topic": "scheduling", "title": "Android Developers: Slow rendering — thread scheduling delays"},
+            {"kind": "aosp_source", "source": "pack", "id": "binder_message_loop", "path": "core/java/android/os/Looper.java"}
+          ]
         }
       ],
       "source_topics": ["scheduling", "pi_locks", "binder_threading", "aidl_api_design", "memory"]
@@ -1228,7 +1544,11 @@
           ],
           "required_action_terms": ["锁域", "加锁", "解锁", "临界区", "锁外"],
           "code_strategy": "locate_and_shrink_codrax_lock_scope",
-          "risks": ["Codrax文本可能缺少精确锁对象", "锁外计算需要版本校验避免竞态"]
+          "risks": ["Codrax文本可能缺少精确锁对象", "锁外计算需要版本校验避免竞态"],
+          "references": [
+            {"kind": "documentation", "topic": "pi_locks", "title": "Linux kernel: RT-mutex implementation design"},
+            {"kind": "aosp_source", "source": "pack", "id": "synchronization", "path": "libc/bionic/pthread_mutex.cpp"}
+          ]
         },
         {
           "id": "lock-codrax-context-limited",
@@ -1241,7 +1561,11 @@
           ],
           "required_action_terms": ["锁名", "锁对象", "临界区", "源码"],
           "code_strategy": "recover_lock_semantics_from_source",
-          "risks": ["当前结构化证据不足", "不能把内核锁、native mutex和Java monitor混用"]
+          "risks": ["当前结构化证据不足", "不能把内核锁、native mutex和Java monitor混用"],
+          "references": [
+            {"kind": "documentation", "topic": "pi_locks", "title": "Linux kernel: Lock types and their rules"},
+            {"kind": "aosp_source", "source": "pack", "id": "synchronization", "path": "libc/bionic/pthread_mutex.cpp"}
+          ]
         },
         {
           "id": "lock-source-mismatch",
@@ -1253,7 +1577,11 @@
           ],
           "required_action_terms": ["锁域", "cause_source", "分类"],
           "code_strategy": "flag_lock_category_source_mismatch",
-          "risks": ["类别来源不符合当前约定"]
+          "risks": ["类别来源不符合当前约定"],
+          "references": [
+            {"kind": "documentation", "topic": "pi_locks", "title": "Linux kernel: Lock types and their rules"},
+            {"kind": "aosp_source", "source": "pack", "id": "synchronization", "path": "libc/bionic/pthread_mutex.cpp"}
+          ]
         }
       ],
       "source_topics": ["pi_locks"]
@@ -1281,7 +1609,11 @@
           ],
           "required_action_terms": ["context.io_file", "path", "count", "契约错误"],
           "code_strategy": "reject_missing_io_files",
-          "risks": ["缺少文件事实时任何具体IO改法都可能指向错误资源"]
+          "risks": ["缺少文件事实时任何具体IO改法都可能指向错误资源"],
+          "references": [
+            {"kind": "documentation", "topic": "memory", "title": "Android Developers: Overview of measuring app performance"},
+            {"kind": "aosp_source", "source": "pack", "id": "storage_assets", "path": "core/java/android/content/res/AssetManager.java"}
+          ]
         },
         {
           "id": "io-thread-state-conflict",
@@ -1293,7 +1625,11 @@
           ],
           "required_action_terms": ["Top1文件", "状态冲突", "Codax Engineering"],
           "code_strategy": "flag_io_state_contract_conflict",
-          "risks": ["类别与结构化线程状态不一致"]
+          "risks": ["类别与结构化线程状态不一致"],
+          "references": [
+            {"kind": "documentation", "topic": "memory", "title": "Android Developers: App code is memory"},
+            {"kind": "aosp_source", "source": "pack", "id": "storage_assets", "path": "core/java/android/content/res/AssetManager.java"}
+          ]
         },
         {
           "id": "io-dynamic-kernel-file",
@@ -1306,7 +1642,11 @@
           ],
           "required_action_terms": ["轮询", "事件通知", "短期快照", "失效"],
           "code_strategy": "replace_dynamic_file_polling",
-          "risks": ["动态内核状态缓存过期", "降低采样频率可能影响状态响应"]
+          "risks": ["动态内核状态缓存过期", "降低采样频率可能影响状态响应"],
+          "references": [
+            {"kind": "documentation", "topic": "memory", "title": "Android Developers: Overview of measuring app performance"},
+            {"kind": "aosp_source", "source": "pack", "id": "storage_assets", "path": "libs/androidfw/AssetManager2.cpp"}
+          ]
         },
         {
           "id": "io-diagnostic-log",
@@ -1319,7 +1659,11 @@
           ],
           "required_action_terms": ["内存缓冲", "批量", "降采样", "合规"],
           "code_strategy": "buffer_and_batch_diagnostic_io",
-          "risks": ["缓冲区占用内存", "进程退出可能丢失未落盘低等级日志"]
+          "risks": ["缓冲区占用内存", "进程退出可能丢失未落盘低等级日志"],
+          "references": [
+            {"kind": "documentation", "topic": "memory", "title": "Android Developers: App code is memory"},
+            {"kind": "aosp_source", "source": "pack", "id": "storage_assets", "path": "libs/androidfw/Asset.cpp"}
+          ]
         },
         {
           "id": "io-database",
@@ -1332,7 +1676,11 @@
           ],
           "required_action_terms": ["查询", "索引", "事务", "WAL", "checkpoint"],
           "code_strategy": "resolve_database_operation",
-          "risks": ["事务合并可能改变可见性和失败语义", "结果缓存必须随数据版本失效"]
+          "risks": ["事务合并可能改变可见性和失败语义", "结果缓存必须随数据版本失效"],
+          "references": [
+            {"kind": "documentation", "topic": "memory", "title": "Android Developers: App code is memory"},
+            {"kind": "aosp_source", "source": "pack", "id": "storage_assets", "path": "core/java/android/database/sqlite/SQLiteConnection.java"}
+          ]
         },
         {
           "id": "io-persistent-structured-state",
@@ -1345,7 +1693,11 @@
           ],
           "required_action_terms": ["内存状态", "版本化快照", "多用户", "失败回滚"],
           "code_strategy": "reuse_versioned_persistent_state",
-          "risks": ["系统设置具有多用户和权限语义", "异步持久化必须保持崩溃一致性"]
+          "risks": ["系统设置具有多用户和权限语义", "异步持久化必须保持崩溃一致性"],
+          "references": [
+            {"kind": "documentation", "topic": "memory", "title": "Android Developers: Overview of measuring app performance"},
+            {"kind": "aosp_source", "source": "pack", "id": "storage_assets", "path": "core/java/android/database/sqlite/SQLiteConnection.java"}
+          ]
         },
         {
           "id": "io-art-artifact",
@@ -1358,7 +1710,11 @@
           ],
           "required_action_terms": ["dexopt", "Profile", "ISA", "产物", "AOT"],
           "code_strategy": "fix_artifact_miss_or_rebuild",
-          "risks": ["制品策略影响安装时间、存储和版本兼容", "文件名不能单独证明未命中原因"]
+          "risks": ["制品策略影响安装时间、存储和版本兼容", "文件名不能单独证明未命中原因"],
+          "references": [
+            {"kind": "documentation", "topic": "memory", "title": "Android Developers: App code is memory"},
+            {"kind": "aosp_source", "source": "pack", "id": "storage_assets", "path": "libs/androidfw/AssetManager2.cpp"}
+          ]
         },
         {
           "id": "io-generic-file",
@@ -1371,7 +1727,11 @@
           ],
           "required_action_terms": ["Top1路径", "read", "write", "失效", "失败恢复"],
           "code_strategy": "resolve_top_file_read_write_semantics",
-          "risks": ["文件语义未知时只能条件式选择", "其余文件仍需保留用于后续范围判断"]
+          "risks": ["文件语义未知时只能条件式选择", "其余文件仍需保留用于后续范围判断"],
+          "references": [
+            {"kind": "documentation", "topic": "memory", "title": "Android Developers: App code is memory"},
+            {"kind": "aosp_source", "source": "pack", "id": "storage_assets", "path": "libs/androidfw/Asset.cpp"}
+          ]
         }
       ],
       "source_topics": ["memory"]

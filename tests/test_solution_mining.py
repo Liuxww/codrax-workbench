@@ -5,11 +5,12 @@ import tempfile
 from pathlib import Path
 
 from perfsage.config import Settings
-from perfsage.model import MockModelClient
+from perfsage.model import MockModelClient, ModelError
 from perfsage.model import ModelClient
 from perfsage.report_integration import attach_solution_portfolio
 from perfsage.solution_mining import SolutionMiningWorkflow
 from perfsage.solution_mining import SolutionMiningError
+from perfsage.solution_mining import _is_research_inspiration_problem, _limit_research_repetition
 
 
 def frame(function_name, app, impact=10.0, source="codrax_validated"):
@@ -34,9 +35,31 @@ def frame(function_name, app, impact=10.0, source="codrax_validated"):
 
 
 class SolutionMiningTest(unittest.TestCase):
+    def test_research_is_reserved_for_system_problem_without_code_fix(self):
+        expert = {"aosp_source_evidence": [{"id": "scheduler"}], "recommendation_match_score": 80}
+        system = {"owner": "android_system"}
+        self.assertTrue(_is_research_inspiration_problem({"code_changes": []}, expert, system))
+        self.assertFalse(_is_research_inspiration_problem({"code_changes": [{"source_id": "src"}]}, expert, system))
+        self.assertFalse(_is_research_inspiration_problem({"code_changes": []}, expert, {"owner": "application_or_product"}))
+
+    def test_same_paper_is_kept_only_on_highest_impact_solution(self):
+        paper = {"research_id": "paper-1", "title": "Specific hard problem"}
+        solutions = [
+            {"evidence_summary": {"affected_frames": 9}, "research_inspirations": [dict(paper)]},
+            {"evidence_summary": {"affected_frames": 3}, "research_inspirations": [dict(paper)]},
+        ]
+        _limit_research_repetition(solutions, max_uses_per_paper=1)
+        self.assertEqual(1, len(solutions[0]["research_inspirations"]))
+        self.assertEqual([], solutions[1]["research_inspirations"])
+
     def test_builds_ranked_solution_and_program_owned_estimate(self):
+        first, second = frame("1", "app-a"), frame("2", "app-b")
+        for value in (first, second):
+            value["io_files_json_1"] = json.dumps([
+                {"path": "/data/user/0/example/shared_prefs/state.xml", "count": 3}
+            ])
         result = SolutionMiningWorkflow(MockModelClient(), Settings()).run(
-            [frame("1", "app-a"), frame("2", "app-b")],
+            [first, second],
             jank_threshold_ms=16.67,
         )
         self.assertEqual("READY_FOR_REVIEW", result["status"])
@@ -47,8 +70,91 @@ class SolutionMiningTest(unittest.TestCase):
         self.assertEqual(2, len(solution["evidence_summary"]["affected_frame_keys"]))
         self.assertEqual(2, len(solution["estimated_result"]["per_frame_optimizable_ms"]))
         self.assertEqual(1, solution["rank"])
+        self.assertNotIn("mechanism", solution)
+        self.assertNotIn("expert_decision", solution)
         self.assertEqual(1, result["metadata"]["model_attempts"])
         self.assertEqual(0, result["metadata"]["validation_rejections"])
+        self.assertIn("程序已将相同建议跨帧归并", result["summary"])
+        self.assertIn("model_stage_summary", result["metadata"])
+        self.assertGreater(result["solutions"][0]["evidence_match"]["score"], 0)
+        self.assertTrue(result["solutions"][0]["evidence_match"]["factors"])
+        # A routine application IO fix should prefer its actionable engineering
+        # recommendation instead of decorating it with a broad research paper.
+        self.assertEqual([], result["solutions"][0]["research_inspirations"])
+        self.assertEqual(0, result["metadata"]["research_inspiration_solution_count"])
+        self.assertEqual([], result["metadata"]["research_inspiration_ids"])
+
+    def test_same_category_with_different_evidence_objects_is_not_merged(self):
+        first = frame("1", "app-a")
+        second = frame("2", "app-b")
+        first["io_files_json_1"] = json.dumps([
+            {"path": "/data/user/0/example/shared_prefs/state.xml", "count": 3}
+        ])
+        second["root_cause_id_1"] = "ROOT-IO-B"
+        second["io_files_json_1"] = json.dumps([
+            {"path": "/data/user/0/example/databases/timeline.db", "count": 2}
+        ])
+
+        result = SolutionMiningWorkflow(MockModelClient(), Settings()).run(
+            [first, second], jank_threshold_ms=16.67
+        )
+
+        self.assertEqual(2, len(result["solutions"]))
+        self.assertNotEqual(
+            result["solutions"][0]["solution_fingerprint"],
+            result["solutions"][1]["solution_fingerprint"],
+        )
+        self.assertEqual(
+            {
+                "/data/user/0/example/shared_prefs/state.xml",
+                "/data/user/0/example/databases/timeline.db",
+            },
+            {item["evidence_identity"]["io_path"] for item in result["solutions"]},
+        )
+        self.assertEqual(0, result["metadata"]["report_recommendation_selection"]["selected_count"])
+
+    def test_model_refinement_is_batched_and_keeps_successful_batches(self):
+        class CountingMock(MockModelClient):
+            def __init__(self):
+                self.calls = 0
+
+            def generate_json(self, messages):
+                self.calls += 1
+                return super().generate_json(messages)
+
+        model = CountingMock()
+        result = SolutionMiningWorkflow(
+            model, Settings(model_batch_size=2, max_model_retries=0),
+            max_model_refined_frames=5,
+        ).run(
+            [frame(str(index), "app-%d" % index) for index in range(1, 6)],
+            jank_threshold_ms=16.67,
+        )
+        self.assertEqual(3, model.calls)
+        self.assertEqual(5, result["metadata"]["model_refined_frame_count"])
+        self.assertEqual(0, result["metadata"]["deterministic_frame_count"])
+        self.assertEqual(2, result["metadata"]["model_batch_size"])
+
+    def test_partial_batch_rejection_preserves_diagnostics_and_successful_batches(self):
+        class RejectSecondBatch(MockModelClient):
+            def __init__(self):
+                self.calls = 0
+
+            def generate_json(self, messages):
+                self.calls += 1
+                result = super().generate_json(messages)
+                if self.calls == 2:
+                    result["solutions"][0]["actions"][0]["change"] = "减少线程耗时"
+                return result
+
+        result = SolutionMiningWorkflow(
+            RejectSecondBatch(), Settings(model_batch_size=1, max_model_retries=0),
+            max_model_refined_frames=2,
+        ).run([frame("1", "app-a"), frame("2", "app-b")], jank_threshold_ms=16.67)
+        self.assertEqual(1, result["metadata"]["model_refined_frame_count"])
+        self.assertEqual("LLM_PARTIAL_REJECTED", result["metadata"]["model_fallback_reason"])
+        self.assertEqual(1, result["metadata"]["model_failed_batch_count"])
+        self.assertTrue(result["metadata"]["validation_history"])
 
     def test_only_oss_fallback_returns_reference_only_without_benefit(self):
         result = SolutionMiningWorkflow(MockModelClient(), Settings()).run(
@@ -60,6 +166,8 @@ class SolutionMiningTest(unittest.TestCase):
         solution = result["solutions"][0]
         self.assertEqual("reference_only", solution["recommendation_status"])
         self.assertEqual("diagnostic", solution["recommendation_level"])
+        self.assertEqual("verify", solution["recommendation_mode"])
+        self.assertTrue(solution["actions"][0]["change"].startswith("需核查："))
         self.assertEqual({}, solution["estimated_result"]["optimizable_ms"])
         self.assertEqual("frame", solution["scope"]["level"])
 
@@ -68,13 +176,80 @@ class SolutionMiningTest(unittest.TestCase):
             MockModelClient(), Settings(enable_model_refinement=False)
         ).run([frame("1", "app-a")], jank_threshold_ms=16.67)
         self.assertEqual("disabled", result["metadata"]["model_skipped"])
-        self.assertEqual("deterministic_pattern", result["solutions"][0]["generation_source"])
+        solution = result["solutions"][0]
+        self.assertEqual("deterministic_pattern", solution["generation_source"])
+        self.assertEqual([], solution["code_changes"])
+        self.assertEqual("application_or_product", solution["code_ownership"]["owner"])
         events = result["metadata"]["pipeline_diagnostics"]
         self.assertIn(
             ("llm_call", "skipped", "MODEL_REFINEMENT_DISABLED"),
             {(item["stage"], item["status"], item.get("reason_code")) for item in events},
         )
         self.assertEqual("completed", result["metadata"]["pipeline_status"])
+
+    def test_aosp_reference_is_not_a_system_edit_for_application_phase_load(self):
+        value = frame("phase-app", "app-a")
+        value.update({
+            "root_cause_id_1": "ROOT-PHASE-APP",
+            "perfsage_category_1": "phase_high_load",
+            "codrax_cause_1": "Measure阶段高负载",
+            "cause_context_json_1": json.dumps({
+                "phase_name": "Measure",
+                "frame_func_info": [{
+                    "function_name": "UI_Measure", "running_time": 8.0, "total_time": 12.0,
+                }],
+            }),
+        })
+        result = SolutionMiningWorkflow(
+            MockModelClient(), Settings(enable_model_refinement=False)
+        ).run([value], jank_threshold_ms=16.67)
+        solution = result["solutions"][0]
+        self.assertEqual("application_or_product", solution["code_ownership"]["owner"])
+        self.assertEqual("Application / product UI", solution["target"]["layer"])
+        self.assertEqual([], solution["code_changes"])
+        self.assertTrue(solution["reference_materials"])
+
+    def test_real_framework_trace_symbol_can_open_aosp_edit_gate(self):
+        value = frame("phase-framework", "app-a")
+        value.update({
+            "root_cause_id_1": "ROOT-PHASE-FRAMEWORK",
+            "perfsage_category_1": "phase_high_load",
+            "codrax_cause_1": "ViewRootImpl.performMeasure阶段高负载",
+            "cause_context_json_1": json.dumps({
+                "phase_name": "Measure",
+                "frame_func_info": [{
+                    "function_name": "android.view.ViewRootImpl.performMeasure",
+                    "running_time": 8.0, "total_time": 12.0,
+                }],
+            }),
+        })
+        result = SolutionMiningWorkflow(
+            MockModelClient(), Settings(enable_model_refinement=False)
+        ).run([value], jank_threshold_ms=16.67)
+        solution = result["solutions"][0]
+        self.assertEqual("android_system", solution["code_ownership"]["owner"])
+        self.assertEqual("Android system", solution["target"]["layer"])
+        self.assertTrue(solution["code_changes"])
+        self.assertEqual(
+            "AOSP_UPSTREAM_REFERENCE", solution["code_changes"][0]["location_basis"]
+        )
+
+    def test_missing_supply_facts_are_diagnostics_not_optimization_advice(self):
+        value = frame("1", "app-a")
+        value["perfsage_category_1"] = "compute_supply_shortage"
+        value["codrax_cause_1"] = "RenderThread供给不足"
+        result = SolutionMiningWorkflow(
+            MockModelClient(), Settings(enable_model_refinement=False)
+        ).run([value], jank_threshold_ms=16.67)
+        self.assertEqual([], result["solutions"])
+        self.assertEqual("NEED_MORE_EVIDENCE", result["status"])
+        skipped = [
+            item for item in result["metadata"]["pipeline_diagnostics"]
+            if item["stage"] == "recommendation_eligibility"
+        ]
+        self.assertEqual(1, len(skipped))
+        self.assertEqual("MISSING_TARGET_SUPPLY_FACTS", skipped[0]["reason_code"])
+        self.assertEqual(["target_supply", "baseline_supply"], skipped[0]["required_fields"])
 
     def test_pipeline_diagnostics_distinguish_model_acceptance(self):
         result = SolutionMiningWorkflow(MockModelClient(), Settings()).run(
@@ -201,6 +376,84 @@ class SolutionMiningTest(unittest.TestCase):
         self.assertEqual(
             "deterministic_pattern", result["solutions"][0]["generation_source"]
         )
+
+    def test_rejects_guardrail_text_misplaced_in_optimization_actions(self):
+        class GuardrailAsActionMock(MockModelClient):
+            def generate_json(self, messages):
+                result = super().generate_json(messages)
+                result["solutions"][0]["actions"][0]["change"] = (
+                    "找不到时不得指定虚构Shader文件、Vulkan API或缓存键。"
+                )
+                return result
+
+        value = frame("1", "app-a")
+        value["perfsage_category_1"] = "shader_compilation"
+        result = SolutionMiningWorkflow(
+            GuardrailAsActionMock(), Settings(max_model_retries=0)
+        ).run([value], jank_threshold_ms=16.67)
+        errors = result["metadata"]["validation_history"][0]
+        self.assertTrue(any("输出了生成约束" in item for item in errors))
+        action_text = " ".join(
+            action["change"] for action in result["solutions"][0]["actions"]
+        )
+        self.assertNotIn("不得指定虚构Shader文件", action_text)
+
+    def test_drops_guardrail_leaking_optional_alternatives_without_rejecting_primary_solution(self):
+        class GuardrailAlternativeMock(MockModelClient):
+            def generate_json(self, messages):
+                result = super().generate_json(messages)
+                result["solutions"][0]["conditional_alternatives"] = [
+                    {"condition": "上下文不足", "recommendation": "不得指定虚构Shader文件。"}
+                ]
+                return result
+
+        result = SolutionMiningWorkflow(
+            GuardrailAlternativeMock(), Settings(max_model_retries=0)
+        ).run([frame("1", "app-a")], jank_threshold_ms=16.67)
+        self.assertEqual(0, result["metadata"]["validation_rejections"])
+        self.assertEqual([], result["solutions"][0]["conditional_alternatives"])
+        events = result["metadata"]["pipeline_diagnostics"]
+        self.assertTrue(any(event["stage"] == "llm_normalization" for event in events))
+
+    def test_rejects_investigation_steps_misplaced_in_modification_actions(self):
+        class InvestigationAsActionMock(MockModelClient):
+            def generate_json(self, messages):
+                result = super().generate_json(messages)
+                result["solutions"][0]["actions"][0]["change"] = (
+                    "用现有编译线程名、场景和frame_func_info检索真实Shader或管线创建入口。"
+                )
+                return result
+
+        value = frame("1", "app-a")
+        # IO has enough trace facts for a direct modification branch.  A bare
+        # lookup is therefore not an acceptable substitute for a change.
+        value["perfsage_category_1"] = "io_blocking"
+        result = SolutionMiningWorkflow(
+            InvestigationAsActionMock(), Settings(max_model_retries=0)
+        ).run([value], jank_threshold_ms=16.67)
+        errors = result["metadata"]["validation_history"][0]
+        self.assertTrue(any("只是检索、定位或补齐信息" in item for item in errors))
+        action_text = " ".join(action["change"] for action in result["solutions"][0]["actions"])
+        self.assertIn("缓存", action_text)
+        self.assertNotIn("检索真实Shader", action_text)
+
+    def test_accepts_concrete_verification_action_for_evidence_limited_branch(self):
+        class ShaderVerificationMock(MockModelClient):
+            def generate_json(self, messages):
+                result = super().generate_json(messages)
+                result["solutions"][0]["actions"][0]["change"] = (
+                    "需核查：检查编译入口属于shaderc/GLSL、OpenGL编译或Vulkan Pipeline创建；"
+                    "命中后分别进入SPIR-V预置、场景预热或版本键去重分支。"
+                )
+                return result
+
+        value = frame("1", "app-a")
+        value["perfsage_category_1"] = "shader_compilation"
+        result = SolutionMiningWorkflow(
+            ShaderVerificationMock(), Settings(max_model_retries=0)
+        ).run([value], jank_threshold_ms=16.67)
+        self.assertEqual(0, result["metadata"]["validation_rejections"])
+        self.assertEqual("verify", result["solutions"][0]["recommendation_mode"])
 
     @unittest.skipUnless(shutil.which("rg"), "ripgrep is required")
     def test_code_root_is_searched_and_model_cites_source(self):
@@ -333,9 +586,25 @@ class SolutionMiningTest(unittest.TestCase):
             )
         )
 
+    def test_model_call_failure_is_not_reported_as_unstable_output(self):
+        class UnavailableModel(ModelClient):
+            def generate_json(self, messages):
+                raise ModelError("socket access denied")
+
+        portfolio = SolutionMiningWorkflow(
+            UnavailableModel(), Settings(max_model_retries=0)
+        ).run([frame("1", "app-a")], jank_threshold_ms=16.67)
+        self.assertIn("程序已将相同建议跨帧归并", portfolio["summary"])
+        self.assertNotIn("模型输出不稳定", portfolio["summary"])
+        self.assertEqual("MODEL_CALL_ERROR", portfolio["metadata"]["model_fallback_reason"])
+
     def test_same_frame_advice_is_promoted_only_after_bottom_up_merge(self):
         first = frame("1", "app-a")
         second = frame("2", "app-a")
+        for value in (first, second):
+            value["io_files_json_1"] = json.dumps([
+                {"path": "/data/user/0/example/shared_prefs/state.xml", "count": 3}
+            ])
         second["root_cause_id_1"] = "ROOT-IO-ANOTHER"
         second["atom_scene_operation"] = "页面切换"
 
@@ -360,7 +629,6 @@ class SolutionMiningTest(unittest.TestCase):
         class RestatementModel(MockModelClient):
             def generate_json(self, messages):
                 result = super().generate_json(messages)
-                result["solutions"][0]["mechanism"] = "缩减该线程在关键路径中的归因耗时"
                 result["solutions"][0]["actions"] = [
                     {"step": 1, "change": "减少worker线程的耗时", "implementation_hint": "继续优化"}
                 ]
@@ -389,6 +657,19 @@ class SolutionMiningTest(unittest.TestCase):
         sources = portfolio["solutions"][0]["official_knowledge_sources"]
         self.assertTrue(sources)
         self.assertTrue(sources[0]["url"].startswith("https://developer.android.com/"))
+
+    def test_reference_materials_are_capped_and_source_first(self):
+        portfolio = SolutionMiningWorkflow(
+            MockModelClient(), Settings(enable_model_refinement=False)
+        ).run([frame("1", "app-a")], jank_threshold_ms=16.67)
+        refs = portfolio["solutions"][0]["reference_materials"]
+        self.assertTrue(refs)
+        self.assertLessEqual(len(refs), 3)
+        kinds = [item["kind"] for item in refs]
+        self.assertEqual("aosp_source", kinds[0])
+        if "documentation" in kinds:
+            first_doc = kinds.index("documentation")
+            self.assertTrue(all(kind == "aosp_source" for kind in kinds[:first_doc]))
 
 
 if __name__ == "__main__":

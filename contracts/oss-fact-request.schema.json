@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://perfsage.internal/contracts/oss-fact-request.schema.json",
+  "title": "PerfSage OSS fact request v0.1",
+  "type": "object",
+  "required": ["request_id", "trace_path", "thread_id", "start_time", "end_time", "fact_type", "filters", "requested_fields", "reason", "decision_branches"],
+  "properties": {
+    "request_id": {"type": "string", "minLength": 1},
+    "trace_path": {"type": "string", "minLength": 1},
+    "thread_id": {"type": ["string", "integer"], "minLength": 1},
+    "start_time": {"type": "number", "minimum": 0, "description": "microseconds"},
+    "end_time": {"type": "number", "minimum": 0, "description": "microseconds"},
+    "fact_type": {"enum": ["thread_scheduling", "io_file", "d_state_caller", "function_aggregate", "blocking_threads", "high_load_threads", "lifecycle_window", "gpu_submission"]},
+    "filters": {"type": "object"},
+    "requested_fields": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "reason": {"type": "string", "minLength": 1},
+    "decision_branches": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"type": "object", "required": ["when", "route"], "properties": {"when": {"type": "string", "minLength": 1}, "route": {"enum": ["direct", "conditional", "exploration_clue"]}}, "additionalProperties": false}}
+  },
+  "additionalProperties": false
+}

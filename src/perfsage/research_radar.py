@@ -1,7 +1,8 @@
-"""Offline research radar: public abstracts become review-only technical cards.
+"""Offline research radar and high-confidence runtime research inspiration.
 
-This module is deliberately outside the frame-analysis path.  No candidate may
-change an expert playbook or a runtime recommendation without human promotion.
+Broadly fetched papers remain review-only. A paper may enter the report either
+after human review, or through the stricter top-venue + exact-problem gate. It
+never changes the deterministic root cause or promised benefit.
 """
 
 from __future__ import annotations
@@ -10,6 +11,8 @@ import hashlib
 import json
 import re
 from datetime import datetime, timezone
+from functools import lru_cache
+from importlib import resources
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from .model import ModelClient, ModelError
@@ -24,6 +27,180 @@ _TOPICS = {
     "runtime_compiler": ("compiler", "jit", "profile-guided", "runtime"),
 }
 _CUES = ("we propose", "we present", "we introduce", "we design", "our approach", "our system")
+
+# These profiles intentionally omit broad categories such as phase_high_load.
+# Every group must match the paper title/abstract, which prevents a generic
+# systems paper from being attached merely because it mentions "performance".
+_EXACT_PROBLEM_PROFILES = {
+    "priority_inversion": (("priority inversion",), ("priority inheritance", "priority donation", "scheduler")),
+    "cpu_scheduling_delay": (("scheduler", "scheduling"), ("latency", "deadline", "tail latency")),
+    "compute_supply_shortage": (("cpu contention", "resource contention", "resource interference"), ("latency", "performance")),
+    "sleep_blocking": (("blocking", "wakeup", "wait latency"), ("critical path", "latency", "scheduler")),
+    "lock_contention": (("lock contention", "mutex contention", "futex"), ("latency", "performance", "scalability")),
+    "io_blocking": (("storage", "file system", "i/o latency", "io latency"), ("latency", "blocking", "tail")),
+    "gc_long_pause": (("garbage collection", "garbage collector"), ("pause", "latency", "tail")),
+    "jit_compilation": (("just-in-time", "jit compilation", "jit compiler"), ("runtime", "compiler", "latency")),
+    "shader_compilation": (("shader",), ("compilation", "compiler", "pipeline")),
+    "gpu_long_task": (("gpu", "graphics", "rendering"), ("latency", "frame", "performance")),
+    "synchronous_binder": (("binder", "rpc"), ("synchronous", "blocking", "latency")),
+}
+
+
+def select_reviewed_inspirations(
+    category: str,
+    evidence_identity: Mapping[str, Any],
+    cause_name: str,
+    *,
+    limit: int = 1,
+    minimum_match_score: int = 0,
+) -> List[Dict[str, Any]]:
+    """Attach reviewed or exact-matched top-tier research to one problem."""
+    object_name = _research_object(evidence_identity, cause_name)
+    eligible = []
+    for card in _runtime_research_cards():
+        if category not in card.get("categories", []):
+            continue
+        if not _card_matches_evidence(card, evidence_identity):
+            continue
+        is_reserve = card.get("admission") == "top_venue_exact_match"
+        score = int(card.get("match_score") or (88 if is_reserve else 75))
+        if score < int(minimum_match_score):
+            continue
+        eligible.append((score, {
+            "research_id": str(card["id"]),
+            "status": "technology_reserve" if is_reserve else "engineering_inspiration",
+            "readiness": "research_transfer_to_assess" if is_reserve else "reviewed_inspiration",
+            "match_confidence": "high" if is_reserve else "reviewed",
+            "title": str(card["title"]),
+            "venue": str(card.get("venue") or ""),
+            "published_at": str(card.get("published_at") or ""),
+            "url": str(card["url"]),
+            "technique": str(card["technique"]),
+            "abstract_excerpt": str(card.get("abstract_excerpt") or ""),
+            "core_technical_points": list(
+                (card.get("full_text_findings") or {}).get("mechanism") or []
+            ),
+            "source_sections": list(
+                (card.get("full_text_findings") or {}).get("source_sections") or []
+            ),
+            "application_to_current_problem": str(card["application_template"]).format(object=object_name),
+            "match_basis": "%s；根因类别=%s；当前证据对象=%s" % (
+                "顶会/顶刊且论文所解决问题与当前根因精确匹配" if is_reserve else "人工审核知识卡",
+                category,
+                object_name,
+            ),
+            "boundary": str(
+                (card.get("full_text_findings") or {}).get("transfer_boundary")
+                or "可作为技术储备和方案启发；不代表已在Android或当前设备验证，不复用论文收益数字。"
+            ),
+        }))
+    eligible.sort(key=lambda item: (-item[0], item[1]["research_id"]))
+    return [item for _score, item in eligible[:max(0, int(limit))]]
+
+
+@lru_cache(maxsize=1)
+def _runtime_research_cards() -> tuple:
+    cards = []
+    for filename in (
+        "research_inspirations.json",
+        "deep_read_research.json",
+        "auto_research_inspirations.json",
+    ):
+        try:
+            try:
+                text = resources.files("perfsage.knowledge").joinpath(filename).read_text(encoding="utf-8")
+            except AttributeError:  # Python 3.8 internal runtime
+                text = resources.read_text("perfsage.knowledge", filename, encoding="utf-8")
+            cards.extend(json.loads(text).get("cards", []))
+        except (FileNotFoundError, json.JSONDecodeError):
+            continue
+    # A reviewed entry wins over an automatically admitted duplicate.
+    unique = {}
+    for card in reversed(cards):
+        unique[str(card.get("url") or card.get("id"))] = card
+    return tuple(unique.values())
+
+
+def _card_matches_evidence(card: Mapping[str, Any], evidence: Mapping[str, Any]) -> bool:
+    rule = card.get("required_evidence") or {}
+    for key in rule.get("all_keys", []):
+        if evidence.get(key) in (None, "", [], {}):
+            return False
+    for key, expected in (rule.get("equals") or {}).items():
+        if str(evidence.get(key) or "").lower() != str(expected).lower():
+            return False
+    for key, threshold in (rule.get("minimums") or {}).items():
+        try:
+            if float(evidence.get(key) or 0) < float(threshold):
+                return False
+        except (TypeError, ValueError):
+            return False
+    return True
+
+
+def build_top_venue_runtime_catalog(
+    library: Mapping[str, Any], venue_allowlist: Iterable[str]
+) -> Dict[str, Any]:
+    """Build the small runtime catalog; never expose the broad candidate set."""
+    allowlist = {_normalize_venue(value) for value in venue_allowlist if str(value).strip()}
+    cards = []
+    for candidate in library.get("cards", []):
+        paper = candidate.get("paper") or {}
+        if candidate.get("review_status") != "candidate" or not _is_top_venue_paper(paper, allowlist):
+            continue
+        text = " ".join((str(paper.get("title") or ""), str(paper.get("abstract") or ""))).lower()
+        categories = [
+            category for category, groups in _EXACT_PROBLEM_PROFILES.items()
+            if all(any(term in text for term in group) for group in groups)
+        ]
+        if not categories:
+            continue
+        point = candidate.get("technical_point") or {}
+        evidence = candidate.get("primary_evidence") or {}
+        technique = str(point.get("author_named_technique") or paper.get("title") or "")
+        cards.append({
+            "id": str(candidate.get("id") or ""),
+            "admission": "top_venue_exact_match",
+            "match_score": 88,
+            "title": str(paper.get("title") or ""),
+            "venue": str(paper.get("venue") or paper.get("source_query") or ""),
+            "published_at": str(paper.get("published_at") or ""),
+            "url": str(paper.get("url") or ""),
+            "categories": categories,
+            "technique": technique,
+            "abstract_excerpt": str(evidence.get("verbatim_quote") or ""),
+            "application_template": "当前证据对象“{object}”与论文处理的问题一致；可将%s作为技术储备，先设计最小原型并用当前帧指标验证迁移价值。" % technique,
+        })
+    return {
+        "schema_version": 1,
+        "policy": "top venue/journal plus exact deterministic problem match; technology reserve only",
+        "cards": cards,
+    }
+
+
+def _is_top_venue_paper(paper: Mapping[str, Any], allowlist: set) -> bool:
+    source_id = str(paper.get("source_id") or "")
+    source_query = _normalize_venue(paper.get("source_query") or "")
+    venue = _normalize_venue(paper.get("venue") or "")
+    return (
+        source_id == "openalex-top-venues" and source_query in allowlist
+    ) or venue in allowlist
+
+
+def _normalize_venue(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(value).lower()).strip()
+
+
+def _research_object(evidence_identity: Mapping[str, Any], cause_name: str) -> str:
+    preferred = (
+        "io_path", "blocking_thread", "waiting_lock", "kernel_caller",
+        "frame_function", "phase_name", "high_load_thread", "shader_identity",
+    )
+    for key in preferred:
+        value = evidence_identity.get(key)
+        if value not in (None, "", [], {}):
+            return str(value)
+    return str(cause_name or "当前性能问题")
 
 
 def build_research_cards(
@@ -110,7 +287,16 @@ def _normalize_record(raw: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     url = str(raw.get("url") or raw.get("doi_url") or "").strip()
     if not title or not abstract or not url.startswith(("https://", "http://")):
         return None
-    return {"title": title, "abstract": abstract, "url": url, "venue": str(raw.get("venue") or ""), "published_at": str(raw.get("published_at") or "")}
+    record = {
+        "title": title, "abstract": abstract, "url": url,
+        "venue": str(raw.get("venue") or ""), "published_at": str(raw.get("published_at") or ""),
+    }
+    # Provenance is retained in the review library so a curator can distinguish
+    # an arXiv preprint from a venue-filtered metadata record.
+    for field in ("source_id", "source_query", "doi_url", "authors"):
+        if raw.get(field):
+            record[field] = raw[field]
+    return record
 
 
 def _annotate_abstract(record: Mapping[str, str], model: Optional[ModelClient]) -> Dict[str, Any]:

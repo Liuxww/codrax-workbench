@@ -1,0 +1,16 @@
+<section id="page-root-cause" class="report-page">
+  <div class="page-heading"><div><h1>根因分析</h1><p>结合帧差异结论或目标帧问题，查看具体证据与优化建议。</p></div></div>
+  <section class="panel solution-panel">
+    <div class="panel-header">
+      <div>
+        <div class="panel-kicker">优化建议</div>
+        <h2>根因级优化建议</h2>
+        <p id="rootCauseSolutionSummary">{{ report_data.solution_summary | default("根据每帧主根因、实际证据与专家决策生成，并按影响帧数排序。", true) }}</p>
+      </div>
+      <div class="core-issue-count">共 <span id="rootCauseSolutionCount">0</span> 项</div>
+    </div>
+    <div id="rootCauseSolutionList" class="solution-list"></div>
+  </section>
+  <section class="panel"><div id="rootCauseAnalysisList" class="solution-list"></div></section>
+  <section class="panel system-insight-panel"><div id="crossScopeRootCause"></div></section>
+</section>

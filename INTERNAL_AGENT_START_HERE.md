@@ -1,5 +1,7 @@
 # Codax Engineering 接入 PerfSage：内部Agent唯一执行提示词
 
+> 真实接入验收先阅读 `docs/internal-live-adaptation.md`，执行 R0 来源确认。合成测试与旧门禁不得替代真实生产数据验收；新增 R1 可执行门禁只验帧上下文边界，不能代表全功能通过。
+
 > 已完成旧版接入、只需同步 PerfSage 相对 `615dd65` 的新能力时，不要重跑本文件的 I0–I7；改从 `INTERNAL_AGENT_DELTA_START_HERE.md` 开始执行 D0–D8。
 
 你是负责修改内网`codax_engineering`工程的实现Agent。PerfSage与该工程平级放置。本文件是唯一启动入口；必须严格按下面的顺序逐项实现和验证，不得自行合并任务、跳过阶段或降低验收条件。

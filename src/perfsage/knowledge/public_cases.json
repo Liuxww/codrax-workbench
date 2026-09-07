@@ -245,7 +245,7 @@
       "contraindications": ["Profile未覆盖的路径不会自动获益", "不能用调试构建评估收益"],
       "validation": ["有无Profile的TTID/TTFD", "慢帧比例", "Profile安装与覆盖率"],
       "historical_benefit": {"status": "not_claimed"},
-      "source_refs": [{"title": "Improve performance", "url": "https://developer.android.com/topic/performance/improving-overview", "section": "Baseline Profiles", "claim": "Baseline Profiles可改善启动和慢渲染，需覆盖实际性能敏感用户旅程并测量。"}]
+      "source_refs": [{"title": "Improve performance", "url": "https://developer.android.com/topic/performance/improving-overview", "section": "Baseline Profiles", "claim": "Baseline Profiles可优化启动和慢渲染，需覆盖实际性能敏感用户旅程并测量。"}]
     },
     {
       "case_id": "public-startup-dex-layout-profile",
@@ -267,7 +267,7 @@
       "contraindications": ["构建工具链不支持时不能直接套用", "需要与Baseline Profile职责区分"],
       "validation": ["冷启动TTID/TTFD", "major/minor page faults", "APK与DEX布局变化"],
       "historical_benefit": {"status": "not_claimed"},
-      "source_refs": [{"title": "Improve performance", "url": "https://developer.android.com/topic/performance/improving-overview", "section": "Startup profiles", "claim": "Startup Profile为R8提供DEX布局提示，可减少启动page fault并改善启动。"}]
+      "source_refs": [{"title": "Improve performance", "url": "https://developer.android.com/topic/performance/improving-overview", "section": "Startup profiles", "claim": "Startup Profile为R8提供DEX布局提示，可减少启动page fault并优化启动。"}]
     },
     {
       "case_id": "public-diagnosis-frametimeline",
@@ -334,8 +334,8 @@
       },
       "contraindications": ["动画承载必须即时展示的状态时不能直接删除", "不得把延后任务无界堆积到首帧后"],
       "validation": ["用现有线程负载和供给数据做移除动画的反事实重算", "对延后比例做保守/预期/乐观敏感性分析", "静态检查状态机和生命周期"],
-      "historical_benefit": {"status": "reported_but_not_transferable", "value": "公开Gmail Wear OS组合改动改善启动延迟50%"},
-      "source_refs": [{"title": "Case study: how the Gmail Wear OS team improved their app startup by 50%", "url": "https://developer.android.com/topic/performance/appstartup/case-study-gmail-wear?hl=en", "section": "Results", "claim": "以静态图替换spinner并延后shimmer以释放CPU资源，公开案例启动延迟改善50%；该数值不可迁移到当前设备。"}]
+      "historical_benefit": {"status": "reported_but_not_transferable", "value": "公开Gmail Wear OS组合改动优化启动延迟50%"},
+      "source_refs": [{"title": "Case study: how the Gmail Wear OS team improved their app startup by 50%", "url": "https://developer.android.com/topic/performance/appstartup/case-study-gmail-wear?hl=en", "section": "Results", "claim": "以静态图替换spinner并延后shimmer以释放CPU资源，公开案例启动延迟优化50%；该数值不可迁移到当前设备。"}]
     },
     {
       "case_id": "public-direct-critical-thread-hop",

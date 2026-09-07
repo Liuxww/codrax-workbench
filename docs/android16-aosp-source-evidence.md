@@ -4,6 +4,8 @@
 `android16-release` 的公开源码快照、来源 URL 与 SHA-256。它是 PerfSage
 机制判断的第一层证据，不是完整 Android 构建树。
 
+源码证据分为两种用途：`reference_materials`解释Android如何执行该机制，可用于所有相关建议；`code_changes`表示可审查的修改蓝图，只能在Trace真实符号证明责任属于Android系统实现后生成。专家分支命中、阶段名命中或AOSP种子文件命中不能自行证明代码归属。尤其是Measure/Layout/Draw高负载，若只有`UI_`/`RT_`/`RS_`映射叶子，应定位应用布局、数据绑定、无效刷新或绘制复杂度，不得把`ViewRootImpl`等AOSP文件冒充当前修改点。
+
 | Trace 语义 | Android 16 源码主链 | 建议允许落点 | 证据边界 |
 | --- | --- | --- | --- |
 | measure / layout / draw | `Choreographer.doFrame` → `ViewRootImpl.scheduleTraversals` → `doTraversal` → `performTraversals` | 无效失效、重复测量、脏节点、非关键帧工作 | phase 名不能推断具体 View 或业务数据源 |

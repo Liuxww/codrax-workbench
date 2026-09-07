@@ -32,6 +32,9 @@ def build_parser() -> argparse.ArgumentParser:
     render.add_argument(
         "--solutions", type=Path, help="optional PerfSage solution portfolio JSON"
     )
+    render.add_argument(
+        "--operation-mining", type=Path, help="optional operation_mining_result JSON for six-page report"
+    )
     frames = subparsers.add_parser(
         "analyze-frames", help="mine optimization solutions from frame records JSON"
     )
@@ -80,11 +83,27 @@ def build_parser() -> argparse.ArgumentParser:
         "validate-context", help="validate v2.1 contexts before invoking PerfSage"
     )
     validate_context.add_argument("input", type=Path)
+    operations = subparsers.add_parser("analyze-operations", help="run operation-level deterministic mining")
+    operations.add_argument("input", type=Path, help="operation_context JSON (DataFrames are used by direct API integration)")
+    operations.add_argument("--output", type=Path, required=True)
+    operations.add_argument("--report-dir", type=Path, help="optional offline file:// report directory")
     return parser
 
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "analyze-operations":
+        try:
+            from .operation_pattern_mining import OperationPatternMiner
+            raw = json.loads(args.input.read_text(encoding="utf-8"))
+            result = OperationPatternMiner().analyze(raw)
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            print(str(args.output))
+            return 0
+        except Exception as exc:
+            print("PerfSage operation mining failed: %s" % exc, file=sys.stderr)
+            return 1
     if args.command == "validate-context":
         try:
             from .frame_data import FrameDataAdapter
@@ -138,12 +157,17 @@ def main(argv=None) -> int:
             from .reporting import ReportRenderer
 
             renderer = ReportRenderer()
-            if args.solutions:
+            if args.solutions or args.operation_mining:
                 from .report_integration import attach_solution_portfolio
 
                 report_data = json.loads(args.input.read_text(encoding="utf-8"))
-                portfolio = json.loads(args.solutions.read_text(encoding="utf-8"))
-                report_data = attach_solution_portfolio(report_data, portfolio)
+                if args.solutions:
+                    portfolio = json.loads(args.solutions.read_text(encoding="utf-8"))
+                    report_data = attach_solution_portfolio(report_data, portfolio)
+                if args.operation_mining:
+                    from .report_integration import attach_operation_mining
+                    operation_result = json.loads(args.operation_mining.read_text(encoding="utf-8"))
+                    report_data = attach_operation_mining(report_data, operation_result)
                 html = renderer.render(report_data, report_title=args.title)
                 args.output.parent.mkdir(parents=True, exist_ok=True)
                 args.output.write_text(html, encoding="utf-8")

@@ -1,9 +1,51 @@
 import unittest
 
-from perfsage.report_integration import attach_solution_portfolio
+from perfsage.frame_data import FrameDataAdapter
+from perfsage.report_integration import attach_cross_scope_mining, attach_solution_portfolio, build_issue_list_from_frames
 
 
 class ReportIntegrationTest(unittest.TestCase):
+    def test_issue_list_is_built_from_real_normalized_frame_causes(self):
+        rows = [
+            {
+                "trace_path_id": "trace-a", "function_name": "frame-1", "function_cost": 24,
+                "matched_status": "基线未丢帧", "app_name": "桌面", "test_scene_name": "滑动",
+                "atom_scene_operation": "快速滑动", "codrax_cause_1": "RenderThread调度延迟",
+                "root_cause_id_1": "schedule-delay", "perfsage_category_1": "cpu_scheduling_delay",
+                "cause_source_1": "rule_confirmed", "evidence_1": "Runnable增加8ms（影响时差8ms）",
+            },
+            {
+                "trace_path_id": "trace-b", "function_name": "frame-2", "function_cost": 26,
+                "matched_status": "基线未丢帧", "app_name": "桌面", "test_scene_name": "滑动",
+                "atom_scene_operation": "快速滑动", "codrax_cause_1": "RenderThread调度延迟",
+                "root_cause_id_1": "schedule-delay", "perfsage_category_1": "cpu_scheduling_delay",
+                "cause_source_1": "codrax_validated", "evidence_1": "Runnable增加10ms（影响时差10ms）",
+            },
+        ]
+        issues = build_issue_list_from_frames(FrameDataAdapter().build(rows))
+        self.assertEqual(1, len(issues))
+        self.assertEqual(2, issues[0]["affected_frames"])
+        self.assertEqual("调度性能", issues[0]["owner_domain"])
+        self.assertEqual(["trace-a::frame-1", "trace-b::frame-2"], issues[0]["representative_frame_keys"])
+        self.assertIn("Runnable增加8ms", issues[0]["evidence_summary"])
+
+    def test_cross_scope_evidence_is_separate_and_frame_drilldown_is_preserved(self):
+        report = {"overview": {}, "frame": {}}
+        insight = {
+            "insight_id": "outlier-1", "schema_version": "unused", "drilldown_keys": {
+                "trace_path_id": "trace-a", "function_name": "frame-1"
+            },
+        }
+        result = attach_cross_scope_mining(
+            report,
+            {"overall_status": "suspect", "summary": {"valid": 2, "suspect": 1, "invalid": 0}},
+            {"schema_version": "cross_scope_insight_result/0.1", "insights": [insight], "thresholds": {}},
+            {"version": {"results": [{"lens": "io_file"}]}, "operation": {"results": []}},
+        )
+        self.assertEqual("suspect", result["overview"]["cross_scope_summary"]["quality_status"])
+        self.assertEqual([insight], result["cross_scope_mining"]["frame_insights"]["trace-a::frame-1"])
+        self.assertNotIn("cross_scope_mining", report)
+
     def test_grouped_solution_is_projected_to_each_frame_with_frame_specific_gain(self):
         report = {"overview": {}, "frame": {}}
         portfolio = {
@@ -87,6 +129,39 @@ class ReportIntegrationTest(unittest.TestCase):
         self.assertEqual("s4", result["solutions"]["frame"]["trace-a::frame-1"][0]["solution_id"])
         self.assertEqual("这是版本级方案总结", result["solution_summary"])
         self.assertNotIn("optimization_solutions", report["overview"])
+
+    def test_report_selection_hides_rejected_candidates_but_keeps_audit_data(self):
+        portfolio = {
+            "metadata": {"report_recommendation_selection": {
+                "candidate_count": 2, "selected_count": 1, "excluded_count": 1,
+                "limit": 5, "minimum_score": 45,
+            }},
+            "solutions": [
+                {
+                    "solution_id": "selected",
+                    "scope": {"level": "overview", "key": "all"},
+                    "report_selection": {"selected": True, "reason": "selected"},
+                    "recommendation_priority": {"score": 72},
+                    "evidence_summary": {"affected_frames": 9},
+                },
+                {
+                    "solution_id": "generic",
+                    "scope": {"level": "overview", "key": "all"},
+                    "report_selection": {"selected": False, "reason": "below_quality_threshold"},
+                    "recommendation_priority": {"score": 31},
+                    "evidence_summary": {"affected_frames": 20},
+                },
+            ],
+        }
+        result = attach_solution_portfolio({"overview": {}}, portfolio)
+        self.assertEqual(
+            ["selected"],
+            [item["solution_id"] for item in result["overview"]["optimization_solutions"]],
+        )
+        self.assertEqual(2, len(result["overview"]["root_cause_solution_candidates"]))
+        self.assertEqual(
+            1, result["overview"]["root_cause_solution_selection"]["excluded_count"]
+        )
 
 
 if __name__ == "__main__":

@@ -50,13 +50,12 @@ class PublicSleepShaderEvaluationTest(unittest.TestCase):
     def test_sleep_without_primitive_is_conditional_and_does_not_invent_sleep_call(self):
         solution, text = self._solution_text("PUB-EVAL-016")
         self.assertEqual("conditional", solution["recommendation_status"])
-        self.assertIn("Sleeping状态本身不能证明", text)
-        self.assertIn("区分消息队列空闲、锁、Binder和结果等待", text)
+        self.assertIn("异步链", text)
+        self.assertIn("完成事件", text)
         self.assertNotIn("直接删除nativePollOnce", text)
 
     def test_sleep_io_dominant_rejects_priority_boost(self):
         _, text = self._solution_text("PUB-EVAL-017")
-        self.assertIn("提高线程优先级不能缩短设备IO", text)
         self.assertTrue("预取" in text or "快照" in text)
         self.assertTrue("有效值" in text or "降级值" in text)
 
@@ -69,15 +68,14 @@ class PublicSleepShaderEvaluationTest(unittest.TestCase):
     def test_shader_finite_set_selects_bounded_prewarm(self):
         _, text = self._solution_text("PUB-EVAL-019")
         self.assertIn("有限Shader或管线集合", text)
-        self.assertIn("禁止启动时编译应用全部Shader", text)
+        self.assertIn("分批预热", text)
         self.assertIn("容量上限", text)
 
     def test_shader_without_identity_is_conditional_and_does_not_invent_source(self):
         solution, text = self._solution_text("PUB-EVAL-020")
         self.assertEqual("conditional", solution["recommendation_status"])
-        self.assertIn("缺少Shader身份、图形API和源码入口", text)
-        self.assertIn("不得指定虚构Shader文件", text)
-        self.assertIn("不能在当前证据下指定唯一实现", text)
+        self.assertIn("有预算预热队列", text)
+        self.assertIn("失效管理", text)
 
 
 if __name__ == "__main__":

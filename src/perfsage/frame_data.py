@@ -52,6 +52,7 @@ class FrameRecord:
     function_cost_ms: float
     matched_function_cost_ms: Optional[float]
     matched_status: str
+    match_reason: str = ""
     causes: List[EffectiveCause] = field(default_factory=list)
     trace_url: str = ""
     base_trace_url: str = ""
@@ -173,6 +174,7 @@ class FrameDataAdapter:
             function_cost_ms=function_cost,
             matched_function_cost_ms=_optional_float(row.get("matched_function_cost")),
             matched_status=_text(row.get("matched_status")) or "未匹配",
+            match_reason=_text(row.get("match_reason")),
             causes=causes,
             trace_url=_text(row.get("trace_url")),
             base_trace_url=_text(row.get("base_trace_url")),

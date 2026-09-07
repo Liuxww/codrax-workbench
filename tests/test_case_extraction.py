@@ -5,7 +5,13 @@ from pathlib import Path
 
 from perfsage.case_extraction import CaseDocumentExtractor, build_combined_library
 from perfsage.model import ModelClient
-from perfsage.research_radar import build_research_cards, merge_candidate_library, render_brief
+from perfsage.research_radar import (
+    build_research_cards,
+    build_top_venue_runtime_catalog,
+    merge_candidate_library,
+    render_brief,
+    select_reviewed_inspirations,
+)
 
 
 class ExtractionStub(ModelClient):
@@ -77,6 +83,87 @@ class CaseExtractionTest(unittest.TestCase):
             self.assertIn(cards[0]["primary_evidence"]["verbatim_quote"], cards[0]["paper"]["abstract"])
             library = merge_candidate_library({"cards": []}, cards)
             self.assertIn("PathWise", render_brief(library))
+
+    def test_reviewed_research_is_bound_to_the_current_evidence_object(self):
+        selected = select_reviewed_inspirations(
+            "io_blocking", {"io_path": "/data/app/config.xml"}, "主线程IO阻塞",
+        )
+        self.assertEqual(1, len(selected))
+        self.assertEqual("OSDI 2025", selected[0]["venue"])
+        self.assertIn("/data/app/config.xml", selected[0]["application_to_current_problem"])
+        self.assertEqual("engineering_inspiration", selected[0]["status"])
+        self.assertIn("不代表已在Android", selected[0]["boundary"])
+
+    def test_full_text_priority_inversion_card_requires_runnable_blocker(self):
+        selected = select_reviewed_inspirations(
+            "priority_inversion",
+            {"blocking_thread": "worker", "dominant_state": "runnable"},
+            "worker线程优先级翻转",
+            minimum_match_score=85,
+        )
+        self.assertEqual("osdi96-cpu-inheritance", selected[0]["research_id"])
+        self.assertIn("沿真实依赖层级", selected[0]["technique"])
+        self.assertTrue(selected[0]["core_technical_points"])
+        self.assertTrue(selected[0]["source_sections"])
+
+        missing_state = select_reviewed_inspirations(
+            "priority_inversion",
+            {"blocking_thread": "worker"},
+            "worker线程优先级翻转",
+            minimum_match_score=85,
+        )
+        self.assertFalse(any(
+            item["research_id"] == "osdi96-cpu-inheritance"
+            for item in missing_state
+        ))
+
+    def test_wait_graph_card_requires_multiple_observed_blockers(self):
+        one = select_reviewed_inspirations(
+            "sleep_blocking",
+            {"blocking_thread": "worker", "blocking_thread_count": 1},
+            "主线程被worker阻塞",
+            minimum_match_score=85,
+        )
+        two = select_reviewed_inspirations(
+            "sleep_blocking",
+            {"blocking_thread": "worker", "blocking_thread_count": 2},
+            "主线程被worker阻塞",
+            minimum_match_score=85,
+        )
+        self.assertFalse(any(
+            item["research_id"] == "osdi18-wperf-wait-for-graph" for item in one
+        ))
+        self.assertTrue(any(
+            item["research_id"] == "osdi18-wperf-wait-for-graph" for item in two
+        ))
+
+    def test_only_exact_problem_top_venue_candidate_enters_runtime_reserve(self):
+        venue = "USENIX Symposium on Operating Systems Design and Implementation"
+        records = [
+            {
+                "title": "Eliminating Runtime Shader Compilation Stalls",
+                "abstract": "We present a shader compilation pipeline that removes frame latency caused by runtime compiler stalls.",
+                "url": "https://example.org/osdi-shader",
+                "venue": venue,
+                "published_at": "2026-01-01",
+                "source_id": "openalex-top-venues",
+                "source_query": venue,
+            },
+            {
+                "title": "Eliminating Runtime Shader Compilation Stalls (preprint)",
+                "abstract": "We present a shader compilation pipeline that removes frame latency caused by runtime compiler stalls.",
+                "url": "https://arxiv.org/abs/2601.00001",
+                "venue": "arXiv",
+                "published_at": "2026-01-01",
+                "source_id": "arxiv-systems",
+            },
+        ]
+        runtime = build_top_venue_runtime_catalog(
+            {"cards": build_research_cards(records)}, [venue],
+        )
+        self.assertEqual(1, len(runtime["cards"]))
+        self.assertEqual(["shader_compilation"], runtime["cards"][0]["categories"])
+        self.assertEqual("top_venue_exact_match", runtime["cards"][0]["admission"])
 
 
 if __name__ == "__main__":

@@ -74,6 +74,13 @@ class ExternalValidationTest(unittest.TestCase):
                 {"trace_path_id": "real-trace", "cause_context_json_1": {}}
             )
 
+    def test_allows_canonical_bundled_synthetic_context(self):
+        from examples.service_generate_e2e_fixture import _frame_context
+
+        assert_public_synthetic_frame_is_safe(
+            {"perfsage_context": _frame_context(1, "io_blocking", "合成IO阻塞", "rule_confirmed")}
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

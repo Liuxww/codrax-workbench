@@ -18,7 +18,7 @@
 6. `mean_supply`只基于线程Running区间计算。Runnable表示等待CPU，相关判断只使用Runnable时长、优先级和同窗口CPU竞争；禁止联合使用Runnable与`mean_supply`推断供给不足。
 6. PerfSage补查必须经Codax Engineering批量调用OSS适配器，每批最多一轮，返回`available/empty/unsupported/not_extracted/error`。
 7. 代码索引持久化且增量刷新；只围绕Top1根因检索。无权限或未命中时降级，禁止虚构代码位置。
-8. 每版本最多一次可选LLM精炼且最多12条。内部模式只能使用内网模型；公网模式只允许公开或合成数据并必须失败关闭。
+8. 默认按配置的小批次覆盖全部具备必要证据的帧，无默认12帧上限。仅显式指定 max_model_refined_frames 正整数才限额；不得在内部自行截断。内部模式只能使用内网模型；公网模式只允许公开或合成数据并必须失败关闭。
 9. 普通日志记录阶段、状态、耗时、数量和错误码，不记录Trace、源码、内部URL、Codrax原文或密钥。
 10. 生成`analysis_manifest`并使用`analysis_id + frame_key`贯穿裁决、建议、日志和ReportData。
 
@@ -501,7 +501,7 @@ PerfSage失败不能破坏现有报告：
 15. PerfSage调用失败时原HTML仍能生成。
 16. 原有`FrameReportService.generate`调用保持兼容。
 17. 使用100至1500行合成数据验证聚合耗时和模型输入大小有界，不把完整DataFrame直接发送给Qwen。
-18. 总览HTML可见`solution_summary`和按影响帧数排序的建议卡。
+18. 根因分析页可见证据感知筛选后的根因级建议卡；总览页不得重复展示单项根因建议，只展示系统性关注与排查方向。
 19. 帧HTML中的优化建议位于分析结果下方，且只显示标题、说明和预计优化时长。
 20. 每个具有正式根因的帧恰好出现一条建议；模型失败场景也不能缺失。
 21. 使用浏览器打开离线HTML，控制台无JavaScript错误。
@@ -555,8 +555,9 @@ python scripts/run_tests.py --full
 - 禁止让OSS补位独立驱动正式建议。
 - 禁止把归因耗时直接当作全部可优化时长。
 - 禁止编造源码符号、代码路径、行号、精确调度优先级、线程数、缓存容量、TTL或绑核参数。
-- 禁止生成或展示人工优先级评分。
-- 禁止按模型自由判断的分数排序；只按影响帧数排序。
+- 禁止生成或展示由模型自由判断的主观评分。允许并必须透传PerfSage确定性生成的`recommendation_priority`，其分解项只能来自证据匹配、版本差异、影响范围、证据特异性、代码锚点及明确扣分项。
+- 根因级建议按`recommendation_priority.score`排序，默认最多5条；帧级建议仍保证每帧最多一条，不能因未入选根因级建议而删除。
+- `solution_fingerprint`必须包含实际证据对象；禁止仅按`perfsage_category`或专家分支聚合。必须保留`report_selection.reason`和`overview.root_cause_solution_candidates`用于排查候选为何未显示。
 - 禁止只接后端JSON而遗漏HTML/CSS/JavaScript适配。
 - 禁止为显示方便把局部建议错误提升到总览。
 - 禁止破坏现有离线报告、Trace跳转和旧调用兼容性。

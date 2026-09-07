@@ -16,6 +16,8 @@
 
 ```text
 只执行 D4。允许配置一个或多个高层源码路径。索引必须持久化并按源码变化增量复用，跳过 tests/test、out/build、generated、third_party 等无关或生成目录。查询使用 category、trace 点位对应的 function_name、frame_func_info、线程和证据关键词缩小范围，绝不把全量 framework 灌给模型。内部命中时只返回真实文件、符号、窄行范围；未命中或无权限时明确状态并使用 PerfSage/AOSP 机制级依据，严禁伪造内部路径、符号或代码。不得把内部源码内容写入验收 JSON。
+
+必须原样保留PerfSage责任归属门禁：AOSP源码首先是机制参考，不因category或专家分支命中而成为修改点。只有`code_ownership.owner=android_system`且`aosp_code_change_allowed=true`才允许生成AOSP `code_changes`。高负载只有`UI_Measure`、`RT_DrawFrame`等阶段映射名时，归属`application_or_product`，在应用/产品代码定位复杂布局、数据绑定、无效刷新或绘制工作，不输出Framework修改点。不得为提高代码级输出率修改测试数据、伪造系统函数或删除该门禁。
 ```
 
 ## 必须实现的合成测试
@@ -24,6 +26,8 @@
 - `not_found`：不存在符号，返回明确未命中且没有伪造源码。
 - `no_access`：模拟无权限路径，报告仍生成且没有伪造源码。
 - 连续运行两次，第二次复用索引；测试和生成目录中的诱饵符号不得命中。
+- 应用高负载：输入`phase_high_load + UI_Measure`，必须有机制参考但`code_changes=[]`、责任层为应用/产品侧。
+- 系统锚点：输入包含真实`android.view.ViewRootImpl.performMeasure`符号时，才允许AOSP参考修改点。
 
 ```json
 {

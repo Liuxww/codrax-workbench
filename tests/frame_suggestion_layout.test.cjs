@@ -1,0 +1,17 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),vm=require('node:vm');
+const source=fs.readFileSync('static/report.js','utf8');
+const fn=source.slice(source.indexOf('  function frameSolutionList('),source.indexOf('  function functionNameFromFrameKey('));
+const context={REPORT_DATA:{solutions:{frame:{f:[{title:'建议',optimizable_ms:{low:1,high:3},actions:[{change:'ACTION'}],code_changes:[{}],research_inspirations:[{}]}]}}},esc:String,displayNumber:String,referenceCitationMarkup:()=>'',matchScoreMarkup:()=>'',codeChangesMarkup:()=>'<div>CODE</div>',researchInspirationMarkup:()=>'<div>RESEARCH</div>'};
+context.stepCitations=()=>()=>'';
+vm.createContext(context);vm.runInContext(fn,context);
+const html=context.frameSolutionList({frame_key:'f'});
+assert(html.includes('frame-gain-inline'));
+assert(!html.includes('solution-metric'));
+assert(html.indexOf('预计优化时长')<html.indexOf('</h3>'));
+assert(!html.includes('frame-suggestion-gain'));
+assert(html.indexOf('预计优化时长')<html.indexOf('ACTION'));
+assert(html.indexOf('预计优化时长')<html.indexOf('CODE'));
+assert(html.indexOf('预计优化时长')<html.indexOf('RESEARCH'));
+assert.equal((html.match(/预计优化时长/g)||[]).length,1);
+console.log('frame suggestion layout: metric precedes actions, code and research');

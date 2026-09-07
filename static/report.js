@@ -1,5 +1,7 @@
 (() => {
-  const esc = v => String(v ?? "")
+  const displayNumber = v => v == null || v === '' ? '-' :
+    Number.isFinite(Number(v)) ? String(Number(Number(v).toFixed(2))) : String(v);
+  const esc = v => String(typeof v === 'number' ? displayNumber(v) : v ?? "")
     .replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")
     .replaceAll('"',"&quot;").replaceAll("'","&#039;");
   const uniq = values => [...new Set(values.filter(v => v !== null && v !== undefined && String(v).trim() !== ""))]
@@ -19,80 +21,13 @@
     if (history.replaceState) history.replaceState(null, "", `#${name}`);
   }
   tabs.forEach(t => t.addEventListener("click", () => showPage(t.dataset.pageTarget)));
-  const initial = location.hash.replace("#","") || "overview";
-  if (["overview","frame"].includes(initial)) showPage(initial);
+  const initial = location.hash.replace("#","") || (REPORT_DATA.frame?.evidence_preview_only?'frame':'overview');
+  if (["overview","root-cause","application","test-case","operation","frame"].includes(initial)) showPage(initial);
 
   // Overview
   const ov = REPORT_DATA.overview || {};
-  function renderComparisonChart(containerId, rows, labelKey) {
-    const container = document.getElementById(containerId);
-    if (!container) return;
-    if (!rows?.length) {
-      container.innerHTML = '<div class="empty-row">暂无数据</div>';
-      return;
-    }
-    const maxValue = Math.max(1, ...rows.map(x => Math.max(Number(x.target_count||0), Number(x.baseline_count||0))));
-    container.innerHTML = rows.slice(0,10).map(row => {
-      const t = Number(row.target_count||0), b = Number(row.baseline_count||0);
-      return `<div class="chart-row">
-        <div class="chart-label" title="${esc(row[labelKey])}">${esc(row[labelKey])}</div>
-        <div class="chart-bars">
-          <div class="bar-line"><span class="bar-caption">目标</span><div class="bar-track"><div class="bar target" style="width:${Math.min(100,t/maxValue*100)}%"></div></div></div>
-          <div class="bar-line"><span class="bar-caption">基线</span><div class="bar-track"><div class="bar baseline" style="width:${Math.min(100,b/maxValue*100)}%"></div></div></div>
-        </div>
-        <div class="chart-values"><strong>${t}</strong> / ${b}</div>
-      </div>`;
-    }).join("");
-  }
   renderSingleRootCauseChart();
-  renderComparisonChart("applicationChart", ov.application_distribution || [], "app_name");
-
-  const ovRows = ov.pivot_rows || [];
-  const ova=document.getElementById("ovFilterApplication"),ovc=document.getElementById("ovFilterTestCase"),
-        ovo=document.getElementById("ovFilterAtomicOperation"),ovr=document.getElementById("ovFilterRootCause"),
-        ovs=document.getElementById("ovSearch"),ovBody=document.getElementById("pivotTableBody"),
-        ovCount=document.getElementById("pivotRowCount");
-  let ovSortKey="affected_frames", ovSortDesc=true;
-
-  function cascadeOverview(){
-    if(!ova) return;
-    const a=ova.value,c=ovc.value,o=ovo.value,r=ovr.value;
-    setOptions(ova,uniq(ovRows.map(x=>x.app_name)),a);
-    let rows=ovRows.filter(x=>!ova.value||x.app_name===ova.value);
-    setOptions(ovc,uniq(rows.map(x=>x.test_scene_name)),c);
-    rows=rows.filter(x=>!ovc.value||x.test_scene_name===ovc.value);
-    setOptions(ovo,uniq(rows.map(x=>x.atom_scene_operation)),o);
-    rows=rows.filter(x=>!ovo.value||x.atom_scene_operation===ovo.value);
-    setOptions(ovr,uniq(rows.map(x=>x.root_cause)),r);
-  }
-  function renderOverviewTable(){
-    if(!ovBody) return;
-    const q=(ovs.value||"").trim().toLowerCase();
-    const rows=ovRows.filter(row=>{
-      if(ova.value&&row.app_name!==ova.value)return false;
-      if(ovc.value&&row.test_scene_name!==ovc.value)return false;
-      if(ovo.value&&row.atom_scene_operation!==ovo.value)return false;
-      if(ovr.value&&row.root_cause!==ovr.value)return false;
-      if(q&&!([row.app_name,row.test_scene_name,row.atom_scene_operation,row.root_cause].join(" ").toLowerCase().includes(q)))return false;
-      return true;
-    }).sort((a,b)=>{
-      const cmp=Number(a[ovSortKey]||0)-Number(b[ovSortKey]||0);
-      return ovSortDesc?-cmp:cmp;
-    });
-    ovCount.textContent=rows.length;
-    ovBody.innerHTML=rows.length?rows.map(r=>`<tr>
-      <td>${esc(r.app_name)}</td><td>${esc(r.test_scene_name)}</td><td>${esc(r.atom_scene_operation)}</td><td>${esc(r.root_cause)}</td>
-      <td class="numeric">${Number(r.affected_frames||0)}</td><td class="numeric">${Number(r.total_frame_ratio||0).toFixed(1)}%</td>
-    </tr>`).join(""):'<tr><td colspan="6" class="empty-row">当前筛选条件下暂无数据</td></tr>';
-  }
-  [ova,ovc,ovo,ovr].filter(Boolean).forEach(el=>el.addEventListener("change",()=>{cascadeOverview();renderOverviewTable()}));
-  if(ovs) ovs.addEventListener("input",renderOverviewTable);
-  document.querySelectorAll("#page-overview .sortable").forEach(th=>th.addEventListener("click",()=>{
-    const k=th.dataset.sort;
-    if(ovSortKey===k) ovSortDesc=!ovSortDesc; else {ovSortKey=k;ovSortDesc=true;}
-    renderOverviewTable();
-  }));
-  cascadeOverview(); renderOverviewTable();
+  renderApplicationDonutChart();
 
   // Frame page
   const frame=(REPORT_DATA.frame||{}),items=frame.items||[];
@@ -101,6 +36,10 @@
         frm=document.getElementById("frFilterMatchStatus"),frb=document.getElementById("frFilterBaselineStatus"),frs=document.getElementById("frSearch"),
         frsort=document.getElementById("frameSort"),frlist=document.getElementById("frameList"),
         frcount=document.getElementById("frameResultCount");
+  const frEvidence=document.getElementById('frTraceEvidenceOnly');
+  if(frEvidence)frEvidence.checked=Boolean(frame.evidence_preview_only);
+  const evidenceCount=document.getElementById('frTraceEvidenceCount');
+  if(evidenceCount)evidenceCount.textContent=items.filter(i=>i.trace_evidence).length;
 
   function cascadeFrame(){
     if(!fra) return;
@@ -166,11 +105,11 @@ function versionPanel(kind,data,title,showAnalysisFields){
       </div>
       <div class="version-panel-content">
         <div class="kv-grid">
-          ${kv("帧时长",data?.frame_duration_ms!=null?data.frame_duration_ms+" ms":"")}
+          ${kv("帧时长",data?.frame_duration_ms!=null?displayNumber(data.frame_duration_ms)+" ms":"")}
           ${kv("匹配原因",data?.match_reason)}
         </div>
 
-        ${metricRows.length ? `<div class="side-metrics">
+          ${metricRows.length ? `<div class="side-metrics"><div class="side-metrics-heading">调度状态时长</div>
           ${metricRows.map(m=>`<div class="side-metric-row ${m.degraded ? "side-metric-degraded" : ""}">
             <span>${esc(m.name)}</span>
             <div class="side-metric-value-wrap">
@@ -178,9 +117,9 @@ function versionPanel(kind,data,title,showAnalysisFields){
               ${m.degraded ? '<span class="degrade-badge">劣化</span>' : ""}
             </div>
           </div>`).join("")}
-        </div>` : ""}
+            </div>` : '<p class="muted">未提供该版本的调度状态，无法比较。</p>'}
 
-        ${showAnalysisFields && data?.root_cause?`<div class="root-cause-box">
+          ${showAnalysisFields && data?.root_cause?`<div class="root-cause-box">
           <div class="kv-label">Root Cause</div>
           <div class="value">${esc(data.root_cause)}</div>
         </div>`:""}
@@ -230,35 +169,93 @@ function versionPanel(kind,data,title,showAnalysisFields){
     </div>`;
   }
 
+  function researchInspirationMarkup(items,compact=false){
+    const rows=(items||[]).slice(0,1);
+    if(!rows.length)return "";
+    return rows.map(item=>{
+      const label=item.status==="technology_reserve"?"前沿技术启发 · 技术储备":"前沿技术启发";
+      return `<aside class="research-inspiration${compact?" research-inspiration-compact":""}"><div class="research-inspiration-head"><span>${label}</span><a href="${esc(item.url||"")}" target="_blank" rel="noreferrer">${esc(item.venue||"论文")} · ${esc(item.title||"")}</a></div><strong>${esc(item.technique||"")}</strong><p>${esc(item.application_to_current_problem||"")}</p>${compact?"":`<details><summary>查看摘要原文依据与适用边界</summary><blockquote>${esc(item.abstract_excerpt||"")}</blockquote><div>${esc(item.match_basis||"")}</div><div>${esc(item.boundary||"")}</div></details>`}</aside>`;
+    }).join("");
+  }
+
   function solutionCardMarkup(s,index){
     const gain=s.optimizable_ms||{};
     const solved=s.fully_solved_frames||{};
-    const actions=(s.actions||[]).slice(0,3).map(a=>`<li>${esc(a.change||"")}</li>`).join("");
+    const citations=stepCitations(s);
+    const matchScore=matchScoreMarkup(s,true);
+    const actions=(s.actions||[]).slice(0,3).map((a,actionIndex)=>
+      `<li><strong class="solution-step-label">第${esc(actionIndex+1)}步：</strong>${esc(a.change||"")}${citations(a)}</li>`
+    ).join("");
     const causes=(s.root_causes||[]).map(x=>`<span class="solution-badge">${esc(x)}</span>`).join("");
-    const references=referenceMarkup(s.reference_materials);
+    const codeChanges=codeChangesMarkup(s.code_changes);
     return `<article class="solution-card">
-      <div class="solution-card-head"><div><h3>#${index+1} ${esc(s.title||"优化建议")}</h3><div>${esc(s.mechanism||"")}</div></div></div>
+      <div class="solution-card-head"><div><h3>#${index+1} ${esc(s.recommendation_mode==="verify"?"需核查：":"可修改：")}${esc(s.title||"优化建议")}${matchScore}</h3></div></div>
       <div class="solution-badges">${causes}</div>
       <div class="solution-metrics">
         <div class="solution-metric">影响范围<strong>${esc(s.affected_frames||0)} 帧</strong></div>
-        <div class="solution-metric">预计可优化<strong>${esc(gain.low??"-")}～${esc(gain.high??"-")} ms</strong></div>
+        <div class="solution-metric">预计可优化<strong>${esc(displayNumber(gain.low??"-"))}～${esc(displayNumber(gain.high??"-"))} ms</strong></div>
         <div class="solution-metric">预计完全解决<strong>${esc(solved.low??0)}～${esc(solved.high??0)} 帧</strong></div>
       </div>
       <ol class="solution-actions">${actions}</ol>
-      ${references}
+      ${researchInspirationMarkup(s.research_inspirations)}
+      ${codeChanges}
     </article>`;
   }
 
-  function referenceMarkup(materials){
-    const items=(materials||[]).slice(0,8);
+  function codeChangesMarkup(changes, compact=false){
+    const rows=(changes||[]).slice(0,compact?1:3);
+    if(!rows.length)return "";
+    return `<div class="code-change-list${compact?" code-change-list-compact":""}">
+      ${rows.map(change=>{
+        const location=change.location||{};
+        const isAosp=change.location_basis==="AOSP_UPSTREAM_REFERENCE";
+        const sourceLabel=isAosp?"AOSP参考修改点":"内部源码修改点";
+        const path=location.relative_path||"源码位置待确认";
+        const line=location.line?`:L${location.line}`:"";
+        const symbol=change.target_symbol||location.retrieval_anchor||"目标符号";
+        return `<div class="code-change-item">
+          <div class="code-change-head"><span class="code-source-badge ${isAosp?"is-aosp":"is-internal"}">${sourceLabel}</span><code>${esc(path+line)}</code></div>
+          <div class="code-change-summary"><strong>修改 ${esc(symbol)}：</strong>${esc(change.change_summary||"")}</div>
+          ${change.implementation_sketch?`<div class="code-change-sketch"><strong>实现方式：</strong>${esc(change.implementation_sketch)}</div>`:""}
+        </div>`;
+      }).join("")}
+    </div>`;
+  }
+
+  function matchScoreMarkup(){ return ""; }
+
+  function stepCitations(solution){
+    let next=1;
+    return action=>{
+      // Only explicit step/source bindings qualify; category membership is
+      // not evidence that a document supports this action.
+      const urls=new Set(action.reference_urls||[]);
+      const refs=(solution.reference_materials||[]).filter(r=>urls.has(r.url));
+      const unique=[...new Map(refs.map(r=>[r.url,r])).values()].slice(0,3);
+      const html=referenceCitationMarkup(unique,solution.code_ownership,next);
+      next+=unique.length;
+      return html;
+    };
+  }
+
+  function referenceCitationMarkup(materials,ownership,start=1){
+    const items=(materials||[]).slice(0,3);
     if(!items.length)return "";
-    const rows=items.map(item=>{
+    const citations=items.map((item,index)=>{
       const href=String(item.url||"");
-      const source=href.startsWith("https://")?`<a href="${esc(href)}" target="_blank" rel="noreferrer">${esc(item.title||"参考资料")}</a>`:esc(item.title||"参考资料");
-      const detail=[item.kind==="aosp_source"?"Android 16 源码":item.note, ...(item.symbols||[]), ...(item.lines||[]).map(line=>"L"+line)].filter(Boolean).join(" · ");
-      return `<li>${source}${detail?`<span>${esc(detail)}</span>`:""}</li>`;
+      const title=esc(item.title||"参考资料");
+      const sourceRole=item.kind==="aosp_source"
+        ? (ownership?.aosp_code_change_allowed
+          ? "Android 16 系统责任源码依据"
+          : "Android 16 机制参考（非当前修改点）")
+        : item.note;
+      const tip=esc([title, sourceRole, ...(item.symbols||[]), ...(item.lines||[]).map(line=>"L"+line)].filter(Boolean).join(" · "));
+      const label=`［${start+index}］`;
+      return href.startsWith("https://")
+        ? `<a class="solution-citation" href="${esc(href)}" target="_blank" rel="noreferrer" title="${tip}" aria-label="参考依据 ${title}">${label}</a>`
+        : `<span class="solution-citation solution-citation-static" title="${tip}" aria-label="参考依据 ${title}">${label}</span>`;
     }).join("");
-    return `<details class="solution-references"><summary>参考依据（文档 / Android 16 源码）</summary><ul>${rows}</ul></details>`;
+    return `<span class="solution-citations" aria-label="参考依据">${citations}</span>`;
   }
 
   function frameSolutionList(item){
@@ -272,17 +269,17 @@ function versionPanel(kind,data,title,showAnalysisFields){
       <div class="frame-solution-group-title">优化建议</div>
       <div class="frame-solution-list">${rows.map(s=>{
         const gain=s.optimizable_ms||{};
-        const references=referenceMarkup(s.reference_materials);
+        const citations=stepCitations(s);
+        const matchScore=matchScoreMarkup(s);
+        const action=String(s.actions?.[0]?.change||"");
+        const codeChange=codeChangesMarkup(s.code_changes,true);
         return `<article class="frame-suggestion-card">
           <div class="frame-suggestion-copy">
-            <h3>${esc(s.title||"优化建议")}</h3>
-            ${s.mechanism?`<p>${esc(s.mechanism)}</p>`:""}
+            <h3>${esc(s.recommendation_mode==="verify"?"需核查：":"可修改：")}${esc(s.title||"优化建议")}<span class="frame-gain-inline">预计优化时长 ${esc(displayNumber(gain.low??"-"))}～${esc(displayNumber(gain.high??"-"))} ms</span></h3>
+            ${action?`<p><strong class="solution-step-label">第一步：</strong>${esc(action)}${citations(s.actions[0])}</p>`:""}
+            ${researchInspirationMarkup(s.research_inspirations,true)}
+            ${codeChange}
           </div>
-          <div class="frame-suggestion-gain">
-            <span>预计优化时长</span>
-            <strong>${esc(gain.low??"-")}～${esc(gain.high??"-")} ms</strong>
-          </div>
-          ${references}
         </article>`;
       }).join("")}</div>
     </section>`;
@@ -301,7 +298,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
 
   function traceOpenButton(frameData){
     const traceUrl = frameData?.trace_url || "";
-    if(!traceUrl) return "";
+    if(!traceUrl) return '<button type="button" class="trace-open-btn" disabled title="未提供该帧原始 Trace 链接">打开 Trace（未提供）</button>';
 
     return `
       <button
@@ -328,7 +325,16 @@ function versionPanel(kind,data,title,showAnalysisFields){
     });
   }
 
-function frameCard(i,idx){
+  function frameKeyEvidence(i){
+    const facts=(i.key_evidence||[]).filter(f=>(f.functions||[]).length||(f.blockers||[]).length||(f.io_file||[]).length);
+    if(!facts.length&&!(i.key_evidence||[]).some(f=>(f.comparison_tables||[]).some(t=>t.rows?.length)))return '';
+    const val=v=>v==null?'未提供／未对应':typeof v==='number'?esc(displayNumber(v)):esc(v);
+    const labels={running_time:'Running',total_time:'总时长',cost:'阻塞时长',runnable_time:'Runnable',sleep_time:'Sleep',d_time:'D',io_time:'IO',caller:'caller',count:'次数'};
+    const factDiff=(i.key_evidence||[]).map(f=>(f.comparison_tables||[]).map(t=>`<h4>分析项 ${esc(f.rank)} · ${esc(t.title)}对比</h4><div class="table-wrap"><table><thead><tr><th>对象</th><th>指标</th><th>目标</th><th>基线</th><th>差值（目标−基线）</th></tr></thead><tbody>${t.rows.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(labels[r.metric]||r.metric)} ${esc(r.unit)}</td><td>${val(r.target)}</td><td>${val(r.baseline)}</td><td>${r.delta==null?'不可计算':val(r.delta)}</td></tr>`).join('')}</tbody></table></div>`).join('')).join('');
+    const num=v=>v==null?'未提供':displayNumber(v)+' ms';
+    return `<details class="frame-key-evidence" open><summary>关键证据 · ${esc(frameDisplayName(i,0))}</summary><p class="muted">以下为该帧的函数与线程统计，不表示阶段先后顺序或唤醒关系。处理办法见下方优化建议。</p>${factDiff}${i.baseline_match?.matched?'<p class="muted">函数、文件按名称／路径对应；线程按唯一同名统计项对应，不证明因果关系。同名不唯一、未提供或未对应的值不计算差值。</p>':""}${(i.baseline_match?.matched?[]:facts).map(f=>`<div class="evidence-fact"><span class="muted">分析项 ${esc(f.rank??"")} · 支撑数据</span>${Array.isArray(f.functions)&&f.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>Running</th><th>总时长</th></tr></thead><tbody>${f.functions.map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.blockers)&&f.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞主线程的线程</th><th>阻塞时长</th><th>Running</th><th>Runnable</th><th>Sleep</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${f.blockers.map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.sleep_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.io_file)&&f.io_file.length?`<div class="table-wrap"><table><thead><tr><th>IO文件</th><th>次数</th></tr></thead><tbody>${f.io_file.map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td></tr>`).join("")}</tbody></table></div>`:""}</div>`).join('')}</details>`;
+  }
+  function frameCard(i,idx){
     const matched=Boolean(i?.baseline_match?.matched);
     const score=i?.baseline_match?.score;
 
@@ -341,7 +347,8 @@ function frameCard(i,idx){
         <div>
           <div class="frame-title">
             <h2>Frame ${esc(frameDisplayName(i,idx))}</h2>
-            ${badge}
+              ${badge}
+              ${i.trace_evidence?'<span class="status-badge status-matched">Trace证据图</span>':''}
           </div>
           <div class="context-line">
             ${esc(i.app_name||"未知应用")} · ${esc(i.test_scene_name||"未知测试用例")} · ${esc(i.atom_scene_operation||"未知原子操作")}
@@ -357,10 +364,14 @@ function frameCard(i,idx){
             : unmatchedPanel(i.baseline_match)}
         </div>
 
-        ${matched
+          ${matched&&i.comparison_summary?`<p class="context-line">${esc(i.comparison_summary)}</p>`:''}
+          ${matched
           ? analysisResultList(i.difference_results||[],"差异分析")
           : analysisResultList(i.target?.analysis_results||[],"单帧分析")}
-        ${frameSolutionList(i)}
+          ${globalThis.PerfSageFrameTraceEvidence?.render(i)||""}
+          ${i.trace_evidence?`<details><summary>函数与线程统计详情</summary>${frameKeyEvidence(i)}</details>`:frameKeyEvidence(i)}
+          ${frameSolutionList(i)}
+        ${crossFrameInsightList(i)}
       </div>
     </article>`;
   }
@@ -371,7 +382,8 @@ function frameCard(i,idx){
   function renderFrames(){
     if(!frlist)return;
     const q=(frs.value||"").trim().toLowerCase();
-    const rows=items.filter(i=>{
+      const rows=items.filter(i=>{
+        if(frEvidence?.checked&&!i.trace_evidence)return false;
       if(q && !getFrameSearchText(i).includes(q)) return false;
       if(fra.value&&i.app_name!==fra.value)return false;
       if(frc.value&&i.test_scene_name!==frc.value)return false;
@@ -399,6 +411,7 @@ function frameCard(i,idx){
   if(frb)frb.addEventListener("change",renderFrames);
   if(frs)frs.addEventListener("input",renderFrames);
   if(frsort)frsort.addEventListener("change",renderFrames);
+  if(frEvidence)frEvidence.addEventListener('change',renderFrames);
   cascadeFrame(); renderFrames();
 
   function getIssueCopyText(i){
@@ -433,6 +446,7 @@ function frameCard(i,idx){
       return txt.includes(search);
     });
 
+    const emptyMessage=rows.length?"没有符合当前筛选条件的问题":"当前报告未生成问题清单数据，请检查报告整合阶段的 issue_list 输出";
     list.innerHTML=filtered.map(i=>`
       <article class="issue-card">
         <div class="issue-card-main">
@@ -464,7 +478,7 @@ function frameCard(i,idx){
           <button class="issue-copy-btn" type="button" data-issue-id="${esc(i.issue_id)}">复制问题</button>
         </div>
       </article>
-    `).join("") || `<div class="empty-state">没有符合条件的问题</div>`;
+    `).join("") || `<div class="empty-state">${emptyMessage}</div>`;
 
     list.querySelectorAll(".issue-copy-btn").forEach(btn=>{
       btn.addEventListener("click", async ()=>{
@@ -517,26 +531,35 @@ function frameCard(i,idx){
 
   }
 
-  function renderSingleRootCauseChart(){
-    const el=document.getElementById("rootCauseChart");
+  function renderDonutChart(containerId, rows, labelKey, valueKey, baselineKey){
+    const el=document.getElementById(containerId);
     if(!el)return;
-    const rows=(REPORT_DATA?.overview?.root_cause_distribution||[]).slice()
-      .sort((a,b)=>(b.affected_frames||0)-(a.affected_frames||0));
-    const max=Math.max(1,...rows.map(x=>Number(x.affected_frames||0)));
-    el.innerHTML=rows.map(r=>`
-      <div class="single-dist-row">
-        <div class="single-dist-label">${esc(r.root_cause||"")}</div>
-        <div class="single-dist-track">
-          <div class="single-dist-fill" style="width:${Math.max(2,(Number(r.affected_frames||0)/max)*100)}%"></div>
-        </div>
-        <div class="single-dist-value">${esc(r.affected_frames||0)}帧 · ${esc(r.total_frame_ratio??0)}%</div>
-      </div>
-    `).join("");
+    const rootPalette=["#4668b0","#667fc0","#8798cf","#a7b2dd","#c5cce8","#dde1eb"];
+    const appPalette=["#2f7d78","#4f928d","#75aaa5","#9bc1bd","#bfd8d5","#dce7e5"];
+    const palette=containerId==='rootCauseChart'?rootPalette:appPalette;
+    const source=(rows||[]).map(row=>({...row,_value:Number(row[valueKey]||0)})).filter(row=>row._value>0).sort((a,b)=>b._value-a._value);
+    if(!source.length){el.innerHTML='<div class="empty-row">暂无数据</div>';return;}
+    const items=source.length>6?[...source.slice(0,5),{
+      [labelKey]:"其他",
+      _value:source.slice(5).reduce((sum,row)=>sum+row._value,0),
+      ...(baselineKey==null?{}:{[baselineKey]:source.slice(5).reduce((sum,row)=>sum+Number(row[baselineKey]||0),0)})
+    }]:source;
+    const total=items.reduce((sum,row)=>sum+row._value,0);
+    let cursor=0;
+    const segments=items.map((row,index)=>{const start=cursor;cursor+=row._value/total*100;return `${palette[index%palette.length]} ${start.toFixed(3)}% ${cursor.toFixed(3)}%`});
+    const legend=items.map((row,index)=>{const percent=row._value/total*100;const baseline=baselineKey==null?'':`<small>基线 ${Number(row[baselineKey]||0)} 帧</small>`;return `<li><i style="background:${palette[index%palette.length]}"></i><span title="${esc(row[labelKey])}">${esc(row[labelKey])}</span><strong>${row._value} 帧</strong><em>${percent.toFixed(1)}%</em>${baseline}</li>`}).join('');
+    el.innerHTML=`<div class="donut-layout"><div class="donut-chart" role="img" aria-label="目标版本${esc(containerId==='rootCauseChart'?'根因':'应用')}分布饼图" style="background:conic-gradient(${segments.join(',')})"><div><strong>${total}</strong><span>${containerId==='rootCauseChart'?'根因计次':'目标丢帧'}</span></div></div><ul class="donut-legend">${legend}</ul></div>`;
+  }
+  function renderSingleRootCauseChart(){
+    renderDonutChart("rootCauseChart", REPORT_DATA?.overview?.root_cause_distribution||[], "root_cause", "affected_frames", null);
+  }
+  function renderApplicationDonutChart(){
+    renderDonutChart("applicationChart", REPORT_DATA?.overview?.application_distribution||[], "app_name", "target_count", "baseline_count");
   }
   if(document.readyState==="loading"){
-    document.addEventListener("DOMContentLoaded",renderSingleRootCauseChart);
+    document.addEventListener("DOMContentLoaded",()=>{renderSingleRootCauseChart();renderApplicationDonutChart();});
   }else{
-    renderSingleRootCauseChart();
+    renderSingleRootCauseChart();renderApplicationDonutChart();
   }
 
   function normalizeCoreIssueCards(){
@@ -558,9 +581,9 @@ function frameCard(i,idx){
   }
 
   if(document.readyState==="loading"){
-    document.addEventListener("DOMContentLoaded",()=>{initIssueList();renderSingleRootCauseChart();});
+    document.addEventListener("DOMContentLoaded",()=>{initIssueList();renderSingleRootCauseChart();renderApplicationDonutChart();});
   }else{
-    initIssueList();renderSingleRootCauseChart();
+    initIssueList();renderSingleRootCauseChart();renderApplicationDonutChart();
   }
 
   function getFrameRootCauses(item){
@@ -799,28 +822,424 @@ function frameCard(i,idx){
   }
 
   function renderSolutions(){
-    const list=document.getElementById("solutionList");
+    const list=document.getElementById("rootCauseSolutionList");
     if(!list)return;
     const solutions=[...(REPORT_DATA?.overview?.optimization_solutions||[])].sort(
-      (a,b)=>Number(b.affected_frames||0)-Number(a.affected_frames||0)
+      (a,b)=>Number(b.recommendation_priority?.score||0)-Number(a.recommendation_priority?.score||0)
+        || Number(b.affected_frames||0)-Number(a.affected_frames||0)
     );
-    const summary=document.getElementById("solutionSummary");
-    if(summary && REPORT_DATA?.solution_summary){
-      summary.textContent=String(REPORT_DATA.solution_summary);
+    const summary=document.getElementById("rootCauseSolutionSummary");
+    const selection=REPORT_DATA?.overview?.root_cause_solution_selection||{};
+    if(summary){
+      summary.textContent=selection.candidate_count!=null
+        ? `从 ${selection.candidate_count} 条跨应用候选中选出 ${selection.selected_count||0} 条；按实际证据对象区分，并综合版本差异、影响范围与代码锚点排序。`
+        : String(REPORT_DATA?.solution_summary||"");
     }
-    const count=document.getElementById("solutionCount");
+    const count=document.getElementById("rootCauseSolutionCount");
     if(count)count.textContent=String(solutions.length);
     if(!solutions.length){
-      list.innerHTML='<div class="solution-empty">本批次暂无跨应用的优化建议；局部建议将进入对应层级页面。</div>';
+      list.innerHTML='<div class="solution-empty">本批次暂无可输出的根因级优化建议。</div>';
       return;
     }
     list.innerHTML=solutions.map(solutionCardMarkup).join("");
   }
 
+  function operationMiningData(){
+    return REPORT_DATA.operation_mining || {};
+  }
+  const numberValue=v=>Number(v||0);
+  const evidenceData=()=>operationMiningData().visual_evidence||{};
+  const svgPoint=(value,min,max,start,length)=>start+(numberValue(value)-min)/Math.max(0.001,max-min)*length;
+  function priorityTable(points){
+    if(!points.length)return '<div class="evidence-guard">当前没有足够的目标/基线对比数据，暂时无法判断哪些场景应优先处理。</div>';
+    const rows=[...points].sort((a,b)=>numberValue(b.affected_jank_frames)-numberValue(a.affected_jank_frames)||numberValue(b.effect_ms)-numberValue(a.effect_ms)).slice(0,5);
+    const maxAffected=Math.max(1,...rows.map(point=>numberValue(point.affected_jank_frames)));
+    const signed=value=>`${numberValue(value)>0?'+':''}${numberValue(value)}`;
+    return `<div class="priority-table-wrap"><table class="priority-table"><thead><tr><th>优先级</th><th>应用 / 用例</th><th>受影响丢帧</th><th>目标 / 基线</th><th>丢帧变化</th><th>典型单帧劣化</th><th>出现劣化的测试次数</th></tr></thead><tbody>${rows.map((point,index)=>`<tr><td><span class="priority-rank">${index+1}</span></td><td><strong>${esc(point.test_scene_name||point.label||'未知用例')}</strong><small>${esc(point.app_name||'未知应用')}</small></td><td><div class="priority-impact"><i style="width:${numberValue(point.affected_jank_frames)/maxAffected*100}%"></i></div><strong>${numberValue(point.affected_jank_frames)} 帧</strong></td><td>${numberValue(point.target_jank_frames)} / ${numberValue(point.baseline_jank_frames)}</td><td class="${numberValue(point.jank_delta)>0?'priority-worse':'priority-neutral'}">${signed(point.jank_delta)} 帧</td><td class="priority-worse">+${numberValue(point.effect_ms).toFixed(1)} ms</td><td>${numberValue(point.repeated_trial_count)} / ${numberValue(point.comparable_trial_count)} 次</td></tr>`).join('')}</tbody></table><p class="priority-table-note">每行是一个应用下的用例，原子操作不在总览展开。按受影响丢帧数排序；典型单帧劣化为该用例所有劣化操作配对差值的中位数。</p></div>`;
+  }
+  function categoryAppMatrix(cells){
+    if(!cells.length)return '<div class="evidence-guard">没有可比较的最终根因类别，暂不绘制根因矩阵。</div>';
+    const categories=[...new Set(cells.map(c=>c.category))],apps=[...new Set(cells.map(c=>c.app_name))],max=Math.max(1,...cells.map(c=>Math.abs(numberValue(c.delta_jank_count))));
+    const lookup=new Map(cells.map(c=>[`${c.category}\u0000${c.app_name}`,c]));
+    return `<section class="evidence-matrix"><div class="matrix-caption"><strong>根因 × 应用：丢帧差异</strong><span>单元格 = 目标 - 基线；只统计最终类别，红色为目标新增，蓝绿色为优化。</span></div><div class="matrix-wrap"><table><thead><tr><th>最终类别</th>${apps.map(app=>`<th>${esc(app)}</th>`).join('')}</tr></thead><tbody>${categories.map(category=>`<tr><th>${esc(category)}</th>${apps.map(app=>{const cell=lookup.get(`${category}\u0000${app}`),delta=numberValue(cell?.delta_jank_count),opacity=.13+Math.abs(delta)/max*.72,color=delta>0?`rgba(224,90,71,${opacity})`:delta<0?`rgba(20,134,109,${opacity})`:'rgba(135,148,168,.10)';return `<td style="background:${color}"><strong>${delta>0?'+':''}${delta}</strong><small>目 ${numberValue(cell?.target_jank_count)} / 基 ${numberValue(cell?.baseline_jank_count)}</small></td>`}).join('')}</tr>`).join('')}</tbody></table></div></section>`;
+  }
+  function pairedEffect(points, title){
+    if(!points.length)return '';
+    const values=points.flatMap(point=>[numberValue(point.target_median_ms),numberValue(point.baseline_median_ms)]),min=Math.min(0,...values),max=Math.max(1,...values),scale=value=>svgPoint(value,min,max,102,456),height=44+points.length*34;
+    const lines=points.map((point,index)=>{const y=28+index*34,label=`${point.operation_name} · ${point.trial_id}`;return `<text class="effect-label" x="2" y="${y+4}">${esc(label)}</text><line class="effect-link ${point.direction}" x1="${scale(point.baseline_median_ms)}" y1="${y}" x2="${scale(point.target_median_ms)}" y2="${y}"/><circle class="effect-dot baseline" cx="${scale(point.baseline_median_ms)}" cy="${y}" r="4"/><circle class="effect-dot target" cx="${scale(point.target_median_ms)}" cy="${y}" r="4"/><text class="effect-value" x="${Math.min(570,scale(point.target_median_ms)+7)}" y="${y+4}">${numberValue(point.median_delta_ms)>0?'+':''}${numberValue(point.median_delta_ms).toFixed(1)}</text>`}).join('');
+    return `<figure class="paired-effect-chart"><figcaption><strong>${esc(title)}</strong><span>每条连线是一组同名 trial 的目标/基线中位帧耗时；蓝点基线、红点目标。</span></figcaption><svg viewBox="0 0 620 ${height}" role="img" aria-label="目标基线配对效应图"><line class="axis" x1="102" y1="${height-20}" x2="558" y2="${height-20}"/><text class="axis-label" x="102" y="${height-6}">${min.toFixed(0)}ms</text><text class="axis-label" x="532" y="${height-6}">${max.toFixed(0)}ms</text>${lines}</svg><p>右移代表目标版本中位帧耗时增加；它显示每次重复试验，而非仅显示两个平均值。</p></figure>`;
+  }
+  function sceneOperationHeatmap(points, title){
+    if(!points.length)return '';
+    const trials=[...new Set(points.map(p=>p.trial_id))],operations=[...new Map(points.map(p=>[`${p.operation_ordinal}\u0000${p.operation_name}`,p])).values()],lookup=new Map(points.map(p=>[`${p.trial_id}\u0000${p.operation_ordinal}\u0000${p.operation_name}`,p])),max=Math.max(1,...points.map(p=>Math.abs(numberValue(p.median_delta_ms))));
+  return `<section class="operation-heatmap"><div class="matrix-caption"><strong>${esc(title)}</strong><span>单元格 = 目标 - 基线的中位帧耗时差；红色为劣化，蓝绿色为优化。</span></div><div class="matrix-wrap"><table><thead><tr><th>Trial</th>${operations.map(p=>`<th>#${esc(p.operation_ordinal)}<small>${esc(p.operation_name)}</small></th>`).join('')}</tr></thead><tbody>${trials.map(trial=>`<tr><th>${esc(trial)}</th>${operations.map(op=>{const point=lookup.get(`${trial}\u0000${op.operation_ordinal}\u0000${op.operation_name}`),delta=numberValue(point?.median_delta_ms),opacity=.13+Math.abs(delta)/max*.72,color=delta>0?`rgba(224,90,71,${opacity})`:delta<0?`rgba(20,134,109,${opacity})`:'rgba(135,148,168,.10)';return `<td style="background:${color}">${point?`${delta>0?'+':''}${delta.toFixed(1)}ms`:'-'}</td>`}).join('')}</tr>`).join('')}</tbody></table></div></section>`;
+  }
+  function renderScientificOverview(){
+    const target=document.getElementById('versionPriorityFrontier');
+    if(target)target.innerHTML=priorityTable(evidenceData().version_priority_frontier||[]);
+  }
+  function emptyOperationMining(){
+    return '<div class="solution-empty">当前报告尚未接入操作级全量帧数据；原有帧级分析仍可正常使用。</div>';
+  }
+  function renderOperationPages(){
+    const mining=operationMiningData(), insights=mining.canonical_insights||[], pairs=mining.operation_pair_summaries||[], solutions=mining.canonical_solutions||[];
+    const root=document.getElementById("rootCauseAnalysisList"), app=document.getElementById("applicationAnalysisList"), test=document.getElementById("testCaseAnalysisList"), op=document.getElementById("operationAnalysisList");
+    if(!root||!app||!test||!op) return;
+    if(!insights.length && !pairs.length){ root.innerHTML=app.innerHTML=test.innerHTML=op.innerHTML=emptyOperationMining(); return; }
+    const num=v=>Number(v||0), ms=v=>`${num(v).toFixed(1)} ms`, sum=(rows,side,key)=>rows.reduce((n,p)=>n+num(p[side]?.[key]),0);
+    const directionLabel=value=>({regressed:"劣化",improved:"优化",unchanged:"持平",incomparable:"不可比"}[value]||value||"不可比");
+    const patternLabel=value=>({repeated_regression:"重复劣化",mixed_regression_observation:"劣化方向不一致",single_trial_observation:"单次劣化"}[value]||value||"操作级规律");
+    const compare=(label,target,baseline,unit="帧")=>{const max=Math.max(1,num(target),num(baseline));return `<div class="compare-metric"><div class="compare-label">${esc(label)}</div><div class="compare-bar-row"><span>目标</span><div class="compare-track"><i class="compare-bar target" style="width:${num(target)/max*100}%"></i></div><strong>${esc(unit==="ms"?ms(target):`${num(target)} ${unit}`)}</strong></div><div class="compare-bar-row"><span>基线</span><div class="compare-track"><i class="compare-bar baseline" style="width:${num(baseline)/max*100}%"></i></div><strong>${esc(unit==="ms"?ms(baseline):`${num(baseline)} ${unit}`)}</strong></div></div>`};
+  const conclusion=(target,base,label)=>{const d=num(target)-num(base);return d>0?`目标版本${label}增加 ${unitText(d)}，存在劣化。`:d<0?`目标版本${label}减少 ${unitText(-d)}，表现优化。`:`两版本${label}持平。`};
+    const unitText=v=>`${Number.isInteger(num(v))?num(v):num(v).toFixed(1)}`;
+    const timeline=(target,base)=>{const tp=target?.timeline?.points||[],bp=base?.timeline?.points||[];if(!tp.length&&!bp.length)return"";const all=[...tp,...bp],maxCost=Math.max(20,...all.map(p=>num(p.cost_ms))),maxTime=Math.max(1,...all.map((p,i)=>num(p.t_ms)||i));const x=(p,i)=>36+((num(p.t_ms)||i)/maxTime)*548,y=p=>164-(num(p.cost_ms)/maxCost)*132,poly=points=>points.map((p,i)=>`${x(p,i).toFixed(1)},${y(p).toFixed(1)}`).join(" "),dots=(points,color,ring)=>points.filter(p=>p.is_jank).map((p,i)=>`<circle cx="${x(p,i)}" cy="${y(p)}" r="${ring?4:3.5}" fill="${ring?'#fff':color}" stroke="${color}" stroke-width="2"/>`).join(""),budgetY=y({cost_ms:16.6667});const runs=(target?.consecutive_overrun_runs||[]).map(r=>`#${r.start_index+1}–#${r.end_index+1}（${r.length}帧）`).join("、");return `<figure class="timeline-chart"><figcaption><strong>帧耗时时序</strong><span><i class="legend target"></i>目标 <i class="legend baseline"></i>基线 <i class="legend jank"></i>丢帧</span></figcaption><svg viewBox="0 0 620 190" role="img" aria-label="目标与基线帧耗时对比"><line x1="36" y1="164" x2="584" y2="164" class="axis"/><line x1="36" y1="${budgetY}" x2="584" y2="${budgetY}" class="budget-line"/><text x="40" y="${budgetY-5}" class="budget-label">16.67ms</text><polyline points="${poly(bp)}" class="timeline-line baseline"/><polyline points="${poly(tp)}" class="timeline-line target"/>${dots(bp,"#5b87c5",true)}${dots(tp,"#e05a47",false)}<text x="36" y="181" class="axis-label">操作开始</text><text x="530" y="181" class="axis-label">操作结束</text><text x="3" y="25" class="axis-label">${maxCost.toFixed(0)}ms</text></svg><p>${runs?`目标连续超时区段：${esc(runs)}。红点为丢帧；超过虚线的为超16.67ms帧。`:'未形成连续超时游程；仍以红点表示丢帧。'}</p></figure>`};
+    const scientificEvidence=(target,base)=>{const te=target?.distribution_evidence,be=base?.distribution_evidence,tb=te?.boxplot,bb=be?.boxplot;if(!tb||!bb)return"";const max=Math.max(20,num(tb.max),num(bb.max)),scale=v=>38+num(v)/max*540,box=(d,color,y,label)=>`<text x="2" y="${y+4}" class="scientific-label">${label}</text><line x1="${scale(d.lower_whisker)}" y1="${y}" x2="${scale(d.upper_whisker)}" y2="${y}" class="scientific-whisker" stroke="${color}"/><line x1="${scale(d.lower_whisker)}" y1="${y-8}" x2="${scale(d.lower_whisker)}" y2="${y+8}" class="scientific-whisker" stroke="${color}"/><line x1="${scale(d.upper_whisker)}" y1="${y-8}" x2="${scale(d.upper_whisker)}" y2="${y+8}" class="scientific-whisker" stroke="${color}"/><rect x="${scale(d.q1)}" y="${y-11}" width="${Math.max(2,scale(d.q3)-scale(d.q1))}" height="22" fill="${color}" opacity=".25" stroke="${color}"/><line x1="${scale(d.median)}" y1="${y-12}" x2="${scale(d.median)}" y2="${y+12}" stroke="${color}" stroke-width="2.5"/>`,ecdf=(e,color)=>{const pts=e?.ecdf?.points||[];return pts.map((p,i)=>`${scale(p.cost_ms)},${154-num(p.ratio)*106}`).join(" ")},tr=te.ecdf?.under_budget_ratio,br=be.ecdf?.under_budget_ratio,budgetX=scale(16.6667),targetPct=tr==null?"-":`${(tr*100).toFixed(1)}%`,basePct=br==null?"-":`${(br*100).toFixed(1)}%`,gap=tr==null||br==null?"":`；目标版本预算内占比${tr>=br?"提高":"下降"} ${Math.abs((tr-br)*100).toFixed(1)} 个百分点`;return `<section class="scientific-evidence"><div class="scientific-title"><strong>分布证据</strong><span>统计量基于该操作全部帧；图形为有界抽样展示</span></div><div class="scientific-grid"><figure class="scientific-chart"><figcaption>帧耗时箱线图 <small>箱体 Q1–Q3，中线中位数，须为 1.5×IQR 内极值</small></figcaption><svg viewBox="0 0 620 104" role="img" aria-label="目标和基线帧耗时箱线图">${box(tb,"#e05a47",35,"目标")}${box(bb,"#5b87c5",68,"基线")}<line x1="38" y1="91" x2="578" y2="91" class="axis"/><line x1="${budgetX}" y1="15" x2="${budgetX}" y2="91" class="budget-line"/><text x="${budgetX+3}" y="101" class="budget-label">16.67ms</text><text x="38" y="101" class="axis-label">0</text><text x="${Math.max(500,scale(max)-15)}" y="101" class="axis-label">${max.toFixed(0)}ms</text></svg><p>离群帧：目标 ${esc(tb.outlier_count)}，基线 ${esc(bb.outlier_count)}。</p></figure><figure class="scientific-chart"><figcaption>帧耗时 ECDF <small>横轴耗时，纵轴为耗时不超过该值的帧占比</small></figcaption><svg viewBox="0 0 620 170" role="img" aria-label="目标和基线帧耗时经验累积分布"><line x1="38" y1="154" x2="578" y2="154" class="axis"/><line x1="38" y1="48" x2="578" y2="48" class="scientific-gridline"/><line x1="${budgetX}" y1="28" x2="${budgetX}" y2="154" class="budget-line"/><polyline points="${ecdf(be,"#5b87c5")}" class="ecdf-line baseline"/><polyline points="${ecdf(te,"#e05a47")}" class="ecdf-line target"/><text x="${budgetX+3}" y="43" class="budget-label">16.67ms</text><text x="5" y="51" class="axis-label">100%</text><text x="13" y="157" class="axis-label">0%</text><text x="38" y="167" class="axis-label">0</text><text x="${Math.max(500,scale(max)-15)}" y="167" class="axis-label">${max.toFixed(0)}ms</text></svg><p>预算内帧：目标 ${esc(targetPct)}，基线 ${esc(basePct)}${esc(gap)}。</p></figure></div></section>`};
+    const insightCard=i=>`<article class="analysis-conclusion"><div><span class="analysis-badge">${esc(patternLabel(i.pattern_type))}</span><h3>${esc((i.perfsage_categories||[]).join("、")||"未分类规律")}</h3></div><p>在 ${esc(i.affected_trial_count||0)}/${esc(i.comparable_trial_count||0)} 次可比执行中复现，影响丢帧 ${esc(i.affected_jank_frames||0)} 帧。结论状态：${esc(i.action_status||"needs_trace_fact")}。</p></article>`;
+    // Matched-frame causes explain a difference; unmatched-frame causes
+    // explain the target itself. Neither is a baseline cause population.
+    // Operation-level jank totals cannot be assigned to each listed cause.
+    root.innerHTML=`<div class="analysis-summary"><h2>根因结论如何理解</h2><p><strong>已匹配基线的帧：</strong>结论解释目标与基线两帧的差异，结合两帧证据确定优先改动的环节。</p><p><strong>未匹配基线的帧：</strong>结论解释目标帧自身的问题，结合目标帧证据给出优化建议，不能据此判断相对基线是否劣化。</p><p>上方优化建议按实际问题与证据组织；两类结论不作为两个版本的根因分布进行相减。具体依据与处理步骤见对应建议及帧详情。</p></div>`;
+    const byApp={}; pairs.forEach(p=>{const k=p.target?.app_name||"未知应用";(byApp[k]??=[]).push(p)});
+    const applicationFocus=[];
+    app.innerHTML=`<div class="analysis-summary"><h2>应用级版本对比</h2><p>按用例查看丢帧变化、重复测试表现和优先排查方向；次数按每次测试的丢帧总数判断。</p></div>${Object.entries(byApp).map(([name,rows])=>{
+      const scenes=new Map();
+      rows.forEach(p=>{const scene=p.target?.test_scene_name||"未知用例";if(!scenes.has(scene))scenes.set(scene,[]);scenes.get(scene).push(p);});
+      const tableRows=[...scenes].map(([scene,items])=>{
+        const tj=sum(items,"target","jank_count"),bj=sum(items,"baseline","jank_count");
+        const trials=new Map();
+        items.forEach(p=>{const id=p.target?.trial_id;if(id==null)return;trials.set(id,(trials.get(id)||0)+num(p.target?.jank_count)-num(p.baseline?.jank_count));});
+        const worse=[...trials.values()].filter(v=>v>0).length,better=[...trials.values()].filter(v=>v<0).length;
+        const related=(REPORT_DATA.cross_scope_mining?.insights||[]).filter(i=>i.drilldown_keys?.app_name===name&&i.drilldown_keys?.test_scene_name===scene).sort((a,b)=>num(b.expected_affected_frames)-num(a.expected_affected_frames));
+        const issue=related[0],delta=tj-bj;
+        applicationFocus.push({name,scene,tj,bj,delta,related,worse,better,trials:trials.size});
+        return {delta,html:`<tr><td><strong>${esc(scene)}</strong></td><td>${tj} / ${bj}<small>差值 ${delta>0?"+":""}${delta} 帧</small></td><td>${sum(items,"target","pipeline_overrun_count")} / ${sum(items,"baseline","pipeline_overrun_count")}</td><td>${worse}/${trials.size} 次劣化<small>${better} 次优化，${trials.size-worse-better} 次持平</small></td><td>${issue?`<strong>${esc(issue.title)}</strong><small>${esc(issue.evidence_summary||"")}</small>`:"当前未检出满足条件的规律异常"}</td><td>${esc(issue?.next_evidence_request?.reason||"现有证据不足以确定具体处理方向")} ${issue?qualityBadge(issue.data_quality):""}</td></tr>`};
+      }).sort((a,b)=>b.delta-a.delta);
+      return `<article class="compare-card application-section" data-app-name="${esc(name)}"><h3>${esc(name)}</h3><div class="application-case-wrap"><table class="application-case-table"><thead><tr><th>用例</th><th>丢帧<br>目标 / 基线</th><th>超16.67ms帧<br>目标 / 基线</th><th>测试表现<br>按丢帧数判断</th><th>主要问题与证据</th><th>优先处理方向</th></tr></thead><tbody>${tableRows.map(r=>r.html).join("")}</tbody></table></div></article>`;
+    }).join("")}`;
+    app.querySelectorAll('.application-section').forEach(section=>{
+    const appName=section.dataset.appName;
+    const focus=applicationFocus.filter(x=>x.name===appName&&(x.delta>0||x.related.length)).sort((a,b)=>b.delta-a.delta||b.tj-a.tj).slice(0,6);
+    const positive=focus.filter(x=>x.delta>0),maxIncrease=Math.max(1,...positive.map(x=>x.delta));
+    const focusChart=positive.length?`<figure class="app-focus-chart"><figcaption><strong>哪些应用的哪些用例丢帧增加最多</strong><span>按丢帧净增排序，最多展示6个重点用例；点击定位问题说明。</span></figcaption>${positive.map(x=>`<a href="#app-focus-${applicationFocus.indexOf(x)}" class="app-focus-bar"><span>${esc(x.name)}<small>${esc(x.scene)}</small></span><div><i style="width:${x.delta/maxIncrease*100}%"></i></div><strong>+${x.delta} 帧<small>目标 ${x.tj} / 基线 ${x.bj}</small></strong></a>`).join("")}</figure>`:'<p>当前未发现用例丢帧净增；以下保留其他统计异常。</p>';
+    const focusNotes=focus.map(x=>{
+      const findings=featuredCrossInsights(x.related,2);
+      return `<section class="app-focus-note" id="app-focus-${applicationFocus.indexOf(x)}"><h3>${esc(x.name)} · ${esc(x.scene)}</h3><p><strong>有什么问题：</strong>目标 ${x.tj} 帧、基线 ${x.bj} 帧，${x.delta>0?`净增 ${x.delta} 帧`:x.delta<0?`减少 ${-x.delta} 帧`:'丢帧数持平'}；${x.trials} 次配对测试中，按丢帧数判断 ${x.worse} 次劣化、${x.better} 次优化。</p>${findings.length?findings.map(i=>`<div class="app-focus-finding"><p><strong>异常证据：</strong>${esc(i.title)} ${qualityBadge(i.data_quality)}</p><p>${esc(i.evidence_summary||'')} 统计异常用于定位问题，尚不能单独证明丢帧增加的原因。</p><p><strong>怎么处理：</strong>${esc(i.next_evidence_request?.reason||'该异常尚无明确处理方向')}</p></div>`).join(''):'<p><strong>为什么：</strong>当前仅确认丢帧数量变化，尚无足够的机制证据。</p><p><strong>怎么处理：</strong>先检查该用例中已匹配帧的差异根因，确认哪些新增耗时贡献了丢帧增加；未匹配帧单独按目标问题处理。</p>'}</section>`;
+    }).join('');
+    section.querySelector('.application-case-wrap').insertAdjacentHTML('beforebegin',`<section class="app-focus"><h4>重点用例与处理方向</h4>${focusChart}${focusNotes}</section><h4>用例详情</h4>`);
+    });
+    app.querySelectorAll('.app-focus-bar').forEach(link=>link.addEventListener('click',event=>{
+      event.preventDefault();
+      const target=document.getElementById(link.getAttribute('href').slice(1));
+      if(target)target.scrollIntoView({behavior:'smooth',block:'start'});
+    }));
+    buildApplicationWorkspace(app,applicationFocus);
+    renderDrilldownWorkspaces(test,op,pairs,scientificEvidence);
+  }
+
+  function scopeProblemMarkup(frames,scopeLabel){
+    const groups=new Map();
+    frames.forEach(frame=>(REPORT_DATA.solutions?.frame?.[frame.frame_key]||[]).slice(0,1).forEach(solution=>{
+      // Merge only when both the concrete object and proposed intervention
+      // agree. Category alone and a per-frame solution id are not identities.
+      const identity=Object.entries(solution.evidence_identity||{}).filter(([key])=>!key.endsWith('_count')).sort(([a],[b])=>a.localeCompare(b));
+      const key=JSON.stringify([identity.length?identity:solution.title,solution.root_causes,solution.recommendation_mode,(solution.actions||[]).map(a=>a.change),solution.code_changes||[]]);
+      if(!groups.has(key))groups.set(key,{solution,frames:new Map()});
+      groups.get(key).frames.set(frame.frame_key,frame);
+    }));
+    return [...groups.values()].sort((a,b)=>b.frames.size-a.frames.size).map((group,index)=>{
+      const s=group.solution,cite=stepCitations(s),related=[...group.frames.values()],matched=related.filter(f=>f.baseline_match?.matched===true).length;
+      const cases=[...new Set(related.map(f=>f.test_scene_name).filter(Boolean))],operations=[...new Set(related.map(f=>JSON.stringify([f.test_scene_name,f.atom_scene_operation])).filter(Boolean))];
+      const objects=Object.entries(s.evidence_identity||{}).filter(([key,value])=>!key.endsWith('_count')&&typeof value==='string'&&value).map(([,value])=>value);
+      return `<details class="application-problem" ${index<3?'open':''}><summary><strong>${esc(s.title||'待处理问题')}</strong><span>${esc(scopeLabel)}内关联 ${related.length} 帧${scopeLabel==='应用'?`，涉及 ${cases.length} 个用例`:''}；${matched} 帧有差异结论，${related.length-matched} 帧为目标问题</span></summary><p><strong>有什么问题：</strong>${esc((s.root_causes||[]).join('；')||s.title)}${related.length>1?'在当前范围多帧出现':'；当前仅观察到一个样本'}。${scopeLabel!=='操作'?`集中在 ${esc(cases.join('、'))}，涉及 ${operations.length} 个用例内操作名称。`:''}</p><p><strong>为什么：</strong>${objects.length?`这些样本指向相同的具体对象或机制：${esc(objects.join('、'))}，且对应相同处理步骤。`:'这些样本的实际问题描述和处理步骤一致，详细机制仍以原始证据为准。'}匹配帧解释两帧差异；未匹配帧只证明目标问题，不能把全部关联帧当作新增丢帧。</p><div><strong>${s.recommendation_mode==='verify'?'统一核查与处理':'统一优化手段'}：</strong>${(s.actions||[]).map((a,i)=>`<p>第${i+1}步：${esc(a.change||'')}${cite(a)}</p>`).join('')||'<p>当前没有具体处理步骤。</p>'}${codeChangesMarkup(s.code_changes,true)}</div><details><summary>查看 ${related.length} 个支撑样本与各自证据</summary>${related.map(f=>`<p>${esc(f.test_scene_name)} / ${esc(f.atom_scene_operation||'')} / ${esc(f.target?.function_name||f.frame_key)}：${esc((f.difference_results||[]).map(r=>r.evidence).filter(Boolean).join('；')||f.target?.root_cause||'暂无详细证据')}</p>`).join('')}</details></details>`;
+    }).join('');
+  }
+  function organizeCapabilityCards(host){
+    // Primary information stays visible. Only supporting samples/source detail
+    // retain disclosure controls; do not change data or recommendation logic.
+    host.querySelectorAll('details.application-problem, details.application-data').forEach(fold=>{
+      const section=document.createElement('section');
+      section.className=fold.className+' capability-section';
+      const summary=fold.querySelector(':scope > summary');
+      if(summary){const heading=document.createElement('h4');heading.innerHTML=summary.innerHTML;section.append(heading);}
+      [...fold.childNodes].filter(n=>n!==summary).forEach(n=>section.append(n));
+      fold.replaceWith(section);
+    });
+    const nodes=[...host.childNodes];let card=null;
+    nodes.forEach(node=>{
+      if(node.nodeType===3&&!node.textContent.trim())return;
+      const heading=node.nodeType===1&&/^H[34]$/.test(node.tagName);
+      const standalone=node.nodeType===1&&node.matches('.app-focus,.application-problems,.capability-section,.case-trial-evidence,.operation-evidence-timeline');
+      if(standalone){node.classList.add('capability-card');card=null;return;}
+      if(heading||!card){card=document.createElement('section');card.className='capability-card';host.insertBefore(card,node);}
+      card.append(node);
+    });
+    host.classList.add('capability-layout');
+  }
+  function trialJankTable(rows){
+    const trials=new Map();
+    rows.forEach(p=>{
+      const id=String(p.target.trial_id);
+      if(!trials.has(id))trials.set(id,{baseline:0,target:0});
+      const total=trials.get(id);
+      total.baseline+=Number(p.baseline.jank_count||0);
+      total.target+=Number(p.target.jank_count||0);
+    });
+    return `<h4>各次执行丢帧对比</h4><div class="table-wrap trial-delta-table"><table><thead><tr><th>测试用例ID</th><th>基线丢帧</th><th>目标丢帧</th><th>差值</th></tr></thead><tbody>${[...trials].map(([id,v])=>{const d=v.target-v.baseline;return `<tr><td>${esc(id)}</td><td>${v.baseline} 帧</td><td>${v.target} 帧</td><td class="${d>0?'worse':d<0?'better':'neutral'}">${d>0?'+':''}${d} 帧</td></tr>`;}).join('')}</tbody></table></div><p class="muted">统计当前用例已配对操作范围，按 test_scene_trial_id 汇总；差值为目标−基线，正数劣化，负数优化。</p>`;
+  }
+  function renderDrilldownWorkspaces(testHost,opHost,pairs,distributionView){
+    const num=v=>Number(v||0),delta=p=>num(p.target.jank_count)-num(p.baseline.jank_count);
+    const groups=new Map();
+    pairs.forEach(p=>{const k=JSON.stringify([p.target.app_name,p.target.test_scene_name]);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(p);});
+    const allFrames=REPORT_DATA.frame?.items||[];
+    const recommendations=(rows,exact)=>{
+      const first=rows[0].target,keys=new Set(rows.flatMap(p=>(p.target.timeline?.points||[]).map(f=>f.frame_key)));
+      const frames=allFrames.filter(f=>exact?keys.has(f.frame_key):f.app_name===first.app_name&&f.test_scene_name===first.test_scene_name);
+      return scopeProblemMarkup(frames,exact?'操作':'用例')||'<p>当前范围没有通过帧标识关联的优化建议，暂不能给出具体修改办法。</p>';
+    };
+    const evidence=(rows,exact)=>{
+      const t=rows[0].target;
+      return (REPORT_DATA.cross_scope_mining?.insights||[]).filter(i=>{const k=i.drilldown_keys||{};return k.app_name===t.app_name&&k.test_scene_name===t.test_scene_name&&(!exact||(Number(k.operation_ordinal)===Number(t.operation_ordinal)&&(k.test_scene_trial_id==null||k.test_scene_trial_id===t.trial_id)));}).slice(0,5).map(i=>`<details class="application-problem"><summary>${esc(i.title)}</summary><p><strong>为什么关注：</strong>${esc(i.evidence_summary)} ${qualityBadge(i.data_quality)}</p><p><strong>优先检查：</strong>${esc(i.next_evidence_request?.reason||'暂无明确处理方向')}</p></details>`).join('');
+    };
+    const dataTable=rows=>`<div class="application-case-wrap"><table class="application-case-table"><thead><tr><th>执行次数标识</th><th>操作</th><th>丢帧 目标 / 基线</th><th>差值</th><th>超16.67ms帧 目标 / 基线</th></tr></thead><tbody>${rows.map(p=>`<tr><td>${esc(p.target.trial_id)}</td><td>第${esc(p.target.operation_ordinal)}步 ${esc(p.target.operation_name)}</td><td>${p.target.jank_count} / ${p.baseline.jank_count}</td><td>${delta(p)>0?'+':''}${delta(p)}</td><td>${p.target.pipeline_overrun_count} / ${p.baseline.pipeline_overrun_count}</td></tr>`).join('')}</tbody></table></div>`;
+    const setup=(host,label,options,render)=>{
+      host.innerHTML=`<div class="drilldown-controls"><label>应用<select class="drill-app" aria-label="${label}应用"></select></label><label>${label}<select class="drill-object" aria-label="${label}"></select></label></div><div class="drill-content"></div>`;
+      const appSelect=host.querySelector('.drill-app'),objectSelect=host.querySelector('.drill-object'),content=host.querySelector('.drill-content');
+      [...new Set(options.map(x=>x.app))].forEach(app=>appSelect.add(new Option(app,app)));
+      const draw=()=>{const item=options[Number(objectSelect.value)];content.innerHTML=item?render(item):'<p>暂无数据</p>';if(item){const t=item.rows[0].target,scope=host===testHost?'test_case':'operation';const lenses=(REPORT_DATA.cross_scope_mining?.lenses_by_scope?.[scope]||[]).filter(l=>{const k=l.scope_key||[];return k[0]===t.app_name&&k[1]===t.test_scene_name&&(scope==='test_case'||(k[2]===t.trial_id&&Number(k[3])===Number(t.operation_ordinal)));});content.insertAdjacentHTML('beforeend',`<details class="application-data"><summary>当前${scope==='test_case'?'用例':'操作'}的系统指标详情</summary>${lensTables(lenses,'系统指标对比')}</details>`);organizeCapabilityCards(content);}};
+      const update=()=>{objectSelect.replaceChildren();options.forEach((x,i)=>{if(x.app===appSelect.value)objectSelect.add(new Option(x.label,String(i)));});draw();};
+      appSelect.addEventListener('change',update);objectSelect.addEventListener('change',draw);update();
+    };
+    setup(testHost,'用例',[...groups.values()].map(rows=>({app:rows[0].target.app_name,label:rows[0].target.test_scene_name,rows})),({rows,label})=>{
+      const operations=[...new Set(rows.map(p=>p.target.operation_ordinal))].sort((a,b)=>Number(a)-Number(b)),trials=[...new Set(rows.map(p=>p.target.trial_id))];
+      const values=operations.map(ord=>({ord,rows:rows.filter(p=>p.target.operation_ordinal===ord)}));
+      const max=Math.max(1,...values.map(v=>Math.abs(v.rows.reduce((n,p)=>n+delta(p),0))));
+      const chart=values.map(v=>{const d=v.rows.reduce((n,p)=>n+delta(p),0);return `<div class="app-delta-row"><span>第${esc(v.ord)}步 ${esc(v.rows[0].target.operation_name)}</span><div class="app-delta-track"><i class="${d>0?'worse':'better'}" style="width:${Math.abs(d)/max*50}%;${d>0?'left:50%':'right:50%'}"></i></div><strong>${d>0?'+':''}${d} 帧</strong></div>`;}).join('');
+      const heat=trialJankTable(rows);
+      const top=[...values].sort((a,b)=>b.rows.reduce((n,p)=>n+delta(p),0)-a.rows.reduce((n,p)=>n+delta(p),0))[0];
+      return `<h3>${esc(label)}</h3><p>${trials.length} 次配对执行；${top?`丢帧增量最大的操作为第${esc(top.ord)}步“${esc(top.rows[0].target.operation_name)}”，差值 ${top.rows.reduce((n,p)=>n+delta(p),0)} 帧。`:''}</p><figure class="app-focus-chart"><figcaption>按操作顺序查看丢帧变化（左侧优化，右侧劣化）</figcaption>${chart}</figure>${heat}${globalThis.PerfSageOperationEvidence.renderTrials(rows)}<h4>实际原因与处理办法</h4>${recommendations(rows,false)}<h4>规律与排查证据</h4>${evidence(rows,false)}<details class="application-data"><summary>每次执行的数据详情</summary>${dataTable(rows)}</details>`;
+    });
+    setup(opHost,'操作与执行',pairs.map(p=>({app:p.target.app_name,label:`${p.target.test_scene_name} / 第${p.target.operation_ordinal}步 ${p.target.operation_name} / ${p.target.trial_id}`,rows:[p]})),({rows,label})=>{
+      const p=rows[0],sides=[p.target,p.baseline];
+      const runs=sides.map((s,i)=>`${i?'基线':'目标'}最长连续超16.67ms：${Math.max(0,...(s.consecutive_overrun_runs||[]).map(r=>r.length))} 帧`).join('；');
+      return `<h3>${esc(label)}</h3><p>目标丢帧 ${p.target.jank_count}，基线 ${p.baseline.jank_count}，差值 ${delta(p)} 帧。${esc(runs)}。</p>${globalThis.PerfSageOperationEvidence.render(p)}<h4>异常证据与排查方向</h4>${evidence(rows,true)}<h4>主要原因与处理办法</h4>${recommendations(rows,true)}<details class="application-data"><summary>帧耗时分布：整体变化还是少数长尾</summary>${distributionView(p.target,p.baseline)}</details><details class="application-data"><summary>操作数据详情</summary>${dataTable(rows)}</details>`;
+    });
+  }
+  function buildApplicationWorkspace(host,stats){
+    const sections=[...host.querySelectorAll('.application-section')];
+    const totals=name=>stats.filter(x=>x.name===name).reduce((a,x)=>({target:a.target+x.tj,baseline:a.baseline+x.bj}),{target:0,baseline:0});
+    sections.sort((a,b)=>{const x=totals(a.dataset.appName),y=totals(b.dataset.appName);return (y.target-y.baseline)-(x.target-x.baseline);});
+    const nav=document.createElement('nav');nav.className='application-nav';nav.setAttribute('aria-label','应用选择');
+    nav.innerHTML='<label>查找应用<input type="search" placeholder="输入应用名" aria-label="查找应用"></label><select aria-label="应用变化筛选"><option value="all">全部应用</option><option value="worse">劣化</option><option value="better">优化</option><option value="same">持平</option></select><div class="application-nav-items"></div><p class="application-nav-empty" hidden>没有符合条件的应用</p>';
+    const detail=document.createElement('div');detail.className='application-detail';
+    const frames=REPORT_DATA.frame?.items||[];
+    sections.forEach((section,index)=>{
+      const name=section.dataset.appName,total=totals(name),delta=total.target-total.baseline;
+      const button=document.createElement('button');button.type='button';button.dataset.name=name;button.dataset.direction=delta>0?'worse':delta<0?'better':'same';
+      button.innerHTML=`<strong>${esc(name)}</strong><span>目标 ${total.target} / 基线 ${total.baseline}</span><b>${delta>0?'劣化 +'+delta:delta<0?'优化 '+delta:'持平'} 帧</b>`;
+      button.addEventListener('click',()=>{sections.forEach(s=>s.hidden=s!==section);nav.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));});
+      nav.querySelector('.application-nav-items').append(button);
+      const problemHtml=scopeProblemMarkup(frames.filter(f=>f.app_name===name),'应用');
+      section.querySelector('h3').insertAdjacentHTML('afterend',`<p class="application-verdict">目标丢帧 ${total.target}，基线 ${total.baseline}，${delta>0?'净增 '+delta:delta<0?'减少 '+(-delta):'数量持平'} 帧（当前可配对操作范围）。</p>`);
+      const focus=section.querySelector('.app-focus');
+      if(focus){
+        focus.querySelectorAll('.app-focus-note').forEach(note=>note.remove());
+        let chart=focus.querySelector('.app-focus-chart');
+        if(!chart){focus.innerHTML='<figure class="app-focus-chart"><figcaption></figcaption></figure>';chart=focus.querySelector('figure');}
+        if(chart)chart.querySelector('figcaption').innerHTML='<strong>哪些用例劣化，哪些用例优化</strong><span>条形长度表示丢帧变化幅度；左侧优化，右侧劣化。</span>';
+        const rows=stats.filter(x=>x.name===name&&x.delta!==0).sort((a,b)=>b.delta-a.delta),max=Math.max(1,...rows.map(x=>Math.abs(x.delta)));
+        if(chart){chart.querySelectorAll('.app-focus-bar').forEach(n=>n.remove());chart.insertAdjacentHTML('beforeend',rows.slice(0,8).map(x=>`<div class="app-delta-row"><span>${esc(x.scene)}</span><div class="app-delta-track"><i class="${x.delta>0?'worse':'better'}" style="width:${Math.abs(x.delta)/max*50}%;${x.delta>0?'left:50%':'right:50%'}"></i></div><strong>${x.delta>0?'+':''}${x.delta} 帧<small>${x.tj} / ${x.bj}</small></strong></div>`).join(''));}
+        focus.insertAdjacentHTML('afterend',`<section class="application-problems"><h4>主要原因与处理办法</h4>${problemHtml||'<p>当前应用没有可关联的帧级优化建议；请在用例详情中查看已发现的统计异常及取证方向。</p>'}</section>`);
+      }
+      const table=section.querySelector('.application-case-wrap');if(table){const fold=document.createElement('details');fold.className='application-data';fold.innerHTML='<summary>用例数据详情</summary>';table.before(fold);fold.append(table);}
+      organizeCapabilityCards(section);
+      // Keep the application narrative explicit, independent of disclosure
+      // conversion order: affected cases -> measured comparison -> advice.
+      const caseFocus=section.querySelector('.app-focus');
+      const advice=section.querySelector('.application-problems');
+      if(caseFocus){
+        const heading=caseFocus.querySelector('h4');
+        if(heading)heading.textContent='哪些用例劣化最严重';
+        section.prepend(caseFocus);
+        const proof=document.createElement('section');proof.className='capability-card application-case-proof';
+        const caseRows=stats.filter(x=>x.name===name).sort((a,b)=>b.delta-a.delta);
+        proof.innerHTML=`<h4>用例版本对比：劣化的数据依据</h4><div class="table-wrap"><table class="application-case-table"><thead><tr><th>用例</th><th>基线丢帧</th><th>目标丢帧</th><th>差值</th><th>劣化执行次数</th></tr></thead><tbody>${caseRows.map(x=>`<tr><td>${esc(x.scene)}</td><td>${x.bj} 帧</td><td>${x.tj} 帧</td><td>${x.delta>0?'+':''}${x.delta} 帧</td><td>${x.worse} / ${x.trials}</td></tr>`).join('')}</tbody></table></div><p class="muted">当前已配对操作范围；丢帧增加证明统计劣化，不单独证明具体根因。</p>`;
+        caseFocus.after(proof);
+        if(advice)proof.after(advice);
+      }
+      section.hidden=index!==0;button.setAttribute('aria-pressed',String(index===0));detail.append(section);
+    });
+    host.replaceChildren(nav,detail);host.classList.add('application-workspace');
+    const filter=()=>{const query=nav.querySelector('input').value.toLowerCase(),direction=nav.querySelector('select').value;let count=0;nav.querySelectorAll('button').forEach(b=>{b.hidden=!b.dataset.name.toLowerCase().includes(query)||(direction!=='all'&&direction!==b.dataset.direction);if(!b.hidden)count++;});nav.querySelector('.application-nav-empty').hidden=count>0;};
+    nav.querySelector('input').addEventListener('input',filter);nav.querySelector('select').addEventListener('change',filter);
+  }
   if(document.readyState==="loading"){
     document.addEventListener("DOMContentLoaded", renderSolutions);
   }else{
     renderSolutions();
+  }
+  if(document.readyState==="loading"){
+    document.addEventListener("DOMContentLoaded", renderScientificOverview);
+  }else{
+    renderScientificOverview();
+  }
+  if(document.readyState==="loading"){
+    document.addEventListener("DOMContentLoaded", renderOperationPages);
+  }else{
+    renderOperationPages();
+  }
+
+  // Cross-scope mining is a separate deterministic evidence layer.  It does
+  // not replace formal jank statistics or pretend an OSS query is a solution.
+  function crossScopeData(){ return REPORT_DATA.cross_scope_mining || {}; }
+  function qualityBadge(status){
+    const labels={valid:"可用",suspect:"可疑",invalid:"隔离",not_evaluated:"未评估"};
+    return `<span class="quality-badge quality-${esc(status||"not_evaluated")}">${esc(labels[status]||status||"未评估")}</span>`;
+  }
+  function crossInsightCard(item){
+    const request=item.next_evidence_request||{};
+    const effect=item.effect||{};
+    const pairs=Object.entries(effect).filter(([k,v])=>typeof v!=="object").slice(0,4)
+      .map(([k,v])=>`<span>${esc(k)}：<strong>${esc(v)}</strong></span>`).join("");
+    return `<article class="cross-insight-card">
+      <div class="cross-card-head"><div><span class="cross-algorithm">${esc(item.algorithm||"洞察")}</span><h3>${esc(item.title||"系统洞察")}</h3></div>${qualityBadge(item.data_quality)}</div>
+      <p>${esc(item.evidence_summary||"")}</p>
+      <div class="cross-stats"><span>影响丢帧 <strong>${esc(item.expected_affected_frames??0)}</strong> 帧</span>${pairs}</div>
+      ${request.fact_type?`<details class="cross-request"><summary>下一步确定性取证：${esc(request.fact_type)}</summary><p>${esc(request.reason||"")}</p><p>代表帧：${esc(request.trace_path||"-")} / ${esc(request.thread_id??"-")}；时间窗 ${esc(request.start_time??"-")}–${esc(request.end_time??"-")} μs。</p></details>`:""}
+    </article>`;
+  }
+  function featuredCrossInsights(rows,limit=8){
+    const sorted=[...(rows||[])].sort((a,b)=>Number(b.expected_affected_frames||0)-Number(a.expected_affected_frames||0));
+    const output=[],seen=new Set();
+    sorted.forEach(item=>{if(!seen.has(item.algorithm)&&output.length<limit){seen.add(item.algorithm);output.push(item);}});
+    sorted.forEach(item=>{if(!output.includes(item)&&output.length<limit)output.push(item);});
+    return output;
+  }
+  function priorityInsightChart(rows,title,limit=6){
+    const sorted=featuredCrossInsights(rows,(rows||[]).length);
+    const selected=[],seen=new Set();
+    sorted.forEach(item=>{const keys=item.drilldown_keys||{},request=item.next_evidence_request||{};const identity=[item.algorithm,keys.app_name,keys.test_scene_name,keys.operation_ordinal,request.reason].join("\u0000");if(!seen.has(identity)&&selected.length<limit){seen.add(identity);selected.push(item);}});
+    if(!selected.length)return '<div class="empty-state">当前没有满足门槛的跨层级洞察</div>';
+    const max=Math.max(1,...selected.map(x=>Number(x.expected_affected_frames||0)));
+    return `<section class="priority-insight-chart"><div class="priority-chart-heading"><h3>${esc(title)}</h3><span>优先呈现不同类型的重点问题；展开查看对比证据与排查对象。</span></div>${selected.map((item,index)=>{
+      const request=item.next_evidence_request||{}, width=Math.max(3,Number(item.expected_affected_frames||0)/max*100);
+      const keys=item.drilldown_keys||{}, location=[keys.app_name,keys.test_scene_name,keys.operation_ordinal!=null?`第${keys.operation_ordinal}步`:""].filter(Boolean).join(" / ");
+      return `<details class="priority-insight-row" ${index===0?'open':''}><summary><div class="priority-rank">${index+1}</div><div class="priority-copy"><strong>${esc(item.title||"系统洞察")}</strong><span>${esc(location||"版本范围")}</span></div><div class="priority-bar"><i style="width:${width}%"></i></div><div class="priority-impact"><strong>${esc(item.expected_affected_frames??0)}</strong><span>关联帧</span></div>${qualityBadge(item.data_quality)}</summary><div class="priority-detail">${insightEvidenceView(item)}<p><strong>问题要点：</strong>${esc(item.evidence_summary||"")}</p>${request.reason?`<div class="insight-action"><strong>优先检查：</strong>${esc(request.reason)}</div>`:""}</div></details>`;
+    }).join("")}</section>`;
+  }
+  function insightEvidenceView(item){
+    const e=item.effect||{},s=item.sample_size||{};
+    const bars=(title,values,unit,note)=>{
+      const valid=values.filter(v=>Number.isFinite(v[1]));
+      if(!valid.length)return '';
+      const max=Math.max(1,...valid.map(v=>v[1]));
+      return `<figure class="insight-evidence"><figcaption>${esc(title)}</figcaption>${valid.map(([label,value,role])=>`<div class="insight-evidence-bar"><span>${esc(label)}</span><div><i class="${role}" style="width:${Math.max(0,value/max*100)}%"></i></div><strong>${esc(Number(value.toFixed(2)))}${esc(unit)}</strong></div>`).join('')}<p>${esc(note)}</p></figure>`;
+    };
+    if(item.algorithm==='paired_regression')return bars('同一操作多次测试的结果',[
+      ['劣化',s.regressed_trial_count,'target'],['优化',s.improved_trial_count,'baseline'],
+      ['持平',Number.isFinite(s.paired_trial_count)?s.paired_trial_count-(s.regressed_trial_count||0)-(s.improved_trial_count||0):undefined,'neutral']
+    ],'次',`统计单位是目标与基线配对的操作执行；典型中位帧耗时差 ${Number(e.median_delta_ms||0).toFixed(2)}ms。`);
+    if(item.algorithm==='robust_outlier')return bars('异常帧与同组通常水平',[
+      ['当前异常帧',e.function_cost_ms,'target'],['同组中位数',e.median_ms,'baseline']
+    ],'ms',`同组 ${s.comparable_frame_count??'-'} 帧；依据中位数与离散程度识别异常，不等于已确认根因。`);
+    if(item.algorithm==='sequence_break')return bars(e.signal==='gpu_not_submitted'?'连续未送显区段对比':'连续超出16.67ms区段对比',[
+      ['目标最长连续',e.target_run_length,'target'],['基线最长连续',e.baseline_run_length,'baseline']
+    ],'帧','比较操作内最长连续区段；这项统计不改变丢帧数量，也不表示两个区段逐帧对齐。');
+    if(item.algorithm==='signal_lift')return bars('送显状态与丢帧率的关联',[
+      [`未送显（${e.support_count??'-'}帧）`,Number.isFinite(e.jank_rate_with_signal)?e.jank_rate_with_signal*100:undefined,'target'],
+      [`已送显（${e.control_count??'-'}帧）`,Number.isFinite(e.jank_rate_without_signal)?e.jank_rate_without_signal*100:undefined,'baseline']
+    ],'%',`两组丢帧率相差 ${Number(e.lift||0).toFixed(2)} 倍；仅表示关联，须结合阻塞、生命周期和测试状态判断原因。`);
+    return '';
+  }
+  function scopeLabel(key){return Array.isArray(key)&&key.length?key.join(" / "):"版本范围";}
+  function lensLabel(name){
+    return {gpu_submission:"送显",lifecycle:"生命周期",io_file:"IO文件",caller:"Caller",compute_supply:"运行供给",blocking_threads:"阻塞线程",high_load_threads:"高负载线程",frame_func_info:"函数信息"}[name]||name||"-";
+  }
+  function lensItemLabel(lens,name){
+    if(lens==="gpu_submission")return {gpu_submitted:"送显",gpu_not_submitted:"未送显"}[name]||name||"-";
+    if(lens==="compute_supply"&&name==="mean_supply")return "平均供给";
+    return name||"-";
+  }
+  function lensUnit(name){
+    return {gpu_submission:"帧数",lifecycle:"累计时长 ms",io_file:"出现次数",caller:"出现帧数",compute_supply:"平均供给（1=单大核满供给）",blocking_threads:"累计阻塞 ms",high_load_threads:"等效大核 ms",frame_func_info:"运行时长 ms"}[name]||"数值";
+  }
+  function detailComparisonTable(item){
+    const rows=item.comparison_rows||[], total=Number(item.comparison_total_count||rows.length), unit=lensUnit(item.lens);
+    if(!rows.length)return '<span class="lens-no-detail">无可比较明细</span>';
+    return `<details class="lens-detail"><summary>查看明细（${esc(Math.min(rows.length,total))}/${esc(total)}项）</summary><div class="lens-detail-wrap"><table><thead><tr><th>对象</th><th>目标版本</th><th>基线版本</th><th>差值</th><th>单位</th></tr></thead><tbody>${rows.map(row=>`<tr><td>${esc(lensItemLabel(item.lens,row.item))}</td><td>${esc(displayNumber(row.target_value))}</td><td>${esc(displayNumber(row.baseline_value))}</td><td class="${Number(row.delta)>0?'value-up':Number(row.delta)<0?'value-down':''}">${Number(row.delta)>0?'+':''}${esc(displayNumber(row.delta))}</td><td>${esc(unit)}</td></tr>`).join("")}</tbody></table></div></details>`;
+  }
+  function isLensRegression(lens,row){
+    const delta=Number(row?.delta||0),name=String(row?.item||"");
+    if(!delta)return false;
+    if(lens==="gpu_submission")return name==="gpu_not_submitted"?delta>0:name==="gpu_submitted"?delta<0:false;
+    if(lens==="compute_supply")return delta<0;
+    if(lens==="lifecycle")return delta>0;
+    return delta>0;
+  }
+  function lensTables(rows,title,summaryOnly=false){
+    if(!rows?.length)return '<div class="empty-state">当前范围没有可用的系统事实</div>';
+    const groups=new Map();
+    rows.forEach(item=>{const key=item.lens||"unknown";if(!groups.has(key))groups.set(key,[]);groups.get(key).push(item);});
+    const tables=[...groups.entries()].map(([lens,items])=>{
+      let tableRows=[];
+      items.forEach(item=>{const changed=new Set((item.changes||[]).map(row=>String(row.item))),scope=scopeLabel(item.scope_key),targetCoverage=`${item.target_coverage?.available_count??0}/${item.target_coverage?.total_count??0}`,baselineCoverage=`${item.baseline_coverage?.available_count??0}/${item.baseline_coverage?.total_count??0}`;let details=item.comparison_rows||[];if(summaryOnly)details=details.filter(row=>changed.has(String(row.item))&&isLensRegression(lens,row));details.forEach(row=>tableRows.push({scope,row,targetCoverage,baselineCoverage}));});
+      if(summaryOnly)tableRows=tableRows.sort((a,b)=>Math.abs(Number(b.row.delta||0))-Math.abs(Number(a.row.delta||0))).slice(0,5);
+      const body=tableRows.length?tableRows.map(({scope,row,targetCoverage,baselineCoverage})=>`<tr><td>${esc(scope)}</td><td>${esc(lensItemLabel(lens,row.item))}</td><td>${esc(displayNumber(row.target_value))}</td><td>${esc(displayNumber(row.baseline_value))}</td><td class="value-up">${Number(row.delta)>0?'+':''}${esc(displayNumber(row.delta))}</td><td>${esc(lensUnit(lens))}</td><td title="目标覆盖 / 基线覆盖">${esc(targetCoverage)} / ${esc(baselineCoverage)}</td></tr>`).join(""):`<tr><td colspan="7" class="lens-no-regression">未发现方向明确的劣化项</td></tr>`;
+      return `<article class="lens-perspective-table"><div class="lens-perspective-head"><div><h4>${esc(lensLabel(lens))}</h4><p>${summaryOnly?"仅列出方向明确且已达到变化门槛的劣化项。":"展示当前粒度的完整目标与基线明细。"}</p></div><span>${esc(tableRows.length)}项</span></div><div class="matrix-wrap lens-perspective-wrap"><table><thead><tr><th>${summaryOnly?"劣化应用 / 用例":"范围"}</th><th>对象</th><th>目标版本</th><th>基线版本</th><th>差值</th><th>单位</th><th>目标/基线覆盖</th></tr></thead><tbody>${body}</tbody></table></div></article>`;
+    }).join("");
+    return `<section class="lens-tables"><div class="priority-chart-heading"><h3>${esc(title)}</h3><span>${summaryOnly?"每个视角使用独立表格；总览仅显示明显劣化，完整数据请到对应粒度页面查看。":"每个视角使用独立表格；事实覆盖不足时不比较、不以0替代。"}</span></div><div class="lens-table-stack">${tables}</div></section>`;
+  }
+  function lensCard(item){
+    const changes=(item.changes||[]).slice(0,5);
+    const coverage=(side)=>`${side?.available_count??0}/${side?.total_count??0}`;
+    return `<article class="lens-card">
+      <div class="lens-head"><strong>${esc(item.lens)}</strong><span>${esc(item.statistical_unit||"")}</span></div>
+      <p>${esc(item.conclusion||"")}</p>
+      <div class="lens-coverage">目标覆盖 ${esc(coverage(item.target_coverage))} · 基线覆盖 ${esc(coverage(item.baseline_coverage))} · ${esc(item.availability||"")}</div>
+      ${changes.length?`<ul class="lens-change-list">${changes.map(c=>`<li><span>${esc(lensItemLabel(item.lens,c.item))}</span><strong>${esc(displayNumber(c.target_value))} / ${esc(displayNumber(c.baseline_value))} (${Number(c.delta)>=0?"+":""}${esc(displayNumber(c.delta))})</strong></li>`).join("")}</ul>`:""}
+    </article>`;
+  }
+  function crossFrameInsightList(item){
+    const key=String(item?.frame_key||"");
+    const rows=crossScopeData().frame_insights?.[key]||[];
+    if(!rows.length)return "";
+    return `<section class="cross-frame-group"><div class="frame-solution-group-title">跨层级规律证据</div>${rows.map(crossInsightCard).join("")}</section>`;
+  }
+  function renderCrossScope(){
+    const data=crossScopeData();
+    if(!Object.keys(data).length)return;
+    const quality=data.quality_gate||{}, summary=quality.summary||{}, insights=data.insights||[], lenses=data.lenses_by_scope||{};
+    const overview=document.getElementById("crossScopeOverview");
+    if(overview){
+      overview.innerHTML=`<div class="quality-summary">${qualityBadge(quality.overall_status)}<span>有效 ${esc(summary.valid??0)} 个 trial</span><span>可疑 ${esc(summary.suspect??0)} 个</span><span>隔离 ${esc(summary.invalid??0)} 个</span></div>${priorityInsightChart(insights,"优先排查方向与关注要点")}${lensTables(lenses.test_case||[],"整机关键指标对比",true)}`;
+    }
+    const root=document.getElementById("crossScopeRootCause");
+    if(root)root.innerHTML=`<div class="analysis-summary"><h2>系统机制差异</h2><p>覆盖不足时只展示事实可用性，不把未提取基线当作0。</p></div>${lensTables((lenses.version||[]).filter(x=>["io_file","caller","compute_supply","blocking_threads","high_load_threads","frame_func_info"].includes(x.lens)),"根因相关系统指标对比")}`;
+    const app=document.getElementById("crossScopeApplication");
+    if(app){
+      const evidenceGroups=new Map();
+      (lenses.application||[]).forEach(item=>{const name=item.scope_key?.[0]||'未知应用';if(!evidenceGroups.has(name))evidenceGroups.set(name,[]);evidenceGroups.get(name).push(item);});
+      app.innerHTML='';
+      evidenceGroups.forEach((items,name)=>{
+        const section=[...document.querySelectorAll('#applicationAnalysisList .application-section')].find(node=>node.dataset.appName===name);
+        const html=lensTables(items,`${name}：系统指标详情`);
+        if(section){
+          const evidence=document.createElement('section');evidence.className='capability-card application-system-proof';
+          evidence.innerHTML=`<h4>系统指标证据</h4>${html}`;
+          const advice=section.querySelector('.application-problems');
+          if(advice)advice.before(evidence);else section.append(evidence);
+        }
+        else app.insertAdjacentHTML('beforeend',`<article class="compare-card"><h3>${esc(name)}</h3>${html}</article>`);
+      });
+    }
+    const test=document.getElementById("crossScopeTestCase");
+    if(test)test.innerHTML=`<div class="analysis-summary"><h2>用例级系统视角</h2><p>用于对照不同trial与生命周期、送显、系统资源信号。</p></div>${lensTables(lenses.test_case||[],"用例关键指标对比")}`;
+    const op=document.getElementById("crossScopeOperation");
+    if(op)op.innerHTML=`<div class="analysis-summary"><h2>操作级系统视角</h2><p>与操作时序、分布和候选取证请求共同使用。</p></div>${priorityInsightChart(insights.filter(x=>x.scope==="operation"),"操作级优先级")}${lensTables(lenses.operation||[],"操作关键指标对比")}`;
+  }
+  if(document.readyState==="loading"){
+    document.addEventListener("DOMContentLoaded", renderCrossScope);
+  }else{
+    renderCrossScope();
   }
 
 })();

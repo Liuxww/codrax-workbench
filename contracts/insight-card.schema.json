@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://perfsage.internal/contracts/insight-card.schema.json",
+  "title": "PerfSage InsightCard v0.1",
+  "type": "object",
+  "required": ["insight_id", "algorithm", "scope", "statistical_unit", "title", "evidence_summary", "effect", "sample_size", "coverage", "uncertainty", "counterexamples", "data_quality", "causal_claim", "mechanism_candidates", "recommendation_level", "recommendation", "expected_affected_frames", "estimated_optimization_ms", "next_evidence_request", "source_references", "drilldown_keys"],
+  "properties": {
+    "insight_id": {"type": "string", "minLength": 1},
+    "algorithm": {"enum": ["paired_regression", "robust_outlier", "sequence_break", "signal_lift", "difference_lens"]},
+    "scope": {"enum": ["version", "application", "test_case", "operation", "frame"]},
+    "statistical_unit": {"type": "string", "minLength": 1},
+    "title": {"type": "string", "minLength": 1},
+    "evidence_summary": {"type": "string", "minLength": 1},
+    "effect": {"type": "object"},
+    "sample_size": {"type": "object"},
+    "coverage": {"type": "object"},
+    "uncertainty": {"type": "array", "items": {"type": "string"}},
+    "counterexamples": {"type": "array", "items": {"type": "object"}},
+    "data_quality": {"enum": ["valid", "suspect", "invalid", "not_evaluated"]},
+    "causal_claim": {"type": "boolean"},
+    "mechanism_candidates": {"type": "array", "items": {"type": "object"}},
+    "recommendation_level": {"enum": ["direct", "conditional", "oss_query", "exploration_clue"]},
+    "recommendation": {"type": ["object", "null"]},
+    "expected_affected_frames": {"type": "integer", "minimum": 0},
+    "estimated_optimization_ms": {"type": ["number", "null"], "minimum": 0},
+    "next_evidence_request": {"type": ["object", "null"]},
+    "source_references": {"type": "array", "items": {"type": "object"}},
+    "drilldown_keys": {"type": "object"}
+  },
+  "additionalProperties": false
+}

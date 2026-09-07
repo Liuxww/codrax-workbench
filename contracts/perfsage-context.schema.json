@@ -51,7 +51,13 @@
         "comparison_status": {"enum": ["completed", "insufficient_data", "not_applicable"]},
         "baseline_frame_key": {"oneOf": [{"$ref": "#/$defs/frameKey"}, {"type": "null"}]},
         "match_reason": {"type": "string"}, "target_cost_ms": {"oneOf": [{"$ref": "#/$defs/duration"}, {"type": "null"}]}, "baseline_cost_ms": {"oneOf": [{"$ref": "#/$defs/duration"}, {"type": "null"}]}, "delta_cost_ms": {"type": ["number", "null"]},
-        "baseline_detail_level": {"enum": ["full", "light", "enriched", "unavailable"]}
+          "baseline_detail_level": {"enum": ["full", "light", "enriched", "unavailable"]},
+          "baseline_context": {"$ref": "#/$defs/causeContext"},
+          "baseline_metrics": {"type": "object", "properties": {
+            "running_ms": {"$ref": "#/$defs/duration"}, "runnable_ms": {"$ref": "#/$defs/duration"},
+            "sleep_ms": {"$ref": "#/$defs/duration"}, "d_ms": {"$ref": "#/$defs/duration"},
+            "io_ms": {"$ref": "#/$defs/duration"}
+          }, "additionalProperties": false}
       },
       "additionalProperties": false
     },

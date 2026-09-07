@@ -1,0 +1,13 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const source=fs.readFileSync('static/report.js','utf8');
+const body=source.slice(source.indexOf('  function frameKeyEvidence(i){'),source.indexOf('  function frameCard('));
+const context={esc:v=>String(v),displayNumber:v=>Number(v).toFixed(2),frameDisplayName:()=> 'frame-1'};
+vm.createContext(context);vm.runInContext(body,context);
+const html=context.frameKeyEvidence({key_evidence:[{rank:1,cause:'DO_NOT_REPEAT_CAUSE',evidence:'DO_NOT_REPEAT_EVIDENCE',functions:[{function_name:'measure',running_time:3.25,total_time:5.5}],blockers:[{thread_name:'worker',cost:8,running_time:2,runnable_time:6}],io_file:[{path:'/config.xml',count:3}]}]});
+assert(!html.includes('DO_NOT_REPEAT'));
+for(const value of ['measure','3.25 ms','5.50 ms','worker','8.00 ms','6.00 ms','/config.xml'])assert(html.includes(value));
+assert.equal(context.frameKeyEvidence({key_evidence:[{cause:'only text',evidence:'no data'}]}),'');
+assert.equal(context.frameKeyEvidence({comparison_evidence:[{name:'帧耗时',target:25,baseline:12,delta:13}],key_evidence:[]}),'');
+console.log('frame key evidence: data only, values retained, empty section omitted');

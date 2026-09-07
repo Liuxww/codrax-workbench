@@ -51,7 +51,11 @@ python run.py analyze-frames input.json `
 4. 索引没有命中时回退到有界`rg`检索。
 5. 模型只能引用返回的`source_id`，不能编造文件和符号。
 
-有源码命中时，帧级建议必须额外输出结构化`code_changes`。模型只负责填写真实`source_id`、改动类型、目标符号、修改说明、实现草图、前置假设和置信度；最终的`relative_path`、行号与检索锚点由PerfSage根据`source_id`回填，不能由模型生成。目标符号不在引用片段中时，整个模型结果会被确定性校验拒绝。
+有源码命中且责任归属门禁通过时，帧级建议才输出结构化`code_changes`。模型只负责填写真实`source_id`、改动类型、目标符号、修改说明、实现草图、前置假设和置信度；最终的`relative_path`、行号与检索锚点由PerfSage根据`source_id`回填，不能由模型生成。目标符号不在引用片段中时，整个模型结果会被确定性校验拒绝。
+
+未提供内部代码仓时，Android 16模式自动读取内置AOSP快照。AOSP快照默认是机制依据，不是责任代码。只有Trace里的真实函数、服务或调用栈符号能够归属到Android系统实现时，修改位置才标记为`AOSP_UPSTREAM_REFERENCE`并展示“AOSP参考修改点”。`UI_Measure`、`RT_DrawFrame`等映射阶段名、应用私有IO路径、GC/JIT/Shader运行时机制符号本身都不足以证明系统责任；这类问题保留官方/AOSP参考角标，但不生成AOSP代码修改蓝图。内部代码仓一旦提供便覆盖该缺省路径。
+
+输出中的`code_ownership.owner`取值为`android_system`、`application_or_product`或`unknown`；`basis`记录确定性归属依据，`aosp_code_change_allowed`是AOSP修改点的唯一门禁。内部适配不得为了提高代码级建议数量而放宽或绕过该门禁。
 
 `code_changes`是供工程师审查和内部Agent继续实现的代码修改蓝图，不是可直接应用的补丁。当前检索片段不足以安全重写完整函数；如果源码未命中，字段为空并降级为机制级建议，同时保留`missing_code_context`。
 

@@ -67,7 +67,7 @@
     "main_recommendation": "目标供给低于基线时，从当前值向基线水平做核心分配、调度组、uclamp、频率或温控的阶梯恢复实验。",
     "candidate_actions": ["供给接近1但Running仍耗时时转向具体函数计算量优化", "Runnable长时不读取供给值，独立转为调度等待与CPU竞争分析", "基线也不足时只把基线作为最低复现实验参照"],
     "conditional_alternatives_limit": 2,
-    "required_checks": ["目标与基线供给可比性", "功耗和温升", "迁核和频率变化", "其他关键线程退化"],
+    "required_checks": ["目标与基线供给可比性", "功耗和温升", "迁核和频率变化", "其他关键线程劣化"],
     "prohibited_claims": ["自行设定统一供给阈值", "把非Running时间计入算力供给", "直接给唯一uclamp或频率值"],
     "recovery_ratio": {"low": 0.15, "high": 0.45}
   },

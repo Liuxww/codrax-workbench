@@ -165,7 +165,6 @@ class MockModelClient(ModelClient):
                 "recovery_ratio": {"low": 0.1, "high": 0.3},
             }
             expert = candidate.get("expert_decision") or {}
-            mechanism = expert.get("mechanism") or pattern.get("main_recommendation") or "根据真实阻塞原语选择具体干预机制"
             candidate_actions = expert.get("actions") or pattern["candidate_actions"]
             required_checks = expert.get("risks") or pattern["required_checks"]
             code_entry = next(
@@ -188,7 +187,6 @@ class MockModelClient(ModelClient):
                             "root_cause_id": candidate.get("root_cause_id", ""),
                         }
                     ],
-                    "mechanism": mechanism,
                     "target": {
                         "layer": "Android system",
                         "component_hint": candidate.get("cause_name", ""),

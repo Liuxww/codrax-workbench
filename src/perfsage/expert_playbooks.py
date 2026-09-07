@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from copy import deepcopy
 from functools import lru_cache
 from importlib import resources
@@ -10,11 +11,44 @@ from typing import Any, Dict, Mapping, Sequence
 from .category_taxonomy import category_lineage, relation_for
 from .file_semantics import FileSemanticCatalog
 from .kernel_caller_semantics import resolve_kernel_caller
-from .aosp_source_map import source_evidence_for_category
+from .aosp_source_map import aosp_evidence_for_branch, source_evidence_for_category
 
 
 class ExpertPlaybookError(ValueError):
     pass
+
+
+# A recommendation card has a different job from a guardrail.  The former is
+# an engineering action; the latter limits what the generator may claim.  Keep
+# the latter in the expert decision for generation/validation, but never put it
+# in ``actions`` where the report presents it as work to perform.
+_CONSTRAINT_MARKERS = ("不得", "禁止", "不要", "不应", "不能", "避免", "勿")
+_CONSTRAINT_PREFIXES = ("只有", "仅当", "需先")
+
+
+def _split_actions_and_guardrails(statements: Sequence[str]) -> tuple[list[str], list[str]]:
+    actions: list[str] = []
+    guardrails: list[str] = []
+    for statement in statements:
+        text = str(statement or "").strip()
+        if not text:
+            continue
+        # Semicolons are commonly used to append a negative boundary to an
+        # otherwise valid action.  Preserve the action, but move the boundary
+        # to the invisible generation guardrails.
+        clauses = [part.strip() for part in re.split(r"(?<=[；;。])", text) if part.strip()]
+        retained = []
+        for clause in clauses:
+            if (
+                any(marker in clause for marker in _CONSTRAINT_MARKERS)
+                or clause.lstrip().startswith(_CONSTRAINT_PREFIXES)
+            ):
+                guardrails.append(clause)
+            else:
+                retained.append(clause)
+        if retained:
+            actions.append("".join(retained))
+    return actions, guardrails
 
 
 @lru_cache(maxsize=1)
@@ -49,13 +83,14 @@ def evaluate_expert_playbook(
     if not playbook:
         return {}
     facts = _derive_facts(category, context, evidence, cause_name, sources)
-    branch = next(
-        (item for item in playbook["branches"] if _matches(item.get("when") or {}, facts)),
-        None,
-    )
-    if branch is None:
+    scored_branches = _score_matching_branches(playbook["branches"], facts, evidence, sources)
+    if not scored_branches:
         raise ExpertPlaybookError("no expert branch matched category=%s" % category)
-    actions = list(branch["actions"])
+    # Do not depend on JSON declaration order.  A branch is chosen because its
+    # concrete facts explain the current frame better, while the score table
+    # remains available to audit why another action was not selected.
+    branch, match_score, score_breakdown = scored_branches[0]
+    actions, branch_guardrails = _split_actions_and_guardrails(branch["actions"])
     caller_resolution = facts.get("kernel_caller_resolution") or {}
     tendencies = caller_resolution.get("recommendation_tendency") or []
     if facts.get("d_is_dominant") and tendencies:
@@ -68,10 +103,24 @@ def evaluate_expert_playbook(
                 tendencies[0],
             ),
         )
+    branch_refs = branch.get("references")
+    if branch_refs:
+        branch_official_sources = _official_sources_for_branch(branch_refs)
+        branch_aosp_evidence = aosp_evidence_for_branch(branch_refs)
+    else:
+        branch_official_sources = _official_sources(playbook["source_topics"])
+        branch_aosp_evidence = source_evidence_for_category(category)
     return {
         "playbook_id": playbook["id"],
         "playbook_version": playbook["version"],
         "branch_id": branch["id"],
+        "recommendation_mode": _recommendation_mode(branch),
+        "recommendation_match_score": match_score,
+        "recommendation_match_breakdown": score_breakdown,
+        "alternative_branch_scores": [
+            {"branch_id": item[0]["id"], "score": item[1]}
+            for item in scored_branches[1:4]
+        ],
         "recommendation_status": branch["recommendation_status"],
         "decision_facts": facts,
         "mechanism": branch["mechanism"],
@@ -80,9 +129,10 @@ def evaluate_expert_playbook(
         "code_strategy": branch["code_strategy"],
         "risks": list(branch["risks"]),
         "global_prohibitions": list(playbook["global_prohibitions"]),
+        "generation_guardrails": branch_guardrails + list(playbook["global_prohibitions"]),
         "source_topics": list(playbook["source_topics"]),
-        "official_sources": _official_sources(playbook["source_topics"]),
-        "aosp_source_evidence": source_evidence_for_category(category),
+        "official_sources": branch_official_sources,
+        "aosp_source_evidence": branch_aosp_evidence,
         "category_lineage": category_lineage(category),
         "category_relation": relation_for(category),
     }
@@ -655,6 +705,62 @@ def _matches(condition: Mapping[str, Any], facts: Mapping[str, Any]) -> bool:
     return True
 
 
+def _recommendation_mode(branch: Mapping[str, Any]) -> str:
+    """Whether current facts authorize a change or first require a check."""
+    strategy = str(branch.get("code_strategy") or "")
+    if strategy.startswith(("locate_", "abstain_", "resolve_")):
+        return "verify"
+    return "modify"
+
+
+def _score_matching_branches(
+    branches: Sequence[Mapping[str, Any]],
+    facts: Mapping[str, Any],
+    evidence: Sequence[str],
+    sources: Sequence[str],
+) -> list[tuple[Mapping[str, Any], int, list[Dict[str, Any]]]]:
+    """Rank eligible engineering actions by observed evidence, not card order.
+
+    ``when`` remains a safety gate: a branch whose required fact contradicts
+    the trace facts is never eligible.  The score ranks the remaining actions
+    and is deliberately interpretable; it is not an ML probability.
+    """
+    ranked = []
+    for index, branch in enumerate(branches):
+        condition = branch.get("when") or {}
+        if not _matches(condition, facts):
+            continue
+        breakdown: list[Dict[str, Any]] = []
+        # Each concrete, satisfied discriminating fact is more valuable than a
+        # generic fallback branch.  This creates a stable preference for a
+        # specific IO/lock/phase/GC mechanism when its evidence is present.
+        for key, expected in condition.items():
+            fact_key = key[:-3] if key.endswith("_in") else key
+            points = 18
+            breakdown.append({"signal": "fact:%s" % fact_key, "points": points})
+        if not condition:
+            breakdown.append({"signal": "generic_fallback", "points": 8})
+        observed_flags = sum(
+            1 for value in facts.values()
+            if value is True or (isinstance(value, (list, tuple, dict, str)) and bool(value))
+        )
+        if observed_flags:
+            points = min(12, observed_flags * 2)
+            breakdown.append({"signal": "observed_context", "points": points})
+        if evidence:
+            breakdown.append({"signal": "trace_evidence", "points": min(8, len(evidence) * 2)})
+        if any(value in {"rule_confirmed", "codrax_validated"} for value in sources):
+            breakdown.append({"signal": "validated_cause_source", "points": 6})
+        if branch.get("recommendation_status") == "confirmed":
+            breakdown.append({"signal": "confirmed_branch", "points": 4})
+        score = min(100, sum(int(item["points"]) for item in breakdown))
+        # The final index only resolves genuinely equal evidence scores and
+        # keeps behaviour deterministic across runs.
+        ranked.append((branch, score, breakdown, index))
+    ranked.sort(key=lambda item: (-item[1], item[3]))
+    return [(branch, score, breakdown) for branch, score, breakdown, _ in ranked]
+
+
 def _number(value: Any):
     try:
         result = float(value)
@@ -666,6 +772,27 @@ def _number(value: Any):
 def compact_expert_decision(value: Mapping[str, Any]) -> Dict[str, Any]:
     """Return a prompt/report-safe copy without mutable internal objects."""
     return deepcopy(dict(value))
+
+
+def _official_sources_for_branch(references: Sequence[Mapping[str, Any]]):
+    with resources.open_text(
+        "perfsage.knowledge", "official_sources.json", encoding="utf-8"
+    ) as handle:
+        catalog = json.load(handle).get("android16", {})
+    result = []
+    seen = set()
+    for ref in references:
+        if not isinstance(ref, Mapping) or ref.get("kind") != "documentation":
+            continue
+        topic = str(ref.get("topic") or "")
+        title = str(ref.get("title") or "")
+        for source in catalog.get(topic, []):
+            url = source.get("url")
+            if source.get("title") == title and url and url not in seen:
+                seen.add(url)
+                result.append(dict(source))
+                break
+    return result
 
 
 def _official_sources(topics: Sequence[str]):

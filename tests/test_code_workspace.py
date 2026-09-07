@@ -19,6 +19,48 @@ class CodeWorkspaceTest(unittest.TestCase):
         self.assertIn("android.view.RenderNode.prepareTree", anchors)
         self.assertIn("frameworks/base/Foo.java", anchors)
 
+    def test_uses_bounded_python_fallback_when_rg_is_unavailable(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "FrameCoordinator.java"
+            source.write_text("class FrameCoordinator { void doFrame() {} }\n", encoding="utf-8")
+            workspace = LocalCodeWorkspace([root], snippet_context_lines=1)
+            workspace._rg_executable = None
+            hits = workspace.search(["FrameCoordinator.doFrame"])
+            self.assertEqual(1, len(hits))
+            self.assertEqual("FrameCoordinator.java", hits[0].relative_path)
+
+    def test_curated_source_location_returns_exact_file_and_line(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "frameworks" / "base" / "ViewRootImpl.java"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "class ViewRootImpl {\n  void performTraversals() {}\n}\n",
+                encoding="utf-8",
+            )
+            candidate = type("Candidate", (), {
+                "cause_name": "Measure阶段高负载",
+                "sample_evidence": [],
+                "context_summary": {},
+                "frame_key": "trace::1",
+                "root_cause_id": "ROOT-MEASURE",
+            })()
+            context = LocalCodeWorkspace([root], snippet_context_lines=1).build_context(
+                [candidate],
+                seed_locations_by_ref={
+                    ("trace::1", "ROOT-MEASURE"): [{
+                        "relative_path": "frameworks/base/ViewRootImpl.java",
+                        "anchor": "performTraversals",
+                        "line": 2,
+                    }]
+                },
+            )
+            hit = context["by_cause_ref"][0]["sources"][0]
+            self.assertEqual("frameworks/base/ViewRootImpl.java", hit["relative_path"])
+            self.assertEqual(2, hit["line"])
+            self.assertEqual("aosp_mechanism_anchor", hit["retrieval_reason"])
+
     @unittest.skipUnless(shutil.which("rg"), "ripgrep is required")
     def test_searches_only_bounded_source_snippets(self):
         with tempfile.TemporaryDirectory() as temp_dir:

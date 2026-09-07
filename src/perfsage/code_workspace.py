@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from .code_index import CodeIndex, source_exclude_globs
 from .frame_data import CauseAggregate
@@ -26,6 +28,16 @@ _IGNORED_SYMBOLS = {
     "android.os",
     "java.lang",
     "impact.ms",
+}
+_SOURCE_SUFFIXES = {".java", ".kt", ".cpp", ".cc", ".c", ".h", ".hpp", ".aidl", ".rs"}
+# This is deliberately a bounded emergency path.  Production repository-scale
+# retrieval and index building should use ripgrep; however a missing executable
+# must not make report generation fail before the model can run.
+_FALLBACK_EXCLUDED_DIRS = {
+    "out", ".git", ".repo", "prebuilts", ".gradle", ".idea", "node_modules",
+    "test", "tests", "testcases", "androidtest", "unittest", "unit_tests",
+    "unittests", "benchmark", "benchmarks", "fuzz", "fuzzer", "fuzzers",
+    "sample", "samples", "demo", "demos", "mock", "mocks",
 }
 
 
@@ -67,8 +79,7 @@ class LocalCodeWorkspace:
         for root in self.roots:
             if not root.is_dir():
                 raise CodeWorkspaceError("code root is not a directory: %s" % root)
-        if shutil.which("rg") is None:
-            raise CodeWorkspaceError("ripgrep (rg) is required for local code retrieval")
+        self._rg_executable = shutil.which("rg")
         self.max_anchors_per_cause = max_anchors_per_cause
         self.max_hits_per_cause = max_hits_per_cause
         self.max_related_hits_per_cause = max_related_hits_per_cause
@@ -79,28 +90,62 @@ class LocalCodeWorkspace:
         self._last_index_hit_count = 0
 
     def build_context(
-        self, candidates: Sequence[CauseAggregate], *, max_candidates: int = 6
+        self,
+        candidates: Sequence[CauseAggregate],
+        *,
+        max_candidates: int = 6,
+        seed_locations_by_ref: Optional[
+            Mapping[Tuple[str, str], Sequence[Mapping[str, Any]]]
+        ] = None,
     ) -> Dict[str, Any]:
         contexts: List[Dict[str, Any]] = []
         total_hits = 0
         total_index_hits = 0
         total_source_chars = 0
+        counted_source_locations = set()
         for candidate in candidates[:max_candidates]:
+            seeded_hits: List[SourceHit] = []
+            for seed in (seed_locations_by_ref or {}).get(
+                (candidate.frame_key, candidate.root_cause_id), ()
+            ):
+                hit = self.source_hit_for_location(
+                    str(seed.get("relative_path") or ""),
+                    str(seed.get("anchor") or ""),
+                    line=seed.get("line"),
+                    retrieval_reason="aosp_mechanism_anchor",
+                )
+                if hit:
+                    seeded_hits.append(hit)
             anchors = extract_code_anchors(
                 [candidate.cause_name] + list(candidate.sample_evidence)
             )
             for anchor in _context_anchors(candidate.context_summary):
                 _append_unique(anchors, anchor)
             anchors = anchors[: self.max_anchors_per_cause]
-            hits = self.search(anchors)
-            direct_index_hits = self._last_index_hit_count
-            hits.extend(self._expand_related_sources(hits))
+            # Curated AOSP locations are already branch-specific and trusted;
+            # broad symbol search would add unrelated framework hits (and turn
+            # a small built-in snapshot into a slow repository scan).
+            hits = seeded_hits if seeded_hits else self.search(anchors)
+            deduplicated: List[SourceHit] = []
+            seen_locations = set()
+            for hit in hits:
+                marker = (hit.root_id, hit.relative_path, hit.line)
+                if marker not in seen_locations:
+                    seen_locations.add(marker)
+                    deduplicated.append(hit)
+            hits = deduplicated
+            direct_index_hits = 0 if seeded_hits else self._last_index_hit_count
+            if not seeded_hits:
+                hits.extend(self._expand_related_sources(hits))
             bounded_hits = []
             for hit in hits:
-                if total_source_chars + len(hit.content) > self.max_context_chars:
+                location = (hit.root_id, hit.relative_path, hit.line)
+                added_chars = 0 if location in counted_source_locations else len(hit.content)
+                if total_source_chars + added_chars > self.max_context_chars:
                     break
                 bounded_hits.append(hit)
-                total_source_chars += len(hit.content)
+                total_source_chars += added_chars
+                counted_source_locations.add(location)
             hits = bounded_hits
             total_hits += len(hits)
             total_index_hits += direct_index_hits
@@ -124,14 +169,63 @@ class LocalCodeWorkspace:
                 "max_context_chars": self.max_context_chars,
                 "retrieval_mode": (
                     "symbol_index_then_rg"
-                    if self.index and self.index.exists
+                    if self.index and self.index.exists and self._rg_executable
                     else "rg_only"
+                    if self._rg_executable
+                    else "bounded_python_fallback"
                 ),
+                "ripgrep_available": bool(self._rg_executable),
                 "index_configured": self.index is not None,
                 "index_available": bool(self.index and self.index.exists),
                 "index_hit_count": total_index_hits,
             },
         }
+
+    def source_hit_for_location(
+        self,
+        relative_path: str,
+        anchor: str,
+        *,
+        line: Optional[Any] = None,
+        retrieval_reason: str = "trace_anchor",
+    ) -> Optional[SourceHit]:
+        """Create a bounded, trusted hit for a curated local source location."""
+        if not relative_path or not anchor:
+            return None
+        for root_index, root in enumerate(self.roots, start=1):
+            path = (root / relative_path).resolve()
+            try:
+                path.relative_to(root)
+            except ValueError:
+                continue
+            if not path.is_file():
+                continue
+            resolved_line: Optional[int]
+            try:
+                resolved_line = int(line) if line is not None else None
+            except (TypeError, ValueError):
+                resolved_line = None
+            if not resolved_line or resolved_line < 1:
+                token = anchor.rsplit(".", 1)[-1].rsplit("::", 1)[-1]
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+                resolved_line = next(
+                    (
+                        index
+                        for index, value in enumerate(lines, start=1)
+                        if re.search(r"\b%s\b" % re.escape(token), value)
+                    ),
+                    None,
+                )
+            if resolved_line:
+                return self._source_hit(
+                    root,
+                    root_index,
+                    path,
+                    resolved_line,
+                    anchor,
+                    retrieval_reason=retrieval_reason,
+                )
+        return None
 
     def search(self, anchors: Sequence[str]) -> List[SourceHit]:
         hits: List[SourceHit] = []
@@ -179,8 +273,10 @@ class LocalCodeWorkspace:
         query = _search_token(anchor)
         if not query:
             return []
+        if not self._rg_executable:
+            return self._bounded_python_search(root, query)
         command = [
-            "rg",
+            self._rg_executable,
             "-n",
             "--no-heading",
             "--color",
@@ -202,7 +298,7 @@ class LocalCodeWorkspace:
                 timeout=self.search_timeout_seconds,
                 check=False,
             )
-        except subprocess.TimeoutExpired:
+        except (OSError, subprocess.TimeoutExpired):
             return []
         if completed.returncode not in (0, 1):
             return []
@@ -212,6 +308,41 @@ class LocalCodeWorkspace:
             if match:
                 parsed.append((Path(match.group(1)), int(match.group(2)), match.group(3)))
         return parsed
+
+    def _bounded_python_search(self, root: Path, query: str):
+        """Last-resort scanner for small demos or restricted Python PATHs.
+
+        It deliberately examines only a bounded number of production source
+        files and time.  It is not a substitute for ripgrep on AOSP-scale
+        repositories, where the result is safely "not found" rather than an
+        unbounded scan.
+        """
+        deadline = time.monotonic() + min(float(self.search_timeout_seconds), 3.0)
+        scanned = 0
+        matches = []
+        needle = query.lower()
+        for directory, names, files in os.walk(root):
+            names[:] = [
+                name for name in names
+                if name.lower() not in _FALLBACK_EXCLUDED_DIRS
+            ]
+            for filename in files:
+                if scanned >= 2500 or time.monotonic() >= deadline:
+                    return matches
+                path = Path(directory) / filename
+                if path.suffix.lower() not in _SOURCE_SUFFIXES:
+                    continue
+                scanned += 1
+                try:
+                    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+                except OSError:
+                    continue
+                for line_number, content in enumerate(lines, start=1):
+                    if needle in content.lower():
+                        matches.append((path, line_number, content))
+                        if len(matches) >= self.max_hits_per_cause * 4:
+                            return matches
+        return matches
 
     def _source_hit(
         self,

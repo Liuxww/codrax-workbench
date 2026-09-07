@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://perfsage.internal/contracts/cross-scope-input.schema.json",
+  "title": "PerfSage cross-scope input v0.1",
+  "type": "object",
+  "required": ["schema_version", "analysis", "target", "baseline"],
+  "properties": {
+    "schema_version": {"const": "cross_scope_input/0.1"},
+    "analysis": {
+      "type": "object",
+      "required": ["analysis_run_id", "pipeline_type"],
+      "properties": {
+        "analysis_run_id": {"type": "string", "minLength": 1},
+        "pipeline_type": {"const": "android_app"},
+        "frame_budget_ms": {"type": "number", "exclusiveMinimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "target": {"$ref": "#/$defs/side"},
+    "baseline": {"$ref": "#/$defs/side"}
+  },
+  "$defs": {
+    "identity": {
+      "type": "object",
+      "required": ["test_version", "test_date", "app_name", "test_scene_name", "test_scene_trial_id", "operation_ordinal", "atom_scene_operation", "atom_scene_operate_id"],
+      "properties": {
+        "test_version": {"type": "string", "minLength": 1},
+        "test_date": {"type": "string", "minLength": 1},
+        "app_name": {"type": "string", "minLength": 1},
+        "test_scene_name": {"type": "string", "minLength": 1},
+        "test_scene_trial_id": {"type": ["string", "integer"], "minLength": 1},
+        "operation_ordinal": {"type": "integer", "minimum": 0},
+        "atom_scene_operation": {"type": "string", "minLength": 1},
+        "atom_scene_operate_id": {"type": "string", "minLength": 1}
+      }
+    },
+    "operation": {
+      "allOf": [
+        {"$ref": "#/$defs/identity"},
+        {
+          "type": "object",
+          "required": ["thread_id", "atom_scene_operate_begin_time", "atom_scene_duration", "current_page", "operation_type", "next_page"],
+          "properties": {
+            "thread_id": {"type": ["string", "integer"], "minLength": 1},
+            "atom_scene_operate_begin_time": {"type": "number", "minimum": 0, "description": "microseconds"},
+            "atom_scene_duration": {"type": "number", "minimum": 0, "description": "seconds"},
+            "current_page": {"type": "string", "minLength": 1},
+            "operation_type": {"type": "string", "minLength": 1},
+            "next_page": {"type": "string", "minLength": 1}
+          }
+        }
+      ]
+    },
+    "frame": {
+      "allOf": [
+        {"$ref": "#/$defs/identity"},
+        {
+          "type": "object",
+          "required": ["trace_path_id", "function_name", "thread_id", "kernel_time", "function_cost", "running_time", "runnable_time", "sleep_time", "interrupt_sleep_time", "io_cost", "rt_running_time", "rt_runnable_time", "rt_sleep_time", "rt_interrupt_sleep_time", "is_display"],
+          "properties": {
+            "trace_path_id": {"type": "string", "minLength": 1},
+            "function_name": {"type": "string", "minLength": 1},
+            "thread_id": {"type": ["string", "integer"], "minLength": 1},
+            "kernel_time": {"type": "number", "minimum": 0, "description": "microseconds"},
+            "function_cost": {"type": "number", "minimum": 0, "description": "milliseconds"},
+            "running_time": {"type": "number", "minimum": 0},
+            "runnable_time": {"type": "number", "minimum": 0},
+            "sleep_time": {"type": "number", "minimum": 0},
+            "interrupt_sleep_time": {"type": "number", "minimum": 0},
+            "io_cost": {"type": "number", "minimum": 0},
+            "rt_running_time": {"type": "number", "minimum": 0},
+            "rt_runnable_time": {"type": "number", "minimum": 0},
+            "rt_sleep_time": {"type": "number", "minimum": 0},
+            "rt_interrupt_sleep_time": {"type": "number", "minimum": 0},
+            "is_display": {"type": "boolean", "description": "true means frame data was submitted to GPU; it does not mean final screen presentation."}
+          }
+        }
+      ]
+    },
+    "jankFrame": {
+      "allOf": [
+        {"$ref": "#/$defs/identity"},
+        {
+          "type": "object",
+          "required": ["trace_path_id", "function_name"],
+          "properties": {
+            "trace_path_id": {"type": "string", "minLength": 1},
+            "function_name": {"type": "string", "minLength": 1},
+            "perfsage_context": {"type": ["object", "string"]}
+          }
+        }
+      ]
+    },
+    "event": {
+      "allOf": [
+        {"$ref": "#/$defs/identity"},
+        {
+          "type": "object",
+          "required": ["timestamp", "end_timestamp", "thread_name", "status"],
+          "properties": {
+            "timestamp": {"type": "number", "minimum": 0, "description": "event start time in microseconds"},
+            "end_timestamp": {"type": "number", "minimum": 0, "description": "event end time in microseconds; lifecycle duration is (end_timestamp - timestamp) / 1000 ms"},
+            "thread_name": {"type": "string", "minLength": 1},
+            "status": {"enum": ["input", "start", "resume", "pause", "stop"]}
+          }
+        }
+      ]
+    },
+    "trace": {
+      "type": "object",
+      "required": ["test_version", "test_date", "trace_path_id", "trace_begin_time", "trace_duration"],
+      "properties": {
+        "test_version": {"type": "string", "minLength": 1},
+        "test_date": {"type": "string", "minLength": 1},
+        "trace_path_id": {"type": "string", "minLength": 1},
+        "trace_begin_time": {"type": "number", "minimum": 0, "description": "microseconds"},
+        "trace_duration": {"type": "number", "minimum": 0, "description": "seconds"}
+      }
+    },
+    "side": {
+      "type": "object",
+      "required": ["operations", "frames", "jank_frames", "events", "trace_metadata"],
+      "properties": {
+        "operations": {"type": "array", "items": {"$ref": "#/$defs/operation"}},
+        "frames": {"type": "array", "items": {"$ref": "#/$defs/frame"}},
+        "jank_frames": {"type": "array", "items": {"$ref": "#/$defs/jankFrame"}},
+        "events": {"type": "array", "items": {"$ref": "#/$defs/event"}},
+        "trace_metadata": {"type": "array", "items": {"$ref": "#/$defs/trace"}}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

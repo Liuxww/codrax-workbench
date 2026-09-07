@@ -8,7 +8,7 @@ import re
 from functools import lru_cache
 from importlib import resources
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Mapping, Sequence
 
 
 _CATEGORY_MECHANISMS = {
@@ -74,6 +74,57 @@ def source_evidence_for_category(category: str) -> List[Dict[str, Any]]:
             "evidence_boundary": "该包提供 AOSP 默认机制证据；未出现对应 Trace/源码锚点时不得把它当作本帧事实。",
         })
     return result
+
+
+def aosp_evidence_for_branch(references: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """Resolve a branch's explicit ``aosp_source`` references to single files.
+
+    Each reference points at one source file inside a mechanism or a pack.
+    Missing or renamed entries are skipped so a stale selector degrades to an
+    empty evidence list instead of crashing report generation.
+    """
+    mechanisms = load_android16_aosp_mechanisms()
+    packs = load_android16_aosp_expansion()
+    result = []
+    for ref in references:
+        if not isinstance(ref, Mapping) or ref.get("kind") != "aosp_source":
+            continue
+        source_kind = ref.get("source")
+        item_id = str(ref.get("id") or "")
+        path = str(ref.get("path") or "")
+        if source_kind == "mechanism":
+            mechanism = mechanisms.get(item_id)
+            if not mechanism:
+                continue
+            source_file = _find_source_file(mechanism.get("source_files") or [], path)
+            if not source_file:
+                continue
+            item = dict(mechanism)
+            item["source_files"] = [_enrich_source_file(source_file)]
+            result.append(item)
+        elif source_kind == "pack":
+            pack = packs.get(item_id)
+            if not pack:
+                continue
+            source_file = _find_source_file(pack.get("files") or [], path)
+            if not source_file:
+                continue
+            result.append({
+                "id": item_id,
+                "purpose": pack.get("purpose", ""),
+                "source_files": [_enrich_source_file(source_file)],
+                "call_edges": [],
+                "control_points": [],
+                "evidence_boundary": "该包提供 AOSP 默认机制证据；未出现对应 Trace/源码锚点时不得把它当作本帧事实。",
+            })
+    return result
+
+
+def _find_source_file(files: Sequence[Mapping[str, Any]], path: str) -> Mapping[str, Any]:
+    for source in files:
+        if str(source.get("path") or "") == path:
+            return source
+    return {}
 
 
 def all_source_files() -> Iterable[Dict[str, Any]]:
