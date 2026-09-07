@@ -1,6 +1,6 @@
 # 内置官方知识来源
 
-PerfSage的知识卡不是根因分析器：它只在Codax Engineering已经给出最终`perfsage_category`和事实后，约束建议方向、禁止项、风险检查和保守收益比例。
+PerfSage的知识卡不是根因分析器：它只在Codax Engineering已经给出最终统一根因类别和事实后，约束建议方向、禁止项、风险检查和保守收益比例。
 
 ## Android 16
 

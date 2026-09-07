@@ -23,7 +23,7 @@ docs/internal-agent-integration-prompt.md  可直接交给内部Agent的适配�
 docs/internal-tasks/             内部弱Agent按顺序执行的单任务提示词
 docs/internal-stage-acceptance.md 内部实现0至7阶段强制黑盒测试门禁
 INTERNAL_AGENT_START_HERE.md      内部Agent唯一启动提示词
-docs/delivery-v1.md              首版交付、验收与安全边界
+docs/README.md                   文档用途、当前入口与维护边界
 src/perfsage/codrax_contract.py   Codrax 结构化根因兼容适配器
 src/perfsage/frame_data.py        全量帧DataFrame标准化与分层聚合
 tests/                            自动化测试
@@ -130,40 +130,21 @@ python run.py analyze-frames outputs\external_validation_frames.json --pretty --
 
 内部编排调用 Codrax 时应显式指定 `--root-causes-out <精确路径>`，再把生成的 JSON 交给 `load_codrax_root_causes`。PerfSage 同时支持必达 envelope 和旧的裸 v2 sidecar，但生产流程只应依赖前者：
 
-```python
-from perfsage.codrax_contract import load_codrax_root_causes
+具体输入结构及调用样例见[适配入口](docs/internal-report-entry-adaptation.md)与[数据契约](docs/data-contract-v2.1.md)，本页只描述能力和算法。
 
-artifact = load_codrax_root_causes("root-causes.json")
-frame_fields = artifact.to_frame_fields()
-```
-
-`frame_fields` 会保留完整动态数组到 `codrax_root_causes_json`，并派生现有的 `codrax_cause_1..3`、`evidence_1..3` 兼容列。超过三条的根因不会丢失，只是不进入旧展示列。`status=unavailable` 表示本轮没有可消费的结构化选择，不能解释为 Codrax 结论是“没有根因”。
+帧事实字段集合 会保留完整动态数组到 `Codrax根因结构化结果`，并派生现有的 `第一条Codrax根因..3`、第一条根因证据..3 兼容列。超过三条的根因不会丢失，只是不进入旧展示列。`状态=unavailable` 表示本轮没有可消费的结构化选择，不能解释为 Codrax 结论是“没有根因”。
 
 ### 接收全量帧DataFrame
 
-```python
-from perfsage.frame_data import FrameDataAdapter
+具体输入结构及调用样例见[适配入口](docs/internal-report-entry-adaptation.md)与[数据契约](docs/data-contract-v2.1.md)，本页只描述能力和算法。
 
-analysis_input = FrameDataAdapter(jank_threshold_ms=16.67).build(frame_df)
-model_input = analysis_input.to_dict()
-```
-
-`jank_threshold_ms` 是首版可替换变量，内部接入时传入真实统一阈值。正式根因通过 `cause_source_1..3` 标识为 `rule_confirmed` 或 `codrax_validated`；`oss_fallback` 只用于展示，不进入正式方案聚合。归因耗时优先读取 `codrax_impact_ms_1..3`，旧数据可兼容解析证据末尾的“影响时长/影响时差 xxxms”。
+`jank_threshold_ms` 是首版可替换变量，内部接入时传入真实统一阈值。正式根因通过 第一根因来源..3 标识为 规则确认根因 或 `后校验通过的Codrax根因`；`OSS展示补位根因` 只用于展示，不进入正式方案聚合。归因耗时优先读取 `第一条Codrax归因耗时..3`，旧数据可兼容解析证据末尾的“影响时长/影响时差 xxxms”。
 
 ### 生成版本级优化方案
 
-```python
-from perfsage.solution_mining import SolutionMiningWorkflow
+具体输入结构及调用样例见[适配入口](docs/internal-report-entry-adaptation.md)与[数据契约](docs/data-contract-v2.1.md)，本页只描述能力和算法。
 
-portfolio = SolutionMiningWorkflow(model).run(
-    frame_df,
-    jank_threshold_ms=16.67,
-    report_context={"target_version": "", "baseline_version": ""},
-    code_roots=[r"F:\android\workspace"],
-)
-```
-
-`code_roots` 可以传一个Android源码根目录，也可以传多个仓库根目录。PerfSage从根因证据、`perfsage_context.root_causes[].context.call_stack_functions`和主线程阻塞函数提取锚点，先定位入口，再有界扩展一层被调用符号，并标注源码中的同步IO、等待、锁、Binder和同步持久化信号。检索预算由配置中的`max_code_anchors`、`max_source_queries`、`max_call_graph_queries`和`context_char_budget`控制；测试、benchmark、sample、demo、fuzz、mock、`out`、`.git`、`.repo`和`prebuilts`等目录默认排除。模型只有引用真实 `source_id` 和真实目标符号后，代码级建议才能通过校验；模型失败时，常见类别仍可生成`deterministic_code_pattern`代码级初稿。
+`code_roots` 可以传一个Android源码根目录，也可以传多个仓库根目录。PerfSage从根因证据、当前根因对应的帧内函数事实和主线程阻塞函数提取锚点，先定位入口，再有界扩展一层被调用符号，并标注源码中的同步IO、等待、锁、Binder和同步持久化信号。检索预算由配置中的`max_code_anchors`、`max_source_queries`、`max_call_graph_queries`和`context_char_budget`控制；测试、benchmark、sample、demo、fuzz、mock、`out`、`.git`、`.repo`和`prebuilts`等目录默认排除。模型只有引用真实 `source_id` 和真实目标符号后，代码级建议才能通过校验；模型失败时，常见类别仍可生成`deterministic_code_pattern`代码级初稿。
 
 未传入`code_roots`且使用`android16`知识平台时，PerfSage自动以`resources/aosp-android16-core`作为缺省代码仓。专家分支会直接定位对应AOSP文件、真实符号与行号并生成`code_changes`；其`location_basis`为`AOSP_UPSTREAM_REFERENCE`。这表示“按照Android 16上游实现给出的具体参考改法”，不表示内部派生代码仍位于同一行。传入内部`code_roots`后始终优先使用内部源码，`location_basis`恢复为`RETRIEVED_SOURCE`。
 
@@ -171,9 +152,9 @@ portfolio = SolutionMiningWorkflow(model).run(
 
 公开合成的“Trace点位→入口源码→一层调用→阻塞API→代码修改初稿”验收方法见[代码级优化建议初版验收](docs/code-level-evaluation.md)。
 
-内部单帧输入的完整结构样例见[perfsage_context_internal.json](examples/perfsage_context_internal.json)。一个帧使用一个`perfsage_context`，最多三个根因放在同一个`root_causes[]`中。
+一个帧使用一个事实载荷，包含最多三个最终根因；具体结构见[适配数据契约](docs/data-contract-v2.1.md)。本页不定义内部字段。
 
-正式生产输入使用严格的`perfsage_context 2.1`：每帧最多三个最终根因，但PerfSage只围绕Top1根因输出一条建议；Top2/3仅用于约束和冲突检查。`oss_fallback`使用独立字段，只生成不聚合、不计收益的帧级参考建议。1.0和2.0仅作为只读兼容输入。
+正式生产输入使用严格的单帧事实载荷 2.1：每帧最多三个最终根因，但PerfSage只围绕Top1根因输出一条建议；Top2/3仅用于约束和冲突检查。`OSS展示补位根因`使用独立字段，只生成不聚合、不计收益的帧级参考建议。1.0和2.0仅作为只读兼容输入。
 
 源码接入仅允许使用内网模型配置：
 
@@ -199,12 +180,12 @@ PerfSage 内置了 17 条来自 Android Developers、AOSP、Perfetto与Chromium�
 
 需要交给内部 Agent 单独适配案例库时，使用 `docs/internal-agent-case-library-adaptation-prompt.md`；该提示词可以直接复制执行，不依赖此前对话。
 
-统一`perfsage_category`的12类全集、线程/文件/阶段上下文和已确认的建议倾向见`docs/recommendation-taxonomy-v1.md`。
+统一统一根因类别的12类全集、线程/文件/阶段上下文和已确认的建议倾向见`docs/recommendation-taxonomy-v1.md`。
 Android 16与HarmonyOS公开机制知识的范围、来源和代码建议边界见[official-knowledge-sources.md](docs/official-knowledge-sources.md)。
 20例外部公开评测集及Sleep/Shader重点用例运行方式见[external-evaluation.md](docs/external-evaluation.md)。
-需要内部Agent接入`root_cause_id`、统一类别和上下文字段时，直接使用`docs/internal-agent-recommendation-taxonomy-prompt.md`。
+需要内部Agent接入根因标识、统一类别和上下文字段时，直接使用`docs/internal-agent-recommendation-taxonomy-prompt.md`。
 
-内部工程适配时，不要将完整提示词一次交给内部Agent。请从 [内部微任务目录](docs/internal-tasks/README.md) 的`I0-1`开始，逐个验收后再执行下一个；完整交付说明见[delivery-v1.md](docs/delivery-v1.md)。
+内部工程适配只从[当前适配入口](INTERNAL_AGENT_START_HERE.md)开始。R0 已完成，本轮按入口执行 R1；旧 I/D 任务不自动执行。文档用途见[文档导航](docs/README.md)。
 
 ## 丢帧报告前端
 

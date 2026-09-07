@@ -4,7 +4,7 @@
 
 `sleep_blocking`表示主线程同步等待其他工作结果。它描述的是依赖关系，不等于代码调用`Thread.sleep`：线程处于Sleeping可能是消息队列正常空闲、Future/条件变量等待、同步Binder、锁、IO或更下游事件等待。
 
-PerfSage尊重Codax Engineering给出的最终`perfsage_category`，不会因为根因文本含“锁”而改成`lock_contention`。规则格式的“xxx函数被阻塞，xxx线程锁阻塞”和“xxx线程被锁阻塞”仍使用`sleep_blocking`。
+PerfSage尊重Codax Engineering给出的最终统一根因类别，不会因为根因文本含“锁”而改成`lock_contention`。规则格式的“xxx函数被阻塞，xxx线程锁阻塞”和“xxx线程被锁阻塞”仍使用`sleep_blocking`。
 
 ## 决策顺序
 
@@ -13,9 +13,9 @@ PerfSage尊重Codax Engineering给出的最终`perfsage_category`，不会因为
 3. `Future.get/CountDownLatch.await/Thread.join`：取消主线程同步取结果，使用请求版本、超时、取消、旧结果丢弃和未就绪降级。
 4. `Condition/Object.wait/pthread_cond_wait/futex_wait`：恢复等待谓词、状态写入和通知协议；消费者使用while防虚假唤醒，同时移除主线程无限等待。
 5. 同步Binder：先判断返回值是否为本帧必需，再沿AIDL transaction定位真实服务实现；没有接口语义不得改oneway，没有排队证据不得扩大线程池。
-6. 明确锁或D状态：定位等待、加锁和解锁边界，把IO、Binder和长计算移出临界区；没有`waiting_lock`时沿`caller`进入缺页、回收、文件系统或驱动提交方向。
-7. IO占主导：有`io_file`时按真实读写入口选择版本快照或合并写入；缺文件时只取消同步依赖，不猜缓存、删除或批量写。
-8. 下游Runnable：不读取`mean_supply`；先移除同步依赖，必要时才根据优先级和Top5竞争线程做可恢复的单笔任务调度。
+6. 明确锁或D状态：定位等待、加锁和解锁边界，把IO、Binder和长计算移出临界区；没有等待锁信息时沿内核调用函数进入缺页、回收、文件系统或驱动提交方向。
+7. IO占主导：有`IO文件明细`时按真实读写入口选择版本快照或合并写入；缺文件时只取消同步依赖，不猜缓存、删除或批量写。
+8. 下游Runnable：不读取`Running期间平均供给`；先移除同步依赖，必要时才根据优先级和Top5竞争线程做可恢复的单笔任务调度。
 9. 下游Running：减少形成本帧结果的工作集，使用输入版本、脏标记和有预算批次，不用提优代替计算治理。
 10. 下游Sleep：沿源码查找下一等待原语，构建真实调用边并压平多层同步转交；不得把阻塞线程统计顺序编造成唤醒链。
 

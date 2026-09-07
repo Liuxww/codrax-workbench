@@ -14,7 +14,7 @@
 3. docs/frontend-report-contract.md
 4. docs/cross-scope-system-insight-design-v0.1.md
 5. docs/operation-pattern-mining-v0.1.md
-6. docs/internal-service-generate-e2e-fixture.md
+6. docs/internal-report-entry-adaptation.md（仅核对正式入口；生产不得调用演示服务）
 7. docs/internal-stage-acceptance.md
 8. docs/claudcode-project-handoff.md（本文）
 
@@ -22,7 +22,7 @@
 
 ## 1. 系统职责边界（不可混淆）
 
-- OSS：单帧 Trace 的确定性事实提取与规则分析。它输出线程状态、函数、IO、caller、负载等事实和规则根因。
+- OSS：单帧 Trace 的确定性事实提取与规则分析。它输出线程状态、函数、IO、内核调用函数、负载等事实和规则根因。
 - Codrax：只处理 OSS 规则未覆盖或需要 LLM 判断的单帧问题；其结论会由工程侧后校验。
 - codax_engineering：内部工程，负责下载 Trace、调数据库、目标/基线帧匹配、版本差异、Codrax 后校验和组织输入数据。
 - PerfSage：本仓库。消费已校验的结构化事实与结论，输出优化建议、跨帧/跨操作/跨用例/跨应用/跨版本洞察，以及离线 HTML 报告。它不替代 OSS、Codrax 或内部数据接入。
@@ -31,13 +31,13 @@
 
 ## 2. 关键数据语义（必须严格遵守）
 
-- 帧的稳定身份是 `trace_path_id + function_name`，不是 `frame_id`。不要重新引入 `frame_id` 作为数据契约字段。
-- “是否丢帧”的唯一正式判断：以 `(trace_path_id, function_name)` 在丢帧表中是否匹配为准。`function_cost > 16.6667ms` 只能用于超时/规律洞察，绝不能替代丢帧数量。
-- `function_cost` 单位为 ms；`kernel_time` 为 us。调度状态字段为 `running_time`、`runnable_time`、`sleep_time`、`interrupt_sleep_time`、`io_cost`；RenderThread 字段带 `rt_` 前缀，且没有 RT IO。
-- `is_display=false` 表示没有给 GPU 送数据。所有用户可见文案统一写“送显”，不要写 `gpu_submission` 或“GPU提交”。
-- 生命周期事件使用 `status`：`start`、`resume`、`pause`、`stop`；不要新增 `presentation_status` 等平行字段。
-- 内部已经提供统一的 `perfsage_category`。不得自行创建另一套问题类型、类型 id 或映射。`root_cause_id` 是具体根因实例标识；一个 category 可对应多个 root_cause_id。
-- 三类根因来源：`rule_confirmed`（OSS 或确定性版本差异规则）、`codrax_validated`（Codrax 后校验结论）、`oss_fallback`（前端凑不足三条时的展示补位）。前两者可参与正式统计，`oss_fallback` 只是展示行为。
+- 帧的稳定身份是 `Trace标识 + 帧号`，不是 旧帧标识。不要重新引入 旧帧标识 作为数据契约字段。
+- “是否丢帧”的唯一正式判断：以 `(Trace标识, 帧号)` 在丢帧表中是否匹配为准。`帧耗时 > 16.6667ms` 只能用于超时/规律洞察，绝不能替代丢帧数量。
+- 帧耗时 单位为 ms；帧开始时间 为 us。调度状态字段为 运行时长、`等待CPU时长`、休眠等待时长、不可中断等待时长、`IO等待时长`；RenderThread 字段带 `rt_` 前缀，且没有 RT IO。
+- `送显标记=false` 表示没有给 GPU 送数据。所有用户可见文案统一写“送显”，不要写 送显情况 或“GPU提交”。
+- 生命周期事件使用 状态：`start`、`resume`、`pause`、`stop`；不要新增 旧送显标记 等平行字段。
+- 内部已经提供统一的 统一根因类别。不得自行创建另一套问题类型、类型 id 或映射。根因标识 是具体根因实例标识；一个 category 可对应多个 根因标识。
+- 三类根因来源：规则确认根因（OSS 或确定性版本差异规则）、`后校验通过的Codrax根因`（Codrax 后校验结论）、`OSS展示补位根因`（前端凑不足三条时的展示补位）。前两者可参与正式统计，`OSS展示补位根因` 只是展示行为。
 - `sleep_blocking` 是上位阻塞现象；`priority_inversion` 是它的特例，不能把二者误作同级且互斥的根因。`lock_contention` 用于 Codrax 的锁竞争类结论。
 
 字段冲突时，优先使用内部已有字段；缺字段时明确降级、记录结构化 debug 日志，不能静默编造。
@@ -70,9 +70,9 @@
 5. 整机洞察
 6. 其余透视/详情
 
-前端不是“全卡片墙”。跨版本洞察应优先使用能支撑结论的对比图/时序图/分布图和可展开的明细表。对于 IO 文件、caller、运行供给、阻塞线程、高负载线程、函数信息、送显、生命周期，必须能查看目标版本对象/次数、基线版本对象/次数、差异和单位；概览负责结论，表格负责可核查证据。
+前端不是“全卡片墙”。跨版本洞察应优先使用能支撑结论的对比图/时序图/分布图和可展开的明细表。对于 IO 文件、内核调用函数、运行供给、阻塞线程、高负载线程、函数信息、送显、生命周期，必须能查看目标版本对象/次数、基线版本对象/次数、差异和单位；概览负责结论，表格负责可核查证据。
 
-跨范围洞察必须区分“帧视角”（丢帧、根因、单帧证据）和“整机/操作视角”（时序规律、线程供给、IO、caller、函数、生命周期、送显、冷启动等）。不要用未经确认的算法结果覆盖丢帧统计。
+跨范围洞察必须区分“帧视角”（丢帧、根因、单帧证据）和“整机/操作视角”（时序规律、线程供给、IO、内核调用函数、函数、生命周期、送显、冷启动等）。不要用未经确认的算法结果覆盖丢帧统计。
 
 ## 5. 当前模块与可运行入口
 

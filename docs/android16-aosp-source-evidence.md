@@ -11,7 +11,7 @@
 | measure / layout / draw | `Choreographer.doFrame` → `ViewRootImpl.scheduleTraversals` → `doTraversal` → `performTraversals` | 无效失效、重复测量、脏节点、非关键帧工作 | phase 名不能推断具体 View 或业务数据源 |
 | syncAndDrawFrame | `ThreadedRenderer.syncAndDrawFrame` → `DrawFrameTask` → `CanvasContext.draw` | display-list、上传、中间层、生命周期 | 不能直接等同 GPU 执行 |
 | buffer / fence | `BufferQueueProducer` → `BufferQueueConsumer` → `SurfaceFlinger` | producer 同步依赖、buffer 生命周期 | 需 fence/buffer/SF 事实区分等待方 |
-| Runnable / 供给 | `PerformanceHintManager.Session`、`SetTaskProfiles` | 有界 hint/profile、并发错峰 | Runnable 不得用 `mean_supply` 解释 |
+| Runnable / 供给 | `PerformanceHintManager.Session`、`SetTaskProfiles` | 有界 hint/profile、并发错峰 | Runnable 不得用 `Running期间平均供给` 解释 |
 | GC / JIT | `Heap::CollectGarbage`、`Jit::CompileMethod` | 降分配、关键路径外预热、profile | 线程名不足以确认 collector 或热函数 |
 
 机器可读的调用边、控制点和限制在

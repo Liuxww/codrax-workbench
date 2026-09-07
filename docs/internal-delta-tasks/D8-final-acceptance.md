@@ -7,7 +7,7 @@
 ## 只阅读这些资料
 
 - D0–D7 各任务的最终验收记录
-- `docs/changes-since-615dd65.md`
+- `docs/README.md`（核对当前文档及任务状态，不以历史增量记录证明验收完成）
 - 当前文件
 
 ## 执行提示词
@@ -40,4 +40,3 @@ python ..\PerfSage\scripts\run_internal_delta_gate.py --gate D8 --artifact .\art
 D8 会运行 PerfSage 的全部现有回归测试，因此耗时明显高于前七项。
 
 完成标准：退出码 0；D0–D8 的验收 JSON、内部测试命令和提交记录齐全。此后才可宣布增量适配完成。
-

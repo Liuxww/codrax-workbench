@@ -2,14 +2,14 @@
 
 这是第一项已固化的性能专家经验。生产规则位于`src/perfsage/knowledge/expert_playbooks.json`，类别关系位于`src/perfsage/knowledge/category_relations.json`，程序执行器位于`src/perfsage/expert_playbooks.py`；本文只解释规则，不作为第二事实源。
 
-`priority_inversion`不是与`sleep_blocking`并列的机制，而是其Runnable调度等待特例。保留独立标签是为了复用内部已有分类，并突出这一常见但容易只做临时缓解的问题。Runnable表示线程已可运行但正在等待CPU，应依据优先级和同窗口CPU竞争分析；`mean_supply`只基于Running计算，禁止用于解释Runnable。
+`priority_inversion`不是与`sleep_blocking`并列的机制，而是其Runnable调度等待特例。保留独立标签是为了复用内部已有分类，并突出这一常见但容易只做临时缓解的问题。Runnable表示线程已可运行但正在等待CPU，应依据优先级和同窗口CPU竞争分析；`Running期间平均供给`只基于Running计算，禁止用于解释Runnable。
 
 ## 输入事实
 
-- `top_blocking_thread`按累计阻塞主线程时长选择Top1。
-- 使用`running_time/runnable_time/sleep_time/io_time/d_time`判断主要状态。
-- Runnable分支的可选事实为`priority`、同窗口CPU竞争线程、`waiting_lock`、`caller`和结构化Binder信息；只有Running分支可以读取`mean_supply`。
-- `wakeup_blocking_threads`只是阻塞线程统计，没有有向边，不得推导谁依赖谁。
+- 主要阻塞线程按累计阻塞主线程时长选择Top1。
+- 使用`运行时长/等待CPU时长/休眠等待时长/IO等待时长/不可中断等待时长`判断主要状态。
+- Runnable分支的可选事实为线程优先级、同窗口CPU竞争线程、等待锁信息、内核调用函数和结构化Binder信息；只有Running分支可以读取`Running期间平均供给`。
+- 阻塞线程统计没有有向边，不得推导谁依赖谁。
 
 ## 固定决策
 
@@ -18,7 +18,7 @@
 3. 等锁时优先走临界区/锁所有者分支；直接提优可能把翻转传给下一持锁者。
 4. IO、D、Sleep或Running占主导时，标记特例证据冲突并退回父类等待/对应机制，而不是继续构造另一种优先级翻转。
 5. Runnable且有同步Binder证据时，先审查Binder事务继承是否到达真实处理线程，以及服务端是否二次转交或继续等锁/IO。
-6. 事实不足时给条件式父类分流，不给唯一priority、uclamp、RT或绑核值。
+6. 事实不足时给条件式父类分流，不给唯一线程优先级、uclamp、RT或绑核值。
 
 ## 输出追溯
 

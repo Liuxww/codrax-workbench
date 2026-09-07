@@ -36,7 +36,7 @@ result = verify_live_payload({"contexts": current_contexts})
 python ../PerfSage/scripts/run_live_contract_gate.py --engineering-root . --module <内部真实桥接模块>
 ```
 
-两种方式任选其一，不要求为了验收创建第二套业务接口。正常报告调用继续使用已存在的生产入口；R1 不新增模型调用。
+两种方式任选其一，不要求为了验收创建第二套业务接口。契约验收不调用模型。正式报告接入必须阅读 [从真实数据到 HTML 的调用方式](internal-report-entry-adaptation.md)，采用一次 generate() 的完整入口，不在原有模型调用之外重复增加工作流。报告接入需同时完成该文档的真实验收清单。
 
 ## 4. 本阶段用例和通过条件
 

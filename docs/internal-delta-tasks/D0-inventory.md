@@ -7,7 +7,7 @@
 ## 只阅读这些资料
 
 - `INTERNAL_AGENT_DELTA_START_HERE.md`
-- `docs/changes-since-615dd65.md`
+- `docs/README.md`（核对当前文档及任务状态，不重新执行旧增量流程）
 - 当前文件
 
 ## 执行提示词
@@ -41,4 +41,3 @@ python ..\PerfSage\scripts\run_internal_delta_gate.py --gate D0 --artifact .\art
 ```
 
 通过标准：退出码 0；没有生产代码 diff；真实入口返回报告路径。通过后停止。
-

@@ -1,6 +1,6 @@
 # phase_high_load 专家决策手册 1.0
 
-`phase_name`来自Trace叶子阶段点位，是选择解决机制的主要事实。即使没有更细`frame_func_info`，PerfSage也必须输出阶段专用建议。
+绘制阶段名称来自Trace叶子阶段点位，是选择解决机制的主要事实。即使没有更细帧内函数统计，PerfSage也必须输出阶段专用建议。
 
 已固化分支：input、animation、traversal、measure、layout、draw/DisplayList record、RenderThread sync、dequeueBuffer、queueBuffer、GPU completion/Fence、SurfaceFlinger composition及未知阶段安全降级。
 

@@ -4,7 +4,7 @@
 
 ## 决策入口
 
-PerfSage优先读取可选`gc_name`，其次读取`frame_func_info`源码锚点和当前帧Top CPU线程：
+PerfSage优先读取可选`GC名称`，其次读取帧内函数统计源码锚点和当前帧Top CPU线程：
 
 | 分支 | 识别线索 | 优先改动 |
 |---|---|---|
@@ -28,7 +28,7 @@ PerfSage优先读取可选`gc_name`，其次读取`frame_func_info`源码锚点�
 
 ## 当前数据契约
 
-`impact_ms`始终由上游提供。`gc_name`是可选增强字段，不存在时仍能输出保守建议。`frame_func_info`用于检索主线程或渲染线程的真实入口；Top CPU线程可区分`HeapTaskDaemon`并发竞争，但不能证明全部Daemon时间都是可优化收益。
+归因耗时始终由上游提供。`GC名称`是可选增强字段，不存在时仍能输出保守建议。帧内函数统计用于检索主线程或渲染线程的真实入口；Top CPU线程可区分`HeapTaskDaemon`并发竞争，但不能证明全部Daemon时间都是可优化收益。
 
 ## 公开依据
 

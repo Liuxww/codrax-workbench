@@ -1,5 +1,7 @@
 # 操作级跨帧规律与系统方案挖掘：设计 0.1
 
+> 算法设计参考，包含分阶段能力和未来方案，不是全功能已完成证明。当前接口见适配材料；是否可用须对照实际模块、测试及真实验收，不从设计章节直接生成新的内网任务。
+
 状态：数据主干对齐中。本文只固化已确认结论；开放问题不得由实现方自行猜测。
 
 ## 1. 目标与边界
@@ -11,7 +13,7 @@
 - PerfSage接收已确认帧根因与操作级事实，检测优化机会，不推翻帧根因。
 - 全量扫描、统计、对齐、规律检测和收益建模不调用LLM。
 - LLM仅解释复杂因果关系、组合候选动作和结合真实代码命中细化建议。
-- 当前`perfsage_context 2.1`保持冻结，新能力使用独立`operation_context`。
+- 当前单帧事实载荷 2.1保持冻结，新能力使用独立操作分析输入。
 
 ## 2. 数据规模与执行模型
 
@@ -30,120 +32,107 @@
 
 初版接收目标与基线两侧同结构数据：
 
-```python
-analyze_operations(
-    target_operations_df,
-    baseline_operations_df,
-    target_frames_df,
-    baseline_frames_df,
-    target_jank_df,
-    baseline_jank_df,
-    target_events_df,
-    baseline_events_df,
-    target_trace_metadata_df,
-    baseline_trace_metadata_df,
-)
-```
+具体输入结构及调用样例见[适配入口](internal-report-entry-adaptation.md)与[数据契约](data-contract-v2.1.md)，本页只描述能力和算法。
 
 操作表是一行一个操作的身份与时间边界事实源；帧、丢帧详情和事件表已有用例与操作映射，PerfSage不得根据时间戳重新判断归属。
 
 ## 4. 操作身份与配对
 
-正式字段：
+所需业务信息：
 
 ```text
-test_version
-test_date
-app_name
-test_scene_name
-test_scene_trial_id
-operation_ordinal
-atom_scene_operation
-atom_scene_operate_id
-thread_id
+测试版本
+测试日期
+应用名称
+用例名称
+用例执行标识
+操作顺序
+原子操作名称
+原子操作实例标识
+线程号
 ```
 
-- 数据提供方从原始名称正则提取`operation_ordinal`，PerfSage不维护正则。
-- 目标与基线`test_scene_trial_id`一致，trial数量一致。
-- 跨版本操作配对使用`app_name + test_scene_name + test_scene_trial_id + operation_ordinal`。
-- `atom_scene_operate_id`是单侧无含义唯一ID，目标和基线不同，不参与相等判断。
-- `thread_id`是该应用进程主线程ID；不再创建`main_thread_id`等同义字段。操作表中的值用于应用进程观察段与推断重启，帧表中的值用于生成OSS片段查询。
+- 数据提供方从原始名称正则提取操作顺序，PerfSage不维护正则。
+- 目标与基线用例执行标识一致，trial数量一致。
+- 跨版本操作配对使用应用名称 + 用例名称 + 用例执行标识 + 操作顺序。
+- 原子操作实例标识是单侧无含义唯一ID，目标和基线不同，不参与相等判断。
+- 线程号是该应用进程主线程ID；不再创建应用主线程号等同义字段。操作表中的值用于应用进程观察段与推断重启，帧表中的值用于生成OSS片段查询。
 - 操作可能跨多个Trace，Trace切换不改变操作身份。
 - 相同语义操作的多次执行先独立分析，再按操作语义聚合；始终显示出现X/Y次，不生成综合置信分。
 
 ## 5. 操作时间与Trace连续性
 
-内部原始字段：
+原始时间信息：
 
 ```text
-atom_scene_operate_begin_time：微秒
-atom_scene_duration：秒
+操作开始时间：微秒
+操作持续时长：秒
 ```
 
 边界归一化：
 
 ```text
-operation_start_ms = atom_scene_operate_begin_time / 1000
-operation_duration_ms = atom_scene_duration * 1000
+operation_start_ms = 操作开始时间 / 1000
+operation_duration_ms = 操作持续时长 * 1000
 operation_end_ms = operation_start_ms + operation_duration_ms
 ```
 
 Trace元数据：
 
 ```text
-trace_begin_time：微秒
-trace_duration：秒
+Trace开始时间：微秒
+Trace持续时长：秒
 ```
 
-在同一`test_version + test_date`内，数据来自同一设备且不会重启，Trace时间范围连续、不重叠，`kernel_time`可以跨Trace排序。设备重启数据属于无效测试数据。内部适配获取Trace元数据时必须向用户询问现有数据访问方式，不得猜测表或私有接口。
+在同一测试版本 + 测试日期内，数据来自同一设备且不会重启，Trace时间范围连续、不重叠，帧开始时间可以跨Trace排序。设备重启数据属于无效测试数据。内部适配获取Trace元数据时必须向用户询问现有数据访问方式，不得猜测表或私有接口。
 
 ## 6. 全量帧事实
 
 一帧使用：
 
 ```text
-function_name
-thread_id：应用主线程ID
-kernel_time：微秒，onVSync起点
-function_cost：毫秒，从onVSync到关联RenderThread结束，包含应用侧Buffer相关处理
-running_time
-runnable_time
-sleep_time
-interrupt_sleep_time
-io_cost
-rt_running_time
-rt_runnable_time
-rt_sleep_time
-rt_interrupt_sleep_time
+帧号
+线程号：应用主线程ID
+帧开始时间：微秒，onVSync起点
+帧耗时：毫秒，从onVSync到关联RenderThread结束，包含应用侧Buffer相关处理
+运行时长
+等待CPU时长
+休眠等待时长
+不可中断等待时长
+IO等待时长
+渲染线程运行时长
+渲染线程等待CPU时长
+渲染线程休眠等待时长
+渲染线程不可中断等待时长
 ```
 
-所有状态时长进入PerfSage时为毫秒。`interrupt_sleep_time`表示D状态/不可中断睡眠。RenderThread当前没有`rt_io_cost`，必须标记`unsupported`，不能用0冒充。
+所有状态时长进入PerfSage时为毫秒。不可中断等待时长表示D状态/不可中断睡眠。RenderThread当前没有`渲染线程IO等待时长`，必须标记不支持，不能用0冒充。
 
-主线程状态是在完整绘制链路窗口内经OSS清洗后的确定性统计，已排除post and wait；RenderThread状态是对应渲染任务自身统计。主线程与RenderThread可能重叠，不能相加为`function_cost`，也不能由状态和恢复doFrame结束时间。
+主线程状态是在完整绘制链路窗口内经OSS清洗后的确定性统计，已排除post and wait；RenderThread状态是对应渲染任务自身统计。主线程与RenderThread可能重叠，不能相加为帧耗时，也不能由状态和恢复doFrame结束时间。
 
 统一60Hz考核线：`frame_budget_ms = 16.6667`。由于没有GPU Fence、SurfaceFlinger和实际Present，只能称为应用绘制链路超期，不能声称实际呈现丢帧。
 
-丢帧身份不由`function_cost`、帧间隔或PerfSage规则推断。目标和基线分别以`trace_path_id + function_name`查询对应侧丢帧详细表：匹配到即为丢帧，未匹配到即为未丢帧。丢帧数量是正式考核指标，必须完全按该成员关系统计。`function_cost > 16.6667ms`仅表示应用绘制链路超过60Hz考核线；超期但未进入丢帧表时仍按未丢帧统计，进入丢帧表但当前耗时未超线时仍按丢帧统计。帧间隔和规律检测不得增减丢帧数。
+丢帧身份不由帧耗时、帧间隔或PerfSage规则推断。目标和基线分别以`Trace标识 + 帧号`查询对应侧丢帧详细表：匹配到即为丢帧，未匹配到即为未丢帧。丢帧数量是正式考核指标，必须完全按该成员关系统计。`帧耗时 > 16.6667ms`仅表示应用绘制链路超过60Hz考核线；超期但未进入丢帧表时仍按未丢帧统计，进入丢帧表但当前耗时未超线时仍按丢帧统计。帧间隔和规律检测不得增减丢帧数。
 
-正式考核与性能洞察维护两条互不覆盖的布尔序列：`is_jank`只来自丢帧表成员关系，`is_pipeline_overrun`只来自`function_cost > 16.6667ms`。连续超时、超时突发、尾部超时和超时覆盖率可以作为问题洞察、方案证据和前端分析点，并统计其与丢帧的交集；它们不得写回、修正或替代丢帧数量。
+正式考核与性能洞察维护两条互不覆盖的布尔序列：丢帧标记只来自丢帧表成员关系，`is_pipeline_overrun`只来自`帧耗时 > 16.6667ms`。连续超时、超时突发、尾部超时和超时覆盖率可以作为问题洞察、方案证据和前端分析点，并统计其与丢帧的交集；它们不得写回、修正或替代丢帧数量。
 
-同一操作内按`kernel_time`排序，连续至少2帧满足`is_pipeline_overrun`时形成`consecutive_pipeline_overrun`；单帧归为`isolated_pipeline_overrun`。连续超时输出帧数、其中丢帧/未丢帧数量、各帧超线部分之和、最大`function_cost`和时间范围。超线部分之和命名为`cumulative_overrun_ms`，仅表示问题规模，不是预计优化收益。没有持续输入或页面切换证据时，只称“连续观测帧超时”，不得称“持续绘制卡顿”。
+同一操作内按帧开始时间排序，连续至少2帧满足`is_pipeline_overrun`时形成`consecutive_pipeline_overrun`；单帧归为`isolated_pipeline_overrun`。连续超时输出帧数、其中丢帧/未丢帧数量、各帧超线部分之和、最大帧耗时和时间范围。超线部分之和命名为`cumulative_overrun_ms`，仅表示问题规模，不是预计优化收益。没有持续输入或页面切换证据时，只称“连续观测帧超时”，不得称“持续绘制卡顿”。
 
-相邻帧开始间隔使用`next.kernel_time_ms - current.kernel_time_ms`计算。60Hz初版长间隔阈值固定为`1.5 * 16.6667 ≈ 25ms`。长间隔只有在已识别滑动区间、`operation_type=animation`，或点击/返回导致页面变化的切换区间内，才升级为`cadence_break`；其他情况仅记录`observed_long_frame_interval`且不得提升为性能问题。语义提取失败、`wait`、同页面普通点击、`other`和物理Trace边界两侧不得升级。帧间隔永远不推算或增减丢帧数量。
+相邻帧开始间隔使用后一帧开始时间减去当前帧开始时间计算。60Hz初版长间隔阈值固定为`1.5 * 16.6667 ≈ 25ms`。长间隔只有在已识别滑动区间、`操作类型=animation`，或点击/返回导致页面变化的切换区间内，才升级为`cadence_break`；其他情况仅记录`observed_long_frame_interval`且不得提升为性能问题。语义提取失败、`wait`、同页面普通点击、`other`和物理Trace边界两侧不得升级。帧间隔永远不推算或增减丢帧数量。
 
 Trace边界帧可能截断且当前无标记。初版忽略少量统计误差，但不在物理Trace边界两侧检测帧间隔异常。
 
 ## 7. 丢帧详情与函数事实
 
-目标和基线分别提供详细丢帧表，通过`trace_path_id + function_name`关联全量帧；该关联同时是丢帧身份与丢帧数量的唯一判据。全量未丢帧缺少IO等进阶事实，任何详细聚合必须携带`all_frames`、`jank_frames_only`或`queried_range`覆盖范围。
+目标和基线分别提供详细丢帧表，通过`Trace标识 + 帧号`关联全量帧；该关联同时是丢帧身份与丢帧数量的唯一判据。全量未丢帧缺少IO等进阶事实，任何详细聚合必须携带全量帧集合、`jank_frames_only`或`queried_range`覆盖范围。
 
 函数统计已经由OSS累计：
 
 ```text
-function_name
+帧号
 count
-running_time：函数区间内线程Running累计时长
-total_time：函数墙钟累计时长，包含子调用和等待
+运行时长：函数区间内线程Running累计时长
+函数总时长：函数墙钟累计时长，包含子调用和等待
 ```
 
 部分语义函数以`UI_`和`RS_`区分应用主线程与RenderThread；此含义仅适用于`pipeline_type=android_app`。未加前缀的原始函数线程域为未知。完整反向映射不可用，核心语义词可驱动专家阶段知识，但不能冒充源码符号。
@@ -153,25 +142,25 @@ total_time：函数墙钟累计时长，包含子调用和等待
 数据提供方负责输出：
 
 ```text
-current_page
-operation_type
-next_page
-atom_scene_operation
+当前页面
+操作类型
+后续页面
+原子操作名称
 ```
 
-`current_page == next_page`表示确认没有页面切换；不相等表示发生页面切换。任一语义字段为空、null、纯空格，或包含`unknown`、`unmatched`、`待调整`，则整个操作语义为`extraction_failed`。此时仍分析明确超期和状态差异，但不依据操作类型推断持续绘制预期，也不让LLM重新猜测。
+当前页面 == 后续页面表示确认没有页面切换；不相等表示发生页面切换。任一语义字段为空、null、纯空格，或包含`unknown`、`unmatched`、待调整，则整个操作语义为`extraction_failed`。此时仍分析明确超期和状态差异，但不依据操作类型推断持续绘制预期，也不让LLM重新猜测。
 
 原始input已由Codax Engineering现有规则合并并区分点击与滑动。提炼事件字段：
 
 ```text
-timestamp：微秒
-end_timestamp：微秒
-thread_name
+开始时间戳：微秒
+结束时间戳：微秒
+线程名
 type
 所属用例与操作字段
 ```
 
-单个操作内`thread_name`足以区分事件；PerfSage不重复处理原始input。目标与基线的点击、滑动和生命周期事件由PerfSage使用事件类型、线程名和顺序确定性配对；含歧义时不得强行配对。
+单个操作内线程名足以区分事件；PerfSage不重复处理原始input。目标与基线的点击、滑动和生命周期事件由PerfSage使用事件类型、线程名和顺序确定性配对；含歧义时不得强行配对。
 
 ## 9. 按需OSS片段查询
 
@@ -183,7 +172,7 @@ PerfSage负责生成声明式查询计划；Codax Engineering的`OssTraceAdapter
 
 ## 10. 应用进程与冷启动上下文
 
-初版不接已有冷启动结论，按应用全局视角，在`test_version + test_date + app_name`范围内按时间排序全部操作。直接使用`thread_id`观察主线程号变化并推断进程重建，新线程号后的首个操作标记为冷启动上下文。Trace路径变化不切断进程时间线。
+初版不接已有冷启动结论，按应用全局视角，在测试版本 + 测试日期 + 应用名称范围内按时间排序全部操作。直接使用线程号观察主线程号变化并推断进程重建，新线程号后的首个操作标记为冷启动上下文。Trace路径变化不切断进程时间线。
 
 暂时假设测试框架不会主动force-stop或kill应用。输出必须标记`inferred_cold_start`与`basis=main_thread_id_transition`，不能直接归因LMKD或系统保活机制。冷启动与常驻样本分开统计。
 
@@ -225,7 +214,7 @@ report/
 
 ## 13. 已知开放项
 
-- `operation_type`保留内部原值，并通过版本化映射识别`launch/click/swipe/back/animation/wait/other`。合法但未识别的值保留为`raw:<normalized_type>`且不驱动持续绘制推断；包含第8节失败标记时按整个语义提取失败处理。
+- 操作类型保留内部原值，并通过版本化映射识别`launch/click/swipe/back/animation/wait/other`。合法但未识别的值保留为`raw:<normalized_type>`且不驱动持续绘制推断；包含第8节失败标记时按整个语义提取失败处理。
 - 第一批算法阈值已在第6、15至19和24节确定；新增机制阈值必须进入版本化专家规则并有独立用例，不允许散落在业务代码中。
 - OSS初版预算采用第22.5节默认值，待内网至少30个成功样本后人工校准。
 - 前端初版采用第27节分片与时间桶限制，待目标内网机器基准后再确定交互时延SLA。
@@ -264,8 +253,8 @@ operation_pipeline_complete
 
 - 丢帧身份与数量：只做丢帧表成员匹配，不使用统计推断。
 - 60Hz超时：固定阈值比较与连续布尔游程编码，时间复杂度O(n)。
-- 帧节奏：在明确持续绘制区间内比较相邻`kernel_time`，25ms阈值来自60Hz周期中点，而非训练得到的异常分数。
-- 单次操作分布：使用实际观测值的nearest-rank经验分位数，避免线性插值产生不存在的“虚拟帧耗时”。至少10帧才报告P90，至少20帧才报告P95，至少100帧才报告P99；小样本使用中位数、最大值和Top实际帧。
+- 帧节奏：在明确持续绘制区间内比较相邻帧开始时间，25ms阈值来自60Hz周期中点，而非训练得到的异常分数。
+- 单次操作分布：使用实际观测值的nearest-根因顺序经验分位数，避免线性插值产生不存在的“虚拟帧耗时”。至少10帧才报告P90，至少20帧才报告P95，至少100帧才报告P99；小样本使用中位数、最大值和Top实际帧。
 - 目标/基线：同trial、同操作做成对差值；帧数不同时同时报告绝对数量和比例，不强行帧对帧匹配。
 - 跨trial：1–10个小样本只报告X/Y次、每对差值和差值中位数，不使用依赖大样本或正态假设的t检验。
 - 时间规律：先按操作和已确认事件区段分段，再做线性游程与局部汇总；初版不使用无法直接解释证据链的Isolation Forest、神经网络异常检测或无约束DTW。
@@ -274,30 +263,30 @@ operation_pipeline_complete
 
 ### 耗时分布初版
 
-每个操作实例输出帧数、丢帧数、60Hz超时数、最小值、中位数、最大值，以及满足样本量时的P90/P95/P99。目标与基线按`test_scene_trial_id + operation_ordinal`比较每个可用指标。P95上升用于描述高耗时尾部扩大；P50基本不变而P95上升表示尾部恶化；P50与P95同时上升表示整体分布右移。最大值只选择代表帧，不单独决定规律。跨trial提升规则在复现规律章节统一定义。
+每个操作实例输出帧数、丢帧数、60Hz超时数、最小值、中位数、最大值，以及满足样本量时的P90/P95/P99。目标与基线按用例执行标识 + 操作顺序比较每个可用指标。P95上升用于描述高耗时尾部扩大；P50基本不变而P95上升表示尾部恶化；P50与P95同时上升表示整体分布右移。最大值只选择代表帧，不单独决定规律。跨trial提升规则在复现规律章节统一定义。
 
 ## 16. 主线程与RenderThread状态分析
 
-主线程`running_time/runnable_time/sleep_time/interrupt_sleep_time/io_cost`五项互斥；RenderThread当前四项互斥且IO不可用。每帧分别计算：
+主线程`运行时长/等待CPU时长/休眠等待时长/不可中断等待时长/IO等待时长`五项互斥；RenderThread当前四项互斥且IO不可用。每帧分别计算：
 
 ```text
 main_observed_state_ms = running + runnable + sleep + D + IO
-rt_observed_state_ms = rt_running + rt_runnable + rt_sleep + rt_D
+rt_observed_state_ms = 渲染线程运行时长 + 渲染线程等待CPU时长 + 渲染线程休眠等待时长 + rt_D
 state_share = state_ms / 同线程observed_state_ms
 ```
 
-分母为0时占比输出null。占比只描述该线程已观测状态构成，不能当作整帧墙钟占比。主线程与RenderThread可能重叠，禁止将两侧状态相加为`function_cost`。
+分母为0时占比输出null。占比只描述该线程已观测状态构成，不能当作整帧墙钟占比。主线程与RenderThread可能重叠，禁止将两侧状态相加为帧耗时。
 
 每个操作、每条线程分别输出状态总量、每帧中位数、满足样本量时的P90/P95、线程内状态占比、非零帧数和超过基线P95的目标帧数。目标/基线帧数可能不同，因此必须同时显示总量、每帧分布和非零帧比例；只显示总量会把出帧数量变化误认为单帧状态劣化。
 
 状态语义固定为：
 
-- Running上升：已观测线程计算/执行工作增加；若需区分业务计算与供给，继续关联函数和`mean_supply`。
-- Runnable上升：线程等待CPU调度增加；不得使用只在Running期间计算的`mean_supply`解释。
+- Running上升：已观测线程计算/执行工作增加；若需区分业务计算与供给，继续关联函数和`Running期间平均供给`。
+- Runnable上升：线程等待CPU调度增加；不得使用只在Running期间计算的`Running期间平均供给`解释。
 - Sleep上升：线程等待增加；具体等待对象必须由阻塞线程、Binder、锁或代码事实确认。
-- D上升：不可中断等待增加；精化查询必须请求`caller`，没有caller时不得猜测内核责任。
-- 主线程IO上升：IO等待增加；精化查询必须请求`io_file`，文件缺失时不得输出缓存、删除或异步化的具体对象。
-- RenderThread无IO字段：状态为unsupported，不能以0参与比较。
+- D上升：不可中断等待增加；精化查询必须请求内核调用函数，没有内核调用函数时不得猜测内核责任。
+- 主线程IO上升：IO等待增加；精化查询必须请求`IO文件明细`，文件缺失时不得输出缓存、删除或异步化的具体对象。
+- RenderThread无IO字段：状态为不支持，不能以0参与比较。
 
 初版不为五态合成“线程异常分数”。每个状态独立输出实际目标、基线和差值。基线P95只作为经验参照线：统计目标有多少帧超过该线，不把一次超过自动认定为新根因。跨trial方向一致性、丢帧交集和已有根因共同决定是否提升为方案候选。
 
@@ -332,9 +321,9 @@ render.d
 - `cross_thread_location_shift`：负担从主线程移动到RenderThread或反向移动。
 - `mechanism_shift_candidate`：正式根因类别分布与状态事实共同变化，例如历史IO下降但目标CPU调度等待上升。
 
-“最大状态”本身不是根因。Running通常天然较大，状态占比接近、帧数变化、线程并行和操作阶段差异都可能造成排序变化。结果必须输出迁移前后完整状态向量、实际差值、trial支持数、丢帧交集、关联`root_cause_id`及反例事实。没有正式根因或重复证据时只保留`state_composition_shift`，不得生成代码级责任结论。
+“最大状态”本身不是根因。Running通常天然较大，状态占比接近、帧数变化、线程并行和操作阶段差异都可能造成排序变化。结果必须输出迁移前后完整状态向量、实际差值、trial支持数、丢帧交集、关联根因标识及反例事实。没有正式根因或重复证据时只保留`state_composition_shift`，不得生成代码级责任结论。
 
-状态到类别只用于检索已有证据，不能反向创造根因：Runnable可检索调度/优先级证据，Sleep可检索同步等待/Binder/锁，D请求`caller`，IO请求`io_file`，Running请求函数热点与Running期间`mean_supply`。是否形成具体类别仍以Codax Engineering传入的正式根因为准。
+状态到类别只用于检索已有证据，不能反向创造根因：Runnable可检索调度/优先级证据，Sleep可检索同步等待/Binder/锁，D请求内核调用函数，IO请求`IO文件明细`，Running请求函数热点与Running期间`Running期间平均供给`。是否形成具体类别仍以Codax Engineering传入的正式根因为准。
 
 ## 18. 目标/基线累计差异模式
 
@@ -342,11 +331,11 @@ render.d
 
 ### 18.1 数量效应与单帧成本效应
 
-逐帧`function_cost`之和命名为`frame_attributed_pipeline_ms`，仅表示帧归属工作规模，不是操作墙钟耗时。目标/基线累计差异使用对称两因子分解：
+逐帧帧耗时之和命名为`frame_attributed_pipeline_ms`，仅表示帧归属工作规模，不是操作墙钟耗时。目标/基线累计差异使用对称两因子分解：
 
 ```text
 Nt, Nb = 目标/基线帧数
-Mt, Mb = 目标/基线每帧平均function_cost
+Mt, Mb = 目标/基线每帧平均帧耗时
 
 count_effect_ms = (Nt - Nb) * (Mt + Mb) / 2
 per_frame_cost_effect_ms = (Mt - Mb) * (Nt + Nb) / 2
@@ -366,7 +355,7 @@ target_total - baseline_total
 
 ### 18.2 分布形态
 
-使用nearest-rank经验分位点比较可用的P25、P50、P75、P90、P95和P99，并输出完整差值向量：
+使用nearest-根因顺序经验分位点比较可用的P25、P50、P75、P90、P95和P99，并输出完整差值向量：
 
 ```text
 quantile_delta[q] = target_quantile[q] - baseline_quantile[q]
@@ -385,7 +374,7 @@ quantile_delta[q] = target_quantile[q] - baseline_quantile[q]
 
 ```text
 jank_count                         只来自丢帧表
-pipeline_overrun_count             function_cost超过16.6667ms的帧数
+pipeline_overrun_count             帧耗时超过16.6667ms的帧数
 pipeline_overrun_rate              overrun_count / frame_count
 frame_attributed_overrun_ms        各帧超线部分之和
 consecutive_overrun_run_lengths    连续超时游程长度
@@ -395,7 +384,7 @@ consecutive_overrun_run_lengths    连续超时游程长度
 
 ## 19. 跨trial复现与用例级提升
 
-每个`test_scene_trial_id`中的目标/基线操作先独立形成成对观察，再按`app_name + test_scene_name + operation_ordinal + atom_scene_operation`聚合。一个trial无论包含多少异常帧，对“是否复现”的支持次数最多计1；帧数和毫秒影响另行累计。
+每个用例执行标识中的目标/基线操作先独立形成成对观察，再按应用名称 + 用例名称 + 操作顺序 + 原子操作名称聚合。一个trial无论包含多少异常帧，对“是否复现”的支持次数最多计1；帧数和毫秒影响另行累计。
 
 ### 19.1 每对trial方向
 
@@ -475,7 +464,7 @@ trial是重复执行维度，不因trial数量增加而自动从操作提升到�
 
 ```text
 pattern_fingerprint
-= pattern_type + thread_domain + observed_state_or_stage
+= pattern_type + 线程所属域 + observed_state_or_stage
  + formal_category_if_available + responsibility_domain
 
 solution_fingerprint
@@ -483,7 +472,7 @@ solution_fingerprint
  + target_resource_or_semantic_object + preconditions
 ```
 
-指纹使用结构化字段，不比较LLM措辞。`root_cause_id`始终独立保留用于追踪，不放入合并指纹；不同根因实例允许支撑同一个方案。
+指纹使用结构化字段，不比较LLM措辞。根因标识始终独立保留用于追踪，不放入合并指纹；不同根因实例允许支撑同一个方案。
 
 ### 20.3 允许合并
 
@@ -500,7 +489,7 @@ solution_fingerprint
 
 ### 20.4 计量去重
 
-- 受影响帧按`trace_path_id + function_name`去重。
+- 受影响帧按`Trace标识 + 帧号`去重。
 - 一个帧同时支撑多个规律时，丢帧数在每张规律卡内可以分别显示，但版本总数只能计算一次。
 - 相同解决动作跨帧合并后才允许累计覆盖帧数；同一帧的多个候选收益不得相加。
 - 同一trial中的多个异常帧对复现次数最多贡献1。
@@ -519,7 +508,7 @@ solution_fingerprint
 
 ## 21. 应用进程存活与冷启动上下文
 
-在`test_version + test_date + app_name`范围内，将全部用例和操作按`atom_scene_operate_begin_time`排序，忽略物理Trace切换，对应用主线程号执行游程编码：
+在测试版本 + 测试日期 + 应用名称范围内，将全部用例和操作按操作开始时间排序，忽略物理Trace切换，对应用主线程号执行游程编码：
 
 ```text
 111, 111, 222, 222, 111
@@ -603,7 +592,7 @@ first_post_restart_operation_cost_delta
 
 ```text
 Running增长
-→ 函数热点、Running期间mean_supply、Top负载线程
+→ 函数热点、Running期间Running期间平均供给、Top负载线程
 
 Runnable增长
 → Top负载线程、关键阻塞线程优先级和调度状态
@@ -612,10 +601,10 @@ Sleep增长
 → 阻塞线程集合、锁/Binder/等待上下文
 
 D增长
-→ blocking thread caller及相关内核等待事实
+→ blocking thread 内核调用函数及相关内核等待事实
 
 IO增长
-→ io_file、次数和调用上下文
+→ IO文件明细、次数和调用上下文
 
 RenderThread增长
 → UI/RS函数统计、Shader、Buffer和已有GPU事件
@@ -655,9 +644,9 @@ max_trace_query_wall_time_ms
 max_parallel_trace_queries
 ```
 
-任一预算到达即停止新查询，未执行候选标记`budget_skipped`并保留已有确定性洞察。查询失败只允许一次由适配器判断为可重试的技术重试；输入、无权限、文件缺失和unsupported不重试。
+任一预算到达即停止新查询，未执行候选标记`budget_skipped`并保留已有确定性洞察。查询失败只允许一次由适配器判断为可重试的技术重试；输入、无权限、文件缺失和不支持不重试。
 
-缓存键包含Trace文件指纹、主线程号、查询时间范围、事实包版本和OSS提取器版本。成功、empty、unsupported可缓存；临时error不作为长期缓存。缓存只保存结构化事实，不复制整份Trace。
+缓存键包含Trace文件指纹、主线程号、查询时间范围、事实包版本和OSS提取器版本。成功、已提取无记录、不支持可缓存；临时执行失败不作为长期缓存。缓存只保存结构化事实，不复制整份Trace。
 
 已知内网100ms和1秒典型片段的单次提取均在30秒内。初版采用以下保守默认值：
 
@@ -694,7 +683,7 @@ action            带对象、位置、前置条件和副作用的可执行建�
 
 ```text
 observation:
-  目标版本连续5帧主线程runnable_time增长，基线无同类增长
+  目标版本连续5帧主线程等待CPU时长增长，基线无同类增长
   同一操作3/3个trial复现，丢帧影响8帧
 
 mechanism:
@@ -712,19 +701,19 @@ action:
 ```text
 observation_ids[]
 mechanism_rule_id
-supporting_root_cause_ids[]
+支撑根因标识集合
 decision_fact_ids[]
 action_template_id
 ```
 
-`root_cause_id`只用于追踪Codax Engineering最终根因。规律自身仍以`pattern_fingerprint`聚合，动作仍以`solution_fingerprint`聚合。
+根因标识只用于追踪Codax Engineering最终根因。规律自身仍以`pattern_fingerprint`聚合，动作仍以`solution_fingerprint`聚合。
 
 ### 23.2 证据强度而非综合置信分
 
 不生成0到100的“AI置信度”。每条边只记录离散证据来源：
 
 - `measured`：输入表或OSS直接测得的确定性事实。
-- `rule_confirmed`：由明确、可测试的PerfSage规则推出。
+- 规则确认根因：由明确、可测试的PerfSage规则推出。
 - `root_supported`：由Codax Engineering给出的最终根因支撑。
 - `source_supported`：由已登记的AOSP源码、官方文档或案例机制支撑。
 - `model_hypothesis`：LLM提出但尚未被事实验证的候选解释。
@@ -740,7 +729,7 @@ needs_code_location
 hypothesis_only
 contradicted
 budget_skipped
-unsupported
+不支持
 ```
 
 状态由规则决定，不由LLM自报。存在明确反证时使用`contradicted`并保留反证，不允许模型忽略优化trial或相反状态变化。
@@ -749,17 +738,17 @@ unsupported
 
 初版只允许以下来源创建`observation -> mechanism`边：
 
-1. Codax Engineering传入的最终根因及其`perfsage_category`。
+1. Codax Engineering传入的最终根因及其统一根因类别。
 2. PerfSage内置、带版本号和单元测试的专家决策规则。
 3. OSS按需查询返回的确定性事实。
 4. 已登记的AOSP源码机制卡、Android/HarmonyOS官方资料或已审核案例。
 
 LLM可以从候选资料中选择最相关的机制说明，但不能自行把一次相关性写成确定因果。例如：
 
-- `runnable_time`上升只证明就绪等待增加，不自动证明优先级反转。
-- 主线程`sleep_time`上升只证明等待增加，不自动证明Binder、锁或某个业务线程是直接阻塞者。
-- `interrupt_sleep_time`上升只证明D状态累计增加；没有`caller`时不能声称具体内核等待原因。
-- `io_cost`上升但没有`io_file`时，只能进入IO定位分支，不能直接建议缓存某个文件。
+- `等待CPU时长`上升只证明就绪等待增加，不自动证明优先级反转。
+- 主线程休眠等待时长上升只证明等待增加，不自动证明Binder、锁或某个业务线程是直接阻塞者。
+- 不可中断等待时长上升只证明D状态累计增加；没有内核调用函数时不能声称具体内核等待原因。
+- `IO等待时长`上升但没有`IO文件明细`时，只能进入IO定位分支，不能直接建议缓存某个文件。
 - RenderThread耗时增长但没有Shader、Buffer或GPU事实时，不能把问题固定归类为Shader编译或GPU耗时。
 - 主线程号变化只形成推断冷启动上下文，不证明LMKD或保活策略异常。
 
@@ -790,8 +779,8 @@ evidence_refs            输入事实、根因、源码/文档/案例引用
 
 - 调整线程优先级：必须识别直接或间接阻塞链中的线程角色，并检查是否可能把优先级反转传递给下一低优先级依赖线程；缺少链路时优先给出缩短临界区、拆分同步依赖或调度组检查，而不是直接给数值。
 - 压制Top负载线程：必须确认责任域和与关键操作的时间重叠；系统关键线程、内存回收或渲染依赖线程不能仅凭CPU高负载被降级。
-- IO缓存/剔除：必须有`io_file`语义和一致性要求；未知文件不得建议永久缓存或删除，优先给出批处理、异步边界或按需读取的条件化分支。
-- 锁修改：没有锁对象或`caller`时不得建议替换具体锁实现；可先建议缩短持锁区、移出IO或计算，但必须指出待代码定位对象。
+- IO缓存/剔除：必须有`IO文件明细`语义和一致性要求；未知文件不得建议永久缓存或删除，优先给出批处理、异步边界或按需读取的条件化分支。
+- 锁修改：没有锁对象或内核调用函数时不得建议替换具体锁实现；可先建议缩短持锁区、移出IO或计算，但必须指出待代码定位对象。
 - Shader预热/缓存：必须说明产物生命周期、机型/GPU适用范围和缓存失效边界，不能无条件全量预热导致启动、存储或内存劣化。
 - Binder并行化：必须确认调用独立性、顺序约束和服务端容量；否则只能建议减少同步往返、合并请求或移出绘制关键窗口。
 
@@ -809,7 +798,7 @@ evidence_refs            输入事实、根因、源码/文档/案例引用
 LLM不得：
 
 - 改写丢帧身份、根因来源、影响帧集合和统计值。
-- 自创`perfsage_category`、`root_cause_id`、线程关系、文件语义或源码命中。
+- 自创统一根因类别、根因标识、线程关系、文件语义或源码命中。
 - 在缺少决定事实时跳过门禁直接输出唯一结论。
 - 用自然语言声称通过门禁；最终状态由确定性校验器重算。
 
@@ -837,12 +826,12 @@ Codax Engineering继续负责把原始input合并成点击或滑动，并保留�
 
 ```text
 event_semantic_key
-= canonical_event_type + thread_name
+= canonical_event_type + 线程名
 ```
 
 `canonical_event_type`来自可配置映射表，至少能保留现有点击、滑动和生命周期类型；未识别值规范为空白/大小写后作为`raw:<normalized_type>`保留，不能丢弃，也不能由LLM猜成已知类型。原始`type`始终保存在调试证据中，但不得进入普通日志。
 
-同一操作内按`timestamp`、`end_timestamp`和稳定输入顺序排序。事件持续时间使用`max(0, end_timestamp - timestamp)`，只作为事实；初版不因为持续时间接近就认定两个语义不同事件相同。
+同一操作内按开始时间戳、结束时间戳和稳定输入顺序排序。事件持续时间使用`max(0, 结束时间戳 - 开始时间戳)`，只作为事实；初版不因为持续时间接近就认定两个语义不同事件相同。
 
 ### 24.2 单调锚点匹配
 
@@ -878,9 +867,9 @@ anchor_1_start -> anchor_2_start
 last_anchor_start -> operation_end
 ```
 
-事件自身有持续时间时，同时保留`anchor_active_interval=[timestamp,end_timestamp]`，但主分段仍使用锚点开始时间，避免目标和基线事件持续时间不同造成空洞或重叠。每个区段由左右锚点的语义键命名，不依赖绝对时间或第几帧。
+事件自身有持续时间时，同时保留`anchor_active_interval=[开始时间戳,结束时间戳]`，但主分段仍使用锚点开始时间，避免目标和基线事件持续时间不同造成空洞或重叠。每个区段由左右锚点的语义键命名，不依赖绝对时间或第几帧。
 
-帧已经有操作归属；区段内帧再根据`kernel_time`落入对应时间范围。跨边界帧按onVSync起点唯一归属，不拆分一帧的`function_cost`和线程状态。边界规则必须在目标和基线一致。
+帧已经有操作归属；区段内帧再根据帧开始时间落入对应时间范围。跨边界帧按onVSync起点唯一归属，不拆分一帧的帧耗时和线程状态。边界规则必须在目标和基线一致。
 
 没有共同锚点时，整个操作只有一个`whole_operation`区段；可以比较操作总体分布，但不能声称异常发生在点击后、resume前或某个生命周期阶段。
 
@@ -890,7 +879,7 @@ last_anchor_start -> operation_end
 
 - 丢帧数与丢帧率。
 - 应用绘制链路超时数、连续超时游程和累计超线规模。
-- `function_cost`的样本数、中位数、允许报告的经验分位数与最大值。
+- 帧耗时的样本数、中位数、允许报告的经验分位数与最大值。
 - 主线程和RenderThread各状态的绝对量、同线程状态占比和目标/基线差异。
 - 函数、根因、IO、阻塞线程等仅在其覆盖范围明确时关联。
 
@@ -906,7 +895,7 @@ last_anchor_start -> operation_end
 - `regression_localized_by_anchor`：操作总体劣化可被一个或少数已匹配区段解释，其他区段无同方向变化。
 - `regression_spans_segments`：多个连续区段同向劣化，不能把责任压缩到单一事件。
 
-“可被区段解释”不使用随意比例。初版输出各区段对操作总`function_cost`差异的实际贡献和丢帧影响，若单一区段贡献最大但不足以覆盖全部差异，只称`dominant_segment`，不写“唯一根因”。
+“可被区段解释”不使用随意比例。初版输出各区段对操作总帧耗时差异的实际贡献和丢帧影响，若单一区段贡献最大但不足以覆盖全部差异，只称`dominant_segment`，不写“唯一根因”。
 
 事件规律只定位异常发生的语义窗口。它不能替代正式根因；进入优化动作前仍需第23节的机制证据与门禁。
 
@@ -926,7 +915,7 @@ PerfSage不能把每条建议的“预计优化时长”简单相加。初版采
 
 ```text
 effect_target
-= thread_domain + metric_or_component + affected_interval_or_frames
+= 线程所属域 + metric_or_component + affected_interval_or_frames
 ```
 
 例如“将某文件读取移出UI绘制窗口”作用于主线程IO等待，“缩短某锁临界区”作用于已识别阻塞区间，“复用Shader编译产物”作用于有Shader编译事实的RenderThread区间。没有`effect_target`的动作不能进入收益计算。
@@ -938,12 +927,12 @@ avoidable_component_delta_ms
 = max(0, target_component_ms - baseline_component_ms)
 
 recoverable_upper_bound_ms
-= min(attributed_impact_ms, avoidable_component_delta_ms)
+= min(归因耗时, avoidable_component_delta_ms)
 ```
 
 这里的component必须与动作一致，不能用总帧差替代未知的IO、锁、Runnable或Shader分量。若只有分布统计而没有帧级对应，收益在操作/区段级计算，不伪造逐帧收益。
 
-没有可比基线时，只允许使用根因或OSS给出的`attributed_impact_ms`作为理论上限；不能默认这部分能够100%消除。没有历史案例校准前，输出：
+没有可比基线时，只允许使用根因或OSS给出的归因耗时作为理论上限；不能默认这部分能够100%消除。没有历史案例校准前，输出：
 
 ```text
 modeled_saving_upper_bound_ms
@@ -959,10 +948,10 @@ calibration_status = uncalibrated
 
 ```text
 simulated_pipeline_cost_ms
-= max(0, function_cost - deduplicated_modeled_saving_ms)
+= max(0, 帧耗时 - deduplicated_modeled_saving_ms)
 ```
 
-输出当前与仿真后的`is_pipeline_overrun`、连续超时游程和预算余量。正式`is_jank`及丢帧数量保持原值；仿真只可输出`projected_budget_crossing`，禁止写成“可解决N个丢帧”。
+输出当前与仿真后的`is_pipeline_overrun`、连续超时游程和预算余量。正式丢帧标记及丢帧数量保持原值；仿真只可输出`projected_budget_crossing`，禁止写成“可解决N个丢帧”。
 
 只有操作/区段聚合收益时，输出总量、每帧均值和分位数反事实，不把总量平均分配回每一帧。数量效应与单帧成本效应继续分离；减少不必要绘制帧只能作用于数量效应，优化单帧代码只能作用于单帧成本效应。
 
@@ -972,7 +961,7 @@ simulated_pipeline_cost_ms
 
 - 不同动作声称消除同一段已归因时长：视为完全重叠，只取较保守上限，不相加。
 - 一个动作是另一个动作的实现手段，例如“移出关键窗口”和“异步读取同一文件”：视为替代关系，不相加。
-- 两个动作作用于同一帧但不同、可同时存在的分量：可以分别计算，但总节省受该帧可归因影响时长和`function_cost`约束。
+- 两个动作作用于同一帧但不同、可同时存在的分量：可以分别计算，但总节省受该帧可归因影响时长和帧耗时约束。
 - 只有操作级聚合数据、无法证明分量独立：默认视为可能重叠，组合收益区间采用保守上界，不做直接求和。
 
 每个组合必须输出`overlap_groups`与去重说明，不能只展示最终数字。
@@ -1067,10 +1056,10 @@ HarmonyOS公开资料或以后接入的鸿蒙源码只能进入独立`platform_p
 
 源码锚点按以下顺序提取和排序：
 
-1. 已有代码片段、调用栈或`caller`中的精确路径与符号。
-2. `frame_func_info`中未被语义映射的原始函数名。
+1. 已有代码片段、调用栈或内核调用函数中的精确路径与符号。
+2. 帧内函数统计中未被语义映射的原始函数名。
 3. 阻塞主线程函数、锁对象、Binder接口或服务名中的精确符号。
-4. `io_file`的文件基名、目录语义与对应读写调用上下文。
+4. `IO文件明细`的文件基名、目录语义与对应读写调用上下文。
 5. `UI_`/`RS_`阶段语义通过已审核的Android 16机制卡映射到一组候选AOSP入口。
 6. category、线程名或自然语言证据中的关键词只作为最后的缩小范围线索。
 
@@ -1083,7 +1072,7 @@ anchor_value
 anchor_kind
 anchor_origin_id
 anchor_reliability = exact | semantic_mapping | weak_keyword
-thread_domain
+线程所属域
 component_hint
 ```
 
@@ -1093,7 +1082,7 @@ component_hint
 
 1. 使用持久化CodeIndex查精确路径、类型和符号定义。
 2. 在同文件或同组件内查有限引用点和调用者/被调者。
-3. 结合`thread_domain`、操作事件区段和机制卡淘汰线程域不符的同名符号。
+3. 结合线程所属域、操作事件区段和机制卡淘汰线程域不符的同名符号。
 4. 索引无命中时，在允许根目录执行有界`rg`兜底；仍无命中即停止，不升级到无界全仓扫描。
 5. 对语义阶段并行查询内置AOSP索引，作为机制参考或内部实现比对基准。
 
@@ -1219,7 +1208,7 @@ window.PerfSageReport.registerChunk(chunk_type, chunk_id, payload)
 操作页不保存全部普通帧点。生成阶段按操作时间范围构建最多600个等宽时间桶，每桶保存：
 
 ```text
-start_ms / end_ms
+开始毫秒时间 / 结束毫秒时间
 frame_count
 jank_count
 pipeline_overrun_count
@@ -1229,7 +1218,7 @@ rt_state_sums
 representative_max_frame_ref
 ```
 
-等宽时间桶能保留真实时间空洞和事件位置，比按固定帧数分桶更适合发现节奏破坏。分位数继续使用nearest-rank实际观测值；样本不足时不填P95。
+等宽时间桶能保留真实时间空洞和事件位置，比按固定帧数分桶更适合发现节奏破坏。分位数继续使用nearest-根因顺序实际观测值；样本不足时不填P95。
 
 以下点独立于桶永久保留，不会被平均吞掉：
 
@@ -1265,7 +1254,7 @@ representative_max_frame_ref
 → 源码/文档/案例/论文引用
 ```
 
-状态使用固定文案：`可进入工程评审`、`需补Trace事实`、`需定位内部代码`、`待验证假设`、`存在反证`、`查询预算跳过`、`当前不支持`。不得把模型的自报置信度显示为进度条。
+状态使用固定文案：可进入工程评审、`需补Trace事实`、需定位内部代码、待验证假设、存在反证、查询预算跳过、当前不支持。不得把模型的自报置信度显示为进度条。
 
 代码引用只显示内部相对路径、符号和行号，绝对根路径不进入报告。AOSP参考明确标注“Android 16上游参考”；论文标注“技术启发，未证明适用于当前实现”。
 
@@ -1302,131 +1291,106 @@ representative_max_frame_ref
 
 内部调用不再传递10个位置参数。Codax Engineering构造一个JSON形状的Python mapping，表值直接使用DataFrame；这样既能集中审查字段，又避免把百万帧序列化成巨大JSON文本。
 
-```python
-operation_context = {
-    "schema_version": "operation_context/0.1",
-    "analysis": {
-        "analysis_run_id": "...",
-        "pipeline_type": "android_app",
-        "frame_budget_ms": 16.6667,
-    },
-    "target": {
-        "operations": target_operations_df,
-        "frames": target_frames_df,
-        "jank_frames": target_jank_df,
-        "events": target_events_df,
-        "trace_metadata": target_trace_metadata_df,
-    },
-    "baseline": {
-        "operations": baseline_operations_df,
-        "frames": baseline_frames_df,
-        "jank_frames": baseline_jank_df,
-        "events": baseline_events_df,
-        "trace_metadata": baseline_trace_metadata_df,
-    },
-}
-
-result = operation_pattern_mining.analyze(operation_context)
-```
+具体输入结构及调用样例见[适配入口](internal-report-entry-adaptation.md)与[数据契约](data-contract-v2.1.md)，本页只描述能力和算法。
 
 该对象是“JSON形状”而不是要求执行`json.dumps`。DataFrame、OSS适配器、代码索引等运行时对象不得被转成字符串塞入JSON。运行服务和配置通过PerfSage构造参数注入，避免业务数据与执行权限混在一起。
 
-### 28.1 公共映射字段
+### 28.1 公共归属信息
 
-操作、帧、丢帧和事件表均使用Codax Engineering已经提供的公共映射字段：
+操作、帧、丢帧和事件表均使用Codax Engineering已经提供的公共归属信息：
 
 ```text
-test_version
-test_date
-app_name
-test_scene_name
-test_scene_trial_id
-operation_ordinal
-atom_scene_operation
-atom_scene_operate_id
+测试版本
+测试日期
+应用名称
+用例名称
+用例执行标识
+操作顺序
+原子操作名称
+原子操作实例标识
 ```
 
 目标与基线使用相同字段名，不增加`target_`或`matched_`前缀。目标/基线身份由其所在容器决定。额外列允许保留并透传给内部调试，但PerfSage只读取已登记字段；同义拼写和隐式别名不得悄悄兼容，应在Codax Engineering适配层统一。
 
-### 28.2 各表初版必需字段
+### 28.2 各类数据的必要信息
 
 `operations`：
 
 ```text
-公共映射字段
-thread_id
-atom_scene_operate_begin_time
-atom_scene_duration
-current_page
-operation_type
-next_page
+公共归属信息
+线程号
+操作开始时间
+操作持续时长
+当前页面
+操作类型
+后续页面
 ```
 
 `frames`：
 
 ```text
-公共映射字段
-trace_path_id
-function_name
-thread_id
-kernel_time
-function_cost
-running_time
-runnable_time
-sleep_time
-interrupt_sleep_time
-io_cost
-rt_running_time
-rt_runnable_time
-rt_sleep_time
-rt_interrupt_sleep_time
+公共归属信息
+Trace标识
+帧号
+线程号
+帧开始时间
+帧耗时
+运行时长
+等待CPU时长
+休眠等待时长
+不可中断等待时长
+IO等待时长
+渲染线程运行时长
+渲染线程等待CPU时长
+渲染线程休眠等待时长
+渲染线程不可中断等待时长
 ```
 
-`jank_frames`：
+丢帧集合：
 
 ```text
-公共映射字段
-trace_path_id
-function_name
-最终perfsage_context 2.1根因与详细事实载荷
+公共归属信息
+Trace标识
+帧号
+最终单帧事实载荷 2.1根因与详细事实载荷
 ```
 
-丢帧表中的`trace_path_id + function_name`仍是丢帧成员关系的唯一判据。根因载荷继续复用已经冻结并通过测试的`perfsage_context 2.1`，本阶段不复制出第二套根因Schema，也不重新裁决Codax Engineering结果。
+丢帧表中的`Trace标识 + 帧号`仍是丢帧成员关系的唯一判据。根因载荷继续复用已经冻结并通过测试的单帧事实载荷 2.1，本阶段不复制出第二套根因Schema，也不重新裁决Codax Engineering结果。
 
 `events`：
 
 ```text
-公共映射字段
-timestamp
-end_timestamp
-thread_name
+公共归属信息
+开始时间戳
+结束时间戳
+线程名
 type
 ```
 
 `trace_metadata`：
 
 ```text
-test_version
-test_date
-trace_path_id
-trace_begin_time
-trace_duration
+测试版本
+测试日期
+Trace标识
+Trace开始时间
+Trace持续时长
 ```
 
-Trace本地路径不作为普通表字段进入报告或日志。`OssTraceAdapter`根据`trace_path_id`调用内部现有访问方式解析路径；内部适配时必须向用户确认实际接口。
+Trace本地路径不作为普通表字段进入报告或日志。`OssTraceAdapter`根据`Trace标识`调用内部现有访问方式解析路径；内部适配时必须向用户确认实际接口。
 
 ### 28.3 单位契约
 
 进入PerfSage时不再猜单位：
 
 ```text
-微秒：kernel_time, atom_scene_operate_begin_time, timestamp,
-      end_timestamp, trace_begin_time
-秒：  atom_scene_duration, trace_duration
-毫秒：function_cost以及全部主线程/RenderThread状态时长
+微秒：帧开始时间, 操作开始时间, 开始时间戳,
+      结束时间戳, Trace开始时间
+秒：  操作持续时长, Trace持续时长
+毫秒：帧耗时以及全部主线程/RenderThread状态时长
 ```
 
-`thread_id`保持整数或可无损规范化的整数字符串，同一列不得混入线程名。`function_name`是现有帧身份字段，不因为名称像函数而转换成调用栈。
+线程号保持整数或可无损规范化的整数字符串，同一列不得混入线程名。帧号是现有帧身份字段，不因为名称像函数而转换成调用栈。
 
 ### 28.4 入口校验和失败边界
 
@@ -1438,7 +1402,7 @@ Trace本地路径不作为普通表字段进入报告或日志。`OssTraceAdapte
 - 目标和基线操作配对键唯一。
 - 帧按约定稳定排序；未排序直接返回具体错误，不在PerfSage内部悄悄复制并重排百万行。
 - 每条丢帧成员键在对应侧全量帧表中可关联。
-- `thread_id`在操作表与所属帧中一致；真实异常时记录冲突，不任取一方。
+- 线程号在操作表与所属帧中一致；真实异常时记录冲突，不任取一方。
 - Trace覆盖能够解释候选OSS区间。
 
 入口失败返回结构化`contract_error`，不调用OSS、代码检索或LLM。错误只包含表名、字段名、计数、原因码和哈希化样本键，不回显敏感值。
@@ -1466,7 +1430,7 @@ OperationMiningResult
 - 两类diagnostics：只保存状态、计数、耗时、原因码和缓存命中，不保存敏感正文。
 - `report_package_manifest`：离线前端目录、Schema版本、分片哈希与实体路由。
 
-输出中的每个对象使用PerfSage生成的稳定运行内ID，但不新增问题类别ID。`perfsage_category`继续作为统一类别，`root_cause_id`继续追踪输入根因；规律、方案和组合分别使用`canonical_insight_id`、`canonical_solution_id`与`portfolio_id`表达对象身份。
+输出中的每个对象使用PerfSage生成的稳定运行内ID，但不新增问题类别ID。统一根因类别继续作为统一类别，根因标识继续追踪输入根因；规律、方案和组合分别使用`canonical_insight_id`、`canonical_solution_id`与`portfolio_id`表达对象身份。
 
 ### 28.6 可重复生成
 
@@ -1484,7 +1448,7 @@ OperationMiningResult
 
 最小验收：
 
-1. 缺少`thread_id`或字段拼写错误在扫描前返回`contract_error`。
+1. 缺少线程号或字段拼写错误在扫描前返回`contract_error`。
 2. 未排序帧被明确拒绝，不静默复制排序。
 3. target/baseline同名列不会串侧。
 4. 日志与错误不包含应用名、Trace路径、线程名和证据正文。
@@ -1498,7 +1462,7 @@ OperationMiningResult
 1. 丢帧表成员关系与输出丢帧数完全一致，超时与帧间隔不能改变计数。
 2. 连续2帧超时形成游程，单帧只形成孤立超时。
 3. 数量效应加单帧成本效应严格等于总耗时差。
-4. 主线程与RenderThread状态不跨线程相加，`rt_io_cost`保持unsupported。
+4. 主线程与RenderThread状态不跨线程相加，`渲染线程IO等待时长`保持不支持。
 
 ### S2：事件区段与跨trial规律
 
@@ -1513,14 +1477,14 @@ OperationMiningResult
 
 ### S3：层级提升与冷启动上下文
 
-实现第20至21节稳定指纹、真实作用域、去重引用以及基于`thread_id`游程的进程上下文。
+实现第20至21节稳定指纹、真实作用域、去重引用以及基于线程号游程的进程上下文。
 
 最小验收：
 
 1. 多trial同一操作仍是atom_operation，不错误提升到test_scene。
 2. 同category但不同目标对象不合并。
 3. 应用主线程ID变化形成推断重启，首个观察线程不计为重启。
-4. Trace切换但`thread_id`不变时不形成重启。
+4. Trace切换但线程号不变时不形成重启。
 
 ### S4：OSS查询计划
 
@@ -1541,7 +1505,7 @@ OperationMiningResult
 
 1. “降低负载/减少耗时/优化关键路径”因缺少对象与实施步骤被拒绝。
 2. Runnable增长不能独自产生优先级反转结论。
-3. IO无文件、D无caller、Sleep无阻塞者时进入对应缺失事实状态。
+3. IO无文件、D无内核调用函数、Sleep无阻塞者时进入对应缺失事实状态。
 4. 有反证的规律不能成为确定性唯一动作。
 
 ### S6：源码检索与模型精炼
@@ -1645,7 +1609,7 @@ model_context_char_budget = 30000
 
 1. 帧耗时时序图：定位异常出现的位置、连续超时游程和丢帧点。
 2. Tukey 箱线图：展示最小值、Q1、中位数、Q3、1.5×IQR 须线及离群帧数，证明劣化是中心、波动还是长尾问题。
-3. ECDF（经验累积分布）：纵轴为`function_cost <= x`的帧占比，显式画出`16.6667ms`预算线，并给出预算内帧的精确数量/比例差。
+3. ECDF（经验累积分布）：纵轴为`帧耗时 <= x`的帧占比，显式画出`16.6667ms`预算线，并给出预算内帧的精确数量/比例差。
 
 时序展示最多保留240点（并强制保留丢帧）；ECDF最多渲染约100个阶梯点，但四分位、须线、离群数和预算内比例始终由完整帧集合计算。图形抽样绝不参与丢帧、超时或规律结论的计算。
 

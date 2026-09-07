@@ -15,7 +15,7 @@
 - FrameTimeline 对应用与 SurfaceFlinger 责任的区分。
 - 启动动画CPU竞争、跨线程直达投递和Surface预旋转。
 
-公开资料没有提供特定产品上的确定收益，因此 `historical_benefit.status` 固定为 `not_claimed`。PerfSage 仍根据当前批次的归因耗时计算预计优化时长。
+公开资料没有提供特定产品上的确定收益，因此 不会声称已取得历史收益。PerfSage 仍根据当前批次的归因耗时计算预计优化时长。
 
 ## 内部长文提炼
 
@@ -61,17 +61,7 @@ python scripts\extract_solution_cases.py `
 
 生产中显式加载组合库：
 
-```python
-from perfsage.case_library import CaseLibrary
-from perfsage.solution_mining import SolutionMiningWorkflow
-
-case_library = CaseLibrary.from_file("outputs/combined_case_library.json")
-portfolio = SolutionMiningWorkflow(model, case_library=case_library).run(
-    frame_df,
-    jank_threshold_ms=16.67,
-    report_context={"target_version": "", "baseline_version": ""},
-)
-```
+具体输入结构及调用样例见[适配入口](internal-report-entry-adaptation.md)与[数据契约](data-contract-v2.1.md)，本页只描述能力和算法。
 
 每个候选根因最多检索 2 条、每批最多注入 6 条案例。模型输出的 `case_refs` 必须引用真实 `case_id`，否则确定性校验会拒绝；历史收益不会覆盖当前数据计算结果。
 

@@ -1,5 +1,7 @@
 # PerfSage 12类根因与上下文内部适配提示词
 
+> 专项参考，当前不单独执行。当前接入以 R1 和机器契约为准；本专项重新发布前需核对字段及真实数据可用性，不能因本文存在就重做已完成映射。
+
 注意：12个值只是数据库兼容标签，不代表同级根因。已确认`priority_inversion`是`sleep_blocking`的特例；满足特例时传更具体的`priority_inversion`，不要在同一语义上再重复传一条`sleep_blocking`。若两者因历史逻辑同时出现，PerfSage按`most_specific_only`只选择和计量子类。
 
 `synchronous_binder`同样是`sleep_blocking`特例。当直接或间接阻塞主线程的关键线程主要属于Binder类线程时使用该标签。内部原始`key_thread_info`必须逐项映射到该根因`context.blocking_threads`，不要只传Top1；线程名只作为身份，不得补写业务语义。根因`impact_ms`继续使用内部最终归因耗时，不能改成所有Binder线程`cost`之和。
