@@ -444,14 +444,11 @@ def _cause_context(row: Mapping[str, Any], rank: int) -> Dict[str, Any]:
     context = dict(raw)
     if "main_blocked_function" not in context and "main_thread_blocked_function" in context:
         context["main_blocked_function"] = context["main_thread_blocked_function"]
-    if "wakeup_chain" in context and "wakeup_blocking_threads" not in context:
-        context["wakeup_blocking_threads"] = context.pop("wakeup_chain")
-    wakeup_blockers = context.get("wakeup_blocking_threads")
-    if isinstance(wakeup_blockers, list):
-        context["wakeup_blocking_threads"] = [
-            {"thread_name": item} if isinstance(item, str) else item
-            for item in wakeup_blockers
-        ]
+    # Legacy inputs normalize once; never maintain two statistic collections.
+    for alias in ("wakeup_blocking_threads", "wakeup_chain"):
+        legacy = context.pop(alias, None)
+        if legacy is not None and "blocking_threads" not in context:
+            context["blocking_threads"] = legacy
     direct_fields = {
         "thread_name": "cause_thread_name_%d" % rank,
         "thread_role": "cause_thread_role_%d" % rank,
@@ -476,7 +473,6 @@ def _cause_context(row: Mapping[str, Any], rank: int) -> Dict[str, Any]:
         "blocking_threads": "blocking_threads_json_%d" % rank,
         "high_load_threads": "high_load_threads_json_%d" % rank,
         # 该字段是经上游聚合后的阻塞线程统计，不再包含谁唤醒谁的有向关系。
-        "wakeup_blocking_threads": "wakeup_chain_json_%d" % rank,
     }
     for target, source in list_fields.items():
         if target not in context:
@@ -498,7 +494,7 @@ def _cause_context(row: Mapping[str, Any], rank: int) -> Dict[str, Any]:
                 normalized["cpu_load"] = normalized.pop("cpu_load_ms")
             normalized_threads.append(normalized)
         context["high_load_threads"] = normalized_threads
-    for field in ("blocking_threads", "wakeup_blocking_threads"):
+    for field in ("blocking_threads",):
         values = context.get(field)
         if not isinstance(values, list):
             continue
@@ -604,12 +600,6 @@ def _aggregate_context(
     )
     if competitors:
         summary["top_cpu_competitors"] = competitors[:5]
-    wakeup_blockers = _merge_counted_items(
-        contexts, "wakeup_blocking_threads", "thread_name", "cost"
-    )
-    if wakeup_blockers:
-        summary["wakeup_blocking_threads"] = wakeup_blockers[:10]
-        summary["wakeup_relationship_available"] = False
     supplies = []
     for context in contexts:
         target = _optional_float(context.get("target_supply"))

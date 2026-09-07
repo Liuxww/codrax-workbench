@@ -7,7 +7,7 @@
   "properties": {
     "schema_version": {"const": "2.1"},
     "analysis_mode": {"enum": ["single_version", "version_comparison"]},
-    "analysis_id": {"type": "string", "minLength": 1},
+    "analysis_id": {"type": "string", "minLength": 1, "deprecated": true, "description": "仅兼容旧输入；当前内存接入不传递、不查询此字段"},
     "frame_key": {"$ref": "#/$defs/frameKey"},
     "scene": {"type": "object", "required": ["app_name", "test_scene_name", "atom_scene_operation"], "properties": {"app_name": {"type": "string"}, "test_scene_name": {"type": "string"}, "atom_scene_operation": {"type": "string"}}, "additionalProperties": false},
     "root_causes": {
@@ -68,7 +68,7 @@
     "duration": {"type": "number", "minimum": 0, "description": "milliseconds"},
     "availabilityStatus": {"enum": ["available", "empty", "unsupported", "not_extracted", "error"]},
     "frameKey": {"type": "object", "required": ["trace_path_id", "function_name"], "properties": {"trace_path_id": {"type": "string", "minLength": 1}, "function_name": {"type": "string", "minLength": 1}}, "additionalProperties": false},
-    "availability": {"type": "object", "properties": {"frame_func_info": {"$ref": "#/$defs/availabilityStatus"}, "main_thread_blocked_function": {"$ref": "#/$defs/availabilityStatus"}, "io_file": {"$ref": "#/$defs/availabilityStatus"}, "blocking_threads": {"$ref": "#/$defs/availabilityStatus"}, "wakeup_blocking_threads": {"$ref": "#/$defs/availabilityStatus"}, "high_load_threads": {"$ref": "#/$defs/availabilityStatus"}, "phase_name": {"$ref": "#/$defs/availabilityStatus"}}, "additionalProperties": false},
+    "availability": {"type": "object", "properties": {"frame_func_info": {"$ref": "#/$defs/availabilityStatus"}, "main_thread_blocked_function": {"$ref": "#/$defs/availabilityStatus"}, "io_file": {"$ref": "#/$defs/availabilityStatus"}, "blocking_threads": {"$ref": "#/$defs/availabilityStatus"}, "high_load_threads": {"$ref": "#/$defs/availabilityStatus"}, "phase_name": {"$ref": "#/$defs/availabilityStatus"}}, "additionalProperties": false},
     "frameFunction": {"type": "object", "required": ["function_name"], "properties": {"function_name": {"type": "string", "minLength": 1}, "running_time": {"$ref": "#/$defs/duration"}, "total_time": {"$ref": "#/$defs/duration"}, "extensions": {"type": "object"}}, "additionalProperties": false},
     "ioFile": {"type": "object", "required": ["path", "count"], "properties": {"path": {"type": "string", "minLength": 1}, "count": {"type": "integer", "minimum": 1}, "extensions": {"type": "object"}}, "additionalProperties": false},
     "blockingThread": {
@@ -79,7 +79,7 @@
     "highLoadThread": {"type": "object", "required": ["thread_name", "cpu_load"], "properties": {"thread_name": {"type": "string", "minLength": 1}, "cpu_load": {"$ref": "#/$defs/duration"}, "running_time": {"$ref": "#/$defs/duration"}, "extensions": {"type": "object"}}, "additionalProperties": false},
     "causeContext": {
       "type": "object", "required": ["availability"],
-      "properties": {"availability": {"$ref": "#/$defs/availability"}, "frame_func_info": {"type": "array", "items": {"$ref": "#/$defs/frameFunction"}}, "main_thread_blocked_function": {"type": "string", "minLength": 1}, "io_file": {"type": "array", "items": {"$ref": "#/$defs/ioFile"}}, "blocking_threads": {"type": "array", "items": {"$ref": "#/$defs/blockingThread"}}, "wakeup_blocking_threads": {"type": "array", "items": {"$ref": "#/$defs/blockingThread"}}, "wakeup_relationship_available": {"const": false}, "high_load_threads": {"type": "array", "items": {"$ref": "#/$defs/highLoadThread"}, "maxItems": 5}, "phase_name": {"type": "string", "minLength": 1}, "facts": {"type": "array", "items": {"$ref": "#/$defs/traceFact"}}, "extensions": {"type": "object"}},
+      "properties": {"availability": {"$ref": "#/$defs/availability"}, "frame_func_info": {"type": "array", "items": {"$ref": "#/$defs/frameFunction"}}, "main_thread_blocked_function": {"type": "string", "minLength": 1}, "io_file": {"type": "array", "items": {"$ref": "#/$defs/ioFile"}}, "blocking_threads": {"type": "array", "items": {"$ref": "#/$defs/blockingThread"}}, "wakeup_relationship_available": {"const": false}, "high_load_threads": {"type": "array", "items": {"$ref": "#/$defs/highLoadThread"}, "maxItems": 5}, "phase_name": {"type": "string", "minLength": 1}, "facts": {"type": "array", "items": {"$ref": "#/$defs/traceFact"}}, "extensions": {"type": "object"}},
       "additionalProperties": false
     },
     "traceFact": {"type": "object", "required": ["fact_id", "fact_type", "source", "unit"], "properties": {"fact_id": {"type": "string", "minLength": 1}, "fact_type": {"type": "string", "minLength": 1}, "value": {}, "source": {"type": "string", "minLength": 1}, "unit": {"type": "string"}, "extractor_version": {"type": "string"}, "time_range": {"type": ["object", "null"]}, "time_range_unavailable": {"type": "boolean"}}, "additionalProperties": false}

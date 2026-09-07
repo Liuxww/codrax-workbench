@@ -1,5 +1,7 @@
 # Codax Engineering 增量适配唯一入口
 
+> 当前用户已完成 R0：本轮只执行 `docs/internal-r1-adaptation.md`，不要执行下方旧 D0 指令。不要求 analysis_id、快照或历史存储；冲突以该 R1 文档为准。
+
 > 真实接入验收先阅读 `docs/internal-live-adaptation.md`，执行 R0 来源确认。无法确定的字段获取方式先问用户，禁止用空数据掩盖。新增 R1 门禁实际调用内部接口，不能用自报 PASS 替代。
 
 适用范围：Codax Engineering 已经完成旧版 PerfSage 基础接入，现在要同步 `PerfSage` 相对提交 `615dd65` 的能力增量。

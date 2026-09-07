@@ -1,6 +1,5 @@
 {
   "schema_version": "2.1",
-  "analysis_id": "analysis-example-001",
   "analysis_mode": "version_comparison",
   "frame_key": {
     "trace_path_id": "target-trace-path-id-001",
@@ -63,8 +62,7 @@
         "availability": {
           "frame_func_info": "available",
           "main_thread_blocked_function": "available",
-          "blocking_threads": "available",
-          "wakeup_blocking_threads": "available"
+          "blocking_threads": "available"
         },
         "frame_func_info": [
           {
@@ -90,14 +88,6 @@
             "waiting_lock": ""
           }
         ],
-        "wakeup_blocking_threads": [
-          {
-            "thread_name": "WorkerThread",
-            "cost": 5.2,
-            "priority": 120,
-            "mean_supply": 0.42
-          }
-        ],
         "wakeup_relationship_available": false
       }
     },
@@ -119,7 +109,7 @@
         "frame_func_info": [
           {
             "function_name": "android.example.CustomLayout.onLayout",
-            "running_time": 3.0,
+            "running_time": 3,
             "total_time": 7.5
           }
         ],
@@ -137,7 +127,7 @@
     "function_cost_ms": 31.8,
     "running_ms": 12.4,
     "runnable_ms": 7.8,
-    "sleep_ms": 5.0,
+    "sleep_ms": 5,
     "d_ms": 4.1,
     "io_ms": 2.5
   },

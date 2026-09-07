@@ -12,6 +12,7 @@ from .category_taxonomy import category_lineage, relation_for
 from .file_semantics import FileSemanticCatalog
 from .kernel_caller_semantics import resolve_kernel_caller
 from .aosp_source_map import aosp_evidence_for_branch, source_evidence_for_category
+from .optimization_policy import strategy_preference
 
 
 class ExpertPlaybookError(ValueError):
@@ -757,7 +758,10 @@ def _score_matching_branches(
         # The final index only resolves genuinely equal evidence scores and
         # keeps behaviour deterministic across runs.
         ranked.append((branch, score, breakdown, index))
-    ranked.sort(key=lambda item: (-item[1], item[3]))
+    # Safety gates and evidence scores outrank engineering preference.
+    ranked.sort(key=lambda item: (
+        -item[1], strategy_preference(item[0].get("code_strategy"))[0], item[3]
+    ))
     return [(branch, score, breakdown) for branch, score, breakdown, _ in ranked]
 
 

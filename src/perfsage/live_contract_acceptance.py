@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import importlib
 import inspect
-import json
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -21,17 +20,15 @@ def _require(condition, code):
         raise LiveAcceptanceError(code)
 
 
-def _index(envelope, analysis_id):
+def _index(envelope):
     _require(isinstance(envelope, Mapping), "ENVELOPE_REQUIRED")
-    _require(set(envelope) == {"analysis_id", "contexts"}, "ENVELOPE_FIELDS_INVALID")
-    _require(envelope["analysis_id"] == analysis_id, "ANALYSIS_ID_MISMATCH")
+    _require(set(envelope) == {"contexts"}, "ENVELOPE_FIELDS_INVALID")
     contexts = envelope["contexts"]
     _require(isinstance(contexts, list) and bool(contexts), "REAL_SAMPLE_EMPTY")
     indexed = {}
     for position, context in enumerate(contexts):
         _require(isinstance(context, Mapping), "CONTEXT_REQUIRED:%d" % position)
         _require(context.get("schema_version") == "2.1", "SCHEMA_VERSION_REQUIRED:%d" % position)
-        _require(context.get("analysis_id") == analysis_id, "CONTEXT_ANALYSIS_MISMATCH:%d" % position)
         try:
             validate_perfsage_context(context)
         except Exception:
@@ -44,13 +41,14 @@ def _index(envelope, analysis_id):
     return indexed
 
 
-def verify_live_payload(actual, expected, *, analysis_id):
+def verify_live_payload(actual, expected=None):
     """Compare all fields, independent of frame ordering, then consume via PerfSage."""
-    wanted = _index(expected, analysis_id)
-    received = _index(actual, analysis_id)
-    _require(set(wanted) == set(received), "FRAME_SET_MISMATCH")
-    for position, key in enumerate(wanted):
-        _require(wanted[key] == received[key], "FRAME_CONTENT_MISMATCH:%d" % position)
+    received = _index(actual)
+    if expected is not None:
+        wanted = _index(expected)
+        _require(set(wanted) == set(received), "FRAME_SET_MISMATCH")
+        for position, key in enumerate(wanted):
+            _require(wanted[key] == received[key], "FRAME_CONTENT_MISMATCH:%d" % position)
     try:
         analysis = FrameDataAdapter().build([
             {"perfsage_context": context} for context in received.values()
@@ -60,25 +58,11 @@ def verify_live_payload(actual, expected, *, analysis_id):
     _require(len(analysis.frames) == len(received), "CONSUMED_FRAME_COUNT_MISMATCH")
     return {"status": "PASS", "stage": "live_frame_contract",
             "received_frames": len(received), "consumed_frames": len(analysis.frames),
-            "scope": "adapter_boundary_only", "provenance_requires_human_review": True}
+            "scope": "adapter_boundary_only", "source_comparison_performed": expected is not None, "provenance_requires_human_review": True}
 
 
-def run_live_acceptance(*, module_name, engineering_root, snapshot_path, approved_sha256):
-    """Import and invoke the real adapter, not an agent-written PASS artifact.
-
-    snapshot hash must be approved independently BEFORE the adapter is executed.
-    The CLI never reads model settings or invokes a network model.
-    """
-    raw = Path(snapshot_path).read_bytes()
-    _require(hashlib.sha256(raw).hexdigest() == approved_sha256.lower(), "SNAPSHOT_HASH_MISMATCH")
-    try:
-        expected = json.loads(raw)
-        analysis_id = expected["analysis_id"]
-        _index(expected, analysis_id)
-    except LiveAcceptanceError:
-        raise
-    except Exception:
-        raise LiveAcceptanceError("SNAPSHOT_INVALID") from None
+def run_live_acceptance(*, module_name, engineering_root):
+    """Invoke a current-run adapter. No snapshot, task ID, storage or model."""
     try:
         module = importlib.import_module(module_name)
         provider = getattr(module, "fetch_frame_contexts")
@@ -87,15 +71,12 @@ def run_live_acceptance(*, module_name, engineering_root, snapshot_path, approve
     except Exception:
         raise LiveAcceptanceError("PROVIDER_NOT_IN_ENGINEERING") from None
     parameters = list(inspect.signature(provider).parameters.values())
-    _require(len(parameters) == 1 and parameters[0].name == "request"
-             and parameters[0].kind == inspect.Parameter.KEYWORD_ONLY
-             and parameters[0].default is inspect.Parameter.empty,
-             "PROVIDER_SIGNATURE_MISMATCH")
+    _require(not parameters, "PROVIDER_SIGNATURE_MISMATCH")
     _require(not inspect.iscoroutinefunction(provider), "SYNC_PROVIDER_REQUIRED")
     try:
-        actual = provider(request={"analysis_id": analysis_id})
+        actual = provider()
     except Exception:
         raise LiveAcceptanceError("PROVIDER_CALL_FAILED") from None
-    result = verify_live_payload(actual, expected, analysis_id=analysis_id)
+    result = verify_live_payload(actual)
     result["provider_source_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
     return result

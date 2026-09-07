@@ -52,7 +52,7 @@ BATCH_SYSTEM_PROMPT = """你是PerfSage，系统性能优化建议专家。输�
 16. 当前环境不能操作手机、不能重新访问或抓取Trace。输入是上游已从Trace提取的最终特征；不得把重抓Trace、补采点位、真机A/B或设备实验写成步骤或前置条件。
 17. 首版不建设验证或仿真能力，validation必须返回空数组；不得声称真机验证、实测收益或验证通过。
 18. 若现有字段不足以支持唯一改法，应给当前字段支持的主建议和条件式备选，或按策略降级；不得为了显得具体而编造线程数、队列容量、批次、优先级、时间窗口或GPU参数。
-19. wakeup_blocking_threads是阻塞当前主线程的线程统计集合，可以用于识别阻塞贡献和调度状态；它不包含谁唤醒谁的边，禁止把列表顺序解释为唤醒关系或传播链。
+19. blocking_threads是阻塞当前主线程的线程统计集合，可以用于识别阻塞贡献和调度状态；它不包含谁唤醒谁的边，禁止把列表顺序解释为唤醒关系或传播链。
 20. 只有某根因存在code_context源码命中且该根因的modification_allowed=true时，才必须输出code_changes。AOSP机制参考不等于责任代码：应用复杂逻辑、高负载阶段映射名或仅有运行时机制符号时，不得把AOSP参考文件写成修改点。每项只能引用该根因真实存在的source_id，并给出改动类型、目标符号、修改说明、实现草图、前置假设和置信度。不得输出可直接应用的完整补丁，不得编造源码片段之外的调用关系。
 21. 代码分析顺序固定为：先确认trace_anchor入口，再检查one_hop_callee；优先处理performance_signals标出的同步IO、等待、锁、Binder或同步持久化操作。修改说明必须指出“当前代码行为→建议行为→关键路径为何缩短”，不能只写“异步化/增加缓存/优化代码”。
 22. 对缓存必须说明失效或一致性条件；对异步边界必须说明结果交付与生命周期；对锁必须说明临界区边界；对调度只能在代码已证明工作不可移出关键路径时作为备选。
@@ -2258,10 +2258,9 @@ def _recommendation_evidence_identity(candidate: CauseAggregate) -> Dict[str, An
     competitor = (context.get("top_cpu_competitors") or [{}])[0]
     io_file = context.get("io_top_file") or {}
     blocking_threads = context.get("blocking_threads") or []
-    wakeup_blockers = context.get("wakeup_blocking_threads") or []
     competitors = context.get("top_cpu_competitors") or []
     # Count independently observed objects without inventing dependency edges.
-    keep("blocking_thread_count", max(len(blocking_threads), len(wakeup_blockers)))
+    keep("blocking_thread_count", len(blocking_threads))
     keep("high_load_thread_count", len(competitors))
     if context.get("wakeup_relationship_available") is not None:
         keep("wakeup_relationship_available", context.get("wakeup_relationship_available"))

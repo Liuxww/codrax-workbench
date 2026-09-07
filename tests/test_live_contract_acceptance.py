@@ -15,11 +15,12 @@ from perfsage.live_contract_acceptance import (
 def envelope():
     context = json.loads((Path(__file__).parents[1] /
         "examples/perfsage_context_internal.json").read_text(encoding="utf-8"))
-    return {"analysis_id": context["analysis_id"], "contexts": [context]}
+    context.pop("analysis_id", None)
+    return {"contexts": [context]}
 
 
 def test_consumes_contract(envelope):
-    result = verify_live_payload(envelope, envelope, analysis_id=envelope["analysis_id"])
+    result = verify_live_payload(envelope, envelope)
     assert result["consumed_frames"] == 1
     assert result["scope"] == "adapter_boundary_only"
 
@@ -44,27 +45,26 @@ def test_rejects_missing_or_changed_data(envelope, fault, code):
     else:
         del actual["contexts"][0]["frame_key"]
     with pytest.raises(LiveAcceptanceError, match=code):
-        verify_live_payload(actual, envelope, analysis_id=envelope["analysis_id"])
+        verify_live_payload(actual, envelope)
 
 
 def test_invokes_provider_and_checks_signature(envelope, tmp_path, monkeypatch):
     # Synthetic unit test ONLY. This does not count as intranet acceptance.
-    snapshot = tmp_path / "snapshot.json"
-    snapshot.write_text(json.dumps(envelope), encoding="utf-8")
-    digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()
     module = tmp_path / "unit_live_provider.py"
-    module.write_text("calls = []\ndef fetch_frame_contexts(*, request):\n"
-                      "    calls.append(request)\n    return " + repr(envelope), encoding="utf-8")
+    module.write_text("calls = []\ndef fetch_frame_contexts():\n"
+                      "    calls.append(True)\n    return " + repr(envelope), encoding="utf-8")
     monkeypatch.setattr(sys, "path", [str(tmp_path)] + sys.path)
-    args = dict(module_name="unit_live_provider", engineering_root=tmp_path,
-                snapshot_path=snapshot, approved_sha256=digest)
+    args = dict(module_name="unit_live_provider", engineering_root=tmp_path)
     assert run_live_acceptance(**args)["status"] == "PASS"
     import unit_live_provider
-    assert unit_live_provider.calls == [{"analysis_id": envelope["analysis_id"]}]
-    with pytest.raises(LiveAcceptanceError, match="SNAPSHOT_HASH_MISMATCH"):
-        run_live_acceptance(**dict(args, approved_sha256="0" * 64))
+    assert unit_live_provider.calls == [True]
     def wrong(data):
         return envelope
     monkeypatch.setattr(unit_live_provider, "fetch_frame_contexts", wrong)
     with pytest.raises(LiveAcceptanceError):
         run_live_acceptance(**args)
+
+def test_memory_only_gate_does_not_claim_source_comparison(envelope):
+    result = verify_live_payload(envelope)
+    assert result["status"] == "PASS"
+    assert result["source_comparison_performed"] is False

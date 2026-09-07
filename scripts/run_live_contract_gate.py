@@ -12,15 +12,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--module", required=True)
     parser.add_argument("--engineering-root", type=Path, required=True)
-    parser.add_argument("--snapshot", type=Path, required=True)
-    parser.add_argument("--approved-sha256", required=True)
     args = parser.parse_args()
     sys.path.insert(0, str(args.engineering_root.resolve()))
     print(json.dumps({"stage": "live_frame_contract", "status": "START"}), flush=True)
     try:
         result = run_live_acceptance(module_name=args.module,
-            engineering_root=args.engineering_root, snapshot_path=args.snapshot,
-            approved_sha256=args.approved_sha256)
+            engineering_root=args.engineering_root)
     except Exception as exc:
         from perfsage.live_contract_acceptance import LiveAcceptanceError
         code = str(exc) if isinstance(exc, LiveAcceptanceError) else "GATE_FAILED"

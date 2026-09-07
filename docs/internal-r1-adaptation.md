@@ -1,0 +1,65 @@
+# R1：当前内存数据接入与真实运行验收
+
+你是内部 Codax Engineering 适配 Agent。R0 已经完成，只执行本任务。本文优先于旧 I/D 任务和旧 R1 提示，不要重跑 R0，不要进入 R2。
+
+## 1. 本轮不做的事情
+
+不建设历史存储或按任务查询；不传 analysis_id；不导出快照、不保存原始输入、不做快照哈希审批。只传 blocking_threads，禁止重复传 wakeup_blocking_threads。不改 PerfSage 源码、测试或模板，不用合成数据作为真实接入验收。
+
+## 2. 复用 R0 的真实入口
+
+在已确认的“后校验完成 → 当前 frame_df → 报告调用”位置加薄适配，已符合契约的代码不重写。不擅自推测内部函数名称。已有字段保持原样，在一个边界映射到 PerfSage。
+
+输入形式仍为每行 perfsage_context 的 DataFrame；每个 context 遵守 contracts/perfsage-context.schema.json 2.1。analysis_id 不传。每帧由 trace_path_id + function_name 唯一标识，不新增 frame_id。
+
+blocking_threads 是所有已识别出的直接/间接阻塞主线程的线程统计对象列表。thread_name、cost 必需；cost 为累计阻塞主线程时长（ms）。其余实际能提供的状态时长、priority、mean_supply、io_file、caller、waiting_lock 一并传，不能只传线程名。顺序不是唤醒关系；缺失不填0。
+
+availability 按真实执行状态填写：成功有记录 available；成功确认无记录 empty；未执行 not_extracted；不支持 unsupported；执行失败 error。无法判断时先询问用户，禁止统一填 available/empty。
+
+匹配基线的数据放 comparison.baseline_context，使用 frame_func_info、blocking_threads、io_file 等相同结构；调度汇总在 comparison.baseline_metrics。来源必须是实际匹配基线帧，不复制目标数据或按比例推算。参见 baseline-evidence-contract.md。未匹配按既有 comparison 契约表达。
+
+## 3. 在当前调用链中验收（推荐，不要求额外查询接口）
+
+```python
+from perfsage.live_contract_acceptance import verify_live_payload
+
+# current_contexts 从当前生产 frame_df 的 perfsage_context 列取得；
+# 原为 JSON 字符串时先按现有逻辑解析，不重新生成结论。
+result = verify_live_payload({"contexts": current_contexts})
+```
+
+该函数在内存中检查严格契约、唯一帧键和 PerfSage 实际消费数量，不写文件、不调用模型。失败抛出 LiveAcceptanceError；只记录脱敏错误码，详细问题在内网定位。不要捕获异常后继续报告 PASS。
+
+如果现有自动化必须命令行启动，可在内部提供 `def fetch_frame_contexts() -> dict` 无参桥接函数，正常执行一次真实生产流程，返回 `{"contexts": current_contexts}`。它不是历史查询、不是全局缓存，也不读取样例文件。模块名由内部真实工程路径决定。
+
+```text
+python ../PerfSage/scripts/run_live_contract_gate.py --engineering-root . --module <内部真实桥接模块>
+```
+
+两种方式任选其一，不要求为了验收创建第二套业务接口。正常报告调用继续使用已存在的生产入口；R1 不新增模型调用。
+
+## 4. 本阶段用例和通过条件
+
+| 编号 | 使用的数据/执行方式 | 必须检查 |
+|---|---|---|
+| R1-A | 当前真实生产对比数据 | 契约通过，输入帧数等于消费数，没有重复键 |
+| R1-B | 同次运行的适配前源数据与适配后数据，在内存中对照 | 帧键集合相同；逐帧核对目标/匹配基线帧号、场景、根因ID/类别/来源/证据/归因时长；换算单位逐项核对，不只比较总条数 |
+| R1-C | 实际存在的匹配与未匹配样本 | 基线丢帧、基线未丢帧、未匹配三种情况分别正确，不伪造缺少的分支 |
+| R1-D | 实际提取状态 | 未提取和空结果可追溯到真实调用状态；blocking_threads 唯一，基线事实不复制目标 |
+| R1-E | PerfSage 已提供的自动化异常测试 | 缺字段、重复帧、证据变更等测试通过；它们只验证门禁，不能替代 A–D |
+
+```text
+python -m pytest tests/test_live_contract_acceptance.py tests/test_comparison_facts.py -q
+```
+
+上述 pytest 命令在 PerfSage 目录、已安装项目的环境运行。它使用合成单元数据，不能作为真实适配完成证明。不得修改这些测试来通过。
+
+R1-B 的字段映射对账由内部沿 R0 已确认的实际源字段实现，必须调用真实生产适配代码。不能将适配后的数据复制为 expected 再比较自己。若已有独立转换预期，可在同次内存中调用 verify_live_payload(actual, expected) 逐字段比较；不要求文件保存。
+
+R1-C/D 若本次没有真实样本，记录具体未覆盖分支，状态为“部分通过/待验收”，不能构造生产样本补齐或宣称全部通过。源码和数据来源仍需用户抽查，任何程序 PASS 都不独立证明数据库来源真实。
+
+## 5. 提交结果并停止
+
+只提交脱敏结果：实际接入文件/符号、映射修改项、运行命令或调用位置、退出码、源帧数/传入帧数/消费帧数、覆盖分支、未覆盖项、待确认问题。不得附真实证据正文或全量输入。verify_live_payload 的 PASS 仅表示契约消费通过；其 source_comparison_performed=false 时，必须另行完成 R1-B，不能称已自动核对源数据。
+
+A–E完成并经用户确认后，R1才算验收通过。完成后停止，等待 R2 提示。发生契约表达不了真实业务的情况，报给用户和外部，不修改 PerfSage 或测试来绕过。

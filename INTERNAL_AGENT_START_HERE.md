@@ -1,5 +1,7 @@
 # Codax Engineering 接入 PerfSage：内部Agent唯一执行提示词
 
+> 当前用户已完成 R0：本轮只执行 `docs/internal-r1-adaptation.md`，不要重跑本文件下方旧流程。不要求 analysis_id、快照或历史存储；冲突以该 R1 文档为准。
+
 > 真实接入验收先阅读 `docs/internal-live-adaptation.md`，执行 R0 来源确认。合成测试与旧门禁不得替代真实生产数据验收；新增 R1 可执行门禁只验帧上下文边界，不能代表全功能通过。
 
 > 已完成旧版接入、只需同步 PerfSage 相对 `615dd65` 的新能力时，不要重跑本文件的 I0–I7；改从 `INTERNAL_AGENT_DELTA_START_HERE.md` 开始执行 D0–D8。
