@@ -27,6 +27,7 @@ from .diagnostics import PipelineDiagnostics, model_error_code
 from .expert_playbooks import evaluate_expert_playbook
 from .category_taxonomy import category_lineage
 from .research_radar import select_reviewed_inspirations
+from .optimization_policy import GENERATION_POLICY, POLICY_VERSION, policy_metadata
 
 
 BATCH_SYSTEM_PROMPT = """你是PerfSage，系统性能优化建议专家。输入已经由程序聚合，禁止重新统计或篡改数值。
@@ -68,6 +69,9 @@ BATCH_SYSTEM_PROMPT = """你是PerfSage，系统性能优化建议专家。输�
 32. expert_decision.recommendation_mode=verify时，actions可以输出“需核查：对象、事实、命中后分流改法”；不得输出泛化的“继续检索后再决定”。mode=modify时，actions必须是实际运行时或代码改动。
 33. code_context.source_kind=aosp_upstream_fallback表示没有提供内部源码，当前片段来自Android 16 AOSP参考实现。它默认只用于解释机制；仅当对应根因modification_allowed=true，即Trace中的真实函数或服务符号能证明责任位于Android系统实现时，才输出具体AOSP修改点。provided_internal_source表示实际可检索代码仓，其命中仍需结合Trace锚点判断责任。
 """
+
+
+BATCH_SYSTEM_PROMPT += GENERATION_POLICY
 
 
 class SolutionMiningError(ValueError):
@@ -267,7 +271,8 @@ class SolutionMiningWorkflow:
         cache_key = ""
         if self.cache:
             cache_key = self.cache.fingerprint({
-                "generator": "portfolio-v4-all-eligible-frames", "analysis": analysis.to_dict(include_frames=True),
+                "generator": "portfolio-v4-all-eligible-frames", "optimization_policy": POLICY_VERSION,
+                "analysis": analysis.to_dict(include_frames=True),
                 "refinement_limit": self.max_model_refined_frames,
                 "refinement_enabled": self.settings.enable_model_refinement,
                 "patterns": self.patterns, "code_context": code_context,
@@ -1880,6 +1885,7 @@ def _decorate_solution_contract(
     }.get(ownership["owner"], "Responsibility pending")
     item["target"] = target
     expert_branch_id = str(expert.get("branch_id") or "")
+    item["optimization_policy"] = policy_metadata(expert.get("code_strategy"))
     evidence_identity = _recommendation_evidence_identity(primary)
     # Titles are program-owned root-cause statements. The model may refine
     # implementation prose, but it must not turn an internal taxonomy label
