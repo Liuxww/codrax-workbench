@@ -20,7 +20,7 @@
 
 图内只绘制显式关系：flow 是事件关联（虚线），线程调度状态 的进程上下文唤醒关系是调度唤醒（实线）。依据官方表字段：https://perfetto.dev/docs/analysis/sql-tables 。普通 flow 不等同于同步等待，唤醒也不等同于锁持有者；需要结合已校验的分析结论理解。不自动推断锁归属，也不自动扩展无限唤醒链。传入的线程范围必须包含关系两端，否则不画该线。
 
-Chrome JSON 演示支持配对的 s/f flow 与显式 perfsage.sched_wakeup 瞬时事件（由 OSS/exporter 提供 唤醒线程号、目标线程号、必要时 目标进程号）。这些调度事件不是普通 Chrome Trace 必然具备的字段。原生 Perfetto 使用 flow 与 线程调度状态 表直接提取；关联表不可用时返回 relation_extraction 的 unavailable，前端提示，不用时序重叠补箭头。原生二进制解析仍需内网以真实 Trace 验收；外部已覆盖模拟处理器查询、关系过滤和缺表行为。
+Chrome JSON 演示支持配对的 s/f flow 与显式 perfsage.sched_wakeup 瞬时事件（由Trace导出器提供唤醒线程号、目标线程号，必要时包含目标进程号）。这些调度事件不是普通 Chrome Trace 必然具备的字段。原生 Perfetto 使用 flow 与线程调度状态表直接提取；关联表不可用时返回 relation_extraction 的 unavailable，前端提示，不用时序重叠补箭头。原生二进制解析仍需使用真实 Trace 验收；公开测试已覆盖模拟处理器查询、关系过滤和缺表行为。
 
 验收增加：点击某帧的图能查到同一帧的函数和事件；隐藏一个关系端点或删除关联事件后箭头消失；统计证据不生成关系；目标/基线分别核对；完整文件的链接必须指向实际输入。用例差值表简化为每格一个数字，仍是同 trial 同步骤的目标丢帧数减基线，不改变统计规则。
 
@@ -34,11 +34,11 @@ Engineering 负责原始 Trace 下载、路径解析、目标/基线匹配、时
 
 具体输入结构及调用样例见[适配入口](internal-report-entry-adaptation.md)与[数据契约](data-contract-v2.1.md)，本页只描述能力和算法。
 
-当前入口可选择窗口和版本。也支持业务模板使用 button 的 data-local-trace-key 属性直达对应窗口。没有数据时不创建入口。此版不自动选异常窗口，也不替代 OSS/Codrax 根因分析。
+当前入口可选择窗口和版本。也支持业务模板使用 button 的 data-local-trace-key 属性直达对应窗口。没有数据时不创建入口。此版不自动选异常窗口，也不承担根因识别。
 
 通过组织批准渠道离线安装 Python perfetto 包并配置本地 trace_processor_shell 二进制路径。禁止省略 binary_path 后自动下载。输入微秒，内部 SQL 纳秒，输出相对毫秒。线程实例标识 使用 Perfetto utid 区分线程实例。生产传入原始 tid，必须限制查询窗口防止 tid 复用混淆。
 
-也支持 OSS 原始切片序列经 build_trace_window 转换，行字段为 起始微秒时间戳、持续微秒时长、线程号、线程实例标识、线程名、kind（slice/state）、name、depth；线程状态必须真实提取，不能根据函数耗时推断。Chrome JSON 支持同步 X、B/E；异步、flow、未配对及不合法交叉嵌套事件不恢复为调用关系，记录不支持数量。
+也支持原始切片序列经 build_trace_window 转换，行字段为起始微秒时间戳、持续微秒时长、线程号、线程实例标识、线程名、kind（slice/state）、name、depth；线程状态必须真实提取，不能根据函数耗时推断。Chrome JSON 支持同步 X、B/E；异步、flow、未配对及不合法交叉嵌套事件不恢复为调用关系，记录不支持数量。
 
 ## 分阶段验收
 

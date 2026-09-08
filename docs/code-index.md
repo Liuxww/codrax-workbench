@@ -45,7 +45,7 @@ python run.py analyze-frames input.json `
 
 检索顺序为：
 
-1. 从Codrax证据、主线程阻塞函数、锁函数、CPU竞争线程和IO文件提取锚点。
+1. 从根因证据、主线程阻塞函数、锁函数、CPU竞争线程和IO文件提取锚点。
 2. 索引中优先查找同名类型或函数定义。
 3. 每个根因只读取少量命中点附近源码。
 4. 索引没有命中时回退到有界`rg`检索。
@@ -57,7 +57,7 @@ python run.py analyze-frames input.json `
 
 输出中的`code_ownership.owner`取值为`android_system`、`application_or_product`或`unknown`；`basis`记录确定性归属依据，`aosp_code_change_allowed`是AOSP修改点的唯一门禁。内部适配不得为了提高代码级建议数量而放宽或绕过该门禁。
 
-`code_changes`是供工程师审查和内部Agent继续实现的代码修改蓝图，不是可直接应用的补丁。当前检索片段不足以安全重写完整函数；如果源码未命中，字段为空并降级为机制级建议，同时保留`missing_code_context`。
+`code_changes`是供工程师审查和后续实现的代码修改蓝图，不是可直接应用的补丁。当前检索片段不足以安全重写完整函数；如果源码未命中，字段为空并降级为机制级建议，同时保留`missing_code_context`。
 
 当前默认每个根因最多6个锚点、4段源码，每段为命中行前后12行。SQLite中的绝对根路径不会进入模型输入；模型只看到`code-root-N`、相对路径和命中片段。
 

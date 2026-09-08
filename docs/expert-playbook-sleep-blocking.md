@@ -4,7 +4,7 @@
 
 `sleep_blocking`表示主线程同步等待其他工作结果。它描述的是依赖关系，不等于代码调用`Thread.sleep`：线程处于Sleeping可能是消息队列正常空闲、Future/条件变量等待、同步Binder、锁、IO或更下游事件等待。
 
-PerfSage尊重Codax Engineering给出的最终统一根因类别，不会因为根因文本含“锁”而改成`lock_contention`。规则格式的“xxx函数被阻塞，xxx线程锁阻塞”和“xxx线程被锁阻塞”仍使用`sleep_blocking`。
+PerfSage尊重输入中已经确认的统一根因类别，不会因为根因文本含“锁”而改成`lock_contention`。规则格式的“xxx函数被阻塞，xxx线程锁阻塞”和“xxx线程被锁阻塞”仍使用`sleep_blocking`。
 
 ## 决策顺序
 

@@ -9,6 +9,7 @@
 - [操作规律设计](operation-pattern-mining-v0.1.md)
 - [跨层级洞察设计](cross-scope-system-insight-design-v0.1.md)
 - [知识来源](official-knowledge-sources.md)
+- [按需Trace取证与事实回灌设计](trace-evidence-feedback-design-v0.1.md)（PerfSage侧核心闭环已实现）
 
 这些说明不构成新增接口，不允许适配 Agent 从中文概念另造字段。
 
@@ -17,10 +18,12 @@
 当前唯一执行入口为 [内部 Agent 启动说明](../INTERNAL_AGENT_START_HERE.md)。当前 R0 已完成，R1 未确认完成。
 
 - 当前任务：[R1 真实接入验收](internal-r1-adaptation.md)。
+- R1后半段：[R1-T 按需Trace取证Provider适配](internal-trace-provider-adaptation.md)。
 - 正式报告调用：[从真实数据到 HTML](internal-report-entry-adaptation.md)。
 - 持续有效的契约：[单帧数据](data-contract-v2.1.md)、[基线证据](baseline-evidence-contract.md)、[前端数据](frontend-report-contract.md)。机器契约见仓库 contracts/。
 - 分类适配：[分类路由](category-routing-rules.md)、[类别及上下文约定](recommendation-taxonomy-v1.md)。冲突以当前机器契约及 R1 为准。
 - 模型范围、接口边界、合成回归和真实展示验收已合并进上面的正式报告调用文档，不另设第二份报告接入入口。
+- [Trace取证回灌接入契约](internal-trace-evidence-feedback-contract-draft.md)：说明Provider边界、事实族和状态语义；实际执行步骤以R1-T为准。
 - 其他以 internal- 开头的文档、内部任务目录和专项适配验收文档均属于适配材料，允许保留必要字段；不因文件存在就自动授权执行。
 
 ## 阶段完成后的清理
@@ -38,7 +41,7 @@
 
 | 分组 | 保留文档 | 用途与阅读边界 |
 |---|---|---|
-| 当前接入 | `internal-r1-adaptation.md`、`internal-report-entry-adaptation.md` | 当前数据来源验收与正式服务调用，按启动入口执行 |
+| 当前接入 | `internal-r1-adaptation.md`、`internal-trace-provider-adaptation.md`、`internal-report-entry-adaptation.md` | 当前数据来源验收、按需Trace取证与正式服务调用，按启动入口执行 |
 | 持续契约 | `data-contract-v2.1.md`、`baseline-evidence-contract.md`、`frontend-report-contract.md`、`category-routing-rules.md`、`recommendation-taxonomy-v1.md` | 字段、语义和分类参考；冲突以当前契约及已确认约定为准 |
 | 架构与规划 | `architecture-v0.1.md`、`operation-pattern-mining-v0.1.md`、`cross-scope-system-insight-design-v0.1.md`、`roadmap-todo.md` | 机制、算法和待办方向；设计存在不等于实现或内网验收完成 |
 | 开发与环境 | `claudcode-project-handoff.md`、`linux-environment-setup.md`、`debug-logging.md`、`code-index.md` | 外部开发、环境、日志和代码索引操作，不产生新的内部字段 |

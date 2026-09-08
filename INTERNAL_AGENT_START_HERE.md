@@ -1,13 +1,14 @@
 # 内部 Agent 当前适配入口
 
-当前状态：用户已确认 R0 完成；R1 正在接入，尚未确认真实验收完成。
+当前状态：用户已确认 R0 完成；R1 正在接入，尚未确认真实验收完成。R1基础契约通过后，继续执行独立的R1-T按需Trace取证Provider适配。
 
 ## 本轮只执行
 
 1. 完整阅读 [R1 当前内存数据接入与真实运行验收](docs/internal-r1-adaptation.md)。
 2. 按 [正式报告接入](docs/internal-report-entry-adaptation.md) 理解数据提供方、调用顺序及模板加载。默认调用一次 PerfSage 的 FrameReportService.generate()，不重复调用工作流。
 3. 完成 R1 的真实来源对账和门禁；如本轮接入报告，再完成报告文档中的真实验收清单。
-4. 提交脱敏结果、未覆盖分支和待确认问题，然后停止，等待用户确认下一阶段。
+4. R1基础契约通过后，完整阅读并逐项执行 [R1-T：按需Trace取证Provider适配](docs/internal-trace-provider-adaptation.md)。先报告实际复用的帧定位和Trace提取函数签名；无法确认时停止询问，不得自造接口。
+5. 提交脱敏结果、未覆盖分支和待确认问题，然后停止，等待用户确认下一阶段。
 
 PerfSage 与内部工程平级放置，模板和静态资源留在 PerfSage，不复制第二份。不修改 PerfSage 源码、契约、测试或生成 HTML 来掩盖接入错误。
 

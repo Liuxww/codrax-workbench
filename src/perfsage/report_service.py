@@ -41,7 +41,8 @@ class FrameReportService:
         self.output_path.write_text(html, encoding="utf-8")
         return self.output_path
 
-def build_frame_report_data(analysis: Any, frame_df=None) -> Dict[str, Any]:
+def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=None) -> Dict[str, Any]:
+    trace_fact_overlays = trace_fact_overlays or {}
     raw_rows = frame_df.to_dict(orient="records") if hasattr(frame_df, "to_dict") else (frame_df or [])
     raw_by_key = {}
     for row in raw_rows:
@@ -81,6 +82,20 @@ def build_frame_report_data(analysis: Any, frame_df=None) -> Dict[str, Any]:
                           "rank": c.rank, "evidence": c.evidence} for c in frame.causes]
         comparison_summary = ("目标 %.2f ms，基线 %.2f ms，帧时长差 %.2f ms；%s" % (
             frame.function_cost_ms, frame.matched_function_cost_ms or 0, delta_ms, frame.matched_status))
+        evidence_rows = []
+        for c in frame.causes:
+            overlay_key = frame.frame_key + "||" + c.root_cause_id
+            evidence_context = _report_cause_context(
+                trace_fact_overlays.get(overlay_key) or c.context
+            )
+            evidence_rows.append({
+                "cause": c.name, "root_cause_id": c.root_cause_id,
+                "rank": c.rank, "evidence": c.evidence,
+                "functions": evidence_context.get("frame_func_info") or [],
+                "io_file": evidence_context.get("io_file") or [],
+                "blockers": evidence_context.get("blocking_threads") or [],
+                "trace_query_outcomes": evidence_context.get("trace_query_outcomes") or [],
+            })
         frames.append({
             "frame_key": frame.frame_key, "app_name": frame.app_name,
             "test_scene_name": frame.test_scene_name, "atom_scene_operation": frame.atom_scene_operation,
@@ -91,10 +106,7 @@ def build_frame_report_data(analysis: Any, frame_df=None) -> Dict[str, Any]:
             "baseline": {"function_name": frame.matched_function_name, "frame_duration_ms": frame.matched_function_cost_ms or 0,
                          "frame_status": "jank" if baseline_is_jank else "normal", "match_reason": frame.match_reason, "metrics": baseline_metrics,
                          "trace_url": frame.base_trace_url},
-            "key_evidence": [{"cause": c.name, "root_cause_id": c.root_cause_id, "rank": c.rank, "evidence": c.evidence,
-                              "functions": c.context.get("frame_func_info") or [],
-                              "io_file": c.context.get("io_file") or [],
-                              "blockers": c.context.get("blocking_threads") or []} for c in frame.causes],
+            "key_evidence": evidence_rows,
             "baseline_match": {"matched": frame.matched_status != "未匹配", "reason": frame.match_reason, "score": None},
             "difference_results": cause_results if frame.matched_status != "未匹配" else [],
             "comparison_summary": comparison_summary if frame.matched_status != "未匹配" else "",
@@ -113,7 +125,13 @@ def build_frame_report_data(analysis: Any, frame_df=None) -> Dict[str, Any]:
                 for name in ('帧耗时', 'running', 'runnable', 'sleep', 'd', 'io')]
             baseline_context = (context.get('comparison') or {}).get('baseline_context')
             for fact, cause in zip(frames[-1]['key_evidence'], frame.causes):
-                fact['comparison_tables'] = compare_fact_tables(cause.context, baseline_context)
+                overlay_key = frame.frame_key + "||" + cause.root_cause_id
+                overlay = trace_fact_overlays.get(overlay_key) or {}
+                target_context = _report_cause_context(overlay or cause.context)
+                effective_baseline = _report_cause_context(
+                    overlay.get("comparison_baseline_context") or baseline_context
+                )
+                fact['comparison_tables'] = compare_fact_tables(target_context, effective_baseline)
     root_distribution = [{"root_cause": name, "affected_frames": len(rows), "total_frame_ratio": round(len(rows) / max(1, analysis.frame_count) * 100, 1)} for name, rows in categories.items()]
     core_issues = []
     for name, rows in categories.items():
@@ -164,7 +182,8 @@ def build_report_data(frame_data, *, portfolio, operation_context=None,
                       jank_threshold_ms=16.6667):
     """Build template data without model calls, demo flags, or network access."""
     analysis = FrameDataAdapter(jank_threshold_ms).build(frame_data)
-    report = build_frame_report_data(analysis, frame_data)
+    trace_fact_overlays = (portfolio.get("metadata") or {}).get("trace_fact_overlays") or {}
+    report = build_frame_report_data(analysis, frame_data, trace_fact_overlays)
     for frame in report["frame"]["items"]:
         if frame["frame_key"] in (trace_evidence or {}):
             frame["trace_evidence"] = trace_evidence[frame["frame_key"]]
@@ -232,3 +251,11 @@ def compare_fact_tables(target, baseline):
         if data:
             tables.append({'title': title, 'rows': data})
     return tables
+
+
+def _report_cause_context(context):
+    """Normalize an aggregate feedback context to the report's cause shape."""
+    value = dict(context or {})
+    if "io_file" not in value and value.get("io_files"):
+        value["io_file"] = value["io_files"]
+    return value

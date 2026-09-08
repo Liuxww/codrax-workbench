@@ -1,11 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://perfsage.internal/contracts/trace-query.schema.json",
+  "$id": "https://perfsage.dev/contracts/trace-query.schema.json",
   "title": "PerfSage bounded Trace query/result envelope",
   "type": "object",
-  "required": ["analysis_id", "queries"],
+  "required": ["queries"],
   "properties": {
-    "analysis_id": {"type": "string", "minLength": 1},
     "queries": {
       "type": "array",
       "items": {
@@ -14,7 +13,8 @@
         "properties": {
           "query_id": {"type": "string", "minLength": 1}, "frame_key": {"type": "object"}, "fact_type": {"type": "string", "minLength": 1},
           "operation": {"enum": ["filter", "project", "aggregate", "group_by", "sort", "limit", "traverse", "overlap", "compare"]},
-          "parameters": {"type": "object"}
+          "parameters": {"type": "object"},
+          "side": {"enum": ["target", "baseline"], "default": "target"}
         }, "additionalProperties": false
       }
     },
@@ -25,7 +25,8 @@
         "required": ["query_id", "status", "facts"],
         "properties": {
           "query_id": {"type": "string"}, "status": {"enum": ["available", "empty", "unsupported", "not_extracted", "error"]},
-          "facts": {"type": "array"}, "error_code": {"type": "string"}, "message": {"type": "string"}
+          "facts": {"type": "array"}, "error_code": {"type": "string"}, "message": {"type": "string"},
+          "coverage": {"type": "object"}, "source": {"type": "object"}
         }, "additionalProperties": false
       }
     }

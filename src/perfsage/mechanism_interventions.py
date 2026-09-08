@@ -67,7 +67,7 @@ def resolve_android16_intervention(
         if not matched:
             continue
         evidence_terms = [str(term).lower() for term in raw.get("evidence_any") or []]
-        evidence_hits = [term for term in evidence_terms if term in text]
+        evidence_hits = [term for term in evidence_terms if _evidence_term_matches(term, text)]
         # A card that declares a mechanism-specific evidence discriminator is
         # ineligible until it sees that discriminator.  Its generic inspect
         # sibling remains eligible and makes the uncertainty explicit.
@@ -134,6 +134,14 @@ def _evidence_text(evidence: Sequence[str], context: Mapping[str, Any]) -> str:
         if value:
             parts.append(json.dumps(value, ensure_ascii=False, sort_keys=True))
     return re.sub(r"\s+", " ", " ".join(parts).lower())
+
+
+def _evidence_term_matches(term: str, text: str) -> bool:
+    """Avoid short English terms matching JSON field names (read in thread)."""
+    if re.fullmatch(r"[a-z0-9 _.-]+", term):
+        pattern = r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(term)
+        return re.search(pattern, text) is not None
+    return term in text
 
 
 def _mechanism_evidence(category: str) -> List[Dict[str, Any]]:

@@ -5,6 +5,7 @@ import math
 import hashlib
 import re
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from importlib import resources
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -28,6 +29,9 @@ from .expert_playbooks import evaluate_expert_playbook
 from .category_taxonomy import category_lineage
 from .research_radar import select_reviewed_inspirations
 from .optimization_policy import GENERATION_POLICY, POLICY_VERSION, policy_metadata
+from .trace_context import TraceContextProvider
+from .trace_feedback import enrich_trace_facts
+from .trace_query_planner import TraceQueryPlanner
 
 
 BATCH_SYSTEM_PROMPT = """你是PerfSage，系统性能优化建议专家。输入已经由程序聚合，禁止重新统计或篡改数值。
@@ -50,7 +54,7 @@ BATCH_SYSTEM_PROMPT = """你是PerfSage，系统性能优化建议专家。输�
 13. 每个方案只给一个主建议；读写语义、等待机制或代码责任不确定时，可在conditional_alternatives中给最多两个带前提的备选。
 14. candidate_causes.context_summary是程序从当前帧数据聚合的上下文。Top文件代表出现次数最多，不代表耗时最大；Top阻塞线程按累计阻塞主线程时长选择；CPU竞争线程最多5个。
 15. 默认先从Trace点位和code_context真实源码补齐语义，不要把“继续补充信息”作为主要建议。只有代码不可访问或高风险语义无法确认时才列入missing_code_context。
-16. 当前环境不能操作手机、不能重新访问或抓取Trace。输入是上游已从Trace提取的最终特征；不得把重抓Trace、补采点位、真机A/B或设备实验写成步骤或前置条件。
+16. 模型不能自行操作手机、访问Trace路径或发起补采。程序可能已通过受限Provider回灌Trace事实；只能使用candidate_causes中已提供的回灌结果，不得把重抓Trace、补采点位、真机A/B或设备实验写成步骤或前置条件。
 17. 首版不建设验证或仿真能力，validation必须返回空数组；不得声称真机验证、实测收益或验证通过。
 18. 若现有字段不足以支持唯一改法，应给当前字段支持的主建议和条件式备选，或按策略降级；不得为了显得具体而编造线程数、队列容量、批次、优先级、时间窗口或GPU参数。
 19. blocking_threads是阻塞当前主线程的线程统计集合，可以用于识别阻塞贡献和调度状态；它不包含谁唤醒谁的边，禁止把列表顺序解释为唤醒关系或传播链。
@@ -88,6 +92,10 @@ class SolutionMiningWorkflow:
         max_model_refined_frames: Optional[int] = None,
         case_library: Optional[CaseLibrary] = None,
         knowledge_platform: str = "android16",
+        trace_context_provider: Optional[TraceContextProvider] = None,
+        trace_query_planner: Optional[TraceQueryPlanner] = None,
+        trace_query_timeout_seconds: float = 30.0,
+        trace_query_max_rows: int = 200,
     ):
         self.model = model
         self.settings = settings or Settings.from_env()
@@ -99,6 +107,10 @@ class SolutionMiningWorkflow:
         self.case_library = case_library or CaseLibrary.bundled_public()
         self.file_semantics = FileSemanticCatalog.bundled()
         self.cache = SolutionCache(Path(self.settings.solution_cache_path)) if self.settings.solution_cache_path else None
+        self.trace_context_provider = trace_context_provider
+        self.trace_query_planner = trace_query_planner or TraceQueryPlanner()
+        self.trace_query_timeout_seconds = trace_query_timeout_seconds
+        self.trace_query_max_rows = trace_query_max_rows
 
     def run(
         self, frame_data: Any, *, jank_threshold_ms: float,
@@ -163,6 +175,33 @@ class SolutionMiningWorkflow:
         )
         diagnostics.event("candidate_selection", "started")
         candidate_pool = _primary_candidate_per_frame(analysis.cause_aggregates)
+        baseline_by_frame = _baseline_query_context(frame_data, analysis)
+        diagnostics.event("trace_fact_acquisition", "started")
+        candidate_pool, trace_feedback = enrich_trace_facts(
+            candidate_pool,
+            self.trace_context_provider,
+            planner=self.trace_query_planner,
+            baseline_by_frame=baseline_by_frame,
+            timeout_seconds=self.trace_query_timeout_seconds,
+            max_result_rows=self.trace_query_max_rows,
+        )
+        enriched_by_ref = {
+            (item.frame_key, item.root_cause_id): item for item in candidate_pool
+        }
+        analysis = replace(
+            analysis,
+            cause_aggregates=[
+                enriched_by_ref.get((item.frame_key, item.root_cause_id), item)
+                for item in analysis.cause_aggregates
+            ],
+        )
+        diagnostics.event(
+            "trace_fact_acquisition",
+            "completed",
+            query_count=trace_feedback.get("query_count", 0),
+            status_counts=trace_feedback.get("status_counts", {}),
+            decision_change_count=len(trace_feedback.get("decision_changes", [])),
+        )
         candidate_pool.sort(
             key=lambda item: -(item.total_attributed_ms or 0.0)
         )
@@ -173,6 +212,15 @@ class SolutionMiningWorkflow:
         all_candidates: List[CauseAggregate] = []
         suppressed_candidates: List[Tuple[CauseAggregate, str]] = []
         for item in candidate_pool:
+            if item.context_summary.get("trace_fact_conflict"):
+                suppressed_candidates.append((item, "trace_fact_conflict"))
+                diagnostics.event(
+                    "recommendation_eligibility", "skipped",
+                    reason_code="TRACE_FACT_CONFLICT",
+                    frame_key=item.frame_key, root_cause_id=item.root_cause_id,
+                    category=item.category,
+                )
+                continue
             strategy = str(_expert_decision(item).get("code_strategy") or "")
             if strategy in {
                 "abstain_missing_target_supply",
@@ -220,7 +268,7 @@ class SolutionMiningWorkflow:
                 "deferred_root_causes": [],
             }, analysis)
             diagnostics.event("workflow_complete", "completed", reason_code="NO_FORMAL_CANDIDATE", solution_count=len(result.get("solutions", [])))
-            return diagnostics.attach(result)
+            return diagnostics.attach(_attach_trace_feedback(result, trace_feedback))
 
         code_context: Dict[str, Any] = {}
         user_code_roots = list(code_roots or [])
@@ -285,7 +333,7 @@ class SolutionMiningWorkflow:
                 diagnostics.event("solution_cache", "hit")
                 result = _attach_reference_solutions(cached, analysis)
                 diagnostics.event("workflow_complete", "completed", reason_code="CACHE_HIT", solution_count=len(result.get("solutions", [])))
-                return diagnostics.attach(result)
+                return diagnostics.attach(_attach_trace_feedback(result, trace_feedback))
             diagnostics.event("solution_cache", "miss")
         if not self.settings.enable_model_refinement:
             diagnostics.event("llm_call", "skipped", reason_code="MODEL_REFINEMENT_DISABLED")
@@ -303,7 +351,7 @@ class SolutionMiningWorkflow:
             result = _attach_reference_solutions(portfolio, analysis)
             diagnostics.event("deterministic_fallback", "completed", solution_count=len(result.get("solutions", [])), reason_code="MODEL_REFINEMENT_DISABLED")
             diagnostics.event("workflow_complete", "completed", solution_count=len(result.get("solutions", [])))
-            return diagnostics.attach(result)
+            return diagnostics.attach(_attach_trace_feedback(result, trace_feedback))
 
         # Quality-first: full proposals contain actual changes, risks and
         # source-backed code details.  Small batches prevent a length-truncated
@@ -394,7 +442,7 @@ class SolutionMiningWorkflow:
             result = _attach_reference_solutions(portfolio, analysis)
             diagnostics.event("portfolio_build", "completed", solution_count=len(result.get("solutions", [])), model_solution_count=len(model_refined_candidates), deterministic_solution_count=len(deterministic_candidates))
             diagnostics.event("workflow_complete", "completed", solution_count=len(result.get("solutions", [])))
-            return diagnostics.attach(result)
+            return diagnostics.attach(_attach_trace_feedback(result, trace_feedback))
         final_errors = validation_history[-1] if validation_history else model_errors[-1:]
         failure_detail = "；".join(final_errors[:3])
         if model_errors and not validation_history:
@@ -452,7 +500,7 @@ class SolutionMiningWorkflow:
         result = _attach_reference_solutions(portfolio, analysis)
         diagnostics.event("deterministic_fallback", "completed", solution_count=len(result.get("solutions", [])), reason_code=fallback_reason)
         diagnostics.event("workflow_complete", "completed", solution_count=len(result.get("solutions", [])))
-        return diagnostics.attach(result)
+        return diagnostics.attach(_attach_trace_feedback(result, trace_feedback))
 
     def _requires_external_safety(self) -> bool:
         if isinstance(self.model, MockModelClient):
@@ -465,6 +513,52 @@ class SolutionMiningWorkflow:
 
 def _chunks(values: Sequence[CauseAggregate], size: int) -> List[Sequence[CauseAggregate]]:
     return [values[index : index + size] for index in range(0, len(values), size)]
+
+
+def _baseline_query_context(
+    frame_data: Any, analysis: FrameAnalysisInput
+) -> Dict[str, Dict[str, Any]]:
+    raw_context_by_key: Dict[str, Mapping[str, Any]] = {}
+    for row in _raw_records(frame_data):
+        raw = row.get("perfsage_context") or {}
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except (TypeError, ValueError):
+                raw = {}
+        if not isinstance(raw, Mapping):
+            continue
+        key = raw.get("frame_key") or row
+        frame_key = "%s::%s" % (
+            key.get("trace_path_id", ""), key.get("function_name", "")
+        )
+        raw_context_by_key[frame_key] = raw
+    result: Dict[str, Dict[str, Any]] = {}
+    for frame in analysis.frames:
+        if frame.matched_status == "未匹配":
+            continue
+        if not frame.matched_trace_path_id or not frame.matched_function_name:
+            continue
+        raw = raw_context_by_key.get(frame.frame_key) or {}
+        comparison = raw.get("comparison") or {}
+        result[frame.frame_key] = {
+            "frame_key": {
+                "trace_path_id": frame.matched_trace_path_id,
+                "function_name": frame.matched_function_name,
+            },
+            "context": comparison.get("baseline_context") or {},
+        }
+    return result
+
+
+def _attach_trace_feedback(result: Dict[str, Any], feedback: Mapping[str, Any]) -> Dict[str, Any]:
+    """Keep query audit and the report-facing fact overlay in one result object."""
+    metadata = result.setdefault("metadata", {})
+    metadata["trace_fact_feedback"] = {
+        key: deepcopy(value) for key, value in feedback.items() if key != "overlays"
+    }
+    metadata["trace_fact_overlays"] = deepcopy(feedback.get("overlays", {}))
+    return result
 
 
 def _code_context_for_candidates(
