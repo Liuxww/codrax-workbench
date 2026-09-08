@@ -78,6 +78,15 @@ class SolutionMiningTest(unittest.TestCase):
         self.assertIn("model_stage_summary", result["metadata"])
         self.assertGreater(result["solutions"][0]["evidence_match"]["score"], 0)
         self.assertTrue(result["solutions"][0]["evidence_match"]["factors"])
+        # The selected Android mechanism card must survive the complete
+        # candidate -> model -> output decoration path.  The input only proves
+        # that files exist, not whether it is a read or write, so it must stay
+        # an explicit inspection card instead of inventing a cache change.
+        self.assertEqual(
+            "io-read-write-semantics-unknown",
+            result["solutions"][0]["mechanism_basis"]["intervention_id"],
+        )
+        self.assertEqual("inspect", result["solutions"][0]["mechanism_basis"]["mode"])
         # A routine application IO fix should prefer its actionable engineering
         # recommendation instead of decorating it with a broad research paper.
         self.assertEqual([], result["solutions"][0]["research_inspirations"])

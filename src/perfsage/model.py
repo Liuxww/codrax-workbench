@@ -165,7 +165,15 @@ class MockModelClient(ModelClient):
                 "recovery_ratio": {"low": 0.1, "high": 0.3},
             }
             expert = candidate.get("expert_decision") or {}
-            candidate_actions = expert.get("actions") or pattern["candidate_actions"]
+            intervention = expert.get("mechanism_intervention") or {}
+            # The offline client deliberately follows the same deterministic
+            # selector as the production prompt.  It is a pipeline smoke test,
+            # not a substitute for judging a real model's engineering quality.
+            candidate_actions = (
+                intervention.get("actions")
+                if intervention.get("mode") == "modify" and intervention.get("actions")
+                else expert.get("actions") or pattern["candidate_actions"]
+            )
             required_checks = expert.get("risks") or pattern["required_checks"]
             code_entry = next(
                 (

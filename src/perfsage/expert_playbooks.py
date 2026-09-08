@@ -12,6 +12,7 @@ from .category_taxonomy import category_lineage, relation_for
 from .file_semantics import FileSemanticCatalog
 from .kernel_caller_semantics import resolve_kernel_caller
 from .aosp_source_map import aosp_evidence_for_branch, source_evidence_for_category
+from .mechanism_interventions import resolve_android16_intervention
 from .optimization_policy import strategy_preference
 
 
@@ -92,6 +93,9 @@ def evaluate_expert_playbook(
     # remains available to audit why another action was not selected.
     branch, match_score, score_breakdown = scored_branches[0]
     actions, branch_guardrails = _split_actions_and_guardrails(branch["actions"])
+    intervention = resolve_android16_intervention(
+        category, facts, evidence=evidence, context=context
+    )
     caller_resolution = facts.get("kernel_caller_resolution") or {}
     tendencies = caller_resolution.get("recommendation_tendency") or []
     if facts.get("d_is_dominant") and tendencies:
@@ -136,6 +140,7 @@ def evaluate_expert_playbook(
         "aosp_source_evidence": branch_aosp_evidence,
         "category_lineage": category_lineage(category),
         "category_relation": relation_for(category),
+        "mechanism_intervention": intervention,
     }
 
 

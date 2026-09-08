@@ -182,6 +182,7 @@ PerfSage 内置了 17 条来自 Android Developers、AOSP、Perfetto与Chromium�
 
 统一统一根因类别的12类全集、线程/文件/阶段上下文和已确认的建议倾向见`docs/recommendation-taxonomy-v1.md`。
 Android 16与HarmonyOS公开机制知识的范围、来源和代码建议边界见[official-knowledge-sources.md](docs/official-knowledge-sources.md)。
+机制知识如何从已确认事实选择具体改法、何时降为核查或排除，见[Android机制与干预知识包](docs/android-mechanism-intervention-knowledge.md)。
 20例外部公开评测集及Sleep/Shader重点用例运行方式见[external-evaluation.md](docs/external-evaluation.md)。
 需要内部Agent接入根因标识、统一类别和上下文字段时，直接使用`docs/internal-agent-recommendation-taxonomy-prompt.md`。
 

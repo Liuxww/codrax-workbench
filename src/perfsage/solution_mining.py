@@ -68,6 +68,7 @@ BATCH_SYSTEM_PROMPT = """你是PerfSage，系统性能优化建议专家。输�
 31. candidate_causes.expert_decision中的generation_guardrails与global_prohibitions仅用于约束生成和校验，绝不能复制到actions、conditional_alternatives或code_changes。actions只能描述工程师实际执行的正向改动；前置条件写入code_changes.preconditions，风险写入risks。
 32. expert_decision.recommendation_mode=verify时，actions可以输出“需核查：对象、事实、命中后分流改法”；不得输出泛化的“继续检索后再决定”。mode=modify时，actions必须是实际运行时或代码改动。
 33. code_context.source_kind=aosp_upstream_fallback表示没有提供内部源码，当前片段来自Android 16 AOSP参考实现。它默认只用于解释机制；仅当对应根因modification_allowed=true，即Trace中的真实函数或服务符号能证明责任位于Android系统实现时，才输出具体AOSP修改点。provided_internal_source表示实际可检索代码仓，其命中仍需结合Trace锚点判断责任。
+34. candidate_causes.expert_decision.mechanism_intervention是已发布Android机制知识卡的确定性选择结果。其mode=modify时，优先按actions实施；mode=inspect时，只能围绕该卡明确的对象和命中后分流改法提出核查；mode=abstain时不得把正常机制包装成优化点。不得把机制来源或evidence_boundary原样输出为建议。
 """
 
 
@@ -694,7 +695,7 @@ def validate_solution_selection(
                 )
             verification_allowed = bool(
                 ref_keys and ref_keys[0] in allowed
-                and _expert_decision(allowed[ref_keys[0]]).get("recommendation_mode") == "verify"
+                and _effective_recommendation_mode(_expert_decision(allowed[ref_keys[0]])) == "verify"
             )
             if _is_investigation_only_action(action_text) and not verification_allowed:
                 errors.append(
@@ -1177,7 +1178,9 @@ def _fallback_solution(
                     "implementation_hint": "结合当前帧证据和可访问源码进一步细化",
                 }
                 for step, action in enumerate(
-                    expert.get("actions") or _deterministic_actions(candidate, pattern), start=1
+                    _selected_intervention_actions(candidate, expert)
+                    or expert.get("actions")
+                    or _deterministic_actions(candidate, pattern), start=1
                 )
             ]
         ),
@@ -1247,6 +1250,39 @@ def _deterministic_actions(candidate: CauseAggregate, pattern: Mapping[str, Any]
     if candidate.category != "priority_inversion":
         return actions
     return _expert_decision(candidate).get("actions") or actions
+
+
+def _selected_intervention_actions(
+    candidate: CauseAggregate, expert: Mapping[str, Any]
+) -> List[str]:
+    """Use a mechanism card only when it actually selected a safe action.
+
+    Generic category branches remain the fallback for unknown semantics.  An
+    abstaining card deliberately contributes no action: it prevents a normal
+    idle mechanism from being turned into a fake optimization opportunity.
+    """
+    selected = expert.get("mechanism_intervention") or {}
+    if selected.get("status") != "selected":
+        return []
+    if selected.get("mode") == "abstain":
+        return []
+    actions = selected.get("actions") or []
+    return [str(item) for item in actions if str(item).strip()]
+
+
+def _effective_recommendation_mode(expert: Mapping[str, Any]) -> str:
+    """Resolve output mode from the selected mechanism card before legacy branch defaults.
+
+    A legacy playbook branch is still useful for risks and ownership.  It must
+    not, however, turn an evidence-limited mechanism card into a pretend code
+    modification.  ``inspect`` is therefore a first-class verification output.
+    """
+    selected = expert.get("mechanism_intervention") or {}
+    if selected.get("status") == "selected" and selected.get("mode") == "inspect":
+        return "verify"
+    if selected.get("status") == "selected" and selected.get("mode") == "abstain":
+        return "verify"
+    return str(expert.get("recommendation_mode") or "modify")
 
 
 def _deterministic_mechanism(candidate: CauseAggregate, pattern: Mapping[str, Any]) -> str:
@@ -1409,9 +1445,19 @@ def _expert_decision_error(
         "mean_supply" in text.lower() or "供给不足" in text
     ):
         return "cpu_scheduling_delay的Runnable建议错误使用了仅属于Running的供给事实"
-    terms = decision.get("required_action_terms") or []
-    if terms and not any(str(term).lower() in text.lower() for term in terms):
-        return "未遵守专家分支%s，缺少对应的实际干预机制" % decision["branch_id"]
+    intervention = decision.get("mechanism_intervention") or {}
+    if intervention.get("status") == "selected" and intervention.get("mode") == "modify":
+        intervention_terms = intervention.get("required_action_terms") or []
+        if intervention_terms and not any(
+            str(term).lower() in text.lower() for term in intervention_terms
+        ):
+            return "未遵守已命中的Android机制干预%s，缺少对应的具体改动" % (
+                intervention.get("intervention_id") or "unknown"
+            )
+    elif intervention.get("status") != "selected":
+        terms = decision.get("required_action_terms") or []
+        if terms and not any(str(term).lower() in text.lower() for term in terms):
+            return "未遵守专家分支%s，缺少对应的实际干预机制" % decision["branch_id"]
     if re.search(r"(?:priority|优先级|uclamp)(?:\s|[=:：])*-?\d+", text, re.IGNORECASE):
         return "在没有产品实验依据时给出了唯一调度数值"
     return ""
@@ -1930,6 +1976,19 @@ def _decorate_solution_contract(
     item["knowledge_refs"] = [pattern_id]
     if expert_branch_id:
         item["knowledge_refs"].append(expert_branch_id)
+    selected_intervention = expert.get("mechanism_intervention") or {}
+    if selected_intervention.get("status") == "selected":
+        # This is output data, not hidden prompt reasoning.  It tells a
+        # reviewer which published mechanism card selected the action and
+        # keeps the evidence boundary visible to downstream report renderers.
+        item["mechanism_basis"] = {
+            "intervention_id": selected_intervention.get("intervention_id"),
+            "mode": selected_intervention.get("mode"),
+            "match_score": selected_intervention.get("match_score"),
+            "match_factors": list(selected_intervention.get("match_breakdown") or []),
+            "mechanism": selected_intervention.get("mechanism") or {},
+        }
+        item["knowledge_refs"].append(str(selected_intervention.get("intervention_id")))
     item["official_knowledge_sources"] = list((pattern or {}).get("official_sources") or [])
     expert_docs = list(expert.get("official_sources") or [])
     known_urls = {source.get("url") for source in item["official_knowledge_sources"]}
@@ -1948,7 +2007,7 @@ def _decorate_solution_contract(
         "score": int(expert.get("recommendation_match_score") or 0),
         "factors": list(expert.get("recommendation_match_breakdown") or []),
     }
-    item["recommendation_mode"] = expert.get("recommendation_mode") or "modify"
+    item["recommendation_mode"] = _effective_recommendation_mode(expert)
     item["category_lineage"] = expert.get("category_lineage") or [primary.category]
     item["accounting_category"] = primary.category
     item["supporting_root_cause_ids"] = supporting
