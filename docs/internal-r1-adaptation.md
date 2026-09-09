@@ -16,6 +16,8 @@
 
 blocking_threads 是所有已识别出的直接/间接阻塞主线程的线程统计对象列表。thread_name、cost 必需；cost 为累计阻塞主线程时长（ms）。其余实际能提供的状态时长、priority、mean_supply、io_file、caller、waiting_lock 一并传，不能只传线程名。顺序不是唤醒关系；缺失不填0。
 
+high_load_threads 每项只传 thread_name 和 cpu_load；cpu_load 是当前帧区间内按算力折算的等效大核运行时长，内部原始 us 必须在适配边界转换为 ms。不传 running_time，不把 cpu_load 当作0至1比例。io_file 每项只传 path 和 count，不传单个文件的 extensions。多余字段会被2.1契约拒绝，不得捕获后删除字段冒充通过。
+
 availability 按真实执行状态填写：成功有记录 available；成功确认无记录 empty；未执行 not_extracted；不支持 unsupported；执行失败 error。无法判断时先询问用户，禁止统一填 available/empty。
 
 匹配基线的数据放 comparison.baseline_context，使用 frame_func_info、blocking_threads、io_file 等相同结构；调度汇总在 comparison.baseline_metrics。来源必须是实际匹配基线帧，不复制目标数据或按比例推算。参见 baseline-evidence-contract.md。未匹配按既有 comparison 契约表达。
@@ -30,7 +32,7 @@ from perfsage.live_contract_acceptance import verify_live_payload
 result = verify_live_payload({"contexts": current_contexts})
 ```
 
-该函数在内存中检查严格契约、唯一帧键和 PerfSage 实际消费数量，不写文件、不调用模型。失败抛出 LiveAcceptanceError；只记录脱敏错误码，详细问题在内网定位。不要捕获异常后继续报告 PASS。
+该函数在内存中检查严格契约、唯一帧键和 PerfSage 实际消费数量，不写文件、不调用模型。失败抛出 LiveAcceptanceError；本机结构化日志会逐条记录 context_index（从0开始）、context_number（从1开始）、json_path、rule_code 和 rule，但不会记录真实字段值。对外异常仍使用脱敏错误码。不得只上报 CONTEXT_INVALID，也不要捕获异常后继续报告 PASS。
 
 如果现有自动化必须命令行启动，可在内部提供 `def fetch_frame_contexts() -> dict` 无参桥接函数，正常执行一次真实生产流程，返回 `{"contexts": current_contexts}`。它不是历史查询、不是全局缓存，也不读取样例文件。模块名由内部真实工程路径决定。
 
