@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import time
+import threading
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
@@ -27,7 +28,15 @@ class OpenAICompatibleClient(ModelClient):
             raise ValueError("PERFSAGE_MODEL_ENDPOINT is required")
         validate_runtime_settings(settings)
         self.settings = settings
-        self.last_response_metadata: Dict[str, Any] = {}
+        self._response_state = threading.local()
+
+    @property
+    def last_response_metadata(self) -> Dict[str, Any]:
+        return dict(getattr(self._response_state, "metadata", {}) or {})
+
+    @last_response_metadata.setter
+    def last_response_metadata(self, value: Dict[str, Any]) -> None:
+        self._response_state.metadata = dict(value or {})
 
     def generate_json(self, messages: List[Dict[str, str]]) -> Dict[str, Any]:
         started = time.perf_counter()

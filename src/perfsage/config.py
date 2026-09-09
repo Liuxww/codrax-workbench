@@ -34,6 +34,8 @@ class Settings:
     # Quality-first default: two frame/cause proposals leave enough response
     # budget for concrete actions, risks and source-backed code changes.
     model_batch_size: int = 2
+    model_concurrency: int = 8
+    cpu_concurrency: int = 8
     enable_model_refinement: bool = True
 
     @classmethod
@@ -53,6 +55,8 @@ class Settings:
             code_index_path=os.getenv("PERFSAGE_CODE_INDEX", "").strip(),
             solution_cache_path=os.getenv("PERFSAGE_SOLUTION_CACHE", "").strip(),
             model_batch_size=max(1, int(os.getenv("PERFSAGE_MODEL_BATCH_SIZE", "2"))),
+            model_concurrency=8,
+            cpu_concurrency=8,
             enable_model_refinement=os.getenv("PERFSAGE_ENABLE_MODEL_REFINEMENT", "true").strip().lower() not in {"0", "false", "no", "off"},
         )
 
@@ -89,6 +93,8 @@ class Settings:
             solution_cache_path=str(workflow.get("solution_cache_path") or "").strip(),
             max_model_retries=int(workflow.get("max_model_retries", 1)),
             model_batch_size=max(1, int(workflow.get("model_batch_size", 2))),
+            model_concurrency=max(1, int(workflow.get("model_concurrency", 8))),
+            cpu_concurrency=max(1, int(workflow.get("cpu_concurrency", 8))),
             enable_model_refinement=bool(workflow.get("enable_model_refinement", True)),
         )
         validate_runtime_settings(settings)

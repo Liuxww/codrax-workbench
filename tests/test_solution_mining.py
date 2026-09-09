@@ -1,16 +1,24 @@
 import json
 import unittest
-import shutil
 import tempfile
+import threading
+import time
 from pathlib import Path
+from unittest.mock import patch
 
 from perfsage.config import Settings
+from perfsage.code_index import IndexBuildStats, usable_ripgrep
+from perfsage.diagnostics import PipelineDiagnostics
 from perfsage.model import MockModelClient, ModelError
 from perfsage.model import ModelClient
 from perfsage.report_integration import attach_solution_portfolio
 from perfsage.solution_mining import SolutionMiningWorkflow
 from perfsage.solution_mining import SolutionMiningError
-from perfsage.solution_mining import _is_research_inspiration_problem, _limit_research_repetition
+from perfsage.solution_mining import (
+    _is_research_inspiration_problem,
+    _limit_research_repetition,
+    _prepare_code_index,
+)
 
 
 def frame(function_name, app, impact=10.0, source="codrax_validated"):
@@ -35,6 +43,99 @@ def frame(function_name, app, impact=10.0, source="codrax_validated"):
 
 
 class SolutionMiningTest(unittest.TestCase):
+    def test_model_batches_run_concurrently_and_merge_in_input_order(self):
+        class ConcurrentMock(MockModelClient):
+            def __init__(self):
+                self.active = 0
+                self.max_active = 0
+                self.lock = threading.Lock()
+
+            def generate_json(self, messages):
+                with self.lock:
+                    self.active += 1
+                    self.max_active = max(self.max_active, self.active)
+                try:
+                    time.sleep(0.05)
+                    return super().generate_json(messages)
+                finally:
+                    with self.lock:
+                        self.active -= 1
+
+        values = [frame(str(index), "app-%d" % index) for index in range(4)]
+        model = ConcurrentMock()
+        with patch("perfsage.solution_mining._bundled_aosp_source_root", return_value=None):
+            result = SolutionMiningWorkflow(
+                model,
+                Settings(model_batch_size=1, model_concurrency=8, max_model_retries=0),
+            ).run(values, jank_threshold_ms=16.67)
+
+        self.assertGreaterEqual(model.max_active, 2)
+        self.assertEqual(4, result["metadata"]["model_refined_frame_count"])
+        self.assertEqual(4, result["metadata"]["model_concurrency"])
+        self.assertEqual(4, result["metadata"]["model_attempts"])
+
+    def test_configured_code_index_is_built_once_with_visible_progress(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "source"
+            root.mkdir()
+            index_path = Path(temp_dir) / "cache" / "code.sqlite"
+
+            class FakeIndex:
+                exists = False
+                path = index_path
+
+                def __init__(self, path):
+                    self.path = Path(path)
+
+                def build(self, roots, progress, max_workers=8):
+                    progress("rg check passed: ripgrep test")
+                    progress("processed 1000/2000 files for root 1/1; changed=1000 unchanged=0")
+                    return IndexBuildStats(1, 2000, 2000, 0, 0, 80, 1.25)
+
+            diagnostics = PipelineDiagnostics()
+            with patch("perfsage.solution_mining.CodeIndex", FakeIndex):
+                result = _prepare_code_index(index_path, [root], diagnostics)
+
+            self.assertEqual(index_path, result)
+            self.assertTrue(any(
+                event["stage"] == "code_index_build"
+                and event["status"] == "running"
+                and event.get("progress", "").startswith("rg check passed")
+                for event in diagnostics.events
+            ))
+            self.assertEqual("completed", diagnostics.events[-1]["status"])
+            self.assertEqual(2000, diagnostics.events[-1]["indexed_files"])
+
+    def test_matching_persistent_code_index_is_reused_without_build(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = (Path(temp_dir) / "source").resolve()
+            root.mkdir()
+            index_path = Path(temp_dir) / "cache" / "code.sqlite"
+
+            class FakeIndex:
+                exists = True
+
+                def __init__(self, path):
+                    self.path = Path(path)
+
+                def indexed_roots(self):
+                    return (root,)
+
+                def describe(self):
+                    return {"root_count": 1, "file_count": 2000, "symbol_count": 80}
+
+                def build(self, roots, progress):
+                    raise AssertionError("cache hit must not rebuild the index")
+
+            diagnostics = PipelineDiagnostics()
+            with patch("perfsage.solution_mining.CodeIndex", FakeIndex):
+                result = _prepare_code_index(index_path, [root], diagnostics)
+
+            self.assertEqual(index_path, result)
+            self.assertEqual("code_index_cache", diagnostics.events[-1]["stage"])
+            self.assertEqual("hit", diagnostics.events[-1]["status"])
+            self.assertEqual(2000, diagnostics.events[-1]["file_count"])
+
     def test_research_is_reserved_for_system_problem_without_code_fix(self):
         expert = {"aosp_source_evidence": [{"id": "scheduler"}], "recommendation_match_score": 80}
         system = {"owner": "android_system"}
@@ -464,7 +565,7 @@ class SolutionMiningTest(unittest.TestCase):
         self.assertEqual(0, result["metadata"]["validation_rejections"])
         self.assertEqual("verify", result["solutions"][0]["recommendation_mode"])
 
-    @unittest.skipUnless(shutil.which("rg"), "ripgrep is required")
+    @unittest.skipUnless(usable_ripgrep()[0], "a working ripgrep is required")
     def test_code_root_is_searched_and_model_cites_source(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             source = Path(temp_dir) / "frameworks" / "base" / "RenderNode.java"
@@ -492,7 +593,7 @@ class SolutionMiningTest(unittest.TestCase):
             )
             self.assertEqual(1, code_change["location"]["line"])
 
-    @unittest.skipUnless(shutil.which("rg"), "ripgrep is required")
+    @unittest.skipUnless(usable_ripgrep()[0], "a working ripgrep is required")
     def test_rejects_code_change_that_invents_a_symbol(self):
         class InventedSymbolModel(MockModelClient):
             def generate_json(self, messages):
@@ -522,7 +623,7 @@ class SolutionMiningTest(unittest.TestCase):
                 )
             )
 
-    @unittest.skipUnless(shutil.which("rg"), "ripgrep is required")
+    @unittest.skipUnless(usable_ripgrep()[0], "a working ripgrep is required")
     def test_trace_point_to_one_hop_code_level_recommendation(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

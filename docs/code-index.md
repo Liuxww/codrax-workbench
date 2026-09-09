@@ -2,16 +2,37 @@
 
 PerfSage使用本地SQLite符号索引缩小源码检索范围。索引只保存源码根路径、相对路径、文件大小、修改时间、符号名、符号类型和定义行，不保存源码正文，也不会把整个代码仓发送给模型。
 
+## 检查 ripgrep
+
+Windows PowerShell：
+
+```powershell
+Get-Command rg
+rg --version
+```
+
+Linux：
+
+```bash
+command -v rg
+rg --version
+```
+
+两条检查必须都成功。只找到命令路径不代表可用，例如失效的WinGet链接可能被`Get-Command`找到但无法启动。PerfSage在建索引前也会真实执行`rg --version`；通过时打印`rg check passed`，无法启动或返回非零退出码时以`RG_NOT_AVAILABLE`停止，不会假装索引成功。
+
 ## 首次构建
 
 ```powershell
 python run.py index-code `
   --code-root F:\android\frameworks_base `
   --code-root F:\android\system_core `
-  --index F:\perfsage-cache\android-w.sqlite
+  --index F:\perfsage-cache\android-w.sqlite `
+  --workers 8
 ```
 
 同一个命令可以重复执行。未变化文件按`size + mtime_ns`跳过，只重新解析新增、修改和删除的文件。
+
+控制台会依次打印`rg`检查结果、开始枚举文件、发现的文件总数、每检查1000个文件和每索引1000个变更文件的进度，以及各源码根完成统计。文件符号解析默认使用8个工作线程；可用`--workers`调整，但SQLite写入仍由主线程串行完成，避免数据库竞争。
 
 建议第一阶段只纳入能够修改、并且与性能问题相关的系统组件，不要直接索引整个Android工作区。可优先纳入：
 
@@ -43,6 +64,23 @@ python run.py analyze-frames input.json `
 
 也可以在内部配置的`workflow.code_index_path`中固定索引路径。内部直接调用`SolutionMiningWorkflow.run`时，可传入`code_roots`和`code_index_path`。
 
+```json
+{
+  "workflow": {
+    "code_index_path": "/var/lib/perfsage/code-index.sqlite",
+    "cpu_concurrency": 8
+  }
+}
+```
+
+索引文件必须放在跨进程保留的受保护目录，不要放在每次任务会清理的临时目录。运行行为为：
+
+1. 配置了索引路径但文件不存在：报告流程自动首次构建，日志阶段为`code_index_build`，并持续输出上述进度。
+2. 索引已存在且覆盖当前全部源码根：直接打印`code_index_cache status=hit`及文件/符号数量，不扫描源码、不重复构建。
+3. 新增源码根：自动执行一次增量构建。
+4. 已有源码内容发生变化：为了避免每份报告都扫描百万行代码，不自动探测；在代码版本更新后显式重跑`index-code`增量刷新。
+5. 未配置索引路径：打印`INDEX_PATH_NOT_CONFIGURED`并使用有界实时检索；大代码仓不应采用此模式。
+
 检索顺序为：
 
 1. 从根因证据、主线程阻塞函数、锁函数、CPU竞争线程和IO文件提取锚点。
@@ -66,4 +104,4 @@ python run.py analyze-frames input.json `
 - 索引文件本身包含内部源码的绝对路径，应按涉密构建产物管理，不得外发。
 - 外部模型模式默认禁止传入`code_roots`。只有数据同时标记`external_validation=true`、`synthetic_public_evaluation=true`和`public_code_evaluation=true`时才允许公开/合成代码评测；任何内部源码均不得使用这些标记绕过隔离。
 - 无权限源码不会被索引。检索不到时保留`missing_code_context`，不得伪造代码位置。
-- 大仓首次建索引应作为独立准备任务运行，不要阻塞报告生成；之后按代码版本或每日增量刷新。
+- 生产环境仍建议把首次建索引作为部署准备任务运行，避免首份报告等待；忘记预建时报告流程会自动构建且打印进度。之后按代码版本或每日增量刷新。

@@ -44,6 +44,7 @@ class PipelineDiagnostics:
     def __init__(self) -> None:
         self.started = time.perf_counter()
         self.events: List[Dict[str, Any]] = []
+        self._lock = threading.RLock()
         self._logger = logging.getLogger(LOGGER_NAME)
         self.run_id = uuid.uuid4().hex[:12]
         self._stage = "workflow_start"
@@ -59,11 +60,16 @@ class PipelineDiagnostics:
 
         def heartbeat():
             while not stop.wait(interval_seconds):
+                with self._lock:
+                    stage = self._stage
+                    stage_elapsed_ms = round(
+                        (time.perf_counter() - self._stage_started) * 1000, 1
+                    )
                 self._logger.info(json.dumps({
-                    "run_id": self.run_id, "stage": self._stage,
+                    "run_id": self.run_id, "stage": stage,
                     "status": "running", "event": "heartbeat",
                     "elapsed_ms": round((time.perf_counter() - self.started) * 1000, 1),
-                    "stage_elapsed_ms": round((time.perf_counter() - self._stage_started) * 1000, 1),
+                    "stage_elapsed_ms": stage_elapsed_ms,
                 }, sort_keys=True))
 
         worker = threading.Thread(target=heartbeat, daemon=True, name="perfsage-progress")
@@ -78,19 +84,20 @@ class PipelineDiagnostics:
             worker.join()
 
     def event(self, stage: str, status: str, **metrics: Any) -> None:
-        if stage != self._stage or status == "started":
-            self._stage = stage
-            self._stage_started = time.perf_counter()
-        event: Dict[str, Any] = {
-            "run_id": self.run_id,
-            "stage": stage,
-            "status": status,
-            "elapsed_ms": round((time.perf_counter() - self.started) * 1000, 1),
-        }
-        for key, value in metrics.items():
-            if value is not None:
-                event[key] = value
-        self.events.append(event)
+        with self._lock:
+            if stage != self._stage or status == "started":
+                self._stage = stage
+                self._stage_started = time.perf_counter()
+            event: Dict[str, Any] = {
+                "run_id": self.run_id,
+                "stage": stage,
+                "status": status,
+                "elapsed_ms": round((time.perf_counter() - self.started) * 1000, 1),
+            }
+            for key, value in metrics.items():
+                if value is not None:
+                    event[key] = value
+            self.events.append(event)
         level = logging.ERROR if status == "failed" else logging.INFO
         # Identifiers and evidence may be retained in local diagnostics but
         # must not leak into shared service logs.
@@ -100,8 +107,9 @@ class PipelineDiagnostics:
 
     def attach(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         metadata = payload.setdefault("metadata", {})
-        metadata["pipeline_diagnostics"] = list(self.events)
-        metadata["pipeline_status"] = self.events[-1]["status"] if self.events else "unknown"
+        with self._lock:
+            metadata["pipeline_diagnostics"] = list(self.events)
+            metadata["pipeline_status"] = self.events[-1]["status"] if self.events else "unknown"
         return payload
 
 

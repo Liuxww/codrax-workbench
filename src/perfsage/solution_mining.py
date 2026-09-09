@@ -4,6 +4,7 @@ import json
 import math
 import hashlib
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -19,6 +20,7 @@ from .external_validation import (
     assert_public_synthetic_frame_is_safe,
 )
 from .code_workspace import LocalCodeWorkspace
+from .code_index import CodeIndex
 from .case_library import CaseLibrary
 from .file_semantics import FileSemanticCatalog
 from .knowledge_registry import KnowledgeRegistry
@@ -81,6 +83,74 @@ BATCH_SYSTEM_PROMPT += GENERATION_POLICY
 
 class SolutionMiningError(ValueError):
     pass
+
+
+def _prepare_code_index(
+    configured_path: Optional[Any],
+    roots: Sequence[Any],
+    diagnostics: PipelineDiagnostics,
+    max_workers: int = 8,
+) -> Optional[Path]:
+    """Build a configured index once, then reuse it without rescanning sources."""
+    if not configured_path:
+        diagnostics.event(
+            "code_index_cache", "skipped", reason_code="INDEX_PATH_NOT_CONFIGURED"
+        )
+        return None
+    index = CodeIndex(Path(configured_path))
+    resolved_roots = {Path(root).resolve() for root in roots}
+    if index.exists:
+        try:
+            cached_roots = set(index.indexed_roots())
+            description = index.describe()
+        except Exception:
+            diagnostics.event(
+                "code_index_cache", "failed", reason_code="INDEX_INVALID"
+            )
+            raise
+        if resolved_roots.issubset(cached_roots):
+            diagnostics.event(
+                "code_index_cache", "hit",
+                root_count=description["root_count"],
+                file_count=description["file_count"],
+                symbol_count=description["symbol_count"],
+            )
+            return index.path
+        build_reason = "NEW_CODE_ROOT"
+    else:
+        build_reason = "INDEX_NOT_FOUND"
+    diagnostics.event(
+        "code_index_build", "started", reason_code=build_reason,
+        root_count=len(resolved_roots),
+    )
+    try:
+        stats = index.build(
+            sorted(resolved_roots, key=str),
+            max_workers=max_workers,
+            progress=lambda message: diagnostics.event(
+                "code_index_build", "running", progress=message
+            ),
+        )
+    except Exception as exc:
+        diagnostics.event(
+            "code_index_build", "failed",
+            reason_code=(
+                "RG_NOT_AVAILABLE" if "ripgrep" in str(exc).lower()
+                else "INDEX_BUILD_FAILED"
+            ),
+            exception_type=type(exc).__name__,
+        )
+        raise
+    diagnostics.event(
+        "code_index_build", "completed",
+        discovered_files=stats.discovered_files,
+        indexed_files=stats.indexed_files,
+        unchanged_files=stats.unchanged_files,
+        removed_files=stats.removed_files,
+        symbol_count=stats.symbol_count,
+        index_elapsed_seconds=stats.elapsed_seconds,
+    )
+    return index.path
 
 
 class SolutionMiningWorkflow:
@@ -284,8 +354,12 @@ class SolutionMiningWorkflow:
             else [bundled_aosp_root] if use_bundled_aosp else []
         )
         if effective_code_roots:
-            diagnostics.event("code_retrieval", "started")
             selected_index = code_index_path or self.settings.code_index_path or None
+            selected_index = _prepare_code_index(
+                selected_index, effective_code_roots, diagnostics,
+                max_workers=self.settings.cpu_concurrency,
+            )
+            diagnostics.event("code_retrieval", "started")
             retrieval_candidates = all_candidates if use_bundled_aosp else candidates
             code_context = LocalCodeWorkspace(
                 effective_code_roots,
@@ -366,44 +440,148 @@ class SolutionMiningWorkflow:
         model_refined_candidates: List[CauseAggregate] = []
         failed_model_candidates: List[CauseAggregate] = []
         batch_size = max(1, self.settings.model_batch_size)
-        for batch_number, candidate_batch in enumerate(_chunks(candidates, batch_size), start=1):
+        candidate_batches = list(_chunks(candidates, batch_size))
+        total_batches = len(candidate_batches)
+        model_concurrency = min(
+            max(1, self.settings.model_concurrency), max(1, total_batches)
+        )
+        diagnostics.event(
+            "llm_batches", "started", total_batches=total_batches,
+            concurrency=model_concurrency, batch_size=batch_size,
+        )
+
+        def run_batch(batch_number: int, candidate_batch: Sequence[CauseAggregate]):
             feedback = None
             batch_context = _code_context_for_candidates(code_context, candidate_batch)
             batch_cases = _cases_for_candidates(candidate_batch, self.case_library)
-            batch_succeeded = False
+            local_validation_history: List[List[str]] = []
+            local_model_errors: List[str] = []
+            local_failure_codes: List[str] = []
+            local_raw: Dict[str, Any] = {}
+            local_attempts = 0
+            local_model_calls: List[Dict[str, Any]] = []
             for retry_number in range(self.settings.max_model_retries + 1):
-                attempt_count += 1
+                local_attempts += 1
+                attempt_id = (
+                    (batch_number - 1) * (self.settings.max_model_retries + 1)
+                    + retry_number + 1
+                )
                 diagnostics.event("prompt_build", "started", batch=batch_number)
                 messages = build_solution_messages(
-                    analysis, candidate_batch, self.patterns, report_context, batch_context,
-                    batch_cases, self.file_semantics, feedback,
+                    analysis, candidate_batch, self.patterns, report_context,
+                    batch_context, batch_cases, self.file_semantics, feedback,
                 )
                 try:
-                    diagnostics.event("llm_call", "started", attempt=attempt_count, batch=batch_number, total_batches=math.ceil(len(candidates) / batch_size), retry=retry_number + 1, candidate_count=len(candidate_batch))
-                    raw = self.model.generate_json(messages)
+                    diagnostics.event(
+                        "llm_call", "started", attempt=attempt_id,
+                        batch=batch_number, total_batches=total_batches,
+                        retry=retry_number + 1,
+                        candidate_count=len(candidate_batch),
+                    )
+                    local_raw = self.model.generate_json(messages)
+                    response_metadata = dict(
+                        getattr(self.model, "last_response_metadata", {}) or {}
+                    )
+                    local_model_calls.append(response_metadata)
                 except ModelError as exc:
-                    model_errors.append(str(exc))
+                    local_model_errors.append(str(exc))
                     failure_code = model_error_code(exc)
-                    model_failure_codes.append(failure_code)
-                    diagnostics.event("llm_call", "failed", attempt=attempt_count, batch=batch_number, reason_code=failure_code)
+                    local_failure_codes.append(failure_code)
+                    diagnostics.event(
+                        "llm_call", "failed", attempt=attempt_id,
+                        batch=batch_number, reason_code=failure_code,
+                    )
                     feedback = ["模型调用失败或返回空内容，请重新输出这个批次的完整JSON"]
                     continue
-                raw, removed_alternative_count = _drop_invalid_optional_alternatives(raw)
-                if removed_alternative_count:
-                    diagnostics.event("llm_normalization", "completed", attempt=attempt_count, batch=batch_number, removed_conditional_alternative_count=removed_alternative_count)
-                diagnostics.event("llm_call", "completed", attempt=attempt_count, batch=batch_number, response_solution_count=len(raw.get("solutions", [])) if isinstance(raw, Mapping) else 0, latency_ms=(getattr(self.model, "last_response_metadata", {}) or {}).get("elapsed_ms"))
-                errors = validate_solution_selection(raw, candidate_batch, self.patterns, code_context=batch_context, historical_cases=batch_cases)
+                local_raw, removed_count = _drop_invalid_optional_alternatives(local_raw)
+                if removed_count:
+                    diagnostics.event(
+                        "llm_normalization", "completed", attempt=attempt_id,
+                        batch=batch_number,
+                        removed_conditional_alternative_count=removed_count,
+                    )
+                diagnostics.event(
+                    "llm_call", "completed", attempt=attempt_id,
+                    batch=batch_number,
+                    response_solution_count=(
+                        len(local_raw.get("solutions", []))
+                        if isinstance(local_raw, Mapping) else 0
+                    ),
+                    latency_ms=response_metadata.get("elapsed_ms"),
+                )
+                errors = validate_solution_selection(
+                    local_raw, candidate_batch, self.patterns,
+                    code_context=batch_context, historical_cases=batch_cases,
+                )
                 if not errors:
-                    diagnostics.event("llm_validation", "passed", attempt=attempt_count, batch=batch_number)
-                    model_solutions.extend(list(raw.get("solutions", [])))
-                    model_refined_candidates.extend(candidate_batch)
-                    batch_succeeded = True
-                    break
-                validation_history.append(errors)
-                diagnostics.event("llm_validation", "failed", attempt=attempt_count, batch=batch_number, reason_code="LLM_OUTPUT_REJECTED", error_count=len(errors))
+                    diagnostics.event(
+                        "llm_validation", "passed", attempt=attempt_id,
+                        batch=batch_number,
+                    )
+                    return {
+                        "batch": batch_number, "succeeded": True,
+                        "raw": local_raw,
+                        "solutions": list(local_raw.get("solutions", [])),
+                        "candidates": list(candidate_batch),
+                        "attempts": local_attempts,
+                        "validation_history": local_validation_history,
+                        "model_errors": local_model_errors,
+                        "failure_codes": local_failure_codes,
+                        "model_calls": local_model_calls,
+                    }
+                local_validation_history.append(errors)
+                diagnostics.event(
+                    "llm_validation", "failed", attempt=attempt_id,
+                    batch=batch_number, reason_code="LLM_OUTPUT_REJECTED",
+                    error_count=len(errors),
+                )
                 feedback = errors
-            if not batch_succeeded:
-                failed_model_candidates.extend(candidate_batch)
+            return {
+                "batch": batch_number, "succeeded": False, "raw": local_raw,
+                "solutions": [], "candidates": list(candidate_batch),
+                "attempts": local_attempts,
+                "validation_history": local_validation_history,
+                "model_errors": local_model_errors,
+                "failure_codes": local_failure_codes,
+                "model_calls": local_model_calls,
+            }
+
+        completed_batches: Dict[int, Dict[str, Any]] = {}
+        with ThreadPoolExecutor(
+            max_workers=model_concurrency, thread_name_prefix="perfsage-llm"
+        ) as executor:
+            futures = {
+                executor.submit(run_batch, batch_number, candidate_batch): batch_number
+                for batch_number, candidate_batch in enumerate(candidate_batches, 1)
+            }
+            for future in as_completed(futures):
+                batch_result = future.result()
+                completed_batches[batch_result["batch"]] = batch_result
+
+        model_call_history: List[Dict[str, Any]] = []
+        for batch_number in sorted(completed_batches):
+            batch_result = completed_batches[batch_number]
+            attempt_count += batch_result["attempts"]
+            validation_history.extend(batch_result["validation_history"])
+            model_errors.extend(batch_result["model_errors"])
+            model_failure_codes.extend(batch_result["failure_codes"])
+            model_call_history.extend(batch_result["model_calls"])
+            raw = batch_result["raw"]
+            if batch_result["succeeded"]:
+                model_solutions.extend(batch_result["solutions"])
+                model_refined_candidates.extend(batch_result["candidates"])
+            else:
+                failed_model_candidates.extend(batch_result["candidates"])
+        diagnostics.event(
+            "llm_batches", "completed", total_batches=total_batches,
+            succeeded_batches=sum(
+                1 for item in completed_batches.values() if item["succeeded"]
+            ),
+            failed_batches=sum(
+                1 for item in completed_batches.values() if not item["succeeded"]
+            ),
+            attempt_count=attempt_count,
+        )
 
         if model_solutions:
             deterministic_candidates = fallback_candidates + failed_model_candidates
@@ -422,13 +600,15 @@ class SolutionMiningWorkflow:
                 "model_attempts": attempt_count,
                 "validation_rejections": len(validation_history),
                 "validation_history": validation_history,
-                "model_call": dict(getattr(self.model, "last_response_metadata", {}) or {}),
+                "model_call": dict(model_call_history[-1] if model_call_history else {}),
+                "model_calls": model_call_history,
                 "code_context": code_context.get("limits", {}),
                 "retrieved_case_ids": [item["case_id"] for item in historical_cases],
                 "categories": sorted({item.category for item in candidates}),
                 "model_refined_frame_count": len(model_refined_candidates),
                 "deterministic_frame_count": len(deterministic_candidates),
                 "model_batch_size": batch_size,
+                "model_concurrency": model_concurrency,
                 "model_failed_batch_count": len(failed_model_candidates) // batch_size + (1 if len(failed_model_candidates) % batch_size else 0),
             })
             if failed_model_candidates:
@@ -487,9 +667,9 @@ class SolutionMiningWorkflow:
                 "rejected_model_output": raw,
                 "model_attempts": attempt_count,
                 "validation_history": validation_history,
-                "model_call": dict(
-                    getattr(self.model, "last_response_metadata", {}) or {}
-                ),
+                "model_call": dict(model_call_history[-1] if model_call_history else {}),
+                "model_calls": model_call_history,
+                "model_concurrency": model_concurrency,
                 "model_fallback_reason": fallback_reason,
                 "model_refined_frame_count": 0,
                 "deterministic_frame_count": len(all_candidates),

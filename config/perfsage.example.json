@@ -18,6 +18,8 @@
     "context_char_budget": 30000,
     "max_model_retries": 1,
     "model_batch_size": 2,
+    "model_concurrency": 8,
+    "cpu_concurrency": 8,
     "enable_model_refinement": true,
     "max_code_anchors": 5,
     "max_source_queries": 3,

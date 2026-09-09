@@ -2,11 +2,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from perfsage.code_index import CodeIndex
+from perfsage.code_index import CodeIndex, usable_ripgrep
 from perfsage.code_workspace import LocalCodeWorkspace
 
 
 class CodeIndexTest(unittest.TestCase):
+    @unittest.skipUnless(usable_ripgrep()[0], "a working ripgrep is required")
     def test_builds_incrementally_and_retrieves_symbol_definition(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             base = Path(temp_dir)
@@ -29,7 +30,8 @@ class CodeIndexTest(unittest.TestCase):
             index_path = base / "index" / "code.sqlite"
             index = CodeIndex(index_path)
 
-            first = index.build([root])
+            progress = []
+            first = index.build([root], progress=progress.append)
             second = index.build([root])
 
             self.assertEqual(1, first.indexed_files)
@@ -49,7 +51,12 @@ class CodeIndexTest(unittest.TestCase):
             self.assertIn("prepareTree", hits[0].content)
             self.assertEqual(1, workspace._last_index_hit_count)
             self.assertFalse(index.search(["prepareTreeForTest"]))
+            self.assertEqual((root.resolve(),), index.indexed_roots())
+            self.assertTrue(any(line.startswith("rg check passed:") for line in progress))
+            self.assertTrue(any("scanning source file list" in line for line in progress))
+            self.assertTrue(any("completed root 1/1" in line for line in progress))
 
+    @unittest.skipUnless(usable_ripgrep()[0], "a working ripgrep is required")
     def test_can_explicitly_include_non_production_sources(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             base = Path(temp_dir)

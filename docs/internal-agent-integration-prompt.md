@@ -313,7 +313,8 @@ portfolio = workflow.run(
 要求：
 
 - `JANK_THRESHOLD_MS`直接使用内部现有统一阈值，不在PerfSage复制第二套阈值。
-- 在报告流程之外先用`python run.py index-code --code-root <源码根> --index <索引路径>`构建索引，并在代码版本变化后增量刷新；不要让首次全仓索引阻塞报告生成。
+- 配置一个受保护、跨进程保留的`code_index_path`。生产环境优先在报告流程之外用`python run.py index-code --code-root <源码根> --index <索引路径>`预建索引；若索引不存在，PerfSage会在首次报告中自动构建并持续打印`code_index_build`进度。后续应出现`code_index_cache status=hit`且不得重复构建。代码版本变化后显式运行同一命令增量刷新。
+- 运行配置设置`model_concurrency=8`和`cpu_concurrency=8`。模型适配器的`generate_json(messages)`必须允许同一客户端实例被多个线程并发调用，不得使用未加锁的共享请求体、响应体或会话状态；每次调用的响应元数据必须线程隔离。不得在内部把并发重新串行化后仍宣称已启用并发。模型仍返回完整JSON，不改成流式响应。
 - 调用方传一个或多个Android W源码根路径和同一份索引路径。PerfSage先按符号索引定位定义，未命中时再用ripgrep按需检索局部代码。
 - 不得预读取、拼接或发送整个Android代码仓。
 - 默认排除测试、benchmark、sample、demo、fuzz、mock、`out`、`.git`、`.repo`和`prebuilts`等非生产目录；限制锚点数、命中数、片段行数和总字符预算。

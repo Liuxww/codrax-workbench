@@ -139,7 +139,9 @@ python run.py analyze-frames outputs\external_validation_frames.json --pretty --
 
 未传入`code_roots`且使用`android16`知识平台时，PerfSage自动以`resources/aosp-android16-core`作为缺省代码仓。专家分支会直接定位对应AOSP文件、真实符号与行号并生成`code_changes`；其`location_basis`为`AOSP_UPSTREAM_REFERENCE`。这表示“按照Android 16上游实现给出的具体参考改法”，不表示派生实现仍位于同一行。传入`code_roots`后始终优先使用调用方源码，`location_basis`恢复为`RETRIEVED_SOURCE`。
 
-大型代码仓建议先运行`python run.py index-code --code-root <源码目录> --index <索引文件>`构建增量SQLite符号索引，再在`analyze-frames`中增加`--code-index <索引文件>`。索引只保存符号位置，源码正文仍按命中点即时读取，详见[大型Android代码仓索引](docs/code-index.md)。
+大型代码仓建议先运行`python run.py index-code --code-root <源码目录> --index <索引文件>`构建增量SQLite符号索引，再在`analyze-frames`中增加`--code-index <索引文件>`。配置了持久化索引路径但文件不存在时会自动首次构建并打印进度；后续运行直接命中缓存，不再扫描源码。代码版本变化后显式重跑`index-code`做增量刷新。索引只保存符号位置，源码正文仍按命中点即时读取，详见[大型Android代码仓索引](docs/code-index.md)。
+
+方案精炼按小批次并发调用模型，默认`model_batch_size=2`、`model_concurrency=8`；单个失败批次独立重试，全部完成后按原批次顺序确定性合并。当前保持非流式JSON调用，因为建议只有在完整响应通过结构与语义校验后才可使用。首次代码索引的符号解析默认`cpu_concurrency=8`。这些都是运行配置，不改变输入数据契约。
 
 公开合成的“Trace点位→入口源码→一层调用→阻塞API→代码修改初稿”验收方法见[代码级优化建议初版验收](docs/code-level-evaluation.md)。
 

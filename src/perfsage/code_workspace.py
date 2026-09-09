@@ -3,14 +3,13 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import shutil
 import subprocess
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from .code_index import CodeIndex, source_exclude_globs
+from .code_index import CodeIndex, source_exclude_globs, usable_ripgrep
 from .frame_data import CauseAggregate
 
 
@@ -79,7 +78,7 @@ class LocalCodeWorkspace:
         for root in self.roots:
             if not root.is_dir():
                 raise CodeWorkspaceError("code root is not a directory: %s" % root)
-        self._rg_executable = shutil.which("rg")
+        self._rg_executable, self._rg_status = usable_ripgrep()
         self.max_anchors_per_cause = max_anchors_per_cause
         self.max_hits_per_cause = max_hits_per_cause
         self.max_related_hits_per_cause = max_related_hits_per_cause

@@ -68,6 +68,10 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="also index tests, benchmarks, samples, fuzzers and mocks",
     )
+    index_code.add_argument(
+        "--workers", type=int, default=8,
+        help="parallel source parsing workers (default: 8)",
+    )
     sanitize = subparsers.add_parser(
         "sanitize-frames", help="create a lossy frame JSON for approved external validation"
     )
@@ -145,6 +149,7 @@ def main(argv=None) -> int:
                 args.code_root,
                 progress=lambda message: print("PerfSage index: " + message, flush=True),
                 include_non_production=args.include_non_production,
+                max_workers=max(1, args.workers),
             )
             print(json.dumps(stats.to_dict(), ensure_ascii=False, indent=2))
             return 0
