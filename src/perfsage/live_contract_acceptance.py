@@ -30,7 +30,7 @@ def _index(envelope):
         _require(isinstance(context, Mapping), "CONTEXT_REQUIRED:%d" % position)
         _require(context.get("schema_version") == "2.1", "SCHEMA_VERSION_REQUIRED:%d" % position)
         try:
-            validate_perfsage_context(context)
+            validate_perfsage_context(context, context_index=position)
         except Exception:
             # Schema errors can contain internal values: do not export them.
             raise LiveAcceptanceError("CONTEXT_INVALID:%d" % position) from None

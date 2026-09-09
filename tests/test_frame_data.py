@@ -169,10 +169,10 @@ class FrameDataTest(unittest.TestCase):
         )
         self.assertEqual(5, len(aggregate.context_summary["top_cpu_competitors"]))
 
-    def test_treats_wakeup_chain_input_as_unordered_blocker_statistics(self):
+    def test_uses_unified_blocking_thread_statistics(self):
         value = row("1", "app-a", "scene", "tap", "优先级翻转", 7)
         value["perfsage_category_1"] = "priority_inversion"
-        value["wakeup_chain_json_1"] = (
+        value["blocking_threads_json_1"] = (
             '[{"thread_name":"worker-a","blocked_main_ms":6.0},'
             '{"thread_name":"worker-b","blocked_main_ms":2.0}]'
         )
@@ -180,8 +180,7 @@ class FrameDataTest(unittest.TestCase):
         result = FrameDataAdapter().build([value])
         context = result.cause_aggregates[0].context_summary
 
-        self.assertEqual(2, len(context["wakeup_blocking_threads"]))
-        self.assertFalse(context["wakeup_relationship_available"])
+        self.assertEqual(2, len(context["blocking_threads"]))
 
     def test_requires_unified_perfsage_category(self):
         value = row("1", "app-a", "scene", "tap", "IO阻塞", 5)

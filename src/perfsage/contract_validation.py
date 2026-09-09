@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Dict, Mapping, Optional, Sequence
+
+
+LOGGER = logging.getLogger("perfsage.pipeline")
 
 
 class ContractValidationError(ValueError):
@@ -10,23 +15,86 @@ class ContractValidationError(ValueError):
 
     def __init__(self, errors: Sequence[str]):
         self.errors = list(errors)
+        self.issues = [_validation_issue(error) for error in self.errors]
         super().__init__("; ".join(self.errors))
 
 
-def validate_perfsage_context(context: Mapping[str, Any]) -> None:
+def validate_perfsage_context(
+    context: Mapping[str, Any], *, context_index: Optional[int] = None
+) -> None:
     """Validate a production context and report exact JSON paths.
 
     2.0 remains read-only compatible. 2.1 is the strict production contract and
     also enforces relationships that JSON Schema cannot express.
     """
-    version = str(context.get("schema_version") or "")
-    if version == "2.0":
-        _validate(context, _load_schema("perfsage-context-v2.0.schema.json"))
-        return
-    if version != "2.1":
-        return
-    _validate(context, _load_schema("perfsage-context.schema.json"))
-    _validate_v21_semantics(context)
+    try:
+        version = str(context.get("schema_version") or "")
+        if version == "2.0":
+            _validate(context, _load_schema("perfsage-context-v2.0.schema.json"))
+            return
+        if version != "2.1":
+            return
+        _validate(context, _load_schema("perfsage-context.schema.json"))
+        _validate_v21_semantics(context)
+    except ContractValidationError as exc:
+        _log_validation_failure(exc, context_index=context_index)
+        raise
+
+
+def _validation_issue(message: str) -> Dict[str, str]:
+    """Convert a detailed validator message into a safe, actionable log issue."""
+    path, separator, detail = message.partition(": ")
+    if not separator or not path.startswith("$"):
+        path, detail = "$", message
+    patterns = (
+        (r"is a required property", "REQUIRED_FIELD_MISSING", "required field is missing"),
+        (r"Additional properties", "UNKNOWN_FIELD", "field is not allowed by the contract"),
+        (r"is not of type", "TYPE_MISMATCH", "value type does not match the contract"),
+        (r"is not one of", "VALUE_NOT_ALLOWED", "value is outside the allowed enumeration"),
+        (r"was expected", "CONST_MISMATCH", "value does not match the required constant"),
+        (r"is less than the minimum", "BELOW_MINIMUM", "numeric value is below the allowed minimum"),
+        (r"is too long", "TOO_MANY_ITEMS", "array contains more items than allowed"),
+        (r"has non-unique elements", "DUPLICATE_ITEMS", "array items must be unique"),
+        (r"not valid under any of the given schemas", "SHAPE_MISMATCH", "value shape does not match the allowed forms"),
+        (r"rank must be contiguous", "ROOT_CAUSE_RANK_INVALID", "root-cause ranks must be contiguous and ordered from 1"),
+        (r"root_cause_id must be unique", "ROOT_CAUSE_ID_DUPLICATE", "root_cause_id must be unique within one frame"),
+        (r"io_blocking requires", "IO_EVIDENCE_REQUIRED", "io_blocking requires at least one available IO file"),
+        (r"cpu_scheduling_delay requires", "CPU_COMPETITOR_REQUIRED", "cpu_scheduling_delay requires at least one available high-load thread"),
+        (r"availability=available", "AVAILABLE_REQUIRES_DATA", "availability=available requires non-empty data"),
+        (r"availability=empty", "EMPTY_REQUIRES_EXPLICIT_EMPTY", "availability=empty requires an explicit empty value"),
+        (r"availability=(unsupported|not_extracted|error)", "UNAVAILABLE_CANNOT_CARRY_DATA", "unavailable fact status cannot carry data"),
+        (r"cannot exceed frame", "DURATION_EXCEEDS_FRAME", "duration cannot exceed frame cost; check us-to-ms conversion"),
+        (r"lock-holder kernel function", "D_STATE_CALLER_REQUIRED", "caller is required when D state is the longest state"),
+        (r"single_version requires", "SINGLE_VERSION_COMPARISON_INVALID", "single-version input cannot carry a baseline frame"),
+        (r"unmatched version comparison requires", "UNMATCHED_COMPARISON_INVALID", "unmatched comparison requires insufficient_data and no baseline frame"),
+        (r"matched version comparison requires", "MATCHED_COMPARISON_INVALID", "matched comparison requires completed status and a baseline frame"),
+        (r"required for a matched frame", "BASELINE_COST_REQUIRED", "baseline_cost_ms is required for a matched frame"),
+        (r"must equal", "DERIVED_VALUE_MISMATCH", "derived comparison value is inconsistent with source metrics"),
+    )
+    for pattern, code, rule in patterns:
+        if re.search(pattern, detail, re.IGNORECASE):
+            return {"json_path": path, "rule_code": code, "rule": rule}
+    return {"json_path": path, "rule_code": "CONTRACT_RULE_VIOLATION", "rule": "value violates the declared contract rule"}
+
+
+def _log_validation_failure(
+    error: ContractValidationError, *, context_index: Optional[int]
+) -> None:
+    if not LOGGER.handlers:
+        from .diagnostics import configure_debug_logging
+        configure_debug_logging()
+    for issue_index, issue in enumerate(error.issues):
+        event: Dict[str, Any] = {
+            "stage": "input_contract_validation",
+            "status": "failed",
+            "reason_code": "CONTRACT_RULE_VIOLATION",
+            "issue_index": issue_index,
+            **issue,
+        }
+        if context_index is not None:
+            event["context_index"] = context_index
+            event["context_number"] = context_index + 1
+        LOGGER.error(json.dumps(event, ensure_ascii=False, sort_keys=True))
 
 
 _CONTEXT_FACTS = (
@@ -155,7 +223,7 @@ def _validate_context_bounds(
     for collection, duration_fields in (
         ("blocking_threads", ("cost", "running_time", "runnable_time", "sleep_time", "d_time", "io_time")),
         ("wakeup_blocking_threads", ("cost", "running_time", "runnable_time", "sleep_time", "d_time", "io_time")),
-        ("high_load_threads", ("cpu_load", "running_time")),
+        ("high_load_threads", ("cpu_load",)),
         ("frame_func_info", ("running_time", "total_time")),
     ):
         for index, item in enumerate(value.get(collection) or []):

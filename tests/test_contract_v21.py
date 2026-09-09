@@ -21,6 +21,17 @@ class ContractV21Test(unittest.TestCase):
         analysis = FrameDataAdapter().build([{"perfsage_context": self.context}])
         self.assertEqual(1, analysis.frame_count)
 
+    def test_complete_three_cause_comparison_example_passes(self):
+        context = json.loads(
+            (ROOT / "examples" / "perfsage_context_v21_complete.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        validate_perfsage_context(context)
+        analysis = FrameDataAdapter().build([{"perfsage_context": context}])
+        self.assertEqual(1, analysis.frame_count)
+        self.assertEqual(3, len(analysis.frames[0].causes))
+
     def test_rank_must_be_contiguous_and_ordered(self):
         self.context["root_causes"][1]["rank"] = 3
         with self.assertRaisesRegex(ContractValidationError, "rank must be contiguous"):
@@ -31,11 +42,31 @@ class ContractV21Test(unittest.TestCase):
         with self.assertRaisesRegex(ContractValidationError, "availability=available"):
             validate_perfsage_context(self.context)
 
+    def test_validation_log_identifies_frame_path_and_rule_without_values(self):
+        del self.context["root_causes"][0]["context"]["io_file"]
+        with self.assertLogs("perfsage.pipeline", level="ERROR") as captured:
+            with self.assertRaises(ContractValidationError):
+                validate_perfsage_context(self.context, context_index=2)
+        events = [json.loads("{" + line.split("{", 1)[1]) for line in captured.output]
+        event = next(item for item in events if item["rule_code"] == "AVAILABLE_REQUIRES_DATA")
+        self.assertEqual(2, event["context_index"])
+        self.assertEqual(3, event["context_number"])
+        self.assertEqual("$.root_causes[0].context.io_file", event["json_path"])
+        self.assertEqual("AVAILABLE_REQUIRES_DATA", event["rule_code"])
+        self.assertNotIn("startup.xml", "\n".join(captured.output))
+
     def test_io_blocking_requires_at_least_one_io_file(self):
         cause_context = self.context["root_causes"][0]["context"]
         cause_context["availability"]["io_file"] = "empty"
         cause_context["io_file"] = []
         with self.assertRaisesRegex(ContractValidationError, "io_blocking requires"):
+            validate_perfsage_context(self.context)
+
+    def test_io_file_only_accepts_path_and_count(self):
+        self.context["root_causes"][0]["context"]["io_file"][0]["extensions"] = {
+            "operation": "read"
+        }
+        with self.assertRaisesRegex(ContractValidationError, "extensions"):
             validate_perfsage_context(self.context)
 
     def test_non_io_category_may_have_explicit_empty_io_file(self):
@@ -78,6 +109,11 @@ class ContractV21Test(unittest.TestCase):
     def test_probable_microsecond_value_is_rejected(self):
         self.context["root_causes"][2]["context"]["high_load_threads"][0]["cpu_load"] = 8630
         with self.assertRaisesRegex(ContractValidationError, "check us→ms conversion"):
+            validate_perfsage_context(self.context)
+
+    def test_high_load_thread_does_not_accept_running_time(self):
+        self.context["root_causes"][2]["context"]["high_load_threads"][0]["running_time"] = 4.8
+        with self.assertRaisesRegex(ContractValidationError, "running_time"):
             validate_perfsage_context(self.context)
 
     def test_unknown_context_field_must_use_extensions(self):

@@ -216,9 +216,9 @@ codrax_root_cause_count
 
 `root_causes[].context.main_thread_blocked_function`表示“主线程被阻塞时，主线程正在执行的函数”，不是阻塞线程执行的函数。当前只提供一个值，使用单数字符串。`blocking_threads[]`表示所有阻塞过主线程的线程统计：`cost`是累计阻塞主线程总时长；调度状态使用内网已有`running_time/runnable_time/sleep_time/d_time/io_time`；同时可提供`io_file`、`caller`、`priority`、`mean_supply`和等待锁。内部目前没有阻塞线程通用的`executing_function`，禁止生成或推断该字段；但当某线程`d_time`为其最长状态时，`caller`有特定语义：它是持锁线程当时正在执行的内核函数，必须传递，用作内核工作类型和源码检索线索。
 
-帧标识字段固定为`frame_key.trace_path_id`和`frame_key.function_name`，不使用`frame_id`。IO文件字段固定为`root_causes[].context.io_file`；它虽然使用单数名称，但值是数组，每项至少包含`path`和`count`，用于表达多个文件及各自出现次数。
+帧标识字段固定为`frame_key.trace_path_id`和`frame_key.function_name`，不使用`frame_id`。IO文件字段固定为`root_causes[].context.io_file`；它虽然使用单数名称，但值是数组，每项只包含`path`和`count`，用于表达多个文件及各自出现次数。内部无法提供单个文件的附加属性，因此不得传递`io_file[].extensions`。
 
-高负载线程的正式字段为`high_load_threads[].cpu_load`，它表示当前帧范围内按算力折算的等效大核运行时长。内部原始值为微秒，必须在Codax Engineering适配层转换为毫秒后再传入PerfSage。字段名沿用内部通用概念，不改为`cpu_load_ms`；不得将该值按0至1比例解释。`cpu_scheduling_delay`必须把`availability.high_load_threads`设为`available`并提供至少一项、最多Top5；当前没有高负载线程执行函数时只传真实线程名和`cpu_load`，不得虚构函数。
+高负载线程的正式字段为`high_load_threads[]`，每项只传`thread_name`和`cpu_load`（额外标识只能放入`extensions`），不传`running_time`。`cpu_load`表示当前帧范围内按算力折算的等效大核运行时长；内部原始值为微秒，必须在适配层转换为毫秒后再传入PerfSage。字段名沿用内部通用概念，不改为`cpu_load_ms`；不得将该值按0至1比例解释。`cpu_scheduling_delay`必须把`availability.high_load_threads`设为`available`并提供至少一项、最多Top5；当前没有高负载线程执行函数时只传真实线程名和`cpu_load`，不得虚构函数。
 
 以下为迁移期必须兼容的现有字段，不再作为新增接口：
 
@@ -471,16 +471,17 @@ solutionList
 
 ## 12. 失败隔离和日志
 
-PerfSage失败不能破坏现有报告：
+数据契约错误失败关闭，能力执行错误失败降级：
 
-1. 捕获模型超时、连接错误、空返回、JSON解析失败、确定性校验失败、源码检索失败和数据契约错误。
-2. 记录批次标识、失败阶段、错误类型、耗时和重试次数。
-3. 日志不得记录Trace全文、源码全文、Codrax原始回答、完整证据、API Key或完整DataFrame。
-4. 模型最多按配置重试一次；失败后不要无限循环。
-5. 保留原ReportData并继续生成HTML。
-6. 模型失败时写入降级原因；无源码时使用`generation_source=deterministic_pattern`，真实源码与确定性机制足以生成代码级初稿时使用`generation_source=deterministic_code_pattern`。两种情况都必须保持帧级建议可用；只有数据契约整体不可解析时才标记`unavailable`。
-7. 不得用模型自由文本伪造成功建议；确定性兜底只能来自已审核模式卡。
-8. 单个源码根不可访问时跳过该根并记录警告，不影响其他可访问组件。
+1. 数据契约错误必须停止本次新报告生成；不得将错误数据转换成空值后继续，也不得用旧HTML冒充本次结果。
+2. 每条契约错误必须记录`context_index`（从0开始）、便于人工阅读的`context_number`（从1开始）、`json_path`、`rule_code`和可执行的`rule`说明；例如`AVAILABLE_REQUIRES_DATA`。不得只记录`CONTEXT_INVALID`。
+3. 模型超时、连接错误、空返回、JSON解析失败、建议校验失败和源码检索失败允许降级，记录批次标识、失败阶段、错误类型、耗时和重试次数。
+4. 日志不得记录Trace全文、源码全文、内部路径或URL、根因/证据原文、性能数值、API Key或完整DataFrame。
+5. 模型最多按配置重试一次；失败后不要无限循环。
+6. 能力降级时保留原ReportData并继续生成HTML。
+7. 模型失败时写入降级原因；无源码时使用`generation_source=deterministic_pattern`，真实源码与确定性机制足以生成代码级初稿时使用`generation_source=deterministic_code_pattern`。两种情况都必须保持帧级建议可用。
+8. 不得用模型自由文本伪造成功建议；确定性兜底只能来自已审核模式卡。
+9. 单个源码根不可访问时跳过该根并记录警告，不影响其他可访问组件。
 
 ## 13. 必须增加的测试
 

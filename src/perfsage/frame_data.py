@@ -148,7 +148,7 @@ class FrameDataAdapter:
         )
 
     def _normalize_row(self, raw: Mapping[str, Any], index: int) -> FrameRecord:
-        row = _with_aliases(raw)
+        row = _with_aliases(raw, row_index=index)
         trace_id = _text(row.get("trace_path_id"))
         function_name = _text(row.get("function_name"))
         if not trace_id or not function_name:
@@ -299,7 +299,7 @@ def _records(frame_data: Any) -> List[Mapping[str, Any]]:
     raise FrameDataError("frame_data must be a pandas DataFrame or iterable of mappings")
 
 
-def _with_aliases(raw: Mapping[str, Any]) -> Dict[str, Any]:
+def _with_aliases(raw: Mapping[str, Any], *, row_index: Optional[int] = None) -> Dict[str, Any]:
     context = _json_mapping(raw.get("perfsage_context"))
     row = dict(raw)
     # perfsage_context is the sole PerfSage fact source. Flat columns remain only
@@ -308,7 +308,7 @@ def _with_aliases(raw: Mapping[str, Any]) -> Dict[str, Any]:
         if _text(context.get("schema_version")) in {"2.0", "2.1"}:
             from .contract_validation import ContractValidationError, validate_perfsage_context
             try:
-                validate_perfsage_context(context)
+                validate_perfsage_context(context, context_index=row_index)
             except ContractValidationError as exc:
                 raise FrameDataError(
                     "perfsage_context %s invalid: %s"

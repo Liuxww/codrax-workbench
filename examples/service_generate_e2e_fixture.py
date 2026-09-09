@@ -36,7 +36,7 @@ def _cause_context(category: str, variant: int = 0) -> Dict[str, Any]:
         },
         "frame_func_info": [{"function_name": "UI_Measure", "running_time": 6.0, "total_time": 12.0}],
         "main_thread_blocked_function": "UI_doFrame",
-        "high_load_threads": [{"thread_name": "RenderThread", "cpu_load": 8.0, "running_time": 8.0}],
+        "high_load_threads": [{"thread_name": "RenderThread", "cpu_load": 8.0}],
         "phase_name": "Measure",
     }
     if category == "io_blocking":
@@ -76,13 +76,11 @@ def _cause_context(category: str, variant: int = 0) -> Dict[str, Any]:
         context["high_load_threads"] = [{
             "thread_name": "memory-reclaim" if variant < 2 else "background-indexer",
             "cpu_load": 9.0 if variant < 2 else 6.0,
-            "running_time": 8.0 if variant < 2 else 5.0,
         }]
     if category == "compute_supply_shortage":
         context["high_load_threads"] = [{
             "thread_name": "surfaceflinger" if variant < 2 else "memory-reclaim",
             "cpu_load": 8.5 if variant < 2 else 7.0,
-            "running_time": 7.5 if variant < 2 else 6.0,
         }]
     if category == "phase_high_load":
         context["phase_name"] = "Measure"
@@ -313,7 +311,6 @@ def _cross_scope_context(operation_context: Dict[str, Any]) -> Dict[str, Any]:
             cause_context["high_load_threads"] = [{
                 "thread_name": "RenderThread" if side == "target" else "surfaceflinger",
                 "cpu_load": 9.0 if side == "target" else 3.0,
-                "running_time": 8.0 if side == "target" else 2.0,
             }]
             cause_context["frame_func_info"] = [{
                 "function_name": "UI_Measure" if side == "target" else "UI_Draw",

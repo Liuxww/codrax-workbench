@@ -2,6 +2,8 @@
 
 本文件与`contracts/perfsage-context.schema.json`共同构成生产契约。Schema约束结构，本文件约束含义；二者冲突时停止接入并更新契约，内部Agent不得自行解释。
 
+经过当前机器契约和实际消费链校验的完整三根因、目标/基线样例见 [`examples/perfsage_context_v21_complete.json`](../examples/perfsage_context_v21_complete.json)。适配时替换为真实数据，不得复制样例值作为生产结果。
+
 ## 唯一事实源
 
 每个目标帧只传一个`perfsage_context`。它是PerfSage唯一事实源；旧DataFrame平铺列只允许服务旧报告，对PerfSage没有覆盖权。生产者新输出固定为2.1，1.0和2.0只读兼容。
@@ -36,10 +38,10 @@ PerfSage保留全部文件及次数，按次数选择Top1文件深入分析。�
 | `main_thread_blocked_function` | 主线程被阻塞时主线程正在执行的函数 | 不是阻塞者的函数 |
 | `blocking_threads[].cost` | 该线程累计阻塞当前主线程的总时长 | 不是自身运行时长、次数或单次区间 |
 | `blocking_threads[].caller` | 当该线程D状态最长时，持锁线程正在执行的内核函数 | 不是完整内核调用栈，也不能单独证明完整锁依赖链 |
-| `wakeup_blocking_threads[]` | 阻塞当前主线程的线程统计集合 | 不含谁唤醒谁的有向关系 |
-| `high_load_threads[].cpu_load` | 当前帧内按算力折算的等效大核运行时长，内部us÷1000后传入 | 不是0至1比例 |
+| `blocking_threads[]` | 阻塞当前主线程的线程统计集合 | 不含谁唤醒谁的有向关系 |
+| `high_load_threads[]` | 每项只包含必需字段`thread_name`和`cpu_load`；`cpu_load`是当前帧内按算力折算的等效大核运行时长，内部us÷1000后传入 | 不提供`running_time`，也不是0至1比例 |
 | `mean_supply` | 线程在Running期间获得的平均算力供给比例 | 不是运行时长；不得用于解释Runnable、Sleep、D或IO |
-| `io_file[]` | 当前帧涉及的多个IO文件及出现次数 | 次数Top1不等于耗时Top1 |
+| `io_file[]` | 当前帧涉及的多个IO文件；每项只传`path`和`count` | 不提供单个文件的`extensions`；次数Top1不等于耗时Top1 |
 | `phase_name` | 由Trace可见叶子阶段点位转换出的标准阶段语义 | 不是第二份独立Trace证据；不新增`trace_point` |
 
 当`blocking_threads[]`中某项`d_time`大于零且为该线程最长状态时，`caller`为强制字段。PerfSage用它推测持锁方正在进行的内存映射、缺页、页缓存、内存回收、文件系统或驱动类工作，再结合源码确认；缺失时在模型调用前报契约错误。

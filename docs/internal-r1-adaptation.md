@@ -12,6 +12,8 @@
 
 输入形式仍为每行 perfsage_context 的 DataFrame；每个 context 遵守 contracts/perfsage-context.schema.json 2.1。analysis_id 不传。每帧由 trace_path_id + function_name 唯一标识，不新增 frame_id。
 
+完整结构参考 `examples/perfsage_context_v21_complete.json`；该文件只用于理解结构和自动化契约回归，生产适配必须填入当前真实数据，禁止复制样例值通过验收。
+
 blocking_threads 是所有已识别出的直接/间接阻塞主线程的线程统计对象列表。thread_name、cost 必需；cost 为累计阻塞主线程时长（ms）。其余实际能提供的状态时长、priority、mean_supply、io_file、caller、waiting_lock 一并传，不能只传线程名。顺序不是唤醒关系；缺失不填0。
 
 availability 按真实执行状态填写：成功有记录 available；成功确认无记录 empty；未执行 not_extracted；不支持 unsupported；执行失败 error。无法判断时先询问用户，禁止统一填 available/empty。

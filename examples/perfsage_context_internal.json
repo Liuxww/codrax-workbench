@@ -116,8 +116,7 @@
         "high_load_threads": [
           {
             "thread_name": "RenderWorker",
-            "cpu_load": 8.63,
-            "running_time": 4.8
+            "cpu_load": 8.63
           }
         ]
       }
