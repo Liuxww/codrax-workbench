@@ -64,6 +64,8 @@ R1-C/D 若本次没有真实样本，记录具体未覆盖分支，状态为“�
 
 ## 5. 提交结果并停止
 
+若出现`PERFSAGE_CONSUMPTION_FAILED`，保留控制台中`stage=perfsage_consumption`的JSON日志：`exception_type`和`code_locations`定位PerfSage内部异常；`ROOT_CAUSE_CATEGORY_CONFLICT`中的`context_number`与`related_context_number`定位冲突的两条输入（从1开始），对应`json_path`定位字段。只在内网核对原始值，不通过改类别或丢弃帧绕过校验。该日志不包含输入值，无需打印整个DataFrame或原始异常正文。
+
 只提交脱敏结果：实际接入文件/符号、映射修改项、运行命令或调用位置、退出码、源帧数/传入帧数/消费帧数、覆盖分支、未覆盖项、待确认问题。不得附真实证据正文或全量输入。verify_live_payload 的 PASS 仅表示契约消费通过；其 source_comparison_performed=false 时，必须另行完成 R1-B，不能称已自动核对源数据。
 
 A–E完成后继续执行独立的 [R1-T：按需Trace取证Provider适配](internal-trace-provider-adaptation.md)。R1与R1-T均完成并经用户确认后，本阶段才算验收通过。发生契约表达不了真实业务的情况，报给用户和外部，不修改 PerfSage 或测试来绕过。

@@ -2,6 +2,7 @@ import copy
 import hashlib
 import json
 import sys
+import logging
 from pathlib import Path
 
 import pytest
@@ -68,3 +69,43 @@ def test_memory_only_gate_does_not_claim_source_comparison(envelope):
     result = verify_live_payload(envelope)
     assert result["status"] == "PASS"
     assert result["source_comparison_performed"] is False
+
+
+def test_consumption_failure_logs_conflicting_positions_without_values(envelope, caplog):
+    other = copy.deepcopy(envelope["contexts"][0])
+    other["frame_key"]["function_name"] = "private-frame-identity"
+    other["root_causes"][0]["perfsage_category"] = "lock_contention"
+    envelope["contexts"].append(other)
+    logger = logging.getLogger("perfsage.pipeline")
+    logger.addHandler(caplog.handler)
+    try:
+        with pytest.raises(LiveAcceptanceError, match="PERFSAGE_CONSUMPTION_FAILED"):
+            verify_live_payload(envelope)
+    finally:
+        logger.removeHandler(caplog.handler)
+    events = [json.loads(record.getMessage()) for record in caplog.records]
+    conflict = next(event for event in events if event.get("rule_code") == "ROOT_CAUSE_CATEGORY_CONFLICT")
+    assert conflict["context_number"] == 2
+    assert conflict["related_context_number"] == 1
+    assert conflict["json_path"] == "$.root_causes[0].perfsage_category"
+    summary = next(event for event in events if event.get("reason_code") == "PERFSAGE_CONSUMPTION_FAILED")
+    assert summary["exception_type"] == "FrameDataError"
+    assert any(item["module"] == "frame_data.py" for item in summary["code_locations"])
+    assert "private-frame-identity" not in caplog.text
+    assert other["root_causes"][0]["root_cause_id"] not in caplog.text
+
+
+def test_unexpected_consumption_error_keeps_message_private(envelope, monkeypatch, caplog):
+    from perfsage.frame_data import FrameDataAdapter
+    def broken(*args, **kwargs):
+        raise RuntimeError("secret source text")
+    monkeypatch.setattr(FrameDataAdapter, "build", broken)
+    logger = logging.getLogger("perfsage.pipeline")
+    logger.addHandler(caplog.handler)
+    try:
+        with pytest.raises(LiveAcceptanceError, match="PERFSAGE_CONSUMPTION_FAILED"):
+            verify_live_payload(envelope)
+    finally:
+        logger.removeHandler(caplog.handler)
+    assert '"exception_type": "RuntimeError"' in caplog.text
+    assert "secret source text" not in caplog.text

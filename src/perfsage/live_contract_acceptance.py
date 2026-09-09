@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import importlib
 import inspect
+import json
+import logging
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -13,6 +15,47 @@ from .frame_data import FrameDataAdapter
 
 class LiveAcceptanceError(ValueError):
     """Only non-sensitive error codes/field locations belong in this exception."""
+
+
+def _log_consumption_failure(exc, contexts):
+    """Report code locations and conflicting input positions, never input values."""
+    from .diagnostics import configure_debug_logging
+    logger = logging.getLogger("perfsage.pipeline")
+    if not logger.handlers:
+        configure_debug_logging()
+    locations = []
+    tb = exc.__traceback__
+    while tb is not None:
+        # Module paths, source text, exception messages and locals may be sensitive.
+        # Only expose line numbers in our own known source files.
+        filename = Path(tb.tb_frame.f_code.co_filename)
+        if filename.parent == Path(__file__).resolve().parent:
+            locations.append({"module": filename.name, "line": tb.tb_lineno})
+        tb = tb.tb_next
+    event = {
+        "stage": "perfsage_consumption", "status": "failed",
+        "reason_code": "PERFSAGE_CONSUMPTION_FAILED",
+        "exception_type": type(exc).__name__, "code_locations": locations,
+        "received_frames": len(contexts),
+    }
+    logger.error(json.dumps(event, ensure_ascii=False))
+    seen = {}
+    for position, context in enumerate(contexts):
+        for cause_index, cause in enumerate(context.get("root_causes") or []):
+            identity = cause["root_cause_id"]
+            category = cause["perfsage_category"]
+            previous = seen.setdefault(identity, (category, position, cause_index))
+            if category != previous[0]:
+                logger.error(json.dumps({
+                    "stage": "perfsage_consumption", "status": "failed",
+                    "rule_code": "ROOT_CAUSE_CATEGORY_CONFLICT",
+                    "context_index": position, "context_number": position + 1,
+                    "json_path": "$.root_causes[%d].perfsage_category" % cause_index,
+                    "related_context_index": previous[1],
+                    "related_context_number": previous[1] + 1,
+                    "related_json_path": "$.root_causes[%d].perfsage_category" % previous[2],
+                    "rule": "The same root_cause_id maps to different perfsage_category values; check source mapping at both positions. Do not overwrite values to bypass validation.",
+                }, ensure_ascii=False))
 
 
 def _require(condition, code):
@@ -53,7 +96,8 @@ def verify_live_payload(actual, expected=None):
         analysis = FrameDataAdapter().build([
             {"perfsage_context": context} for context in received.values()
         ])
-    except Exception:
+    except Exception as exc:
+        _log_consumption_failure(exc, list(received.values()))
         raise LiveAcceptanceError("PERFSAGE_CONSUMPTION_FAILED") from None
     _require(len(analysis.frames) == len(received), "CONSUMED_FRAME_COUNT_MISMATCH")
     return {"status": "PASS", "stage": "live_frame_contract",
