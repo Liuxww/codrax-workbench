@@ -14,7 +14,7 @@ from perfsage.report_service import FrameReportService
 service = FrameReportService.from_config()
 html_path = service.generate(
     frame_df,
-    operation_context=operation_context,
+    operation_context_provider=operation_context_provider,
     trace_evidence=trace_evidence,
 )
 ```
@@ -24,16 +24,16 @@ html_path = service.generate(
 | 变量 | 提供方与要求 |
 |---|---|
 | frame_df | 已验收的 DataFrame，每行 perfsage_context 遵守当前契约 |
-| operation_context | 按操作分析契约准备的真实输入 |
+| operation_context_provider | 先提供全量操作目录、再按应用/用例返回真实批次的Provider |
 | trace_evidence | 按真实 frame_key 关联的已提取证据，不是原始 Trace 路径 |
 
 模型 endpoint/API key、源码根路径、SQLite 索引、缓存、并发、知识平台、Trace补查预算、报告输出路径、标题和丢帧阈值统一维护在 PerfSage 的 `config/perfsage.local.json`。调用方不得读取后再转传，不得用环境变量、内部常量或第二份配置覆盖。配置文件不存在、字段非法或源码目录不可访问时，`from_config()` 必须直接失败；不得回退环境变量继续运行。需要按需 Trace Provider 时，只把已经实现并确认签名的运行时 Provider 传给 `from_config(trace_context_provider=...)`；它是能力接口，不是部署配置。
 
 逐项列出实际提供函数、源数据位置和转换方法。不清楚如何获取字段必须询问用户，禁止空列表、空字典、固定值或复制目标数据代替。确实不启用的可选能力，经用户确认后省略参数并记录不覆盖的能力，不能用省略掩盖适配失败。
 
-`operation_context` 的唯一结构、字段、真实数据门禁和逐阶段提示词见 [operation_context 内部适配提示词与验收](internal-operation-pattern-mining-adaptation.md)。它是与 `frame_df` 并列的独立参数，不得放进逐帧 `perfsage_context`。未传或传 `None` 表示明确关闭操作分析；已经开始适配时，不允许用该方式绕过契约失败。
+`operation_context_provider` 的唯一接口、字段、真实数据门禁和逐阶段提示词见 [操作数据分批接入提示词与验收](internal-operation-pattern-mining-adaptation.md)。它与 `frame_df` 并列传入，不得放进逐帧 `perfsage_context`。Provider先返回千级原子操作目录，PerfSage再按应用/用例拉取包含全部trial的数据；不得一次性装配百万帧。未传表示明确关闭操作分析，已经开始适配时不得用省略参数绕过契约失败。
 
-同一份 `operation_context` 也由 PerfSage 内部用于测试质量门禁、应用/用例/操作/版本级差异视角和跨层级数据科学洞察。调用方不得再构造或传递 `cross_scope_context`；两套数据入口已经合并。
+所有批次由 PerfSage 内部用于测试质量门禁、应用/用例/操作/版本级差异视角和跨层级数据科学洞察。调用方不得构造 `operation_context` 或 `cross_scope_context`，不得在内部提前计算统计结论。
 
 ## 不要重复执行
 

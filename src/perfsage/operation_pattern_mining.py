@@ -449,6 +449,9 @@ class OperationPatternMiner:
                 "running_time", "runnable_time", "sleep_time", "interrupt_sleep_time", "io_cost",
                 "rt_running_time", "rt_runnable_time", "rt_sleep_time", "rt_interrupt_sleep_time",
             )}
+            state_medians = {name: median(float(frame[name]) for frame in frames) if frames else 0.0
+                             for name in ("running_time", "runnable_time", "sleep_time",
+                                          "interrupt_sleep_time", "io_cost")}
             tid = str(op["thread_id"])
             output[key] = {
                 "operation_id": _stable_id("op", (side_name,) + key), "side": side_name,
@@ -475,6 +478,7 @@ class OperationPatternMiner:
                 # display sample, so a chart never changes the conclusion.
                 "distribution_evidence": self._distribution_evidence(costs),
                 "state_sums_ms": states,
+                "state_medians_ms": state_medians,
                 "categories": sorted(set(categories[key])),
             }
         return output

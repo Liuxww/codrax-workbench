@@ -1,85 +1,88 @@
-# operation_context 内部适配提示词与验收
+# 操作数据分批接入提示词与验收
 
-本文由仓库根目录 `INTERNAL_AGENT_START_HERE.md` 唯一入口引用，不要脱离入口单独发送旧副本。只允许按 O0 → O1 → O2 → O3 顺序实施；当前阶段的代码、仓库测试和真实数据验收未全部通过时必须停止，不得进入下一阶段。
+本文件是操作、用例、应用和版本级数据分析的唯一内部适配说明。目标是避免一次性传输百万级全量帧：先提供目标与基线的完整原子操作目录，再由 PerfSage 按“应用 + 用例”主动拉取批次。每个批次包含该用例的全部 `test_scene_trial_id`，所有排序、统计、规律挖掘和跨批合并由 PerfSage 完成。
 
-## 目标与唯一接入方式
+不得继续构造完整 `operation_context`，不得在逐帧 `perfsage_context` 中嵌入操作级数据，也不得增加机器标识。`test_scene_trial_id` 必须保真传递，不同 trial 不得混合。
 
-在真实报告入口构造一个独立的 `operation_context`，并通过正式服务一次传入：
+## 最终生产调用
+
+内部工程只创建 Provider，并把它传给正式服务：
 
 ```python
+from perfsage.report_service import FrameReportService
+from your_real_adapter import create_operation_context_provider
+
+provider = create_operation_context_provider()
+service = FrameReportService.from_config()
 html_path = service.generate(
     frame_df,
-    operation_context=operation_context,
+    operation_context_provider=provider,
+    trace_evidence=trace_evidence,
 )
 ```
 
-`operation_context` 不放进逐帧 `perfsage_context`。前者包含目标/基线全量帧和操作数据，后者只描述一条丢帧；嵌套会复制海量数据，也无法表达未丢帧。
+`operation_context_provider` 与旧 `operation_context` 互斥。新接入必须只传 Provider。模型、源码、索引、缓存、模板和输出路径仍由 PerfSage 自己管理，内部工程不得转传配置。
 
-这是唯一的跨帧数据入口。同一份对象会在 PerfSage 内部完成操作规律挖掘、测试质量门禁、版本/应用/用例/操作差异分析和系统视角洞察；接入侧不得为这些能力重复查询、复制或构造另一份上下文。
+## 必须实现的同名接口
 
-完整可运行结构见 [operation_context_demo.json](../examples/operation_context_demo.json)。该文件只用于理解格式和外部回归，禁止复制其数据进入生产。
-
-## 不可违反的规则
-
-0. **原始事实优先。** 接入侧只负责查询真实数据、映射已确认的字段语义、统一契约单位和装配容器；不得预先排序、配对、聚合、计算差值、判断规律、生成统计量或优化建议。这些处理全部由 PerfSage 完成。
-1. 只能接真实查询与真实转换函数。不得复制演示数据、构造生产数据、填固定值、补零、复制目标侧为基线侧，或用空 DataFrame 掩盖未接通。
-2. 不得修改 PerfSage 测试、fixture、断言、阈值、跳过条件或门禁命令来通过验收。
-3. 某个字段不知道从哪里获取时，停止并向用户提交：字段名、需要的语义/单位、当前候选来源、无法确认的原因。获得确认后再实现。
-4. 内部已有字段优先，但进入 PerfSage 边界时必须转换为本契约的同名字段。禁止让 PerfSage 猜别名、拼写或单位。
-5. 丢帧唯一口径是：同侧 `jank_frames` 中存在相同 `trace_path_id + function_name`。16.6667 ms 超时只用于洞察，不能改变丢帧计数。
-6. 日志只能输出阶段、表名、字段名、计数、错误码、脱敏行号和修复建议；不能输出应用名、Trace 标识/路径、线程名或证据正文。
-
-## 唯一容器结构
-
-五张表在正式调用中保持 DataFrame，不要把百万行数据序列化成 JSON：
+适配模块必须提供零参数工厂：
 
 ```python
-operation_context = {
-    "schema_version": "operation_context/0.1",
-    "analysis": {"pipeline_type": "android_app"},
-    "target": {
-        "operations": target_operation_df,
-        "frames": target_all_frame_df,
-        "jank_frames": target_jank_frame_df,
-        "events": target_event_df,
-        "trace_metadata": target_trace_df,
-    },
-    "baseline": {
-        "operations": baseline_operation_df,
-        "frames": baseline_all_frame_df,
-        "jank_frames": baseline_jank_frame_df,
-        "events": baseline_event_df,
-        "trace_metadata": baseline_trace_df,
-    },
-}
+def create_operation_context_provider():
+    return InternalOperationContextProvider(...)
 ```
 
-不传 `analysis_id`、`analysis_run_id` 或快照字段。
+Provider必须同步实现以下两个方法，参数名和返回结构不得修改：
 
-## 字段契约
+```python
+class InternalOperationContextProvider:
+    def load_operation_catalog(self):
+        return {
+            "target": target_operations_df,
+            "baseline": baseline_operations_df,
+        }
 
-以下公共字段必须同时存在于 `operations`、`frames`、`jank_frames`、`events`：
+    def load_test_case_batch(
+        self, *, app_name, test_scene_name,
+        target_trial_ids, baseline_trial_ids,
+    ):
+        return {
+            "target": {
+                "frames": target_frames_df,
+                "jank_frames": target_jank_frames_df,
+                "events": target_events_df,
+                "trace_metadata": target_trace_metadata_df,
+            },
+            "baseline": {
+                "frames": baseline_frames_df,
+                "jank_frames": baseline_jank_frames_df,
+                "events": baseline_events_df,
+                "trace_metadata": baseline_trace_metadata_df,
+            },
+        }
+```
 
-| 字段 | 语义 |
-|---|---|
-| `app_name` | 应用名称 |
-| `test_scene_name` | 用例名称 |
-| `test_scene_trial_id` | 基线与目标一致的本次用例执行标识 |
-| `operation_ordinal` | 用例内第几步操作，由数据提供方解析 |
-| `test_version` | 测试版本 |
-| `test_date` | 测试日期 |
-| `atom_scene_operation` | 原子操作名称 |
-| `atom_scene_operate_id` | 本侧唯一操作实例标识；不参与跨版本配对 |
+返回值优先使用真实 `pandas.DataFrame`。不得在内部把全量帧转换成 `list[dict]`，不得提前排序、聚合、抽样或计算结论。
 
-目标与基线操作配对键固定为：
+## 原子操作目录
+
+`load_operation_catalog()` 一次加载操作元数据，不加载全量帧。目标和基线必须按以下四字段一一配对：
 
 ```text
 app_name + test_scene_name + test_scene_trial_id + operation_ordinal
 ```
 
-`operations` 额外必需字段：
+每张操作表必须包含：
 
 ```text
+test_version
+test_date
+app_name
+test_scene_name
+test_scene_trial_id
+operation_ordinal
+atom_scene_operation
+atom_scene_operate_id
 thread_id
 atom_scene_operate_begin_time   # 微秒
 atom_scene_duration             # 秒
@@ -88,147 +91,131 @@ operation_type
 next_page
 ```
 
-`frames` 额外必需字段：
+目标和基线操作键集合必须完全相同，同一键的 `atom_scene_operation` 必须相同。一个键只能出现一次。`test_scene_trial_id` 使用真实值，不得按查询顺序重新编号。
+
+## 用例批次查询
+
+PerfSage从操作目录提取应用、用例和双方 trial ID，然后调用 `load_test_case_batch()`。方法必须只返回请求的应用、用例以及对应侧 `trial_ids`。禁止按全局时间范围查询相邻用例，禁止混入另一个用例，禁止目标侧缺失时复制基线数据或反向复制。
+
+### frames
+
+目标和基线全量帧表必须包含：
+
+```text
+test_version, test_date, app_name, test_scene_name, test_scene_trial_id
+operation_ordinal, atom_scene_operation, atom_scene_operate_id
+trace_path_id, function_name, thread_id
+kernel_time                       # 微秒
+function_cost                     # 毫秒
+running_time, runnable_time, sleep_time, interrupt_sleep_time, io_cost
+rt_running_time, rt_runnable_time, rt_sleep_time, rt_interrupt_sleep_time
+is_display                        # bool；是否向GPU送数据
+```
+
+不得根据 `function_cost > 16.6667` 自行生成丢帧。帧顺序可以保持数据库原始顺序，PerfSage会在用例批内按 trial、操作和 `kernel_time` 排序。
+
+### jank_frames
+
+丢帧表必须至少包含与帧表相同的业务归属字段，以及：
 
 ```text
 trace_path_id
 function_name
-thread_id                       # 应用主线程号
-kernel_time                     # 微秒
-function_cost                   # 毫秒
-running_time                    # 毫秒
-runnable_time                   # 毫秒
-sleep_time                      # 毫秒
-interrupt_sleep_time            # 毫秒，D 状态
-io_cost                         # 毫秒，IO 状态
-rt_running_time                 # 毫秒
-rt_runnable_time                # 毫秒
-rt_sleep_time                   # 毫秒
-rt_interrupt_sleep_time         # 毫秒
-is_display                      # 推荐提供；bool，false 表示未送显
+perfsage_context   # 有值时传真实逐帧上下文
 ```
 
-不要求 `rt_io_cost`。`frames` 可以保持数据库原始返回顺序；PerfSage 会在内存中按操作标识和 `kernel_time` 稳定排序。
+丢帧唯一口径仍是同侧 `trace_path_id + function_name` 能在全量帧表中精确命中。一个丢帧键只能出现一次。空丢帧表表示真实查询结果为零，不表示尚未接入。
 
-`jank_frames` 额外必需字段：
+### events
 
-```text
-trace_path_id
-function_name
-perfsage_context                # 推荐保留已验收的最终丢帧事实载荷
-```
-
-`events` 额外必需字段：
+事件表包含业务归属字段及：
 
 ```text
-timestamp                       # 微秒
-end_timestamp                   # 微秒
+timestamp, end_timestamp          # 微秒
 thread_name
-status                          # input/start/resume/pause/stop
+status                            # input/start/resume/pause/stop
 ```
 
-点击、滑动均传 `input`。不要继续新增 `type`；旧值仅为兼容读取。
+真实查询无事件时允许返回带正确列定义的空 DataFrame。不得从操作名称推造生命周期事件。
 
-`trace_metadata` 必需字段：
+### trace_metadata
+
+只返回本批 `frames.trace_path_id` 引用的Trace：
 
 ```text
 test_version
 test_date
 trace_path_id
-trace_begin_time                # 微秒
-trace_duration                  # 秒
+trace_begin_time                  # 微秒
+trace_duration                    # 秒
 ```
 
-## 契约实际校验内容
+每个帧引用的Trace都必须存在；不得传本地路径冒充 `trace_path_id`。
 
-`OperationPatternMiner.analyze()` 在任何扫描和结论生成前执行以下硬校验：
+## PerfSage内部处理保证
 
-- 容器、schema 和 pipeline 类型正确；两侧五张表是 DataFrame 或 `list[dict]`。
-- 每张非空表的必需列存在，且每行必需值不为 `None`。
-- 两侧 `operations`、`frames`、`trace_metadata` 不允许为空；数值必须有限且非负，事件结束时间不得早于开始时间。
-- 每侧操作配对键唯一；目标和基线配对键集合相同，配对后的操作名称相同。
-- 每条帧、丢帧和事件都能关联本侧操作。
-- 每条丢帧都能通过 `trace_path_id + function_name` 在本侧全量帧精确命中。
-- `operations.thread_id` 与所属 `frames.thread_id` 一致，二者都是应用主线程号。
-- 每条全量帧引用的 `trace_path_id` 都有本侧 `trace_metadata`。
-- 输入顺序不参与业务语义；PerfSage 在校验真实关联关系后自行稳定排序。
+1. 先校验完整操作目录并生成用例计划。
+2. 每次只加载一个应用/用例，批内保留全部 trial。
+3. 目标和基线操作严格配对，时序和连续性分析不跨 trial。
+4. 完成批内操作、用例规律分析后释放原始批次。
+5. 应用和版本级数量及时长精确累加。
+6. 运行供给按阻塞线程 `running_time` 加权合并，不累加均值。
+7. 前端时序只保留异常点、全部丢帧和有限抽样，不写入百万帧原始表。
+8. 日志只输出批序号和行数，不输出应用名、用例名或原始业务数据。
 
-失败时抛出 `OperationContractError` 并打印可操作诊断。例如：
+## 分阶段适配任务
 
-```json
-{
-  "stage": "operation_contract_validation",
-  "status": "failed",
-  "reason_code": "JANK_FRAME_NOT_IN_FULL_FRAMES",
-  "table": "target.jank_frames",
-  "fields": ["trace_path_id", "function_name"],
-  "invalid_count": 3,
-  "row_indexes": [17, 28, 45],
-  "remediation": "确保每条丢帧可用 trace_path_id + function_name 在同侧全量帧表精确命中"
-}
-```
+内部Agent一次只执行一个阶段。任一阶段失败立即停止，不得执行下一阶段。
 
-错误行号只用于回查本次 DataFrame，不是业务标识。看到失败后必须修复真实来源或映射，不得删除错误行来过门禁。
+### O0：定位真实查询入口
 
-## O0：实现真实数据提供函数
+只读检查并记录脱敏位置：原子操作表、全量帧表、丢帧表、事件表、Trace元数据表，以及目标/基线数据源。逐字段确认真实来源、单位和类型。不清楚的字段必须询问用户，不写生产代码。
 
-在正式工程中提供一个职责单一的函数，例如：
+验收：提交字段来源表；所有必需字段均有真实查询位置。不得用“后续补充”、空值或推测通过。
 
-```python
-def build_operation_context(target_source, baseline_source) -> dict:
-    """只查询、字段映射、单位转换和装配真实数据，不生成派生结果。"""
-```
+### O1：实现完整操作目录
 
-逐表记录其真实查询函数、源字段到契约字段的映射及单位转换。任何来源不确定的字段先向用户确认。
+只实现 `load_operation_catalog()` 和零参数工厂，不加载帧表。
 
-验收：打印两侧五张表行数和列集合检查结果；不得打印字段值。确认代码中没有排序、聚合、跨版本配对、差值计算、规律判断，也没有引用 `examples/`、测试 fixture 或演示 JSON。
+验收：目标、基线行数分别等于数据库真实原子操作数；四字段键各自唯一且双方集合完全一致；相同键的操作名一致；trial ID与数据库抽查值一致，没有重新编号。
 
-## O1：通过固定契约测试
+### O2：实现单用例批次
 
-在 PerfSage 仓库执行：
+只实现 `load_test_case_batch()`。SQL或现有查询接口必须使用方法入参过滤真实数据。
 
-```powershell
-$env:PYTHONPATH='src'
-python -m pytest tests/test_operation_pattern_mining.py tests/test_live_operation_acceptance.py -q
-```
+验收：任选一个真实应用/用例运行，逐表与数据库对账；所有返回行都属于请求用例和trial；每条丢帧均命中全量帧；每条帧均命中Trace元数据。不得为了通过检查修改测试、fixture、阈值或构造数据。
 
-必须全部通过。测试覆盖正式丢帧口径、连续超时、分布、跨 trial、排序失败、缺字段、丢帧关联失败和线程号冲突。失败时修复适配代码，禁止修改测试。
-
-## O2：用真实内存数据通过门禁
-
-在正式工程提供一个无参薄桥接函数。它必须执行本次真实生产查询与 O0 的装配代码，直接返回内存中的五张 DataFrame；不得读取 JSON、样例、fixture、缓存快照或测试数据：
-
-```python
-def fetch_operation_context() -> dict:
-    return build_operation_context(current_real_target, current_real_baseline)
-```
-
-然后执行：
+### O3：跑PerfSage固定回归
 
 ```text
-python ../PerfSage/scripts/run_live_operation_gate.py --engineering-root . --module <真实桥接模块>
+python -m pytest tests/test_operation_batching.py tests/test_quality_gate.py tests/test_operation_pattern_mining.py tests/test_difference_lens.py tests/test_report_service.py tests/test_live_operation_acceptance.py -q
 ```
 
-门禁会先执行完整契约校验和操作分析，再独立核对两侧丢帧键是否唯一，以及输入丢帧数与所有操作输出丢帧数是否一致。桥接函数必须位于内部工程目录、无参数、同步执行且只调用一次。
+验收：测试全部通过。禁止修改这些测试及演示数据来适应内部实现。
 
-真实验收必须记录但不得外发原始值：两侧各表行数、错误码、操作对数、目标/基线丢帧数、洞察数。并独立执行以下对账：
+### O4：跑真实Provider门禁
 
 ```text
-同侧 distinct(jank_frames.trace_path_id, jank_frames.function_name)
-== jank_frames 行数
-== 输出所有 operation 的同侧 jank_count 之和
+python scripts/run_live_operation_gate.py --module <适配模块> --engineering-root <内部工程根目录>
 ```
 
-不相等即停止，不能进入 O3。
+该命令会调用 `create_operation_context_provider()`，遍历完整操作目录中的每个应用/用例，并实际消费真实批次。验收输出必须为 `PASS`，并对账：
 
-## O3：接入正式报告并人工验收
+- `batch_count` 等于操作目录中不同 `app_name + test_scene_name` 数量。
+- `operation_pair_count` 等于目标操作目录行数，也等于基线操作目录行数。
+- `source_counts` 各表总数与使用相同过滤条件直接查询数据库的总数一致。
+- `max_batch_counts` 是任一单批次的最大帧数与丢帧数，用于证明峰值输入被限制在
+  单个应用/用例；除非真实数据只有一个用例，否则不得等于整个版本的百万级全量帧数。
+- 控制台出现每批 `operation_batch_processing/running` 进度，最终出现 `completed`。
 
-在真实生产调用点传入 `operation_context=build_operation_context(...)`，不得调用演示服务。运行一次完整报告并验收：
+禁止在适配模块中识别验收脚本并返回演示数据，禁止读取 PerfSage examples/tests 构造生产返回值。
 
-1. 控制台出现 `operation_contract_validation completed` 及两侧五张表行数。
-2. HTML 保留总览、根因、应用、用例、操作、帧六页，操作页不再显示“缺少操作级数据”。
-3. 操作/用例中的目标与基线统计能与真实输入抽样对账；trial 切换不串数据。
-4. 丢帧数严格按成员表计算；超 16.6667 ms 帧仅作为独立洞察。
-5. 报告可直接 `file://` 打开；不得编辑生成后的 HTML 掩盖上游问题。
+### O5：接入正式报告
 
-提交：修改文件清单、真实提供函数位置、字段来源映射、测试命令及退出码、脱敏计数对账、生成路径、未覆盖项。只回复“已完成”不算验收通过。
+把Provider传给 `FrameReportService.generate(operation_context_provider=provider)`，不再传 `operation_context`。使用一组真实目标/基线生成六页HTML。
+
+验收：丢帧数量与数据库一致；用例、trial和操作数量一致；随机抽查至少三个用例的时间线、送显、生命周期、目标/基线差异及建议证据。HTML成功不等于验收成功，任何空页面都必须结合控制台阶段日志排查。
+
+## 失败处理
+
+契约错误会在控制台给出阶段、表、字段、错误码、行数和修正方向。不得捕获异常后传空数据继续生成报告。若字段无法从现有接口获取，停止并询问用户；只有用户明确决定取消某项能力后，才能修改契约或实现。

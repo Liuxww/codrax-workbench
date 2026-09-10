@@ -70,7 +70,7 @@ class FrameReportService:
             configuration_locked=True,
         )
 
-    def generate(self, frame_df, *, operation_context=None,
+    def generate(self, frame_df, *, operation_context=None, operation_context_provider=None,
                  trace_evidence=None, jank_threshold_ms=None,
                  report_title=None):
         from .reporting import ReportRenderer
@@ -84,20 +84,25 @@ class FrameReportService:
             if jank_threshold_ms is None else float(jank_threshold_ms)
         )
         report_title = self.default_report_title if report_title is None else report_title
+        if operation_context is not None and operation_context_provider is not None:
+            raise ValueError("pass operation_context or operation_context_provider, not both")
         # Fail fast on the independent operation contract before code retrieval
         # or model refinement, then reuse the deterministic mining result.
-        if operation_context is not None and not logging.getLogger(LOGGER_NAME).handlers:
+        if (operation_context is not None or operation_context_provider is not None) and not logging.getLogger(LOGGER_NAME).handlers:
             configure_debug_logging()
-        operation_mining_result = (
-            OperationPatternMiner().analyze(operation_context)
-            if operation_context is not None else None
-        )
+        batch_artifacts = None
+        if operation_context_provider is not None:
+            from .operation_batching import analyze_operation_batches
+            batch_artifacts = analyze_operation_batches(operation_context_provider)
+        operation_mining_result = (batch_artifacts or {}).get("operation_mining_result") or (
+            OperationPatternMiner().analyze(operation_context) if operation_context is not None else None)
         portfolio = self.workflow.run(frame_df, jank_threshold_ms=jank_threshold_ms,
             report_context=self.report_context, code_roots=self.code_roots)
         self.last_portfolio = portfolio
         report = build_report_data(frame_df, portfolio=portfolio,
             operation_context=operation_context,
             operation_mining_result=operation_mining_result,
+            cross_scope_results=batch_artifacts,
             trace_evidence=trace_evidence, jank_threshold_ms=jank_threshold_ms)
         html = ReportRenderer().render(report, report_title=report_title)
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -275,6 +280,7 @@ def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=No
             }, "items": frames}}
 
 def build_report_data(frame_data, *, portfolio, operation_context=None, operation_mining_result=None,
+                      cross_scope_results=None,
                       trace_evidence=None,
                       jank_threshold_ms=16.6667):
     """Build template data without model calls, demo flags, or network access."""
@@ -292,7 +298,14 @@ def build_report_data(frame_data, *, portfolio, operation_context=None, operatio
         operation_mining_result = OperationPatternMiner().analyze(operation_context)
     if operation_mining_result is not None:
         report = attach_operation_mining(report, operation_mining_result)
-    if operation_context is not None:
+    if cross_scope_results is not None:
+        report = attach_cross_scope_mining(
+            report,
+            cross_scope_results["quality_result"],
+            cross_scope_results["insight_result"],
+            cross_scope_results["lenses_by_scope"],
+        )
+    elif operation_context is not None:
         quality = TestRunQualityGate().evaluate(operation_context)
         insights = CrossScopeInsightMiner().analyze(operation_context, quality)
         analyzer = DifferenceLensAnalyzer()

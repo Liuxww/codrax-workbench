@@ -91,6 +91,75 @@ class DifferenceLensAnalyzer:
             "diagnostics": {"result_count": len(results), "model_calls": 0},
         }
 
+    def aggregate_states(self, context: Mapping[str, Any], scope: str,
+                         quality_result: Mapping[str, Any] = None) -> List[Dict[str, Any]]:
+        """Return mergeable exact states for batched application/version lenses."""
+        context = validate_cross_scope_input(context)
+        if scope not in {"version", "application"}:
+            raise ValueError("mergeable states only support version/application")
+        quality = dict(quality_result or TestRunQualityGate().evaluate(context))
+        included_trials = {
+            (item["app_name"], item["test_scene_name"], item["test_scene_trial_id"])
+            for item in quality.get("trials", []) if item.get("included_in_formal_statistics")
+        }
+        target_groups = self._groups(self._filter(context["target"], included_trials), scope)
+        baseline_groups = self._groups(self._filter(context["baseline"], included_trials), scope)
+        states = []
+        for key in sorted(set(target_groups) | set(baseline_groups), key=str):
+            for lens in LENSES:
+                states.append(self._state(lens, scope, key, target_groups.get(key, {}), baseline_groups.get(key, {})))
+        return states
+
+    def finalize_states(self, states: Iterable[Mapping[str, Any]], scope: str) -> Dict[str, Any]:
+        """Merge batch states without reconstructing or retaining full-frame rows."""
+        merged: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+        for raw in states:
+            key = (str(raw["lens"]), tuple(raw["scope_key"]))
+            item = merged.setdefault(key, {
+                "lens": raw["lens"], "scope": scope, "scope_key": list(raw["scope_key"]),
+                "statistical_unit": raw["statistical_unit"],
+                "target_values": defaultdict(float), "baseline_values": defaultdict(float),
+                "target_available": 0, "target_total": 0,
+                "baseline_available": 0, "baseline_total": 0,
+                "affected_jank_count": 0,
+                "target_supply_weight": 0.0, "baseline_supply_weight": 0.0,
+                "target_supply_weighted_sum": 0.0, "baseline_supply_weighted_sum": 0.0,
+            })
+            for side in ("target", "baseline"):
+                item[side + "_available"] += int(raw[side + "_coverage"]["available_count"])
+                item[side + "_total"] += int(raw[side + "_coverage"]["total_count"])
+                if raw["lens"] == "compute_supply":
+                    weight = float(raw.get(side + "_supply_weight", 0) or 0)
+                    mean = float((raw.get(side + "_values") or {}).get("mean_supply", 0) or 0)
+                    item[side + "_supply_weight"] += weight
+                    item[side + "_supply_weighted_sum"] += mean * weight
+                else:
+                    for name, value in (raw.get(side + "_values") or {}).items():
+                        item[side + "_values"][name] += float(value)
+            item["affected_jank_count"] += int(raw.get("affected_jank_count", 0))
+        results = []
+        for item in merged.values():
+            if item["lens"] == "compute_supply":
+                for side in ("target", "baseline"):
+                    weight = item[side + "_supply_weight"]
+                    if weight > 0:
+                        item[side + "_values"]["mean_supply"] = item[side + "_supply_weighted_sum"] / weight
+            state = {
+                "lens": item["lens"], "scope": scope, "scope_key": item["scope_key"],
+                "statistical_unit": item["statistical_unit"],
+                "target_values": dict(item["target_values"]), "baseline_values": dict(item["baseline_values"]),
+                "target_coverage": {"available_count": item["target_available"], "total_count": item["target_total"]},
+                "baseline_coverage": {"available_count": item["baseline_available"], "total_count": item["baseline_total"]},
+                "affected_jank_count": item["affected_jank_count"],
+            }
+            result = self._result_from_state(state)
+            validate_difference_lens_result(result)
+            results.append(result)
+        results.sort(key=lambda value: (str(value["scope_key"]), value["lens"]))
+        return {"schema_version": "difference_lens_bundle/0.1", "scope": scope,
+                "quality_gate": {}, "results": results,
+                "diagnostics": {"result_count": len(results), "model_calls": 0, "batched": True}}
+
     @staticmethod
     def _filter(side: Mapping[str, Any], included_trials: set) -> Dict[str, List[Mapping[str, Any]]]:
         def keep(row):
@@ -106,27 +175,41 @@ class DifferenceLensAnalyzer:
         return result
 
     def _one(self, lens, scope, key, target, baseline):
+        return self._result_from_state(self._state(lens, scope, key, target, baseline))
+
+    def _state(self, lens, scope, key, target, baseline):
         if lens == "gpu_submission":
             target_values, target_coverage = self._gpu(target.get("frames", []))
             baseline_values, baseline_coverage = self._gpu(baseline.get("frames", []))
+            target_weight = baseline_weight = 0.0
             unit = "full frame"
         elif lens == "lifecycle":
             target_values, target_coverage = self._lifecycle(target.get("events", []))
             baseline_values, baseline_coverage = self._lifecycle(baseline.get("events", []))
+            target_weight = baseline_weight = 0.0
             unit = "lifecycle event duration ms"
         else:
-            target_values, target_coverage = self._advanced(lens, target.get("jank_frames", []))
-            baseline_values, baseline_coverage = self._advanced(lens, baseline.get("jank_frames", []))
+            target_values, target_coverage, target_weight = self._advanced(lens, target.get("jank_frames", []), include_weight=True)
+            baseline_values, baseline_coverage, baseline_weight = self._advanced(lens, baseline.get("jank_frames", []), include_weight=True)
             unit = "jank frame with extracted fact"
+        return {"lens": lens, "scope": scope, "scope_key": list(key), "statistical_unit": unit,
+                "target_values": target_values, "baseline_values": baseline_values,
+                "target_coverage": target_coverage, "baseline_coverage": baseline_coverage,
+                "target_supply_weight": target_weight, "baseline_supply_weight": baseline_weight,
+                "affected_jank_count": self._affected(lens, target, target_values)}
+
+    def _result_from_state(self, state):
+        lens, scope, key = state["lens"], state["scope"], state["scope_key"]
+        target_values, baseline_values = state["target_values"], state["baseline_values"]
+        target_coverage, baseline_coverage = state["target_coverage"], state["baseline_coverage"]
         availability = self._availability(target_coverage, baseline_coverage)
         changes = self._changes(target_values, baseline_values) if target_coverage["available_count"] and baseline_coverage["available_count"] else []
         comparison_rows, comparison_total_count = self._comparison_rows(target_values, baseline_values)
-        affected = self._affected(lens, target, target_values)
         conclusion, route = self._conclusion(lens, availability, changes, target_coverage, baseline_coverage)
         return {
             "schema_version": "difference_lens_result/0.1", "lens": lens, "scope": scope,
-            "statistical_unit": unit, "target_coverage": target_coverage, "baseline_coverage": baseline_coverage,
-            "availability": availability, "changes": changes, "affected_jank_count": affected,
+            "statistical_unit": state["statistical_unit"], "target_coverage": target_coverage, "baseline_coverage": baseline_coverage,
+            "availability": availability, "changes": changes, "affected_jank_count": state["affected_jank_count"],
             "counterexamples": [], "conclusion": conclusion, "recommendation_route": route,
             "comparison_rows": comparison_rows, "comparison_total_count": comparison_total_count,
             "scope_key": list(key),
@@ -158,7 +241,7 @@ class DifferenceLensAnalyzer:
             values[str(status)] += (float(end) - float(start)) / 1000.0
         return dict(values), {"available_count": available, "total_count": len(rows)}
 
-    def _advanced(self, lens: str, rows: Iterable[Mapping[str, Any]]):
+    def _advanced(self, lens: str, rows: Iterable[Mapping[str, Any]], include_weight: bool = False):
         values = defaultdict(float)
         rows = list(rows)
         available = 0
@@ -205,7 +288,8 @@ class DifferenceLensAnalyzer:
                     values[item_key] += amount
         if lens == "compute_supply" and supply_running_time > 0:
             values["mean_supply"] = round(supply_weighted_sum / supply_running_time, 6)
-        return dict(values), {"available_count": available, "total_count": len(rows)}
+        result = (dict(values), {"available_count": available, "total_count": len(rows)})
+        return result + (supply_running_time,) if include_weight else result
 
     @staticmethod
     def _items(lens: str, cause: Mapping[str, Any]):

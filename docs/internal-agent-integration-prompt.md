@@ -277,10 +277,12 @@ from perfsage.report_service import FrameReportService
 service = FrameReportService.from_config()
 html_path = service.generate(
     frame_df,
-    operation_context=operation_context,
+    operation_context_provider=operation_context_provider,
     trace_evidence=trace_evidence,
 )
 ```
+
+`operation_context_provider` 必须按 [操作数据分批接入提示词与验收](internal-operation-pattern-mining-adaptation.md) 实现：先返回全量原子操作目录，再按应用/用例提供包含全部trial的真实批次。不得一次性构造百万帧 `operation_context`。
 
 要求：
 

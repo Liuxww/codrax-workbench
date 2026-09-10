@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .operation_pattern_mining import OperationContractError, OperationPatternMiner
+from .operation_batching import OperationBatchProviderError, analyze_operation_batches
 
 
 class LiveOperationAcceptanceError(ValueError):
@@ -71,20 +72,41 @@ def verify_live_operation_context(operation_context: Mapping[str, Any]) -> Mappi
 
 
 def run_live_operation_acceptance(*, module_name: str, engineering_root: Path):
-    """Invoke one zero-argument provider located inside the engineering tree."""
+    """Invoke the preferred batch provider, with legacy full-context fallback."""
     try:
         module = importlib.import_module(module_name)
-        provider = getattr(module, "fetch_operation_context")
-        source = Path(inspect.getsourcefile(provider)).resolve()
+        factory = getattr(module, "create_operation_context_provider", None)
+        legacy = getattr(module, "fetch_operation_context", None)
+        entry = factory if callable(factory) else legacy
+        _require(callable(entry), "PROVIDER_ENTRY_NOT_FOUND")
+        source = Path(inspect.getsourcefile(entry)).resolve()
         source.relative_to(Path(engineering_root).resolve())
     except Exception:
         raise LiveOperationAcceptanceError("PROVIDER_NOT_IN_ENGINEERING") from None
-    _require(not inspect.signature(provider).parameters, "PROVIDER_SIGNATURE_MISMATCH")
-    _require(not inspect.iscoroutinefunction(provider), "SYNC_PROVIDER_REQUIRED")
+    _require(not inspect.signature(entry).parameters, "PROVIDER_SIGNATURE_MISMATCH")
+    _require(not inspect.iscoroutinefunction(entry), "SYNC_PROVIDER_REQUIRED")
     try:
-        payload = provider()
+        supplied = entry()
     except Exception:
         raise LiveOperationAcceptanceError("PROVIDER_CALL_FAILED") from None
-    result = dict(verify_live_operation_context(payload))
+    if callable(factory):
+        try:
+            artifacts = analyze_operation_batches(supplied)
+        except (OperationBatchProviderError, OperationContractError) as exc:
+            code = getattr(exc, "reason_code", None) or str(exc)
+            raise LiveOperationAcceptanceError(code) from None
+        operation_result = artifacts["operation_mining_result"]
+        result = {
+            "status": "PASS", "stage": "live_operation_batch_contract",
+            "source_counts": artifacts["source_counts"],
+            "batch_count": artifacts["batch_count"],
+            "max_batch_counts": artifacts["max_batch_counts"],
+            "operation_pair_count": len(operation_result.get("operation_pair_summaries", [])),
+            "insight_count": len(operation_result.get("canonical_insights", [])),
+            "solution_count": len(operation_result.get("canonical_solutions", [])),
+            "scope": "adapter_boundary_only", "provenance_requires_human_review": True,
+        }
+    else:
+        result = dict(verify_live_operation_context(supplied))
     result["provider_source_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
     return result

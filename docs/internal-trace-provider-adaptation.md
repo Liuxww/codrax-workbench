@@ -90,7 +90,7 @@ service = FrameReportService.from_config(trace_context_provider=provider)
 
 html_path = service.generate(
     real_frame_df,
-    operation_context=real_operation_context,
+    operation_context_provider=real_operation_context_provider,
 )
 ```
 

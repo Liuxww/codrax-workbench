@@ -1,15 +1,15 @@
 # 内部 Agent 当前适配入口
 
-当前任务：接入操作级真实数据。只执行 O0 → O1 → O2 → O3；本轮不执行按需Trace Provider或跨层级整机数据适配。
+当前任务：接入分批操作级真实数据。只执行 O0 → O1 → O2 → O3 → O4 → O5；本轮不执行按需Trace Provider的新增改造。
 
 ## 本轮只执行
 
 1. 完整阅读 [operation_context 内部适配提示词与验收](docs/internal-operation-pattern-mining-adaptation.md)。
-2. 先完成 O0 真实数据提供函数；任一字段来源不确定时停止并询问用户。
-3. O1 跑通仓库固定测试；不得修改测试、fixture、阈值或构造数据。
-4. O2 使用内部无参桥接函数和真实内存 DataFrame 跑通 `run_live_operation_gate.py`，不得导出或读取 JSON 快照。
-5. O3 只在现有正式入口增加 `operation_context=...`，由 `FrameReportService.from_config()` 管理其余配置；生成真实六页报告并完成计数对账。
-6. 提交脱敏结果、真实函数位置、字段来源、测试退出码、数量对账、未覆盖项和待确认问题，然后停止。
+2. O0只定位五类真实查询来源，不写生产代码；任一字段来源不确定时停止并询问用户。
+3. O1只实现完整原子操作目录，O2只实现按应用/用例加载真实批次；不得一次性加载全量帧。
+4. O3跑仓库固定测试，O4使用零参数工厂和真实DataFrame跑通 `run_live_operation_gate.py`；不得导出快照、修改测试、fixture、阈值或构造数据。
+5. O5只在正式入口传入 `operation_context_provider=provider`，由 `FrameReportService.from_config()` 管理其余配置；生成真实六页报告并完成数量对账。
+6. 每阶段提交脱敏结果、真实函数位置、字段来源、测试退出码、数量对账、未覆盖项和待确认问题，等待用户确认后再进入下一阶段。
 
 PerfSage 与内部工程平级放置，模板和静态资源留在 PerfSage，不复制第二份。不修改 PerfSage 源码、契约、测试或生成 HTML 来掩盖接入错误。
 
