@@ -23,16 +23,12 @@ rg --version
 ## 首次构建
 
 ```powershell
-python run.py index-code `
-  --code-root F:\android\frameworks_base `
-  --code-root F:\android\system_core `
-  --index F:\perfsage-cache\android-w.sqlite `
-  --workers 8
+python run.py index-code --config config\perfsage.local.json
 ```
 
 同一个命令可以重复执行。未变化文件按`size + mtime_ns`跳过，只重新解析新增、修改和删除的文件。
 
-控制台会依次打印`rg`检查结果、开始枚举文件、发现的文件总数、每检查1000个文件和每索引1000个变更文件的进度，以及各源码根完成统计。文件符号解析默认使用8个工作线程；可用`--workers`调整，但SQLite写入仍由主线程串行完成，避免数据库竞争。
+源码根、SQLite位置和并发数分别读取`workflow.code_roots`、`workflow.code_index_path`和`workflow.cpu_concurrency`。控制台会依次打印`rg`检查结果、开始枚举文件、发现的文件总数、每检查1000个文件和每索引1000个变更文件的进度，以及各源码根完成统计。SQLite写入仍由主线程串行完成，避免数据库竞争。命令行路径参数只保留给PerfSage维护人员临时调试，正式部署不使用。
 
 建议第一阶段只纳入能够修改、并且与性能问题相关的系统组件，不要直接索引整个Android工作区。可优先纳入：
 
@@ -54,19 +50,12 @@ python run.py index-code `
 
 ## 分析时使用
 
-```powershell
-python run.py analyze-frames input.json `
-  --code-root F:\android\frameworks_base `
-  --code-root F:\android\system_core `
-  --code-index F:\perfsage-cache\android-w.sqlite `
-  --output output.json
-```
-
-也可以在内部配置的`workflow.code_index_path`中固定索引路径。内部直接调用`SolutionMiningWorkflow.run`时，可传入`code_roots`和`code_index_path`。
+正式报告自动读取 PerfSage 配置；调用工程不得向`SolutionMiningWorkflow.run`传递源码根或索引路径。
 
 ```json
 {
   "workflow": {
+    "code_roots": ["/workspace/android"],
     "code_index_path": "/var/lib/perfsage/code-index.sqlite",
     "cpu_concurrency": 8
   }

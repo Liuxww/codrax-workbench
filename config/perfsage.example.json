@@ -1,31 +1,47 @@
 {
   "model": {
-    "endpoint": "https://api.deepseek.com/chat/completions",
-    "name": "deepseek-v4-flash",
-    "api_key": "",
+    "name": "internal-model",
     "timeout_seconds": 180,
     "max_tokens": 8000,
     "thinking": "disabled",
-    "external": true
+    "external": false,
+    "apis": [
+      {
+        "endpoint": "http://model-node-1.internal/v1/chat/completions",
+        "api_key": ""
+      },
+      {
+        "endpoint": "http://model-node-2.internal/v1/chat/completions",
+        "api_key": ""
+      }
+    ]
   },
   "runtime": {
-    "mode": "external_validation",
-    "internal_model_hosts": []
+    "mode": "internal",
+    "internal_model_hosts": ["model-node-1.internal", "model-node-2.internal"]
   },
   "workflow": {
+    "code_roots": [],
     "code_index_path": "cache/code-index.sqlite",
     "solution_cache_path": "cache/solution-portfolios.json",
     "context_char_budget": 30000,
     "max_model_retries": 1,
     "model_batch_size": 2,
-    "model_concurrency": 8,
     "cpu_concurrency": 8,
     "enable_model_refinement": true,
+    "knowledge_platform": "android16",
+    "trace_query_timeout_seconds": 30,
+    "trace_query_max_rows": 200,
     "max_code_anchors": 5,
     "max_source_queries": 3,
     "max_call_graph_queries": 3,
     "max_config_queries": 2,
     "max_source_lines": 200
+  },
+  "report": {
+    "output_path": "outputs/perfsage_report.html",
+    "title": "丢帧分析报告",
+    "jank_threshold_ms": 16.6667
   },
   "external_validation": {
     "redaction_salt": ""

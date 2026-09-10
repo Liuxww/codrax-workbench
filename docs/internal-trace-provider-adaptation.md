@@ -78,7 +78,7 @@ TraceQueryResult(
 
 ## 5. 接入正式调用链
 
-只创建一次Provider，并注入现有工作流；报告仍只调用一次 `generate()`：
+只创建一次Provider，并注入 PerfSage 的配置化服务入口；报告仍只调用一次 `generate()`：
 
 ```python
 provider = InternalTraceContextProvider(
@@ -86,28 +86,15 @@ provider = InternalTraceContextProvider(
     trace_extractor=existing_real_trace_extractor,
 )
 
-workflow = SolutionMiningWorkflow(
-    model=model,
-    settings=settings,
-    trace_context_provider=provider,
-)
-
-service = FrameReportService(
-    output_path,
-    workflow=workflow,
-    report_context=report_context,
-    code_roots=code_roots,
-)
+service = FrameReportService.from_config(trace_context_provider=provider)
 
 html_path = service.generate(
     real_frame_df,
     operation_context=real_operation_context,
-    cross_scope_context=real_cross_scope_context,
-    jank_threshold_ms=real_threshold,
 )
 ```
 
-不要在 `generate()` 前手工调用 `workflow.run()`，不要把Provider查询结果另传一份给前端。PerfSage会把回灌事实写入portfolio并让报告读取同一覆盖层。
+模型、源码根目录、SQLite索引、缓存、并发、报告输出位置和阈值均由 PerfSage 根目录的 `config/perfsage.local.json` 加载。部署工程不得创建 `Settings`、模型客户端或 `SolutionMiningWorkflow`，不得读取配置后把这些值转传给 PerfSage。不要在 `generate()` 前手工调用 `workflow.run()`，不要把Provider查询结果另传一份给前端。PerfSage会把回灌事实写入portfolio并让报告读取同一覆盖层。
 
 ## 6. 分步验收；失败立即停止
 

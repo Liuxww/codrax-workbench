@@ -28,7 +28,7 @@ def frame(trial, name, time_us, cost, tid=100):
 
 def event(trial):
     result = operation(trial)
-    result.update({"timestamp": 1000, "end_timestamp": 1010, "thread_name": "main", "type": "click"})
+    result.update({"timestamp": 1000, "end_timestamp": 1010, "thread_name": "main", "status": "input"})
     return result
 
 
@@ -46,8 +46,8 @@ def context(target_costs=(20, 22), baseline_costs=(15, 15), trials=(1,)):
             base_frames.append(item)
             if cost > 16.67:
                 base_jank.append(dict(item))
-    trace = [{"test_version": "v1", "test_date": "2026-01-01", "trace_path_id": "trace-1", "trace_begin_time": 0, "trace_duration": 1.0}]
-    return {"schema_version": "operation_context/0.1", "analysis": {"analysis_run_id": "test", "pipeline_type": "android_app"},
+    trace = [{"test_version": "v1", "test_date": "2026-01-01", "trace_path_id": "trace-%s" % trial, "trace_begin_time": 0, "trace_duration": 1.0} for trial in trials]
+    return {"schema_version": "operation_context/0.1", "analysis": {"pipeline_type": "android_app"},
             "target": {"operations": target_ops, "frames": target_frames, "jank_frames": target_jank, "events": [event(t) for t in trials], "trace_metadata": trace},
             "baseline": {"operations": base_ops, "frames": base_frames, "jank_frames": base_jank, "events": [event(t) for t in trials], "trace_metadata": trace}}
 
@@ -122,17 +122,58 @@ class OperationPatternMiningTest(unittest.TestCase):
             report["operation_mining"]["visual_evidence"],
         )
 
-    def test_unsorted_frames_are_rejected(self):
+    def test_unsorted_raw_frames_are_sorted_by_perfsage(self):
         data = context()
         data["target"]["frames"].reverse()
-        with self.assertRaisesRegex(OperationContractError, "not stably sorted"):
-            OperationPatternMiner().analyze(data)
+        result = OperationPatternMiner().analyze(data)
+        points = result["operation_pair_summaries"][0]["target"]["timeline"]["points"]
+        self.assertEqual(sorted(point["t_ms"] for point in points), [point["t_ms"] for point in points])
 
     def test_missing_thread_id_is_rejected(self):
         data = context()
         data["target"]["operations"][0].pop("thread_id")
         with self.assertRaisesRegex(OperationContractError, "thread_id"):
             OperationPatternMiner().analyze(data)
+
+    def test_missing_jank_frame_reports_actionable_safe_diagnostic(self):
+        data = context()
+        data["target"]["jank_frames"][0]["function_name"] = "not-in-full-frame-table"
+        with self.assertRaises(OperationContractError) as raised:
+            OperationPatternMiner().analyze(data)
+        diagnostic = raised.exception.diagnostic()
+        self.assertEqual("JANK_FRAME_NOT_IN_FULL_FRAMES", diagnostic["reason_code"])
+        self.assertEqual("target.jank_frames", diagnostic["table"])
+        self.assertEqual([0], diagnostic["row_indexes"])
+        self.assertIn("trace_path_id + function_name", diagnostic["remediation"])
+        self.assertNotIn("not-in-full-frame-table", str(diagnostic))
+
+    def test_frame_thread_mismatch_reports_source_fix(self):
+        data = context()
+        data["target"]["frames"][0]["thread_id"] = 999
+        with self.assertRaises(OperationContractError) as raised:
+            OperationPatternMiner().analyze(data)
+        diagnostic = raised.exception.diagnostic()
+        self.assertEqual("MAIN_THREAD_ID_MISMATCH", diagnostic["reason_code"])
+        self.assertEqual(["thread_id"], diagnostic["fields"])
+        self.assertIn("应用主线程真实线程号", diagnostic["remediation"])
+
+    def test_empty_full_frame_table_cannot_hide_missing_adapter(self):
+        data = context()
+        data["baseline"]["frames"] = []
+        with self.assertRaises(OperationContractError) as raised:
+            OperationPatternMiner().analyze(data)
+        self.assertEqual("REQUIRED_TABLE_EMPTY", raised.exception.reason_code)
+        self.assertEqual("baseline.frames", raised.exception.table)
+
+    def test_invalid_numeric_value_has_field_and_row(self):
+        data = context()
+        data["target"]["frames"][1]["function_cost"] = "unknown"
+        with self.assertRaises(OperationContractError) as raised:
+            OperationPatternMiner().analyze(data)
+        diagnostic = raised.exception.diagnostic()
+        self.assertEqual("NUMERIC_VALUE_INVALID", diagnostic["reason_code"])
+        self.assertEqual(["function_cost"], diagnostic["fields"])
+        self.assertEqual([1], diagnostic["row_indexes"])
 
 
 

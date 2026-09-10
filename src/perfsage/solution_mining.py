@@ -203,6 +203,8 @@ class SolutionMiningWorkflow:
         code_index_path: Optional[Any] = None,
         diagnostics: PipelineDiagnostics,
     ) -> Dict[str, Any]:
+        if code_roots is None:
+            code_roots = self.settings.code_roots
         diagnostics.event(
             "workflow_start",
             "started",
@@ -443,7 +445,8 @@ class SolutionMiningWorkflow:
         candidate_batches = list(_chunks(candidates, batch_size))
         total_batches = len(candidate_batches)
         model_concurrency = min(
-            max(1, self.settings.model_concurrency), max(1, total_batches)
+            max(1, int(getattr(self.model, "parallelism", 1))),
+            max(1, total_batches),
         )
         diagnostics.event(
             "llm_batches", "started", total_batches=total_batches,
@@ -487,9 +490,14 @@ class SolutionMiningWorkflow:
                     local_model_errors.append(str(exc))
                     failure_code = model_error_code(exc)
                     local_failure_codes.append(failure_code)
+                    response_metadata = dict(
+                        getattr(self.model, "last_response_metadata", {}) or {}
+                    )
+                    local_model_calls.append(response_metadata)
                     diagnostics.event(
                         "llm_call", "failed", attempt=attempt_id,
                         batch=batch_number, reason_code=failure_code,
+                        api_slot=response_metadata.get("api_slot"),
                     )
                     feedback = ["模型调用失败或返回空内容，请重新输出这个批次的完整JSON"]
                     continue
@@ -508,6 +516,7 @@ class SolutionMiningWorkflow:
                         if isinstance(local_raw, Mapping) else 0
                     ),
                     latency_ms=response_metadata.get("elapsed_ms"),
+                    api_slot=response_metadata.get("api_slot"),
                 )
                 errors = validate_solution_selection(
                     local_raw, candidate_batch, self.patterns,
@@ -685,8 +694,14 @@ class SolutionMiningWorkflow:
     def _requires_external_safety(self) -> bool:
         if isinstance(self.model, MockModelClient):
             return False
-        endpoint = self.settings.model_endpoint.lower()
-        if self.settings.runtime_mode == "internal" and (self.settings.external_model or "api.deepseek.com" in endpoint):
+        endpoints = [
+            str(item.get("endpoint") or "").lower()
+            for item in self.settings.model_apis
+        ] or [self.settings.model_endpoint.lower()]
+        if self.settings.runtime_mode == "internal" and (
+            self.settings.external_model
+            or any("api.deepseek.com" in endpoint for endpoint in endpoints)
+        ):
             raise SolutionMiningError("internal runtime mode rejects public model endpoints")
         return self.settings.runtime_mode == "external_validation" and self.settings.external_model
 

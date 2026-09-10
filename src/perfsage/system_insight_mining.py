@@ -89,7 +89,7 @@ class CrossScopeInsightMiner:
     schema_version = "cross_scope_insight_result/0.1"
 
     def analyze(self, context: Mapping[str, Any], quality_result: Mapping[str, Any] = None) -> Dict[str, Any]:
-        validate_cross_scope_input(context)
+        context = validate_cross_scope_input(context)
         quality_result = dict(quality_result or TestRunQualityGate().evaluate(context))
         self._trial_quality = {
             (item["app_name"], item["test_scene_name"], item["test_scene_trial_id"]): item.get("status", "not_evaluated")

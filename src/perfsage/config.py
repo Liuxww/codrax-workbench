@@ -2,13 +2,23 @@ from __future__ import annotations
 
 import os
 import json
+import math
 from urllib.parse import urlparse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
 
 
-DEFAULT_CONFIG_PATH = Path("config/perfsage.local.json")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "perfsage.local.json"
+
+
+def _project_path(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    path = Path(text)
+    return str((path if path.is_absolute() else PROJECT_ROOT / path).resolve())
 
 
 @dataclass(frozen=True)
@@ -19,6 +29,7 @@ class Settings:
     model_timeout_seconds: int = 120
     model_max_tokens: int = 8000
     model_thinking: str = ""
+    model_apis: tuple = ()
     external_model: bool = False
     runtime_mode: str = "internal"
     internal_model_hosts: tuple = ()
@@ -28,15 +39,21 @@ class Settings:
     max_config_queries: int = 2
     max_source_lines: int = 200
     context_char_budget: int = 30000
+    code_roots: tuple = ()
     code_index_path: str = ""
     solution_cache_path: str = ""
     max_model_retries: int = 1
     # Quality-first default: two frame/cause proposals leave enough response
     # budget for concrete actions, risks and source-backed code changes.
     model_batch_size: int = 2
-    model_concurrency: int = 8
     cpu_concurrency: int = 8
     enable_model_refinement: bool = True
+    knowledge_platform: str = "android16"
+    trace_query_timeout_seconds: float = 30.0
+    trace_query_max_rows: int = 200
+    report_output_path: str = str(PROJECT_ROOT / "outputs" / "perfsage_report.html")
+    report_title: str = "丢帧分析报告"
+    jank_threshold_ms: float = 16.6667
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -55,7 +72,6 @@ class Settings:
             code_index_path=os.getenv("PERFSAGE_CODE_INDEX", "").strip(),
             solution_cache_path=os.getenv("PERFSAGE_SOLUTION_CACHE", "").strip(),
             model_batch_size=max(1, int(os.getenv("PERFSAGE_MODEL_BATCH_SIZE", "2"))),
-            model_concurrency=8,
             cpu_concurrency=8,
             enable_model_refinement=os.getenv("PERFSAGE_ENABLE_MODEL_REFINEMENT", "true").strip().lower() not in {"0", "false", "no", "off"},
         )
@@ -65,6 +81,9 @@ class Settings:
         raw = load_config(path)
         model = raw.get("model") or {}
         workflow = raw.get("workflow") or {}
+        code_roots = workflow.get("code_roots") or []
+        if not isinstance(code_roots, list) or any(not isinstance(value, str) for value in code_roots):
+            raise ValueError("workflow.code_roots must be an array of paths")
         api_key = str(model.get("api_key") or "").strip()
         if api_key.startswith("请在这里填写"):
             api_key = ""
@@ -72,7 +91,29 @@ class Settings:
         if thinking not in {"", "enabled", "disabled"}:
             raise ValueError("model.thinking must be enabled or disabled")
         runtime = raw.get("runtime") or {}
+        report = raw.get("report") or {}
         external_model = bool(model.get("external", False))
+        raw_apis = model.get("apis") or []
+        if not isinstance(raw_apis, list):
+            raise ValueError("model.apis must be an array")
+        model_apis = []
+        for index, item in enumerate(raw_apis, 1):
+            if not isinstance(item, dict):
+                raise ValueError("model.apis[%d] must be an object" % index)
+            slot_key = str(item.get("api_key") or api_key).strip()
+            if slot_key.startswith("请在这里填写"):
+                slot_key = ""
+            slot_thinking = str(item.get("thinking") or thinking).strip().lower()
+            if slot_thinking not in {"", "enabled", "disabled"}:
+                raise ValueError("model.apis[%d].thinking must be enabled or disabled" % index)
+            model_apis.append({
+                "endpoint": str(item.get("endpoint") or model.get("endpoint") or "").strip(),
+                "name": str(item.get("name") or model.get("name") or "qwen").strip(),
+                "api_key": slot_key,
+                "timeout_seconds": int(item.get("timeout_seconds", model.get("timeout_seconds", 120))),
+                "max_tokens": int(item.get("max_tokens", model.get("max_tokens", 8000))),
+                "thinking": slot_thinking,
+            })
         settings = cls(
             model_endpoint=str(model.get("endpoint") or "").strip(),
             model_name=str(model.get("name") or "qwen").strip(),
@@ -80,6 +121,7 @@ class Settings:
             model_timeout_seconds=int(model.get("timeout_seconds", 120)),
             model_max_tokens=int(model.get("max_tokens", 8000)),
             model_thinking=thinking,
+            model_apis=tuple(model_apis),
             external_model=external_model,
             runtime_mode=str(runtime.get("mode") or ("external_validation" if external_model else "internal")).strip().lower(),
             internal_model_hosts=tuple(str(value).lower() for value in (runtime.get("internal_model_hosts") or []) if str(value).strip()),
@@ -89,13 +131,19 @@ class Settings:
             max_config_queries=int(workflow.get("max_config_queries", 2)),
             max_source_lines=int(workflow.get("max_source_lines", 200)),
             context_char_budget=int(workflow.get("context_char_budget", 30000)),
-            code_index_path=str(workflow.get("code_index_path") or "").strip(),
-            solution_cache_path=str(workflow.get("solution_cache_path") or "").strip(),
+            code_roots=tuple(_project_path(value) for value in code_roots if value.strip()),
+            code_index_path=_project_path(workflow.get("code_index_path")),
+            solution_cache_path=_project_path(workflow.get("solution_cache_path")),
             max_model_retries=int(workflow.get("max_model_retries", 1)),
             model_batch_size=max(1, int(workflow.get("model_batch_size", 2))),
-            model_concurrency=max(1, int(workflow.get("model_concurrency", 8))),
             cpu_concurrency=max(1, int(workflow.get("cpu_concurrency", 8))),
             enable_model_refinement=bool(workflow.get("enable_model_refinement", True)),
+            knowledge_platform=str(workflow.get("knowledge_platform") or "android16").strip().lower(),
+            trace_query_timeout_seconds=float(workflow.get("trace_query_timeout_seconds", 30.0)),
+            trace_query_max_rows=max(1, int(workflow.get("trace_query_max_rows", 200))),
+            report_output_path=_project_path(report.get("output_path") or "outputs/perfsage_report.html"),
+            report_title=str(report.get("title") or "丢帧分析报告"),
+            jank_threshold_ms=float(report.get("jank_threshold_ms", 16.6667)),
         )
         validate_runtime_settings(settings)
         return settings
@@ -103,7 +151,7 @@ class Settings:
     @classmethod
     def load(cls, path: Optional[Union[str, Path]] = None) -> "Settings":
         selected = Path(path) if path is not None else DEFAULT_CONFIG_PATH
-        return cls.from_file(selected) if selected.is_file() else cls.from_env()
+        return cls.from_file(selected)
 
 
 def load_config(path: Union[str, Path] = DEFAULT_CONFIG_PATH) -> Dict[str, Any]:
@@ -130,12 +178,37 @@ def load_redaction_salt(path: Union[str, Path] = DEFAULT_CONFIG_PATH) -> str:
 def validate_runtime_settings(settings: Settings) -> None:
     if settings.runtime_mode not in {"internal", "external_validation"}:
         raise ValueError("runtime.mode must be internal or external_validation")
-    endpoint = settings.model_endpoint.strip()
-    if not endpoint:
+    if not math.isfinite(settings.jank_threshold_ms) or settings.jank_threshold_ms <= 0:
+        raise ValueError("report.jank_threshold_ms must be a positive number")
+    if settings.knowledge_platform not in {"android16", "harmony"}:
+        raise ValueError("workflow.knowledge_platform must be android16 or harmony")
+    if not math.isfinite(settings.trace_query_timeout_seconds) or settings.trace_query_timeout_seconds <= 0:
+        raise ValueError("workflow.trace_query_timeout_seconds must be a positive number")
+    if len(set(settings.code_roots)) != len(settings.code_roots):
+        raise ValueError("workflow.code_roots must not contain duplicate paths")
+    missing_roots = [root for root in settings.code_roots if not Path(root).is_dir()]
+    if missing_roots:
+        raise ValueError("workflow.code_roots contains a path that is not an accessible directory")
+    if settings.code_roots and not settings.code_index_path:
+        raise ValueError("workflow.code_index_path is required when workflow.code_roots is configured")
+    if settings.model_apis:
+        endpoints = []
+        for index, item in enumerate(settings.model_apis, 1):
+            endpoint = str(item.get("endpoint") or "").strip()
+            if not endpoint:
+                raise ValueError("model.apis[%d].endpoint is required" % index)
+            endpoints.append(endpoint)
+    else:
+        endpoints = [settings.model_endpoint.strip()]
+    endpoints = [endpoint for endpoint in endpoints if endpoint]
+    if not endpoints:
         return
-    host = (urlparse(endpoint).hostname or "").lower()
-    if not host:
-        raise ValueError("model.endpoint must be an absolute URL")
+    hosts = []
+    for index, endpoint in enumerate(endpoints, 1):
+        host = (urlparse(endpoint).hostname or "").lower()
+        if not host:
+            raise ValueError("model API %d endpoint must be an absolute URL" % index)
+        hosts.append(host)
     if settings.runtime_mode == "external_validation":
         if not settings.external_model:
             raise ValueError("external_validation mode requires model.external=true")
@@ -144,5 +217,5 @@ def validate_runtime_settings(settings: Settings) -> None:
         raise ValueError("internal mode must not set model.external=true")
     if not settings.internal_model_hosts:
         raise ValueError("internal mode requires runtime.internal_model_hosts when model.endpoint is configured")
-    if host not in settings.internal_model_hosts:
+    if any(host not in settings.internal_model_hosts for host in hosts):
         raise ValueError("internal model endpoint host is not allowlisted")

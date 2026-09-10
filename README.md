@@ -63,20 +63,28 @@ bash scripts/setup_linux.sh
 }
 ```
 
+生产报告接入采用 PerfSage 自己的零参数配置入口：
+
+```python
+from perfsage.report_service import FrameReportService
+
+service = FrameReportService.from_config()
+html_path = service.generate(
+    frame_df,
+    operation_context=operation_context,
+    trace_evidence=trace_evidence,
+)
+```
+
+源码根路径、SQLite索引位置、模型API、并发、报告输出路径、标题和阈值都只在`config/perfsage.local.json`维护。调用工程只提供业务数据，不解析或转传这些配置。相对路径统一相对PerfSage仓库根目录解析，因此不受调用工程工作目录影响。
+
 然后执行：
 
 ```powershell
 python run.py analyze-frames internal_frames.json --config config\perfsage.local.json --pretty
 ```
 
-旧版环境变量模式仍兼容，但不建议作为生产配置来源。
-
-```powershell
-$env:PERFSAGE_MODEL_ENDPOINT='http://qwen.internal/v1/chat/completions'
-$env:PERFSAGE_MODEL_NAME='实际部署模型名'
-$env:PERFSAGE_MODEL_API_KEY='optional-key'
-python run.py analyze examples\issue_card.json --pretty
-```
+`Settings.from_env()`仅保留给显式调用它的低层开发工具兼容；所有默认加载入口和正式报告入口都只读取配置文件。生产配置只维护在 `config/perfsage.local.json`。
 
 生产接入主要替换两个边界：
 
@@ -129,19 +137,19 @@ python run.py analyze-frames outputs\external_validation_frames.json --pretty --
 
 具体输入结构及调用样例见[适配入口](docs/internal-report-entry-adaptation.md)与[数据契约](docs/data-contract-v2.1.md)，本页只描述能力和算法。
 
-`jank_threshold_ms` 是可替换阈值，由调用方传入统一标准。只有已确认根因进入正式方案聚合，展示补位内容不参与聚合或收益计算；旧数据可兼容解析证据末尾的“影响时长/影响时差 xxxms”。
+丢帧阈值由 PerfSage 配置文件统一维护，调用方不再传入。只有已确认根因进入正式方案聚合，展示补位内容不参与聚合或收益计算；旧数据可兼容解析证据末尾的“影响时长/影响时差 xxxms”。
 
 ### 生成版本级优化方案
 
 具体输入结构及调用样例见[适配入口](docs/internal-report-entry-adaptation.md)与[数据契约](docs/data-contract-v2.1.md)，本页只描述能力和算法。
 
-`code_roots` 可以传一个Android源码根目录，也可以传多个仓库根目录。PerfSage从根因证据、当前根因对应的帧内函数事实和主线程阻塞函数提取锚点，先定位入口，再有界扩展一层被调用符号，并标注源码中的同步IO、等待、锁、Binder和同步持久化信号。检索预算由配置中的`max_code_anchors`、`max_source_queries`、`max_call_graph_queries`和`context_char_budget`控制；测试、benchmark、sample、demo、fuzz、mock、`out`、`.git`、`.repo`和`prebuilts`等目录默认排除。模型只有引用真实 `source_id` 和真实目标符号后，代码级建议才能通过校验；模型失败时，常见类别仍可生成`deterministic_code_pattern`代码级初稿。
+PerfSage配置可登记一个Android源码根目录或多个仓库根目录。PerfSage从根因证据、当前根因对应的帧内函数事实和主线程阻塞函数提取锚点，先定位入口，再有界扩展一层被调用符号，并标注源码中的同步IO、等待、锁、Binder和同步持久化信号。检索预算也由同一配置维护；测试、benchmark、sample、demo、fuzz、mock、`out`、`.git`、`.repo`和`prebuilts`等目录默认排除。模型只有引用真实 `source_id` 和真实目标符号后，代码级建议才能通过校验；模型失败时，常见类别仍可生成`deterministic_code_pattern`代码级初稿。
 
-未传入`code_roots`且使用`android16`知识平台时，PerfSage自动以`resources/aosp-android16-core`作为缺省代码仓。专家分支会直接定位对应AOSP文件、真实符号与行号并生成`code_changes`；其`location_basis`为`AOSP_UPSTREAM_REFERENCE`。这表示“按照Android 16上游实现给出的具体参考改法”，不表示派生实现仍位于同一行。传入`code_roots`后始终优先使用调用方源码，`location_basis`恢复为`RETRIEVED_SOURCE`。
+未配置私有源码且使用`android16`知识平台时，PerfSage自动以`resources/aosp-android16-core`作为缺省代码仓。专家分支会直接定位对应AOSP文件、真实符号与行号并生成`code_changes`；其`location_basis`为`AOSP_UPSTREAM_REFERENCE`。这表示“按照Android 16上游实现给出的具体参考改法”，不表示派生实现仍位于同一行。配置私有源码后始终优先使用该源码，`location_basis`恢复为`RETRIEVED_SOURCE`。
 
-大型代码仓建议先运行`python run.py index-code --code-root <源码目录> --index <索引文件>`构建增量SQLite符号索引，再在`analyze-frames`中增加`--code-index <索引文件>`。配置了持久化索引路径但文件不存在时会自动首次构建并打印进度；后续运行直接命中缓存，不再扫描源码。代码版本变化后显式重跑`index-code`做增量刷新。索引只保存符号位置，源码正文仍按命中点即时读取，详见[大型Android代码仓索引](docs/code-index.md)。
+大型代码仓的源码目录和SQLite位置也只写入 PerfSage 配置。索引不存在时会在首次报告中自动构建并打印进度；后续运行直接命中缓存，不再扫描源码。维护人员可按[大型Android代码仓索引](docs/code-index.md)显式刷新，但部署工程不负责传递这些路径。索引只保存符号位置，源码正文仍按命中点即时读取。
 
-方案精炼按小批次并发调用模型，默认`model_batch_size=2`、`model_concurrency=8`；单个失败批次独立重试，全部完成后按原批次顺序确定性合并。当前保持非流式JSON调用，因为建议只有在完整响应通过结构与语义校验后才可使用。首次代码索引的符号解析默认`cpu_concurrency=8`。这些都是运行配置，不改变输入数据契约。
+方案精炼按小批次并发调用模型：`model.apis`配置几个API槽位，就最多同时处理几个批次；每个槽位可配置不同`endpoint`，且同一时刻只执行一个请求。旧版单API配置兼容为单并发。单个失败批次独立重试，全部完成后按原批次顺序确定性合并。当前保持非流式JSON调用，因为建议只有在完整响应通过结构与语义校验后才可使用。首次代码索引的符号解析默认`cpu_concurrency=8`。这些都是运行配置，不改变输入数据契约。
 
 公开合成的“Trace点位→入口源码→一层调用→阻塞API→代码修改初稿”验收方法见[代码级优化建议初版验收](docs/code-level-evaluation.md)。
 
@@ -149,13 +157,16 @@ python run.py analyze-frames outputs\external_validation_frames.json --pretty --
 
 正式生产输入使用严格的单帧事实载荷 2.1：每帧最多三个最终根因，但PerfSage只围绕Top1根因输出一条建议；Top2/3仅用于约束和冲突检查。展示补位根因只生成不聚合、不计收益的帧级参考建议。1.0和2.0仅作为只读兼容输入。
 
-源码接入仅允许使用受信任的私有模型配置：
+源码接入仅允许使用受信任的私有模型配置。正式服务由 PerfSage 自行读取配置：
 
-```powershell
-python run.py analyze-frames internal_frames.json --config config\perfsage.internal.json --code-root F:\android\workspace --pretty --output outputs\internal_solution_portfolio.json
+```python
+from perfsage.report_service import FrameReportService
+
+service = FrameReportService.from_config()
+html_path = service.generate(frame_df)
 ```
 
-外部DeepSeek配置与 `--code-root` 同时出现时，PerfSage会在请求发出前拒绝执行。
+外部DeepSeek配置与私有源码目录同时配置时，PerfSage会在请求发出前拒绝执行。
 
 也可以用JSON记录离线验证：
 

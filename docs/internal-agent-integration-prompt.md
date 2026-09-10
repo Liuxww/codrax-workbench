@@ -134,44 +134,21 @@ Android W源码根目录（可为多个）：[ANDROID_W_SOURCE_ROOTS]
 
 不得在业务代码中反复修改`sys.path`，不得使用写死到个人电脑的绝对路径。
 
-## 4. 内网模型配置：只用配置文件
+## 4. 部署配置归 PerfSage 所有
 
-不要通过环境变量配置模型。创建不提交密钥的内网配置文件，例如：
+本节旧版曾要求部署工程读取模型和工作流配置，现已取消。模型、API Key、源码目录、SQLite索引、缓存、并发、报告输出位置与阈值只维护在 PerfSage 根目录的 `config/perfsage.local.json`。部署工程不得解析、复制或转传这些值，也不得用环境变量覆盖。
 
-```json
-{
-  "model": {
-    "endpoint": "http://[INTERNAL_QWEN_ENDPOINT]/v1/chat/completions",
-    "name": "[INTERNAL_QWEN3_6_35B_MODEL_NAME]",
-    "api_key": "[OPTIONAL_INTERNAL_KEY]",
-    "timeout_seconds": 180,
-    "max_tokens": 8000,
-    "external": false
-  },
-  "workflow": {
-    "max_code_anchors": 5,
-    "max_source_queries": 3,
-    "max_call_graph_queries": 3,
-    "max_config_queries": 2,
-    "max_source_lines": 200,
-    "context_char_budget": 30000,
-    "max_model_retries": 1
-  }
-}
-```
+配置文件结构以 PerfSage 自带的 `config/perfsage.example.json` 为准；真实密钥只写入被 Git 忽略的 `config/perfsage.local.json`。
 
-加载方式：
+正式调用只允许：
 
 ```python
-from perfsage.config import Settings
-from perfsage.model import OpenAICompatibleClient
+from perfsage.report_service import FrameReportService
 
-settings = Settings.from_file(PERFSAGE_INTERNAL_CONFIG)
-assert settings.external_model is False
-model_client = OpenAICompatibleClient(settings)
+service = FrameReportService.from_config()
 ```
 
-如果内部协议不是OpenAI Chat Completions，适配`perfsage.model.ModelClient.generate_json(messages)`，不要把内部SDK侵入PerfSage核心流程。
+如果模型协议不是OpenAI Chat Completions，应在 PerfSage 仓内扩展`perfsage.model.ModelClient.generate_json(messages)`；不得把协议适配散落到部署工程。
 
 ## 5. Codrax结构化结果
 
@@ -292,30 +269,24 @@ frame_key = str(trace_path_id) + "::" + str(function_name)
 
 ## 7. PerfSage调用位置与代码检索
 
-在全量帧DataFrame完成后、ReportData构建前调用：
+在全量帧DataFrame完成后调用配置化报告服务。不得单独创建或调用工作流：
 
 ```python
-from perfsage.solution_mining import SolutionMiningWorkflow
+from perfsage.report_service import FrameReportService
 
-workflow = SolutionMiningWorkflow(model_client, settings)
-portfolio = workflow.run(
+service = FrameReportService.from_config()
+html_path = service.generate(
     frame_df,
-    jank_threshold_ms=JANK_THRESHOLD_MS,
-    report_context={
-        "target_version": target_version if target_version_available else "",
-        "baseline_version": baseline_version if baseline_version_available else "",
-    },
-    code_roots=ANDROID_W_SOURCE_ROOTS,
-    code_index_path=PERFSAGE_CODE_INDEX_PATH,
+    operation_context=operation_context,
+    trace_evidence=trace_evidence,
 )
 ```
 
 要求：
 
-- `JANK_THRESHOLD_MS`直接使用内部现有统一阈值，不在PerfSage复制第二套阈值。
-- 配置一个受保护、跨进程保留的`code_index_path`。生产环境优先在报告流程之外用`python run.py index-code --code-root <源码根> --index <索引路径>`预建索引；若索引不存在，PerfSage会在首次报告中自动构建并持续打印`code_index_build`进度。后续应出现`code_index_cache status=hit`且不得重复构建。代码版本变化后显式运行同一命令增量刷新。
-- 运行配置设置`model_concurrency=8`和`cpu_concurrency=8`。模型适配器的`generate_json(messages)`必须允许同一客户端实例被多个线程并发调用，不得使用未加锁的共享请求体、响应体或会话状态；每次调用的响应元数据必须线程隔离。不得在内部把并发重新串行化后仍宣称已启用并发。模型仍返回完整JSON，不改成流式响应。
-- 调用方传一个或多个Android W源码根路径和同一份索引路径。PerfSage先按符号索引定位定义，未命中时再用ripgrep按需检索局部代码。
+- 丢帧阈值、源码根与持久化索引路径由 PerfSage 配置统一提供，部署工程不得传参覆盖。索引不存在时 PerfSage 首次报告自动构建并打印进度；后续应出现缓存命中且不得重复构建。
+- 模型并发数严格等于`model.apis`中配置的API槽位数；一个槽位同一时刻只允许一个请求。旧版单API配置视为一个槽位。运行配置设置`cpu_concurrency=8`。模型适配器的`generate_json(messages)`必须允许不同API槽位被多个线程并发调用，不得使用未加锁的共享请求体、响应体或会话状态；每次调用的响应元数据必须线程隔离。不得在内部把多个API槽位重新串行化后仍宣称已启用并发。模型仍返回完整JSON，不改成流式响应。
+- PerfSage从自身配置读取一个或多个Android W源码根路径和同一份索引路径，先按符号索引定位定义，未命中时再用ripgrep按需检索局部代码。
 - 不得预读取、拼接或发送整个Android代码仓。
 - 默认排除测试、benchmark、sample、demo、fuzz、mock、`out`、`.git`、`.repo`和`prebuilts`等非生产目录；限制锚点数、命中数、片段行数和总字符预算。
 - 找不到源码时保留`missing_code_context`，输出机制级建议及需要内部补充的信息；不得伪造源码位置。

@@ -50,6 +50,10 @@ class SolutionMiningTest(unittest.TestCase):
                 self.max_active = 0
                 self.lock = threading.Lock()
 
+            @property
+            def parallelism(self):
+                return 4
+
             def generate_json(self, messages):
                 with self.lock:
                     self.active += 1
@@ -66,7 +70,7 @@ class SolutionMiningTest(unittest.TestCase):
         with patch("perfsage.solution_mining._bundled_aosp_source_root", return_value=None):
             result = SolutionMiningWorkflow(
                 model,
-                Settings(model_batch_size=1, model_concurrency=8, max_model_retries=0),
+                Settings(model_batch_size=1, max_model_retries=0),
             ).run(values, jank_threshold_ms=16.67)
 
         self.assertGreaterEqual(model.max_active, 2)

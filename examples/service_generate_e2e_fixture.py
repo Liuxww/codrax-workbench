@@ -213,7 +213,7 @@ def _operation_context() -> Dict[str, Any]:
         ("DemoSettings", "进入详情页", "页面切换", 1, "shader_compilation", (([14, 15, 15, 16, 17, 18, 19, 21, 23, 25], [13, 14, 14, 14, 15, 15, 15, 16, 16, 17]), ([13, 14, 14, 15, 15, 15, 16, 16, 17, 17], [14, 15, 16, 17, 18, 19, 20, 22, 23, 25]))),
         ("DemoSettings", "进入详情页", "加载扩展项", 2, "lock_contention", (([14, 15, 16, 17, 18, 19, 20, 21, 22, 24], [13, 14, 14, 15, 15, 15, 16, 16, 17, 17]), ([14, 15, 16, 18, 19, 20, 20, 21, 23, 25], [13, 14, 14, 15, 15, 16, 16, 16, 17, 18]))),
     )
-    result: Dict[str, Any] = {"schema_version": "operation_context/0.1", "analysis": {"analysis_run_id": "service-generate-e2e-demo", "pipeline_type": "android_app"}}
+    result: Dict[str, Any] = {"schema_version": "operation_context/0.1", "analysis": {"pipeline_type": "android_app"}}
     for side, version in (("target", "demo-target"), ("baseline", "demo-baseline")):
         tables: Dict[str, List[Dict[str, Any]]] = {name: [] for name in ("operations", "frames", "jank_frames", "events", "trace_metadata")}
         for scenario_index, (app, scene, operation, ordinal, category, trials) in enumerate(scenarios, 1):
@@ -285,14 +285,13 @@ def _operation_context() -> Dict[str, Any]:
     return result
 
 
-def _cross_scope_context(operation_context: Dict[str, Any]) -> Dict[str, Any]:
-    """Reuse raw operation tables and attach only jank-frame advanced facts.
+def _enrich_operation_context(operation_context: Dict[str, Any]) -> Dict[str, Any]:
+    """Attach jank-frame advanced facts to the one shared operation payload.
 
     This is deliberately a data fixture: it does not construct insight cards,
     quality classifications, recommendations, or chart data.
     """
     context = deepcopy(operation_context)
-    context["schema_version"] = "cross_scope_input/0.1"
     for side in ("target", "baseline"):
         for index, row in enumerate(context[side]["jank_frames"]):
             category = row.get("perfsage_category_1", "phase_high_load")
@@ -368,7 +367,7 @@ def build_service_generate_inputs(as_dataframes: bool = False, trace_gallery: bo
     # Shared raw identities: operation evidence must join actual analyzed
     # frames, not unrelated per-category demo ids. Add one observed jank per
     # operation/trial as synthetic extraction input (never generated advice).
-    operation_context = _operation_context()
+    operation_context = _enrich_operation_context(_operation_context())
     raw_frames = {(r['trace_path_id'], r['function_name']): r for r in operation_context['target']['frames']}
     seen_operations = set()
     for jank in operation_context['target']['jank_frames']:
@@ -377,7 +376,12 @@ def build_service_generate_inputs(as_dataframes: bool = False, trace_gallery: bo
             continue
         seen_operations.add(op_key)
         raw = raw_frames[(jank['trace_path_id'], jank['function_name'])]
-        category = jank['perfsage_category_1']
+        root_causes = (jank.get('perfsage_context') or {}).get('root_causes') or []
+        category = (
+            root_causes[0].get('perfsage_category')
+            if root_causes and isinstance(root_causes[0], dict)
+            else 'phase_high_load'
+        )
         context = _frame_context(len(frame_rows)+1, category, category, 'rule_confirmed')
         context['frame_key'] = {k: raw[k] for k in ('trace_path_id', 'function_name')}
         context['scene'] = {k: raw[k] for k in ('app_name', 'test_scene_name', 'atom_scene_operation')}
@@ -402,7 +406,6 @@ def build_service_generate_inputs(as_dataframes: bool = False, trace_gallery: bo
     payload: Dict[str, Any] = {
         "frame_df": frame_rows, "app_summary_df": app_summary_rows,
         "operation_context": operation_context,
-        "cross_scope_context": _cross_scope_context(operation_context),
     }
     if as_dataframes:
         import pandas as pd  # Internal runtime already owns DataFrame construction.
@@ -420,6 +423,5 @@ def run_generate(service: Any, trace_gallery: bool = False) -> Any:
     return service.generate(
         data["frame_df"], data["app_summary_df"],
         operation_context=data["operation_context"],
-        cross_scope_context=data["cross_scope_context"],
         perfsage_enabled=True,
     )

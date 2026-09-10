@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Dict, Mapping, Sequence
 
 
 class CrossScopeContractError(ValueError):
@@ -19,8 +19,32 @@ class CrossScopeContractError(ValueError):
         super().__init__("; ".join(self.errors))
 
 
-def validate_cross_scope_input(payload: Mapping[str, Any]) -> None:
+def normalize_cross_scope_input(payload: Mapping[str, Any]) -> Dict[str, Any]:
+    """Create an algorithm view from the one external operation_context.
+
+    DataFrames remain the production transport.  Cross-scope algorithms use a
+    record-list view so the caller never has to construct a second payload.
+    """
+    if not isinstance(payload, Mapping):
+        raise CrossScopeContractError(["$: must be an object"])
+    result: Dict[str, Any] = {
+        "schema_version": str(payload.get("schema_version") or ""),
+        "analysis": dict(payload.get("analysis") or {}),
+    }
+    for side_name in ("target", "baseline"):
+        side = payload.get(side_name) or {}
+        result[side_name] = {}
+        for table in ("operations", "frames", "jank_frames", "events", "trace_metadata"):
+            value = side.get(table, []) if isinstance(side, Mapping) else []
+            if hasattr(value, "to_dict"):
+                value = value.to_dict("records")
+            result[side_name][table] = [dict(row) for row in (value or [])]
+    return result
+
+
+def validate_cross_scope_input(payload: Mapping[str, Any]) -> Dict[str, Any]:
     """Validate target/baseline raw facts before any cross-scope computation."""
+    payload = normalize_cross_scope_input(payload)
     _validate(payload, "cross-scope-input.schema.json")
     errors = []
     for side_name in ("target", "baseline"):
@@ -43,6 +67,7 @@ def validate_cross_scope_input(payload: Mapping[str, Any]) -> None:
                 errors.append("$.%s.events[%d]: end_timestamp cannot precede timestamp" % (side_name, index))
     if errors:
         raise CrossScopeContractError(errors)
+    return payload
 
 
 def validate_difference_lens_result(payload: Mapping[str, Any]) -> None:

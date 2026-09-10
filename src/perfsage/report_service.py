@@ -12,6 +12,8 @@ from .operation_pattern_mining import OperationPatternMiner
 from .quality_gate import TestRunQualityGate
 from .system_insight_mining import CrossScopeInsightMiner
 from .difference_lens import DifferenceLensAnalyzer
+from .diagnostics import LOGGER_NAME, configure_debug_logging
+import logging
 
 
 class FrameReportService:
@@ -19,22 +21,83 @@ class FrameReportService:
 
     Does not load demo credentials, synthesize traces, or grant external access.
     """
-    def __init__(self, output_path, *, workflow, report_context=None, code_roots=None):
+    def __init__(self, output_path, *, workflow, report_context=None, code_roots=None,
+                 default_jank_threshold_ms=16.6667, default_report_title="丢帧分析报告",
+                 configuration_locked=False):
         self.output_path = Path(output_path)
         self.workflow = workflow
         self.report_context = dict(report_context or {})
         self.code_roots = code_roots
+        self.default_jank_threshold_ms = float(default_jank_threshold_ms)
+        self.default_report_title = str(default_report_title)
+        self.configuration_locked = bool(configuration_locked)
         self.last_portfolio = None
 
-    def generate(self, frame_df, *, operation_context=None, cross_scope_context=None,
-                 trace_evidence=None, jank_threshold_ms=16.6667,
-                 report_title="丢帧分析报告"):
+    @classmethod
+    def from_config(cls, config_path=None, *, trace_context_provider=None):
+        """Create the production service from PerfSage-owned deployment config."""
+        from .config import DEFAULT_CONFIG_PATH, Settings
+        from .model import MockModelClient, OpenAICompatibleClient
+        from .solution_mining import SolutionMiningWorkflow
+
+        # The production entry is intentionally file-config only. Falling back
+        # to environment variables would recreate a second configuration
+        # surface in the integrating application.
+        settings = Settings.from_file(config_path or DEFAULT_CONFIG_PATH)
+        has_model_api = bool(settings.model_endpoint or settings.model_apis)
+        if settings.enable_model_refinement and not has_model_api:
+            raise ValueError("model endpoint must be configured when model refinement is enabled")
+        model = OpenAICompatibleClient(settings) if has_model_api else MockModelClient()
+        workflow = SolutionMiningWorkflow(
+            model,
+            settings,
+            knowledge_platform=settings.knowledge_platform,
+            trace_context_provider=trace_context_provider,
+            trace_query_timeout_seconds=settings.trace_query_timeout_seconds,
+            trace_query_max_rows=settings.trace_query_max_rows,
+        )
+        report_context = (
+            {"external_validation": True}
+            if settings.runtime_mode == "external_validation" else {}
+        )
+        return cls(
+            settings.report_output_path,
+            workflow=workflow,
+            report_context=report_context,
+            code_roots=settings.code_roots,
+            default_jank_threshold_ms=settings.jank_threshold_ms,
+            default_report_title=settings.report_title,
+            configuration_locked=True,
+        )
+
+    def generate(self, frame_df, *, operation_context=None,
+                 trace_evidence=None, jank_threshold_ms=None,
+                 report_title=None):
         from .reporting import ReportRenderer
+        if self.configuration_locked and (jank_threshold_ms is not None or report_title is not None):
+            raise ValueError(
+                "configured FrameReportService does not accept report_title or "
+                "jank_threshold_ms overrides; edit config/perfsage.local.json"
+            )
+        jank_threshold_ms = (
+            self.default_jank_threshold_ms
+            if jank_threshold_ms is None else float(jank_threshold_ms)
+        )
+        report_title = self.default_report_title if report_title is None else report_title
+        # Fail fast on the independent operation contract before code retrieval
+        # or model refinement, then reuse the deterministic mining result.
+        if operation_context is not None and not logging.getLogger(LOGGER_NAME).handlers:
+            configure_debug_logging()
+        operation_mining_result = (
+            OperationPatternMiner().analyze(operation_context)
+            if operation_context is not None else None
+        )
         portfolio = self.workflow.run(frame_df, jank_threshold_ms=jank_threshold_ms,
             report_context=self.report_context, code_roots=self.code_roots)
         self.last_portfolio = portfolio
         report = build_report_data(frame_df, portfolio=portfolio,
-            operation_context=operation_context, cross_scope_context=cross_scope_context,
+            operation_context=operation_context,
+            operation_mining_result=operation_mining_result,
             trace_evidence=trace_evidence, jank_threshold_ms=jank_threshold_ms)
         html = ReportRenderer().render(report, report_title=report_title)
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -60,7 +123,7 @@ def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=No
             if value is not None:
                 result.append({"name": name, "value": value, "unit": " ms"})
         return result
-    categories: Dict[str, list] = defaultdict(list)
+    causes: Dict[str, list] = defaultdict(list)
     apps: Dict[str, int] = defaultdict(int)
     baseline_jank_by_app: Dict[str, int] = defaultdict(int)
     frames = []
@@ -69,8 +132,17 @@ def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=No
         target_metrics = metrics(context.get("frame_metrics") or raw)
         baseline_metrics = metrics((context.get("comparison") or {}).get("baseline_metrics") or {})
         cause = frame.causes[0] if frame.causes else None
-        if cause:
-            categories[cause.category].append((frame, cause))
+        # Overview root-cause statistics use every actual cause name. Rank only
+        # expresses impact order inside one frame; it must not hide rank 2/3
+        # causes from cross-frame counting. One frame contributes at most once
+        # to the same displayed cause.
+        causes_in_frame = {}
+        for candidate in frame.causes:
+            existing = causes_in_frame.get(candidate.name)
+            if existing is None or candidate.rank < existing.rank:
+                causes_in_frame[candidate.name] = candidate
+        for cause_name, candidate in causes_in_frame.items():
+            causes[cause_name].append((frame, candidate))
         apps[frame.app_name] += 1
         baseline_is_jank = frame.matched_status == "基线丢帧"
         if baseline_is_jank:
@@ -85,8 +157,11 @@ def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=No
         evidence_rows = []
         for c in frame.causes:
             overlay_key = frame.frame_key + "||" + c.root_cause_id
-            evidence_context = _report_cause_context(
+            full_evidence_context = _report_cause_context(
                 trace_fact_overlays.get(overlay_key) or c.context
+            )
+            evidence_context, _ = _select_key_evidence_contexts(
+                full_evidence_context, {}, c
             )
             evidence_rows.append({
                 "cause": c.name, "root_cause_id": c.root_cause_id,
@@ -94,6 +169,7 @@ def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=No
                 "functions": evidence_context.get("frame_func_info") or [],
                 "io_file": evidence_context.get("io_file") or [],
                 "blockers": evidence_context.get("blocking_threads") or [],
+                "high_load_threads": evidence_context.get("high_load_threads") or [],
                 "trace_query_outcomes": evidence_context.get("trace_query_outcomes") or [],
             })
         frames.append({
@@ -131,10 +207,30 @@ def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=No
                 effective_baseline = _report_cause_context(
                     overlay.get("comparison_baseline_context") or baseline_context
                 )
+                target_context, effective_baseline = _select_key_evidence_contexts(
+                    target_context, effective_baseline, cause
+                )
+                fact['functions'] = target_context.get('frame_func_info') or []
+                fact['io_file'] = target_context.get('io_file') or []
+                fact['blockers'] = target_context.get('blocking_threads') or []
+                fact['high_load_threads'] = target_context.get('high_load_threads') or []
                 fact['comparison_tables'] = compare_fact_tables(target_context, effective_baseline)
-    root_distribution = [{"root_cause": name, "affected_frames": len(rows), "total_frame_ratio": round(len(rows) / max(1, analysis.frame_count) * 100, 1)} for name, rows in categories.items()]
+    root_distribution = [
+        {
+            "root_cause": name,
+            "affected_frames": len(rows),
+            "total_frame_ratio": round(
+                len(rows) / max(1, analysis.frame_count) * 100, 1
+            ),
+        }
+        for name, rows in sorted(
+            causes.items(), key=lambda item: (-len(item[1]), item[0])
+        )
+    ]
     core_issues = []
-    for name, rows in categories.items():
+    for name, rows in sorted(
+        causes.items(), key=lambda item: (-len(item[1]), item[0])
+    ):
         # Derive the locations from frame facts. The internal adapter must pass
         # the same top-three aggregation instead of a pre-rendered string.
         atom_counts: Dict[tuple, int] = defaultdict(int)
@@ -154,6 +250,7 @@ def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=No
         first = main_atoms[0] if main_atoms else {}
         core_issues.append({
             "root_cause": name,
+            "perfsage_categories": sorted({cause.category for _, cause in rows}),
             "summary": "由已确认的逐帧根因汇总。",
             "main_app_name": first.get("app_name", rows[0][0].app_name),
             "main_test_scene_name": first.get("test_scene_name", rows[0][0].test_scene_name),
@@ -177,8 +274,8 @@ def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=No
                 "unmatched_ratio": round(analysis.unmatched_frame_count / max(1, analysis.frame_count) * 100, 1),
             }, "items": frames}}
 
-def build_report_data(frame_data, *, portfolio, operation_context=None,
-                      cross_scope_context=None, trace_evidence=None,
+def build_report_data(frame_data, *, portfolio, operation_context=None, operation_mining_result=None,
+                      trace_evidence=None,
                       jank_threshold_ms=16.6667):
     """Build template data without model calls, demo flags, or network access."""
     analysis = FrameDataAdapter(jank_threshold_ms).build(frame_data)
@@ -191,13 +288,15 @@ def build_report_data(frame_data, *, portfolio, operation_context=None,
     for solution in portfolio.get('solutions', []):
         bind_step_references(solution)
     report = attach_solution_portfolio(report, portfolio)
+    if operation_context is not None and operation_mining_result is None:
+        operation_mining_result = OperationPatternMiner().analyze(operation_context)
+    if operation_mining_result is not None:
+        report = attach_operation_mining(report, operation_mining_result)
     if operation_context is not None:
-        report = attach_operation_mining(report, OperationPatternMiner().analyze(operation_context))
-    if cross_scope_context is not None:
-        quality = TestRunQualityGate().evaluate(cross_scope_context)
-        insights = CrossScopeInsightMiner().analyze(cross_scope_context, quality)
+        quality = TestRunQualityGate().evaluate(operation_context)
+        insights = CrossScopeInsightMiner().analyze(operation_context, quality)
         analyzer = DifferenceLensAnalyzer()
-        lenses = {scope: analyzer.analyze(cross_scope_context, scope=scope, quality_result=quality)
+        lenses = {scope: analyzer.analyze(operation_context, scope=scope, quality_result=quality)
                   for scope in ("version", "application", "test_case", "operation")}
         report = attach_cross_scope_mining(report, quality, insights, lenses)
     attach_scope_handling(report)
@@ -233,6 +332,7 @@ def compare_fact_tables(target, baseline):
         ('frame_func_info', 'function_name', ('running_time', 'total_time'), '函数／阶段'),
         ('blocking_threads', 'thread_name', ('cost', 'running_time', 'runnable_time', 'sleep_time', 'd_time', 'io_time', 'caller'), '阻塞线程'),
         ('io_file', 'path', ('count',), 'IO文件'),
+        ('high_load_threads', 'thread_name', ('cpu_load',), '高负载线程'),
     ):
         left, right = {}, {}
         for rows, dest in ((target.get(field) or [], left), (baseline.get(field) or [], right)):
@@ -259,3 +359,64 @@ def _report_cause_context(context):
     if "io_file" not in value and value.get("io_files"):
         value["io_file"] = value["io_files"]
     return value
+
+
+def _select_key_evidence_contexts(target, baseline, cause):
+    """Keep only conclusion-bearing facts for the frame card.
+
+    The complete context remains available to solution mining and Trace
+    inspection.  This projection is deliberately small and deterministic so
+    key evidence does not become a second raw-data dump.
+    """
+    target = _report_cause_context(target)
+    baseline = _report_cause_context(baseline)
+    category = str(getattr(cause, 'category', '') or '')
+    haystack = ' '.join(str(value) for value in (
+        getattr(cause, 'name', ''), getattr(cause, 'evidence', ''),
+        target.get('phase_name', ''), target.get('main_thread_blocked_function', ''),
+        target.get('main_blocked_function', ''),
+    ) if value).lower()
+    function_categories = {'phase_high_load', 'gc_long_pause', 'jit_compilation',
+                           'shader_compilation', 'gpu_long_task'}
+    blocking_categories = {'sleep_blocking', 'priority_inversion',
+                           'lock_contention', 'synchronous_binder'}
+
+    specs = (
+        ('frame_func_info', 'function_name', 'total_time', 3, True),
+        ('blocking_threads', 'thread_name', 'cost', 3, category in blocking_categories),
+        ('io_file', 'path', 'count', 3, category == 'io_blocking'),
+        ('high_load_threads', 'thread_name', 'cpu_load', 3, category == 'cpu_scheduling_delay'),
+    )
+    selected = {}
+    for field, identity, magnitude, limit, category_relevant in specs:
+        candidates = {}
+        mentioned = set()
+        for context in (target, baseline):
+            for row in context.get(field) or []:
+                name = str(row.get(identity) or '')
+                if not name:
+                    continue
+                short_name = name.replace('\\', '/').rsplit('/', 1)[-1].lower()
+                if name.lower() in haystack or (short_name and short_name in haystack):
+                    mentioned.add(name)
+                try:
+                    amount = float(row.get(magnitude) or 0)
+                except (TypeError, ValueError):
+                    amount = 0.0
+                candidates[name] = max(candidates.get(name, 0.0), amount)
+        if not category_relevant and field != 'frame_func_info':
+            candidates = {name: value for name, value in candidates.items() if name in mentioned}
+        ordered = sorted(candidates, key=lambda name: (
+            0 if name in mentioned else 1, -candidates[name], name
+        ))[:limit]
+        selected[field] = set(ordered)
+
+    def project(context):
+        value = dict(context)
+        for field, identity, _magnitude, _limit, _relevant in specs:
+            allowed = selected[field]
+            value[field] = [row for row in context.get(field) or []
+                            if str(row.get(identity) or '') in allowed]
+        return value
+
+    return project(target), project(baseline)

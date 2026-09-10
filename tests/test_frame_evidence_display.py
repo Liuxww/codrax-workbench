@@ -1,6 +1,8 @@
 from examples.service_generate_e2e_fixture import build_service_generate_inputs
 from examples.demo_frame_report_service import _report_data
 from perfsage.frame_data import FrameDataAdapter
+from perfsage.report_service import _select_key_evidence_contexts
+from types import SimpleNamespace
 
 
 def test_report_retains_frame_evidence_and_missing_baseline():
@@ -41,3 +43,38 @@ def test_conclusion_and_key_evidence_share_the_same_source():
     resource=next(f for f in report['frame']['items'] if 'ResourceWorker' in f['target']['root_cause'])
     assert '21ms' in resource['difference_results'][0]['evidence']
     assert '6ms' in resource['difference_results'][0]['evidence']
+
+
+def test_key_evidence_keeps_only_cause_relevant_top_facts():
+    cause = SimpleNamespace(
+        category='phase_high_load', name='Measure阶段高负载',
+        evidence='UI_Measure耗时明显增加',
+    )
+    target = {
+        'phase_name': 'Measure',
+        'frame_func_info': [
+            {'function_name': 'unrelated_%d' % index, 'running_time': index, 'total_time': index}
+            for index in range(1, 8)
+        ] + [{'function_name': 'UI_Measure', 'running_time': 5, 'total_time': 6}],
+        'blocking_threads': [
+            {'thread_name': 'worker-%d' % index, 'cost': index} for index in range(6)
+        ],
+        'io_file': [{'path': '/data/file-%d' % index, 'count': index} for index in range(6)],
+    }
+    baseline = {
+        'frame_func_info': [
+            {'function_name': 'UI_Measure', 'running_time': 2, 'total_time': 3},
+            {'function_name': 'baseline_only', 'running_time': 20, 'total_time': 20},
+        ]
+    }
+    shown_target, shown_baseline = _select_key_evidence_contexts(target, baseline, cause)
+
+    assert [item['function_name'] for item in shown_target['frame_func_info']] == [
+        'unrelated_7', 'UI_Measure'
+    ]
+    assert [item['function_name'] for item in shown_baseline['frame_func_info']] == [
+        'UI_Measure', 'baseline_only'
+    ]
+    assert shown_target['blocking_threads'] == []
+    assert shown_target['io_file'] == []
+    assert len({item['function_name'] for item in shown_target['frame_func_info'] + shown_baseline['frame_func_info']}) <= 3

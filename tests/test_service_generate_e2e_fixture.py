@@ -12,6 +12,11 @@ from examples.service_generate_e2e_fixture import CASES, build_service_generate_
 class ServiceGenerateFixtureTest(unittest.TestCase):
     def test_constructs_raw_frame_and_operation_inputs_not_results(self):
         data = build_service_generate_inputs()
+        self.assertNotIn("cross_scope_context", data)
+        self.assertTrue(all(
+            (row.get("perfsage_context") or {}).get("root_causes")
+            for row in data["operation_context"]["target"]["jank_frames"]
+        ))
         # 41 original cases plus 8 raw jank samples shared with operation data.
         self.assertEqual(49, len(data["frame_df"]))
         raw_keys = {(r['trace_path_id'], r['function_name']) for r in data['operation_context']['target']['frames']}
@@ -26,7 +31,7 @@ class ServiceGenerateFixtureTest(unittest.TestCase):
         self.assertEqual(12, sum(frame.matched_status == "基线丢帧" for frame in analysis.frames))
         result = OperationPatternMiner().analyze(data["operation_context"])
         self.assertIn("repeated_regression", {item["pattern_type"] for item in result["canonical_insights"]})
-        validate_cross_scope_input(data["cross_scope_context"])
+        validate_cross_scope_input(data["operation_context"])
 
     def test_fixture_uses_internal_root_cause_text_conventions(self):
         rows = build_service_generate_inputs()["frame_df"]
@@ -48,15 +53,14 @@ class ServiceGenerateFixtureTest(unittest.TestCase):
         captured = {}
 
         class RecordingService:
-            def generate(self, frame_df, app_summary_df, *, operation_context, cross_scope_context, perfsage_enabled):
+            def generate(self, frame_df, app_summary_df, *, operation_context, perfsage_enabled):
                 captured.update({"frame_count": len(frame_df), "app_count": len(app_summary_df),
-                                 "schema": operation_context["schema_version"], "cross_scope_schema": cross_scope_context["schema_version"], "enabled": perfsage_enabled})
+                                 "schema": operation_context["schema_version"], "enabled": perfsage_enabled})
                 return "report.html"
 
         self.assertEqual("report.html", run_generate(RecordingService()))
         self.assertGreater(captured["frame_count"], len(CASES))
         self.assertEqual("operation_context/0.1", captured["schema"])
-        self.assertEqual("cross_scope_input/0.1", captured["cross_scope_schema"])
         self.assertTrue(captured["enabled"])
 
     def test_demo_report_derives_top_three_atom_operations_per_root_cause(self):

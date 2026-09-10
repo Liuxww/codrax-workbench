@@ -65,7 +65,7 @@ class DifferenceLensAnalyzer:
     schema_version = "difference_lens_bundle/0.1"
 
     def analyze(self, context: Mapping[str, Any], scope: str = "version", quality_result: Mapping[str, Any] = None) -> Dict[str, Any]:
-        validate_cross_scope_input(context)
+        context = validate_cross_scope_input(context)
         if scope not in {"version", "application", "test_case", "operation"}:
             raise ValueError("scope must be version/application/test_case/operation")
         quality = dict(quality_result or TestRunQualityGate().evaluate(context))

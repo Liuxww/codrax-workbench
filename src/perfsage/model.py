@@ -4,6 +4,7 @@ import json
 import re
 import time
 import threading
+from queue import Queue
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
@@ -17,6 +18,10 @@ class ModelError(RuntimeError):
 
 
 class ModelClient(ABC):
+    @property
+    def parallelism(self) -> int:
+        return 1
+
     @abstractmethod
     def generate_json(self, messages: List[Dict[str, str]]) -> Dict[str, Any]:
         raise NotImplementedError
@@ -24,11 +29,27 @@ class ModelClient(ABC):
 
 class OpenAICompatibleClient(ModelClient):
     def __init__(self, settings: Settings):
-        if not settings.model_endpoint:
+        if not settings.model_endpoint and not settings.model_apis:
             raise ValueError("PERFSAGE_MODEL_ENDPOINT is required")
         validate_runtime_settings(settings)
         self.settings = settings
         self._response_state = threading.local()
+        self._api_slots: Queue = Queue()
+        profiles = list(settings.model_apis) or [{
+            "endpoint": settings.model_endpoint,
+            "name": settings.model_name,
+            "api_key": settings.model_api_key,
+            "timeout_seconds": settings.model_timeout_seconds,
+            "max_tokens": settings.model_max_tokens,
+            "thinking": settings.model_thinking,
+        }]
+        for slot_number, profile in enumerate(profiles, 1):
+            self._api_slots.put((slot_number, dict(profile)))
+        self._parallelism = len(profiles)
+
+    @property
+    def parallelism(self) -> int:
+        return self._parallelism
 
     @property
     def last_response_metadata(self) -> Dict[str, Any]:
@@ -39,32 +60,43 @@ class OpenAICompatibleClient(ModelClient):
         self._response_state.metadata = dict(value or {})
 
     def generate_json(self, messages: List[Dict[str, str]]) -> Dict[str, Any]:
+        slot_number, profile = self._api_slots.get()
+        try:
+            return self._generate_json_with_profile(messages, slot_number, profile)
+        finally:
+            self._api_slots.put((slot_number, profile))
+
+    def _generate_json_with_profile(
+        self, messages: List[Dict[str, str]], slot_number: int,
+        profile: Dict[str, Any],
+    ) -> Dict[str, Any]:
         started = time.perf_counter()
         payload = {
-            "model": self.settings.model_name,
+            "model": profile["name"],
             "messages": messages,
             "temperature": 0.1,
             "response_format": {"type": "json_object"},
-            "max_tokens": self.settings.model_max_tokens,
+            "max_tokens": profile["max_tokens"],
         }
-        if self.settings.model_thinking:
-            payload["thinking"] = {"type": self.settings.model_thinking}
+        if profile.get("thinking"):
+            payload["thinking"] = {"type": profile["thinking"]}
         headers = {"Content-Type": "application/json"}
-        if self.settings.model_api_key:
-            headers["Authorization"] = "Bearer " + self.settings.model_api_key
+        if profile.get("api_key"):
+            headers["Authorization"] = "Bearer " + profile["api_key"]
         request = urllib.request.Request(
-            self.settings.model_endpoint,
+            profile["endpoint"],
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             headers=headers,
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.settings.model_timeout_seconds) as response:
+            with urllib.request.urlopen(request, timeout=profile["timeout_seconds"]) as response:
                 result = json.loads(response.read().decode("utf-8"))
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             self.last_response_metadata = {
                 "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
                 "error_type": type(exc).__name__,
+                "api_slot": slot_number,
             }
             raise ModelError("Model request failed: %s" % exc) from exc
 
@@ -74,14 +106,16 @@ class OpenAICompatibleClient(ModelClient):
             self.last_response_metadata = {
                 "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
                 "error_type": "unexpected_response_shape",
+                "api_slot": slot_number,
             }
             raise ModelError("Unexpected model response shape") from exc
         choice = result["choices"][0]
         self.last_response_metadata = {
-            "model": result.get("model", self.settings.model_name),
+            "model": result.get("model", profile["name"]),
             "finish_reason": choice.get("finish_reason"),
             "usage": result.get("usage", {}),
             "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
+            "api_slot": slot_number,
         }
         if isinstance(content, dict):
             return content

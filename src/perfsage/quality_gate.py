@@ -58,7 +58,7 @@ class TestRunQualityGate:
     schema_version = "test_run_quality_result/0.1"
 
     def evaluate(self, context: Mapping[str, Any]) -> Dict[str, Any]:
-        validate_cross_scope_input(context)
+        context = validate_cross_scope_input(context)
         target = context["target"]
         baseline = context["baseline"]
         trial_reasons: Dict[Tuple[Any, ...], List[Dict[str, str]]] = defaultdict(list)

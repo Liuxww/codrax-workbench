@@ -58,19 +58,20 @@ def build_parser() -> argparse.ArgumentParser:
         "index-code", help="build or incrementally refresh a local source symbol index"
     )
     index_code.add_argument(
-        "--code-root", type=Path, action="append", required=True, help="local source root; repeatable"
+        "--code-root", type=Path, action="append", help="maintenance override; normally read from PerfSage config"
     )
     index_code.add_argument(
-        "--index", type=Path, default=Path("cache/code-index.sqlite")
+        "--index", type=Path, help="maintenance override; normally read from PerfSage config"
     )
+    index_code.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
     index_code.add_argument(
         "--include-non-production",
         action="store_true",
         help="also index tests, benchmarks, samples, fuzzers and mocks",
     )
     index_code.add_argument(
-        "--workers", type=int, default=8,
-        help="parallel source parsing workers (default: 8)",
+        "--workers", type=int,
+        help="maintenance override; normally read from workflow.cpu_concurrency",
     )
     sanitize = subparsers.add_parser(
         "sanitize-frames", help="create a lossy frame JSON for approved external validation"
@@ -145,11 +146,18 @@ def main(argv=None) -> int:
             return 1
     if args.command == "index-code":
         try:
-            stats = CodeIndex(args.index).build(
-                args.code_root,
+            settings = Settings.from_file(args.config)
+            code_roots = args.code_root or [Path(path) for path in settings.code_roots]
+            index_path = args.index or (Path(settings.code_index_path) if settings.code_index_path else None)
+            if not code_roots:
+                raise ValueError("workflow.code_roots must be configured for index-code")
+            if index_path is None:
+                raise ValueError("workflow.code_index_path must be configured for index-code")
+            stats = CodeIndex(index_path).build(
+                code_roots,
                 progress=lambda message: print("PerfSage index: " + message, flush=True),
                 include_non_production=args.include_non_production,
-                max_workers=max(1, args.workers),
+                max_workers=max(1, args.workers or settings.cpu_concurrency),
             )
             print(json.dumps(stats.to_dict(), ensure_ascii=False, indent=2))
             return 0

@@ -29,7 +29,7 @@ class DemoFrameReportService:
         self.use_configured_model = use_configured_model
         self.trace_preview = trace_preview
 
-    def generate(self, frame_df: Any, app_summary_df: Any, *, operation_context: Mapping[str, Any], cross_scope_context: Mapping[str, Any] = None, perfsage_enabled: bool = True) -> Path:
+    def generate(self, frame_df: Any, app_summary_df: Any, *, operation_context: Mapping[str, Any], perfsage_enabled: bool = True) -> Path:
         if not perfsage_enabled:
             raise ValueError("the demonstration requires perfsage_enabled=True")
         from perfsage.local_trace import extract_chrome_trace
@@ -75,7 +75,7 @@ class DemoFrameReportService:
         self._write_safe_diagnostics(portfolio)
         from perfsage.report_service import build_report_data
         report_data = build_report_data(frame_df, portfolio=portfolio,
-            operation_context=operation_context, cross_scope_context=cross_scope_context,
+            operation_context=operation_context,
             trace_evidence=trace_evidence)
         report_data['frame']['evidence_preview_only'] = self.trace_preview
         html = ReportRenderer().render(report_data, report_title="PerfSage 全能力端到端演示")

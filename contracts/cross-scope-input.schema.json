@@ -5,10 +5,10 @@
   "type": "object",
   "required": ["schema_version", "analysis", "target", "baseline"],
   "properties": {
-    "schema_version": {"const": "cross_scope_input/0.1"},
+    "schema_version": {"enum": ["cross_scope_input/0.1", "operation_context/0.1"]},
     "analysis": {
       "type": "object",
-      "required": ["analysis_run_id", "pipeline_type"],
+      "required": ["pipeline_type"],
       "properties": {
         "analysis_run_id": {"type": "string", "minLength": 1},
         "pipeline_type": {"const": "android_app"},
