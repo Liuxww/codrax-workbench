@@ -72,6 +72,27 @@ class ReportIntegrationTest(unittest.TestCase):
         self.assertEqual({"low": 3, "high": 6}, frame_slots["trace-b::2"][0]["optimizable_ms"])
         self.assertEqual("shared-io", frame_slots["trace-a::1"][0]["solution_id"])
 
+    def test_frame_gain_is_ordered_capped_and_zero_interval_is_unknown(self):
+        report = {"overview": {}, "frame": {"items": [
+            {"frame_key": "trace-a::1", "target": {"frame_duration_ms": 20}},
+            {"frame_key": "trace-b::2", "target": {"frame_duration_ms": 18}},
+        ]}}
+        portfolio = {"solutions": [{
+            "solution_id": "invalid-range", "title": "修复", "scope": {"level": "overview", "key": "all"},
+            "evidence_summary": {"affected_frames": 2, "affected_frame_keys": ["trace-a::1", "trace-b::2"]},
+            "estimated_result": {
+                "optimizable_ms": {"low": 30, "high": 10},
+                "per_frame_optimizable_ms": {
+                    "trace-a::1": {"low": 30, "high": 10},
+                    "trace-b::2": {"low": 0, "high": 0},
+                },
+            },
+        }]}
+        result = attach_solution_portfolio(report, portfolio)
+        self.assertEqual({"low": 10.0, "high": 20.0}, result["solutions"]["frame"]["trace-a::1"][0]["optimizable_ms"])
+        self.assertEqual({}, result["solutions"]["frame"]["trace-b::2"][0]["optimizable_ms"])
+        self.assertEqual({"low": 10.0, "high": 30.0}, result["solutions"]["overview"][0]["optimizable_ms"])
+
     def test_solutions_are_routed_by_scope_without_mutating_input(self):
         report = {"overview": {}, "frame": {}}
         portfolio = {

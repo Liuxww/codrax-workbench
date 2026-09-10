@@ -2,12 +2,26 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const source=fs.readFileSync('static/report.js','utf8');
-const body=source.slice(source.indexOf('  function frameKeyEvidence(i){'),source.indexOf('  function frameCard('));
+const body=source.slice(source.indexOf('  function compactCauseEvidence(fact, matched){'),source.indexOf('  function researchInspirationMarkup('));
 const context={esc:v=>String(v),displayNumber:v=>Number(v).toFixed(2),frameDisplayName:()=> 'frame-1'};
 vm.createContext(context);vm.runInContext(body,context);
-const html=context.frameKeyEvidence({key_evidence:[{rank:1,cause:'DO_NOT_REPEAT_CAUSE',evidence:'DO_NOT_REPEAT_EVIDENCE',functions:[{function_name:'measure',running_time:3.25,total_time:5.5}],blockers:[{thread_name:'worker',cost:8,running_time:2,runnable_time:6}],io_file:[{path:'/config.xml',count:3}],high_load_threads:[{thread_name:'reclaim',cpu_load:4.5}]}]});
+const html=context.compactCauseEvidence({rank:1,cause:'DO_NOT_REPEAT_CAUSE',evidence:'DO_NOT_REPEAT_EVIDENCE',functions:[{function_name:'measure',running_time:3.25,total_time:5.5}],blockers:[{thread_name:'worker',cost:8,running_time:2,runnable_time:6}],io_file:[{path:'/config.xml',count:3}],high_load_threads:[{thread_name:'reclaim',cpu_load:4.5}]},false);
 assert(!html.includes('DO_NOT_REPEAT'));
 for(const value of ['measure','3.25 ms','5.50 ms','worker','8.00 ms','6.00 ms','/config.xml','reclaim','4.50 ms'])assert(html.includes(value));
-assert.equal(context.frameKeyEvidence({key_evidence:[{cause:'only text',evidence:'no data'}]}),'');
-assert.equal(context.frameKeyEvidence({comparison_evidence:[{name:'帧耗时',target:25,baseline:12,delta:13}],key_evidence:[]}),'');
-console.log('frame key evidence: data only, values retained, empty section omitted');
+assert(html.includes('关键证据'));
+assert(!html.includes('分析项'));
+assert.equal(context.compactCauseEvidence({cause:'only text',evidence:'no data'},false),'');
+const comparison=context.compactCauseEvidence({comparison_tables:[{title:'函数',rows:[{name:'measure',metric:'total_time',unit:'ms',target:21,baseline:6,delta:15}]}]},true);
+for(const value of ['函数对比','measure','21.00','6.00','15.00'])assert(comparison.includes(value));
+const cards=context.analysisResultList(
+  [{root_cause_id:'CAUSE-A',root_cause:'A问题',evidence:'A结论'},{root_cause_id:'CAUSE-B',root_cause:'B问题',evidence:'B结论'}],
+  '单帧分析',
+  [{root_cause_id:'CAUSE-B',rank:2,io_file:[{path:'/b.file',count:2}]},{root_cause_id:'CAUSE-A',rank:1,io_file:[{path:'/a.file',count:1}]}],
+  false
+);
+assert(cards.indexOf('A问题')<cards.indexOf('/a.file'));
+assert(cards.indexOf('/a.file')<cards.indexOf('B问题'));
+assert(cards.indexOf('B问题')<cards.indexOf('/b.file'));
+const frameBody=source.slice(source.indexOf('  function frameCard('),source.indexOf('  function renderFrames('));
+assert(!frameBody.includes('frameKeyEvidence(i)'));
+console.log('frame key evidence: compact data embedded in each cause card');

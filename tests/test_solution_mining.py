@@ -198,6 +198,18 @@ class SolutionMiningTest(unittest.TestCase):
         self.assertEqual(0, result["metadata"]["research_inspiration_solution_count"])
         self.assertEqual([], result["metadata"]["research_inspiration_ids"])
 
+    def test_per_frame_gain_never_exceeds_frame_duration_or_inverts(self):
+        value = frame("oversized-impact", "app-a", impact=100.0)
+        value["io_files_json_1"] = json.dumps([
+            {"path": "/data/user/0/example/shared_prefs/state.xml", "count": 3}
+        ])
+        result = SolutionMiningWorkflow(MockModelClient(), Settings()).run(
+            [value], jank_threshold_ms=16.67,
+        )
+        gain = next(iter(result["solutions"][0]["estimated_result"]["per_frame_optimizable_ms"].values()))
+        self.assertLessEqual(gain["low"], gain["high"])
+        self.assertLessEqual(gain["high"], value["function_cost"])
+
     def test_same_category_with_different_evidence_objects_is_not_merged(self):
         first = frame("1", "app-a")
         second = frame("2", "app-b")
@@ -346,6 +358,37 @@ class SolutionMiningTest(unittest.TestCase):
         self.assertTrue(solution["code_changes"])
         self.assertEqual(
             "AOSP_UPSTREAM_REFERENCE", solution["code_changes"][0]["location_basis"]
+        )
+
+    def test_internal_source_miss_falls_back_to_aosp_per_cause(self):
+        value = frame("phase-framework-fallback", "app-a")
+        value.update({
+            "root_cause_id_1": "ROOT-PHASE-FALLBACK",
+            "perfsage_category_1": "phase_high_load",
+            "codrax_cause_1": "ViewRootImpl.performMeasure阶段高负载",
+            "cause_context_json_1": json.dumps({
+                "phase_name": "Measure",
+                "frame_func_info": [{
+                    "function_name": "android.view.ViewRootImpl.performMeasure",
+                    "running_time": 8.0,
+                    "total_time": 12.0,
+                }],
+            }),
+        })
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result = SolutionMiningWorkflow(
+                MockModelClient(), Settings(enable_model_refinement=False)
+            ).run([value], jank_threshold_ms=16.67, code_roots=[Path(temp_dir)])
+
+        self.assertEqual(
+            "provided_internal_source_with_aosp_fallback",
+            result["metadata"]["code_source_kind"],
+        )
+        solution = result["solutions"][0]
+        self.assertTrue(solution["code_changes"])
+        self.assertEqual(
+            "AOSP_UPSTREAM_REFERENCE",
+            solution["code_changes"][0]["location_basis"],
         )
 
     def test_missing_supply_facts_are_diagnostics_not_optimization_advice(self):

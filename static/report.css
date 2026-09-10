@@ -373,6 +373,30 @@ button,input,select{font:inherit}
   word-break:break-word;
 }
 
+.root-cause-evidence{
+  margin-top:8px;
+  padding-top:7px;
+  border-top:1px dashed #dbe4ed;
+  color:#475569;
+  font-size:11px;
+}
+.root-cause-evidence-label{
+  margin-bottom:4px;
+  color:#64748b;
+  font-size:11px;
+  font-weight:700;
+}
+.root-cause-evidence-title{
+  margin:5px 0 3px;
+  color:#475569;
+  font-size:11px;
+  font-weight:650;
+}
+.root-cause-evidence .table-wrap{margin:4px 0;overflow-x:auto}
+.root-cause-evidence table{width:100%;border-collapse:collapse;font-size:10.5px;line-height:1.35}
+.root-cause-evidence th,.root-cause-evidence td{padding:4px 6px;text-align:left;border-bottom:1px solid #e7edf3;white-space:nowrap}
+.root-cause-evidence th{color:#64748b;font-weight:650;background:#f8fafc}
+
 /* Preserve v8 frame-card layout; only extend it for current data semantics. */
 .version-title-wrap{
   display:flex;

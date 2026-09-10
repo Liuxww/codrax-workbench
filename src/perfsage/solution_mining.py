@@ -384,6 +384,60 @@ class SolutionMiningWorkflow:
             code_context["source_kind"] = (
                 "aosp_upstream_fallback" if use_bundled_aosp else "provided_internal_source"
             )
+            code_context = _tag_code_context_sources(code_context, code_context["source_kind"])
+            # Internal source is authoritative.  AOSP remains a per-cause
+            # Android 16 fallback instead of being disabled globally whenever
+            # an internal repository is configured.
+            if user_code_roots and self.knowledge_platform == "android16" and bundled_aosp_root:
+                missing_refs = {
+                    _raw_cause_ref_key(entry)
+                    for entry in code_context.get("by_cause_ref", [])
+                    if not entry.get("sources")
+                }
+                fallback_candidates = [
+                    item for item in candidates if _cause_ref_key(item) in missing_refs
+                ]
+                if fallback_candidates:
+                    diagnostics.event(
+                        "aosp_fallback_retrieval", "started",
+                        candidate_count=len(fallback_candidates),
+                    )
+                    aosp_index = _prepare_code_index(
+                        selected_index, [bundled_aosp_root], diagnostics,
+                        max_workers=self.settings.cpu_concurrency,
+                    )
+                    aosp_context = LocalCodeWorkspace(
+                        [bundled_aosp_root],
+                        index_path=aosp_index,
+                        max_anchors_per_cause=self.settings.max_code_anchors,
+                        max_hits_per_cause=self.settings.max_source_queries,
+                        max_related_hits_per_cause=self.settings.max_call_graph_queries,
+                        max_context_chars=self.settings.context_char_budget,
+                    ).build_context(
+                        fallback_candidates,
+                        max_candidates=len(fallback_candidates),
+                        seed_locations_by_ref=_aosp_seed_locations(fallback_candidates),
+                        progress=lambda state: diagnostics.event(
+                            "aosp_fallback_retrieval", "running", **state
+                        ),
+                    )
+                    aosp_context["source_kind"] = "aosp_upstream_fallback"
+                    aosp_context = _tag_code_context_sources(
+                        _code_context_with_ownership(aosp_context, fallback_candidates),
+                        "aosp_upstream_fallback",
+                    )
+                    code_context = _merge_internal_and_aosp_contexts(
+                        code_context, aosp_context
+                    )
+                    diagnostics.event(
+                        "aosp_fallback_retrieval", "completed",
+                        candidate_count=len(fallback_candidates),
+                        source_hit_count=aosp_context.get("limits", {}).get("source_hit_count", 0),
+                        modification_allowed_count=sum(
+                            bool(entry.get("modification_allowed"))
+                            for entry in aosp_context.get("by_cause_ref", [])
+                        ),
+                    )
             diagnostics.event(
                 "code_retrieval",
                 "completed",
@@ -935,6 +989,12 @@ def validate_solution_selection(
         }
         for context in (code_context or {}).get("by_cause_ref", [])
     }
+    source_kind_by_ref = {
+        (str(context.get("frame_key")), str(context.get("root_cause_id"))): (
+            context.get("source_kind") or (code_context or {}).get("source_kind")
+        )
+        for context in (code_context or {}).get("by_cause_ref", [])
+    }
     source_details_by_ref = {
         (str(context.get("frame_key")), str(context.get("root_cause_id"))): {
             str(source.get("source_id")): source
@@ -1030,7 +1090,7 @@ def validate_solution_selection(
         for ref_key in ref_keys:
             candidate = allowed.get(ref_key)
             if (
-                (code_context or {}).get("source_kind") != "aosp_upstream_fallback"
+                source_kind_by_ref.get(ref_key) != "aosp_upstream_fallback"
                 or (candidate and _candidate_code_ownership(candidate)["aosp_code_change_allowed"])
             ):
                 available_source_ids.update(sources_by_ref.get(ref_key, set()))
@@ -1224,9 +1284,19 @@ def enrich_solution_portfolio(
             by_ref[_raw_cause_ref_key(value)]
             for value in item["root_cause_refs"]
         ]
+        selected_entry = next(
+            (
+                entry for entry in (code_context or {}).get("by_cause_ref", [])
+                if selected and _raw_cause_ref_key(entry) == _cause_ref_key(selected[0])
+            ),
+            {},
+        )
         if (
             selected
-            and (code_context or {}).get("source_kind") == "aosp_upstream_fallback"
+            and (
+                selected_entry.get("source_kind")
+                or (code_context or {}).get("source_kind")
+            ) == "aosp_upstream_fallback"
         ):
             # The bundled snapshot is curated around expert branches.  Use the
             # deterministic category-specific edit blueprint as the minimum
@@ -1309,6 +1379,10 @@ def enrich_solution_portfolio(
         result["warnings"].append(
             "未提供内部源码：Android 16 AOSP默认仅作为机制参考；只有Trace真实符号证明责任位于系统实现时才生成AOSP参考修改点，应用或归属不明的问题不会虚构系统侧修改。"
         )
+    elif code_source_kind == "provided_internal_source_with_aosp_fallback":
+        result["warnings"].append(
+            "内部源码未命中的根因已按需降级到Android 16 AOSP参考实现；AOSP修改点会单独标记，不能当作内部派生代码的真实行号。"
+        )
     result["metadata"] = {
         "frame_count": analysis.frame_count,
         "candidate_cause_count": len(candidates),
@@ -1334,7 +1408,10 @@ def enrich_solution_portfolio(
         },
         "aosp_mechanism_only_solution_count": sum(
             1 for item in enriched
-            if code_source_kind == "aosp_upstream_fallback"
+            if code_source_kind in {
+                "aosp_upstream_fallback",
+                "provided_internal_source_with_aosp_fallback",
+            }
             and not (item.get("code_ownership") or {}).get("aosp_code_change_allowed")
             and item.get("reference_materials")
         ),
@@ -1381,31 +1458,42 @@ def _estimate_solution(
     per_frame_optimizable_ms = {}
     for frame in frames:
         impacts = [
-            cause.impact_ms
+            float(cause.impact_ms)
             for cause in frame.causes
             if cause.actionable
             and cause.impact_ms is not None
+            and float(cause.impact_ms) > 0
             and (frame.frame_key, cause.root_cause_id) in selected_keys
         ]
         if not impacts:
             continue
         frame_keys.append(frame.frame_key)
-        attributable_low = max(impacts)
-        attributable_high = min(sum(impacts), frame.function_cost_ms)
-        gain_low = attributable_low * low_ratio
-        gain_high = attributable_high * high_ratio
+        frame_duration = max(0.0, float(frame.function_cost_ms))
+        attributable_low = min(max(impacts), frame_duration)
+        attributable_high = min(sum(impacts), frame_duration)
+        attributable_high = max(attributable_low, attributable_high)
+        gain_low = min(frame_duration, attributable_low * max(0.0, low_ratio))
+        gain_high = min(frame_duration, attributable_high * max(0.0, high_ratio))
+        gain_low, gain_high = sorted((gain_low, gain_high))
+        # A zero-width zero interval means that this branch explicitly
+        # abstained from estimating benefit.  It is unknown, not "0 ms".
+        if gain_high <= 0:
+            continue
         per_frame_optimizable_ms[frame.frame_key] = {
             "low": round(gain_low, 3),
             "high": round(gain_high, 3),
         }
         total_low += gain_low
         total_high += gain_high
-        if frame.function_cost_ms - gain_low <= threshold_ms:
+        if frame_duration - gain_low <= threshold_ms:
             solved_low += 1
-        if frame.function_cost_ms - gain_high <= threshold_ms:
+        if frame_duration - gain_high <= threshold_ms:
             solved_high += 1
     return {
-        "optimizable_ms": {"low": round(total_low, 3), "high": round(total_high, 3)},
+        "optimizable_ms": (
+            {"low": round(total_low, 3), "high": round(total_high, 3)}
+            if total_high > 0 else {}
+        ),
         "fully_solved_frames": {"low": solved_low, "high": solved_high},
         "calculation_basis": "归因耗时×保守恢复比例；同帧多根因按重叠未知区间处理",
         "frame_keys": frame_keys,
@@ -1764,8 +1852,18 @@ def _deterministic_code_details(
     candidate: CauseAggregate, code_context: Mapping[str, Any]
 ) -> Dict[str, Any]:
     ownership = _candidate_code_ownership(candidate)
+    entry = next(
+        (
+            value
+            for value in code_context.get("by_cause_ref", [])
+            if value.get("frame_key") == candidate.frame_key
+            and value.get("root_cause_id") == candidate.root_cause_id
+        ),
+        {},
+    )
+    entry_source_kind = entry.get("source_kind") or code_context.get("source_kind")
     if (
-        code_context.get("source_kind") == "aosp_upstream_fallback"
+        entry_source_kind == "aosp_upstream_fallback"
         and not ownership["aosp_code_change_allowed"]
     ):
         return {
@@ -1788,15 +1886,6 @@ def _deterministic_code_details(
         "abstain_missing_supply_facts",
     }:
         return {"source_refs": [], "code_changes": [], "missing_code_context": [], "code_ownership": ownership}
-    entry = next(
-        (
-            value
-            for value in code_context.get("by_cause_ref", [])
-            if value.get("frame_key") == candidate.frame_key
-            and value.get("root_cause_id") == candidate.root_cause_id
-        ),
-        {},
-    )
     sources = list(entry.get("sources", []))
     if not sources:
         return {
@@ -2986,12 +3075,16 @@ def _code_context_with_ownership(
 ) -> Dict[str, Any]:
     """Expose AOSP sources as mechanism-only when Trace cannot assign ownership."""
     result = dict(code_context)
-    if result.get("source_kind") != "aosp_upstream_fallback":
-        return result
     by_ref = {_cause_ref_key(candidate): candidate for candidate in candidates}
     entries = []
+    has_aosp_entry = False
     for raw in result.get("by_cause_ref") or []:
         entry = dict(raw)
+        entry_kind = entry.get("source_kind") or result.get("source_kind")
+        if entry_kind != "aosp_upstream_fallback":
+            entries.append(entry)
+            continue
+        has_aosp_entry = True
         key = (str(entry.get("frame_key") or ""), str(entry.get("root_cause_id") or ""))
         candidate = by_ref.get(key)
         ownership = _candidate_code_ownership(candidate) if candidate else {
@@ -3005,11 +3098,65 @@ def _code_context_with_ownership(
             entry["sources"] = []
         entries.append(entry)
     result["by_cause_ref"] = entries
-    result["ownership_policy"] = (
-        "AOSP sources explain Android mechanisms. Use code_changes only when the "
-        "matching entry has modification_allowed=true."
-    )
+    if has_aosp_entry:
+        result["ownership_policy"] = (
+            "AOSP sources explain Android mechanisms. Use code_changes only when the "
+            "matching entry has modification_allowed=true."
+        )
     return result
+
+
+def _tag_code_context_sources(
+    code_context: Mapping[str, Any], source_kind: str
+) -> Dict[str, Any]:
+    result = dict(code_context)
+    entries = []
+    for raw in result.get("by_cause_ref") or []:
+        entry = dict(raw)
+        entry["source_kind"] = source_kind
+        for field in ("sources", "mechanism_sources"):
+            entry[field] = [
+                dict(source, source_kind=source_kind)
+                for source in entry.get(field, []) or []
+            ]
+        entries.append(entry)
+    result["by_cause_ref"] = entries
+    result["source_kind"] = source_kind
+    return result
+
+
+def _merge_internal_and_aosp_contexts(
+    internal: Mapping[str, Any], aosp: Mapping[str, Any]
+) -> Dict[str, Any]:
+    """Fill only internal misses with ownership-gated Android 16 sources."""
+    fallback_by_ref = {
+        _raw_cause_ref_key(entry): entry
+        for entry in aosp.get("by_cause_ref", []) or []
+    }
+    entries = []
+    fallback_used = 0
+    for raw in internal.get("by_cause_ref", []) or []:
+        entry = dict(raw)
+        if not entry.get("sources"):
+            fallback = fallback_by_ref.get(_raw_cause_ref_key(entry))
+            if fallback and (fallback.get("sources") or fallback.get("mechanism_sources")):
+                entry = dict(fallback)
+                fallback_used += 1
+        entries.append(entry)
+    limits = dict(internal.get("limits", {}) or {})
+    limits["aosp_fallback_candidate_count"] = len(fallback_by_ref)
+    limits["aosp_fallback_used_count"] = fallback_used
+    limits["aosp_fallback_limits"] = dict(aosp.get("limits", {}) or {})
+    limits["source_hit_count"] = sum(
+        len(entry.get("sources") or []) for entry in entries
+    )
+    return {
+        "roots": list(internal.get("roots", []) or []) + ["android16-aosp-fallback"],
+        "by_cause_ref": entries,
+        "limits": limits,
+        "source_kind": "provided_internal_source_with_aosp_fallback",
+        "ownership_policy": aosp.get("ownership_policy"),
+    }
 
 
 def _load_patterns(platform: str = "android16") -> List[Dict[str, Any]]:
@@ -3135,7 +3282,10 @@ def _resolve_code_changes(
             }
             item["location_basis"] = (
                 "AOSP_UPSTREAM_REFERENCE"
-                if code_context.get("source_kind") == "aosp_upstream_fallback"
+                if (
+                    source.get("source_kind")
+                    or code_context.get("source_kind")
+                ) == "aosp_upstream_fallback"
                 else "RETRIEVED_SOURCE"
             )
             item["retrieval_reason"] = source.get("retrieval_reason")

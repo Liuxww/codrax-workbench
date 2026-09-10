@@ -6,6 +6,7 @@ import hashlib
 from typing import Any, Dict, Mapping
 import logging
 import json
+import math
 
 
 LOGGER = logging.getLogger("perfsage.pipeline")
@@ -101,6 +102,11 @@ def attach_solution_portfolio(
         "atom_operation": {},
         "frame": {},
     }
+    frame_duration_by_key = {
+        str(item.get("frame_key")): (item.get("target") or {}).get("frame_duration_ms")
+        for item in (result.get("frame") or {}).get("items", [])
+        if isinstance(item, Mapping) and item.get("frame_key")
+    }
     overview_candidates = []
     for solution in portfolio.get("solutions", []):
         scope = solution.get("scope") or {}
@@ -122,7 +128,9 @@ def attach_solution_portfolio(
         for frame_key in evidence.get("affected_frame_keys", []):
             projected = _solution_card(solution)
             if frame_key in per_frame_gain:
-                projected["optimizable_ms"] = dict(per_frame_gain[frame_key])
+                projected["optimizable_ms"] = _normalize_gain_range(
+                    per_frame_gain[frame_key], frame_duration_by_key.get(str(frame_key))
+                )
             _append_unique(slots["frame"].setdefault(frame_key, []), projected)
     slots["overview"].sort(key=_affected_frames, reverse=True)
     for level in ("app", "test_scene", "atom_operation", "frame"):
@@ -244,7 +252,7 @@ def _solution_card(solution: Mapping[str, Any]) -> Dict[str, Any]:
         "affected_frames": evidence.get("affected_frames", 0),
         "target": dict(solution.get("target") or {}),
         "actions": list(solution.get("actions", [])),
-        "optimizable_ms": dict(estimate.get("optimizable_ms") or {}),
+        "optimizable_ms": _normalize_gain_range(estimate.get("optimizable_ms") or {}),
         "fully_solved_frames": dict(estimate.get("fully_solved_frames") or {}),
         "risk_level": solution.get("risk_level", "unknown"),
         "risks": list(solution.get("risks", [])),
@@ -256,6 +264,31 @@ def _solution_card(solution: Mapping[str, Any]) -> Dict[str, Any]:
         "reference_materials": list(solution.get("reference_materials", [])),
         "research_inspirations": list(solution.get("research_inspirations", [])),
     }
+
+
+def _normalize_gain_range(value: Any, cap: Any = None) -> Dict[str, float]:
+    """Return a display-safe benefit interval without inventing an estimate."""
+    if not isinstance(value, Mapping):
+        return {}
+    try:
+        low = float(value.get("low"))
+        high = float(value.get("high"))
+    except (TypeError, ValueError):
+        return {}
+    if not math.isfinite(low) or not math.isfinite(high):
+        return {}
+    low, high = sorted((max(0.0, low), max(0.0, high)))
+    if cap is not None:
+        try:
+            frame_cap = max(0.0, float(cap))
+        except (TypeError, ValueError):
+            frame_cap = None
+        if frame_cap is not None and math.isfinite(frame_cap):
+            low = min(low, frame_cap)
+            high = min(high, frame_cap)
+    if high <= 0:
+        return {}
+    return {"low": round(low, 3), "high": round(max(low, high), 3)}
 
 
 def _affected_frames(card: Mapping[str, Any]) -> int:

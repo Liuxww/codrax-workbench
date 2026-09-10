@@ -14,4 +14,6 @@ assert(html.indexOf('预计优化时长')<html.indexOf('ACTION'));
 assert(html.indexOf('预计优化时长')<html.indexOf('CODE'));
 assert(html.indexOf('预计优化时长')<html.indexOf('RESEARCH'));
 assert.equal((html.match(/预计优化时长/g)||[]).length,1);
+assert.equal(context.gainRangeText({low:0,high:0},20),'暂无法估算');
+assert.equal(context.gainRangeText({low:30,high:10},20),'10～20 ms');
 console.log('frame suggestion layout: metric precedes actions, code and research');

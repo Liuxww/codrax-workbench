@@ -72,6 +72,8 @@ python run.py index-code --config config\perfsage.local.json
 
 有效索引存在时，报告检索采用 `symbol_index_only`：不会因为单个锚点未命中而对全部源码根执行 `rg`。相同锚点组和相同一跳调用关系在一次报告内只查询一次；索引未命中会明确保留 `missing_code_context`。`code_retrieval running` 每完成10个候选或等待5秒会输出一次脱敏进度，包括已完成候选数、唯一锚点组、索引查询/命中、缓存命中和 `full_repository_rg_count`。后者在有效索引模式下必须始终为0。
 
+Android 16模式采用双层来源：先检索配置的实际源码；只有某个根因没有实际源码命中时，才读取仓库内置AOSP核心源码作为该根因的降级参考。AOSP命中必须经过Trace责任门禁，只有真实Android系统函数或服务符号证明责任在系统实现时才生成代码级参考修改，并标记为`AOSP_UPSTREAM_REFERENCE`；应用负载或责任不明的问题只保留机制依据，不输出AOSP修改点。
+
 旧索引可以直接读取。若旧索引的 `symbol_count/file_count` 接近1，通常表示方法符号覆盖偏低；新版解析器已支持单行生成代码中的多个方法声明。为提高代码级建议命中率，应在维护窗口重新执行一次 `index-code` 刷新索引；报告运行期间不会为弥补覆盖不足而扫描整个百万文件仓。
 
 检索顺序为：
