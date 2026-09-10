@@ -7,6 +7,58 @@ from perfsage.code_workspace import LocalCodeWorkspace, extract_code_anchors, _i
 
 
 class CodeWorkspaceTest(unittest.TestCase):
+    def test_valid_index_miss_never_falls_back_to_repository_rg(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+
+            class EmptyIndex:
+                exists = True
+
+                def search(self, anchors, **kwargs):
+                    return []
+
+            workspace = LocalCodeWorkspace([root])
+            workspace.index = EmptyIndex()
+            workspace._rg = lambda *args, **kwargs: self.fail("full repository rg was called")
+
+            self.assertEqual([], workspace.search(["android.view.Missing.symbol"]))
+            self.assertEqual(0, workspace._full_repository_rg_count)
+
+    def test_duplicate_anchor_groups_reuse_index_result_and_report_progress(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+
+            class CountingIndex:
+                exists = True
+
+                def __init__(self):
+                    self.calls = 0
+
+                def search(self, anchors, **kwargs):
+                    self.calls += 1
+                    return []
+
+            candidate_type = type("Candidate", (), {
+                "cause_name": "android.view.Missing.symbol",
+                "sample_evidence": [],
+                "context_summary": {},
+                "frame_key": "trace::1",
+                "root_cause_id": "ROOT-1",
+            })
+            first, second = candidate_type(), candidate_type()
+            second.frame_key = "trace::2"
+            second.root_cause_id = "ROOT-2"
+            progress = []
+            workspace = LocalCodeWorkspace([root])
+            workspace.index = CountingIndex()
+
+            result = workspace.build_context([first, second], progress=progress.append)
+
+            self.assertEqual(1, workspace.index.calls)
+            self.assertEqual(1, result["limits"]["search_cache_hit_count"])
+            self.assertEqual(0, result["limits"]["full_repository_rg_count"])
+            self.assertEqual(2, progress[-1]["completed_candidate_count"])
+
     def test_extracts_bounded_jni_and_aidl_navigation_hints(self):
         hints = _interop_symbols("native void nativePrepare(); IRenderService service; onTransact(code);")
         self.assertIn("nativePrepare", hints)

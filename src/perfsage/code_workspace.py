@@ -7,7 +7,7 @@ import subprocess
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from .code_index import CodeIndex, source_exclude_globs, usable_ripgrep
 from .frame_data import CauseAggregate
@@ -87,6 +87,13 @@ class LocalCodeWorkspace:
         self.index = CodeIndex(index_path) if index_path else None
         self.max_context_chars = max_context_chars
         self._last_index_hit_count = 0
+        self._search_cache: Dict[Tuple[str, ...], Tuple[List[SourceHit], int]] = {}
+        self._index_search_cache: Dict[Tuple[Tuple[str, ...], int, str], List[Any]] = {}
+        self._related_cache: Dict[Tuple[str, ...], List[SourceHit]] = {}
+        self._index_query_count = 0
+        self._search_cache_hit_count = 0
+        self._related_cache_hit_count = 0
+        self._full_repository_rg_count = 0
 
     def build_context(
         self,
@@ -96,13 +103,17 @@ class LocalCodeWorkspace:
         seed_locations_by_ref: Optional[
             Mapping[Tuple[str, str], Sequence[Mapping[str, Any]]]
         ] = None,
+        progress: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
+        started = time.monotonic()
+        last_progress = started
         contexts: List[Dict[str, Any]] = []
         total_hits = 0
         total_index_hits = 0
         total_source_chars = 0
         counted_source_locations = set()
-        for candidate in candidates[:max_candidates]:
+        selected_candidates = candidates[:max_candidates]
+        for candidate_number, candidate in enumerate(selected_candidates, 1):
             seeded_hits: List[SourceHit] = []
             for seed in (seed_locations_by_ref or {}).get(
                 (candidate.frame_key, candidate.root_cause_id), ()
@@ -155,6 +166,24 @@ class LocalCodeWorkspace:
                 "sources": [hit.to_dict() for hit in hits],
                 "status": "found" if hits else "anchor_or_source_not_found",
             })
+            now = time.monotonic()
+            if progress and (
+                candidate_number == len(selected_candidates)
+                or candidate_number % 10 == 0
+                or now - last_progress >= 5.0
+            ):
+                progress({
+                    "candidate_count": len(selected_candidates),
+                    "completed_candidate_count": candidate_number,
+                    "unique_anchor_group_count": len(self._search_cache),
+                    "index_query_count": self._index_query_count,
+                    "index_hit_count": total_index_hits,
+                    "search_cache_hit_count": self._search_cache_hit_count,
+                    "related_cache_hit_count": self._related_cache_hit_count,
+                    "full_repository_rg_count": self._full_repository_rg_count,
+                    "elapsed_ms": round((now - started) * 1000, 1),
+                })
+                last_progress = now
         return {
             "roots": ["code-root-%d" % (index + 1) for index in range(len(self.roots))],
             "by_cause_ref": contexts,
@@ -167,8 +196,8 @@ class LocalCodeWorkspace:
                 "source_char_count": total_source_chars,
                 "max_context_chars": self.max_context_chars,
                 "retrieval_mode": (
-                    "symbol_index_then_rg"
-                    if self.index and self.index.exists and self._rg_executable
+                    "symbol_index_only"
+                    if self.index and self.index.exists
                     else "rg_only"
                     if self._rg_executable
                     else "bounded_python_fallback"
@@ -177,6 +206,11 @@ class LocalCodeWorkspace:
                 "index_configured": self.index is not None,
                 "index_available": bool(self.index and self.index.exists),
                 "index_hit_count": total_index_hits,
+                "index_query_count": self._index_query_count,
+                "search_cache_hit_count": self._search_cache_hit_count,
+                "related_cache_hit_count": self._related_cache_hit_count,
+                "unique_anchor_group_count": len(self._search_cache),
+                "full_repository_rg_count": self._full_repository_rg_count,
             },
         }
 
@@ -227,17 +261,33 @@ class LocalCodeWorkspace:
         return None
 
     def search(self, anchors: Sequence[str]) -> List[SourceHit]:
+        cache_key = tuple(str(anchor) for anchor in anchors if str(anchor).strip())
+        cached = self._search_cache.get(cache_key)
+        if cached is not None:
+            self._search_cache_hit_count += 1
+            hits, index_hit_count = cached
+            self._last_index_hit_count = index_hit_count
+            return list(hits)
         hits: List[SourceHit] = []
         seen = set()
         self._last_index_hit_count = 0
         if self.index and self.index.exists:
             allowed_roots = {root.resolve() for root in self.roots}
-            indexed = self.index.search(anchors, limit=self.max_hits_per_cause * 3)
+            indexed = self._indexed_search(anchors, limit=self.max_hits_per_cause * 3)
             for location in indexed:
                 root = location.root.resolve()
                 if root not in allowed_roots:
                     continue
-                key = (root / location.relative_path, location.line)
+                source_path = root / location.relative_path
+                resolved_line = location.line
+                requested_token = _search_token(location.anchor)
+                if (
+                    requested_token
+                    and location.symbol
+                    and requested_token.casefold() != str(location.symbol).casefold()
+                ):
+                    resolved_line = _find_token_line(source_path, requested_token) or resolved_line
+                key = (source_path, resolved_line)
                 if key in seen:
                     continue
                 seen.add(key)
@@ -245,15 +295,21 @@ class LocalCodeWorkspace:
                 hit = self._source_hit(
                     root,
                     root_index,
-                    root / location.relative_path,
-                    location.line,
+                    source_path,
+                    resolved_line,
                     location.anchor,
                 )
                 if hit:
                     hits.append(hit)
                     self._last_index_hit_count += 1
                 if len(hits) >= self.max_hits_per_cause:
+                    self._search_cache[cache_key] = (list(hits), self._last_index_hit_count)
                     return hits
+            # A valid persistent index is the repository-scale retrieval
+            # boundary.  Never fall through to an all-root grep: one miss over
+            # a million files can cost more than all indexed lookups combined.
+            self._search_cache[cache_key] = (list(hits), self._last_index_hit_count)
+            return hits
         for anchor in anchors:
             for root_index, root in enumerate(self.roots, start=1):
                 for path, line, _ in self._rg(root, anchor):
@@ -265,10 +321,13 @@ class LocalCodeWorkspace:
                     if hit:
                         hits.append(hit)
                     if len(hits) >= self.max_hits_per_cause:
+                        self._search_cache[cache_key] = (list(hits), 0)
                         return hits
+        self._search_cache[cache_key] = (list(hits), 0)
         return hits
 
     def _rg(self, root: Path, anchor: str):
+        self._full_repository_rg_count += 1
         query = _search_token(anchor)
         if not query:
             return []
@@ -379,6 +438,11 @@ class LocalCodeWorkspace:
         )
 
     def _expand_related_sources(self, direct_hits: Sequence[SourceHit]) -> List[SourceHit]:
+        cache_key = tuple(hit.source_id for hit in direct_hits)
+        cached = self._related_cache.get(cache_key)
+        if cached is not None:
+            self._related_cache_hit_count += 1
+            return list(cached)
         related: List[SourceHit] = []
         seen_locations = {(hit.root_id, hit.relative_path, hit.line) for hit in direct_hits}
         for parent in direct_hits:
@@ -387,7 +451,7 @@ class LocalCodeWorkspace:
                 _append_unique(symbols, symbol)
             for symbol in symbols:
                 indexed = (
-                    self.index.search(
+                    self._indexed_search(
                         [symbol],
                         limit=3,
                         preferred_path=Path(parent.relative_path).parent.as_posix(),
@@ -399,7 +463,7 @@ class LocalCodeWorkspace:
                     (location.root, location.relative_path, location.line, location.anchor)
                     for location in indexed
                 ]
-                if not locations:
+                if not locations and not (self.index and self.index.exists):
                     locations = []
                     for root in self.roots:
                         for path, line, _ in self._rg(root, symbol)[:3]:
@@ -429,8 +493,23 @@ class LocalCodeWorkspace:
                         seen_locations.add(marker)
                         related.append(hit)
                     if len(related) >= self.max_related_hits_per_cause:
+                        self._related_cache[cache_key] = list(related)
                         return related
+        self._related_cache[cache_key] = list(related)
         return related
+
+    def _indexed_search(
+        self, anchors: Sequence[str], *, limit: int, preferred_path: str = ""
+    ) -> List[Any]:
+        if not (self.index and self.index.exists):
+            return []
+        key = (tuple(str(anchor) for anchor in anchors), int(limit), str(preferred_path))
+        if key not in self._index_search_cache:
+            self._index_query_count += 1
+            self._index_search_cache[key] = list(self.index.search(
+                anchors, limit=limit, preferred_path=preferred_path
+            ))
+        return list(self._index_search_cache[key])
 
 
 def extract_code_anchors(texts: Iterable[str]) -> List[str]:
@@ -456,6 +535,19 @@ def _search_token(anchor: str) -> str:
     if "." in normalized:
         return normalized.rsplit(".", 1)[-1]
     return normalized if len(normalized) >= 4 else ""
+
+
+def _find_token_line(path: Path, token: str) -> Optional[int]:
+    """Resolve a method inside one class file returned by the symbol index."""
+    try:
+        pattern = re.compile(r"\b%s\b" % re.escape(token))
+        with path.open("r", encoding="utf-8", errors="replace") as stream:
+            for line_number, content in enumerate(stream, 1):
+                if pattern.search(content):
+                    return line_number
+    except OSError:
+        return None
+    return None
 
 
 def _append_unique(values: List[str], value: str) -> None:

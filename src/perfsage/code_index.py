@@ -85,6 +85,10 @@ _JAVA_METHOD_RE = re.compile(
     r"^(?:\s*(?:public|protected|private|internal|static|final|open|abstract|native|synchronized|override|inline|suspend|operator)\s+)*"
     r"(?:[A-Za-z_][A-Za-z0-9_$<>,.?\[\] :]*\s+)?([A-Za-z_][A-Za-z0-9_$]*)\s*\([^;{}]*\)\s*(?:throws\s+[^{}]+)?[={]"
 )
+_JAVA_METHOD_ANY_RE = re.compile(
+    r"(?:\b(?:public|protected|private|internal|static|final|open|abstract|native|synchronized|override|inline|suspend|operator)\s+)*"
+    r"(?:[A-Za-z_][A-Za-z0-9_$<>,.?\[\] :]*\s+)?([A-Za-z_][A-Za-z0-9_$]*)\s*\([^;{}]*\)\s*(?:throws\s+[^{}]+)?[={]"
+)
 _CPP_FUNCTION_RE = re.compile(
     r"^(?:\s*(?:static|inline|virtual|constexpr|const|extern)\s+)*"
     r"[A-Za-z_~][A-Za-z0-9_:<>,*&\s]*\s+([A-Za-z_~][A-Za-z0-9_:~]*)\s*\([^;{}]*\)\s*(?:const\s*)?[{]"
@@ -293,9 +297,9 @@ class CodeIndex:
                     FROM symbols s
                     JOIN files f ON f.id=s.file_id
                     JOIN roots r ON r.id=f.root_id
-                    WHERE lower(s.name)=lower(?)
-                    ORDER BY CASE WHEN lower(f.relative_path) LIKE lower(?) THEN 0 ELSE 1 END,
-                             CASE WHEN lower(f.relative_path) LIKE lower(?) THEN 0 ELSE 1 END,
+                    WHERE s.name = ? COLLATE NOCASE
+                    ORDER BY CASE WHEN f.relative_path LIKE ? COLLATE NOCASE THEN 0 ELSE 1 END,
+                             CASE WHEN f.relative_path LIKE ? COLLATE NOCASE THEN 0 ELSE 1 END,
                              CASE s.kind WHEN 'type' THEN 0 WHEN 'method' THEN 1 ELSE 2 END,
                              length(f.relative_path), s.line
                     LIMIT ?
@@ -308,15 +312,32 @@ class CodeIndex:
                     ),
                 ).fetchall()
                 if not rows:
+                    container = _anchor_container_token(anchor, token)
+                    if container:
+                        rows = connection.execute(
+                            """
+                            SELECT r.path, f.relative_path, s.line, s.name, s.kind
+                            FROM symbols s
+                            JOIN files f ON f.id=s.file_id
+                            JOIN roots r ON r.id=f.root_id
+                            WHERE s.name = ? COLLATE NOCASE
+                            ORDER BY CASE WHEN f.relative_path LIKE ? COLLATE NOCASE THEN 0 ELSE 1 END,
+                                     length(f.relative_path), s.line
+                            LIMIT ?
+                            """,
+                            (container, "%%%s%%" % container, limit * 2),
+                        ).fetchall()
+                exact_path = _anchor_exact_relative_path(anchor)
+                if not rows and exact_path:
                     rows = connection.execute(
                         """
                         SELECT r.path, f.relative_path, 1, '', 'file'
                         FROM files f JOIN roots r ON r.id=f.root_id
-                        WHERE lower(f.relative_path) LIKE lower(?)
+                        WHERE f.relative_path = ? COLLATE NOCASE
                         ORDER BY length(f.relative_path)
                         LIMIT ?
                         """,
-                        ("%%%s%%" % token, limit),
+                        (exact_path, limit),
                     ).fetchall()
                 for root, relative, line, symbol, kind in rows:
                     key = (root, relative, line)
@@ -477,23 +498,67 @@ def _anchor_path_hint(anchor: str, token: str) -> str:
     return token
 
 
+def _anchor_container_token(anchor: str, token: str) -> str:
+    value = str(anchor or "").replace("\\", "/")
+    if "/" in value:
+        return ""
+    parts = [part for part in re.split(r"::|\.", value) if part]
+    if len(parts) >= 2 and parts[-1].casefold() == token.casefold():
+        container = parts[-2]
+        return container if len(container) >= 3 else ""
+    return ""
+
+
+def _anchor_exact_relative_path(anchor: str) -> str:
+    """Return only a repository-relative source path safe for indexed equality.
+
+    A filename-only or fuzzy ``%token%`` lookup scans the entire files table and
+    is prohibitively expensive for million-file Android workspaces.
+    """
+    value = str(anchor or "").replace("\\", "/").strip().lstrip("/")
+    if ":/" in value[:4]:
+        return ""
+    if "/" not in value or not re.search(r"\.(?:java|kt|cpp|cc|c|h|hpp|aidl|rs)$", value, re.I):
+        return ""
+    return value
+
+
 def _extract_symbols(path: Path) -> List[Tuple[str, str, int, str]]:
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return []
     symbols: List[Tuple[str, str, int, str]] = []
+    seen = set()
     suffix = path.suffix.lower()
     for line_number, line in enumerate(lines, 1):
         stripped = line.strip()
         if not stripped or stripped.startswith(("//", "*", "#")):
             continue
         for match in _TYPE_RE.finditer(stripped):
-            symbols.append((match.group(2), "type", line_number, stripped[:500]))
+            item = (match.group(2), "type", line_number, stripped[:500])
+            if item[:3] not in seen:
+                seen.add(item[:3])
+                symbols.append(item)
         matcher = _CPP_FUNCTION_RE if suffix in {".c", ".cc", ".cpp", ".h", ".hpp"} else _JAVA_METHOD_RE
         match = matcher.match(stripped)
         if match:
             name = match.group(1).rsplit("::", 1)[-1]
             if name not in _CONTROL_NAMES:
-                symbols.append((name, "method", line_number, stripped[:500]))
+                item = (name, "method", line_number, stripped[:500])
+                if item[:3] not in seen:
+                    seen.add(item[:3])
+                    symbols.append(item)
+        # Generated and compact sources can contain a class and several method
+        # declarations on one physical line.  Index every declaration so a
+        # later report never needs a repository-wide textual fallback.
+        if suffix in {".java", ".kt", ".aidl", ".rs"}:
+            for method_match in _JAVA_METHOD_ANY_RE.finditer(stripped):
+                name = method_match.group(1)
+                if name in _CONTROL_NAMES:
+                    continue
+                item = (name, "method", line_number, stripped[:500])
+                if item[:3] not in seen:
+                    seen.add(item[:3])
+                    symbols.append(item)
     return symbols

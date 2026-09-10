@@ -70,6 +70,10 @@ python run.py index-code --config config\perfsage.local.json
 4. 已有源码内容发生变化：为了避免每份报告都扫描百万行代码，不自动探测；在代码版本更新后显式重跑`index-code`增量刷新。
 5. 未配置索引路径：打印`INDEX_PATH_NOT_CONFIGURED`并使用有界实时检索；大代码仓不应采用此模式。
 
+有效索引存在时，报告检索采用 `symbol_index_only`：不会因为单个锚点未命中而对全部源码根执行 `rg`。相同锚点组和相同一跳调用关系在一次报告内只查询一次；索引未命中会明确保留 `missing_code_context`。`code_retrieval running` 每完成10个候选或等待5秒会输出一次脱敏进度，包括已完成候选数、唯一锚点组、索引查询/命中、缓存命中和 `full_repository_rg_count`。后者在有效索引模式下必须始终为0。
+
+旧索引可以直接读取。若旧索引的 `symbol_count/file_count` 接近1，通常表示方法符号覆盖偏低；新版解析器已支持单行生成代码中的多个方法声明。为提高代码级建议命中率，应在维护窗口重新执行一次 `index-code` 刷新索引；报告运行期间不会为弥补覆盖不足而扫描整个百万文件仓。
+
 检索顺序为：
 
 1. 从根因证据、主线程阻塞函数、锁函数、CPU竞争线程和IO文件提取锚点。

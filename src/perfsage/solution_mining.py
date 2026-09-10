@@ -377,6 +377,9 @@ class SolutionMiningWorkflow:
                     _aosp_seed_locations(retrieval_candidates)
                     if use_bundled_aosp else None
                 ),
+                progress=lambda state: diagnostics.event(
+                    "code_retrieval", "running", **state
+                ),
             )
             code_context["source_kind"] = (
                 "aosp_upstream_fallback" if use_bundled_aosp else "provided_internal_source"
@@ -387,6 +390,11 @@ class SolutionMiningWorkflow:
                 source_hit_count=code_context.get("limits", {}).get("source_hit_count", 0),
                 index_available=bool(code_context.get("limits", {}).get("index_available")),
                 source_kind=code_context["source_kind"],
+                index_query_count=code_context.get("limits", {}).get("index_query_count", 0),
+                search_cache_hit_count=code_context.get("limits", {}).get("search_cache_hit_count", 0),
+                related_cache_hit_count=code_context.get("limits", {}).get("related_cache_hit_count", 0),
+                unique_anchor_group_count=code_context.get("limits", {}).get("unique_anchor_group_count", 0),
+                full_repository_rg_count=code_context.get("limits", {}).get("full_repository_rg_count", 0),
             )
         else:
             diagnostics.event("code_retrieval", "skipped", reason_code="NO_CODE_ROOTS")
