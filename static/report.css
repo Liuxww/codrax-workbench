@@ -394,6 +394,8 @@ button,input,select{font:inherit}
   font-weight:650;
 }
 .root-cause-evidence .table-wrap{margin:4px 0;overflow-x:auto}
+.horizontal-evidence-table th,.horizontal-evidence-table td{white-space:nowrap}
+.horizontal-evidence-table th small{display:block;margin-top:2px;color:var(--text-muted);font-size:10px;font-weight:400}
 .root-cause-evidence table{width:100%;border-collapse:collapse;font-size:10.5px;line-height:1.35}
 .root-cause-evidence th,.root-cause-evidence td{padding:4px 6px;text-align:left;border-bottom:1px solid #e7edf3;white-space:nowrap}
 .root-cause-evidence th{color:#64748b;font-weight:650;background:#f8fafc}

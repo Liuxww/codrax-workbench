@@ -74,9 +74,12 @@ class ReportingTest(unittest.TestCase):
         )
         self.assertNotIn('kv("匹配原因",data?.match_reason)', script)
 
-    def test_frame_key_evidence_is_temporarily_hidden_without_deleting_renderer(self):
+    def test_frame_key_evidence_is_enabled(self):
         script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
-        self.assertIn("const SHOW_FRAME_KEY_EVIDENCE = false;", script)
+        self.assertIn("const SHOW_FRAME_KEY_EVIDENCE = true;", script)
+        self.assertIn('class="horizontal-evidence-table"', script)
+        self.assertIn("目标 / 基线 / 差值", script)
+        self.assertNotIn("<th>指标</th><th>目标</th><th>基线</th><th>差值</th>", script)
         self.assertIn("function compactCauseEvidence", script)
         self.assertIn("function frameKeyEvidence", script)
         self.assertGreaterEqual(

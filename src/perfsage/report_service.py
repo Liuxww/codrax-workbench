@@ -384,52 +384,52 @@ def _select_key_evidence_contexts(target, baseline, cause):
     target = _report_cause_context(target)
     baseline = _report_cause_context(baseline)
     category = str(getattr(cause, 'category', '') or '')
-    haystack = ' '.join(str(value) for value in (
-        getattr(cause, 'name', ''), getattr(cause, 'evidence', ''),
-        target.get('phase_name', ''), target.get('main_thread_blocked_function', ''),
-        target.get('main_blocked_function', ''),
-    ) if value).lower()
-    function_categories = {'phase_high_load', 'gc_long_pause', 'jit_compilation',
-                           'shader_compilation', 'gpu_long_task'}
-    blocking_categories = {'sleep_blocking', 'priority_inversion',
-                           'lock_contention', 'synchronous_binder'}
+    # Evidence is selected by the conclusion it supports.  In particular,
+    # scheduling conclusions must not turn into a dump of every function and
+    # blocker, while a phase-high-load conclusion is supported by its hottest
+    # functions rather than unrelated system-thread statistics.
+    evidence_fields = {
+        'priority_inversion': {'high_load_threads'},
+        'compute_supply_shortage': {'high_load_threads'},
+        'phase_high_load': {'frame_func_info'},
+    }.get(category, set())
 
     specs = (
-        ('frame_func_info', 'function_name', 'total_time', 3, True),
-        ('blocking_threads', 'thread_name', 'cost', 3, category in blocking_categories),
-        ('io_file', 'path', 'count', 3, category == 'io_blocking'),
-        ('high_load_threads', 'thread_name', 'cpu_load', 3, category == 'cpu_scheduling_delay'),
+        ('frame_func_info', 'function_name', 'total_time', 3),
+        ('blocking_threads', 'thread_name', 'cost', 3),
+        ('io_file', 'path', 'count', 3),
+        ('high_load_threads', 'thread_name', 'cpu_load', 3),
     )
     selected = {}
-    for field, identity, magnitude, limit, category_relevant in specs:
+    for field, identity, magnitude, limit in specs:
+        if field not in evidence_fields:
+            selected[field] = []
+            continue
         candidates = {}
-        mentioned = set()
-        for context in (target, baseline):
+        # Target-version evidence determines the TOP ordering.  Baseline rows
+        # only fill identities when the target side is unavailable, and are
+        # otherwise retained solely for like-for-like comparison.
+        for side, context in enumerate((target, baseline)):
             for row in context.get(field) or []:
                 name = str(row.get(identity) or '')
                 if not name:
                     continue
-                short_name = name.replace('\\', '/').rsplit('/', 1)[-1].lower()
-                if name.lower() in haystack or (short_name and short_name in haystack):
-                    mentioned.add(name)
                 try:
                     amount = float(row.get(magnitude) or 0)
                 except (TypeError, ValueError):
                     amount = 0.0
-                candidates[name] = max(candidates.get(name, 0.0), amount)
-        if not category_relevant and field != 'frame_func_info':
-            candidates = {name: value for name, value in candidates.items() if name in mentioned}
-        ordered = sorted(candidates, key=lambda name: (
-            0 if name in mentioned else 1, -candidates[name], name
-        ))[:limit]
-        selected[field] = set(ordered)
+                priority = (side, -amount, name)
+                if name not in candidates or priority < candidates[name]:
+                    candidates[name] = priority
+        selected[field] = sorted(candidates, key=candidates.__getitem__)[:limit]
 
     def project(context):
         value = dict(context)
-        for field, identity, _magnitude, _limit, _relevant in specs:
+        for field, identity, _magnitude, _limit in specs:
             allowed = selected[field]
-            value[field] = [row for row in context.get(field) or []
-                            if str(row.get(identity) or '') in allowed]
+            rows = {str(row.get(identity) or ''): row
+                    for row in context.get(field) or [] if row.get(identity)}
+            value[field] = [rows[name] for name in allowed if name in rows]
         return value
 
     return project(target), project(baseline)

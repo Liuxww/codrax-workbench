@@ -1,7 +1,7 @@
 (() => {
   // Keep evidence projection/data generation intact. Flip this single switch
   // when the frame-level key-evidence UI is ready to be re-enabled.
-  const SHOW_FRAME_KEY_EVIDENCE = false;
+const SHOW_FRAME_KEY_EVIDENCE = true;
   const displayNumber = v => v == null || v === '' ? '-' :
     Number.isFinite(Number(v)) ? String(Number(Number(v).toFixed(2))) : String(v);
   const esc = v => String(typeof v === 'number' ? displayNumber(v) : v ?? "")
@@ -122,11 +122,6 @@ function versionPanel(kind,data,title,showAnalysisFields){
           </div>`).join("")}
             </div>` : '<p class="muted">未提供该版本的调度状态，无法比较。</p>'}
 
-          ${showAnalysisFields && data?.root_cause?`<div class="root-cause-box">
-          <div class="kv-label">Root Cause</div>
-          <div class="value">${esc(data.root_cause)}</div>
-        </div>`:""}
-
         ${showAnalysisFields && data?.evidence?`<div class="evidence-box">
           <details open><summary>证据</summary>
           <div class="evidence-content">${esc(data.evidence)}</div></details>
@@ -158,10 +153,22 @@ function versionPanel(kind,data,title,showAnalysisFields){
   function compactCauseEvidence(fact, matched){
     if(!SHOW_FRAME_KEY_EVIDENCE)return "";
     if(!fact)return "";
-    const val=v=>v==null?'未提供／未对应':typeof v==='number'?esc(displayNumber(v)):esc(v);
     const num=v=>v==null?'未提供':displayNumber(v)+' ms';
     const labels={running_time:'Running',total_time:'总时长',cost:'阻塞时长',runnable_time:'Runnable',sleep_time:'Sleep',d_time:'D',io_time:'IO',caller:'caller',count:'次数',cpu_load:'等效大核运行时长'};
-    const comparison=(fact.comparison_tables||[]).map(t=>`<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">${esc(t.title)}对比</div><div class="table-wrap"><table><thead><tr><th>对象</th><th>指标</th><th>目标</th><th>基线</th><th>差值</th></tr></thead><tbody>${(t.rows||[]).map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(labels[r.metric]||r.metric)} ${esc(r.unit)}</td><td>${val(r.target)}</td><td>${val(r.baseline)}</td><td>${r.delta==null?'不可计算':val(r.delta)}</td></tr>`).join('')}</tbody></table></div></div>`).join('');
+    const compactValue=v=>v==null?'—':typeof v==='number'?displayNumber(v):String(v);
+    const metricCell=r=>{
+      if(!r)return '— / — / —';
+      const delta=r.delta==null?'—':`${Number(r.delta)>0?'+':''}${compactValue(r.delta)}`;
+      return `${esc(compactValue(r.target))} / ${esc(compactValue(r.baseline))} / ${esc(delta)}`;
+    };
+    const comparison=(fact.comparison_tables||[]).map(t=>{
+      const rows=Array.isArray(t.rows)?t.rows:[];
+      const metrics=[...new Set(rows.map(r=>r.metric).filter(Boolean))];
+      const names=[...new Set(rows.map(r=>r.name).filter(Boolean))];
+      const lookup=new Map(rows.map(r=>[`${r.name}\u0000${r.metric}`,r]));
+      const unitFor=metric=>rows.find(r=>r.metric===metric)?.unit||'';
+      return `<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">${esc(t.title)}对比</div><div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>对象</th>${metrics.map(metric=>`<th>${esc(labels[metric]||metric)}${unitFor(metric)?`（${esc(unitFor(metric))}）`:''}<small>目标 / 基线 / 差值</small></th>`).join('')}</tr></thead><tbody>${names.map(name=>`<tr><td>${esc(name)}</td>${metrics.map(metric=>`<td>${metricCell(lookup.get(`${name}\u0000${metric}`))}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`;
+    }).join('');
     const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>Running</th><th>总时长</th></tr></thead><tbody>${fact.functions.map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(fact.blockers)&&fact.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞线程</th><th>阻塞</th><th>Running</th><th>Runnable</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${fact.blockers.map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(fact.io_file)&&fact.io_file.length?`<div class="table-wrap"><table><thead><tr><th>IO文件</th><th>次数</th></tr></thead><tbody>${fact.io_file.map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(fact.high_load_threads)&&fact.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th><th>等效大核运行时长</th></tr></thead><tbody>${fact.high_load_threads.map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cpu_load))}</td></tr>`).join("")}</tbody></table></div>`:""}`;
     if(!comparison&&!targetOnly)return "";
     return `<div class="root-cause-evidence"><div class="root-cause-evidence-label">关键证据</div>${comparison}${targetOnly}</div>`;
