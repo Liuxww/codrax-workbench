@@ -121,7 +121,16 @@ class OpenAICompatibleClient(ModelClient):
             return content
         if not str(content).strip():
             raise ModelError("Model returned empty content")
-        return _parse_json_content(str(content))
+        try:
+            return _parse_json_content(str(content))
+        except ModelError as exc:
+            metadata = dict(self.last_response_metadata)
+            metadata.update({
+                "parse_error": str(exc),
+                "content_chars": len(str(content)),
+            })
+            self.last_response_metadata = metadata
+            raise
 
 
 class MockModelClient(ModelClient):
@@ -334,8 +343,29 @@ def _parse_json_content(content: str) -> Dict[str, Any]:
         content = re.sub(r"\s*```$", "", content)
     try:
         value = json.loads(content)
-    except json.JSONDecodeError as exc:
-        raise ModelError("Model did not return valid JSON") from exc
+    except json.JSONDecodeError as first_error:
+        # Some OpenAI-compatible endpoints prepend a short explanation even
+        # when json_object is requested.  Accept one complete JSON object, but
+        # never attempt to invent missing braces or repair truncated content.
+        object_start = content.find("{")
+        if object_start < 0:
+            raise ModelError(
+                "Model did not return valid JSON: no object; response_chars=%d"
+                % len(content)
+            ) from first_error
+        try:
+            value, end = json.JSONDecoder().raw_decode(content[object_start:])
+        except json.JSONDecodeError as exc:
+            raise ModelError(
+                "Model did not return valid JSON: line=%d column=%d char=%d response_chars=%d"
+                % (exc.lineno, exc.colno, exc.pos, len(content))
+            ) from exc
+        suffix = content[object_start + end:].strip()
+        if suffix and suffix != "```":
+            raise ModelError(
+                "Model returned trailing non-JSON content; response_chars=%d"
+                % len(content)
+            ) from first_error
     if not isinstance(value, dict):
         raise ModelError("Model JSON must be an object")
     return value

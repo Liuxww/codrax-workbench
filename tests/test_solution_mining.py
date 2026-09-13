@@ -46,6 +46,38 @@ def frame(function_name, app, impact=10.0, source="codrax_validated"):
 
 
 class SolutionMiningTest(unittest.TestCase):
+    def test_compact_model_draft_is_materialized_and_process_steps_are_dropped(self):
+        class CompactDraftModel(ModelClient):
+            def generate_json(self, messages):
+                payload = json.loads(messages[-1]["content"])
+                drafts = []
+                for candidate in payload["candidate_causes"]:
+                    expert = candidate.get("expert_decision") or {}
+                    actions = expert.get("actions") or ["将同步IO移出帧关键路径"]
+                    drafts.append({
+                        "frame_key": candidate["frame_key"],
+                        "root_cause_id": candidate["root_cause_id"],
+                        "title": "当前帧IO处理建议",
+                        "actions": [
+                            {"change": actions[0], "implementation_hint": "按当前文件读写语义实施并处理缓存失效。"},
+                            {"change": "继续检索源码并补齐调用链", "implementation_hint": "定位真实入口"},
+                        ],
+                        "conditional_alternatives": [],
+                    })
+                return {"schema_version": 1, "status": "READY_FOR_REVIEW", "summary": "ok", "solutions": drafts}
+
+        with patch("perfsage.solution_mining._bundled_aosp_source_root", return_value=None):
+            result = SolutionMiningWorkflow(
+                CompactDraftModel(), Settings(model_batch_size=1, max_model_retries=0)
+            ).run([frame("compact", "app-a")], jank_threshold_ms=16.67)
+
+        self.assertEqual(1, result["metadata"]["model_refined_frame_count"])
+        self.assertEqual("model_draft", result["solutions"][0]["generation_source"])
+        visible = " ".join(
+            str(action.get("change") or "") for action in result["solutions"][0]["actions"]
+        )
+        self.assertNotIn("检索源码", visible)
+
     def test_model_batches_run_concurrently_and_merge_in_input_order(self):
         class ConcurrentMock(MockModelClient):
             def __init__(self):

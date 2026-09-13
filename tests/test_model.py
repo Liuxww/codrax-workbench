@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from perfsage.config import Settings
 from perfsage.model import OpenAICompatibleClient
+from perfsage.model import ModelError, _parse_json_content
 
 
 class _Response:
@@ -32,6 +33,14 @@ class _Response:
 
 
 class ModelClientTest(unittest.TestCase):
+    def test_extracts_one_complete_json_object_after_short_prefix(self):
+        self.assertEqual({"ok": True}, _parse_json_content('结果如下：\n{"ok": true}'))
+
+    def test_does_not_repair_truncated_json(self):
+        with self.assertRaises(ModelError) as captured:
+            _parse_json_content('{"ok": true')
+        self.assertIn("response_chars", str(captured.exception))
+
     def test_configured_api_slots_define_parallelism_and_run_concurrently(self):
         profile = {
             "endpoint": "https://api.deepseek.com/chat/completions",

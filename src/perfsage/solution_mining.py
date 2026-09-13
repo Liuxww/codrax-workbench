@@ -80,6 +80,10 @@ BATCH_SYSTEM_PROMPT = """你是PerfSage，系统性能优化建议专家。输�
 
 
 BATCH_SYSTEM_PROMPT += GENERATION_POLICY
+BATCH_SYSTEM_PROMPT += """
+36. 你只负责输出最小建议草稿。必须严格使用用户消息中的output_contract；不要输出target、recovery_ratio、risks、source_refs、code_changes、case_refs等确定性字段，这些字段由程序组装。
+37. 每个草稿只写当前工程师最终看到的标题、实际改动步骤和必要的条件式备选。源码检索、继续定位、补充信息、生成约束和分析过程不能作为步骤。
+"""
 
 
 class SolutionMiningError(ValueError):
@@ -561,9 +565,23 @@ class SolutionMiningWorkflow:
                         "llm_call", "failed", attempt=attempt_id,
                         batch=batch_number, reason_code=failure_code,
                         api_slot=response_metadata.get("api_slot"),
+                        finish_reason=response_metadata.get("finish_reason"),
+                        content_chars=response_metadata.get("content_chars"),
+                        parse_error=response_metadata.get("parse_error"),
                     )
-                    feedback = ["模型调用失败或返回空内容，请重新输出这个批次的完整JSON"]
+                    feedback = ["模型调用失败或JSON不完整；请严格按output_contract重新输出最小JSON，不添加解释文字"]
                     continue
+                local_raw, draft_stats = _materialize_model_solution_drafts(
+                    local_raw, candidate_batch, self.patterns, batch_context
+                )
+                if draft_stats["draft_count"]:
+                    diagnostics.event(
+                        "llm_draft_materialization", "completed",
+                        attempt=attempt_id, batch=batch_number,
+                        draft_count=draft_stats["draft_count"],
+                        applied_action_count=draft_stats["applied_action_count"],
+                        rejected_action_count=draft_stats["rejected_action_count"],
+                    )
                 local_raw, removed_count = _drop_invalid_optional_alternatives(local_raw)
                 if removed_count:
                     diagnostics.event(
@@ -586,6 +604,27 @@ class SolutionMiningWorkflow:
                     code_context=batch_context, historical_cases=batch_cases,
                 )
                 if not errors:
+                    if draft_stats["draft_count"]:
+                        refined_solutions = [
+                            item for item in local_raw.get("solutions", [])
+                            if item.get("generation_source") == "model_draft"
+                        ]
+                        refined_refs = {
+                            _raw_cause_ref_key((item.get("root_cause_refs") or [{}])[0])
+                            for item in refined_solutions
+                        }
+                        refined_candidates = [
+                            item for item in candidate_batch
+                            if _cause_ref_key(item) in refined_refs
+                        ]
+                        normalized_fallback_candidates = [
+                            item for item in candidate_batch
+                            if _cause_ref_key(item) not in refined_refs
+                        ]
+                    else:
+                        refined_solutions = list(local_raw.get("solutions", []))
+                        refined_candidates = list(candidate_batch)
+                        normalized_fallback_candidates = []
                     diagnostics.event(
                         "llm_validation", "passed", attempt=attempt_id,
                         batch=batch_number,
@@ -593,8 +632,9 @@ class SolutionMiningWorkflow:
                     return {
                         "batch": batch_number, "succeeded": True,
                         "raw": local_raw,
-                        "solutions": list(local_raw.get("solutions", [])),
-                        "candidates": list(candidate_batch),
+                        "solutions": refined_solutions,
+                        "candidates": refined_candidates,
+                        "fallback_candidates": normalized_fallback_candidates,
                         "attempts": local_attempts,
                         "validation_history": local_validation_history,
                         "model_errors": local_model_errors,
@@ -611,6 +651,7 @@ class SolutionMiningWorkflow:
             return {
                 "batch": batch_number, "succeeded": False, "raw": local_raw,
                 "solutions": [], "candidates": list(candidate_batch),
+                "fallback_candidates": [],
                 "attempts": local_attempts,
                 "validation_history": local_validation_history,
                 "model_errors": local_model_errors,
@@ -642,6 +683,7 @@ class SolutionMiningWorkflow:
             if batch_result["succeeded"]:
                 model_solutions.extend(batch_result["solutions"])
                 model_refined_candidates.extend(batch_result["candidates"])
+                failed_model_candidates.extend(batch_result.get("fallback_candidates", []))
             else:
                 failed_model_candidates.extend(batch_result["candidates"])
         diagnostics.event(
@@ -891,7 +933,7 @@ def build_solution_messages(
 ) -> List[Dict[str, str]]:
     matched_patterns = _patterns_for_candidates(candidates, patterns)
     payload: Dict[str, Any] = {
-        "task": "为每个输入帧的主根因生成一条帧级优化建议；不得自行做跨帧聚合",
+        "task": "为每个输入帧的主根因生成一条最小建议草稿；结构、收益、风险、源码引用和责任归属由程序确定性组装；不得自行做跨帧聚合",
         "report_context": dict(report_context),
         "batch_summary": {
             "frame_count": analysis.frame_count,
@@ -911,49 +953,19 @@ def build_solution_messages(
             "summary": "string",
             "solutions": [
                 {
-                    "solution_id": "string",
+                    "frame_key": "candidate中的frame_key，原样复制",
+                    "root_cause_id": "candidate中的root_cause_id，原样复制",
                     "title": "string",
-                    "root_cause_refs": [
-                        {"frame_key": "candidate frame_key", "root_cause_id": "candidate root_cause_id"}
-                    ],
-                    "target": {"layer": "string", "component_hint": "string"},
                     "actions": [
                         {
-                            "step": 1,
                             "change": "工程师实际执行的正向改动；不得填写禁止、不得、不能、避免等约束语句",
-                            "implementation_hint": "无代码时只写定位和改法，不编造符号",
+                            "implementation_hint": "如何实施该改动；不写检索、定位、补充信息等分析过程"
                         }
                     ],
-                    "recovery_ratio": {
-                        "low": 0.0,
-                        "high": 0.0,
-                        "basis": "ESTIMATED",
-                        "rationale": "string",
-                    },
-                    "risk_level": "low | medium | high",
-                    "risks": ["string"],
-                    "validation": [],
-                    "missing_code_context": ["需要内部检索的符号或调用关系"],
-                    "source_refs": ["code_context中真实存在的source_id"],
-                    "code_changes": [
-                        {
-                            "source_id": "code_context中真实存在的source_id",
-                            "change_type": "move_off_critical_path | cache | batch | remove_redundant_work | async_boundary | scheduling | lock_scope | lifecycle | other",
-                            "target_symbol": "源码片段中真实存在的符号或检索锚点",
-                            "change_summary": "具体修改什么以及为何能缩短当前关键路径",
-                            "implementation_sketch": "基于已给源码的实现步骤或伪代码，不输出虚构的完整补丁",
-                            "preconditions": ["改法成立所需的语义条件"],
-                            "confidence": "high | medium；low必须降级为机制建议，不得输出源码修改"
-                        }
-                    ],
-                    "case_refs": ["historical_cases中真实存在的case_id"],
                     "conditional_alternatives": [
                         {"condition": "成立条件", "recommendation": "条件式备选"}
                     ],
                 }
-            ],
-            "deferred_root_causes": [
-                {"frame_key": "candidate frame_key", "root_cause_id": "candidate root_cause_id"}
             ],
         },
     }
@@ -964,6 +976,89 @@ def build_solution_messages(
         {"role": "system", "content": BATCH_SYSTEM_PROMPT},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
+
+
+def _materialize_model_solution_drafts(
+    raw: Mapping[str, Any],
+    candidates: Sequence[CauseAggregate],
+    patterns: Sequence[Mapping[str, Any]],
+    code_context: Mapping[str, Any],
+) -> Tuple[Dict[str, Any], Dict[str, int]]:
+    """Turn a small model-authored draft into the strict internal contract.
+
+    The model owns wording and the intervention it proposes. Identity, benefit,
+    risk, source references, code ownership and code edits remain deterministic.
+    Legacy full responses are accepted so existing compatible clients keep
+    working during rollout.
+    """
+    result = dict(raw) if isinstance(raw, Mapping) else {}
+    drafts = result.get("solutions")
+    stats = {"draft_count": 0, "applied_action_count": 0, "rejected_action_count": 0}
+    if not isinstance(drafts, list) or not drafts:
+        return result, stats
+    if all(isinstance(item, Mapping) and item.get("root_cause_refs") for item in drafts):
+        return result, stats
+
+    by_ref = {_cause_ref_key(candidate): candidate for candidate in candidates}
+    raw_by_ref: Dict[Tuple[str, str], Mapping[str, Any]] = {}
+    for draft in drafts:
+        if not isinstance(draft, Mapping):
+            continue
+        ref = (str(draft.get("frame_key") or ""), str(draft.get("root_cause_id") or ""))
+        if ref in by_ref and ref not in raw_by_ref:
+            raw_by_ref[ref] = draft
+    stats["draft_count"] = len(raw_by_ref)
+
+    solutions: List[Dict[str, Any]] = []
+    for index, candidate in enumerate(candidates, 1):
+        base = _fallback_solution(candidate, patterns, index, code_context)
+        draft = raw_by_ref.get(_cause_ref_key(candidate))
+        if not draft:
+            solutions.append(base)
+            continue
+        accepted_actions = []
+        verify_mode = _effective_recommendation_mode(_expert_decision(candidate)) == "verify"
+        for raw_action in draft.get("actions") or []:
+            if isinstance(raw_action, Mapping):
+                change = str(raw_action.get("change") or "").strip()
+                hint = str(raw_action.get("implementation_hint") or "").strip()
+            else:
+                change = str(raw_action or "").strip()
+                hint = ""
+            invalid = (
+                not change
+                or _is_internal_analysis_process_action(change)
+                or _is_internal_analysis_process_action(hint)
+                or _contains_output_guardrail(change)
+                or (_is_investigation_only_action(change) and not verify_mode)
+            )
+            if invalid:
+                stats["rejected_action_count"] += 1
+                continue
+            accepted_actions.append({
+                "step": len(accepted_actions) + 1,
+                "change": change,
+                "implementation_hint": hint or "按当前根因和已确认上下文实施该改动。",
+            })
+        if accepted_actions:
+            base["actions"] = accepted_actions[:3]
+            base["generation_source"] = "model_draft"
+            stats["applied_action_count"] += len(base["actions"])
+            title = str(draft.get("title") or "").strip()
+            if title:
+                base["title"] = title
+            alternatives = draft.get("conditional_alternatives")
+            if isinstance(alternatives, list):
+                base["conditional_alternatives"] = list(alternatives[:2])
+        solutions.append(base)
+
+    return {
+        "schema_version": 1,
+        "status": result.get("status") or "READY_FOR_REVIEW",
+        "summary": str(result.get("summary") or "模型已生成最小建议草稿，确定性字段由PerfSage补齐。"),
+        "solutions": solutions,
+        "deferred_root_causes": [],
+    }, stats
 
 
 def validate_solution_selection(

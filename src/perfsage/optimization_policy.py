@@ -1,6 +1,6 @@
 """Engineering preference, subordinate to evidence and branch eligibility."""
 
-POLICY_VERSION = "work-before-supply-v5-exact-code-identity"
+POLICY_VERSION = "work-before-supply-v6-compact-model-draft"
 GENERATION_POLICY = """
 优化路径优先级（不能覆盖证据门禁）：首先消除已证实不必要的工作、重复计算、无效绘制或冗余IO；其次修复造成额外开销的缺陷；再考虑必要工作的算法、批处理、缓存或关键路径调整；最后才考虑增加供给。
 裁剪功能必须指出具体对象及其不必要的证据，不能把正常业务功能默认当作可删除。证据不足时输出检查具体怀疑对象及命中后的改法，不能泛化为降低负载。
