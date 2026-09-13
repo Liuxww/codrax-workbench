@@ -61,6 +61,11 @@ class ReportingTest(unittest.TestCase):
             self.assertNotIn(legacy, script)
             self.assertNotIn(legacy, sample)
 
+    def test_frontend_displays_target_and_baseline_function_name_as_frame_id(self):
+        script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
+        self.assertIn('${kv("帧 ID",data?.function_name)}', script)
+        self.assertIn('<h2>帧 ID：${esc(frameDisplayName(i,idx))}</h2>', script)
+
     def test_six_page_template_has_operation_analysis_pages(self):
         data = json.loads((ROOT / "sample_report_data.json").read_text(encoding="utf-8"))
         data["operation_mining"] = {"canonical_insights": [], "canonical_solutions": [], "operation_pair_summaries": []}

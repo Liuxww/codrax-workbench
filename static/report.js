@@ -105,6 +105,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
       </div>
       <div class="version-panel-content">
         <div class="kv-grid">
+          ${kv("帧 ID",data?.function_name)}
           ${kv("帧时长",data?.frame_duration_ms!=null?displayNumber(data.frame_duration_ms)+" ms":"")}
           ${kv("匹配原因",data?.match_reason)}
         </div>
@@ -370,7 +371,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
       <div class="frame-header">
         <div>
           <div class="frame-title">
-            <h2>Frame ${esc(frameDisplayName(i,idx))}</h2>
+            <h2>帧 ID：${esc(frameDisplayName(i,idx))}</h2>
               ${badge}
               ${i.trace_evidence?'<span class="status-badge status-matched">Trace证据图</span>':''}
           </div>
