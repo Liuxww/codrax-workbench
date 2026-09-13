@@ -178,7 +178,10 @@ class ExpertPlaybookTest(unittest.TestCase):
                 decision = evaluate_expert_playbook("gpu_long_task", gpu_context)
                 self.assertEqual(expected, decision["branch_id"])
                 self.assertTrue(decision["official_sources"])
-        code_cases = [
+        # Expert playbook knowledge alone is not enough to claim a code edit.
+        # A retrieved source must also have a relevant performance signal and
+        # a direct/one-hop relationship to a runtime code identity.
+        mechanism_only_cases = [
             (
                 "compute_supply_shortage",
                 {"supply_samples": [{"target": 0.42, "baseline": 0.78}], "thread_names": ["RenderThread"]},
@@ -187,7 +190,7 @@ class ExpertPlaybookTest(unittest.TestCase):
             ("phase_high_load", {"phase_names": ["measure"]}, "MeasureSpec"),
             ("gpu_long_task", {"frame_function_names": ["glTexImage2D"]}, "上下文丢失"),
         ]
-        for category, decision_context, expected_text in code_cases:
+        for category, decision_context, _expected_text in mechanism_only_cases:
             candidate = CauseAggregate(
                 frame_key="trace::frame",
                 root_cause_id="ROOT-" + category,
@@ -219,12 +222,9 @@ class ExpertPlaybookTest(unittest.TestCase):
                     }],
                 }]
             })
-            self.assertEqual(["source-test"], details["source_refs"])
-            self.assertIn(expected_text, details["code_changes"][0]["implementation_sketch"])
-            self.assertIn(
-                details["code_changes"][0]["change_type"],
-                {"move_off_critical_path", "cache", "batch", "remove_redundant_work", "async_boundary", "scheduling", "lock_scope", "lifecycle", "other"},
-            )
+            self.assertEqual([], details["source_refs"])
+            self.assertEqual([], details["code_changes"])
+            self.assertTrue(details["missing_code_context"])
 
     def test_branch_references_descend_to_single_source_file(self):
         decision = evaluate_expert_playbook(

@@ -679,7 +679,10 @@ def _derive_gpu_facts(
         mode = "fence_dependency"
     elif any(token in text_value for token in ("dequeuebuffer", "bufferstuffing", "buffer queue", "bufferqueue")):
         mode = "bufferqueue_backpressure"
-    elif any(token in text_value for token in ("surfaceflinger", "client composition", "gpu composition", "hwc")):
+    # Merely entering SurfaceFlinger does not prove client composition or an
+    # HWC fallback.  Require the concrete composition-mode evidence instead of
+    # assigning system ownership from a common pipeline function name.
+    elif any(token in text_value for token in ("client composition", "gpu composition", "hwc")):
         mode = "system_composition"
     elif any(token in text_value for token in ("teximage", "texture upload", "纹理上传", "cmdcopybuffer", "buffer upload")):
         mode = "resource_upload"

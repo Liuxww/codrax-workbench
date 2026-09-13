@@ -114,7 +114,7 @@ class ServiceGenerateFixtureTest(unittest.TestCase):
         self.assertTrue(any("shaderc_compile_into_spv" in title for title in visible_titles))
         self.assertTrue(any("result-worker" in title for title in visible_titles))
 
-    def test_fixture_separates_application_and_system_source_responsibility(self):
+    def test_fixture_does_not_promote_framework_pipeline_markers_to_code_edits(self):
         data = build_service_generate_inputs()
         portfolio = SolutionMiningWorkflow(
             MockModelClient(), Settings(enable_model_refinement=False)
@@ -130,15 +130,8 @@ class ServiceGenerateFixtureTest(unittest.TestCase):
         ]
         self.assertTrue(application_phase)
         self.assertTrue(all(not item.get("code_changes") for item in application_phase))
-        self.assertGreaterEqual(len(system_source), 2)
-        self.assertTrue(all(item.get("code_changes") for item in system_source))
-        self.assertEqual(
-            {"ViewRootImpl.java", "SurfaceFlinger.cpp"},
-            {
-                item["code_changes"][0]["location"]["relative_path"].split("/")[-1]
-                for item in system_source
-            },
-        )
+        self.assertEqual([], system_source)
+        self.assertTrue(all(not item.get("code_changes") for item in portfolio["solutions"]))
 
     def test_batched_model_cannot_bypass_root_cause_report_limit(self):
         data = build_service_generate_inputs()

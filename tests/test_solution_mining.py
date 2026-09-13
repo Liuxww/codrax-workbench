@@ -15,9 +15,12 @@ from perfsage.report_integration import attach_solution_portfolio
 from perfsage.solution_mining import SolutionMiningWorkflow
 from perfsage.solution_mining import SolutionMiningError
 from perfsage.solution_mining import (
+    _is_internal_analysis_process_action,
     _is_research_inspiration_problem,
     _limit_research_repetition,
     _prepare_code_index,
+    _source_matches_runtime_anchor,
+    _source_supports_code_change,
 )
 
 
@@ -335,7 +338,7 @@ class SolutionMiningTest(unittest.TestCase):
         self.assertEqual([], solution["code_changes"])
         self.assertTrue(solution["reference_materials"])
 
-    def test_real_framework_trace_symbol_can_open_aosp_edit_gate(self):
+    def test_framework_render_entry_does_not_prove_aosp_edit_ownership(self):
         value = frame("phase-framework", "app-a")
         value.update({
             "root_cause_id_1": "ROOT-PHASE-FRAMEWORK",
@@ -353,12 +356,8 @@ class SolutionMiningTest(unittest.TestCase):
             MockModelClient(), Settings(enable_model_refinement=False)
         ).run([value], jank_threshold_ms=16.67)
         solution = result["solutions"][0]
-        self.assertEqual("android_system", solution["code_ownership"]["owner"])
-        self.assertEqual("Android system", solution["target"]["layer"])
-        self.assertTrue(solution["code_changes"])
-        self.assertEqual(
-            "AOSP_UPSTREAM_REFERENCE", solution["code_changes"][0]["location_basis"]
-        )
+        self.assertEqual("unknown", solution["code_ownership"]["owner"])
+        self.assertEqual([], solution["code_changes"])
 
     def test_internal_source_miss_falls_back_to_aosp_per_cause(self):
         value = frame("phase-framework-fallback", "app-a")
@@ -385,11 +384,7 @@ class SolutionMiningTest(unittest.TestCase):
             result["metadata"]["code_source_kind"],
         )
         solution = result["solutions"][0]
-        self.assertTrue(solution["code_changes"])
-        self.assertEqual(
-            "AOSP_UPSTREAM_REFERENCE",
-            solution["code_changes"][0]["location_basis"],
-        )
+        self.assertEqual([], solution["code_changes"])
 
     def test_missing_supply_facts_are_diagnostics_not_optimization_advice(self):
         value = frame("1", "app-a")
@@ -443,6 +438,42 @@ class SolutionMiningTest(unittest.TestCase):
             },
         )
         self.assertTrue(any("internal_custom_stall" in item for item in result["warnings"]))
+        self.assertEqual([], result["solutions"][0]["code_changes"])
+
+    def test_binder_code_change_requires_binder_related_source(self):
+        unrelated = {
+            "path": "frameworks/base/core/java/android/view/ViewRootImpl.java",
+            "anchor": "performTraversals",
+            "content": "void performTraversals() { scheduleTraversals(); }",
+            "performance_signals": [],
+        }
+        binder = {
+            "path": "services/core/java/com/android/server/DemoService.java",
+            "anchor": "handleRequest",
+            "content": "reply.writeInt(remote.transact(code, data, reply, 0));",
+            "performance_signals": [{"type": "binder_sync", "matched_token": "transact"}],
+        }
+        self.assertFalse(_source_supports_code_change("synchronous_binder", unrelated))
+        self.assertTrue(_source_supports_code_change("synchronous_binder", binder))
+        self.assertFalse(_source_supports_code_change("internal_custom_stall", binder))
+
+    def test_runtime_source_match_requires_class_and_method_identity(self):
+        source = {
+            "relative_path": "core/java/android/view/ViewRootImpl.java",
+            "anchor": "performTraversals",
+        }
+        self.assertTrue(_source_matches_runtime_anchor(
+            source, "android.view.ViewRootImpl.performTraversals"
+        ))
+        self.assertFalse(_source_matches_runtime_anchor(
+            source, "com.example.CustomRoot.performTraversals"
+        ))
+        self.assertFalse(_source_matches_runtime_anchor(source, "performTraversals"))
+
+    def test_source_retrieval_state_is_not_user_facing_advice(self):
+        self.assertTrue(_is_internal_analysis_process_action(
+            "Trace点位已定位到该源码符号，但片段未暴露唯一阻塞API"
+        ))
 
     def test_perfsage_category_uses_matching_pattern_directly(self):
         value = frame("1", "app-a")
@@ -649,7 +680,7 @@ class SolutionMiningTest(unittest.TestCase):
             source = Path(temp_dir) / "frameworks" / "base" / "RenderNode.java"
             source.parent.mkdir(parents=True)
             source.write_text(
-                "class RenderNode { void prepareTree() { readState(); } }\n",
+                "class RenderNode { void prepareTree() { FileInputStream.open(); } }\n",
                 encoding="utf-8",
             )
             value = frame("1", "app-a")
@@ -682,7 +713,7 @@ class SolutionMiningTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             source = Path(temp_dir) / "RenderNode.java"
             source.write_text(
-                "class RenderNode { void prepareTree() { readState(); } }\n",
+                "class RenderNode { void prepareTree() { FileInputStream.open(); } }\n",
                 encoding="utf-8",
             )
             value = frame("1", "app-a")

@@ -743,8 +743,12 @@ class SolutionMiningWorkflow:
                 "model_calls": model_call_history,
                 "model_concurrency": model_concurrency,
                 "model_fallback_reason": fallback_reason,
+                "code_context": code_context.get("limits", {}),
+                "retrieved_case_ids": [item["case_id"] for item in historical_cases],
+                "categories": sorted({item.category for item in candidates}),
                 "model_refined_frame_count": 0,
                 "deterministic_frame_count": len(all_candidates),
+                "model_batch_size": batch_size,
             }
         )
         if self.cache:
@@ -939,7 +943,7 @@ def build_solution_messages(
                             "change_summary": "具体修改什么以及为何能缩短当前关键路径",
                             "implementation_sketch": "基于已给源码的实现步骤或伪代码，不输出虚构的完整补丁",
                             "preconditions": ["改法成立所需的语义条件"],
-                            "confidence": "high | medium | low"
+                            "confidence": "high | medium；low必须降级为机制建议，不得输出源码修改"
                         }
                     ],
                     "case_refs": ["historical_cases中真实存在的case_id"],
@@ -1104,7 +1108,18 @@ def validate_solution_selection(
                 source_kind_by_ref.get(ref_key) != "aosp_upstream_fallback"
                 or (candidate and _candidate_code_ownership(candidate)["aosp_code_change_allowed"])
             ):
-                available_source_ids.update(sources_by_ref.get(ref_key, set()))
+                source_details_for_ref = source_details_by_ref.get(ref_key, {})
+                available_source_ids.update(
+                    source_id
+                    for source_id in sources_by_ref.get(ref_key, set())
+                    if candidate
+                    and _source_supports_code_change(
+                        candidate.category,
+                        source_details_for_ref.get(source_id) or {},
+                        candidate,
+                        str(source_kind_by_ref.get(ref_key) or ""),
+                    )
+                )
         abstain_from_code_change = bool(
             ref_keys
             and ref_keys[0] in allowed
@@ -1131,7 +1146,7 @@ def validate_solution_selection(
             "move_off_critical_path", "cache", "batch", "remove_redundant_work",
             "async_boundary", "scheduling", "lock_scope", "lifecycle", "other",
         }
-        allowed_confidence = {"high", "medium", "low"}
+        allowed_confidence = {"high", "medium"}
         source_details = {}
         for ref_key in ref_keys:
             source_details.update(source_details_by_ref.get(ref_key, {}))
@@ -1147,7 +1162,10 @@ def validate_solution_selection(
             if change.get("change_type") not in allowed_change_types:
                 errors.append("方案%d的code_changes[%d]改动类型非法" % (index, change_index))
             if change.get("confidence") not in allowed_confidence:
-                errors.append("方案%d的code_changes[%d]置信度非法" % (index, change_index))
+                errors.append(
+                    "方案%d的code_changes[%d]源码因果证据不足（置信度必须为high或medium）；"
+                    "请删除该源码修改并降级为机制建议" % (index, change_index)
+                )
             for field in ("target_symbol", "change_summary", "implementation_sketch"):
                 if not str(change.get(field) or "").strip():
                     errors.append("方案%d的code_changes[%d]缺少%s" % (index, change_index, field))
@@ -1767,6 +1785,8 @@ _INTERNAL_ANALYSIS_PROCESS_PATTERNS = (
     r"(?:构建|补齐).{0,10}(?:代码|源码).{0,10}(?:上下文|语义)",
     r"定位.{0,12}(?:内部)?模块.{0,10}调用链",
     r"(?:作为|用作).{0,10}(?:后续|方案).{0,10}输入",
+    r"Trace点位.{0,12}(?:定位|命中).{0,12}源码",
+    r"源码(?:符号|片段).{0,16}(?:未暴露|未显示|无法确认).{0,12}(?:API|调用|阻塞)",
 )
 
 
@@ -1897,6 +1917,129 @@ def _expert_decision_error(
     return ""
 
 
+_REVIEWED_CODE_CATEGORIES = {
+    "io_blocking", "lock_contention", "synchronous_binder",
+    "priority_inversion", "sleep_blocking", "gc_long_pause",
+    "jit_compilation", "shader_compilation", "cpu_scheduling_delay",
+    "compute_supply_shortage", "phase_high_load", "gpu_long_task",
+}
+
+
+_CATEGORY_CODE_SIGNALS = {
+    "io_blocking": {"blocking_io", "sync_persistence"},
+    "lock_contention": {"lock_scope"},
+    "synchronous_binder": {"binder_sync"},
+    "priority_inversion": {"lock_scope", "binder_sync", "performance_hint_session", "scheduler_control"},
+    "sleep_blocking": {"blocking_wait", "lock_scope", "binder_sync", "blocking_io"},
+    "gc_long_pause": {"explicit_gc", "managed_allocation", "large_buffer_allocation"},
+    "jit_compilation": {"baseline_profile", "startup_profile", "dexpreopt_config"},
+    "shader_compilation": {"shader_compile", "pipeline_create"},
+    "cpu_scheduling_delay": {"performance_hint_session", "scheduler_control"},
+    "compute_supply_shortage": {"performance_hint_session", "scheduler_control"},
+    "phase_high_load": {"view_measure_layout", "view_draw_record", "bufferqueue_boundary"},
+    "gpu_long_task": {"bufferqueue_boundary", "gpu_resource_upload", "gpu_composition", "shader_execution"},
+}
+
+
+def _code_identity_parts(value: Any) -> Tuple[str, ...]:
+    text = str(value or "").strip().split("(", 1)[0]
+    return tuple(
+        part.lower() for part in re.split(r"::|\.", text)
+        if re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", part or "")
+    )
+
+
+def _source_matches_runtime_anchor(
+    source: Mapping[str, Any], runtime_anchor: Any
+) -> bool:
+    """Match a class/function identity, not only a common method token."""
+    runtime_parts = _code_identity_parts(runtime_anchor)
+    source_parts = _code_identity_parts(source.get("anchor"))
+    if len(runtime_parts) < 2 or not source_parts:
+        return False
+    if len(source_parts) >= 2 and runtime_parts[-len(source_parts):] == source_parts:
+        return True
+    path = str(source.get("relative_path") or source.get("path") or "")
+    class_name = re.split(r"[\\/]", path)[-1].rsplit(".", 1)[0].lower()
+    return bool(
+        class_name
+        and runtime_parts[-2:] == (class_name, source_parts[-1])
+    )
+
+
+def _candidate_code_anchors(candidate: CauseAggregate) -> List[str]:
+    """Return runtime code identities; thread names are intentionally excluded."""
+    context = candidate.context_summary or {}
+    values: List[str] = []
+    for field in ("frame_function_names", "call_stack_functions", "main_blocked_functions"):
+        values.extend(str(value) for value in context.get(field) or [] if value)
+    blocker = context.get("top_blocking_thread") or {}
+    if isinstance(blocker, Mapping) and blocker.get("caller"):
+        values.append(str(blocker["caller"]))
+    for call in context.get("binder_calls") or []:
+        if isinstance(call, Mapping):
+            values.extend(str(call.get(key)) for key in ("caller", "server") if call.get(key))
+    for text in [candidate.cause_name] + list(candidate.sample_evidence or []):
+        values.extend(re.findall(
+            r"(?:[A-Za-z_$][A-Za-z0-9_$]*\.)+[A-Za-z_$][A-Za-z0-9_$]*"
+            r"|[A-Za-z_$][A-Za-z0-9_$]*(?:::[A-Za-z_$][A-Za-z0-9_$]*)+",
+            str(text or ""),
+        ))
+    return list(dict.fromkeys(values))
+
+
+def _source_supports_code_change(
+    category: str,
+    source: Mapping[str, Any],
+    candidate: Optional[CauseAggregate] = None,
+    source_kind: str = "",
+) -> bool:
+    """Require a mechanism-level link between a cause and a proposed file.
+
+    Retrieval similarity is useful for reading context, but it is not ownership
+    evidence.  Binder is especially prone to false matches because an app
+    thread can be waiting on Binder while an unrelated framework symbol happens
+    to share a Trace token.
+    """
+    if category not in _REVIEWED_CODE_CATEGORIES:
+        return False
+    signals = {
+        str(item.get("type") or "")
+        for item in source.get("performance_signals", []) or []
+        if isinstance(item, Mapping)
+    }
+    if not signals.intersection(_CATEGORY_CODE_SIGNALS.get(category, set())):
+        return False
+    if candidate is None:
+        return True
+
+    direct_runtime_match = any(
+        _source_matches_runtime_anchor(source, value)
+        for value in _candidate_code_anchors(candidate)
+    )
+    one_hop_match = (
+        source.get("retrieval_reason") == "one_hop_callee"
+        and bool(source.get("parent_source_id"))
+    )
+    if not (direct_runtime_match or one_hop_match):
+        return False
+
+    decision = _expert_decision(candidate)
+    if _effective_recommendation_mode(decision) != "modify":
+        return False
+    if source_kind == "aosp_upstream_fallback":
+        ownership = _candidate_code_ownership(candidate)
+        if not ownership.get("aosp_code_change_allowed"):
+            return False
+        if source.get("retrieval_reason") != "aosp_mechanism_anchor":
+            return False
+        if not direct_runtime_match:
+            return False
+        if int(decision.get("recommendation_match_score") or 0) < 70:
+            return False
+    return True
+
+
 def _deterministic_code_details(
     candidate: CauseAggregate, code_context: Mapping[str, Any]
 ) -> Dict[str, Any]:
@@ -1953,6 +2096,18 @@ def _deterministic_code_details(
     category = candidate.category
     content = str(source.get("content") or "")
     target = str(source.get("anchor") or "")
+    if not _source_supports_code_change(
+        category, source, candidate, str(entry_source_kind or "")
+    ):
+        return {
+            "source_refs": [],
+            "code_changes": [],
+            "missing_code_context": [
+                "当前源码片段与%s没有可验证的调用关系，因此不把该文件列为修改点。"
+                % candidate.cause_name
+            ],
+            "code_ownership": ownership,
+        }
     confidence = "medium" if signal_types else "low"
     if category == "io_blocking" or signal_types.intersection({"blocking_io", "sync_persistence"}):
         io_top = candidate.context_summary.get("io_top_file") or {}
@@ -1978,27 +2133,27 @@ def _deterministic_code_details(
         strategy = decision.get("code_strategy")
         if strategy == "shorten_binder_service_handler":
             change_type = "remove_redundant_work"
-            summary = "当前源码锚点处于Running占主导的同步Binder路径；缩短服务端handler在回复前的计算、序列化和嵌套调用。"
+            summary = "该函数位于Running占主导的同步Binder处理路径；缩短服务端在回复前的计算、序列化和嵌套调用。"
             sketch = "把非返回值必需的统计和后处理移到reply之后；检查Parcel构造、复制和嵌套Binder，只保留形成当前返回值的最小工作，禁止持锁发起Binder调用。"
             preconditions = ["源码锚点属于真实AIDL服务实现或调用入口", "延后工作不改变接口可见语义"]
         elif strategy == "remove_binder_io_from_sync_path":
             change_type = "async_boundary"
-            summary = "当前源码锚点处于IO或D状态占主导的同步Binder路径；把服务端IO移出同步回复，并取消主线程同步等待。"
+            summary = "该函数位于IO或D状态占主导的同步Binder处理路径；把服务端IO移出同步回复，并取消主线程同步等待。"
             sketch = "读取改为场景前生成带版本快照，写入改为先更新内存态再合并落盘；调用方未就绪时使用明确降级，并处理死亡、超时和失效。"
             preconditions = ["能够定义缓存版本和一致性", "D状态真实资源不可见时保持条件式结论"]
         elif strategy == "resolve_nested_binder_wait":
             change_type = "async_boundary"
-            summary = "当前源码锚点处于Sleep占主导的Binder处理路径；消除handler内的锁、结果等待或嵌套同步Binder链。"
+            summary = "该函数位于Sleep占主导的Binder处理路径；消除服务端函数内的锁、结果等待或嵌套同步Binder链。"
             sketch = "检查wait、Future、锁和嵌套transact；可延后结果先回复最小必要状态，再以带版本回调交付，且不得在持锁状态调用Binder。"
             preconditions = ["源码能确认真实等待原语", "提前回复不改变接口一致性"]
         elif strategy == "split_binder_cpu_competition_from_pool_saturation":
             change_type = "async_boundary"
-            summary = "当前源码锚点处于Runnable占主导的Binder线程集合；先移除主线程同步依赖，再区分CPU竞争与线程池排队。"
+            summary = "相关Binder线程主要处于Runnable；先移除主线程对同步结果的依赖，再区分CPU竞争与线程池排队。"
             sketch = "非本帧必需结果改为带版本回调或快照；无法异步时检查重叠CPU竞争和二次线程转交。只有队列与可重入性共同证明饱和后才评估线程池上限。"
             preconditions = ["能够确认同步返回语义", "没有排队事实时不得调整线程池大小"]
         else:
             change_type = "async_boundary"
-            summary = "当前符号把同步Binder往返放在帧关键路径；改为提前请求或异步返回，并在主线程只提交已经就绪的结果。"
+            summary = "该函数在帧关键路径发起同步Binder调用；改为提前请求或异步返回，主线程只使用已经就绪的结果。"
             sketch = "在生命周期前置阶段发起请求并保存带请求版本的结果；沿AIDL定位真实服务实现，按IO、锁、嵌套Binder或计算继续分流。"
             preconditions = ["调用结果不要求在同一栈帧内立即生效", "能够定义超时、死亡通知和陈旧回调丢弃策略"]
     elif category == "priority_inversion":
@@ -2309,10 +2464,14 @@ def _deterministic_code_details(
             "other", "当前只有GPU总耗时，源码锚点不足以证明应用、Fence或系统合成责任。", "沿phase、resource、process和提交API定位责任；未确认前不提频、不扩队列、不降画质、不虚构Shader或Layer。", ["必须先确认GPU责任域", "机型和GPU型号不构成代码归属证据"]
         ))
     else:
-        change_type = "move_off_critical_path"
-        summary = "Trace点位已定位到该源码符号，但片段未暴露唯一阻塞API；先拆分准备阶段与帧内提交阶段，减少关键路径同步工作。"
-        sketch = "提取无副作用的数据准备函数并在场景前执行，保存不可变结果；帧入口只验证版本并提交。若静态检查发现IO、锁或Binder，再采用对应专用模式细化。"
-        preconditions = ["准备结果可跨阶段保存", "提交前能够校验状态版本与生命周期"]
+        return {
+            "source_refs": [],
+            "code_changes": [],
+            "missing_code_context": [
+                "当前问题类别没有经过审核的源码改动模式，因此不把检索命中的文件列为修改点。"
+            ],
+            "code_ownership": ownership,
+        }
     change = {
         "source_id": source.get("source_id"),
         "change_type": change_type,
@@ -3091,10 +3250,28 @@ def _candidate_code_ownership(candidate: CauseAggregate) -> Dict[str, Any]:
         for token in ("/data/user/", "/data/data/", "/sdcard/", "shared_prefs", "/cache/")
     )
     category = candidate.category
+    generic_binder_boundary = bool(system_anchors) and all(
+        any(token in value.lower() for token in (
+            "android.os.binder", "binderproxy", "ipcthreadstate", "bbinder",
+            "::transact", ".transact",
+        ))
+        for value in system_anchors
+    )
 
     if category == "io_blocking" and app_private_io:
         owner = "application_or_product"
         reason = "IO文件位于应用私有或应用数据路径，AOSP实现不是当前修改责任点"
+    elif category == "synchronous_binder" and generic_binder_boundary:
+        owner = "unknown"
+        reason = "通用Binder调用边界只能证明发生了跨进程等待，不能证明Binder框架代码是责任点"
+    elif category == "phase_high_load" and system_anchors:
+        owner = "unknown"
+        reason = "框架绘制入口会执行应用View或渲染工作；仅有框架函数名不能证明框架实现需要修改"
+    elif category == "gpu_long_task" and not (
+        (_expert_decision(candidate).get("decision_facts") or {}).get("ownership_proven")
+    ):
+        owner = "unknown"
+        reason = "GPU总耗时和公共提交函数不能区分应用GPU、SurfaceFlinger、HWC或显示驱动责任"
     elif category in {"shader_compilation", "gc_long_pause", "jit_compilation"} and not system_anchors:
         owner = "application_or_product"
         reason = "运行时机制符号只能解释执行机制，当前证据更应回到应用工作负载或产物治理"

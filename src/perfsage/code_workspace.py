@@ -645,6 +645,11 @@ _PERFORMANCE_APIS = (
     ("view_draw_record", re.compile(r"\b(?:onDraw|dispatchDraw|invalidate|saveLayer|drawBitmap)\b")),
     ("bufferqueue_boundary", re.compile(r"\b(?:dequeueBuffer|queueBuffer|eglSwapBuffers|ANativeWindow_dequeueBuffer|ANativeWindow_queueBuffer)\b")),
     ("gpu_resource_upload", re.compile(r"\b(?:glTexImage\w*|glBufferData|vkCmdCopyBuffer|vkCmdCopyBufferToImage|AHardwareBuffer_allocate)\b")),
+    ("shader_compile", re.compile(r"\b(?:glCompileShader|vkCreateShaderModule|shaderc_compile_into_spv|SkRuntimeEffect)\b")),
+    ("pipeline_create", re.compile(r"\b(?:vkCreateGraphicsPipelines|vkCreateComputePipelines|glLinkProgram)\b")),
+    ("gpu_composition", re.compile(r"\b(?:HWC2_COMPOSITION_CLIENT|requiresClientComposition|clientComposition|ClientComposition)\b")),
+    ("shader_execution", re.compile(r"\b(?:fragmentShader|vertexShader|RuntimeShader|SkRuntimeShaderBuilder)\b")),
+    ("scheduler_control", re.compile(r"\b(?:setpriority|sched_setscheduler|pthread_setschedparam|uclamp|task_profile|SetTaskProfiles)\b")),
 )
 
 
