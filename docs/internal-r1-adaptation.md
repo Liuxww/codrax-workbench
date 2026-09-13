@@ -32,7 +32,9 @@ from perfsage.live_contract_acceptance import verify_live_payload
 result = verify_live_payload({"contexts": current_contexts})
 ```
 
-该函数在内存中检查严格契约、唯一帧键和 PerfSage 实际消费数量，不写文件、不调用模型。失败抛出 LiveAcceptanceError；本机结构化日志会逐条记录 context_index（从0开始）、context_number（从1开始）、json_path、rule_code 和 rule，但不会记录真实字段值。对外异常仍使用脱敏错误码。不得只上报 CONTEXT_INVALID，也不要捕获异常后继续报告 PASS。
+该函数在内存中检查严格契约、唯一帧键和 PerfSage 实际消费数量，不写文件、不调用模型。失败抛出 LiveAcceptanceError；本机结构化日志会逐条记录 context_index（从0开始）、context_number（从1开始）、精确到缺失/多余字段的 json_path、rule_code、expected、actual_type 和 remediation，但不会记录真实字段值。`reason_code`与具体`rule_code`保持一致。对外异常仍使用脱敏错误码；排查时必须读取它前面的`stage=input_contract_validation`日志，不得只上报 CONTEXT_INVALID，也不要捕获异常后继续报告 PASS。
+
+例如缺少应用名时必须能够直接看到`json_path=$.scene.app_name`、`rule_code=REQUIRED_FIELD_MISSING`和“从真实上游数据补充”的修复动作；非法JSON必须输出`json_path=$.perfsage_context`、`rule_code=INVALID_JSON`，不能把解析失败转换为空对象后继续。日志给出的修复动作只用于定位真实数据生产逻辑，禁止为通过门禁填充样例、占位符或无依据默认值。
 
 如果现有自动化必须命令行启动，可在内部提供 `def fetch_frame_contexts() -> dict` 无参桥接函数，正常执行一次真实生产流程，返回 `{"contexts": current_contexts}`。它不是历史查询、不是全局缓存，也不读取样例文件。模块名由内部真实工程路径决定。
 
@@ -53,7 +55,7 @@ python ../PerfSage/scripts/run_live_contract_gate.py --engineering-root . --modu
 | R1-E | PerfSage 已提供的自动化异常测试 | 缺字段、重复帧、证据变更等测试通过；它们只验证门禁，不能替代 A–D |
 
 ```text
-python -m pytest tests/test_live_contract_acceptance.py tests/test_comparison_facts.py -q
+python -m pytest tests/test_contract_v21.py tests/test_live_contract_acceptance.py tests/test_comparison_facts.py -q
 ```
 
 上述 pytest 命令在 PerfSage 目录、已安装项目的环境运行。它使用合成单元数据，不能作为真实适配完成证明。不得修改这些测试来通过。
@@ -64,7 +66,7 @@ R1-C/D 若本次没有真实样本，记录具体未覆盖分支，状态为“�
 
 ## 5. 提交结果并停止
 
-若出现`PERFSAGE_CONSUMPTION_FAILED`，保留控制台中`stage=perfsage_consumption`的JSON日志：`exception_type`和`code_locations`定位PerfSage内部异常；`ROOT_CAUSE_CATEGORY_CONFLICT`中的`context_number`与`related_context_number`定位冲突的两条输入（从1开始），对应`json_path`定位字段。只在内网核对原始值，不通过改类别或丢弃帧绕过校验。该日志不包含输入值，无需打印整个DataFrame或原始异常正文。
+若出现`CONTEXT_INVALID`，先处理同一次控制台输出中所有`stage=input_contract_validation`事件，按`context_number → json_path → rule_code → expected/actual_type → remediation`逐条修复。若出现`PERFSAGE_CONSUMPTION_FAILED`，保留`stage=perfsage_consumption`的JSON日志：`DUPLICATE_FRAME_KEY`会给出冲突的两个context位置，`ROOT_CAUSE_CATEGORY_CONFLICT`会给出冲突的两个根因类别位置；其他内部异常使用`exception_type`和`code_locations`定位PerfSage消费层。只在内网核对原始值，不通过改类别、修改真实帧键或丢弃帧绕过校验。该日志不包含输入值，无需打印整个DataFrame或原始异常正文。
 
 只提交脱敏结果：实际接入文件/符号、映射修改项、运行命令或调用位置、退出码、源帧数/传入帧数/消费帧数、覆盖分支、未覆盖项、待确认问题。不得附真实证据正文或全量输入。verify_live_payload 的 PASS 仅表示契约消费通过；其 source_comparison_performed=false 时，必须另行完成 R1-B，不能称已自动核对源数据。
 

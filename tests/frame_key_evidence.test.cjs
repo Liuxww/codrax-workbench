@@ -2,10 +2,16 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const source=fs.readFileSync('static/report.js','utf8');
-const body=source.slice(source.indexOf('  function compactCauseEvidence(fact, matched){'),source.indexOf('  function researchInspirationMarkup('));
+const functions=source.slice(source.indexOf('  function compactCauseEvidence(fact, matched){'),source.indexOf('  function researchInspirationMarkup('));
+const fixture={rank:1,cause:'DO_NOT_REPEAT_CAUSE',evidence:'DO_NOT_REPEAT_EVIDENCE',functions:[{function_name:'measure',running_time:3.25,total_time:5.5}],blockers:[{thread_name:'worker',cost:8,running_time:2,runnable_time:6}],io_file:[{path:'/config.xml',count:3}],high_load_threads:[{thread_name:'reclaim',cpu_load:4.5}]};
+const hidden={esc:v=>String(v),displayNumber:v=>Number(v).toFixed(2),frameDisplayName:()=> 'frame-1'};
+vm.createContext(hidden);vm.runInContext('const SHOW_FRAME_KEY_EVIDENCE=false;'+functions,hidden);
+assert.equal(hidden.compactCauseEvidence(fixture,false),'');
+
+// The renderer is retained and can be restored by changing the one feature flag.
 const context={esc:v=>String(v),displayNumber:v=>Number(v).toFixed(2),frameDisplayName:()=> 'frame-1'};
-vm.createContext(context);vm.runInContext(body,context);
-const html=context.compactCauseEvidence({rank:1,cause:'DO_NOT_REPEAT_CAUSE',evidence:'DO_NOT_REPEAT_EVIDENCE',functions:[{function_name:'measure',running_time:3.25,total_time:5.5}],blockers:[{thread_name:'worker',cost:8,running_time:2,runnable_time:6}],io_file:[{path:'/config.xml',count:3}],high_load_threads:[{thread_name:'reclaim',cpu_load:4.5}]},false);
+vm.createContext(context);vm.runInContext('const SHOW_FRAME_KEY_EVIDENCE=true;'+functions,context);
+const html=context.compactCauseEvidence(fixture,false);
 assert(!html.includes('DO_NOT_REPEAT'));
 for(const value of ['measure','3.25 ms','5.50 ms','worker','8.00 ms','6.00 ms','/config.xml','reclaim','4.50 ms'])assert(html.includes(value));
 assert(html.includes('关键证据'));
@@ -24,4 +30,4 @@ assert(cards.indexOf('/a.file')<cards.indexOf('B问题'));
 assert(cards.indexOf('B问题')<cards.indexOf('/b.file'));
 const frameBody=source.slice(source.indexOf('  function frameCard('),source.indexOf('  function renderFrames('));
 assert(!frameBody.includes('frameKeyEvidence(i)'));
-console.log('frame key evidence: compact data embedded in each cause card');
+console.log('frame key evidence: hidden by feature flag; retained renderer verified');

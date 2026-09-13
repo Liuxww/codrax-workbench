@@ -300,20 +300,19 @@ def _records(frame_data: Any) -> List[Mapping[str, Any]]:
 
 
 def _with_aliases(raw: Mapping[str, Any], *, row_index: Optional[int] = None) -> Dict[str, Any]:
-    context = _json_mapping(raw.get("perfsage_context"))
+    context = _perfsage_context_mapping(raw, row_index=row_index)
     row = dict(raw)
     # perfsage_context is the sole PerfSage fact source. Flat columns remain only
     # for legacy report rendering and must never override the structured contract.
     if context:
-        if _text(context.get("schema_version")) in {"2.0", "2.1"}:
-            from .contract_validation import ContractValidationError, validate_perfsage_context
-            try:
-                validate_perfsage_context(context, context_index=row_index)
-            except ContractValidationError as exc:
-                raise FrameDataError(
-                    "perfsage_context %s invalid: %s"
-                    % (_text(context.get("schema_version")), exc)
-                ) from exc
+        from .contract_validation import ContractValidationError, validate_perfsage_context
+        try:
+            validate_perfsage_context(context, context_index=row_index)
+        except ContractValidationError as exc:
+            raise FrameDataError(
+                "perfsage_context %s invalid: %s"
+                % (_text(context.get("schema_version")) or "missing", exc)
+            ) from exc
         row.update(_expand_perfsage_context(context))
     for canonical, aliases in _COLUMN_ALIASES.items():
         if canonical in row:
@@ -323,6 +322,56 @@ def _with_aliases(raw: Mapping[str, Any], *, row_index: Optional[int] = None) ->
                 row[canonical] = row[alias]
                 break
     return row
+
+
+def _perfsage_context_mapping(
+    raw: Mapping[str, Any], *, row_index: Optional[int]
+) -> Dict[str, Any]:
+    """Parse a contract cell strictly while keeping legacy rows compatible."""
+    if "perfsage_context" not in raw:
+        return {}
+    value = raw.get("perfsage_context")
+    if isinstance(value, Mapping):
+        if value:
+            return dict(value)
+        from .contract_validation import log_contract_cell_failure
+        log_contract_cell_failure(
+            context_index=row_index,
+            rule_code="SHAPE_MISMATCH",
+            actual_type="empty object",
+        )
+        raise FrameDataError(
+            "row %d perfsage_context must not be an empty object" % (row_index or 0)
+        )
+    text = _text(value)
+    if not text:
+        # A truly absent/empty cell remains compatible with legacy flat rows.
+        return {}
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        from .contract_validation import log_contract_cell_failure
+        log_contract_cell_failure(
+            context_index=row_index,
+            rule_code="INVALID_JSON",
+            actual_type="string",
+        )
+        raise FrameDataError(
+            "row %d perfsage_context is not valid JSON" % (row_index or 0)
+        ) from None
+    if not isinstance(parsed, Mapping):
+        from .contract_validation import log_contract_cell_failure
+        log_contract_cell_failure(
+            context_index=row_index,
+            rule_code="TYPE_MISMATCH",
+            actual_type=(
+                "array" if isinstance(parsed, list) else type(parsed).__name__
+            ),
+        )
+        raise FrameDataError(
+            "row %d perfsage_context must decode to an object" % (row_index or 0)
+        )
+    return dict(parsed)
 
 
 def _expand_perfsage_context(context: Mapping[str, Any]) -> Dict[str, Any]:

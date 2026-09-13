@@ -71,6 +71,22 @@ def test_memory_only_gate_does_not_claim_source_comparison(envelope):
     assert result["source_comparison_performed"] is False
 
 
+def test_live_gate_schema_version_failure_is_actionable(envelope, caplog):
+    envelope["contexts"][0]["schema_version"] = "2.0"
+    logger = logging.getLogger("perfsage.pipeline")
+    logger.addHandler(caplog.handler)
+    try:
+        with pytest.raises(LiveAcceptanceError, match="SCHEMA_VERSION_REQUIRED:0"):
+            verify_live_payload(envelope)
+    finally:
+        logger.removeHandler(caplog.handler)
+    events = [json.loads(record.getMessage()) for record in caplog.records]
+    event = next(item for item in events if item.get("json_path") == "$.schema_version")
+    assert event["rule_code"] == "CONST_MISMATCH"
+    assert event["expected"] == "2.1"
+    assert "设置为契约要求值" in event["remediation"]
+
+
 def test_consumption_failure_logs_conflicting_positions_without_values(envelope, caplog):
     other = copy.deepcopy(envelope["contexts"][0])
     other["frame_key"]["function_name"] = "private-frame-identity"
@@ -109,3 +125,20 @@ def test_unexpected_consumption_error_keeps_message_private(envelope, monkeypatc
         logger.removeHandler(caplog.handler)
     assert '"exception_type": "RuntimeError"' in caplog.text
     assert "secret source text" not in caplog.text
+
+
+def test_consumption_duplicate_log_identifies_both_positions(envelope, caplog):
+    contexts = [copy.deepcopy(envelope["contexts"][0]) for _ in range(2)]
+    logger = logging.getLogger("perfsage.pipeline")
+    logger.addHandler(caplog.handler)
+    try:
+        from perfsage.live_contract_acceptance import _log_consumption_failure
+        _log_consumption_failure(ValueError("private-value"), contexts)
+    finally:
+        logger.removeHandler(caplog.handler)
+    events = [json.loads(record.getMessage()) for record in caplog.records]
+    event = next(item for item in events if item.get("rule_code") == "DUPLICATE_FRAME_KEY")
+    assert event["context_number"] == 2
+    assert event["related_context_number"] == 1
+    assert event["json_path"] == "$.frame_key"
+    assert "private-value" not in caplog.text

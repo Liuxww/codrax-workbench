@@ -202,8 +202,8 @@ class MockModelClient(ModelClient):
                     None,
                 )
             pattern = pattern or {
-                "main_recommendation": "必须定位真实阻塞原语并选择具体干预机制，不能把降低耗时本身作为建议。",
-                "candidate_actions": ["从真实Trace锚点定位同步边界，再选择缓存、异步、锁范围或调度治理"],
+                "main_recommendation": "当前类别没有专用干预模式，只输出具体核查对象和命中后的分流改法。",
+                "candidate_actions": ["需核查：围绕当前根因已经指向的真实线程、函数或资源，区分同步IO、锁等待、同步Binder和重复计算；命中后分别采用带失效条件的预取或缓存、缩小锁范围、异步结果交付或裁剪重复工作"],
                 "required_checks": ["功能正确性与整机回归"],
                 "recovery_ratio": {"low": 0.1, "high": 0.3},
             }
@@ -246,7 +246,7 @@ class MockModelClient(ModelClient):
                         {
                             "step": index,
                             "change": action,
-                            "implementation_hint": "结合当前帧证据定位内部模块和调用链",
+                            "implementation_hint": "按命中的具体分支实施对应改动，并处理一致性、生命周期和失败回退。",
                         }
                         for index, action in enumerate(
                             candidate_actions[:3], start=1

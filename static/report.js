@@ -1,4 +1,7 @@
 (() => {
+  // Keep evidence projection/data generation intact. Flip this single switch
+  // when the frame-level key-evidence UI is ready to be re-enabled.
+  const SHOW_FRAME_KEY_EVIDENCE = false;
   const displayNumber = v => v == null || v === '' ? '-' :
     Number.isFinite(Number(v)) ? String(Number(Number(v).toFixed(2))) : String(v);
   const esc = v => String(typeof v === 'number' ? displayNumber(v) : v ?? "")
@@ -107,7 +110,6 @@ function versionPanel(kind,data,title,showAnalysisFields){
         <div class="kv-grid">
           ${kv("帧 ID",data?.function_name)}
           ${kv("帧时长",data?.frame_duration_ms!=null?displayNumber(data.frame_duration_ms)+" ms":"")}
-          ${kv("匹配原因",data?.match_reason)}
         </div>
 
           ${metricRows.length ? `<div class="side-metrics"><div class="side-metrics-heading">调度状态时长</div>
@@ -154,6 +156,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
   
   
   function compactCauseEvidence(fact, matched){
+    if(!SHOW_FRAME_KEY_EVIDENCE)return "";
     if(!fact)return "";
     const val=v=>v==null?'未提供／未对应':typeof v==='number'?esc(displayNumber(v)):esc(v);
     const num=v=>v==null?'未提供':displayNumber(v)+' ms';
@@ -351,6 +354,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
   }
 
   function frameKeyEvidence(i){
+    if(!SHOW_FRAME_KEY_EVIDENCE)return '';
     const facts=(i.key_evidence||[]).filter(f=>(f.functions||[]).length||(f.blockers||[]).length||(f.io_file||[]).length||(f.high_load_threads||[]).length);
     if(!facts.length&&!(i.key_evidence||[]).some(f=>(f.comparison_tables||[]).some(t=>t.rows?.length)))return '';
     const val=v=>v==null?'未提供／未对应':typeof v==='number'?esc(displayNumber(v)):esc(v);
@@ -362,6 +366,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
   function frameCard(i,idx){
     const matched=Boolean(i?.baseline_match?.matched);
     const score=i?.baseline_match?.score;
+    const matchReason=matched?String(i?.baseline_match?.reason||"").trim():"";
 
     const badge=matched
       ? `<span class="status-badge status-matched">已匹配${score!=null?` · ${(Number(score)*100).toFixed(1)}%`:""}</span>`
@@ -372,6 +377,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
         <div>
           <div class="frame-title">
             <h2>帧 ID：${esc(frameDisplayName(i,idx))}</h2>
+              ${matchReason?`<span class="frame-match-reason">匹配原因：${esc(matchReason)}</span>`:""}
               ${badge}
               ${i.trace_evidence?'<span class="status-badge status-matched">Trace证据图</span>':''}
           </div>
@@ -389,7 +395,6 @@ function versionPanel(kind,data,title,showAnalysisFields){
             : unmatchedPanel(i.baseline_match)}
         </div>
 
-          ${matched&&i.comparison_summary?`<p class="context-line">${esc(i.comparison_summary)}</p>`:''}
           ${matched
           ? analysisResultList(i.difference_results||[],"差异分析",i.key_evidence||[],true)
           : analysisResultList(i.target?.analysis_results||[],"单帧分析",i.key_evidence||[],false)}

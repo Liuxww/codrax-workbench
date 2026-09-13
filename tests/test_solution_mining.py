@@ -612,6 +612,37 @@ class SolutionMiningTest(unittest.TestCase):
         self.assertEqual(0, result["metadata"]["validation_rejections"])
         self.assertEqual("verify", result["solutions"][0]["recommendation_mode"])
 
+    def test_rejects_internal_source_analysis_even_for_verification_branch(self):
+        class InternalAnalysisAsActionMock(MockModelClient):
+            def generate_json(self, messages):
+                result = super().generate_json(messages)
+                result["solutions"][0]["actions"][0]["change"] = (
+                    "从已有Trace点位信息自动定位源码并沿用有限调用链补齐语义。"
+                )
+                return result
+
+        value = frame("1", "app-a")
+        value["perfsage_category_1"] = "shader_compilation"
+        result = SolutionMiningWorkflow(
+            InternalAnalysisAsActionMock(), Settings(max_model_retries=0)
+        ).run([value], jank_threshold_ms=16.67)
+        errors = result["metadata"]["validation_history"][0]
+        self.assertTrue(any("内部分析过程" in item for item in errors))
+        rendered = json.dumps(result["solutions"], ensure_ascii=False)
+        self.assertNotIn("自动定位源码", rendered)
+        self.assertNotIn("补齐语义", rendered)
+
+    def test_unknown_category_fallback_never_emits_internal_analysis_process(self):
+        value = frame("generic-process-guard", "app-a")
+        value["perfsage_category_1"] = "internal_custom_stall"
+        result = SolutionMiningWorkflow(
+            MockModelClient(), Settings(enable_model_refinement=False)
+        ).run([value], jank_threshold_ms=16.67)
+        rendered = json.dumps(result["solutions"], ensure_ascii=False)
+        self.assertNotIn("自动定位源码", rendered)
+        self.assertNotIn("补齐语义", rendered)
+        self.assertIn("命中后", rendered)
+
     @unittest.skipUnless(usable_ripgrep()[0], "a working ripgrep is required")
     def test_code_root_is_searched_and_model_cites_source(self):
         with tempfile.TemporaryDirectory() as temp_dir:

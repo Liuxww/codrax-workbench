@@ -75,6 +75,7 @@ BATCH_SYSTEM_PROMPT = """你是PerfSage，系统性能优化建议专家。输�
 32. expert_decision.recommendation_mode=verify时，actions可以输出“需核查：对象、事实、命中后分流改法”；不得输出泛化的“继续检索后再决定”。mode=modify时，actions必须是实际运行时或代码改动。
 33. code_context.source_kind=aosp_upstream_fallback表示没有提供内部源码，当前片段来自Android 16 AOSP参考实现。它默认只用于解释机制；仅当对应根因modification_allowed=true，即Trace中的真实函数或服务符号能证明责任位于Android系统实现时，才输出具体AOSP修改点。provided_internal_source表示实际可检索代码仓，其命中仍需结合Trace锚点判断责任。
 34. candidate_causes.expert_decision.mechanism_intervention是已发布Android机制知识卡的确定性选择结果。其mode=modify时，优先按actions实施；mode=inspect时，只能围绕该卡明确的对象和命中后分流改法提出核查；mode=abstain时不得把正常机制包装成优化点。不得把机制来源或evidence_boundary原样输出为建议。
+35. “检索源码、追踪调用链、补齐语义、构建代码上下文”属于PerfSage内部分析过程，绝不能出现在actions、conditional_alternatives或code_changes中；完成内部分析后只能输出具体核查对象和命中后的分流改法，或实际运行时/代码改动。
 """
 
 
@@ -1045,6 +1046,16 @@ def validate_solution_selection(
                 errors.append("方案%d%s" % (index, expert_error))
         for action_index, action in enumerate(actions or [], start=1):
             action_text = str(action.get("change") or "") if isinstance(action, Mapping) else str(action)
+            implementation_hint = (
+                str(action.get("implementation_hint") or "")
+                if isinstance(action, Mapping)
+                else ""
+            )
+            if _is_internal_analysis_process_action(action_text) or _is_internal_analysis_process_action(implementation_hint):
+                errors.append(
+                    "方案%d的actions[%d]输出了PerfSage内部分析过程；源码检索、调用链追踪和语义补齐不得作为优化建议"
+                    % (index, action_index)
+                )
             if _contains_output_guardrail(action_text):
                 errors.append(
                     "方案%d的actions[%d]输出了生成约束；约束必须留在内部校验，actions只能写实际改动"
@@ -1141,6 +1152,11 @@ def validate_solution_selection(
                 if not str(change.get(field) or "").strip():
                     errors.append("方案%d的code_changes[%d]缺少%s" % (index, change_index, field))
             for field in ("change_summary", "implementation_sketch"):
+                if _is_internal_analysis_process_action(str(change.get(field) or "")):
+                    errors.append(
+                        "方案%d的code_changes[%d].%s输出了PerfSage内部分析过程；必须改写为具体代码改动"
+                        % (index, change_index, field)
+                    )
                 if _contains_output_guardrail(str(change.get(field) or "")):
                     errors.append(
                         "方案%d的code_changes[%d].%s输出了生成约束；约束只能写入preconditions或内部校验"
@@ -1190,6 +1206,11 @@ def validate_solution_selection(
                 if _contains_output_guardrail(str(alternative.get("recommendation") or "")):
                     errors.append(
                         "方案%d的conditional_alternatives[%d]输出了生成约束；应改写为条件成立后的实际改动"
+                        % (index, alternative_index)
+                    )
+                if _is_internal_analysis_process_action(str(alternative.get("recommendation") or "")):
+                    errors.append(
+                        "方案%d的conditional_alternatives[%d]输出了PerfSage内部分析过程；必须改写为具体核查对象和命中后的改法"
                         % (index, alternative_index)
                     )
         if solution.get("validation"):
@@ -1254,7 +1275,12 @@ def _drop_invalid_optional_alternatives(raw: Mapping[str, Any]) -> tuple[Dict[st
         retained = []
         for alternative in alternatives:
             recommendation = str((alternative or {}).get("recommendation") or "") if isinstance(alternative, Mapping) else ""
-            if not isinstance(alternative, Mapping) or _contains_output_guardrail(recommendation) or _is_investigation_only_action(recommendation):
+            if (
+                not isinstance(alternative, Mapping)
+                or _contains_output_guardrail(recommendation)
+                or _is_internal_analysis_process_action(recommendation)
+                or _is_investigation_only_action(recommendation)
+            ):
                 removed += 1
                 continue
             retained.append(dict(alternative))
@@ -1519,8 +1545,8 @@ def _fallback_solution(
         pattern = next(
             (item for item in patterns if "*" in item.get("categories", [])),
             {
-                "main_recommendation": "当前类别没有经过审核的专用干预模式；从真实Trace锚点定位同步边界，并按阻塞原语选择缓存、异步、锁范围或调度治理。",
-                "candidate_actions": ["从调用栈首个真实业务符号定位阻塞原语，再选择对应的专用干预模式"],
+                "main_recommendation": "当前类别没有经过审核的专用干预模式；只输出当前根因能够支持的核查对象和命中后的分流改法。",
+                "candidate_actions": ["需核查：围绕当前根因已经指向的真实线程、函数或资源，区分同步IO、锁等待、同步Binder和重复计算；命中后分别采用带失效条件的预取或缓存、缩小锁范围、异步结果交付或裁剪重复工作"],
                 "required_checks": ["检查功能正确性、并发和生命周期风险"],
                 "recovery_ratio": {"low": 0.1, "high": 0.3},
             },
@@ -1560,7 +1586,7 @@ def _fallback_solution(
                 {
                     "step": step,
                     "change": action,
-                    "implementation_hint": "结合当前帧证据和可访问源码进一步细化",
+                    "implementation_hint": "按命中的具体分支实施对应改动，并处理一致性、生命周期和失败回退。",
                 }
                 for step, action in enumerate(
                     _selected_intervention_actions(candidate, expert)
@@ -1593,7 +1619,16 @@ def _fallback_solution(
 
 
 def _deterministic_actions(candidate: CauseAggregate, pattern: Mapping[str, Any]) -> List[str]:
-    actions = list(pattern.get("candidate_actions", [])[:3])
+    actions = [
+        str(action)
+        for action in pattern.get("candidate_actions", [])[:3]
+        if str(action).strip() and not _is_internal_analysis_process_action(str(action))
+    ]
+    if not actions:
+        actions = [
+            "需核查：围绕“%s”已经指向的真实线程、函数或资源，区分同步IO、锁等待、同步Binder和重复计算；命中后分别采用带失效条件的预取或缓存、缩小锁范围、异步结果交付或裁剪重复工作。"
+            % candidate.cause_name
+        ]
     context = candidate.context_summary
     if candidate.category == "sleep_blocking":
         stacks = " ".join(str(value) for value in context.get("call_stack_functions", []))
@@ -1725,6 +1760,14 @@ _IMPLEMENTATION_ACTION_MARKERS = (
     "缓存", "预热", "预编译", "异步", "移出", "拆锁", "锁外", "合并", "批量", "错峰", "限流", "复用",
     "替换", "延后", "取消同步", "建立", "设置", "回退", "失效", "提交", "裁剪", "压缩", "分离", "清理", "释放",
 )
+_INTERNAL_ANALYSIS_PROCESS_PATTERNS = (
+    r"自动.{0,10}(?:检索|定位).{0,12}源码",
+    r"(?:沿|追踪).{0,12}调用链.{0,12}(?:补齐|完善|恢复).{0,8}语义",
+    r"(?:检索|读取).{0,10}(?:Trace|trace).{0,10}(?:点位|锚点)",
+    r"(?:构建|补齐).{0,10}(?:代码|源码).{0,10}(?:上下文|语义)",
+    r"定位.{0,12}(?:内部)?模块.{0,10}调用链",
+    r"(?:作为|用作).{0,10}(?:后续|方案).{0,10}输入",
+)
 
 
 def _contains_output_guardrail(text: str) -> bool:
@@ -1750,6 +1793,12 @@ def _is_investigation_only_action(text: str) -> bool:
         any(marker in value for marker in _INVESTIGATION_MARKERS)
         and not any(marker in value for marker in _IMPLEMENTATION_ACTION_MARKERS)
     )
+
+
+def _is_internal_analysis_process_action(text: str) -> bool:
+    """Reject pipeline work that has no direct engineering action for the user."""
+    value = str(text or "").strip()
+    return any(re.search(pattern, value, re.IGNORECASE) for pattern in _INTERNAL_ANALYSIS_PROCESS_PATTERNS)
 
 
 def _expert_decision(candidate: CauseAggregate) -> Dict[str, Any]:

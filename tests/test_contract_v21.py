@@ -55,6 +55,63 @@ class ContractV21Test(unittest.TestCase):
         self.assertEqual("AVAILABLE_REQUIRES_DATA", event["rule_code"])
         self.assertNotIn("startup.xml", "\n".join(captured.output))
 
+    def test_missing_field_log_names_exact_field_and_fix(self):
+        del self.context["scene"]["app_name"]
+        with self.assertLogs("perfsage.pipeline", level="ERROR") as captured:
+            with self.assertRaises(ContractValidationError):
+                validate_perfsage_context(self.context, context_index=4)
+        events = [json.loads("{" + line.split("{", 1)[1]) for line in captured.output]
+        event = next(item for item in events if item["rule_code"] == "REQUIRED_FIELD_MISSING")
+        self.assertEqual("$.scene.app_name", event["json_path"])
+        self.assertEqual("missing", event["actual_type"])
+        self.assertIn("真实上游数据", event["remediation"])
+        self.assertEqual("REQUIRED_FIELD_MISSING", event["reason_code"])
+
+    def test_unknown_field_log_names_exact_field_without_value(self):
+        self.context["scene"]["unexpected_field"] = "private-value"
+        with self.assertLogs("perfsage.pipeline", level="ERROR") as captured:
+            with self.assertRaises(ContractValidationError):
+                validate_perfsage_context(self.context, context_index=0)
+        events = [json.loads("{" + line.split("{", 1)[1]) for line in captured.output]
+        event = next(item for item in events if item["rule_code"] == "UNKNOWN_FIELD")
+        self.assertEqual("$.scene.unexpected_field", event["json_path"])
+        self.assertIn("删除未声明字段", event["remediation"])
+        self.assertNotIn("private-value", "\n".join(captured.output))
+
+    def test_type_mismatch_log_has_expected_and_actual_type(self):
+        self.context["frame_metrics"]["function_cost_ms"] = "1600"
+        with self.assertLogs("perfsage.pipeline", level="ERROR") as captured:
+            with self.assertRaises(ContractValidationError):
+                validate_perfsage_context(self.context, context_index=1)
+        events = [json.loads("{" + line.split("{", 1)[1]) for line in captured.output]
+        event = next(item for item in events if item["rule_code"] == "TYPE_MISMATCH")
+        self.assertEqual("$.frame_metrics.function_cost_ms", event["json_path"])
+        self.assertEqual("number", event["expected"])
+        self.assertEqual("string", event["actual_type"])
+        self.assertNotIn("18800", "\n".join(captured.output))
+
+    def test_malformed_context_json_logs_actionable_error(self):
+        with self.assertLogs("perfsage.pipeline", level="ERROR") as captured:
+            with self.assertRaisesRegex(FrameDataError, "not valid JSON"):
+                FrameDataAdapter().build([{"perfsage_context": "{broken"}])
+        events = [json.loads("{" + line.split("{", 1)[1]) for line in captured.output]
+        event = next(item for item in events if item["rule_code"] == "INVALID_JSON")
+        self.assertEqual("$.perfsage_context", event["json_path"])
+        self.assertEqual("JSON object", event["expected"])
+        self.assertIn("双重编码", event["remediation"])
+
+    def test_missing_schema_version_is_not_silently_accepted(self):
+        del self.context["schema_version"]
+        with self.assertLogs("perfsage.pipeline", level="ERROR") as captured:
+            with self.assertRaises(ContractValidationError):
+                validate_perfsage_context(self.context, context_index=0)
+        events = [json.loads("{" + line.split("{", 1)[1]) for line in captured.output]
+        self.assertTrue(any(
+            item["json_path"] == "$.schema_version"
+            and item["rule_code"] == "REQUIRED_FIELD_MISSING"
+            for item in events
+        ))
+
     def test_io_blocking_requires_at_least_one_io_file(self):
         cause_context = self.context["root_causes"][0]["context"]
         cause_context["availability"]["io_file"] = "empty"

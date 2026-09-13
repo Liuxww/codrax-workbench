@@ -9,7 +9,7 @@ import logging
 from pathlib import Path
 from typing import Any, Mapping
 
-from .contract_validation import validate_perfsage_context
+from .contract_validation import log_contract_issue, validate_perfsage_context
 from .frame_data import FrameDataAdapter
 
 
@@ -37,8 +37,34 @@ def _log_consumption_failure(exc, contexts):
         "reason_code": "PERFSAGE_CONSUMPTION_FAILED",
         "exception_type": type(exc).__name__, "code_locations": locations,
         "received_frames": len(contexts),
+        "remediation": (
+            "先处理同一批日志中的具体 rule_code；若没有具体规则日志，"
+            "保留 exception_type/code_locations 并检查 PerfSage 消费层，不要丢帧或填占位值绕过。"
+        ),
     }
     logger.error(json.dumps(event, ensure_ascii=False))
+    frame_positions = {}
+    for position, context in enumerate(contexts):
+        key = context.get("frame_key") or {}
+        identity = (str(key.get("trace_path_id")), str(key.get("function_name")))
+        previous = frame_positions.setdefault(identity, position)
+        if previous != position:
+            logger.error(json.dumps({
+                "stage": "perfsage_consumption", "status": "failed",
+                "reason_code": "DUPLICATE_FRAME_KEY",
+                "rule_code": "DUPLICATE_FRAME_KEY",
+                "context_index": position, "context_number": position + 1,
+                "json_path": "$.frame_key",
+                "related_context_index": previous,
+                "related_context_number": previous + 1,
+                "related_json_path": "$.frame_key",
+                "expected": "unique trace_path_id + function_name within one input batch",
+                "actual_type": "duplicate identity",
+                "remediation": (
+                    "检查这两条输入的来源行和批次切分；同一帧只能传一次，"
+                    "不得通过修改真实 frame_key 或静默删除数据绕过。"
+                ),
+            }, ensure_ascii=False))
     seen = {}
     for position, context in enumerate(contexts):
         for cause_index, cause in enumerate(context.get("root_causes") or []):
@@ -48,6 +74,7 @@ def _log_consumption_failure(exc, contexts):
             if category != previous[0]:
                 logger.error(json.dumps({
                     "stage": "perfsage_consumption", "status": "failed",
+                    "reason_code": "ROOT_CAUSE_CATEGORY_CONFLICT",
                     "rule_code": "ROOT_CAUSE_CATEGORY_CONFLICT",
                     "context_index": position, "context_number": position + 1,
                     "json_path": "$.root_causes[%d].perfsage_category" % cause_index,
@@ -55,6 +82,9 @@ def _log_consumption_failure(exc, contexts):
                     "related_context_number": previous[1] + 1,
                     "related_json_path": "$.root_causes[%d].perfsage_category" % previous[2],
                     "rule": "The same root_cause_id maps to different perfsage_category values; check source mapping at both positions. Do not overwrite values to bypass validation.",
+                    "expected": "one stable perfsage_category for each root_cause_id",
+                    "actual_type": "conflicting category mapping",
+                    "remediation": "检查两条输入使用的数据库映射；修正真实映射源，不得在 PerfSage 调用前临时覆盖类别。",
                 }, ensure_ascii=False))
 
 
@@ -71,7 +101,24 @@ def _index(envelope):
     indexed = {}
     for position, context in enumerate(contexts):
         _require(isinstance(context, Mapping), "CONTEXT_REQUIRED:%d" % position)
-        _require(context.get("schema_version") == "2.1", "SCHEMA_VERSION_REQUIRED:%d" % position)
+        if context.get("schema_version") != "2.1":
+            log_contract_issue(
+                context_index=position,
+                json_path="$.schema_version",
+                rule_code=(
+                    "REQUIRED_FIELD_MISSING"
+                    if "schema_version" not in context
+                    else "CONST_MISMATCH"
+                ),
+                rule="live production acceptance requires schema_version 2.1",
+                expected="2.1",
+                actual_type=(
+                    "missing"
+                    if "schema_version" not in context
+                    else type(context.get("schema_version")).__name__
+                ),
+            )
+            raise LiveAcceptanceError("SCHEMA_VERSION_REQUIRED:%d" % position)
         try:
             validate_perfsage_context(context, context_index=position)
         except Exception:

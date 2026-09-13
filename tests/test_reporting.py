@@ -66,6 +66,23 @@ class ReportingTest(unittest.TestCase):
         self.assertIn('${kv("帧 ID",data?.function_name)}', script)
         self.assertIn('<h2>帧 ID：${esc(frameDisplayName(i,idx))}</h2>', script)
 
+    def test_match_reason_is_shown_beside_frame_title_not_inside_detail_panel(self):
+        script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
+        self.assertIn(
+            '<span class="frame-match-reason">匹配原因：${esc(matchReason)}</span>',
+            script,
+        )
+        self.assertNotIn('kv("匹配原因",data?.match_reason)', script)
+
+    def test_frame_key_evidence_is_temporarily_hidden_without_deleting_renderer(self):
+        script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
+        self.assertIn("const SHOW_FRAME_KEY_EVIDENCE = false;", script)
+        self.assertIn("function compactCauseEvidence", script)
+        self.assertIn("function frameKeyEvidence", script)
+        self.assertGreaterEqual(
+            script.count("if(!SHOW_FRAME_KEY_EVIDENCE)return"), 2
+        )
+
     def test_six_page_template_has_operation_analysis_pages(self):
         data = json.loads((ROOT / "sample_report_data.json").read_text(encoding="utf-8"))
         data["operation_mining"] = {"canonical_insights": [], "canonical_solutions": [], "operation_pair_summaries": []}
