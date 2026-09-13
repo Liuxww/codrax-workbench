@@ -56,7 +56,10 @@ def test_key_evidence_keeps_only_cause_relevant_top_facts():
         'frame_func_info': [
             {'function_name': 'unrelated_%d' % index, 'running_time': index, 'total_time': index}
             for index in range(1, 8)
-        ] + [{'function_name': 'UI_Measure', 'running_time': 5, 'total_time': 6}],
+        ] + [
+            {'function_name': 'unknown_hot', 'func_tag': 'Unknown', 'running_time': 99, 'total_time': 100},
+            {'function_name': 'UI_Measure', 'running_time': 5, 'total_time': 6},
+        ],
         'blocking_threads': [
             {'thread_name': 'worker-%d' % index, 'cost': index} for index in range(6)
         ],
@@ -66,6 +69,7 @@ def test_key_evidence_keeps_only_cause_relevant_top_facts():
         'frame_func_info': [
             {'function_name': 'UI_Measure', 'running_time': 2, 'total_time': 3},
             {'function_name': 'baseline_only', 'running_time': 20, 'total_time': 20},
+            {'function_name': 'unknown_baseline', 'func_tag': 'UNKNOWN', 'running_time': 200, 'total_time': 200},
         ]
     }
     shown_target, shown_baseline = _select_key_evidence_contexts(target, baseline, cause)
@@ -78,10 +82,12 @@ def test_key_evidence_keeps_only_cause_relevant_top_facts():
     ]
     assert shown_target['blocking_threads'] == []
     assert shown_target['io_file'] == []
+    assert all(str(item.get('func_tag', '')).lower() != 'unknown'
+               for item in shown_target['frame_func_info'] + shown_baseline['frame_func_info'])
     assert len({item['function_name'] for item in shown_target['frame_func_info'] + shown_baseline['frame_func_info']}) <= 3
 
 
-def test_priority_and_supply_evidence_only_keep_top_cpu_load_threads():
+def test_scheduling_evidence_only_keeps_top_cpu_load_threads():
     target = {
         'frame_func_info': [{'function_name': 'UI_Measure', 'total_time': 12}],
         'blocking_threads': [{'thread_name': 'owner', 'cost': 9}],
@@ -100,7 +106,7 @@ def test_priority_and_supply_evidence_only_keep_top_cpu_load_threads():
             {'thread_name': 'baseline-only', 'cpu_load': 99.0},
         ]
     }
-    for category in ('priority_inversion', 'compute_supply_shortage'):
+    for category in ('priority_inversion', 'cpu_scheduling_delay', 'compute_supply_shortage'):
         cause = SimpleNamespace(category=category, name='调度问题', evidence='')
         shown_target, shown_baseline = _select_key_evidence_contexts(
             target, baseline, cause
@@ -116,6 +122,51 @@ def test_priority_and_supply_evidence_only_keep_top_cpu_load_threads():
         assert shown_target['io_file'] == []
 
 
+def test_blocking_thread_high_load_does_not_show_frame_thread_functions():
+    context = {
+        'frame_func_info': [
+            {'function_name': 'UI_Measure', 'running_time': 7, 'total_time': 12},
+        ],
+        'high_load_threads': [
+            {'thread_name': 'worker', 'cpu_load': 9},
+        ],
+        'blocking_threads': [
+            {'thread_name': 'worker', 'cost': 10, 'running_time': 8, 'runnable_time': 1},
+        ],
+    }
+    cause = SimpleNamespace(
+        category='phase_high_load',
+        name='主线程被worker线程阻塞，高负载',
+        evidence='worker线程在阻塞窗口内高负载',
+    )
+
+    shown, _ = _select_key_evidence_contexts(context, {}, cause)
+
+    assert shown['frame_func_info'] == []
+    assert shown['high_load_threads'] == []
+    assert [row['thread_name'] for row in shown['blocking_threads']] == ['worker']
+
+
+def test_frame_thread_high_load_shows_frame_function_top():
+    context = {
+        'frame_func_info': [
+            {'function_name': 'UI_Measure', 'running_time': 7, 'total_time': 12},
+            {'function_name': 'UI_Layout', 'running_time': 3, 'total_time': 4},
+        ],
+        'high_load_threads': [{'thread_name': 'worker', 'cpu_load': 9}],
+    }
+    cause = SimpleNamespace(
+        category='phase_high_load', name='Measure阶段高负载', evidence='Measure耗时12ms'
+    )
+
+    shown, _ = _select_key_evidence_contexts(context, {}, cause)
+
+    assert [row['function_name'] for row in shown['frame_func_info']] == [
+        'UI_Measure', 'UI_Layout'
+    ]
+    assert shown['high_load_threads'] == []
+
+
 def test_other_categories_do_not_generate_key_evidence():
     context = {
         'frame_func_info': [{'function_name': 'GpuTask', 'total_time': 18}],
@@ -125,7 +176,7 @@ def test_other_categories_do_not_generate_key_evidence():
     }
     for category in (
         'gpu_long_task', 'io_blocking', 'sleep_blocking', 'lock_contention',
-        'synchronous_binder', 'cpu_scheduling_delay', 'gc_long_pause',
+        'synchronous_binder', 'gc_long_pause',
         'jit_compilation', 'shader_compilation',
     ):
         cause = SimpleNamespace(category=category, name='其他问题', evidence='')

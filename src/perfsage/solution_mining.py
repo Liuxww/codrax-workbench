@@ -1016,8 +1016,17 @@ def _materialize_model_solution_drafts(
         if not draft:
             solutions.append(base)
             continue
+        # An LLM is not allowed to invent an intervention for a cause that has
+        # no reviewed Android mechanism branch. Keep the honest deterministic
+        # insufficient-evidence result until the knowledge base can bind the
+        # observed object to a concrete action.
+        expert = _expert_decision(candidate)
+        if not expert:
+            stats["rejected_action_count"] += len(draft.get("actions") or [])
+            solutions.append(base)
+            continue
         accepted_actions = []
-        verify_mode = _effective_recommendation_mode(_expert_decision(candidate)) == "verify"
+        verify_mode = _effective_recommendation_mode(expert) == "verify"
         for raw_action in draft.get("actions") or []:
             if isinstance(raw_action, Mapping):
                 change = str(raw_action.get("change") or "").strip()
@@ -1659,7 +1668,7 @@ def _fallback_solution(
             (item for item in patterns if "*" in item.get("categories", [])),
             {
                 "main_recommendation": "当前类别没有经过审核的专用干预模式；只输出当前根因能够支持的核查对象和命中后的分流改法。",
-                "candidate_actions": ["需核查：围绕当前根因已经指向的真实线程、函数或资源，区分同步IO、锁等待、同步Binder和重复计算；命中后分别采用带失效条件的预取或缓存、缩小锁范围、异步结果交付或裁剪重复工作"],
+                "candidate_actions": ["当前根因尚未匹配已审核的Android干预分支，不据此给出修改动作。"],
                 "required_checks": ["检查功能正确性、并发和生命周期风险"],
                 "recovery_ratio": {"low": 0.1, "high": 0.3},
             },
@@ -1667,7 +1676,7 @@ def _fallback_solution(
     code_details = _deterministic_code_details(candidate, code_context or {})
     ownership = _candidate_code_ownership(candidate)
     expert = _expert_decision(candidate)
-    abstain = expert.get("code_strategy") in {
+    abstain = not expert or expert.get("code_strategy") in {
         "preserve_idle_message_loop",
         "abstain_missing_target_supply",
         "abstain_missing_supply_facts",
@@ -1739,7 +1748,7 @@ def _deterministic_actions(candidate: CauseAggregate, pattern: Mapping[str, Any]
     ]
     if not actions:
         actions = [
-            "需核查：围绕“%s”已经指向的真实线程、函数或资源，区分同步IO、锁等待、同步Binder和重复计算；命中后分别采用带失效条件的预取或缓存、缩小锁范围、异步结果交付或裁剪重复工作。"
+            "当前证据只确认“%s”，尚未匹配已审核的Android干预分支，不据此给出修改动作。"
             % candidate.cause_name
         ]
     context = candidate.context_summary
@@ -1810,6 +1819,8 @@ def _effective_recommendation_mode(expert: Mapping[str, Any]) -> str:
     not, however, turn an evidence-limited mechanism card into a pretend code
     modification.  ``inspect`` is therefore a first-class verification output.
     """
+    if not expert:
+        return "insufficient"
     selected = expert.get("mechanism_intervention") or {}
     if selected.get("status") == "selected" and selected.get("mode") == "inspect":
         return "verify"
@@ -1917,13 +1928,40 @@ def _is_internal_analysis_process_action(text: str) -> bool:
 
 
 def _expert_decision(candidate: CauseAggregate) -> Dict[str, Any]:
-    return evaluate_expert_playbook(
+    decision = evaluate_expert_playbook(
         candidate.category,
         candidate.context_summary,
         candidate.sample_evidence,
         cause_name=candidate.cause_name,
         sources=candidate.sources,
     )
+    if decision:
+        return decision
+    # Compatibility rescue for an explicit Android render leaf whose upstream
+    # category was missing or temporarily unmapped.  This does not rewrite the
+    # accounting category; it only selects the reviewed phase-specific manual
+    # instead of emitting the generic "analyse everything again" fallback.
+    phase_text = " ".join(
+        [candidate.cause_name]
+        + [str(value) for value in candidate.context_summary.get("phase_names", [])]
+        + [str(candidate.context_summary.get("phase_name") or "")]
+        + list(candidate.sample_evidence or [])
+    ).lower().replace("_", "")
+    if any(token in phase_text for token in (
+        "dequeuebuffer", "queuebuffer", "swapbuffers", "gpu completion",
+        "fence wait", "measure", "layout", "draw", "traversal",
+    )):
+        decision = evaluate_expert_playbook(
+            "phase_high_load", candidate.context_summary,
+            candidate.sample_evidence, cause_name=candidate.cause_name,
+            sources=candidate.sources,
+        )
+        if decision:
+            decision = dict(decision)
+            decision["semantic_category_fallback"] = {
+                "from": candidate.category, "to": "phase_high_load"
+            }
+    return decision
 
 
 def _bundled_aosp_source_root() -> Optional[Path]:
@@ -2700,11 +2738,11 @@ def _decorate_solution_contract(
     item["category_lineage"] = expert.get("category_lineage") or [primary.category]
     item["accounting_category"] = primary.category
     item["supporting_root_cause_ids"] = supporting
-    item["recommendation_status"] = "conditional" if (
+    item["recommendation_status"] = "insufficient_evidence" if not expert else "conditional" if (
         item.get("conditional_alternatives")
         or expert.get("recommendation_status") == "conditional"
     ) else "confirmed"
-    item["recommendation_level"] = "code" if code_changes else "mechanism"
+    item["recommendation_level"] = "diagnostic" if not expert else "code" if code_changes else "mechanism"
     item["research_inspirations"] = (
         select_reviewed_inspirations(
             primary.category,

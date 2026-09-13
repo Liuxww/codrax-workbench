@@ -46,6 +46,48 @@ def frame(function_name, app, impact=10.0, source="codrax_validated"):
 
 
 class SolutionMiningTest(unittest.TestCase):
+    def test_dequeue_buffer_text_uses_reviewed_render_phase_branch_when_category_is_unmapped(self):
+        value = frame("dequeue-frame", "app-a")
+        value.update({
+            "codrax_cause_1": "dequeueBuffer耗时",
+            "root_cause_id_1": "ROOT-DEQUEUE",
+            "perfsage_category_1": "temporarily_unmapped_phase",
+            "evidence_1": "RenderThread在dequeueBuffer等待可写缓冲12.4ms（影响时差10ms）",
+            "cause_context_1": {
+                "phase_name": "dequeueBuffer",
+                "phase_names": ["dequeueBuffer"],
+            },
+        })
+        with patch("perfsage.solution_mining._bundled_aosp_source_root", return_value=None):
+            result = SolutionMiningWorkflow(
+                MockModelClient(), Settings(enable_model_refinement=False)
+            ).run([value], jank_threshold_ms=16.67)
+
+        solution = result["solutions"][0]
+        visible = " ".join(str(action.get("change") or "") for action in solution["actions"])
+        self.assertEqual("verify", solution["recommendation_mode"])
+        self.assertTrue(any(token in visible for token in ("BufferQueue", "可写缓冲", "Surface", "Fence")))
+        self.assertNotIn("区分同步IO、锁等待、同步Binder", visible)
+
+    def test_unmapped_generic_cause_is_not_presented_as_modifiable(self):
+        value = frame("unknown-frame", "app-a")
+        value.update({
+            "codrax_cause_1": "当前版本出现未知等待",
+            "root_cause_id_1": "ROOT-UNKNOWN",
+            "perfsage_category_1": "temporarily_unmapped_category",
+            "evidence_1": "仅确认该帧存在8ms未知等待（影响时差8ms）",
+        })
+        with patch("perfsage.solution_mining._bundled_aosp_source_root", return_value=None):
+            result = SolutionMiningWorkflow(
+                MockModelClient(), Settings(enable_model_refinement=False)
+            ).run([value], jank_threshold_ms=16.67)
+
+        solution = result["solutions"][0]
+        self.assertEqual("insufficient", solution["recommendation_mode"])
+        self.assertEqual("insufficient_evidence", solution["recommendation_status"])
+        self.assertEqual("diagnostic", solution["recommendation_level"])
+        self.assertEqual(0.0, solution["recovery_ratio"]["high"])
+
     def test_compact_model_draft_is_materialized_and_process_steps_are_dropped(self):
         class CompactDraftModel(ModelClient):
             def generate_json(self, messages):
@@ -463,12 +505,13 @@ class SolutionMiningTest(unittest.TestCase):
         )
         self.assertEqual("READY_FOR_REVIEW", result["status"])
         self.assertEqual(
-            {"low": 0.1, "high": 0.3},
+            {"low": 0.0, "high": 0.0},
             {
                 "low": result["solutions"][0]["recovery_ratio"]["low"],
                 "high": result["solutions"][0]["recovery_ratio"]["high"],
             },
         )
+        self.assertEqual("insufficient", result["solutions"][0]["recommendation_mode"])
         self.assertTrue(any("internal_custom_stall" in item for item in result["warnings"]))
         self.assertEqual([], result["solutions"][0]["code_changes"])
 
@@ -704,7 +747,8 @@ class SolutionMiningTest(unittest.TestCase):
         rendered = json.dumps(result["solutions"], ensure_ascii=False)
         self.assertNotIn("自动定位源码", rendered)
         self.assertNotIn("补齐语义", rendered)
-        self.assertIn("命中后", rendered)
+        self.assertIn("不据此给出修改动作", rendered)
+        self.assertEqual("insufficient", result["solutions"][0]["recommendation_mode"])
 
     @unittest.skipUnless(usable_ripgrep()[0], "a working ripgrep is required")
     def test_code_root_is_searched_and_model_cites_source(self):

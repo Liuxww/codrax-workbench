@@ -165,6 +165,19 @@ def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=No
             full_evidence_context = _report_cause_context(
                 trace_fact_overlays.get(overlay_key) or c.context
             )
+            required_fields = _key_evidence_fields(c)
+            for required_field in sorted(required_fields):
+                if not full_evidence_context.get(required_field):
+                    logging.getLogger(LOGGER_NAME).warning(json.dumps({
+                        "stage": "frame_key_evidence",
+                        "status": "missing",
+                        "reason_code": "REQUIRED_KEY_EVIDENCE_MISSING",
+                        "frame_key": frame.frame_key,
+                        "root_cause_id": c.root_cause_id,
+                        "perfsage_category": c.category,
+                        "required_field": required_field,
+                        "remediation": "在对应root cause context中提供真实%s数据；不要用空数组代替未提取。" % required_field,
+                    }, ensure_ascii=False, sort_keys=True))
             evidence_context, _ = _select_key_evidence_contexts(
                 full_evidence_context, {}, c
             )
@@ -383,16 +396,7 @@ def _select_key_evidence_contexts(target, baseline, cause):
     """
     target = _report_cause_context(target)
     baseline = _report_cause_context(baseline)
-    category = str(getattr(cause, 'category', '') or '')
-    # Evidence is selected by the conclusion it supports.  In particular,
-    # scheduling conclusions must not turn into a dump of every function and
-    # blocker, while a phase-high-load conclusion is supported by its hottest
-    # functions rather than unrelated system-thread statistics.
-    evidence_fields = {
-        'priority_inversion': {'high_load_threads'},
-        'compute_supply_shortage': {'high_load_threads'},
-        'phase_high_load': {'frame_func_info'},
-    }.get(category, set())
+    evidence_fields = _key_evidence_fields(cause)
 
     specs = (
         ('frame_func_info', 'function_name', 'total_time', 3),
@@ -411,6 +415,11 @@ def _select_key_evidence_contexts(target, baseline, cause):
         # otherwise retained solely for like-for-like comparison.
         for side, context in enumerate((target, baseline)):
             for row in context.get(field) or []:
+                if (
+                    field == 'frame_func_info'
+                    and str(row.get('func_tag') or '').strip().lower() == 'unknown'
+                ):
+                    continue
                 name = str(row.get(identity) or '')
                 if not name:
                     continue
@@ -428,8 +437,43 @@ def _select_key_evidence_contexts(target, baseline, cause):
         for field, identity, _magnitude, _limit in specs:
             allowed = selected[field]
             rows = {str(row.get(identity) or ''): row
-                    for row in context.get(field) or [] if row.get(identity)}
+                    for row in context.get(field) or []
+                    if row.get(identity) and not (
+                        field == 'frame_func_info'
+                        and str(row.get('func_tag') or '').strip().lower() == 'unknown'
+                    )}
             value[field] = [rows[name] for name in allowed if name in rows]
         return value
 
     return project(target), project(baseline)
+
+
+def _key_evidence_fields(cause):
+    """Select the smallest fact family that directly supports one conclusion."""
+    category = str(getattr(cause, 'category', '') or '')
+    cause_text = ' '.join((
+        str(getattr(cause, 'name', '') or ''),
+        str(getattr(cause, 'evidence', '') or ''),
+    ))
+    # Both conclusions use phase_high_load, but they describe different
+    # responsibility domains:
+    #   "X高负载"                 -> the frame/UI or RenderThread itself is hot;
+    #   "X被Y阻塞，高负载"        -> Y is the hot blocking thread.
+    # frame_func_info only describes the frame threads, so showing it for the
+    # second form would attach unrelated work to the blocker conclusion.
+    blocked_thread_high_load = (
+        category == 'phase_high_load'
+        and '高负载' in cause_text
+        and '被' in cause_text
+        and '阻塞' in cause_text
+    )
+    # Evidence is selected by the conclusion it supports.  In particular,
+    # scheduling conclusions must not turn into a dump of every function and
+    # blocker, while a phase-high-load conclusion is supported by its hottest
+    # functions rather than unrelated system-thread statistics.
+    return {
+        'priority_inversion': {'high_load_threads'},
+        'cpu_scheduling_delay': {'high_load_threads'},
+        'compute_supply_shortage': {'high_load_threads'},
+        'phase_high_load': {'blocking_threads'} if blocked_thread_high_load else {'frame_func_info'},
+    }.get(category, set())

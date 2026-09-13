@@ -207,23 +207,28 @@ function versionPanel(kind,data,title,showAnalysisFields){
     const solved=s.fully_solved_frames||{};
     const citations=stepCitations(s);
     const matchScore=matchScoreMarkup(s,true);
-    const actions=(s.actions||[]).slice(0,3).map((a,actionIndex)=>
+    const insufficient=s.recommendation_mode==="insufficient";
+    const actions=(insufficient?[]:(s.actions||[])).slice(0,3).map((a,actionIndex)=>
       `<li><strong class="solution-step-label">第${esc(actionIndex+1)}步：</strong>${esc(a.change||"")}${citations(a)}</li>`
     ).join("");
     const causes=(s.root_causes||[]).map(x=>`<span class="solution-badge">${esc(x)}</span>`).join("");
     const codeChanges=codeChangesMarkup(s.code_changes);
     return `<article class="solution-card">
-      <div class="solution-card-head"><div><h3>#${index+1} ${esc(s.recommendation_mode==="verify"?"需核查：":"可修改：")}${esc(s.title||"优化建议")}${matchScore}</h3></div></div>
+      <div class="solution-card-head"><div><h3>#${index+1} ${esc(recommendationPrefix(s.recommendation_mode))}${esc(s.title||"优化建议")}${matchScore}</h3></div></div>
       <div class="solution-badges">${causes}</div>
       <div class="solution-metrics">
         <div class="solution-metric">影响范围<strong>${esc(s.affected_frames||0)} 帧</strong></div>
         <div class="solution-metric">预计可优化<strong>${esc(gainRangeText(gain))}</strong></div>
         <div class="solution-metric">预计完全解决<strong>${esc(solved.low??0)}～${esc(solved.high??0)} 帧</strong></div>
       </div>
-      <ol class="solution-actions">${actions}</ol>
+      ${insufficient?'<p class="solution-insufficient">当前证据不足以形成具体、可执行的优化建议。</p>':`<ol class="solution-actions">${actions}</ol>`}
       ${researchInspirationMarkup(s.research_inspirations)}
       ${codeChanges}
     </article>`;
+  }
+
+  function recommendationPrefix(mode){
+    return mode==="modify"?"可修改：":mode==="verify"?"需核查：":"证据不足：";
   }
 
   function codeChangesMarkup(changes, compact=false){
@@ -295,12 +300,14 @@ function versionPanel(kind,data,title,showAnalysisFields){
         const gain=s.optimizable_ms||{};
         const citations=stepCitations(s);
         const matchScore=matchScoreMarkup(s);
-        const action=String(s.actions?.[0]?.change||"");
+        const insufficient=s.recommendation_mode==="insufficient";
+        const action=insufficient?"":String(s.actions?.[0]?.change||"");
         const codeChange=codeChangesMarkup(s.code_changes,true);
         return `<article class="frame-suggestion-card">
           <div class="frame-suggestion-copy">
-            <h3>${esc(s.recommendation_mode==="verify"?"需核查：":"可修改：")}${esc(s.title||"优化建议")}<span class="frame-gain-inline">预计优化时长 ${esc(gainRangeText(gain,item?.target?.frame_duration_ms))}</span></h3>
+            <h3>${esc(recommendationPrefix(s.recommendation_mode))}${esc(s.title||"优化建议")}<span class="frame-gain-inline">预计优化时长 ${esc(gainRangeText(gain,item?.target?.frame_duration_ms))}</span></h3>
             ${action?`<p><strong class="solution-step-label">第一步：</strong>${esc(action)}${citations(s.actions[0])}</p>`:""}
+            ${insufficient?'<p class="solution-insufficient">当前证据不足以形成具体、可执行的优化建议。</p>':""}
             ${researchInspirationMarkup(s.research_inspirations,true)}
             ${codeChange}
           </div>
@@ -986,7 +993,10 @@ function versionPanel(kind,data,title,showAnalysisFields){
       const s=group.solution,cite=stepCitations(s),related=[...group.frames.values()],matched=related.filter(f=>f.baseline_match?.matched===true).length;
       const cases=[...new Set(related.map(f=>f.test_scene_name).filter(Boolean))],operations=[...new Set(related.map(f=>JSON.stringify([f.test_scene_name,f.atom_scene_operation])).filter(Boolean))];
       const objects=Object.entries(s.evidence_identity||{}).filter(([key,value])=>!key.endsWith('_count')&&typeof value==='string'&&value).map(([,value])=>value);
-      return `<details class="application-problem" ${index<3?'open':''}><summary><strong>${esc(s.title||'待处理问题')}</strong><span>${esc(scopeLabel)}内关联 ${related.length} 帧${scopeLabel==='应用'?`，涉及 ${cases.length} 个用例`:''}；${matched} 帧有差异结论，${related.length-matched} 帧为目标问题</span></summary><p><strong>有什么问题：</strong>${esc((s.root_causes||[]).join('；')||s.title)}${related.length>1?'在当前范围多帧出现':'；当前仅观察到一个样本'}。${scopeLabel!=='操作'?`集中在 ${esc(cases.join('、'))}，涉及 ${operations.length} 个用例内操作名称。`:''}</p><p><strong>为什么：</strong>${objects.length?`这些样本指向相同的具体对象或机制：${esc(objects.join('、'))}，且对应相同处理步骤。`:'这些样本的实际问题描述和处理步骤一致，详细机制仍以原始证据为准。'}匹配帧解释两帧差异；未匹配帧只证明目标问题，不能把全部关联帧当作新增丢帧。</p><div><strong>${s.recommendation_mode==='verify'?'统一核查与处理':'统一优化手段'}：</strong>${(s.actions||[]).map((a,i)=>`<p>第${i+1}步：${esc(a.change||'')}${cite(a)}</p>`).join('')||'<p>当前没有具体处理步骤。</p>'}${codeChangesMarkup(s.code_changes,true)}</div><details><summary>查看 ${related.length} 个支撑样本与各自证据</summary>${related.map(f=>`<p>${esc(f.test_scene_name)} / ${esc(f.atom_scene_operation||'')} / ${esc(f.target?.function_name||f.frame_key)}：${esc((f.difference_results||[]).map(r=>r.evidence).filter(Boolean).join('；')||f.target?.root_cause||'暂无详细证据')}</p>`).join('')}</details></details>`;
+      const insufficient=s.recommendation_mode==='insufficient';
+      const handlingLabel=s.recommendation_mode==='modify'?'统一优化手段':s.recommendation_mode==='verify'?'统一核查与处理':'当前状态';
+      const handling=insufficient?'<p>当前证据不足以形成具体、可执行的优化建议。</p>':((s.actions||[]).map((a,i)=>`<p>第${i+1}步：${esc(a.change||'')}${cite(a)}</p>`).join('')||'<p>当前没有具体处理步骤。</p>');
+      return `<details class="application-problem" ${index<3?'open':''}><summary><strong>${esc(s.title||'待处理问题')}</strong><span>${esc(scopeLabel)}内关联 ${related.length} 帧${scopeLabel==='应用'?`，涉及 ${cases.length} 个用例`:''}；${matched} 帧有差异结论，${related.length-matched} 帧为目标问题</span></summary><p><strong>有什么问题：</strong>${esc((s.root_causes||[]).join('；')||s.title)}${related.length>1?'在当前范围多帧出现':'；当前仅观察到一个样本'}。${scopeLabel!=='操作'?`集中在 ${esc(cases.join('、'))}，涉及 ${operations.length} 个用例内操作名称。`:''}</p><p><strong>为什么：</strong>${objects.length?`这些样本指向相同的具体对象或机制：${esc(objects.join('、'))}，且对应相同处理步骤。`:'这些样本的实际问题描述和处理步骤一致，详细机制仍以原始证据为准。'}匹配帧解释两帧差异；未匹配帧只证明目标问题，不能把全部关联帧当作新增丢帧。</p><div><strong>${handlingLabel}：</strong>${handling}${insufficient?'':codeChangesMarkup(s.code_changes,true)}</div><details><summary>查看 ${related.length} 个支撑样本与各自证据</summary>${related.map(f=>`<p>${esc(f.test_scene_name)} / ${esc(f.atom_scene_operation||'')} / ${esc(f.target?.function_name||f.frame_key)}：${esc((f.difference_results||[]).map(r=>r.evidence).filter(Boolean).join('；')||f.target?.root_cause||'暂无详细证据')}</p>`).join('')}</details></details>`;
     }).join('');
   }
   function organizeCapabilityCards(host){

@@ -11,11 +11,9 @@ def test_diff_missing_and_ambiguous_are_not_zero():
     assert compare_fact_tables(target, baseline)[0]['rows'][0]['delta'] is None
 
 
-def test_raw_trace_example_consistent_wait_difference():
+def test_non_selected_root_cause_does_not_dump_comparison_facts():
     from examples.service_generate_e2e_fixture import build_service_generate_inputs
     from perfsage.report_service import build_report_data
     report = build_report_data(build_service_generate_inputs()['frame_df'], portfolio={'solutions':[]})
     frame = next(f for f in report['frame']['items'] if 'ResourceWorker' in f['target']['root_cause'])
-    rows = frame['key_evidence'][0]['comparison_tables'][0]['rows']
-    wait = next(r for r in rows if r['metric']=='total_time')
-    assert (wait['target'], wait['baseline'], wait['delta']) == (21,6,15)
+    assert frame['key_evidence'][0]['comparison_tables'] == []

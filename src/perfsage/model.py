@@ -212,9 +212,9 @@ class MockModelClient(ModelClient):
                 )
             pattern = pattern or {
                 "main_recommendation": "当前类别没有专用干预模式，只输出具体核查对象和命中后的分流改法。",
-                "candidate_actions": ["需核查：围绕当前根因已经指向的真实线程、函数或资源，区分同步IO、锁等待、同步Binder和重复计算；命中后分别采用带失效条件的预取或缓存、缩小锁范围、异步结果交付或裁剪重复工作"],
+                "candidate_actions": ["当前根因尚未匹配已审核的Android干预分支，不据此给出修改动作。"],
                 "required_checks": ["功能正确性与整机回归"],
-                "recovery_ratio": {"low": 0.1, "high": 0.3},
+                "recovery_ratio": {"low": 0.0, "high": 0.0},
             }
             expert = candidate.get("expert_decision") or {}
             intervention = expert.get("mechanism_intervention") or {}
