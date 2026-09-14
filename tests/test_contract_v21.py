@@ -163,10 +163,9 @@ class ContractV21Test(unittest.TestCase):
         with self.assertRaisesRegex(ContractValidationError, "delta_cost_ms"):
             validate_perfsage_context(self.context)
 
-    def test_probable_microsecond_value_is_rejected(self):
+    def test_high_load_cpu_load_may_exceed_frame_duration(self):
         self.context["root_causes"][2]["context"]["high_load_threads"][0]["cpu_load"] = 8630
-        with self.assertRaisesRegex(ContractValidationError, "check us→ms conversion"):
-            validate_perfsage_context(self.context)
+        validate_perfsage_context(self.context)
 
     def test_high_load_thread_does_not_accept_running_time(self):
         self.context["root_causes"][2]["context"]["high_load_threads"][0]["running_time"] = 4.8

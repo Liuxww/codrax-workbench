@@ -331,7 +331,6 @@ def _validate_context_bounds(
     for collection, duration_fields in (
         ("blocking_threads", ("cost", "running_time", "runnable_time", "sleep_time", "d_time", "io_time")),
         ("wakeup_blocking_threads", ("cost", "running_time", "runnable_time", "sleep_time", "d_time", "io_time")),
-        ("high_load_threads", ("cpu_load",)),
         ("frame_func_info", ("running_time", "total_time")),
     ):
         for index, item in enumerate(value.get(collection) or []):
