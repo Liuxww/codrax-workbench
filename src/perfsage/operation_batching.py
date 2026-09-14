@@ -173,7 +173,7 @@ def _merge_insights(results: Sequence[Mapping[str, Any]], quality: Mapping[str, 
     }
 
 
-def analyze_operation_batches(provider: Any) -> Dict[str, Any]:
+def analyze_operation_batches(provider: Any, progressive_analyzer: Any = None) -> Dict[str, Any]:
     """Pull and analyze one complete app/test-case at a time.
 
     The provider owns database access only.  PerfSage derives partitions from
@@ -217,7 +217,7 @@ def analyze_operation_batches(provider: Any) -> Dict[str, Any]:
     if set(target_by_case) != set(baseline_by_case):
         raise OperationBatchProviderError("target/baseline test-case catalogs differ")
 
-    operation_results, quality_results, insight_results = [], [], []
+    operation_results, quality_results, insight_results, progressive_results = [], [], [], []
     exact_lenses = {"test_case": [], "operation": []}
     aggregate_states = {"version": [], "application": []}
     analyzer = DifferenceLensAnalyzer()
@@ -275,6 +275,8 @@ def analyze_operation_batches(provider: Any) -> Dict[str, Any]:
         operation_results.append(operation_result)
         quality_results.append(quality)
         insight_results.append(insight)
+        if progressive_analyzer is not None:
+            progressive_results.append(progressive_analyzer.analyze(context))
         for scope in exact_lenses:
             exact_lenses[scope].extend(analyzer.analyze(context, scope=scope, quality_result=quality)["results"])
         for scope in aggregate_states:
@@ -304,6 +306,9 @@ def analyze_operation_batches(provider: Any) -> Dict[str, Any]:
               "lenses_by_scope": lenses,
               "batch_count": len(case_keys), "source_counts": source_counts,
               "max_batch_counts": max_batch_counts}
+    if progressive_results:
+        from .cross_frame_diagnosis import merge_progressive_results
+        result["progressive_result"] = merge_progressive_results(progressive_results)
     LOGGER.info(json.dumps({"stage": "operation_batch_processing", "status": "completed",
                             "batch_count": len(case_keys)}, ensure_ascii=False, sort_keys=True))
     return result

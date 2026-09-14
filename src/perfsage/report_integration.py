@@ -184,6 +184,23 @@ def attach_operation_mining(report_data: Mapping[str, Any], operation_result: Ma
     return result
 
 
+def attach_progressive_diagnosis(
+    report_data: Mapping[str, Any], progressive_result: Mapping[str, Any]
+) -> Dict[str, Any]:
+    """Attach the optional cross-frame sidecar without altering legacy slots."""
+    if progressive_result.get("schema_version") != "progressive_cross_frame_result/0.1":
+        raise ValueError("unsupported progressive cross-frame result")
+    result = deepcopy(dict(report_data))
+    result["progressive_diagnosis"] = {
+        "mode": progressive_result.get("mode", "sidecar"),
+        "summary": dict(progressive_result.get("summary", {})),
+        "issue_cases": list(progressive_result.get("issue_cases", [])),
+        "alignments": list(progressive_result.get("alignments", [])),
+        "diagnostics": dict(progressive_result.get("diagnostics", {})),
+    }
+    return result
+
+
 def attach_cross_scope_mining(
     report_data: Mapping[str, Any],
     quality_result: Mapping[str, Any],

@@ -1188,3 +1188,17 @@ button,input,select{font:inherit}
 }
 .side-metrics > .side-metric-row {align-items:center;min-height:36px;box-sizing:border-box;}
 .side-metrics .side-metric-value-wrap strong {white-space:nowrap;font-variant-numeric:tabular-nums;}
+.progressive-panel[hidden]{display:none}
+.progressive-heading{margin-bottom:16px}.progressive-heading h2{margin:0 0 6px}.progressive-heading p{margin:0;color:var(--muted,#667085)}
+.progressive-list{display:grid;gap:14px}
+.progressive-scope-stack{display:grid;gap:20px}.progressive-scope-block{border-top:1px solid #e4e7ec;padding-top:16px}.progressive-scope-block:first-child{border-top:0;padding-top:0}.progressive-scope-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}.progressive-scope-head h3{margin:0;font-size:17px}.progressive-scope-head span,.progressive-more{font-size:12px;color:#667085}.progressive-more{margin:10px 2px 0}
+.progressive-case{border:1px solid #dbe3ef;border-left:4px solid #667eea;border-radius:12px;background:#fff;padding:16px 18px}
+.progressive-case header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:6px}
+.progressive-case header h3{display:inline;margin:0 0 0 9px;font-size:16px;color:#172033}
+.progressive-case header>strong{font-size:13px;color:#344054;white-space:nowrap}
+.progressive-status{display:inline-flex;border-radius:999px;padding:3px 8px;font-size:11px;font-weight:700;background:#eef2ff;color:#4f46e5}
+.progressive-status.confirmed{background:#e8f7ef;color:#087443}.progressive-status.suspected{background:#fff4e5;color:#b54708}.progressive-status.observation{background:#eef4ff;color:#175cd3}
+.progressive-scope{font-size:12px;color:#667085;margin:5px 0 13px}
+.progressive-loop{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.progressive-loop section{border-radius:9px;background:#f8fafc;padding:11px 12px}.progressive-loop span{display:block;font-size:11px;font-weight:700;color:#475467;margin-bottom:5px}.progressive-loop p{margin:0;color:#344054;line-height:1.55;font-size:13px}
+@media(max-width:900px){.progressive-loop{grid-template-columns:1fr}.progressive-case header{display:block}.progressive-case header>strong{display:block;margin-top:8px}}

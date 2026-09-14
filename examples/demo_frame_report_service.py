@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from copy import deepcopy
 import json
 from pathlib import Path
 from typing import Any, Dict, Mapping
@@ -74,8 +75,34 @@ class DemoFrameReportService:
         )
         self._write_safe_diagnostics(portfolio)
         from perfsage.report_service import build_report_data
+        from perfsage.cross_frame_diagnosis import ProgressiveCrossFrameAnalyzer
+        from perfsage.history_comparison import HistoricalComparisonAnalyzer
+        from perfsage.history_store import HistoryStore
+        from examples.progressive_trace_provider import DemoProgressiveTraceProvider
+        history_store = HistoryStore(self.output_path.parent / "demo-progressive-history.sqlite3")
+        history_ids = []
+        baseline_source = operation_context["baseline"]
+        baseline_tables = {}
+        for table in ("operations", "frames", "jank_frames", "events", "trace_metadata"):
+            values = baseline_source[table]
+            baseline_tables[table] = values.to_dict("records") if hasattr(values, "to_dict") else deepcopy(values)
+        for history_index, adjustment in enumerate((-0.2, 0.0, 0.2), 1):
+            snapshot = deepcopy(baseline_tables)
+            version = "demo-history-%d" % history_index
+            for table_rows in snapshot.values():
+                for row in table_rows:
+                    if "test_version" in row:
+                        row["test_version"] = version
+            for row in snapshot["frames"]:
+                row["function_cost"] = max(0.1, float(row["function_cost"]) + adjustment)
+            history_ids.append(history_store.import_snapshot(snapshot, label=version))
+        progressive_result = ProgressiveCrossFrameAnalyzer(
+            DemoProgressiveTraceProvider(operation_context),
+            history_analyzer=HistoricalComparisonAnalyzer(history_store, history_ids),
+        ).analyze(operation_context)
         report_data = build_report_data(frame_df, portfolio=portfolio,
             operation_context=operation_context,
+            progressive_result=progressive_result,
             trace_evidence=trace_evidence)
         report_data['frame']['evidence_preview_only'] = self.trace_preview
         html = ReportRenderer().render(report_data, report_title="PerfSage 全能力端到端演示")

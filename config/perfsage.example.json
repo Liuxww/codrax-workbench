@@ -38,6 +38,16 @@
     "max_config_queries": 2,
     "max_source_lines": 200
   },
+  "progressive_analysis": {
+    "enabled": false,
+    "trace_query_batch_size": 64,
+    "history": {
+      "enabled": false,
+      "database_path": "data/history/perfsage-history.sqlite3",
+      "selected_dataset_ids": [],
+      "minimum_comparable_datasets": 3
+    }
+  },
   "report": {
     "output_path": "outputs/perfsage_report.html",
     "title": "丢帧分析报告",

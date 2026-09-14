@@ -1,6 +1,6 @@
 # 内部 Agent 当前适配入口
 
-当前任务：接入分批操作级真实数据。只执行 O0 → O1 → O2 → O3 → O4 → O5；本轮不执行按需Trace Provider的新增改造。
+当前任务分为两个串行阶段：先接入分批操作级真实数据 O0 → O5；由用户确认 O5 通过后，再接入跨帧诊断旁路 P0 → P5。不得并行实施两个阶段。
 
 ## 本轮只执行
 
@@ -10,6 +10,13 @@
 4. O3跑仓库固定测试，O4使用零参数工厂和真实DataFrame跑通 `run_live_operation_gate.py`；不得导出快照、修改测试、fixture、阈值或构造数据。
 5. O5只在正式入口传入 `operation_context_provider=provider`，由 `FrameReportService.from_config()` 管理其余配置；生成真实六页报告并完成数量对账。
 6. 每阶段提交脱敏结果、真实函数位置、字段来源、测试退出码、数量对账、未覆盖项和待确认问题，等待用户确认后再进入下一阶段。
+
+## O5通过后执行
+
+1. 完整阅读 [跨帧诊断旁路内部适配与真实数据验收](docs/internal-progressive-cross-frame-adaptation.md)。
+2. 严格按 P0 → P1 → P2 → P3 → P4 → P5 单步执行；P0 仍然只读定位，不写代码。
+3. 内部只实现 `create_trace_context_provider()` 及两个树事实类型，不实现名称归一化、帧匹配、模式挖掘、历史比较或前端。
+4. P4 必须运行真实双 Provider 门禁；构造树、fixture 或单元测试通过不能替代真实门禁。
 
 PerfSage 与内部工程平级放置，模板和静态资源留在 PerfSage，不复制第二份。不修改 PerfSage 源码、契约、测试或生成 HTML 来掩盖接入错误。
 

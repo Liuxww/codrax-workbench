@@ -238,7 +238,10 @@ def _operation_context() -> Dict[str, Any]:
                 start_us = scenario_index * 10_000_000 + trial_index * 1_000_000
                 common = {"test_version": version, "test_date": "2026-09-05", "app_name": app, "test_scene_name": scene,
                           "test_scene_trial_id": trial, "operation_ordinal": ordinal, "atom_scene_operation": operation, "atom_scene_operate_id": op_id}
-                tables["operations"].append(dict(common, thread_id=1000 + scenario_index, atom_scene_operate_begin_time=start_us,
+                main_thread_id = 1000 + scenario_index
+                if side == "baseline" and scenario_index == 4:
+                    main_thread_id = 1003
+                tables["operations"].append(dict(common, thread_id=main_thread_id, atom_scene_operate_begin_time=start_us,
                                                    atom_scene_duration=1.0, current_page="页面A", operation_type="swipe" if "滑动" in operation else "click", next_page="页面B"))
                 # ``status`` is now the canonical event field.  Input events
                 # and lifecycle events share this table in the production
@@ -251,6 +254,15 @@ def _operation_context() -> Dict[str, Any]:
                     dict(common, timestamp=start_us + 100, end_timestamp=start_us + 100 + resume_duration_us, thread_name="main", status="resume"),
                     dict(common, timestamp=start_us + 800, end_timestamp=start_us + 900, thread_name="main", status="input"),
                 ])
+                # Raw lifecycle divergence used to exercise cross-frame
+                # structural detection. No issue/result is precomputed here.
+                if side == "target" and scenario_index == 1 and trial_index == 1:
+                    tables["events"].extend([
+                        dict(common, timestamp=start_us + 300, end_timestamp=start_us + 320,
+                             thread_name="main", status="pause"),
+                        dict(common, timestamp=start_us + 400, end_timestamp=start_us + 430,
+                             thread_name="main", status="resume"),
+                    ])
                 # A deliberately abnormal test-engineering run: the target
                 # sends one extra input event.  It is a raw event fact, so the
                 # quality gate—not this fixture—must classify it as suspect
@@ -274,7 +286,7 @@ def _operation_context() -> Dict[str, Any]:
                     if gpu_not_submitted_left and cost > 16.6667:
                         is_display = False
                         gpu_not_submitted_left -= 1
-                    frame = dict(common, trace_path_id=trace_id, function_name="%s-frame-%d" % (op_id, frame_index), thread_id=1000 + scenario_index,
+                    frame = dict(common, trace_path_id=trace_id, function_name="%s-frame-%d" % (op_id, frame_index), thread_id=main_thread_id,
                                  kernel_time=start_us + 10_000 + frame_index * 16_667, function_cost=float(cost), is_display=is_display, **state)
                     tables["frames"].append(frame)
                     if cost > 16.6667:

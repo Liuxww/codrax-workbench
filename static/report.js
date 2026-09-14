@@ -1288,4 +1288,52 @@ function versionPanel(kind,data,title,showAnalysisFields){
     renderCrossScope();
   }
 
+  function progressiveData(){return REPORT_DATA.progressive_diagnosis||{};}
+  function progressiveStatus(value){
+    return {confirmed:"当前数据已确认",suspected:"疑似问题",observation:"异常观察"}[value]||"待复核";
+  }
+  function progressiveCard(item){
+    const impact=item.impact||{},reproduction=item.reproduction||{},scope=item.scope||{};
+    const location=[scope.app_name,scope.test_scene_name,scope.atom_scene_operation].filter(Boolean).join(" / ");
+    const count=Number(impact.affected_jank_frames||0),unknown=Number(impact.unknown_jank_frames||0);
+    const impactText=impact.exact?`准确命中 ${count} 个丢帧`:`当前命中 ${count} 个丢帧，${unknown} 个无法判断`;
+    return `<article class="progressive-case">
+      <header><div><span class="progressive-status ${esc(item.status||'observation')}">${esc(progressiveStatus(item.status))}</span><h3>${esc(item.title||'跨帧异常')}</h3></div><strong>${esc(impactText)}</strong></header>
+      ${location?`<div class="progressive-scope">${esc(location)} · ${esc(reproduction.label||'')}</div>`:''}
+      <div class="progressive-loop"><section><span>有什么问题</span><p>${esc(item.what||'')}</p></section><section><span>为什么这样判断</span><p>${esc(item.why||'')}</p></section><section><span>怎么处理</span><p>${esc(item.action||'')}</p></section></div>
+    </article>`;
+  }
+  function progressiveList(rows,title,description){
+    if(!rows.length)return '';
+    return `<div class="progressive-heading"><h2>${esc(title)}</h2><p>${esc(description)}</p></div><div class="progressive-list">${rows.map(progressiveCard).join('')}</div>`;
+  }
+  function progressiveGrouped(rows,level,title,description){
+    const groups=new Map();
+    rows.forEach(row=>{
+      const scope=row.scope||{};
+      const parts=level==='application'?[scope.app_name]:level==='test_case'?[scope.app_name,scope.test_scene_name]:[scope.app_name,scope.test_scene_name,scope.atom_scene_operation||`第${scope.operation_ordinal??'-'}步`];
+      const key=parts.filter(Boolean).join(' / ')||'未识别范围';
+      if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);
+    });
+    return `<div class="progressive-heading"><h2>${esc(title)}</h2><p>${esc(description)}</p></div><div class="progressive-scope-stack">${[...groups.entries()].map(([label,items])=>`<section class="progressive-scope-block"><div class="progressive-scope-head"><h3>${esc(label)}</h3><span>${esc(items.length)} 项</span></div><div class="progressive-list">${items.slice(0,6).map(progressiveCard).join('')}</div>${items.length>6?`<p class="progressive-more">其余 ${esc(items.length-6)} 项已保留在结构化结果中，按影响范围继续下钻。</p>`:''}</section>`).join('')}</div>`;
+  }
+  function renderProgressiveDiagnosis(){
+    const data=progressiveData(),rows=data.issue_cases||[];
+    if(!rows.length)return;
+    const summary=data.summary||{};
+    const overviewDescription=(summary.target_jank_count!==undefined)
+      ? `全量检查 ${Number(summary.target_jank_count||0)} 个目标丢帧，当前规律覆盖 ${Number(summary.explained_jank_count||0)} 个，仍有 ${Number(summary.unresolved_jank_count||0)} 个未被这些规律解释。`
+      : '按当前数据确认度、影响丢帧数和复现范围排序。';
+    const show=(panelId,rootId,selected,title,description,level)=>{
+      const panel=document.getElementById(panelId),root=document.getElementById(rootId);
+      if(!panel||!root||!selected.length)return;
+      panel.hidden=false;root.innerHTML=level?progressiveGrouped(selected,level,title,description):progressiveList(selected,title,description);
+    };
+    show('progressiveOverviewPanel','progressiveOverview',rows.slice(0,6),'跨帧与历史问题',overviewDescription);
+    show('progressiveApplicationPanel','progressiveApplication',rows.filter(row=>row.scope?.app_name),'应用级跨帧问题','按应用定位反复出现的异常规律及处理入口。','application');
+    show('progressiveTestCasePanel','progressiveTestCase',rows.filter(row=>row.scope?.test_scene_name),'用例级跨帧问题','展示用例范围内跨操作、跨执行和历史版本的稳定变化。','test_case');
+    show('progressiveOperationPanel','progressiveOperation',rows.filter(row=>row.scope?.operation_ordinal!==undefined&&row.scope?.operation_ordinal!==null),'操作级跨帧问题','展示该步骤中重复出现的序列、调用路径和线程依赖变化。','operation');
+  }
+  if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",renderProgressiveDiagnosis);else renderProgressiveDiagnosis();
+
 })();

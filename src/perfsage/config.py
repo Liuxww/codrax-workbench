@@ -51,6 +51,12 @@ class Settings:
     knowledge_platform: str = "android16"
     trace_query_timeout_seconds: float = 30.0
     trace_query_max_rows: int = 200
+    enable_progressive_analysis: bool = False
+    progressive_query_batch_size: int = 64
+    history_enabled: bool = False
+    history_database_path: str = ""
+    history_selected_dataset_ids: tuple = ()
+    history_minimum_comparable_datasets: int = 3
     report_output_path: str = str(PROJECT_ROOT / "outputs" / "perfsage_report.html")
     report_title: str = "丢帧分析报告"
     jank_threshold_ms: float = 16.6667
@@ -92,6 +98,8 @@ class Settings:
             raise ValueError("model.thinking must be enabled or disabled")
         runtime = raw.get("runtime") or {}
         report = raw.get("report") or {}
+        progressive = raw.get("progressive_analysis") or {}
+        history = progressive.get("history") or {}
         external_model = bool(model.get("external", False))
         raw_apis = model.get("apis") or []
         if not isinstance(raw_apis, list):
@@ -141,6 +149,17 @@ class Settings:
             knowledge_platform=str(workflow.get("knowledge_platform") or "android16").strip().lower(),
             trace_query_timeout_seconds=float(workflow.get("trace_query_timeout_seconds", 30.0)),
             trace_query_max_rows=max(1, int(workflow.get("trace_query_max_rows", 200))),
+            enable_progressive_analysis=bool(progressive.get("enabled", False)),
+            progressive_query_batch_size=max(1, int(progressive.get("trace_query_batch_size", 64))),
+            history_enabled=bool(history.get("enabled", False)),
+            history_database_path=_project_path(
+                history.get("database_path") or "data/history/perfsage-history.sqlite3"
+            ),
+            history_selected_dataset_ids=tuple(str(value) for value in
+                                               (history.get("selected_dataset_ids") or [])),
+            history_minimum_comparable_datasets=max(
+                1, int(history.get("minimum_comparable_datasets", 3))
+            ),
             report_output_path=_project_path(report.get("output_path") or "outputs/perfsage_report.html"),
             report_title=str(report.get("title") or "丢帧分析报告"),
             jank_threshold_ms=float(report.get("jank_threshold_ms", 16.6667)),
@@ -186,6 +205,8 @@ def validate_runtime_settings(settings: Settings) -> None:
         raise ValueError("workflow.trace_query_timeout_seconds must be a positive number")
     if len(set(settings.code_roots)) != len(settings.code_roots):
         raise ValueError("workflow.code_roots must not contain duplicate paths")
+    if len(set(settings.history_selected_dataset_ids)) != len(settings.history_selected_dataset_ids):
+        raise ValueError("progressive_analysis.history.selected_dataset_ids must not contain duplicates")
     missing_roots = [root for root in settings.code_roots if not Path(root).is_dir()]
     if missing_roots:
         raise ValueError("workflow.code_roots contains a path that is not an accessible directory")

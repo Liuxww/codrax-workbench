@@ -7,7 +7,7 @@ from pathlib import Path
 from copy import deepcopy
 from .step_references import bind_step_references
 from .frame_data import FrameDataAdapter
-from .report_integration import build_issue_list_from_frames, attach_solution_portfolio, attach_operation_mining, attach_cross_scope_mining
+from .report_integration import build_issue_list_from_frames, attach_solution_portfolio, attach_operation_mining, attach_cross_scope_mining, attach_progressive_diagnosis
 from .operation_pattern_mining import OperationPatternMiner
 from .quality_gate import TestRunQualityGate
 from .system_insight_mining import CrossScopeInsightMiner
@@ -23,7 +23,7 @@ class FrameReportService:
     """
     def __init__(self, output_path, *, workflow, report_context=None, code_roots=None,
                  default_jank_threshold_ms=16.6667, default_report_title="丢帧分析报告",
-                 configuration_locked=False):
+                 configuration_locked=False, progressive_analyzer=None):
         self.output_path = Path(output_path)
         self.workflow = workflow
         self.report_context = dict(report_context or {})
@@ -31,6 +31,7 @@ class FrameReportService:
         self.default_jank_threshold_ms = float(default_jank_threshold_ms)
         self.default_report_title = str(default_report_title)
         self.configuration_locked = bool(configuration_locked)
+        self.progressive_analyzer = progressive_analyzer
         self.last_portfolio = None
 
     @classmethod
@@ -56,6 +57,23 @@ class FrameReportService:
             trace_query_timeout_seconds=settings.trace_query_timeout_seconds,
             trace_query_max_rows=settings.trace_query_max_rows,
         )
+        progressive_analyzer = None
+        if settings.enable_progressive_analysis:
+            from .cross_frame_diagnosis import ProgressiveCrossFrameAnalyzer
+            history_analyzer = None
+            if settings.history_enabled:
+                from .history_comparison import HistoricalComparisonAnalyzer
+                from .history_store import HistoryStore
+                history_analyzer = HistoricalComparisonAnalyzer(
+                    HistoryStore(settings.history_database_path),
+                    selected_dataset_ids=settings.history_selected_dataset_ids,
+                    minimum_comparable_datasets=settings.history_minimum_comparable_datasets,
+                )
+            progressive_analyzer = ProgressiveCrossFrameAnalyzer(
+                trace_provider=trace_context_provider,
+                query_batch_size=settings.progressive_query_batch_size,
+                history_analyzer=history_analyzer,
+            )
         report_context = (
             {"external_validation": True}
             if settings.runtime_mode == "external_validation" else {}
@@ -68,6 +86,7 @@ class FrameReportService:
             default_jank_threshold_ms=settings.jank_threshold_ms,
             default_report_title=settings.report_title,
             configuration_locked=True,
+            progressive_analyzer=progressive_analyzer,
         )
 
     def generate(self, frame_df, *, operation_context=None, operation_context_provider=None,
@@ -93,7 +112,9 @@ class FrameReportService:
         batch_artifacts = None
         if operation_context_provider is not None:
             from .operation_batching import analyze_operation_batches
-            batch_artifacts = analyze_operation_batches(operation_context_provider)
+            batch_artifacts = analyze_operation_batches(
+                operation_context_provider, progressive_analyzer=self.progressive_analyzer
+            )
         operation_mining_result = (batch_artifacts or {}).get("operation_mining_result") or (
             OperationPatternMiner().analyze(operation_context) if operation_context is not None else None)
         portfolio = self.workflow.run(frame_df, jank_threshold_ms=jank_threshold_ms,
@@ -103,6 +124,7 @@ class FrameReportService:
             operation_context=operation_context,
             operation_mining_result=operation_mining_result,
             cross_scope_results=batch_artifacts,
+            progressive_result=(batch_artifacts or {}).get("progressive_result"),
             trace_evidence=trace_evidence, jank_threshold_ms=jank_threshold_ms)
         html = ReportRenderer().render(report, report_title=report_title)
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -294,6 +316,7 @@ def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=No
 
 def build_report_data(frame_data, *, portfolio, operation_context=None, operation_mining_result=None,
                       cross_scope_results=None,
+                      progressive_result=None,
                       trace_evidence=None,
                       jank_threshold_ms=16.6667):
     """Build template data without model calls, demo flags, or network access."""
@@ -318,6 +341,8 @@ def build_report_data(frame_data, *, portfolio, operation_context=None, operatio
             cross_scope_results["insight_result"],
             cross_scope_results["lenses_by_scope"],
         )
+    if progressive_result is not None:
+        report = attach_progressive_diagnosis(report, progressive_result)
     elif operation_context is not None:
         quality = TestRunQualityGate().evaluate(operation_context)
         insights = CrossScopeInsightMiner().analyze(operation_context, quality)
