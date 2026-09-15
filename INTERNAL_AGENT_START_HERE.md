@@ -1,5 +1,12 @@
 # 内部 Agent 当前适配入口
 
+> **本轮禁止重新适配 `perfsage_context`。** 现有逐帧契约已经进入生产，保持原样。
+> 新增代码只实现 `create_operation_context_provider()` 和
+> `create_trace_context_provider()`。操作批次中的 `jank_frames.perfsage_context`
+> 仅从现有结果原样透传；不得重新询问其内部字段、复制字段、改结构，调用树和唤醒树
+> 也不得塞入其中。若现有逐帧载荷本身报错，单独记录为旧链路问题并停止，不能借本轮
+> Provider 适配重做 R1。
+
 开始任何代码修改前，先与用户共同阅读并填写
 [数据 Provider 字段语义与 OSS 定位指南](docs/internal-provider-field-dictionary.md)
 第七节的真实来源表。用户未确认字段语义和真实函数来源前，不得进入 O1/P1。
@@ -31,4 +38,6 @@ PerfSage 与内部工程平级放置，模板和静态资源留在 PerfSage，�
 
 ## 其他任务边界
 
-R0、R1、R1-T、旧 I/D 任务及其他专项材料不是本轮执行指令。不得重跑既有阶段或自行进入跨层级适配。当前操作级阶段由用户确认通过后再切换唯一入口。
+R0、R1、R1-T、旧 I/D 任务及其他专项材料不是本轮执行指令。尤其不得打开
+`internal-r1-adaptation.md`重新逐字段核对`perfsage_context`。不得重跑既有阶段或
+自行进入跨层级适配。当前操作级阶段由用户确认通过后再切换唯一入口。

@@ -19,16 +19,18 @@
 
 ## 适配资料：集中保留接口、字段和验收约定
 
-当前唯一执行入口为 [内部 Agent 启动说明](../INTERNAL_AGENT_START_HERE.md)。当前 R0 已完成，R1 未确认完成。
+当前唯一执行入口为 [内部 Agent 启动说明](../INTERNAL_AGENT_START_HERE.md)。已有逐帧
+`perfsage_context`链路视为冻结的生产输入，本轮不得重新适配；当前只新增操作批次
+Provider和按需Trace树Provider。
 
-- 当前任务：[R1 真实接入验收](internal-r1-adaptation.md)。
-- 当前新增数据链：先执行[操作数据分批接入](internal-operation-pattern-mining-adaptation.md)，再执行[跨帧诊断旁路适配与真实门禁](internal-progressive-cross-frame-adaptation.md)。后者是`frame_call_tree/frame_wakeup_tree`的唯一Trace Provider说明。
+- 当前任务：先执行[操作数据分批接入](internal-operation-pattern-mining-adaptation.md)，再执行[跨帧诊断旁路适配与真实门禁](internal-progressive-cross-frame-adaptation.md)。后者是`frame_call_tree/frame_wakeup_tree`的唯一Trace Provider说明。
+- [R1 真实接入验收](internal-r1-adaptation.md)只保留旧链路维护参考，不是本轮执行任务。
 - [旧R1-T说明](internal-trace-provider-adaptation.md)仅保留追溯，旧`function_aggregate/io_file`接口不得用于本轮实现。
 - 正式报告调用：[从真实数据到 HTML](internal-report-entry-adaptation.md)。
 - 持续有效的契约：[单帧数据](data-contract-v2.1.md)、[基线证据](baseline-evidence-contract.md)、[前端数据](frontend-report-contract.md)。机器契约见仓库 contracts/。
 - 分类适配：[分类路由](category-routing-rules.md)、[类别及上下文约定](recommendation-taxonomy-v1.md)。冲突以当前机器契约及 R1 为准。
 - 模型范围、接口边界、合成回归和真实展示验收已合并进上面的正式报告调用文档，不另设第二份报告接入入口。
-- [Trace取证回灌接入契约](internal-trace-evidence-feedback-contract-draft.md)：说明Provider边界、事实族和状态语义；实际执行步骤以R1-T为准。
+- [Trace取证回灌接入契约](internal-trace-evidence-feedback-contract-draft.md)仅作旧能力追溯；本轮实际步骤只以上述跨帧诊断Provider文档为准。
 - 其他以 internal- 开头的文档、内部任务目录和专项适配验收文档均属于适配材料，允许保留必要字段；不因文件存在就自动授权执行。
 
 ## 阶段完成后的清理
@@ -37,7 +39,7 @@
 2. 对已完成阶段，核对旧提示词是否仍包含独立接口约定、故障处理或回归要求；仍有用的内容先合并到持续维护的契约/验收文档。
 3. 删除被完全替代且没有独立用途的旧适配文档，同时更新所有引用。不得只改名存档，让内部 Agent 继续误读。
 4. 删除前确认 Git 已跟踪且存在可恢复版本；未跟踪或尚未提交的独有内容先保存到正式文档，不直接丢弃。
-5. 当前没有 R1 完成确认，因此保留 R1 和相关验收材料。旧 I/D 任务不执行，待逐项确认是否仍有用途后清理，不将“R0 完成”推断为所有旧任务完成。
+5. R1及相关材料只用于维护既有逐帧链路，不是本轮任务；旧 I/D 任务也不执行。
 6. 根目录旧增量入口仅保留短链接兼容，不再保留冲突的任务正文。若以后确认不再有任何引用，可一并删除。
 
 清理完成应说明删除了哪些文件、内容迁移位置和恢复方式。契约与长期回归要求不随一次适配结束而删除。
@@ -46,7 +48,7 @@
 
 | 分组 | 保留文档 | 用途与阅读边界 |
 |---|---|---|
-| 当前接入 | `internal-r1-adaptation.md`、`internal-operation-pattern-mining-adaptation.md`、`internal-progressive-cross-frame-adaptation.md`、`internal-report-entry-adaptation.md` | 当前数据来源验收、分批用例数据、树形Trace取证与正式服务调用，按启动入口执行；旧Trace Provider说明不执行 |
+| 当前接入 | `internal-operation-pattern-mining-adaptation.md`、`internal-progressive-cross-frame-adaptation.md`、`internal-report-entry-adaptation.md` | 分批用例数据、树形Trace取证与正式服务调用，按启动入口执行；R1和旧Trace Provider说明不执行 |
 | 持续契约 | `data-contract-v2.1.md`、`baseline-evidence-contract.md`、`frontend-report-contract.md`、`category-routing-rules.md`、`recommendation-taxonomy-v1.md` | 字段、语义和分类参考；冲突以当前契约及已确认约定为准 |
 | 架构与规划 | `architecture-v0.1.md`、`operation-pattern-mining-v0.1.md`、`cross-scope-system-insight-design-v0.1.md`、`progressive-cross-frame-diagnosis-v0.1.md`、`historical-comparison-store-v0.1.md`、`cross-version-frame-alignment-v0.1.md`、`roadmap-todo.md` | 机制、算法和待办方向；渐进式跨帧诊断、本地历史比较和跨版本帧对齐的一周旁路初版已实现，启用前仍须通过真实Provider门禁 |
 | 开发与环境 | `claudcode-project-handoff.md`、`linux-environment-setup.md`、`debug-logging.md`、`code-index.md` | 外部开发、环境、日志和代码索引操作，不产生新的内部字段 |
