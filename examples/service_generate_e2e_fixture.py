@@ -124,6 +124,10 @@ def _cause_context(category: str, variant: int = 0) -> Dict[str, Any]:
             "running_time": 8.0,
             "total_time": 13.0,
         }]
+    # Function-call count is a raw OSS aggregate fact.  Keep it on every demo
+    # function row so the generated report exercises the production column.
+    for index, item in enumerate(context.get("frame_func_info") or []):
+        item.setdefault("cnt", max(1, 6 - index + variant))
     return context
 
 
@@ -250,25 +254,33 @@ def _operation_context() -> Dict[str, Any]:
                 start_duration_us = 420 if side == "target" and scenario_index == 4 else 80
                 resume_duration_us = 600 if side == "target" and scenario_index == 2 else 80
                 tables["events"].extend([
-                    dict(common, timestamp=start_us, end_timestamp=start_us + start_duration_us, thread_name="main", status="start"),
-                    dict(common, timestamp=start_us + 100, end_timestamp=start_us + 100 + resume_duration_us, thread_name="main", status="resume"),
-                    dict(common, timestamp=start_us + 800, end_timestamp=start_us + 900, thread_name="main", status="input"),
+                    dict(common, timestamp=start_us, end_timestamp=start_us + start_duration_us,
+                         thread_name="main", thread_id=main_thread_id, status="start"),
+                    dict(common, timestamp=start_us + 100, end_timestamp=start_us + 100 + resume_duration_us,
+                         thread_name="main", thread_id=main_thread_id, status="resume"),
+                    dict(common, timestamp=start_us + 800, end_timestamp=start_us + 900,
+                         thread_name="main", thread_id=main_thread_id, status="input",
+                         type="swipe" if "滑动" in operation else "click"),
                 ])
                 # Raw lifecycle divergence used to exercise cross-frame
                 # structural detection. No issue/result is precomputed here.
                 if side == "target" and scenario_index == 1 and trial_index == 1:
                     tables["events"].extend([
                         dict(common, timestamp=start_us + 300, end_timestamp=start_us + 320,
-                             thread_name="main", status="pause"),
+                             thread_name="main", thread_id=main_thread_id, status="pause"),
                         dict(common, timestamp=start_us + 400, end_timestamp=start_us + 430,
-                             thread_name="main", status="resume"),
+                             thread_name="main", thread_id=main_thread_id, status="resume"),
                     ])
                 # A deliberately abnormal test-engineering run: the target
                 # sends one extra input event.  It is a raw event fact, so the
                 # quality gate—not this fixture—must classify it as suspect
                 # and exclude it from formal cross-scope conclusions.
                 if side == "target" and scenario_index == 4 and trial_index == 2:
-                    tables["events"].append(dict(common, timestamp=start_us + 930, end_timestamp=start_us + 960, thread_name="main", status="input"))
+                    tables["events"].append(dict(
+                        common, timestamp=start_us + 930, end_timestamp=start_us + 960,
+                        thread_name="main", thread_id=main_thread_id, status="input",
+                        type="swipe" if "滑动" in operation else "click",
+                    ))
                 tables["trace_metadata"].append({"test_version": version, "test_date": "2026-09-05", "trace_path_id": trace_id, "trace_begin_time": start_us, "trace_duration": 1.0})
                 gpu_not_submitted_left = 6 if side == "target" and category == "io_blocking" else 0
                 for frame_index, cost in enumerate(costs):

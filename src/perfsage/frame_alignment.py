@@ -39,6 +39,41 @@ def _similarity(target: Mapping[str, Any], baseline: Mapping[str, Any],
     """Return a bounded score and human-readable contributing evidence."""
     score = 0.0
     reasons: List[str] = []
+    prior_baseline = target.get("_prior_baseline_frame_key")
+    if prior_baseline:
+        if str(prior_baseline) == _frame_key(baseline):
+            score += 8.0
+            reasons.append("已有匹配结果作为强先验")
+        else:
+            # Existing matching is valuable but not ground truth.  Click,
+            # lifecycle and monotone-sequence contradictions may overturn the
+            # prior instead of permanently preserving its known error tail.
+            score -= 2.0
+
+    target_interaction = target.get("_interaction_anchor")
+    baseline_interaction = baseline.get("_interaction_anchor")
+    if target_interaction and baseline_interaction:
+        if target_interaction == baseline_interaction:
+            score += 4.0
+            reasons.append("输入事件类型及出现顺序一致")
+            target_offset = _float(target, "_interaction_offset_us")
+            baseline_offset = _float(baseline, "_interaction_offset_us")
+            if abs(target_offset - baseline_offset) <= 8334.0:
+                score += 1.0
+                reasons.append("相对点击事件的帧位置接近")
+            target_event_duration = _float(target, "_interaction_duration_us")
+            baseline_event_duration = _float(baseline, "_interaction_duration_us")
+            if target_event_duration and baseline_event_duration:
+                tolerance = max(1000.0, baseline_event_duration * 0.25)
+                if abs(target_event_duration - baseline_event_duration) <= tolerance:
+                    score += 0.5
+                    reasons.append("输入事件持续时间接近")
+        elif target_interaction[0] == baseline_interaction[0]:
+            score -= 4.0
+        else:
+            score -= 5.0
+    elif target_interaction or baseline_interaction:
+        score -= 1.0
     target_lifecycle = target.get("_lifecycle_anchor")
     baseline_lifecycle = baseline.get("_lifecycle_anchor")
     if target_lifecycle and baseline_lifecycle:
@@ -67,7 +102,10 @@ def _similarity(target: Mapping[str, Any], baseline: Mapping[str, Any],
         reasons.append("帧标识模板一致")
 
     duration_gap = abs(_float(target, "function_cost") - _float(baseline, "function_cost"))
-    duration_component = max(-1.0, 1.5 - duration_gap / max(duration_scale * 3.0, 1.0))
+    # Duration and scheduler state are outcomes of a regression.  They remain
+    # weak tie-breakers only; otherwise the aligner can hide the very change
+    # that the comparison is expected to discover.
+    duration_component = max(-0.5, 0.5 - duration_gap / max(duration_scale * 6.0, 1.0))
     score += duration_component
     if duration_component >= 0.5:
         reasons.append("绘制时长接近")
@@ -82,7 +120,7 @@ def _similarity(target: Mapping[str, Any], baseline: Mapping[str, Any],
         used += 1
     if used:
         average = state_distance / used
-        component = max(-1.0, 1.5 - average * 0.7)
+        component = max(-0.5, 0.5 - average * 0.25)
         score += component
         if component >= 0.5:
             reasons.append("调度状态结构接近")

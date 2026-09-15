@@ -8,7 +8,7 @@
 {
   "baseline_context": {
     "availability": {"frame_func_info":"available", "blocking_threads":"available", "io_file":"not_extracted"},
-    "frame_func_info": [{"function_name":"awaitResource", "running_time":0, "total_time":6}],
+    "frame_func_info": [{"function_name":"awaitResource", "cnt":2, "running_time":0, "total_time":6}],
     "blocking_threads": [{"thread_name":"ResourceWorker", "cost":6, "running_time":2, "runnable_time":4}]
   }
 }

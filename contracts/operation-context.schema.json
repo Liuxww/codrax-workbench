@@ -1,0 +1,152 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://perfsage.local/contracts/operation-context.schema.json",
+  "title": "PerfSage single-test-case operation context 0.1",
+  "type": "object",
+  "required": ["schema_version", "analysis", "target", "baseline"],
+  "properties": {
+    "schema_version": {"const": "operation_context/0.1"},
+    "analysis": {
+      "type": "object",
+      "required": ["pipeline_type"],
+      "properties": {"pipeline_type": {"const": "android_app"}},
+      "additionalProperties": false
+    },
+    "target": {"$ref": "#/definitions/side"},
+    "baseline": {"$ref": "#/definitions/side"}
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "common": {
+      "type": "object",
+      "required": [
+        "test_version", "test_date", "app_name", "test_scene_name",
+        "test_scene_trial_id", "operation_ordinal", "atom_scene_operation",
+        "atom_scene_operate_id"
+      ],
+      "properties": {
+        "test_version": {"type": "string", "minLength": 1},
+        "test_date": {"type": "string", "minLength": 1},
+        "app_name": {"type": "string", "minLength": 1},
+        "test_scene_name": {"type": "string", "minLength": 1},
+        "test_scene_trial_id": {"type": ["string", "integer"]},
+        "operation_ordinal": {"type": "integer", "minimum": 0},
+        "atom_scene_operation": {"type": "string", "minLength": 1},
+        "atom_scene_operate_id": {"type": ["string", "integer"]}
+      }
+    },
+    "operation": {
+      "allOf": [
+        {"$ref": "#/definitions/common"},
+        {
+          "type": "object",
+          "required": [
+            "thread_id", "atom_scene_operate_begin_time", "atom_scene_duration",
+            "current_page", "operation_type", "next_page"
+          ],
+          "properties": {
+            "thread_id": {"type": ["string", "integer"]},
+            "atom_scene_operate_begin_time": {"type": "number", "minimum": 0},
+            "atom_scene_duration": {"type": "number", "minimum": 0},
+            "current_page": {"type": "string", "minLength": 1},
+            "operation_type": {"type": "string", "minLength": 1},
+            "next_page": {"type": "string", "minLength": 1}
+          }
+        }
+      ]
+    },
+    "frame": {
+      "allOf": [
+        {"$ref": "#/definitions/common"},
+        {
+          "type": "object",
+          "required": [
+            "trace_path_id", "function_name", "thread_id", "kernel_time",
+            "function_cost", "running_time", "runnable_time", "sleep_time",
+            "interrupt_sleep_time", "io_cost", "rt_running_time",
+            "rt_runnable_time", "rt_sleep_time", "rt_interrupt_sleep_time",
+            "is_display"
+          ],
+          "properties": {
+            "trace_path_id": {"type": "string", "minLength": 1},
+            "function_name": {"type": "string", "minLength": 1},
+            "thread_id": {"type": ["string", "integer"]},
+            "kernel_time": {"type": "number", "minimum": 0},
+            "function_cost": {"type": "number", "minimum": 0},
+            "running_time": {"type": "number", "minimum": 0},
+            "runnable_time": {"type": "number", "minimum": 0},
+            "sleep_time": {"type": "number", "minimum": 0},
+            "interrupt_sleep_time": {"type": "number", "minimum": 0},
+            "io_cost": {"type": "number", "minimum": 0},
+            "rt_running_time": {"type": "number", "minimum": 0},
+            "rt_runnable_time": {"type": "number", "minimum": 0},
+            "rt_sleep_time": {"type": "number", "minimum": 0},
+            "rt_interrupt_sleep_time": {"type": "number", "minimum": 0},
+            "is_display": {"type": "boolean"}
+          }
+        }
+      ]
+    },
+    "jankFrame": {
+      "allOf": [
+        {"$ref": "#/definitions/common"},
+        {
+          "type": "object",
+          "required": ["trace_path_id", "function_name", "perfsage_context"],
+          "properties": {
+            "trace_path_id": {"type": "string", "minLength": 1},
+            "function_name": {"type": "string", "minLength": 1},
+            "perfsage_context": {"type": ["object", "string"]}
+          }
+        }
+      ]
+    },
+    "event": {
+      "allOf": [
+        {"$ref": "#/definitions/common"},
+        {
+          "type": "object",
+          "required": ["timestamp", "end_timestamp", "thread_name", "thread_id", "status"],
+          "properties": {
+            "timestamp": {"type": "number", "minimum": 0},
+            "end_timestamp": {"type": "number", "minimum": 0},
+            "thread_name": {"type": "string", "minLength": 1},
+            "thread_id": {"type": ["string", "integer"]},
+            "status": {"enum": ["input", "start", "resume", "pause", "stop"]},
+            "type": {"type": "string", "minLength": 1}
+          },
+          "allOf": [
+            {
+              "if": {"properties": {"status": {"const": "input"}}},
+              "then": {"required": ["type"]}
+            }
+          ]
+        }
+      ]
+    },
+    "traceMetadata": {
+      "type": "object",
+      "required": ["test_version", "test_date", "trace_path_id", "trace_begin_time", "trace_duration"],
+      "properties": {
+        "test_version": {"type": "string", "minLength": 1},
+        "test_date": {"type": "string", "minLength": 1},
+        "trace_path_id": {"type": "string", "minLength": 1},
+        "trace_begin_time": {"type": "number", "minimum": 0},
+        "trace_duration": {"type": "number", "minimum": 0}
+      },
+      "additionalProperties": true
+    },
+    "side": {
+      "type": "object",
+      "required": ["operations", "frames", "jank_frames", "events", "trace_metadata"],
+      "properties": {
+        "operations": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/operation"}},
+        "frames": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/frame"}},
+        "jank_frames": {"type": "array", "items": {"$ref": "#/definitions/jankFrame"}},
+        "events": {"type": "array", "items": {"$ref": "#/definitions/event"}},
+        "trace_metadata": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/traceMetadata"}}
+      },
+      "additionalProperties": false
+    }
+  }
+}

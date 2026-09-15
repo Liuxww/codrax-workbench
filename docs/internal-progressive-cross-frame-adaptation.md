@@ -1,6 +1,17 @@
 # 跨帧诊断旁路内部适配与真实数据验收
 
+> 本文件是当前跨帧数据接入的唯一人工说明。机器结构以
+> `contracts/operation-context.schema.json`、`contracts/progressive-trace-query.schema.json`、
+> `contracts/progressive-trace-result.schema.json`、
+> `contracts/frame-call-tree.schema.json` 和
+> `contracts/frame-wakeup-tree.schema.json` 为准。格式示例见
+> `examples/trace_provider_contract_example.py`。其他旧 Trace Provider 文档
+> 不得用于反推当前接口。
+
 本文件只指导两个真实数据 Provider 的适配，不要求内部实现帧匹配、名称归一化、模式挖掘、历史比较、计数、评分或前端。以上逻辑全部由 PerfSage 提供。
+
+字段含义和需要用户协助定位的 OSS 能力，先阅读并填写
+[数据 Provider 字段语义与 OSS 定位指南](internal-provider-field-dictionary.md)。
 
 必须先完成操作数据 O0～O5，再按 P0～P5 顺序执行。每次只执行一个任务；测试或真实数据对账失败立即停止，不得修改 PerfSage 测试、fixture、阈值或构造数据通过。
 
@@ -92,8 +103,35 @@ class InternalTraceContextProvider:
 - `side`：区分目标与基线；
 - `fact_type`：选择调用树或唤醒树；
 - `parameters.start_time_us/end_time_us`：限定真实 Trace 区间。
+- `parameters.thread_roles`：第一版固定请求 `main` 与 `render_thread`；
+- `parameters.min_duration_us`：当前为100微秒。允许过滤低于该值且没有保留后代的
+  叶节点，但不得删除通向保留后代的祖先节点。
+
+查询的机器契约为
+[progressive-trace-query.schema.json](../contracts/progressive-trace-query.schema.json)。
+通用的`trace-query.schema.json`还服务旧的有限事实补查，不得用它放宽本接口。
 
 不得识别测试脚本后返回演示树，不得把已有累计统计包装成树。
+
+### OSS调用边界
+
+Provider收到每个查询后必须执行以下顺序：
+
+1. 用`side + trace_path_id + function_name`调用真实帧定位入口，得到该侧Trace、
+   应用主线程ID和真实帧窗口；不得只相信查询参数而跳过定位。
+2. 校验定位窗口与`parameters.start_time_us/end_time_us`指向同一帧；存在冲突时
+   返回`error`，不得静默选择其中一个。
+3. `frame_call_tree`调用OSS现有调用栈多叉树入口，只取应用主线程及其
+   RenderThread；`frame_wakeup_tree`调用OSS现有原始唤醒关系入口，并为树中每个
+   线程取得该依赖区间内的调度状态片段。
+4. 只做字段改名、单位换算和结构转换。不得在Provider中聚合同名函数、合并同名
+   线程、推断不存在的父子关系或生成结论。
+5. 每个`query_id`必须且只能返回一个`TraceQueryResult`。某条失败不能取消同批
+   其他查询。
+
+适配Agent在P0必须先向用户报告以下真实函数签名：帧定位、主线程调用树、
+RenderThread匹配/调用树、唤醒关系树、线程调度片段。任何一个找不到时停止，
+禁止新增同名假接口、固定返回空列表或从测试样例复制数据。
 
 ### 调用树最小返回
 
@@ -122,6 +160,11 @@ class InternalTraceContextProvider:
 ```
 
 机器契约：[frame-call-tree.schema.json](../contracts/frame-call-tree.schema.json)。同名函数重复调用必须是不同节点，不能用函数名作为字典 key。
+
+调用树的时间均为Trace绝对时间，单位微秒。父节点必须覆盖子节点；兄弟节点可以
+同名但`node_id`必须不同。OSS若分别返回主线程与RenderThread两棵树，应当放在
+同一个`threads`数组中，不得提前合并耗时。未发现RenderThread时仍可只返回主线程，
+但`source`中必须保留真实提取器信息，不能构造空RenderThread。
 
 ### 唤醒关系树最小返回
 
@@ -153,6 +196,11 @@ class InternalTraceContextProvider:
 
 机器契约：[frame-wakeup-tree.schema.json](../contracts/frame-wakeup-tree.schema.json)。调度状态只允许 `running/runnable/sleep/d/io`。第一版不要求完整性、Trace 边界、裁剪统计或被过滤节点汇总字段。
 
+唤醒树表达的是“被阻塞线程 → 上游依赖线程”，不是所有发生过`sched_wakeup`的
+线程清单。根节点必须是当前帧中的应用主线程或RenderThread；子节点必须有OSS已有
+依赖证据。同一线程在两个不同阻塞区间出现时保留两个节点。`scheduler_slices`是该
+节点在当前依赖区间内的原始片段，不能用整帧累计`blocking_threads`拆分或伪造。
+
 ### 查询结果
 
 每项返回 `TraceQueryResult`：
@@ -162,9 +210,22 @@ TraceQueryResult(
     query_id=query.query_id,
     status="available",
     facts=[tree_payload],
-    source={"mode": "pre_extracted"},
+    coverage={
+        "complete": True,
+        "start_time_us": real_start_time_us,
+        "end_time_us": real_end_time_us,
+    },
+    source={
+        "mode": "pre_extracted",
+        "extractor": real_oss_function_name,
+        "extractor_version": real_oss_version,
+    },
 )
 ```
+
+返回信封的机器契约为
+[progressive-trace-result.schema.json](../contracts/progressive-trace-result.schema.json)，
+其中`facts[0]`还必须与当前查询的`fact_type`一致。
 
 - 正式丢帧已有树：`source.mode=pre_extracted`；
 - 匹配到的未丢帧临时读取 Trace：`source.mode=on_demand_trace`；
@@ -173,6 +234,20 @@ TraceQueryResult(
 - 尚未提取：`not_extracted`；
 - 数据源不支持：`unsupported`；
 - 执行失败：`error`，并提供不含业务内容的 `error_code`。
+
+状态硬约束：
+
+- `available`：`facts`恰好一个，且通过对应树Schema；
+- `empty`：真实查询已经执行、结果确实为零，`facts=[]`且
+  `coverage.complete=true`；
+- `not_extracted`：未保留Trace、帧定位信息缺失或本轮没有执行；
+- `unsupported`：OSS明确没有该能力；
+- `error`：调用过真实入口但异常、超时、单位错误或窗口冲突，必须带稳定
+  `error_code`。
+
+不得将`not_extracted/unsupported/error`转换成`empty`。不得在`message`、日志或
+外部报告中打印Trace绝对路径；本地调试日志只输出`query_id`、事实类型、状态、
+节点数、耗时和错误码。
 
 ## 分阶段任务与验收
 

@@ -1,6 +1,10 @@
 # 内部 Agent 当前适配入口
 
-当前任务分为两个串行阶段：先接入分批操作级真实数据 O0 → O5；由用户确认 O5 通过后，再接入跨帧诊断旁路 P0 → P5。不得并行实施两个阶段。
+开始任何代码修改前，先与用户共同阅读并填写
+[数据 Provider 字段语义与 OSS 定位指南](docs/internal-provider-field-dictionary.md)
+第七节的真实来源表。用户未确认字段语义和真实函数来源前，不得进入 O1/P1。
+
+当前任务分为两个串行阶段：先接入分批操作级真实数据 O0 → O5；由用户确认 O5 通过后，再接入跨帧诊断旁路 P0 → P5。不得并行实施两个阶段。当前五份机器契约固定为`operation-context.schema.json`、`progressive-trace-query.schema.json`、`progressive-trace-result.schema.json`、`frame-call-tree.schema.json`和`frame-wakeup-tree.schema.json`，不得由适配Agent自行增删或改名。
 
 ## 本轮只执行
 
@@ -17,6 +21,7 @@
 2. 严格按 P0 → P1 → P2 → P3 → P4 → P5 单步执行；P0 仍然只读定位，不写代码。
 3. 内部只实现 `create_trace_context_provider()` 及两个树事实类型，不实现名称归一化、帧匹配、模式挖掘、历史比较或前端。
 4. P4 必须运行真实双 Provider 门禁；构造树、fixture 或单元测试通过不能替代真实门禁。
+5. P0必须先定位并报告OSS中真实存在的帧定位、主线程调用树、RenderThread调用树、唤醒关系树和线程调度片段函数签名；任一项不确定时询问用户，不得用空值继续。
 
 PerfSage 与内部工程平级放置，模板和静态资源留在 PerfSage，不复制第二份。不修改 PerfSage 源码、契约、测试或生成 HTML 来掩盖接入错误。
 

@@ -1,0 +1,73 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://perfsage.dev/contracts/progressive-trace-result.schema.json",
+  "title": "PerfSage progressive single-frame Trace result 0.1",
+  "type": "object",
+  "required": ["query_id", "status", "facts", "error_code", "message", "coverage", "source"],
+  "properties": {
+    "query_id": {"type": "string", "minLength": 1},
+    "status": {"enum": ["available", "empty", "unsupported", "not_extracted", "error"]},
+    "facts": {"type": "array"},
+    "error_code": {"type": "string"},
+    "message": {"type": "string"},
+    "coverage": {
+      "type": "object",
+      "properties": {
+        "complete": {"type": "boolean"},
+        "start_time_us": {"type": "number", "minimum": 0},
+        "end_time_us": {"type": "number", "minimum": 0}
+      },
+      "additionalProperties": true
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "mode": {"enum": ["pre_extracted", "on_demand_trace", "cache"]},
+        "extractor": {"type": "string", "minLength": 1},
+        "extractor_version": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": true
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"status": {"const": "available"}}},
+      "then": {
+        "properties": {
+          "facts": {
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {
+              "oneOf": [
+                {"$ref": "frame-call-tree.schema.json"},
+                {"$ref": "frame-wakeup-tree.schema.json"}
+              ]
+            }
+          },
+          "source": {"required": ["mode", "extractor", "extractor_version"]}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"status": {"const": "empty"}}},
+      "then": {
+        "properties": {
+          "facts": {"maxItems": 0},
+          "coverage": {
+            "required": ["complete"],
+            "properties": {"complete": {"const": true}}
+          }
+        }
+      }
+    },
+    {
+      "if": {"properties": {"status": {"enum": ["unsupported", "not_extracted", "error"]}}},
+      "then": {"properties": {"facts": {"maxItems": 0}}}
+    },
+    {
+      "if": {"properties": {"status": {"const": "error"}}},
+      "then": {"properties": {"error_code": {"minLength": 1}}}
+    }
+  ],
+  "additionalProperties": false
+}

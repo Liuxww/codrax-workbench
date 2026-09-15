@@ -1,0 +1,93 @@
+{
+  "schema_version": "operation_context/0.1",
+  "analysis": {"pipeline_type": "android_app"},
+  "target": {
+    "operations": [{
+      "test_version": "target-version", "test_date": "2026-09-15",
+      "app_name": "sample-app", "test_scene_name": "sample-case",
+      "test_scene_trial_id": "trial-1", "operation_ordinal": 1,
+      "atom_scene_operation": "sample-operation", "atom_scene_operate_id": "target-op-instance",
+      "thread_id": 1201, "atom_scene_operate_begin_time": 1000000,
+      "atom_scene_duration": 1.2, "current_page": "page-a",
+      "operation_type": "click", "next_page": "page-b"
+    }],
+    "frames": [{
+      "test_version": "target-version", "test_date": "2026-09-15",
+      "app_name": "sample-app", "test_scene_name": "sample-case",
+      "test_scene_trial_id": "trial-1", "operation_ordinal": 1,
+      "atom_scene_operation": "sample-operation", "atom_scene_operate_id": "target-op-instance",
+      "trace_path_id": "target-trace-id", "function_name": "target-frame-id", "thread_id": 1201,
+      "kernel_time": 1010000, "function_cost": 24.5,
+      "running_time": 7.0, "runnable_time": 3.0, "sleep_time": 5.0,
+      "interrupt_sleep_time": 0.5, "io_cost": 2.0,
+      "rt_running_time": 4.0, "rt_runnable_time": 1.0,
+      "rt_sleep_time": 0.5, "rt_interrupt_sleep_time": 0.0,
+      "is_display": false
+    }],
+    "jank_frames": [{
+      "test_version": "target-version", "test_date": "2026-09-15",
+      "app_name": "sample-app", "test_scene_name": "sample-case",
+      "test_scene_trial_id": "trial-1", "operation_ordinal": 1,
+      "atom_scene_operation": "sample-operation", "atom_scene_operate_id": "target-op-instance",
+      "trace_path_id": "target-trace-id", "function_name": "target-frame-id",
+      "perfsage_context": {
+        "root_causes": [{
+          "root_cause_id": "real-cause-id", "perfsage_category": "sleep_blocking",
+          "rank": 1, "cause": "worker线程阻塞主线程", "evidence": "real extracted evidence",
+          "impact_ms": 5.0, "source": "rule_confirmed", "context": {"availability": {}}
+        }]
+      }
+    }],
+    "events": [{
+      "test_version": "target-version", "test_date": "2026-09-15",
+      "app_name": "sample-app", "test_scene_name": "sample-case",
+      "test_scene_trial_id": "trial-1", "operation_ordinal": 1,
+      "atom_scene_operation": "sample-operation", "atom_scene_operate_id": "target-op-instance",
+      "timestamp": 1000800, "end_timestamp": 1000900,
+      "thread_name": "main", "thread_id": 1201, "status": "input", "type": "click"
+    }],
+    "trace_metadata": [{
+      "test_version": "target-version", "test_date": "2026-09-15",
+      "trace_path_id": "target-trace-id", "trace_begin_time": 900000,
+      "trace_duration": 2.0
+    }]
+  },
+  "baseline": {
+    "operations": [{
+      "test_version": "baseline-version", "test_date": "2026-09-15",
+      "app_name": "sample-app", "test_scene_name": "sample-case",
+      "test_scene_trial_id": "trial-1", "operation_ordinal": 1,
+      "atom_scene_operation": "sample-operation", "atom_scene_operate_id": "baseline-op-instance",
+      "thread_id": 2201, "atom_scene_operate_begin_time": 2000000,
+      "atom_scene_duration": 1.2, "current_page": "page-a",
+      "operation_type": "click", "next_page": "page-b"
+    }],
+    "frames": [{
+      "test_version": "baseline-version", "test_date": "2026-09-15",
+      "app_name": "sample-app", "test_scene_name": "sample-case",
+      "test_scene_trial_id": "trial-1", "operation_ordinal": 1,
+      "atom_scene_operation": "sample-operation", "atom_scene_operate_id": "baseline-op-instance",
+      "trace_path_id": "baseline-trace-id", "function_name": "baseline-frame-id", "thread_id": 2201,
+      "kernel_time": 2010000, "function_cost": 13.2,
+      "running_time": 5.0, "runnable_time": 1.0, "sleep_time": 2.0,
+      "interrupt_sleep_time": 0.2, "io_cost": 0.5,
+      "rt_running_time": 3.0, "rt_runnable_time": 0.5,
+      "rt_sleep_time": 0.2, "rt_interrupt_sleep_time": 0.0,
+      "is_display": true
+    }],
+    "jank_frames": [],
+    "events": [{
+      "test_version": "baseline-version", "test_date": "2026-09-15",
+      "app_name": "sample-app", "test_scene_name": "sample-case",
+      "test_scene_trial_id": "trial-1", "operation_ordinal": 1,
+      "atom_scene_operation": "sample-operation", "atom_scene_operate_id": "baseline-op-instance",
+      "timestamp": 2000800, "end_timestamp": 2000900,
+      "thread_name": "main", "thread_id": 2201, "status": "input", "type": "click"
+    }],
+    "trace_metadata": [{
+      "test_version": "baseline-version", "test_date": "2026-09-15",
+      "trace_path_id": "baseline-trace-id", "trace_begin_time": 1900000,
+      "trace_duration": 2.0
+    }]
+  }
+}

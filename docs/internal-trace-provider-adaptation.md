@@ -1,4 +1,22 @@
-# R1-T：按需 Trace 取证 Provider 适配
+# 已归档：旧按需 Trace Provider 说明
+
+本文件中的`function_aggregate/io_file`接口属于旧的逐帧建议补查流程，不是当前
+跨帧主动诊断的适配契约。为避免内部Agent同时实现两套冲突接口，本文件不再作为
+执行入口。
+
+当前唯一适配说明：
+[跨帧诊断旁路内部适配与真实数据验收](internal-progressive-cross-frame-adaptation.md)。
+
+当前首批事实类型只有：
+
+- `frame_call_tree`
+- `frame_wakeup_tree`
+
+以下历史内容仅保留用于追溯，不得执行。
+
+---
+
+# R1-T：按需 Trace 取证 Provider 适配（历史）
 
 你是部署工程的适配 Agent。只有 R1 的当前内存数据契约已经通过后，才执行本任务；本任务完成前不要进入下一阶段。
 

@@ -173,7 +173,7 @@ class ProgressiveCrossFrameAnalyzer:
         lifecycle = {"start", "resume", "pause", "stop"}
         events_by_operation: Dict[Tuple[Any, ...], List[Mapping[str, Any]]] = defaultdict(list)
         for event in events:
-            if str(event.get("status") or "").lower() in lifecycle:
+            if str(event.get("status") or "").lower() in lifecycle | {"input"}:
                 events_by_operation[_key(event)].append(event)
         result = []
         for operation_key, rows in _group_frames(frames).items():
@@ -181,16 +181,34 @@ class ProgressiveCrossFrameAnalyzer:
                                     key=lambda item: _float(item, "timestamp"))
             counts = Counter()
             anchors = []
+            interaction_anchors = []
             for event in ordered_events:
                 status = str(event.get("status") or "").lower()
                 counts[status] += 1
-                anchors.append((_float(event, "timestamp"), (status, counts[status])))
+                if status in lifecycle:
+                    anchors.append((_float(event, "timestamp"), (status, counts[status])))
+                elif status == "input":
+                    interaction_kind = str(
+                        event.get("type") or event.get("event_type") or "input"
+                    ).lower()
+                    interaction_anchors.append(
+                        (_float(event, "timestamp"),
+                         (interaction_kind, counts[status]),
+                         max(0.0, _float(event, "end_timestamp") - _float(event, "timestamp")))
+                    )
             for row in rows:
                 item = dict(row)
                 timestamp = _float(row, "kernel_time")
                 preceding = [anchor for event_time, anchor in anchors if event_time <= timestamp]
                 if preceding:
                     item["_lifecycle_anchor"] = preceding[-1]
+                preceding_inputs = [(event_time, anchor, duration) for event_time, anchor, duration
+                                    in interaction_anchors if event_time <= timestamp]
+                if preceding_inputs:
+                    event_time, anchor, duration = preceding_inputs[-1]
+                    item["_interaction_anchor"] = anchor
+                    item["_interaction_offset_us"] = timestamp - event_time
+                    item["_interaction_duration_us"] = duration
                 result.append(item)
         return result
 
@@ -460,7 +478,8 @@ class ProgressiveCrossFrameAnalyzer:
                         fact_type=fact_type, operation="traverse", side=side,
                         parameters={"start_time_us": start,
                                     "end_time_us": start + _float(frame, "function_cost") * 1000.0,
-                                    "thread_roles": ["main", "render_thread"]},
+                                    "thread_roles": ["main", "render_thread"],
+                                    "min_duration_us": 100.0},
                     )
                     queries.append(query)
                     query_meta[query_id] = {"side": side, "frame_key": frame_key,

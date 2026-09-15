@@ -9,11 +9,14 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, Mapping
 
+import jsonschema
+
 from .cross_frame_diagnosis import ProgressiveCrossFrameAnalyzer
 from .operation_batching import _case_key, _records, _validate_catalog
 
 
 LOGGER = logging.getLogger("perfsage.pipeline")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 class ProgressiveAcceptanceError(ValueError):
@@ -103,6 +106,21 @@ def run_progressive_live_acceptance(*, module_name: str, engineering_root: Path)
     if chosen is None:
         _fail("REAL_JANK_BATCH_NOT_FOUND", "选择至少包含一个真实目标丢帧的用例数据运行门禁",
               checked_batch_count=checked_batches)
+    try:
+        schema = json.loads(
+            (PROJECT_ROOT / "contracts" / "operation-context.schema.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        jsonschema.validate(chosen, schema)
+    except jsonschema.ValidationError as exc:
+        field_path = ".".join(str(value) for value in exc.absolute_path)
+        _fail(
+            "OPERATION_CONTEXT_SCHEMA_INVALID",
+            "按 contracts/operation-context.schema.json 修正真实DataFrame字段；不要填固定值或空值",
+            field_path=field_path or "<root>",
+            validation_rule=exc.validator,
+        )
     try:
         result = ProgressiveCrossFrameAnalyzer(trace_provider).analyze(chosen)
     except Exception as exc:

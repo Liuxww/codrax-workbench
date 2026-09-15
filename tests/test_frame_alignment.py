@@ -55,3 +55,26 @@ def test_lifecycle_occurrence_is_a_strong_explainable_anchor():
     baseline[1]["_lifecycle_anchor"] = ("resume", 2)
     result = MonotoneFrameAligner().align(target, baseline)
     assert all("生命周期阶段及顺序一致" in item["reasons"] for item in result["matches"])
+
+
+def test_click_occurrence_and_relative_position_outweigh_duration_change():
+    target = [frame("target_a", 10000, 40), frame("target_b", 26000, 8)]
+    baseline = [frame("baseline_a", 10000, 8), frame("baseline_b", 26000, 40)]
+    for rows in (target, baseline):
+        rows[0]["_interaction_anchor"] = ("input", 1)
+        rows[0]["_interaction_offset_us"] = 2000
+        rows[1]["_interaction_anchor"] = ("input", 2)
+        rows[1]["_interaction_offset_us"] = 2500
+    result = MonotoneFrameAligner().align(target, baseline)
+    assert [(item["target_index"], item["baseline_index"]) for item in result["matches"]] == [(0, 0), (1, 1)]
+    assert all("输入事件类型及出现顺序一致" in item["reasons"] for item in result["matches"])
+
+
+def test_existing_pair_is_a_strong_explainable_prior():
+    target = [frame("target_a", 0, 80), frame("target_b", 16000, 5)]
+    baseline = [frame("baseline_a", 0, 5), frame("baseline_b", 16000, 80)]
+    target[0]["_prior_baseline_frame_key"] = "trace::baseline_a"
+    result = MonotoneFrameAligner().align(target, baseline)
+    pairs = {(item["target_frame_key"], item["baseline_frame_key"]): item for item in result["matches"]}
+    assert ("trace::target_a", "trace::baseline_a") in pairs
+    assert "已有匹配结果作为强先验" in pairs[("trace::target_a", "trace::baseline_a")]["reasons"]

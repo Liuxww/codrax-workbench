@@ -380,7 +380,7 @@ def compare_fact_tables(target, baseline):
     baseline = baseline or {}
     tables = []
     for field, key, columns, title in (
-        ('frame_func_info', 'function_name', ('running_time', 'total_time'), '函数／阶段'),
+        ('frame_func_info', 'function_name', ('cnt', 'running_time', 'total_time'), '函数／阶段'),
         ('blocking_threads', 'thread_name', ('cost', 'running_time', 'runnable_time', 'sleep_time', 'd_time', 'io_time', 'caller'), '阻塞线程'),
         ('io_file', 'path', ('count',), 'IO文件'),
         ('high_load_threads', 'thread_name', ('cpu_load',), '高负载线程'),
@@ -390,7 +390,12 @@ def compare_fact_tables(target, baseline):
             for row in rows:
                 dest.setdefault(row[key], []).append(row)
         data = []
-        for name in sorted(set(left) | set(right)):
+        # Preserve the evidence projection order.  In particular,
+        # frame_func_info is already target-ranked by running_time, so an
+        # alphabetical re-sort here would destroy the TOP5 meaning.
+        names = list(left)
+        names.extend(name for name in right if name not in left)
+        for name in names:
             a, b = left.get(name, []), right.get(name, [])
             for column in columns:
                 av = a[0].get(column) if len(a) == 1 else None
@@ -398,7 +403,7 @@ def compare_fact_tables(target, baseline):
                 numeric = lambda v: isinstance(v, (float, int)) and not isinstance(v, bool)
                 data.append({'name': name, 'metric': column, 'target': av, 'baseline': bv,
                     'delta': av-bv if numeric(av) and numeric(bv) else None,
-                    'unit': '次' if column == 'count' else '' if column == 'caller' else 'ms'})
+                    'unit': '次' if column in {'count', 'cnt'} else '' if column == 'caller' else 'ms'})
         if data:
             tables.append({'title': title, 'rows': data})
     return tables
@@ -424,10 +429,10 @@ def _select_key_evidence_contexts(target, baseline, cause):
     evidence_fields = _key_evidence_fields(cause)
 
     specs = (
-        ('frame_func_info', 'function_name', 'total_time', 3),
+        ('frame_func_info', 'function_name', 'running_time', 5),
         ('blocking_threads', 'thread_name', 'cost', 3),
         ('io_file', 'path', 'count', 3),
-        ('high_load_threads', 'thread_name', 'cpu_load', 3),
+        ('high_load_threads', 'thread_name', 'cpu_load', 5),
     )
     selected = {}
     for field, identity, magnitude, limit in specs:

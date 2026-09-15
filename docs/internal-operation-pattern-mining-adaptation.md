@@ -1,6 +1,13 @@
 # 操作数据分批接入提示词与验收
 
+> 本文是用例级原始数据Provider的唯一适配说明。Provider返回DataFrame；PerfSage
+> 将单个用例批次与操作目录组装后，其机器结构必须通过
+> `contracts/operation-context.schema.json`。不得从演示HTML或旧文档反推字段。
+
 本文件是操作、用例、应用和版本级数据分析的唯一内部适配说明。目标是避免一次性传输百万级全量帧：先提供目标与基线的完整原子操作目录，再由 PerfSage 按“应用 + 用例”主动拉取批次。每个批次包含该用例的全部 `test_scene_trial_id`，所有排序、统计、规律挖掘和跨批合并由 PerfSage 完成。
+
+编码前先与用户共同阅读并填写
+[数据 Provider 字段语义与 OSS 定位指南](internal-provider-field-dictionary.md)，确认每个字段的真实来源、单位和无数据语义。
 
 不得继续构造完整 `operation_context`，不得在逐帧 `perfsage_context` 中嵌入操作级数据，也不得增加机器标识。`test_scene_trial_id` 必须保真传递，不同 trial 不得混合。
 
@@ -133,10 +140,13 @@ perfsage_context   # 有值时传真实逐帧上下文
 ```text
 timestamp, end_timestamp          # 微秒
 thread_name
+thread_id
 status                            # input/start/resume/pause/stop
+type                              # status=input时必填：click/swipe等真实事件类型
 ```
 
 真实查询无事件时允许返回带正确列定义的空 DataFrame。不得从操作名称推造生命周期事件。
+同一操作内使用`thread_name + thread_id`区分事件来源；生命周期事件不要求`type`。
 
 ### trace_metadata
 

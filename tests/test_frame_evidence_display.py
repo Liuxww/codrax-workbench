@@ -1,7 +1,7 @@
 from examples.service_generate_e2e_fixture import build_service_generate_inputs
 from examples.demo_frame_report_service import _report_data
 from perfsage.frame_data import FrameDataAdapter
-from perfsage.report_service import _select_key_evidence_contexts
+from perfsage.report_service import _select_key_evidence_contexts, compare_fact_tables
 from types import SimpleNamespace
 
 
@@ -75,7 +75,7 @@ def test_key_evidence_keeps_only_cause_relevant_top_facts():
     shown_target, shown_baseline = _select_key_evidence_contexts(target, baseline, cause)
 
     assert [item['function_name'] for item in shown_target['frame_func_info']] == [
-        'unrelated_7', 'UI_Measure', 'unrelated_6'
+        'unrelated_7', 'unrelated_6', 'UI_Measure', 'unrelated_5', 'unrelated_4'
     ]
     assert [item['function_name'] for item in shown_baseline['frame_func_info']] == [
         'UI_Measure'
@@ -84,7 +84,7 @@ def test_key_evidence_keeps_only_cause_relevant_top_facts():
     assert shown_target['io_file'] == []
     assert all(str(item.get('func_tag', '')).lower() != 'unknown'
                for item in shown_target['frame_func_info'] + shown_baseline['frame_func_info'])
-    assert len({item['function_name'] for item in shown_target['frame_func_info'] + shown_baseline['frame_func_info']}) <= 3
+    assert len({item['function_name'] for item in shown_target['frame_func_info'] + shown_baseline['frame_func_info']}) <= 5
 
 
 def test_scheduling_evidence_only_keeps_top_cpu_load_threads():
@@ -97,6 +97,8 @@ def test_scheduling_evidence_only_keeps_top_cpu_load_threads():
             {'thread_name': 'worker-top', 'cpu_load': 9.0},
             {'thread_name': 'worker-mid', 'cpu_load': 4.5},
             {'thread_name': 'worker-fourth', 'cpu_load': 1.0},
+            {'thread_name': 'worker-fifth', 'cpu_load': 0.8},
+            {'thread_name': 'worker-sixth', 'cpu_load': 0.2},
         ],
     }
     baseline = {
@@ -112,7 +114,7 @@ def test_scheduling_evidence_only_keeps_top_cpu_load_threads():
             target, baseline, cause
         )
         assert [row['thread_name'] for row in shown_target['high_load_threads']] == [
-            'worker-top', 'worker-mid', 'worker-low'
+            'worker-top', 'worker-mid', 'worker-low', 'worker-fourth', 'worker-fifth'
         ]
         assert [row['thread_name'] for row in shown_baseline['high_load_threads']] == [
             'worker-top', 'worker-mid'
@@ -165,6 +167,36 @@ def test_frame_thread_high_load_shows_frame_function_top():
         'UI_Measure', 'UI_Layout'
     ]
     assert shown['high_load_threads'] == []
+
+
+def test_function_evidence_preserves_running_top5_order_and_count_column():
+    cause = SimpleNamespace(
+        category='phase_high_load', name='Measure阶段高负载', evidence=''
+    )
+    target = {'frame_func_info': [
+        {'function_name': 'func-%d' % index, 'cnt': index + 1,
+         'running_time': running, 'total_time': running + 1}
+        for index, running in enumerate((2, 9, 4, 7, 5, 8, 1))
+    ]}
+    baseline = {'frame_func_info': [
+        {'function_name': 'func-%d' % index, 'cnt': 1,
+         'running_time': 1, 'total_time': 2}
+        for index in range(7)
+    ]}
+
+    shown_target, shown_baseline = _select_key_evidence_contexts(
+        target, baseline, cause
+    )
+    assert [row['function_name'] for row in shown_target['frame_func_info']] == [
+        'func-1', 'func-5', 'func-3', 'func-4', 'func-2'
+    ]
+    table = compare_fact_tables(shown_target, shown_baseline)[0]
+    assert [row['name'] for row in table['rows'][::3]] == [
+        'func-1', 'func-5', 'func-3', 'func-4', 'func-2'
+    ]
+    count_rows = [row for row in table['rows'] if row['metric'] == 'cnt']
+    assert len(count_rows) == 5
+    assert all(row['unit'] == '次' for row in count_rows)
 
 
 def test_other_categories_do_not_generate_key_evidence():
