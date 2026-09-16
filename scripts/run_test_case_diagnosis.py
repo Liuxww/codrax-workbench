@@ -1,4 +1,4 @@
-"""Run the single-test-case active diagnosis without solution LLM or HTML."""
+"""Run single-test-case active diagnosis and write offline JSON/HTML, without LLM calls."""
 from __future__ import annotations
 
 import argparse
@@ -15,7 +15,8 @@ for import_root in (PROJECT_ROOT, PROJECT_ROOT / "src"):
 
 from examples.progressive_trace_provider import DemoProgressiveTraceProvider  # noqa: E402
 from examples.service_generate_e2e_fixture import build_service_generate_inputs  # noqa: E402
-from perfsage.diagnosis_orchestrator import DiagnosisInputError, DiagnosisOrchestrator  # noqa: E402
+from perfsage.diagnosis_orchestrator import DiagnosisInputError  # noqa: E402
+from perfsage.active_diagnosis import ActiveDiagnosisOrchestrator  # noqa: E402
 from perfsage.diagnostics import configure_debug_logging  # noqa: E402
 
 
@@ -38,6 +39,9 @@ def _filter_case(context, app_name, test_scene_name):
             output[side][table] = [row for row in rows if
                                    str(row.get("app_name") or "") == app_name and
                                    str(row.get("test_scene_name") or "") == test_scene_name]
+        trace_ids = {str(row.get("trace_path_id")) for row in output[side]["frames"]}
+        output[side]["trace_metadata"] = [row for row in _records(context.get(side, {}).get("trace_metadata", []))
+                                          if str(row.get("trace_path_id")) in trace_ids]
     return output
 
 
@@ -62,7 +66,7 @@ def _from_provider(module_name, app_name, test_scene_name):
         rows = [row for row in _records(catalog.get(side, []))
                 if str(row.get("app_name") or "") == app_name and
                 str(row.get("test_scene_name") or "") == test_scene_name]
-        if not rows:
+        if not rows and side == "target":
             raise DiagnosisInputError("provider catalog has no %s rows for requested test case" % side)
         selected[side] = rows
     raw = operation_provider.load_test_case_batch(
@@ -95,6 +99,10 @@ def main() -> int:
                         default=PROJECT_ROOT / "outputs" / "test_case_diagnosis.json")
     parser.add_argument("--max-hypotheses", type=int, default=3)
     parser.add_argument("--max-representatives", type=int, default=3)
+    parser.add_argument("--mode", choices=["difference", "optimization"], default="difference")
+    parser.add_argument("--max-trace-queries", type=int, default=128)
+    parser.add_argument("--history-db", type=Path)
+    parser.add_argument("--history-id", action="append", default=[])
     args = parser.parse_args()
     if args.input and args.provider_module:
         parser.error("use either --input or --provider-module")
@@ -119,14 +127,27 @@ def main() -> int:
         context = _filter_case(full, app, scene)
         trace_provider = DemoProgressiveTraceProvider(context)
 
-    result = DiagnosisOrchestrator(
+    history = None
+    if args.history_id:
+        if not args.history_db:
+            parser.error("--history-id requires --history-db")
+        from perfsage.history_store import HistoryStore
+        from perfsage.history_comparison import HistoricalComparisonAnalyzer
+        history = HistoricalComparisonAnalyzer(HistoryStore(args.history_db), args.history_id)
+    result = ActiveDiagnosisOrchestrator(
         trace_provider,
+        analysis_mode=args.mode, max_trace_queries=args.max_trace_queries,
+        history_analyzer=history,
         max_hypotheses=args.max_hypotheses,
         max_representatives=args.max_representatives,
     ).analyze_test_case(context)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True),
                            encoding="utf-8")
+    from perfsage.active_diagnosis_report import render_active_report
+    html_path = args.output.with_suffix(".html")
+    html_path.write_text(render_active_report(result), encoding="utf-8")
+    print("HTML: %s" % html_path.resolve())
     print(json.dumps({"output": str(args.output.resolve()), **result["summary"]},
                      ensure_ascii=False, sort_keys=True))
     return 0

@@ -173,7 +173,7 @@ def _merge_insights(results: Sequence[Mapping[str, Any]], quality: Mapping[str, 
     }
 
 
-def analyze_operation_batches(provider: Any, progressive_analyzer: Any = None) -> Dict[str, Any]:
+def analyze_operation_batches(provider: Any, progressive_analyzer: Any = None, *, on_checkpoint=None) -> Dict[str, Any]:
     """Pull and analyze one complete app/test-case at a time.
 
     The provider owns database access only.  PerfSage derives partitions from
@@ -234,6 +234,10 @@ def analyze_operation_batches(provider: Any, progressive_analyzer: Any = None) -
         "target_frames": 0, "baseline_frames": 0,
         "target_jank_frames": 0, "baseline_jank_frames": 0,
     }
+    def checkpoint(stage, index):
+        return _batch_snapshot(operation_results, quality_results, insight_results, progressive_results,
+            exact_lenses, aggregate_states, analyzer, source_counts, max_batch_counts,
+            index, len(case_keys), stage)
     for batch_index, (app_name, test_scene_name) in enumerate(case_keys, 1):
         target_ops = target_by_case[(app_name, test_scene_name)]
         baseline_ops = baseline_by_case[(app_name, test_scene_name)]
@@ -275,18 +279,31 @@ def analyze_operation_batches(provider: Any, progressive_analyzer: Any = None) -
         operation_results.append(operation_result)
         quality_results.append(quality)
         insight_results.append(insight)
-        if progressive_analyzer is not None:
-            progressive_results.append(progressive_analyzer.analyze(context))
         for scope in exact_lenses:
             exact_lenses[scope].extend(analyzer.analyze(context, scope=scope, quality_result=quality)["results"])
         for scope in aggregate_states:
             aggregate_states[scope].extend(analyzer.aggregate_states(context, scope, quality))
+        if on_checkpoint:
+            on_checkpoint(checkpoint("case_statistics", batch_index))
+        if progressive_analyzer is not None:
+            progressive_results.append(progressive_analyzer.analyze(context))
+            if on_checkpoint:
+                on_checkpoint(checkpoint("case_investigation", batch_index))
         LOGGER.info(json.dumps({"stage": "operation_batch_processing", "status": "running",
                                 "batch_index": batch_index, "test_case_count": len(case_keys),
                                 "target_frame_count": len(context["target"]["frames"]),
                                 "baseline_frame_count": len(context["baseline"]["frames"])},
                                ensure_ascii=False, sort_keys=True))
 
+    result = checkpoint("operation_complete", len(case_keys))
+    LOGGER.info(json.dumps({"stage": "operation_batch_processing", "status": "completed",
+                            "batch_count": len(case_keys)}, ensure_ascii=False, sort_keys=True))
+    return result
+
+
+def _batch_snapshot(operation_results, quality_results, insight_results, progressive_results,
+                    exact_lenses, aggregate_states, analyzer, source_counts, max_batch_counts,
+                    completed_count, total_count, stage):
     operation_mining_result = _merge_operation_results(operation_results)
     quality = _merge_quality(quality_results)
     _apply_global_environment_shift(quality, operation_mining_result["operation_pair_summaries"])
@@ -304,11 +321,38 @@ def analyze_operation_batches(provider: Any, progressive_analyzer: Any = None) -
               "quality_result": quality,
               "insight_result": _merge_insights(insight_results, quality),
               "lenses_by_scope": lenses,
-              "batch_count": len(case_keys), "source_counts": source_counts,
-              "max_batch_counts": max_batch_counts}
+              "batch_count": completed_count, "source_counts": source_counts,
+              "max_batch_counts": max_batch_counts,
+              "checkpoint": {"stage": stage, "completed_test_cases": completed_count, "total_test_cases": total_count}}
     if progressive_results:
-        from .cross_frame_diagnosis import merge_progressive_results
-        result["progressive_result"] = merge_progressive_results(progressive_results)
-    LOGGER.info(json.dumps({"stage": "operation_batch_processing", "status": "completed",
-                            "batch_count": len(case_keys)}, ensure_ascii=False, sort_keys=True))
+        if progressive_results[0].get("schema_version") == "active_diagnosis_batch/0.1":
+            from .active_diagnosis import merge_active_results
+            result["progressive_result"] = merge_active_results(progressive_results)
+        else:
+            from .cross_frame_diagnosis import merge_progressive_results
+            result["progressive_result"] = merge_progressive_results(progressive_results)
     return result
+
+
+class InMemoryOperationProvider:
+    """Route an already supplied context through the same case-by-case pipeline."""
+    def __init__(self, context):
+        self.context = context
+
+    def load_operation_catalog(self):
+        return {side: self.context.get(side, {}).get("operations", []) for side in ("target", "baseline")}
+
+    def load_test_case_batch(self, *, app_name, test_scene_name, target_trial_ids, baseline_trial_ids):
+        result = {}
+        for side, trial_ids in (("target", target_trial_ids), ("baseline", baseline_trial_ids)):
+            source = self.context.get(side, {})
+            selected = {}
+            for name in ("frames", "jank_frames", "events"):
+                selected[name] = [r for r in _records(source.get(name, []), side + "." + name)
+                    if r.get("app_name") == app_name and r.get("test_scene_name") == test_scene_name
+                    and r.get("test_scene_trial_id") in trial_ids]
+            trace_ids = {r.get("trace_path_id") for r in selected["frames"]}
+            selected["trace_metadata"] = [r for r in _records(source.get("trace_metadata", []), "trace_metadata")
+                if r.get("trace_path_id") in trace_ids]
+            result[side] = selected
+        return result

@@ -38,6 +38,18 @@ PerfSage 与内部工程平级放置，模板和静态资源留在 PerfSage，�
 
 ## 其他任务边界
 
+将主动分析接入应用、用例、操作页，并前移报告生成时机，按
+[分阶段报告接入与验收](docs/internal-staged-active-report-adaptation.md) 的 S1 → S4 执行。
+沿用两个 Provider；首次 `generate([],... )` 先产生统计和取证报告，再用 `append_frames(...)`
+串行补交真实完成帧。不能仍等全部逐帧分析完成后才首次调用报告。
+
+报告校验失败导致重跑的问题，按 [报告恢复专项](docs/internal-report-recovery-adaptation.md) 单独处理。
+该专项沿用现有数据契约，只核对报告调用入口、失败帧补交和真实续跑验收；不重做 R1。
+
+单用例主动分析增量已提供 [主动分析接入与验收](docs/internal-active-diagnosis-adaptation.md)。
+继续沿用上述两个 Provider，不增加接口、不重做逐帧契约。O/P 的真实来源和门禁通过后，
+再执行该文档 A1 → A4；默认不替换既有生产分析引擎。
+
 R0、R1、R1-T、旧 I/D 任务及其他专项材料不是本轮执行指令。尤其不得打开
 `internal-r1-adaptation.md`重新逐字段核对`perfsage_context`。不得重跑既有阶段或
 自行进入跨层级适配。当前操作级阶段由用户确认通过后再切换唯一入口。

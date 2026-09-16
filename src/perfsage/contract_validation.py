@@ -445,7 +445,8 @@ def _schema_issues(error: Any, path: str) -> Sequence[Mapping[str, str]]:
         return [_issue(path, "DUPLICATE_ITEMS", "array items must be unique", expected="unique items", actual_type=actual_type)]
     if validator in {"oneOf", "anyOf"}:
         return [_issue(path, "SHAPE_MISMATCH", "value shape does not match the allowed forms", expected="one allowed contract shape", actual_type=actual_type)]
-    return [_issue(path, "CONTRACT_RULE_VIOLATION", "value violates the declared contract rule", actual_type=actual_type)]
+    return [_issue(path, "CONTRACT_RULE_VIOLATION", "contract validator '%s' failed" % validator,
+                   expected="%s=%s" % (validator, error.validator_value), actual_type=actual_type)]
 
 
 def _child_path(path: str, field: Any) -> str:

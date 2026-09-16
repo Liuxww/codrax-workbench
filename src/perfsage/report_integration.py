@@ -188,7 +188,7 @@ def attach_progressive_diagnosis(
     report_data: Mapping[str, Any], progressive_result: Mapping[str, Any]
 ) -> Dict[str, Any]:
     """Attach the optional cross-frame sidecar without altering legacy slots."""
-    if progressive_result.get("schema_version") != "progressive_cross_frame_result/0.1":
+    if progressive_result.get("schema_version") not in {"progressive_cross_frame_result/0.1", "active_diagnosis_batch/0.1"}:
         raise ValueError("unsupported progressive cross-frame result")
     result = deepcopy(dict(report_data))
     result["progressive_diagnosis"] = {
@@ -196,8 +196,13 @@ def attach_progressive_diagnosis(
         "summary": dict(progressive_result.get("summary", {})),
         "issue_cases": list(progressive_result.get("issue_cases", [])),
         "alignments": list(progressive_result.get("alignments", [])),
-        "diagnostics": dict(progressive_result.get("diagnostics", {})),
-    }
+          "diagnostics": dict(progressive_result.get("diagnostics", {})),
+          "analysis_trace": list(progressive_result.get("analysis_trace", [])),
+          "history_observations": list(progressive_result.get("history_observations", [])),
+      }
+    if progressive_result.get("schema_version") == "active_diagnosis_batch/0.1":
+        from .active_report_scopes import active_scope_views
+        result["progressive_diagnosis"]["scope_views"] = active_scope_views(progressive_result)
     return result
 
 

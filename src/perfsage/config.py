@@ -53,12 +53,18 @@ class Settings:
     trace_query_max_rows: int = 200
     enable_progressive_analysis: bool = False
     progressive_query_batch_size: int = 64
+    progressive_engine: str = "legacy"
+    progressive_analysis_mode: str = "difference"
+    progressive_max_trace_queries: int = 128
     history_enabled: bool = False
     history_database_path: str = ""
     history_selected_dataset_ids: tuple = ()
     history_minimum_comparable_datasets: int = 3
     report_output_path: str = str(PROJECT_ROOT / "outputs" / "perfsage_report.html")
     report_title: str = "丢帧分析报告"
+    report_context_validation_mode: str = "continue"
+    report_state_path: str = ""
+    report_recovery_batch_size: int = 32
     jank_threshold_ms: float = 16.6667
 
     @classmethod
@@ -99,6 +105,10 @@ class Settings:
         runtime = raw.get("runtime") or {}
         report = raw.get("report") or {}
         progressive = raw.get("progressive_analysis") or {}
+        if progressive.get("engine", "legacy") not in {"legacy", "active"}:
+            raise ValueError("progressive_analysis.engine must be legacy or active")
+        if progressive.get("analysis_mode", "difference") not in {"difference", "optimization"}:
+            raise ValueError("progressive_analysis.analysis_mode must be difference or optimization")
         history = progressive.get("history") or {}
         external_model = bool(model.get("external", False))
         raw_apis = model.get("apis") or []
@@ -150,6 +160,9 @@ class Settings:
             trace_query_timeout_seconds=float(workflow.get("trace_query_timeout_seconds", 30.0)),
             trace_query_max_rows=max(1, int(workflow.get("trace_query_max_rows", 200))),
             enable_progressive_analysis=bool(progressive.get("enabled", False)),
+            progressive_engine=str(progressive.get("engine", "legacy")),
+            progressive_analysis_mode=str(progressive.get("analysis_mode", "difference")),
+            progressive_max_trace_queries=max(0, int(progressive.get("max_trace_queries", 128))),
             progressive_query_batch_size=max(1, int(progressive.get("trace_query_batch_size", 64))),
             history_enabled=bool(history.get("enabled", False)),
             history_database_path=_project_path(
@@ -162,6 +175,9 @@ class Settings:
             ),
             report_output_path=_project_path(report.get("output_path") or "outputs/perfsage_report.html"),
             report_title=str(report.get("title") or "丢帧分析报告"),
+            report_context_validation_mode=str(report.get("context_validation_mode", "continue")),
+            report_state_path=_project_path(report["state_path"]) if report.get("state_path") else "",
+            report_recovery_batch_size=max(1, int(report.get("recovery_batch_size", 32))),
             jank_threshold_ms=float(report.get("jank_threshold_ms", 16.6667)),
         )
         validate_runtime_settings(settings)

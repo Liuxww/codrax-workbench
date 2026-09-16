@@ -45,6 +45,7 @@ class DemoProgressiveTraceProvider:
             output.append(TraceQueryResult(
                 query.query_id, "available", [payload],
                 source={"mode": "pre_extracted" if query.side == "target" else "on_demand_trace"},
+                coverage={"complete": True},
             ))
         return output
 

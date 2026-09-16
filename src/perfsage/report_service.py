@@ -23,7 +23,9 @@ class FrameReportService:
     """
     def __init__(self, output_path, *, workflow, report_context=None, code_roots=None,
                  default_jank_threshold_ms=16.6667, default_report_title="丢帧分析报告",
-                 configuration_locked=False, progressive_analyzer=None):
+                 configuration_locked=False, progressive_analyzer=None,
+                 context_validation_mode="continue", recovery_state_path=None, recovery_batch_size=32,
+                 on_checkpoint=None):
         self.output_path = Path(output_path)
         self.workflow = workflow
         self.report_context = dict(report_context or {})
@@ -33,6 +35,13 @@ class FrameReportService:
         self.configuration_locked = bool(configuration_locked)
         self.progressive_analyzer = progressive_analyzer
         self.last_portfolio = None
+        if context_validation_mode not in {"continue", "strict"}:
+            raise ValueError("context_validation_mode must be continue or strict")
+        self.context_validation_mode = context_validation_mode
+        self.recovery_state_path = Path(recovery_state_path) if recovery_state_path else self.output_path.with_suffix(".state.sqlite3")
+        self.recovery_batch_size = max(1, int(recovery_batch_size))
+        self.last_processing_status = None
+        self.on_checkpoint = on_checkpoint
 
     @classmethod
     def from_config(cls, config_path=None, *, trace_context_provider=None):
@@ -74,6 +83,12 @@ class FrameReportService:
                 query_batch_size=settings.progressive_query_batch_size,
                 history_analyzer=history_analyzer,
             )
+            if settings.progressive_engine == "active":
+                from .active_diagnosis import ActiveDiagnosisOrchestrator
+                progressive_analyzer = ActiveDiagnosisOrchestrator(
+                    trace_context_provider, analysis_mode=settings.progressive_analysis_mode,
+                    max_trace_queries=settings.progressive_max_trace_queries,
+                    history_analyzer=history_analyzer)
         report_context = (
             {"external_validation": True}
             if settings.runtime_mode == "external_validation" else {}
@@ -87,6 +102,9 @@ class FrameReportService:
             default_report_title=settings.report_title,
             configuration_locked=True,
             progressive_analyzer=progressive_analyzer,
+            context_validation_mode=settings.report_context_validation_mode,
+            recovery_state_path=settings.report_state_path or None,
+            recovery_batch_size=settings.report_recovery_batch_size,
         )
 
     def generate(self, frame_df, *, operation_context=None, operation_context_provider=None,
@@ -105,6 +123,51 @@ class FrameReportService:
         report_title = self.default_report_title if report_title is None else report_title
         if operation_context is not None and operation_context_provider is not None:
             raise ValueError("pass operation_context or operation_context_provider, not both")
+        recovery = None
+        if self.context_validation_mode == "continue":
+            from .report_recovery import ReportState
+            from .frame_data import _records
+            if not logging.getLogger(LOGGER_NAME).handlers:
+                configure_debug_logging()
+            recovery = ReportState(self.recovery_state_path)
+            frame_df = _records(frame_df)
+            recovery.replace_inputs(frame_df)
+            recovery.put("options", {"jank_threshold_ms": jank_threshold_ms, "report_title": report_title,
+                "report_stage": "base_frames",
+                "operation_stage": "pending" if operation_context is not None or operation_context_provider is not None else "not_requested"})
+            logging.getLogger(LOGGER_NAME).info(json.dumps({"stage": "report_intake", "status": "saved",
+                "frame_count": len(frame_df), "state_path": str(self.recovery_state_path)}, ensure_ascii=False))
+            from .report_recovery import process_saved
+            from .operation_batching import analyze_operation_batches, InMemoryOperationProvider
+            recovery.put("extras", {"trace_evidence": trace_evidence})
+            process_saved(self, recovery, recovery.get("options"), analyze_frames=False)
+            provider = operation_context_provider
+            if operation_context is not None:
+                provider = InMemoryOperationProvider(operation_context)
+            if provider is not None:
+                def publish_case(artifacts):
+                    recovery.put("extras", {"operation_mining_result": artifacts["operation_mining_result"],
+                        "cross_scope_results": artifacts, "progressive_result": artifacts.get("progressive_result"),
+                        "trace_evidence": trace_evidence})
+                    options = recovery.get("options")
+                    options["report_stage"] = artifacts["checkpoint"]["stage"]
+                    if options["report_stage"] == "operation_complete":
+                        options["operation_stage"] = "completed"
+                    recovery.put("options", options)
+                    process_saved(self, recovery, options, analyze_frames=False)
+                try:
+                    artifacts = analyze_operation_batches(provider, progressive_analyzer=self.progressive_analyzer,
+                                                         on_checkpoint=publish_case)
+                except Exception:
+                    logging.getLogger(LOGGER_NAME).exception(json.dumps({"stage": "report_operation_analysis",
+                        "status": "failed", "report_preserved": str(self.output_path),
+                        "last_report_stage": recovery.get("options").get("report_stage")}, ensure_ascii=False))
+                    raise
+                publish_case(artifacts)
+            options = recovery.get("options")
+            options["report_stage"] = "frame_advice"
+            recovery.put("options", options)
+            return process_saved(self, recovery, options)
         # Fail fast on the independent operation contract before code retrieval
         # or model refinement, then reuse the deterministic mining result.
         if (operation_context is not None or operation_context_provider is not None) and not logging.getLogger(LOGGER_NAME).handlers:
@@ -124,11 +187,60 @@ class FrameReportService:
             operation_context=operation_context,
             operation_mining_result=operation_mining_result,
             cross_scope_results=batch_artifacts,
-            progressive_result=(batch_artifacts or {}).get("progressive_result"),
+            progressive_result=(batch_artifacts or {}).get("progressive_result") or (
+                self.progressive_analyzer.analyze(operation_context)
+                if self.progressive_analyzer is not None and operation_context is not None else None),
             trace_evidence=trace_evidence, jank_threshold_ms=jank_threshold_ms)
         html = ReportRenderer().render(report, report_title=report_title)
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
         self.output_path.write_text(html, encoding="utf-8")
+        return self.output_path
+
+    def resume(self):
+        """Resume received frames without reading upstream providers or caches."""
+        from .report_recovery import ReportState, process_saved
+        if not self.recovery_state_path.is_file():
+            raise ValueError("no saved report intake exists")
+        state = ReportState(self.recovery_state_path)
+        options = state.get("options")
+        if not options:
+            raise ValueError("saved intake has no report options; call generate first")
+        return process_saved(self, state, options)
+
+    def append_frames(self, frame_df):
+        """Receive newly finished frame analyses while preserving earlier report stages."""
+        from .report_recovery import ReportState
+        from .frame_data import _records
+        if not self.recovery_state_path.is_file():
+            raise ValueError("call generate first, with [] if frame analyses are not ready")
+        state = ReportState(self.recovery_state_path)
+        state.append(_records(frame_df))
+        options = state.get("options")
+        options["report_stage"] = "frame_advice"
+        state.put("options", options)
+        return self.resume()
+
+    def repair_frames(self, frame_df=(), *, replacements=None):
+        """Replace only incomplete rows, then reuse successful batches."""
+        from .report_recovery import ReportState
+        from .frame_data import _records
+        if not self.recovery_state_path.is_file():
+            raise ValueError("no saved report intake exists")
+        ReportState(self.recovery_state_path).repair(_records(frame_df), replacements)
+        return self.resume()
+
+    def render_saved_report(self):
+        """Refresh templates only; performs no validation, provider or model calls."""
+        from .report_recovery import ReportState, atomic_text
+        from .reporting import ReportRenderer
+        if not self.recovery_state_path.is_file():
+            raise ValueError("no saved report intake exists")
+        state = ReportState(self.recovery_state_path)
+        report = state.get("report")
+        if report is None:
+            raise ValueError("no report checkpoint exists; use resume first")
+        title = (state.get("options") or {}).get("report_title", self.default_report_title)
+        atomic_text(self.output_path, ReportRenderer().render(report, report_title=title))
         return self.output_path
 
 def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=None) -> Dict[str, Any]:

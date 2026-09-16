@@ -92,7 +92,8 @@ def test_generate_rejects_operation_contract_before_workflow(tmp_path):
     inputs = build_service_generate_inputs()
     inputs['operation_context']['target']['frames'][0]['thread_id'] = 999999
     workflow = Workflow()
-    service = FrameReportService(tmp_path / 'must-not-exist.html', workflow=workflow)
+    service = FrameReportService(tmp_path / 'must-not-exist.html', workflow=workflow,
+                                 context_validation_mode='strict')
 
     try:
         service.generate(inputs['frame_df'], operation_context=inputs['operation_context'])

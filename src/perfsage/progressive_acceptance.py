@@ -101,7 +101,7 @@ def run_progressive_live_acceptance(*, module_name: str, engineering_root: Path)
                 source = raw.get(side) or {}
                 chosen[side] = {"operations": operations}
                 for table in ("frames", "jank_frames", "events", "trace_metadata"):
-                    chosen[side][table] = source.get(table, [])
+                    chosen[side][table] = _records(source.get(table, []), "%s.%s" % (side, table))
             break
     if chosen is None:
         _fail("REAL_JANK_BATCH_NOT_FOUND", "选择至少包含一个真实目标丢帧的用例数据运行门禁",

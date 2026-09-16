@@ -413,7 +413,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
           ? analysisResultList(i.difference_results||[],"差异分析",i.key_evidence||[],true)
           : analysisResultList(i.target?.analysis_results||[],"单帧分析",i.key_evidence||[],false)}
           ${globalThis.PerfSageFrameTraceEvidence?.render(i)||""}
-          ${frameSolutionList(i)}
+          ${i.processing_status?'':frameSolutionList(i)}
         ${crossFrameInsightList(i)}
       </div>
     </article>`;
@@ -1296,11 +1296,12 @@ function versionPanel(kind,data,title,showAnalysisFields){
     const impact=item.impact||{},reproduction=item.reproduction||{},scope=item.scope||{};
     const location=[scope.app_name,scope.test_scene_name,scope.atom_scene_operation].filter(Boolean).join(" / ");
     const count=Number(impact.affected_jank_frames||0),unknown=Number(impact.unknown_jank_frames||0);
-    const impactText=impact.exact?`准确命中 ${count} 个丢帧`:`当前命中 ${count} 个丢帧，${unknown} 个无法判断`;
+    const active=Object.prototype.hasOwnProperty.call(impact,'verified_frame_count');
+    const impactText=active?`特征命中 ${impact.verified_frame_count} 帧（丢帧 ${count}）；未命中 ${impact.negative_frame_count}，未检查/无法判断 ${impact.unknown_frame_count}`:(impact.exact?`准确命中 ${count} 个丢帧`:`当前命中 ${count} 个丢帧，${unknown} 个无法判断`);
     return `<article class="progressive-case">
-      <header><div><span class="progressive-status ${esc(item.status||'observation')}">${esc(progressiveStatus(item.status))}</span><h3>${esc(item.title||'跨帧异常')}</h3></div><strong>${esc(impactText)}</strong></header>
+      <header><div><span class="progressive-status ${esc(item.status||'observation')}">${esc(active&&item.status==='confirmed'?'特征差异已验证':progressiveStatus(item.status))}</span><h3>${esc(item.title||'跨帧异常')}</h3></div><strong>${esc(impactText)}</strong></header>
       ${location?`<div class="progressive-scope">${esc(location)} · ${esc(reproduction.label||'')}</div>`:''}
-      <div class="progressive-loop"><section><span>有什么问题</span><p>${esc(item.what||'')}</p></section><section><span>为什么这样判断</span><p>${esc(item.why||'')}</p></section><section><span>怎么处理</span><p>${esc(item.action||'')}</p></section></div>
+      <div class="progressive-loop"><section><span>问题现象</span><p>${esc(item.what||'')}</p></section><section><span>判断依据</span><p>${esc(item.why||'')}</p></section><section><span>处理方向</span><p>${esc(item.action||'')}</p></section></div>
     </article>`;
   }
   function progressiveList(rows,title,description){
@@ -1321,7 +1322,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
     const data=progressiveData(),rows=data.issue_cases||[];
     if(!rows.length)return;
     const summary=data.summary||{};
-    const overviewDescription=(summary.target_jank_count!==undefined)
+    const overviewDescription=data.mode==='active'?'由代表帧取证后核查相同特征；未验证范围单独计数，特征差异不等同于已证明的根因。':(summary.target_jank_count!==undefined)
       ? `全量检查 ${Number(summary.target_jank_count||0)} 个目标丢帧，当前规律覆盖 ${Number(summary.explained_jank_count||0)} 个，仍有 ${Number(summary.unresolved_jank_count||0)} 个未被这些规律解释。`
       : '按当前数据确认度、影响丢帧数和复现范围排序。';
     const show=(panelId,rootId,selected,title,description,level)=>{
@@ -1330,9 +1331,10 @@ function versionPanel(kind,data,title,showAnalysisFields){
       panel.hidden=false;root.innerHTML=level?progressiveGrouped(selected,level,title,description):progressiveList(selected,title,description);
     };
     show('progressiveOverviewPanel','progressiveOverview',rows.slice(0,6),'跨帧与历史问题',overviewDescription);
-    show('progressiveApplicationPanel','progressiveApplication',rows.filter(row=>row.scope?.app_name),'应用级跨帧问题','按应用定位反复出现的异常规律及处理入口。','application');
-    show('progressiveTestCasePanel','progressiveTestCase',rows.filter(row=>row.scope?.test_scene_name),'用例级跨帧问题','展示用例范围内跨操作、跨执行和历史版本的稳定变化。','test_case');
-    show('progressiveOperationPanel','progressiveOperation',rows.filter(row=>row.scope?.operation_ordinal!==undefined&&row.scope?.operation_ordinal!==null),'操作级跨帧问题','展示该步骤中重复出现的序列、调用路径和线程依赖变化。','operation');
+    const views=data.scope_views||{};
+    show('progressiveApplicationPanel','progressiveApplication',views.application||rows.filter(row=>row.scope?.app_name),'应用级跨帧问题','汇总同一应用内共同出现的特征，并列出涉及用例。','application');
+    show('progressiveTestCasePanel','progressiveTestCase',views.test_case||rows.filter(row=>row.scope?.test_scene_name),'用例级跨帧问题','展示该用例内已取证的特征和逐帧验证范围。','test_case');
+    show('progressiveOperationPanel','progressiveOperation',views.operation||rows.filter(row=>row.scope?.operation_ordinal!==undefined&&row.scope?.operation_ordinal!==null),'操作级跨帧问题','仅展示属于该操作的特征命中、证据和处理方向。','operation');
   }
   if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",renderProgressiveDiagnosis);else renderProgressiveDiagnosis();
 

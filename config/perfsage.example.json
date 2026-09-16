@@ -39,7 +39,10 @@
     "max_source_lines": 200
   },
   "progressive_analysis": {
-    "enabled": false,
+    "enabled": true,
+    "engine": "active",
+    "analysis_mode": "difference",
+    "max_trace_queries": 128,
     "trace_query_batch_size": 64,
     "history": {
       "enabled": false,
@@ -51,6 +54,9 @@
   "report": {
     "output_path": "outputs/perfsage_report.html",
     "title": "丢帧分析报告",
+    "context_validation_mode": "continue",
+    "recovery_batch_size": 32,
+    "state_path": "",
     "jank_threshold_ms": 16.6667
   },
   "external_validation": {
