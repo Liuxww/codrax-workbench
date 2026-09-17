@@ -12,9 +12,27 @@ def _records(value,label):
     return [dict(r) for r in value]
 
 
-def load_live_case(provider,app_name,test_scene_name,mode='difference'):
-    if mode not in ('difference','optimization'): raise ValueError('invalid mode')
+def discover_live_cases(provider, *, app_name=None, test_scene_name=None):
+    """Read only the lightweight catalog once, never the full frame tables."""
     catalog=provider.load_operation_catalog()
+    grouped={}
+    for side in ('target','baseline'):
+        for row in _records(catalog.get(side,[]),side+'.operations'):
+            app,case=row.get('app_name'),row.get('test_scene_name')
+            if not isinstance(app,str) or not app or not isinstance(case,str) or not case:
+                raise ValueError(side+'.operations requires app_name and test_scene_name')
+            if app_name is not None and app!=app_name: continue
+            if test_scene_name is not None and case!=test_scene_name: continue
+            grouped.setdefault((app,case),{'target':[],'baseline':[]})[side].append(row)
+    selected=[(app,case,rows) for (app,case),rows in sorted(grouped.items()) if rows['target']]
+    if not selected: raise ValueError('no target cases in selected catalog scope')
+    LOGGER.info('stage=live_case_input discovered_cases=%d',len(selected))
+    return selected
+
+
+def load_live_case(provider,app_name,test_scene_name,mode='difference',*,catalog=None):
+    if mode not in ('difference','optimization'): raise ValueError('invalid mode')
+    if catalog is None: catalog=provider.load_operation_catalog()
     selected={}
     sides=('target','baseline') if mode=='difference' else ('target',)
     for side in sides:

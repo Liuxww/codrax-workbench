@@ -1,5 +1,14 @@
 import json
 from perfsage.live_case_audit import source_inventory,audit_live_result
+from perfsage.live_case_audit import audit_live_batch
+
+
+def test_batch_audit_rejects_missing_catalog_case(tmp_path):
+    inventory,result=fixture(tmp_path)
+    result['cases'][0]['case_id']='one'
+    assert audit_live_batch(result,{'one':inventory},['one'])['status']=='PASS'
+    audit=audit_live_batch(result,{'one':inventory},['one','two'])
+    assert audit['status']=='FAIL' and audit['issues'][0]['missing']==['two']
 
 
 def fixture(tmp_path,states=('phenomenon','explained')):

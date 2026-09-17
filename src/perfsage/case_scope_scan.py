@@ -9,6 +9,7 @@ from .diagnosis_orchestrator import _frame_key
 from .analysis_intervals import locate_frames
 from .analysis_directions import scan_directions, evidence_routes
 from .dependency_scheduler import DependencyTask, run_dependencies
+from .interval_findings import interval_findings
 
 LOGGER = logging.getLogger('perfsage.pipeline')
 
@@ -31,7 +32,7 @@ def scoped_scan(reader, data, direction_policy=None, *, executor=None):
         def scan_one(selected, key):
             state=getattr(reader,'state',None)
             target_keys={_frame_key(r) for r in selected['target_frames']}
-            cache_key=fingerprint(['independent_scope_scan_v1',key,reader.analysis_mode,
+            cache_key=fingerprint(['independent_scope_scan_v2',key,reader.analysis_mode,
                 asdict(direction_policy) if direction_policy is not None else None,
                 {name:selected[name] for name in indexes},
                 {k:m for k,m in selected['matches'].items() if k in target_keys}])
@@ -89,6 +90,7 @@ def scoped_scan(reader, data, direction_policy=None, *, executor=None):
             summary[side]['interval_diagnostics'] = diagnostics
             summary[side]['frame_locations'] = locations
         directions = scan_directions(local, reader.analysis_mode, direction_policy)
+        summary['interval_findings']=interval_findings(local,scope,reader.analysis_mode)
         summary['directions'] = directions
         observations = reader._observe(local)
         seeds = reader._build_hypotheses(observations, local)

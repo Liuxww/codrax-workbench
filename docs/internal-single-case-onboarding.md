@@ -1,4 +1,6 @@
-# 内部适配执行说明：新引擎单个真实用例
+# 内部适配执行说明：新引擎按用例分批接入
+
+入口默认处理内部配置范围内全部目标应用和用例，不要求指定应用或用例。先读取轻量操作目录，再逐用例加载帧数据；基线独有的用例不作为目标分析任务。应用/用例参数仅用于调试过滤，不能在适配代码中写死。某用例缺少基线时，对比模式明确记录该用例失败，不静默删除或把基线当零；其他用例继续。
 
 本文件是本轮唯一任务入口。每次只完成一个阶段，提交验收结果，经用户确认后继续。旧生产工程继续运行，不替换现有报告入口，不执行其他文档的全量升级任务。
 
@@ -75,7 +77,7 @@ python -m pytest tests/test_live_case_input.py tests/test_unified_case_analysis.
 然后使用内部真实模块运行，替换尖括号占位符：
 
 ```text
-python scripts/run_live_case_analysis.py --engineering-root "<内部工程目录>" --module "<实际适配模块>" --app-name "<真实应用>" --test-scene-name "<真实用例>" --dataset-id "<本次目标与基线数据的稳定唯一标识>"
+python scripts/run_live_case_analysis.py --engineering-root "<内部工程目录>" --module "<实际适配模块>" --dataset-id "<本次目标与基线数据的稳定唯一标识>"
 ```
 
 Linux和Windows使用同一命令，路径按实际环境填写。输出默认在PerfSage的`outputs/live_case_analysis/<指纹>/report.html`，缓存默认`data/live_case_analysis.sqlite3`；完整路径以控制台输出为准，可用脚本的`--output`、`--state`指定。单组模式增加`--mode optimization`，不会要求基线。
@@ -84,8 +86,8 @@ Linux和Windows使用同一命令，路径按实际环境填写。输出默认�
 
 成功条件全部满足：
 
-1. 退出码0，completed_cases=1且failed_cases=0。
-   同目录`acceptance.json`必须为PASS：脚本会逐个核对输入丢帧身份、frames/feedback结果、台账身份与状态、阶段文件及报告是否存在。帧failed或pending即验收失败，已有报告仍保留。phenomenon是已完成观察但尚未确认根因，不算执行失败。该检查不证明数据来源真实，也不证明根因准确。
+1. 退出码0，completed_cases等于目录中选定的目标应用/用例组合数量且failed_cases=0。调试单用例时可加可选参数`--app-name`和`--test-scene-name`，这不是正式入口限制。
+   同目录`acceptance.json`必须为PASS：脚本先核对目录任务是否全部出现，再逐用例核对输入丢帧身份、frames/feedback结果、台账身份与状态、阶段文件及报告是否存在。帧failed或pending即验收失败，已有报告仍保留。phenomenon是已完成观察但尚未确认根因，不算执行失败。该检查不证明数据来源真实，也不证明根因准确。
 2. `index.json`列出scan、analysis、frames、feedback阶段；报告可本地打开。
 3. 丢帧总数与数据库对账一致，所有目标丢帧都有台账；无遗漏、无跨trial混算。
 4. 用户抽查匹配和至少一组取证数据与实际Trace一致；无法取得时明确说明，不补假数据。

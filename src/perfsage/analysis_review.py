@@ -9,7 +9,7 @@ def build_review(problems, target_jank_keys):
     for problem in ranked:
         impact=problem['impact']
         members=set(impact['affected_frame_keys']) & catalog
-        if problem.get('evidence') or problem.get('direction_evidence') or problem.get('history_evidence'):
+        if problem.get('evidence') or problem.get('direction_evidence') or problem.get('history_evidence') or problem.get('interval_evidence'):
             accounted.update(members)
         if problem.get('result_type')=='root_cause': explained.update(members)
         if problem.get('action'): actionable.update(members)

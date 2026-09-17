@@ -194,6 +194,8 @@ class UnifiedCaseAnalyzer:
         history = self.history_reference.analyze(context) if self.history_reference is not None else None
         if history is not None:
             problems.extend(history['problems'])
+        for scope_result in scan['scopes']:
+            problems.extend(scope_result.get('interval_findings',[]))
         review=build_review(problems,jank_keys)
         rank={key:i for i,key in enumerate(review['ranked_problem_ids'])}
         problems=sorted(problems,key=lambda p:rank[p['problem_id']])

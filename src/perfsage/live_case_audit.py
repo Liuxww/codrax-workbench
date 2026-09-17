@@ -7,6 +7,26 @@ from .analysis_state import fingerprint
 LOGGER=logging.getLogger('perfsage.pipeline')
 
 
+def audit_live_batch(result,inventories,expected_case_ids):
+    expected=set(expected_case_ids)
+    cases=result.get('cases',[])
+    actual=[case.get('case_id') for case in cases]
+    audits=[]
+    for case in cases:
+        key=case.get('case_id')
+        if key not in inventories:
+            audit={'status':'FAIL','issues':[{'code':'INPUT_LOAD_FAILED'}]}
+        else:
+            audit=audit_live_result(dict(result,cases=[case]),inventories[key])
+        audits.append(dict(audit,case_id=key))
+    issues=[]
+    if set(actual)!=expected or len(actual)!=len(expected):
+        issues.append({'code':'CASE_COVERAGE_MISMATCH','missing':sorted(expected-set(actual)),
+                       'extra':sorted(set(actual)-expected,key=str)})
+    return dict(status='FAIL' if issues or any(a['status']!='PASS' for a in audits) else 'PASS',
+                expected_cases=len(expected),cases=audits,issues=issues)
+
+
 def source_inventory(context):
     rows=context['target']['jank_frames']
     keys=[str(row['trace_path_id'])+'::'+str(row['function_name']) for row in rows]

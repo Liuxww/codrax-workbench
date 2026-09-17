@@ -118,6 +118,10 @@ def advice_html(problem):
 
 
 def evidence_text(problem, mode='difference'):
+    interval=problem.get('interval_evidence')
+    if interval:
+        return '基线 %d/%d 帧丢帧，目标 %d/%d 帧丢帧；两侧事件顺序一致，但业务量与区间长度可能不同，不能仅据此判断根因。' % (
+            interval['baseline_janks'],interval['baseline_frames'],interval['target_janks'],interval['target_frames'])
     if problem.get('origin')=='frame_feedback':
         entries=problem.get('evidence',[])
         lines=[]

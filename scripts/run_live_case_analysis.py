@@ -1,4 +1,4 @@
-"""Run the new engine for one real case; no demo fallback, no model calls."""
+"""Discover configured cases and analyze lazily; optional debug filters only."""
 import argparse
 import importlib
 import json
@@ -9,9 +9,10 @@ import sys
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'src'))
 from perfsage.case_analysis_batch import CaseAnalysisBatch,CaseJob
-from perfsage.live_case_input import load_live_case
+from perfsage.live_case_input import load_live_case,discover_live_cases
 from perfsage.diagnostics import configure_debug_logging
-from perfsage.live_case_audit import source_inventory,audit_live_result
+from perfsage.live_case_audit import source_inventory,audit_live_batch
+from perfsage.analysis_state import fingerprint
 from perfsage.report_recovery import atomic_text
 
 
@@ -19,8 +20,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--module',required=True)
     parser.add_argument('--engineering-root',required=True,type=Path)
-    parser.add_argument('--app-name',required=True)
-    parser.add_argument('--test-scene-name',required=True)
+    parser.add_argument('--app-name',help='Optional debugging filter; default all target applications')
+    parser.add_argument('--test-scene-name',help='Optional debugging filter; default all target cases')
     parser.add_argument('--dataset-id',required=True,help='Stable ID for exactly this version comparison')
     parser.add_argument('--mode',choices=['difference','optimization'],default='difference')
     parser.add_argument('--output',type=Path,default=ROOT/'outputs/live_case_analysis')
@@ -38,14 +39,17 @@ def main():
                 if not callable(getattr(obj,method,None)): raise ValueError('provider missing callable '+method)
         runner=CaseAnalysisBatch(args.state,args.output,args.dataset_id,trace,workers=1,
             trace_workers=1,scan_workers=1,review_frames=True,analyzer_options={'mode':args.mode})
-        inventory={}
-        def load():
-            context=load_live_case(operation,args.app_name,args.test_scene_name,args.mode)
-            inventory.update(source_inventory(context))
-            return context
-        result=runner.run([CaseJob(args.app_name+'::'+args.test_scene_name,load)])
-        audit=audit_live_result(result,inventory) if inventory else {
-            'status':'FAIL','issues':[{'code':'INPUT_LOAD_FAILED','message':'Inspect live_case_input/case_batch traceback'}]}
+        inventories={}
+        jobs=[]
+        for app,case,catalog in discover_live_cases(operation,app_name=args.app_name,test_scene_name=args.test_scene_name):
+            key=fingerprint(['live_case',app,case])
+            def load(app=app,case=case,catalog=catalog,key=key):
+                context=load_live_case(operation,app,case,args.mode,catalog=catalog)
+                inventories[key]=source_inventory(context)
+                return context
+            jobs.append(CaseJob(key,load))
+        result=runner.run(jobs)
+        audit=audit_live_batch(result,inventories,[job.case_id for job in jobs])
         audit_path=Path(result['index_path']).parent/'acceptance.json'
         atomic_text(audit_path,json.dumps(audit,ensure_ascii=False,indent=2))
         print(json.dumps({k:result[k] for k in ('completed_cases','failed_cases','report_path','index_path')},ensure_ascii=False),flush=True)
