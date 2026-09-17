@@ -1,0 +1,107 @@
+"""Durable task records for the opt-in analysis engine, isolated from production."""
+from contextlib import contextmanager
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
+
+
+def fingerprint(value):
+    return hashlib.sha256(encode(value).encode('utf-8')).hexdigest()
+
+
+class AnalysisState:
+    def __init__(self, path, dataset):
+        if not str(dataset).strip():
+            raise ValueError('dataset identity is required')
+        self.path, self.dataset = Path(path), str(dataset)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.db() as db:
+            db.executescript('''
+                CREATE TABLE IF NOT EXISTS graph_cache(dataset TEXT, cache_key TEXT, payload TEXT,
+                    PRIMARY KEY(dataset,cache_key));
+                CREATE TABLE IF NOT EXISTS frame_ledger(dataset TEXT, frame_key TEXT, scope TEXT,
+                    status TEXT, route TEXT, detail TEXT, PRIMARY KEY(dataset,frame_key));
+                CREATE TABLE IF NOT EXISTS graph_decisions(dataset TEXT, problem TEXT, evidence TEXT,
+                    selection TEXT, PRIMARY KEY(dataset,problem,evidence));
+            ''')
+
+    @contextmanager
+    def db(self):
+        db = sqlite3.connect(str(self.path), timeout=30)
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def get(self, key):
+        with self.db() as db:
+            row = db.execute('SELECT payload FROM graph_cache WHERE dataset=? AND cache_key=?',
+                             (self.dataset, key)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def put(self, key, value):
+        payload = encode(value)
+        with self.db() as db:
+            db.execute('INSERT OR REPLACE INTO graph_cache VALUES(?,?,?)', (self.dataset, key, payload))
+
+    def register_frames(self, entries):
+        """Exact catalog only: no implicit additions/removals within a dataset run."""
+        keys = [r['frame_key'] for r in entries]
+        if any(not isinstance(k, str) or not k.strip() for k in keys) or len(keys) != len(set(keys)):
+            raise ValueError('catalog frame identities must be nonempty and unique')
+        with self.db() as db:
+            old = dict(db.execute('SELECT frame_key,scope FROM frame_ledger WHERE dataset=?', (self.dataset,)))
+            if old and set(old) != set(keys):
+                raise ValueError('catalog changed: use a new dataset identity; do not silently drop frames')
+            for row in entries:
+                scope = encode(row['scope'])
+                if row['frame_key'] in old and old[row['frame_key']] != scope:
+                    raise ValueError('catalog scope changed: use a new dataset identity')
+                db.execute('INSERT OR IGNORE INTO frame_ledger VALUES(?,?,?,?,?,?)',
+                    (self.dataset, row['frame_key'], scope, 'pending', 'deterministic_check', '{}'))
+
+    def mark_frame(self, key, status, route, detail=None):
+        if status not in {'pending', 'explained', 'phenomenon', 'failed'}:
+            raise ValueError('invalid frame processing status')
+        if route not in {'deterministic_check', 'trace_facts', 'codrax'}:
+            raise ValueError('invalid frame route')
+        with self.db() as db:
+            result = db.execute('UPDATE frame_ledger SET status=?,route=?,detail=? WHERE dataset=? AND frame_key=?',
+                (status, route, encode(detail or {}), self.dataset, key))
+            if result.rowcount != 1:
+                raise ValueError('frame is not registered in the target catalog')
+
+    def coverage(self):
+        with self.db() as db:
+            rows = db.execute('SELECT frame_key,status,route,detail FROM frame_ledger WHERE dataset=? ORDER BY frame_key',
+                              (self.dataset,)).fetchall()
+        counts = {s: sum(r[1] == s for r in rows) for s in ('pending', 'explained', 'phenomenon', 'failed')}
+        return dict(total=len(rows), planned=len(rows), counts=counts,
+            frames=[dict(frame_key=r[0], status=r[1], route=r[2], detail=json.loads(r[3])) for r in rows])
+
+    def decisions(self, problem):
+        with self.db() as db:
+            return dict(db.execute('SELECT evidence,selection FROM graph_decisions WHERE dataset=? AND problem=?',
+                                   (self.dataset, problem)))
+
+    def reserve_decision(self, problem, evidence, limit=2):
+        # Reserve before network I/O. An interrupted call must not be repeated forever.
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            rows = list(db.execute('SELECT evidence FROM graph_decisions WHERE dataset=? AND problem=?',
+                                   (self.dataset, problem)))
+            if len(rows) >= limit or evidence in {r[0] for r in rows}:
+                return False
+            db.execute('INSERT INTO graph_decisions VALUES(?,?,?,?)', (self.dataset, problem, evidence, ''))
+        return True
+
+    def save_decision(self, problem, evidence, selection):
+        with self.db() as db:
+            db.execute('UPDATE graph_decisions SET selection=? WHERE dataset=? AND problem=? AND evidence=?',
+                       (selection, self.dataset, problem, evidence))

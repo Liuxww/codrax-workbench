@@ -1,5 +1,20 @@
 # 内部 Agent 当前适配入口
 
+> **本轮新引擎单用例接入：只执行[单个真实用例适配说明](docs/internal-single-case-onboarding.md)的N0→N3。**
+> 已完成的Provider复用，不重做逐帧契约；每阶段验收后等待用户确认。
+> 下文O/P/S为旧链路接入任务，本轮不得自动执行其生产切换步骤。
+
+新版已完成的独立底座与尚未接线的边界见
+[统一分析底座说明](docs/internal-unified-analysis-core-v1.md)。可外部运行模拟验证，
+但不要将其当作整套新工程已经上线，更不要替换现有生产调用。
+
+> **统一分析升级已部分实现，尚未完整替代生产。** 已确认的目标和验收清单见
+> [统一任务图设计](docs/unified-analysis-task-graph-design-v0.1.md) 与
+> [验收清单](docs/unified-analysis-task-graph-acceptance-v0.1.md)。
+> 不将设计当作已实现接口，不据此改造内部调度或新增数据字段。
+> 内部继续只负责真实数据与既有两个 Provider；确定性分析、候选决策、范围收益和报告由 PerfSage 实现。
+> 若发现接口无法提供必要事实，先向用户确认具体用途与最小增量，不用空数据代替。
+
 > **本轮禁止重新适配 `perfsage_context`。** 现有逐帧契约已经进入生产，保持原样。
 > 新增代码只实现 `create_operation_context_provider()` 和
 > `create_trace_context_provider()`。操作批次中的 `jank_frames.perfsage_context`
@@ -13,7 +28,7 @@
 
 当前任务分为两个串行阶段：先接入分批操作级真实数据 O0 → O5；由用户确认 O5 通过后，再接入跨帧诊断旁路 P0 → P5。不得并行实施两个阶段。当前五份机器契约固定为`operation-context.schema.json`、`progressive-trace-query.schema.json`、`progressive-trace-result.schema.json`、`frame-call-tree.schema.json`和`frame-wakeup-tree.schema.json`，不得由适配Agent自行增删或改名。
 
-## 本轮只执行
+## 旧生产链路 O 阶段（本轮不自动执行）
 
 1. 完整阅读 [operation_context 内部适配提示词与验收](docs/internal-operation-pattern-mining-adaptation.md)。
 2. O0只定位五类真实查询来源，不写生产代码；任一字段来源不确定时停止并询问用户。
@@ -22,7 +37,7 @@
 5. O5只在正式入口传入 `operation_context_provider=provider`，由 `FrameReportService.from_config()` 管理其余配置；生成真实六页报告并完成数量对账。
 6. 每阶段提交脱敏结果、真实函数位置、字段来源、测试退出码、数量对账、未覆盖项和待确认问题，等待用户确认后再进入下一阶段。
 
-## O5通过后执行
+## 旧生产链路 P 阶段（本轮不自动执行）
 
 1. 完整阅读 [跨帧诊断旁路内部适配与真实数据验收](docs/internal-progressive-cross-frame-adaptation.md)。
 2. 严格按 P0 → P1 → P2 → P3 → P4 → P5 单步执行；P0 仍然只读定位，不写代码。

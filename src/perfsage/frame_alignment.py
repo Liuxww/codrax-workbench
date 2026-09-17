@@ -131,10 +131,11 @@ class MonotoneFrameAligner:
     """Needleman-Wunsch style alignment with a deterministic, explainable score."""
 
     def __init__(self, gap_penalty: float = -1.25, minimum_match_score: float = 0.25,
-                 band_width: int = 64) -> None:
+                 band_width: int = 64, pair_scorer=None) -> None:
         self.gap_penalty = float(gap_penalty)
         self.minimum_match_score = float(minimum_match_score)
         self.band_width = max(8, int(band_width))
+        self.pair_scorer = pair_scorer or _similarity
 
     def align(self, target_frames: Sequence[Mapping[str, Any]],
               baseline_frames: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -159,7 +160,7 @@ class MonotoneFrameAligner:
                     continue
                 candidates = []
                 if i and j and (i - 1, j - 1) in scores:
-                    pair_scores[(i - 1, j - 1)] = _similarity(
+                    pair_scores[(i - 1, j - 1)] = self.pair_scorer(
                         target[i - 1], baseline[j - 1], duration_scale, state_scales
                     )
                     candidates.append((scores[(i - 1, j - 1)] + pair_scores[(i - 1, j - 1)][0], "diag"))

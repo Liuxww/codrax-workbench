@@ -214,16 +214,28 @@ class HistoryStore:
                 "SELECT dataset_id FROM history_selection ORDER BY position"
             )]
 
-    def load_snapshot(self, dataset_id: str) -> Dict[str, List[Dict[str, Any]]]:
+    def load_snapshot(self, dataset_id: str, *, app_name=None, test_scene_name=None) -> Dict[str, List[Dict[str, Any]]]:
         info = self.inspect_dataset(dataset_id)
         if info["status"] != "ready":
             raise HistoryStoreError("history dataset is not ready: %s" % dataset_id)
         result = {table: [] for table in HISTORY_TABLES}
+        if (app_name is None) != (test_scene_name is None):
+            raise HistoryStoreError('history scope requires both app_name and test_scene_name')
         with self._connect() as connection:
-            rows = connection.execute("""
-                SELECT table_name,row_json FROM history_row WHERE dataset_id=?
-                ORDER BY table_name,row_ordinal
-            """, (dataset_id,)).fetchall()
+            if app_name is None:
+                rows = connection.execute("""
+                    SELECT table_name,row_json FROM history_row WHERE dataset_id=?
+                    ORDER BY table_name,row_ordinal
+                """, (dataset_id,)).fetchall()
+            else:
+                rows = connection.execute("""
+                    SELECT table_name,row_json FROM history_row WHERE dataset_id=? AND (
+                        (app_name=? AND test_scene_name=?) OR
+                        (table_name='trace_metadata' AND trace_path_id IN (
+                            SELECT trace_path_id FROM history_row WHERE dataset_id=?
+                            AND table_name='frames' AND app_name=? AND test_scene_name=?)))
+                    ORDER BY table_name,row_ordinal
+                """, (dataset_id,app_name,test_scene_name,dataset_id,app_name,test_scene_name)).fetchall()
         for row in rows:
             result[row["table_name"]].append(json.loads(row["row_json"]))
         return result

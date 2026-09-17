@@ -12,12 +12,15 @@ from .trace_context import TraceQuery, TraceQueryResult, execute_deduplicated_ba
 
 class ActiveDiagnosisOrchestrator(DiagnosisOrchestrator):
     def __init__(self, trace_provider=None, *, analysis_mode="difference",
-                 max_trace_queries=128, **kwargs):
+                 max_trace_queries=128, interaction_matching=False, **kwargs):
         super().__init__(trace_provider, **kwargs)
         if analysis_mode not in {"difference", "optimization"}:
             raise ValueError("analysis_mode must be difference or optimization")
         self.analysis_mode = analysis_mode
         self.max_trace_queries = max(0, int(max_trace_queries))
+        if interaction_matching:
+            from .interaction_alignment import InteractionFrameMatcher
+            self._alignment = InteractionFrameMatcher().align_operations
 
     def analyze_test_case(self, context):
         self._cache = {}

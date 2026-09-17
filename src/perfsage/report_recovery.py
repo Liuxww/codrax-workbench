@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 import tempfile
+import time
 import traceback
 
 from .frame_data import FrameDataAdapter, FrameDataError, _records
@@ -63,7 +64,19 @@ def atomic_text(path, text):
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        # Windows readers/virus scanners can briefly hold the destination
+        # without delete sharing. Retry the atomic replacement, never truncate
+        # the previous checkpoint or treat a persistent denial as success.
+        for attempt in range(6):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError as exc:
+                if getattr(exc, 'winerror', None) not in (5, 32, 33) or attempt == 5:
+                    raise
+                LOGGER.warning('stage=checkpoint_write event=replace_retry path=%s attempt=%d winerror=%s',
+                               path, attempt + 1, exc.winerror)
+                time.sleep(0.05 * (2 ** attempt))
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
