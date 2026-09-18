@@ -1,6 +1,6 @@
 # PerfSage 文档导航
 
-PerfSage 是 Android 系统性能异常分析通用框架。项目说明描述通用能力、算法和边界；数据契约定义可替换的数据接入方式；特定部署的字段映射与操作流程单独维护，不作为框架定位。
+PerfSage 是面向 Android 系统性能异常的分析智能体，产品方向是理解数据组织维度并自主选择分析路径。项目说明描述这一定位及当前能力边界；具体数据模型、字段映射和执行流程属于接口与实现说明，不定义产品必须遵循的业务层级。
 
 ## 从这里开始
 
@@ -12,7 +12,9 @@ PerfSage 是 Android 系统性能异常分析通用框架。项目说明描述�
 | [路线图](roadmap-todo.md) | 持续改进方向，不是能力完成证明 |
 | [v0.1 历史架构](architecture-v0.1.md) | 早期建议生成子系统的历史设计，不是当前框架总架构 |
 
-## 分析与证据
+## 领域算法与实现参考
+
+以下文档描述已有领域实现或阶段设计，其中的数据粒度不是智能体的通用组织模型。
 
 - [统一分析任务图](unified-analysis-task-graph-design-v0.1.md)
 - [单用例主动分析](single-test-case-active-diagnosis-v0.1.md)
@@ -27,6 +29,8 @@ PerfSage 是 Android 系统性能异常分析通用框架。项目说明描述�
 版本化设计文档包含阶段性方案，不能单凭文档推断所有功能已上线。当前行为需对照源码、测试及适用范围。
 
 ## 接口与接入
+
+- [已有建议与报告服务使用说明](report-service-usage.md)：具体配置、命令与既有输入模型，已从项目首页分离。
 
 - 框架主导分析：入口 `scripts/run_live_case_analysis.py`，接口见 [Provider 契约](provider-contract-v2-draft.md)。
 - 已有结论与报告服务：[单帧数据契约](data-contract-v2.1.md)、[基线证据](baseline-evidence-contract.md)、[前端报告契约](frontend-report-contract.md)。
