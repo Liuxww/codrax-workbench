@@ -176,7 +176,11 @@ class CaseAnalysisBatch:
                     state.mark_frame(plan['frame_key'],'pending',plan['route'],{'reason':plan['reason']})
                 result['coverage'] = state.coverage()
                 checkpoint('analysis', result)
+                LOGGER.info('stage=case_analysis case_id=%s status=completed trace_queries=%s planned_frames=%d',
+                            job.case_id, result.get('trace_query_count', 0), len(result['frame_plan']))
                 if self.frame_handlers is not None or self.review_frames or self.codrax_handler is not None:
+                    LOGGER.info('stage=frame_analysis case_id=%s status=started frames=%d',
+                                job.case_id, len(result['frame_plan']))
                     handlers = dict(self.frame_handlers or {})
                     if self.review_frames or self.codrax_handler is not None:
                         review = FrameObservationReview(result)
@@ -206,6 +210,9 @@ class CaseAnalysisBatch:
                     # an explicit, auditable completed frame-stage artifact.
                     checkpoint('frames',frame_output)
                     checkpoint('feedback',apply_frame_feedback(result,frame_output,target_rows))
+                    LOGGER.info('stage=frame_analysis case_id=%s status=completed', job.case_id)
+                else:
+                    LOGGER.info('stage=frame_analysis case_id=%s status=skipped reason=not_requested', job.case_id)
                 queue.put((job.case_id, 'completed', {}))
             except Exception as exc:
                 LOGGER.exception('stage=case_batch case_id=%s status=failed', job.case_id)

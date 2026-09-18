@@ -60,13 +60,15 @@ class UnifiedCaseAnalyzer:
     """Consumes one already loaded case; database/download adapters remain external."""
     def __init__(self, state, trace_provider=None, *, mode='difference', fact_version='1',
                  interaction_matching=False, selector=None, saved_fact_provider=None, direction_policy=None,
-                 scan_executor=None, history_reference=None, function_statistics_provider=None, blocking_statistics_provider=None):
+                 scan_executor=None, history_reference=None, function_statistics_provider=None, blocking_statistics_provider=None,
+                 problem_history=None):
         self.state = state
         self.mode = mode
         self.selector = selector
         self.direction_policy = direction_policy or DirectionPolicy()
         self.scan_executor = scan_executor
         self.history_reference = history_reference
+        self.problem_history = problem_history
         self.reader = PersistentFactAnalyzer(trace_provider, state, fact_version, saved_fact_provider,
             function_statistics_provider=function_statistics_provider,
             blocking_statistics_provider=blocking_statistics_provider,
@@ -86,6 +88,7 @@ class UnifiedCaseAnalyzer:
         if reader.function_statistics is not None: reader.function_statistics.results={}
         if reader.blocking_statistics is not None: reader.blocking_statistics.results={}
         reader._capabilities, reader._retrieval = None, None
+        history_token = self.problem_history.prepare(context) if self.problem_history else None
         prepared = reader._prepare(context)
         source = fingerprint([context, self.mode, reader.fact_version, asdict(self.direction_policy)])
         # Raw light data are scanned, rather than injecting prebuilt problem results.
@@ -219,10 +222,15 @@ class UnifiedCaseAnalyzer:
         plan = [dict(frame_key=k,route='trace_facts' if k in matched else 'deterministic_check',
                      reason='核查已发现现象的单帧解释' if k in matched else '保留待分析；先核查已有事实与匹配，不自动调用Codrax')
                 for k in sorted(jank_keys)]
-        return dict(schema_version='unified_case_analysis/0.1', scope=prepared['scope'], mode=self.mode,
+        result = dict(schema_version='unified_case_analysis/0.1', scope=prepared['scope'], mode=self.mode,
             problems=problems, frame_plan=plan, trace_query_count=reader._query_count,
             analysis_trace=list(reader._events)+traces, macro_scopes=scan['scopes'], alignments=prepared['alignments'],
             history_reference=history, investigation_decisions=followups,investigations=investigations,
             function_statistics=[dict(side=side,**result) for (side,_),result in reader.function_statistics.results.items()] if reader.function_statistics else [],
             blocking_statistics=[dict(side=side,**result) for (side,_),result in reader.blocking_statistics.results.items()] if reader.blocking_statistics else [],
             review=review)
+        if self.problem_history is not None:
+            result['problem_history'] = self.problem_history.finish(history_token, context, prepared, reader, result)
+            result['trace_query_count'] = reader._query_count
+            result['analysis_trace'] = list(reader._events)+traces
+        return result

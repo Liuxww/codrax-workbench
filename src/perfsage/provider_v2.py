@@ -5,6 +5,8 @@ import math
 from numbers import Real
 from threading import RLock
 from time import monotonic
+from hashlib import sha256
+from .provider_progress import ProviderProgress, progress
 
 import pandas as pd
 
@@ -48,8 +50,11 @@ def records(value, path, required=()):
     if missing:
         _fail(path, 'missing columns: ' + ', '.join(sorted(missing)))
     # Do not apply pandas.notna to opaque cells (which may be trees or arrays).
+    progress('dataframe_to_records',rows_total=len(value),columns=len(value.columns))
+    converted=value.to_dict('records')
+    progress('required_field_validation',rows_total=len(value),rows_processed=0)
     output = []
-    for index, row in enumerate(value.to_dict('records')):
+    for index, row in enumerate(converted):
         clean = {}
         for key, item in row.items():
             if key not in RAW_FIELDS and (item is pd.NA or item is pd.NaT or
@@ -60,6 +65,9 @@ def records(value, path, required=()):
             if clean[key] is None or isinstance(clean[key], str) and not clean[key].strip():
                 _fail(f'{path}[{index}].{key}', 'required value missing')
         output.append(clean)
+        if (index+1)%10000==0:
+            progress('required_field_validation',rows_total=len(value),rows_processed=index+1)
+    progress('required_field_validation_complete',rows_total=len(value),rows_processed=len(output))
     return output
 
 
@@ -74,35 +82,49 @@ class ProviderSession:
     The provider owns source selection. Calls are cached only after successful
     validation. Exceptions are logged with method/context, not raw payloads.
     """
-    def __init__(self, provider):
+    def __init__(self, provider, *, heartbeat_seconds=30):
         self.provider = provider
+        self.heartbeat_seconds=heartbeat_seconds
         self._cache = {}
         self._lock = RLock()
         self._key_locks = {}
         self._frame_identities = {}
 
     def _get(self, key, method, validate=lambda value: value, **kwargs):
+        scope_id=sha256(repr(key).encode('utf-8')).hexdigest()[:12]
+        with ProviderProgress(method,scope_id,self.heartbeat_seconds):
+            return self._get_monitored(key,method,validate,**kwargs)
+
+    def _get_monitored(self, key, method, validate, **kwargs):
+        scope_id=sha256(repr(key).encode('utf-8')).hexdigest()[:12]
         with self._lock:
             gate = self._key_locks.setdefault(key, RLock())
         # Coalesce identical requests; independent requests may run concurrently.
         with gate:
             if key in self._cache:
-                LOGGER.info('stage=provider_call method=%s status=cache_hit scope=%s', method, key)
+                LOGGER.info('stage=provider_call method=%s status=cache_hit scope_id=%s', method, scope_id)
                 return self._cache[key]
             start = monotonic()
-            LOGGER.info('stage=provider_call method=%s status=started scope=%s', method, key)
+            LOGGER.info('stage=provider_call method=%s status=started scope_id=%s', method, scope_id)
             try:
                 function = getattr(self.provider, method, None)
                 if not callable(function):
                     _fail(method, 'provider must implement this callable')
-                result = validate(function(**kwargs))
+                progress('provider_execution')
+                raw=function(**kwargs)
+                progress('provider_returned',result_type=type(raw).__name__,
+                         rows_total=len(raw) if isinstance(raw,(pd.DataFrame,list,dict)) else -1,
+                         columns=len(raw.columns) if isinstance(raw,pd.DataFrame) else -1)
+                progress('validation')
+                result = validate(raw)
+                progress('validation_complete')
             except Exception as exc:
-                LOGGER.error('stage=provider_call method=%s status=failed scope=%s error_type=%s elapsed_ms=%.2f',
-                             method, key, type(exc).__name__, (monotonic()-start)*1000)
+                LOGGER.error('stage=provider_call method=%s status=failed scope_id=%s error_type=%s elapsed_ms=%.2f',
+                             method, scope_id, type(exc).__name__, (monotonic()-start)*1000)
                 raise
             self._cache[key] = result
-            LOGGER.info('stage=provider_call method=%s status=completed scope=%s elapsed_ms=%.2f',
-                        method, key, (monotonic()-start)*1000)
+            LOGGER.info('stage=provider_call method=%s status=completed scope_id=%s elapsed_ms=%.2f',
+                        method, scope_id, (monotonic()-start)*1000)
             return result
 
     def list_applications(self):
@@ -166,8 +188,11 @@ class ProviderSession:
                         if table == 'events' else FRAME_KEY + ('application_name', 'process_name', 'thread_id',
                                                              'frame_start_time_us', 'frame_duration_ms'))
                     rows = records(value, side+'.'+table, required)
+                    progress('scope_and_value_validation',rows_total=len(rows),rows_processed=0)
                     selected, seen = [], set()
                     for i, row in enumerate(rows):
+                        if i and i%10000==0:
+                            progress('scope_and_value_validation',rows_total=len(rows),rows_processed=i,rows_retained=len(selected))
                         path = f'{side}.{table}[{i}]'
                         if row['test_case_name'] != test_case_name or row['test_case_execution_id'] not in ids:
                             continue
@@ -194,6 +219,7 @@ class ProviderSession:
                                 _fail(path+'.is_display', 'expected boolean or null, not a string')
                         selected.append(row)
                     LOGGER.info('stage=provider_scope side=%s table=%s received=%d retained=%d', side, table, len(rows), len(selected))
+                    progress('scope_and_value_validation_complete',rows_total=len(rows),rows_processed=len(rows),rows_retained=len(selected))
                     return selected
                 key = (method, side, test_case_name, tuple(ids))
                 output[side][table] = self._get(key, method, validate, **kwargs)

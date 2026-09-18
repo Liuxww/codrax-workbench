@@ -67,3 +67,24 @@ def test_real_batch_artifacts_pass_identity_audit(tmp_path):
         CaseJob('case',lambda:data)])
     audit=audit_live_result(result,source_inventory(data))
     assert audit['status']=='PASS',audit['issues']
+
+
+def test_first_stage_retains_trace_analysis_and_matches_full_first_stage(tmp_path):
+    from pathlib import Path
+    from perfsage.case_analysis_batch import CaseAnalysisBatch, CaseJob
+    from test_unified_case_analysis import workload_context
+    from examples.progressive_trace_provider import DemoProgressiveTraceProvider
+    data=workload_context()
+    analyses=[]
+    for stage in ('first','all'):
+        result=CaseAnalysisBatch(tmp_path/(stage+'.db'),tmp_path/stage,'stage-test',
+            DemoProgressiveTraceProvider(data),review_frames=stage=='all').run([CaseJob('case',lambda:data)])
+        audit=audit_live_result(result,source_inventory(data),analysis_stage=stage)
+        assert audit['status']=='PASS', audit
+        stages=result['cases'][0]['stages']
+        assert ('frames' in stages)==(stage=='all')
+        a=json.loads(Path(stages['analysis']).read_text(encoding='utf-8'))
+        assert a['trace_query_count']>0
+        analyses.append(a)
+    for key in ('problems','frame_plan','macro_scopes','alignments','investigations','review'):
+        assert analyses[0][key]==analyses[1][key],key

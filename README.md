@@ -1,8 +1,38 @@
 # PerfSage
 
-PerfSage 是面向大型 Android 系统代码仓的性能解决方案专家。它接收已经确认的性能问题、版本差异和结构化运行事实，按需构建局部代码上下文，结合 Android 机制知识生成可审查的优化建议。
+PerfSage 是一个用于分析 Android 系统性能异常问题的通用框架。它结合运行数据、Trace 事实、Android 机制知识与可选源码上下文，定位异常、核查证据、统计影响范围，并生成可审查的优化建议与分析报告。
 
-项目同时包含一套丢帧分析报告前端，用于把上游统计结果生成自包含、可离线打开的 HTML 报告。
+框架不绑定特定组织、数据库、测试平台或上游分析工具。不同数据源通过 Provider 接入；查询、Trace 获取与事实提取由数据源实现，分析策略、任务调度、证据核查及报告由 PerfSage 处理。
+
+## 能力与适用范围
+
+- **异常发现**：以帧性能为当前主要落地点，从应用、用例、操作到单帧，分析数量、时序、调用、等待与调度等异常。
+- **单组与对照分析**：单组数据寻找优化点，两组数据分析差异；时序按独立测试执行隔离，不拼接无连续关系的数据。
+- **渐进式取证**：先分析已有事实，再按问题需要提取 Trace；区分观察到的现象、可验证的解释与证据不足。
+- **历史问题回查**：保存可执行问题判据，支持选择历史档案，或精确匹配基线缓存，核查问题是否仍存在。
+- **优化建议**：结合机制知识、案例与有界源码检索提出具体检查或修改建议；研究论文作为有适用边界的技术参考。
+- **可审查报告**：提供离线 HTML、结构化结果与阶段日志，说明问题、证据、处理方向、影响范围和可估算的收益。
+
+“通用”指数据接入和分析能力可扩展，不代表已经覆盖所有 Android 性能问题。当前重点是绘制、丢帧及相关 CPU、线程等待、I/O、编译等问题；源码知识以 Android 16 AOSP 为主要参考。未覆盖机制和无法确认的结论必须明确标注，预计收益不等同于设备实测收益。
+
+## 两种使用方式
+
+| 方式 | 输入与职责 | 入口 |
+| --- | --- | --- |
+| 框架主导分析 | Provider 提供运行数据与按需事实，PerfSage 组织跨帧分析、取证和报告 | `scripts/run_live_case_analysis.py` |
+| 接入已有分析结果 | 调用方提供结构化事实与问题结论，PerfSage 生成建议及报告 | `FrameReportService.from_config().generate(...)` |
+
+两种方式共享机制知识、证据与报告能力，但目前不是同一个执行流程或同一套报告布局。无需接入某个指定的上游分析项目才能使用 PerfSage。
+
+框架主导入口使用导出 `create_provider()` 的 Python 模块：
+
+```bash
+python scripts/run_live_case_analysis.py --provider-root /path/to/adapter --module my_provider --stage first
+```
+
+`--stage first` 保留完整跨帧分析和按需 Trace 取证，生成应用、用例和操作层级的结果；`--stage all` 继续逐帧分析，且为默认值。当前每次启动创建独立运行目录，完整运行不是续接前一次一阶段的命令。
+
+先了解[当前框架架构](docs/architecture.md)与[文档导航](docs/README.md)。具体接口见[Provider 契约](docs/provider-contract-v2-draft.md)，字段映射属于适配层，不属于框架定位。
 
 ## 项目结构
 
@@ -14,7 +44,7 @@ templates/pages/                  总览页和帧分析页
 static/                           报告 CSS 与 JavaScript
 sample_report_data.json           前端 ReportData 示例
 unified_preview.html              可直接打开的完整前端预览
-docs/architecture-v0.1.md         Agent 架构
+docs/architecture.md              当前通用框架架构
 docs/frontend-report-contract.md  前端数据契约和演进约束
 docs/debug-logging.md             关键节点日志、模型降级与报告渲染排障
 docs/README.md                   文档用途、当前入口与维护边界
@@ -22,7 +52,9 @@ src/perfsage/frame_data.py        全量帧DataFrame标准化与分层聚合
 tests/                            自动化测试
 ```
 
-## Agent v0.1
+## 已有结论接入与建议生成
+
+以下命令和说明针对建议生成与报告服务，不代表框架主导分析必须预先获得完整根因。
 
 - 支持启动/主线程阻塞、Binder、锁与线程池、重复计算、缓存和 I/O 场景。
 - 输出性能因果链、最多三个候选方案、风险、待确认项和验证计划。
@@ -81,7 +113,7 @@ html_path = service.generate(
 然后执行：
 
 ```powershell
-python run.py analyze-frames internal_frames.json --config config\perfsage.local.json --pretty
+python run.py analyze-frames examples\frame_batch.json --config config\perfsage.local.json --pretty
 ```
 
 `Settings.from_env()`仅保留给显式调用它的低层开发工具兼容；所有默认加载入口和正式报告入口都只读取配置文件。生产配置只维护在 `config/perfsage.local.json`。
@@ -182,7 +214,7 @@ PerfSage 内置了 17 条来自 Android Developers、AOSP、Perfetto与Chromium�
 
 私有历史方案可以通过 `scripts/extract_solution_cases.py` 从长篇 `.txt`、`.md`、`.html`、`.docx` 或 `.pdf` 中提炼并与公开库合并。提炼结果默认是 `pending`，人工改为 `verified` 前不会进入方案生成。完整命令、审核规则和接入代码见 `docs/case-library.md`；结构契约见 `contracts/solution-case.schema.json`。
 
-统一统一根因类别的12类全集、线程/文件/阶段上下文和已确认的建议倾向见`docs/recommendation-taxonomy-v1.md`。
+根因类别、线程/文件/阶段上下文和建议倾向见`docs/recommendation-taxonomy-v1.md`。
 Android 16与HarmonyOS公开机制知识的范围、来源和代码建议边界见[official-knowledge-sources.md](docs/official-knowledge-sources.md)。
 机制知识如何从已确认事实选择具体改法、何时降为核查或排除，见[Android机制与干预知识包](docs/android-mechanism-intervention-knowledge.md)。
 20例外部公开评测集及Sleep/Shader重点用例运行方式见[external-evaluation.md](docs/external-evaluation.md)。
@@ -192,9 +224,11 @@ Android 16与HarmonyOS公开机制知识的范围、来源和代码建议边界�
 
 当前前端采用 Jinja2 + 原生 HTML/CSS/JavaScript，不依赖 React 或 Vue。它包含：
 
-- 总览：版本丢帧对比、核心问题、根因/应用分布、问题透视表和问题清单；
+- 总览：版本丢帧对比、核心问题、根因/应用分布及优先排查方向；
 - 帧分析：目标帧与基线同义帧对比、基线状态、调度状态、最多三条分析结果、筛选和 Trace 跳转；
-- 根因、应用、测试用例和原子操作页签目前为占位状态。
+- 根因、应用、测试用例和操作：按对应粒度展示问题、支撑数据与处理建议。
+
+框架主导入口另有分阶段报告，随用例结果保存更新，不能将两种报告的页面结构视为完全相同。
 
 前端只展示上游结构化数据，不重新计算业务结论，也不为单帧再次调用 LLM。统一数据入口为：
 
@@ -231,4 +265,4 @@ python run.py render-report sample_report_data.json outputs\report_with_solution
 
 ## 设计边界
 
-PerfSage 的模型层负责解释因果关系和生成候选方案；统计、基线匹配、指标劣化判断、DataFrame 聚合和证据引用应由确定性 Python 代码完成。前端只消费最终 `ReportData` 并提供展示、筛选、复制和跳转能力。
+PerfSage 优先使用确定性分析与可追溯证据。模型是可选的建议精炼或受限决策能力，不是事实来源，也不是所有分析的必经步骤；统计、匹配、影响范围和引用校验由程序完成。前端展示结果，不重新推断根因。具体部署的接口映射、工具选型和验收流程应放在适配资料中，不作为通用框架的固定职责边界。

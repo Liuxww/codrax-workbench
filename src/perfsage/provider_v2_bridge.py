@@ -20,7 +20,8 @@ def engine_contexts(case):
             op = operations[str(row['operation_id'])]
             return dict(test_scene_name=row['test_case_name'], test_scene_trial_id=str(row['test_case_execution_id']),
                         atom_scene_operate_id=str(row['operation_id']), operation_ordinal=op['operation_index'],
-                        atom_scene_operation=op['operation_name'], operation_type=op.get('operation_type'))
+                        atom_scene_operation=op['operation_name'], operation_type=op.get('operation_type'),
+                        current_page=op.get('cur_page'), next_page=op.get('next_page'))
         for table in ('frames', 'jank_frames'):
             for row in tables[table]:
                 result = owner(row)
@@ -31,6 +32,10 @@ def engine_contexts(case):
                     if row.get(field) is not None: result[field] = row[field]
                 for prefix, out in (('', ''), ('render_', 'rt_')):
                     for field, target in STATE_MAP.items():
+                        # Source currently reports unreliable RenderThread supply
+                        # (usually zero). Disabled, not evidence of low supply.
+                        if prefix == 'render_' and field == 'mean_cpu_supply':
+                            continue
                         if row.get(prefix+field) is not None: result[out+target] = row[prefix+field]
                 # Raw cells are intentionally excluded from analysis hashes/artifacts.
                 converted[table].append(result)

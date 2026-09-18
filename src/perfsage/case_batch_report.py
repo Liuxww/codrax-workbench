@@ -60,10 +60,10 @@ def paired_chart(items, limit=8, *, metric='丢帧数', unit='帧'):
         ('<p class="muted">图中展示前%d项，其余见下方详情表。</p>' % limit if len(items)>limit else '')+'</div>'
 
 
-def single_chart(items, limit=8):
+def single_chart(items, limit=8, *, label='丢帧数（帧）'):
     selected=sorted(items,key=lambda r:-r[1])[:limit]
     maximum=max([v for _,v in selected]+[1])
-    return '<div class="chart"><p class="legend">丢帧数（帧）</p>'+''.join(
+    return '<div class="chart"><p class="legend">'+text(label)+'</p>'+''.join(
         '<div class="chart-row"><div class="chart-label">'+text(label)+'</div><div class="bar-line"><span class="bar target" style="width:%.2f%%"></span><b>%s</b></div></div>' % (85*value/maximum,number(value))
         for label,value in selected)+'</div>'
 
@@ -283,6 +283,22 @@ def case_section(case_id, result):
                 '<div class="chart-row"><span>'+text(p['dataset_id'])+'</span><span>无可比数据</span></div>' for p in series)
             header += '<p>'+text(entry['label']+' · 执行 '+entry['scope'][2]+' · 操作 '+entry['scope'][3])+'</p><div class="chart">'+bars+'</div>'
             header += table(['历史数据（人工指定顺序）','指标值'],[[text(p['dataset_id']),number(p['value'])] for p in series])
+    archive = result.get('problem_history') or {}
+    tracking = archive.get('tracking', [])
+    if tracking:
+        labels={'present':'仍存在（同一特征）','not_observed':'本次未检出','unknown':'无法判断'}
+        header += '<h4>历史问题跟踪</h4><p class="muted">核查对应操作的目标丢帧，未检出不等于彻底修复；普通帧仅轻量扫描。命中特征不等于确认同一根因。未知收益不填零。</p>'
+        header += single_chart([(label,sum(r['status']==status for r in tracking)) for status,label in labels.items()], label='历史问题核查结果（条）')
+        header += table(['历史问题 / 档案','当前核查结果','历史影响帧数','当前命中帧数','预期收益（帧）','判断依据与处理方向'],[
+            [text(r['title'])+'<small>'+text(r['archive_id'])+'</small>',text(labels[r['status']]),
+             number(r.get('historical_affected_frames')),
+             number(r['impact']['affected_frames']) if r['status']!='unknown' else '—',
+             number(r['impact']['expected_benefit_frames']),
+             text(r.get('reason') or '历史判据不受当前版本支持')+'<small>'+text(r.get('action') or '')+'</small>'+
+             '<small>未完成核查 '+number(len(r.get('unknown_frame_keys',[])))+' 帧；普通帧未深查 '+number(r.get('light_only_frame_count'))+' 帧</small>']
+            for r in tracking])
+    if archive.get('archive_id'):
+        header += '<p class="muted">本次问题档案ID：'+text(archive['archive_id'])+'</p>'
     frame_results = result.get('frame_results', [])
     completed = [r for r in frame_results if r.get('status') in {'explained', 'phenomenon'}]
     if completed:

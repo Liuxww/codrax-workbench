@@ -46,6 +46,12 @@ V1～V4只是验收分组，不是一次实现一组接口的授权。**每次�
 
 实现list_applications、list_operations、load_frames、load_jank_frames、load_events。数据库表直接返回DataFrame，空表保留约定列；事件混合返回，不加类型查询参数。按用例和执行批次查询所有应用，不按应用筛除帧。帧按同侧operation_id关联目录，关联失败不得按名称或时间猜测。
 
+operation_type采用契约中的11类全集：launch、click、long_press、swipe、text_input、back、home、switch_app、wait、other、unknown。适配list_operations时先列出真实原始类型及操作名称示例，逐项与用户确认映射；不将事件表的start/resume/pause/stop当成操作类型，也不根据函数名、生命周期或耗时猜测。专用算法尚未全部实现，不能把枚举支持等同于算法支持。
+
+list_operations同时返回cur_page和next_page。与用户确认这两列的真实来源及含义，未切换页面时两者相同，提取失败不补造页面。只提供cur_page，不额外适配旧模型的current_page字段；映射由PerfSage完成。验收时核对两侧各操作的页面值，并确认帧通过operation_id继承正确的页面信息。
+
+RenderThread供给字段render_mean_cpu_supply暂不启用，允许不传或留空。当前源数据的0不能解释为供给不足；新接入层忽略该字段，不使用主线程供给代替。主线程供给及两线程的调度状态时长照常返回。
+
 建立ProviderSession(provider)，调用list_applications、list_operations、load_case。load_case单组设置mode='optimization'，两组设置mode='difference'。确认重复调用命中本次内存缓存。
 
 验收：选真实用例，核对两侧每次执行的全量帧数、丢帧数及实际应用分布；逐帧对账trace_id/frame_id与operation_id。保留用例中其他应用的帧。未丢帧无需caller、IO文件、优先级或OSS结论。提供真实接口位置及对账记录，敏感数据留在内网。
@@ -88,7 +94,64 @@ python scripts/run_live_case_analysis.py --provider-root "<模块所在目录>" 
 
 ## 当前边界
 
+### Provider 卡顿定位日志
+
+同步代码后，正式入口自动将进度打印到控制台，无需改 Provider 签名。每次调用有 `call_id`、接口名和脱敏 `scope_id`，长调用每 30 秒打印 `event=heartbeat`。
+
+| phase | 当前在做什么 | 排查位置 |
+| --- | --- | --- |
+| `waiting_for_same_request` | 等待相同请求的前一次执行释放锁 | 找同 method/scope_id 的另一个 call_id |
+| `provider_execution` | 已进入适配接口，尚未返回 | 数据库查询、数据读取或适配层 DataFrame 组装 |
+| `provider_returned` | 接口已返回，记录结果类型、行数、列数 | 若行数异常大，核对数据范围是否正确应用 |
+| `dataframe_to_records` | DataFrame 正在转换成记录 | PerfSage 转换耗时及进程内存 |
+| `required_field_validation` | 清洗缺失值、检查必填字段 | 每 10000 行记录处理进度 |
+| `scope_and_value_validation` | 校验归属、重复帧、单位/数值约束 | 每 10000 行记录处理与保留行数 |
+| `validation_complete` | 校验完成，准备缓存和返回 | 后续用例组装与分析阶段 |
+
+心跳含总耗时、当前步骤耗时、已有行数进度，以及 `waiting_at` 调用位置（文件名:行号:函数名，最多8层）。位置是当时的 Python 栈采样，不是完整数据库执行计划；不打印局部变量、源码文本或 DataFrame 内容。异常输出 `failure_at` 和异常类型；契约错误另外打印具体字段和规则。接口自身的数据库错误详情仍由适配端在受控环境中记录。
+
+心跳表示监控线程仍可运行，不等于工作线程有进展，不会自动重试、取消或强杀接口。若原生调用长时间占用 GIL，Python 心跳也可能延迟；不能仅凭没有心跳断言进程已退出。排障时提供同一 call_id 的开始、最后进度、两条心跳或失败日志即可，勿附带原始数据或密钥。
+
 - 转换接口和线程区间提取已可独立调用、测试；自动分析节点尚未全面使用这些能力，不能宣称已经自动检查所有caller、IO文件和高负载线程调用栈。
 - 新入口复用现有分析器及独立分阶段报告，不替换旧六页生产报告。
 - 未验证真实内网数据，完成上述验收后才能认为适配完成。
 - 内部工程主导的既有生产报告接口保留。PerfSage主导分析只有run_live_case_analysis.py一个正式入口，使用create_provider()；该脚本旧版的两个工厂、dataset-id等参数已被替换，不再作为另一套启动方式。
+## 可选运行阶段
+
+同一个正式入口支持选择运行深度，不增加 Provider 接口或数据字段：
+
+```powershell
+python scripts/run_live_case_analysis.py --provider-root "适配模块目录" --module "适配模块名" --stage first
+python scripts/run_live_case_analysis.py --provider-root "适配模块目录" --module "适配模块名" --stage all
+```
+
+- `first`：完整运行应用、用例、操作粒度的跨帧分析，包括基础查询、帧匹配、宏观扫描、按需查询统计与提取 Trace、特征核查、影响范围与建议汇总，之后生成报告。只跳过后续逐帧分析阶段，不缩减一阶段的取证能力。耗时仍受数据库和 Trace 提取影响，不能承诺固定秒数。
+- `all`：执行相同的一阶段，再执行逐帧复核与反馈。默认仍为 `all`，不改变已有调用行为。Python 调用对应 `run(provider, output, stage='first')`。
+- 一阶段保留全部目标丢帧的待分析清单，但不宣称已解释全部丢帧；没有取证支撑的异常仅作为现象，不编造根因和收益。
+- 两种模式均生成 HTML、阶段 JSON 和 `acceptance.json`。一阶段验收扫描数量与待分析帧标识覆盖；完整模式仍要求逐帧结果和反馈，不能以一阶段通过替代完整验收。
+- 当前每次调用创建独立运行目录。`--stage all` 是完整运行，不是续接上次 `first` 的恢复命令。
+
+内部阶段验收：先用真实数据运行 `--stage first`，核对基础查询正常、需要时仍会调用 Trace 取证接口、未启动逐帧复核、源丢帧集合与 `analysis.json` 中 `frame_plan` 完全一致、报告存在且验收通过；再按需运行 `--stage all`，检查逐帧结果覆盖。一阶段的取证调用数不是零才算通过，也不能强制每组数据都调用 Trace，应以实际命中的分析方向为准。不能构造空数据绕过验收。
+
+## 历史问题回查（包含在一阶段，不增加 Provider 接口）
+
+每次新入口运行，将一阶段的问题与可执行判据保存到输出根目录的 `problem_history.sqlite3`（不是随机运行子目录）。报告与日志中的 `archive_id` 是应用/用例级问题档案标识。通过 `--history-database 路径` 可指定固定数据库位置。
+
+- 提供基线时：基线的帧、丢帧、操作、事件内容与以前目标数据完整指纹一致，自动载入对应历史问题档案。行顺序不影响指纹；内容变化会造成安全的缓存未命中，不根据应用/用例名猜测数据身份。
+- 人工选择历史：原命令追加 `--history-id 档案ID`，可重复指定多个。标识不存在直接报错。显式选择但本次没有成功分析对应应用/用例时，在报告入口列出“无法核查”，不能当作已解决。
+- 不需要新增查询接口或传版本、日期等数据范围字段。回查仍使用已约定的 Trace 提取接口。
+- 历史快照库 `HistoryStore` 的数据集ID与本节问题档案ID不是同一种标识；旧库没有可执行问题判据，不能自动迁移成“已核查”。需用新入口分析一次建立档案。
+
+首版支持精确调用路径和等待双方特征的历史回查，独立于本次异常 TOP/发现列表。优化模式复用原有次数/时长判据；差异模式保存旧基线的参照值，判断当前是否仍超过旧参照，不能用“与本次基线差异为零”推断历史问题消失。历史参照值有波动时按上下界保守判断，中间区域保留未知。
+
+报告增加“历史问题跟踪”图表与详情：仍存在（同一特征）、本次未检出、无法判断；历史影响帧数、当前命中帧数、未完成核查数和预期收益。未知收益不填零。不把历史特征命中升级为相同根因，不复制旧收益。普通帧只做轻量扫描，回查范围是同语义操作中的目标丢帧，故“未检出”不等于彻底修复。没有可执行判据的旧现象/根因仍列出，明确无法判断；不按标题或类别硬匹配。
+
+内部真实数据验收（逐项完成，不修改测试构造结果）：
+
+1. 固定数据库路径跑一次 `--stage first`，确认保存档案、记录ID。
+2. 显式选择该ID再运行真实数据，核对每条历史问题均有核查结果；需取证时能观察 `history_problem_recheck` 日志。
+3. 将以前目标数据原样作为本次基线，确认 `selected_by=baseline_exact_content` 自动关联；不同数据不能误命中。
+4. 选择真实取证失败或场景未覆盖的样本，确认输出无法判断；不得传空树伪装完整取证。
+5. 对“仍存在”和“未检出”各人工复核对应帧及原始树；这项真实复核不能由外部合成用例替代。
+
+外部回归：`python -m pytest tests/test_problem_history.py tests/test_provider_v2.py tests/test_live_case_audit.py -q`。演示：`python examples/run_problem_history_demo.py`，从合成帧及原始树走实际分析和回查逻辑生成报告。

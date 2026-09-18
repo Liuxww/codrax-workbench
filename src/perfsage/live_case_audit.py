@@ -7,7 +7,7 @@ from .analysis_state import fingerprint
 LOGGER=logging.getLogger('perfsage.pipeline')
 
 
-def audit_live_batch(result,inventories,expected_case_ids):
+def audit_live_batch(result,inventories,expected_case_ids, *, analysis_stage='all'):
     expected=set(expected_case_ids)
     cases=result.get('cases',[])
     actual=[case.get('case_id') for case in cases]
@@ -17,7 +17,7 @@ def audit_live_batch(result,inventories,expected_case_ids):
         if key not in inventories:
             audit={'status':'FAIL','issues':[{'code':'INPUT_LOAD_FAILED'}]}
         else:
-            audit=audit_live_result(dict(result,cases=[case]),inventories[key])
+            audit=audit_live_result(dict(result,cases=[case]),inventories[key], analysis_stage=analysis_stage)
         audits.append(dict(audit,case_id=key))
     issues=[]
     if set(actual)!=expected or len(actual)!=len(expected):
@@ -35,7 +35,9 @@ def source_inventory(context):
     return {'frame_keys':sorted(keys),'count':len(keys),'identity_digest':fingerprint(sorted(keys))}
 
 
-def audit_live_result(result,inventory):
+def audit_live_result(result,inventory, *, analysis_stage='all'):
+    if analysis_stage not in ('first', 'all'):
+        raise ValueError('analysis_stage must be first or all')
     issues=[]
     def issue(code,**details):
         item=dict(code=code,**details);issues.append(item)
@@ -46,7 +48,7 @@ def audit_live_result(result,inventory):
     for case in cases:
         if case.get('status')!='completed': issue('CASE_NOT_COMPLETED',case_id=case.get('case_id'))
         payloads={}
-        for stage in ('scan','analysis','frames','feedback'):
+        for stage in (('scan','analysis') if analysis_stage == 'first' else ('scan','analysis','frames','feedback')):
             path=case.get('stages',{}).get(stage)
             try:
                 if not path: raise ValueError('missing stage path')
@@ -54,6 +56,14 @@ def audit_live_result(result,inventory):
             except (OSError,ValueError) as exc:
                 issue('STAGE_UNREADABLE',stage_name=stage,path=path,error=str(exc))
         expected=set(inventory['frame_keys'])
+        if analysis_stage == 'first' and 'analysis' in payloads:
+            analysis = payloads['analysis']
+            keys = [r.get('frame_key') for r in analysis.get('frame_plan', [])]
+            if len(keys) != len(set(keys)) or set(keys) != expected:
+                issue('FRAME_PLAN_COVERAGE_MISMATCH', missing=sorted(expected-set(keys)),
+                      extra=sorted(set(keys)-expected, key=str))
+            if payloads.get('scan', {}).get('target_jank_count') != len(expected):
+                issue('SCAN_COUNT_MISMATCH')
         for stage in ('frames','feedback'):
             if stage not in payloads: continue
             rows=payloads[stage].get('frames' if stage=='frames' else 'frame_results',[])
@@ -80,7 +90,7 @@ def audit_live_result(result,inventory):
             if stage=='frames': counts=observed
     report=result.get('report_path')
     if not report or not Path(report).is_file(): issue('REPORT_MISSING',path=report)
-    output=dict(status='FAIL' if issues else 'PASS',input_jank_count=inventory['count'],
+    output=dict(status='FAIL' if issues else 'PASS',analysis_stage=analysis_stage,input_jank_count=inventory['count'],
                 input_identity_digest=inventory['identity_digest'],frame_status_counts=counts,issues=issues,
                 boundary='Structural coverage only; not proof of real data provenance or causal accuracy')
     LOGGER.info('stage=live_case_audit status=%s input_janks=%d issues=%d',output['status'],inventory['count'],len(issues))

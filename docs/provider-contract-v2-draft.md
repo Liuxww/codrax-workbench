@@ -14,7 +14,9 @@ Provider自行读取配置决定数据范围。PerfSage不接收版本、日期�
 | `operation_id` | 单侧操作实例唯一标识；帧通过此标识关联所属操作。两侧标识可以不同，不能据此跨侧匹配。 |
 | `operation_name` | 操作名称，用于展示，不替代操作实例标识。 |
 | `operation_index` | 用例执行内的操作顺序；提供方给出，PerfSage不从名称猜测。 |
-| `operation_type` | 操作类型，例如点击或滑动；具体枚举值待确认，未知时不猜测。 |
+| `operation_type` | 操作类型，采用下文第一版固定枚举；表示用户动作或测试意图，不是生命周期事件或性能结论。 |
+| `cur_page` | 执行操作时所在的页面，由提供方返回。 |
+| `next_page` | 操作后的页面，由提供方返回；未切换页面时与cur_page相同。 |
 | `operation_start_time_us` | 操作开始时间，微秒；同一次执行内参与时序分析的数据必须使用一致时间基准。 |
 | `operation_duration_s` | 操作持续时间，秒。 |
 
@@ -51,12 +53,40 @@ provider.list_operations()
     "operation_index": 1,
     "operation_type": "click",
     "operation_name": "打开页面",
+    "cur_page": "首页",
+    "next_page": "详情页",
     "operation_start_time_us": 1000000,
     "operation_duration_s": 2.5,
 }
 ```
 
-示例中的操作类型值仅为说明，不代表枚举已定稿。目录不要求应用归属字段，不按应用筛除操作。提供方不需要排序、匹配或聚合。
+目录不要求应用归属字段，不按应用筛除操作。提供方不需要排序、匹配或聚合。
+
+list_operations返回cur_page、next_page两列，不另查页面接口。PerfSage按同侧operation_id关联到帧及事件；兼容已有分析模型时在PerfSage内将cur_page映射为current_page，提供方不传双份字段。无法识别的页面保留空值或原有unknown/unmatched/待调整标记，不推测或填成其他页面；缺失页面不阻断基础分析，也不作为相同页面的证据。页面含义由真实来源确认，不能把它当作已由Trace验证的页面切换结论。
+
+### operation_type第一版全集
+
+此处定义固定枚举。内部已有类型先逐项与用户确认映射，不要求修改原数据库值。该枚举用于新Provider契约；名称归一化不代表对应专用分析算法已全部实现，旧生产契约不在这里改写。
+
+| 值 | 含义 | 示例或边界 |
+| --- | --- | --- |
+| `launch` | 启动或进入被测应用 | 从桌面图标进入应用。不在这里判断冷启动或热启动。 |
+| `click` | 普通点击或点按交互 | 打开应用内页面、点击按钮、切换页签；可涵盖同一操作中的重复点击。 |
+| `long_press` | 长按交互 | 长按列表项打开菜单。 |
+| `swipe` | 滑动或滚动交互 | 列表滚动、翻页、拖动；可涵盖一次或多次滑动。 |
+| `text_input` | 文本输入或编辑 | 输入、删除、粘贴文字；不把仅打开输入框的点击自动判为输入。 |
+| `back` | 返回上一级或关闭当前页面 | 返回键或返回手势，以返回意图为准，不按物理手势归为swipe。 |
+| `home` | 返回桌面 | Home键或回桌面手势；不等同于back。 |
+| `switch_app` | 应用之间切换 | 最近任务切换、已知的跨应用切换；不能仅凭resume事件推断。 |
+| `wait` | 不执行主动输入、观察或等待 | 页面静置、等待加载、观看自动播放。等待期间仍可能有动画或后台工作。 |
+| `other` | 语义已知但不在上述类型内的操作 | 缩放、旋转手势、系统设置动作等；operation_name保留具体含义。 |
+| `unknown` | 无法可靠确定操作类型 | 提取失败、类型缺失或映射待确认；不得假装是other或click。 |
+
+全集共11类。start、resume、pause、stop属于event_type，不属于operation_type；animation描述页面行为而非操作意图，不作为第一版操作类型。冷启动、热启动、卡顿、加载慢属于状态、现象或分析结论，不加入本枚举。
+
+归类规则：优先使用已确认的操作意图，launch/back/home/switch_app优先于物理输入形式click/swipe。一个操作只能有一个类型，不为分类强行拆分已有operation_id；多动作操作有明确主要意图时使用该意图，否则已知混合操作归other，含义不明归unknown。不同帧可归于同一操作，不按每帧事件重写操作类型。
+
+other与unknown均允许保留数据，不删除对应帧；unknown不用于基于类型推断操作行为或证明两侧语义一致，仍可进行不依赖操作类型的统计和问题分析。缺失/不支持的内部值应由内部Agent与用户确认映射，不能静默全部转为unknown。此次只固化值域，校验和类型专用分析逻辑需要后续按此接入。
 
 单组模式可省略baseline；对比模式真实查询无结果可返回空表，查询失败必须抛出异常。目标帧关联目标目录，基线帧关联基线目录；关联失败记录具体对象，不使用名称或时间推测归属。
 
@@ -138,9 +168,11 @@ PerfSage按执行批次隔离时序，再按操作细分。是否丢帧通过同
 | `sleep_time_ms` | `render_sleep_time_ms` |
 | `uninterruptible_sleep_time_ms` | `render_uninterruptible_sleep_time_ms` |
 | `io_wait_time_ms` | `render_io_wait_time_ms` |
-| `mean_cpu_supply` | `render_mean_cpu_supply` |
+| `mean_cpu_supply` | `render_mean_cpu_supply`（暂时禁用） |
 
 对应数据有则返回，缺失留空，不要求补算或填零，尤其不强制要求渲染线程IO或线程ID必有值。主线程和渲染线程保留各自统计范围，不混合累计；原有frame_duration_ms仍使用已约定的帧结束边界，不因增加render_字段而改变含义，也不根据两线程运行时长之和计算帧长。
+
+当前提供方RenderThread供给计算有误，render_mean_cpu_supply暂时禁用：允许省略或留空，即使返回0或其他数值，新入口也不将其映射到分析模型，不进行该指标的比较、展示或供给不足判断。不是把0改成有效值或用主线程供给代替。主线程mean_cpu_supply和RenderThread五类调度时长不受影响。后续修复数据口径并确认后再启用。
 
 按帧临时取证的函数树区分所属线程，通过外层main_thread、render_thread容器明确。数据库已有的函数累计统计是例外：主线程与RenderThread数据已混合且无法拆开，不要求线程归属字段，不根据函数名猜测归属。
 

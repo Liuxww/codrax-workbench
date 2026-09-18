@@ -170,6 +170,44 @@ def test_new_entry_runs_analysis_and_generates_report(tmp_path):
     assert len([c for c in p.calls if c[0]=='frames'])==1
 
 
+@pytest.mark.parametrize('comparison', [False, True])
+def test_first_stage_skips_frame_review_and_keeps_frame_inventory(tmp_path, comparison, monkeypatch):
+    import json
+    script=Path(__file__).resolve().parents[1]/'scripts/run_live_case_analysis.py'
+    spec=importlib.util.spec_from_file_location('provider_first_entry',script)
+    entry=importlib.util.module_from_spec(spec); spec.loader.exec_module(entry)
+    p=Provider()
+    if comparison:
+        p.list_operations=lambda: {'target':p.operations,'baseline':p.operations.copy()}
+    def forbidden(*args, **kwargs):
+        pytest.fail('first stage must not execute the second-stage frame plan')
+    monkeypatch.setattr('perfsage.case_analysis_batch.FramePlanExecutor.run', forbidden)
+    result=entry.run(p,tmp_path,stage='first')
+    assert result['status']=='PASS', result
+    assert result['analysis_stage']=='first'
+    assert Path(result['report_path']).is_file()
+    assert {'frames','jank','events'} <= set(c[0] for c in p.calls)
+    assert not list(tmp_path.rglob('feedback.json'))
+    assert not list(tmp_path.rglob('frames.json'))
+    analyses=[json.loads(path.read_text(encoding='utf-8')) for path in tmp_path.rglob('analysis.json')]
+    assert len(analyses)==2
+    assert {p['frame_key'] for a in analyses for p in a['frame_plan']}=={'t::f0'}
+    assert all('investigations' in a and 'review' in a for a in analyses)
+    from perfsage.live_case_audit import audit_live_result
+    report=result['results'][0]['report_path']
+    index=json.loads((Path(report).parent/'index.json').read_text(encoding='utf-8'))
+    for case in index['cases']:
+        a=json.loads(Path(case['stages']['analysis']).read_text(encoding='utf-8'))
+        inventory={'frame_keys':[p['frame_key'] for p in a['frame_plan']],
+                   'count':len(a['frame_plan']), 'identity_digest':'test'}
+        single=dict(cases=[case],report_path=report)
+        assert audit_live_result(single,inventory)['status']=='FAIL'  # full gate remains strict
+        a['frame_plan'].append(dict(frame_key='invented'))
+        Path(case['stages']['analysis']).write_text(json.dumps(a),encoding='utf-8')
+        audit=audit_live_result(single,inventory,analysis_stage='first')
+        assert any(i['code']=='FRAME_PLAN_COVERAGE_MISMATCH' for i in audit['issues'])
+
+
 def test_comparison_reads_both_sides_without_merging_execution_timelines():
     p=Provider()
     p.list_operations=lambda: {'target':p.operations,'baseline':p.operations.copy()}
@@ -214,3 +252,30 @@ def test_single_formal_entry_uses_current_provider_contract():
     assert result.returncode==0
     assert '--provider-root' in result.stdout and 'create_provider()' in result.stdout
     assert '--dataset-id' not in result.stdout and '--app-name' not in result.stdout
+
+
+@pytest.mark.parametrize('current,next_page',[('首页','详情页'),('列表','列表'),(None,None),('unknown','待调整')])
+def test_operation_pages_are_preserved_without_inference(current,next_page):
+    p=Provider()
+    p.operations['cur_page']=current
+    p.operations['next_page']=next_page
+    context=engine_contexts(ProviderSession(p).load_case('case',mode='optimization'))['A']['target']
+    for table in ('operations','frames','jank_frames','events'):
+        assert context[table][0]['current_page']==current
+        assert context[table][0]['next_page']==next_page
+    assert 'current_page' not in p.operations.columns
+
+
+@pytest.mark.parametrize('render_supply',[0.0,0.8,None])
+def test_render_supply_disabled_without_disabling_other_metrics(render_supply):
+    p=Provider()
+    for table in (p.frames,p.jank):
+        table['mean_cpu_supply']=0.7
+        table['render_mean_cpu_supply']=render_supply
+        table['render_running_time_ms']=3.0
+    context=engine_contexts(ProviderSession(p).load_case('case',mode='optimization'))['A']['target']
+    for table in ('frames','jank_frames'):
+        row=context[table][0]
+        assert 'rt_mean_supply' not in row
+        assert row['mean_supply']==0.7
+        assert row['rt_running_time']==3.0
