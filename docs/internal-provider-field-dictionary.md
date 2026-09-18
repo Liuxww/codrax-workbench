@@ -1,9 +1,8 @@
 # 数据 Provider 字段语义与 OSS 定位指南
 
-> 本文描述已有接入版本。新版范围提取与完整树返回的设计见
-> [通用事实接口草案](internal-unified-fact-access-draft.md)。
-> 下文“只提取代表帧”等限制不作为新版能力上限；新版允许按需区间提取和全量核查。
-> 新包装尚未接线，不据草案自行修改生产契约。
+> 本文仅维护旧生产链路的两个 Provider，不用于新入口适配。
+> 新入口的字段、完整树结构与取证方法以 [Provider v2 契约](provider-contract-v2-draft.md) 为准，
+> 接入步骤见 [Provider v2 分阶段接入](internal-provider-v2-onboarding.md)。不要混用两套接口。
 
 > 本文专门给用户和适配 Agent 一起对照 OSS/数据库源码使用。机器是否接受数据，
 > 仍以 `contracts/` 下的 Schema 为准。任何字段在真实工程中如何取得，都必须先由
