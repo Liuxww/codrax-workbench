@@ -27,6 +27,7 @@
         "node_id": {"type": "string", "minLength": 1},
         "thread_id": {"type": ["integer", "string"]},
         "thread_name": {"type": "string", "minLength": 1},
+        "analysis_scope_root": {"type": "boolean", "description": "Engine bridge marker: root is full thread analysis scope, not a dependency event. Not a provider input field."},
         "dependency_start_time_us": {"type": "number", "minimum": 0},
         "dependency_end_time_us": {"type": "number", "minimum": 0},
         "scheduler_slices": {"type": "array", "items": {"$ref": "#/definitions/scheduler_slice"}},

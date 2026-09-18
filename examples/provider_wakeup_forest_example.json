@@ -1,0 +1,54 @@
+{
+  "wakeup_trees": [
+    {
+      "thread_id": 100,
+      "thread_name": "MainThread",
+      "start_time_us": 1000000,
+      "end_time_us": 1030000,
+      "running_time_ms": 15,
+      "runnable_time_ms": 2,
+      "sleep_time_ms": 13,
+      "uninterruptible_sleep_time_ms": 0,
+      "io_wait_time_ms": 0,
+      "children": [
+        {
+          "thread_id": 200,
+          "thread_name": "WorkerA",
+          "start_time_us": 1000000,
+          "blocked_duration_us": 10000,
+          "running_time_ms": 5,
+          "runnable_time_ms": 0,
+          "sleep_time_ms": 5,
+          "uninterruptible_sleep_time_ms": 0,
+          "io_wait_time_ms": 0,
+          "children": [
+            {
+              "thread_id": 300,
+              "thread_name": "WorkerB",
+              "start_time_us": 1003000,
+              "blocked_duration_us": 5000,
+              "running_time_ms": 4,
+              "runnable_time_ms": 1,
+              "sleep_time_ms": 0,
+              "uninterruptible_sleep_time_ms": 0,
+              "io_wait_time_ms": 0,
+              "children": []
+            }
+          ]
+        },
+        {
+          "thread_id": 200,
+          "thread_name": "WorkerA",
+          "start_time_us": 1020000,
+          "blocked_duration_us": 3000,
+          "running_time_ms": 2,
+          "runnable_time_ms": 1,
+          "sleep_time_ms": 0,
+          "uninterruptible_sleep_time_ms": 0,
+          "io_wait_time_ms": 0,
+          "children": []
+        }
+      ]
+    }
+  ]
+}

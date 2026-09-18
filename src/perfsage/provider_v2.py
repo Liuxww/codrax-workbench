@@ -300,20 +300,35 @@ class ProviderSession:
 def validate_tree(roots, path, *, wakeup=False):
     """Iterative structural checks. No synthetic scheduler slices or parent data."""
     if not isinstance(roots, list): _fail(path, 'expected list of roots')
-    stack = [(node, f'{path}[{i}]') for i,node in enumerate(roots)]
+    stack = [(node, f'{path}[{i}]', None) for i,node in enumerate(roots)]
     seen = set()
+    root_threads = set()
     while stack:
-        node, current = stack.pop()
+        node, current, parent_range = stack.pop()
         if not isinstance(node, dict): _fail(current, 'expected node object')
         if id(node) in seen: _fail(current, 'cyclic or shared node; each occurrence must be independent')
         seen.add(id(node))
         name = 'thread_name' if wakeup else 'function_name'
         if not isinstance(node.get(name), str) or not node[name].strip(): _fail(current+'.'+name, 'required name missing')
         if wakeup and node.get('thread_id') is None: _fail(current+'.thread_id', 'required for on-demand thread extraction')
-        for field in ('start_time_us', 'blocked_duration_us' if wakeup else 'duration_us'):
+        is_root = parent_range is None
+        duration_field = ('end_time_us' if is_root else 'blocked_duration_us') if wakeup else 'duration_us'
+        for field in ('start_time_us', duration_field):
             _number(node.get(field), current+'.'+field)
+        start = node['start_time_us']
+        end = node[duration_field] if wakeup and is_root else start+node[duration_field]
+        if wakeup:
+            if end <= start: _fail(current+'.'+duration_field, 'interval must have positive duration')
+            if is_root:
+                if 'blocked_duration_us' in node:
+                    _fail(current+'.blocked_duration_us', 'root describes full analysis range; use end_time_us, not a blocking event duration')
+                identity=str(node['thread_id'])
+                if identity in root_threads: _fail(current+'.thread_id', 'one full-range root per thread; put repeated blocking events in children')
+                root_threads.add(identity)
+            elif start < parent_range[0] or end > parent_range[1]:
+                _fail(current, 'blocking event must be within parent analysis/dependency interval; check microsecond units and event association')
         for field in STATES:
             if node.get(field) is not None: _number(node[field], current+'.'+field)
         children = node.get('children')
         if not isinstance(children, list): _fail(current+'.children', 'expected list')
-        stack.extend((child, f'{current}.children[{i}]') for i,child in enumerate(children))
+        stack.extend((child, f'{current}.children[{i}]', (start,end)) for i,child in enumerate(children))

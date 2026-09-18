@@ -73,13 +73,14 @@ def _function_nodes(nodes, prefix):
                  **{field: n[field] for field in STATES if n.get(field) is not None}) for i,n in enumerate(nodes)]
 
 
-def _wakeup_nodes(nodes, prefix='wake'):
+def _wakeup_nodes(nodes, prefix='wake', *, roots=True):
     return [dict(node_id=f'{prefix}.{i}', thread_id=n['thread_id'], thread_name=n['thread_name'],
                  dependency_start_time_us=n['start_time_us'],
-                 dependency_end_time_us=n['start_time_us']+n['blocked_duration_us'],
+                 dependency_end_time_us=n['end_time_us'] if roots else n['start_time_us']+n['blocked_duration_us'],
+                 analysis_scope_root=roots,
                  scheduler_slices=[],
                  scheduler_totals_us={state: n[field]*1000 for field,state in zip(STATES,('running','runnable','sleep','d','io')) if n.get(field) is not None},
-                 children=_wakeup_nodes(n['children'],f'{prefix}.{i}')) for i,n in enumerate(nodes)]
+                 children=_wakeup_nodes(n['children'],f'{prefix}.{i}',roots=False)) for i,n in enumerate(nodes)]
 
 
 class ProviderV2Bridge:

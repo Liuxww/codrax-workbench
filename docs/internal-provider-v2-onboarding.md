@@ -94,6 +94,14 @@ python scripts/run_live_case_analysis.py --provider-root "<模块所在目录>" 
 
 ## 当前边界
 
+### 唤醒树适配更新：根节点与事件分开
+
+先与用户确认实际提取范围，再依照 `provider-contract-v2-draft.md` 的当前定义适配：主线程/RenderThread各自最多一个完整范围根节点，使用 `start_time_us + end_time_us`；每次阻塞放入 `children`，使用 `start_time_us + blocked_duration_us`。调度统计始终属于当前节点线程在当前区间内的状态。同一阻塞线程多次出现不得合并。
+
+旧“每次主线程阻塞一个根节点”的结构不再是新Provider入口契约，不能用旧根节点的时长猜测整帧范围。缺少根节点结束时间时日志会指出具体字段，应查询真实范围而非填零。函数树和数据库累计统计接口不变；旧低层TraceQuery格式保持兼容，由PerfSage桥接层转换新结构。
+
+完整示例：`examples/provider_wakeup_forest_example.json`。验收检查：根节点整体统计不进入依赖计数；重复阻塞事件保留各自区间；下钻线程查询使用子节点真实ID及区间；越界子节点、重复线程根节点与旧根节点格式明确报错。必须用真实提取结果核验，不能复制示例通过验收。
+
 ### Provider 卡顿定位日志
 
 同步代码后，正式入口自动将进度打印到控制台，无需改 Provider 签名。每次调用有 `call_id`、接口名和脱敏 `scope_id`，长调用每 30 秒打印 `event=heartbeat`。

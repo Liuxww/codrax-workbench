@@ -34,7 +34,7 @@ class Provider:
         self.tree=dict(trace_id='t',frame_id='f0',
             main_thread=dict(thread_id=1,thread_name='A',function_trees=[function()]),
             render_thread=dict(thread_id=2,thread_name='RenderThread',function_trees=[]),
-            wakeup_trees=[dict(thread_id=1,thread_name='A',start_time_us=1000,blocked_duration_us=500,
+            wakeup_trees=[dict(thread_id=1,thread_name='A',start_time_us=1000,end_time_us=1500,
                 sleep_time_ms=.5,children=[dict(thread_id=3,thread_name='worker',start_time_us=1000,
                 blocked_duration_us=500,running_time_ms=.4,children=[])])])
     def list_applications(self): return [{'application_name':'A'}]  # B still must survive.
@@ -151,6 +151,62 @@ def test_selected_blocker_uses_actual_id_and_interval():
 def test_cycle_rejected():
     node=function(); node['children']=[node]
     with pytest.raises(ProviderContractError,match='cyclic'): validate_tree([node],'roots')
+
+
+def wakeup_example():
+    import json
+    return json.loads((Path(__file__).resolve().parents[1]/'examples/provider_wakeup_forest_example.json').read_text(encoding='utf-8'))['wakeup_trees']
+
+
+def test_scope_root_not_counted_and_repeated_blocking_events_preserved():
+    roots=wakeup_example()
+    validate_tree(roots,'wakeup_trees',wakeup=True)
+    p=Provider(); p.tree['wakeup_trees']=roots
+    b=ProviderV2Bridge(ProviderSession(p))
+    q=TraceQuery('wake',{'trace_path_id':'t','function_name':'f0'},'frame_wakeup_tree','traverse')
+    result=b.query_batch([q])[0]
+    assert result.status=='available'
+    wake=result.facts[0]
+    root=wake['roots'][0]
+    assert root['analysis_scope_root'] is True
+    assert root['dependency_end_time_us']==1030000
+    assert len(root['children'])==2
+    assert root['scheduler_slices']==[]
+    features=wakeup_tree_features(wake)
+    assert len(features)==2
+    assert all(f['blocked_thread']!='<frame_root>' for f in features)
+    worker=next(f for f in features if f['dependency_thread']=='WorkerA')
+    assert worker['blocked_thread']=='MainThread'
+    assert worker['occurrences']==2
+    assert worker['dependency_duration_us']==13000
+    assert worker['scheduler_state_us']['running']==7000
+    assert worker['scheduler_state_us']['sleep']==5000
+    assert worker['scheduler_state_us']['runnable']==1000
+    nested=next(f for f in features if f['dependency_thread']=='WorkerB')
+    assert nested['blocked_thread']=='WorkerA'
+    assert nested['dependency_duration_us']==5000
+
+
+@pytest.mark.parametrize('mutation,location',[
+    (lambda r:r[0].pop('end_time_us'),'end_time_us'),
+    (lambda r:r[0].update(blocked_duration_us=30000),'blocked_duration_us'),
+    (lambda r:r.append(deepcopy(r[0])),'thread_id'),
+    (lambda r:r[0]['children'][0].update(start_time_us=999999),'children[0]'),
+    (lambda r:r[0]['children'][0]['children'][0].update(blocked_duration_us=20000),'children[0].children[0]'),
+])
+def test_wakeup_contract_errors_report_exact_node(mutation,location,caplog):
+    roots=wakeup_example(); mutation(roots)
+    with pytest.raises(ProviderContractError) as error:
+        validate_tree(roots,'wakeup_trees',wakeup=True)
+    assert location in str(error.value)
+    assert 'wakeup_trees' in caplog.text and location in caplog.text
+
+
+def test_separate_thread_roots_and_unavailable_states_supported():
+    roots=wakeup_example()
+    roots.append(dict(thread_id=101,thread_name='RenderThread',start_time_us=1000000,end_time_us=1030000,children=[]))
+    roots[0]['children'][1].pop('running_time_ms')
+    validate_tree(roots,'wakeup_trees',wakeup=True)
 
 
 def test_session_release_does_not_hold_prior_case_frames():

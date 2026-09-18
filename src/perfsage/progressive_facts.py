@@ -221,6 +221,7 @@ def validate_wakeup_tree(payload: Mapping[str, Any]) -> Dict[str, Any]:
             "dependency_start_time_us": start, "dependency_end_time_us": end,
             "scheduler_slices": normalised_slices, "children": children,
             "scheduler_totals_us": dict(totals),
+            "analysis_scope_root": node.get("analysis_scope_root") is True,
         }
 
     return {
@@ -285,7 +286,11 @@ def wakeup_tree_features(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
             visit(child, current)
 
     for root in tree["roots"]:
-        visit(root, "<frame_root>")
+        if root.get('analysis_scope_root'):
+            for child in root['children']:
+                visit(child, root['canonical_thread_name']['template'])
+        else:
+            visit(root, "<frame_root>")
     result = []
     for item in aggregate.values():
         item["scheduler_state_us"] = dict(item["scheduler_state_us"])
