@@ -11,7 +11,7 @@ PerfSage 是面向 Android 系统性能异常的分析智能体。产品方向�
 ## 首先阅读
 
 1. 项目首页 README.md。
-2. 当前架构 docs/architecture.md。
+2. 目标设计 docs/architecture.md，以及当前实现 docs/architecture-implementation.md；不要混淆目标与现状。
 3. 文档导航 docs/README.md。
 4. 任务涉及的接口契约、源码和回归测试。
 5. 如任务涉及既有建议及报告服务，再阅读 docs/report-service-usage.md。
