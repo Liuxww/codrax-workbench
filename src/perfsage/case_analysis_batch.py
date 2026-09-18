@@ -202,6 +202,9 @@ class CaseAnalysisBatch:
                             checkpoint('feedback',apply_frame_feedback(result,payload,target_rows))
                             last_feedback=time.monotonic()
                     frame_output=frame_runner.run(result['frame_plan'], row_index,checkpoint=frame_checkpoint)
+                    # Empty jank sets have no per-frame callback but still need
+                    # an explicit, auditable completed frame-stage artifact.
+                    checkpoint('frames',frame_output)
                     checkpoint('feedback',apply_frame_feedback(result,frame_output,target_rows))
                 queue.put((job.case_id, 'completed', {}))
             except Exception as exc:

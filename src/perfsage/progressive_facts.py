@@ -205,12 +205,22 @@ def validate_wakeup_tree(payload: Mapping[str, Any]) -> Dict[str, Any]:
         children = [visit(child, "%s.children[%d]" % (path, i))
                     for i, child in enumerate(_children(node, fact_type, path))]
         children.sort(key=lambda item: (item["dependency_start_time_us"], item["node_id"]))
+        # Aggregate-only providers cannot furnish state slice timestamps. Keep
+        # totals distinct; never synthesize a timeline from these measurements.
+        totals = node.get("scheduler_totals_us", {})
+        if not isinstance(totals, Mapping):
+            raise ProgressiveFactError("scheduler_totals_us must be an object", fact_type=fact_type, path=path)
+        for state in totals:
+            if state not in SCHEDULER_STATES:
+                raise ProgressiveFactError("unsupported scheduler state", fact_type=fact_type, path=path)
+            _number(totals, state, fact_type, path + '.scheduler_totals_us')
         return {
             "node_id": node_id, "thread_id": node.get("thread_id"),
             "thread_name": thread_name,
             "canonical_thread_name": canonicalize_dynamic_name(thread_name),
             "dependency_start_time_us": start, "dependency_end_time_us": end,
             "scheduler_slices": normalised_slices, "children": children,
+            "scheduler_totals_us": dict(totals),
         }
 
     return {
@@ -265,6 +275,9 @@ def wakeup_tree_features(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
         )
         for scheduler_slice in node["scheduler_slices"]:
             item["scheduler_state_us"][scheduler_slice["state"]] += scheduler_slice["duration_us"]
+        if not node["scheduler_slices"]:
+            for state, duration in node.get("scheduler_totals_us", {}).items():
+                item["scheduler_state_us"][state] += duration
         raw = node["canonical_thread_name"]["raw"]
         if raw not in item["raw_thread_examples"] and len(item["raw_thread_examples"]) < 3:
             item["raw_thread_examples"].append(raw)

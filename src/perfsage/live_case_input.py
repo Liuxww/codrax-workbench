@@ -6,7 +6,8 @@ LOGGER=logging.getLogger('perfsage.pipeline')
 
 
 def _records(value,label):
-    if hasattr(value,'to_dict'): value=value.to_dict('records')
+    if hasattr(value,'columns') and hasattr(value,'to_dict'):
+        value=value.astype(object).where(value.notna(),None).to_dict('records')
     if not isinstance(value,list) or any(not isinstance(r,Mapping) for r in value):
         raise ValueError(label+' must be a DataFrame or list of records; do not replace missing data with []')
     return [dict(r) for r in value]
@@ -53,12 +54,17 @@ def load_live_case(provider,app_name,test_scene_name,mode='difference',*,catalog
             if table not in payload: raise ValueError(side+'.'+table+' missing; confirm actual source instead of supplying empty data')
             rows=_records(payload[table],side+'.'+table)
             if table!='trace_metadata':
+                received=len(rows)
+                retained=[]
                 for index,row in enumerate(rows):
-                    for field,expected in (('app_name',app_name),('test_scene_name',test_scene_name)):
-                        if row.get(field)!=expected:
-                            raise ValueError('%s.%s[%d].%s differs from requested case' % (side,table,index,field))
-                    if row.get('test_scene_trial_id') not in trials[side]:
-                        raise ValueError('%s.%s[%d].test_scene_trial_id outside requested trials' % (side,table,index))
+                    for field in ('app_name','test_scene_name','test_scene_trial_id'):
+                        if row.get(field) is None or str(row[field]).strip()=='':
+                            raise ValueError('%s.%s[%d].%s missing; cannot determine ownership' % (side,table,index,field))
+                    if row['app_name']==app_name and row['test_scene_name']==test_scene_name and row['test_scene_trial_id'] in trials[side]:
+                        retained.append(row)
+                rows=retained
+                LOGGER.info('stage=live_case_scope side=%s table=%s received=%d retained=%d excluded=%d',
+                            side,table,received,len(rows),received-len(rows))
             context[side][table]=rows
             LOGGER.info('stage=live_case_input side=%s table=%s rows=%d',side,table,len(rows))
         if not context[side]['frames']: raise ValueError(side+'.frames is empty; cannot analyze requested case')

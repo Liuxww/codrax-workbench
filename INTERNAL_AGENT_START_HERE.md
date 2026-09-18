@@ -1,32 +1,17 @@
 # 内部 Agent 当前适配入口
 
-> **本轮新引擎单用例接入：只执行[单个真实用例适配说明](docs/internal-single-case-onboarding.md)的N0→N3。**
-> 已完成的Provider复用，不重做逐帧契约；每阶段验收后等待用户确认。
-> 下文O/P/S为旧链路接入任务，本轮不得自动执行其生产切换步骤。
+> **最新约定：新Provider v2。** 本轮读取[新Provider分阶段接入](docs/internal-provider-v2-onboarding.md)，按V1→V4逐阶段实现并使用真实数据验收；字段以[接口契约](docs/provider-contract-v2-draft.md)为准。新入口是`scripts/run_live_case_analysis.py`，适配模块暴露`create_provider()`。不要为新入口实现下文旧工厂或重做`perfsage_context`。第一版不接Codrax。现有生产流程不变。
+>
+> 转换接口与指定线程区间提取已可测试调用，但尚未全部接入自动分析决策。不得将单元测试通过解释为所有建议能力已经完成或真实数据验收通过。
 
-新版已完成的独立底座与尚未接线的边界见
-[统一分析底座说明](docs/internal-unified-analysis-core-v1.md)。可外部运行模拟验证，
-但不要将其当作整套新工程已经上线，更不要替换现有生产调用。
+> **强制逐接口对齐：每次只处理一个接口。先只读查找真实实现，与用户确认调用方式、参数、字段映射和单位；确认后才编码。用真实数据核验并得到用户验收确认后，才能进入下一接口。V1～V4不是批量编码授权；不得用空数据、模拟数据或猜测的接口绕过确认。具体顺序及验收记录要求见上述接入文档。**
 
-> **统一分析升级已部分实现，尚未完整替代生产。** 已确认的目标和验收清单见
-> [统一任务图设计](docs/unified-analysis-task-graph-design-v0.1.md) 与
-> [验收清单](docs/unified-analysis-task-graph-acceptance-v0.1.md)。
-> 不将设计当作已实现接口，不据此改造内部调度或新增数据字段。
-> 内部继续只负责真实数据与既有两个 Provider；确定性分析、候选决策、范围收益和报告由 PerfSage 实现。
-> 若发现接口无法提供必要事实，先向用户确认具体用途与最小增量，不用空数据代替。
+## 两种职责边界
 
-> **本轮禁止重新适配 `perfsage_context`。** 现有逐帧契约已经进入生产，保持原样。
-> 新增代码只实现 `create_operation_context_provider()` 和
-> `create_trace_context_provider()`。操作批次中的 `jank_frames.perfsage_context`
-> 仅从现有结果原样透传；不得重新询问其内部字段、复制字段、改结构，调用树和唤醒树
-> 也不得塞入其中。若现有逐帧载荷本身报错，单独记录为旧链路问题并停止，不能借本轮
-> Provider 适配重做 R1。
+- **PerfSage主导分析**：唯一正式入口为 `scripts/run_live_case_analysis.py`，通过 `create_provider()` 查询配置范围内的数据并组织分析。新适配只执行V1→V4。
+- **内部工程主导的既有功能**：原有报告服务和生产调用保留，不要求迁移或重做既有数据契约。
 
-开始任何代码修改前，先与用户共同阅读并填写
-[数据 Provider 字段语义与 OSS 定位指南](docs/internal-provider-field-dictionary.md)
-第七节的真实来源表。用户未确认字段语义和真实函数来源前，不得进入 O1/P1。
-
-当前任务分为两个串行阶段：先接入分批操作级真实数据 O0 → O5；由用户确认 O5 通过后，再接入跨帧诊断旁路 P0 → P5。不得并行实施两个阶段。当前五份机器契约固定为`operation-context.schema.json`、`progressive-trace-query.schema.json`、`progressive-trace-result.schema.json`、`frame-call-tree.schema.json`和`frame-wakeup-tree.schema.json`，不得由适配Agent自行增删或改名。
+不再按早期N0→N3或两个Provider工厂适配此分析入口。演示、算法调试和契约验收脚本不是额外正式入口；下文仅为维护原生产链路时保留的历史任务，不自动执行。
 
 ## 旧生产链路 O 阶段（本轮不自动执行）
 

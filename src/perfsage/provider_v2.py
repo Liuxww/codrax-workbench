@@ -1,0 +1,293 @@
+"""Readable provider boundary. Opaque payloads stay in memory, never parsed here."""
+from copy import deepcopy
+import logging
+import math
+from numbers import Real
+from threading import RLock
+from time import monotonic
+
+import pandas as pd
+
+LOGGER = logging.getLogger('perfsage.pipeline')
+STATES = ('running_time_ms', 'runnable_time_ms', 'sleep_time_ms',
+          'uninterruptible_sleep_time_ms', 'io_wait_time_ms')
+FRAME_KEY = ('trace_id', 'frame_id')
+OWNER = ('test_case_name', 'test_case_execution_id', 'operation_id')
+RAW_FIELDS = ('caller_data', 'io_file_data', 'high_load_thread_data')
+CONVERSIONS = {
+    'caller': ('convert_caller_data', ('caller_name', 'duration_us')),
+    'io_file': ('convert_io_file_data', ('file_name', 'access_count')),
+    'high_load_threads': ('convert_high_load_threads',
+                         ('process_name', 'process_id', 'thread_name', 'thread_id',
+                          'cgroup', 'priority', 'cpu_load')),
+}
+
+
+class ProviderContractError(ValueError):
+    pass
+
+
+def _fail(path, rule):
+    # Values/opaque payloads are deliberately not interpolated into diagnostics.
+    message = f'{path}: {rule}'
+    LOGGER.error('stage=provider_contract status=failed field=%s rule=%s', path, rule)
+    raise ProviderContractError(message)
+
+
+def _number(value, path, *, nonnegative=True):
+    if isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value):
+        _fail(path, 'expected finite number; map the declared unit, do not fill missing data with zero')
+    if nonnegative and value < 0:
+        _fail(path, 'expected nonnegative number')
+
+
+def records(value, path, required=()):
+    if not isinstance(value, pd.DataFrame):
+        _fail(path, 'expected pandas.DataFrame')
+    missing = set(required) - set(value.columns)
+    if missing:
+        _fail(path, 'missing columns: ' + ', '.join(sorted(missing)))
+    # Do not apply pandas.notna to opaque cells (which may be trees or arrays).
+    output = []
+    for index, row in enumerate(value.to_dict('records')):
+        clean = {}
+        for key, item in row.items():
+            if key not in RAW_FIELDS and (item is pd.NA or item is pd.NaT or
+                    isinstance(item, float) and math.isnan(item)):
+                item = None
+            clean[key] = item
+        for key in required:
+            if clean[key] is None or isinstance(clean[key], str) and not clean[key].strip():
+                _fail(f'{path}[{index}].{key}', 'required value missing')
+        output.append(clean)
+    return output
+
+
+def priority_is_analyzable(value):
+    """Provider-defined increasing scale, not Linux nice or raw kernel prio."""
+    return isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value) and value <= 100
+
+
+class ProviderSession:
+    """One configured input range per instance; no implicit cross-run cache reuse.
+
+    The provider owns source selection. Calls are cached only after successful
+    validation. Exceptions are logged with method/context, not raw payloads.
+    """
+    def __init__(self, provider):
+        self.provider = provider
+        self._cache = {}
+        self._lock = RLock()
+        self._key_locks = {}
+        self._frame_identities = {}
+
+    def _get(self, key, method, validate=lambda value: value, **kwargs):
+        with self._lock:
+            gate = self._key_locks.setdefault(key, RLock())
+        # Coalesce identical requests; independent requests may run concurrently.
+        with gate:
+            if key in self._cache:
+                LOGGER.info('stage=provider_call method=%s status=cache_hit scope=%s', method, key)
+                return self._cache[key]
+            start = monotonic()
+            LOGGER.info('stage=provider_call method=%s status=started scope=%s', method, key)
+            try:
+                function = getattr(self.provider, method, None)
+                if not callable(function):
+                    _fail(method, 'provider must implement this callable')
+                result = validate(function(**kwargs))
+            except Exception as exc:
+                LOGGER.error('stage=provider_call method=%s status=failed scope=%s error_type=%s elapsed_ms=%.2f',
+                             method, key, type(exc).__name__, (monotonic()-start)*1000)
+                raise
+            self._cache[key] = result
+            LOGGER.info('stage=provider_call method=%s status=completed scope=%s elapsed_ms=%.2f',
+                        method, key, (monotonic()-start)*1000)
+            return result
+
+    def list_applications(self):
+        def validate(value):
+            if not isinstance(value, list): _fail('list_applications', 'expected list of objects')
+            names = set()
+            for index, row in enumerate(value):
+                name = row.get('application_name') if isinstance(row, dict) else None
+                if not isinstance(name, str) or not name.strip():
+                    _fail(f'list_applications[{index}].application_name', 'expected nonempty name')
+                names.add(name)
+            return [{'application_name': name} for name in sorted(names)]
+        return deepcopy(self._get(('applications',), 'list_applications', validate))
+
+    def release_case(self, test_case_name):
+        """Keep small catalogs, release heavy per-case facts and opaque values."""
+        with self._lock:
+            self._cache = {key:value for key,value in self._cache.items()
+                           if key in (('applications',), ('operations',))}
+            self._key_locks = {key:value for key,value in self._key_locks.items()
+                               if key in (('applications',), ('operations',))}
+            self._frame_identities.clear()
+
+    def list_operations(self):
+        def validate(value):
+            if not isinstance(value, dict) or 'target' not in value:
+                _fail('list_operations', 'expected target/baseline dictionary of DataFrames')
+            result = {}
+            for side in ('target', 'baseline'):
+                if side not in value: continue
+                rows = records(value[side], side+'.operations', OWNER +
+                               ('operation_name', 'operation_index', 'operation_start_time_us', 'operation_duration_s'))
+                seen = set()
+                for i, row in enumerate(rows):
+                    key = str(row['operation_id'])
+                    if key in seen: _fail(f'{side}.operations[{i}].operation_id', 'duplicate operation identity within side')
+                    seen.add(key)
+                    for field in ('operation_index', 'operation_start_time_us', 'operation_duration_s'):
+                        _number(row[field], f'{side}.operations[{i}].{field}')
+                    if int(row['operation_index']) != row['operation_index']:
+                        _fail(f'{side}.operations[{i}].operation_index', 'expected integer ordinal')
+                result[side] = rows
+            return result
+        return deepcopy(self._get(('operations',), 'list_operations', validate))
+
+    def load_case(self, test_case_name, *, mode='difference'):
+        if mode not in ('difference', 'optimization'): raise ValueError('invalid analysis mode')
+        catalog = self.list_operations()
+        output = {}
+        for side in (('target', 'baseline') if mode == 'difference' else ('target',)):
+            operations = [r for r in catalog.get(side, []) if r['test_case_name'] == test_case_name]
+            if not operations:
+                _fail(f'{side}.operations', 'requested case missing; do not treat missing comparison as zero')
+            ids = sorted({r['test_case_execution_id'] for r in operations}, key=str)
+            kwargs = dict(side=side, test_case_name=test_case_name, test_case_execution_ids=ids)
+            by_operation = {str(r['operation_id']): r for r in operations}
+            output[side] = {'operations': operations}
+            for table, method in (('frames', 'load_frames'), ('jank_frames', 'load_jank_frames'), ('events', 'load_events')):
+                def validate(value, table=table):
+                    required = OWNER + (('thread_name', 'thread_id', 'event_type', 'event_start_time_us')
+                        if table == 'events' else FRAME_KEY + ('application_name', 'process_name', 'thread_id',
+                                                             'frame_start_time_us', 'frame_duration_ms'))
+                    rows = records(value, side+'.'+table, required)
+                    selected, seen = [], set()
+                    for i, row in enumerate(rows):
+                        path = f'{side}.{table}[{i}]'
+                        if row['test_case_name'] != test_case_name or row['test_case_execution_id'] not in ids:
+                            continue
+                        op = by_operation.get(str(row['operation_id']))
+                        if op is None or op['test_case_execution_id'] != row['test_case_execution_id']:
+                            _fail(path+'.operation_id', 'no operation in the same side/case/execution; fix association')
+                        if table == 'events':
+                            _number(row['event_start_time_us'], path+'.event_start_time_us')
+                            end = row.get('event_end_time_us')
+                            if end is not None:
+                                _number(end, path+'.event_end_time_us')
+                                if end < row['event_start_time_us']: _fail(path+'.event_end_time_us', 'ends before start')
+                        else:
+                            identity = tuple(str(row[k]) for k in FRAME_KEY)
+                            if identity in seen: _fail(path+'.frame_id', 'duplicate trace/frame identity')
+                            seen.add(identity)
+                            for field in ('frame_start_time_us', 'frame_duration_ms'):
+                                _number(row[field], path+'.'+field)
+                            for prefix in ('', 'render_'):
+                                for field in STATES + ('mean_cpu_supply',):
+                                    value = row.get(prefix+field)
+                                    if value is not None: _number(value, path+'.'+prefix+field)
+                            if row.get('is_display') is not None and not isinstance(row['is_display'], bool):
+                                _fail(path+'.is_display', 'expected boolean or null, not a string')
+                        selected.append(row)
+                    LOGGER.info('stage=provider_scope side=%s table=%s received=%d retained=%d', side, table, len(rows), len(selected))
+                    return selected
+                key = (method, side, test_case_name, tuple(ids))
+                output[side][table] = self._get(key, method, validate, **kwargs)
+            frames = {tuple(str(r[k]) for k in FRAME_KEY): r for r in output[side]['frames']}
+            for key, row in frames.items():
+                self._frame_identities[(side,*key)] = (row['trace_id'],row['frame_id'])
+            if side=='target' and not frames:
+                _fail('target.frames', 'no frames for requested case; cannot silently report successful analysis')
+            for i, row in enumerate(output[side]['jank_frames']):
+                full = frames.get(tuple(str(row[k]) for k in FRAME_KEY))
+                if full is None: _fail(f'{side}.jank_frames[{i}]', 'frame not present in full frame table')
+                for field in OWNER + ('application_name',):
+                    if full[field] != row[field]: _fail(f'{side}.jank_frames[{i}].{field}', 'disagrees with full frame record')
+        return output
+
+    def convert(self, kind, raw_value):
+        """Cache by object identity while retaining the object; never hash/parse payload."""
+        method, columns = CONVERSIONS[kind]
+        key = ('convert', kind, id(raw_value))
+        def validate(value):
+            rows = records(value, method, columns)
+            for i, row in enumerate(rows):
+                for field in ('duration_us', 'access_count', 'cpu_load', 'priority'):
+                    if field in row: _number(row[field], f'{method}[{i}].{field}', nonnegative=field!='priority')
+                if 'access_count' in row and int(row['access_count']) != row['access_count']:
+                    _fail(f'{method}[{i}].access_count', 'expected integer count')
+            return (raw_value, rows)
+        return deepcopy(self._get(key, method, validate, raw_value=raw_value)[1])
+
+    def frame_statistics(self, kind, *, side, trace_id, frame_id):
+        trace_id, frame_id = self._frame_identities.get((side,str(trace_id),str(frame_id)), (trace_id,frame_id))
+        method = {'function': 'load_function_statistics', 'blocking': 'load_blocking_thread_statistics'}[kind]
+        required = FRAME_KEY + (('function_name', 'call_count', 'total_time_ms', 'running_time_ms')
+                               if kind=='function' else ('thread_name', 'blocked_time_ms'))
+        def validate(value):
+            rows = records(value, method, required)
+            for i, row in enumerate(rows):
+                if tuple(str(row[f]) for f in FRAME_KEY) != (str(trace_id), str(frame_id)):
+                    _fail(f'{method}[{i}]', 'statistics identity differs from requested frame')
+                for field in ('call_count', 'total_time_ms', 'running_time_ms', 'blocked_time_ms') + STATES:
+                    if row.get(field) is not None: _number(row[field], f'{method}[{i}].{field}')
+                if 'call_count' in row and int(row['call_count']) != row['call_count']:
+                    _fail(f'{method}[{i}].call_count', 'expected integer count')
+            return rows
+        return self._get((method, side, str(trace_id), str(frame_id)), method, validate,
+                         side=side, frames=[dict(trace_id=trace_id, frame_id=frame_id)])
+
+    def extract_frame(self, *, side, trace_id, frame_id):
+        trace_id, frame_id = self._frame_identities.get((side,str(trace_id),str(frame_id)), (trace_id,frame_id))
+        def validate(value):
+            if not isinstance(value, dict): _fail('extract_frame_facts', 'expected dictionary')
+            for field, expected in (('trace_id',trace_id), ('frame_id',frame_id)):
+                if str(value.get(field)) != str(expected): _fail('extract_frame_facts.'+field, 'identity mismatch')
+            for role in ('main_thread', 'render_thread'):
+                thread = value.get(role)
+                if not isinstance(thread, dict): _fail('extract_frame_facts.'+role, 'expected thread object')
+                validate_tree(thread.get('function_trees'), role+'.function_trees')
+            validate_tree(value.get('wakeup_trees'), 'wakeup_trees', wakeup=True)
+            return deepcopy(value)
+        return deepcopy(self._get(('extract_frame',side,str(trace_id),str(frame_id)), 'extract_frame_facts', validate,
+                                  side=side,trace_id=trace_id,frame_id=frame_id))
+
+    def extract_thread(self, *, side, trace_id, thread_id, start_time_us, end_time_us):
+        _number(start_time_us, 'extract_thread.start_time_us')
+        _number(end_time_us, 'extract_thread.end_time_us')
+        if end_time_us <= start_time_us: _fail('extract_thread.end_time_us', 'must be greater than start')
+        def validate(value):
+            if not isinstance(value, dict): _fail('extract_thread_interval_facts', 'expected dictionary with function_trees')
+            for field, expected in (('trace_id',trace_id),('thread_id',thread_id),
+                                    ('start_time_us',start_time_us),('end_time_us',end_time_us)):
+                if value.get(field) != expected: _fail('extract_thread_interval_facts.'+field, 'request identity/range mismatch')
+            validate_tree(value.get('function_trees'), 'function_trees')
+            return deepcopy(value)
+        args = dict(side=side,trace_id=trace_id,thread_id=thread_id,start_time_us=start_time_us,end_time_us=end_time_us)
+        return deepcopy(self._get(('extract_thread',*args.values()), 'extract_thread_interval_facts', validate, **args))
+
+
+def validate_tree(roots, path, *, wakeup=False):
+    """Iterative structural checks. No synthetic scheduler slices or parent data."""
+    if not isinstance(roots, list): _fail(path, 'expected list of roots')
+    stack = [(node, f'{path}[{i}]') for i,node in enumerate(roots)]
+    seen = set()
+    while stack:
+        node, current = stack.pop()
+        if not isinstance(node, dict): _fail(current, 'expected node object')
+        if id(node) in seen: _fail(current, 'cyclic or shared node; each occurrence must be independent')
+        seen.add(id(node))
+        name = 'thread_name' if wakeup else 'function_name'
+        if not isinstance(node.get(name), str) or not node[name].strip(): _fail(current+'.'+name, 'required name missing')
+        if wakeup and node.get('thread_id') is None: _fail(current+'.thread_id', 'required for on-demand thread extraction')
+        for field in ('start_time_us', 'blocked_duration_us' if wakeup else 'duration_us'):
+            _number(node.get(field), current+'.'+field)
+        for field in STATES:
+            if node.get(field) is not None: _number(node[field], current+'.'+field)
+        children = node.get('children')
+        if not isinstance(children, list): _fail(current+'.children', 'expected list')
+        stack.extend((child, f'{current}.children[{i}]') for i,child in enumerate(children))

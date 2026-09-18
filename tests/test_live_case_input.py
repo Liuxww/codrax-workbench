@@ -24,9 +24,26 @@ def test_loads_only_explicit_case_and_trial_ids():
 
 
 @pytest.mark.parametrize('field,value',[('app_name','other'),('test_scene_name','other'),('test_scene_trial_id','other')])
-def test_wrong_scope_is_not_silently_filtered(field,value):
+def test_wrong_scope_cannot_supply_requested_frames(field,value):
     provider=Provider();provider.payload['target']['frames'][0][field]=value
-    with pytest.raises(ValueError,match=field):load_live_case(provider,'app','case')
+    with pytest.raises(ValueError,match='target.frames is empty'):load_live_case(provider,'app','case')
+
+
+def test_redundant_rows_and_mixed_events_are_filtered_by_perfsage():
+    provider=Provider()
+    events=[dict(provider.row,status=status,type=kind,timestamp=i) for i,(status,kind) in enumerate([
+        ('input','click'),('resume',None),('input','swipe'),('pause',None)])]
+    provider.payload['target']['events']=events+[dict(provider.row,test_scene_trial_id='other',status='stop')]
+    provider.payload['target']['frames'].append(dict(provider.row,app_name='other'))
+    output=load_live_case(provider,'app','case')
+    assert output['target']['events']==events
+    assert len(output['target']['frames'])==1
+    assert 'type' not in provider.calls[0]
+
+
+def test_missing_owner_is_not_silently_discarded():
+    provider=Provider();provider.payload['target']['events']=[{'status':'resume'}]
+    with pytest.raises(ValueError,match='events.*app_name missing'):load_live_case(provider,'app','case')
 
 
 def test_missing_table_not_replaced_with_empty():

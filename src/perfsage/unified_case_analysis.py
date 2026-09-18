@@ -18,16 +18,28 @@ from .evidence_followup import follow_up_functions
 from .single_dataset_findings import enrich_single_dataset
 from .investigation_strategy import assess_evidence,InvestigationStrategy
 from .analysis_review import build_review
+from .function_statistics import FunctionStatisticsReader
+from .blocking_statistics import BlockingStatisticsReader
 
 
 class PersistentFactAnalyzer(ActiveDiagnosisOrchestrator):
-    def __init__(self, provider, state, fact_version, saved_fact_provider=None, **kwargs):
+    def __init__(self, provider, state, fact_version, saved_fact_provider=None, function_statistics_provider=None, blocking_statistics_provider=None, **kwargs):
         # No hypothesis-exploration budget truncates whole-scope verification.
         super().__init__(PreferredFactProvider(provider, saved_fact_provider), max_trace_queries=2**63-1, **kwargs)
         self.state, self.fact_version = state, fact_version
+        self.function_statistics=FunctionStatisticsReader(function_statistics_provider,state,fact_version) if function_statistics_provider is not None else None
+        self.blocking_statistics=BlockingStatisticsReader(blocking_statistics_provider,state,fact_version) if blocking_statistics_provider is not None else None
 
     def _query(self, side, key, fact_type, data):
         row = data[side + '_by_key'][key]
+        if fact_type=='frame_wakeup_tree' and self.blocking_statistics is not None:
+            identity={'trace_path_id':str(row['trace_path_id']),'function_name':str(row['function_name'])}
+            if (side,key) not in self.blocking_statistics.results:
+                self.blocking_statistics.read(side,identity,row)
+        if fact_type=='frame_call_tree' and self.function_statistics is not None:
+            identity={'trace_path_id':str(row['trace_path_id']),'function_name':str(row['function_name'])}
+            if (side,key) not in self.function_statistics.results:
+                self.function_statistics.read(side,identity,row)
         cache_key = fingerprint(['trace_fact_raw_v2', self.fact_version, side, row, fact_type])
         result = self.state.get(cache_key)
         if result is not None:
@@ -48,7 +60,7 @@ class UnifiedCaseAnalyzer:
     """Consumes one already loaded case; database/download adapters remain external."""
     def __init__(self, state, trace_provider=None, *, mode='difference', fact_version='1',
                  interaction_matching=False, selector=None, saved_fact_provider=None, direction_policy=None,
-                 scan_executor=None, history_reference=None):
+                 scan_executor=None, history_reference=None, function_statistics_provider=None, blocking_statistics_provider=None):
         self.state = state
         self.mode = mode
         self.selector = selector
@@ -56,6 +68,8 @@ class UnifiedCaseAnalyzer:
         self.scan_executor = scan_executor
         self.history_reference = history_reference
         self.reader = PersistentFactAnalyzer(trace_provider, state, fact_version, saved_fact_provider,
+            function_statistics_provider=function_statistics_provider,
+            blocking_statistics_provider=blocking_statistics_provider,
             analysis_mode=mode, interaction_matching=interaction_matching)
 
     def run(self, context, *, checkpoint=None):
@@ -69,6 +83,8 @@ class UnifiedCaseAnalyzer:
         reader = self.reader
         reader._cache, reader._events = {}, []
         reader._query_count, reader._timeline = 0, None
+        if reader.function_statistics is not None: reader.function_statistics.results={}
+        if reader.blocking_statistics is not None: reader.blocking_statistics.results={}
         reader._capabilities, reader._retrieval = None, None
         prepared = reader._prepare(context)
         source = fingerprint([context, self.mode, reader.fact_version, asdict(self.direction_policy)])
@@ -207,4 +223,6 @@ class UnifiedCaseAnalyzer:
             problems=problems, frame_plan=plan, trace_query_count=reader._query_count,
             analysis_trace=list(reader._events)+traces, macro_scopes=scan['scopes'], alignments=prepared['alignments'],
             history_reference=history, investigation_decisions=followups,investigations=investigations,
+            function_statistics=[dict(side=side,**result) for (side,_),result in reader.function_statistics.results.items()] if reader.function_statistics else [],
+            blocking_statistics=[dict(side=side,**result) for (side,_),result in reader.blocking_statistics.results.items()] if reader.blocking_statistics else [],
             review=review)

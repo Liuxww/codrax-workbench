@@ -1,0 +1,406 @@
+# 新数据接口契约（逐项确认中）
+
+状态：新数据边界与独立入口已实现，真实数据仍待接入验收。入口为scripts/run_live_case_analysis.py；旧生产入口不变。内部适配从[分阶段接入说明](internal-provider-v2-onboarding.md)开始。当前已接通目录、按用例读取、模型转换、按帧取证、数据库统计及分阶段报告；原始载荷转换与线程区间提取已可调用，尚未全面接入自动调查节点，不能宣称所有新取证能力已经自动用于报告。
+
+Provider自行读取配置决定数据范围。PerfSage不接收版本、日期、测试模型或设备标识作为查询条件。数据库数据优先直接返回DataFrame；内部数据来源与字段映射由提供方负责。不要求额外生成匿名编号，应用、用例、操作的名称及已有标识可以保留原值。
+
+## 统一命名
+
+| 字段 | 含义及关联规则 |
+| --- | --- |
+| `application_name` | 应用名称；用于组织展示，不用于排除其他应用在同一用例中的帧。 |
+| `test_case_name` | 用例名称；两侧对应同一用例使用相同名称，不额外创造用例ID。 |
+| `test_case_execution_id` | 用例的一次执行标识；两侧对应执行使用相同标识。不同执行之间不拼接时序。 |
+| `operation_id` | 单侧操作实例唯一标识；帧通过此标识关联所属操作。两侧标识可以不同，不能据此跨侧匹配。 |
+| `operation_name` | 操作名称，用于展示，不替代操作实例标识。 |
+| `operation_index` | 用例执行内的操作顺序；提供方给出，PerfSage不从名称猜测。 |
+| `operation_type` | 操作类型，例如点击或滑动；具体枚举值待确认，未知时不猜测。 |
+| `operation_start_time_us` | 操作开始时间，微秒；同一次执行内参与时序分析的数据必须使用一致时间基准。 |
+| `operation_duration_s` | 操作持续时间，秒。 |
+
+所有新接口使用本表业务含义明确的通用命名，不依赖提供方数据库列名。不为区别内部字段而刻意缩写或改词；字段名偶然相同不影响接口独立性。适配层只映射字段和约定单位，保留原有数据含义，不要求两套编号。
+
+## 第一步：应用目录
+
+```python
+provider.list_applications()
+# 返回 Python 列表，例如：
+[
+    {"application_name": "微信"},
+    {"application_name": "抖音"},
+]
+```
+
+无参数，返回目标侧（单组时为当前组）应用目录。`application_name`是非空字符串。PerfSage负责排序和去重。确实无数据可返回空列表，查询失败必须抛出异常，不能伪装成空列表。
+
+## 第二步：操作目录
+
+```python
+provider.list_operations()
+# 返回 Python 字典，值为 DataFrame：
+{"target": target_operations_df, "baseline": baseline_operations_df}
+```
+
+每行表示一次用例执行中的一个操作，包含：
+
+```python
+{
+    "test_case_name": "浏览内容",
+    "test_case_execution_id": "execution_001",
+    "operation_id": "operation_target_001",
+    "operation_index": 1,
+    "operation_type": "click",
+    "operation_name": "打开页面",
+    "operation_start_time_us": 1000000,
+    "operation_duration_s": 2.5,
+}
+```
+
+示例中的操作类型值仅为说明，不代表枚举已定稿。目录不要求应用归属字段，不按应用筛除操作。提供方不需要排序、匹配或聚合。
+
+单组模式可省略baseline；对比模式真实查询无结果可返回空表，查询失败必须抛出异常。目标帧关联目标目录，基线帧关联基线目录；关联失败记录具体对象，不使用名称或时间推测归属。
+
+## 第三步：丢帧数据
+
+```python
+provider.load_jank_frames(
+    side="target",
+    test_case_name="浏览内容",
+    test_case_execution_ids=["execution_001", "execution_002"],
+)
+```
+
+返回DataFrame，每行一帧丢帧。side为target或baseline；具体数据范围由Provider配置决定。查询指定用例及执行批次内所有应用的丢帧，不加应用过滤。内部不聚合、不匹配、不判断异常。真实查询无数据可返回空表，查询失败抛出异常。
+
+已确认的列如下，字段仅映射已有数据，不重新编号：
+
+| 字段 | 含义 |
+| --- | --- |
+| `trace_id` | 所属Trace标识。 |
+| `frame_id` | 帧标识，与trace_id组合唯一定位一帧（在各自数据侧内）。 |
+| `application_name` | 实际发生丢帧的应用名称。 |
+| `test_case_name` | 所属用例名称。 |
+| `test_case_execution_id` | 所属用例执行批次。 |
+| `operation_id` | 所属操作实例，通过本字段关联同侧操作目录。 |
+| `frame_start_time_us` | 帧开始时间，微秒。 |
+| `frame_duration_ms` | 帧耗时，毫秒；沿用已约定的onvsync至渲染线程结束边界，不包含SurfaceFlinger送显完成。 |
+| `process_name` | 进程名称，用于关联交互事件中的线程名称。 |
+| `thread_id` | 应用主线程ID。 |
+| `running_time_ms` | 主线程实际运行时长，毫秒。 |
+| `runnable_time_ms` | 主线程等待CPU调度时长，毫秒。 |
+| `sleep_time_ms` | 主线程Sleep状态时长，毫秒。 |
+| `uninterruptible_sleep_time_ms` | 主线程D状态时长，毫秒。 |
+| `io_wait_time_ms` | 提供方单独划分的IO状态时长，毫秒，不自行解释为整机CPU iowait。 |
+| `mean_cpu_supply` | 主线程Running期间平均算力供给，1表示大核满供给，无量纲。 |
+| `oss_cause` | 内部加工好的OSS原始结论文本；已分析但原因未知时统一返回字符串`未知`。 |
+| `trace_url` | 丢帧或匹配到的基线帧的“打开Trace”链接，直接透传；不用于取证定位或下载，缺失不阻断分析。 |
+
+调度状态与供给直接随丢帧表返回，不增加接口。沿用已有统计口径，不要求重新计算或强制状态时长之和等于帧长；缺失值不能填成0。状态最长不能单独作为已确认根因。
+
+PerfSage不区分OSS二级、三级结论，也不要求oss_is_unknown字段。结论选择由内部完成，PerfSage将oss_cause作为参考；`未知`表示已分析但无法解释，空值表示数据缺失，二者不得混用。
+
+这张表仅提供丢帧清单及已有事实，宏观分析仍需全量帧，不能仅凭丢帧数据判断整体规律。
+
+## 第四步：全量帧轻量数据
+
+```python
+provider.load_frames(
+    side="target",
+    test_case_name="浏览内容",
+    test_case_execution_ids=["execution_001", "execution_002"],
+)
+```
+
+返回DataFrame，包含指定用例及执行批次内所有应用的帧（丢帧和未丢帧），不加应用过滤。按用例分批读取，不一次读取全版本数据。
+
+已确认可以提供以下列，含义与丢帧表相同：
+
+- 身份及归属：trace_id、frame_id、application_name、test_case_name、test_case_execution_id、operation_id。
+- 定位及耗时：process_name、thread_id、frame_start_time_us、frame_duration_ms。
+- 主线程调度及供给：running_time_ms、runnable_time_ms、sleep_time_ms、uninterruptible_sleep_time_ms、io_wait_time_ms、mean_cpu_supply。
+- is_display：是否向GPU送数据；false表示未送数据，不代表屏幕最终显示状态。
+
+全量帧也可提供全部六个调度及供给字段。缺失值不填0，is_display缺失不填false。不要求提供oss_cause、函数树、阻塞线程或IO文件等重数据。
+
+PerfSage按执行批次隔离时序，再按操作细分。是否丢帧通过同侧trace_id与frame_id组合匹配丢帧表确定，不用帧耗时或间隔重新定义丢帧。
+
+### 帧级数据的主线程与RenderThread区分
+
+所有帧相关数据由提供方自动关联应用主线程和RenderThread，PerfSage不负责查找RenderThread。按帧取证通过side、trace_id、frame_id定位，不要求调用方提供渲染线程ID。
+
+丢帧表与全量帧表保留主线程已约定字段，同时以render_前缀提供RenderThread对应字段：
+
+| 主线程字段 | RenderThread字段 |
+| --- | --- |
+| `thread_id` | `render_thread_id` |
+| `running_time_ms` | `render_running_time_ms` |
+| `runnable_time_ms` | `render_runnable_time_ms` |
+| `sleep_time_ms` | `render_sleep_time_ms` |
+| `uninterruptible_sleep_time_ms` | `render_uninterruptible_sleep_time_ms` |
+| `io_wait_time_ms` | `render_io_wait_time_ms` |
+| `mean_cpu_supply` | `render_mean_cpu_supply` |
+
+对应数据有则返回，缺失留空，不要求补算或填零，尤其不强制要求渲染线程IO或线程ID必有值。主线程和渲染线程保留各自统计范围，不混合累计；原有frame_duration_ms仍使用已约定的帧结束边界，不因增加render_字段而改变含义，也不根据两线程运行时长之和计算帧长。
+
+按帧临时取证的函数树区分所属线程，通过外层main_thread、render_thread容器明确。数据库已有的函数累计统计是例外：主线程与RenderThread数据已混合且无法拆开，不要求线程归属字段，不根据函数名猜测归属。
+
+## 第五步：交互与生命周期事件
+
+```python
+provider.load_events(
+    side="target",
+    test_case_name="浏览内容",
+    test_case_execution_ids=["execution_001", "execution_002"],
+)
+```
+
+返回DataFrame，每行一个事件。点击、滑动和生命周期放在同一张表，不增加事件类型查询参数，不按应用过滤。
+
+| 字段 | 含义 |
+| --- | --- |
+| `test_case_name` | 所属用例。 |
+| `test_case_execution_id` | 所属执行批次。 |
+| `operation_id` | 所属操作实例标识。 |
+| `thread_name` | 事件对应线程名称。 |
+| `thread_id` | 事件对应线程ID。 |
+| `event_type` | click、swipe、start、resume、pause、stop；分别表示点击、滑动和生命周期状态。 |
+| `event_start_time_us` | 事件开始时间，微秒。 |
+| `event_end_time_us` | 事件结束时间，微秒；仅有时间点的事件留空，不虚构结束时间。 |
+
+点击、滑动使用提供方已有的合并结果，不要求重新处理原始触摸事件。内部只映射字段及事件类型，不计算点击序号、不划分区间。PerfSage在每次用例执行的每个操作内，按线程归属排序；点击和滑动分别计数，生命周期独立划分区间。不同执行之间不拼接时间线。
+
+## Trace链接与取证职责
+
+不增加独立Trace定位查询接口，不要求提供trace_path。报告的“打开Trace”按钮仅用于丢帧和匹配到的基线帧，使用所提供的trace_url，不拼接或猜测链接；缺失时不显示按钮，不影响分析。全量帧查询不要求逐帧提供链接，匹配基线帧的链接如何获取在匹配帧详情接口中另行对齐。
+
+取证时内部负责按trace_id定位、下载、切分并读取文件，PerfSage不依赖报告链接取证。取证请求所需线程、时间范围等字段随后单独对齐，不在本步骤新增要求。
+
+PerfSage临时取证的Trace不要求提供打开链接。报告只选取支撑对应结论的关键数据，以类似Trace的线程轨道、函数片段及关系连线呈现，不恢复完整Trace浏览器。图绑定对应问题及帧或区间，显示真实时间范围；有真实起止时间才画时序，有明确唤醒或阻塞关系才画关系连线，不从累计统计推导时间位置或因果关系。仅有统计数据时用统计图表，不伪造时序。图中数据与结论引用的证据保持一致。
+
+## 第六步：数据库函数调用统计
+
+```python
+provider.load_function_statistics(
+    side="target",
+    frames=[{"trace_id": "trace_001", "frame_id": "frame_001"}],
+)
+```
+
+读取数据库已有统计，返回一张DataFrame，每行一个已有函数统计项。主线程与RenderThread数据已经混合，无法拆分；不要求thread_role、function_tag、线程ID或分线程表，不从函数名称或前缀猜测线程归属。内部不筛TOP、不再次聚合或重建调用树。
+
+| 字段 | 含义 |
+| --- | --- |
+| `trace_id` | 所属Trace标识。 |
+| `frame_id` | 所属帧标识。 |
+| `function_name` | 函数名称。 |
+| `call_count` | 已有统计的调用次数。 |
+| `total_time_ms` | 已有统计的累计总耗时，毫秒。 |
+| `running_time_ms` | 已有统计的累计实际运行时长，毫秒。 |
+
+本接口不要求Runnable、Sleep、D或IO时长。这不改变临时提取函数树的节点契约：原始函数树仍按线程返回，并可提供五类状态时长。
+
+PerfSage可基于这些统计筛选热点和比较变化，但不能据此断言耗时属于主线程或RenderThread，不能将混合函数累计时长当作帧长或可消除的净影响时长。需要线程归属、嵌套关系或时序证据时，再按帧临时取证。
+
+## 第七步：数据库阻塞线程统计
+
+```python
+provider.load_blocking_thread_statistics(
+    side="target",
+    frames=[{"trace_id": "trace_001", "frame_id": "frame_001"}],
+)
+# 返回一张DataFrame：blocking_threads_df
+```
+
+内部现有阻塞线程统计已将主线程和RenderThread相关数据混合在一张表中并完成去重，保持原样返回。不要求分成两张表，也不要求新增被阻塞方归属列。PerfSage按整帧使用这些统计，不根据线程名推测阻塞的是主线程还是RenderThread。原始树可以分开，不能将统计表的混合形式套用于树结构。
+
+表中一行是某帧中的一个已去重阻塞线程统计项，核心列为：
+
+| 字段 | 含义 |
+| --- | --- |
+| `trace_id`、`frame_id` | 所属帧。 |
+| `thread_name` | 阻塞线程名称。 |
+| `blocked_time_ms` | 已有统计返回的该线程累计阻塞时长，毫秒；保留内部统计口径，不重新合并两类线程的数据。 |
+| `running_time_ms` | 该阻塞线程在所统计区间内的Running时长，毫秒。 |
+| `runnable_time_ms` | 同范围Runnable时长，毫秒。 |
+| `sleep_time_ms` | 同范围Sleep时长，毫秒。 |
+| `uninterruptible_sleep_time_ms` | 同范围D状态时长，毫秒。 |
+| `io_wait_time_ms` | 同范围提供方单独划分的IO状态时长，毫秒。 |
+| `priority` | 调度优先级，数值越大优先级越高；100为优先级分析上限，超过100跳过该线程的优先级判断。不是nice值。 |
+| `mean_cpu_supply` | Running期间平均算力供给。 |
+
+以上核心数据已确认可提供。阻塞线程统计表当前无法提供线程ID，不要求新增；需要定位具体线程时先按帧提取唤醒树，从节点取得线程ID与真实区间，不仅靠线程名猜测身份。caller与IO文件是每个阻塞线程记录中的附属数据：内部提供转换接口，PerfSage仅在需要分析相应线程的caller或IO文件时调用，取得DataFrame后再分析。不要求将这些附属数据预先展开为阻塞线程表的多行，避免重复计算线程累计时长。
+
+caller的原始表示可包含函数名及微秒时长，但该表示不是PerfSage需要解析的公共契约。caller和IO文件的原始结构均由内部转换接口处理；PerfSage不拆字符串、不猜分隔符、不自行反序列化。原始统计表不转换，PerfSage按需调用，并在同一次分析中缓存复用转换结果。转换接口只接收对应字段原始值，不要求整条线程或帧记录，签名见下文。
+
+caller转换接口返回DataFrame，已确认两列：
+
+| 字段 | 含义 |
+| --- | --- |
+| `caller_name` | 内核函数名称。 |
+| `duration_us` | 对应时长，微秒。 |
+
+所属帧及线程由调用上下文确定，不必在返回表中重复；内部只转换已有数据，不筛选TOP或重新分析。
+
+IO文件转换接口同样按需调用，返回DataFrame，已确认两列：
+
+| 字段 | 含义 |
+| --- | --- |
+| `file_name` | 文件名称或路径，保留已有值。 |
+| `access_count` | 现有统计记录的次数。 |
+
+不要求扩展名、读写类型、字节数或单文件耗时，所属帧及线程由调用上下文确定。access_count的细分统计口径尚未明确，暂称统计次数，不擅自解释为读写系统调用次数或实际磁盘IO次数。
+
+本接口返回已有累计统计，不要求每次阻塞的时间点或唤醒关系，不要求TOP筛选。内部已完成记录去重，PerfSage不再按主线程和RenderThread重复合并。记录去重不代表各阻塞时段互不重叠，不能把不同线程的累计时长直接相加作为整帧净影响时长；只有累计统计时不推测重叠区间或伪造关系。
+
+## 随丢帧记录返回的高负载线程数据
+
+高负载线程原始数据随丢帧表一起返回，不新增load_high_load_threads查询接口，不要求提前转换。PerfSage需要分析某帧的高负载线程时调用内部转换接口，取得DataFrame后自行排序及分析；同一次分析中缓存复用转换结果，不解析原始结构。
+
+该数据的所属帧由调用上下文确定，转换表不必重复trace_id或frame_id。原始数据放在丢帧表high_load_thread_data列；转换接口签名已确认，见下文。已确认可返回以下列：
+
+| 字段 | 含义 |
+| --- | --- |
+| `process_name` | 进程名称。 |
+| `process_id` | 进程号。 |
+| `thread_name` | 线程名称。 |
+| `thread_id` | 线程号。 |
+| `cgroup` | 已有的控制组信息，保留原值；具体表示形式待确认，不自行推断调度策略。 |
+| `priority` | 提供方的调度优先级，数值越大优先级越高；100为本契约优先级分析上限，超过100不分析优先级问题。不是nice值。 |
+| `cpu_load` | 等效大核运行时长，统一为毫秒。 |
+
+不要求running_time，也不设置cpu_load小于帧长的约束，不将此值混同于mean_cpu_supply。不按线程名合并不同线程，进程号和线程号仅在对应数据范围内用于身份区分，不作为跨版本稳定匹配标识。
+
+高负载线程与阻塞线程统计的priority均按提供方确认的上述同一口径解释，不套用其他系统原始优先级的数值方向。priority大于100时，只跳过该线程的优先级判断，仍保留其负载、阻塞及资源竞争证据；不截断到100、不删除线程、不视为数据错误。缺失值不补0。优先级本身不能单独证明优先级反转，仍需等待关系及调度证据。
+
+## 丢帧主线程附加数据及可用范围
+
+主线程也可提供优先级、caller和IO文件数据。caller和IO文件沿用按需转换方式：原始值随丢帧记录返回，PerfSage调用对应转换接口后处理DataFrame，不解析原始格式。
+
+这些主线程附加信息仅丢帧可提供。未丢帧记录，包括匹配到的未丢帧基线，不要求提供，不将不可用解释为优先级0、无caller或无IO活动，也不因此拒绝报告。不能将已有临时取证接口擅自视为能够补齐这些数据，特别是不承诺临时提取IO文件。
+
+主线程优先级直接返回数值，沿用阻塞线程、高负载线程同一口径：数值越大优先级越高，超过100跳过优先级判断，仍保留其他事实分析。不新增优先级转换接口。承载列定为：丢帧表priority、caller_data、io_file_data、high_load_thread_data；阻塞线程统计表caller_data、io_file_data。原始值不做序列化或解析，不能要求只支持字符串。缺少载荷时不擅自构造空值去调用转换接口。
+
+## 按需转换接口（已确认）
+
+```python
+provider.convert_caller_data(raw_value)
+# DataFrame列：caller_name、duration_us
+
+provider.convert_io_file_data(raw_value)
+# DataFrame列：file_name、access_count
+
+provider.convert_high_load_threads(raw_value)
+# DataFrame列：process_name、process_id、thread_name、thread_id、
+#              cgroup、priority、cpu_load
+```
+
+三个接口都只接收对应字段的原始值，足以完成转换。不要求整条线程记录或帧记录，不重复查询数据库或提取Trace。PerfSage原样传值，不推断其编码格式。返回DataFrame遵循前文已确认列和单位。
+
+真正无记录时返回具有约定列的空DataFrame，转换失败抛出异常，不以空表掩盖错误。PerfSage调用时保留帧和线程上下文，以便日志定位失败对象；原始载荷不需要写入日志。按需转换，不在加载统计表时全量转换；同一次分析内复用结果。
+
+## 按帧临时取证（已确认）
+
+```python
+provider.extract_frame_facts(
+    side="target",
+    trace_id="trace_001",
+    frame_id="frame_001",
+)
+```
+
+内部定位帧范围并自动匹配应用主线程和RenderThread。PerfSage不需要预先提供RenderThread ID。一次返回两类线程的函数树和该帧唤醒关系树，结构为：
+
+```python
+{
+    "trace_id": "trace_001",
+    "frame_id": "frame_001",
+    "main_thread": {
+        "thread_id": 123,
+        "thread_name": "应用主线程",
+        "function_trees": [],
+    },
+    "render_thread": {
+        "thread_id": 456,
+        "thread_name": "RenderThread",
+        "function_trees": [],
+    },
+    "wakeup_trees": [],
+}
+```
+
+上述空列表仅说明容器结构，不是验收数据，也不能代替提取失败。函数树可有多个顶层节点。成功提取且确实没有对应节点时返回空列表；Trace不存在、读取失败或提取异常必须抛出异常，不能以空树冒充成功。PerfSage记录对应帧、接口和错误，保留已有分析结果，不因单帧取证失败推倒整批任务；提取失败不作为无异常或无根因的证据。
+
+### 函数树节点
+
+每次函数调用保留一个节点，不合并同名调用。每个节点均可提供以下字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `function_name` | 函数或Trace点位名称。 |
+| `start_time_us` | 本次调用开始时间，微秒。 |
+| `duration_us` | 本次调用总时长，微秒，包含子调用。 |
+| `children` | 直接子调用节点列表，递归使用同一结构。 |
+| `running_time_ms` | 本次调用范围内Running时长，毫秒。 |
+| `runnable_time_ms` | 本次调用范围内Runnable时长，毫秒。 |
+| `sleep_time_ms` | 本次调用范围内Sleep时长，毫秒。 |
+| `uninterruptible_sleep_time_ms` | 本次调用范围内D状态时长，毫秒。 |
+| `io_wait_time_ms` | 本次调用范围内提供方单独划分的IO状态时长，毫秒。 |
+
+调用次数、节点深度和父子关系均由PerfSage遍历树计算，提供方不增加这些字段。调度状态时长由提供方返回，不能仅根据函数嵌套关系推测。累计耗时按指定线程和时间范围统计，父子调用包含关系不得误算为互不重叠的时间；缺失状态数据不补0。
+
+### 唤醒关系树节点
+
+从当前等待事件沿唤醒关系向上游追溯，子节点表示本次阻塞中继续追溯到的上游节点。同一线程的多个阻塞点分别保留，不按线程合并。超出当前阻塞点范围或丢失唤醒关系时停止；分支终止不等于已找到最终根因。第一版不额外要求终止原因标志。
+
+唤醒树节点不默认嵌套function_trees。先分析关系及节点调度状态，确需了解某个阻塞线程执行内容时，才按节点线程ID与真实时间范围调用线程区间取证。按帧取证返回的主线程和RenderThread函数树仍保留，此处仅取消为每个阻塞树节点预先提取调用树的要求。
+
+每个节点已确认可以提供：
+
+| 字段 | 含义 |
+| --- | --- |
+| `thread_id` | 当前节点对应线程ID。 |
+| `thread_name` | 当前节点对应线程名称。 |
+| `start_time_us` | 本次阻塞片段开始时间，微秒。 |
+| `blocked_duration_us` | 本次阻塞片段持续时长，微秒，不是多次事件累计值。 |
+| `children` | 本次阻塞继续追溯到的上游节点列表，递归使用同一结构。 |
+| `running_time_ms` | 该节点对应时间范围内Running时长，毫秒。 |
+| `runnable_time_ms` | 该节点对应时间范围内Runnable时长，毫秒。 |
+| `sleep_time_ms` | 该节点对应时间范围内Sleep时长，毫秒。 |
+| `uninterruptible_sleep_time_ms` | 该节点对应时间范围内D状态时长，毫秒。 |
+| `io_wait_time_ms` | 该节点对应时间范围内提供方单独划分的IO状态时长，毫秒。 |
+
+节点级调度统计只能说明该片段内各状态累计时长，不能进一步虚构各状态的具体起止时间或排列顺序。实际返回的关系和时间用于关键证据轨道展示；不补造中断处的关系。PerfSage自行计算层级、出现次数和累计量，注意重叠片段不能直接相加作为净影响时长。
+
+## 按线程区间取证（保留）
+
+该能力保留在第一版，服务两个按需深入场景：高负载线程具体在执行什么；分析阻塞树后发现某个节点需要进一步查看调用栈。不默认遍历所有线程发起取证，也不用它替代数据库已有统计查询。
+
+```python
+provider.extract_thread_interval_facts(
+    side="target",
+    trace_id="trace_001",
+    thread_id=123,
+    start_time_us=1000000,
+    end_time_us=1100000,
+)
+```
+
+查询指定线程在指定真实时间区间的函数树，函数节点复用前文函数树结构。保留选定区间内的完整函数层级，由PerfSage筛选用于分析和展示；不要求提取整份Trace所有调用，也不要求内部按场景裁剪。第一版该接口不要求返回唤醒树。返回字典包含原样回传的trace_id、thread_id、start_time_us、end_time_us，以及function_trees列表；回传字段用于校验数据归属，不要求额外计算。
+
+阻塞节点Running较长且执行内容不明时可选择查函数；Runnable较长优先检查调度竞争，继续等待时优先沿阻塞树追溯。上述是选择取证方向的依据，不把单个状态最长直接当作根因。前端只展示支撑结论的关键路径及函数，不展开全部原始树。
+
+阻塞表只有累计统计时，不将blocked_time_ms当作连续区间，不根据累计耗时倒推开始时间。可从已有唤醒树节点取得线程ID及真实区间；或在只有帧范围时查询该线程的帧内调用栈，但不得将整个帧范围内所有函数归为已证实的阻塞原因。数据不足以定位线程或时间范围时明确保留缺口，不猜测。
+
+## 第一版不接Codrax
+
+本轮不调用Codrax，不增加其Markdown结果解析和专属后校验接口。基于已有数据库数据及OSS参考结论发现问题，按需用Trace函数树、唤醒树等事实验证；能确认原因时输出根因及建议，无法确认时保留异常现象、证据、影响范围和具体核查点，不伪造根因。该边界不改变现有生产流程。
+
+## 实现边界与后续事项
+
+- 丢帧接口以上字段已确认；其他可选字段继续逐项对齐，不额外推定必填列。
+- 缓存默认仅同一次运行复用。Provider隐藏数据范围，新入口自动生成本次运行命名空间，不能因沿用同一SQLite误读其他范围。每个用例完成后释放其内存数据，保留轻量目录及本次运行的持久化阶段成果。
+- 现有分析器仍以实际应用及用例分组。桥接层先查询用例内所有应用数据，再按实际应用分派，不根据应用目录过滤跨应用帧。跨应用联合因果推断不在本次桥接实现中。
+- 旧引擎所需节点ID由PerfSage生成。节点调度累计值独立保留，不生成虚假调度片段。第一版沿用暂不提供截断标记的约定，不能声称已检测所有上游缺失。
+- 优先级适用性检查已提供公共函数，既有全部建议规则尚未逐一迁移，不宣称所有历史路径已采用新口径。
+- 新接口实现时由PerfSage处理与既有分析模型的转换，不要求提供方同时传两套字段。
+- 内部工程主导的旧生产报告接口不变。PerfSage主导分析统一使用run_live_case_analysis.py及本文契约，不另设并列启动脚本；原脚本早期的两个工厂和dataset-id参数不再适用。
