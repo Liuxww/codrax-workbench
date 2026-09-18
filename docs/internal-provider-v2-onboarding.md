@@ -74,6 +74,14 @@ RenderThread供给字段render_mean_cpu_supply暂不启用，允许不传或留�
 
 ## V4：运行报告并核验覆盖
 
+### V3增量：同Trace批量提取与解析会话复用
+
+先与用户确认底层是否能一次打开Trace后处理多个帧，并定位真实加载、查询、释放函数；不要猜测OSS存在批量API。随后适配 `extract_frame_facts_batch(side, trace_id, frame_ids)`，返回每帧一个既有事实对象，结构见接口契约。单帧接口可保留兼容，不改变树字段。
+
+真实验收：选同一Trace至少三帧，同时请求函数树及唤醒树，确认一次批量调用、一次底层加载；逐帧与原工具核对。再次查询这些帧应命中PerfSage事实缓存；增加一帧只提交新增帧，并验证底层解析会话复用。目标/基线同名Trace不能混用。人为模拟失败仅用于外部测试，内网验收使用真实失败记录并确认报错不填空、不污染成功缓存。不要为了通过验收篡改测试或伪造加载次数。
+
+日志关注 `stage=trace_batch` 的 requested_frames/cached_frames/extraction_frames，以及 `provider_call method=extract_frame_facts_batch` 和心跳。底层实际打开次数需由适配层记录，不能只凭PerfSage接口调用次数宣称Trace仅解析一次。后续决策的按线程区间查询也复用同一解析会话，明确并发保护、内存上限和释放时机。
+
 固定回归：
 
 ```text

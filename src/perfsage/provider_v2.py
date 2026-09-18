@@ -267,18 +267,70 @@ class ProviderSession:
         return self._get((method, side, str(trace_id), str(frame_id)), method, validate,
                          side=side, frames=[dict(trace_id=trace_id, frame_id=frame_id)])
 
+    def extract_frames(self, *, side, trace_id, frame_ids):
+        """One Trace load for currently known frames; share the per-frame cache."""
+        identities = {}
+        for frame_id in frame_ids:
+            raw_trace, raw_frame = self._frame_identities.get(
+                (side, str(trace_id), str(frame_id)), (trace_id, frame_id))
+            identities[str(frame_id)] = (raw_trace, raw_frame)
+        if not identities:
+            return {}
+        with self._lock:
+            gate = self._key_locks.setdefault(('trace_extraction', side, str(trace_id)), RLock())
+        with gate:
+            missing = [fid for fid in identities if ('extract_frame',side,str(trace_id),fid) not in self._cache]
+            batch = getattr(self.provider, 'extract_frame_facts_batch', None)
+            if missing and callable(batch):
+                raw_trace = identities[missing[0]][0]
+                def validate(values):
+                    if not isinstance(values, list):
+                        _fail('extract_frame_facts_batch', 'expected list of frame fact objects')
+                    found = {}
+                    for index, value in enumerate(values):
+                        path = f'extract_frame_facts_batch[{index}]'
+                        if not isinstance(value, dict): _fail(path, 'expected frame object')
+                        fid = str(value.get('frame_id'))
+                        if fid not in missing or fid in found:
+                            _fail(path+'.frame_id', 'unexpected or duplicate frame identity')
+                        found[fid] = self._validate_frame(value, raw_trace, identities[fid][1], path)
+                    if set(found) != set(missing):
+                        _fail('extract_frame_facts_batch', 'missing requested frames; return every requested frame, do not silently omit failures')
+                    return found
+                LOGGER.info('stage=trace_batch status=started requested_frames=%d cached_frames=%d extraction_frames=%d',
+                            len(identities),len(identities)-len(missing),len(missing))
+                batch_key = ('extract_frame_batch',side,str(trace_id),tuple(sorted(missing)))
+                found = self._get(batch_key,
+                                  'extract_frame_facts_batch',validate,side=side,trace_id=raw_trace,
+                                  frame_ids=[identities[fid][1] for fid in missing])
+                for fid, value in found.items():
+                    self._cache[('extract_frame',side,str(trace_id),fid)] = value
+                self._cache.pop(batch_key, None)  # only retain canonical per-frame entries
+            elif missing:
+                LOGGER.info('stage=trace_batch status=legacy_single_frame_fallback extraction_frames=%d',len(missing))
+                for fid in missing:
+                    self._extract_frame_single(side=side,trace_id=trace_id,frame_id=identities[fid][1])
+            return {fid:deepcopy(self._cache[('extract_frame',side,str(trace_id),fid)]) for fid in identities}
+
+    @staticmethod
+    def _validate_frame(value, trace_id, frame_id, path='extract_frame_facts'):
+        if not isinstance(value, dict): _fail(path, 'expected dictionary')
+        for field, expected in (('trace_id',trace_id), ('frame_id',frame_id)):
+            if str(value.get(field)) != str(expected): _fail(path+'.'+field, 'identity mismatch')
+        for role in ('main_thread', 'render_thread'):
+            thread = value.get(role)
+            if not isinstance(thread, dict): _fail(path+'.'+role, 'expected thread object')
+            validate_tree(thread.get('function_trees'), path+'.'+role+'.function_trees')
+        validate_tree(value.get('wakeup_trees'), path+'.wakeup_trees', wakeup=True)
+        return deepcopy(value)
+
     def extract_frame(self, *, side, trace_id, frame_id):
+        return self.extract_frames(side=side,trace_id=trace_id,frame_ids=[frame_id])[str(frame_id)]
+
+    def _extract_frame_single(self, *, side, trace_id, frame_id):
         trace_id, frame_id = self._frame_identities.get((side,str(trace_id),str(frame_id)), (trace_id,frame_id))
         def validate(value):
-            if not isinstance(value, dict): _fail('extract_frame_facts', 'expected dictionary')
-            for field, expected in (('trace_id',trace_id), ('frame_id',frame_id)):
-                if str(value.get(field)) != str(expected): _fail('extract_frame_facts.'+field, 'identity mismatch')
-            for role in ('main_thread', 'render_thread'):
-                thread = value.get(role)
-                if not isinstance(thread, dict): _fail('extract_frame_facts.'+role, 'expected thread object')
-                validate_tree(thread.get('function_trees'), role+'.function_trees')
-            validate_tree(value.get('wakeup_trees'), 'wakeup_trees', wakeup=True)
-            return deepcopy(value)
+            return self._validate_frame(value,trace_id,frame_id)
         return deepcopy(self._get(('extract_frame',side,str(trace_id),str(frame_id)), 'extract_frame_facts', validate,
                                   side=side,trace_id=trace_id,frame_id=frame_id))
 

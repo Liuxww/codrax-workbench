@@ -91,13 +91,26 @@ class ProviderV2Bridge:
         return ['frame_call_tree', 'frame_wakeup_tree']
 
     def query_batch(self, queries):
+        queries = list(queries)
+        groups = {}
+        for query in queries:
+            if query.fact_type in self.capabilities():
+                groups.setdefault((query.side,str(query.frame_key['trace_path_id'])), []).append(query)
+        extracted, failures = {}, {}
+        for (side,trace_id), members in groups.items():
+            try:
+                extracted[(side,trace_id)] = self.session.extract_frames(side=side,trace_id=trace_id,
+                    frame_ids=[q.frame_key['function_name'] for q in members])
+            except Exception as exc:
+                failures[(side,trace_id)] = exc
         results = []
         for query in queries:
             try:
                 if query.fact_type not in self.capabilities():
                     results.append(TraceQueryResult(query.query_id, 'unsupported')); continue
-                frame = self.session.extract_frame(side=query.side,
-                    trace_id=query.frame_key['trace_path_id'],frame_id=query.frame_key['function_name'])
+                group = (query.side,str(query.frame_key['trace_path_id']))
+                if group in failures: raise failures[group]
+                frame = extracted[group][str(query.frame_key['function_name'])]
                 if query.fact_type=='frame_call_tree':
                     threads = []
                     for role, label in (('main_thread','main'),('render_thread','render_thread')):

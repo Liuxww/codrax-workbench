@@ -153,6 +153,44 @@ def test_cycle_rejected():
     with pytest.raises(ProviderContractError,match='cyclic'): validate_tree([node],'roots')
 
 
+def test_trace_batch_groups_frames_reuses_cache_and_keeps_sides_separate():
+    from perfsage.analysis_fact_access import PreferredFactProvider
+    p=Provider(); calls=[]
+    def batch(*,side,trace_id,frame_ids):
+        calls.append((side,trace_id,list(frame_ids)))
+        return [dict(deepcopy(p.tree),trace_id=trace_id,frame_id=fid) for fid in reversed(frame_ids)]
+    p.extract_frame_facts_batch=batch
+    session=ProviderSession(p)
+    bridge=PreferredFactProvider(ProviderV2Bridge(session))
+    queries=[TraceQuery(str(i),{'trace_path_id':trace,'function_name':fid},kind,'traverse',side=side)
+             for i,(side,trace,fid,kind) in enumerate([
+                 ('target','t','f0','frame_call_tree'),('target','t','f0','frame_wakeup_tree'),
+                 ('target','t','f1','frame_call_tree'),('baseline','t','f0','frame_call_tree'),
+                 ('target','other','f2','frame_call_tree')])]
+    results=bridge.query_batch(queries)
+    assert all(r.status=='available' for r in results)
+    assert calls==[('target','t',['f0','f1']),('baseline','t',['f0']),('target','other',['f2'])]
+    bridge.query_batch(queries)
+    session.extract_frame(side='target',trace_id='t',frame_id='f1')
+    assert len(calls)==3
+    session.extract_frames(side='target',trace_id='t',frame_ids=['f1','f3'])
+    assert calls[-1]==('target','t',['f3'])
+
+
+def test_failed_trace_batch_not_cached_and_other_trace_still_available():
+    p=Provider(); attempts=[]
+    def batch(*,side,trace_id,frame_ids):
+        attempts.append(trace_id)
+        if trace_id=='bad': return []
+        return [dict(deepcopy(p.tree),trace_id=trace_id,frame_id=fid) for fid in frame_ids]
+    p.extract_frame_facts_batch=batch
+    bridge=ProviderV2Bridge(ProviderSession(p))
+    queries=[TraceQuery(t,{'trace_path_id':t,'function_name':'f0'},'frame_call_tree','traverse') for t in ('bad','good')]
+    assert [r.status for r in bridge.query_batch(queries)]==['error','available']
+    bridge.query_batch(queries)
+    assert attempts==['bad','good','bad']
+
+
 def wakeup_example():
     import json
     return json.loads((Path(__file__).resolve().parents[1]/'examples/provider_wakeup_forest_example.json').read_text(encoding='utf-8'))['wakeup_trees']
