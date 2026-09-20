@@ -219,7 +219,7 @@ class ProviderSession:
             return result
         return deepcopy(self._get(('operations',), 'list_operations', validate))
 
-    def load_case(self, test_case_name, *, mode='difference'):
+    def load_case(self, test_case_name, *, mode='difference', skip_without_target_jank=False):
         if mode not in ('difference', 'optimization'): raise ValueError('invalid analysis mode')
         catalog = self.list_operations()
         output = {}
@@ -231,7 +231,10 @@ class ProviderSession:
             kwargs = dict(side=side, test_case_name=test_case_name, test_case_execution_ids=ids)
             by_operation = {str(r['operation_id']): r for r in operations}
             output[side] = {'operations': operations}
-            for table, method in (('frames', 'load_frames'), ('jank_frames', 'load_jank_frames'), ('events', 'load_events')):
+            tables = [('frames', 'load_frames'), ('jank_frames', 'load_jank_frames'), ('events', 'load_events')]
+            if skip_without_target_jank and side == 'target':
+                tables = [tables[1], tables[0], tables[2]]
+            for table, method in tables:
                 def validate(value, table=table):
                     required = OWNER + (('thread_name', 'thread_id', 'event_type', 'event_start_time_us')
                         if table == 'events' else FRAME_KEY + ('application_name', 'process_name', 'thread_id',
@@ -280,6 +283,10 @@ class ProviderSession:
                     return selected
                 key = (method, side, test_case_name, tuple(ids))
                 output[side][table] = self._get(key, method, validate, **kwargs)
+                if skip_without_target_jank and side == 'target' and table == 'jank_frames' and not output[side][table]:
+                    # Deliberately leave unqueried tables absent, not fake empty.
+                    output['skip_reason'] = 'target_no_jank'
+                    return output
             frames = {tuple(str(r[k]) for k in FRAME_KEY): r for r in output[side]['frames']}
             for key, row in frames.items():
                 self._frame_identities[(side,*key)] = (row['trace_id'],row['frame_id'])

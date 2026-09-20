@@ -153,6 +153,22 @@ def test_missing_baseline_is_not_zero():
         ProviderSession(Provider()).load_case('case')
 
 
+def test_no_target_jank_short_circuits_before_frames_events_and_baseline():
+    p=Provider(); p.jank=p.jank.iloc[:0].copy()
+    loaded=ProviderSession(p).load_case('case',skip_without_target_jank=True)
+    assert loaded['skip_reason']=='target_no_jank'
+    assert 'frames' not in loaded['target']
+    assert [kind for kind,_ in p.calls]==['jank']
+
+
+def test_jank_query_failure_is_not_treated_as_empty():
+    p=Provider()
+    def fail(**kwargs): raise OSError('database unavailable')
+    p.load_jank_frames=fail
+    with pytest.raises(OSError,match='database unavailable'):
+        ProviderSession(p).load_case('case',skip_without_target_jank=True)
+
+
 def test_duplicate_frames_rejected():
     p=Provider(); p.frames=pd.concat([p.frames,p.frames.iloc[:1]],ignore_index=True)
     with pytest.raises(ProviderContractError,match='duplicate'):

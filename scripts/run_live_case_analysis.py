@@ -67,7 +67,10 @@ def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all'
         # released while siblings continue running.
         case_session = session.fork_catalogs()
         try:
-            loaded = case_session.load_case(case_name, mode=mode)
+            loaded = case_session.load_case(case_name, mode=mode, skip_without_target_jank=True)
+            if loaded.get('skip_reason') == 'target_no_jank':
+                return (dict(test_case_name=case_name,analysis_stage=stage,status='SKIPPED',
+                    reason='目标无丢帧',completed_cases=0,failed_cases=0),[])
             if not loaded['target']['frames']:
                 logging.getLogger('perfsage.pipeline').warning(
                     'stage=case_analysis status=skipped case=%s reason=target_no_frames',case_name)
