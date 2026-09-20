@@ -96,7 +96,11 @@ python scripts/run_live_case_analysis.py --provider-root "<模块所在目录>" 
 
 接口稳定后可省略workers参数，默认8。无需应用/用例过滤或dataset-id。auto模式下，操作目录含baseline键即按两组处理；单组省略该键，或明确传--mode optimization。查询失败不能伪装为单组模式。模块必须提供create_provider()；没有demo回退，不调用Codrax或LLM。
 
-结果位于outputs/live_case_analysis/本次运行标识/report.html。每个用例内部保存阶段报告及acceptance.json；入口目录逐用例更新索引，单用例失败不删除已完成报告。检查控制台provider_call、provider_scope、provider_contract和case_batch日志，日志给出接口、对象范围及字段规则，原始载荷不打印。
+结果位于outputs/live_case_analysis/本次运行标识/report.html，是总览、根因、应用、用例、操作、帧分析六页报告，不是用例链接列表。最终控制台JSON的report_path给出准确路径。index.html另保留逐用例进度索引；每个用例内部保存阶段报告及acceptance.json，单用例失败不删除已完成报告。
+
+六页合并复用本次已查询的数据，不再次调用Provider，不调用演示数据。report_inputs.json仅保存报告所需的标准字段和分析结果，不保存待转换的原始载荷。--stage first输出第一阶段结果；--stage all额外执行当前逐帧复核，两者均使用同一六页模板。该接线不额外启动旧生产流程的模型建议生成。更新后沿用现有create_provider()和启动命令，无须新增适配接口。已有旧运行的链接列表不会自动变为六页报告。
+
+真实验收：打开最终report_path，确认六个页面；与本轮查询对账目标/基线丢帧数、应用及用例归属，抽查帧号、匹配关系、Trace链接和证据。外部自动测试不代表真实根因正确。检查控制台异常与进度日志，原始载荷不打印。
 
 验收同时满足：真实源数据对账、阶段文件存在、每用例acceptance.json为PASS、目标丢帧身份无遗漏无重复。PASS仅证明结构与覆盖，不证明根因准确性；未解释问题保留为现象。
 

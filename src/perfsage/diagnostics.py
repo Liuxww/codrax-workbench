@@ -41,7 +41,7 @@ class ConsoleProgressFilter(logging.Filter):
             return True
         stage = str(fields.get('stage', ''))
         event = str(fields.get('event', ''))
-        summary = stage in {'case_analysis_progress', 'frame_execution_progress', 'llm_batch_progress'}
+        summary = stage in {'case_analysis_progress', 'frame_execution_progress', 'llm_batch_progress', 'report_publish_progress'}
         if not (summary or event == 'heartbeat' or
                 (event == 'progress' and any(k in fields for k in ('rows_processed', 'processed', 'completed')))):
             return False

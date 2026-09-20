@@ -260,6 +260,16 @@ def test_new_entry_runs_analysis_and_generates_report(tmp_path):
     result=entry.run(p,tmp_path)
     assert result['status']=='PASS',result
     assert Path(result['report_path']).is_file()
+    page=Path(result['report_path']).read_text(encoding='utf-8')
+    for name in ('overview','root-cause','application','test-case','operation','frame'):
+        assert 'id="page-'+name+'"' in page
+    assert Path(result['index_path']).name=='index.html'
+    import json
+    saved=json.loads(Path(result['results'][0]['report_inputs']).read_text(encoding='utf-8'))
+    assert len(saved['raw']['target']['jank'])==1
+    assert 'high_load_thread_data' not in saved['raw']['target']['jank'][0]
+    assert any(a.get('frame_results') for a in saved['analyses'])
+    assert (Path(result['report_path']).parent/'scope_fragments.json').is_file()
     assert result['results'][0]['completed_cases']==2  # includes B, absent from application directory.
     assert len([c for c in p.calls if c[0]=='frames'])==1
 

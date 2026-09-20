@@ -887,7 +887,7 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
                 event_sides={}
                 for side,rows in sides.items():
                     operation_ids={str(row['operation_id']) for row in rows}
-                    event_sides[side]=[event for event in raw[side].get('events',[])
+                    event_sides[side]=[event for event in raw.get(side,{}).get('events',[])
                                        if str(event.get('operation_id')) in operation_ids]
                 body+=timeline(sides,event_sides)
             else:

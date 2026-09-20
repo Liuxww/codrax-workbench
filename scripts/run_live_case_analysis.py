@@ -20,6 +20,7 @@ from perfsage.diagnostics import configure_debug_logging
 from perfsage.live_case_audit import source_inventory, audit_live_batch
 from perfsage.report_recovery import atomic_text
 from perfsage.problem_history import ProblemHistory
+from perfsage.live_report import save_report_inputs, publish_six_page_report
 
 
 def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all', history_ids=(), history_database=None):
@@ -54,7 +55,7 @@ def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all'
             href = Path(report).relative_to(output).as_posix() if report else None
             links.append('<li>'+name+' — '+label+
                          (f' <a href="{html.escape(href, quote=True)}">查看报告</a>' if href else '')+'</li>')
-        atomic_text(output/'report.html', '<!doctype html><meta charset="utf-8"><title>用例分析报告</title>'
+        atomic_text(output/'index.html', '<!doctype html><meta charset="utf-8"><title>用例分析报告</title>'
                     '<h1>用例分析报告</h1><ul>'+''.join(links)+'</ul>'+
                     ('<h2>尚无法核查的所选历史问题</h2><ul>'+''.join(
                         '<li>'+html.escape(r['title'])+'：'+html.escape(r['reason'])+'</li>'
@@ -97,7 +98,9 @@ def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all'
                     scopes.append(json.loads(Path(path).read_text(encoding='utf-8'))['scope'])
             audit = audit_live_batch(result,inventories,[j.case_id for j in jobs], analysis_stage=stage)
             atomic_text(Path(result['index_path']).parent/'acceptance.json', json.dumps(audit,ensure_ascii=False,indent=2))
+            report_inputs = save_report_inputs(Path(result['index_path']).parent, loaded, result)
             return (dict(test_case_name=case_name,analysis_stage=stage,status=audit['status'],report_path=result['report_path'],
+                         report_inputs=report_inputs,
                          completed_cases=result['completed_cases'],failed_cases=result['failed_cases']),scopes)
         except Exception as exc:
             logging.getLogger('perfsage.pipeline').exception('stage=provider_case status=failed case=%s error_type=%s',case_name,type(exc).__name__)
@@ -124,7 +127,10 @@ def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all'
             logging.getLogger('perfsage.pipeline').info(
                 'stage=case_scheduler case=%s status=%s completed=%d total=%d',
                 name,item['status'],len(completed),len(cases))
-    return dict(report_path=str(output/'report.html'), results=results, analysis_stage=stage,
+    report_progress=AnalysisProgress('report_publish_progress',1)
+    publish_six_page_report(output, [r['report_inputs'] for r in results if r.get('report_inputs')])
+    report_progress.advance()
+    return dict(report_path=str(output/'report.html'), index_path=str(output/'index.html'), results=results, analysis_stage=stage,
                 status='PASS' if all(r['status'] in {'PASS','SKIPPED'} for r in results) else 'FAIL')
 
 
