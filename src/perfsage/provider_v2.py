@@ -320,8 +320,8 @@ class ProviderSession:
                                 _number(row[field], path+'.'+field)
                             for prefix in ('', 'render_'):
                                 for field in STATES + ('mean_cpu_supply',):
-                                    value = row.get(prefix+field)
-                                    if value is not None: _number(value, path+'.'+prefix+field)
+                                    metric_value = row.get(prefix+field)
+                                    if metric_value is not None: _number(metric_value, path+'.'+prefix+field)
                             if row.get('is_display') is not None and not isinstance(row['is_display'], bool):
                                 _fail(path+'.is_display', 'expected boolean or null, not a string')
                         selected.append(row)

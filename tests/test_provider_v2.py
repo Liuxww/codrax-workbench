@@ -174,6 +174,27 @@ def test_missing_operation_logs_id_and_other_case_candidate_without_payload(capl
     assert 'SECRET_PAYLOAD' not in caplog.text
 
 
+@pytest.mark.parametrize('metric', [None, 0.5])
+@pytest.mark.parametrize('mismatch', ['operation', 'execution'])
+def test_association_error_after_valid_row_preserves_source_dataframe(caplog,metric,mismatch):
+    p=Provider()
+    p.frames['render_mean_cpu_supply']=metric
+    if mismatch=='operation':
+        p.frames.loc[1,'operation_id']='missing-second-row'
+        code='OPERATION_NOT_FOUND'
+    else:
+        other=p.operations.copy()
+        other['operation_id']='other'; other['test_case_execution_id']='two'
+        p.operations=pd.concat([p.operations,other],ignore_index=True)
+        p.frames.loc[1,'test_case_execution_id']='two'
+        code='OPERATION_EXECUTION_MISMATCH'
+    with pytest.raises(ProviderContractError,match=code):
+        ProviderSession(p).load_case('case',mode='optimization')
+    assert 'target.frames[1]' in caplog.text
+    assert '"source_row"' in caplog.text
+    assert "'f1'" in caplog.text
+
+
 @pytest.mark.parametrize('value', [float(2**53),12.5,True])
 def test_unsafe_numeric_operation_ids_rejected(value):
     p=Provider(); p.operations['operation_id']=value
