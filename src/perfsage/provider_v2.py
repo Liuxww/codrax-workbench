@@ -2,7 +2,7 @@
 from copy import deepcopy
 import logging
 import math
-from numbers import Real
+from numbers import Real, Integral
 from threading import RLock
 from time import monotonic
 from hashlib import sha256
@@ -72,12 +72,31 @@ def records(value, path, required=()):
             if key not in RAW_FIELDS and (item is pd.NA or item is pd.NaT or
                     isinstance(item, float) and math.isnan(item)):
                 item = None
+            # Pandas may promote an integer ID column to float. Normalize at
+            # ingestion so validation, analysis and report joins use the same
+            # identity. Opaque strings (including leading zeros) stay exact.
+            if key in ('operation_id', 'test_case_execution_id') and item is not None:
+                item = _normalize_numeric_id(item, f'{path}[{index}].{key}')
             clean[key] = item
         output.append(clean)
         if (index+1)%10000==0:
             progress('required_field_validation',rows_total=len(value),rows_processed=index+1)
     progress('required_field_validation_complete',rows_total=len(value),rows_processed=len(output))
     return output
+
+
+def _normalize_numeric_id(value, path):
+    if isinstance(value, bool):
+        _fail(path, 'INVALID_ID_TYPE: boolean is not an identifier; return a string or integer ID')
+    if isinstance(value, Integral):
+        return int(value)
+    if isinstance(value, Real):
+        if not math.isfinite(value) or value != int(value):
+            _fail(path, 'INVALID_NUMERIC_ID: return an integer ID or preserve the original string ID')
+        if abs(value) >= 2**53:
+            _fail(path, 'UNSAFE_FLOAT_ID: precision may already be lost; return the original string or integer ID')
+        return int(value)
+    return value
 
 
 def priority_is_analyzable(value):
@@ -227,8 +246,16 @@ class ProviderSession:
                         if row['test_case_name'] != test_case_name or row['test_case_execution_id'] not in ids:
                             continue
                         op = by_operation.get(str(row['operation_id']))
-                        if op is None or op['test_case_execution_id'] != row['test_case_execution_id']:
-                            _fail(path+'.operation_id', 'no operation in the same side/case/execution; fix association')
+                        if op is None:
+                            _fail(path+'.operation_id',
+                                'OPERATION_NOT_FOUND: no operation in the same side/case; '
+                                'compare this row with list_operations() for the current side and test_case_name; '
+                                'check operation_id value/type (strings are exact, including whitespace and leading zeros)')
+                        if op['test_case_execution_id'] != row['test_case_execution_id']:
+                            _fail(path+'.test_case_execution_id',
+                                'OPERATION_EXECUTION_MISMATCH: operation_id exists but belongs to a different execution; '
+                                'compare this row with the matching list_operations() row; '
+                                'check test_case_execution_id value/type; do not merge different executions')
                         if table == 'events':
                             _number(row['event_start_time_us'], path+'.event_start_time_us')
                             end = row.get('event_end_time_us')

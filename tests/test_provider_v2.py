@@ -101,6 +101,53 @@ def test_identity_not_guessed_from_names():
         ProviderSession(p).load_case('case',mode='optimization')
 
 
+@pytest.mark.parametrize('catalog_id,row_id', [(123,123.0),(123.0,123),('123',123.0)])
+def test_numeric_operation_ids_join_across_dataframe_dtypes(catalog_id,row_id):
+    p=Provider()
+    p.operations['operation_id']=catalog_id
+    for table in (p.frames,p.jank,p.events):
+        table['operation_id']=row_id
+    loaded=ProviderSession(p).load_case('case',mode='optimization')
+    assert len(loaded['target']['frames'])==2
+    assert str(loaded['target']['operations'][0]['operation_id'])=='123'
+    assert str(loaded['target']['frames'][0]['operation_id'])=='123'
+    assert engine_contexts(loaded)['A']['target']['jank_frames']
+
+
+def test_string_ids_keep_leading_zeros(caplog):
+    p=Provider(); p.operations['operation_id']='00123'
+    p.frames['operation_id']=123.0
+    with pytest.raises(ProviderContractError,match='OPERATION_NOT_FOUND'):
+        ProviderSession(p).load_case('case',mode='optimization')
+    assert 'target.frames[0].operation_id' in caplog.text
+
+
+def test_execution_mismatch_has_distinct_log(caplog):
+    p=Provider()
+    other=p.operations.copy()
+    other['operation_id']='other'; other['test_case_execution_id']='two'
+    p.operations=pd.concat([p.operations,other],ignore_index=True)
+    p.frames['test_case_execution_id']='two'
+    with pytest.raises(ProviderContractError,match='OPERATION_EXECUTION_MISMATCH'):
+        ProviderSession(p).load_case('case',mode='optimization')
+    assert 'target.frames[0].test_case_execution_id' in caplog.text
+
+
+@pytest.mark.parametrize('value', [float(2**53),12.5,True])
+def test_unsafe_numeric_operation_ids_rejected(value):
+    p=Provider(); p.operations['operation_id']=value
+    with pytest.raises(ProviderContractError,match='ID'):
+        ProviderSession(p).list_operations()
+
+
+def test_normalized_duplicate_operations_are_rejected():
+    p=Provider()
+    p.operations=pd.concat([p.operations,p.operations],ignore_index=True)
+    p.operations['operation_id']=pd.Series([123,123.0],dtype=object)
+    with pytest.raises(ProviderContractError,match='duplicate operation'):
+        ProviderSession(p).list_operations()
+
+
 def test_missing_baseline_is_not_zero():
     with pytest.raises(ProviderContractError,match='requested case missing'):
         ProviderSession(Provider()).load_case('case')
