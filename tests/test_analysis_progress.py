@@ -11,6 +11,8 @@ def test_counts_failures_and_estimated_remaining(caplog):
         p.emit()
         p.advance()
     assert 'total=4 processed=0' in caplog.text
+    assert '已处理 3/4（75.0%）' in caplog.text
+    assert '已处理 4/4（100.0%）' in caplog.text
     assert 'processed=3 succeeded=1 failed=1 pending=1 remaining=1 progress_pct=75.0' in caplog.text
     assert 'processed=4 succeeded=2 failed=1 pending=1 remaining=0 progress_pct=100.0' in caplog.text
     assert 'eta_estimate_s=0.0' in caplog.text

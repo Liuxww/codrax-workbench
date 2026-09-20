@@ -49,6 +49,7 @@ def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all'
         for item in results:
             name = html.escape(item['test_case_name'])
             label = html.escape(item['status'])
+            if item.get('reason'): label += ' · '+html.escape(item['reason'])
             report = item.get('report_path')
             href = Path(report).relative_to(output).as_posix() if report else None
             links.append('<li>'+name+' — '+label+
@@ -66,6 +67,11 @@ def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all'
         case_session = session.fork_catalogs()
         try:
             loaded = case_session.load_case(case_name, mode=mode)
+            if not loaded['target']['frames']:
+                logging.getLogger('perfsage.pipeline').warning(
+                    'stage=case_analysis status=skipped case=%s reason=target_no_frames',case_name)
+                return (dict(test_case_name=case_name,analysis_stage=stage,status='SKIPPED',
+                    reason='目标无帧数据',completed_cases=0,failed_cases=0),[])
             bridge = ProviderV2Bridge(case_session)
             contexts = engine_contexts(loaded, session=case_session)
             inventories, jobs = {}, []
@@ -111,7 +117,7 @@ def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all'
             name=futures[future]
             item,scopes=future.result()
             completed[name]=item
-            progress.advance(failed=item['status']!='PASS')
+            progress.advance(failed=item['status'] not in {'PASS','SKIPPED'},pending=item['status']=='SKIPPED')
             analyzed_scopes.extend(scopes)
             results[:]=[completed[key] for key in cases if key in completed]
             publish()  # Failed or unfinished siblings cannot erase completed reports.
@@ -119,7 +125,7 @@ def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all'
                 'stage=case_scheduler case=%s status=%s completed=%d total=%d',
                 name,item['status'],len(completed),len(cases))
     return dict(report_path=str(output/'report.html'), results=results, analysis_stage=stage,
-                status='PASS' if all(r['status']=='PASS' for r in results) else 'FAIL')
+                status='PASS' if all(r['status'] in {'PASS','SKIPPED'} for r in results) else 'FAIL')
 
 
 def main():

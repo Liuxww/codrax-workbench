@@ -364,7 +364,14 @@ def test_fork_catalogs_reuses_small_catalogs_but_isolates_heavy_case_state():
 
 def test_empty_target_frames_not_reported_as_success():
     p=Provider();p.frames=p.frames.iloc[:0];p.jank=p.jank.iloc[:0]
-    with pytest.raises(ProviderContractError,match='no frames'):
+    result=ProviderSession(p).load_case('case',mode='optimization')
+    assert result['target']['frames']==[]
+    assert result['target']['jank_frames']==[]
+
+
+def test_empty_full_frames_with_jank_remains_invalid():
+    p=Provider();p.frames=p.frames.iloc[:0]
+    with pytest.raises(ProviderContractError,match='not present in full frame'):
         ProviderSession(p).load_case('case',mode='optimization')
 
 

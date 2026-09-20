@@ -14,6 +14,17 @@ def workload_context():
     return data
 
 
+def test_baseline_empty_keeps_target_plan_and_explicit_finding(tmp_path):
+    data=workload_context()
+    data['baseline']={name:[] for name in ('frames','jank_frames','events','operations')}
+    analyzer=UnifiedCaseAnalyzer(AnalysisState(tmp_path/'empty.db','empty'),DemoProgressiveTraceProvider(data),interaction_matching=True)
+    result=analyzer.run(data)
+    assert len(result['frame_plan'])==len(data['target']['jank_frames'])
+    finding=next(p for p in result['problems'] if p.get('observation_kind')=='baseline_no_frames')
+    assert finding['result_type']=='phenomenon'
+    assert finding['impact']['expected_benefit_frames'] is None
+
+
 def test_scoped_verification_and_resume(tmp_path):
     data = workload_context()
     for side in ('target','baseline'):

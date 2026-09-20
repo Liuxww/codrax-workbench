@@ -390,6 +390,14 @@ class UnifiedCaseAnalyzer:
                    for finding in scope_result.get('interval_findings',[])]
         problems.extend(aggregate_interval_findings(intervals,self.mode))
         problems=aggregate_cross_execution_clues(problems,self.mode)
+        if self.mode=='difference' and prepared['target_frames'] and not prepared['baseline_frames']:
+            problems.append(dict(problem_id=fingerprint(['baseline_no_frames',prepared['scope']]),
+                scope=prepared['scope'],result_type='phenomenon',observation_kind='baseline_no_frames',
+                title='目标有绘帧，基线无绘帧记录',
+                impact={'affected_frame_keys':sorted(jank_keys),'affected_frames':len(jank_keys),
+                        'expected_benefit_frames':None},evidence=[],root_causes=[],
+                description='基线查询成功但无帧记录，不能判断为新增问题。',
+                action='核对基线对应操作是否执行到位，以及帧采集是否完整。'))
         problems=link_findings(problems)
         jank_delta=reconcile_jank_delta(prepared,problems) if self.mode=='difference' else None
         review=build_review(problems,jank_keys)

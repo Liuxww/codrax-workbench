@@ -797,8 +797,9 @@ def manual_review(problems, target_frames=(), level='operation'):
             # whose membership was only partly covered by concrete changes.
             detail=''.join('<p>'+text(p.get('title',''))+'：'+text(evidence_summary(p))+'</p>' for p in observations)
             unmatched=all(p.get('observation_kind')=='unmatched_jank' for p in observations)
-            status='缺少可比基线帧' if unmatched else '尚未确认原因'
-            action='核对同一操作、对应事件后的基线帧；未匹配不代表新增问题。' if unmatched else '复核下列异常区间的代表帧，确认导致差异的具体函数或依赖线程。'
+            baseline_empty=any(p.get('observation_kind')=='baseline_no_frames' for p in observations)
+            status='基线无绘帧记录' if baseline_empty else '缺少可比基线帧' if unmatched else '尚未确认原因'
+            action='核对基线对应操作是否执行到位，以及帧采集是否完整。' if baseline_empty else '核对同一操作、对应事件后的基线帧；未匹配不代表新增问题。' if unmatched else '复核下列异常区间的代表帧，确认导致差异的具体函数或依赖线程。'
             frames='、'.join(item['frame_keys'][:3])
             detail+='<p>代表帧：'+text(frames or '未提供')+'</p>'
             rows.append(['<div data-problem-title="'+text('复核：'+location)+'">'+location_html+'</div>',number(item['affected_frames']),
