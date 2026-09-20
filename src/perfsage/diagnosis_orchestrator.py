@@ -34,6 +34,8 @@ def configure_local_analysis_logging() -> None:
     ANALYSIS_LOGGER.propagate = False
     ANALYSIS_LOGGER.setLevel(logging.INFO)
     handler = logging.StreamHandler()
+    from .diagnostics import ConsoleProgressFilter
+    handler.addFilter(ConsoleProgressFilter())
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     ANALYSIS_LOGGER.addHandler(handler)
 

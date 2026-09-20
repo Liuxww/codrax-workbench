@@ -660,6 +660,8 @@ class SolutionMiningWorkflow:
             }
 
         completed_batches: Dict[int, Dict[str, Any]] = {}
+        from .analysis_progress import AnalysisProgress
+        batch_progress=AnalysisProgress('llm_batch_progress',total_batches)
         with ThreadPoolExecutor(
             max_workers=model_concurrency, thread_name_prefix="perfsage-llm"
         ) as executor:
@@ -670,6 +672,7 @@ class SolutionMiningWorkflow:
             for future in as_completed(futures):
                 batch_result = future.result()
                 completed_batches[batch_result["batch"]] = batch_result
+                batch_progress.advance(failed=not batch_result.get('succeeded',False))
 
         model_call_history: List[Dict[str, Any]] = []
         for batch_number in sorted(completed_batches):

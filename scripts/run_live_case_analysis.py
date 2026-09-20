@@ -15,6 +15,7 @@ from perfsage.provider_v2 import ProviderSession
 from perfsage.provider_v2_bridge import ProviderV2Bridge, engine_contexts
 from perfsage.case_analysis_batch import CaseAnalysisBatch, CaseJob
 from perfsage.analysis_state import fingerprint
+from perfsage.analysis_progress import AnalysisProgress
 from perfsage.diagnostics import configure_debug_logging
 from perfsage.live_case_audit import source_inventory, audit_live_batch
 from perfsage.report_recovery import atomic_text
@@ -103,12 +104,14 @@ def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all'
         'stage=case_scheduler status=started cases=%d case_workers=%d inner_workers=%d',
         len(cases),active_case_workers,workers)
     completed={}
+    progress=AnalysisProgress('case_analysis_progress',len(cases))
     with ThreadPoolExecutor(max_workers=active_case_workers,thread_name_prefix='perfsage-test-case') as pool:
         futures={pool.submit(analyze_case,name):name for name in cases}
         for future in as_completed(futures):
             name=futures[future]
             item,scopes=future.result()
             completed[name]=item
+            progress.advance(failed=item['status']!='PASS')
             analyzed_scopes.extend(scopes)
             results[:]=[completed[key] for key in cases if key in completed]
             publish()  # Failed or unfinished siblings cannot erase completed reports.

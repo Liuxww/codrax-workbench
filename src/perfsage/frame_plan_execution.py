@@ -8,6 +8,7 @@ from copy import deepcopy
 import logging
 
 from .analysis_state import fingerprint
+from .analysis_progress import AnalysisProgress
 
 LOGGER = logging.getLogger('perfsage.pipeline')
 ROUTES = {'deterministic_check', 'trace_facts', 'codrax'}
@@ -55,6 +56,7 @@ class FramePlanExecutor:
         return self._run(self.executor, plans, rows, checkpoint)
 
     def _run(self, pool, plans, rows, checkpoint):
+        progress=AnalysisProgress('frame_execution_progress',len(plans))
         def execute(plan):
             key, route = plan['frame_key'], plan['route']
             handler = self.handlers.get(route)
@@ -86,6 +88,7 @@ class FramePlanExecutor:
         while active:
             done, _ = wait(active, timeout=15, return_when=FIRST_COMPLETED)
             if not done:
+                progress.emit()
                 LOGGER.info('stage=frame_execution event=heartbeat completed=%d total=%d active=%s',
                             len(results), len(plans), [p['frame_key'] for p in active.values()])
             for future in done:
@@ -107,6 +110,7 @@ class FramePlanExecutor:
                     status, detail = 'failed', {'error_type': type(exc).__name__, 'message': str(exc)}
                 self.state.mark_frame(key, status, route, detail)
                 results[key] = dict(frame_key=key, route=route, status=status, detail=detail)
+                progress.advance(failed=status=='failed',pending=status=='pending')
                 LOGGER.info('stage=frame_execution frame_key=%s route=%s status=%s completed=%d total=%d',
                             key, route, status, len(results), len(plans))
                 if checkpoint:

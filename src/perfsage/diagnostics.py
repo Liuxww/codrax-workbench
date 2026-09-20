@@ -20,6 +20,42 @@ from typing import Any, Dict, List, Optional
 LOGGER_NAME = "perfsage.pipeline"
 
 
+class ConsoleProgressFilter(logging.Filter):
+    """Keep failures and bounded progress, without normal per-item chatter."""
+    def __init__(self):
+        super().__init__()
+        self.last = {}
+        self.lock = threading.Lock()
+
+    def filter(self, record):
+        if record.levelno >= logging.WARNING or record.exc_info:
+            return True
+        message = record.getMessage()
+        try:
+            fields = json.loads(message)
+            if not isinstance(fields, dict): return False
+        except (ValueError, TypeError):
+            fields = dict(token.split('=', 1) for token in message.split() if '=' in token)
+        status = str(fields.get('status', ''))
+        if status in {'failed', 'error', 'rejected', 'blocked', 'timeout', 'invalid', 'partial', 'unsupported'}:
+            return True
+        stage = str(fields.get('stage', ''))
+        event = str(fields.get('event', ''))
+        summary = stage in {'case_analysis_progress', 'frame_execution_progress', 'llm_batch_progress'}
+        if not (summary or event == 'heartbeat' or
+                (event == 'progress' and any(k in fields for k in ('rows_processed', 'processed', 'completed')))):
+            return False
+        if summary and event in {'started', 'completed'}:
+            return True
+        key = (stage, str(fields.get('run_id', fields.get('scope_id', ''))))
+        now = time.monotonic()
+        with self.lock:
+            if now-self.last.get(key, float('-inf')) < 10:
+                return False
+            self.last[key] = now
+        return True
+
+
 def configure_debug_logging(*, debug: bool = False, log_file: Optional[Path] = None) -> None:
     """Configure human-visible structured logs for CLI/integration diagnostics."""
     logger = logging.getLogger(LOGGER_NAME)
@@ -30,6 +66,7 @@ def configure_debug_logging(*, debug: bool = False, log_file: Optional[Path] = N
 
     stream = logging.StreamHandler()
     stream.setFormatter(formatter)
+    stream.addFilter(ConsoleProgressFilter())
     logger.addHandler(stream)
     if log_file is not None:
         log_file.parent.mkdir(parents=True, exist_ok=True)
