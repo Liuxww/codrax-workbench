@@ -131,6 +131,25 @@ def test_execution_mismatch_has_distinct_log(caplog):
     with pytest.raises(ProviderContractError,match='OPERATION_EXECUTION_MISMATCH'):
         ProviderSession(p).load_case('case',mode='optimization')
     assert 'target.frames[0].test_case_execution_id' in caplog.text
+    assert 'stage=provider_association' in caplog.text
+    assert '"candidate_count": 1' in caplog.text
+    assert "'two'" in caplog.text and "'one'" in caplog.text
+
+
+def test_missing_operation_logs_id_and_other_case_candidate_without_payload(caplog):
+    p=Provider()
+    other=p.operations.copy()
+    other['test_case_name']='other-case'; other['operation_id']='missing-op'
+    p.operations=pd.concat([p.operations,other],ignore_index=True)
+    p.frames.loc[0,'operation_id']='missing-op'
+    p.frames['caller_data']='SECRET_PAYLOAD'
+    with pytest.raises(ProviderContractError):
+        ProviderSession(p).load_case('case',mode='optimization')
+    assert '"lookup_key": "missing-op"' in caplog.text
+    assert "'other-case'" in caplog.text
+    assert '"candidate_count": 1' in caplog.text
+    assert '"source_row"' in caplog.text and '"implementation"' in caplog.text
+    assert 'SECRET_PAYLOAD' not in caplog.text
 
 
 @pytest.mark.parametrize('value', [float(2**53),12.5,True])

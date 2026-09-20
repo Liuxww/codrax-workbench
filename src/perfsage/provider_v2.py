@@ -1,6 +1,7 @@
 """Readable provider boundary. Opaque payloads stay in memory, never parsed here."""
 from copy import deepcopy
 import logging
+import json
 import math
 from numbers import Real, Integral
 from threading import RLock
@@ -34,6 +35,32 @@ def _fail(path, rule):
     message = f'{path}: {rule}'
     LOGGER.error('stage=provider_contract status=failed field=%s rule=%s', path, rule)
     raise ProviderContractError(message)
+
+
+def _log_operation_failure(path, side, row, catalog, operations, source_row):
+    """Log only association identifiers; never dump opaque cells or full rows."""
+    def identity(record):
+        return {key: {'repr': repr(record[key]), 'type': type(record[key]).__name__}
+                for key in OWNER + FRAME_KEY if key in record}
+    lookup = str(row['operation_id'])
+    candidates = []
+    count = 0
+    for candidate_side, entries in catalog.items():
+        for entry in entries:
+            candidate_key = str(entry['operation_id'])
+            if candidate_key == lookup or candidate_key.strip() == lookup.strip():
+                count += 1
+                if len(candidates) < 10:
+                    candidates.append(dict(side=candidate_side, identity=identity(entry),
+                        exact_lookup_key=candidate_key == lookup))
+    payload = dict(field=path, side=side, lookup_key=lookup,
+        row=identity(row), source_row=identity(source_row),
+        current_case_operation_count=len(operations),
+        same_or_whitespace_similar_candidates=candidates, candidate_count=count,
+        current_case_sample=[identity(entry) for entry in operations[:5]],
+        implementation=__file__)
+    LOGGER.error('stage=provider_association status=failed diagnostic=%s',
+                 json.dumps(payload, ensure_ascii=False))
 
 
 def _number(value, path, *, nonnegative=True):
@@ -250,11 +277,15 @@ class ProviderSession:
                             continue
                         op = by_operation.get(str(row['operation_id']))
                         if op is None:
+                            _log_operation_failure(path+'.operation_id', side, row, catalog, operations,
+                                {key: value[key].iloc[i] for key in OWNER + FRAME_KEY if key in value.columns})
                             _fail(path+'.operation_id',
                                 'OPERATION_NOT_FOUND: no operation in the same side/case; '
                                 'compare this row with list_operations() for the current side and test_case_name; '
                                 'check operation_id value/type (strings are exact, including whitespace and leading zeros)')
                         if op['test_case_execution_id'] != row['test_case_execution_id']:
+                            _log_operation_failure(path+'.test_case_execution_id', side, row, catalog, operations,
+                                {key: value[key].iloc[i] for key in OWNER + FRAME_KEY if key in value.columns})
                             _fail(path+'.test_case_execution_id',
                                 'OPERATION_EXECUTION_MISMATCH: operation_id exists but belongs to a different execution; '
                                 'compare this row with the matching list_operations() row; '
