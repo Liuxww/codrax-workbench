@@ -5,6 +5,37 @@ from .analysis_state import fingerprint
 from .problem_impact import estimate_impact
 from .progressive_facts import validate_call_tree, validate_wakeup_tree
 from .call_breakdown import breakdown,compare_breakdowns
+from .feature_verification import subtype_verification
+
+
+def change_title(path, kind, pairs=None):
+    """Keep the observation in the title; full paths and decomposition are evidence."""
+    name=path[-1] if path else '函数'
+    if pairs:
+        known=[p for p in pairs if p.get('target') and p.get('baseline')]
+        def increase(field, unit):
+            values=[p['target'][field]-p['baseline'][field] for p in known
+                    if isinstance(p['target'].get(field),(int,float)) and isinstance(p['baseline'].get(field),(int,float))]
+            if not values or min(values)<=0: return ''
+            def fmt(v): return ('%.2f' % v).rstrip('0').rstrip('.')
+            low,high=fmt(min(values)),fmt(max(values))
+            return ' '+(low if low==high else low+'～'+high)+' '+unit
+        parts=[]
+        if 'more_calls' in kind: parts.append('调用次数增加'+increase('count','次'))
+        if 'slower_calls' in kind:
+            field='mean_ms' if 'more_calls' in kind else 'total_ms'
+            parts.append(('单次耗时增加' if field=='mean_ms' else '耗时增加')+increase(field,'ms'))
+        if parts:
+            return name+' '+'，'.join(parts)+('（已核查样本）' if len(known)<len(pairs) else '')
+    if 'more_calls' in kind:
+        suffix='调用次数和单次耗时增加' if 'slower_calls' in kind else '调用次数增加'
+    elif 'slower_calls' in kind:
+        suffix='耗时增加'
+    elif 'more_wait_per_call' in kind:
+        suffix='等待耗时增加'
+    else:
+        suffix='耗时增加' if kind=='insufficient_evidence' else '耗时变化'
+    return name+' '+suffix
 
 
 def profile(record, signature, wake=None):
@@ -30,6 +61,15 @@ def profile(record, signature, wake=None):
     duration=sum(b-a for values in intervals.values() for a,b in values)
     result=dict(count=count,total_ms=duration/1000,mean_ms=duration/count/1000,raw_names=sorted(names),wait_ms=None)
     result['breakdown']=breakdown(matched_nodes)
+    fields={'running':'running_time_ms','runnable':'runnable_time_ms','sleep':'sleep_time_ms',
+            'd':'uninterruptible_sleep_time_ms','io':'io_wait_time_ms'}
+    result['states_ms']={state:sum(n[field] for n in matched_nodes)
+                         for state,field in fields.items() if all(field in n for n in matched_nodes)}
+    # Exact per-function totals take precedence over an unrelated frame's state.
+    if all(state in result['states_ms'] for state in fields) and abs(sum(result['states_ms'].values())-duration/1000)<1e-6:
+        result['wait_ms']=sum(result['states_ms'][s] for s in fields if s!='running')
+        result['state_basis']='function_interval_totals'
+        return result
     if not wake or wake.get('status')!='available' or len(wake.get('raw_facts',[]))!=1: return result
     states=defaultdict(set)
     def collect(node):
@@ -65,7 +105,9 @@ def compare_profiles(target,baseline):
         wait=target['wait_ms']/n1-baseline['wait_ms']/n0
         if wait>1e-6: kinds.append('more_wait_per_call')
     # Symmetric decomposition exactly equals the total delta; negative offsets retained.
-    return dict(kind='+'.join(kinds) or 'no_increase',target=target,baseline=baseline,
+    state_delta={s:target['states_ms'][s]-baseline['states_ms'][s]
+                 for s in set(target.get('states_ms',{})) & set(baseline.get('states_ms',{}))}
+    return dict(kind='+'.join(kinds) or 'no_increase',target=target,baseline=baseline,state_delta_ms=state_delta,
         count_effect_ms=(n1-n0)*(m1+m0)/2,per_call_effect_ms=(m1-m0)*(n1+n0)/2,
         wait_per_call_delta_ms=wait,causal_claim=False)
 
@@ -89,23 +131,36 @@ def enrich_function_findings(problems,reader,data,mode):
                                       (explanation.get('baseline') or {}).get('breakdown'))
             explanation['child_breakdown']=detail
             increased=tuple(sorted(c['name'] for c in detail['children'] if c['delta_ms']>1e-6)) if detail else ()
-            groups[(explanation['kind'],increased)].append(dict(measurement,explanation=explanation))
-        for (kind,increased),members in groups.items():
+            states=tuple(sorted(s for s,v in explanation.get('state_delta_ms',{}).items() if v>1e-6))
+            groups[(explanation['kind'],increased,states)].append(dict(measurement,explanation=explanation))
+        undecidable=[m['frame_key'] for (kind,_,_),ms in groups.items() if kind=='insufficient_evidence' for m in ms]
+        for (kind,increased,states),members in groups.items():
             item=dict(p)
             keys=[m['frame_key'] for m in members]
-            item.update(problem_id=fingerprint([p['problem_id'],kind,increased]),evidence=members,
-                impact=estimate_impact(keys,[],mode),affected_jank_frames=len(keys),
+            contributions=[]
+            for member in members:
+                explanation=member.get('explanation') or {}
+                target_profile=explanation.get('target') or {}
+                baseline_profile=explanation.get('baseline') or {}
+                frame=data.get('target_by_key',{}).get(member['frame_key'],{})
+                duration=frame.get('function_cost')
+                target_ms=target_profile.get('total_ms')
+                baseline_ms=baseline_profile.get('total_ms')
+                if all(isinstance(value,(int,float)) and not isinstance(value,bool)
+                       for value in (duration,target_ms,baseline_ms)) and target_ms > baseline_ms:
+                    contributions.append(dict(frame_key=member['frame_key'],duration_ms=duration,
+                        target_ms=target_ms,baseline_ms=baseline_ms,confirmed_contribution=True,
+                        basis='same_call_path_measured_on_paired_frames'))
+            item.update(problem_id=fingerprint([p['problem_id'],kind,increased,states]),evidence=members,
+                mechanism_identity=fingerprint([increased,states]),
+                impact=estimate_impact(keys,contributions,mode),affected_jank_frames=len(keys),
                 change_kind=kind,parent_feature_id=p['problem_id'])
             name=' → '.join(signature[2])
             if kind=='insufficient_evidence':
-                item['title']=name+'：耗时增加，暂不能区分次数与单次耗时'
+                item['title']=change_title(signature[2],kind)
                 item['action']=None
             else:
-                labels=[]
-                if 'more_calls' in kind: labels.append('调用次数增加')
-                if 'slower_calls' in kind: labels.append('单次调用耗时增加')
-                if 'more_wait_per_call' in kind: labels.append('单次等待增加')
-                item['title']=name+'：'+'、'.join(labels or ['耗时变化'])
+                item['title']=change_title(signature[2],kind)
                 actions=[]
                 if 'more_calls' in kind:
                     actions.append('检查%s的新增调用来自哪些调用位置、输入是否重复；仅在输入与结果可复用时合并重复请求。' % name)
@@ -116,13 +171,20 @@ def enrich_function_findings(problems,reader,data,mode):
                 item['action']=' '.join(actions) or None
                 if increased:
                     objects='、'.join(increased)
-                    item['title']+='；增加集中在'+objects
                     item['action']='检查%s内%s的调用次数、输入规模及新增处理；优先核查这些已观察到耗时增加的子调用。' % (name,objects)
             if p.get('verification'):
                 item['parent_verification']=p['verification']
-                item.pop('verification',None)
+                item['verification']=subtype_verification(p['verification'],keys,undecidable)
             item['change_evidence']=dict(frame_count=len(keys),kind=kind,
                 example_pairs=[dict(frame_key=m['frame_key'],**m['explanation']) for m in members[:3]],
-                subtype_membership='verified_frames_only',causal_claim=False)
+                subtype_membership='verified_frames_only',benefit_basis='paired_call_path_delta',causal_claim=False)
+            item['title']=change_title(signature[2],kind,[m['explanation'] for m in members])
+            if states:
+                labels={'running':'Running','runnable':'等待CPU','sleep':'Sleep等待','d':'D状态','io':'IO等待'}
+                item['title']+='（'+ '、'.join(labels[s] for s in states)+'增加）'
+                if states==('io',):
+                    item['action']='检查%s调用区间内的文件访问和重复读取，确认可复用的数据后再缓存。' % name
+                elif states==('runnable',):
+                    item['action']='检查%s执行区间的同核竞争任务及线程优先级，核对等待CPU增加是否集中在这些任务运行期间。' % name
             output.append(item)
     return output

@@ -1,10 +1,44 @@
 import unittest
 
 from perfsage.frame_data import FrameDataAdapter
-from perfsage.report_integration import attach_cross_scope_mining, attach_solution_portfolio, build_issue_list_from_frames
+from perfsage.report_integration import attach_cross_scope_mining, attach_solution_portfolio, attach_unified_case_analyses, build_issue_list_from_frames
 
 
 class ReportIntegrationTest(unittest.TestCase):
+    def test_unified_case_analysis_is_projected_into_all_six_page_scope_slots(self):
+        problem = {
+            "problem_id": "wait-1", "title": "主线程等待Worker增加",
+            "description": "Worker等待CPU时间增加", "result_type": "phenomenon",
+            "action": "检查同一时间段竞争CPU的后台线程并延后非关键任务。",
+            "scope": {"app_name": "地图", "test_scene_name": "拖动地图",
+                      "operation_ordinal": 1, "atom_scene_operation": "拖动"},
+            "impact": {"affected_frames": 7, "affected_frame_keys": ["t::%d" % i for i in range(7)],
+                       "expected_benefit_frames": 4},
+            "wait_change_evidence": {"example_pairs": [{
+                "target": {"duration_ms": 18}, "baseline": {"duration_ms": 6}
+            }]},
+            "evidence": [{"frame_key": "t::0", "signature": ["wait", "main", "Worker"]}],
+        }
+        analysis = {"schema_version": "unified_case_analysis/0.1", "scope": {},
+                    "problems": [problem], "review": {"total_jank_frames": 9}}
+        result = attach_unified_case_analyses({"overview": {}, "frame": {"items": []}}, [analysis])
+        data = result["progressive_diagnosis"]
+        self.assertEqual("unified", data["mode"])
+        self.assertEqual(7, data["issue_cases"][0]["impact"]["affected_frames"])
+        self.assertIn("增加 12.00 ms", data["issue_cases"][0]["why"])
+        self.assertEqual(1, len(data["scope_views"]["application"]))
+        self.assertEqual(1, len(data["scope_views"]["test_case"]))
+        self.assertEqual(1, len(data["scope_views"]["operation"]))
+        self.assertEqual(1, len(data["scope_views"]["root_cause"]))
+
+    def test_unified_pending_observation_is_not_promoted_to_main_problem(self):
+        clue = {"problem_id": "clue", "title": "某区间帧量变化", "scope": {"app_name": "相册"},
+                "impact": {"affected_frames": 3, "affected_frame_keys": ["a", "b", "c"]}}
+        analysis = {"schema_version": "unified_case_analysis/0.1", "problems": [clue]}
+        data = attach_unified_case_analyses({"overview": {}, "frame": {"items": []}}, [analysis])["progressive_diagnosis"]
+        self.assertEqual([], data["issue_cases"])
+        self.assertEqual(1, len(data["pending_observations"]))
+
     def test_issue_list_is_built_from_real_normalized_frame_causes(self):
         rows = [
             {

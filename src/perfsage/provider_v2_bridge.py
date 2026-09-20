@@ -10,8 +10,10 @@ STATE_MAP = dict(zip(STATES, ('running_time', 'runnable_time', 'sleep_time', 'in
 STATE_MAP['mean_cpu_supply'] = 'mean_supply'
 
 
-def engine_contexts(case):
+def engine_contexts(case, session=None):
     """One source case read, all actual apps retained as independent engine jobs."""
+    from .system_perspectives import collect_system_observations
+    system_observations=collect_system_observations(case,session) if session is not None else []
     sides = {}
     for side, tables in case.items():
         operations = {str(r['operation_id']): r for r in tables['operations']}
@@ -64,6 +66,7 @@ def engine_contexts(case):
                 'trace_metadata': [],
             }
         result[app] = context
+        context['system_observations']=[r for r in system_observations if r['app']==app]
     return result
 
 
@@ -89,6 +92,11 @@ class ProviderV2Bridge:
 
     def capabilities(self):
         return ['frame_call_tree', 'frame_wakeup_tree']
+
+    def extract_thread(self, **request):
+        if not callable(getattr(self.session.provider,'extract_thread_interval_facts',None)):
+            raise NotImplementedError('thread interval extraction unavailable')
+        return self.session.extract_thread(**request)
 
     def query_batch(self, queries):
         queries = list(queries)

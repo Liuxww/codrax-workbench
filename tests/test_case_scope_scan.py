@@ -41,3 +41,16 @@ def test_static_route_never_calls_selector(tmp_path):
              AnalysisNode('b','b',lambda c: {'context':dict(c,b=True)})]
     graph = AnalysisTaskGraph(nodes,AnalysisState(tmp_path/'s.db','test'),forbidden,routes={'a':('b',)})
     assert graph.run('p','a',{})['context'] == {'a':True,'b':True}
+
+
+def test_interval_observation_drives_both_tree_routes(monkeypatch):
+    import perfsage.case_scope_scan as module
+    def intervals(local,scope,mode):
+        keys=sorted(local['target_jank_keys'])
+        return [dict(problem_id='interval',title='event interval change',
+                     impact={'affected_frame_keys':keys})] if keys else []
+    monkeypatch.setattr(module,'interval_findings',intervals)
+    scan=scoped_scan(ActiveDiagnosisOrchestrator(analysis_mode='optimization'),prepared())
+    steps=[h for h in scan['hypotheses'] if h['kind']=='interval_investigation']
+    assert {h['evidence_plan']['fact_type'] for h in steps}=={'frame_call_tree','frame_wakeup_tree'}
+    assert all(h['query_frame_keys']==['1::1'] for h in steps)

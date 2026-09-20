@@ -921,14 +921,18 @@ function versionPanel(kind,data,title,showAnalysisFields){
     const target=document.getElementById('versionPriorityFrontier');
     if(target)target.innerHTML=priorityTable(evidenceData().version_priority_frontier||[]);
   }
-  function emptyOperationMining(){
-    return '<div class="solution-empty">当前报告尚未接入操作级全量帧数据；原有帧级分析仍可正常使用。</div>';
-  }
   function renderOperationPages(){
     const mining=operationMiningData(), insights=mining.canonical_insights||[], pairs=mining.operation_pair_summaries||[], solutions=mining.canonical_solutions||[];
     const root=document.getElementById("rootCauseAnalysisList"), app=document.getElementById("applicationAnalysisList"), test=document.getElementById("testCaseAnalysisList"), op=document.getElementById("operationAnalysisList");
     if(!root||!app||!test||!op) return;
-    if(!insights.length && !pairs.length){ root.innerHTML=app.innerHTML=test.innerHTML=op.innerHTML=emptyOperationMining(); return; }
+    if(REPORT_DATA.progressive_diagnosis?.mode==='unified'){
+      [root,app,test,op].forEach(node=>{const panel=node.closest('.panel');if(panel)panel.hidden=true;});
+      return;
+    }
+    if(!insights.length && !pairs.length){
+      [root,app,test,op].forEach(node=>{const panel=node.closest('.panel');if(panel)panel.hidden=true;});
+      return;
+    }
     const num=v=>Number(v||0), ms=v=>`${num(v).toFixed(1)} ms`, sum=(rows,side,key)=>rows.reduce((n,p)=>n+num(p[side]?.[key]),0);
     const directionLabel=value=>({regressed:"劣化",improved:"优化",unchanged:"持平",incomparable:"不可比"}[value]||value||"不可比");
     const patternLabel=value=>({repeated_regression:"重复劣化",mixed_regression_observation:"劣化方向不一致",single_trial_observation:"单次劣化"}[value]||value||"操作级规律");
@@ -1290,18 +1294,20 @@ function versionPanel(kind,data,title,showAnalysisFields){
 
   function progressiveData(){return REPORT_DATA.progressive_diagnosis||{};}
   function progressiveStatus(value){
-    return {confirmed:"当前数据已确认",suspected:"疑似问题",observation:"异常观察"}[value]||"待复核";
+    return {confirmed:"根因已确认",suspected:"证据支持的问题",observation:"异常观察"}[value]||"待复核";
   }
   function progressiveCard(item){
     const impact=item.impact||{},reproduction=item.reproduction||{},scope=item.scope||{};
     const location=[scope.app_name,scope.test_scene_name,scope.atom_scene_operation].filter(Boolean).join(" / ");
-    const count=Number(impact.affected_jank_frames||0),unknown=Number(impact.unknown_jank_frames||0);
+    const count=Number(impact.affected_jank_frames??impact.affected_frames??0),unknown=Number(impact.unknown_jank_frames||0);
     const active=Object.prototype.hasOwnProperty.call(impact,'verified_frame_count');
-    const impactText=active?`特征命中 ${impact.verified_frame_count} 帧（丢帧 ${count}）；未命中 ${impact.negative_frame_count}，未检查/无法判断 ${impact.unknown_frame_count}`:(impact.exact?`准确命中 ${count} 个丢帧`:`当前命中 ${count} 个丢帧，${unknown} 个无法判断`);
+    const unified=progressiveData().mode==='unified';
+    const benefit=impact.expected_benefit_frames;
+    const impactText=unified?`影响 ${count} 帧；预期收益 ${benefit===null||benefit===undefined?'尚无法估算':benefit+' 帧'}`:(active?`特征命中 ${impact.verified_frame_count} 帧（丢帧 ${count}）；未命中 ${impact.negative_frame_count}，未检查/无法判断 ${impact.unknown_frame_count}`:(impact.exact?`准确命中 ${count} 个丢帧`:`当前命中 ${count} 个丢帧，${unknown} 个无法判断`));
     return `<article class="progressive-case">
       <header><div><span class="progressive-status ${esc(item.status||'observation')}">${esc(active&&item.status==='confirmed'?'特征差异已验证':progressiveStatus(item.status))}</span><h3>${esc(item.title||'跨帧异常')}</h3></div><strong>${esc(impactText)}</strong></header>
       ${location?`<div class="progressive-scope">${esc(location)} · ${esc(reproduction.label||'')}</div>`:''}
-      <div class="progressive-loop"><section><span>问题现象</span><p>${esc(item.what||'')}</p></section><section><span>判断依据</span><p>${esc(item.why||'')}</p></section><section><span>处理方向</span><p>${esc(item.action||'')}</p></section></div>
+      <div class="progressive-loop"><section><span>问题</span><p>${esc(item.what||'')}</p></section><section><span>依据</span><p>${esc(item.why||'')}</p></section><section><span>处理办法</span><p>${esc(item.action||'')}</p></section></div>
     </article>`;
   }
   function progressiveList(rows,title,description){
@@ -1322,9 +1328,9 @@ function versionPanel(kind,data,title,showAnalysisFields){
     const data=progressiveData(),rows=data.issue_cases||[];
     if(!rows.length)return;
     const summary=data.summary||{};
-    const overviewDescription=data.mode==='active'?'由代表帧取证后核查相同特征；未验证范围单独计数，特征差异不等同于已证明的根因。':(summary.target_jank_count!==undefined)
+    const overviewDescription=data.mode==='unified'?`分析 ${Number(summary.case_count||0)} 个用例范围，输出 ${Number(summary.problem_count||0)} 个有证据的问题；仅在缺少证据时保留观察线索。`:(data.mode==='active'?'由代表帧取证后核查相同特征；未验证范围单独计数，特征差异不等同于已证明的根因。':(summary.target_jank_count!==undefined)
       ? `全量检查 ${Number(summary.target_jank_count||0)} 个目标丢帧，当前规律覆盖 ${Number(summary.explained_jank_count||0)} 个，仍有 ${Number(summary.unresolved_jank_count||0)} 个未被这些规律解释。`
-      : '按当前数据确认度、影响丢帧数和复现范围排序。';
+      : '按当前数据确认度、影响丢帧数和复现范围排序。');
     const show=(panelId,rootId,selected,title,description,level)=>{
       const panel=document.getElementById(panelId),root=document.getElementById(rootId);
       if(!panel||!root||!selected.length)return;
@@ -1332,10 +1338,112 @@ function versionPanel(kind,data,title,showAnalysisFields){
     };
     show('progressiveOverviewPanel','progressiveOverview',rows.slice(0,6),'跨帧与历史问题',overviewDescription);
     const views=data.scope_views||{};
-    show('progressiveApplicationPanel','progressiveApplication',views.application||rows.filter(row=>row.scope?.app_name),'应用级跨帧问题','汇总同一应用内共同出现的特征，并列出涉及用例。','application');
-    show('progressiveTestCasePanel','progressiveTestCase',views.test_case||rows.filter(row=>row.scope?.test_scene_name),'用例级跨帧问题','展示该用例内已取证的特征和逐帧验证范围。','test_case');
-    show('progressiveOperationPanel','progressiveOperation',views.operation||rows.filter(row=>row.scope?.operation_ordinal!==undefined&&row.scope?.operation_ordinal!==null),'操作级跨帧问题','仅展示属于该操作的特征命中、证据和处理方向。','operation');
+    show('progressiveRootCausePanel','progressiveRootCause',views.root_cause||rows,'已取证的问题','同一问题按实际函数、线程和机制归并，并按影响范围排序。');
+    const fullPages=REPORT_DATA.unified_scope_previews?.pages||{};
+    if(!fullPages.application)show('progressiveApplicationPanel','progressiveApplication',views.application||rows.filter(row=>row.scope?.app_name),'应用级跨帧问题','汇总同一应用内共同出现的特征，并列出涉及用例。','application');
+    if(!fullPages['test-case'])show('progressiveTestCasePanel','progressiveTestCase',views.test_case||rows.filter(row=>row.scope?.test_scene_name),'用例级跨帧问题','展示该用例内已取证的特征和逐帧验证范围。','test_case');
+    if(!fullPages.operation)show('progressiveOperationPanel','progressiveOperation',views.operation||rows.filter(row=>row.scope?.operation_ordinal!==undefined&&row.scope?.operation_ordinal!==null),'操作级跨帧问题','仅展示属于该操作的特征命中、证据和处理方向。','operation');
   }
   if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",renderProgressiveDiagnosis);else renderProgressiveDiagnosis();
+
+  function mountUnifiedScopeDashboard(hostId, pageKey){
+    const payload=REPORT_DATA.unified_scope_previews||{},body=payload.pages?.[pageKey];
+    const host=document.getElementById(hostId);
+    if(!host||!body)return;
+    host.hidden=false;
+    const root=host.shadowRoot||host.attachShadow({mode:'open'});
+    root.innerHTML=`<style>${payload.styles||''}
+      :host{display:block}.scope-shell{display:grid;grid-template-columns:230px minmax(0,1fr);gap:22px;align-items:start}
+      .scope-shell.directory-hidden{grid-template-columns:32px minmax(0,1fr);gap:10px}
+      .directory-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+      .scope-directory .directory-heading strong{margin:0}
+      .directory-toggle{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:4px;border:0;border-radius:5px;background:transparent;color:#64748b;cursor:pointer;flex-shrink:0}
+      .directory-toggle:hover{background:#edf2f7;color:#334155}.directory-toggle:focus-visible{outline:2px solid #477ac0;outline-offset:2px}
+      .directory-toggle svg{width:18px;height:18px}
+      .scope-shell.directory-hidden .scope-directory{padding:0;border:0;background:transparent;overflow:visible}
+      .scope-shell.directory-hidden .directory-heading{margin:0}.scope-shell.directory-hidden .directory-heading strong,.scope-shell.directory-hidden .scope-directory>ul{display:none}
+      main{max-width:none;margin:0;padding:0}.scope-directory{position:sticky;top:82px;max-height:calc(100vh - 105px);overflow:auto;background:#fff;border:1px solid #dfe5ec;border-radius:10px;padding:14px}
+      .scope-directory strong{display:block;margin-bottom:10px}.scope-directory ul{list-style:none;margin:0;padding:0}.scope-directory ul ul{padding-left:12px;border-left:1px solid #e2e8f0;margin:4px 0 10px}
+      .scope-directory a{display:block;padding:5px 7px;text-decoration:none;border-radius:4px;line-height:1.45}.scope-directory a:hover{background:#edf4fd}
+      .scope-directory details{margin:5px 0}.scope-directory summary{cursor:pointer;color:#64748b}.scope-directory summary a{display:inline;padding:2px}
+      [id]{scroll-margin-top:100px}.problem-detail-row>td:first-child{max-width:none;padding-top:0;background:#fafbfd}
+      .problem-detail-row table{min-width:620px;font-size:12px}.problem-detail-row th,.problem-detail-row td{padding:8px 12px}
+      .problem-focus{border-left:4px solid #477ac0;padding:14px 20px;background:#f5f8fc;margin:20px 0}.problem-focus p{margin:10px 0}.problem-focus span{color:#526176;font-size:13px}
+      .evidence-details{margin-top:10px}.evidence-details summary{color:#2456a6;cursor:pointer;font-size:12px}.evidence-details div{margin-top:8px;padding:10px;background:#f5f7fa;font-size:12px;line-height:1.8}
+      [hidden]{display:none!important}.scope-filters{display:flex;align-items:center;gap:20px;flex-wrap:wrap;padding:16px 20px;margin:0 0 20px;background:#fff;border:1px solid #dfe5ec;border-radius:10px}.scope-filters label{display:flex;align-items:center;gap:10px}.scope-filters select{padding:8px;max-width:100%;border:1px solid #cbd5e1;border-radius:6px;font:inherit}
+      @media(max-width:900px){.scope-shell{grid-template-columns:1fr}.scope-directory{position:static;max-height:none}}
+    </style><div class="scope-shell"><aside id="scope-directory" class="scope-directory"><div class="directory-heading"><strong>本页目录</strong><button type="button" class="directory-toggle" title="收起目录" aria-label="收起目录" aria-expanded="true" aria-controls="scope-directory-items"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path class="directory-chevron" d="m16 9-3 3 3 3"/></svg></button></div><ul id="scope-directory-items"></ul></aside><main>${body}</main></div>`;
+
+    const directoryToggle=root.querySelector('.directory-toggle');
+    directoryToggle.addEventListener('click',()=>{
+      const collapsed=root.querySelector('.scope-shell').classList.toggle('directory-hidden');
+      const label=collapsed?'展开目录':'收起目录';
+      directoryToggle.title=label;
+      directoryToggle.setAttribute('aria-label',label);
+      directoryToggle.setAttribute('aria-expanded',String(!collapsed));
+      directoryToggle.querySelector('.directory-chevron').setAttribute('d',collapsed?'m13 9 3 3-3 3':'m16 9-3 3 3 3');
+    });
+
+    const app=root.querySelector('#application-filter'),testcase=root.querySelector('#case-filter');
+    const cards=[...root.querySelectorAll('article[data-app]')],charts=[...root.querySelectorAll('[data-ranking-app]')];
+    const refresh=()=>{
+      const selectedCase=testcase?.value||'';let visible=0;
+      cards.forEach(card=>{card.hidden=!((!app?.value||card.dataset.app===app.value)&&(!selectedCase||card.dataset.case===selectedCase));if(!card.hidden)visible++;});
+      charts.forEach(chart=>chart.hidden=chart.dataset.rankingApp!==(app?.value||'')||chart.dataset.rankingCase!==selectedCase);
+      const status=root.querySelector('#filter-status');if(status)status.textContent=`当前展示 ${visible} 个分析范围`;
+      buildDirectory();
+    };
+    const changeApp=()=>{
+      if(testcase){const names=[...new Set(cards.filter(card=>!app?.value||card.dataset.app===app.value).map(card=>card.dataset.case))];testcase.replaceChildren(new Option('全部用例',''));names.forEach(name=>testcase.add(new Option(name,name)));testcase.value=app?.value&&names.length?names[0]:'';}
+      refresh();
+    };
+    app?.addEventListener('change',changeApp);testcase?.addEventListener('change',refresh);
+
+    const directory=root.querySelector('.scope-directory ul'),main=root.querySelector('main');
+    const directoryExpanded=new Map();
+    [...main.querySelectorAll('article, section.overview')].forEach((section,index)=>{
+      section.id=section.id||`${pageKey}-card-${index}`;
+    });
+    function tocLink(label,id,className){const li=document.createElement('li'),a=document.createElement('a');a.textContent=label;a.href='#'+id;a.className=className;li.append(a);return li;}
+    function tocBranch(label,id,className,children,defaultOpen){
+      if(!children.children.length)return tocLink(label,id,className);
+      const item=document.createElement('li'),details=document.createElement('details'),summary=document.createElement('summary');
+      details.open=directoryExpanded.has(id)?directoryExpanded.get(id):defaultOpen;
+      summary.append(tocLink(label,id,className).children[0]);
+      details.addEventListener('toggle',()=>{
+        if(details.isConnected)directoryExpanded.set(id,details.open);
+      });
+      details.append(summary,children);item.append(details);return item;
+    }
+    function buildDirectory(){
+      directory.replaceChildren();
+      [...main.querySelectorAll('article:not([hidden]), section.overview:not([hidden])')].forEach((section,index)=>{
+        section.id=section.id||`${pageKey}-card-${index}`;
+        const heading=section.querySelector('h2');
+        const label=section.hasAttribute('data-toc-tail')
+          ? [app?.value===section.dataset.app?'':section.dataset.app,
+             testcase?.value===section.dataset.case?'':section.dataset.case,
+             section.dataset.tocTail].filter(Boolean).join(' / ')
+          : heading?.textContent||'数据概览';
+        const children=document.createElement('ul');
+        let group=null,problems=document.createElement('ul');
+        const finishGroup=()=>{if(group)children.append(tocBranch(group.textContent,group.id,'toc-section',problems,false));};
+        [...section.querySelectorAll('h3,[data-problem-title]')].forEach((node,childIndex)=>{
+          node.id=node.id||`${section.id}-item-${childIndex}`;
+          if(node.hasAttribute('data-problem-title')){
+            (group?problems:children).append(tocLink(node.dataset.problemTitle||node.textContent,node.id,'toc-problem'));
+          }else{finishGroup();group=node;problems=document.createElement('ul');}
+        });
+        finishGroup();directory.append(tocBranch(label,section.id,'toc-card',children,true));
+      });
+    }
+    changeApp();buildDirectory();
+  }
+  function renderUnifiedScopeDashboards(){
+    mountUnifiedScopeDashboard('unifiedApplicationDashboard','application');
+    mountUnifiedScopeDashboard('unifiedTestCaseDashboard','test-case');
+    mountUnifiedScopeDashboard('unifiedOperationDashboard','operation');
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',renderUnifiedScopeDashboards);else renderUnifiedScopeDashboards();
 
 })();

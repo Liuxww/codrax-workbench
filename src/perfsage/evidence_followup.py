@@ -21,6 +21,8 @@ def follow_up_functions(problems, reader, data, mode):
             t=profile(reader._cache.get(('target',key,'frame_call_tree')),signature)
             b=profile(reader._cache.get(('baseline',baseline_key,'frame_call_tree')),signature) if match else None
             if not t or (mode=='difference' and (not b or t['mean_ms']<=b['mean_ms'])): continue
+            if t.get('wait_ms') is not None and (mode!='difference' or b.get('wait_ms') is not None):
+                continue  # existing exact function totals already answer this query
             prefix='rt_' if signature[1]=='render_thread' else ''
             target=data['target_by_key'][key]
             baseline=data['baseline_by_key'].get(baseline_key,{})

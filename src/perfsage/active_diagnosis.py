@@ -8,6 +8,7 @@ from .diagnosis_orchestrator import (
 )
 from .progressive_facts import call_tree_features, wakeup_tree_features
 from .trace_context import TraceQuery, TraceQueryResult, execute_deduplicated_batch
+from .analysis_directions import directional_shift_gate
 
 
 class ActiveDiagnosisOrchestrator(DiagnosisOrchestrator):
@@ -152,16 +153,29 @@ class ActiveDiagnosisOrchestrator(DiagnosisOrchestrator):
                     median([r["function_cost"] for r in expensive]) if expensive else 0,
                     {"threshold_ms": 16.6667})
             else:
-                changed = []
+                changed, improved = [], []
                 deltas = []
                 for row in rows:
                     match = data["matches"].get(_frame_key(row))
                     base = data["baseline_by_key"].get(match["baseline_frame_key"]) if match else None
-                    if base and row["function_cost"] - base["function_cost"] >= max(1, base["function_cost"] * .2):
+                    if not base:
+                        continue
+                    delta = row["function_cost"] - base["function_cost"]
+                    if delta >= max(1, base["function_cost"] * .2):
                         changed.append(row)
-                        deltas.append(row["function_cost"] - base["function_cost"])
+                        deltas.append(delta)
+                    elif -delta >= max(1, row["function_cost"] * .2):
+                        improved.append(row)
+                systematic = directional_shift_gate(len(changed), len(improved))
+                if len(rows) >= 8 and not systematic:
+                    changed = [row for row in changed if _frame_key(row) in data["target_jank_keys"]]
+                    deltas = [row["function_cost"]-
+                        data["baseline_by_key"][data["matches"][_frame_key(row)]["baseline_frame_key"]]["function_cost"]
+                        for row in changed]
                 add("all_frame_shift", changed, "%s中%d个可靠配对帧耗时劣化（含未丢帧）" % (operation, len(changed)),
-                    median(deltas) if deltas else 0, {"metric": "function_cost"})
+                    median(deltas) if deltas else 0, {"metric": "function_cost",
+                    "positive_material_frames": len(changed), "negative_material_frames": len(improved),
+                    "systematic_shift": systematic, "method": "jank_or_directional_sign_gate"})
             # Adjacent-window shift: robust medians; an observation, not a causal test.
             window = 5
             for split in range(window, len(rows) - window + 1):
@@ -192,46 +206,72 @@ class ActiveDiagnosisOrchestrator(DiagnosisOrchestrator):
         return super()._fact_type(observation)
 
     def _query(self, side, key, fact_type, data):
-        identity = (side, key, fact_type)
-        if identity in self._cache:
-            return self._cache[identity]
-        if not self.trace_provider or self._query_count >= self.max_trace_queries:
-            return {"status": "not_extracted", "reason": "provider_missing_or_budget_exhausted"}
-        try:
-            if self._capabilities is None:
-                self._capabilities = set(self.trace_provider.capabilities())
+        return self._query_many([(side, key, fact_type)], data)[0]
+
+    def _query_many(self, requests, data):
+        """Fetch one evidence plan in a single provider round.
+
+        Providers may group these queries again by Trace, so a plan covering
+        many frames does not repeatedly open the same Trace file.
+        """
+        requests = list(requests)
+        pending = []
+        if getattr(self,"_capabilities",None) is None and self.trace_provider:
+            self._capabilities = set(self.trace_provider.capabilities())
+        for side, key, fact_type in requests:
+            identity = (side, key, fact_type)
+            if identity in getattr(self,"_cache",{}):
+                continue
+            if not self.trace_provider or self._query_count >= self.max_trace_queries:
+                self._cache[identity] = {"status": "not_extracted", "reason": "provider_missing_or_budget_exhausted"}
+                continue
             if fact_type not in self._capabilities:
-                return {"status": "unsupported"}
+                self._cache[identity] = {"status": "unsupported"}
+                continue
             row = data[side + "_by_key"][key]
             query = TraceQuery(_stable_id("active", identity),
                 {"trace_path_id": str(row["trace_path_id"]), "function_name": str(row["function_name"])},
                 fact_type, "traverse", {"start_time_us": row["kernel_time"],
                     "end_time_us": row["kernel_time"] + row["function_cost"] * 1000,
                     "thread_roles": ["main", "render_thread"], "min_duration_us": 100.0}, side)
+            pending.append((identity, query))
             self._query_count += 1
+        if pending:
             if self._retrieval is not None:
                 self._retrieval["query_count"] = self._query_count
-            self._trace(self._events, "trace_query_start", "请求帧事实",
-                        "%s %s：正在等待数据接口返回" % (side, fact_type),
-                        next_step="读取返回树并校验", frame_key=key, query_number=self._query_count)
-            result = execute_deduplicated_batch(self.trace_provider, [query])[0]
-            record = {"status": result.status, "error_code": result.error_code,
-                      "complete": result.coverage.get("complete") is True,
-                      "side": side, "frame_key": key, "fact_type": fact_type}
-            if result.status == "available":
-                if len(result.facts) != 1:
-                    raise ValueError("facts: expected exactly one tree")
-                record["features"] = (call_tree_features if fact_type == "frame_call_tree" else wakeup_tree_features)(result.facts[0])
-            self._cache[identity] = record
-        except Exception as exc:
-            self._cache[identity] = {"status": "error", "error_code": type(exc).__name__,
-                "diagnostic": exc.diagnostic() if hasattr(exc, "diagnostic") else {"rule": "provider call or tree validation failed"}}
-        record = self._cache[identity]
-        self._trace(self._events, "trace_query", "提取帧事实",
-                    "%s %s：%s（查询%d/%d）" % (side, fact_type, record["status"], self._query_count, self.max_trace_queries),
-                    next_step="校验树形数据并与配对帧比较", frame_key=key,
-                    diagnostic=record.get("diagnostic"), error_code=record.get("error_code"))
-        return self._cache[identity]
+            self._trace(self._events, "trace_query_start", "批量请求帧事实",
+                        "本轮合并请求%d项树形事实，由数据接口按Trace复用解析。" % len(pending),
+                        next_step="读取批量返回并校验", query_count=len(pending))
+            try:
+                returned = execute_deduplicated_batch(self.trace_provider, [item[1] for item in pending])
+                for (identity, _), result in zip(pending, returned):
+                    side, key, fact_type = identity
+                    record = {"status": result.status, "error_code": result.error_code,
+                              "complete": result.coverage.get("complete") is True,
+                              "side": side, "frame_key": key, "fact_type": fact_type}
+                    if result.status == "available":
+                        if len(result.facts) != 1:
+                            raise ValueError("facts: expected exactly one tree")
+                        record["features"] = (call_tree_features if fact_type == "frame_call_tree" else wakeup_tree_features)(result.facts[0])
+                    self._cache[identity] = record
+            except Exception as exc:
+                for identity, _ in pending:
+                    self._cache.setdefault(identity, {"status": "error", "error_code": type(exc).__name__,
+                        "diagnostic": exc.diagnostic() if hasattr(exc, "diagnostic") else {"rule": "provider batch call or tree validation failed"}})
+            statuses = Counter(self._cache[identity].get("status", "error") for identity, _ in pending)
+            self._trace(self._events, "trace_query", "批量提取帧事实",
+                        "本轮%d项查询完成：%s。" % (len(pending), dict(statuses)),
+                        next_step="校验树形数据并与配对帧比较", status_counts=dict(statuses))
+        return [self._cache[(side, key, fact_type)] for side, key, fact_type in requests]
+
+    def _measure_many(self, keys, fact_type, data):
+        keys = list(dict.fromkeys(keys))
+        requests = [("target", key, fact_type) for key in keys]
+        if self.analysis_mode == "difference":
+            requests.extend(("baseline", data["matches"][key]["baseline_frame_key"], fact_type)
+                            for key in keys if key in data["matches"])
+        self._query_many(requests, data)
+        return {key: self._measure(key, fact_type, data) for key in keys}
 
     def _collect_evidence(self, hypotheses, data):
         # Keep representative extraction small; verification later reuses this cache.
@@ -270,7 +310,7 @@ class ActiveDiagnosisOrchestrator(DiagnosisOrchestrator):
         values = self._features(target)
         if self.analysis_mode == "optimization":
             return {s: v[0] for s, v in values.items()
-                    if (s[0] == "call" and v[1] >= 3 and v[0] >= 1000)
+                    if (s[0] == "call" and ((v[1] >= 3 and v[0] >= 1000) or v[0] >= 16667))
                     or (s[0] == "wait" and v[0] >= 2000)}, target.get("complete", False)
         match = data["matches"].get(key)
         if not match:

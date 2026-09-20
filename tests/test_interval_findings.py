@@ -1,4 +1,4 @@
-from perfsage.interval_findings import interval_findings
+from perfsage.interval_findings import interval_findings, aggregate_interval_findings
 
 
 def data():
@@ -32,3 +32,16 @@ def test_no_baseline_frames_is_not_zero():
 
 def test_no_difference_claim_in_single_dataset():
     assert interval_findings(data(),{},'optimization')==[]
+
+
+def test_same_interval_across_executions_is_aggregated_without_time_stitching():
+    first=interval_findings(data(),{'app_name':'a','test_scene_name':'c',
+        'operation_ordinal':'0','test_scene_trial_id':'one'},'difference')[0]
+    second=dict(first,problem_id='second',scope=dict(first['scope'],test_scene_trial_id='two'))
+    second['impact']=dict(first['impact'],affected_frame_keys=['other'],affected_frames=1,
+        unestimated_frame_keys=['other'])
+    result=aggregate_interval_findings([first,second])
+    assert len(result)==1
+    assert result[0]['interval_evidence']['execution_count']==2
+    assert result[0]['impact']['affected_frames']==3
+    assert 'test_scene_trial_id' not in result[0]['scope']

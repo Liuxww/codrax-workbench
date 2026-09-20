@@ -10,6 +10,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReportingTest(unittest.TestCase):
+    def test_stage_two_review_visible_without_legacy_frame_items(self):
+        data=json.loads((ROOT/'sample_report_data.json').read_text(encoding='utf-8'))
+        data['frame']['items']=[]
+        data['stage_two_frames']=[dict(frame_key='trace::sample',scope={'app_name':'A','test_scene_name':'B'},
+            detail={'summary':'尚未确认原因','evidence':[{'field':'function_cost','value':120.123,'unit':'ms'}]})]
+        html=ReportRenderer(project_root=ROOT).render(data)
+        self.assertNotIn('帧分析 · 逐帧复核',html)
+        self.assertIn('id="frameList"',html)
+
     def test_renders_self_contained_report(self):
         data = json.loads((ROOT / "sample_report_data.json").read_text(encoding="utf-8"))
         html = ReportRenderer(project_root=ROOT).render(data, report_title="PerfSage Test")
@@ -93,6 +102,16 @@ class ReportingTest(unittest.TestCase):
         for page in ("root-cause", "application", "test-case", "operation"):
             self.assertIn('data-page-target="%s"' % page, html)
             self.assertIn('id="page-%s"' % page, html)
+
+    def test_six_page_template_has_full_unified_scope_dashboard_hosts(self):
+        data = json.loads((ROOT / "sample_report_data.json").read_text(encoding="utf-8"))
+        html = ReportRenderer(project_root=ROOT).render(data)
+        self.assertIn('id="unifiedApplicationDashboard"', html)
+        self.assertIn('id="unifiedTestCaseDashboard"', html)
+        self.assertIn('id="unifiedOperationDashboard"', html)
+        script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
+        self.assertIn("mountUnifiedScopeDashboard", script)
+        self.assertNotIn("当前报告尚未接入操作级全量帧数据", script)
 
     def test_frontend_renders_source_change_as_content_not_only_citation(self):
         script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")

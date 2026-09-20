@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from copy import deepcopy
 import hashlib
-from typing import Any, Dict, Mapping
+from typing import Any, Dict, Mapping, Sequence
 import logging
 import json
 import math
@@ -204,6 +204,207 @@ def attach_progressive_diagnosis(
         from .active_report_scopes import active_scope_views
         result["progressive_diagnosis"]["scope_views"] = active_scope_views(progressive_result)
     return result
+
+
+def attach_unified_case_analyses(
+    report_data: Mapping[str, Any], analyses: Sequence[Mapping[str, Any]]
+) -> Dict[str, Any]:
+    """Project unified case findings into the existing six-page report.
+
+    The unified analyzer intentionally keeps far more audit data than the
+    report needs.  This adapter is the sole boundary that turns those facts
+    into the compact ``what / why / action`` cards consumed by the report.
+    It does not rerun analysis and it never mixes data from another fixture.
+    """
+    from .finding_links import aggregate_scope_findings, organize_findings
+
+    values = [deepcopy(dict(value)) for value in analyses]
+    invalid = [index for index, value in enumerate(values)
+               if value.get("schema_version") != "unified_case_analysis/0.1"]
+    if invalid:
+        raise ValueError("unsupported unified case result at indices: %s" % invalid)
+
+    raw_problems = [problem for value in values for problem in value.get("problems", [])]
+    organized = organize_findings(raw_problems)
+    concrete = list(organized.get("problems", []))
+    pending = list(organized.get("pending", []))
+    app_problems = aggregate_scope_findings(concrete, "application")
+    case_problems = aggregate_scope_findings(concrete, "test-case")
+
+    cards = [_unified_problem_card(problem) for problem in concrete]
+    app_cards = [_unified_problem_card(problem, level="application") for problem in app_problems]
+    case_cards = [_unified_problem_card(problem, level="test_case") for problem in case_problems]
+    operation_cards = [_unified_problem_card(problem, level="operation") for problem in concrete
+                       if (problem.get("scope") or {}).get("operation_ordinal") is not None]
+    order = lambda item: (-int((item.get("impact") or {}).get("affected_frames", 0) or 0),
+                          str(item.get("title") or ""))
+    for rows in (cards, app_cards, case_cards, operation_cards):
+        rows.sort(key=order)
+
+    result = deepcopy(dict(report_data))
+    result["progressive_diagnosis"] = {
+        "mode": "unified",
+        "summary": {
+            "case_count": len(values),
+            "problem_count": len(concrete),
+            "pending_count": len(pending),
+            "target_jank_count": sum(int((value.get("review") or {}).get("total_jank_frames", 0) or 0)
+                                     for value in values),
+        },
+        "issue_cases": cards,
+        "scope_views": {
+            "application": app_cards,
+            "test_case": case_cards,
+            "operation": operation_cards,
+            "root_cause": cards,
+        },
+        # Pending observations remain available for audit, but are deliberately
+        # not promoted into the main problem list before evidence exists.
+        "pending_observations": [{
+            "title": str((entry.get("observations") or [{}])[0].get("title") or "待核查现象"),
+            "scope": dict(entry.get("scope") or {}),
+            "affected_frames": int(entry.get("affected_frames", 0) or 0),
+        } for entry in pending],
+        "diagnostics": {
+            "analysis_step_count": sum(len(value.get("analysis_trace", [])) for value in values),
+        },
+    }
+    _merge_unified_overview(result, values, cards)
+    LOGGER.info(json.dumps({
+        "stage": "unified_report_merge", "status": "completed",
+        "case_count": len(values), "problem_count": len(cards),
+        "pending_count": len(pending), "application_count": len(app_cards),
+        "test_case_count": len(case_cards), "operation_count": len(operation_cards),
+    }, ensure_ascii=False, sort_keys=True))
+    return result
+
+
+def _merge_unified_overview(result: Dict[str, Any], analyses: Sequence[Mapping[str, Any]],
+                            cards: Sequence[Mapping[str, Any]]) -> None:
+    overview = result.setdefault("overview", {})
+    macro = [row for value in analyses for row in value.get("macro_scopes", [])]
+    target_jank = sum(int((row.get("target") or {}).get("jank_count", 0) or 0) for row in macro)
+    baseline_jank = sum(int((row.get("baseline") or {}).get("jank_count", 0) or 0) for row in macro)
+    delta = target_jank - baseline_jank
+    overview["version_comparison"] = {
+        "target_version_name": "目标版本", "baseline_version_name": "基线版本",
+        "target_frame_count": target_jank, "baseline_frame_count": baseline_jank,
+        "frame_count_delta": delta,
+        "frame_count_delta_ratio": round(delta / baseline_jank * 100, 1) if baseline_jank else 0.0,
+    }
+
+    total = max(1, target_jank)
+    overview["core_issues"] = [{
+        "root_cause": card.get("title"),
+        "affected_frames": (card.get("impact") or {}).get("affected_frames", 0),
+        "total_frame_ratio": round((card.get("impact") or {}).get("affected_frames", 0) / total * 100, 1),
+        "evidence_summary": card.get("why", ""),
+        "main_atom_operations": [{
+            "app_name": (card.get("scope") or {}).get("app_name", "—"),
+            "test_scene_name": (card.get("scope") or {}).get("test_scene_name", "—"),
+            "atom_scene_operation": (card.get("scope") or {}).get("atom_scene_operation", "—"),
+            "affected_frames": (card.get("impact") or {}).get("affected_frames", 0),
+        }],
+    } for card in cards[:15]]
+    overview["root_cause_distribution"] = [{
+        "root_cause": card.get("title"),
+        "affected_frames": (card.get("impact") or {}).get("affected_frames", 0),
+    } for card in cards]
+
+    apps: Dict[str, Dict[str, int]] = {}
+    for row in macro:
+        app = str((row.get("scope") or {}).get("app_name") or "未识别应用")
+        value = apps.setdefault(app, {"target_count": 0, "baseline_count": 0})
+        value["target_count"] += int((row.get("target") or {}).get("jank_count", 0) or 0)
+        value["baseline_count"] += int((row.get("baseline") or {}).get("jank_count", 0) or 0)
+    overview["application_distribution"] = [
+        {"app_name": app, **counts}
+        for app, counts in sorted(apps.items(), key=lambda item: -item[1]["target_count"])
+    ]
+    overview["issue_list"] = [{
+        "issue_id": card.get("issue_case_id"), "app_name": (card.get("scope") or {}).get("app_name", ""),
+        "test_scene_name": (card.get("scope") or {}).get("test_scene_name", ""),
+        "atom_scene_operation": (card.get("scope") or {}).get("atom_scene_operation", ""),
+        "root_cause": card.get("title", ""), "owner_domain": "待确认",
+        "affected_frames": (card.get("impact") or {}).get("affected_frames", 0),
+        "total_frame_ratio": round((card.get("impact") or {}).get("affected_frames", 0) / total * 100, 1),
+        "representative_frame_keys": list(card.get("representative_frame_keys") or []),
+        "evidence_summary": card.get("why", ""),
+    } for card in cards]
+
+
+def _unified_problem_card(problem: Mapping[str, Any], level: str = "detail") -> Dict[str, Any]:
+    impact = dict(problem.get("impact") or {})
+    representative_keys = list(impact.get("affected_frame_keys") or [])[:3]
+    # Full membership stays in analysis.json. The browser needs counts and a
+    # bounded drill-down sample, not hundreds of thousands of embedded keys.
+    impact.pop("affected_frame_keys", None)
+    impact.pop("benefit_frame_keys", None)
+    impact.pop("unestimated_frame_keys", None)
+    affected = int(impact.get("affected_frames", problem.get("affected_jank_frames", 0)) or 0)
+    benefit = impact.get("expected_benefit_frames")
+    scope = dict(problem.get("scope") or {})
+    if level == "application":
+        scope = {key: value for key, value in scope.items() if key == "app_name"}
+    elif level == "test_case":
+        scope = {key: value for key, value in scope.items()
+                 if key in {"app_name", "test_scene_name"}}
+    description = str(problem.get("description") or "").strip()
+    why = _unified_evidence_text(problem)
+    result_type = str(problem.get("result_type") or "phenomenon")
+    return {
+        "issue_case_id": str(problem.get("problem_id") or ""),
+        "title": str(problem.get("title") or "性能异常"),
+        "status": "confirmed" if result_type == "root_cause" else "suspected",
+        "result_type": result_type,
+        "scope": scope,
+        "what": description or str(problem.get("title") or "检测到性能异常"),
+        "why": why,
+        "action": str(problem.get("action") or "该现象已有证据，但尚未形成可执行处理办法。"),
+        "impact": {
+            **impact,
+            "affected_frames": affected,
+            "affected_jank_frames": affected,
+            "expected_benefit_frames": benefit,
+            "unknown_jank_frames": len(problem.get("unknown_frame_keys") or []),
+        },
+        "evidence_kind": "measured" if (problem.get("change_evidence") or
+                                           problem.get("wait_change_evidence") or
+                                           problem.get("evidence")) else "observed",
+        "representative_frame_keys": representative_keys,
+    }
+
+
+def _unified_evidence_text(problem: Mapping[str, Any]) -> str:
+    wait = problem.get("wait_change_evidence") or {}
+    wait_cause = problem.get("wait_cause_evidence") or {}
+    change = problem.get("change_evidence") or {}
+    pairs = list(wait.get("example_pairs") or change.get("example_pairs") or [])
+    if not pairs:
+        for evidence in problem.get("evidence") or []:
+            pair = evidence.get("wait_change") or evidence.get("explanation")
+            if pair:
+                pairs.append(pair)
+    pair = next((value for value in pairs if value.get("target") and value.get("baseline")), None)
+    if pair:
+        target, baseline = pair["target"], pair["baseline"]
+        metric = "duration_ms" if wait or "duration_ms" in target else "total_ms"
+        if isinstance(target.get(metric), (int, float)) and isinstance(baseline.get(metric), (int, float)):
+            label = "等待耗时" if metric == "duration_ms" else "函数耗时"
+            delta = float(target[metric]) - float(baseline[metric])
+            measured = "%s目标 %.2f ms、基线 %.2f ms，增加 %.2f ms。" % (
+                label, float(target[metric]), float(baseline[metric]), delta)
+            return ((str(wait_cause.get("summary") or "").strip() + " ") if wait_cause.get("summary") else "") + measured
+    direction = problem.get("direction_evidence") or {}
+    measurements = list(direction.get("measurements") or [])
+    if measurements:
+        value = measurements[0]
+        return "%s目标 %s、基线 %s%s。" % (
+            direction.get("label", "指标"), value.get("target", "—"),
+            value.get("baseline", "—"), direction.get("unit", ""))
+    impact = problem.get("impact") or {}
+    count = int(impact.get("affected_frames", 0) or 0)
+    return "已在全量范围核查到 %d 帧存在该特征。" % count
 
 
 def attach_cross_scope_mining(

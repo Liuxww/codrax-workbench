@@ -27,10 +27,11 @@ def locations(frame):
 
 
 class ProviderProgress:
-    def __init__(self, method, scope_id, interval=30):
+    def __init__(self, method, scope_id, interval=30, *, verbose=True):
         if not isinstance(interval,(int,float)) or not math.isfinite(interval) or interval<=0:
             raise ValueError('provider heartbeat interval must be positive and finite')
         self.method,self.scope_id,self.interval=method,scope_id,interval
+        self.verbose=bool(verbose)
         self.call_id=uuid4().hex[:12]
         self.lock=Lock()
         self.stop=Event()
@@ -43,7 +44,8 @@ class ProviderProgress:
             if phase!=self.phase: self.changed=monotonic()
             self.phase=phase
             self.counts=counts
-        self.emit('progress')
+        if self.verbose:
+            self.emit('progress')
 
     def emit(self,event,**extra):
         with self.lock:

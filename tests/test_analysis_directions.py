@@ -24,12 +24,13 @@ def test_runnable_does_not_use_supply():
     assert set(active(rows)) == {'runnable_time'}
 
 
-def test_supply_is_mean_not_sum_and_no_invented_tree_route():
+def test_supply_is_mean_and_checks_workload_without_claiming_cause():
     rows = scan_directions(data({'mean_supply':0.5,'running_time':5},
                                {'mean_supply':0.9,'running_time':5}), 'difference')
     supply = active(rows)['mean_supply']
     assert supply['target_mean'] == 0.5 and supply['unit']=='ratio'
-    assert evidence_routes(rows,['t']) == {}
+    assert evidence_routes(rows,['t']) == {'frame_call_tree':['t']}
+    assert not supply['causal_claim']
 
 
 def test_missing_and_no_match_not_zero_baseline():
@@ -49,3 +50,37 @@ def test_one_dataset_and_thread_separation():
 def test_invalid_metrics_not_evidence():
     rows=scan_directions(data({'running_time':True,'io_cost':float('nan'),'sleep_time':-5},{}),'optimization')
     assert not active(rows)
+
+
+def population_data(deltas, jank=()):
+    target = {}
+    baseline = {}
+    matches = {}
+    for index, delta in enumerate(deltas):
+        target_key, baseline_key = 't%d' % index, 'b%d' % index
+        baseline[baseline_key] = {'running_time': 10.0}
+        target[target_key] = {'running_time': 10.0 + delta}
+        matches[target_key] = {'baseline_frame_key': baseline_key}
+    return dict(target_by_key=target, baseline_by_key=baseline,
+        target_jank=[], baseline_jank=[], matches=matches,
+        target_jank_keys=set(jank))
+
+
+def test_stable_population_pairing_noise_is_not_reported_as_regression():
+    rows = scan_directions(population_data([3,-3,4,-4,2,-2,5,-5,3,-3]), 'difference')
+    assert 'running_time' not in active(rows)
+    check = next(row for row in rows if row['metric'] == 'running_time')['population_check']
+    assert check['positive_material_frames'] == check['negative_material_frames']
+    assert check['systematic_shift'] is False
+
+
+def test_local_jank_regression_survives_population_noise_gate():
+    rows = scan_directions(population_data([3,-3,4,-4,2,-2,5,-5,3,-3], {'t0'}), 'difference')
+    assert [item['frame_key'] for item in active(rows)['running_time']['measurements']] == ['t0']
+
+
+def test_consistent_population_shift_is_retained():
+    rows = scan_directions(population_data([3,4,2,5,3,4,2,3,5,4]), 'difference')
+    running = active(rows)['running_time']
+    assert len(running['measurements']) == 10
+    assert running['population_check']['systematic_shift'] is True

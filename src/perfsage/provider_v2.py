@@ -49,21 +49,30 @@ def records(value, path, required=()):
     missing = set(required) - set(value.columns)
     if missing:
         _fail(path, 'missing columns: ' + ', '.join(sorted(missing)))
-    # Do not apply pandas.notna to opaque cells (which may be trees or arrays).
-    progress('dataframe_to_records',rows_total=len(value),columns=len(value.columns))
-    converted=value.to_dict('records')
+    # Validate the small set of scalar identity columns before materialising rows.
+    # This avoids repeating the same required-field branch for every cell in large
+    # frame tables.  Opaque payload columns are deliberately excluded.
     progress('required_field_validation',rows_total=len(value),rows_processed=0)
+    for key in required:
+        series = value[key]
+        invalid = series.isna()
+        if series.dtype == object:
+            invalid = invalid | series.map(lambda item: isinstance(item, str) and not item.strip())
+        if invalid.any():
+            index = int(invalid.to_numpy().nonzero()[0][0])
+            _fail(f'{path}[{index}].{key}', 'required value missing')
+    progress('dataframe_to_records',rows_total=len(value),columns=len(value.columns))
+    columns = list(value.columns)
     output = []
-    for index, row in enumerate(converted):
+    # itertuples avoids the intermediate list of dictionaries created by
+    # DataFrame.to_dict('records'), which is material for 100k+ frame tables.
+    for index, values in enumerate(value.itertuples(index=False, name=None)):
         clean = {}
-        for key, item in row.items():
+        for key, item in zip(columns, values):
             if key not in RAW_FIELDS and (item is pd.NA or item is pd.NaT or
                     isinstance(item, float) and math.isnan(item)):
                 item = None
             clean[key] = item
-        for key in required:
-            if clean[key] is None or isinstance(clean[key], str) and not clean[key].strip():
-                _fail(f'{path}[{index}].{key}', 'required value missing')
         output.append(clean)
         if (index+1)%10000==0:
             progress('required_field_validation',rows_total=len(value),rows_processed=index+1)
@@ -90,41 +99,62 @@ class ProviderSession:
         self._key_locks = {}
         self._frame_identities = {}
 
-    def _get(self, key, method, validate=lambda value: value, **kwargs):
+    def fork_catalogs(self):
+        """Create an isolated heavy-data session while reusing validated catalogs.
+
+        Heavy per-case tables and frame identities remain private to the child, so
+        concurrent cases can be released independently without retaining another
+        case's frame data or repeating the catalog queries.
+        """
+        child = ProviderSession(self.provider, heartbeat_seconds=self.heartbeat_seconds)
+        with self._lock:
+            for key in (('applications',), ('operations',)):
+                if key in self._cache:
+                    child._cache[key] = self._cache[key]
+        return child
+
+    def _get(self, key, method, validate=lambda value: value, *, quiet=False,
+             compact_progress=False, **kwargs):
         scope_id=sha256(repr(key).encode('utf-8')).hexdigest()[:12]
-        with ProviderProgress(method,scope_id,self.heartbeat_seconds):
+        if quiet:
+            return self._get_monitored(key,method,validate,quiet=True,**kwargs)
+        with ProviderProgress(method,scope_id,self.heartbeat_seconds,verbose=not compact_progress):
             return self._get_monitored(key,method,validate,**kwargs)
 
-    def _get_monitored(self, key, method, validate, **kwargs):
+    def _get_monitored(self, key, method, validate, *, quiet=False, **kwargs):
         scope_id=sha256(repr(key).encode('utf-8')).hexdigest()[:12]
         with self._lock:
             gate = self._key_locks.setdefault(key, RLock())
         # Coalesce identical requests; independent requests may run concurrently.
         with gate:
             if key in self._cache:
-                LOGGER.info('stage=provider_call method=%s status=cache_hit scope_id=%s', method, scope_id)
+                if not quiet:
+                    LOGGER.info('stage=provider_call method=%s status=cache_hit scope_id=%s', method, scope_id)
                 return self._cache[key]
             start = monotonic()
-            LOGGER.info('stage=provider_call method=%s status=started scope_id=%s', method, scope_id)
+            if not quiet:
+                LOGGER.info('stage=provider_call method=%s status=started scope_id=%s', method, scope_id)
             try:
                 function = getattr(self.provider, method, None)
                 if not callable(function):
                     _fail(method, 'provider must implement this callable')
-                progress('provider_execution')
+                if not quiet: progress('provider_execution')
                 raw=function(**kwargs)
-                progress('provider_returned',result_type=type(raw).__name__,
-                         rows_total=len(raw) if isinstance(raw,(pd.DataFrame,list,dict)) else -1,
-                         columns=len(raw.columns) if isinstance(raw,pd.DataFrame) else -1)
-                progress('validation')
+                if not quiet:
+                    progress('provider_returned',result_type=type(raw).__name__,
+                             rows_total=len(raw) if isinstance(raw,(pd.DataFrame,list,dict)) else -1,
+                             columns=len(raw.columns) if isinstance(raw,pd.DataFrame) else -1)
+                    progress('validation')
                 result = validate(raw)
-                progress('validation_complete')
+                if not quiet: progress('validation_complete')
             except Exception as exc:
                 LOGGER.error('stage=provider_call method=%s status=failed scope_id=%s error_type=%s elapsed_ms=%.2f',
                              method, scope_id, type(exc).__name__, (monotonic()-start)*1000)
                 raise
             self._cache[key] = result
-            LOGGER.info('stage=provider_call method=%s status=completed scope_id=%s elapsed_ms=%.2f',
-                        method, scope_id, (monotonic()-start)*1000)
+            if not quiet:
+                LOGGER.info('stage=provider_call method=%s status=completed scope_id=%s elapsed_ms=%.2f',
+                            method, scope_id, (monotonic()-start)*1000)
             return result
 
     def list_applications(self):
@@ -247,7 +277,10 @@ class ProviderSession:
                 if 'access_count' in row and int(row['access_count']) != row['access_count']:
                     _fail(f'{method}[{i}].access_count', 'expected integer count')
             return (raw_value, rows)
-        return deepcopy(self._get(key, method, validate, raw_value=raw_value)[1])
+        # Conversions are routinely invoked thousands of times during a macro
+        # scan.  Per-item start/progress/completion logs dominate their actual
+        # cost; failures remain logged with the exact converter and rule.
+        return deepcopy(self._get(key, method, validate, quiet=True, raw_value=raw_value)[1])
 
     def frame_statistics(self, kind, *, side, trace_id, frame_id):
         trace_id, frame_id = self._frame_identities.get((side,str(trace_id),str(frame_id)), (trace_id,frame_id))
@@ -265,6 +298,7 @@ class ProviderSession:
                     _fail(f'{method}[{i}].call_count', 'expected integer count')
             return rows
         return self._get((method, side, str(trace_id), str(frame_id)), method, validate,
+                         compact_progress=True,
                          side=side, frames=[dict(trace_id=trace_id, frame_id=frame_id)])
 
     def extract_frames(self, *, side, trace_id, frame_ids):
@@ -301,7 +335,8 @@ class ProviderSession:
                             len(identities),len(identities)-len(missing),len(missing))
                 batch_key = ('extract_frame_batch',side,str(trace_id),tuple(sorted(missing)))
                 found = self._get(batch_key,
-                                  'extract_frame_facts_batch',validate,side=side,trace_id=raw_trace,
+                                  'extract_frame_facts_batch',validate,compact_progress=True,
+                                  side=side,trace_id=raw_trace,
                                   frame_ids=[identities[fid][1] for fid in missing])
                 for fid, value in found.items():
                     self._cache[('extract_frame',side,str(trace_id),fid)] = value
@@ -332,6 +367,7 @@ class ProviderSession:
         def validate(value):
             return self._validate_frame(value,trace_id,frame_id)
         return deepcopy(self._get(('extract_frame',side,str(trace_id),str(frame_id)), 'extract_frame_facts', validate,
+                                  compact_progress=True,
                                   side=side,trace_id=trace_id,frame_id=frame_id))
 
     def extract_thread(self, *, side, trace_id, thread_id, start_time_us, end_time_us):
@@ -346,7 +382,8 @@ class ProviderSession:
             validate_tree(value.get('function_trees'), 'function_trees')
             return deepcopy(value)
         args = dict(side=side,trace_id=trace_id,thread_id=thread_id,start_time_us=start_time_us,end_time_us=end_time_us)
-        return deepcopy(self._get(('extract_thread',*args.values()), 'extract_thread_interval_facts', validate, **args))
+        return deepcopy(self._get(('extract_thread',*args.values()), 'extract_thread_interval_facts', validate,
+                                  compact_progress=True, **args))
 
 
 def validate_tree(roots, path, *, wakeup=False):

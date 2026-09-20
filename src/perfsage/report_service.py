@@ -7,7 +7,7 @@ from pathlib import Path
 from copy import deepcopy
 from .step_references import bind_step_references
 from .frame_data import FrameDataAdapter
-from .report_integration import build_issue_list_from_frames, attach_solution_portfolio, attach_operation_mining, attach_cross_scope_mining, attach_progressive_diagnosis
+from .report_integration import build_issue_list_from_frames, attach_solution_portfolio, attach_operation_mining, attach_cross_scope_mining, attach_progressive_diagnosis, attach_unified_case_analyses
 from .operation_pattern_mining import OperationPatternMiner
 from .quality_gate import TestRunQualityGate
 from .system_insight_mining import CrossScopeInsightMiner
@@ -269,7 +269,7 @@ def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=No
     for frame in analysis.frames:
         raw, context = raw_by_key.get(frame.frame_key, ({}, {}))
         target_metrics = metrics(context.get("frame_metrics") or raw)
-        baseline_metrics = metrics((context.get("comparison") or {}).get("baseline_metrics") or {})
+        baseline_metrics = metrics((context.get("comparison") or {}).get("baseline_metrics") or raw.get('baseline_metrics') or {})
         cause = frame.causes[0] if frame.causes else None
         # Overview root-cause statistics use every actual cause name. Rank only
         # expresses impact order inside one frame; it must not hide rank 2/3
@@ -429,6 +429,8 @@ def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=No
 def build_report_data(frame_data, *, portfolio, operation_context=None, operation_mining_result=None,
                       cross_scope_results=None,
                       progressive_result=None,
+                      unified_case_analyses=None,
+                      unified_scope_previews=None,
                       trace_evidence=None,
                       jank_threshold_ms=16.6667):
     """Build template data without model calls, demo flags, or network access."""
@@ -462,6 +464,28 @@ def build_report_data(frame_data, *, portfolio, operation_context=None, operatio
         lenses = {scope: analyzer.analyze(operation_context, scope=scope, quality_result=quality)
                   for scope in ("version", "application", "test_case", "operation")}
         report = attach_cross_scope_mining(report, quality, insights, lenses)
+    if unified_case_analyses is not None:
+        # New scope analysis supersedes the old progressive sidecar for the
+        # same report slots; frame analysis and all legacy six-page data stay
+        # intact.
+        report = attach_unified_case_analyses(report, unified_case_analyses)
+        report['stage_two_frames']=[dict(item, scope=value.get('scope',{}))
+            for value in unified_case_analyses for item in value.get('frame_results',[])]
+        reviews={item['frame_key']:item for item in report['stage_two_frames']}
+        for frame in report['frame']['items']:
+            review=reviews.get(frame['frame_key'])
+            if review and not frame['target'].get('analysis_results'):
+                detail=review.get('detail') or {}
+                if detail.get('summary'):
+                    result={'rank':1,'root_cause':'原因待确认' if review.get('status')!='explained' else '逐帧分析结论',
+                            'evidence':detail['summary']}
+                    frame['target']['analysis_results']=[result]
+                    if frame['baseline_match']['matched']:
+                        frame['difference_results']=[result]
+    if unified_scope_previews is not None:
+        if unified_scope_previews.get("schema_version") != "unified_scope_previews/0.1":
+            raise ValueError("unsupported unified scope preview payload")
+        report["unified_scope_previews"] = deepcopy(dict(unified_scope_previews))
     attach_scope_handling(report)
     return report
 

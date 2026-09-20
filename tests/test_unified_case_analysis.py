@@ -30,7 +30,10 @@ def test_scoped_verification_and_resume(tmp_path):
     assert len(result['frame_plan']) == len(expected)
     assert result['problems']
     assert all(p['result_type']=='phenomenon' for p in result['problems'])
-    assert all(p['impact']['expected_benefit_frames'] is None for p in result['problems'])
+    estimated=[p for p in result['problems'] if p['impact']['expected_benefit_frames'] is not None]
+    assert estimated
+    assert all(p.get('change_evidence') or p.get('wait_change_evidence') for p in estimated)
+    assert all(p['impact']['estimated_frame_count'] > 0 for p in estimated)
     # New object and provider, simulating a restarted process.
     second = UnifiedCaseAnalyzer(state,DemoProgressiveTraceProvider(data),interaction_matching=True).run(data)
     assert second['trace_query_count'] == 0

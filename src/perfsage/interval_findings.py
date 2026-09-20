@@ -44,3 +44,35 @@ def interval_findings(data, scope, mode):
             impact=estimate_impact(target_keys,[],mode),root_causes=[],
             action=None,description='同事件顺序区间的丢帧数量差异；不证明区间业务量相同或具体根因。'))
     return findings
+
+
+def aggregate_interval_findings(findings, mode='difference'):
+    """Combine the same event interval across independent executions."""
+    groups=defaultdict(list)
+    for finding in findings:
+        scope=finding.get('scope',{})
+        evidence=finding.get('interval_evidence',{})
+        key=(scope.get('app_name'),scope.get('test_scene_name'),scope.get('operation_ordinal'),
+             evidence.get('interval_type'),evidence.get('event_kind'),evidence.get('event_ordinal'))
+        groups[key].append(finding)
+    output=[]
+    for key,items in groups.items():
+        first=dict(items[0])
+        if len(items)==1:
+            output.append(first); continue
+        members=sorted({frame for item in items for frame in item['impact']['affected_frame_keys']})
+        evidence=dict(first['interval_evidence'])
+        fields=('target_frames','baseline_frames','target_janks','baseline_janks')
+        for field in fields:
+            evidence[field]=sum(item['interval_evidence'].get(field,0) for item in items)
+        evidence['execution_count']=len(items)
+        evidence['by_execution']=[dict(execution_id=item.get('scope',{}).get('test_scene_trial_id'),
+            **{field:item['interval_evidence'].get(field,0) for field in fields}) for item in items]
+        first.update(problem_id=fingerprint(['interval_jank_aggregate_v1',key]),
+            scope={name:value for name,value in first.get('scope',{}).items()
+                   if name!='test_scene_trial_id'}, interval_evidence=evidence,
+            impact=estimate_impact(members,[],mode),
+            discovery_locations=[dict(problem_id=item.get('problem_id'),scope=item.get('scope',{}),
+                frame_keys=item['impact']['affected_frame_keys']) for item in items])
+        output.append(first)
+    return output

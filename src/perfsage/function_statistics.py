@@ -48,28 +48,44 @@ class FunctionStatisticsReader:
         self.results={}
 
     def read(self,side,key,input_identity):
-        cache_key=fingerprint(['database_'+self.stage+'_v1',self.version,side,key,input_identity])
-        result=self.state.get(cache_key)
-        if result is None:
+        return self.read_many(side,[(key,input_identity)])[0]
+
+    def read_many(self,side,items):
+        items=list(items)
+        if not items: return []
+        cache_keys=[fingerprint(['database_'+self.stage+'_v1',self.version,side,key,identity])
+                    for key,identity in items]
+        cached=self.state.get_many(cache_keys)
+        output=[None]*len(items); missing=[]
+        for index,((key,_),cache_key) in enumerate(zip(items,cache_keys)):
+            if cache_key in cached:
+                output[index]=self.validator(cached[cache_key],key)
+            else: missing.append(index)
+        writes={}
+        if missing:
             try:
-                returned=getattr(self.provider,self.method_name)(side=side,frame_keys=[dict(key)])
+                keys=[dict(items[index][0]) for index in missing]
+                returned=getattr(self.provider,self.method_name)(side=side,frame_keys=keys)
                 if hasattr(returned,'columns') and hasattr(returned,'to_dict'):
-                    # This reader requests exactly one frame. Ownership comes
-                    # from the request, not from guessed DataFrame column names.
+                    if len(keys)!=1:
+                        raise ValueError(self.method_name+' DataFrame response is ambiguous for a multi-frame request')
                     rows=returned.astype(object).where(returned.notna(),None).to_dict('records')
-                    returned=[dict(frame_key=dict(key),status='available' if rows else 'empty',
+                    returned=[dict(frame_key=keys[0],status='available' if rows else 'empty',
                                    **{self.payload_field:rows})]
-                if not isinstance(returned,list) or len(returned)!=1:
+                if not isinstance(returned,list) or len(returned)!=len(missing):
                     raise ValueError(self.method_name+' must return one result for every requested frame')
-                result=self.validator(returned[0],key)
-                if result['status'] in ('available','empty'): self.state.put(cache_key,result)
-                LOGGER.info('stage=%s source=database side=%s frame=%s status=%s rows=%d',self.stage,side,key,result['status'],len(result[self.payload_field]))
+                for index,raw in zip(missing,returned):
+                    key=items[index][0]
+                    result=self.validator(raw,key); output[index]=result
+                    if result['status'] in ('available','empty'): writes[cache_keys[index]]=result
             except Exception as exc:
-                LOGGER.exception('stage=%s source=database side=%s frame=%s status=error',self.stage,side,key)
-                result=dict(frame_key=dict(key),status='error',error_code=type(exc).__name__,message=str(exc))
-                result[self.payload_field]=[]
-        else:
-            result=self.validator(result,key)
-            LOGGER.info('stage=%s source=cache side=%s frame=%s status=%s',self.stage,side,key,result['status'])
-        self.results[(side,key['trace_path_id']+'::'+key['function_name'])]=result
-        return result
+                LOGGER.exception('stage=%s source=database side=%s frames=%d status=error',self.stage,side,len(missing))
+                for index in missing:
+                    output[index]=dict(frame_key=dict(items[index][0]),status='error',error_code=type(exc).__name__,message=str(exc),
+                                       **{self.payload_field:[]})
+        self.state.put_many(writes)
+        for (key,_),result in zip(items,output):
+            self.results[(side,key['trace_path_id']+'::'+key['function_name'])]=result
+        LOGGER.info('stage=%s side=%s requested=%d cache_hits=%d loaded=%d status=completed',
+                    self.stage,side,len(items),len(items)-len(missing),len(missing))
+        return output

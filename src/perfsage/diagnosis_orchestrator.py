@@ -293,9 +293,22 @@ class DiagnosisOrchestrator:
     @staticmethod
     def _trace(storage: List[Dict[str, Any]], step: str, label: str, message: str,
                *, next_step: str, **details: Any) -> None:
+        def compact(value):
+            # Progress/audit events explain the decision path; full affected
+            # frame inventories already live in findings and evidence artifacts.
+            # Repeating thousands of IDs here creates multi-megabyte log lines
+            # and makes JSON serialization a pipeline bottleneck.
+            if isinstance(value, list):
+                if len(value) > 12:
+                    return {"count": len(value), "sample": [compact(item) for item in value[:3]]}
+                return [compact(item) for item in value]
+            if isinstance(value, Mapping):
+                return {key: compact(item) for key,item in value.items()}
+            return value
+        details=compact(details)
         event = {
             "sequence": len(storage) + 1, "step": step, "label": label,
-            "message": message, "next_step": next_step, **details,
+            "message": message, "next_step": next_step, "status": "running", **details,
         }
         storage.append(event)
         ANALYSIS_LOGGER.info(json.dumps({

@@ -48,7 +48,7 @@ def paired_chart(items, limit=8, *, metric='丢帧数', unit='帧'):
     rows=[]
     for label,target,baseline in selected:
         bars=[]
-        for kind,value in (('baseline',baseline),('target',target)):
+        for kind,value in (('target',target),('baseline',baseline)):
             name='基线' if kind=='baseline' else '目标'
             if value is None:
                 bars.append('<div class="bar-line muted">基线数据不完整</div>')
@@ -56,7 +56,7 @@ def paired_chart(items, limit=8, *, metric='丢帧数', unit='帧'):
                 bars.append('<div class="bar-line"><span class="bar '+kind+'" style="width:%.2f%%" title="%s"></span><b>%s</b></div>' % (
                     85*value/maximum,text(name+' '+number(value)+' '+unit),number(value)))
         rows.append('<div class="chart-row"><div class="chart-label">'+text(label)+'</div><div>'+''.join(bars)+'</div></div>')
-    return '<div class="chart"><p class="legend"><i class="baseline"></i>基线 <i class="target"></i>目标 · '+text(metric)+'（'+text(unit)+'）</p>'+''.join(rows)+\
+    return '<div class="chart"><p class="legend"><i class="target"></i>目标 <i class="baseline"></i>基线 · '+text(metric)+'（'+text(unit)+'）</p>'+''.join(rows)+\
         ('<p class="muted">图中展示前%d项，其余见下方详情表。</p>' % limit if len(items)>limit else '')+'</div>'
 
 
@@ -112,7 +112,7 @@ def advice_html(problem):
         groups.setdefault(signature,set()).add(entry['frame_key'])
     if not groups:
         return text(problem.get('action') or '暂未形成具体处理建议。')
-    return ''.join('<div><small>适用于已生成该建议的%d帧</small>%s</div>' %
+    return ''.join('<div><small>适用范围：%d 帧</small>%s</div>' %
                    (len(keys),'<br>'.join('第%d步：%s' % (i,text(action)) for i,action in enumerate(actions,1)))
                    for actions,keys in groups.items())
 
@@ -120,8 +120,8 @@ def advice_html(problem):
 def evidence_text(problem, mode='difference'):
     interval=problem.get('interval_evidence')
     if interval:
-        return '基线 %d/%d 帧丢帧，目标 %d/%d 帧丢帧；两侧事件顺序一致，但业务量与区间长度可能不同，不能仅据此判断根因。' % (
-            interval['baseline_janks'],interval['baseline_frames'],interval['target_janks'],interval['target_frames'])
+        return '目标 %d/%d 帧丢帧，基线 %d/%d 帧丢帧；两侧事件顺序一致，但业务量与区间长度可能不同，不能仅据此判断根因。' % (
+            interval['target_janks'],interval['target_frames'],interval['baseline_janks'],interval['baseline_frames'])
     if problem.get('origin')=='frame_feedback':
         entries=problem.get('evidence',[])
         lines=[]
@@ -159,13 +159,16 @@ def evidence_text(problem, mode='difference'):
             if target is None or baseline is None:
                 descriptions.append('帧%s：等待明细不足，暂不能拆分状态变化。' % pair['frame_key'])
                 continue
-            line='帧%s：等待 %s→%s 次，依赖区间累计 %s→%s ms' % (
-                pair['frame_key'],number(baseline['count']),number(target['count']),number(baseline['duration_ms']),number(target['duration_ms']))
+            line='帧%s：等待目标 %s 次 / 基线 %s 次，依赖区间累计目标 %s ms / 基线 %s ms' % (
+                pair['frame_key'],number(target['count']),number(baseline['count']),number(target['duration_ms']),number(baseline['duration_ms']))
             deltas=pair.get('state_delta_ms')
             if deltas is not None:
-                line+='；'+ '，'.join('%s变化 %s ms' % (state,number(delta)) for state,delta in deltas.items() if abs(delta)>1e-6)
+                labels={'running':'执行时长','runnable':'等待CPU时长','sleep':'Sleep等待时长','d':'D状态时长','io':'IO状态时长'}
+                line+='；'+ '，'.join('%s 目标 %s / 基线 %s ms（变化 %s ms）' % (labels[state],number(target['states_ms'][state]),number(baseline['states_ms'][state]),number(delta)) for state,delta in deltas.items() if abs(delta)>1e-6)
+                if 'interval_totals' in target.get('state_basis',[]) or 'interval_totals' in baseline.get('state_basis',[]):
+                    line+='；依据各阻塞区间内的调度累计统计，不推断状态先后顺序，未提供的状态不补零'
             descriptions.append(line)
-        return '；'.join(descriptions)+'。基线→目标；依赖区间累计时长不等于帧可消减时长。'
+        return '；'.join(descriptions)+'。变化为目标减基线；依赖区间累计时长不等于帧可消减时长。'
     history=problem.get('history_evidence')
     if history:
         return '当前%s；所选历史中位数%s，筛查上界%s；可比历史%d份。这是统计现象，不是根因或显著性检验。' % (
@@ -179,21 +182,21 @@ def evidence_text(problem, mode='difference'):
         lines=[]
         for p in known:
             t,b=p['target'],p['baseline']
-            line='帧%s：调用 %s→%s 次，平均单次 %s→%s ms，总计 %s→%s ms' % (
-                p['frame_key'],number(b['count']),number(t['count']),number(b['mean_ms']),number(t['mean_ms']),number(b['total_ms']),number(t['total_ms']))
+            line='帧%s：调用目标 %s / 基线 %s 次，平均单次目标 %s / 基线 %s ms，总计目标 %s / 基线 %s ms' % (
+                p['frame_key'],number(t['count']),number(b['count']),number(t['mean_ms']),number(b['mean_ms']),number(t['total_ms']),number(b['total_ms']))
             if p.get('wait_per_call_delta_ms') is not None:
                 line+='，单次等待变化 %s ms' % number(p['wait_per_call_delta_ms'])
             detail=p.get('child_breakdown')
             if detail:
                 changed=[c for c in detail['children'] if abs(c['delta_ms'])>1e-6]
                 if changed:
-                    line+='；直接子调用：'+ '，'.join('%s %s→%s ms（次数%s→%s）' % (
-                        c['name'],number(c['baseline']['duration_ms']),number(c['target']['duration_ms']),
-                        number(c['baseline']['count']),number(c['target']['count'])) for c in changed[:5])
+                    line+='；直接子调用：'+ '，'.join('%s 目标 %s / 基线 %s ms（次数：目标 %s / 基线 %s）' % (
+                        c['name'],number(c['target']['duration_ms']),number(c['baseline']['duration_ms']),
+                        number(c['target']['count']),number(c['baseline']['count'])) for c in changed[:5])
                 if abs(detail['uncovered_delta_ms'])>1e-6:
                     line+='；未被直接子调用覆盖的耗时变化 %s ms（不等同于CPU执行时间）' % number(detail['uncovered_delta_ms'])
             lines.append(line)
-        return '；'.join(lines)+'。箭头为基线→目标；列出最多3个已核查帧，单次耗时包含执行与等待。'
+        return '；'.join(lines)+'。变化为目标减基线；列出最多3个已核查帧，单次耗时包含执行与等待。'
     verification=problem.get('verification')
     if verification:
         counts = '逐帧核查：命中%s，未命中%s，无法判断%s；涉及%s次执行。' % (
@@ -238,17 +241,17 @@ def case_section(case_id, result):
         t,b=s.get('target',{}),s.get('baseline',{})
         valid=b.get('frame_count',0)>0
         operations.append([text(s['scope'].get('test_scene_trial_id','—')),text(s['scope'].get('operation_ordinal','—')),
-            number(b.get('jank_count')) if valid else '—',number(t.get('jank_count')),
+            number(t.get('jank_count')),number(b.get('jank_count')) if valid else '—',
             number(t.get('jank_count',0)-b.get('jank_count',0)) if valid else '—',
             number(t.get('median_interval_ms')),number(t.get('max_interval_ms'))])
     if operations:
         if single:
             header+='<h4>丢帧集中在哪些执行和操作</h4>'+single_chart([
                 ('执行 '+str(s['scope'].get('test_scene_trial_id','—'))+' · 操作 '+str(s['scope'].get('operation_ordinal','—')),s.get('target',{}).get('jank_count',0)) for s in result.get('macro_scopes',[])])
-            header+='<h4>执行与操作详情</h4>'+table(['测试执行ID','操作步骤','丢帧数','帧间隔中位数 ms','最大帧间隔 ms'],[[r[0],r[1],r[3],r[5],r[6]] for r in operations])
+            header+='<h4>执行与操作详情</h4>'+table(['测试执行ID','操作步骤','丢帧数','帧间隔中位数 ms','最大帧间隔 ms'],[[r[0],r[1],r[2],r[5],r[6]] for r in operations])
         else:
             header+='<h4>哪些执行、哪些操作丢帧增加了</h4>'+change_chart(result.get('macro_scopes',[]))
-            header+='<h4>执行与操作详情</h4>'+table(['测试执行ID','操作步骤','基线丢帧','目标丢帧','差值','目标帧间隔中位数 ms','目标最大帧间隔 ms'],operations)
+            header+='<h4>执行与操作详情</h4>'+table(['测试执行ID','操作步骤','目标丢帧','基线丢帧','差值','目标帧间隔中位数 ms','目标最大帧间隔 ms'],operations)
     rows=[]
     problems=result.get('problems',[])
     titles={p['problem_id']:p.get('title','') for p in problems if p.get('problem_id')}
@@ -321,8 +324,8 @@ def render_batch_report(index, cases, *, introduction=''):
         baseline=sum(b for t,b in counts) if all(b is not None for t,b in counts) else None
         overview.append((app,len(items),target,baseline))
     overview.sort(key=lambda r: (r[3] is None,-(r[2]-r[3]) if r[3] is not None else -r[2]))
-    ranking=paired_chart([(app,target,base) for app,_,target,base in overview])+'<h4>应用对比详情</h4>'+table(['应用','已纳入用例','基线丢帧','目标丢帧','差值'],[
-        [text(app),number(count),number(base),number(target),number(target-base) if base is not None else '—']
+    ranking=paired_chart([(app,target,base) for app,_,target,base in overview])+'<h4>应用对比详情</h4>'+table(['应用','已纳入用例','目标丢帧','基线丢帧','差值'],[
+        [text(app),number(count),number(target),number(base),number(target-base) if base is not None else '—']
         for app,count,target,base in overview])
     all_single=bool(cases) and all(r.get('mode')=='optimization' for _,r in cases)
     if all_single:

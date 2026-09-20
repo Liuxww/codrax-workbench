@@ -44,6 +44,13 @@ class LimitedProvider:
         with self.semaphore:
             return list(self.provider.query_batch(queries))
 
+    def extract_thread(self, **request):
+        with self.semaphore:
+            method=getattr(self.provider,'extract_thread',None)
+            if method is None:
+                raise NotImplementedError('thread interval extraction unavailable')
+            return method(**request)
+
 
 class _SerializedAdvice:
     def __init__(self,handler,workflow_factory,version,state,analysis_version):

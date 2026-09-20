@@ -5,6 +5,19 @@ from .analysis_state import fingerprint
 from .problem_impact import estimate_impact
 
 
+def subtype_verification(parent, members, undecidable=()):
+    """Partition an already verified feature population without inventing coverage."""
+    hits=set(members)
+    candidates=set(parent.get('candidate_frame_keys',parent.get('hit_frame_keys',[]))) | hits
+    unknown=(set(parent.get('unknown_frame_keys',[])) | set(undecidable)) - hits
+    negative=(candidates - hits - unknown)
+    return dict(parent,basis='classified_within_verified_feature_population',
+        candidate_frame_count=len(candidates),candidate_frame_keys=sorted(candidates),
+        hit_frame_keys=sorted(hits),negative_frame_keys=sorted(negative),
+        unknown_frame_keys=sorted(unknown),complete=not unknown,causal_claim=False,
+        by_trial={})
+
+
 def operation_identity(row):
     # Trials are independent executions of the same operation, not a continuous timeline.
     # Unknown/different operation semantics are not merged by a coincidental ordinal.
@@ -18,6 +31,21 @@ def verify_features(problems, data, reader, mode):
         evidence = problem.get('evidence', [])
         if not evidence:
             retained.append(problem)
+            continue
+        # Wait mechanisms have already been classified from every measured
+        # member in the task graph. Grouping again only by the wait signature
+        # would collapse Runnable, Sleep and upstream-owner explanations into
+        # one generic finding and incorrectly expand one mechanism to all waits.
+        if problem.get('wait_cause_evidence'):
+            item=dict(problem)
+            # Already classified input must retain its real verification state;
+            # never manufacture complete coverage from its hit list alone.
+            if not item.get('verification'):
+                keys=sorted({entry['frame_key'] for entry in evidence})
+                item['verification']=dict(candidate_frame_keys=keys,hit_frame_keys=keys,
+                    unknown_frame_keys=item.get('unknown_frame_keys',[]),complete=False,
+                    causal_claim=False,basis='coverage_not_verified')
+            retained.append(item)
             continue
         origin = data['target_by_key'][evidence[0]['frame_key']]
         identity = operation_identity(origin)

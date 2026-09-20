@@ -264,6 +264,37 @@ def test_new_entry_runs_analysis_and_generates_report(tmp_path):
     assert len([c for c in p.calls if c[0]=='frames'])==1
 
 
+def test_new_entry_loads_independent_cases_concurrently(tmp_path):
+    from threading import Barrier
+    script=Path(__file__).resolve().parents[1]/'scripts/run_live_case_analysis.py'
+    spec=importlib.util.spec_from_file_location('provider_parallel_entry',script)
+    entry=importlib.util.module_from_spec(spec); spec.loader.exec_module(entry)
+    barrier=Barrier(2)
+    class MultiCaseProvider(Provider):
+        def __init__(self):
+            super().__init__()
+            second_ops=self.operations.copy()
+            second_ops['test_case_name']='case-2'; second_ops['operation_id']='op-2'
+            self.operations=pd.concat([self.operations,second_ops],ignore_index=True)
+            second_frames=self.frames.copy()
+            second_frames['test_case_name']='case-2'; second_frames['operation_id']='op-2'
+            second_frames['trace_id']='t-2'
+            self.frames=pd.concat([self.frames,second_frames],ignore_index=True)
+            self.jank=self.frames.iloc[:0].copy(); self.jank['oss_cause']=pd.Series(dtype=object)
+            second_events=self.events.copy()
+            second_events['test_case_name']='case-2'; second_events['operation_id']='op-2'
+            self.events=pd.concat([self.events,second_events],ignore_index=True)
+        def load_frames(self,**kwargs):
+            barrier.wait(timeout=5)
+            return self.frames[self.frames.test_case_name==kwargs['test_case_name']].copy()
+        def load_jank_frames(self,**kwargs): return self.jank.copy()
+        def load_events(self,**kwargs):
+            return self.events[self.events.test_case_name==kwargs['test_case_name']].copy()
+    result=entry.run(MultiCaseProvider(),tmp_path,stage='first',workers=1,case_workers=2)
+    assert result['status']=='PASS',result
+    assert [item['test_case_name'] for item in result['results']]==['case','case-2']
+
+
 @pytest.mark.parametrize('comparison', [False, True])
 def test_first_stage_skips_frame_review_and_keeps_frame_inventory(tmp_path, comparison, monkeypatch):
     import json
@@ -318,6 +349,17 @@ def test_parallel_duplicate_requests_use_single_extraction():
     with ThreadPoolExecutor(max_workers=8) as pool:
         values=list(pool.map(lambda _:s.extract_frame(side='target',trace_id='t',frame_id='f0'),range(16)))
     assert len(p.calls)==1 and len(values)==16
+
+
+def test_fork_catalogs_reuses_small_catalogs_but_isolates_heavy_case_state():
+    p=Provider(); parent=ProviderSession(p)
+    parent.list_applications(); parent.list_operations()
+    child=parent.fork_catalogs()
+    child.load_case('case',mode='optimization')
+    assert ('operations',) in child._cache and ('operations',) in parent._cache
+    assert not any(key and key[0]=='load_frames' for key in parent._cache)
+    child.release_case('case')
+    assert set(child._cache)=={('applications',),('operations',)}
 
 
 def test_empty_target_frames_not_reported_as_success():

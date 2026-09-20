@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 import re
+import math
 from typing import Any, Dict, Iterable, List, Mapping, MutableSet, Sequence, Tuple
 
 
@@ -85,7 +86,7 @@ def _number(node: Mapping[str, Any], name: str, fact_type: str, path: str) -> fl
         result = float(value)
     except (TypeError, ValueError):
         raise ProgressiveFactError("%s must be numeric" % name, fact_type=fact_type, path=path)
-    if result < 0:
+    if not math.isfinite(result) or result < 0:
         raise ProgressiveFactError("%s must be non-negative" % name, fact_type=fact_type, path=path)
     return result
 
@@ -125,10 +126,17 @@ def validate_call_tree(payload: Mapping[str, Any]) -> Dict[str, Any]:
         children = [visit(child, "%s.children[%d]" % (path, i))
                     for i, child in enumerate(_children(node, fact_type, path))]
         children.sort(key=lambda item: (item["start_time_us"], item["node_id"]))
+        states = {}
+        for field in ('running_time_ms','runnable_time_ms','sleep_time_ms',
+                      'uninterruptible_sleep_time_ms','io_wait_time_ms'):
+            if node.get(field) is not None:
+                states[field] = _number(node, field, fact_type, path + '.' + field)
+        if sum(states.values()) * 1000 > duration + 1e-6:
+            raise ProgressiveFactError('scheduler totals exceed function interval', fact_type=fact_type,path=path)
         return {
             "node_id": node_id, "event_name": name,
             "canonical_name": canonicalize_dynamic_name(name),
-            "start_time_us": start, "duration_us": duration, "children": children,
+            "start_time_us": start, "duration_us": duration, "children": children, **states,
         }
 
     for index, thread in enumerate(threads):

@@ -32,7 +32,7 @@ def scoped_scan(reader, data, direction_policy=None, *, executor=None):
         def scan_one(selected, key):
             state=getattr(reader,'state',None)
             target_keys={_frame_key(r) for r in selected['target_frames']}
-            cache_key=fingerprint(['independent_scope_scan_v2',key,reader.analysis_mode,
+            cache_key=fingerprint(['independent_scope_scan_v3',key,reader.analysis_mode,
                 asdict(direction_policy) if direction_policy is not None else None,
                 {name:selected[name] for name in indexes},
                 {k:m for k,m in selected['matches'].items() if k in target_keys}])
@@ -94,6 +94,15 @@ def scoped_scan(reader, data, direction_policy=None, *, executor=None):
         summary['directions'] = directions
         observations = reader._observe(local)
         seeds = reader._build_hypotheses(observations, local)
+        # Interval observations must drive investigation, not only be appended
+        # after all investigations have finished. Query both available trees;
+        # these locate changes, not proof that the event caused them.
+        for finding in summary['interval_findings']:
+            for fact_type in ('frame_call_tree','frame_wakeup_tree'):
+                seeds.append(dict(hypothesis_id=fingerprint([finding['problem_id'],fact_type]),
+                    kind='interval_investigation',statement=finding['title'],
+                    impact_candidate_frame_keys=finding['impact']['affected_frame_keys'],
+                    evidence_plan={'fact_type':fact_type}))
         for d in directions:
             if not d['measurements']:
                 continue
@@ -125,11 +134,12 @@ def scoped_scan(reader, data, direction_policy=None, *, executor=None):
                     query_frame_keys=[k for k in h['query_frame_keys'] if k in set(keys)])
                 # Directions are selected from measured data, not OSS label/category.
                 routes = evidence_routes(directions, narrowed['query_frame_keys'])
-                if h['kind'] == 'measured_direction':
+                if h['kind'] in {'measured_direction','interval_investigation'}:
                     kind = h['evidence_plan']['fact_type']
                     routes = {kind: narrowed['query_frame_keys']} if kind and narrowed['query_frame_keys'] else {}
-                    narrowed['direction_evidence'] = dict(h['direction_evidence'],
-                        measurements=[m for m in h['direction_evidence']['measurements'] if m['frame_key'] in keys])
+                    if h.get('direction_evidence'):
+                        narrowed['direction_evidence'] = dict(h['direction_evidence'],
+                            measurements=[m for m in h['direction_evidence']['measurements'] if m['frame_key'] in keys])
                 if h['kind'] in {'unmatched_jank', 'existing_cause', 'display_loss', 'lifecycle_shape_change'}:
                     routes = {}
                 if not routes:

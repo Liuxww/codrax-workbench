@@ -98,10 +98,16 @@ class InteractionFrameMatcher:
         return frames, dict(diagnostics)
 
     def score(self, target, baseline, duration_scale, state_scales):
+        return self._score(target, baseline, duration_scale, state_scales, True)
+
+    def score_only(self, target, baseline, duration_scale, state_scales):
+        return self._score(target, baseline, duration_scale, state_scales, False)[0]
+
+    def _score(self, target, baseline, duration_scale, state_scales, explain):
         a, b = target.get('_interaction_v2'), baseline.get('_interaction_v2')
         if a and b and a['anchor'] != b['anchor']:
-            return -math.inf, ['交互类型或操作内序号不同，不匹配']
-        score, reasons = _similarity(target, baseline, duration_scale, state_scales)
+            return -math.inf, ['交互类型或操作内序号不同，不匹配'] if explain else []
+        score, reasons = _similarity(target, baseline, duration_scale, state_scales, explain)
         if not a or not b or max(a['offset_us'], b['offset_us']) > self.expiry_us:
             return score, reasons
         if max(a['offset_us'], b['offset_us']) < self.near_us:
@@ -111,7 +117,7 @@ class InteractionFrameMatcher:
             # Explicit v1 choice: mixed near/far candidates compare elapsed time.
             similarity = max(0, 1 - abs(a['offset_us'] - b['offset_us']) / self.expiry_us)
             metric = '事件后间隔时长'
-        return score + 4 * similarity, reasons + ['同类型同序号交互，%s相似度%.3f' % (metric, similarity)]
+        return score + 4 * similarity, reasons + (['同类型同序号交互，%s相似度%.3f' % (metric, similarity)] if explain else [])
 
     def align_operations(self, target_frames, baseline_frames, target_events=(), baseline_events=()):
         targets, td = self.annotate(target_frames, target_events)
@@ -120,7 +126,11 @@ class InteractionFrameMatcher:
         for group, rows in zip(groups, (targets, baselines)):
             for row in rows:
                 group[scope(row)].append(row)
-        aligner = MonotoneFrameAligner(pair_scorer=self.score)
+        # Interaction type + ordinal already constrains the candidate sequence.
+        # A narrower band avoids scoring scheduler outcomes hundreds of
+        # thousands of times while the aligner still expands for length drift.
+        aligner = MonotoneFrameAligner(band_width=8,
+            pair_scorer=self.score, pair_score_only=self.score_only)
         output = []
         for key in sorted(set(groups[0]) | set(groups[1])):
             result = aligner.align(groups[0][key], groups[1][key])

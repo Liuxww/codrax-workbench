@@ -4,7 +4,21 @@
 def build_review(problems, target_jank_keys):
     catalog=set(target_jank_keys)
     accounted=set(); explained=set(); benefit=set(); actionable=set()
-    ranked=sorted(problems,key=lambda p:(-p['impact']['affected_frames'],
+    def maturity(problem):
+        # Concrete measured evidence is a problem candidate.  Interval and light
+        # direction observations are investigation clues and must not bury it merely
+        # because their candidate range is broad.
+        if problem.get('evidence'):
+            return 0
+        if problem.get('history_evidence'):
+            return 1
+        if problem.get('direction_evidence'):
+            return 2
+        if problem.get('interval_evidence'):
+            return 3
+        return 4
+
+    ranked=sorted(problems,key=lambda p:(maturity(p),-p['impact']['affected_frames'],
         -(p['impact'].get('expected_benefit_frames') or 0),p['problem_id']))
     for problem in ranked:
         impact=problem['impact']

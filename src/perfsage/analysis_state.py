@@ -40,15 +40,30 @@ class AnalysisState:
             db.close()
 
     def get(self, key):
+        return self.get_many([key]).get(key)
+
+    def get_many(self, keys):
+        keys=list(dict.fromkeys(keys))
+        if not keys: return {}
+        found={}
+        # Stay below SQLite's common bound-variable limit.
         with self.db() as db:
-            row = db.execute('SELECT payload FROM graph_cache WHERE dataset=? AND cache_key=?',
-                             (self.dataset, key)).fetchone()
-        return json.loads(row[0]) if row else None
+            for start in range(0,len(keys),800):
+                chunk=keys[start:start+800]
+                marks=','.join('?' for _ in chunk)
+                rows=db.execute('SELECT cache_key,payload FROM graph_cache WHERE dataset=? AND cache_key IN ('+marks+')',
+                                [self.dataset]+chunk).fetchall()
+                found.update((key,json.loads(payload)) for key,payload in rows)
+        return found
 
     def put(self, key, value):
-        payload = encode(value)
+        self.put_many({key:value})
+
+    def put_many(self, values):
+        if not values: return
+        rows=[(self.dataset,key,encode(value)) for key,value in values.items()]
         with self.db() as db:
-            db.execute('INSERT OR REPLACE INTO graph_cache VALUES(?,?,?)', (self.dataset, key, payload))
+            db.executemany('INSERT OR REPLACE INTO graph_cache VALUES(?,?,?)',rows)
 
     def register_frames(self, entries):
         """Exact catalog only: no implicit additions/removals within a dataset run."""

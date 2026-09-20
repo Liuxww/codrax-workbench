@@ -44,5 +44,6 @@ def test_same_signature_splits_members_and_actions_without_queries():
     assert len({r['action'] for r in results})==4
     assert all(r['impact']['affected_frames']==1 for r in results)
     assert all(r['impact']['expected_benefit_frames'] is None for r in results)
-    assert all('verification' not in r for r in results)
+    assert all(len(r['verification']['hit_frame_keys'])==1 for r in results)
+    assert all('3' in r['verification']['unknown_frame_keys'] for r in results if r['change_kind']!='insufficient_evidence')
     assert next(r for r in results if r['change_kind']=='insufficient_evidence')['action'] is None

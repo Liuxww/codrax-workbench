@@ -12,6 +12,12 @@ class PreferredFactProvider:
         self.extracted, self.saved = extracted, saved
         self.last = {}
 
+    def extract_thread(self, **request):
+        method=getattr(self.extracted,'extract_thread',None)
+        if method is None:
+            raise NotImplementedError('thread interval extraction unavailable')
+        return method(**request)
+
     def capabilities(self):
         return sorted(set(c for p in (self.saved, self.extracted) if p is not None for c in p.capabilities()))
 
