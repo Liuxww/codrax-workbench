@@ -70,6 +70,21 @@ def _number(value, path, *, nonnegative=True):
         _fail(path, 'expected nonnegative number')
 
 
+def _log_provider_request(method, scope_id, kwargs):
+    args = {}
+    for key, value in kwargs.items():
+        if key == 'raw_value':
+            summary = {'type': type(value).__name__, 'content': 'omitted'}
+            if isinstance(value, (str, bytes, list, tuple, dict, pd.DataFrame)):
+                summary['size'] = len(value)
+            args[key] = summary
+        else:
+            args[key] = value
+    LOGGER.info(json.dumps(dict(stage='provider_request', status='calling',
+        method=method, scope_id=scope_id, arguments=args), ensure_ascii=False,
+        default=lambda value: repr(value)))
+
+
 def records(value, path, required=()):
     if not isinstance(value, pd.DataFrame):
         _fail(path, 'expected pandas.DataFrame')
@@ -185,6 +200,7 @@ class ProviderSession:
                 if not callable(function):
                     _fail(method, 'provider must implement this callable')
                 if not quiet: progress('provider_execution')
+                _log_provider_request(method, scope_id, kwargs)
                 raw=function(**kwargs)
                 if not quiet:
                     progress('provider_returned',result_type=type(raw).__name__,

@@ -73,6 +73,28 @@ def test_case_read_is_lazy_cached_and_keeps_other_apps():
     assert contexts['A']['target']['jank_frames'][0]['oss_cause']=='未知'
 
 
+def test_provider_arguments_logged_once_per_real_call(caplog):
+    import json
+    import logging
+    from perfsage.diagnostics import ConsoleProgressFilter
+    caplog.set_level(logging.INFO, logger='perfsage.pipeline')
+    p=Provider(); s=ProviderSession(p)
+    s.load_case('case',mode='optimization')
+    s.load_case('case',mode='optimization')
+    s.convert('caller',p.opaque)
+    events=[(r,json.loads(r.getMessage())) for r in caplog.records
+            if r.getMessage().startswith('{')]
+    requests=[(r,e) for r,e in events if e.get('stage')=='provider_request']
+    assert len(requests)==5  # catalog, three tables, one converter; cache is not a call
+    frame=next(e for _,e in requests if e['method']=='load_frames')
+    assert frame['arguments']==dict(side='target',test_case_name='case',test_case_execution_ids=['one'])
+    conversion=next(e for _,e in requests if e['method']=='convert_caller_data')
+    assert conversion['arguments']['raw_value']==dict(type='object',content='omitted')
+    filter_=ConsoleProgressFilter()
+    assert all(filter_.filter(r) for r,_ in requests)
+    assert all(filter_.filter(r) for r,_ in requests)  # no throttling
+
+
 def test_conversion_is_on_demand_cached_and_not_parsed():
     p=Provider(); s=ProviderSession(p)
     s.load_case('case',mode='optimization')
