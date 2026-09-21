@@ -307,7 +307,7 @@ def scope_filters(ordered, groups, mode, title, *, case_filter=True):
         keys=[k for k in ordered if (not app or k[0]==app) and (not case or k[1]==case)]
         items=[(' / '.join(part for part in (
             '' if app else k[0], '' if case else k[1], k[3] if len(k)>3 else '') if part),
-            counts(groups[k]['target']),counts(groups[k]['baseline']) if groups[k]['baseline'] else None) for k in keys]
+            counts(groups[k]['target']),counts(groups[k]['baseline']) if mode=='difference' else None) for k in keys]
         chart=paired_chart(items) if mode=='difference' else single_chart([(k,t) for k,t,b in items])
         controls+='<section class="overview" data-ranking-app="'+text(app)+'" data-ranking-case="'+text(case)+'"'+(' hidden' if (app,case)!=first else '')+'><h2>'+title+' · 丢帧分布</h2>'+chart+'</section>'
     return controls
@@ -326,9 +326,11 @@ def scope_key(row, level, operations):
     return key
 
 
-def timeline(sides, event_sides=None):
+def timeline(sides, event_sides=None, *, baseline_available=None):
     """Pair target/baseline lanes by trial and mark measured difference windows."""
     event_sides=event_sides or {}
+    if baseline_available is None:
+        baseline_available = 'baseline' in sides
     grouped={side:defaultdict(list) for side in ('target','baseline')}
     grouped_events={side:defaultdict(list) for side in ('target','baseline')}
     for side in grouped:
@@ -366,7 +368,7 @@ def timeline(sides, event_sides=None):
         target_rows=grouped['target'].get(trial,[])
         baseline_rows=grouped['baseline'].get(trial,[])
         target_count=sum(r['_jank'] for r in target_rows) if target_rows else None
-        baseline_count=sum(r['_jank'] for r in baseline_rows) if baseline_rows else None
+        baseline_count=sum(r['_jank'] for r in baseline_rows) if baseline_available else None
         delta=target_count-baseline_count if target_count is not None and baseline_count is not None else None
         delta_text=('+' if delta is not None and delta>0 else '')+number(delta)
         delta_style=' fill="#c62828" font-weight="700"' if delta is not None and delta>0 else ''
@@ -440,9 +442,14 @@ def timeline(sides, event_sides=None):
             jank=sum(1 for r in items if r['_jank'])
             color='#c65d51' if jank else '#477ac0' if side=='target' else '#a4b1c2'
             worst=max(float(r['frame_duration_ms']) for r in items)
+            def frame_label(row):
+                name=row.get('function_name')
+                return str(name) if name is not None and str(name).strip() else '帧 '+str(row['frame_id'])
+            names=list(dict.fromkeys(frame_label(r) for r in sorted(items,key=lambda r:-float(r['frame_duration_ms']))))
             hint=(f"{len(items)} 帧 · 丢帧 {jank} 帧 · 最大耗时 {worst:.2f} ms"
+                  +' · '+ '、'.join(names[:3])+(' 等' if len(names)>3 else '')
                   if len(items)>1 else
-                  f"帧 {items[0]['frame_id']} · {worst:.2f} ms · {'丢帧' if jank else '未丢帧'}")
+                  f"{frame_label(items[0])} · {worst:.2f} ms · {'丢帧' if jank else '未丢帧'}")
             svg+=f'<rect class="timeline-frame" x="{x:.2f}" y="{y}" width="{w:.2f}" height="16" rx="2" fill="{color}"><title>{text(hint)}</title></rect>'
         operation_start=min(r['_operation_start'] for r in rows)
         colors={'click':'#7c3aed','swipe':'#0f9d8a','start':'#16a34a','resume':'#22c55e',
@@ -850,12 +857,12 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
         for side,data in raw.items():
             for row in data['frames']: groups[scope_key(row,level,operations[side])][side].append(row)
         ordered=sorted(groups,key=lambda k:-(counts(groups[k]['target'])-counts(groups[k]['baseline']) if 'baseline' in raw else counts(groups[k]['target'])))
-        chart_items=[(' / '.join(k),counts(groups[k]['target']),counts(groups[k]['baseline']) if groups[k]['baseline'] else None) for k in ordered]
+        chart_items=[(' / '.join(k),counts(groups[k]['target']),counts(groups[k]['baseline']) if mode=='difference' else None) for k in ordered]
         ranking=paired_chart(chart_items) if mode=='difference' else single_chart([(k,t) for k,t,b in chart_items])
         filtered=level in ('test-case','operation')
         body=scope_filters(ordered,groups,mode,title,case_filter=level=='operation') if filtered else '<section class="overview"><h2>'+title+' · 丢帧分布</h2>'+ranking+'</section>'
         for key in ordered:
-            sides=groups[key]; target=counts(sides['target']); base=counts(sides['baseline']) if sides['baseline'] else None
+            sides=groups[key]; target=counts(sides['target']); base=counts(sides['baseline']) if mode=='difference' else None
             initially_hidden=(key[:2]!=ordered[0][:2] if level=='operation' else key[0]!=ordered[0][0])
             attrs=(' data-app="'+text(key[0])+'" data-case="'+text(key[1])+'" data-toc-tail="'+text(key[3] if level=='operation' else '')+'"'+(' hidden' if initially_hidden else '')) if filtered else ''
             delta=target-base if base is not None else None
@@ -880,7 +887,7 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
                     op=operations[side][str(row['operation_id'])]
                     label=row['test_case_name'] if level=='application' else str(op['operation_index'])+' · '+op['operation_name'] if level=='test-case' else str(row['test_case_execution_id'])
                     child[label][side].append(row)
-            items=[(label,counts(v['target']),counts(v['baseline']) if v['baseline'] else None) for label,v in child.items()]
+            items=[(label,counts(v['target']),counts(v['baseline']) if mode=='difference' else None) for label,v in child.items()]
             items.sort(key=lambda x:-(x[1]-x[2] if x[2] is not None else x[1]))
             body+='<div class="scope-data-group"><h3>'+('重点用例与数据对比' if level=='application' else '操作分布与数据对比' if level=='test-case' else '按执行分开的帧耗时时间轴')+'</h3>'
             if level=='operation':
@@ -889,7 +896,7 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
                     operation_ids={str(row['operation_id']) for row in rows}
                     event_sides[side]=[event for event in raw.get(side,{}).get('events',[])
                                        if str(event.get('operation_id')) in operation_ids]
-                body+=timeline(sides,event_sides)
+                body+=timeline(sides,event_sides,baseline_available=mode=='difference')
             else:
                 body+=paired_chart(items) if mode=='difference' else single_chart([(l,t) for l,t,b in items])
             if level!='operation':
@@ -900,8 +907,8 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
                 for side,rows in sides.items():
                     for row in rows: trials[str(row['test_case_execution_id'])][side].append(row)
                 body+='<h3>各次执行丢帧差值</h3>'+table(['执行ID','目标丢帧','基线丢帧','差值'],[
-                    [text(trial),number(counts(v['target'])),number(counts(v['baseline'])) if v['baseline'] else '—',
-                     number(counts(v['target'])-counts(v['baseline'])) if v['baseline'] else '—'] for trial,v in sorted(trials.items())])
+                    [text(trial),number(counts(v['target'])),number(counts(v['baseline'])) if mode=='difference' else '—',
+                     number(counts(v['target'])-counts(v['baseline'])) if mode=='difference' else '—'] for trial,v in sorted(trials.items())])
             observations=[o for r in results for o in r.get('system_observations',[]) if o['app']==key[0]
                           and (level=='application' or o['case']==key[1])
                           and (level!='operation' or str(o['operation'])==key[2])]

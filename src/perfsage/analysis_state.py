@@ -4,6 +4,26 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import logging
+import os
+from threading import Lock, RLock
+from weakref import WeakValueDictionary
+
+
+_DB_LOCKS = WeakValueDictionary()
+_DB_LOCKS_GUARD = Lock()
+
+
+def _database_lock(path):
+    # Different application tasks construct separate AnalysisState instances
+    # for the same file. Instance locks cannot protect their transactions.
+    key = os.path.normcase(str(path.resolve()))
+    with _DB_LOCKS_GUARD:
+        lock = _DB_LOCKS.get(key)
+        if lock is None:
+            lock = RLock()
+            _DB_LOCKS[key] = lock
+        return lock
 
 
 def encode(value):
@@ -19,6 +39,7 @@ class AnalysisState:
         if not str(dataset).strip():
             raise ValueError('dataset identity is required')
         self.path, self.dataset = Path(path), str(dataset)
+        self._db_lock = _database_lock(self.path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.db() as db:
             db.executescript('''
@@ -32,12 +53,23 @@ class AnalysisState:
 
     @contextmanager
     def db(self):
-        db = sqlite3.connect(str(self.path), timeout=30)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+        # Serialize short database transactions only, never analysis or Trace
+        # extraction. This also protects concurrent schema initialization.
+        with self._db_lock:
+            db = None
+            try:
+                db = sqlite3.connect(str(self.path), timeout=30)
+                with db:
+                    yield db
+            except sqlite3.OperationalError as exc:
+                logging.getLogger('perfsage.pipeline').error(
+                    'stage=analysis_state status=failed database=%s dataset=%s pid=%d error=%s '
+                    'hint=check_other_processes_using_this_database_and_local_disk_access',
+                    self.path.resolve(), self.dataset, os.getpid(), exc)
+                raise
+            finally:
+                if db is not None:
+                    db.close()
 
     def get(self, key):
         return self.get_many([key]).get(key)

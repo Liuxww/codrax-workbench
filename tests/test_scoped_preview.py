@@ -3,6 +3,33 @@ from examples.full_analysis_provider import FullAnalysisProvider
 from perfsage.scoped_preview import generate_scope_previews, timeline
 
 
+def test_timeline_tooltip_uses_function_name_for_single_and_grouped_frames():
+    row=dict(test_case_execution_id='1',frame_id='sequence-123',function_name='doFrame<42>',
+             frame_start_time_us=1000,frame_duration_ms=120,_operation_start=0,_jank=True)
+    for rows in ([row], [row,dict(row,frame_id='sequence-124')]):
+        svg=timeline({'target':rows})
+        assert 'doFrame&lt;42&gt;' in svg
+        assert 'sequence-123' not in svg
+
+
+def test_successful_empty_baseline_counts_as_zero_but_absent_baseline_unknown(tmp_path):
+    provider=FullAnalysisProvider()
+    raw={side:{key:df.to_dict('records') for key,df in tables.items()}
+         for side,tables in provider.tables.items()}
+    raw['baseline']['frames']=[]
+    raw['baseline']['jank']=[]
+    generate_scope_previews(tmp_path,raw_tables=raw,analysis_results=[])
+    pages=json.loads((tmp_path/'scope_fragments.json').read_text(encoding='utf-8'))['pages']
+    for page in pages.values():
+        assert '基线丢帧 <strong>0</strong> 帧' in page
+        assert '基线丢帧 <strong>—</strong>' not in page
+        assert '劣化 <strong>' in page
+    generate_scope_previews(tmp_path,raw_tables={'target':raw['target']},analysis_results=[])
+    pages=json.loads((tmp_path/'scope_fragments.json').read_text(encoding='utf-8'))['pages']
+    for page in pages.values():
+        assert '基线丢帧 <strong>—</strong>' in page
+
+
 def test_function_titles_are_short_without_changing_evidence():
     from perfsage.scoped_preview import display_problem
     from perfsage.function_change import change_title
