@@ -41,7 +41,7 @@ class ProviderProgress:
 
     def update(self, phase, **counts):
         with self.lock:
-            if phase!=self.phase: self.changed=monotonic()
+            if phase!=self.phase or counts!=self.counts: self.changed=monotonic()
             self.phase=phase
             self.counts=counts
         if self.verbose:

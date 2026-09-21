@@ -6,6 +6,14 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def capture_pipeline_logs(monkeypatch):
+    # Other integration tests configure CLI logging with propagate=False.
+    # Keep caplog assertions independent of suite execution order.
+    import logging
+    monkeypatch.setattr(logging.getLogger('perfsage.pipeline'), 'propagate', True)
+
 from perfsage.provider_v2 import ProviderSession, ProviderContractError, priority_is_analyzable, validate_tree
 from perfsage.provider_v2_bridge import ProviderV2Bridge, engine_contexts
 from perfsage.trace_context import TraceQuery

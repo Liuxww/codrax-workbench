@@ -22,6 +22,7 @@ from .frame_observation import FrameObservationReview
 from .frame_routing import RoutingFrameHandler
 from .frame_feedback import apply_frame_feedback
 from .frame_advice import FrameAdviceHandler
+from .task_watchdog import TaskWatchdog
 
 LOGGER = logging.getLogger('perfsage.pipeline')
 
@@ -146,15 +147,21 @@ class CaseAnalysisBatch:
             return payload
 
         def execute(job):
+            with TaskWatchdog(job.case_id) as watchdog:
+                execute_monitored(job, watchdog)
+
+        def execute_monitored(job, watchdog):
             case_dir = self.output_dir / fingerprint(job.case_id)[:24]
             def checkpoint(stage, payload):
                 path = case_dir / (stage+'.json')
                 atomic_text(path, encode(payload))
                 queue.put((job.case_id, 'stage', dict(stage=stage, path=str(path))))
+                watchdog.update('after_'+stage, checkpoint=stage)
             try:
                 queue.put((job.case_id, 'running', {}))
                 LOGGER.info('stage=case_batch case_id=%s status=loading', job.case_id)
                 context = job.load_context()
+                watchdog.update('initialize_state_and_register_frames')
                 state = AnalysisState(self.state_path, fingerprint([self.dataset, job.case_id]))
                 from .diagnosis_orchestrator import _frame_key
                 def records(value):
@@ -175,6 +182,7 @@ class CaseAnalysisBatch:
                     for row in jank_rows])
                 analyzer = UnifiedCaseAnalyzer(state, self.trace, saved_fact_provider=self.saved,
                                                scan_executor=scan_pool, **self.options)
+                watchdog.update('cross_frame_analysis_matching_and_evidence')
                 result = analyzer.run(context, checkpoint=checkpoint)
                 plan_keys = [p['frame_key'] for p in result['frame_plan']]
                 if len(plan_keys)!=len(set(plan_keys)) or set(plan_keys)!={_frame_key(r) for r in jank_rows}:
@@ -186,6 +194,7 @@ class CaseAnalysisBatch:
                 LOGGER.info('stage=case_analysis case_id=%s status=completed trace_queries=%s planned_frames=%d',
                             job.case_id, result.get('trace_query_count', 0), len(result['frame_plan']))
                 if self.frame_handlers is not None or self.review_frames or self.codrax_handler is not None:
+                    watchdog.update('frame_review')
                     LOGGER.info('stage=frame_analysis case_id=%s status=started frames=%d',
                                 job.case_id, len(result['frame_plan']))
                     handlers = dict(self.frame_handlers or {})
