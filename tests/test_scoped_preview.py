@@ -3,6 +3,28 @@ from examples.full_analysis_provider import FullAnalysisProvider
 from perfsage.scoped_preview import generate_scope_previews, timeline
 
 
+def test_empty_focus_logs_exact_unmet_gates_without_evidence_payload(caplog):
+    from perfsage.scoped_preview import problem_focus
+    p=dict(problem_id='problem-42',scope={'app_name':'A'},result_type='phenomenon',
+        diagnosis_status='needs_more_evidence',wait_change_evidence={'private':'DO_NOT_LOG'},
+        evidence=[{'payload':'DO_NOT_LOG'}],impact={})
+    assert '具体原因未明' in problem_focus([p])
+    assert 'NO_ELIGIBLE_FINDING' in caplog.text
+    diagnostic=next(json.loads(r.getMessage().split('diagnostic=',1)[1]) for r in caplog.records
+                    if 'status=excluded diagnostic=' in r.getMessage())
+    assert diagnostic['problem_id']=='problem-42'
+    assert not any(diagnostic['checks'].values())
+    assert len(diagnostic['unmet_conditions'])==4
+    assert diagnostic['evidence_count']==1
+    assert 'DO_NOT_LOG' not in caplog.text
+
+
+def test_concrete_focus_does_not_log_empty_warning(caplog):
+    from perfsage.scoped_preview import problem_focus
+    problem_focus([dict(problem_id='cause',title='原因',result_type='root_cause',impact={})])
+    assert 'status=empty' not in caplog.text
+
+
 def test_timeline_tooltip_uses_function_name_for_single_and_grouped_frames():
     row=dict(test_case_execution_id='1',frame_id='sequence-123',function_name='doFrame<42>',
              frame_start_time_us=1000,frame_duration_ms=120,_operation_start=0,_jank=True)
@@ -227,7 +249,7 @@ def test_timeline_aggregates_visual_marks_without_dropping_full_counts():
           for i in range(2000)]
     svg=timeline({'target':rows})
     assert svg.count('class="timeline-frame"')<=120
-    assert '帧 · 丢帧 ' in svg
+    assert '包含 ' in svg and '帧｜其中丢帧 ' in svg
     assert '目标正常帧' in svg and '丢帧' in svg
 
 

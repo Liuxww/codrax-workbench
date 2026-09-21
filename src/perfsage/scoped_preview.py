@@ -1,11 +1,12 @@
 """Independent scope previews from saved analysis artifacts, not another analyzer."""
 from collections import defaultdict
 import json
+import logging
 from pathlib import Path
 
 from .case_batch_report import text, number, table, paired_chart, single_chart, advice_html, evidence_text, render_batch_report
 from .report_recovery import atomic_text
-from .finding_links import organize_findings, aggregate_scope_findings
+from .finding_links import organize_findings, aggregate_scope_findings, finding_eligibility
 from .function_change import change_title
 from .system_perspectives import compare_system_observations, compare_jank_thread_loads
 from .scope_evidence import compact_evidence
@@ -446,7 +447,7 @@ def timeline(sides, event_sides=None, *, baseline_available=None):
                 name=row.get('function_name')
                 return str(name) if name is not None and str(name).strip() else '帧 '+str(row['frame_id'])
             names=list(dict.fromkeys(frame_label(r) for r in sorted(items,key=lambda r:-float(r['frame_duration_ms']))))
-            hint=(f"{len(items)} 帧 · 丢帧 {jank} 帧 · 最大耗时 {worst:.2f} ms"
+            hint=(f"包含 {len(items)} 帧｜其中丢帧 {jank} 帧｜最大耗时 {worst:.2f} ms"
                   +' · '+ '、'.join(names[:3])+(' 等' if len(names)>3 else '')
                   if len(items)>1 else
                   f"{frame_label(items[0])} · {worst:.2f} ms · {'丢帧' if jank else '未丢帧'}")
@@ -682,6 +683,24 @@ def problem_focus(problems):
         for index,p in enumerate(main[:3],1):
             output+='<div class="focus-finding"><span class="focus-rank">'+str(index)+'</span><div><a class="focus-title" href="#'+problem_anchor(p)+'">'+text(p.get('title',''))+'</a>'+compact_evidence(p,headline=True)+'</div><span class="focus-impact">影响 <b>'+number(p.get('impact',{}).get('affected_frames'))+'</b> 帧</span></div>'
     else:
+        logger=logging.getLogger('perfsage.pipeline')
+        logger.warning('stage=focus_selection status=empty problem_count=%d eligible_count=%d reason=%s',
+            len(problems),len(view['problems']),
+            'NO_ELIGIBLE_FINDING' if not view['problems'] else 'EMPTY_AFTER_FOCUS_PROJECTION')
+        for index,p in enumerate(problems):
+            checks=finding_eligibility(p)
+            reasons=[]
+            if not checks['function_change']: reasons.append('缺少或为空：change_evidence')
+            if not checks['wait_change']:
+                reasons.append('等待证据仍需补充：diagnosis_status=needs_more_evidence'
+                    if p.get('wait_change_evidence') else '缺少或为空：wait_change_evidence')
+            if not checks['single_dataset_profile']: reasons.append('single_dataset_evidence.examples 无非空 profile')
+            if not checks['root_cause']: reasons.append('result_type 不是 root_cause')
+            logger.warning('stage=focus_selection status=excluded diagnostic=%s',json.dumps(dict(
+                problem_id=p.get('problem_id'),problem_index=index,scope=p.get('scope',{}),
+                checks=checks,unmet_conditions=reasons,diagnosis_status=p.get('diagnosis_status'),
+                result_type=p.get('result_type'),evidence_count=len(p.get('evidence') or []),
+                meaning='展示筛选结果，不等同于取证失败'),ensure_ascii=False))
         output+='<p>存在异常，具体原因未明。</p>'
     pending=view['pending']
     if pending:

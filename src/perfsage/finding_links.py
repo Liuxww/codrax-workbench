@@ -128,6 +128,15 @@ def aggregate_cross_execution_clues(problems, mode='difference'):
     return output
 
 
+def finding_eligibility(problem):
+    """Shared presentation gates for selection and its diagnostics."""
+    return dict(
+        function_change=bool(problem.get('change_evidence')),
+        wait_change=bool(problem.get('wait_change_evidence')) and problem.get('diagnosis_status')!='needs_more_evidence',
+        single_dataset_profile=any(e.get('profile') for e in (problem.get('single_dataset_evidence') or {}).get('examples',[])),
+        root_cause=problem.get('result_type')=='root_cause')
+
+
 def organize_findings(problems):
     """Presentation projection: retain facts, separate measured problems from leads.
 
@@ -139,10 +148,7 @@ def organize_findings(problems):
     main=[]; clues=[]
     for original in problems:
         p=deepcopy(original)
-        concrete=(p.get('change_evidence') or
-                  (p.get('wait_change_evidence') and p.get('diagnosis_status')!='needs_more_evidence')
-                  or any(e.get('profile') for e in (p.get('single_dataset_evidence') or {}).get('examples',[]))
-                  or p.get('result_type')=='root_cause')
+        concrete=any(finding_eligibility(p).values())
         (main if concrete else clues).append(p)
     pending={}
     for clue in clues:
