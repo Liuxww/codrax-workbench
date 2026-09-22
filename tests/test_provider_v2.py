@@ -64,6 +64,28 @@ class Provider:
                                  cgroup='background',priority=101,cpu_load=500.0)])
 
 
+def test_fragment_merge_updates_frames_events_and_engine_operations():
+    p=Provider()
+    base=p.operations.iloc[0].to_dict()
+    p.operations=pd.DataFrame([dict(base,operation_id=ident,operation_name=name,
+        operation_index=index+10,operation_start_time_us=index*1000000)
+        for index,(ident,name) in enumerate([('op','open'),('middle','xxx'),('end','open')])])
+    p.frames.loc[0,'operation_id']='middle'
+    p.frames['operation_name']='stale'
+    p.jank=p.frames.iloc[:1].copy()
+    p.events['operation_id']='end'
+    session=ProviderSession(p)
+    case=session.load_case('case',mode='optimization')
+    for table in ('frames','jank_frames','events'):
+        assert all(r['operation_name']=='open' and r['operation_index']==1 for r in case['target'][table])
+    assert case['target']['frames'][0]['operation_id']=='middle'
+    engine=engine_contexts(case)['A']['target']
+    assert len(engine['operations'])==1
+    assert engine['operations'][0]['source_operation_ids']==['op','middle','end']
+    assert engine['frames'][0]['atom_scene_operate_id']=='middle'
+    assert engine['frames'][0]['operation_ordinal']==1
+
+
 def test_case_read_is_lazy_cached_and_keeps_other_apps():
     p=Provider(); s=ProviderSession(p)
     s.list_applications(); s.list_operations()

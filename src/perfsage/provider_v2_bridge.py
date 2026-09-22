@@ -4,6 +4,7 @@ import logging
 
 from .provider_v2 import STATES, RAW_FIELDS
 from .trace_context import TraceQueryResult
+from .operation_normalization import logical_operations
 
 LOGGER = logging.getLogger('perfsage.pipeline')
 STATE_MAP = dict(zip(STATES, ('running_time', 'runnable_time', 'sleep_time', 'interrupt_sleep_time', 'io_cost')))
@@ -41,9 +42,11 @@ def engine_contexts(case, session=None):
                         if row.get(prefix+field) is not None: result[out+target] = row[prefix+field]
                 # Raw cells are intentionally excluded from analysis hashes/artifacts.
                 converted[table].append(result)
-        for row in tables['operations']:
+        for row in logical_operations(tables['operations']):
             converted['operations'].append(dict(owner(row), atom_scene_operate_begin_time=row['operation_start_time_us'],
-                                                 atom_scene_duration=row['operation_duration_s']))
+                                                 atom_scene_duration=row['operation_duration_s'],
+                                                 operation_segments_us=row['operation_segments_us'],
+                                                 source_operation_ids=row['source_operation_ids']))
         for row in tables['events']:
             kind = row['event_type']
             converted['events'].append(dict(owner(row), thread_name=row['thread_name'], thread_id=row['thread_id'],

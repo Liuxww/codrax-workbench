@@ -175,3 +175,6 @@ python scripts/run_live_case_analysis.py --provider-root "适配模块目录" --
 5. 对“仍存在”和“未检出”各人工复核对应帧及原始树；这项真实复核不能由外部合成用例替代。
 
 外部回归：`python -m pytest tests/test_problem_history.py tests/test_provider_v2.py tests/test_live_case_audit.py -q`。演示：`python examples/run_problem_history_demo.py`，从合成帧及原始树走实际分析和回查逻辑生成报告。
+# 操作片段归并补充
+
+`list_operations` 返回未经合并、未经筛除的原始片段；原始 `operation_id` 和 `operation_index` 均照常返回。PerfSage在同侧、同用例、同次执行内按开始时间排序，将同名首尾及中间片段归并，重新计算分析序号，并按原始 ID 同步帧和事件归属。不要在适配侧执行这套算法。详细规则见 `provider-contract-v2-draft.md` 的“Trace 切分操作的归并”。
