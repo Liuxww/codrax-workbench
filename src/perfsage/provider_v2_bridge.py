@@ -32,6 +32,7 @@ def engine_contexts(case, session=None):
                 result.update(app_name=row['application_name'], trace_path_id=str(row['trace_id']),
                               function_name=frame_key(row)[1], source_frame_id=row['frame_id'], kernel_time=row['frame_start_time_us'],
                               function_cost=row['frame_duration_ms'], process_name=row['process_name'], thread_id=row['thread_id'])
+                result['frame_source'] = 'jank_only' if row.get('full_frame_association')=='unconfirmed' else 'full'
                 for field in ('is_display', 'trace_url', 'oss_cause', 'priority'):
                     if row.get(field) is not None: result[field] = row[field]
                 for prefix, out in (('', ''), ('render_', 'rt_')):
@@ -43,6 +44,10 @@ def engine_contexts(case, session=None):
                         if row.get(prefix+field) is not None: result[out+target] = row[prefix+field]
                 # Raw cells are intentionally excluded from analysis hashes/artifacts.
                 converted[table].append(result)
+        # Algorithms operate on observed frames, including real jank records
+        # absent from the full table. Never modify the raw full table or claim
+        # this is a successful association. Provenance is explicit.
+        converted['frames'].extend(deepcopy(r) for r in converted['jank_frames'] if r['frame_source']=='jank_only')
         for row in logical_operations(tables['operations']):
             converted['operations'].append(dict(owner(row), atom_scene_operate_begin_time=row['operation_start_time_us'],
                                                  atom_scene_duration=row['operation_duration_s'],

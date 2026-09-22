@@ -319,7 +319,8 @@ class ProviderSession:
                                 _number(row[field], path+'.'+field)
                             identity = (str(row['frame_id']), *locator(row))
                             if identity in seen:
-                                _fail(path+'.frame_id', 'duplicate trace/frame identity: same thread and start time; duplicate record requires reconciliation')
+                                LOGGER.warning('stage=provider_contract status=degraded field=%s action=keep_first reason=duplicate_frame identity=%s',path,identity)
+                                continue
                             seen.add(identity)
                             for prefix in ('', 'render_'):
                                 for field in STATES + ('mean_cpu_supply',):
@@ -342,27 +343,36 @@ class ProviderSession:
             # differing timestamp conventions across full and jank tables.
             assign_frame_identities(output[side]['frames'], [])
             matches = match_jank_frames(output[side]['frames'], output[side]['jank_frames'])
+            occupied = {frame_key(r) for r in output[side]['frames']}
             for index, row in enumerate(output[side]['jank_frames']):
-                if index not in matches:
-                    _fail(f'{side}.jank_frames[{index}]',
-                          'frame not present in full frame table: no unused same trace_id/frame_id '
-                          'candidate within 1000000 us; trace_id=%r frame_id=%r frame_start_time_us=%r' %
-                          (row['trace_id'],row['frame_id'],row['frame_start_time_us']))
-                full = output[side]['frames'][matches[index]]
-                row['analysis_frame_id'] = full['analysis_frame_id']
-                row['frame_identity_requires_locator'] = full['frame_identity_requires_locator']
+                full = output[side]['frames'][matches[index]] if index in matches else None
+                conflicts = [field for field in OWNER + ('application_name',) if full is not None and full[field] != row[field]]
+                if full is None or conflicts:
+                    assign_frame_identities([], [row])
+                    if frame_key(row) in occupied:
+                        row['analysis_frame_id'] = '@jank:' + json.dumps(locator(row),separators=(',',':'))
+                        while frame_key(row) in occupied:
+                            row['analysis_frame_id'] = '@' + row['analysis_frame_id']
+                        row['frame_identity_requires_locator'] = True
+                    row['full_frame_association'] = 'unconfirmed'
+                    occupied.add(frame_key(row))
+                    LOGGER.warning('stage=provider_association status=degraded action=retain_jank '
+                        'side=%s index=%s trace_id=%s frame_id=%s start_time_us=%s reason=%s conflicting_fields=%s',
+                        side,index,row['trace_id'],row['frame_id'],row['frame_start_time_us'],
+                        'scope_conflict' if conflicts else 'no_unused_candidate_within_1s',conflicts)
+                else:
+                    row['analysis_frame_id'] = full['analysis_frame_id']
+                    row['frame_identity_requires_locator'] = full['frame_identity_requires_locator']
+                    row['full_frame_association'] = 'matched'
             frames = {frame_key(r): r for r in output[side]['frames']}
-            for key, row in frames.items():
+            observed = dict(frames)
+            observed.update({frame_key(r):r for r in output[side]['jank_frames'] if r['full_frame_association']=='unconfirmed'})
+            for key, row in observed.items():
                 self._frame_identities[(side,*key)] = (row['trace_id'],row['frame_id']) if not row['frame_identity_requires_locator'] else None
                 if row['frame_identity_requires_locator']:
                     self._frame_identities[(side,str(row['trace_id']),str(row['frame_id']))] = None
             if not frames:
                 LOGGER.warning('stage=provider_scope side=%s status=no_frames case=%s reason=successful_query_returned_no_frames',side,test_case_name)
-            for i, row in enumerate(output[side]['jank_frames']):
-                full = frames.get(frame_key(row))
-                if full is None: _fail(f'{side}.jank_frames[{i}]', 'frame not present in full frame table')
-                for field in OWNER + ('application_name',):
-                    if full[field] != row[field]: _fail(f'{side}.jank_frames[{i}].{field}', 'disagrees with full frame record')
         return output
 
     def convert(self, kind, raw_value):

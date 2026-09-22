@@ -359,10 +359,11 @@ def test_jank_query_failure_is_not_treated_as_empty():
         ProviderSession(p).load_case('case',skip_without_target_jank=True)
 
 
-def test_duplicate_frames_rejected():
+def test_duplicate_frames_degrade_keep_first(caplog):
     p=Provider(); p.frames=pd.concat([p.frames,p.frames.iloc[:1]],ignore_index=True)
-    with pytest.raises(ProviderContractError,match='duplicate'):
-        ProviderSession(p).load_case('case',mode='optimization')
+    case=ProviderSession(p).load_case('case',mode='optimization')
+    assert len(case['target']['frames'])==2
+    assert 'reason=duplicate_frame' in caplog.text
 
 
 def test_both_fact_queries_extract_frame_once_no_synthetic_slices():
@@ -632,10 +633,27 @@ def test_empty_target_frames_not_reported_as_success():
     assert result['target']['jank_frames']==[]
 
 
-def test_empty_full_frames_with_jank_remains_invalid():
+def test_empty_full_frames_with_jank_retained_for_analysis(caplog):
     p=Provider();p.frames=p.frames.iloc[:0]
-    with pytest.raises(ProviderContractError,match='not present in full frame'):
-        ProviderSession(p).load_case('case',mode='optimization')
+    case=ProviderSession(p).load_case('case',mode='optimization')
+    assert case['target']['frames']==[]
+    assert len(case['target']['jank_frames'])==1
+    assert case['target']['jank_frames'][0]['full_frame_association']=='unconfirmed'
+    context=engine_contexts(case)['A']['target']
+    assert len(context['frames'])==len(context['jank_frames'])==1
+    assert context['frames'][0]['frame_source']=='jank_only'
+    assert 'action=retain_jank' in caplog.text
+
+
+def test_unmatched_jank_does_not_overwrite_full_or_disappear():
+    p=Provider(); p.jank['frame_start_time_us']=2_000_000
+    case=ProviderSession(p).load_case('case',mode='optimization')
+    assert len(case['target']['frames'])==2
+    full=case['target']['frames'][0]; jank=case['target']['jank_frames'][0]
+    assert full['analysis_frame_id']!=jank['analysis_frame_id']
+    context=engine_contexts(case)['A']['target']
+    assert len(context['frames'])==2
+    assert len({r['function_name'] for r in context['frames']})==2
 
 
 def test_numeric_frame_identity_is_preserved_when_calling_source():

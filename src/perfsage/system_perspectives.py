@@ -19,7 +19,7 @@ def collect_system_observations(case, session):
         operations={operation_key(r):r for r in tables['operations']}
         details={frame_key(r):r for r in tables['jank_frames']}
         seen=set(); conversion_counts=Counter()
-        for frame in tables['frames']:
+        for frame in list(tables['frames']) + [r for r in tables['jank_frames'] if r.get('full_frame_association')=='unconfirmed']:
             key=frame_key(frame)
             if key in seen: continue
             seen.add(key)
