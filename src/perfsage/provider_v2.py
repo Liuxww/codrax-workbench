@@ -1,5 +1,6 @@
 """Readable provider boundary. Opaque payloads stay in memory, never parsed here."""
 from copy import deepcopy
+from contextlib import nullcontext
 import logging
 import json
 import math
@@ -159,8 +160,9 @@ class ProviderSession:
     The provider owns source selection. Calls are cached only after successful
     validation. Exceptions are logged with method/context, not raw payloads.
     """
-    def __init__(self, provider, *, heartbeat_seconds=30):
+    def __init__(self, provider, *, heartbeat_seconds=30, trace_fact_cache=None):
         self.provider = provider
+        self.trace_fact_cache = trace_fact_cache
         self.heartbeat_seconds=heartbeat_seconds
         self._cache = {}
         self._lock = RLock()
@@ -175,7 +177,8 @@ class ProviderSession:
         concurrent cases can be released independently without retaining another
         case's frame data or repeating the catalog queries.
         """
-        child = ProviderSession(self.provider, heartbeat_seconds=self.heartbeat_seconds)
+        child = ProviderSession(self.provider, heartbeat_seconds=self.heartbeat_seconds,
+                                trace_fact_cache=self.trace_fact_cache)
         with self._lock:
             for key in (('applications',), ('operations',)):
                 if key in self._cache:
@@ -587,10 +590,33 @@ class ProviderSession:
             raw_frames[str(raw_frame)] = raw_frame
         if not identities:
             return {}
+        if all(('extract_frame',side,str(raw_trace),str(raw_frame)) in self._cache
+               for raw_trace, raw_frame in identities.values()):
+            # A later query for new frames may hold this Trace's extraction lock
+            # for minutes. Already available in-memory facts need not wait.
+            LOGGER.info('stage=trace_cache event=completed status=completed side=%s trace_id=%s '
+                        'requested_frames=%d memory_hits=%d disk_hits=0 extraction_frames=0',
+                        side,trace_id,len(raw_frames),len(raw_frames))
+            return {alias:deepcopy(self._cache[('extract_frame',side,str(raw_trace),str(raw_frame))])
+                    for alias,(raw_trace,raw_frame) in identities.items()}
         with self._lock:
             gate = self._key_locks.setdefault(('trace_extraction', side, str(trace_id)), RLock())
-        with gate:
+        with gate, (self.trace_fact_cache.trace_lock(side, trace_id) if self.trace_fact_cache else nullcontext()):
+            disk_hits = 0
+            for fid, raw_frame in raw_frames.items():
+                cache_key = ('extract_frame',side,str(trace_id),fid)
+                if cache_key in self._cache or self.trace_fact_cache is None:
+                    continue
+                raw_trace = next(iter(identities.values()))[0]
+                saved = self.trace_fact_cache.get(side, trace_id, 'frame', fid,
+                    lambda value, raw_frame=raw_frame: self._validate_frame(value, raw_trace, raw_frame))
+                if saved is not None:
+                    self._cache[cache_key] = saved
+                    disk_hits += 1
             missing = [fid for fid in raw_frames if ('extract_frame',side,str(trace_id),fid) not in self._cache]
+            LOGGER.info('stage=trace_cache event=completed status=completed side=%s trace_id=%s '
+                        'requested_frames=%d memory_hits=%d disk_hits=%d extraction_frames=%d',
+                        side,trace_id,len(raw_frames),len(raw_frames)-len(missing)-disk_hits,disk_hits,len(missing))
             batch = getattr(self.provider, 'extract_frame_facts_batch', None)
             if missing and callable(batch):
                 raw_trace = next(iter(identities.values()))[0]
@@ -617,11 +643,15 @@ class ProviderSession:
                                   frame_ids=[raw_frames[fid] for fid in missing])
                 for fid, value in found.items():
                     self._cache[('extract_frame',side,str(trace_id),fid)] = value
+                    if self.trace_fact_cache is not None:
+                        self.trace_fact_cache.put(side, trace_id, 'frame', fid, value)
                 self._cache.pop(batch_key, None)  # only retain canonical per-frame entries
             elif missing:
                 LOGGER.info('stage=trace_batch status=legacy_single_frame_fallback extraction_frames=%d',len(missing))
                 for fid in missing:
-                    self._extract_frame_single(side=side,trace_id=next(iter(identities.values()))[0],frame_id=raw_frames[fid])
+                    value = self._extract_frame_single(side=side,trace_id=next(iter(identities.values()))[0],frame_id=raw_frames[fid])
+                    if self.trace_fact_cache is not None:
+                        self.trace_fact_cache.put(side, trace_id, 'frame', fid, value)
             return {alias:deepcopy(self._cache[('extract_frame',side,str(raw_trace),str(raw_frame))])
                     for alias,(raw_trace,raw_frame) in identities.items()}
 
@@ -648,20 +678,118 @@ class ProviderSession:
                                   compact_progress=True,
                                   side=side,trace_id=trace_id,frame_id=frame_id))
 
+    @staticmethod
+    def _validate_thread(value, trace_id, interval):
+        if not isinstance(value, dict):
+            _fail('extract_thread_interval_facts', 'expected dictionary with function_trees')
+        for field, expected in dict(trace_id=trace_id, **interval).items():
+            if value.get(field) != expected:
+                _fail('extract_thread_interval_facts.'+field, 'request identity/range mismatch')
+        validate_tree(value.get('function_trees'), 'function_trees')
+        return deepcopy(value)
+
     def extract_thread(self, *, side, trace_id, thread_id, start_time_us, end_time_us):
-        _number(start_time_us, 'extract_thread.start_time_us')
-        _number(end_time_us, 'extract_thread.end_time_us')
-        if end_time_us <= start_time_us: _fail('extract_thread.end_time_us', 'must be greater than start')
-        def validate(value):
-            if not isinstance(value, dict): _fail('extract_thread_interval_facts', 'expected dictionary with function_trees')
-            for field, expected in (('trace_id',trace_id),('thread_id',thread_id),
-                                    ('start_time_us',start_time_us),('end_time_us',end_time_us)):
-                if value.get(field) != expected: _fail('extract_thread_interval_facts.'+field, 'request identity/range mismatch')
-            validate_tree(value.get('function_trees'), 'function_trees')
-            return deepcopy(value)
-        args = dict(side=side,trace_id=trace_id,thread_id=thread_id,start_time_us=start_time_us,end_time_us=end_time_us)
-        return deepcopy(self._get(('extract_thread',*args.values()), 'extract_thread_interval_facts', validate,
-                                  compact_progress=True, **args))
+        result = self.extract_threads(side=side, trace_id=trace_id, intervals=[dict(
+            thread_id=thread_id, start_time_us=start_time_us, end_time_us=end_time_us)])[0]
+        if result['error'] is not None:
+            raise result['error']
+        return result['payload']
+
+    def extract_threads(self, *, side, trace_id, intervals):
+        """One Trace, exact intervals, aligned results; only uncached requests are sent."""
+        intervals = list(intervals)
+        keys, requested = [], {}
+        for i, interval in enumerate(intervals):
+            if not isinstance(interval, dict) or set(interval) != {'thread_id','start_time_us','end_time_us'}:
+                _fail(f'extract_threads.intervals[{i}]', 'expected thread_id, start_time_us, end_time_us')
+            tid, start, end = (interval[k] for k in ('thread_id','start_time_us','end_time_us'))
+            if isinstance(tid, bool) or not isinstance(tid, (str, Integral, Real)) or not str(tid).strip():
+                _fail(f'extract_threads.intervals[{i}].thread_id', 'expected thread identifier')
+            if isinstance(tid, Real): _number(tid, 'extract_thread.thread_id', nonnegative=False)
+            _number(start, 'extract_thread.start_time_us')
+            _number(end, 'extract_thread.end_time_us')
+            if end <= start: _fail('extract_thread.end_time_us', 'must be greater than start')
+            key = (tid, start, end)
+            keys.append(key)
+            requested.setdefault(key, dict(interval))
+        if not keys:
+            return []
+        def memory_key(key):
+            return ('extract_thread',side,trace_id,*key)
+        def output(errors):
+            return [dict(payload=deepcopy(self._cache.get(memory_key(key))), error=errors.get(key)) for key in keys]
+        if all(memory_key(key) in self._cache for key in requested):
+            return output({})
+        with self._lock:
+            gate = self._key_locks.setdefault(('trace_extraction',side,str(trace_id)), RLock())
+        with gate, (self.trace_fact_cache.trace_lock(side, trace_id) if self.trace_fact_cache else nullcontext()):
+            disk_hits = 0
+            for key, interval in requested.items():
+                if memory_key(key) in self._cache or self.trace_fact_cache is None:
+                    continue
+                saved = self.trace_fact_cache.get(side, trace_id, 'thread', [str(key[0]),*key[1:]],
+                    lambda value, interval=interval: self._validate_thread(value,trace_id,interval))
+                if saved is not None:
+                    self._cache[memory_key(key)] = saved
+                    disk_hits += 1
+            missing = [key for key in requested if memory_key(key) not in self._cache]
+            LOGGER.info('stage=trace_cache event=completed status=completed side=%s trace_id=%s kind=thread '
+                        'requested_intervals=%d memory_hits=%d disk_hits=%d extraction_intervals=%d',
+                        side,trace_id,len(requested),len(requested)-len(missing)-disk_hits,disk_hits,len(missing))
+            errors = {}
+            def store(key, value):
+                if self.trace_fact_cache is not None:
+                    self.trace_fact_cache.put(side, trace_id, 'thread', [str(key[0]),*key[1:]], value)
+                self._cache[memory_key(key)] = value
+            batch = getattr(self.provider, 'extract_thread_interval_facts_batch', None)
+            if missing and callable(batch):
+                def validate(values):
+                    if not isinstance(values, list):
+                        _fail('extract_thread_interval_facts_batch', 'expected list of thread interval objects')
+                    found = {}
+                    expected = set(missing)
+                    for index, value in enumerate(values):
+                        path = f'extract_thread_interval_facts_batch[{index}]'
+                        if not isinstance(value, dict): _fail(path, 'expected interval object')
+                        key = tuple(value.get(f) for f in ('thread_id','start_time_us','end_time_us'))
+                        try:
+                            accepted = key in expected and key not in found
+                        except TypeError:
+                            accepted = False
+                        if not accepted: _fail(path, 'unexpected or duplicate thread/interval identity')
+                        found[key] = self._validate_thread(value,trace_id,requested[key])
+                    if set(found) != expected:
+                        _fail('extract_thread_interval_facts_batch', 'missing requested intervals; do not silently omit failures')
+                    return found
+                batch_key = ('extract_thread_batch',side,str(trace_id),tuple(missing))
+                try:
+                    found = self._get(batch_key, 'extract_thread_interval_facts_batch', validate,
+                        compact_progress=True, side=side,trace_id=trace_id,intervals=[requested[k] for k in missing])
+                    for key, value in found.items():
+                        store(key,value)
+                except Exception as exc:
+                    errors.update((key,exc) for key in missing if memory_key(key) not in self._cache)
+                    LOGGER.warning('stage=thread_batch status=failed side=%s trace_id=%s intervals=%d '
+                                   'error_type=%s action=retain_cached_no_single_retry',side,trace_id,len(missing),type(exc).__name__)
+                finally:
+                    self._cache.pop(batch_key,None)
+            elif missing:
+                method = getattr(self.provider,'extract_thread_interval_facts',None)
+                LOGGER.info('stage=thread_batch status=legacy_single_interval_fallback side=%s trace_id=%s intervals=%d',
+                            side,trace_id,len(missing))
+                for key in missing:
+                    try:
+                        if not callable(method):
+                            raise NotImplementedError('thread interval extraction unavailable')
+                        value = self._get(memory_key(key),'extract_thread_interval_facts',
+                            lambda value, key=key: self._validate_thread(value,trace_id,requested[key]),
+                            compact_progress=True,side=side,trace_id=trace_id,**requested[key])
+                        store(key,value)
+                    except Exception as exc:
+                        errors[key] = exc
+                        LOGGER.warning('stage=thread_batch status=failed side=%s trace_id=%s interval=%s '
+                                       'error_type=%s action=continue_other_intervals',side,trace_id,key,type(exc).__name__)
+            return output(errors)
 
 
 def validate_tree(roots, path, *, wakeup=False):

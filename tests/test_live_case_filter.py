@@ -138,3 +138,29 @@ def test_cli_selection_runs_real_pipeline_in_both_executor_modes(tmp_path, execu
     assert Path(payload['report_path']).is_file()
     assert 'cases=1 case_workers=1' in result.stderr
     assert 'available_cases=2' in result.stderr
+
+
+def test_entry_rerun_with_same_version_date_reuses_raw_facts_instead_of_results(entry, tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location('reuse_case_provider', ROOT/'tests/fixtures/process_case_provider.py')
+    fixture = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fixture)
+    monkeypatch.delenv('PERFSAGE_TEST_PROCESS_LOG', raising=False)
+    provider = fixture.create_provider()
+    calls = []
+    original = provider.extract_frame_facts_batch
+
+    def extract(**request):
+        calls.append(request)
+        return original(**request)
+
+    provider.extract_frame_facts_batch = extract
+    config = {'target': {'test_version': 'v1', 'test_date': '2026-09-22'}}
+    first = entry.run(provider, tmp_path, stage='first', test_case_name='case-b', trace_cache_config=config)
+    assert first['status'] == 'PASS' and calls
+    before = len(calls)
+    second = entry.run(provider, tmp_path, stage='all', test_case_name='case-b', trace_cache_config=config)
+    assert second['status'] == 'PASS'
+    assert len(calls) == before
+    assert first['report_path'] != second['report_path']
+    assert Path(first['report_path']).is_file() and Path(second['report_path']).is_file()
+    assert first['trace_cache'] == second['trace_cache']

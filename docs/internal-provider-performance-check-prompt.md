@@ -67,15 +67,25 @@ extract_frame_facts_batch(side=..., trace_id=..., frame_ids=[...])
 extract_frame_facts(side=..., trace_id=..., frame_id=...)
 extract_thread_interval_facts(side=..., trace_id=..., thread_id=...,
                               start_time_us=..., end_time_us=...)
+extract_thread_interval_facts_batch(side=..., trace_id=..., intervals=[
+    {"thread_id": ..., "start_time_us": ..., "end_time_us": ...},
+])
 ```
+
+线程区间批量是新的可选增量方法，不假定内部已实现。先定位可复用的 Trace 加载与线程查询逻辑，与用户确认后再补接；返回每个区间一份原有 `trace_id/thread_id/start_time_us/end_time_us/function_trees` 结构，按完整定位字段关联，不能省略失败区间或合并时间范围。没有批量方法时 PerfSage 仍兼容单区间，但不能据此宣称底层只解析一次。具体要求以接口契约的“同一 Trace 的线程区间批量提取”为准。
 
 - 同 Trace 多帧调用应尽量只进行一次实际读取/解析，不是在批量方法里循环调用“重新打开 Trace 的单帧方法”。
 - 已加载 Trace 的后续线程区间查询尽量复用安全的解析会话，但必须有内存上限、并发保护和释放策略，不能无限保留所有 Trace。
 - 缓存键要包含足够的来源身份；目标/基线以及不同真实 Trace 不能因为名称相同而串用。一个查询正在使用的解析对象不能被另一查询关闭或替换。
 - 根据契约返回每个请求帧的结果；丢失、解析失败不能伪装为一棵空树。统计表不能代替函数树/唤醒树。
 - 记录底层实际读取、解析、复用次数和耗时。PerfSage 接口调用一次，不等于底层只打开了一次 Trace。
+- 核查 PerfSage 本地配置 `trace_fact_cache.target/baseline` 中的 `test_version`、`test_date` 是否与真实数据一致；配置位置及语义见接入文档的“成功帧事实持久缓存”。这是用户维护的缓存身份，不增加 Provider 字段。两者齐全才跨运行复用。重跑时先看 `stage=trace_cache` 的 disk_hits/extraction_frames，不能把命中 PerfSage 持久缓存误算为内部解析提速。
 
 真实验收：同一 Trace 选至少三帧，比较单帧和批量提取的树节点身份、父子关系、时间和调度数据；再核查线程区间提取。随后重复查询、增加一帧，说明 PerfSage 缓存命中及底层解析复用情况，不能凭空宣称跨进程共享了解析对象。
+
+线程区间分别比较逐条与批量真实结果，覆盖同线程不同/重叠区间、不同线程、重复请求以及目标/基线同名 Trace。确认同 Trace 只加载一次、不同 Trace 批次可并行，原有 `--workers` 全局上限仍有效。核对缓存命中只跳过已成功的精确区间，新增区间继续查询；批量失败不自动改为逐条重读，后续重跑仍能重试失败项。
+
+额外验证重启后同版本、同日期的成功帧无需再次提取；失败的帧仍重试。不同用例不假定共享帧，此项针对同一用例的重复分析及中断后重跑。不要为比较并发性能删除生产缓存；使用经用户同意的独立测试缓存目录，并分别标明冷/热缓存结果。
 
 ### D. 同进程内的线程安全
 

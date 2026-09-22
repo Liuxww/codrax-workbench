@@ -112,10 +112,50 @@ class ProviderV2Bridge:
         return ['frame_call_tree', 'frame_wakeup_tree']
 
     def extract_thread(self, **request):
-        if not callable(getattr(self.session.provider,'extract_thread_interval_facts',None)):
-            raise NotImplementedError('thread interval extraction unavailable')
-        with self._query_gate:
-            return self.session.extract_thread(**request)
+        result = self.extract_threads([request])[0]
+        if result['error'] is not None:
+            raise result['error']
+        return result['payload']
+
+    def extract_threads(self, requests):
+        """Batch same-side/Trace intervals; independent Traces share the global cap."""
+        requests = list(requests)
+        groups, output = {}, [None]*len(requests)
+        for index, request in enumerate(requests):
+            try:
+                group = (request['side'],str(request['trace_id']))
+                interval = {field:request[field] for field in ('thread_id','start_time_us','end_time_us')}
+                groups.setdefault(group, []).append((index, request['trace_id'], interval))
+            except (TypeError, KeyError) as exc:
+                output[index] = dict(payload=None,error=exc)
+
+        def extract_group(group, members):
+            try:
+                with self._query_gate:
+                    results = self.session.extract_threads(side=group[0],trace_id=members[0][1],
+                                                          intervals=[m[2] for m in members])
+                if len(results) != len(members):
+                    raise ValueError('extract_threads must return one result per interval')
+            except Exception as exc:
+                results = [dict(payload=None,error=exc) for _ in members]
+                LOGGER.warning('stage=thread_batch status=failed side=%s trace_id=%s error_type=%s '
+                               'action=continue_other_traces',group[0],group[1],type(exc).__name__)
+            return members, results
+
+        def retain(members, results):
+            for member, result in zip(members, results):
+                output[member[0]] = result
+
+        if len(groups) > 1 and self.trace_workers > 1:
+            with ThreadPoolExecutor(max_workers=min(self.trace_workers,len(groups)),
+                                    thread_name_prefix='perfsage-thread-trace') as pool:
+                pending = [pool.submit(extract_group,group,members) for group,members in groups.items()]
+                for future in as_completed(pending):
+                    retain(*future.result())
+        else:
+            for group,members in groups.items():
+                retain(*extract_group(group,members))
+        return output
 
     def query_batch(self, queries):
         queries = list(queries)

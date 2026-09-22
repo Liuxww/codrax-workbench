@@ -78,14 +78,44 @@ RenderThread供给字段render_mean_cpu_supply暂不启用，允许不传或留�
 
 先与用户确认底层是否能一次打开Trace后处理多个帧，并定位真实加载、查询、释放函数；不要猜测OSS存在批量API。随后适配 `extract_frame_facts_batch(side, trace_id, frame_ids)`，返回每帧一个既有事实对象，结构见接口契约。单帧接口可保留兼容，不改变树字段。
 
+线程区间也支持可选批量方法 `extract_thread_interval_facts_batch(side, trace_id, intervals)`：每项 interval 是 `thread_id/start_time_us/end_time_us`，返回每区间一个原有单区间事实对象，完整定义见 [线程区间批量契约](provider-contract-v2-draft.md#同一-trace-的线程区间批量提取可选增量优先使用)。两个批量方法分别逐项确认和适配，不改变旧方法。PerfSage 已在实际线程深入分析路径收集本轮请求，同侧同 Trace 一起提交、不同 Trace 并行；不只是提供一个未接线的方法。
+
 真实验收：选同一Trace至少三帧，同时请求函数树及唤醒树，确认一次批量调用、一次底层加载；逐帧与原工具核对。再次查询这些帧应命中PerfSage事实缓存；增加一帧只提交新增帧，并验证底层解析会话复用。目标/基线同名Trace不能混用。人为模拟失败仅用于外部测试，内网验收使用真实失败记录并确认报错不填空、不污染成功缓存。不要为了通过验收篡改测试或伪造加载次数。
 
 日志关注 `stage=trace_batch` 的 requested_frames/cached_frames/extraction_frames，以及 `provider_call method=extract_frame_facts_batch` 和心跳。底层实际打开次数需由适配层记录，不能只凭PerfSage接口调用次数宣称Trace仅解析一次。后续决策的按线程区间查询也复用同一解析会话，明确并发保护、内存上限和释放时机。
+
+线程区间增量验收：同 Trace 选两个线程及同线程的两个不同区间，与逐条真实结果对账；输入重复区间只提取一次，重叠区间仍分别返回，顺序变化不影响关联。确认同 Trace 一次底层加载，不同 Trace 能并行，目标/基线同名 Trace 不串用，并发不超过原有全局上限。再次查询命中缓存，新增区间只提交新增项。日志看 `provider_request` 中 `extract_thread_interval_facts_batch` 的实际 intervals，以及 `stage=trace_cache kind=thread` 的 `requested_intervals/memory_hits/disk_hits/extraction_intervals`；缺少批量方法时使用旧接口，记录 `legacy_single_interval_fallback`，不要宣称已实现批量解析。批次失败不自动重新逐条提取，成功缓存保留，未成功项可重跑。
+
+### 成功帧事实持久缓存：重跑不重复取证
+
+在 PerfSage 的 `config/perfsage.local.json` 中增加以下独立配置段，保留原有其他配置；将示例值换成 Provider 当前实际数据范围的版本和测试日期：
+
+```json
+{
+  "trace_fact_cache": {
+    "directory": "cache/trace-facts",
+    "target": {"test_version": "目标实际版本", "test_date": "2026-09-22"},
+    "baseline": {"test_version": "基线实际版本", "test_date": "2026-09-21"}
+  }
+}
+```
+
+- 缓存身份为侧别、`test_version`、`test_date`、`trace_id`、原始 `frame_id`；名称精确区分，版本/日期变化必须同步配置。提供方已确认这组身份可唯一确定帧，不能在同一身份下替换 Trace 内容。日期作为标识原样使用，不由 PerfSage 根据文件修改时间猜测。
+- 单组数据只配置 target；对比数据分别配置两侧。此配置只用于缓存隔离，不改变 Provider 内部的数据查询范围，也不新增接口入参或返回字段。
+- 原始函数树、唤醒树等成功帧事实校验后立即落盘，不等待报告完成。重跑同一用例、切换阶段或修改上层分析逻辑，均可复用事实并重新分析，不直接沿用旧结论。仅新增帧会再次提取；线程区间事实按相同线程及精确时间范围单独缓存。
+- 缺少某一侧的版本或日期时，该侧降为本轮缓存并打印 `status=run_only`，不阻止报告，但不能跨运行复用。未配置 directory 时，使用 `--output` 根目录下的 `trace_fact_cache/`；配置中的相对路径相对于 PerfSage 项目根目录。目录应位于可靠本地磁盘，工作进程共享此目录，不建议放不支持文件锁的网络存储。
+- 同一用例内不同分析步骤及同数据重跑是主要复用场景，不假设不同用例共享帧。文件锁防止并发的同身份请求重复提取；持锁进程退出后系统释放锁。等待有心跳，默认最长等待 30 分钟，超时记录失败，不私自另发一份重复解析请求。
+- 失败或不合约的结果不写成成功缓存；后续重跑仍会重试。成功且确实无节点的结果可缓存。损坏缓存会记录异常并重新取证；丢失、损坏或尚未落盘的数据无法承诺不再提取。
+- `stage=trace_cache` 输出每批 `requested_frames / memory_hits / disk_hits / extraction_frames`。命中示例：`requested_frames=20 memory_hits=0 disk_hits=20 extraction_frames=0`，这批不会调用帧提取接口。运行目录的 `trace_cache.json` 和最终返回的 `trace_cache` 记录实际路径及来源身份。
+- 默认不自动清理成功缓存。若修复了提供方提取逻辑，导致同一帧的原始事实需要重新提取，应明确清理受影响的事实缓存；仅更新分析逻辑不需要清理。
+
+内部验收：用同一配置和真实小用例运行两次，第二次确认帧提取接口调用数为零（前提是没有新增取证帧/区间），报告仍重新计算；新增帧只提取新增项。分别改变版本、日期，验证不会命中原缓存。不要通过填错版本/日期来强行复用。
 
 固定回归：
 
 ```text
 python -m pytest tests/test_provider_v2.py tests/test_progressive_facts.py tests/test_case_analysis_batch.py -q
+python -m pytest tests/test_thread_interval_batch.py tests/test_trace_fact_cache.py tests/test_provider_trace_parallel.py tests/test_thread_work_followup.py -q
 ```
 
 真实Provider：

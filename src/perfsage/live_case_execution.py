@@ -16,6 +16,7 @@ from .report_recovery import atomic_text
 from .live_report import save_report_inputs
 from .problem_history import ProblemHistory
 from .diagnostics import configure_debug_logging
+from .trace_fact_cache import TraceFactCache
 
 def analyze_case(case_name, *, session, provider, output, mode, workers, stage, history, trace_gate=None, inventory_fn=source_inventory):
     # Heavy frame tables and identities are isolated per case.  Only the
@@ -89,9 +90,11 @@ def initialize_case_process(provider_module, provider_root, options, trace_gate)
         sys.path.insert(0, str(Path(provider_root).resolve()))
     configure_debug_logging()
     provider = importlib.import_module(provider_module).create_provider()
-    session = ProviderSession(provider)
-    session.list_operations()  # Small catalog once per process, reused across its cases.
     settings = dict(options)
+    trace_fact_cache_options = settings.pop('trace_fact_cache_options', None)
+    session = ProviderSession(provider, trace_fact_cache=(TraceFactCache(**trace_fact_cache_options)
+                              if trace_fact_cache_options else None))
+    session.list_operations()  # Small catalog once per process, reused across its cases.
     history = ProblemHistory(settings.pop('history_database'), settings.pop('history_ids'))
     settings['output'] = Path(settings['output'])
     _PROCESS_CASE = dict(settings, session=session, provider=provider,

@@ -21,10 +21,12 @@ from perfsage.report_recovery import atomic_text
 from perfsage.problem_history import ProblemHistory
 from perfsage.live_report import publish_six_page_report
 from perfsage.live_case_execution import analyze_case, initialize_case_process, analyze_case_in_process
+from perfsage.trace_fact_cache import TraceFactCache, cache_options
 
 
 def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all', history_ids=(), history_database=None,
-        case_executor='thread', provider_module=None, provider_root=None, test_case_name=None):
+        case_executor='thread', provider_module=None, provider_root=None, test_case_name=None,
+        trace_cache_config=None):
     if stage not in ('first', 'all'):
         raise ValueError('stage must be first or all')
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
@@ -56,10 +58,18 @@ def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all'
         cases = [test_case_name]
     history = ProblemHistory(history_database or output/'problem_history.sqlite3', history_ids)
     # A fresh namespace is essential: source selection is deliberately opaque.
-    output = output / uuid4().hex
+    run_id = uuid4().hex
+    fact_cache_options = cache_options(output, run_id,
+        ['target', 'baseline'] if mode == 'difference' else ['target'], trace_cache_config)
+    session.trace_fact_cache = TraceFactCache(**fact_cache_options)
+    output = output / run_id
     results = []
     analyzed_scopes = []
     output.mkdir(parents=True, exist_ok=True)
+    atomic_text(output/'trace_cache.json', json.dumps(fact_cache_options, ensure_ascii=False, indent=2))
+    logging.getLogger('perfsage.pipeline').info(
+        'stage=trace_cache event=configured status=ready directory=%s sources=%s',
+        fact_cache_options['root'], json.dumps(fact_cache_options['sources'], ensure_ascii=False))
     # A single gate bounds actual evidence calls across all cases/processes.
     # Never multiply the configured budget by nested case/Trace executors.
     mp_context = multiprocessing.get_context('spawn') if case_executor == 'process' else None
@@ -110,7 +120,8 @@ def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all'
 
     if case_executor == 'process':
         options = dict(output=str(output), mode=mode, workers=workers, stage=stage,
-                       history_ids=list(history_ids), history_database=str(history.path))
+                       history_ids=list(history_ids), history_database=str(history.path),
+                       trace_fact_cache_options=fact_cache_options)
         pool = ProcessPoolExecutor(max_workers=active_case_workers, mp_context=mp_context,
             initializer=initialize_case_process,
             initargs=(provider_module, str(provider_root) if provider_root else None, options, trace_gate))
@@ -144,6 +155,7 @@ def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all'
     publish_six_page_report(output, [r['report_inputs'] for r in results if r.get('report_inputs')])
     report_progress.advance()
     return dict(report_path=str(output/'report.html'), index_path=str(output/'index.html'), results=results, analysis_stage=stage,
+                trace_cache=fact_cache_options,
                 status='PASS' if all(r['status'] in {'PASS','SKIPPED'} for r in results) else 'FAIL')
 
 

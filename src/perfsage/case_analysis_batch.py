@@ -52,6 +52,11 @@ class LimitedProvider:
                 raise NotImplementedError('thread interval extraction unavailable')
             return method(**request)
 
+    def extract_threads(self, requests):
+        from .analysis_fact_access import extract_thread_requests
+        with self.semaphore:
+            return extract_thread_requests(self.provider,requests)
+
 
 class _SerializedAdvice:
     def __init__(self,handler,workflow_factory,version,state,analysis_version):

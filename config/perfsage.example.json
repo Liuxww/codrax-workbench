@@ -1,4 +1,9 @@
 {
+  "trace_fact_cache": {
+    "directory": "cache/trace-facts",
+    "target": {"test_version": "", "test_date": ""},
+    "baseline": {"test_version": "", "test_date": ""}
+  },
   "model": {
     "name": "internal-model",
     "timeout_seconds": 180,

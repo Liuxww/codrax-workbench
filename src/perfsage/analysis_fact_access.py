@@ -7,6 +7,27 @@ from .trace_context import TraceQueryResult, execute_deduplicated_batch
 LOGGER = logging.getLogger('perfsage.pipeline')
 
 
+def extract_thread_requests(provider, requests):
+    """Aligned internal results, with compatibility for legacy single-query providers."""
+    requests = list(requests)
+    batch = getattr(provider,'extract_threads',None)
+    if callable(batch):
+        results = batch(requests)
+        if not isinstance(results,list) or len(results) != len(requests):
+            raise ValueError('extract_threads must return one result per interval')
+        return results
+    single = getattr(provider,'extract_thread',None)
+    results = []
+    for request in requests:
+        try:
+            if not callable(single):
+                raise NotImplementedError('thread interval extraction unavailable')
+            results.append(dict(payload=single(**request),error=None))
+        except Exception as exc:
+            results.append(dict(payload=None,error=exc))
+    return results
+
+
 class PreferredFactProvider:
     def __init__(self, extracted=None, saved=None):
         self.extracted, self.saved = extracted, saved
@@ -17,6 +38,9 @@ class PreferredFactProvider:
         if method is None:
             raise NotImplementedError('thread interval extraction unavailable')
         return method(**request)
+
+    def extract_threads(self, requests):
+        return extract_thread_requests(self.extracted,requests)
 
     def capabilities(self):
         return sorted(set(c for p in (self.saved, self.extracted) if p is not None for c in p.capabilities()))
