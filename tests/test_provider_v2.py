@@ -64,6 +64,32 @@ class Provider:
                                  cgroup='background',priority=101,cpu_load=500.0)])
 
 
+@pytest.mark.parametrize('frame_id', [-1, 123])
+def test_duplicate_frame_numbers_split_by_thread_and_timestamp(frame_id):
+    p=Provider()
+    p.frames['frame_id']=frame_id
+    p.frames['application_name']='A'
+    p.frames['process_name']='A'
+    p.jank=p.frames.copy()
+    session=ProviderSession(p)
+    case=session.load_case('case',mode='optimization')
+    frames=case['target']['frames']
+    assert len({r['analysis_frame_id'] for r in frames})==2
+    assert [r['analysis_frame_id'] for r in frames]==[r['analysis_frame_id'] for r in case['target']['jank_frames']]
+    assert all(r['frame_id']==frame_id for r in frames)
+    engine=engine_contexts(case)['A']['target']
+    assert len({r['function_name'] for r in engine['frames']})==2
+    with pytest.raises(ProviderContractError,match='FRAME_LOCATOR_REQUIRED'):
+        session.extract_frame(side='target',trace_id='t',frame_id=frames[0]['analysis_frame_id'])
+    assert not any(call[0]=='extract' for call in p.calls)
+
+
+def test_normal_frame_number_identity_unchanged():
+    p=Provider()
+    case=ProviderSession(p).load_case('case',mode='optimization')
+    assert [r['analysis_frame_id'] for r in case['target']['frames']]==['f0','f1']
+
+
 def test_fragment_merge_updates_frames_events_and_engine_operations():
     p=Provider()
     base=p.operations.iloc[0].to_dict()
@@ -271,12 +297,34 @@ def test_unsafe_numeric_operation_ids_rejected(value):
         ProviderSession(p).list_operations()
 
 
-def test_normalized_duplicate_operations_are_rejected():
+def test_normalized_duplicate_operations_are_deduplicated():
     p=Provider()
     p.operations=pd.concat([p.operations,p.operations],ignore_index=True)
     p.operations['operation_id']=pd.Series([123,123.0],dtype=object)
-    with pytest.raises(ProviderContractError,match='duplicate operation'):
-        ProviderSession(p).list_operations()
+    assert len(ProviderSession(p).list_operations()['target'])==1
+
+
+def test_operation_id_reused_across_executions():
+    p=Provider()
+    other=p.operations.copy()
+    other['test_case_execution_id']='two'
+    other['operation_name']='滑动列表'
+    p.operations=pd.concat([p.operations,other],ignore_index=True)
+    p.frames.loc[1,'test_case_execution_id']='two'
+    case=ProviderSession(p).load_case('case',mode='optimization')
+    assert len(case['target']['operations'])==2
+    assert case['target']['frames'][1]['operation_name']=='滑动列表'
+    contexts=engine_contexts(case)
+    assert contexts['B']['target']['frames'][0]['atom_scene_operation']=='滑动列表'
+
+
+def test_conflicting_operation_duplicates_log_and_continue(caplog):
+    p=Provider()
+    other=p.operations.copy(); other['operation_name']='conflict'
+    p.operations=pd.concat([p.operations,other],ignore_index=True)
+    result=ProviderSession(p).list_operations()['target']
+    assert len(result)==1 and result[0]['operation_name']=='open'
+    assert 'status=conflict' in caplog.text and 'operation_name' in caplog.text
 
 
 def test_missing_baseline_is_not_zero():

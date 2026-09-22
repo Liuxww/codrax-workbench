@@ -4,7 +4,8 @@ import logging
 
 from .provider_v2 import STATES, RAW_FIELDS
 from .trace_context import TraceQueryResult
-from .operation_normalization import logical_operations
+from .operation_normalization import logical_operations, operation_key
+from .frame_identity import frame_key
 
 LOGGER = logging.getLogger('perfsage.pipeline')
 STATE_MAP = dict(zip(STATES, ('running_time', 'runnable_time', 'sleep_time', 'interrupt_sleep_time', 'io_cost')))
@@ -17,10 +18,10 @@ def engine_contexts(case, session=None):
     system_observations=collect_system_observations(case,session) if session is not None else []
     sides = {}
     for side, tables in case.items():
-        operations = {str(r['operation_id']): r for r in tables['operations']}
+        operations = {operation_key(r): r for r in tables['operations']}
         converted = {'frames': [], 'jank_frames': [], 'events': [], 'operations': [], 'trace_metadata': []}
         def owner(row):
-            op = operations[str(row['operation_id'])]
+            op = operations[operation_key(row)]
             return dict(test_scene_name=row['test_case_name'], test_scene_trial_id=str(row['test_case_execution_id']),
                         atom_scene_operate_id=str(row['operation_id']), operation_ordinal=op['operation_index'],
                         atom_scene_operation=op['operation_name'], operation_type=op.get('operation_type'),
@@ -29,7 +30,7 @@ def engine_contexts(case, session=None):
             for row in tables[table]:
                 result = owner(row)
                 result.update(app_name=row['application_name'], trace_path_id=str(row['trace_id']),
-                              function_name=str(row['frame_id']), kernel_time=row['frame_start_time_us'],
+                              function_name=frame_key(row)[1], source_frame_id=row['frame_id'], kernel_time=row['frame_start_time_us'],
                               function_cost=row['frame_duration_ms'], process_name=row['process_name'], thread_id=row['thread_id'])
                 for field in ('is_display', 'trace_url', 'oss_cause', 'priority'):
                     if row.get(field) is not None: result[field] = row[field]
@@ -104,8 +105,14 @@ class ProviderV2Bridge:
     def query_batch(self, queries):
         queries = list(queries)
         groups = {}
+        unsafe = {}
         for query in queries:
             if query.fact_type in self.capabilities():
+                try:
+                    self.session.ensure_frame_query_safe(query.side, query.frame_key['trace_path_id'],query.frame_key['function_name'])
+                except Exception as exc:
+                    unsafe[query.query_id] = exc
+                    continue
                 groups.setdefault((query.side,str(query.frame_key['trace_path_id'])), []).append(query)
         extracted, failures = {}, {}
         for (side,trace_id), members in groups.items():
@@ -119,6 +126,7 @@ class ProviderV2Bridge:
             try:
                 if query.fact_type not in self.capabilities():
                     results.append(TraceQueryResult(query.query_id, 'unsupported')); continue
+                if query.query_id in unsafe: raise unsafe[query.query_id]
                 group = (query.side,str(query.frame_key['trace_path_id']))
                 if group in failures: raise failures[group]
                 frame = extracted[group][str(query.frame_key['function_name'])]

@@ -2,6 +2,8 @@
 from collections import Counter, defaultdict
 import logging
 import math
+from .frame_identity import frame_key
+from .operation_normalization import operation_key
 
 LOG=logging.getLogger('perfsage.pipeline')
 KINDS={'io_file_data':'io_file','caller_data':'caller','high_load_thread_data':'high_load_threads'}
@@ -14,15 +16,15 @@ def numeric(value):
 def collect_system_observations(case, session):
     output=[]
     for side,tables in case.items():
-        operations={str(r['operation_id']):r for r in tables['operations']}
-        details={(str(r['trace_id']),str(r['frame_id'])):r for r in tables['jank_frames']}
+        operations={operation_key(r):r for r in tables['operations']}
+        details={frame_key(r):r for r in tables['jank_frames']}
         seen=set(); conversion_counts=Counter()
         for frame in tables['frames']:
-            key=(str(frame['trace_id']),str(frame['frame_id']))
+            key=frame_key(frame)
             if key in seen: continue
             seen.add(key)
             row=dict(frame); row.update(details.get(key,{}))
-            op=operations[str(row['operation_id'])]
+            op=operations[operation_key(row)]
             item=dict(side=side,frame_key='::'.join(key),app=row['application_name'],
                 is_jank=key in details,
                 case=row['test_case_name'],execution=str(row['test_case_execution_id']),

@@ -315,14 +315,15 @@ def scope_filters(ordered, groups, mode, title, *, case_filter=True):
 
 
 def identity(row):
-    return str(row['trace_id'])+'::'+str(row['frame_id'])
+    return str(row['trace_id'])+'::'+str(row.get('analysis_frame_id',row['frame_id']))
 
 
 def scope_key(row, level, operations):
+    from .operation_normalization import operation_key
     key=(row['application_name'],)
     if level!='application': key+=(row['test_case_name'],)
     if level=='operation':
-        op=operations[str(row['operation_id'])]
+        op=operations[operation_key(row)]
         key+=(str(op['operation_index']),op['operation_name'])
     return key
 
@@ -860,13 +861,14 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
             if obs.get('side') in jank_members:
                 obs['is_jank']=obs['frame_key'] in jank_members[obs['side']]
     mode='difference' if 'baseline' in raw else 'optimization'
-    operations={s:{str(o['operation_id']):o for o in data['operations']} for s,data in raw.items()}
+    from .operation_normalization import operation_key
+    operations={s:{operation_key(o):o for o in data['operations']} for s,data in raw.items()}
     for side,data in raw.items():
         jank={identity(r) for r in data['jank']}
         for row in data['frames']:
             row['_jank']=identity(row) in jank
-            row['_operation_start']=operations[side][str(row['operation_id'])]['operation_start_time_us']
-            row['_operation_name']=operations[side][str(row['operation_id'])]['operation_name']
+            row['_operation_start']=operations[side][operation_key(row)]['operation_start_time_us']
+            row['_operation_name']=operations[side][operation_key(row)]['operation_name']
     styles=render_batch_report({},[]).split('<style>',1)[1].split('</style>',1)[0]+TIMELINE_STYLE+EVIDENCE_STYLE
     names={'application':'应用分析','test-case':'用例分析','operation':'操作分析'}
     paths={}
@@ -903,7 +905,7 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
             child=defaultdict(lambda:defaultdict(list))
             for side,rows in sides.items():
                 for row in rows:
-                    op=operations[side][str(row['operation_id'])]
+                    op=operations[side][operation_key(row)]
                     label=row['test_case_name'] if level=='application' else str(op['operation_index'])+' · '+op['operation_name'] if level=='test-case' else str(row['test_case_execution_id'])
                     child[label][side].append(row)
             items=[(label,counts(v['target']),counts(v['baseline']) if mode=='difference' else None) for label,v in child.items()]
@@ -912,9 +914,9 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
             if level=='operation':
                 event_sides={}
                 for side,rows in sides.items():
-                    operation_ids={str(row['operation_id']) for row in rows}
+                    operation_ids={operation_key(row) for row in rows}
                     event_sides[side]=[event for event in raw.get(side,{}).get('events',[])
-                                       if str(event.get('operation_id')) in operation_ids]
+                                       if operation_key(event) in operation_ids]
                 body+=timeline(sides,event_sides,baseline_available=mode=='difference')
             else:
                 body+=paired_chart(items) if mode=='difference' else single_chart([(l,t) for l,t,b in items])

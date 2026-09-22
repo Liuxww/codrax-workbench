@@ -4,7 +4,7 @@
 def stage_frame_rows(tables, analyses):
     def records(value):
         return value.to_dict('records') if hasattr(value,'to_dict') else list(value)
-    def key(row): return str(row['trace_id'])+'::'+str(row['frame_id'])
+    def key(row): return str(row['trace_id'])+'::'+str(row.get('analysis_frame_id',row['frame_id']))
     targets=records(tables['target']['jank'])
     baseline={key(r):r for r in records(tables.get('baseline',{}).get('frames',[]))}
     base_janks={key(r) for r in records(tables.get('baseline',{}).get('jank',[]))}

@@ -8,7 +8,8 @@ from threading import RLock
 from time import monotonic
 from hashlib import sha256
 from .provider_progress import ProviderProgress, progress
-from .operation_normalization import inherit_operation
+from .operation_normalization import inherit_operation, operation_key, deduplicate_operations
+from .frame_identity import assign_frame_identities, frame_key, locator
 
 import pandas as pd
 
@@ -250,17 +251,13 @@ class ProviderSession:
                 if side not in value: continue
                 rows = records(value[side], side+'.operations', OWNER +
                                ('operation_name', 'operation_index', 'operation_start_time_us', 'operation_duration_s'))
-                seen = set()
                 for i, row in enumerate(rows):
-                    key = str(row['operation_id'])
-                    if key in seen: _fail(f'{side}.operations[{i}].operation_id', 'duplicate operation identity within side')
-                    seen.add(key)
                     for field in ('operation_index', 'operation_start_time_us', 'operation_duration_s'):
                         _number(row[field], f'{side}.operations[{i}].{field}')
                     if int(row['operation_index']) != row['operation_index']:
                         _fail(f'{side}.operations[{i}].operation_index', 'expected integer ordinal')
                 from .operation_normalization import normalize_operations
-                result[side] = normalize_operations(rows)
+                result[side] = normalize_operations(deduplicate_operations(rows))
             return result
         return deepcopy(self._get(('operations',), 'list_operations', validate))
 
@@ -274,7 +271,7 @@ class ProviderSession:
                 _fail(f'{side}.operations', 'requested case missing; do not treat missing comparison as zero')
             ids = sorted({r['test_case_execution_id'] for r in operations}, key=str)
             kwargs = dict(side=side, test_case_name=test_case_name, test_case_execution_ids=ids)
-            by_operation = {str(r['operation_id']): r for r in operations}
+            by_operation = {operation_key(r): r for r in operations}
             output[side] = {'operations': operations}
             tables = [('frames', 'load_frames'), ('jank_frames', 'load_jank_frames'), ('events', 'load_events')]
             if skip_without_target_jank and side == 'target':
@@ -293,7 +290,10 @@ class ProviderSession:
                         path = f'{side}.{table}[{i}]'
                         if row['test_case_name'] != test_case_name or row['test_case_execution_id'] not in ids:
                             continue
-                        op = by_operation.get(str(row['operation_id']))
+                        op = by_operation.get(operation_key(row))
+                        if op is None:
+                            # Preserve the specific diagnostic for an ID in another execution.
+                            op = next((r for r in operations if str(r['operation_id']) == str(row['operation_id'])), None)
                         if op is None:
                             _log_operation_failure(path+'.operation_id', side, row, catalog, operations,
                                 {key: value[key].iloc[i] for key in OWNER + FRAME_KEY if key in value.columns})
@@ -315,11 +315,12 @@ class ProviderSession:
                                 _number(end, path+'.event_end_time_us')
                                 if end < row['event_start_time_us']: _fail(path+'.event_end_time_us', 'ends before start')
                         else:
-                            identity = tuple(str(row[k]) for k in FRAME_KEY)
-                            if identity in seen: _fail(path+'.frame_id', 'duplicate trace/frame identity')
-                            seen.add(identity)
                             for field in ('frame_start_time_us', 'frame_duration_ms'):
                                 _number(row[field], path+'.'+field)
+                            identity = (str(row['frame_id']), *locator(row))
+                            if identity in seen:
+                                _fail(path+'.frame_id', 'duplicate trace/frame identity: same thread and start time; duplicate record requires reconciliation')
+                            seen.add(identity)
                             for prefix in ('', 'render_'):
                                 for field in STATES + ('mean_cpu_supply',):
                                     metric_value = row.get(prefix+field)
@@ -337,13 +338,16 @@ class ProviderSession:
                     # Deliberately leave unqueried tables absent, not fake empty.
                     output['skip_reason'] = 'target_no_jank'
                     return output
-            frames = {tuple(str(r[k]) for k in FRAME_KEY): r for r in output[side]['frames']}
+            assign_frame_identities(output[side]['frames'], output[side]['jank_frames'])
+            frames = {frame_key(r): r for r in output[side]['frames']}
             for key, row in frames.items():
-                self._frame_identities[(side,*key)] = (row['trace_id'],row['frame_id'])
+                self._frame_identities[(side,*key)] = (row['trace_id'],row['frame_id']) if not row['frame_identity_requires_locator'] else None
+                if row['frame_identity_requires_locator']:
+                    self._frame_identities[(side,str(row['trace_id']),str(row['frame_id']))] = None
             if not frames:
                 LOGGER.warning('stage=provider_scope side=%s status=no_frames case=%s reason=successful_query_returned_no_frames',side,test_case_name)
             for i, row in enumerate(output[side]['jank_frames']):
-                full = frames.get(tuple(str(row[k]) for k in FRAME_KEY))
+                full = frames.get(frame_key(row))
                 if full is None: _fail(f'{side}.jank_frames[{i}]', 'frame not present in full frame table')
                 for field in OWNER + ('application_name',):
                     if full[field] != row[field]: _fail(f'{side}.jank_frames[{i}].{field}', 'disagrees with full frame record')
@@ -366,7 +370,14 @@ class ProviderSession:
         # cost; failures remain logged with the exact converter and rule.
         return deepcopy(self._get(key, method, validate, quiet=True, raw_value=raw_value)[1])
 
+    def ensure_frame_query_safe(self, side, trace_id, frame_id):
+        if str(frame_id) in ('-1','-1.0') or self._frame_identities.get((side,str(trace_id),str(frame_id)), ()) is None:
+            _fail('frame_query', 'FRAME_LOCATOR_REQUIRED: frame number is missing or ambiguous; '
+                  'analysis retained; existing frame-id-only provider cannot safely query this frame; '
+                  'side=%s trace_id=%s analysis_frame_id=%s' % (side, trace_id, frame_id))
+
     def frame_statistics(self, kind, *, side, trace_id, frame_id):
+        self.ensure_frame_query_safe(side, trace_id, frame_id)
         trace_id, frame_id = self._frame_identities.get((side,str(trace_id),str(frame_id)), (trace_id,frame_id))
         method = {'function': 'load_function_statistics', 'blocking': 'load_blocking_thread_statistics'}[kind]
         required = FRAME_KEY + (('function_name', 'call_count', 'total_time_ms', 'running_time_ms')
@@ -389,6 +400,7 @@ class ProviderSession:
         """One Trace load for currently known frames; share the per-frame cache."""
         identities = {}
         for frame_id in frame_ids:
+            self.ensure_frame_query_safe(side, trace_id, frame_id)
             raw_trace, raw_frame = self._frame_identities.get(
                 (side, str(trace_id), str(frame_id)), (trace_id, frame_id))
             identities[str(frame_id)] = (raw_trace, raw_frame)

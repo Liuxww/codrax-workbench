@@ -1,6 +1,27 @@
 """Reconstruct logical operations without losing source fragment identities."""
 from collections import defaultdict
 from .operation_types import infer_operation_type
+import logging
+
+
+def operation_key(row):
+    return tuple(str(row[k]) for k in ('test_case_name','test_case_execution_id','operation_id'))
+
+
+def deduplicate_operations(rows):
+    retained = {}
+    for row in rows:
+        key = operation_key(row)
+        if key not in retained:
+            retained[key] = row
+            continue
+        fields = ('operation_name','operation_start_time_us','operation_duration_s','cur_page','next_page')
+        conflicts = [f for f in fields if row.get(f) != retained[key].get(f)]
+        if conflicts:
+            logging.getLogger('perfsage.pipeline').warning(
+                'stage=operation_catalog status=conflict action=keep_first identity=%s fields=%s first=%s duplicate=%s',
+                key, conflicts, {f:retained[key].get(f) for f in conflicts}, {f:row.get(f) for f in conflicts})
+    return list(retained.values())
 
 
 def inherit_operation(row, operation):
