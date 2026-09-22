@@ -163,7 +163,7 @@ class UnifiedCaseAnalyzer:
         prepared['system_observations'] = list(context.get('system_observations', []))
         source = fingerprint([context, self.mode, reader.fact_version, asdict(self.direction_policy)])
         # Raw light data are scanned, rather than injecting prebuilt problem results.
-        scan_key = fingerprint(['unified_light_scan_v5', source])
+        scan_key = fingerprint(['unified_light_scan_v6_target_jank', source])
         scan = self.state.get(scan_key)
         if scan is None:
             reader._trace(reader._events, 'macro_scan', '扫描用例基础事实',

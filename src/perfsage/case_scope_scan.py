@@ -32,7 +32,7 @@ def scoped_scan(reader, data, direction_policy=None, *, executor=None):
         def scan_one(selected, key):
             state=getattr(reader,'state',None)
             target_keys={_frame_key(r) for r in selected['target_frames']}
-            cache_key=fingerprint(['independent_scope_scan_v3',key,reader.analysis_mode,
+            cache_key=fingerprint(['independent_scope_scan_v4_target_jank',key,reader.analysis_mode,
                 asdict(direction_policy) if direction_policy is not None else None,
                 {name:selected[name] for name in indexes},
                 {k:m for k,m in selected['matches'].items() if k in target_keys}])
@@ -89,6 +89,11 @@ def scoped_scan(reader, data, direction_policy=None, *, executor=None):
                 max_interval_ms=max(intervals) if intervals else None)
             summary[side]['interval_diagnostics'] = diagnostics
             summary[side]['frame_locations'] = locations
+        if not local['target_jank_keys']:
+            summary.update(interval_findings=[], directions=[], investigation_status='statistics_only_no_target_jank')
+            summaries.append(summary)
+            continue
+        summary['investigation_status'] = 'target_jank_priority'
         directions = scan_directions(local, reader.analysis_mode, direction_policy)
         summary['interval_findings']=interval_findings(local,scope,reader.analysis_mode)
         summary['directions'] = directions
@@ -113,6 +118,10 @@ def scoped_scan(reader, data, direction_policy=None, *, executor=None):
                 metadata={'metric': d['metric']}, evidence_plan={'fact_type':d['fact_type']},
                 direction_evidence=d))
         for h in seeds:
+            h['impact_candidate_frame_keys'] = [k for k in h['impact_candidate_frame_keys']
+                                               if k in local['target_jank_keys']]
+            if not h['impact_candidate_frame_keys']:
+                continue
             h['hypothesis_id'] = fingerprint([scope, h['hypothesis_id']])
             h['scope'] = scope
             # Narrow to the observed frame set; no whole-case automatic expansion.

@@ -26,6 +26,23 @@ def test_timeline_isolated_and_normal_frames_not_queried():
     assert len({h['hypothesis_id'] for h in scan['hypotheses']}) == len(scan['hypotheses'])
 
 
+def test_no_target_jank_scopes_keep_statistics_without_discovery(monkeypatch):
+    import perfsage.case_scope_scan as module
+    calls=[]
+    original=module.scan_directions
+    def checked(local,*args):
+        assert local['target_jank_keys']
+        calls.append(1)
+        return original(local,*args)
+    monkeypatch.setattr(module,'scan_directions',checked)
+    scan=scoped_scan(ActiveDiagnosisOrchestrator(analysis_mode='optimization'),prepared())
+    assert len(calls)==1
+    skipped=[s for s in scan['scopes'] if s['investigation_status']=='statistics_only_no_target_jank']
+    assert len(skipped)==3
+    assert all(s['target']['frame_count']==2 and not s['directions'] and not s['interval_findings'] for s in skipped)
+    assert all(set(h['impact_candidate_frame_keys']) <= {'1::1'} for h in scan['hypotheses'])
+
+
 def test_strategy_owns_routing_and_step_cannot_override(tmp_path):
     state = AnalysisState(tmp_path/'s.db','test')
     nodes = [AnalysisNode('a','a',lambda c: {'context':c,'next':'b'}),
