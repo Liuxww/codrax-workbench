@@ -8,6 +8,35 @@ from perfsage.provider_v2 import ProviderSession, records
 from perfsage.provider_progress import ProviderProgress, CURRENT
 
 
+def test_locations_missing_line_and_broken_frame():
+    from types import SimpleNamespace
+    from perfsage.provider_progress import locations
+    parent=SimpleNamespace(f_code=SimpleNamespace(co_filename='parent.py',co_name='caller'),f_lineno=12,f_back=None)
+    frame=SimpleNamespace(f_code=SimpleNamespace(co_filename='worker.py',co_name='work'),f_lineno=None,f_back=parent)
+    assert locations(frame)=='worker.py:?:work <- parent.py:12:caller'
+    class Broken:
+        @property
+        def f_lineno(self): raise RuntimeError('secret-data')
+    assert locations(Broken())=='stack_unavailable:RuntimeError'
+    assert locations(None)==''
+
+
+def test_provider_heartbeat_survives_sampling_failure(monkeypatch):
+    import perfsage.provider_progress as module
+    sampled=Event()
+    calls=[]
+    def broken():
+        calls.append(1)
+        if len(calls)>=2: sampled.set()
+        raise RuntimeError('secret-data')
+    monkeypatch.setattr(module.sys,'_current_frames',broken)
+    monitor=ProviderProgress('load_frames','test',interval=.01)
+    with monitor:
+        assert sampled.wait(2)
+        assert monitor.worker.is_alive()
+    assert not monitor.worker.is_alive()
+
+
 def test_waiting_provider_heartbeat_and_cleanup(caplog):
     entered,release,heartbeat=Event(),Event(),Event()
     class Capture(logging.Handler):

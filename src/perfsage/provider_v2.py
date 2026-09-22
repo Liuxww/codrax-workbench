@@ -32,6 +32,11 @@ class ProviderContractError(ValueError):
     pass
 
 
+class FrameLocatorRequired(ProviderContractError):
+    """Only this frame's evidence query is unavailable; keep its observations."""
+    code = 'FRAME_LOCATOR_REQUIRED'
+
+
 def _fail(path, rule):
     # Values/opaque payloads are deliberately not interpolated into diagnostics.
     message = f'{path}: {rule}'
@@ -161,6 +166,7 @@ class ProviderSession:
         self._lock = RLock()
         self._key_locks = {}
         self._frame_identities = {}
+        self._frame_query_ambiguities = {}
 
     def fork_catalogs(self):
         """Create an isolated heavy-data session while reusing validated catalogs.
@@ -241,6 +247,7 @@ class ProviderSession:
             self._key_locks = {key:value for key,value in self._key_locks.items()
                                if key in (('applications',), ('operations',))}
             self._frame_identities.clear()
+            self._frame_query_ambiguities.clear()
 
     def list_operations(self):
         def validate(value):
@@ -339,21 +346,20 @@ class ProviderSession:
                     # Deliberately leave unqueried tables absent, not fake empty.
                     output['skip_reason'] = 'target_no_jank'
                     return output
-            # Identity conflicts are determined within the full table, not by
-            # differing timestamp conventions across full and jank tables.
+            # Split analysis identities within each source table; cross-table
+            # timestamps use different conventions and do not establish ambiguity.
             assign_frame_identities(output[side]['frames'], [])
+            assign_frame_identities([], output[side]['jank_frames'])
             matches = match_jank_frames(output[side]['frames'], output[side]['jank_frames'])
             occupied = {frame_key(r) for r in output[side]['frames']}
             for index, row in enumerate(output[side]['jank_frames']):
                 full = output[side]['frames'][matches[index]] if index in matches else None
                 conflicts = [field for field in OWNER + ('application_name',) if full is not None and full[field] != row[field]]
                 if full is None or conflicts:
-                    assign_frame_identities([], [row])
                     if frame_key(row) in occupied:
                         row['analysis_frame_id'] = '@jank:' + json.dumps(locator(row),separators=(',',':'))
                         while frame_key(row) in occupied:
                             row['analysis_frame_id'] = '@' + row['analysis_frame_id']
-                        row['frame_identity_requires_locator'] = True
                     row['full_frame_association'] = 'unconfirmed'
                     occupied.add(frame_key(row))
                     LOGGER.warning('stage=provider_association status=degraded action=retain_jank '
@@ -364,16 +370,35 @@ class ProviderSession:
                     row['analysis_frame_id'] = full['analysis_frame_id']
                     row['frame_identity_requires_locator'] = full['frame_identity_requires_locator']
                     row['full_frame_association'] = 'matched'
-            frames = {frame_key(r): r for r in output[side]['frames']}
-            observed = dict(frames)
-            observed.update({frame_key(r):r for r in output[side]['jank_frames'] if r['full_frame_association']=='unconfirmed'})
-            for key, row in observed.items():
-                self._frame_identities[(side,*key)] = (row['trace_id'],row['frame_id']) if not row['frame_identity_requires_locator'] else None
-                if row['frame_identity_requires_locator']:
-                    self._frame_identities[(side,str(row['trace_id']),str(row['frame_id']))] = None
-            if not frames:
+            self._register_frame_queries(side, output[side])
+            if not output[side]['frames']:
                 LOGGER.warning('stage=provider_scope side=%s status=no_frames case=%s reason=successful_query_returned_no_frames',side,test_case_name)
         return output
+
+    def _register_frame_queries(self, side, tables):
+        # An association alias is not a source locator. In particular, differing
+        # full/jank timestamps or owners do not prove that the source frame ID
+        # is ambiguous. Multiplicity is checked independently within each table.
+        # Keep only conflicting IDs beyond this scan (not another full-frame
+        # index); once observed, ambiguity remains until the case is released.
+        with self._lock:
+            for table in ('frames', 'jank_frames'):
+                first = {}
+                for row in tables[table]:
+                    raw_key = (side, str(row['trace_id']), str(row['frame_id']))
+                    position = locator(row)
+                    if str(row['frame_id']) in ('-1', '-1.0'):
+                        self._frame_query_ambiguities[raw_key] = 'missing_frame_number'
+                    elif raw_key in first and first[raw_key] != position:
+                        self._frame_query_ambiguities[raw_key] = 'multiple_locators_in_' + table
+                    first.setdefault(raw_key, position)
+            for table in ('frames', 'jank_frames'):
+                for row in tables[table]:
+                    raw_key = (side, str(row['trace_id']), str(row['frame_id']))
+                    raw_identity = (row['trace_id'], row['frame_id'])
+                    row['frame_identity_requires_locator'] = raw_key in self._frame_query_ambiguities
+                    self._frame_identities[(side, *frame_key(row))] = raw_identity
+                    self._frame_identities[raw_key] = raw_identity
 
     def convert(self, kind, raw_value):
         """Cache by object identity while retaining the object; never hash/parse payload."""
@@ -393,48 +418,182 @@ class ProviderSession:
         return deepcopy(self._get(key, method, validate, quiet=True, raw_value=raw_value)[1])
 
     def ensure_frame_query_safe(self, side, trace_id, frame_id):
-        if str(frame_id) in ('-1','-1.0') or self._frame_identities.get((side,str(trace_id),str(frame_id)), ()) is None:
-            _fail('frame_query', 'FRAME_LOCATOR_REQUIRED: frame number is missing or ambiguous; '
-                  'analysis retained; existing frame-id-only provider cannot safely query this frame; '
-                  'side=%s trace_id=%s analysis_frame_id=%s' % (side, trace_id, frame_id))
+        key = (side, str(trace_id), str(frame_id))
+        raw_trace, raw_frame = self._frame_identities.get(key, (trace_id, frame_id))
+        reason = self._frame_query_ambiguities.get((side, str(raw_trace), str(raw_frame)))
+        if str(raw_frame) in ('-1', '-1.0'):
+            reason = 'missing_frame_number'
+        if (key not in self._frame_identities and str(frame_id).startswith('@')
+                and str(frame_id).lstrip('@').startswith(('jank:', 'frame:'))):
+            reason = 'unresolved_analysis_identity'
+        if reason:
+            message = ('FRAME_LOCATOR_REQUIRED: side=%s trace_id=%s source_frame_id=%s '
+                       'analysis_frame_id=%s reason=%s; keep observations, skip only this '
+                       'frame-id query; do not pass analysis aliases as source frame numbers' %
+                       (side, trace_id, raw_frame, frame_id, reason))
+            LOGGER.warning('stage=frame_query status=unavailable action=retain_frame %s', message)
+            raise FrameLocatorRequired(message)
 
     def frame_statistics(self, kind, *, side, trace_id, frame_id):
-        self.ensure_frame_query_safe(side, trace_id, frame_id)
-        trace_id, frame_id = self._frame_identities.get((side,str(trace_id),str(frame_id)), (trace_id,frame_id))
+        result = self.frame_statistics_many(kind, side=side,
+            frames=[dict(trace_id=trace_id, frame_id=frame_id)])[0]
+        if result['error'] is not None:
+            raise result['error']
+        return result['rows']
+
+    def frame_statistics_many(self, kind, *, side, frames, batch_size=128):
+        """Batch existing database APIs, retaining per-frame cache and failures.
+
+        Results correspond to the input list, including duplicate aliases. A
+        failed batch gets at most one single-frame fallback for each member.
+        A frame omitted from a successful batch is confirmed once individually
+        because legacy adapters may accidentally process only the first item.
+        There is no recursive retry and failed/unsafe items are never cached.
+        """
+        if isinstance(batch_size, bool) or not isinstance(batch_size, Integral) or batch_size < 1:
+            raise ValueError('statistics batch_size must be a positive integer')
+        # Keep a predictable failure-fallback and request-size upper bound even
+        # if an internal caller passes an excessively large batch size.
+        batch_size = min(int(batch_size), 128)
+        frames = list(frames)
         method = {'function': 'load_function_statistics', 'blocking': 'load_blocking_thread_statistics'}[kind]
         required = FRAME_KEY + (('function_name', 'call_count', 'total_time_ms', 'running_time_ms')
                                if kind=='function' else ('thread_name', 'blocked_time_ms'))
-        def validate(value):
+        output = [None] * len(frames)
+        raw_frames, members = {}, {}
+        for index, frame in enumerate(frames):
+            try:
+                trace_id, frame_id = frame['trace_id'], frame['frame_id']
+                self.ensure_frame_query_safe(side, trace_id, frame_id)
+                raw_trace, raw_frame = self._frame_identities.get(
+                    (side, str(trace_id), str(frame_id)), (trace_id, frame_id))
+                identity = (str(raw_trace), str(raw_frame))
+                raw_frames.setdefault(identity, dict(trace_id=raw_trace, frame_id=raw_frame))
+                members.setdefault(identity, []).append(index)
+            except Exception as exc:
+                output[index] = dict(rows=[], error=exc)
+
+        def validate(value, requested):
             rows = records(value, method, required)
+            grouped = {identity: [] for identity in requested}
             for i, row in enumerate(rows):
-                if tuple(str(row[f]) for f in FRAME_KEY) != (str(trace_id), str(frame_id)):
-                    _fail(f'{method}[{i}]', 'statistics identity differs from requested frame')
+                identity = tuple(str(row[f]) for f in FRAME_KEY)
+                if identity not in grouped:
+                    _fail(f'{method}[{i}]', 'statistics identity differs from requested frames')
                 for field in ('call_count', 'total_time_ms', 'running_time_ms', 'blocked_time_ms') + STATES:
                     if row.get(field) is not None: _number(row[field], f'{method}[{i}].{field}')
                 if 'call_count' in row and int(row['call_count']) != row['call_count']:
                     _fail(f'{method}[{i}].call_count', 'expected integer count')
-            return rows
-        return self._get((method, side, str(trace_id), str(frame_id)), method, validate,
-                         compact_progress=True,
-                         side=side, frames=[dict(trace_id=trace_id, frame_id=frame_id)])
+                grouped[identity].append(row)
+            # Missing rows are only a provisional empty result in multi-frame
+            # queries: the caller confirms them with an individual query.
+            return grouped
+
+        def cache_key(identity):
+            return (method, side, *identity)
+
+        def single(identity):
+            return self._get(cache_key(identity), method,
+                lambda value: validate(value, [identity])[identity], compact_progress=True,
+                side=side, frames=[raw_frames[identity]])
+
+        def record(identity, rows=None, error=None):
+            for index in members[identity]:
+                output[index] = dict(rows=deepcopy(rows) if rows is not None else [], error=error)
+
+        # Coalesce overlapping requests within one session. Application/case
+        # sessions remain independent, and function/blocking kinds have separate
+        # gates. No provider work executes while holding the global cache lock.
+        with self._lock:
+            gate = self._key_locks.setdefault(('statistics_batch', method, side), RLock())
+        with gate:
+            missing = []
+            for identity in raw_frames:
+                key = cache_key(identity)
+                if key in self._cache:
+                    record(identity, rows=self._cache[key])
+                else:
+                    missing.append(identity)
+            cached_count = len(raw_frames) - len(missing)
+            fallback_count = 0
+            confirmation_count = 0
+            if missing:
+                LOGGER.info('stage=statistics_batch status=started kind=%s side=%s requested_frames=%d '
+                            'unique_frames=%d cache_hits=%d query_frames=%d batch_size=%d',
+                            kind, side, len(frames), len(raw_frames), cached_count, len(missing), batch_size)
+            for offset in range(0, len(missing), batch_size):
+                chunk = missing[offset:offset + batch_size]
+                batch_key = ('statistics_batch_result', method, side, tuple(chunk))
+                try:
+                    if len(chunk) == 1:
+                        found = {chunk[0]: single(chunk[0])}
+                    else:
+                        found = self._get(batch_key, method,
+                            lambda value: validate(value, chunk), compact_progress=True,
+                            side=side, frames=[raw_frames[identity] for identity in chunk])
+                        for identity, rows in found.items():
+                            if rows:
+                                self._cache[cache_key(identity)] = rows
+                        # A flat table has no per-request completion envelope.
+                        # Do not let an adapter that reads only frames[0]
+                        # silently convert all other requested frames to empty.
+                        unrepresented = [identity for identity, rows in found.items() if not rows]
+                        for identity in unrepresented:
+                            confirmation_count += 1
+                            try:
+                                found[identity] = single(identity)
+                            except Exception as item_error:
+                                del found[identity]
+                                record(identity, error=item_error)
+                    for identity, rows in found.items():
+                        record(identity, rows=rows)
+                except Exception as exc:
+                    if len(chunk) == 1:
+                        record(chunk[0], error=exc)
+                    else:
+                        LOGGER.warning('stage=statistics_batch status=failed kind=%s side=%s frames=%d '
+                                       'action=single_frame_fallback max_fallback_calls=%d error_code=%s error=%s',
+                                       kind, side, len(chunk), len(chunk),
+                                       getattr(exc, 'code', None) or type(exc).__name__, exc)
+                        # One bounded pass isolates invalid/provider-failed
+                        # frames; good records before/after them stay usable.
+                        for identity in chunk:
+                            fallback_count += 1
+                            try:
+                                record(identity, rows=single(identity))
+                            except Exception as item_error:
+                                record(identity, error=item_error)
+                finally:
+                    self._cache.pop(batch_key, None)
+                LOGGER.info('stage=statistics_batch event=progress status=progress kind=%s side=%s completed=%d '
+                            'total=%d fallback_calls=%d empty_confirmation_calls=%d', kind, side,
+                            min(offset + len(chunk), len(missing)), len(missing), fallback_count, confirmation_count)
+            if missing:
+                LOGGER.info('stage=statistics_batch status=completed kind=%s side=%s requested_frames=%d '
+                            'available_or_empty=%d failed=%d cache_hits=%d fallback_calls=%d empty_confirmation_calls=%d',
+                            kind, side, len(frames), sum(item['error'] is None for item in output),
+                            sum(item['error'] is not None for item in output), cached_count, fallback_count, confirmation_count)
+        return output
 
     def extract_frames(self, *, side, trace_id, frame_ids):
-        """One Trace load for currently known frames; share the per-frame cache."""
+        """Resolve analysis aliases, query/cache raw IDs once, return by alias."""
         identities = {}
+        raw_frames = {}
         for frame_id in frame_ids:
             self.ensure_frame_query_safe(side, trace_id, frame_id)
             raw_trace, raw_frame = self._frame_identities.get(
                 (side, str(trace_id), str(frame_id)), (trace_id, frame_id))
             identities[str(frame_id)] = (raw_trace, raw_frame)
+            raw_frames[str(raw_frame)] = raw_frame
         if not identities:
             return {}
         with self._lock:
             gate = self._key_locks.setdefault(('trace_extraction', side, str(trace_id)), RLock())
         with gate:
-            missing = [fid for fid in identities if ('extract_frame',side,str(trace_id),fid) not in self._cache]
+            missing = [fid for fid in raw_frames if ('extract_frame',side,str(trace_id),fid) not in self._cache]
             batch = getattr(self.provider, 'extract_frame_facts_batch', None)
             if missing and callable(batch):
-                raw_trace = identities[missing[0]][0]
+                raw_trace = next(iter(identities.values()))[0]
                 def validate(values):
                     if not isinstance(values, list):
                         _fail('extract_frame_facts_batch', 'expected list of frame fact objects')
@@ -445,25 +604,26 @@ class ProviderSession:
                         fid = str(value.get('frame_id'))
                         if fid not in missing or fid in found:
                             _fail(path+'.frame_id', 'unexpected or duplicate frame identity')
-                        found[fid] = self._validate_frame(value, raw_trace, identities[fid][1], path)
+                        found[fid] = self._validate_frame(value, raw_trace, raw_frames[fid], path)
                     if set(found) != set(missing):
                         _fail('extract_frame_facts_batch', 'missing requested frames; return every requested frame, do not silently omit failures')
                     return found
                 LOGGER.info('stage=trace_batch status=started requested_frames=%d cached_frames=%d extraction_frames=%d',
-                            len(identities),len(identities)-len(missing),len(missing))
+                            len(raw_frames),len(raw_frames)-len(missing),len(missing))
                 batch_key = ('extract_frame_batch',side,str(trace_id),tuple(sorted(missing)))
                 found = self._get(batch_key,
                                   'extract_frame_facts_batch',validate,compact_progress=True,
                                   side=side,trace_id=raw_trace,
-                                  frame_ids=[identities[fid][1] for fid in missing])
+                                  frame_ids=[raw_frames[fid] for fid in missing])
                 for fid, value in found.items():
                     self._cache[('extract_frame',side,str(trace_id),fid)] = value
                 self._cache.pop(batch_key, None)  # only retain canonical per-frame entries
             elif missing:
                 LOGGER.info('stage=trace_batch status=legacy_single_frame_fallback extraction_frames=%d',len(missing))
                 for fid in missing:
-                    self._extract_frame_single(side=side,trace_id=trace_id,frame_id=identities[fid][1])
-            return {fid:deepcopy(self._cache[('extract_frame',side,str(trace_id),fid)]) for fid in identities}
+                    self._extract_frame_single(side=side,trace_id=next(iter(identities.values()))[0],frame_id=raw_frames[fid])
+            return {alias:deepcopy(self._cache[('extract_frame',side,str(raw_trace),str(raw_frame))])
+                    for alias,(raw_trace,raw_frame) in identities.items()}
 
     @staticmethod
     def _validate_frame(value, trace_id, frame_id, path='extract_frame_facts'):

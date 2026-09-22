@@ -64,12 +64,33 @@ def verify_features(problems, data, reader, mode):
     for key, row in data['target_by_key'].items():
         frames[operation_identity(row)].append(key)
     measured = {}
+    # The discovered features have already fixed the verification population.
+    # Collect that exact population before querying, so later executions in
+    # the same Trace can share one extraction instead of reopening it per
+    # frame.  This changes transport only, never expands or samples the scope.
+    populations = {}
+    prefetch = defaultdict(set)
+    for group in grouped.values():
+        identity = group['identity']
+        if identity not in populations:
+            all_keys = sorted(frames[identity])
+            populations[identity] = (all_keys, [k for k in all_keys if k in data['target_jank_keys']])
+        fact_type = 'frame_call_tree' if group['signature'][0] == 'call' else 'frame_wakeup_tree'
+        prefetch[fact_type].update(k for k in populations[identity][1]
+                                  if mode != 'difference' or k in data['matches'])
+    measure_many = getattr(reader, '_measure_many', None)
+    if callable(measure_many):
+        for fact_type, keys in prefetch.items():
+            if not keys:
+                continue
+            for key, (values, complete) in measure_many(sorted(keys), fact_type, data).items():
+                measured[(key, fact_type)] = (
+                    {fingerprint(list(sig)): value for sig, value in values.items()}, complete)
     for problem_id, group in grouped.items():
         signature = group['signature']
         signature_key = fingerprint(signature)
         fact_type = 'frame_call_tree' if signature[0] == 'call' else 'frame_wakeup_tree'
-        all_keys = sorted(frames[group['identity']])
-        candidates = [k for k in all_keys if k in data['target_jank_keys']]
+        all_keys, candidates = populations[group['identity']]
         reader._trace(reader._events, 'feature_verification', '扩大核查同类操作',
             '已发现具体特征，逐帧核查同用例同操作各次执行；不拼接时间线、不推定相同根因。',
             next_step='记录命中、未命中和无法判断', status='started',

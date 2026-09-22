@@ -76,7 +76,16 @@ class FunctionStatisticsReader:
                     raise ValueError(self.method_name+' must return one result for every requested frame')
                 for index,raw in zip(missing,returned):
                     key=items[index][0]
-                    result=self.validator(raw,key); output[index]=result
+                    try:
+                        result=self.validator(raw,key)
+                    except Exception as exc:
+                        LOGGER.warning('stage=%s source=database side=%s frame=%s status=error '
+                                       'action=continue_other_frames error=%s',self.stage,side,key,exc)
+                        output[index]=dict(frame_key=dict(key),status='error',
+                                           error_code=getattr(exc,'code',None) or type(exc).__name__,
+                                           message=str(exc),**{self.payload_field:[]})
+                        continue
+                    output[index]=result
                     if result['status'] in ('available','empty'): writes[cache_keys[index]]=result
             except Exception as exc:
                 LOGGER.exception('stage=%s source=database side=%s frames=%d status=error',self.stage,side,len(missing))

@@ -94,7 +94,36 @@ python -m pytest tests/test_provider_v2.py tests/test_progressive_facts.py tests
 python scripts/run_live_case_analysis.py --provider-root "<模块所在目录>" --module "<适配模块名>" --workers 1
 ```
 
-接口稳定后可省略workers参数，默认8。无需应用/用例过滤或dataset-id。auto模式下，操作目录含baseline键即按两组处理；单组省略该键，或明确传--mode optimization。查询失败不能伪装为单组模式。模块必须提供create_provider()；没有demo回退，不调用Codrax或LLM。
+接口稳定后可省略workers参数，默认8。不传用例筛选时分析配置范围内全部用例；可用下述 `--test-case-name` 只运行一个用例，无需应用过滤或dataset-id。auto模式下，操作目录含baseline键即按两组处理；单组省略该键，或明确传--mode optimization。查询失败不能伪装为单组模式。模块必须提供create_provider()；没有demo回退，不调用Codrax或LLM。
+
+### 可选用例筛选
+
+在正式入口追加一个 `--test-case-name "用例名称"`，按操作目录中的 `test_case_name` 精确匹配，可与阶段及并发参数一起使用：
+
+```text
+python scripts/run_live_case_analysis.py --provider-root "<模块所在目录>" --module "<适配模块名>" --test-case-name "用例名称" --stage first --workers 1
+```
+
+Python 调用对应 `run(provider, output, test_case_name="用例名称", stage="first")`；`test_case_name=None` 或省略该参数时保持全部用例。指定名称未命中时立即报错，不回退到全量分析。
+
+筛选由 PerfSage 入口完成，不改变 `create_provider()` 或任何 Provider 方法签名，内部无需新增适配。`list_applications()` 和 `list_operations()` 仍枚举配置范围内的全目录；入口随后在 `load_jank_frames()`、`load_frames()` 前筛选，只加载所选用例的帧、事件及后续取证数据。所选用例的全部执行、目标/基线及跨应用帧都保留，不按执行批次或应用进一步缩减。
+
+### 多核服务器并行运行
+
+已完成接入、准备启用并行提速时，将 [内部 Agent 并发兼容性检查提示词](internal-provider-performance-check-prompt.md) 交给适配 Agent，逐项检查，不重新适配全部字段。
+
+旧命令继续使用线程模式，不会把现有 provider 对象传入子进程。先按上述提示词完成串行与低并发的真实小样本对账；通过并获得用户批准后，64 核、128 GB 服务器可使用下面的配置，阶段仍按需要选择：
+
+```text
+python scripts/run_live_case_analysis.py --provider-root "<模块所在目录>" --module "<适配模块名>" --stage first --case-executor process --case-workers 8 --workers 16
+```
+
+- `--case-executor process`：用例在独立进程中分析，Python 的匹配/扫描可以利用多核。每个工作进程通过原有零参数 `create_provider()` 创建自己的实例与连接，不要求新接口，不复制父进程数据库连接。工厂必须可重复创建，读取同一份稳定配置；不要在工厂内自动清空共享目录或启动整套分析。
+- `--case-workers 8`：最多同时加载、分析 8 个用例。确认实际内存、数据库连接和 Trace 解析开销后可增加至 16；不要仅按 CPU 核数把所有用例一次加载。
+- `--workers 16`：所有用例共享最多 16 个并发取证调用（整帧 Trace、线程区间、函数/阻塞统计），不是每用例再各开 16 个实际查询。同 Trace 仍批量查询、成功事实缓存复用；不同 Trace 可以并行。
+- 保留 `--case-executor thread --case-workers 1 --workers 1` 用于兼容性排查。这里的并发数是 PerfSage 的调用上限，不包含 provider 自己额外启动的线程/进程；如底层解析会开很多线程，需共同控制总量。
+- 数据库统计使用原有 `frames=[...]` 参数每批最多 128 帧。批量出错则有界逐帧补查；返回遗漏某帧时先单独确认，不将适配端仅处理第一条造成的遗漏当成空结果。无新字段或新接口。
+- 进度完成行提供 `load_seconds / prepare_seconds / analysis_seconds / total_seconds`；同一数据小样本对比这些耗时和峰值内存后再扩大并行度。总耗时依赖真实数据规模、数据库、Trace 存储和提供方实现，不能用本地单元测试推算整轮固定耗时。
 
 结果位于outputs/live_case_analysis/本次运行标识/report.html，是总览、根因、应用、用例、操作、帧分析六页报告，不是用例链接列表。最终控制台JSON的report_path给出准确路径。index.html另保留逐用例进度索引；每个用例内部保存阶段报告及acceptance.json，单用例失败不删除已完成报告。
 

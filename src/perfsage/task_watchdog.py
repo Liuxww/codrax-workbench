@@ -5,7 +5,7 @@ import sys
 import threading
 import time
 
-from .provider_progress import locations
+from .provider_progress import locations, current_frames
 
 LOGGER = logging.getLogger('perfsage.pipeline')
 
@@ -35,7 +35,7 @@ class TaskWatchdog:
             stalled = idle >= self.stall_seconds and now-self.last_warning >= self.stall_seconds
             if stalled:
                 self.last_warning = now
-        frames = sys._current_frames()
+        frames = current_frames()
         owner_stack = locations(frames.get(self.owner))
         LOGGER.info('stage=case_task event=heartbeat task_id=%s phase=%s elapsed_s=%.1f '
                     'since_last_progress_s=%.1f last_checkpoint=%s waiting_at=%s meaning=alive_not_proof_of_progress',

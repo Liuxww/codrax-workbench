@@ -528,6 +528,62 @@ def test_new_entry_runs_analysis_and_generates_report(tmp_path):
     assert len([c for c in p.calls if c[0]=='frames'])==1
 
 
+@pytest.mark.parametrize('stage', ['first', 'all'])
+def test_new_entry_analyzes_jank_without_claiming_full_frames(tmp_path, stage, monkeypatch):
+    import json
+    script=Path(__file__).resolve().parents[1]/'scripts/run_live_case_analysis.py'
+    spec=importlib.util.spec_from_file_location('provider_jank_only_entry',script)
+    entry=importlib.util.module_from_spec(spec); spec.loader.exec_module(entry)
+    p=Provider(); p.frames=p.frames.iloc[:0]
+    inventories=[]
+    original_inventory=entry.source_inventory
+    def capture_inventory(context):
+        observed=context['target']['frames']
+        assert len(observed)==1 and observed[0]['frame_source']=='jank_only'
+        inventory=original_inventory(context)
+        inventories.append(inventory)
+        return inventory
+    monkeypatch.setattr(entry,'source_inventory',capture_inventory)
+
+    result=entry.run(p,tmp_path,stage=stage,workers=1)
+
+    assert result['status']=='PASS',result
+    case=result['results'][0]
+    assert case['status']=='PASS' and case['completed_cases']==1
+    assert case['failed_cases']==0
+    assert inventories[0]['frame_keys']==['t::f0'] and inventories[0]['count']==1
+    saved_path=Path(case['report_inputs'])
+    saved=json.loads(saved_path.read_text(encoding='utf-8'))
+    assert saved['raw']['target']['frames']==[]
+    assert len(saved['raw']['target']['jank'])==1
+    assert saved['raw']['target']['jank'][0]['full_frame_association']=='unconfirmed'
+    acceptance=json.loads((saved_path.parent/'acceptance.json').read_text(encoding='utf-8'))
+    assert acceptance['expected_cases']==1 and acceptance['status']=='PASS'
+    audit=acceptance['cases'][0]
+    assert audit['input_jank_count']==1 and audit['issues']==[]
+    assert audit['input_identity_digest']==inventories[0]['identity_digest']
+    if stage=='all':
+        assert sum(audit['frame_status_counts'].values())==1
+        assert len(saved['analyses'][0]['frame_results'])==1
+    else:
+        assert [row['frame_key'] for row in saved['analyses'][0]['frame_plan']]==['t::f0']
+    assert Path(result['report_path']).is_file()
+
+
+def test_new_entry_still_skips_target_without_jank(tmp_path):
+    script=Path(__file__).resolve().parents[1]/'scripts/run_live_case_analysis.py'
+    spec=importlib.util.spec_from_file_location('provider_no_jank_entry',script)
+    entry=importlib.util.module_from_spec(spec); spec.loader.exec_module(entry)
+    p=Provider(); p.jank=p.jank.iloc[:0]
+    result=entry.run(p,tmp_path,workers=1)
+    assert result['status']=='PASS',result
+    case=result['results'][0]
+    assert case['status']=='SKIPPED' and case['reason']=='目标无丢帧'
+    assert case['completed_cases']==case['failed_cases']==0
+    assert [name for name,_ in p.calls]==['jank']
+    assert 'report_inputs' not in case
+
+
 def test_new_entry_loads_independent_cases_concurrently(tmp_path):
     from threading import Barrier
     script=Path(__file__).resolve().parents[1]/'scripts/run_live_case_analysis.py'

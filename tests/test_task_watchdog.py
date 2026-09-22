@@ -30,3 +30,24 @@ def test_progress_resets_stall_timer(caplog):
     watchdog.update('analysis',checkpoint='scan')
     watchdog.emit()
     assert 'status=stalled' not in caplog.text
+
+
+def test_watchdog_missing_line_survives_repeated_heartbeats(monkeypatch,caplog):
+    from types import SimpleNamespace
+    import perfsage.provider_progress as module
+    sampled=threading.Event()
+    owner=threading.get_ident()
+    frame=SimpleNamespace(f_code=SimpleNamespace(co_filename='work.py',co_name='run'),f_lineno=None,f_back=None)
+    calls=[]
+    def snapshot():
+        calls.append(1)
+        if len(calls)>=2: sampled.set()
+        return {owner:frame}
+    monkeypatch.setattr(module.sys,'_current_frames',snapshot)
+    caplog.set_level(logging.INFO,logger='perfsage.pipeline')
+    watchdog=TaskWatchdog('test',interval=.01)
+    with watchdog:
+        assert sampled.wait(2)
+        assert watchdog.worker.is_alive()
+    assert 'work.py:?:run' in caplog.text
+    assert not watchdog.worker.is_alive()

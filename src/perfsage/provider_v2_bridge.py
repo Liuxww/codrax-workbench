@@ -1,6 +1,8 @@
 """Translate the public provider contract inside PerfSage, never in source adapters."""
 from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import logging
+from threading import BoundedSemaphore
 
 from .provider_v2 import STATES, RAW_FIELDS
 from .trace_context import TraceQueryResult
@@ -96,8 +98,15 @@ def _wakeup_nodes(nodes, prefix='wake', *, roots=True):
 
 
 class ProviderV2Bridge:
-    def __init__(self, session):
+    def __init__(self, session, *, trace_workers=8, query_gate=None):
+        if isinstance(trace_workers, bool) or not isinstance(trace_workers, int) or trace_workers < 1:
+            raise ValueError('trace_workers must be a positive integer')
         self.session = session
+        self.trace_workers = trace_workers
+        # The same bridge can serve multiple concurrently running analyzers.
+        # Share the cap across their batches and optional thread queries; the
+        # caller may also share a gate across separate case-owned bridges.
+        self._query_gate = query_gate if query_gate is not None else BoundedSemaphore(trace_workers)
 
     def capabilities(self):
         return ['frame_call_tree', 'frame_wakeup_tree']
@@ -105,7 +114,8 @@ class ProviderV2Bridge:
     def extract_thread(self, **request):
         if not callable(getattr(self.session.provider,'extract_thread_interval_facts',None)):
             raise NotImplementedError('thread interval extraction unavailable')
-        return self.session.extract_thread(**request)
+        with self._query_gate:
+            return self.session.extract_thread(**request)
 
     def query_batch(self, queries):
         queries = list(queries)
@@ -120,12 +130,34 @@ class ProviderV2Bridge:
                     continue
                 groups.setdefault((query.side,str(query.frame_key['trace_path_id'])), []).append(query)
         extracted, failures = {}, {}
-        for (side,trace_id), members in groups.items():
+
+        def extract_group(group, members):
+            side, trace_id = group
             try:
-                extracted[(side,trace_id)] = self.session.extract_frames(side=side,trace_id=trace_id,
-                    frame_ids=[q.frame_key['function_name'] for q in members])
+                # Each Trace stays batched. ProviderSession additionally
+                # coalesces concurrent requests for the same Trace/cache key.
+                with self._query_gate:
+                    frames = self.session.extract_frames(side=side,trace_id=trace_id,
+                        frame_ids=[q.frame_key['function_name'] for q in members])
+                return group, frames, None
             except Exception as exc:
-                failures[(side,trace_id)] = exc
+                return group, None, exc
+
+        def retain(group, frames, error):
+            if error is not None:
+                failures[group] = error
+            else:
+                extracted[group] = frames
+
+        if len(groups) > 1 and self.trace_workers > 1:
+            with ThreadPoolExecutor(max_workers=min(self.trace_workers, len(groups)),
+                                    thread_name_prefix='perfsage-trace') as pool:
+                pending = [pool.submit(extract_group, group, members) for group, members in groups.items()]
+                for future in as_completed(pending):
+                    retain(*future.result())
+        else:
+            for group, members in groups.items():
+                retain(*extract_group(group, members))
         results = []
         for query in queries:
             try:
@@ -151,29 +183,58 @@ class ProviderV2Bridge:
                     facts=[payload] if exists else [], coverage={'complete': True},
                     source={'provider_contract': 'v2', 'coverage_assumption': 'successful extraction; upstream truncation not detectable'}))
             except Exception as exc:
-                LOGGER.error('stage=provider_bridge status=failed side=%s frame=%s error_type=%s',
-                             query.side, query.frame_key, type(exc).__name__)
-                results.append(TraceQueryResult(query.query_id,'error',error_code=type(exc).__name__,
-                                               message='provider extraction failed; see provider_call / provider_contract log'))
+                error_code = getattr(exc, 'code', None) or type(exc).__name__
+                message = str(exc) or type(exc).__name__
+                LOGGER.warning('stage=provider_bridge status=failed action=continue_other_frames side=%s '
+                               'frame=%s error_code=%s error=%s',
+                               query.side, query.frame_key, error_code, message)
+                results.append(TraceQueryResult(query.query_id,'error',error_code=error_code,
+                                               message=message))
         return results
 
     def _statistics(self, kind, side, frame_keys):
+        frame_keys = list(frame_keys)
+        if not frame_keys:
+            return []
         output = []
-        for key in frame_keys:
-            rows = self.session.frame_statistics(kind, side=side,trace_id=key['trace_path_id'],frame_id=key['function_name'])
-            converted = []
-            for row in rows:
-                if kind=='function':
-                    converted.append(dict(function_name=row['function_name'],cnt=row['call_count'],
-                                          total_time=row['total_time_ms'],running_time=row['running_time_ms']))
-                else:
-                    item = dict(thread_name=row['thread_name'],cost=row['blocked_time_ms'])
-                    fields = dict(STATE_MAP, uninterruptible_sleep_time_ms='d_time', io_wait_time_ms='io_time', priority='priority')
-                    for field, target in fields.items():
-                        if row.get(field) is not None: item[target]=row[field]
-                    converted.append(item)
-            output.append(dict(frame_key=dict(key),status='available' if converted else 'empty',
-                               **{'frame_func_info' if kind=='function' else 'blocking_threads':converted}))
+        payload_field = 'frame_func_info' if kind=='function' else 'blocking_threads'
+        try:
+            with self._query_gate:
+                results = self.session.frame_statistics_many(kind, side=side,
+                    frames=[dict(trace_id=key['trace_path_id'], frame_id=key['function_name']) for key in frame_keys])
+            if not isinstance(results, list) or len(results) != len(frame_keys):
+                raise ValueError('frame_statistics_many must return one result per requested frame')
+        except Exception as exc:
+            results = [dict(rows=[], error=exc) for _ in frame_keys]
+        for key, result in zip(frame_keys, results):
+            try:
+                if result['error'] is not None:
+                    raise result['error']
+                rows = result['rows']
+                converted = []
+                for row in rows:
+                    if kind=='function':
+                        converted.append(dict(function_name=row['function_name'],cnt=row['call_count'],
+                                              total_time=row['total_time_ms'],running_time=row['running_time_ms']))
+                    else:
+                        item = dict(thread_name=row['thread_name'],cost=row['blocked_time_ms'])
+                        fields = dict(STATE_MAP, uninterruptible_sleep_time_ms='d_time', io_wait_time_ms='io_time', priority='priority')
+                        for field, target in fields.items():
+                            if row.get(field) is not None: item[target]=row[field]
+                        converted.append(item)
+                output.append(dict(frame_key=dict(key),status='available' if converted else 'empty',
+                                   **{payload_field:converted}))
+            except Exception as exc:
+                # A frame-id-only provider cannot resolve every observed frame.
+                # Keep that frame's failure explicit without discarding earlier
+                # successes or preventing later frames from being queried.
+                error_code = getattr(exc, 'code', None) or type(exc).__name__
+                message = str(exc) or type(exc).__name__
+                LOGGER.warning('stage=provider_statistics status=failed action=continue_other_frames '
+                               'kind=%s side=%s trace_id=%s analysis_frame_id=%s error_code=%s error=%s',
+                               kind, side, key.get('trace_path_id'), key.get('function_name'), error_code, message)
+                output.append(dict(frame_key=dict(key),status='error',error_code=error_code,
+                                   message=message,**{payload_field:[]}))
         return output
 
     def load_frame_function_stats(self, *, side, frame_keys):

@@ -40,6 +40,8 @@ class ConsoleProgressFilter(logging.Filter):
         if status in {'failed', 'error', 'rejected', 'blocked', 'timeout', 'invalid', 'partial', 'unsupported'}:
             return True
         stage = str(fields.get('stage', ''))
+        if stage == 'case_scheduler' and fields.get('event') in {'started', 'completed'}:
+            return True  # One configuration line and one timing/progress summary per case.
         # Explicitly requested provider arguments must not be throttled, even
         # for quiet conversion calls. Payload contents are omitted upstream.
         if stage == 'provider_request':

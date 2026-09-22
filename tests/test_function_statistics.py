@@ -64,3 +64,28 @@ def test_empty_dataframe_is_empty_not_missing_result(tmp_path):
         def load_frame_function_stats(self,**kwargs):return pd.DataFrame()
     reader=FunctionStatisticsReader(Provider(),AnalysisState(tmp_path/'s.db','dataset'))
     assert reader.read('target',KEY,{})['status']=='empty'
+
+
+@pytest.mark.parametrize('kind', ['function', 'blocking'])
+def test_single_invalid_result_does_not_discard_valid_batch_members(tmp_path, kind):
+    from perfsage.blocking_statistics import BlockingStatisticsReader
+    cls = FunctionStatisticsReader if kind == 'function' else BlockingStatisticsReader
+    calls = []
+    class Provider:
+        def load(self, *, side, frame_keys):
+            calls.append([key['function_name'] for key in frame_keys])
+            output = []
+            for key in frame_keys:
+                row = (dict(function_name='measure', cnt=4) if kind == 'function'
+                       else dict(thread_name='worker', cost=10))
+                if key['function_name'] == 'bad':
+                    row = {}  # one malformed source result, not an empty query
+                output.append(dict(frame_key=key, status='available', **{cls.payload_field: [row]}))
+            return output
+        load_frame_function_stats = load
+        load_frame_blocking_stats = load
+    reader = cls(Provider(), AnalysisState(tmp_path/'s.db', 'malformed-result'))
+    items = [(dict(KEY, function_name=name), {}) for name in ('before', 'bad', 'after')]
+    assert [r['status'] for r in reader.read_many('target', items)] == ['available', 'error', 'available']
+    assert [r['status'] for r in reader.read_many('target', items)] == ['available', 'error', 'available']
+    assert calls == [['before', 'bad', 'after'], ['bad']]

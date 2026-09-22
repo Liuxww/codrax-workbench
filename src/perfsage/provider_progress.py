@@ -21,9 +21,25 @@ def progress(phase, **counts):
 def locations(frame):
     result=[]
     while frame is not None and len(result)<8:
-        result.append('%s:%d:%s' % (Path(frame.f_code.co_filename).name,frame.f_lineno,frame.f_code.co_name))
-        frame=frame.f_back
+        try:
+            line=frame.f_lineno
+            result.append('%s:%s:%s' % (Path(frame.f_code.co_filename).name,
+                line if isinstance(line,int) else '?',frame.f_code.co_name))
+            frame=frame.f_back
+        except Exception as exc:
+            # Sampling is best effort and must never kill a heartbeat worker.
+            # Do not include exception text: it may contain source payloads.
+            result.append('stack_unavailable:'+type(exc).__name__)
+            break
     return ' <- '.join(result)
+
+
+def current_frames():
+    try:
+        return sys._current_frames()
+    except Exception as exc:
+        LOGGER.warning('stage=watchdog_sampling status=unavailable error_type=%s',type(exc).__name__)
+        return {}
 
 
 class ProviderProgress:
@@ -62,7 +78,7 @@ class ProviderProgress:
         self.token=CURRENT.set(self)
         def beat():
             while not self.stop.wait(self.interval):
-                frame=sys._current_frames().get(self.owner)
+                frame=current_frames().get(self.owner)
                 stack=locations(frame)
                 del frame
                 self.emit('heartbeat',pid=__import__('os').getpid(),thread_id=self.owner,
@@ -78,7 +94,8 @@ class ProviderProgress:
         if kind is not None:
             sites=[]
             while tb is not None:
-                sites.append('%s:%d:%s' % (Path(tb.tb_frame.f_code.co_filename).name,tb.tb_lineno,tb.tb_frame.f_code.co_name))
+                sites.append('%s:%s:%s' % (Path(tb.tb_frame.f_code.co_filename).name,
+                    tb.tb_lineno if isinstance(tb.tb_lineno,int) else '?',tb.tb_frame.f_code.co_name))
                 tb=tb.tb_next
             LOGGER.error('stage=provider_progress event=failed call_id=%s method=%s phase=%s error_type=%s failure_at=%s',
                          self.call_id,self.method,self.phase,kind.__name__,' <- '.join(sites[-8:]))

@@ -180,33 +180,50 @@ class MonotoneFrameAligner:
         # extra positions absorb local insertions without doubling work for
         # the common equal-length, interaction-anchored sequences.
         band = max(self.band_width, abs(n - m) + 8)
-        scores: Dict[Tuple[int, int], float] = {(0, 0): 0.0}
-        moves: Dict[Tuple[int, int], str] = {}
+        # Only the preceding row is needed to score the next row.  Keep the
+        # same candidate band and tie order, but avoid retaining a Python
+        # tuple/dict entry and a float for every candidate cell.  Traceback
+        # needs just one byte per visited cell (1=diag, 2=up, 3=left).
+        moves = []
+        previous, previous_start = [], 0
+        score_pair = self.pair_score_only
+        gap_penalty = self.gap_penalty
         for i in range(0, n + 1):
             center = int(round(i * m / n)) if n else 0
             start_j, end_j = max(0, center - band), min(m, center + band)
+            current = [None] * (end_j - start_j + 1)
+            row_moves = bytearray(len(current))
             for j in range(start_j, end_j + 1):
+                offset = j - start_j
                 if i == 0 and j == 0:
+                    current[offset] = 0.0
                     continue
-                candidates = []
-                if i and j and (i - 1, j - 1) in scores:
-                    pair_score = self.pair_score_only(
+                best, move = None, 0
+                diagonal = j - 1 - previous_start
+                if i and j and 0 <= diagonal < len(previous) and previous[diagonal] is not None:
+                    best = previous[diagonal] + score_pair(
                         target[i - 1], baseline[j - 1], duration_scale, state_scales)
-                    candidates.append((scores[(i - 1, j - 1)] + pair_score, "diag"))
-                if i and (i - 1, j) in scores:
-                    candidates.append((scores[(i - 1, j)] + self.gap_penalty, "up"))
-                if j and (i, j - 1) in scores:
-                    candidates.append((scores[(i, j - 1)] + self.gap_penalty, "left"))
-                if not candidates:
-                    continue
-                best = max(candidates, key=lambda item: (item[0], {"diag": 2, "up": 1, "left": 0}[item[1]]))
-                scores[(i, j)], moves[(i, j)] = best
+                    move = 1
+                above = j - previous_start
+                if i and 0 <= above < len(previous) and previous[above] is not None:
+                    candidate = previous[above] + gap_penalty
+                    if best is None or candidate > best:
+                        best, move = candidate, 2
+                if offset and current[offset - 1] is not None:
+                    candidate = current[offset - 1] + gap_penalty
+                    if best is None or candidate > best:
+                        best, move = candidate, 3
+                current[offset], row_moves[offset] = best, move
+            moves.append((start_j, row_moves))
+            previous, previous_start = current, start_j
 
         aligned: List[Dict[str, Any]] = []
         i, j = n, m
         while i or j:
-            move = moves.get((i, j), "")
-            if move == "diag":
+            start_j, row_moves = moves[i]
+            offset = j - start_j
+            move = row_moves[offset] if 0 <= offset < len(row_moves) else 0
+            if move == 1:
                 # Explanations are materialised only for the O(n) selected path,
                 # not for every O(n*band) candidate pair considered by the DP.
                 raw_score, reasons = self.pair_scorer(
@@ -222,9 +239,9 @@ class MonotoneFrameAligner:
                     })
                 i -= 1
                 j -= 1
-            elif move == "up":
+            elif move == 2:
                 i -= 1
-            elif move == "left":
+            elif move == 3:
                 j -= 1
             else:
                 break

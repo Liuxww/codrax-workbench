@@ -18,6 +18,8 @@ PerfSage 是面向 Android 系统性能异常的分析智能体，产品方向�
 以下文档描述已有领域实现或阶段设计，其中的数据粒度不是智能体的通用组织模型。
 
 - [统一分析任务图](unified-analysis-task-graph-design-v0.1.md)
+- [多任务分析与自适应报告设计 v1](adaptive-analysis-and-report-design-v1.md)：已确认、待实现；统一对象入口，固定总览/问题清单/问题详情，其他洞察视图按数据生成。
+- [多平台、任务驱动的性能分析架构 v2](platform-task-analysis-architecture-v2.md)：待确认设计提案；平台、对象、指标与数据组织解耦，涵盖启动和帧间隔场景，不代表新能力已实现。
 - [单用例主动分析](single-test-case-active-diagnosis-v0.1.md)
 - [操作规律分析](operation-pattern-mining-v0.1.md)
 - [跨层级系统洞察](cross-scope-system-insight-design-v0.1.md)
