@@ -46,7 +46,7 @@ V1～V4只是验收分组，不是一次实现一组接口的授权。**每次�
 
 实现list_applications、list_operations、load_frames、load_jank_frames、load_events。数据库表直接返回DataFrame，空表保留约定列；事件混合返回，不加类型查询参数。按用例和执行批次查询所有应用，不按应用筛除帧。帧按同侧operation_id关联目录，关联失败不得按名称或时间猜测。
 
-operation_type采用契约中的11类全集：launch、click、long_press、swipe、text_input、back、home、switch_app、wait、other、unknown。适配list_operations时先列出真实原始类型及操作名称示例，逐项与用户确认映射；不将事件表的start/resume/pause/stop当成操作类型，也不根据函数名、生命周期或耗时猜测。专用算法尚未全部实现，不能把枚举支持等同于算法支持。
+list_operations无需返回operation_type，也不需要适配端转换类型。PerfSage根据合并修正后的operation_name推断类型；名称不明确或包含无法区分主次的多个动作时保留unknown。start/resume/pause/stop仍是事件而非操作类型。旧适配返回的类型仅保留作追溯，不覆盖名称推断结果。
 
 list_operations同时返回cur_page和next_page。与用户确认这两列的真实来源及含义，未切换页面时两者相同，提取失败不补造页面。只提供cur_page，不额外适配旧模型的current_page字段；映射由PerfSage完成。验收时核对两侧各操作的页面值，并确认帧通过operation_id继承正确的页面信息。
 

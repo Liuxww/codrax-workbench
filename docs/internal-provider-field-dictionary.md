@@ -40,7 +40,7 @@ PerfSage 需要两个 Provider，它们不是同一批数据，也不应一次�
 | `atom_scene_operate_begin_time` | 操作开始的 Trace 时间 | **微秒** | 必须是 Trace 时间轴上的时间，不是墙上时钟 |
 | `atom_scene_duration` | 操作持续时间 | **秒** | 不要预先换算为毫秒 |
 | `current_page` | 操作发生前/发生时页面 | 非空字符串 | 提取失败值包含 unknown/unmatched/待调整时，应视为真实提取失败，不能编造 |
-| `operation_type` | 数据源识别出的操作类型 | 非空字符串 | 传递已有真实类型，不由适配端重新推断 |
+| `operation_type` | PerfSage从修正后的操作名称推断 | 无需提供 | 适配端不做类型映射；名称无法确定时由PerfSage标记unknown |
 | `next_page` | 操作完成后的页面 | 非空字符串 | 页面不切换时可与 `current_page` 相同 |
 
 目标与基线操作通过以下语义键配对：

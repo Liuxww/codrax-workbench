@@ -86,6 +86,45 @@ def test_fragment_merge_updates_frames_events_and_engine_operations():
     assert engine['frames'][0]['operation_ordinal']==1
 
 
+def test_missing_operation_type_inferred_after_merge():
+    p=Provider()
+    p.operations=p.operations.drop(columns=['operation_type'])
+    p.operations['operation_name']='滑动列表'
+    case=ProviderSession(p).load_case('case',mode='optimization')
+    for table in ('operations','frames','jank_frames','events'):
+        assert all(r['operation_type']=='swipe' for r in case['target'][table])
+    assert engine_contexts(case)['A']['target']['frames'][0]['operation_type']=='swipe'
+
+
+def test_catalog_overrides_all_operation_metadata_in_frames_and_events():
+    p=Provider()
+    p.operations['operation_index']=0
+    p.operations['operation_name']='滑动列表'
+    for field in ('operation_type','cur_page','next_page'):
+        p.operations[field]=''
+    for table in (p.frames,p.jank,p.events):
+        for field in ('operation_name','operation_type','cur_page','next_page'):
+            table[field]='stale'
+        table['operation_index']=123
+        table['operation_start_time_us']=999
+        table['operation_duration_s']=999
+    case=ProviderSession(p).load_case('case',mode='optimization')
+    for table in ('frames','jank_frames','events'):
+        for row in case['target'][table]:
+            assert row['operation_name']=='滑动列表'
+            assert row['operation_index']==1
+            assert row['operation_type']=='swipe'
+            assert row['cur_page'] is None and row['next_page'] is None
+            assert row['operation_start_time_us']==0
+            assert row['operation_duration_s']==2
+            assert row['operation_id']=='op'
+    assert case['target']['frames'][0]['frame_duration_ms']==120
+    assert p.frames.iloc[0]['operation_name']=='stale'
+    engine=engine_contexts(case)['A']['target']
+    for table in ('frames','jank_frames','events','operations'):
+        assert all(r['current_page'] is None and r['next_page'] is None for r in engine[table])
+
+
 def test_case_read_is_lazy_cached_and_keeps_other_apps():
     p=Provider(); s=ProviderSession(p)
     s.list_applications(); s.list_operations()

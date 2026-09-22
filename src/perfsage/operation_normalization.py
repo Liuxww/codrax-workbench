@@ -1,5 +1,18 @@
 """Reconstruct logical operations without losing source fragment identities."""
 from collections import defaultdict
+from .operation_types import infer_operation_type
+
+
+def inherit_operation(row, operation):
+    """Catalog is authoritative; frame/event facts and source ID stay intact."""
+    for field in ('operation_name', 'operation_index', 'operation_type',
+                  'cur_page', 'next_page', 'operation_start_time_us', 'operation_duration_s'):
+        row[field] = operation.get(field)
+    return row
+
+
+def _page(value):
+    return None if value is None or isinstance(value, str) and not value.strip() else value
 
 
 def normalize_operations(rows):
@@ -19,11 +32,19 @@ def normalize_operations(rows):
         while start < len(ordered):
             anchor = ordered[start]
             end = last[anchor['operation_name']]
+            current_page = _page(anchor.get('cur_page'))
+            next_page = _page(ordered[end].get('next_page'))
             for row in ordered[start:end + 1]:
                 row['source_operation_name'] = row['operation_name']
                 row['source_operation_index'] = row.get('operation_index')
+                row['source_operation_type'] = row.get('operation_type')
+                row['source_cur_page'] = row.get('cur_page')
+                row['source_next_page'] = row.get('next_page')
                 row['operation_name'] = anchor['operation_name']
                 row['operation_index'] = ordinal
+                row['operation_type'] = infer_operation_type(row['operation_name'])
+                row['cur_page'] = current_page
+                row['next_page'] = next_page
                 output.append(row)
             start, ordinal = end + 1, ordinal + 1
     return output

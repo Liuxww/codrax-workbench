@@ -8,6 +8,7 @@ from threading import RLock
 from time import monotonic
 from hashlib import sha256
 from .provider_progress import ProviderProgress, progress
+from .operation_normalization import inherit_operation
 
 import pandas as pd
 
@@ -325,8 +326,7 @@ class ProviderSession:
                                     if metric_value is not None: _number(metric_value, path+'.'+prefix+field)
                             if row.get('is_display') is not None and not isinstance(row['is_display'], bool):
                                 _fail(path+'.is_display', 'expected boolean or null, not a string')
-                        row['operation_name'] = op['operation_name']
-                        row['operation_index'] = op['operation_index']
+                        inherit_operation(row, op)
                         selected.append(row)
                     LOGGER.info('stage=provider_scope side=%s table=%s received=%d retained=%d', side, table, len(rows), len(selected))
                     progress('scope_and_value_validation_complete',rows_total=len(rows),rows_processed=len(rows),rows_retained=len(selected))

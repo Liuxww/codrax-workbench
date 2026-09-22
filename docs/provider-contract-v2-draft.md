@@ -24,7 +24,9 @@ Provider自行读取配置决定数据范围。PerfSage不接收版本、日期�
 接入层保留全部 `operation_id`、原始时间及耗时，原名和序号保存到 PerfSage 内部追溯字段。帧、丢帧、事件按原始 ID 关联后继承修正名称和序号。引擎只接收每个逻辑操作一条汇总记录，保留片段 ID 和区间；操作耗时取区间并集，不重复累加，也不把间隙计为执行耗时。提供方不需要增加字段或修改 Trace 查询 ID。
 
 目标和基线独立归并；分析序号是侧内顺序，不保证两侧在缺失或新增操作时仍然语义对应。
-| `operation_type` | 操作类型，采用下文第一版固定枚举；表示用户动作或测试意图，不是生命周期事件或性能结论。 |
+
+操作元信息以修正后的list_operations为唯一来源。适配端可保持字段结构，operation_index全部返回0，operation_type、cur_page、next_page全部返回空字符串。PerfSage重新编号、推断类型，并把空页面视为未知。合并操作的当前页面取首片段，下一页面取末片段；未知不补猜。帧、丢帧、事件携带的操作名称、序号、类型、页面及操作时间字段均按原始operation_id从目录覆盖，不能用这些表中的旧值回填目录。原始ID、帧和事件自身时间、耗时及Trace身份不改动。片段起止和耗时仍以目录的原始片段为准，逻辑操作汇总使用区间并集。
+| `operation_type` | 无需提供。PerfSage根据合并修正后的 `operation_name` 推断；旧适配返回的值只保留作追溯，不作为分析类型。 |
 | `cur_page` | 执行操作时所在的页面，由提供方返回。 |
 | `next_page` | 操作后的页面，由提供方返回；未切换页面时与cur_page相同。 |
 | `operation_start_time_us` | 操作开始时间，微秒；同一次执行内参与时序分析的数据必须使用一致时间基准。 |
@@ -61,7 +63,6 @@ provider.list_operations()
     "test_case_execution_id": "execution_001",
     "operation_id": "operation_target_001",
     "operation_index": 1,
-    "operation_type": "click",
     "operation_name": "打开页面",
     "cur_page": "首页",
     "next_page": "详情页",
@@ -76,7 +77,7 @@ list_operations返回cur_page、next_page两列，不另查页面接口。PerfSa
 
 ### operation_type第一版全集
 
-此处定义固定枚举。内部已有类型先逐项与用户确认映射，不要求修改原数据库值。该枚举用于新Provider契约；名称归一化不代表对应专用分析算法已全部实现，旧生产契约不在这里改写。
+此处定义PerfSage内部推断结果的固定枚举，不要求Provider返回或加工类型。PerfSage使用明确的中英文名称关键词，合并操作后统一推断并同步到帧和事件。名称归一化不代表对应专用分析算法已全部实现，旧生产契约不在这里改写。
 
 | 值 | 含义 | 示例或边界 |
 | --- | --- | --- |
@@ -94,9 +95,9 @@ list_operations返回cur_page、next_page两列，不另查页面接口。PerfSa
 
 全集共11类。start、resume、pause、stop属于event_type，不属于operation_type；animation描述页面行为而非操作意图，不作为第一版操作类型。冷启动、热启动、卡顿、加载慢属于状态、现象或分析结论，不加入本枚举。
 
-归类规则：优先使用已确认的操作意图，launch/back/home/switch_app优先于物理输入形式click/swipe。一个操作只能有一个类型，不为分类强行拆分已有operation_id；多动作操作有明确主要意图时使用该意图，否则已知混合操作归other，含义不明归unknown。不同帧可归于同一操作，不按每帧事件重写操作类型。
+归类规则：名称中明确的launch/back/home/switch_app意图优先于物理输入形式click/swipe。一个操作只能有一个类型，不为分类拆分operation_id。多动作无法确定主意图时返回unknown；明确缩放等其他动作返回other。仅有“浏览内容”、生命周期、性能现象等名称时返回unknown，不根据耗时或事件猜测。不同帧继承同一操作类型。
 
-other与unknown均允许保留数据，不删除对应帧；unknown不用于基于类型推断操作行为或证明两侧语义一致，仍可进行不依赖操作类型的统计和问题分析。缺失/不支持的内部值应由内部Agent与用户确认映射，不能静默全部转为unknown。此次只固化值域，校验和类型专用分析逻辑需要后续按此接入。
+other与unknown均允许保留数据，不删除对应帧；unknown不用于基于类型推断操作行为或证明两侧语义一致，仍可进行不依赖操作类型的统计和问题分析。名称识别规则由PerfSage维护，适配端不增加类型映射逻辑。
 
 单组模式可省略baseline；对比模式真实查询无结果可返回空表，查询失败必须抛出异常。目标帧关联目标目录，基线帧关联基线目录；关联失败记录具体对象，不使用名称或时间推测归属。
 
