@@ -90,6 +90,17 @@ def test_normal_frame_number_identity_unchanged():
     assert [r['analysis_frame_id'] for r in case['target']['frames']]==['f0','f1']
 
 
+def test_jank_different_timestamp_convention_keeps_normal_identity():
+    p=Provider()
+    p.jank['frame_start_time_us']=900000
+    p.jank['thread_id']=987
+    case=ProviderSession(p).load_case('case',mode='optimization')
+    full=case['target']['frames'][0]; jank=case['target']['jank_frames'][0]
+    assert full['analysis_frame_id']==jank['analysis_frame_id']=='f0'
+    assert not full['frame_identity_requires_locator']
+    assert full['frame_start_time_us']==0 and jank['frame_start_time_us']==900000
+
+
 def test_fragment_merge_updates_frames_events_and_engine_operations():
     p=Provider()
     base=p.operations.iloc[0].to_dict()

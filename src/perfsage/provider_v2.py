@@ -9,7 +9,7 @@ from time import monotonic
 from hashlib import sha256
 from .provider_progress import ProviderProgress, progress
 from .operation_normalization import inherit_operation, operation_key, deduplicate_operations
-from .frame_identity import assign_frame_identities, frame_key, locator
+from .frame_identity import assign_frame_identities, frame_key, locator, match_jank_frames
 
 import pandas as pd
 
@@ -338,7 +338,19 @@ class ProviderSession:
                     # Deliberately leave unqueried tables absent, not fake empty.
                     output['skip_reason'] = 'target_no_jank'
                     return output
-            assign_frame_identities(output[side]['frames'], output[side]['jank_frames'])
+            # Identity conflicts are determined within the full table, not by
+            # differing timestamp conventions across full and jank tables.
+            assign_frame_identities(output[side]['frames'], [])
+            matches = match_jank_frames(output[side]['frames'], output[side]['jank_frames'])
+            for index, row in enumerate(output[side]['jank_frames']):
+                if index not in matches:
+                    _fail(f'{side}.jank_frames[{index}]',
+                          'frame not present in full frame table: no unused same trace_id/frame_id '
+                          'candidate within 1000000 us; trace_id=%r frame_id=%r frame_start_time_us=%r' %
+                          (row['trace_id'],row['frame_id'],row['frame_start_time_us']))
+                full = output[side]['frames'][matches[index]]
+                row['analysis_frame_id'] = full['analysis_frame_id']
+                row['frame_identity_requires_locator'] = full['frame_identity_requires_locator']
             frames = {frame_key(r): r for r in output[side]['frames']}
             for key, row in frames.items():
                 self._frame_identities[(side,*key)] = (row['trace_id'],row['frame_id']) if not row['frame_identity_requires_locator'] else None
