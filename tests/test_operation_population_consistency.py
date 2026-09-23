@@ -27,7 +27,8 @@ def test_resource_and_frame_comparison_share_same_name_despite_ordinal_shift():
     key=next(iter(groups['target_frames']))
     assert len(groups['baseline_frames'][key])==20
     plans,audit=resource_steps(obs,data)
-    assert len(plans)==2 and audit[0]['status']=='observed'
+    assert len(plans)==1 and audit[0]['status']=='observed'
+    assert plans[0]['evidence_plan']['fact_type']=='frame_call_tree'
     assert audit[0]['baseline']==10
     assert all(p['resource_evidence'][0]['target']==50 for p in plans)
     findings=resource_findings(audit)

@@ -140,7 +140,7 @@ def investigate_intervals(findings, reader, data, max_windows=3, max_requests=12
             for name, target in totals['target'].items():
                 baseline = totals['baseline'].get(name, 0)
                 if target-baseline >= max(1, baseline*.2):
-                    metrics.append(dict(label=name+' 帧均函数耗时', unit='ms',
+                    metrics.append(dict(label=name+' 帧均调用经过时间（执行/等待未区分）', unit='ms',
                                         target_values=[target], baseline_values=[baseline]))
         metrics.sort(key=lambda m: m['target_values'][0]-m['baseline_values'][0], reverse=True)
         metrics = metrics[:3]

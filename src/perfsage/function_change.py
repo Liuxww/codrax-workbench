@@ -11,6 +11,9 @@ from .feature_verification import subtype_verification
 def change_title(path, kind, pairs=None):
     """Keep the observation in the title; full paths and decomposition are evidence."""
     name=path[-1] if path else '函数'
+    from .call_states import state_change_title
+    measured=state_change_title(name,pairs)
+    if measured: return measured
     if pairs:
         known=[p for p in pairs if p.get('target') and p.get('baseline')]
         def increase(field, unit):
@@ -24,17 +27,17 @@ def change_title(path, kind, pairs=None):
         if 'more_calls' in kind: parts.append('调用次数增加'+increase('count','次'))
         if 'slower_calls' in kind:
             field='mean_ms' if 'more_calls' in kind else 'total_ms'
-            parts.append(('单次耗时增加' if field=='mean_ms' else '耗时增加')+increase(field,'ms'))
+            parts.append(('单次经过时间增加' if field=='mean_ms' else '经过时间增加')+increase(field,'ms')+'（执行/等待构成未明确）')
         if parts:
             return name+' '+'，'.join(parts)+('（已核查样本）' if len(known)<len(pairs) else '')
     if 'more_calls' in kind:
-        suffix='调用次数和单次耗时增加' if 'slower_calls' in kind else '调用次数增加'
+        suffix='调用次数和单次经过时间增加（执行/等待构成未明确）' if 'slower_calls' in kind else '调用次数增加'
     elif 'slower_calls' in kind:
-        suffix='耗时增加'
+        suffix='经过时间增加（执行/等待构成未明确）'
     elif 'more_wait_per_call' in kind:
         suffix='等待耗时增加'
     else:
-        suffix='耗时增加' if kind=='insufficient_evidence' else '耗时变化'
+        suffix='经过时间变化（执行/等待构成未明确）'
     return name+' '+suffix
 
 
@@ -81,6 +84,7 @@ def profile(record, signature, wake=None):
         for child in node['children']: collect(child)
     for root in validate_wakeup_tree(wake['raw_facts'][0])['roots']: collect(root)
     waiting=0
+    state_totals={s:0.0 for s in fields}
     for thread_id,values in intervals.items():
         for start,end in values:
             clipped=sorted((max(start,a),min(end,b),s) for a,b,s in states[thread_id] if a<end and b>start)
@@ -88,9 +92,12 @@ def profile(record, signature, wake=None):
             for a,b,state in clipped:
                 if abs(a-cursor)>1e-6: return result  # overlap or gap: do not infer full waiting
                 cursor=b
+                state_totals[state]+=(b-a)/1000
                 if state!='running': waiting+=b-a
             if abs(cursor-end)>1e-6: return result
     result['wait_ms']=waiting/1000
+    result['states_ms']=state_totals
+    result['state_basis']='function_interval_scheduler_slices'
     return result
 
 
@@ -182,12 +189,18 @@ def enrich_function_findings(problems,reader,data,mode):
                 example_pairs=[dict(frame_key=m['frame_key'],**m['explanation']) for m in members[:3]],
                 subtype_membership='verified_frames_only',benefit_basis='paired_call_path_delta',causal_claim=False)
             item['title']=change_title(signature[2],kind,[m['explanation'] for m in members])
-            if states:
+            if states and not any((m.get('explanation') or {}).get('target',{}).get('states_ms') for m in members):
                 labels={'running':'Running','runnable':'等待CPU','sleep':'Sleep等待','d':'D状态','io':'IO等待'}
                 item['title']+='（'+ '、'.join(labels[s] for s in states)+'增加）'
                 if states==('io',):
                     item['action']='检查%s调用区间内的文件访问和重复读取，确认可复用的数据后再缓存。' % name
                 elif states==('runnable',):
                     item['action']='检查%s执行区间的同核竞争任务及线程优先级，核对等待CPU增加是否集中在这些任务运行期间。' % name
+            from .call_states import call_action
+            changes=[{'states_ms':{state:value for state,value in m['explanation'].get('state_delta_ms',{}).items() if value>0}}
+                     for m in members]
+            item['action']=None if kind=='insufficient_evidence' else call_action(name,changes)
+            if item['action'] and 'more_calls' in kind:
+                item['action']='检查新增调用的输入和结果是否重复；'+item['action']
             output.append(item)
     return output

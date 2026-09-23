@@ -97,7 +97,7 @@ def scoped_scan(reader, data, direction_policy=None, *, executor=None):
             target_keys={_frame_key(r) for r in selected['target_frames']}
             from .distribution_analysis import backend_identity, ALGORITHM_VERSION
             statistical_identity=backend_identity() if selected.get('operation_first') and reader.analysis_mode=='difference' else None
-            cache_key=fingerprint(['independent_scope_scan_population_v6',ALGORITHM_VERSION,statistical_identity,key,reader.analysis_mode,
+            cache_key=fingerprint(['independent_scope_scan_population_v7_state_first',ALGORITHM_VERSION,statistical_identity,key,reader.analysis_mode,
                 asdict(direction_policy) if direction_policy is not None else None,
                 {name:selected[name] for name in indexes},
                 {k:m for k,m in selected['matches'].items() if k in target_keys}])

@@ -25,7 +25,7 @@ def test_runnable_does_not_use_supply():
 
 
 def test_supply_is_mean_and_checks_workload_without_claiming_cause():
-    rows = scan_directions(data({'mean_supply':0.5,'running_time':5},
+    rows = scan_directions(data({'mean_supply':0.5,'running_time':10},
                                {'mean_supply':0.9,'running_time':5}), 'difference')
     supply = active(rows)['mean_supply']
     assert supply['target_mean'] == 0.5 and supply['unit']=='ratio'

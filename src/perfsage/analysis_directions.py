@@ -26,6 +26,14 @@ METRICS = (
     ('mean_supply', 'running_supply', '运行供给', 'frame_call_tree'),
 )
 
+STATE_ANALYSIS_TARGETS = {
+    'running': ['cpu_supply', 'running_functions'],
+    'runnable': ['thread_priority', 'cpu_scheduling'],
+    'io': ['io_files'],
+    'd': ['blocking_lock', 'lock_owner'],
+    'sleep': ['recursive_blocking_thread_states'],
+}
+
 
 def valid(value):
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value >= 0
@@ -75,6 +83,8 @@ def scan_directions(data, mode, policy=None):
                         continue
                     tr, br = target.get(prefix+'running_time'), base.get(prefix+'running_time')
                     if not valid(tr) or not valid(br) or tr == 0 or br == 0:
+                        continue
+                    if tr-br < max(policy.minimum_delta_ms,br*policy.relative_delta) or tr<=br:
                         continue
                     delta, threshold = b-t, policy.supply_drop
                 else:

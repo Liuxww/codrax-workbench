@@ -55,11 +55,18 @@ def directions(data, mode, policy=None):
             target_frames=len(populations['target']),baseline_frames=len(populations['baseline']),
             basis='same_operation_execution_available_measurements',causal_claim=False)
         item['measurements'] = [m for m in item['measurements'] if m['frame_key'] in data['target_jank_keys']]
+        if comparable and not decrease:
+            item['measurements']=[m for m in item['measurements'] if m['target']>b and m['target']-b>=threshold]
         if decrease and shifted:
+            running_metric='rt_running_time' if item['thread_role']=='render_thread' else 'running_time'
+            baseline_running=[r[running_metric] for r in populations['baseline'] if valid(r.get(running_metric))]
+            running_reference=median(baseline_running) if baseline_running else None
             item['measurements'] = [dict(frame_key=_frame_key(r),target=r[metric],baseline=None,difference=None)
                 for r in populations['target'] if _frame_key(r) in data['target_jank_keys']
                 and valid(r.get(metric)) and b-r[metric]>=policy.supply_drop
-                and valid(r.get('running_time')) and r['running_time']>0]
+                and running_reference is not None and valid(r.get(running_metric))
+                and r[running_metric]>running_reference
+                and r[running_metric]-running_reference>=max(policy.minimum_delta_ms,running_reference*policy.relative_delta)]
         item['basis'] = 'target_state_investigation'
     return result
 
@@ -81,10 +88,35 @@ def seeds(data, scope, items):
     unknown = sorted(data['target_jank_keys']-covered)
     if unknown:
         for fact in ('frame_call_tree','frame_wakeup_tree'):
+            if any(d['fact_type']==fact and d.get('population_comparison',{}).get('baseline') is not None for d in items):
+                continue  # Known states without increase are not missing facts.
             result.append(dict(hypothesis_id=fingerprint(['target_jank_probe',scope,fact]),
                 kind='target_jank_probe',statement='丢帧原因待定位',
                 impact_candidate_frame_keys=unknown,evidence_plan={'fact_type':fact}))
     return result
+
+
+def state_resource_routes(kind, keys, data, baseline_rows):
+    """Resource co-occurrence cannot bypass the measured state-increase gate."""
+    routes={}
+    targets={'io':[('io_cost','frame_wakeup_tree')],
+             'caller':[('interrupt_sleep_time','frame_wakeup_tree')],
+             'priority':[('runnable_time','frame_wakeup_tree')],
+             'load':[('running_time','frame_call_tree'),('runnable_time','frame_wakeup_tree')]}
+    details={_frame_key(r):r for r in data.get('target_jank',[])}
+    base_details={_frame_key(r):r for r in data.get('baseline_jank',[])}
+    for metric,fact in targets.get(kind,[]):
+        for prefix in ('','rt_'):
+            field=prefix+metric
+            reference=[dict(r,**base_details.get(_frame_key(r),{})).get(field) for r in baseline_rows]
+            reference=[v for v in reference if valid(v)]
+            if not reference: continue
+            baseline=median(reference)
+            for key in keys:
+                value=dict(data['target_by_key'][key],**details.get(key,{})).get(field)
+                if valid(value) and value>baseline and value-baseline>=max(1,baseline*.2):
+                    routes.setdefault(fact,set()).add(key)
+    return {fact:sorted(members) for fact,members in routes.items()}
 
 
 def resource_steps(observations, data):
@@ -93,6 +125,9 @@ def resource_steps(observations, data):
     from .resource_investigation import ROUTES
     from .system_perspectives import compare_system_observations
     groups = defaultdict(list)
+    baseline_populations=defaultdict(list)
+    for row in data['baseline_by_key'].values():
+        baseline_populations[population_key(row)].append(row)
     for row in observations:
         side = row.get('side')
         frame = data.get(str(side)+'_by_key', {}).get(row.get('frame_key'))
@@ -147,10 +182,13 @@ def resource_steps(observations, data):
                 if not keys or not shifted:
                     continue
                 fields=('app_name','test_scene_name','test_scene_trial_id','operation_ordinal')
-                for fact in ROUTES[kind]:
+                baseline_rows=baseline_populations[identity]
+                state_routes=state_resource_routes(kind,keys,data,baseline_rows)
+                audit[-1]['state_routes']=state_routes
+                for fact,state_keys in state_routes.items():
                     output.append(dict(hypothesis_id=fingerprint(['resource_operation',scope,kind,name,fact]),
                         kind='resource_change',statement=name+'：资源观测值发生变化',scope=dict(zip(fields,scope)),
-                        impact_candidate_frame_keys=keys,query_frame_keys=keys,location={},
+                        impact_candidate_frame_keys=state_keys,query_frame_keys=state_keys,location={},
                         evidence_plan={'fact_type':fact},resource_evidence=[audit[-1]]))
     return output,audit
 

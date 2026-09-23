@@ -1,6 +1,6 @@
 """Review finding coverage and overlap without merging different explanations."""
 
-from .finding_links import presentation_priority
+from .finding_links import presentation_sort_key
 
 def build_review(problems, target_jank_keys):
     catalog=set(target_jank_keys)
@@ -19,7 +19,7 @@ def build_review(problems, target_jank_keys):
             return 3
         return 4
 
-    ranked=sorted(problems,key=lambda p:(presentation_priority(p),maturity(p),-p['impact']['affected_frames'],
+    ranked=sorted(problems,key=lambda p:(presentation_sort_key(p)[0],maturity(p),*presentation_sort_key(p)[1:],
         -(p['impact'].get('expected_benefit_frames') or 0),p['problem_id']))
     for problem in ranked:
         impact=problem['impact']

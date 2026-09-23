@@ -18,9 +18,10 @@ def inspect_thread_work(findings, reader, data):
         for member in finding.get('evidence',[]):
             explanation=member.get('wait_explanation') or {}
             code=explanation.get('code')
-            if code not in {'dependency_running_load','sleep_blocked_by_running'}:
+            running_nodes=[entry['node'] for entry in explanation.get('state_analysis',[]) if entry['state']=='running']
+            if code not in {'dependency_running_load','sleep_blocked_by_running'} and not running_nodes:
                 continue
-            profiles=([explanation['upstream']] if code=='sleep_blocked_by_running' else
+            profiles=running_nodes or ([explanation['upstream']] if code=='sleep_blocked_by_running' else
                       (member.get('wait_change',{}).get('target') or {}).get('node_profiles',[]))
             frame=data.get('target_by_key',{}).get(member['frame_key'],{})
             for node in profiles:
@@ -76,8 +77,9 @@ def inspect_thread_work(findings, reader, data):
             by_thread={}
             for item in records:
                 for function in item['functions']:
-                    by_thread.setdefault(item['thread_name'],set()).add(function['function_name'])
+                    if function.get('running_time_ms') is not None and function['running_time_ms']>0:
+                        by_thread.setdefault(item['thread_name'],set()).add(function['function_name'])
             if by_thread:
-                finding['action']=' '.join('检查%s在阻塞区间执行的%s，核对处理量与重复计算；确认不影响同步返回结果的工作后移出该路径。' %
+                finding['action']=(finding.get('action') or '')+' '+' '.join('检查%s在阻塞区间执行的%s，核对处理量与重复计算；确认不影响同步返回结果的工作后移出该路径。' %
                     (name,'、'.join(sorted(functions)[:3])) for name,functions in sorted(by_thread.items()))
     return findings

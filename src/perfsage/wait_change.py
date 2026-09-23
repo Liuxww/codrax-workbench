@@ -76,6 +76,37 @@ def _upstream_owner(profile):
     return profile,None,chain
 
 
+def analyze_dependency_states(nodes, observation, main_thread_name='', path=()):
+    """Follow every Sleep edge and apply the same state rules to every owner."""
+    from .analysis_directions import STATE_ANALYSIS_TARGETS
+    result=[]
+    stack=[(node,list(path),set()) for node in reversed(nodes)]
+    while stack:
+        node,chain,ancestors=stack.pop()
+        if id(node) in ancestors:
+            continue
+        current=chain+[node['thread_name']]
+        states=node.get('states_ms') or {}
+        if not states:
+            result.append(dict(path=current,node=node,state='unknown',analysis_targets=[],status='missing_states'))
+        for state,targets in STATE_ANALYSIS_TARGETS.items():
+            if states.get(state,0)<=0:
+                continue
+            entry=dict(path=current,node=node,state=state,duration_ms=states[state],
+                analysis_targets=targets,basis='observed_dependency_state',causal_claim=False)
+            if state=='sleep':
+                children=node.get('children') or []
+                entry['status']='follow_upstream' if children else 'upstream_missing'
+                stack.extend((child,current,ancestors|{id(node)}) for child in reversed(children))
+            else:
+                entry['status']='requires_evidence'
+                entry['explanation']=_wait_explanation(state+'_increase',dict(thread_names=[node['thread_name']],
+                    node_profiles=[node],states_ms=states),observation,main_thread_name,
+                    current[-2] if len(current)>1 else '应用线程')
+            result.append(entry)
+    return result
+
+
 def _wait_explanation(kind, profile, observation, main_thread_name='', blocked_thread='应用线程'):
     """Explain scheduler states with only same-frame measured facts.
 
@@ -111,7 +142,8 @@ def _wait_explanation(kind, profile, observation, main_thread_name='', blocked_t
         return dict(code='dependency_d_blocking',title='%s发生D状态阻塞，延长%s等待' % (thread,blocked_thread),
             summary='%s阻塞%s期间的D状态时长增加%s。' %
                 (thread,blocked_thread,('；同帧主要内核调用 '+names) if names else ''),
-            threads=[thread],callers=[name for _,name in callers],competitors=[])
+            threads=[thread],callers=[name for _,name in callers],competitors=[],
+            analysis_targets=['blocking_lock','lock_owner'],lock_confirmed=False)
     if 'runnable_increase' in kind:
         dep_priority=max(thread_values.get('priority') or [-1])
         main_priority=max(main_values.get('priority') or [-1])
@@ -158,7 +190,8 @@ def _wait_explanation(kind, profile, observation, main_thread_name='', blocked_t
             summary='%s的Sleep等待沿阻塞树指向%s；该线程在对应阻塞区间主要处于%s（%s ms）%s。' %
                 (thread,owner_name,labels.get(dominant,'状态明细不足'),
                  round(states.get(dominant,0),2) if dominant else '未知',detail),
-            threads=[thread]+chain,upstream=owner,dominant_state=dominant,competitors=[])
+            threads=[thread]+chain,upstream=owner,dominant_state=dominant,competitors=[],
+            state_analysis=analyze_dependency_states(upstream,observation,main_thread_name,[thread]))
     return dict(code='measured_wait_change',title=None,summary=None,threads=[thread],competitors=[])
 
 
@@ -285,7 +318,8 @@ def enrich_wait_findings(problems,reader,data,mode):
                     signature[1])
                 identity=fingerprint([explanation.get('threads',[]),
                     sorted(v['thread'] for v in explanation.get('competitors',[])),
-                    explanation.get('io_files',[]),explanation.get('callers',[])])
+                    explanation.get('io_files',[]),explanation.get('callers',[]),
+                    [(r['path'],r['state']) for r in explanation.get('state_analysis',[])]])
                 grouped[(part,explanation['code'],identity)].append(dict(measurement,wait_change=atomic,
                     wait_explanation=explanation))
         undecidable=[m['frame_key'] for (kind,_,_),ms in grouped.items() if kind=='insufficient_evidence' for m in ms]
@@ -353,7 +387,9 @@ def enrich_wait_findings(problems,reader,data,mode):
             if 'more_waits' in kind:
                 actions.append('检查向%s重复提交的任务是否使用相同输入，是否能够合并重复请求。' % signature[2])
             if 'running_increase' in kind:
-                actions.append('检查%s在阻塞区间处理的任务量和重复计算，将与本次返回结果无关的工作移出同步返回路径。' % signature[2])
+                actions.append('先核查%s在阻塞区间的运行供给，再核查Running函数、任务量和重复计算。' % signature[2])
+            if 'd_increase' in kind:
+                actions.append('核查%s等待的锁、持有方及内核调用；D状态本身不能证明锁阻塞，缺少锁证据时保留待确认。' % signature[2])
             if explanation['code']=='priority_inversion':
                 actions.append('先缩短%s同步持有任务；若任务不可移出关键路径，再检查其调度优先级继承，避免应用关键线程等待低优先级线程。' % signature[2])
             elif explanation['code']=='cpu_competition':
@@ -383,6 +419,15 @@ def enrich_wait_findings(problems,reader,data,mode):
             if unresolved:
                 actions=[]
                 item['stop_reason']='scheduler_state_explained_but_owner_cause_missing'
+            for entry in explanation.get('state_analysis',[]):
+                owner=entry['node']['thread_name']; state=entry['state']
+                route={'running':'核查运行供给及Running函数执行',
+                       'runnable':'核查优先级、同核调度和竞争线程',
+                       'io':'核查该线程的IO文件和请求',
+                       'd':'核查阻塞的锁、持有方及内核调用；锁原因尚待证据确认',
+                       'sleep':'继续提取上游阻塞线程' if entry['status']=='upstream_missing' else '',
+                       'unknown':'补充该阻塞线程的调度状态'}.get(state,'')
+                if route: actions.append('%s：%s。' % (' → '.join(entry['path']),route))
             item['action']=' '.join(actions) or None
             if target_only:
                 # The shared diagnostic branches inspect the same state facts;

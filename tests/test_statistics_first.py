@@ -144,15 +144,15 @@ def test_blocker_runnable_is_not_explained_just_because_other_threads_are_busy(t
     assert not any(p.get('statistics_evidence') for p in result['problems'])
 
 
-def test_unanswered_resource_relationship_keeps_the_same_tree_request_open(tmp_path):
+def test_caller_change_without_d_increase_does_not_reopen_explained_running(tmp_path):
     data=data_for_work(3)
     data['system_observations']=[dict(side=side,frame_key=side+'::frame-'+str(i),
         available=['caller'],values=[dict(kind='caller',name='service.request',value=value)])
         for side,value in [('target',30),('baseline',2)] for i in range(3)]
     _,trace,result=run(tmp_path,data,Statistics())
     assert any(p.get('statistics_evidence') for p in result['problems'])
-    assert not result['statistics_assessment']['closed_requests']
-    assert {fact for side,_,fact in trace.calls if side=='target'}=={'frame_call_tree','frame_wakeup_tree'}
+    assert result['statistics_assessment']['closed_requests']
+    assert not trace.calls
 
 
 def test_merged_statistical_findings_recalculate_range(tmp_path):

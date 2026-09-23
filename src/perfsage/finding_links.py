@@ -12,9 +12,36 @@ def presentation_priority(problem):
     return 1 if resource_only else 0
 
 
+def measured_impact_duration(problem):
+    """Sum measured frame contributions once; never extrapolate sample averages."""
+    import math
+    def numeric(v):
+        return isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v)
+    values={}
+    for entry in problem.get('evidence',[]):
+        value=None
+        pair=entry.get('explanation') or entry.get('wait_change') or {}
+        target,baseline=pair.get('target') or {},pair.get('baseline') or {}
+        for field in ('total_ms','duration_ms'):
+            if numeric(target.get(field)) and numeric(baseline.get(field)):
+                value=max(0,target[field]-baseline[field]); break
+        if value is None and numeric(entry.get('value_us')):
+            value=entry['value_us']/1000
+        if value is not None and entry.get('frame_key') is not None:
+            key=entry['frame_key']
+            values[key]=max(values.get(key,0),value)
+    for interval in (problem.get('drawing_behavior_evidence') or {}).get('intervals',[]):
+        start,end=interval.get('target_start_ms'),interval.get('target_end_ms')
+        if numeric(start) and numeric(end) and interval.get('frame_key') is not None:
+            values[interval['frame_key']]=max(0,end-start)
+    return sum(values.values()) if values else None
+
+
 def presentation_sort_key(problem):
+    duration=measured_impact_duration(problem)
     return (presentation_priority(problem),
-            -(problem.get('impact', {}).get('affected_frames') or 0))
+            -(problem.get('impact', {}).get('affected_frames') or 0),
+            duration is None,-(duration or 0))
 
 
 def aggregate_scope_findings(problems, level):

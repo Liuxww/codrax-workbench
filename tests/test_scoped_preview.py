@@ -56,17 +56,17 @@ def test_function_titles_are_short_without_changing_evidence():
     from perfsage.scoped_preview import display_problem
     from perfsage.function_change import change_title
     assert change_title(['doFrame','measure','measureChild'],'more_calls')=='measureChild 调用次数增加'
-    assert change_title(['doFrame','decodeImage'],'slower_calls+more_wait_per_call')=='decodeImage 耗时增加'
-    assert change_title(['f'],'more_calls+slower_calls')=='f 调用次数和单次耗时增加'
+    assert change_title(['doFrame','decodeImage'],'slower_calls+more_wait_per_call')=='decodeImage 经过时间增加（执行/等待构成未明确）'
+    assert change_title(['f'],'more_calls+slower_calls')=='f 调用次数和单次经过时间增加（执行/等待构成未明确）'
     original=dict(title='复杂旧标题',evidence=[{'signature':['call','main',['doFrame','measure']]}],
                   change_evidence={'kind':'slower_calls'})
     updated=display_problem(original)
-    assert updated['title']=='measure 耗时增加'
+    assert updated['title']=='measure 经过时间增加（执行/等待构成未明确）'
     assert updated['evidence']==original['evidence'] and original['title']=='复杂旧标题'
     pairs=[dict(target=dict(count=6,total_ms=84,mean_ms=14),baseline=dict(count=1,total_ms=14,mean_ms=14))]
     assert change_title(['measureChild'],'more_calls',pairs)=='measureChild 调用次数增加 5 次'
     pairs=[dict(target=dict(total_ms=n),baseline=dict(total_ms=9)) for n in (85,90)]
-    assert change_title(['decodeImage'],'slower_calls',pairs)=='decodeImage 耗时增加 76～81 ms'
+    assert change_title(['decodeImage'],'slower_calls',pairs)=='decodeImage 经过时间增加 76～81 ms（执行/等待构成未明确）'
     competition=dict(title='Worker受高负载线程抢占，等待CPU增加',
         wait_cause_evidence={'code':'cpu_competition','threads':['Worker'],
             'competitors':[{'thread':'system / BusyWorker','cpu_load':24}]})

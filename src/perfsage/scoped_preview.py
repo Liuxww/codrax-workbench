@@ -24,6 +24,10 @@ TIMELINE_STYLE = """
 
 
 EVIDENCE_STYLE = """
+.problem-focus [hidden]{display:none!important}
+.focus-pagination{display:flex;align-items:center;gap:10px;margin-top:12px;font-size:12px}
+.focus-pagination button{padding:5px 10px;border:1px solid #cbd5e1;border-radius:4px;background:#fff;color:#2456a6;cursor:pointer}
+.focus-pagination button:disabled{opacity:.45;cursor:default}
 .manual-review{margin-top:28px;padding-top:20px;border-top:1px solid #dfe5ec}
 .manual-review table,.manual-review th,.manual-review td,.manual-review td span{font-size:13px!important;line-height:1.6}
 .manual-review th,.manual-review td{padding:10px 12px!important;vertical-align:top}
@@ -481,6 +485,22 @@ def evidence_summary(problem):
 
 
 def evidence_tables(problem, mode):
+    html=_evidence_tables(problem,mode)
+    routes={'cpu_supply':'运行供给','running_functions':'Running函数','thread_priority':'优先级',
+            'cpu_scheduling':'CPU调度','io_files':'IO文件','blocking_lock':'阻塞锁','lock_owner':'持有方',
+            'recursive_blocking_thread_states':'继续检查上游线程状态'}
+    rows=[]
+    for member in problem.get('evidence',[]):
+        for entry in (member.get('wait_explanation') or {}).get('state_analysis',[]):
+            rows.append([text(member.get('frame_key','')),text(' → '.join(entry['path'])),
+                text(entry['state']),number(entry.get('duration_ms')),
+                text('、'.join(routes.get(r,r) for r in entry['analysis_targets'])),
+                text('上游缺失，待补充' if entry['status']=='upstream_missing' else
+                     '状态缺失，待补充' if entry['status']=='missing_states' else '依已有状态继续取证，尚非根因确认')])
+    return html+('<h4>Sleep阻塞链逐层分析</h4>'+table(['目标帧','阻塞路径','状态','时长 ms','分析方向','证据状态'],rows) if rows else '')
+
+
+def _evidence_tables(problem, mode):
     """Structured comparisons, preserving missing values rather than inventing zero."""
     behavior=problem.get('drawing_behavior_evidence')
     if behavior:
@@ -651,6 +671,18 @@ def impact_label(problem):
             if normal.get('frame_count') and normal.get('mean_duration_ms') is not None else '未确认影响丢帧')
 
 
+def focus_interval_location(problem):
+    interval=problem.get('interval_trace_evidence') or {}
+    if interval.get('start_ms') is None or interval.get('end_ms') is None:
+        return ''
+    scope=problem.get('scope',{})
+    parts=[str(scope[k]) for k in ('test_scene_name','atom_scene_operation') if scope.get(k)]
+    trial=interval.get('trial',scope.get('test_scene_trial_id'))
+    if trial is not None: parts.append('执行 '+str(trial))
+    parts.append('目标操作开始后 '+number(interval['start_ms'])+'～'+number(interval['end_ms'])+' ms')
+    return '<div class="focus-interval-location">'+text(' · '.join(parts))+'</div>'
+
+
 def problem_focus(problems):
     """A short, evidence-backed entry point, not another list of all statistics."""
     view=organize_findings(problems)
@@ -661,8 +693,10 @@ def problem_focus(problems):
     main=_focus_problems(view['problems'])
     output='<div class="problem-focus"><strong>重点发现</strong>'
     if main:
-        for index,p in enumerate(main[:3],1):
-            output+='<div class="focus-finding"><span class="focus-rank">'+str(index)+'</span><div><a class="focus-title" href="#'+problem_anchor(p)+'">'+text(p.get('title',''))+'</a>'+compact_evidence(p,headline=True)+'</div><span class="focus-impact">'+impact_label(p)+'</span></div>'
+        for index,p in enumerate(main,1):
+            output+='<div class="focus-finding" data-focus-page="'+str((index-1)//3)+'"'+(' hidden' if index>3 else '')+'><span class="focus-rank">'+str(index)+'</span><div><a class="focus-title" href="#'+problem_anchor(p)+'">'+text(p.get('title',''))+'</a>'+focus_interval_location(p)+compact_evidence(p,headline=True)+'</div><span class="focus-impact">'+impact_label(p)+'</span></div>'
+        if len(main)>3:
+            output+='<div class="focus-pagination" role="group" aria-label="重点发现分页"><button type="button" data-focus-prev disabled>上一页</button> <span data-focus-status role="status">第 1 / '+str((len(main)+2)//3)+' 页 · 共 '+str(len(main))+' 条</span> <button type="button" data-focus-next>下一页</button></div>'
     else:
         logger=logging.getLogger('perfsage.pipeline')
         logger.warning('stage=focus_selection status=empty problem_count=%d eligible_count=%d reason=%s',
@@ -694,7 +728,7 @@ def problem_focus(problems):
 def _focus_problems(problems):
     """Prefer an explained mechanism over the shallower symptom it explains.
 
-    This projection only changes the three-item executive focus.  The complete
+    This projection only changes the paginated executive focus.  The complete
     problem table still contains every measured finding.  A deeper finding may
     hide a symptom here only when their scopes are compatible and their measured
     frame members substantially overlap; a convincing title alone is never
@@ -749,6 +783,10 @@ def _focus_problems(problems):
         key=(p.get('title',''),scope.get('app_name'),scope.get('test_scene_name'),scope.get('operation_ordinal'))
         if p.get('drawing_behavior_evidence'):
             key+=(scope.get('test_scene_trial_id'),)
+        if p.get('interval_trace_evidence'):
+            interval=p['interval_trace_evidence']
+            key+=('interval',interval.get('trial',scope.get('test_scene_trial_id')),
+                  interval.get('start_ms'),interval.get('end_ms'))
         if key not in merged:
             from copy import deepcopy
             merged[key]=deepcopy(p); continue

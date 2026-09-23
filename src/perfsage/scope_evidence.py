@@ -20,6 +20,9 @@ def evidence_metrics(problem):
         from .operation_comparison import comparison_metrics
         metrics=comparison_metrics(problem['operation_comparison'])
         if metrics:
+            from .call_states import LABELS
+            metrics.sort(key=lambda m: (not (m['label'] in LABELS.values() and (m.get('delta') or 0)>0),
+                                        -(m.get('delta') or 0) if m['label'] in LABELS.values() else 0))
             return metrics[:2]
     wait = problem.get('wait_change_evidence') or problem.get('target_wait_evidence') or {}
     change = problem.get('change_evidence') or {}
@@ -73,9 +76,13 @@ def evidence_metrics(problem):
             add('等待次数', '次', lambda p: p.get('count'))
         add('阻塞耗时', 'ms', lambda p: p.get('duration_ms'))
     elif change:
+        from .call_states import LABELS
+        for state,label in LABELS.items():
+            add(label,'ms',lambda p,s=state:(p.get('states_ms') or {}).get(s))
+        rows.sort(key=lambda m:-(m.get('delta') or 0))
         if 'more_calls' in change.get('kind', ''):
             add('调用次数', '次', lambda p: p.get('count'))
-        add('函数耗时', 'ms', lambda p: p.get('total_ms'))
+        add('调用经过时间（含等待）', 'ms', lambda p: p.get('total_ms'))
     elif problem.get('interval_evidence'):
         interval = problem['interval_evidence']
         add('区间丢帧', '帧', lambda p: p.get('value'), [dict(
@@ -88,8 +95,14 @@ def evidence_metrics(problem):
     else:
         examples = [dict(profile=e['observed_profile']) for e in problem.get('evidence',[]) if e.get('observed_profile')]
         examples = examples or (problem.get('single_dataset_evidence') or {}).get('examples', [])
-        add('目标耗时', 'ms', lambda p: p.get('total_ms', p.get('duration_ms')),
-            [dict(target=e['profile']) for e in examples if e.get('profile')])
+        source=[dict(target=e['profile']) for e in examples if e.get('profile')]
+        is_call=any(e.get('signature') and e['signature'][0]=='call' for e in problem.get('evidence',[]))
+        if is_call:
+            from .call_states import LABELS
+            for state,label in LABELS.items():
+                add(label,'ms',lambda p,s=state:(p.get('states_ms') or {}).get(s),source)
+            rows.sort(key=lambda m:-(m.get('target') or 0))
+        add('调用经过时间（含等待）' if is_call else '目标耗时', 'ms', lambda p: p.get('total_ms', p.get('duration_ms')),source)
     if problem.get('reference_comparison',{}).get('pairs'):
         samples=problem['reference_comparison']['pairs']
         metric='duration_ms' if wait else 'total_ms'

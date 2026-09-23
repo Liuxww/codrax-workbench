@@ -40,7 +40,7 @@ def test_merged_change_recalculates_over_all_frames_not_first_examples():
             evidence=evidence,impact=estimate_impact([e['frame_key'] for e in evidence],[]),
             change_evidence={'kind':'slower_calls','example_pairs':[dict(frame_key=e['frame_key'],**e['explanation']) for e in evidence[:3]]}))
     merged=aggregate_scope_findings(problems,'application')[0]
-    assert merged['title']=='decode 耗时增加 10～60 ms'
+    assert merged['title']=='decode 经过时间增加 10～60 ms（执行/等待构成未明确）'
     assert '10～60 ms' in evidence_summary(merged)
     assert merged['impact']['affected_frames']==6
 

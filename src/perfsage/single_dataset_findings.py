@@ -18,8 +18,17 @@ def call_title(signature, profiles):
         fmt=lambda v:('%.2f' % v).rstrip('0').rstrip('.')
         return fmt(low) if low==high else fmt(low)+'～'+fmt(high)
     if min(p['count'] for p in known)>=3:
-        return name+' 每帧调用 '+span('count')+' 次'
-    return name+' 帧内耗时 '+span('total_ms')+' ms'
+        prefix=name+' 每帧调用 '+span('count')+' 次；'
+    else:
+        prefix=name+' '
+    from .call_states import LABELS
+    parts=[]
+    for state,label in LABELS.items():
+        values=[p['states_ms'][state] for p in known if state in p.get('states_ms',{})]
+        if len(values)==len(known) and max(values)>0:
+            parts.append(label+' %.2f～%.2f ms' % (min(values),max(values)) if min(values)!=max(values)
+                         else label+' %.2f ms' % values[0])
+    return prefix+('调用区间'+'，'.join(parts) if parts else '调用经过时间 '+span('total_ms')+' ms（执行/等待构成未明确）')
 
 
 def enrich_single_dataset(problems, reader, data=None):
@@ -77,6 +86,8 @@ def enrich_single_dataset(problems, reader, data=None):
                     children=subtype[2]
                     if children:
                         item['action']='检查%s内%s处理的数据是否存在重复，优先核查同帧多次处理相同输入的路径。' % (name,'、'.join(children))
+                from .call_states import call_action
+                item['action']=call_action(name,known)
             else:
                 name=signature[2]
                 labels={'running':'执行','runnable':'等待CPU','sleep':'Sleep等待','d':'D状态','io':'IO状态'}

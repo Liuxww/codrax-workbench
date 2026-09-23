@@ -98,6 +98,15 @@ def comparison_title(problem):
     known=[m for m in comparison_metrics(problem.get('operation_comparison') or {}) if m.get('delta') is not None and m['delta']>0]
     if not known:
         return None
+    if signature[0]=='call':
+        from .call_states import LABELS
+        states=[m for m in known if m['label'] in LABELS.values()]
+        name=signature[2][-1]
+        if states:
+            return name+' 调用区间'+ '，'.join('%s样本中位数增加 %.2f ms' % (m['label'],m['delta']) for m in states)
+        elapsed=next((m for m in known if m['label'] in ('函数耗时','调用经过时间')),None)
+        if elapsed:
+            return '%s 调用经过时间样本中位数增加 %.2f ms（执行/等待构成未明确）' % (name,elapsed['delta'])
     metric=next((m for m in known if m['label']=='函数调用次数'),known[0])
     name=signature[2][-1] if signature[0]=='call' else signature[2]
     return '%s %s样本中位数增加 %.2f %s' % (name,metric['label'],metric['delta'],metric['unit'])
@@ -179,11 +188,17 @@ def compare_operations(problems, reader, data, scopes):
                 keys = [e['frame_key'] for e in problem['evidence']] if side == 'target' else [_frame_key(r) for r in _samples(ref[side])]
                 for key in keys:
                     record = reader._cache.get((side, key, kind))
-                    observed = profile(record, signature) if signature[0] == 'call' else dependency_profile(record, signature)
+                    observed = profile(record, signature, reader._cache.get((side,key,'frame_wakeup_tree'))) if signature[0] == 'call' else dependency_profile(record, signature)
                     if observed:
                         profiles[side].append(observed)
-            fields = [('函数耗时', 'ms', 'total_ms'), ('函数调用次数', '次', 'count')] if signature[0] == 'call' else [('阻塞耗时', 'ms', 'duration_ms'), ('阻塞次数', '次', 'count')]
+            fields = [('调用经过时间', 'ms', 'total_ms'), ('函数调用次数', '次', 'count')] if signature[0] == 'call' else [('阻塞耗时', 'ms', 'duration_ms'), ('阻塞次数', '次', 'count')]
             measurements = [(label, unit, [p.get(field) for p in profiles['target']], [p.get(field) for p in profiles['baseline']]) for label, unit, field in fields]
+            if signature[0]=='call':
+                from .call_states import LABELS
+                state_metrics=[(label,'ms',[p.get('states_ms',{}).get(state) for p in profiles['target']],
+                    [p.get('states_ms',{}).get(state) for p in profiles['baseline']]) for state,label in LABELS.items()
+                    if any(state in p.get('states_ms',{}) for p in profiles['target']+profiles['baseline'])]
+                measurements=state_metrics+measurements
         metrics = [dict(_metric(label, unit, t, b), target_values=t, baseline_values=b) for label, unit, t, b in measurements]
         problem['operation_comparison'] = dict(basis=ref['basis'], fallback_reason=ref['fallback_reason'],
             scope=problem['scope'], target_frame_count=len(ref['target']), baseline_frame_count=len(ref['baseline']),
@@ -205,6 +220,12 @@ def compare_operations(problems, reader, data, scopes):
         title=comparison_title(problem)
         if title:
             problem['title']=title
+        if problem.get('evidence') and problem['evidence'][0].get('signature',[None])[0]=='call':
+            from .call_states import LABELS, call_action
+            deltas={state:m['delta'] for state,label in LABELS.items()
+                    for m in comparison_metrics(comparison) if m['label']==label and m.get('delta') is not None and m['delta']>0}
+            if deltas:
+                problem['action']=call_action(problem['evidence'][0]['signature'][2][-1],[{'states_ms':deltas}])
     # Always retain the measured whole-operation difference, even if neither
     # samples nor finer event windows can explain it. It is not a root cause.
     output = list(problems)
