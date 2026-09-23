@@ -16,6 +16,11 @@ def evidence_metrics(problem):
     The delta is the median of individual paired deltas, not a subtraction of
     unrelated medians. Missing sides are shown only when no complete pair exists.
     """
+    if problem.get('operation_comparison'):
+        from .operation_comparison import comparison_metrics
+        metrics=comparison_metrics(problem['operation_comparison'])
+        if metrics:
+            return metrics[:2]
     wait = problem.get('wait_change_evidence') or problem.get('target_wait_evidence') or {}
     change = problem.get('change_evidence') or {}
     field = 'wait_change' if wait else 'explanation'

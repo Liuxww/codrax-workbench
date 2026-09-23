@@ -197,6 +197,11 @@ def display_problem(problem):
             result['title']=change_title(signature[2],change.get('kind',problem.get('change_kind','')),pairs)
             if samples_only and pairs and len(pairs)<(problem.get('impact',{}).get('affected_frames') or 0):
                 result['title']+='（已核查样本）'
+    if problem.get('operation_comparison'):
+        from .operation_comparison import comparison_title
+        title=comparison_title(problem)
+        if title:
+            result['title']=title
     return result
 
 
@@ -473,6 +478,21 @@ def evidence_summary(problem):
 
 def evidence_tables(problem, mode):
     """Structured comparisons, preserving missing values rather than inventing zero."""
+    if problem.get('operation_comparison'):
+        comparison=problem['operation_comparison']
+        labels={'whole_operation':'整个操作','event_interval':'对应事件区间',
+                'operation_relative_interval':'操作内相对时间区间'}
+        rows=[]
+        for part in comparison.get('parts',[comparison]):
+            for metric in part.get('metrics',[]):
+                delta=metric.get('delta')
+                diff='<span class="'+('delta-worse' if delta is not None and delta>0 else '')+'">'+('+' if delta is not None and delta>0 else '')+number(delta)+'</span>'
+                rows.append([text(part.get('scope',{}).get('test_scene_trial_id','—')),
+                    text(labels.get(part.get('basis'), '操作对比')),text(metric['label']+('中位数' if metric.get('statistic')=='population_median' else '')),
+                    number(metric.get('target')),number(metric.get('baseline')),diff,
+                    text(metric['unit']),number(metric.get('target_samples')),number(metric.get('baseline_samples'))])
+        rest={k:v for k,v in problem.items() if k!='operation_comparison'}
+        return table(['执行','对比范围','指标','目标','基线','差值','单位','目标样本数','基线样本数'],rows)+evidence_tables(rest,mode)
     if problem.get('statistics_evidence'):
         info=problem['statistics_evidence']
         label='IO等待 ms' if info['kind']=='blocker_io' else 'CPU执行 ms'

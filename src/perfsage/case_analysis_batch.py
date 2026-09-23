@@ -189,6 +189,13 @@ class CaseAnalysisBatch:
                                                scan_executor=scan_pool, **self.options)
                 watchdog.update('cross_frame_analysis_matching_and_evidence')
                 result = analyzer.run(context, checkpoint=checkpoint)
+                # The independent frame branch supplies pairs to the existing
+                # handlers; operation findings never manufacture these pairs.
+                from .operation_reference import frame_match_fields
+                baseline_rows={_frame_key(row):row for row in records(context.get('baseline',{}).get('frames',[]))}
+                for match in result.get('frame_matching',{}).get('rows',[]):
+                    row_index[match['target_frame_key']].update(
+                        frame_match_fields(match,baseline_rows.get(match.get('baseline_frame_key'))))
                 plan_keys = [p['frame_key'] for p in result['frame_plan']]
                 if len(plan_keys)!=len(set(plan_keys)) or set(plan_keys)!={_frame_key(r) for r in jank_rows}:
                     raise ValueError('generated frame plan does not cover exact source target jank catalog')
@@ -210,7 +217,7 @@ class CaseAnalysisBatch:
                         for route in ('deterministic_check','trace_facts'):
                             handlers.setdefault(route, review)
                     # Findings are part of the execution input, so changed evidence invalidates reuse.
-                    execution_version = fingerprint([self.frame_handler_version, result['problems']])
+                    execution_version = fingerprint([self.frame_handler_version, result['problems'], result['frame_plan']])
                     if self.advice_workflow_factory is not None:
                         # A workflow per handler avoids sharing mutable workflow
                         # state; its calls are serialized by the wrapper below.

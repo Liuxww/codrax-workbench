@@ -19,14 +19,43 @@ def scope_key(row):
                  ('app_name', 'test_scene_name', 'test_scene_trial_id', 'operation_ordinal'))
 
 
-def scoped_scan(reader, data, direction_policy=None, *, executor=None):
+def scope_indexes(data, tables=('frames', 'jank', 'events', 'operations')):
+    """Associate logical operations within a case/execution, not by Trace time.
+
+    Prefer a unique operation name when insertion/deletion shifted ordinals.
+    Duplicate names keep ordinal disambiguation; never cross execution boundaries.
+    Rows retain their original identity for provider requests and frame matching.
+    """
     indexes = {}
     for side in ('target', 'baseline'):
-        for table in ('frames', 'jank', 'events', 'operations'):
+        for table in tables:
             groups = defaultdict(list)
-            for row in data[side + '_' + table]:
+            for row in data.get(side+'_'+table, []):
                 groups[scope_key(row)].append(row)
-            indexes[side + '_' + table] = groups
+            indexes[side+'_'+table] = groups
+    def names(rows):
+        return {str(r['atom_scene_operation']).strip() for r in rows if r.get('atom_scene_operation')}
+    sources = {table:dict(indexes['baseline_'+table]) for table in tables}
+    baseline = sources['frames']
+    by_name = defaultdict(list)
+    for key, rows in baseline.items():
+        for name in names(rows): by_name[(key[:3], name)].append(key)
+    for key, rows in indexes['target_frames'].items():
+        labels = names(rows)
+        candidates = by_name.get((key[:3], next(iter(labels))), []) if len(labels)==1 else []
+        selected = candidates[0] if len(candidates)==1 else key
+        if selected == key and key in baseline and labels and names(baseline[key]) and labels != names(baseline[key]):
+            selected = None
+        for table in tables:
+            # Read from a snapshot: remapping ordinal 1 must not corrupt the
+            # source for a later ordinal 2.
+            if selected != key:
+                indexes['baseline_'+table][key] = sources[table].get(selected, []) if selected else []
+    return indexes
+
+
+def scoped_scan(reader, data, direction_policy=None, *, executor=None):
+    indexes = scope_indexes(data)
     if executor is not None:
         tasks=[]
         def scan_one(selected, key):

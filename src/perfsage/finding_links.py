@@ -73,6 +73,10 @@ def aggregate_scope_findings(problems, level):
             item['reference_comparison']=dict(basis='measured_reference_samples',extrapolated=False,
                 pairs=list({e['frame_key']:deepcopy(e) for p in group
                     for e in (p.get('reference_comparison') or {}).get('pairs',[])}.values()))
+        if any(p.get('operation_comparison') for p in group):
+            item['operation_comparison']=dict(basis='multiple_operation_populations', paired_frames=False, causal_claim=False,
+                parts=[part for p in group for part in
+                       (p.get('operation_comparison') or {}).get('parts', [p['operation_comparison']] if p.get('operation_comparison') else [])])
         if item.get('change_evidence'):
             from .function_change import change_title
             signature=item['evidence'][0]['signature']
@@ -147,10 +151,13 @@ def finding_eligibility(problem):
     """Shared presentation gates for selection and its diagnostics."""
     if problem.get('analysis_deferred'):
         return dict(function_change=False, wait_change=False, single_dataset_profile=False, root_cause=False)
+    from .operation_comparison import comparison_metrics
+    population_change=not problem.get('population_fallback_only') and any(m.get('delta') is not None and m['delta']>0
+        for m in comparison_metrics(problem.get('operation_comparison') or {}))
     return dict(
         function_change=bool(problem.get('change_evidence')),
         wait_change=bool(problem.get('wait_change_evidence') or problem.get('target_wait_evidence')) and problem.get('diagnosis_status')!='needs_more_evidence',
-        single_dataset_profile=any(e.get('profile') for e in (problem.get('single_dataset_evidence') or {}).get('examples',[])),
+        single_dataset_profile=population_change or any(e.get('profile') for e in (problem.get('single_dataset_evidence') or {}).get('examples',[])),
         root_cause=problem.get('result_type')=='root_cause')
 
 

@@ -1,7 +1,7 @@
-"""Bounded target-to-baseline references after discovering a concrete feature.
+"""Bounded, lightweight target-to-baseline frame matching.
 
-References describe measured samples only. They never expand a regression to
-the target feature population or turn an unrequested frame into a match failure.
+The frame branch matches all target janks independently of operation findings.
+The older sampled comparison helper remains available to legacy callers only.
 """
 from bisect import bisect_left
 from collections import Counter, defaultdict
@@ -16,6 +16,11 @@ from .wait_change import dependency_profile, compare_dependencies
 
 
 def match_references(data, requested, candidate_limit=33):
+    requested=set(requested)
+    if not requested:
+        data.update(matches={},alignments=[],matching_requested_keys=[])
+        return dict(requested_frames=0,matched_frames=0,full_target_frames=len(data['target_frames']),
+                    scored_pairs=0,unmatched_reasons={})
     matcher=InteractionFrameMatcher()
     groups={side:defaultdict(list) for side in ('target','baseline')}
     for side in groups:
@@ -33,7 +38,6 @@ def match_references(data, requested, candidate_limit=33):
                 if lifecycle:
                     row['_lifecycle_anchor']=(lifecycle['kind'],lifecycle['ordinal'])
                 row['_operation_offset']=row['kernel_time']-origin
-    requested=set(requested)
     matches={}; bundles=[]; scored=0; reasons={}
     for group,targets in sorted(groups['target'].items()):
         chosen=sorted((r for r in targets if _frame_key(r) in requested),key=lambda r:r['kernel_time'])
@@ -101,6 +105,52 @@ def match_references(data, requested, candidate_limit=33):
     data['matching_requested_keys']=sorted(requested)
     return dict(requested_frames=len(requested),matched_frames=len(matches),
         full_target_frames=len(data['target_frames']),scored_pairs=scored,unmatched_reasons=reasons)
+
+
+def match_target_janks(data):
+    """Frame-level matching of every target jank; never reads Trace facts.
+
+    Operation discovery and interval comparison do not depend on these pairs.
+    Baseline candidates include normal frames as well as jank frames.
+    """
+    requested = set(data['target_jank_keys'])
+    audit = match_references(data, requested)
+    baseline_janks = {_frame_key(row) for row in data.get('baseline_jank', [])}
+    rows = []
+    for key in sorted(requested):
+        match = data['matches'].get(key)
+        baseline_key = match['baseline_frame_key'] if match else None
+        status = ('baseline_jank' if baseline_key in baseline_janks else 'baseline_normal') if match else 'unmatched'
+        reason = None if match else audit['unmatched_reasons'].get(key, 'no_reliable_semantic_reference')
+        if not match and not data['baseline_frames']:
+            reason = 'baseline_frames_missing'
+        rows.append(dict(target_frame_key=key, baseline_frame_key=baseline_key,
+                         status=status, reason=reason, reasons=match.get('reasons', []) if match else []))
+    counts = Counter(row['status'] for row in rows)
+    audit.update(scope='frame', rows=rows, counts={status:counts[status] for status in
+                 ('baseline_jank', 'baseline_normal', 'unmatched')},
+                 target_jank_frames=len(requested), all_target_janks_attempted=len(rows)==len(requested))
+    logging.getLogger('perfsage.pipeline').info(
+        'stage=frame_matching event=completed completed=%d total=%d baseline_jank=%d baseline_normal=%d '
+        'unmatched=%d scored_pairs=%d trace_queries=0', len(rows), len(requested), counts['baseline_jank'],
+        counts['baseline_normal'], counts['unmatched'], audit['scored_pairs'])
+    return audit
+
+
+def frame_match_fields(match, baseline):
+    """Pass the new frame branch's result to existing per-frame handlers."""
+    if baseline is None:
+        return dict(matched_status='未匹配', matched_trace_path_id=None, matched_function_name=None,
+                    matched_function_cost=None, baseline_metrics={}, base_trace_url='',
+                    match_reason={'ambiguous_reference':'存在多个相似候选，无法确认唯一基线帧',
+                        'baseline_frames_missing':'基线无帧数据'}.get(match.get('reason'),
+                            '未找到符合事件与操作范围的相似基线帧'))
+    return dict(matched_status='基线丢帧' if match['status']=='baseline_jank' else '基线未丢帧',
+        matched_trace_path_id=baseline['trace_path_id'], matched_function_name=baseline['function_name'],
+        matched_function_cost=baseline.get('function_cost'),base_trace_url=baseline.get('trace_url',''),
+        match_reason='；'.join(str(reason) for reason in match.get('reasons',[])),
+        baseline_metrics={field:baseline[field] for field in ('running_time','runnable_time','sleep_time',
+            'interrupt_sleep_time','io_cost','mean_supply') if baseline.get(field) is not None})
 
 
 def compare_references(problems, reader, data):

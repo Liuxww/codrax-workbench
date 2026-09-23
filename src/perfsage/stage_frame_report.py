@@ -11,6 +11,8 @@ def stage_frame_rows(tables, analyses):
     operations={str(r['operation_id']):r for r in records(tables['target']['operations'])}
     pairs={r['target_frame_key']:r.get('baseline_frame_key') for a in analyses
            for r in (a.get('jank_delta') or {}).get('rows',[])}
+    matching={r['target_frame_key']:r for a in analyses for r in (a.get('frame_matching') or {}).get('rows',[])}
+    pairs.update({k:r.get('baseline_frame_key') for k,r in matching.items()})
     states={'running_time_ms':'running_time','runnable_time_ms':'runnable_time',
         'sleep_time_ms':'sleep_time','uninterruptible_sleep_time_ms':'interrupt_sleep_time','io_wait_time_ms':'io_cost'}
     output=[]
@@ -22,10 +24,18 @@ def stage_frame_rows(tables, analyses):
             trace_url=frame.get('trace_url',''))
         row.update({dst:frame[src] for src,dst in states.items() if src in frame})
         b=baseline.get(pairs.get(key(frame)))
+        match=matching.get(key(frame))
+        if match:
+            row['matched_status']='未匹配'
+            row['match_reason']={'ambiguous_reference':'存在多个相似候选，无法确认唯一基线帧',
+                'baseline_frames_missing':'基线无帧数据',
+                'no_reliable_semantic_reference':'未找到符合事件与操作范围的相似基线帧'}.get(match.get('reason'),'')
         if b:
             row.update(matched_trace_path_id=b['trace_id'],matched_function_name=b['frame_id'],
                 matched_function_cost=b['frame_duration_ms'],base_trace_url=b.get('trace_url',''),
                 matched_status='基线丢帧' if key(b) in base_janks else '基线未丢帧')
+            if match:
+                row['match_reason']='；'.join(str(reason) for reason in match.get('reasons',[]))
             # Optional context is consumed by the existing scheduler comparison.
             row['baseline_metrics']={dst:b[src] for src,dst in states.items() if src in b}
         output.append(row)

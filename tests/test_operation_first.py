@@ -43,22 +43,25 @@ def test_operation_first_no_full_alignment_and_exact_target_coverage(tmp_path,mo
     with caplog.at_level(logging.INFO,logger='perfsage.pipeline'):
         result=analyzer.run(data)
     assert result['analysis_strategy']=='operation_first'
-    assert result['reference_comparison']['requested_frames']==3
-    assert result['reference_comparison']['scored_pairs']<=3*34
+    assert result['reference_comparison']['requested_frames']==0
+    assert result['frame_matching']['requested_frames']==12
+    assert result['frame_matching']['scored_pairs']<=12*34
     target_keys={_frame_key(r) for r in data['target']['jank_frames']}
     assert {k for s,k,_ in provider.calls if s=='target'}==target_keys
     assert len({k for s,k,_ in provider.calls if s=='baseline'})<=3
     concrete=[p for p in result['problems'] if p.get('single_dataset_evidence')]
     assert concrete and concrete[0]['impact']['affected_frames']==12
     assert concrete[0]['impact']['expected_benefit_frames']==12
-    assert all(p['reference_comparison']['extrapolated'] is False for p in concrete)
-    assert result['jank_delta']['counts']['not_requested']==9
+    assert all('reference_comparison' not in p for p in concrete)
+    assert all(p.get('operation_comparison') for p in concrete)
+    assert concrete[0]['operation_comparison']['metrics'][0]['baseline'] is not None
+    assert result['jank_delta']['counts'].get('not_requested',0)==0
     assert result['macro_scopes'][0]['comparison']['differences']['jank_count']==12
     assert not result['jank_delta']['supported_new_frame_keys']
     assert not any(p.get('observation_kind')=='unmatched_jank' for p in result['problems'])
     assert 'full_frame_matching=disabled' in caplog.text
     html=evidence_tables(concrete[0],'difference')
-    assert '函数调用次数' in html and '基线参照样本' in html
+    assert '函数调用次数' in html and '基线参照样本' not in html
     provider.calls.clear()
     resumed=analyzer.run(data)
     assert not provider.calls
@@ -71,7 +74,8 @@ def test_missing_baseline_does_not_suppress_concrete_target_facts(tmp_path):
     result=UnifiedCaseAnalyzer(AnalysisState(tmp_path/'missing.db','test'),provider).run(data)
     assert organize_findings(result['problems'])['problems']
     assert all(side=='target' for side,_,_ in provider.calls)
-    assert result['jank_delta']['counts']=={'not_requested':12}
+    assert result['jank_delta']['counts']=={'unmatched_target':12}
+    assert result['frame_matching']['counts']['unmatched']==12
 
 
 def test_no_janks_no_deep_queries_or_matching(tmp_path):
@@ -136,4 +140,5 @@ def test_different_operation_durations_are_not_frame_pairing_prerequisites(tmp_p
     assert stats['target']['frame_count']==60 and stats['baseline']['frame_count']==30
     assert stats['target']['jank_rate']==.1 and stats['baseline']['jank_rate']==0
     assert stats['comparison']['differences']['observed_span_ms']>0
-    assert result['reference_comparison']['requested_frames']==3
+    assert result['frame_matching']['requested_frames']==6
+    assert result['reference_comparison']['requested_frames']==0

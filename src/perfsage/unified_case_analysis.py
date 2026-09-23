@@ -195,7 +195,7 @@ class UnifiedCaseAnalyzer:
                               if archive.get('scope') == prepared['scope']
                               for p in archive['problems'] if p.get('predicate')]
         selection = select_branches(prepared, self.focus_policy, history_operations)
-        source = fingerprint(['operation_first_v2_statistics',context, self.mode, reader.fact_version, asdict(self.direction_policy),
+        source = fingerprint(['operation_population_comparison_v4',context, self.mode, reader.fact_version, asdict(self.direction_policy),
                               asdict(self.focus_policy), selection['selected_frame_keys']])
         selected_keys = set(selection['selected_frame_keys'])
         deferred_keys = set(selection['deferred_frame_keys'])
@@ -454,25 +454,31 @@ class UnifiedCaseAnalyzer:
             return dict(context=dict(ctx,findings=others+enrich_single_dataset(calls,reader,prepared)),cacheable=False)
         def inspect_work(ctx):
             return dict(context=dict(ctx,findings=inspect_thread_work(ctx['findings'],reader,prepared)),cacheable=False)
-        def compare_references(ctx):
-            from .operation_reference import compare_references as compare
-            findings,audit=compare(ctx['findings'],reader,prepared) if self.mode=='difference' else (ctx['findings'],{})
-            return dict(context=dict(ctx,findings=findings,reference_audit=audit),cacheable=False)
+        def match_frames(ctx):
+            from .operation_reference import match_target_janks
+            audit=match_target_janks(prepared) if self.mode=='difference' else {'status':'not_applicable'}
+            return dict(context=dict(ctx,frame_matching=audit),cacheable=False)
+        def compare_operation(ctx):
+            from .operation_comparison import compare_operations
+            findings=ctx['findings']+statistics['findings']
+            if self.mode=='difference':
+                findings=compare_operations(findings,reader,prepared,scan['scopes'])
+            return dict(context=dict(ctx,findings=findings),cacheable=False)
         resolution = AnalysisTaskGraph([
             AnalysisNode('verify_scope','逐帧核查同类操作，保留未命中与未知',verify_scope,verification=True),
             AnalysisNode('supplement','按函数等待证据补充阻塞关系',supplement,verification=True),
             AnalysisNode('explain_functions','拆分函数次数、单次耗时和调度状态变化',explain_functions,verification=True),
             AnalysisNode('explain_wait','逐帧区分阻塞方与调度原因',explain_wait,version='3',verification=True),
             AnalysisNode('inspect_thread_work','提取实际阻塞区间的线程函数，定位执行内容',inspect_work,verification=True),
-            AnalysisNode('compare_references','按具体发现选取少量基线参照，不决定目标问题覆盖率',compare_references,verification=True),
+            AnalysisNode('compare_operation','对比同操作及对应区间的基线证据，不依赖逐帧匹配',compare_operation,verification=True),
+            AnalysisNode('match_target_janks','独立帧视角：为全部目标丢帧匹配基线，不提取Trace',match_frames,verification=True),
         ],self.state,routes={'verify_scope':('supplement',),'supplement':('explain_functions',),
                             'explain_functions':('explain_wait',),'explain_wait':('inspect_thread_work',),
-                            'inspect_thread_work':('compare_references',)})
+                            'inspect_thread_work':('compare_operation',),'compare_operation':('match_target_janks',)})
         resolved=resolution.run(fingerprint(['resolution_operation_v1',source]),'verify_scope',
             dict(findings=retained))
         traces.extend(resolved['events'])
         problems=resolved['context']['findings']
-        problems.extend(statistics['findings'])
         followups=resolved['context'].get('followups',[])
         problems.extend(deferred_features)
         problems.extend(deferred_branch_findings(selection,self.mode))
@@ -500,7 +506,9 @@ class UnifiedCaseAnalyzer:
         matched = set().union(*(set(p['impact']['affected_frame_keys']) for p in problems if p.get('evidence')))
         traced = set().union(*(set(p['impact']['affected_frame_keys']) for p in problems
                               if p.get('evidence') and p.get('evidence_basis')!='database_statistics'))
-        plan = [dict(frame_key=k,route='trace_facts' if k in traced else 'deterministic_check',
+        frame_matching=resolved['context'].get('frame_matching',{})
+        frame_matches={row['target_frame_key']:row for row in frame_matching.get('rows',[])}
+        plan = [dict(frame_key=k,matching=frame_matches.get(k),route='trace_facts' if k in traced else 'deterministic_check',
                      reason='第一阶段暂缓深入；保留第二阶段独立复核' if k in deferred_keys else
                          '已有统计已解释当前方向；保留第二阶段独立复核' if k in matched-traced else
                          '核查已发现现象的单帧解释' if k in matched else '保留待分析；先核查已有事实与匹配，不自动调用Codrax')
@@ -513,7 +521,8 @@ class UnifiedCaseAnalyzer:
             problems=problems, frame_plan=plan, trace_query_count=reader._query_count,
             analysis_trace=list(reader._events)+traces, macro_scopes=_public_scopes(scan['scopes']),
             alignments=_alignment_audit(prepared['alignments']),
-            reference_comparison=resolved['context'].get('reference_audit',{}),
+            frame_matching=frame_matching,
+            reference_comparison=dict(scope='operation',comparison_mode='time_intervals',requested_frames=0),
             analysis_strategy='operation_first',
             analysis_focus=selection,
             history_reference=history, investigation_decisions=followups,investigations=investigations,

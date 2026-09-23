@@ -49,7 +49,8 @@ def test_existing_function_statistics_suppress_all_tree_queries_and_keep_exact_i
     with caplog.at_level(logging.INFO,logger='perfsage.pipeline'):
         analyzer,trace,result=run(tmp_path,data,stats)
     assert not trace.calls and result['trace_query_count']==0
-    assert stats.calls==[('frame_func_info','target',['frame-'+str(i) for i in range(6)])]
+    assert stats.calls==[('frame_func_info','target',['frame-'+str(i) for i in range(6)]),
+                         ('frame_func_info','baseline',['frame-0','frame-10','frame-19'])]
     findings=organize_findings(result['problems'])['problems']
     assert len(findings)==1 and 'bindRows' in findings[0]['title']
     item=findings[0]
@@ -58,6 +59,8 @@ def test_existing_function_statistics_suppress_all_tree_queries_and_keep_exact_i
     assert len(result['frame_plan'])==6
     assert {p['route'] for p in result['frame_plan']}=={'deterministic_check'}
     assert result['reference_comparison']['requested_frames']==0
+    assert result['frame_matching']['requested_frames']==6  # lightweight matching, still zero Trace calls
+    assert all(plan['matching'] is not None for plan in result['frame_plan'])
     assert len(result['statistics_assessment']['closed_requests'])==6
     assert 'avoided_tree_requests=6' in caplog.text
     nodes=[e['node'] for e in result['analysis_trace'] if e.get('stage')=='analysis_task_graph']

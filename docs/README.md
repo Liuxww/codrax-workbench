@@ -11,6 +11,7 @@ PerfSage 是面向 Android 系统性能异常的分析智能体，产品方向�
 | [当前实现架构](architecture-implementation.md) | 现有执行路径、技术边界及尚未实现的能力 |
 | [开发上手说明](claudcode-project-handoff.md) | 开发者或编码助手接手项目的检查与验证方式 |
 | [路线图](roadmap-todo.md) | 持续改进方向，不是能力完成证明 |
+| [批量分析 Agent 定位与集成决策](batch-analysis-agent-decisions.md) | 2026-09-23 讨论留档：批量洞察、按需专项协作与受控开源复用；暂缓实施 |
 | [v0.1 历史架构](architecture-v0.1.md) | 早期建议生成子系统的历史设计，不是当前框架总架构 |
 
 ## 领域算法与实现参考
