@@ -91,6 +91,7 @@ def resource_steps(observations, data):
     """No frame pairing: screen resource samples inside each operation/execution."""
     from .case_scope_scan import scope_key, population_key
     from .resource_investigation import ROUTES
+    from .system_perspectives import compare_system_observations
     groups = defaultdict(list)
     for row in observations:
         side = row.get('side')
@@ -103,30 +104,45 @@ def resource_steps(observations, data):
             continue
         base = groups.get(('baseline',identity),[])
         scope=scope_key(data['target_by_key'][rows[0]['frame_key']])
+        # IO findings and resource tables share converted names and actual counts.
+        io_view=next(v for v in compare_system_observations(rows+base) if v['kind']=='io')
+        io_entries={v['name']:v for v in io_view['entries']}
         for kind in ROUTES:
             def collect(records):
                 collected = [r for r in records if kind in r.get('available',[])]
                 values = defaultdict(list)
                 for r in collected:
+                    per_frame=defaultdict(float)
                     for v in r.get('values',[]):
                         if v.get('kind')==kind and valid(v.get('value')):
-                            values[v['name']].append((r['frame_key'],v['value']))
+                            if kind=='io': per_frame[v['name']]+=v['value']
+                            else: values[v['name']].append((r['frame_key'],v['value']))
+                    for name,value in per_frame.items():
+                        values[name].append((r['frame_key'],value))
                 return collected,values
             tc,tv = collect(rows); bc,bv = collect(base)
             for name,entries in tv.items():
                 t=median(v for _,v in entries)
                 b=median(v for _,v in bv[name]) if name in bv else None
+                if kind=='io':
+                    t,b=io_entries[name]['target'],io_entries[name]['baseline']
                 if kind=='priority' and any(v>100 for _,v in entries+bv.get(name,[])):
                     audit.append(dict(scope=list(scope),metric=kind,object=name,status='not_applicable',reason='priority_above_100'))
                     continue
                 delta=(b-t if kind=='priority' else t-b) if b is not None else None
                 threshold=max(1,abs(b)*.2 if kind not in ('io','priority') else 1) if b is not None else None
                 shifted=delta is not None and delta>=threshold
+                # Total accesses describe the collected population. Membership
+                # still requires an actual per-frame excess, not comparing one
+                # frame against an entire baseline operation's accumulated count.
+                reference=b/io_view['coverage']['baseline'] if kind=='io' and b is not None else b
                 keys=sorted({k for k,v in entries if k in data['target_jank_keys'] and b is not None
-                             and (b-v if kind=='priority' else v-b)>=threshold})
+                             and (reference-v if kind=='priority' else v-reference)>=threshold})
                 audit.append(dict(scope=list(scope),metric=kind,object=name,target=t,baseline=b,
                     status='observed' if shifted else 'not_observed' if b is not None else 'unknown',
                     target_samples=len(entries),baseline_samples=len(bv.get(name,[])),
+                    statistic='collected_access_count' if kind=='io' else 'observed_frame_median',
+                    **({'coverage':dict(io_view['coverage'])} if kind=='io' else {}),
                     frame_keys=keys,reason='operation_resource_samples'))
                 if not keys or not shifted:
                     continue
@@ -143,7 +159,7 @@ def resource_findings(audit):
     """Measured resource differences are findings, not proof of jank causation."""
     from .problem_impact import estimate_impact
     fields=('app_name','test_scene_name','test_scene_trial_id','operation_ordinal')
-    labels={'io':('IO访问次数','次'),'caller':('Caller耗时','ms'),
+    labels={'io':('IO访问总次数','次'),'caller':('Caller耗时','ms'),
             'load':('等效大核负载','ms'),'priority':('调度优先级','')}
     actions={'io':'核对该文件的重复访问，优先合并读取或复用已加载内容。',
              'caller':'检查该调用方新增的工作及调用频率，优先消除重复请求。',
@@ -158,8 +174,10 @@ def resource_findings(audit):
         scope=dict(zip(fields,item['scope']))
         output.append(dict(problem_id=fingerprint(['operation_resource_observation_v1',scope,kind,item['object']]),
             scope=scope,result_type='phenomenon',observation_kind='resource_difference',root_causes=[],evidence=[],
-            title='%s %s%s %.2f %s' % (item['object'],label,'下降' if kind=='priority' else '增加',abs(delta),unit),
-            resource_comparison=dict(item,causal_claim=False,statistic='observed_frame_median'),
+            title='%s %s%s %s %s' % (item['object'],label,'下降' if kind=='priority' else '增加',
+                str(int(abs(delta))) if kind=='io' else '%.2f' % abs(delta),unit),
+            resource_comparison=dict(item,causal_claim=False,
+                statistic=item.get('statistic','observed_frame_median')),
             impact=estimate_impact(item['frame_keys'],[],'difference'),action=actions[kind],
             operation_comparison=dict(basis='whole_operation',paired_frames=False,causal_claim=False,
                 metrics=[dict(label=label,unit=unit,target_values=[item['target']],baseline_values=[item['baseline']])])) )

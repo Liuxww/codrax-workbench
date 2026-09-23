@@ -93,7 +93,7 @@ def compare_jank_thread_loads(observations):
 
 
 def compare_system_observations(observations):
-    """Per-observed-frame rates avoid confusing different sample counts with growth.
+    """Measured population summaries; IO accesses retain discrete observed counts.
 
     Supply is running-weighted. Priorities retain their range. Additive values
     describe sampled windows only, not a deduplicated continuous system timeline.
@@ -136,6 +136,9 @@ def compare_system_observations(observations):
                     values[side]=None
                     ranges[side]=[bucket['minimum'],bucket['maximum']] if bucket else None
                     distributions[side]=dict(sorted(bucket['distribution'].items())) if bucket else {}
+                elif kind=='io':
+                    # Accesses are discrete observed counts, not fractional rates.
+                    values[side]=int(bucket['total']) if bucket and coverage[kind][side] else (0 if coverage[kind][side] else None)
                 elif kind=='supply':
                     values[side]=bucket['weighted']/bucket['weight'] if bucket and bucket['weight'] else None
                 else:

@@ -6,6 +6,37 @@ def _number(value):
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value >= 0
 
 
+def restrict_to_target_janks(problems, jank_keys, frame_durations=None):
+    """Impact is affected target janks; normal frames remain comparison evidence."""
+    jank_keys=set(jank_keys)
+    output=[]
+    for problem in problems:
+        impact=problem.get('impact',{})
+        if 'affected_frame_keys' not in impact:
+            # A legacy aggregate count cannot establish jank membership.
+            output.append(dict(problem,impact=dict(impact,affected_frames=None,
+                expected_benefit_frames=None)) if impact.get('affected_frames') is not None else problem)
+            continue
+        members=sorted(set(impact['affected_frame_keys']) & jank_keys)
+        member_set=set(members)
+        unknown=sorted(member_set & set(impact.get('unestimated_frame_keys',members)))
+        solved=sorted(member_set & set(impact.get('benefit_frame_keys',[])))
+        known=len(members)-len(unknown)
+        updated=dict(impact,affected_frame_keys=members,affected_frames=len(members),
+            benefit_frame_keys=solved,expected_benefit_frames=len(solved) if known else None,
+            estimated_frame_count=known,unestimated_frame_count=len(unknown),unestimated_frame_keys=unknown,
+            estimate_status='unavailable' if not known else 'partial' if unknown else 'complete')
+        item=dict(problem,impact=updated,affected_jank_frames=len(members))
+        normal=set(impact['affected_frame_keys'])-jank_keys
+        durations=frame_durations or {}
+        measured=[k for k in sorted(normal) if _number(durations.get(k))]
+        if measured and len(measured)==len(normal):
+            item['non_jank_effect']=dict(frame_count=len(measured),frame_keys=measured,
+                mean_duration_ms=sum(durations[k] for k in measured)/len(measured))
+        output.append(item)
+    return output
+
+
 def estimate_impact(members, measurements, mode='difference', threshold_ms=100):
     """measurements is engine-owned data, not an additional upstream frame contract.
 

@@ -29,11 +29,20 @@ def _node_state_profile(node):
         children=[_node_state_profile(child) for child in node['children']])
 
 
-def _system_frame(data, side, frame_key):
+def _system_frame(data, side, frame_key, reader=None):
+    observation={'values':[]}
     for item in data.get('system_observations',[]):
         if item.get('side')==side and item.get('frame_key')==frame_key:
-            return item
-    return None
+            observation=dict(item,values=list(item.get('values',[])))
+            break
+    statistics=getattr(reader,'blocking_statistics',None)
+    result=statistics.results.get((side,frame_key),{}) if statistics is not None else {}
+    for row in result.get('blocking_threads',[]):
+        if row.get('io_files_status') not in ('available','empty'): continue
+        for file in row.get('io_files',[]):
+            observation['values'].append(dict(kind='io',name=file['file_name'],value=file['access_count'],
+                thread_name=row['thread_name'],thread_id=row.get('thread_id'),source='blocking_statistics'))
+    return observation
 
 
 def _thread_values(observation, thread_name):
@@ -272,7 +281,7 @@ def enrich_wait_findings(problems,reader,data,mode):
             for part in parts:
                 atomic=dict(change,kind=part)
                 explanation=_wait_explanation(part,change.get('target') or {},
-                    _system_frame(data,'target',key),str(frame.get('process_name') or frame.get('app_name') or ''),
+                    _system_frame(data,'target',key,reader),str(frame.get('process_name') or frame.get('app_name') or ''),
                     signature[1])
                 identity=fingerprint([explanation.get('threads',[]),
                     sorted(v['thread'] for v in explanation.get('competitors',[])),
@@ -362,7 +371,7 @@ def enrich_wait_findings(problems,reader,data,mode):
                     elif state=='runnable':
                         actions.append('检查%s的优先级与同帧Top高负载线程；先错开非关键竞争任务，再复测其Runnable时长。' % owner)
                     elif state=='io':
-                        files='、'.join(name for _,name in _top_values(_system_frame(data,'target',members[0]['frame_key']),'io',owner=owner))
+                        files='、'.join(name for _,name in _top_values(_system_frame(data,'target',members[0]['frame_key'],reader),'io',owner=owner))
                         actions.append(('检查%s对%s的重复同步读取，确认内容可复用后再缓存。' % (owner,files)) if files else
                             '检查%s在该阻塞区间访问的文件及重复读取；当前尚未确认具体文件。' % owner)
                     elif state=='d':

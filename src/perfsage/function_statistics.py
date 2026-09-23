@@ -38,6 +38,7 @@ def validate_statistics_result(result, key):
 
 
 class FunctionStatisticsReader:
+    cache_version='1'
     method_name='load_frame_function_stats'
     payload_field='frame_func_info'
     stage='function_statistics'
@@ -53,7 +54,7 @@ class FunctionStatisticsReader:
     def read_many(self,side,items):
         items=list(items)
         if not items: return []
-        cache_keys=[fingerprint(['database_'+self.stage+'_v1',self.version,side,key,identity])
+        cache_keys=[fingerprint(['database_'+self.stage+'_v'+self.cache_version,self.version,side,key,identity])
                     for key,identity in items]
         cached=self.state.get_many(cache_keys)
         output=[None]*len(items); missing=[]
@@ -86,7 +87,7 @@ class FunctionStatisticsReader:
                                            message=str(exc),**{self.payload_field:[]})
                         continue
                     output[index]=result
-                    if result['status'] in ('available','empty'): writes[cache_keys[index]]=result
+                    if result['status'] in ('available','empty') and result.get('cacheable',True): writes[cache_keys[index]]=result
             except Exception as exc:
                 LOGGER.exception('stage=%s source=database side=%s frames=%d status=error',self.stage,side,len(missing))
                 for index in missing:

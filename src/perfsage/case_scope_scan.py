@@ -81,7 +81,7 @@ def frame_presence_findings(data):
             scope=scope,result_type='phenomenon',observation_kind=missing+'_no_frames',
             title=scope['atom_scene_operation']+('：目标有绘帧，基线无绘帧记录' if not b else '：目标无绘帧记录，基线有绘帧'),
             frame_presence_evidence=dict(counts,missing_side=missing,causal_claim=False),
-            impact=estimate_impact([_frame_key(r) for r in t],[],'difference'),evidence=[],root_causes=[],
+            impact=estimate_impact([_frame_key(r) for r in t if _frame_key(r) in data['target_jank_keys']],[],'difference'),evidence=[],root_causes=[],
             action='核对该操作是否执行到位及帧采集是否完整；执行和采集正常时，排查应用未绘帧的原因。',
             operation_comparison=dict(basis='whole_operation',paired_frames=False,causal_claim=False,
                 metrics=[dict(label='绘帧数量',unit='帧',target_values=[len(t)],baseline_values=[len(b)])])))

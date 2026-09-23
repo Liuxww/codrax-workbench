@@ -198,7 +198,7 @@ class UnifiedCaseAnalyzer:
         selection = select_branches(prepared, self.focus_policy, history_operations)
         from .distribution_analysis import backend_identity, ALGORITHM_VERSION
         statistics_backend=backend_identity() if self.mode=='difference' else {'status':'not_applicable'}
-        source = fingerprint(['operation_population_identity_v6',ALGORITHM_VERSION,statistics_backend,context, self.mode, reader.fact_version, asdict(self.direction_policy),
+        source = fingerprint(['operation_population_identity_v10_intervals',ALGORITHM_VERSION,statistics_backend,context, self.mode, reader.fact_version, asdict(self.direction_policy),
                               asdict(self.focus_policy), selection['selected_frame_keys']])
         selected_keys = set(selection['selected_frame_keys'])
         deferred_keys = set(selection['deferred_frame_keys'])
@@ -462,6 +462,10 @@ class UnifiedCaseAnalyzer:
             from .operation_reference import match_target_janks
             audit=match_target_janks(prepared) if self.mode=='difference' else {'status':'not_applicable'}
             return dict(context=dict(ctx,frame_matching=audit),cacheable=False)
+        def inspect_intervals(ctx):
+            from .interval_investigation import investigate_intervals
+            findings,audit=investigate_intervals(ctx['findings'],reader,prepared) if self.mode=='difference' else (ctx['findings'],{'status':'not_applicable'})
+            return dict(context=dict(ctx,findings=findings,interval_investigation=audit),cacheable=False)
         def compare_operation(ctx):
             from .operation_comparison import compare_operations
             findings=ctx['findings']+statistics['findings']
@@ -475,10 +479,12 @@ class UnifiedCaseAnalyzer:
             AnalysisNode('explain_wait','逐帧区分阻塞方与调度原因',explain_wait,version='3',verification=True),
             AnalysisNode('inspect_thread_work','提取实际阻塞区间的线程函数，定位执行内容',inspect_work,verification=True),
             AnalysisNode('compare_operation','对比同操作及对应区间的基线证据，不依赖逐帧匹配',compare_operation,verification=True),
+            AnalysisNode('inspect_intervals','限量核查重点丢帧区间及持续耗时风险',inspect_intervals,verification=True),
             AnalysisNode('match_target_janks','独立帧视角：为全部目标丢帧匹配基线，不提取Trace',match_frames,verification=True),
         ],self.state,routes={'verify_scope':('supplement',),'supplement':('explain_functions',),
                             'explain_functions':('explain_wait',),'explain_wait':('inspect_thread_work',),
-                            'inspect_thread_work':('compare_operation',),'compare_operation':('match_target_janks',)})
+                            'inspect_thread_work':('compare_operation',),'compare_operation':('inspect_intervals',),
+                            'inspect_intervals':('match_target_janks',)})
         resolved=resolution.run(fingerprint(['resolution_operation_v1',source]),'verify_scope',
             dict(findings=retained))
         traces.extend(resolved['events'])
@@ -510,7 +516,9 @@ class UnifiedCaseAnalyzer:
         if self.mode=='difference':
             from .case_scope_scan import frame_presence_findings
             problems.extend(frame_presence_findings(prepared))
-        problems=link_findings(problems)
+        from .problem_impact import restrict_to_target_janks
+        problems=link_findings(restrict_to_target_janks(problems,jank_keys,
+            {k:r['function_cost'] for k,r in prepared['target_by_key'].items()}))
         jank_delta=reconcile_jank_delta(prepared,problems) if self.mode=='difference' else None
         review=build_review(problems,jank_keys)
         rank={key:i for i,key in enumerate(review['ranked_problem_ids'])}
@@ -531,6 +539,7 @@ class UnifiedCaseAnalyzer:
             resource_audit=resource_audit,unpaired_investigations=unpaired_investigations,
             statistics_assessment={k:v for k,v in statistics.items() if k not in ('hypotheses','findings')},
             problems=problems, frame_plan=plan, trace_query_count=reader._query_count,
+            interval_investigation=resolved['context'].get('interval_investigation',{}),
             analysis_trace=list(reader._events)+traces, macro_scopes=_public_scopes(scan['scopes']),
             alignments=_alignment_audit(prepared['alignments']),
             frame_matching=frame_matching,

@@ -64,6 +64,8 @@ RenderThread供给字段render_mean_cpu_supply暂不启用，允许不传或留�
 
 原始载荷列：丢帧表caller_data、io_file_data、high_load_thread_data；阻塞统计表caller_data、io_file_data。不要加载时批量转换。用ProviderSession.convert(kind, raw_value)验证，kind为caller、io_file、high_load_threads。只传原始值，返回DataFrame。cpu_load是等效大核运行时长毫秒，允许大于帧长；priority超过100不能删除整条线程。
 
+阻塞统计表的 `io_file_data` 属于该行阻塞线程。PerfSage 在消费已选帧的阻塞统计时调用同一个 `convert_io_file_data(raw_value)`，保留线程归属后再用于分析，不解析或展示原始载荷，不与帧级 IO 重复累计。转换失败仅使该线程文件明细不可用，调度统计仍保留；失败的转换结果不缓存为成功，下次运行重试。无需新增接口或提前转换整张表。
+
 验收：用真实非空记录与原工具逐项核对转换后的名称、次数、时长和单位；另用真实空结果检验空表。未调用convert前不得转换，再次转换同一载荷应命中缓存。不得硬编码空表代替未实现方法。
 
 ## V3：按帧和按线程区间取证

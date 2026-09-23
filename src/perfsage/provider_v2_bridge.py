@@ -254,6 +254,7 @@ class ProviderV2Bridge:
                     raise result['error']
                 rows = result['rows']
                 converted = []
+                cacheable = True
                 for row in rows:
                     if kind=='function':
                         converted.append(dict(function_name=row['function_name'],cnt=row['call_count'],
@@ -263,8 +264,24 @@ class ProviderV2Bridge:
                         fields = dict(STATE_MAP, uninterruptible_sleep_time_ms='d_time', io_wait_time_ms='io_time', priority='priority')
                         for field, target in fields.items():
                             if row.get(field) is not None: item[target]=row[field]
+                        if row.get('thread_id') is not None: item['thread_id']=row['thread_id']
+                        # Convert only when selected frame statistics are consumed,
+                        # not while loading the full case. Never expose raw cells.
+                        if row.get('io_file_data') is not None:
+                            try:
+                                with self._query_gate:
+                                    files=self.session.convert('io_file',row['io_file_data'])
+                                item['io_files']=[dict(file_name=f['file_name'],access_count=int(f['access_count'])) for f in files]
+                                item['io_files_status']='available' if files else 'empty'
+                            except Exception as exc:
+                                cacheable=False
+                                item['io_files_status']='error'
+                                LOGGER.warning('stage=blocking_io_conversion status=failed action=retain_thread_statistics '
+                                    'side=%s trace_id=%s frame_id=%s thread_name=%s thread_id=%s '
+                                    'method=convert_io_file_data error_type=%s',side,key.get('trace_path_id'),
+                                    key.get('function_name'),row['thread_name'],row.get('thread_id'),type(exc).__name__)
                         converted.append(item)
-                output.append(dict(frame_key=dict(key),status='available' if converted else 'empty',
+                output.append(dict(frame_key=dict(key),status='available' if converted else 'empty',cacheable=cacheable,
                                    **{payload_field:converted}))
             except Exception as exc:
                 # A frame-id-only provider cannot resolve every observed frame.

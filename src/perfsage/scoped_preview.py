@@ -122,7 +122,7 @@ def resource_table(headers, rows, label):
 def system_tables(observations):
     labels={'supply':('运行供给','running 加权均值'),'running':('主线程负载','每采集帧 running ms'),
             'load':('高负载线程','每采集帧等效大核运行 ms'),'priority':('调度优先级','取值范围，数值越大优先级越高'),
-            'io':('IO 文件','每采集帧访问次数'),'caller':('Caller','每采集帧累计 ms')}
+            'io':('IO 文件','已采集记录的访问总次数'),'caller':('Caller','每采集帧累计 ms')}
     output='<section class="scope-resource-group"><h3>系统指标与资源差异</h3>'
     for view in compare_system_observations(observations):
         kind=view['kind']; label,unit=labels[kind]
@@ -153,10 +153,11 @@ def system_tables(observations):
             else:
                 delta=e['delta']
                 rows.append([text(e['name']),number(e['target']),number(e['baseline']),('+' if delta is not None and delta>0 else '')+number(delta)])
-                if kind in ('running','load','io','caller'):
+                if kind in ('running','load','caller'):
                     rows[-1]+=[number(e['sample_totals']['target']),number(e['sample_totals']['baseline'])]
         headers=['对象','目标','基线','差异']
-        if kind in ('running','load','io','caller'): headers+=['目标采样累计','基线采样累计']
+        if kind=='io': headers=['文件','目标访问次数','基线访问次数','次数差值']
+        if kind in ('running','load','caller'): headers+=['目标采样累计','基线采样累计']
         output+=resource_table(headers,rows,label)
     return output+'</section>'
 
@@ -385,7 +386,8 @@ def scope_filters(ordered, groups, mode, title, *, case_filter=True):
         keys=[k for k in ordered if (not app or k[0]==app) and (not case or k[1]==case)]
         items=[(' / '.join(part for part in (
             '' if app else k[0], '' if case else k[1], k[3] if len(k)>3 else '') if part),
-            counts(groups[k]['target']),counts(groups[k]['baseline']) if mode=='difference' else None) for k in keys]
+            counts(groups[k]['target']),counts(groups[k]['baseline']) if mode=='difference' else None) for k in keys
+            if counts(groups[k]['target']) or counts(groups[k]['baseline'])]
         chart=paired_chart(items) if mode=='difference' else single_chart([(k,t) for k,t,b in items])
         controls+='<section class="overview" data-ranking-app="'+text(app)+'" data-ranking-case="'+text(case)+'"'+(' hidden' if (app,case)!=first else '')+'><h2>'+title+' · 丢帧分布</h2>'+chart+'</section>'
     return controls
@@ -483,18 +485,21 @@ def evidence_tables(problem, mode):
     if problem.get('operation_comparison'):
         comparison=problem['operation_comparison']
         labels={'whole_operation':'整个操作','event_interval':'对应事件区间',
-                'operation_relative_interval':'操作内相对时间区间'}
+                'operation_relative_interval':'操作内相对时间区间','interval_population':'异常区间'}
         rows=[]
         for part in comparison.get('parts',[comparison]):
             for metric in part.get('metrics',[]):
-                delta=metric.get('delta')
+                from .operation_comparison import comparison_metrics
+                measured=comparison_metrics({'metrics':[metric]})[0]
+                delta=metric.get('delta',measured['delta'])
                 diff='<span class="'+('delta-worse' if delta is not None and delta>0 else '')+'">'+('+' if delta is not None and delta>0 else '')+number(delta)+'</span>'
-                rows.append([text(part.get('scope',{}).get('test_scene_trial_id','—')),
+                rows.append([text(part.get('scope',problem.get('scope',{})).get('test_scene_trial_id','—')),
                     text(labels.get(part.get('basis'), '操作对比')),text(metric['label']+('中位数' if metric.get('statistic')=='population_median' else '')),
-                    number(metric.get('target')),number(metric.get('baseline')),diff,
-                    text(metric['unit']),number(metric.get('target_samples')),number(metric.get('baseline_samples'))])
-        rest={k:v for k,v in problem.items() if k!='operation_comparison'}
-        return table(['执行','对比范围','指标','目标','基线','差值','单位','目标样本数','基线样本数'],rows)+evidence_tables(rest,mode)
+                    number(metric.get('target',measured['target'])),number(metric.get('baseline',measured['baseline'])),diff,
+                    text(metric['unit'])])
+        interval=problem.get('interval_trace_evidence')
+        location=('<p>执行 '+text(interval['trial'])+' · 操作开始后 '+number(interval['start_ms'])+'～'+number(interval['end_ms'])+' ms</p>') if interval else ''
+        return location+table(['执行','对比范围','指标','目标','基线','差值','单位'],rows)
     if problem.get('statistics_evidence'):
         info=problem['statistics_evidence']
         label='IO等待 ms' if info['kind']=='blocker_io' else 'CPU执行 ms'
@@ -556,7 +561,7 @@ def evidence_tables(problem, mode):
             ct,cb=child.get('target') or {},child.get('baseline') or {}
             children.append([frame_cell(frame),text(child['name']),number(ct.get('duration_ms')),number(cb.get('duration_ms')),number(child.get('delta_ms')),number(ct.get('count')),number(cb.get('count'))])
     if not rows:
-        return '<p>'+text(evidence_text(problem,mode))+'</p>'
+        return ''
     label='等待' if wait else '总'
     count_label='阻塞次数' if wait else '函数调用次数'
     headers=['目标帧',f'目标{label}耗时 ms',f'基线{label}耗时 ms','耗时差值 ms',
@@ -608,31 +613,33 @@ def issues(problems, mode, limit=None):
             for source in p['source_locations']:
                 s=source['scope']
                 places.append([text(s.get('test_scene_name','—')),text(s.get('test_scene_trial_id','—')),text(s.get('operation_ordinal','—')),number(len(source['frame_keys']))])
-            details='<h4>涉及范围</h4>'+table(['用例','执行ID','操作步骤','影响帧数'],places)+details
+            details='<h4>涉及范围</h4>'+table(['用例','执行ID','操作步骤','影响丢帧数'],places)+details
         signature=next((e.get('signature') for e in p.get('evidence',[]) if e.get('signature') and e['signature'][0]=='call'),None)
         if signature and len(signature)>2:
             details='<small>调用路径：'+text(' → '.join(signature[2]))+'</small>'+details
-        for clue in p.get('location_clues',[]):
-            details+='<small>定位线索：'+text(clue['title'])+'（同帧关联 '+number(len(clue['frame_keys']))+' 帧）</small>'
-        related=p.get('related_changes')
-        if related:
-            details+='<small>相关变化 '+number(len(related['covered_frame_keys']))+' 帧 · 原因未明 '+number(len(related['remaining_frame_keys']))+' 帧（同帧关联，非因果确认）</small>'
-            for link in related['links']:
-                detail=by_id.get(link['problem_id'])
-                if detail:
-                    details+='<small>'+text(detail['title'])+'（覆盖本现象 '+number(len(link['frame_keys']))+' 帧）</small>'
-        detail_row='<tr class="problem-detail-row"><td colspan="5"><details class="evidence-details"><summary>查看明细</summary><div>'+details+'</div></details></td></tr>'
+        detail_row=('<tr class="problem-detail-row"><td colspan="4"><details class="evidence-details"><summary>对比数据与位置</summary><div>'+details+'</div></details></td></tr>') if details else ''
         label='已确认根因' if p.get('result_type')=='root_cause' else '已定位耗时变化' if p.get('change_evidence') or p.get('wait_change_evidence') else '已定位高开销' if p.get('single_dataset_evidence') or p.get('target_wait_evidence') else '异常现象'
         cells=['<span class="problem-title" id="'+problem_anchor(p)+'" data-problem-title="'+text(p.get('title','未命名问题'))+'">'+text(p.get('title','未命名问题'))+'</span><small>'+label+' · '+text(location)+'</small>',
-                     evidence,'<span class="impact-value">'+number(impact.get('affected_frames'))+'</span>',
-                     '<span class="unknown-benefit">暂无法估算</span>' if impact.get('expected_benefit_frames') is None else number(impact['expected_benefit_frames']),advice_html(p)]
+                     evidence,impact_label(p),
+                     '—' if impact.get('expected_benefit_frames') is None else number(impact['expected_benefit_frames'])]
         if 'increment_relation' in p and p.get('evidence_basis')!='target_feature':
             relation=p['increment_relation']
             cells[2]+='<small>匹配基线不丢帧 '+number(len(relation['new_frame_keys']))+' 帧</small>'
             if relation['unmatched_frame_keys']:
                 cells[2]+='<small>未匹配 '+number(len(relation['unmatched_frame_keys']))+' 帧</small>'
         rows.append('<tr>'+''.join('<td>'+c+'</td>' for c in cells)+'</tr>'+detail_row)
-    return table(['问题','关键数据','影响帧数','预期收益（帧）','处理方向'],[]).replace('class="table-wrap"','class="table-wrap scope-issues"',1).replace('<tbody></tbody>','<tbody>'+''.join(rows)+'</tbody>')
+    return table(['问题','关键数据','影响丢帧数','预期收益（帧）'],[]).replace('class="table-wrap"','class="table-wrap scope-issues"',1).replace('<tbody></tbody>','<tbody>'+''.join(rows)+'</tbody>')
+
+
+def impact_label(problem):
+    count=problem.get('impact',{}).get('affected_frames') or 0
+    if count:
+        if problem.get('interval_trace_evidence'):
+            return '区间内丢帧 <b>'+number(count)+'</b> 帧'
+        return '影响 <b>'+number(count)+'</b> 丢帧'
+    normal=problem.get('non_jank_effect') or {}
+    return ('不影响丢帧 · 影响帧均耗时 <b>'+number(normal['mean_duration_ms'])+'</b> ms'
+            if normal.get('frame_count') and normal.get('mean_duration_ms') is not None else '未确认影响丢帧')
 
 
 def problem_focus(problems):
@@ -646,7 +653,7 @@ def problem_focus(problems):
     output='<div class="problem-focus"><strong>重点发现</strong>'
     if main:
         for index,p in enumerate(main[:3],1):
-            output+='<div class="focus-finding"><span class="focus-rank">'+str(index)+'</span><div><a class="focus-title" href="#'+problem_anchor(p)+'">'+text(p.get('title',''))+'</a>'+compact_evidence(p,headline=True)+'</div><span class="focus-impact">影响 <b>'+number(p.get('impact',{}).get('affected_frames'))+'</b> 帧</span></div>'
+            output+='<div class="focus-finding"><span class="focus-rank">'+str(index)+'</span><div><a class="focus-title" href="#'+problem_anchor(p)+'">'+text(p.get('title',''))+'</a>'+compact_evidence(p,headline=True)+'</div><span class="focus-impact">'+impact_label(p)+'</span></div>'
     else:
         logger=logging.getLogger('perfsage.pipeline')
         logger.warning('stage=focus_selection status=empty problem_count=%d eligible_count=%d reason=%s',
@@ -744,14 +751,18 @@ def _focus_problems(problems):
 
 def organized_issues(problems,mode,limit=5):
     view=organize_findings(problems)
-    output='<h3>具体问题与处理方向</h3>'
-    if view['problems']:
+    output='<h3>具体问题</h3>'
+    core=[p for p in view['problems'] if p.get('impact',{}).get('affected_frames')]
+    secondary=[p for p in view['problems'] if not p.get('impact',{}).get('affected_frames')]
+    if core:
         limit=5 if limit is None else limit
-        output+=issues(view['problems'][:limit],mode)
-        if len(view['problems'])>limit:
-            output+='<details class="evidence-details other-findings"><summary>其他发现（'+str(len(view['problems'])-limit)+'）</summary>'+issues(view['problems'][limit:],mode)+'</details>'
+        output+=issues(core[:limit],mode)
+        if len(core)>limit:
+            output+='<details class="evidence-details other-findings"><summary>其他丢帧问题（'+str(len(core)-limit)+'）</summary>'+issues(core[limit:],mode)+'</details>'
     else:
-        output+='<p class="muted">暂无明确原因及处理建议。</p>'
+        output+='<p class="muted">暂无已定位的丢帧问题。</p>'
+    if secondary:
+        output+='<details class="evidence-details secondary-findings"><summary>其他耗时与行为异常（'+str(len(secondary))+'）</summary>'+issues(secondary,mode)+'</details>'
     return output
 
 
@@ -835,7 +846,10 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
     # Saved analyses predate the is_jank flag; recover it from raw membership,
     # never from a duration threshold or from an inferred anomaly.
     jank_members={side:{identity(row) for row in tables.get('jank',[])} for side,tables in raw.items()}
+    from .problem_impact import restrict_to_target_janks
     for result in results:
+        result['problems']=restrict_to_target_janks(result.get('problems',[]),jank_members.get('target',set()),
+            {identity(r):r['frame_duration_ms'] for r in raw.get('target',{}).get('frames',[])})
         for obs in result.get('system_observations',[]):
             if obs.get('side') in jank_members:
                 obs['is_jank']=obs['frame_key'] in jank_members[obs['side']]
@@ -871,7 +885,7 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
         for side,data in raw.items():
             for row in data['frames']: groups[scope_key(row,level,operations[side])][side].append(row)
         ordered=sorted(groups,key=lambda k:-(counts(groups[k]['target'])-counts(groups[k]['baseline']) if 'baseline' in raw else counts(groups[k]['target'])))
-        chart_items=[(' / '.join(k),counts(groups[k]['target']),counts(groups[k]['baseline']) if mode=='difference' else None) for k in ordered]
+        chart_items=[(' / '.join(k),counts(groups[k]['target']),counts(groups[k]['baseline']) if mode=='difference' else None) for k in ordered if counts(groups[k]['target']) or counts(groups[k]['baseline'])]
         ranking=paired_chart(chart_items) if mode=='difference' else single_chart([(k,t) for k,t,b in chart_items])
         filtered=level in ('test-case','operation')
         body=scope_filters(ordered,groups,mode,title,case_filter=level=='operation') if filtered else '<section class="overview"><h2>'+title+' · 丢帧分布</h2>'+ranking+'</section>'
@@ -909,7 +923,7 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
                     op=operations[side][operation_key(row)]
                     label=row['test_case_name'] if level=='application' else canonical_operation_name(op['operation_name']) if level=='test-case' else str(row['test_case_execution_id'])
                     child[label][side].append(row)
-            items=[(label,counts(v['target']),counts(v['baseline']) if mode=='difference' else None) for label,v in child.items()]
+            items=[(label,counts(v['target']),counts(v['baseline']) if mode=='difference' else None) for label,v in child.items() if counts(v['target']) or counts(v['baseline'])]
             items.sort(key=lambda x:-(x[1]-x[2] if x[2] is not None else x[1]))
             body+='<div class="scope-data-group"><h3>'+('重点用例与数据对比' if level=='application' else '操作分布与数据对比' if level=='test-case' else '按执行分开的帧耗时时间轴')+'</h3>'
             if level=='operation':
@@ -946,7 +960,7 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
         fragments[level]=body
         nav=''.join(f'<a href="{k}.html"'+(' aria-current="page"' if k==level else '')+'>'+v+'</a>' for k,v in names.items())
         page='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+title+'</title><style>'+styles+\
-            'nav{display:flex;gap:24px;margin:20px 0}nav [aria-current]{font-weight:700;border-bottom:3px solid #477ac0}h3{margin:28px 0 14px}svg{width:100%;max-height:520px}article{padding:28px}.problem-focus{border-left:4px solid #477ac0;padding:14px 20px;background:#f5f8fc;margin:20px 0}.problem-focus p{margin:10px 0}.problem-focus span{color:#526176;font-size:13px}.evidence-details{margin-top:10px}.evidence-details summary{color:#2456a6;cursor:pointer;font-size:12px}.evidence-details div{margin-top:8px;padding:10px;background:#f5f7fa;font-size:12px;line-height:1.8}</style><main><header><h1>'+title+'</h1><nav>'+nav+'</nav><p class="muted">独立预览 · 合成原始数据经真实分析生成。先看重点发现，再看对比证据与处理方向；未定位的异常单独保留。未合并入正式六页报告。</p></header>'+body+'</main></html>'
+            'nav{display:flex;gap:24px;margin:20px 0}nav [aria-current]{font-weight:700;border-bottom:3px solid #477ac0}h3{margin:28px 0 14px}svg{width:100%;max-height:520px}article{padding:28px}.problem-focus{border-left:4px solid #477ac0;padding:14px 20px;background:#f5f8fc;margin:20px 0}.problem-focus p{margin:10px 0}.problem-focus span{color:#526176;font-size:13px}.evidence-details{margin-top:10px}.evidence-details summary{color:#2456a6;cursor:pointer;font-size:12px}.evidence-details div{margin-top:8px;padding:10px;background:#f5f7fa;font-size:12px;line-height:1.8}</style><main><header><h1>'+title+'</h1><nav>'+nav+'</nav></header>'+body+'</main></html>'
         if filtered:
             page=page.replace('</style>','[hidden]{display:none!important}.scope-filters{display:flex;align-items:center;gap:20px;flex-wrap:wrap;padding:16px 20px;margin:20px 0;background:#fff;border:1px solid #dfe5ec;border-radius:10px}.scope-filters label{display:flex;align-items:center;gap:10px}.scope-filters select{padding:8px;max-width:100%;border:1px solid #cbd5e1;border-radius:6px;font:inherit}#filter-status{font-size:13px;color:#64748b}</style>')
             page=page.replace('</main>', '</main>'+FILTER_SCRIPT)

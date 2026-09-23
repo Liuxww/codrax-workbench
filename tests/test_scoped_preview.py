@@ -82,7 +82,7 @@ def test_detail_tables_show_target_baseline_delta_without_filling_missing_states
     assert '<th>目标</th><th>基线</th><th>差值</th>' in html
     assert '+82' in html and '&lt;frame&gt;' in html
     assert '等待 CPU（ms）</td><td>60</td><td>—</td>' in html
-    assert '<td colspan="5">' in issues([p],'difference')
+    assert '<td colspan="4">' in issues([p],'difference')
 
 
 def test_horizontal_evidence_and_focus_links_preserve_values():
@@ -97,7 +97,8 @@ def test_horizontal_evidence_and_focus_links_preserve_values():
     assert '目标单次 ms' in html and '+30' in html
     assert 'href="#'+problem_anchor(p)+'"' in problem_focus([p])
     assert 'id="'+problem_anchor(p)+'"' in issues([p],'difference')
-    assert '暂无法估算' in issues([p],'difference')
+    assert '<th>预期收益（帧）</th>' in issues([p],'difference')
+    assert '处理方向' not in issues([p],'difference')
 
 
 def test_issues_rank_only_by_affected_frames_before_applying_limit():
@@ -122,7 +123,7 @@ def test_short_wait_summary_keeps_sample_qualifier_and_full_evidence():
     assert '已核查样本' in summary and '65.60 ms' in summary
     assert 'secret-frame-id' not in summary
     output=issues([p],'difference')
-    assert '<summary>查看明细</summary>' in output
+    assert '<summary>对比数据与位置</summary>' in output
     assert 'secret-frame-id' in output
 
 
@@ -253,7 +254,7 @@ def test_focus_prefers_deeper_cause_but_keeps_unexplained_shallow_finding():
     repeated=dict(deeper,problem_id='worker-2',impact={'affected_frame_keys':['f4'],'affected_frames':1})
     combined=problem_focus([deeper,repeated])
     import re
-    assert combined.count(deeper['title'])==1 and '影响 3 帧' in re.sub('<[^>]+>', '', combined)
+    assert combined.count(deeper['title'])==1 and '影响 3 丢帧' in re.sub('<[^>]+>', '', combined)
 
 
 def test_timeline_escapes_names_and_preserves_execution_lanes():
@@ -263,7 +264,8 @@ def test_timeline_escapes_names_and_preserves_execution_lanes():
     svg=timeline({'target':rows})
     assert '&lt;trial1&gt;' in svg and '<trial1>' not in svg
     assert '&lt;bad&gt;' in svg
-    assert svg.count('class="timeline-frame"')==2
+    assert svg.count('class="timeline-overview"')==2
+    assert svg.count('class="timeline-optional-detail"')==2
     assert svg.count('class="timeline-trial trial-block"')==2
     assert '35.00 ms' in svg  # relative range, not the gap between executions
 
@@ -276,7 +278,9 @@ def test_timeline_aggregates_visual_marks_without_dropping_full_counts():
     assert svg.count('class="timeline-density"')<=80
     assert svg.count('class="timeline-frame"')<=3*80*2  # bounded zooms, normal/jank kept separate
     assert '包含 ' in svg and '帧｜其中丢帧 ' in svg
-    assert '绘帧分布' in svg and '丢帧数量' in svg
+    assert '目标正常帧' in svg and '重点异常区间' in svg
+    assert 'class="timeline-density"' not in svg
+    assert '<details class="timeline-optional-detail">' in svg
 
 
 def test_timeline_draws_only_present_event_types_and_exposes_visual_legend():

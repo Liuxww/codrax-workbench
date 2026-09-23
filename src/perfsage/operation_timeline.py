@@ -232,7 +232,6 @@ def _event_marks(events, origin, start, end, y):
 def _overview(model, trial):
     span = model['span']
     buckets = {side:_buckets(model[side]['rows'], 0, span) for side in ('target', 'baseline')}
-    peak = max([sum(bool(row['_jank']) for row in rows) for side in buckets.values() for rows in side.values()]+[1])
     html = '<div class="timeline-plot"><svg class="timeline-overview" viewBox="0 0 950 155" role="img" aria-label="真实时间下的丢帧分布">'
     html += _axis(0, span, 18)
     for side, y, label in (('target', 60, '目标'), ('baseline', 120, '基线')):
@@ -243,13 +242,13 @@ def _overview(model, trial):
             continue
         html += '<rect class="timeline-extent" x="105" y="%d" width="%.2f" height="5" fill="#e2e8f0"><title>操作时长 %.2f ms</title></rect>' % (y, WIDTH*lane['end']/span, lane['end'])
         for bucket, rows in sorted(buckets[side].items()):
-            x = LEFT+WIDTH*bucket/BINS
+            start=min(row['_t'] for row in rows)
+            end=max(row['_t']+row['_d'] for row in rows)
+            x = LEFT+WIDTH*start/span
             count = sum(bool(row['_jank']) for row in rows)
-            html += '<rect class="timeline-density" x="%.2f" y="%d" width="%.2f" height="5" fill="#aab8c8"><title>%s</title></rect>' % (x, y, WIDTH/BINS-1, text(_hint(rows)))
-            if count:
-                height = max(3, 25*count/peak)
-                html += '<rect class="timeline-jank-count" x="%.2f" y="%.2f" width="%.2f" height="%.2f" fill="#c65d51"><title>%s</title></rect>' % (x, y-height, WIDTH/BINS-1, height, text(_hint(rows)))
-        html += _event_marks(lane['events'], 0, 0, span, y+15)
+            color='#c65d51' if count else '#477ac0' if side=='target' else '#a4b1c2'
+            html += '<rect class="timeline-frame" x="%.2f" y="%d" width="%.2f" height="16" rx="2" fill="%s"><title>%s</title></rect>' % (x,y,max(1,WIDTH*(end-start)/span),color,text(_hint(rows)))
+        html += _event_marks(lane['events'], 0, 0, span, y+23)
     for index, window in enumerate(model['windows']):
         for side, top in (('target', 29), ('baseline', 89)):
             segment = window['segment']
@@ -325,7 +324,7 @@ def timeline(sides, event_sides=None, *, baseline_available=None):
             rows[side][str(row['test_case_execution_id'])].append(row)
         for event in event_sides.get(side, []):
             events[side][str(event['test_case_execution_id'])].append(event)
-    html = '<section class="frame-timeline"><div class="timeline-legend" role="list" aria-label="时间轴图例"><span role="listitem"><i class="timeline-swatch" style="--legend-color:#aab8c8"></i>绘帧分布</span><span role="listitem"><i class="timeline-swatch" style="--legend-color:#c65d51"></i>丢帧数量</span><span role="listitem"><i class="timeline-swatch window"></i>重点异常区间</span>'
+    html = '<section class="frame-timeline"><div class="timeline-legend" role="list" aria-label="时间轴图例"><span role="listitem"><i class="timeline-swatch" style="--legend-color:#477ac0"></i>目标正常帧</span><span role="listitem"><i class="timeline-swatch" style="--legend-color:#a4b1c2"></i>基线正常帧</span><span role="listitem"><i class="timeline-swatch" style="--legend-color:#c65d51"></i>丢帧</span><span role="listitem"><i class="timeline-swatch window"></i>重点异常区间</span>'
     present = {str(event.get('event_type', '')).lower() for members in event_sides.values() for event in members}
     for kind in COLORS:
         if kind in present:
@@ -341,13 +340,12 @@ def timeline(sides, event_sides=None, *, baseline_available=None):
         html += '<section class="timeline-trial trial-block"><div class="timeline-heading"><strong>%s</strong><span>%s<span class="%s">%s</span></span></div>' % (text(trial), summary, 'regression' if baseline is not None and target>baseline else '', delta)
         html += _overview(model, trial)
         if model['windows']:
-            html += '<div class="timeline-controls"><label>放大区间 <select data-timeline-window aria-label="选择异常区间">'
+            html += '<details class="timeline-optional-detail"><summary>放大异常区间</summary><div class="timeline-controls"><label>区间 <select data-timeline-window aria-label="选择异常区间">'
             for index, window in enumerate(model['windows']):
                 label = '目标丢帧 %d 帧' % window['target_janks'] if window['kind']=='target_jank' else '无丢帧但耗时明显增加'
                 html += '<option value="%d">%d · %s后 %.2f～%.2f ms · %s</option>' % (index, index+1, text(window['segment']['label']), window['start'], window['end'], label)
             html += '</select></label></div>'
             html += ''.join(_detail(window, index) for index, window in enumerate(model['windows']))
-        else:
-            html += '<p class="timeline-empty">当前执行无重点异常区间。</p>'
+            html += '</details>'
         html += '</section>'
     return html+'</section>'

@@ -78,7 +78,8 @@ def _blocking_explanation(frame, result, metric, tolerance):
             if field=='io_time' and (not valid(states['d_time']) or value>states['d_time']+tolerance): continue
             candidates.append(dict(name=row['thread_name'],kind=kind,value_ms=value,
                 scope_cost_ms=sleep,profile=dict(total_ms=cost,count=row.get('cnt'),
-                    running_ms=states['running_time'],io_ms=row.get('io_time'))))
+                    running_ms=states['running_time'],io_ms=row.get('io_time'),
+                    io_files=deepcopy(row.get('io_files',[])) if row.get('io_files_status')=='available' else [])))
     if len(candidates)!=1:
         return None,'blocker_attribution_ambiguous' if candidates else 'blocker_state_or_coverage_insufficient'
     return candidates[0],'blocker_state_accounts_for_wait'
@@ -159,6 +160,10 @@ def assess_statistics(hypotheses, reader, data, mode, tolerance=1.0):
         item['action']=('检查%s处理的数据量和重复输入；可复用的计算结果优先缓存，非必要工作移出绘帧路径。' % name
             if kind=='function_running' else '检查%s返回前执行的CPU任务，将不影响返回结果的计算移至返回后处理。' % name
             if kind=='blocker_running' else '检查%s等待的IO请求，优先消除重复访问，并评估缓存或异步读取。' % name)
+        if kind=='blocker_io':
+            files=sorted({f['file_name'] for e in item['evidence'] for f in e['observed_profile'].get('io_files',[])})
+            if files:
+                item['action']='核查%s对%s的访问及重复请求；文件访问记录本身不等于磁盘IO耗时。' % (name,'、'.join(files[:3]))
         item['verification']=dict(basis='per_frame_database_measurements',hit_frame_keys=keys,
             candidate_frame_keys=candidates,candidate_frame_count=len(candidates),negative_frame_keys=[],unknown_frame_keys=unknown,
             complete=not unknown,causal_claim=False)

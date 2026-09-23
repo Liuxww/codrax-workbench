@@ -92,6 +92,8 @@ def test_single_operation_without_baseline_detected_even_if_other_operation_has_
     assert item['observation_kind']=='baseline_no_frames'
     assert item['frame_presence_evidence']['target']==20
     assert item['frame_presence_evidence']['baseline']==0
+    assert item['impact']['affected_frames']==3
+    assert set(item['impact']['affected_frame_keys'])==data['target_jank_keys']
     assert organize_findings(findings)['problems']
     assert not item['root_causes'] and item['impact']['expected_benefit_frames'] is None
 

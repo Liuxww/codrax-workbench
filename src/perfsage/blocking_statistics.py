@@ -24,6 +24,17 @@ def validate_blocking_statistics(result,key):
         if any(k in row for k in ('children','roots','nodes','parent_id','waker','wakee','edges')):
             raise ValueError(prefix+' contains relationship fields; use frame_wakeup_tree for directed relations')
         if row.get('cost') is None: raise ValueError(prefix+'.cost is required (ms)')
+        if 'io_file_data' in row:
+            raise ValueError(prefix+'.io_file_data must be converted before analysis')
+        if 'io_files' in row:
+            if not isinstance(row['io_files'],list): raise ValueError(prefix+'.io_files must be a list')
+            for entry in row['io_files']:
+                count=entry.get('access_count') if isinstance(entry,dict) else None
+                if (not isinstance(entry,dict) or not isinstance(entry.get('file_name'),str)
+                        or not entry['file_name'].strip() or isinstance(count,bool)
+                        or not isinstance(count,(int,float)) or not math.isfinite(count)
+                        or count<0 or count!=int(count)):
+                    raise ValueError(prefix+'.io_files requires converted file_name and integer access_count')
         for field in ('cost','running_time','runnable_time','sleep_time','d_time','io_time','mean_supply','priority','cnt'):
             if field not in row or row[field] is None: continue
             value=row[field]
@@ -35,6 +46,7 @@ def validate_blocking_statistics(result,key):
 
 
 class BlockingStatisticsReader(FunctionStatisticsReader):
+    cache_version='2_converted_io'
     method_name='load_frame_blocking_stats'
     payload_field='blocking_threads'
     stage='blocking_statistics'

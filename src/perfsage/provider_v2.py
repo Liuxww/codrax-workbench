@@ -502,7 +502,11 @@ class ProviderSession:
 
         def record(identity, rows=None, error=None):
             for index in members[identity]:
-                output[index] = dict(rows=deepcopy(rows) if rows is not None else [], error=error)
+                # Opaque cells must reach the converter unchanged. Copying an
+                # arbitrary object can change its meaning and defeats identity caching.
+                copied=[{k:(v if k in RAW_FIELDS else deepcopy(v)) for k,v in row.items()}
+                        for row in rows] if rows is not None else []
+                output[index] = dict(rows=copied, error=error)
 
         # Coalesce overlapping requests within one session. Application/case
         # sessions remain independent, and function/blocking kinds have separate

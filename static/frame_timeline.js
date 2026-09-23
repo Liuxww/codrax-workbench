@@ -6,7 +6,9 @@ globalThis.PerfSageFrameTimeline = (() => {
       const select = container.querySelector('[data-timeline-window]');
       const panels = [...container.querySelectorAll('[data-timeline-panel]')];
       if (!select || !panels.length) return;
-      function show(value) {
+      function show(value, expand = false) {
+        const detail = container.querySelector('.timeline-optional-detail');
+        if (expand && detail) detail.open = true;
         const selected = panels.some(panel => panel.dataset.timelinePanel === String(value)) ? String(value) : '0';
         select.value = selected;
         panels.forEach(panel => { panel.hidden = panel.dataset.timelinePanel !== selected; });
@@ -16,10 +18,10 @@ globalThis.PerfSageFrameTimeline = (() => {
       }
       select.addEventListener('change', () => show(select.value));
       container.querySelectorAll('[data-timeline-select]').forEach(mark => {
-        mark.addEventListener('click', () => show(mark.dataset.timelineSelect));
+        mark.addEventListener('click', () => show(mark.dataset.timelineSelect, true));
         mark.addEventListener('keydown', event => {
           if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault(); show(mark.dataset.timelineSelect);
+            event.preventDefault(); show(mark.dataset.timelineSelect, true);
           }
         });
       });
