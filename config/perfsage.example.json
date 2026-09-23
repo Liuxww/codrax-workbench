@@ -1,4 +1,12 @@
 {
+  "analysis_focus": {
+    "enabled": true,
+    "coverage_ratio": 0.9,
+    "minor_branch_share": 0.05,
+    "protect_frame_ms": 1000,
+    "tiny_feature_delta_ms": 1,
+    "tiny_feature_share": 0.01
+  },
   "trace_fact_cache": {
     "directory": "cache/trace-facts",
     "target": {"test_version": "", "test_date": ""},

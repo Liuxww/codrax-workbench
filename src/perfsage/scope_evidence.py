@@ -16,7 +16,7 @@ def evidence_metrics(problem):
     The delta is the median of individual paired deltas, not a subtraction of
     unrelated medians. Missing sides are shown only when no complete pair exists.
     """
-    wait = problem.get('wait_change_evidence') or {}
+    wait = problem.get('wait_change_evidence') or problem.get('target_wait_evidence') or {}
     change = problem.get('change_evidence') or {}
     field = 'wait_change' if wait else 'explanation'
     pairs = []
@@ -54,9 +54,13 @@ def evidence_metrics(problem):
         rows.append(dict(label=label, unit=unit, target=target, baseline=baseline,
                          delta=delta, pair_count=count))
 
-    if wait:
+    if problem.get('statistics_evidence'):
+        label='IO等待' if problem['statistics_evidence']['kind']=='blocker_io' else 'CPU执行'
+        add(label,'ms',lambda p:p.get('value'),[
+            dict(target={'value':e['statistic']['value_ms']}) for e in problem['evidence']])
+    elif wait:
         kind = wait.get('kind', '')
-        state = kind[:-len('_increase')] if kind.endswith('_increase') else kind
+        state = kind[:-len('_increase')] if kind.endswith('_increase') else kind[:-len('_cost')] if kind.endswith('_cost') else kind
         labels = {'running': '执行耗时', 'runnable': '等待CPU', 'sleep': 'Sleep等待', 'd': 'D状态', 'io': 'IO等待'}
         if state in labels:
             add(labels[state], 'ms', lambda p: (p.get('states_ms') or {}).get(state))
@@ -77,9 +81,15 @@ def evidence_metrics(problem):
             [dict(target={'value': m.get('target')}, baseline={'value': m.get('baseline')})
              for m in direction.get('measurements', [])])
     else:
-        examples = (problem.get('single_dataset_evidence') or {}).get('examples', [])
+        examples = [dict(profile=e['observed_profile']) for e in problem.get('evidence',[]) if e.get('observed_profile')]
+        examples = examples or (problem.get('single_dataset_evidence') or {}).get('examples', [])
         add('目标耗时', 'ms', lambda p: p.get('total_ms', p.get('duration_ms')),
             [dict(target=e['profile']) for e in examples if e.get('profile')])
+    if problem.get('reference_comparison',{}).get('pairs'):
+        samples=problem['reference_comparison']['pairs']
+        metric='duration_ms' if wait else 'total_ms'
+        add('参照样本耗时','ms',lambda p:p.get(metric),samples)
+        return rows[:1]+rows[-1:]
     return rows[:2]
 
 

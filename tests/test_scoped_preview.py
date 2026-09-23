@@ -70,7 +70,7 @@ def test_function_titles_are_short_without_changing_evidence():
     competition=dict(title='Worker受高负载线程抢占，等待CPU增加',
         wait_cause_evidence={'code':'cpu_competition','threads':['Worker'],
             'competitors':[{'thread':'system / BusyWorker','cpu_load':24}]})
-    assert display_problem(competition)['title']=='Worker受system / BusyWorker高负载线程抢占，等待CPU增加'
+    assert display_problem(competition)['title']=='Worker等待CPU增加，疑似与system / BusyWorker竞争CPU'
 
 
 def test_detail_tables_show_target_baseline_delta_without_filling_missing_states():
@@ -181,8 +181,8 @@ def test_comparisons_always_show_target_first():
     row=dict(test_case_execution_id='1',frame_id='1',frame_start_time_us=1000,
              frame_duration_ms=20,_operation_start=0,_jank=True)
     svg=timeline({'baseline':[row],'target':[row]})
-    target='class="lane-label" data-trial="1" x="105" y="78" font-size="13">目标'
-    baseline='class="lane-label" data-trial="1" x="105" y="126" font-size="13">基线'
+    target='class="lane-label" data-trial="1" x="10" y="60" font-size="13">目标'
+    baseline='class="lane-label" data-trial="1" x="10" y="120" font-size="13">基线'
     assert svg.index(target) < svg.index(baseline)
 
 
@@ -196,8 +196,33 @@ def test_timeline_pairs_same_trial_and_marks_only_measured_difference_windows():
     assert (svg.index('data-trial="trial-1"') <
             svg.index('data-trial="trial-1"',svg.index('data-trial="trial-1"')+1) <
             svg.index('data-trial="trial-2"'))
-    assert svg.count('class="difference-window"')==1
-    assert '重点差异区间' in svg
+    assert svg.count('class="difference-window"')==2  # separate real positions, one per side
+    assert '重点异常区间' in svg
+
+
+def test_timeline_uses_target_jank_not_small_normal_frame_differences():
+    def rows(duration, jank, trial):
+        return [dict(test_case_execution_id=trial,frame_id=str(i),frame_start_time_us=i*1000,
+                     frame_duration_ms=duration,_operation_start=0,_jank=jank) for i in range(3)]
+    svg=timeline({'target':rows(12,False,'normal')+rows(120,True,'jank'),
+                  'baseline':rows(8,False,'normal')+rows(120,True,'jank')})
+    assert svg.count('class="difference-window"')==2
+    assert 'data-kind="target_jank" data-trial="jank"' in svg
+    assert '目标丢帧 3 帧' in svg
+    assert 'data-kind="strong_non_jank"' not in svg
+    # A sustained material change is the exception, not ordinary frame noise.
+    strong=timeline({'target':rows(24,False,'normal'),'baseline':rows(8,False,'normal')})
+    assert 'data-kind="strong_non_jank"' in strong
+    assert '无丢帧但耗时明显增加' in strong
+
+
+def test_timeline_target_only_highlights_do_not_spill_into_other_executions():
+    rows=[dict(test_case_execution_id=trial,frame_id=trial,frame_start_time_us=0,
+               frame_duration_ms=120,_operation_start=0,_jank=True) for trial in ('1','2')]
+    svg=timeline({'target':rows},baseline_available=False)
+    assert svg.count('class="difference-window"')==2
+    assert svg.count('height="51" rx="3"')==2  # highlights only target, not fabricated baseline
+    assert 'P90耗时最大增加' not in svg and ' · 基线丢帧' not in svg
 
 
 def test_focus_prefers_deeper_cause_but_keeps_unexplained_shallow_finding():
@@ -239,8 +264,8 @@ def test_timeline_escapes_names_and_preserves_execution_lanes():
     assert '&lt;trial1&gt;' in svg and '<trial1>' not in svg
     assert '&lt;bad&gt;' in svg
     assert svg.count('class="timeline-frame"')==2
-    assert svg.count('class="trial-block"')==2
-    assert '35 ms' in svg  # relative range, not the gap between executions
+    assert svg.count('class="timeline-trial trial-block"')==2
+    assert '35.00 ms' in svg  # relative range, not the gap between executions
 
 
 def test_timeline_aggregates_visual_marks_without_dropping_full_counts():
@@ -248,9 +273,10 @@ def test_timeline_aggregates_visual_marks_without_dropping_full_counts():
                frame_duration_ms=30 if i%100==0 else 8,_operation_start=0,_jank=i%100==0)
           for i in range(2000)]
     svg=timeline({'target':rows})
-    assert svg.count('class="timeline-frame"')<=120
+    assert svg.count('class="timeline-density"')<=80
+    assert svg.count('class="timeline-frame"')<=3*80*2  # bounded zooms, normal/jank kept separate
     assert '包含 ' in svg and '帧｜其中丢帧 ' in svg
-    assert '目标正常帧' in svg and '丢帧' in svg
+    assert '绘帧分布' in svg and '丢帧数量' in svg
 
 
 def test_timeline_draws_only_present_event_types_and_exposes_visual_legend():
@@ -264,7 +290,7 @@ def test_timeline_draws_only_present_event_types_and_exposes_visual_legend():
     assert 'aria-label="时间轴图例"' in svg
     assert '点击' in svg and '生命周期 Resume' in svg
     assert '生命周期 Pause' not in svg and '滑动' not in svg
-    assert svg.count('class="timeline-event"')==4  # line + dot for two point events
+    assert svg.count('class="timeline-event"')==2
 
 
 def test_explicit_runtime_tables_override_bounded_audit_samples(tmp_path):
@@ -376,7 +402,9 @@ const list=element();
 const main={querySelectorAll:()=>[first,second]};
 let refresh;
 global.MutationObserver=class {constructor(fn){refresh=fn} observe(){}};
-global.document={querySelector:()=>main,getElementById:()=>list,createElement:()=>element()};
+global.document={querySelector:()=>main,getElementById:()=>list,createElement:()=>element(),
+ listeners:{},addEventListener(name,fn){this.listeners[name]=fn}};
+global.window={location:{hash:''},listeners:{},addEventListener(name,fn){this.listeners[name]=fn}};
 '''
     assertions=r'''
 assert.strictEqual(list.children.length,1);
@@ -410,5 +438,13 @@ app.value=''; refresh();
 assert.strictEqual(list.children[0].children[0].textContent,'应用 A / 用例 B / 2 / 打开详情');
 app.value='应用 A'; second.dataset.tocTail=''; refresh();
 assert.strictEqual(list.children[0].children[0].textContent,'用例 B');
+const folded={tagName:'DETAILS',open:false,parentElement:null};
+const hiddenProblem={parentElement:folded,scrollIntoView(){this.scrolled=true}};
+main.contains=node=>node===hiddenProblem;
+document.getElementById=id=>id==='hidden-problem'?hiddenProblem:null;
+window.location.hash='#hidden-problem';
+window.listeners.hashchange();
+assert.strictEqual(folded.open,true);
+assert.strictEqual(hiddenProblem.scrolled,true);
 '''
     subprocess.run([node,'-e',harness+TOC_SCRIPT.replace('<script>','').replace('</script>','')+assertions],check=True,capture_output=True,text=True)

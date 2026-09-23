@@ -1374,6 +1374,8 @@ function versionPanel(kind,data,title,showAnalysisFields){
       @media(max-width:900px){.scope-shell{grid-template-columns:1fr}.scope-directory{position:static;max-height:none}}
     </style><div class="scope-shell"><aside id="scope-directory" class="scope-directory"><div class="directory-heading"><strong>本页目录</strong><button type="button" class="directory-toggle" title="收起目录" aria-label="收起目录" aria-expanded="true" aria-controls="scope-directory-items"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path class="directory-chevron" d="m16 9-3 3 3 3"/></svg></button></div><ul id="scope-directory-items"></ul></aside><main>${body}</main></div>`;
 
+    globalThis.PerfSageResourceTables?.mount(root);
+    globalThis.PerfSageFrameTimeline?.mount(root);
     const directoryToggle=root.querySelector('.directory-toggle');
     directoryToggle.addEventListener('click',()=>{
       const collapsed=root.querySelector('.scope-shell').classList.toggle('directory-hidden');
@@ -1400,6 +1402,20 @@ function versionPanel(kind,data,title,showAnalysisFields){
     app?.addEventListener('change',changeApp);testcase?.addEventListener('change',refresh);
 
     const directory=root.querySelector('.scope-directory ul'),main=root.querySelector('main');
+    // Native document anchors cannot locate nodes inside this Shadow DOM.
+    // Reveal collapsed findings before jumping to their evidence.
+    root.addEventListener('click',event=>{
+      const link=event.target.closest('a[href^="#"]');
+      if(!link)return;
+      let id;try{id=decodeURIComponent(link.getAttribute('href').slice(1));}catch(_){return;}
+      const target=root.getElementById(id);
+      if(!target||!main.contains(target))return;
+      event.preventDefault();
+      for(let parent=target.parentElement;parent;parent=parent.parentElement){
+        if(parent.tagName==='DETAILS')parent.open=true;
+      }
+      target.scrollIntoView({behavior:'smooth',block:'start'});
+    });
     const directoryExpanded=new Map();
     [...main.querySelectorAll('article, section.overview')].forEach((section,index)=>{
       section.id=section.id||`${pageKey}-card-${index}`;

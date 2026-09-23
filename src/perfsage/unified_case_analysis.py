@@ -4,6 +4,7 @@ This module does not replace FrameReportService or trust pre-analysis labels as 
 """
 from collections import defaultdict
 from dataclasses import asdict
+import logging
 from .active_diagnosis import ActiveDiagnosisOrchestrator
 from .analysis_state import fingerprint
 from .analysis_task_graph import AnalysisNode, AnalysisTaskGraph
@@ -13,7 +14,6 @@ from .case_scope_scan import scoped_scan
 from .analysis_fact_access import PreferredFactProvider
 from .analysis_directions import DirectionPolicy
 from .feature_verification import verify_features
-from .function_change import enrich_function_findings
 from .wait_change import enrich_wait_findings
 from .finding_links import link_findings, aggregate_cross_execution_clues
 from .evidence_followup import follow_up_functions
@@ -24,7 +24,8 @@ from .analysis_review import build_review
 from .interval_findings import aggregate_interval_findings
 from .function_statistics import FunctionStatisticsReader
 from .blocking_statistics import BlockingStatisticsReader
-from .resource_investigation import resource_hypotheses, inspect_unpaired_targets
+from .analysis_focus import FocusPolicy, select_branches, deferred_branch_findings, partition_small_features
+from .operation_investigation import representatives, resource_steps
 
 
 def _public_scopes(scopes):
@@ -32,6 +33,7 @@ def _public_scopes(scopes):
     output=[]
     for scope in scopes:
         item={'scope':scope['scope']}
+        if 'comparison' in scope: item['comparison']=scope['comparison']
         for side in ('target','baseline'):
             item[side]={key:value for key,value in scope.get(side,{}).items()
                         if key not in {'frame_locations','interval_diagnostics'}}
@@ -65,6 +67,30 @@ class PersistentFactAnalyzer(ActiveDiagnosisOrchestrator):
         self.state, self.fact_version = state, fact_version
         self.function_statistics=FunctionStatisticsReader(function_statistics_provider,state,fact_version) if function_statistics_provider is not None else None
         self.blocking_statistics=BlockingStatisticsReader(blocking_statistics_provider,state,fact_version) if blocking_statistics_provider is not None else None
+
+    def _measure(self, key, fact_type, data):
+        if not data.get('operation_first'):
+            return super()._measure(key,fact_type,data)
+        if (key,fact_type) in getattr(self,'statistics_closed_requests',set()):
+            # Statistics explain this direction, but do not prove a raw tree path
+            # discovered elsewhere. Keep that path's membership unknown, not false.
+            return {},False
+        record=self._query('target',key,fact_type,data)
+        if record.get('status')=='empty':
+            return {},bool(record.get('complete'))
+        if record.get('status')!='available':
+            return {},False
+        return {s:v[0] for s,v in self._features(record).items()
+            if (s[0]=='call' and ((v[1]>=3 and v[0]>=1000) or v[0]>=16667))
+            or (s[0]=='wait' and v[0]>=2000)},bool(record.get('complete'))
+
+    def _measure_many(self, keys, fact_type, data):
+        if not data.get('operation_first'):
+            return super()._measure_many(keys,fact_type,data)
+        keys=list(dict.fromkeys(keys))
+        self._query_many([('target',key,fact_type) for key in keys
+                          if (key,fact_type) not in getattr(self,'statistics_closed_requests',set())],data)
+        return {key:self._measure(key,fact_type,data) for key in keys}
 
     def _query(self, side, key, fact_type, data):
         identity=(side,key,fact_type)
@@ -127,7 +153,7 @@ class UnifiedCaseAnalyzer:
     def __init__(self, state, trace_provider=None, *, mode='difference', fact_version='1',
                  interaction_matching=False, selector=None, saved_fact_provider=None, direction_policy=None,
                  scan_executor=None, history_reference=None, function_statistics_provider=None, blocking_statistics_provider=None,
-                 problem_history=None):
+                 problem_history=None, focus_policy=None):
         self.state = state
         self.mode = mode
         self.selector = selector
@@ -135,6 +161,7 @@ class UnifiedCaseAnalyzer:
         self.scan_executor = scan_executor
         self.history_reference = history_reference
         self.problem_history = problem_history
+        self.focus_policy = focus_policy if isinstance(focus_policy, FocusPolicy) else FocusPolicy(**(focus_policy or {}))
         self.reader = PersistentFactAnalyzer(trace_provider, state, fact_version, saved_fact_provider,
             function_statistics_provider=function_statistics_provider,
             blocking_statistics_provider=blocking_statistics_provider,
@@ -151,19 +178,29 @@ class UnifiedCaseAnalyzer:
         reader = self.reader
         reader._cache, reader._events = {}, []
         reader._query_count, reader._timeline = 0, None
+        reader.statistics_closed_requests = set()
         if reader.function_statistics is not None: reader.function_statistics.results={}
         if reader.blocking_statistics is not None: reader.blocking_statistics.results={}
         reader._capabilities, reader._retrieval = None, None
         history_token = self.problem_history.prepare(context) if self.problem_history else None
-        prepared = reader._prepare(context)
+        prepared = reader._prepare(context, align=False)
+        prepared['operation_first'] = True
+        prepared['matching_requested_keys'] = []
         # Per-frame converted load/priority/IO/caller facts are deliberately
         # kept outside the large frame rows.  Make them available to the
         # second-hop wait diagnosis so a scheduler state is not presented as
         # the final cause.
         prepared['system_observations'] = list(context.get('system_observations', []))
-        source = fingerprint([context, self.mode, reader.fact_version, asdict(self.direction_policy)])
+        history_operations = [p['predicate']['operation'] for archive in (history_token or {}).get('archives',[])
+                              if archive.get('scope') == prepared['scope']
+                              for p in archive['problems'] if p.get('predicate')]
+        selection = select_branches(prepared, self.focus_policy, history_operations)
+        source = fingerprint(['operation_first_v2_statistics',context, self.mode, reader.fact_version, asdict(self.direction_policy),
+                              asdict(self.focus_policy), selection['selected_frame_keys']])
+        selected_keys = set(selection['selected_frame_keys'])
+        deferred_keys = set(selection['deferred_frame_keys'])
         # Raw light data are scanned, rather than injecting prebuilt problem results.
-        scan_key = fingerprint(['unified_light_scan_v6_target_jank', source])
+        scan_key = fingerprint(['unified_operation_scan_v1', source])
         scan = self.state.get(scan_key)
         if scan is None:
             reader._trace(reader._events, 'macro_scan', '扫描用例基础事实',
@@ -176,12 +213,49 @@ class UnifiedCaseAnalyzer:
         hypotheses = list(scan['hypotheses'])
         resource_audit=[]
         if self.mode=='difference':
-            resource_steps,resource_audit=resource_hypotheses(context.get('system_observations',[]),prepared)
-            hypotheses.extend(resource_steps)
+            resource_plans,resource_audit=resource_steps(context.get('system_observations',[]),prepared)
+            hypotheses.extend(resource_plans)
             reader._trace(reader._events,'resource_scan','检查资源差异并安排取证',
-                '逐帧核对IO、caller、负载和优先级；缺数据不补零，变化仅作为调查线索。',
-                planned_steps=len(resource_steps),unknown_checks=sum(r['status']=='unknown' for r in resource_audit),
-                next_step='复用调用树与阻塞树调查同帧变化')
+                '按同操作同次执行比较已有资源观测值；缺数据不补零，变化仅作为调查线索。',
+                planned_steps=len(resource_plans),unknown_checks=sum(r['status']=='unknown' for r in resource_audit),
+                next_step='按方向检查代表丢帧')
+        # Stop low-impact scope branches before prefetch. Restrict both candidate
+        # and query membership; the unmatched-target fallback must obey this too.
+        selected_hypotheses = []
+        for hypothesis in hypotheses:
+            members = [k for k in hypothesis['impact_candidate_frame_keys'] if k in selected_keys]
+            if members:
+                selected_hypotheses.append(dict(hypothesis,impact_candidate_frame_keys=members,
+                    query_frame_keys=[k for k in hypothesis.get('query_frame_keys',[]) if k in selected_keys]))
+        hypotheses = selected_hypotheses
+        from .statistics_first import load_statistics, assess_statistics
+        def load_existing(ctx):
+            load_statistics(ctx['hypotheses'],reader,prepared)
+            return dict(context=ctx,cacheable=False)
+        def assess_existing(ctx):
+            assessment=assess_statistics(ctx['hypotheses'],reader,prepared,self.mode,
+                                         self.direction_policy.minimum_work_ms)
+            return dict(context=dict(ctx,statistics_assessment=assessment),cacheable=False)
+        statistics_graph=AnalysisTaskGraph([
+            AnalysisNode('load_existing_statistics','读取异常范围已有函数和阻塞统计，不提取Trace',load_existing,verification=True),
+            AnalysisNode('assess_existing_statistics','判断已有证据是否已回答当前异常方向，仅保留未解释分支',assess_existing,verification=True),
+        ],self.state,routes={'load_existing_statistics':('assess_existing_statistics',)})
+        statistics_result=statistics_graph.run(fingerprint(['statistics_first',source]),'load_existing_statistics',
+            dict(source=source,scope=prepared['scope'],hypotheses=hypotheses))
+        statistics=statistics_result['context'].get('statistics_assessment',
+            dict(hypotheses=hypotheses,findings=[],decisions=[],closed_requests=[]))
+        hypotheses=statistics['hypotheses']
+        reader.statistics_closed_requests={tuple(r) for r in statistics['closed_requests']}
+        logging.getLogger('perfsage.pipeline').info(
+            'stage=statistics_assessment event=completed findings=%d explained_branches=%d '
+            'needs_trace_branches=%d avoided_tree_requests=%d',len(statistics['findings']),
+            sum(d['status']=='explained' for d in statistics['decisions']),
+            sum(d['status']=='needs_trace' for d in statistics['decisions']),len(statistics['closed_requests']))
+        logging.getLogger('perfsage.pipeline').info(
+            'stage=analysis_focus event=completed status=completed selected_frames=%d total_frames=%d '
+            'deferred_frames=%d selected_branches=%d total_branches=%d',
+            len(selected_keys),len(selected_keys)+len(deferred_keys),len(deferred_keys),
+            sum(b['status']=='selected' for b in selection['branches']),len(selection['branches']))
         # Several light observations in the same scope frequently request the
         # same call/wakeup tree.  Acquire and aggregate that fact once, then keep
         # the original observations only as fallback descriptions when the fact
@@ -203,8 +277,12 @@ class UnifiedCaseAnalyzer:
             bucket['resource_evidence'].extend(hypothesis.get('resource_evidence') or [])
         for bucket in merged.values():
             bucket['impact_candidate_frame_keys']=sorted(set(bucket['impact_candidate_frame_keys']))
-            bucket['query_frame_keys']=sorted(set(bucket['query_frame_keys']))
+            bucket['query_frame_keys']=representatives(bucket['query_frame_keys'],prepared['target_by_key'])
         hypotheses=direct+list(merged.values())
+        logging.getLogger('perfsage.pipeline').info(
+            'stage=operation_investigation event=completed operations=%d target_janks=%d '
+            'discovery_requests=%d full_frame_matching=disabled',len(scan['scopes']),len(prepared['target_jank_keys']),
+            sum(len(h.get('query_frame_keys',[])) for h in hypotheses if h.get('evidence_plan',{}).get('fact_type')))
         reader._trace(reader._events,'evidence_plan_merge','合并重复取证计划',
             '同一范围内相同事实只提取和聚合一次，原始现象保留用于无法解释时回退。',
             next_step='执行去重后的取证任务',direct_plans=len(direct),shared_plans=len(merged),status='completed')
@@ -212,7 +290,7 @@ class UnifiedCaseAnalyzer:
             checkpoint('scan', dict(schema_version='unified_case_scan/0.1', scope=prepared['scope'],
                 mode=self.mode, macro_scopes=_public_scopes(scan['scopes']),
                 target_jank_count=len(prepared['target_jank_keys']),
-                analysis_status='scan_completed', root_causes_confirmed=False))
+                analysis_status='scan_completed', root_causes_confirmed=False, analysis_focus=selection))
         for scope in scan['scopes']:
             active = [dict(metric=d['metric'], affected_frames=len(d['measurements']), fact_type=d['fact_type'])
                       for d in scope['directions'] if d['measurements']]
@@ -220,7 +298,7 @@ class UnifiedCaseAnalyzer:
                 '分别观察各项指标；多个方向可同时探查，未发现可执行方向时保留现象。',
                 next_step='按实际命中帧选取事实类型', scope=scope['scope'], directions=active, status='completed')
         jank_keys = {_frame_key(r) for r in prepared['target_jank']}
-        problems, traces, investigations = [], [], []
+        problems, traces, investigations = [], list(statistics_result['events']), []
 
         measured_cache={}
         # Every remaining plan is deterministic at this point.  Prefetch the
@@ -277,7 +355,7 @@ class UnifiedCaseAnalyzer:
                            if not complete and k not in members]
                 findings.append(dict(problem_id=fingerprint([ctx['scope'],ctx['hypothesis'].get('location'),feature]),
                     scope=ctx['scope'], location=ctx['hypothesis'].get('location', {}), result_type='phenomenon', title=text,
-                    description='相对匹配基线的该特征耗时增加' if self.mode=='difference' else '存在重复调用或较长等待',
+                    description='目标丢帧中存在重复调用或较长等待', evidence_basis='target_feature',
                     evidence=measurements, unknown_frame_keys=unknown,
                     investigation_origin=ctx['hypothesis']['kind'],
                     resource_evidence=ctx['hypothesis'].get('resource_evidence'),
@@ -289,7 +367,7 @@ class UnifiedCaseAnalyzer:
 
         def explain_wait(ctx):
             """Second-hop diagnosis: scheduler state is a route, not a cause."""
-            findings=enrich_wait_findings(ctx.get('findings',[]),reader,prepared,self.mode)
+            findings=enrich_wait_findings(ctx.get('findings',[]),reader,prepared,'target')
             explained=sum(p.get('diagnosis_status')=='explained' for p in findings)
             unresolved=sum(p.get('diagnosis_status')=='needs_more_evidence' for p in findings)
             reader._trace(reader._events,'wait_cause_resolution','下钻等待状态的直接原因',
@@ -357,37 +435,53 @@ class UnifiedCaseAnalyzer:
                 p['unknown_frame_keys'] = sorted((set(previous['unknown_frame_keys']) |
                     set(p['unknown_frame_keys'])) - set(measurements))
             unique[p['problem_id']] = p
-        unpaired_investigations=inspect_unpaired_targets(reader,prepared) if self.mode=='difference' else []
+        unpaired_investigations=[]
+        retained, deferred_features = partition_small_features(list(unique.values()),prepared,measured_cache,self.focus_policy)
+        selection['deferred_feature_count'] = len(deferred_features)
+        if deferred_features:
+            logging.getLogger('perfsage.pipeline').info(
+                'stage=analysis_focus event=completed status=completed level=feature retained=%d deferred=%d',
+                len(retained),len(deferred_features))
         # Expand raw features before classifying causes. A representative owner
         # must never be extrapolated to other executions with the same symptom.
         def verify_scope(ctx):
-            return dict(context=dict(ctx,findings=verify_features(ctx['findings'],prepared,reader,self.mode)),cacheable=False)
+            return dict(context=dict(ctx,findings=verify_features(ctx['findings'],prepared,reader,'optimization')),cacheable=False)
         def supplement(ctx):
-            return dict(context=dict(ctx,followups=follow_up_functions(ctx['findings'],reader,prepared,self.mode)),cacheable=False)
+            return dict(context=dict(ctx,followups=follow_up_functions(ctx['findings'],reader,prepared,'optimization')),cacheable=False)
         def explain_functions(ctx):
-            return dict(context=dict(ctx,findings=enrich_function_findings(ctx['findings'],reader,prepared,self.mode)),cacheable=False)
+            calls=[p for p in ctx['findings'] if p.get('evidence') and p['evidence'][0]['signature'][0]=='call']
+            others=[p for p in ctx['findings'] if not p.get('evidence') or p['evidence'][0]['signature'][0]!='call']
+            return dict(context=dict(ctx,findings=others+enrich_single_dataset(calls,reader,prepared)),cacheable=False)
         def inspect_work(ctx):
             return dict(context=dict(ctx,findings=inspect_thread_work(ctx['findings'],reader,prepared)),cacheable=False)
+        def compare_references(ctx):
+            from .operation_reference import compare_references as compare
+            findings,audit=compare(ctx['findings'],reader,prepared) if self.mode=='difference' else (ctx['findings'],{})
+            return dict(context=dict(ctx,findings=findings,reference_audit=audit),cacheable=False)
         resolution = AnalysisTaskGraph([
             AnalysisNode('verify_scope','逐帧核查同类操作，保留未命中与未知',verify_scope,verification=True),
             AnalysisNode('supplement','按函数等待证据补充阻塞关系',supplement,verification=True),
             AnalysisNode('explain_functions','拆分函数次数、单次耗时和调度状态变化',explain_functions,verification=True),
             AnalysisNode('explain_wait','逐帧区分阻塞方与调度原因',explain_wait,version='3',verification=True),
             AnalysisNode('inspect_thread_work','提取实际阻塞区间的线程函数，定位执行内容',inspect_work,verification=True),
+            AnalysisNode('compare_references','按具体发现选取少量基线参照，不决定目标问题覆盖率',compare_references,verification=True),
         ],self.state,routes={'verify_scope':('supplement',),'supplement':('explain_functions',),
-                            'explain_functions':('explain_wait',),'explain_wait':('inspect_thread_work',)})
-        resolved=resolution.run(fingerprint(['resolution_v3',source]),'verify_scope',
-            dict(findings=list(unique.values())))
+                            'explain_functions':('explain_wait',),'explain_wait':('inspect_thread_work',),
+                            'inspect_thread_work':('compare_references',)})
+        resolved=resolution.run(fingerprint(['resolution_operation_v1',source]),'verify_scope',
+            dict(findings=retained))
         traces.extend(resolved['events'])
         problems=resolved['context']['findings']
+        problems.extend(statistics['findings'])
         followups=resolved['context'].get('followups',[])
-        if self.mode=='optimization':
-            problems=enrich_single_dataset(problems,reader)
+        problems.extend(deferred_features)
+        problems.extend(deferred_branch_findings(selection,self.mode))
         history = self.history_reference.analyze(context) if self.history_reference is not None else None
         if history is not None:
             problems.extend(history['problems'])
         intervals=[finding for scope_result in scan['scopes']
-                   for finding in scope_result.get('interval_findings',[])]
+                   for finding in scope_result.get('interval_findings',[])
+                   if set(finding.get('impact',{}).get('affected_frame_keys',[])) & selected_keys]
         problems.extend(aggregate_interval_findings(intervals,self.mode))
         problems=aggregate_cross_execution_clues(problems,self.mode)
         if self.mode=='difference' and prepared['target_frames'] and not prepared['baseline_frames']:
@@ -404,21 +498,31 @@ class UnifiedCaseAnalyzer:
         rank={key:i for i,key in enumerate(review['ranked_problem_ids'])}
         problems=sorted(problems,key=lambda p:rank[p['problem_id']])
         matched = set().union(*(set(p['impact']['affected_frame_keys']) for p in problems if p.get('evidence')))
-        plan = [dict(frame_key=k,route='trace_facts' if k in matched else 'deterministic_check',
-                     reason='核查已发现现象的单帧解释' if k in matched else '保留待分析；先核查已有事实与匹配，不自动调用Codrax')
+        traced = set().union(*(set(p['impact']['affected_frame_keys']) for p in problems
+                              if p.get('evidence') and p.get('evidence_basis')!='database_statistics'))
+        plan = [dict(frame_key=k,route='trace_facts' if k in traced else 'deterministic_check',
+                     reason='第一阶段暂缓深入；保留第二阶段独立复核' if k in deferred_keys else
+                         '已有统计已解释当前方向；保留第二阶段独立复核' if k in matched-traced else
+                         '核查已发现现象的单帧解释' if k in matched else '保留待分析；先核查已有事实与匹配，不自动调用Codrax')
                 for k in sorted(jank_keys)]
         result = dict(schema_version='unified_case_analysis/0.1', scope=prepared['scope'], mode=self.mode,
             jank_delta=jank_delta,
             system_observations=context.get('system_observations',[]),
             resource_audit=resource_audit,unpaired_investigations=unpaired_investigations,
+            statistics_assessment={k:v for k,v in statistics.items() if k not in ('hypotheses','findings')},
             problems=problems, frame_plan=plan, trace_query_count=reader._query_count,
             analysis_trace=list(reader._events)+traces, macro_scopes=_public_scopes(scan['scopes']),
             alignments=_alignment_audit(prepared['alignments']),
+            reference_comparison=resolved['context'].get('reference_audit',{}),
+            analysis_strategy='operation_first',
+            analysis_focus=selection,
             history_reference=history, investigation_decisions=followups,investigations=investigations,
             function_statistics=[dict(side=side,**result) for (side,_),result in reader.function_statistics.results.items()] if reader.function_statistics else [],
             blocking_statistics=[dict(side=side,**result) for (side,_),result in reader.blocking_statistics.results.items()] if reader.blocking_statistics else [],
             review=review)
         if self.problem_history is not None:
+            # An explicit historical question may need a different tree predicate.
+            reader.statistics_closed_requests=set()
             result['problem_history'] = self.problem_history.finish(history_token, context, prepared, reader, result)
             result['trace_query_count'] = reader._query_count
             result['analysis_trace'] = list(reader._events)+traces

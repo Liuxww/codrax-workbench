@@ -22,11 +22,14 @@ from perfsage.problem_history import ProblemHistory
 from perfsage.live_report import publish_six_page_report
 from perfsage.live_case_execution import analyze_case, initialize_case_process, analyze_case_in_process
 from perfsage.trace_fact_cache import TraceFactCache, cache_options
+from perfsage.analysis_focus import load_focus_policy
+from dataclasses import asdict
 
 
 def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all', history_ids=(), history_database=None,
         case_executor='thread', provider_module=None, provider_root=None, test_case_name=None,
-        trace_cache_config=None):
+        trace_cache_config=None, focus_config=None):
+    focus_policy = asdict(load_focus_policy(focus_config))
     if stage not in ('first', 'all'):
         raise ValueError('stage must be first or all')
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
@@ -95,7 +98,7 @@ def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all'
     def run_case(case_name):
         return analyze_case(case_name, session=session, provider=provider, output=output,
                             mode=mode, workers=workers, stage=stage, history=history,
-                            trace_gate=trace_gate, inventory_fn=source_inventory)
+                            trace_gate=trace_gate, inventory_fn=source_inventory, focus_policy=focus_policy)
 
     active_case_workers=min(case_workers,len(cases))
     logging.getLogger('perfsage.pipeline').info(
@@ -121,7 +124,7 @@ def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all'
     if case_executor == 'process':
         options = dict(output=str(output), mode=mode, workers=workers, stage=stage,
                        history_ids=list(history_ids), history_database=str(history.path),
-                       trace_fact_cache_options=fact_cache_options)
+                       trace_fact_cache_options=fact_cache_options, focus_policy=focus_policy)
         pool = ProcessPoolExecutor(max_workers=active_case_workers, mp_context=mp_context,
             initializer=initialize_case_process,
             initargs=(provider_module, str(provider_root) if provider_root else None, options, trace_gate))

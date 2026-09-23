@@ -78,6 +78,6 @@ def inspect_thread_work(findings, reader, data):
                 for function in item['functions']:
                     by_thread.setdefault(item['thread_name'],set()).add(function['function_name'])
             if by_thread:
-                finding['action']=' '.join('检查%s在阻塞区间执行的%s，核对新增处理量与重复计算；确认不影响同步返回结果的工作后移出该路径。' %
+                finding['action']=' '.join('检查%s在阻塞区间执行的%s，核对处理量与重复计算；确认不影响同步返回结果的工作后移出该路径。' %
                     (name,'、'.join(sorted(functions)[:3])) for name,functions in sorted(by_thread.items()))
     return findings

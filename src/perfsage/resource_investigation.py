@@ -64,10 +64,11 @@ def resource_hypotheses(observations, data):
     return hypotheses,audit
 
 
-def inspect_unpaired_targets(reader,data):
+def inspect_unpaired_targets(reader,data,frame_keys=None):
     """Still inspect target facts when baseline pairing fails; never call them deltas."""
     results=[]
-    keys=sorted(data['target_jank_keys']-set(data['matches']))
+    candidates=data['target_jank_keys'] if frame_keys is None else data['target_jank_keys'] & set(frame_keys)
+    keys=sorted(candidates-set(data['matches']))
     if hasattr(reader,'_query_many'):
         reader._query_many([('target',key,kind) for kind in ('frame_call_tree','frame_wakeup_tree') for key in keys],data)
     for key in keys:

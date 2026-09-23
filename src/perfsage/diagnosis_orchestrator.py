@@ -347,7 +347,7 @@ class DiagnosisOrchestrator:
             "warnings": warnings,
         }
 
-    def _prepare(self, context: Mapping[str, Any]) -> Dict[str, Any]:
+    def _prepare(self, context: Mapping[str, Any], *, align=True) -> Dict[str, Any]:
         if not isinstance(context, Mapping):
             raise DiagnosisInputError("operation_context must be an object")
         target, baseline = context.get("target") or {}, context.get("baseline") or {}
@@ -387,7 +387,7 @@ class DiagnosisOrchestrator:
         alignments = self._alignment(
             values["target_frames"], values["baseline_frames"],
             values["target_events"], values["baseline_events"],
-        )
+        ) if align else []
         matches = {}
         for bundle in alignments:
             for match in bundle["alignment"]["matches"]:

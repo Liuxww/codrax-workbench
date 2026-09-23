@@ -93,6 +93,9 @@ class ProblemHistory:
                     historical_affected_frames=problem.get('impact',{}).get('affected_frames'),
                     predicate=None, unavailable_reason='历史结论没有可执行的特征判据')
         evidence = problem.get('evidence', [])
+        if problem.get('analysis_deferred'):
+            item['unavailable_reason'] = '该分支暂未深入分析，不作为历史问题判据'
+            return item
         if not evidence or item['result_type'] != 'phenomenon':
             return item
         signatures = {fingerprint(e.get('signature')) for e in evidence}
@@ -104,6 +107,8 @@ class ProblemHistory:
         if not op[3] or any(t in op[3].lower() for t in ('unknown','unmatched','待调整')):
             return item
         kind = 'frame_call_tree' if sig[0]=='call' else 'frame_wakeup_tree'
+        if problem.get('evidence_basis')=='target_feature':
+            mode='optimization'
         predicate = dict(signature=sig, operation=list(op), fact_type=kind, mode=mode)
         if mode=='difference':
             refs=[]
@@ -117,6 +122,8 @@ class ProblemHistory:
         else:
             predicate.update(min_duration_us=1000 if sig[0]=='call' else 2000,
                              min_count=3 if sig[0]=='call' else 0)
+            if problem.get('evidence_basis')=='target_feature' and sig[0]=='call':
+                predicate['single_call_min_duration_us']=16667
         item.update(predicate=predicate,unavailable_reason=None)
         return item
 
@@ -152,7 +159,8 @@ class ProblemHistory:
                             hit=value >= predicate['reference_max_us']+predicate['delta_us']
                             absent=value < predicate['reference_min_us']+predicate['delta_us']
                         else:
-                            hit=value>=predicate['min_duration_us'] and count>=predicate['min_count']
+                            hit=(value>=predicate['min_duration_us'] and count>=predicate['min_count']) or (
+                                'single_call_min_duration_us' in predicate and value>=predicate['single_call_min_duration_us'])
                             absent=not hit
                         (hits if hit else negative if absent else unknown).append(key)
                         measurements.append(dict(frame_key=key,value_us=value,count=count))

@@ -43,7 +43,7 @@ def test_scoped_verification_and_resume(tmp_path):
     assert all(p['result_type']=='phenomenon' for p in result['problems'])
     estimated=[p for p in result['problems'] if p['impact']['expected_benefit_frames'] is not None]
     assert estimated
-    assert all(p.get('change_evidence') or p.get('wait_change_evidence') for p in estimated)
+    assert all(p.get('target_wait_evidence') or p.get('single_dataset_evidence') for p in estimated)
     assert all(p['impact']['estimated_frame_count'] > 0 for p in estimated)
     # New object and provider, simulating a restarted process.
     second = UnifiedCaseAnalyzer(state,DemoProgressiveTraceProvider(data),interaction_matching=True).run(data)
@@ -69,12 +69,14 @@ def test_failed_facts_not_permanently_cached_as_success(tmp_path):
     assert any(p.get('evidence') for p in second['problems'])
 
 
-def test_legacy_equal_states_do_not_prove_workload(tmp_path):
+def test_equal_states_still_investigate_target_janks_without_claiming_regression(tmp_path):
     data = context()
     result = UnifiedCaseAnalyzer(AnalysisState(tmp_path/'s.db','equal'),
         DemoProgressiveTraceProvider(data)).run(data)
-    assert result['trace_query_count'] == 0
-    assert result['problems']  # retain observed duration changes
+    assert result['trace_query_count'] > 0
+    assert result['problems']
+    assert not any(p.get('change_evidence') for p in result['problems'])
+    assert all(p.get('evidence_basis')=='target_feature' for p in result['problems'] if p.get('evidence'))
     assert len(result['frame_plan']) == len(data['target']['jank_frames'])
 
 

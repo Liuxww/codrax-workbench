@@ -55,6 +55,17 @@ def test_replay_not_dependent_on_current_discovery(tmp_path,value,complete,statu
     assert row['historical_affected_frames']==1
 
 
+def test_deferred_feature_is_not_archived_as_an_executable_problem(tmp_path):
+    context,data,result=inputs()
+    result['problems'][0]['analysis_deferred']=True
+    reader=Reader()
+    history=ProblemHistory(tmp_path/'history.db')
+    item=history._archive_problem(result['problems'][0],data,reader,'difference')
+    assert item['predicate'] is None
+    assert '暂未深入' in item['unavailable_reason']
+    assert not reader.calls
+
+
 def test_absent_operation_or_only_normal_frames_is_unknown(tmp_path):
     context,data,result,key=seed(tmp_path)
     history=ProblemHistory(tmp_path/'history.db',[key])
@@ -139,7 +150,7 @@ def test_real_analyzer_history_replay_and_report(tmp_path):
     context=workload_context()
     h=ProblemHistory(tmp_path/'history.db')
     first=UnifiedCaseAnalyzer(AnalysisState(tmp_path/'state.db','old'),
-        DemoProgressiveTraceProvider(context),problem_history=h).run(context)
+        DemoProgressiveTraceProvider(context),problem_history=h,focus_policy={'enabled':False}).run(context)
     key=first['problem_history']['archive_id']
     assert first['problems']
     second=UnifiedCaseAnalyzer(AnalysisState(tmp_path/'state.db','new'),

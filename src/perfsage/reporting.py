@@ -54,6 +54,8 @@ class ReportRenderer:
             report_css=css_path.read_text(encoding="utf-8"),
             report_js="\n".join(p.read_text(encoding="utf-8") for p in (
                 js_path.with_name("frame_trace_evidence.js"), js_path.with_name("operation_evidence.js"),
+                js_path.with_name("resource_tables.js"),
+                js_path.with_name("frame_timeline.js"),
                 js_path, js_path.with_name("local_trace.js")) if p.exists()),
         )
         LOGGER.info(json.dumps({

@@ -9,7 +9,7 @@ def aggregate_scope_findings(problems, level):
         return problems
     grouped={}; output=[]
     for p in problems:
-        field=next((f for f in ('change_evidence','wait_change_evidence') if p.get(f)),None)
+        field=next((f for f in ('change_evidence','wait_change_evidence','target_wait_evidence','single_dataset_evidence') if p.get(f)),None)
         evidence=p.get('evidence',[])
         signatures=[e.get('signature') for e in evidence]
         keys=p.get('impact',{}).get('affected_frame_keys',[])
@@ -48,17 +48,31 @@ def aggregate_scope_findings(problems, level):
         item['affected_jank_frames']=len(keys)
         if any('increment_relation' in p for p in group):
             item['increment_relation']={field:sorted({k for p in group for k in p.get('increment_relation',{}).get(field,[])})
-                for field in ('new_frame_keys','persistent_frame_keys','unmatched_frame_keys','supported_new_frame_keys')}
+                for field in ('new_frame_keys','persistent_frame_keys','unmatched_frame_keys','not_requested_frame_keys','supported_new_frame_keys')}
             item['increment_relation']['causal_claim']=False
         item['source_locations']=[dict(problem_id=p.get('problem_id'),scope=deepcopy(p.get('scope',{})),
             frame_keys=p['impact']['affected_frame_keys']) for p in group]
         item['scope']={k:v for k,v in item.get('scope',{}).items()
                        if all(p.get('scope',{}).get(k)==v for p in group)}
         item['evidence']=list({e['frame_key']:deepcopy(e) for p in group for e in p.get('evidence',[]) if 'frame_key' in e}.values())
-        for field in ('change_evidence','wait_change_evidence'):
+        for field in ('change_evidence','wait_change_evidence','target_wait_evidence'):
             if item.get(field):
                 item[field]['example_pairs']=list({e['frame_key']:deepcopy(e) for p in group for e in p[field].get('example_pairs',[]) if 'frame_key' in e}.values())[:3]
                 item[field]['frame_count']=len(keys)
+        if item.get('single_dataset_evidence'):
+            item['single_dataset_evidence']['examples']=[dict(frame_key=e['frame_key'],profile=e.get('observed_profile'))
+                for e in item['evidence'] if e.get('observed_profile')][:3]
+            signature=item['evidence'][0].get('signature')
+            if signature and signature[0]=='call':
+                from .single_dataset_findings import call_title
+                item['title']=call_title(signature,[e.get('observed_profile') for e in item['evidence']])
+        if item.get('statistics_evidence'):
+            from .statistics_first import statistics_title
+            item['title']=statistics_title(item)
+        if any(p.get('reference_comparison') for p in group):
+            item['reference_comparison']=dict(basis='measured_reference_samples',extrapolated=False,
+                pairs=list({e['frame_key']:deepcopy(e) for p in group
+                    for e in (p.get('reference_comparison') or {}).get('pairs',[])}.values()))
         if item.get('change_evidence'):
             from .function_change import change_title
             signature=item['evidence'][0]['signature']
@@ -71,7 +85,8 @@ def aggregate_scope_findings(problems, level):
 
 def link_findings(problems):
     def members(p): return set(p.get('impact',{}).get('affected_frame_keys',[]))
-    detailed=[p for p in problems if p.get('change_evidence') or p.get('wait_change_evidence')]
+    detailed=[p for p in problems if any(p.get(f) for f in
+        ('change_evidence','wait_change_evidence','target_wait_evidence','single_dataset_evidence'))]
     output=[]
     for source in problems:
         item=dict(source)
@@ -130,9 +145,11 @@ def aggregate_cross_execution_clues(problems, mode='difference'):
 
 def finding_eligibility(problem):
     """Shared presentation gates for selection and its diagnostics."""
+    if problem.get('analysis_deferred'):
+        return dict(function_change=False, wait_change=False, single_dataset_profile=False, root_cause=False)
     return dict(
         function_change=bool(problem.get('change_evidence')),
-        wait_change=bool(problem.get('wait_change_evidence')) and problem.get('diagnosis_status')!='needs_more_evidence',
+        wait_change=bool(problem.get('wait_change_evidence') or problem.get('target_wait_evidence')) and problem.get('diagnosis_status')!='needs_more_evidence',
         single_dataset_profile=any(e.get('profile') for e in (problem.get('single_dataset_evidence') or {}).get('examples',[])),
         root_cause=problem.get('result_type')=='root_cause')
 
@@ -147,6 +164,8 @@ def organize_findings(problems):
 
     main=[]; clues=[]
     for original in problems:
+        if original.get('analysis_deferred') or original.get('observation_kind')=='unmatched_jank':
+            continue
         p=deepcopy(original)
         concrete=any(finding_eligibility(p).values())
         (main if concrete else clues).append(p)

@@ -90,8 +90,8 @@ class ActiveDiagnosisOrchestrator(DiagnosisOrchestrator):
             results.append(self.analyze_test_case(selected))
         return merge_active_results(results)
 
-    def _prepare(self, context):
-        data = super()._prepare(context)
+    def _prepare(self, context, *, align=True):
+        data = super()._prepare(context, align=align)
         # Ambiguous identities invalidate pairing and impact membership.
         for side in ("target", "baseline"):
             seen = set()

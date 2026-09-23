@@ -18,7 +18,8 @@ from .problem_history import ProblemHistory
 from .diagnostics import configure_debug_logging
 from .trace_fact_cache import TraceFactCache
 
-def analyze_case(case_name, *, session, provider, output, mode, workers, stage, history, trace_gate=None, inventory_fn=source_inventory):
+def analyze_case(case_name, *, session, provider, output, mode, workers, stage, history, trace_gate=None, inventory_fn=source_inventory,
+                 focus_policy=None):
     # Heavy frame tables and identities are isolated per case.  Only the
     # validated, immutable catalogs are reused, so one completed case can be
     # released while siblings continue running.
@@ -50,7 +51,7 @@ def analyze_case(case_name, *, session, provider, output, mode, workers, stage, 
         logging.getLogger('perfsage.pipeline').info(
             'stage=analysis_setup case=%s requested_stage=%s frame_review_enabled=%s',
             case_name, stage, stage == 'all')
-        options = {'mode':mode, 'interaction_matching':True, 'problem_history':history}
+        options = {'mode':mode, 'interaction_matching':True, 'problem_history':history, 'focus_policy':focus_policy}
         for method, option in (('load_function_statistics','function_statistics_provider'),
                                ('load_blocking_thread_statistics','blocking_statistics_provider')):
             if callable(getattr(provider,method,None)): options[option]=bridge

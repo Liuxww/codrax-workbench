@@ -89,26 +89,42 @@ def scoped_scan(reader, data, direction_policy=None, *, executor=None):
                 max_interval_ms=max(intervals) if intervals else None)
             summary[side]['interval_diagnostics'] = diagnostics
             summary[side]['frame_locations'] = locations
+            if data.get('operation_first'):
+                from .operation_investigation import summary as population_summary
+                summary[side].update(population_summary(ordered,local[side+'_jank']))
+        if data.get('operation_first'):
+            baseline_available=bool(local['baseline_frames'])
+            summary['comparison']={'basis':'same_operation_execution_population',
+                'baseline_available':baseline_available,'causal_claim':False,
+                'differences':{metric:summary['target'][metric]-summary['baseline'][metric]
+                    if baseline_available and summary['target'].get(metric) is not None
+                    and summary['baseline'].get(metric) is not None else None
+                    for metric in ('frame_count','jank_count','jank_rate','submitted_frames',
+                                   'median_duration_ms','p95_duration_ms','p95_interval_ms','observed_span_ms')}}
         if not local['target_jank_keys']:
             summary.update(interval_findings=[], directions=[], investigation_status='statistics_only_no_target_jank')
             summaries.append(summary)
             continue
         summary['investigation_status'] = 'target_jank_priority'
-        directions = scan_directions(local, reader.analysis_mode, direction_policy)
+        if data.get('operation_first'):
+            from .operation_investigation import directions as operation_directions, seeds as operation_seeds
+            directions = operation_directions(local,reader.analysis_mode,direction_policy)
+        else:
+            directions = scan_directions(local, reader.analysis_mode, direction_policy)
         summary['interval_findings']=interval_findings(local,scope,reader.analysis_mode)
         summary['directions'] = directions
-        observations = reader._observe(local)
-        seeds = reader._build_hypotheses(observations, local)
+        observations = [] if data.get('operation_first') else reader._observe(local)
+        seeds = operation_seeds(local,scope,directions) if data.get('operation_first') else reader._build_hypotheses(observations, local)
         # Interval observations must drive investigation, not only be appended
         # after all investigations have finished. Query both available trees;
         # these locate changes, not proof that the event caused them.
-        for finding in summary['interval_findings']:
+        for finding in ([] if data.get('operation_first') else summary['interval_findings']):
             for fact_type in ('frame_call_tree','frame_wakeup_tree'):
                 seeds.append(dict(hypothesis_id=fingerprint([finding['problem_id'],fact_type]),
                     kind='interval_investigation',statement=finding['title'],
                     impact_candidate_frame_keys=finding['impact']['affected_frame_keys'],
                     evidence_plan={'fact_type':fact_type}))
-        for d in directions:
+        for d in ([] if data.get('operation_first') else directions):
             if not d['measurements']:
                 continue
             seeds.append(dict(hypothesis_id=fingerprint([d['metric'], scope]), kind='measured_direction',
@@ -127,7 +143,7 @@ def scoped_scan(reader, data, direction_policy=None, *, executor=None):
             # Narrow to the observed frame set; no whole-case automatic expansion.
             h['query_frame_keys'] = [k for k in h['impact_candidate_frame_keys']
                                     if k in local['target_jank_keys']]
-            if reader.analysis_mode == 'difference':
+            if reader.analysis_mode == 'difference' and not data.get('operation_first'):
                 h['query_frame_keys'] = [k for k in h['query_frame_keys'] if k in local['matches']]
             # Missing a baseline or merely seeing a label does not justify deep querying.
             if h['kind'] in {'unmatched_jank', 'existing_cause', 'display_loss', 'lifecycle_shape_change'}:
@@ -143,7 +159,7 @@ def scoped_scan(reader, data, direction_policy=None, *, executor=None):
                     query_frame_keys=[k for k in h['query_frame_keys'] if k in set(keys)])
                 # Directions are selected from measured data, not OSS label/category.
                 routes = evidence_routes(directions, narrowed['query_frame_keys'])
-                if h['kind'] in {'measured_direction','interval_investigation'}:
+                if h['kind'] in {'measured_direction','interval_investigation','target_jank_probe'}:
                     kind = h['evidence_plan']['fact_type']
                     routes = {kind: narrowed['query_frame_keys']} if kind and narrowed['query_frame_keys'] else {}
                     if h.get('direction_evidence'):

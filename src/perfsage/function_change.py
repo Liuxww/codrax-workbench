@@ -60,6 +60,9 @@ def profile(record, signature, wake=None):
     count=sum(len(v) for v in intervals.values())
     duration=sum(b-a for values in intervals.values() for a,b in values)
     result=dict(count=count,total_ms=duration/1000,mean_ms=duration/count/1000,raw_names=sorted(names),wait_ms=None)
+    result['interval_bounds']=dict(thread_count=len(intervals),
+        start_time_us=min(a for items in intervals.values() for a,b in items),
+        end_time_us=max(b for items in intervals.values() for a,b in items))
     result['breakdown']=breakdown(matched_nodes)
     fields={'running':'running_time_ms','runnable':'runnable_time_ms','sleep':'sleep_time_ms',
             'd':'uninterruptible_sleep_time_ms','io':'io_wait_time_ms'}

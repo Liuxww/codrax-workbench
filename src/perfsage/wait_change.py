@@ -244,7 +244,8 @@ LABELS={'new_dependency':'新增等待依赖','more_waits':'等待次数增加',
 
 
 def enrich_wait_findings(problems,reader,data,mode):
-    if mode!='difference': return problems
+    if mode not in {'difference','target'}: return problems
+    target_only=mode=='target'
     output=[]
     for problem in problems:
         evidence=problem.get('evidence',[])
@@ -258,6 +259,11 @@ def enrich_wait_findings(problems,reader,data,mode):
             target=dependency_profile(reader._cache.get(('target',key,'frame_wakeup_tree')),signature)
             baseline=dependency_profile(reader._cache.get(('baseline',match['baseline_frame_key'],'frame_wakeup_tree')),signature) if match else None
             change=compare_dependencies(target,baseline)
+            if target_only:
+                states=(target or {}).get('states_ms') or {}
+                parts=[s+'_increase' for s,v in states.items() if v>=1]
+                change=dict(kind='+'.join(parts) or 'insufficient_evidence',target=target,baseline=None,
+                    basis='target_dependency_interval',causal_claim=False)
             frame=data.get('target_by_key',{}).get(key,{})
             parts=change['kind'].split('+')
             # Running, Runnable and Sleep increases are different mechanisms.
@@ -296,6 +302,10 @@ def enrich_wait_findings(problems,reader,data,mode):
                     target_ms=baseline_ms=None
                 if not target_profile.get('direct_frame_dependency'):
                     target_ms=baseline_ms=None
+                if target_only and target_ms is not None and target_ms>0:
+                    contributions.append(dict(frame_key=member['frame_key'],duration_ms=duration,
+                        target_ms=target_ms,confirmed_contribution=True,basis='target_direct_dependency_state'))
+                    continue
                 if all(isinstance(value,(int,float)) and not isinstance(value,bool)
                        for value in (duration,target_ms,baseline_ms)) and target_ms > baseline_ms:
                     contributions.append(dict(frame_key=member['frame_key'],duration_ms=duration,
@@ -323,7 +333,7 @@ def enrich_wait_findings(problems,reader,data,mode):
             item.update(problem_id=fingerprint([problem['problem_id'],'wait_v3',kind,explanation['code'],identity]),
                 mechanism_identity=identity,
                 title=explanation.get('title') or signature[1]+'等待'+signature[2]+'：'+'、'.join(LABELS[k] for k in kind.split('+')),
-                evidence=members,impact=estimate_impact(keys,contributions,mode),affected_jank_frames=len(keys),
+                evidence=members,impact=estimate_impact(keys,contributions,'optimization' if target_only else mode),affected_jank_frames=len(keys),
                 wait_change_evidence={'kind':kind,'example_pairs':[dict(frame_key=m['frame_key'],**m['wait_change']) for m in members[:3]]},
                 wait_cause_evidence=dict(explanation,frame_count=len(keys),causal_claim=False),
                 parent_feature_id=problem['problem_id'],result_type='phenomenon',root_causes=[],
@@ -365,6 +375,23 @@ def enrich_wait_findings(problems,reader,data,mode):
                 actions=[]
                 item['stop_reason']='scheduler_state_explained_but_owner_cause_missing'
             item['action']=' '.join(actions) or None
+            if target_only:
+                # The shared diagnostic branches inspect the same state facts;
+                # without a paired measurement they must not claim an increase.
+                def absolute(text):
+                    return (text or '').replace('增加','较长').replace('新增','当前').replace('增多','较多')
+                item['title']=absolute(item['title'])
+                item['description']=absolute(item.get('description'))
+                item['wait_cause_evidence']=dict(item['wait_cause_evidence'],
+                    title=absolute(item['wait_cause_evidence'].get('title')),
+                    summary=absolute(item['wait_cause_evidence'].get('summary')))
+                item['target_wait_evidence']=item.pop('wait_change_evidence')
+                item['target_wait_evidence']['kind']=kind.replace('_increase','_cost')
+                item['evidence_basis']='target_feature'
+                for member in item['evidence']:
+                    member['wait_explanation']=dict(member['wait_explanation'],
+                        title=absolute(member['wait_explanation'].get('title')),
+                        summary=absolute(member['wait_explanation'].get('summary')))
             if item.get('verification'):
                 item['parent_verification']=problem['verification']
                 item['verification']=subtype_verification(problem['verification'],keys,undecidable)
