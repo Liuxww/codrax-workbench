@@ -15,7 +15,8 @@ def inspect_thread_work(findings, reader, data):
     # This allows same-Trace requests from different findings to share a parse.
     for finding in findings:
         members=[]
-        for member in finding.get('evidence',[]):
+        candidates=list(finding.get('evidence',[]))+[r for r in finding.get('function_wait_evidence',[]) if r['side']=='target']
+        for member in candidates:
             explanation=member.get('wait_explanation') or {}
             code=explanation.get('code')
             running_nodes=[entry['node'] for entry in explanation.get('state_analysis',[]) if entry['state']=='running']
@@ -32,7 +33,7 @@ def inspect_thread_work(findings, reader, data):
                 key=fingerprint(['thread_work_v1',getattr(reader,'fact_version',None),request])
                 requests.setdefault(key,request)
                 members.append((key,member['frame_key'],node['thread_name']))
-        memberships.append(members)
+        memberships.append(list(dict.fromkeys(members)))
     state=getattr(reader,'state',None)
     for key in requests:
         cached=state.get(key) if state is not None else None

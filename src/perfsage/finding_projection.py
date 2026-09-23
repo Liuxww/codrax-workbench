@@ -120,6 +120,9 @@ def _focus_problems(problems):
             (current['impact'].get('affected_frames') or 0)+(p.get('impact',{}).get('affected_frames') or 0))
         current['evidence']=current.get('evidence',[])+p.get('evidence',[])
         current['source_locations']=current.get('source_locations',[])+p.get('source_locations',[])
+        for field in ('function_wait_evidence','function_wait_intervals','thread_work_evidence'):
+            if p.get(field):
+                current[field]=list({fingerprint(row):row for row in current.get(field,[])+p[field]}.values())
     return sorted(merged.values(),key=lambda p:(*presentation_sort_key(p),-depth(p),p.get('title','')))
 
 

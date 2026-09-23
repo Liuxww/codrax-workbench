@@ -198,7 +198,7 @@ class UnifiedCaseAnalyzer:
         selection = select_branches(prepared, self.focus_policy, history_operations)
         from .distribution_analysis import backend_identity, ALGORITHM_VERSION
         statistics_backend=backend_identity() if self.mode=='difference' else {'status':'not_applicable'}
-        source = fingerprint(['operation_population_identity_v11_state_first',ALGORITHM_VERSION,statistics_backend,context, self.mode, reader.fact_version, asdict(self.direction_policy),
+        source = fingerprint(['operation_population_identity_v13_function_dependencies',ALGORITHM_VERSION,statistics_backend,context, self.mode, reader.fact_version, asdict(self.direction_policy),
                               asdict(self.focus_policy), selection['selected_frame_keys']])
         selected_keys = set(selection['selected_frame_keys'])
         deferred_keys = set(selection['deferred_frame_keys'])
@@ -466,6 +466,19 @@ class UnifiedCaseAnalyzer:
             from .interval_investigation import investigate_intervals
             findings,audit=investigate_intervals(ctx['findings'],reader,prepared) if self.mode=='difference' else (ctx['findings'],{'status':'not_applicable'})
             return dict(context=dict(ctx,findings=findings,interval_investigation=audit),cacheable=False)
+        def resolve_function_dependencies(ctx):
+            from .function_wait_links import resolve_function_waits
+            findings,audit=resolve_function_waits(ctx['findings'],reader,prepared)
+            # Only newly associated function waits need the second work pass.
+            fresh=[dict(p,evidence=[]) for p in findings if p.get('function_wait_evidence')]
+            inspected=inspect_thread_work(fresh,reader,prepared)
+            by_id={p['problem_id']:p for p in inspected}
+            for p in findings:
+                update=by_id.get(p['problem_id'])
+                if update and update.get('thread_work_evidence'):
+                    p['thread_work_evidence']=p.get('thread_work_evidence',[])+update['thread_work_evidence']
+                    p['action']=update.get('action')
+            return dict(context=dict(ctx,findings=findings,function_wait_resolution=audit),cacheable=False)
         def compare_operation(ctx):
             from .operation_comparison import compare_operations
             findings=ctx['findings']+statistics['findings']
@@ -480,11 +493,13 @@ class UnifiedCaseAnalyzer:
             AnalysisNode('inspect_thread_work','提取实际阻塞区间的线程函数，定位执行内容',inspect_work,verification=True),
             AnalysisNode('compare_operation','对比同操作及对应区间的基线证据，不依赖逐帧匹配',compare_operation,verification=True),
             AnalysisNode('inspect_intervals','限量核查重点丢帧区间及持续耗时风险',inspect_intervals,verification=True),
+            AnalysisNode('resolve_function_dependencies','关联函数Sleep区间与阻塞树并补查上游执行',resolve_function_dependencies,verification=True),
             AnalysisNode('match_target_janks','独立帧视角：为全部目标丢帧匹配基线，不提取Trace',match_frames,verification=True),
         ],self.state,routes={'verify_scope':('supplement',),'supplement':('explain_functions',),
                             'explain_functions':('explain_wait',),'explain_wait':('inspect_thread_work',),
                             'inspect_thread_work':('compare_operation',),'compare_operation':('inspect_intervals',),
-                            'inspect_intervals':('match_target_janks',)})
+                            'inspect_intervals':('resolve_function_dependencies',),
+                            'resolve_function_dependencies':('match_target_janks',)})
         resolved=resolution.run(fingerprint(['resolution_operation_v1',source]),'verify_scope',
             dict(findings=retained))
         traces.extend(resolved['events'])
@@ -542,6 +557,7 @@ class UnifiedCaseAnalyzer:
             statistics_assessment={k:v for k,v in statistics.items() if k not in ('hypotheses','findings')},
             problems=problems, frame_plan=plan, trace_query_count=reader._query_count,
             interval_investigation=resolved['context'].get('interval_investigation',{}),
+            function_wait_resolution=resolved['context'].get('function_wait_resolution',{}),
             analysis_trace=list(reader._events)+traces, macro_scopes=_public_scopes(scan['scopes']),
             alignments=_alignment_audit(prepared['alignments']),
             frame_matching=frame_matching,

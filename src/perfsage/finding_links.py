@@ -126,6 +126,10 @@ def aggregate_scope_findings(problems, level):
             signature=item['evidence'][0]['signature']
             item['title']=change_title(signature[2],item['change_evidence']['kind'],
                 [e['explanation'] for e in item['evidence'] if e.get('explanation')])
+        from .analysis_state import fingerprint
+        for field in ('function_wait_evidence','function_wait_intervals','thread_work_evidence'):
+            if any(p.get(field) for p in group):
+                item[field]=list({fingerprint(row):deepcopy(row) for p in group for row in p.get(field,[])}.values())
         item.pop('related_changes',None)
         output.append(item)
     return output

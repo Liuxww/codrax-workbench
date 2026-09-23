@@ -24,7 +24,7 @@ def number(value, label):
 
 def validate_startup(raw):
     row = dict(raw)
-    for key in ('startup_id', 'trace_id', 'application_name', 'trace_path', 'process_id'):
+    for key in ('startup_id', 'trace_id', 'application_name', 'process_id'):
         if row.get(key) is None or str(row[key]).strip() == '':
             raise ValueError('%s: required field missing' % key)
         if key != 'process_id':
@@ -132,9 +132,15 @@ def describe_startup(row, facts, post_first_frame_us=2000000):
                     state_intervals[state['state']].append((left, right))
         measured = {name: union_duration(xs)/1000 for name, xs in state_intervals.items()}
         covered = sum(measured.values())
+        # Cumulative node statistics have no state transition timestamps. Use
+        # them only for complete, non-overlapping calls, never prorate by phase.
+        aggregate = None
+        if all(lo==s['start_us'] and hi==s['end_us'] and s.get('aggregate_states_ms') for s,lo,hi in pieces) and abs(sum(hi-lo for _,lo,hi in pieces)-duration)<.01:
+            common=set.intersection(*(set(s['aggregate_states_ms']) for s,_,_ in pieces))
+            aggregate={state:sum(s['aggregate_states_ms'][state] for s,_,_ in pieces) for state in common}
         row['features'][key] = dict(name=pieces[0][0]['name'], phase=key[0], role=key[1], path=list(key[2]),
             duration_ms=duration/1000, count=len(pieces), slices=[s['id'] for s, _, _ in pieces],
-            intervals_us=spans, states_ms=measured if abs(covered-duration/1000) < .01 else None)
+            intervals_us=spans, states_ms=measured if abs(covered-duration/1000) < .01 else aggregate)
     row['has_function_evidence'] = bool(groups)
     dependencies,dependency_audit=critical_dependencies(row,facts)
     row['critical_dependencies'],row['dependency_audit']=dependencies,dependency_audit
@@ -223,8 +229,8 @@ def analyze_startups(rows, min_delta_ms=2., min_ratio=.10):
                       else '耗时增加' if bv else '主要耗时点位')
             state_deltas = {}
             for state in ('Running', 'Runnable', 'Sleep', 'Uninterruptible'):
-                t = [v['states_ms'].get(state, 0) for _, v in trows if v.get('states_ms') is not None]
-                b = [v['states_ms'].get(state, 0) for _, v in brows if v.get('states_ms') is not None]
+                t = [v['states_ms'][state] for _, v in trows if state in (v.get('states_ms') or {})]
+                b = [v['states_ms'][state] for _, v in brows if state in (v.get('states_ms') or {})]
                 if t and b and median(t)-median(b) >= min_delta_ms:
                     state_deltas[state] = median(t)-median(b)
             findings.append(dict(id='startup-problem-%d' % (len(findings)+1), application_name=app,

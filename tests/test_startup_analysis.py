@@ -180,7 +180,7 @@ def test_ftrace_real_parser_and_reuse(tmp_path):
     assert result['startup_count']==24
     assert result['finding_count']>0
     assert result['cache_hits']==0
-    retry=run_startup_analysis(provider,tmp_path/'out',workers=1)
+    retry=run_startup_analysis(provider,tmp_path/'out',workers=1,synthetic=True)
     assert retry['cache_hits']==12
     html=Path(result['report_path']).read_text(encoding='utf-8')
     assert len(re.findall(r'id="startup-\d+"',html))==12
@@ -205,6 +205,72 @@ def test_invalid_record_does_not_drop_valid_siblings(tmp_path):
     assert result['status']=='PARTIAL'
     assert result['startup_count']==23
     assert 'response_us' in result['errors'][0]['error']
+
+
+def test_startup_uses_existing_provider_batch_without_local_trace(tmp_path,monkeypatch):
+    import json
+    import perfsage.startup_pipeline as pipeline
+    monkeypatch.setattr(pipeline,'parse_ftrace',lambda *_:pytest.fail('must not read Trace'))
+    class Provider:
+        calls=[]
+        def scan_startups(self):
+            return [row(sid=str(i),trace_path='remote://binary.trace') for i in (1,2)]
+        def extract_thread_interval_facts_batch(self,**request):
+            self.calls.append(request)
+            return [dict(trace_id=request['trace_id'],**interval,function_trees=[
+                dict(function_name='work',start_time_us=2000,duration_us=20000,
+                     running_time_ms=12,runnable_time_ms=8,children=[])]) for interval in request['intervals']]
+    provider=Provider()
+    result=run_startup_analysis(provider,tmp_path/'out',workers=2)
+    assert result['status']=='PASS' and result['startup_count']==2
+    assert len(provider.calls)==1 and len(provider.calls[0]['intervals'])==1
+    data=json.loads(Path(result['result_path']).read_text(encoding='utf-8'))
+    startup=data['startups'][0]
+    assert startup['features'][0]['states_ms']=={'Running':12,'Runnable':8}
+    assert startup['critical_dependencies']==[]
+    assert all(s['state']=='Unknown' for s in startup['time_budget'])
+
+
+def test_provider_failure_retains_timings_without_parser_fallback(tmp_path,monkeypatch):
+    import perfsage.startup_pipeline as pipeline
+    monkeypatch.setattr(pipeline,'parse_ftrace',lambda *_:pytest.fail('no fallback'))
+    class Provider:
+        def scan_startups(self):return [row(trace_path='not-local')]
+        def extract_thread_interval_facts_batch(self,**kwargs):raise RuntimeError('extraction failed')
+    result=run_startup_analysis(Provider(),tmp_path/'out',workers=1)
+    assert result['status']=='PARTIAL' and result['startup_count']==1
+    assert result['finding_count']==0
+    assert 'extraction failed' in result['errors'][0]['error']
+
+
+def test_provider_cache_reused_and_intervals_batched(tmp_path,monkeypatch):
+    import perfsage.startup_provider as adapter
+    monkeypatch.setattr(adapter,'cache_options',lambda *args:dict(root=str(tmp_path/'facts'),
+        sources={'target':{'test_version':'v1','test_date':'date1'}}))
+    class Provider:
+        calls=[]
+        def scan_startups(self):
+            a=row();a.pop('trace_path')
+            b=dict(a,startup_id='2',start_us=200000,response_us=201000,first_frame_us=300000,complete_us=350000)
+            return [a,b]
+        def extract_thread_interval_facts_batch(self,**request):
+            self.calls.append(request)
+            return [dict(trace_id=request['trace_id'],**i,function_trees=[dict(function_name='work',
+                start_time_us=i['start_time_us']+2000,duration_us=20000,children=[])]) for i in reversed(request['intervals'])]
+    p=Provider()
+    assert run_startup_analysis(p,tmp_path/'out',workers=2)['status']=='PASS'
+    assert len(p.calls)==1 and len(p.calls[0]['intervals'])==2
+    assert run_startup_analysis(p,tmp_path/'out',workers=2)['status']=='PASS'
+    assert len(p.calls)==1
+
+
+def test_provider_cumulative_states_are_not_prorated_across_milestones():
+    from perfsage.startup_provider import convert
+    r=row()
+    f=convert(dict(function_trees=[dict(function_name='cross',start_time_us=0,duration_us=20000,
+        running_time_ms=15,children=[])]),r)
+    described=describe_startup(r,f)
+    assert all(v['states_ms'] is None for v in described['features'].values())
 
 
 def test_cold_warm_hot_identification_uses_combinations():

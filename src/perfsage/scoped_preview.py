@@ -453,14 +453,22 @@ def evidence_tables(problem, mode):
             'cpu_scheduling':'CPU调度','io_files':'IO文件','blocking_lock':'阻塞锁','lock_owner':'持有方',
             'recursive_blocking_thread_states':'继续检查上游线程状态'}
     rows=[]
-    for member in problem.get('evidence',[]):
+    linked=problem.get('function_wait_evidence',[])
+    if linked:
+        html+='<h4>函数等待与阻塞区间关联</h4>'+table(['侧别','帧','函数','调用区间 μs','关联线程','证据状态'],[
+            [text(r['side']),text(r['frame_key']),text(r['function_name']),
+             text(str(r['start_time_us'])+'～'+str(r['end_time_us'])),text('、'.join(r['dependency_threads']) or '待定位'),
+             text({'dependency_overlap':'同线程、区间相交；尚未确认全部Sleep归因',
+                   'no_overlapping_dependency':'未找到相交依赖，不能判定无阻塞',
+                   'wakeup_unavailable':'唤醒树缺失或不完整'}.get(r['status'],r['status']))] for r in linked])
+    for member in list(problem.get('evidence',[]))+linked:
         for entry in (member.get('wait_explanation') or {}).get('state_analysis',[]):
-            rows.append([text(member.get('frame_key','')),text(' → '.join(entry['path'])),
+            rows.append([text(member.get('side','target')+' · '+member.get('frame_key','')),text(' → '.join(entry['path'])),
                 text(entry['state']),number(entry.get('duration_ms')),
                 text('、'.join(routes.get(r,r) for r in entry['analysis_targets'])),
                 text('上游缺失，待补充' if entry['status']=='upstream_missing' else
                      '状态缺失，待补充' if entry['status']=='missing_states' else '依已有状态继续取证，尚非根因确认')])
-    return html+('<h4>Sleep阻塞链逐层分析</h4>'+table(['目标帧','阻塞路径','状态','时长 ms','分析方向','证据状态'],rows) if rows else '')
+    return html+('<h4>Sleep阻塞链逐层分析</h4>'+table(['侧别 / 帧','阻塞路径','状态','时长 ms','分析方向','证据状态'],rows) if rows else '')
 
 
 def _evidence_tables(problem, mode):

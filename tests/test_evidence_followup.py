@@ -43,3 +43,23 @@ def test_normal_target_never_deep_queried():
     data['target_jank_keys']=set()
     assert follow_up_functions(problems,reader,data,'difference')==[]
     assert calls==[]
+
+
+def test_known_sleep_totals_do_not_close_blocker_lookup_and_use_batch():
+    calls,reader,data,problems=fixture()
+    for side,key,sleep in [('target','t',3),('baseline','b',1)]:
+        nodes=reader._cache[(side,key,'frame_call_tree')]['raw_facts'][0]['threads'][0]['roots'][0]['children']
+        for n in nodes:
+            n.update(sleep_time_ms=sleep,running_time_ms=1,runnable_time_ms=0,
+                     uninterruptible_sleep_time_ms=0,io_wait_time_ms=0)
+    batches=[]
+    def batch(requests,data):
+        batches.append(requests)
+        for side,key,fact in requests:
+            reader._query(side,key,fact,data)
+    reader._query_many=batch
+    decisions=follow_up_functions(problems*100,reader,data,'difference')
+    assert len(decisions)==1 and len(batches)==1 and len(batches[0])==2
+    assert decisions[0]['fields']==['function_sleep_time']
+    follow_up_functions(problems,reader,data,'difference')
+    assert len(batches)==1

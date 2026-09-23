@@ -11,6 +11,7 @@ from .startup_analysis import validate_startup, describe_startup, analyze_startu
 from .startup_report import render_startup_report
 from .analysis_progress import AnalysisProgress
 from .diagnostics import PipelineDiagnostics
+from .startup_provider import fetch_startups, identity as startup_identity
 
 LOG = logging.getLogger('perfsage.pipeline')
 
@@ -40,7 +41,7 @@ def run_startup_analysis(provider, output, *, workers=4, synthetic=False):
     """provider.scan_startups() returns metadata only, no frame/DB methods.
 
     This is a new optional provider extension. Existing frame providers are
-    unchanged. Raw ftrace paths must be local and accessible on this host.
+    unchanged. Production uses provider thread facts; text parsing is demo-only.
     """
     diagnostics = PipelineDiagnostics()
     with diagnostics.monitor():
@@ -70,9 +71,16 @@ def _run(provider, output, workers, synthetic, diagnostics):
         except (ValueError,TypeError) as exc:
             errors.append(dict(startup_id=str(raw.get('startup_id',index)) if isinstance(raw,dict) else str(index),error=str(exc)))
             LOG.error('stage=startup_scan index=%d error=%s',index,exc)
-    paths = sorted({str(Path(r['trace_path']).resolve()) for r in valid})
+    provider_mode = not synthetic or callable(getattr(provider,'extract_thread_interval_facts_batch',None))
+    provider_facts = {}
+    if provider_mode:
+        provider_facts,provider_errors=fetch_startups(provider,valid,output,workers)
+        errors.extend(provider_errors)
+        for error in provider_errors:
+            LOG.error('stage=startup_trace status=failed details=%s',error)
+    paths = [] if provider_mode else sorted({str(Path(r['trace_path']).resolve()) for r in valid})
     diagnostics.event('startup_trace','running')
-    parse_progress = AnalysisProgress('startup_trace_progress',len(paths))
+    parse_progress = AnalysisProgress('startup_trace_progress',len(paths)) if not provider_mode else None
     facts_by_path, parsed, cache_hits = {},0,0
     def collect(path,facts,hit):
         nonlocal parsed,cache_hits
@@ -104,7 +112,7 @@ def _run(provider, output, workers, synthetic, diagnostics):
     analysis_progress = AnalysisProgress('startup_analysis_progress',len(valid))
     for index,row in enumerate(valid,1):
         failed = False
-        facts=facts_by_path.get(str(Path(row['trace_path']).resolve()))
+        facts=provider_facts.get(startup_identity(row)) if provider_mode else facts_by_path.get(str(Path(row['trace_path']).resolve()))
         if facts is not None:
             try:
                 item = describe_startup(row,facts)

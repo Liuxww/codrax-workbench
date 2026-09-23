@@ -116,3 +116,69 @@ def test_no_local_counterpart_does_not_extract_whole_operation_as_local():
     provider=Provider()
     _,audit=investigate_intervals([],SimpleNamespace(trace_provider=provider),source)
     assert audit['request_count']==0
+
+
+class StateProvider(Provider):
+    def __init__(self, mode='sleep'):
+        super().__init__()
+        self.mode=mode
+
+    def extract_threads(self, requests):
+        results=super().extract_threads(requests)
+        for request,result in zip(requests,results):
+            node=result['payload']['function_trees'][0]
+            target=request['side']=='target'
+            states=dict(running_time_ms=1,runnable_time_ms=0,sleep_time_ms=59 if target else 3,
+                        uninterruptible_sleep_time_ms=0,io_wait_time_ms=0)
+            if self.mode=='running':
+                states.update(running_time_ms=57 if target else 1,sleep_time_ms=3)
+            if self.mode=='partial':
+                states=dict(running_time_ms=1)
+            if self.mode=='missing_baseline' and not target:
+                states={}
+            node.update(states)
+        return results
+
+
+def test_interval_uses_tree_sleep_states_and_cached_results(tmp_path):
+    provider=StateProvider()
+    reader=SimpleNamespace(trace_provider=provider,state=AnalysisState(tmp_path/'s.db','x'))
+    findings,audit=investigate_intervals([],reader,data())
+    first=findings[0]
+    assert 'Sleep等待增加 14.00 ms' in first['title']
+    assert '未区分' not in first['title'] and 'Running执行增加' not in first['title']
+    assert '上游线程' in first['action']
+    assert first['operation_comparison']['metrics'][0]['state']=='sleep'
+    again,audit=investigate_intervals([],reader,data())
+    assert again==findings and audit['extracted_requests']==0
+
+
+def test_interval_running_increase_is_distinct_from_waiting():
+    findings,_=investigate_intervals([],SimpleNamespace(trace_provider=StateProvider('running')),data())
+    assert 'Running执行增加 14.00 ms' in findings[0]['title']
+    assert 'Sleep等待增加' not in findings[0]['title']
+    assert '自身独占CPU时间' in findings[0]['action']
+
+
+def test_partial_or_missing_baseline_states_are_not_filled_with_zero():
+    for mode in ('partial','missing_baseline'):
+        findings,_=investigate_intervals([],SimpleNamespace(trace_provider=StateProvider(mode)),data())
+        p=findings[0]
+        assert 'Sleep等待增加' not in p['title'] and 'Running执行增加' not in p['title']
+        metric=p['operation_comparison']['metrics'][0]
+        assert metric['state_unavailable_reason']=='missing_function_state_fields'
+        if mode=='partial':
+            assert '其余状态未完整提供' in p['title']
+        else:
+            assert metric['state_coverage']['baseline']==[]
+
+
+def test_interval_sleep_retains_real_function_instances_for_later_blocker_link():
+    provider=StateProvider()
+    findings,_=investigate_intervals([],SimpleNamespace(trace_provider=provider),data())
+    intervals=findings[0]['function_wait_intervals']
+    assert {r['side'] for r in intervals}=={'target','baseline'}
+    target=next(r for r in intervals if r['side']=='target')
+    assert target['end_time_us']-target['start_time_us']==60000
+    assert target['sleep_time_ms']==59 and target['function_name']=='decode'
+    assert set(target['frame_keys'])=={'target0::'+str(i) for i in range(4)}

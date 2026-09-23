@@ -9,12 +9,16 @@ from statistics import mean
 
 from .analysis_fact_access import extract_thread_requests
 from .analysis_state import fingerprint
+from .call_states import LABELS
+from .analysis_directions import valid
 from .case_scope_scan import scope_indexes
 from .diagnosis_orchestrator import _frame_key
 from .operation_timeline import build_trial
 from .problem_impact import estimate_impact
 
 LOGGER = logging.getLogger('perfsage.pipeline')
+STATE_FIELDS=dict(zip(LABELS, ('running_time_ms','runnable_time_ms','sleep_time_ms',
+                              'uninterruptible_sleep_time_ms','io_wait_time_ms')))
 
 
 def investigate_intervals(findings, reader, data, max_windows=3, max_requests=12):
@@ -79,7 +83,7 @@ def investigate_intervals(findings, reader, data, max_windows=3, max_requests=12
                     continue
                 request = dict(side=side, trace_id=trace, thread_id=thread,
                                start_time_us=int(start), end_time_us=int(end))
-                key = fingerprint(['interval_facts_v1', getattr(reader, 'fact_version', None), request])
+                key = fingerprint(['interval_facts_v3_wait_instances', getattr(reader, 'fact_version', None), request])
                 local[key] = request
                 refs[side].append(key)
         if len(set(requests) | set(local)) > max_requests:
@@ -103,7 +107,9 @@ def investigate_intervals(findings, reader, data, max_windows=3, max_requests=12
             try:
                 if result.get('error') is not None:
                     raise result['error']
+                wait_instances=[]
                 stats = defaultdict(float)
+                state_samples = defaultdict(list)
                 stack = list(result['payload']['function_trees'])
                 while stack:
                     node = stack.pop()
@@ -111,8 +117,15 @@ def investigate_intervals(findings, reader, data, max_windows=3, max_requests=12
                     stack.extend(children)
                     start = node['start_time_us']
                     if not children and start >= requests[key]['start_time_us'] and start+node['duration_us'] <= requests[key]['end_time_us']:
+                        if valid(node.get('sleep_time_ms')) and node['sleep_time_ms']>0:
+                            wait_instances.append(dict(function_name=node['function_name'],start_time_us=start,
+                                end_time_us=start+node['duration_us'],sleep_time_ms=node['sleep_time_ms']))
                         stats[node['function_name']] += node['duration_us']/1000
-                memo[key] = dict(status='available' if stats else 'empty', functions=dict(stats))
+                        state_samples[node['function_name']].append({state:node[field] for state,field in STATE_FIELDS.items()
+                            if valid(node.get(field)) and 0 <= node[field] <= node['duration_us']/1000})
+                function_states={name:{state:sum(sample[state] for sample in samples) for state in STATE_FIELDS
+                    if all(state in sample for sample in samples)} for name,samples in state_samples.items()}
+                memo[key] = dict(status='available' if stats else 'empty', functions=dict(stats),function_states=function_states,wait_instances=wait_instances)
                 if state is not None:
                     state.put(key, memo[key])
             except Exception as exc:
@@ -124,25 +137,46 @@ def investigate_intervals(findings, reader, data, max_windows=3, max_requests=12
     for plan in plans:
         selected, window = plan['selected'], plan['window']
         totals = {}
+        states = {}
         for side in ('target', 'baseline'):
             refs = plan['refs'][side]
             # Missing thread locators or failed queries are not zero measurements.
             if not refs or any(r.get('thread_id') is None for r in selected[side]) or any(memo[k]['status'] == 'failed' for k in refs):
                 totals[side] = None
+                states[side] = {}
                 continue
             total = defaultdict(float)
             for key in refs:
                 for name, duration in memo[key]['functions'].items():
                     total[name] += duration/len(selected[side])
             totals[side] = total
+            states[side]={name:{state:sum(memo[k].get('function_states',{}).get(name,{}).get(state,0) for k in refs)/len(selected[side])
+                for state in STATE_FIELDS if all(name not in memo[k]['functions'] or
+                    state in memo[k].get('function_states',{}).get(name,{}) for k in refs)} for name in total}
         metrics = []
         if totals['target'] is not None and totals['baseline'] is not None:
             for name, target in totals['target'].items():
                 baseline = totals['baseline'].get(name, 0)
-                if target-baseline >= max(1, baseline*.2):
-                    metrics.append(dict(label=name+' 帧均调用经过时间（执行/等待未区分）', unit='ms',
-                                        target_values=[target], baseline_values=[baseline]))
-        metrics.sort(key=lambda m: m['target_values'][0]-m['baseline_values'][0], reverse=True)
+                target_states=states['target'].get(name,{})
+                baseline_states=states['baseline'].get(name,{} if name in totals['baseline'] else {s:0 for s in STATE_FIELDS})
+                common=set(target_states)&set(baseline_states)
+                increased=[]
+                for state,label in LABELS.items():
+                    if state not in common:
+                        continue
+                    t,b=target_states[state],baseline_states[state]
+                    if t-b >= max(1,b*.2):
+                        increased.append(dict(label=name+' 帧均调用区间'+label,unit='ms',
+                            target_values=[t],baseline_values=[b],function_name=name,state=state,
+                            state_basis='function_interval_totals'))
+                metrics.extend(increased)
+                if not increased and target-baseline >= max(1, baseline*.2) and len(common)<len(STATE_FIELDS):
+                    label='帧均调用经过时间（其余状态未完整提供）' if common else '帧均调用经过时间（执行/等待未区分）'
+                    metrics.append(dict(label=name+' '+label, unit='ms',
+                        target_values=[target],baseline_values=[baseline],function_name=name,
+                        state_coverage=dict(target=sorted(target_states),baseline=sorted(baseline_states)),
+                        state_unavailable_reason='missing_function_state_fields'))
+        metrics.sort(key=lambda m: ('state' not in m, -(m['target_values'][0]-m['baseline_values'][0])))
         metrics = metrics[:3]
         # An unconfirmed jank interval alone is not promoted to a concrete cause.
         if not metrics and window['kind'] != 'strong_non_jank':
@@ -164,6 +198,28 @@ def investigate_intervals(findings, reader, data, max_windows=3, max_requests=12
                 causal_claim=False, impact_basis='janks_in_observed_interval',
                 requests=[requests[k] for refs in plan['refs'].values() for k in refs]),
             operation_comparison=dict(basis='interval_population', paired_frames=False, causal_claim=False, metrics=metrics))
+        from .function_wait_links import overlap_pairs
+        wait_names={m['function_name'] for m in metrics if m.get('state')=='sleep'}
+        instances=[]
+        if wait_names:
+            for side,refs in plan['refs'].items():
+                for key in refs:
+                    request=requests[key]
+                    waits=[(n['start_time_us'],n['end_time_us'],n) for n in memo[key].get('wait_instances',[])
+                           if n['function_name'] in wait_names]
+                    frame_intervals=[(r['kernel_time'],r['kernel_time']+r['function_cost']*1000,_frame_key(r))
+                        for r in selected[side] if r['trace_path_id']==request['trace_id'] and r.get('thread_id')==request['thread_id']]
+                    by_instance={}
+                    for node,frame_key in overlap_pairs(waits,frame_intervals):
+                        ident=(node['function_name'],node['start_time_us'],node['end_time_us'])
+                        by_instance.setdefault(ident,dict(node,side=side,trace_id=request['trace_id'],
+                            thread_id=request['thread_id'],frame_keys=[]))['frame_keys'].append(frame_key)
+                    instances.extend(by_instance.values())
+        finding['function_wait_intervals']=instances
+        from .call_states import call_action
+        if first.get('state'):
+            finding['action']=call_action(first['function_name'],[{'states_ms':{m['state']:m['target_values'][0]-m['baseline_values'][0]
+                for m in metrics if m.get('state') and m.get('function_name')==first['function_name']}}])
         if not plan['members']:
             finding['non_jank_effect'] = dict(frame_count=len(selected['target']),
                 frame_keys=[_frame_key(r) for r in selected['target']],

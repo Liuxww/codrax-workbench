@@ -89,6 +89,9 @@ def analyze_dependency_states(nodes, observation, main_thread_name='', path=()):
         states=node.get('states_ms') or {}
         if not states:
             result.append(dict(path=current,node=node,state='unknown',analysis_targets=[],status='missing_states'))
+            # A measured child dependency remains valid when clipped parent
+            # totals are unavailable; do not discard that concrete upstream edge.
+            stack.extend((child,current,ancestors|{id(node)}) for child in reversed(node.get('children') or []))
         for state,targets in STATE_ANALYSIS_TARGETS.items():
             if states.get(state,0)<=0:
                 continue
