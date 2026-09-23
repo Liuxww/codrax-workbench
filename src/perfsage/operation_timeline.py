@@ -3,6 +3,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from heapq import nlargest
 from html import escape
+from urllib.parse import urlsplit
 
 from .timeline_windows import select_timeline_windows
 
@@ -16,13 +17,18 @@ STYLE = """
 .frame-timeline .timeline-trial{border:1px solid #dbe3ec;border-radius:8px;padding:12px;margin:14px 0;background:#fff}
 .frame-timeline .timeline-heading{display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center;font-size:13px}
 .frame-timeline .timeline-heading strong{font-size:13px}.frame-timeline .timeline-heading .regression{color:#c62828;font-weight:700}
+.frame-timeline .timeline-traces{margin-left:auto;position:relative;font-size:12px}
+.frame-timeline .timeline-traces summary{cursor:pointer;color:#2456a6;padding:6px}
+.frame-timeline .timeline-traces ul{position:absolute;right:0;top:100%;z-index:2;min-width:240px;max-width:420px;max-height:260px;overflow:auto;list-style:none;margin:0;padding:10px;background:white;border:1px solid #dbe3ec;border-radius:6px;box-shadow:0 4px 14px #0002}
+.frame-timeline .timeline-traces li{padding:6px;overflow-wrap:anywhere}.frame-timeline .timeline-traces a{color:#2456a6}
 .frame-timeline .timeline-plot{overflow-x:auto}.frame-timeline svg{display:block;width:100%;min-width:620px;max-height:none;height:auto}
 .frame-timeline .timeline-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0;font-size:12px}
 .frame-timeline select{font:inherit;max-width:100%;padding:5px;border:1px solid #cbd5e1;border-radius:4px}
 .frame-timeline .timeline-detail{padding:10px 0 0;border-top:1px solid #e2e8f0;font-size:12px}
 .frame-timeline .timeline-alignment{color:#475569;margin:0 0 6px;line-height:1.6}
-.frame-timeline .timeline-window{cursor:pointer;outline:none}.frame-timeline .timeline-window:focus rect{stroke:#2456a6;stroke-width:3}
-.frame-timeline .timeline-window[aria-pressed="true"] rect{fill-opacity:.32;stroke-width:2}
+.frame-timeline .timeline-window{cursor:pointer;outline:none}
+.frame-timeline .timeline-window[aria-pressed="true"] rect{fill-opacity:.32}
+.frame-timeline .timeline-window:focus-visible rect{fill-opacity:.44}
 .frame-timeline [hidden]{display:none!important}.frame-timeline .timeline-empty{font-size:12px;color:#64748b;margin:8px 0}
 """
 
@@ -264,7 +270,7 @@ def _overview(model, trial):
             if end <= start:
                 continue
             x, width = LEFT+WIDTH*start/span, max(3, WIDTH*(end-start)/span)
-            html += '<g class="timeline-window" role="button" tabindex="0" data-timeline-select="%d" aria-label="查看区间 %d"><rect class="difference-window" data-kind="%s" data-trial="%s" x="%.2f" y="%d" width="%.2f" height="51" rx="3" fill="#f6c86d" fill-opacity=".20" stroke="#d78b22"/><title>区间 %d · %s</title></g>' % (index, index+1, window['kind'], text(trial), x, top, width, index+1, text(segment['label']))
+            html += '<g class="timeline-window" role="button" tabindex="0" data-timeline-select="%d" aria-label="查看区间 %d"><rect class="difference-window" data-kind="%s" data-trial="%s" x="%.2f" y="%d" width="%.2f" height="51" fill="#f6c86d" fill-opacity=".20" stroke="none"/><title>区间 %d · %s</title></g>' % (index, index+1, window['kind'], text(trial), x, top, width, index+1, text(segment['label']))
     return html+'</svg></div>'
 
 
@@ -313,6 +319,31 @@ def _detail(window, index):
     return html+'</svg></div></section>'
 
 
+def trace_links(sides):
+    """Use provider links only; each side/Trace gets one entry in this execution."""
+    entries = []
+    for side, label in (('target', '目标'), ('baseline', '基线')):
+        traces = {}
+        for row in sides.get(side, []):
+            trace_id = row.get('trace_id')
+            if trace_id is None:
+                continue
+            trace_id = str(trace_id)
+            url = row.get('trace_url')
+            try:
+                parsed = urlsplit(url) if isinstance(url, str) else None
+                valid = parsed and parsed.scheme.lower() in ('http', 'https') and parsed.netloc
+            except ValueError:
+                valid = False
+            if trace_id not in traces or not traces[trace_id]:
+                traces[trace_id] = url if valid else None
+        for trace_id, url in traces.items():
+            name = text(label+' · '+trace_id)
+            entries.append('<li>'+('<a href="'+text(url)+'" target="_blank" rel="noopener noreferrer">'+name+'</a>'
+                if url else name+' · 未提供链接')+'</li>')
+    return '<details class="timeline-traces"><summary>打开 Trace</summary><ul>'+(''.join(entries) or '<li>未提供链接</li>')+'</ul></details>'
+
+
 def timeline(sides, event_sides=None, *, baseline_available=None):
     event_sides = event_sides or {}
     if baseline_available is None:
@@ -330,14 +361,20 @@ def timeline(sides, event_sides=None, *, baseline_available=None):
         if kind in present:
             html += '<span role="listitem"><i class="timeline-swatch event" style="--legend-color:%s"></i>%s</span>' % (COLORS[kind], LABELS[kind])
     html += '</div>'
-    for trial in sorted(set(rows['target']) | set(rows['baseline'])):
+    trials = sorted(set(rows['target']) | set(rows['baseline']))
+    counts = {trial: (sum(bool(row['_jank']) for row in rows['target'][trial]),
+                      sum(bool(row['_jank']) for row in rows['baseline'][trial]) if baseline_available else None)
+              for trial in trials}
+    trials.sort(key=lambda trial: (-(counts[trial][0]-(counts[trial][1] or 0)),
+                                   -counts[trial][0], counts[trial][1] or 0))
+    for trial in trials:
         model = build_trial(rows['target'][trial], rows['baseline'][trial] if baseline_available else [],
                             events['target'][trial], events['baseline'][trial] if baseline_available else [])
-        target = sum(bool(row['_jank']) for row in rows['target'][trial])
-        baseline = sum(bool(row['_jank']) for row in rows['baseline'][trial]) if baseline_available else None
+        target, baseline = counts[trial]
         summary = '目标 %d 帧｜基线 %s 帧｜差值 ' % (target, str(baseline) if baseline is not None else '—')
         delta = '%+d 帧' % (target-baseline) if baseline is not None else '—'
-        html += '<section class="timeline-trial trial-block"><div class="timeline-heading"><strong>%s</strong><span>%s<span class="%s">%s</span></span></div>' % (text(trial), summary, 'regression' if baseline is not None and target>baseline else '', delta)
+        html += '<section class="timeline-trial trial-block"><div class="timeline-heading"><strong>%s</strong><span>%s<span class="%s">%s</span></span>' % (text(trial), summary, 'regression' if baseline is not None and target>baseline else '', delta)
+        html += trace_links(dict(target=rows['target'][trial], baseline=rows['baseline'][trial] if baseline_available else []))+'</div>'
         html += _overview(model, trial)
         if model['windows']:
             html += '<details class="timeline-optional-detail"><summary>放大异常区间</summary><div class="timeline-controls"><label>区间 <select data-timeline-window aria-label="选择异常区间">'

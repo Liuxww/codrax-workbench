@@ -122,4 +122,8 @@ def compact_evidence(problem, *, headline=False):
         delta = row['delta']
         cls = ' evidence-increase' if delta is not None and delta > 0 else ''
         out += '<span class="evidence-delta'+cls+'">'+('+' if delta is not None and delta > 0 else '')+number(delta)+'</span></div>'
+    behavior=problem.get('drawing_behavior_evidence')
+    if behavior:
+        out+='<p class="evidence-note">操作净增 %d 次；该行为差异区间增加 %d 次，其余区间净差值 %+d 次。采集完整性待核实，区间增量不可与其他问题的影响帧数相加。</p>' % (
+            behavior['operation_net_delta'],behavior['interval_jank_delta'],behavior['remaining_net_delta'])
     return out+'</div>'

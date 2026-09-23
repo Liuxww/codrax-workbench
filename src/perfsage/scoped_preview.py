@@ -6,12 +6,12 @@ from pathlib import Path
 
 from .case_batch_report import text, number, table, paired_chart, single_chart, advice_html, evidence_text, render_batch_report
 from .report_recovery import atomic_text
-from .finding_links import organize_findings, aggregate_scope_findings, finding_eligibility
+from .finding_links import organize_findings, aggregate_scope_findings, finding_eligibility, presentation_sort_key
 from .function_change import change_title
 from .system_perspectives import compare_system_observations, compare_jank_thread_loads, numeric
 from .scope_evidence import compact_evidence
 from .operation_timeline import STYLE as FRAME_TIMELINE_STYLE
-from .operation_normalization import canonical_operation_name
+from .operation_normalization import canonical_operation_name, _unresolved_name
 
 
 TIMELINE_STYLE = """
@@ -19,7 +19,7 @@ TIMELINE_STYLE = """
 .timeline-legend span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .timeline-swatch{display:inline-block;width:14px;height:8px;border-radius:3px;background:var(--legend-color)}
 .timeline-swatch.event{width:8px;height:8px;border-radius:50%}
-.timeline-swatch.window{height:10px;background:#f6c86d;border-left:2px solid #d78b22;opacity:.72}
+.timeline-swatch.window{height:10px;background:#f6c86d;border:0;border-radius:0;opacity:.32}
 """
 
 
@@ -482,6 +482,15 @@ def evidence_summary(problem):
 
 def evidence_tables(problem, mode):
     """Structured comparisons, preserving missing values rather than inventing zero."""
+    behavior=problem.get('drawing_behavior_evidence')
+    if behavior:
+        return ('<p>整个操作：目标丢帧 %d 次，基线 %d 次，净增 %d 次；其中 %d 次发生在基线无绘帧记录的对应区间。'
+                '其余区间净差值为 %+d 次。此结论解释绘制行为与丢帧数量的差异，不代表已确认单帧变慢原因；两侧采集完整性仍需核实。</p>' %
+                (behavior['target_janks'],behavior['baseline_janks'],behavior['operation_net_delta'],
+                 behavior['interval_jank_delta'],behavior['remaining_net_delta'])+
+                table(['目标帧','对齐依据','目标操作内区间 ms','基线操作内区间 ms'],[
+                    [text(r['frame_key']),text(r['anchor']),number(r['target_start_ms'])+'～'+number(r['target_end_ms']),
+                     number(r['baseline_start_ms'])+'～'+number(r['baseline_end_ms'])] for r in behavior['intervals']]))
     if problem.get('operation_comparison'):
         comparison=problem['operation_comparison']
         labels={'whole_operation':'整个操作','event_interval':'对应事件区间',
@@ -596,7 +605,7 @@ def jank_reconciliation(results, sides):
 
 
 def issues(problems, mode, limit=None):
-    ordered=sorted(problems,key=lambda p:-(p.get('impact',{}).get('affected_frames') or 0))
+    ordered=sorted(problems,key=presentation_sort_key)
     by_id={p.get('problem_id'):p for p in problems}
     if not ordered: return '<p class="muted">当前范围未发现明确异常。</p>'
     rows=[]
@@ -720,6 +729,7 @@ def _focus_problems(problems):
                    and len(a[2])<len(b[2]) and list(b[2][:len(a[2])])==list(a[2])
                    for a in shallow_paths for b in deep_paths)
     def deeper_explains(shallow,deeper):
+        if shallow.get('drawing_behavior_evidence'): return False
         if depth(deeper)<=depth(shallow) or not compatible(shallow,deeper): return False
         shallow_members,deep_members=members(shallow),members(deeper)
         if not shallow_members or not deep_members: return False
@@ -737,6 +747,8 @@ def _focus_problems(problems):
     for p in visible:
         scope=p.get('scope',{})
         key=(p.get('title',''),scope.get('app_name'),scope.get('test_scene_name'),scope.get('operation_ordinal'))
+        if p.get('drawing_behavior_evidence'):
+            key+=(scope.get('test_scene_trial_id'),)
         if key not in merged:
             from copy import deepcopy
             merged[key]=deepcopy(p); continue
@@ -746,7 +758,7 @@ def _focus_problems(problems):
         current['impact']['affected_frames']=len(keys) if keys else (
             (current['impact'].get('affected_frames') or 0)+(p.get('impact',{}).get('affected_frames') or 0))
         current['evidence']=current.get('evidence',[])+p.get('evidence',[])
-    return sorted(merged.values(),key=lambda p:(-(p.get('impact',{}).get('affected_frames') or 0),-depth(p),p.get('title','')))
+    return sorted(merged.values(),key=lambda p:(*presentation_sort_key(p),-depth(p),p.get('title','')))
 
 
 def organized_issues(problems,mode,limit=5):
@@ -869,7 +881,17 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
                         for r in raw['target']['frames']}
     for side,data in raw.items():
         jank={identity(r) for r in data['jank']}
+        # Older providers attach links only to jank rows. Reuse them within the
+        # same side, case, execution and Trace; never guess a URL from an ID.
+        def trace_key(row):
+            return tuple(str(row.get(k, '')) for k in ('test_case_name','test_case_execution_id','trace_id'))
+        trace_urls={}
+        for row in data['frames']+data['jank']:
+            if isinstance(row.get('trace_url'),str) and row['trace_url'].strip():
+                trace_urls.setdefault(trace_key(row),row['trace_url'])
         for row in data['frames']:
+            if not row.get('trace_url'):
+                row['trace_url']=trace_urls.get(trace_key(row),'')
             row['_jank']=identity(row) in jank
             row['_operation_start']=operations[side][operation_key(row)]['operation_start_time_us']
             row['_operation_end']=operations[side][operation_key(row)].get('operation_end_time_us')
@@ -884,7 +906,11 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
         groups=defaultdict(lambda:defaultdict(list))
         for side,data in raw.items():
             for row in data['frames']: groups[scope_key(row,level,operations[side])][side].append(row)
-        ordered=sorted(groups,key=lambda k:-(counts(groups[k]['target'])-counts(groups[k]['baseline']) if 'baseline' in raw else counts(groups[k]['target'])))
+        def scope_order(key):
+            target=counts(groups[key]['target'])
+            baseline=counts(groups[key]['baseline']) if mode=='difference' else 0
+            return (-(target-baseline),-target,baseline)
+        ordered=sorted(groups,key=scope_order)
         chart_items=[(' / '.join(k),counts(groups[k]['target']),counts(groups[k]['baseline']) if mode=='difference' else None) for k in ordered if counts(groups[k]['target']) or counts(groups[k]['baseline'])]
         ranking=paired_chart(chart_items) if mode=='difference' else single_chart([(k,t) for k,t,b in chart_items])
         filtered=level in ('test-case','operation')
@@ -899,6 +925,12 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
             body+='<article'+attrs+'><h2>'+text(card_title)+'</h2><div class="scope-metrics">'+\
                 '<span>目标丢帧 <strong>'+number(target)+'</strong> 帧</span><span>基线丢帧 <strong>'+number(base)+'</strong> 帧</span>'+\
                 '<span>'+delta_label+' <strong>'+number(abs(delta) if delta is not None else None)+'</strong> 帧</span></div>'
+            # Check the merged catalog name, not the original fragment label.
+            # Unresolved operations retain their jank counts at every scope but
+            # have no meaningful operation timeline or detail analysis to show.
+            if level=='operation' and _unresolved_name(key[2]):
+                body+='</article>'
+                continue
             problems=[]
             for result in results:
                 scope=result.get('scope',{})
@@ -924,7 +956,7 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
                     label=row['test_case_name'] if level=='application' else canonical_operation_name(op['operation_name']) if level=='test-case' else str(row['test_case_execution_id'])
                     child[label][side].append(row)
             items=[(label,counts(v['target']),counts(v['baseline']) if mode=='difference' else None) for label,v in child.items() if counts(v['target']) or counts(v['baseline'])]
-            items.sort(key=lambda x:-(x[1]-x[2] if x[2] is not None else x[1]))
+            items.sort(key=lambda x:(-(x[1]-(x[2] or 0)),-x[1],x[2] or 0))
             body+='<div class="scope-data-group"><h3>'+('重点用例与数据对比' if level=='application' else '操作分布与数据对比' if level=='test-case' else '按执行分开的帧耗时时间轴')+'</h3>'
             if level=='operation':
                 event_sides={}

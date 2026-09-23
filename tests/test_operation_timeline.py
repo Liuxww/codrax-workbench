@@ -13,6 +13,24 @@ def event(stamp, kind='click', owner='app', trial='1'):
                 event_end_time_us=None, event_type=kind, thread_name=owner)
 
 
+def test_trial_timeline_order_uses_jank_delta_then_target_count():
+    populations = [('a-small', 3, 1), ('b-improved', 1, 3), ('c-large', 5, 3),
+                   ('d-worst', 4, 0), ('e-tied', 5, 3), ('f-baseline-only', 0, 4)]
+    sides = {side: [frame(i*150, 120, True, trial=trial)
+                    for trial, target, baseline in populations
+                    for i in range(target if side=='target' else baseline)]
+             for side in ('target', 'baseline')}
+    # Normal frames must not increase the ranking's jank count.
+    sides['target'] += [frame(2000+i*16, trial='a-small') for i in range(20)]
+    pattern = r'class="timeline-heading"><strong>(.*?)</strong>'
+    html = timeline(sides)
+    assert re.findall(pattern, html) == ['d-worst', 'c-large', 'e-tied', 'a-small', 'b-improved', 'f-baseline-only']
+    assert '目标 0 帧｜基线 4 帧' in html
+    single = timeline({'target': sides['target']})
+    assert re.findall(pattern, single) == ['c-large', 'e-tied', 'd-worst', 'a-small', 'b-improved']
+    assert '基线 — 帧' in single
+
+
 def test_delayed_event_aligns_locally_without_hiding_overview_delay():
     target = [frame(8100, 120, True)]
     baseline = [frame(5100)]

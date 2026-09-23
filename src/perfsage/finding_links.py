@@ -1,6 +1,22 @@
 """Link coarse observations to measured changes on the same frames, not causality."""
 
 
+def presentation_priority(problem):
+    """Frame evidence precedes resource-only observations, regardless of count."""
+    if problem.get('drawing_behavior_evidence'):
+        return -1  # Directly accounts for observed jank-count differences.
+    frame_evidence = any(e.get('signature', [None])[0] in ('call', 'wait', 'statistic')
+                         for e in problem.get('evidence', []) if e.get('signature'))
+    resource_only = (problem.get('resource_comparison') or
+                     problem.get('observation_kind') == 'resource_difference') and not frame_evidence
+    return 1 if resource_only else 0
+
+
+def presentation_sort_key(problem):
+    return (presentation_priority(problem),
+            -(problem.get('impact', {}).get('affected_frames') or 0))
+
+
 def aggregate_scope_findings(problems, level):
     """Merge identical measured mechanisms, never merely matching display titles."""
     from copy import deepcopy
@@ -206,5 +222,5 @@ def organize_findings(problems):
                 affected_frames=len(remaining) if keys else clue.get('impact',{}).get('affected_frames'),
                 observations=[], has_frame_members=bool(keys))
         pending[signature]['observations'].append(clue)
-    return dict(problems=sorted(main,key=lambda p:-(p.get('impact',{}).get('affected_frames') or 0)),
+    return dict(problems=sorted(main,key=presentation_sort_key),
                 pending=sorted(pending.values(),key=lambda p:-(p['affected_frames'] or 0)))

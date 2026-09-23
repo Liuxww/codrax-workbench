@@ -258,7 +258,8 @@ def case_section(case_id, result):
     children={}
     for relation in (review or {}).get('relationships',[]):
         children.setdefault(relation['parent_problem_id'],[]).append(relation)
-    for p in sorted(problems,key=lambda p:(-p.get('impact',{}).get('affected_frames',0),-(p.get('impact',{}).get('expected_benefit_frames') or 0))):
+    from .finding_links import presentation_sort_key
+    for p in sorted(problems,key=lambda p:(*presentation_sort_key(p),-(p.get('impact',{}).get('expected_benefit_frames') or 0))):
         impact=p.get('impact',{})
         scope=p.get('scope',{})
         location='操作 '+str(scope.get('operation_ordinal','—'))

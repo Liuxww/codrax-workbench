@@ -516,6 +516,8 @@ class UnifiedCaseAnalyzer:
         if self.mode=='difference':
             from .case_scope_scan import frame_presence_findings
             problems.extend(frame_presence_findings(prepared))
+            from .frame_behavior import drawing_behavior_findings
+            problems.extend(drawing_behavior_findings(prepared))
         from .problem_impact import restrict_to_target_janks
         problems=link_findings(restrict_to_target_janks(problems,jank_keys,
             {k:r['function_cost'] for k,r in prepared['target_by_key'].items()}))

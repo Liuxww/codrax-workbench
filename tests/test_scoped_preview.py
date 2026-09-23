@@ -222,7 +222,7 @@ def test_timeline_target_only_highlights_do_not_spill_into_other_executions():
                frame_duration_ms=120,_operation_start=0,_jank=True) for trial in ('1','2')]
     svg=timeline({'target':rows},baseline_available=False)
     assert svg.count('class="difference-window"')==2
-    assert svg.count('height="51" rx="3"')==2  # highlights only target, not fabricated baseline
+    assert svg.count('height="51" fill="#f6c86d" fill-opacity=".20" stroke="none"')==2  # target-only borderless highlights
     assert 'P90耗时最大增加' not in svg and ' · 基线丢帧' not in svg
 
 
