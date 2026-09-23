@@ -1,0 +1,245 @@
+import importlib.util
+import logging
+import re
+from pathlib import Path
+
+import pytest
+
+from perfsage.startup_analysis import analyze_startups, describe_startup, validate_startup, union_duration
+from perfsage.startup_pipeline import run_startup_analysis
+from perfsage.startup_report import render_startup_report
+from perfsage.startup_trace import parse_ftrace
+from perfsage.startup_segments import execution_segments
+from perfsage.startup_dependencies import critical_dependencies
+
+
+@pytest.fixture(autouse=True)
+def restore_pipeline_logger():
+    logger=logging.getLogger('perfsage.pipeline')
+    handlers,level,propagate=list(logger.handlers),logger.level,logger.propagate
+    yield
+    logger.handlers=handlers
+    logger.setLevel(level)
+    logger.propagate=propagate
+
+
+def row(side='target',sid='1',**kw):
+    return dict(dict(side=side,startup_id=sid,trace_id=side,application_name='app',trace_path='unused',
+                     process_id=10,start_us=0,response_us=1000,first_frame_us=100000,complete_us=150000),**kw)
+
+
+def facts(duration=20000,name='work'):
+    return dict(start_us=0,end_us=2200000,diagnostics={},states=[],slices=[dict(id=1,thread_id=10,thread_name='app',
+        process_id=10,thread_role='main',name=name,path=[name],start_us=2000,end_us=2000+duration,depth=0)])
+
+
+def test_local_increase_survives_faster_total_startup():
+    t=describe_startup(row(first_frame_us=80000),facts(40000))
+    b=describe_startup(row('baseline'),facts(20000))
+    result=analyze_startups([t,b])
+    assert result['applications'][0]['metrics']['first_frame']['target']['median']==80
+    assert result['findings'][0]['delta_ms']==20
+    assert result['findings'][0]['expected_benefit_ms'] is None
+
+
+def test_missing_facts_are_not_zero_baseline():
+    f=facts();f['slices']=[]
+    result=analyze_startups([describe_startup(row(),facts()),describe_startup(row('baseline'),f)])
+    assert result['findings'][0]['baseline'] is None
+    assert result['findings'][0]['baseline_samples']==0
+
+
+def test_counts_normalized_per_startup_not_population_size():
+    rows=[describe_startup(row('target',str(i)),facts()) for i in range(7)]
+    rows += [describe_startup(row('baseline',str(i)),facts()) for i in range(2)]
+    assert analyze_startups(rows)['findings']==[]
+
+
+def test_minority_regression_not_lost_to_median():
+    rows=[describe_startup(row('target',str(i)),facts(60000 if i==4 else 20000)) for i in range(5)]
+    rows += [describe_startup(row('baseline',str(i)),facts()) for i in range(4)]
+    findings=analyze_startups(rows)['findings']
+    assert len(findings)==1
+    assert findings[0]['affected_count']==1
+    assert findings[0]['delta_ms']==0
+    assert findings[0]['affected'][0]['delta_ms']==40
+
+
+def test_missing_completion_only_common_first_frame_comparison():
+    t=describe_startup(row(complete_us=None),facts())
+    b=describe_startup(row('baseline'),facts())
+    r=analyze_startups([t,b])
+    assert 'complete' not in r['applications'][0]['metrics']
+    assert 'content' not in r['applications'][0]['metrics']
+    assert t['evidence_end_us']==2100000
+
+
+def test_bad_required_milestones_error():
+    with pytest.raises(ValueError,match='response_us'):
+        validate_startup(row(response_us=None))
+    with pytest.raises(ValueError,match='precedes'):
+        validate_startup(row(first_frame_us=500))
+
+
+def test_provider_kind_not_used_as_gate():
+    t=describe_startup(row(startup_type='cold'),facts())
+    assert t['startup_type']=='unknown'
+
+
+def test_union_avoids_recursive_double_counting():
+    assert union_duration([(0,10),(2,8),(9,12)])==12
+
+
+def test_report_has_every_target_and_no_synthetic_baseline_timeline():
+    rows=[describe_startup(row('target',str(i)),facts(40000)) for i in range(3)]
+    rows.append(describe_startup(row('baseline'),facts()))
+    result=analyze_startups(rows)
+    html=render_startup_report(result)
+    assert html.count('启动真实时间轴')==6
+    assert '统计基线' in html
+    for i in range(3):
+        assert 'id="startup-%d"' % i in html
+
+
+def demo_provider(tmp_path):
+    spec=importlib.util.spec_from_file_location('startup_demo',Path(__file__).resolve().parents[1]/'scripts/demo_startup_analysis.py')
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    return module.DemoProvider(tmp_path/'inputs')
+
+
+def test_ftrace_real_parser_and_reuse(tmp_path):
+    provider=demo_provider(tmp_path)
+    result=run_startup_analysis(provider,tmp_path/'out',workers=1,synthetic=True)
+    assert result['status']=='PASS'
+    assert result['startup_count']==24
+    assert result['finding_count']>0
+    assert result['cache_hits']==0
+    retry=run_startup_analysis(provider,tmp_path/'out',workers=1)
+    assert retry['cache_hits']==12
+    html=Path(result['report_path']).read_text(encoding='utf-8')
+    assert len(re.findall(r'id="startup-\d+"',html))==12
+
+
+def test_ftrace_rejects_unsupported_and_retains_open_slices(tmp_path):
+    p=tmp_path/'bad.trace';p.write_text('not ftrace',encoding='utf-8')
+    with pytest.raises(ValueError,match='UNSUPPORTED_TRACE'):
+        parse_ftrace(p)
+    p.write_text('app-10 [000] .... 1.000000: tracing_mark_write: B|10|work\napp-10 [000] .... 1.100000: tracing_mark_write: C|10|x|0\n',encoding='utf-8')
+    result=parse_ftrace(p)
+    assert result['slices'][0]['incomplete']
+    assert result['diagnostics']['open_slices']==1
+
+
+def test_invalid_record_does_not_drop_valid_siblings(tmp_path):
+    records=demo_provider(tmp_path).scan_startups()
+    records[0]['response_us']=None
+    class Provider:
+        def scan_startups(self):return records
+    result=run_startup_analysis(Provider(),tmp_path/'out',workers=1)
+    assert result['status']=='PARTIAL'
+    assert result['startup_count']==23
+    assert 'response_us' in result['errors'][0]['error']
+
+
+def test_cold_warm_hot_identification_uses_combinations():
+    for names,kind in [(['bindApplication','activityStart','activityResume'],'cold'),
+                       (['activityStart','activityResume'],'warm'),(['activityResume'],'hot'),
+                       (['bindApplication'],'unknown')]:
+        f=facts()
+        proto=f['slices'][0]
+        f['slices']=[dict(proto,id=i,name=name,path=[name],start_us=2000+i*5000,end_us=4000+i*5000)
+                     for i,name in enumerate(names)]
+        assert describe_startup(row(),f)['startup_type']==kind
+
+
+def test_partial_after_first_frame_does_not_become_false_added_work():
+    f=facts(20000);f['slices'][0].update(start_us=110000,end_us=140000)
+    t=describe_startup(row(complete_us=None),f)
+    b=describe_startup(row('baseline'),f)
+    assert analyze_startups([t,b])['findings']==[]
+
+
+def test_sched_wakeup_splits_sleep_and_runnable(tmp_path):
+    p=tmp_path/'state.trace'
+    p.write_text('app-10 [000] .... 1.000000: sched_switch: prev_comm=app prev_pid=10 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n'
+                 'worker-20 [001] .... 1.020000: sched_wakeup: comm=app pid=10 prio=120 target_cpu=000\n'
+                 'idle-0 [000] .... 1.030000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=10 next_prio=120\n',encoding='utf-8')
+    states=parse_ftrace(p)['states']
+    assert [(s['state'],s['end_us']-s['start_us']) for s in states]==[('Sleep',20000),('Runnable',10000)]
+
+
+def test_report_escapes_trace_names():
+    r=analyze_startups([describe_startup(row(),facts(name='<script>alert(1)</script>'))])
+    html=render_startup_report(r)
+    assert '<script>alert' not in html
+    assert '&lt;script&gt;' in html
+
+
+def test_execution_segments_are_disjoint_and_not_milestone_divisions():
+    r=row();r.update(evidence_end_us=150000,slices=[
+        dict(id=1,name='parent',path=['parent'],thread_role='main',thread_id=10,thread_name='app',depth=0,start_us=10000,end_us=120000),
+        dict(id=2,name='child',path=['parent','child'],thread_role='main',thread_id=10,thread_name='app',depth=1,start_us=20000,end_us=40000)])
+    segments=execution_segments(r)[0]['segments']
+    assert [s['name'] for s in segments]==['未定位片段','parent','child','parent','未定位片段']
+    assert sum(s['end_us']-s['start_us'] for s in segments)==150000
+    assert all(a['end_us']==b['start_us'] for a,b in zip(segments,segments[1:]))
+    assert 100000 not in [s['start_us'] for s in segments] # first-frame milestone is not a work boundary
+
+
+def test_incomplete_calls_do_not_become_confirmed_execution_stages():
+    f=facts();f['slices'][0]['incomplete']=True
+    r=describe_startup(row(),f)
+    assert not any(s['observed'] for t in r['execution_tracks'] for s in t['segments'])
+
+
+def test_startup_report_reuses_frame_style_and_milestones_are_lines():
+    r=analyze_startups([describe_startup(row(),facts(40000)),describe_startup(row('baseline'),facts())])
+    html=render_startup_report(r)
+    shared=(Path(__file__).resolve().parents[1]/'static/report.css').read_text(encoding='utf-8')
+    assert shared in html
+    assert 'class="top-nav"' in html
+    assert 'class="execution-segment"' in html
+    assert 'class="milestone-line"' in html
+    assert 'fill="#8596b7"' not in html
+
+
+def test_dependency_tracks_come_from_real_binder_links(tmp_path):
+    record=demo_provider(tmp_path).scan_startups()[0]
+    raw=parse_ftrace(record['trace_path'])
+    r=describe_startup(record,raw)
+    assert [d['thread_name'] for d in r['critical_dependencies']]==['StartupWorker','ConfigService']
+    assert [d['blocking_ms'] for d in r['critical_dependencies']]==[29,11]
+    assert [t['thread_role'] for t in r['execution_tracks']]==['main','render','dependency','dependency']
+    assert any(s['name']=='readStartupIndex' for s in r['execution_tracks'][2]['segments'])
+    html=render_startup_report(analyze_startups([r]))
+    assert 'class="dependency-link"' in html
+    assert 'class="startup-timeline-scroll"' in html
+    assert 'width="1140"' in html
+
+
+@pytest.mark.parametrize('mutation',['missing_reply','async','wake_only','wrong_receiver'])
+def test_unverified_dependencies_are_not_claimed(tmp_path,mutation):
+    record=demo_provider(tmp_path).scan_startups()[0]
+    raw=parse_ftrace(record['trace_path'])
+    if mutation=='wake_only':raw['binder_events']=[]
+    elif mutation=='missing_reply':
+        raw['binder_events']=[e for e in raw['binder_events'] if e.get('reply')!=1]
+    else:
+        for event in raw['binder_events']:
+            if event.get('reply')==0:
+                if mutation=='async':event['flags']=1
+                else:event['dest_thread']=999999
+    assert not critical_dependencies(record,raw)[0]
+
+
+def test_dependency_display_budget_and_empty_call_tree(tmp_path):
+    record=demo_provider(tmp_path).scan_startups()[0]
+    raw=parse_ftrace(record['trace_path'])
+    deps,audit=critical_dependencies(record,raw,max_threads=1)
+    assert len(deps)==1 and deps[0]['thread_name']=='StartupWorker'
+    assert audit['identified_threads']==2
+    raw['slices']=[s for s in raw['slices'] if s['process_id']==record['process_id'] and s['thread_id']==record['process_id']]
+    r=describe_startup(record,raw)
+    assert len(r['critical_dependencies'])==2
+    tracks=[t for t in r['execution_tracks'] if t['thread_role']=='dependency']
+    assert len(tracks)==2 and all(not s['observed'] for t in tracks for s in t['segments'])

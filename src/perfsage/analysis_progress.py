@@ -22,7 +22,8 @@ class AnalysisProgress:
         remaining=max(0,self.total-self.processed)
         eta='0.0' if not remaining else 'unknown' if self.processed<3 else '%.1f' % (elapsed/self.processed*remaining)
         label={'case_analysis_progress':'用例分析','frame_execution_progress':'逐帧分析',
-               'llm_batch_progress':'模型分析批次','report_publish_progress':'生成六页报告'}.get(self.stage,self.stage)
+               'llm_batch_progress':'模型分析批次','report_publish_progress':'生成六页报告',
+               'startup_trace_progress':'启动Trace解析','startup_analysis_progress':'启动逐次分析'}.get(self.stage,self.stage)
         percent=100*self.processed/self.total if self.total else 100
         estimate='暂无法估算' if eta=='unknown' else eta+'秒'
         self.logger.info('[%s] 已处理 %d/%d（%.1f%%） | 失败 %d | 待处理 %d | 剩余 %d | 已耗时 %.1f秒 | 预计剩余 %s | stage=%s event=%s total=%d processed=%d succeeded=%d failed=%d pending=%d remaining=%d progress_pct=%.1f elapsed_s=%.1f eta_estimate_s=%s',

@@ -165,6 +165,8 @@ def run(provider, output, *, mode='auto', workers=8, case_workers=1, stage='all'
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--module', required=True, help='Module exporting create_provider()')
+    parser.add_argument('--analysis-type', choices=['frame','startup'], default='frame',
+                        help='frame: existing analysis; startup: scan_startups metadata and local ftrace analysis')
     parser.add_argument('--provider-root', type=Path, help='Optional import root for the provider module')
     parser.add_argument('--test-case-name', help='Analyze only this exact target case name, keeping its executions and baseline; omitted: all cases')
     parser.add_argument('--mode', choices=['auto','difference','optimization'], default='auto')
@@ -184,6 +186,12 @@ def main():
     try:
         if args.provider_root: sys.path.insert(0,str(args.provider_root.resolve()))
         module = importlib.import_module(args.module)
+        if args.analysis_type == 'startup':
+            from perfsage.startup_pipeline import run_startup_analysis
+            result = run_startup_analysis(module.create_provider(analysis_type='startup'),
+                                          args.output, workers=args.workers)
+            print(json.dumps(result,ensure_ascii=False),flush=True)
+            return 0 if result['status']=='PASS' else 1
         result = run(module.create_provider(),args.output,mode=args.mode,workers=args.workers,
                      case_workers=args.case_workers,stage=args.stage,
                      history_ids=args.history_id,history_database=args.history_database,
