@@ -86,6 +86,33 @@ def test_missing_facts_are_not_zero_baseline():
     result=analyze_startups([describe_startup(row(),facts()),describe_startup(row('baseline'),f)])
     assert result['findings'][0]['baseline'] is None
     assert result['findings'][0]['baseline_samples']==0
+    assert result['startups'][0]['latency_comparisons']==[]
+
+
+def test_missing_corresponding_work_is_zero_and_target_new():
+    t=describe_startup(row(),facts(40000,name='newWork'))
+    b=describe_startup(row('baseline'),facts(name='existingWork'))
+    result=analyze_startups([t,b])
+    finding=next(f for f in result['findings'] if f['name']=='newWork')
+    assert finding['baseline']['median']==0
+    assert finding['delta_ms']==40
+    assert finding['reason']=='目标新增'
+    assert finding['affected'][0]['change_kind']=='target_only'
+    entry=next(e for e in t['latency_comparisons'][0]['entries'] if 'newWork' in e['label'])
+    assert entry['baseline_ms']==0 and entry['delta_ms']==40
+    assert entry['change_kind']=='target_only'
+    assert '目标新增' in render_startup_report(result)
+
+
+def test_absence_in_one_baseline_still_counts_as_zero_sample():
+    rows=[describe_startup(row(),facts(40000,name='work')),
+          describe_startup(row('baseline','1'),facts(20000,name='work')),
+          describe_startup(row('baseline','2'),facts(20000,name='other'))]
+    result=analyze_startups(rows)
+    finding=next(f for f in result['findings'] if f['name']=='work')
+    assert finding['baseline']['median']==10
+    assert finding['baseline_samples']==2
+    assert finding['reason']!='目标新增'
 
 
 def test_counts_normalized_per_startup_not_population_size():

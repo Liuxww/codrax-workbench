@@ -210,6 +210,7 @@ def analyze_startups(rows, min_delta_ms=2., min_ratio=.10):
                     affected.append(dict(startup_id=row['startup_id'], trace_id=row['trace_id'], duration_ms=value['duration_ms'],
                         count=value['count'], baseline_ms=ref, delta_ms=extra, baseline_count=ref_count,
                         intervals_us=value.get('intervals_us', []), states_ms=value.get('states_ms'),
+                        change_kind='target_only' if peers and all(v['count']==0 for _, v in peers) else 'difference',
                         reference_scope='same_type' if peers and peers != brows else 'all_baseline'))
             if not affected:
                 continue
@@ -218,7 +219,7 @@ def analyze_startups(rows, min_delta_ms=2., min_ratio=.10):
                            or any(a['delta_ms'] is not None and a['delta_ms'] >= min_delta_ms for a in affected)):
                 continue
             prototype = next(r['features'][key] for r in target if key in r['features'])
-            reason = ('出现比例增加' if occurrences_increased else '调用次数增加' if count_delta and count_delta > 0
+            reason = ('目标新增' if brows and baseline_hits==0 else '出现比例增加' if occurrences_increased else '调用次数增加' if count_delta and count_delta > 0
                       else '耗时增加' if bv else '主要耗时点位')
             state_deltas = {}
             for state in ('Running', 'Runnable', 'Sleep', 'Uninterruptible'):

@@ -170,7 +170,7 @@ def render_startup_report(result):
             budgets.append('<h3>'+('首帧送显' if comparison['endpoint']=='first_frame_us' else '启动完成')+
                 '耗时差异 '+fmt(comparison['delta_ms'],' ms')+'</h3>'+
                 table(['耗时片段','阶段','本次目标','基线均值','差值'],[
-                    [e(item['label']),LABELS[item['phase']],fmt(item['target_ms'],' ms'),fmt(item['baseline_ms'],' ms'),
+                    [e(item['label'])+(' · <b class="bad">目标新增</b>' if item.get('change_kind')=='target_only' else ''),LABELS[item['phase']],fmt(item['target_ms'],' ms'),fmt(item['baseline_ms'],' ms'),
                      '<b class="bad">'+fmt(item['delta_ms'],' ms')+'</b>' if item['delta_ms']>0 else fmt(item['delta_ms'],' ms')]
                     for item in entries]) if entries else '')
         fs = [f for f in result['findings'] if f['application_name']==row['application_name'] and any(a['startup_id']==row['startup_id'] and a['trace_id']==row['trace_id'] for a in f['affected'])]

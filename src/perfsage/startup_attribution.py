@@ -82,7 +82,8 @@ def compare_budgets(rows):
     for row in rows:
         if row['side'] != 'target':
             continue
-        baseline = [r for r in rows if r['side'] == 'baseline' and r['application_name'] == row['application_name']]
+        baseline = [r for r in rows if r['side'] == 'baseline' and r['application_name'] == row['application_name']
+                    and r.get('has_function_evidence')]
         peers = [r for r in baseline if row['startup_type'] != 'unknown' and r['startup_type'] == row['startup_type']] or baseline
         comparisons = []
         for endpoint in ('first_frame_us', 'complete_us'):
@@ -94,7 +95,8 @@ def compare_budgets(rows):
             for key in set(target).union(*(set(b) for b in bases)):
                 ref = mean(b.get(key, 0.) for b in bases)
                 entries.append(dict(phase=key[0], label=key[1], located=key[3], target_ms=target.get(key, 0.),
-                                    baseline_ms=ref, delta_ms=target.get(key, 0.)-ref))
+                                    baseline_ms=ref, delta_ms=target.get(key, 0.)-ref,
+                                    change_kind='target_only' if key in target and not any(key in b for b in bases) else 'difference'))
             entries.sort(key=lambda e: (-e['delta_ms'], e['label']))
             delta = (row[endpoint]-row['start_us'])/1000-mean((r[endpoint]-r['start_us'])/1000 for r in peers)
             comparisons.append(dict(endpoint=endpoint, delta_ms=delta, baseline_samples=len(peers),
