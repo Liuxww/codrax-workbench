@@ -100,10 +100,11 @@ def test_merged_trial_findings_still_compare_each_execution_separately(tmp_path)
         assert all(k.startswith(prefix) for k in part['baseline_sample_keys'])
 
 
-def test_no_feature_evidence_still_shows_operation_difference(tmp_path):
+def test_count_difference_retained_but_not_promoted_to_focus(tmp_path):
     result=UnifiedCaseAnalyzer(AnalysisState(tmp_path/'none.db','test'),None).run(dataset(count=20,janks=3))
     visible=organize_findings(result['problems'])['problems']
-    item=next(p for p in visible if p.get('observation_kind')=='operation_population_difference')
+    assert not any(p.get('observation_kind')=='operation_population_difference' for p in visible)
+    item=next(p for p in result['problems'] if p.get('observation_kind')=='operation_population_difference')
     assert evidence_metrics(item)[0]['target']==3
     assert evidence_metrics(item)[0]['baseline']==0
     assert item['result_type']=='phenomenon' and not item['root_causes']
@@ -135,7 +136,8 @@ def test_population_reference_never_borrows_another_execution(tmp_path):
         for row in table: row['test_scene_trial_id']=2
     result=UnifiedCaseAnalyzer(AnalysisState(tmp_path/'isolation.db','test'),Recording(data)).run(data)
     assert result['macro_scopes'][0]['baseline']['frame_count']==0
-    assert not any(p.get('operation_comparison') for p in result['problems'])
+    assert not any(p.get('operation_comparison') for p in result['problems'] if not p.get('frame_presence_evidence'))
+    assert next(p for p in result['problems'] if p.get('frame_presence_evidence'))['frame_presence_evidence']['baseline']==0
 
 
 def test_comparison_summary_visible_in_console():

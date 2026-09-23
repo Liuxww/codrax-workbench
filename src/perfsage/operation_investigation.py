@@ -89,19 +89,20 @@ def seeds(data, scope, items):
 
 def resource_steps(observations, data):
     """No frame pairing: screen resource samples inside each operation/execution."""
-    from .case_scope_scan import scope_key
+    from .case_scope_scan import scope_key, population_key
     from .resource_investigation import ROUTES
     groups = defaultdict(list)
     for row in observations:
         side = row.get('side')
         frame = data.get(str(side)+'_by_key', {}).get(row.get('frame_key'))
         if frame is not None:
-            groups[(side,scope_key(frame))].append(row)
+            groups[(side,population_key(frame))].append(row)
     output,audit = [],[]
-    for (side,scope), rows in groups.items():
+    for (side,identity), rows in groups.items():
         if side != 'target':
             continue
-        base = groups.get(('baseline',scope),[])
+        base = groups.get(('baseline',identity),[])
+        scope=scope_key(data['target_by_key'][rows[0]['frame_key']])
         for kind in ROUTES:
             def collect(records):
                 collected = [r for r in records if kind in r.get('available',[])]
@@ -119,11 +120,14 @@ def resource_steps(observations, data):
                     audit.append(dict(scope=list(scope),metric=kind,object=name,status='not_applicable',reason='priority_above_100'))
                     continue
                 delta=(b-t if kind=='priority' else t-b) if b is not None else None
-                shifted=delta is not None and delta>=max(1,abs(b)*.2 if kind not in ('io','priority') else 1)
+                threshold=max(1,abs(b)*.2 if kind not in ('io','priority') else 1) if b is not None else None
+                shifted=delta is not None and delta>=threshold
+                keys=sorted({k for k,v in entries if k in data['target_jank_keys'] and b is not None
+                             and (b-v if kind=='priority' else v-b)>=threshold})
                 audit.append(dict(scope=list(scope),metric=kind,object=name,target=t,baseline=b,
                     status='observed' if shifted else 'not_observed' if b is not None else 'unknown',
-                    target_samples=len(tc),baseline_samples=len(bc),reason='operation_resource_samples'))
-                keys=sorted({k for k,v in entries if k in data['target_jank_keys'] and v>0})
+                    target_samples=len(entries),baseline_samples=len(bv.get(name,[])),
+                    frame_keys=keys,reason='operation_resource_samples'))
                 if not keys or not shifted:
                     continue
                 fields=('app_name','test_scene_name','test_scene_trial_id','operation_ordinal')
@@ -133,3 +137,30 @@ def resource_steps(observations, data):
                         impact_candidate_frame_keys=keys,query_frame_keys=keys,location={},
                         evidence_plan={'fact_type':fact},resource_evidence=[audit[-1]]))
     return output,audit
+
+
+def resource_findings(audit):
+    """Measured resource differences are findings, not proof of jank causation."""
+    from .problem_impact import estimate_impact
+    fields=('app_name','test_scene_name','test_scene_trial_id','operation_ordinal')
+    labels={'io':('IO访问次数','次'),'caller':('Caller耗时','ms'),
+            'load':('等效大核负载','ms'),'priority':('调度优先级','')}
+    actions={'io':'核对该文件的重复访问，优先合并读取或复用已加载内容。',
+             'caller':'检查该调用方新增的工作及调用频率，优先消除重复请求。',
+             'load':'检查该线程新增任务，优先减少无效工作或错开与绘帧重叠的执行时段。',
+             'priority':'核对该线程优先级配置及变更来源；结合调度等待确认是否影响绘帧。'}
+    output=[]
+    for item in audit:
+        if item['status']!='observed' or not item.get('frame_keys'):
+            continue
+        kind=item['metric']; label,unit=labels[kind]
+        delta=item['target']-item['baseline']
+        scope=dict(zip(fields,item['scope']))
+        output.append(dict(problem_id=fingerprint(['operation_resource_observation_v1',scope,kind,item['object']]),
+            scope=scope,result_type='phenomenon',observation_kind='resource_difference',root_causes=[],evidence=[],
+            title='%s %s%s %.2f %s' % (item['object'],label,'下降' if kind=='priority' else '增加',abs(delta),unit),
+            resource_comparison=dict(item,causal_claim=False,statistic='observed_frame_median'),
+            impact=estimate_impact(item['frame_keys'],[],'difference'),action=actions[kind],
+            operation_comparison=dict(basis='whole_operation',paired_frames=False,causal_claim=False,
+                metrics=[dict(label=label,unit=unit,target_values=[item['target']],baseline_values=[item['baseline']])])) )
+    return output

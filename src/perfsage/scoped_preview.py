@@ -401,7 +401,8 @@ def scope_key(row, level, operations):
     if level!='application': key+=(row['test_case_name'],)
     if level=='operation':
         op=operations[operation_key(row)]
-        key+=(str(op['operation_index']),canonical_operation_name(op['operation_name']))
+        name=canonical_operation_name(op['operation_name'])
+        key+=(name,name)
     return key
 
 
@@ -841,6 +842,17 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
     mode='difference' if 'baseline' in raw else 'optimization'
     from .operation_normalization import operation_key
     operations={s:{operation_key(o):o for o in data['operations']} for s,data in raw.items()}
+    names_by_scope=defaultdict(set)
+    for side,catalog in operations.items():
+        for op in catalog.values():
+            case,trial,ordinal=str(op['test_case_name']),str(op['test_case_execution_id']),str(op['operation_index'])
+            name=canonical_operation_name(op['operation_name'])
+            names_by_scope[(side,case,trial,ordinal)].add(name)
+            names_by_scope[(side,case,None,ordinal)].add(name)
+    def operation_names(side,case,execution,ordinal):
+        return names_by_scope.get((side,str(case),str(execution) if execution is not None else None,str(ordinal)),set())
+    target_frame_names={identity(r):canonical_operation_name(operations['target'][operation_key(r)]['operation_name'])
+                        for r in raw['target']['frames']}
     for side,data in raw.items():
         jank={identity(r) for r in data['jank']}
         for row in data['frames']:
@@ -878,7 +890,15 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
                 scope=result.get('scope',{})
                 if scope.get('app_name')!=key[0] or (level!='application' and scope.get('test_scene_name')!=key[1]): continue
                 for p in result.get('problems',[]):
-                    if level=='operation' and str(p.get('scope',{}).get('operation_ordinal'))!=key[2]: continue
+                    if level=='operation':
+                        ps=p.get('scope',{})
+                        if ps.get('atom_scene_operation'):
+                            labels={canonical_operation_name(ps['atom_scene_operation'])}
+                        else:
+                            labels={target_frame_names[k] for k in p.get('impact',{}).get('affected_frame_keys',[]) if k in target_frame_names}
+                            if not labels:
+                                labels=operation_names('target',key[1],ps.get('test_scene_trial_id'),ps.get('operation_ordinal'))
+                        if key[2] not in labels: continue
                     problems.append(p)
             problems=[display_problem(p) for p in aggregate_scope_findings(problems,level)]
             body+=problem_focus(problems)
@@ -887,7 +907,7 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
             for side,rows in sides.items():
                 for row in rows:
                     op=operations[side][operation_key(row)]
-                    label=row['test_case_name'] if level=='application' else str(op['operation_index'])+' · '+canonical_operation_name(op['operation_name']) if level=='test-case' else str(row['test_case_execution_id'])
+                    label=row['test_case_name'] if level=='application' else canonical_operation_name(op['operation_name']) if level=='test-case' else str(row['test_case_execution_id'])
                     child[label][side].append(row)
             items=[(label,counts(v['target']),counts(v['baseline']) if mode=='difference' else None) for label,v in child.items()]
             items.sort(key=lambda x:-(x[1]-x[2] if x[2] is not None else x[1]))
@@ -917,7 +937,7 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
                      number(counts(v['target'])-counts(v['baseline'])) if mode=='difference' else '—'] for trial,v in sorted(trials.items())])
             observations=[o for r in results for o in r.get('system_observations',[]) if o['app']==key[0]
                           and (level=='application' or o['case']==key[1])
-                          and (level!='operation' or str(o['operation'])==key[2])]
+                          and (level!='operation' or key[2] in operation_names(o['side'],o['case'],o.get('execution'),o['operation']))]
             body+='</div><div class="scope-problem-group">'+organized_issues(problems,mode,5)+'</div>'+system_tables(observations)+manual_review(problems,sides['target'],level)+'</article>'
         # Keep the complete view body as a reusable report component. Values
         # have already passed through text()/number(), so no raw input HTML is

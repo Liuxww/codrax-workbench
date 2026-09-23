@@ -26,11 +26,18 @@ def scope_key(row):
                  ('app_name', 'test_scene_name', 'test_scene_trial_id', 'operation_ordinal'))
 
 
+def population_key(row):
+    """Same execution and canonical operation, independent of side-local ordinals."""
+    from .operation_normalization import canonical_operation_name
+    name=canonical_operation_name(row.get('atom_scene_operation'))
+    return scope_key(row)[:3]+(('name',name) if name else ('ordinal',scope_key(row)[3]),)
+
+
 def scope_indexes(data, tables=('frames', 'jank', 'events', 'operations')):
     """Associate logical operations within a case/execution, not by Trace time.
 
-    Prefer a unique operation name when insertion/deletion shifted ordinals.
-    Duplicate names keep ordinal disambiguation; never cross execution boundaries.
+    Canonical names survive side-local ordinal shifts and source fragments.
+    Never cross application, case or execution boundaries.
     Rows retain their original identity for provider requests and frame matching.
     """
     indexes = {}
@@ -40,25 +47,45 @@ def scope_indexes(data, tables=('frames', 'jank', 'events', 'operations')):
             for row in data.get(side+'_'+table, []):
                 groups[scope_key(row)].append(row)
             indexes[side+'_'+table] = groups
-    def names(rows):
-        return {str(r['atom_scene_operation']).strip() for r in rows if r.get('atom_scene_operation')}
-    sources = {table:dict(indexes['baseline_'+table]) for table in tables}
-    baseline = sources['frames']
-    by_name = defaultdict(list)
-    for key, rows in baseline.items():
-        for name in names(rows): by_name[(key[:3], name)].append(key)
-    for key, rows in indexes['target_frames'].items():
-        labels = names(rows)
-        candidates = by_name.get((key[:3], next(iter(labels))), []) if len(labels)==1 else []
-        selected = candidates[0] if len(candidates)==1 else key
-        if selected == key and key in baseline and labels and names(baseline[key]) and labels != names(baseline[key]):
-            selected = None
+    references={table:defaultdict(list) for table in tables}
+    baseline_identity={scope_key(r):population_key(r) for r in data.get('baseline_frames',[])}
+    for table in tables:
+        for row in data.get('baseline_'+table,[]):
+            identity=population_key(row) if row.get('atom_scene_operation') else baseline_identity.get(scope_key(row),population_key(row))
+            references[table][identity].append(row)
+    targets=dict(indexes.get('target_operations',{}))
+    targets.update(indexes['target_frames'])
+    for key, rows in targets.items():
+        identities={population_key(r) for r in rows}
         for table in tables:
-            # Read from a snapshot: remapping ordinal 1 must not corrupt the
-            # source for a later ordinal 2.
-            if selected != key:
-                indexes['baseline_'+table][key] = sources[table].get(selected, []) if selected else []
+            indexes['baseline_'+table][key]=[r for identity in identities for r in references[table].get(identity,[])]
     return indexes
+
+
+def frame_presence_findings(data):
+    """Describe one-sided absence only inside a target operation's scope."""
+    from .problem_impact import estimate_impact
+    indexes=scope_indexes(data)
+    findings=[]
+    for key in sorted(set(indexes['target_frames']) | set(indexes['target_operations'])):
+        t=indexes['target_frames'].get(key,[])
+        b=indexes['baseline_frames'].get(key,[])
+        if bool(t)==bool(b):
+            continue
+        anchor=(t or indexes['target_operations'][key])[0]
+        scope=dict(zip(('app_name','test_scene_name','test_scene_trial_id','operation_ordinal'),key))
+        scope['atom_scene_operation']=population_key(anchor)[-1][1]
+        counts={'target':len(t),'baseline':len(b)}
+        missing='baseline' if not b else 'target'
+        findings.append(dict(problem_id=fingerprint(['operation_frame_presence_v1',population_key(anchor),missing]),
+            scope=scope,result_type='phenomenon',observation_kind=missing+'_no_frames',
+            title=scope['atom_scene_operation']+('：目标有绘帧，基线无绘帧记录' if not b else '：目标无绘帧记录，基线有绘帧'),
+            frame_presence_evidence=dict(counts,missing_side=missing,causal_claim=False),
+            impact=estimate_impact([_frame_key(r) for r in t],[],'difference'),evidence=[],root_causes=[],
+            action='核对该操作是否执行到位及帧采集是否完整；执行和采集正常时，排查应用未绘帧的原因。',
+            operation_comparison=dict(basis='whole_operation',paired_frames=False,causal_claim=False,
+                metrics=[dict(label='绘帧数量',unit='帧',target_values=[len(t)],baseline_values=[len(b)])])))
+    return findings
 
 
 def scoped_scan(reader, data, direction_policy=None, *, executor=None):
@@ -70,7 +97,7 @@ def scoped_scan(reader, data, direction_policy=None, *, executor=None):
             target_keys={_frame_key(r) for r in selected['target_frames']}
             from .distribution_analysis import backend_identity, ALGORITHM_VERSION
             statistical_identity=backend_identity() if selected.get('operation_first') and reader.analysis_mode=='difference' else None
-            cache_key=fingerprint(['independent_scope_scan_distribution_v5',ALGORITHM_VERSION,statistical_identity,key,reader.analysis_mode,
+            cache_key=fingerprint(['independent_scope_scan_population_v6',ALGORITHM_VERSION,statistical_identity,key,reader.analysis_mode,
                 asdict(direction_policy) if direction_policy is not None else None,
                 {name:selected[name] for name in indexes},
                 {k:m for k,m in selected['matches'].items() if k in target_keys}])

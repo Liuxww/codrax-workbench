@@ -192,7 +192,7 @@ def test_report_operation_labels_strip_prefix_from_saved_input(tmp_path):
         assert 'source prefix' not in html and '中间前缀' not in html
     html=(tmp_path/'operation.html').read_text(encoding='utf-8')
     assert '<h2>浏览内容</h2>' in html and 'data-toc-tail="浏览内容"' in html
-    assert '1 · 浏览内容' in (tmp_path/'test-case.html').read_text(encoding='utf-8')
+    assert '浏览内容' in (tmp_path/'test-case.html').read_text(encoding='utf-8')
 
 
 def test_missing_operation_type_inferred_after_merge():

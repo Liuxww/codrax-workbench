@@ -36,12 +36,12 @@ def test_shifted_normal_work_does_not_create_false_highlight():
     assert not model['windows']  # same workload moved with the event, not a regression
 
 
-def test_missing_or_extra_events_withhold_baseline_instead_of_using_same_offset():
+def test_missing_or_extra_events_keep_relative_operation_reference():
     model = build_trial([frame(8100,120,True)], [frame(8100)],
                         [event(8000)], [event(3000), event(8000)])
     assert not model['windows'][0]['segment']['aligned']
-    assert model['windows'][0]['baseline_rows']==[]
-    assert model['windows'][0]['jank_delta'] is None
+    assert len(model['windows'][0]['baseline_rows'])==1
+    assert model['windows'][0]['segment']['comparison_basis']=='operation_relative_interval'
 
 
 def test_click_and_swipe_counts_are_separate_and_lifecycle_context_must_match():

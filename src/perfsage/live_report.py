@@ -15,7 +15,7 @@ def save_report_inputs(directory, loaded, batch):
     # Opaque conversion payloads belong to the live provider session, not HTML
     # or JSON. Resource evidence has already been materialized in the analysis.
     fields = set(('trace_id frame_id analysis_frame_id frame_identity_requires_locator full_frame_association function_name application_name test_case_name test_case_execution_id '
-        'operation_id operation_name operation_index operation_type operation_start_time_us operation_duration_s '
+        'operation_id operation_name operation_index operation_type operation_start_time_us operation_end_time_us operation_duration_s '
         'process_name thread_id thread_name frame_start_time_us frame_duration_ms trace_url is_display '
         'event_type event_start_time_us event_end_time_us running_time_ms runnable_time_ms '
         'sleep_time_ms uninterruptible_sleep_time_ms io_wait_time_ms mean_cpu_supply oss_cause').split())

@@ -74,8 +74,8 @@ def _context(index, stamp):
 def _segments(target, baseline):
     """Partition by target events; align only a unique owner and matching sequence.
 
-    A missing/extra event makes ordinal correspondence ambiguous. Keep target
-    phases, but withhold the baseline comparison instead of time-warping it.
+    A missing/extra event makes precise correspondence ambiguous. Keep target
+    phases and use explicitly labelled population references, never time-warp.
     """
     owners = {event['_owner'] for event in target['events'] if _family(event['_kind'])}
     processes = {str(row.get('process_name')) for row in target['rows'] if row.get('process_name')}
@@ -86,7 +86,7 @@ def _segments(target, baseline):
     segments = [dict(start=0, end=target['end'], baseline_start=0 if no_events and baseline['rows'] else None,
                      baseline_end=baseline['end'], label='操作开始', aligned=no_events and bool(baseline['rows']))]
     if owner is None:
-        return segments
+        return _fallback_segments(segments,baseline)
     streams = {side:{family:_stream(lane, owner, family) for family in ('input', 'lifecycle')}
                for side, lane in (('target', target), ('baseline', baseline))}
     matched, contexts = {}, {}
@@ -125,6 +125,21 @@ def _segments(target, baseline):
             baseline_start=counterpart['_t'] if aligned else None,
             baseline_end=be[next_base]['_t'] if next_base<len(be) else baseline['end'],
             label='第%d次%s' % (counts[event['_kind']], LABELS[event['_kind']]), aligned=aligned))
+    return _fallback_segments(segments,baseline)
+
+
+def _fallback_segments(segments, baseline):
+    """Retain same-operation populations without claiming precise event alignment."""
+    stamps=[r['_t'] for r in baseline['rows']]
+    for segment in segments:
+        if segment['aligned'] or not stamps:
+            continue
+        lo,hi=bisect_left(stamps,segment['start']),bisect_left(stamps,segment['end'])
+        if hi>lo:
+            segment.update(baseline_start=segment['start'],baseline_end=min(segment['end'],baseline['end']),
+                           comparison_basis='operation_relative_interval')
+        else:
+            segment.update(baseline_start=0,baseline_end=baseline['end'],comparison_basis='whole_operation')
     return segments
 
 
@@ -150,19 +165,21 @@ def build_trial(target_rows, baseline_rows, target_events=(), baseline_events=()
         if not tr:
             continue
         br = []
-        if segment['aligned']:
+        if segment['baseline_start'] is not None:
             # Half-open event phases; boundary frames belong to the new phase.
             lo = bisect_left(baseline_times, segment['baseline_start'])
             hi = bisect_left(baseline_times, segment['baseline_end'])
             br = baseline['rows'][lo:hi]
         span = max(.001, segment['end']-segment['start'],
-                   segment['baseline_end']-segment['baseline_start'] if segment['aligned'] else 0)
+                   segment['baseline_end']-segment['baseline_start'] if segment['baseline_start'] is not None else 0)
         # Spatial resolution must not collapse widely separated sparse janks
         # merely because there are few frames. A 50 ms minimum locator bucket
         # also avoids splitting a short repeated change into empty micro-bins.
         count = min(BINS, max(1, int(span/50)))
         tb = _buckets(tr, segment['start'], span, count)
-        bb = _buckets(br, segment['baseline_start'], span, count) if br else {}
+        # A whole-operation reference is not a comparable local phase for
+        # discovering normal-frame regression windows.
+        bb = _buckets(br, segment['baseline_start'], span, count) if br and segment.get('comparison_basis')!='whole_operation' else {}
         for window in select_timeline_windows(tb, bb):
             hit_rows = [row for bucket in range(window['first'], window['last']+1) for row in tb.get(bucket, [])]
             start = min(row['_t']-segment['start'] for row in hit_rows)
@@ -243,6 +260,8 @@ def _overview(model, trial):
             # over two different event positions on the overview.
             phase_end = segment['end'] if side=='target' else segment['baseline_end']
             start, end = origin+window['start'], min(phase_end, origin+window['end'])
+            if side=='baseline' and segment.get('comparison_basis')=='whole_operation':
+                start,end=0,segment['baseline_end']
             if end <= start:
                 continue
             x, width = LEFT+WIDTH*start/span, max(3, WIDTH*(end-start)/span)
@@ -254,26 +273,34 @@ def _detail(window, index):
     segment = window['segment']
     start, end = window['view_start'], max(window['view_start']+.001, window['view_end'])
     alignment = '按%s对齐' % segment['label'] if segment['aligned'] else '%s后 · 无可靠基线对齐' % segment['label']
+    if segment.get('comparison_basis'):
+        alignment='操作内相对时间对照' if segment['comparison_basis']=='operation_relative_interval' else '基线整操作参照（非事件对齐）'
     if segment['aligned']:
         alignment += '｜事件位置：目标 %.2f ms / 基线 %.2f ms' % (segment['start'], segment['baseline_start'])
     html = '<section class="timeline-detail" data-timeline-panel="%d"%s><p class="timeline-alignment">%s</p>' % (index, ' hidden' if index else '', text(alignment))
     html += '<div class="timeline-legend" role="list" aria-label="放大图图例"><span role="listitem"><i class="timeline-swatch" style="--legend-color:#aab8c8"></i>正常帧</span><span role="listitem"><i class="timeline-swatch" style="--legend-color:#c65d51"></i>丢帧</span></div>'
     html += '<div class="timeline-plot"><svg class="timeline-zoom" viewBox="0 0 950 195" role="img" aria-label="异常区间的帧耗时对比">'+_axis(start, end, 18)
     visible = {}
+    views={side:(start,end) for side in ('target','baseline')}
+    if segment.get('comparison_basis')=='whole_operation':
+        views['baseline']=(0,max(.001,segment['baseline_end']))
+        html+=_axis(0,views['baseline'][1],113)
     for side in ('target', 'baseline'):
         origin = segment['start'] if side=='target' else segment['baseline_start']
-        visible[side] = [row for row in window[side+'_rows'] if origin is not None and start <= row['_t']-origin < end]
+        low,high=views[side]
+        visible[side] = [row for row in window[side+'_rows'] if origin is not None and low <= row['_t']-origin < high]
     peak = max([row['_d'] for rows in visible.values() for row in rows]+[1])
     for side, y, label in (('target', 85, '目标'), ('baseline', 165, '基线')):
         rows = visible[side]
         html += '<text x="10" y="%d" font-size="13">%s</text>' % (y, label)
         if not rows:
-            message = '无可靠基线对齐' if side=='baseline' and not segment['aligned'] else '该区间无帧数据'
+            message = '无基线帧数据' if side=='baseline' and segment['baseline_start'] is None else '该区间无帧数据'
             html += '<text x="105" y="%d" font-size="12" fill="#64748b">%s</text>' % (y, message)
             continue
         html += '<line x1="105" x2="925" y1="%d" y2="%d" stroke="#dbe3ec"/>' % (y, y)
         origin = segment['start'] if side=='target' else segment['baseline_start']
-        buckets = _buckets(rows, origin+start, end-start)
+        low,high=views[side]
+        buckets = _buckets(rows, origin+low, high-low)
         for bucket, members in sorted(buckets.items()):
             normal = [row for row in members if not row['_jank']]
             jank = [row for row in members if row['_jank']]

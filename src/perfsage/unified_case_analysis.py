@@ -198,7 +198,7 @@ class UnifiedCaseAnalyzer:
         selection = select_branches(prepared, self.focus_policy, history_operations)
         from .distribution_analysis import backend_identity, ALGORITHM_VERSION
         statistics_backend=backend_identity() if self.mode=='difference' else {'status':'not_applicable'}
-        source = fingerprint(['operation_distribution_v5',ALGORITHM_VERSION,statistics_backend,context, self.mode, reader.fact_version, asdict(self.direction_policy),
+        source = fingerprint(['operation_population_identity_v6',ALGORITHM_VERSION,statistics_backend,context, self.mode, reader.fact_version, asdict(self.direction_policy),
                               asdict(self.focus_policy), selection['selected_frame_keys']])
         selected_keys = set(selection['selected_frame_keys'])
         deferred_keys = set(selection['deferred_frame_keys'])
@@ -501,18 +501,15 @@ class UnifiedCaseAnalyzer:
         for finding in distribution_findings:
             finding['population_fallback_only']=set(finding['impact']['affected_frame_keys'])<=detailed_members
         problems.extend(distribution_findings)
+        from .operation_investigation import resource_findings
+        problems.extend(resource_findings(resource_audit))
         logging.getLogger('perfsage.pipeline').info(
             'stage=distribution_analysis event=completed backend=%s scopes=%d findings=%d extra_trace_queries=0',
             statistics_backend['status'],sum('distribution_comparison' in s for s in scan['scopes']),len(distribution_findings))
         problems=aggregate_cross_execution_clues(problems,self.mode)
-        if self.mode=='difference' and prepared['target_frames'] and not prepared['baseline_frames']:
-            problems.append(dict(problem_id=fingerprint(['baseline_no_frames',prepared['scope']]),
-                scope=prepared['scope'],result_type='phenomenon',observation_kind='baseline_no_frames',
-                title='目标有绘帧，基线无绘帧记录',
-                impact={'affected_frame_keys':sorted(jank_keys),'affected_frames':len(jank_keys),
-                        'expected_benefit_frames':None},evidence=[],root_causes=[],
-                description='基线查询成功但无帧记录，不能判断为新增问题。',
-                action='核对基线对应操作是否执行到位，以及帧采集是否完整。'))
+        if self.mode=='difference':
+            from .case_scope_scan import frame_presence_findings
+            problems.extend(frame_presence_findings(prepared))
         problems=link_findings(problems)
         jank_delta=reconcile_jank_delta(prepared,problems) if self.mode=='difference' else None
         review=build_review(problems,jank_keys)

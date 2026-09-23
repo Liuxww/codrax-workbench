@@ -149,10 +149,10 @@ def aggregate_cross_execution_clues(problems, mode='difference'):
 
 def finding_eligibility(problem):
     """Shared presentation gates for selection and its diagnostics."""
-    if problem.get('analysis_deferred'):
+    if problem.get('analysis_deferred') or problem.get('observation_kind')=='operation_population_difference':
         return dict(function_change=False, wait_change=False, single_dataset_profile=False, root_cause=False)
     from .operation_comparison import comparison_metrics
-    population_change=not problem.get('population_fallback_only') and any(m.get('delta') is not None and m['delta']>0
+    population_change=bool(problem.get('frame_presence_evidence') or problem.get('resource_comparison')) or not problem.get('population_fallback_only') and any(m.get('delta') is not None and m['delta']>0
         for m in comparison_metrics(problem.get('operation_comparison') or {}))
     return dict(
         function_change=bool(problem.get('change_evidence')),
