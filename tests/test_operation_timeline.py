@@ -90,7 +90,7 @@ def test_ambiguous_event_ownership_or_timestamps_does_not_force_alignment():
         assert not model['windows'][0]['segment']['aligned']
 
 
-def test_each_execution_has_own_scale_but_sides_keep_real_duration_ratio():
+def test_each_execution_has_own_broken_scale_and_preserves_real_durations():
     target = [frame(100,120,True,end=30000), frame(100,120,True,trial='2',end=1000)]
     baseline = [frame(100,end=10000), frame(100,trial='2',end=800)]
     html = timeline(dict(target=target, baseline=baseline))
@@ -98,7 +98,11 @@ def test_each_execution_has_own_scale_but_sides_keep_real_duration_ratio():
     assert '30000.00 ms' in first and '1000.00 ms' in second
     assert '30000.00 ms' not in second
     widths = re.findall(r'class="timeline-extent"[^>]*width="([\d.]+)"', first)
-    assert abs(float(widths[0])/float(widths[1])-3)<.01
+    from perfsage.timeline_axis import TimeAxis
+    axis=TimeAxis(0,30000,[(100,220),(100,108)])
+    assert abs(float(widths[0])-(axis.x(30000)-105))<.01
+    assert abs(float(widths[1])-(axis.x(10000)-105))<.01
+    assert '折叠 29760.00 ms' in first
 
 
 def test_single_dataset_keeps_target_and_no_fabricated_comparison():

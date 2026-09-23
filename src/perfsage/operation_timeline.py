@@ -6,6 +6,7 @@ from html import escape
 from urllib.parse import urlsplit
 
 from .timeline_windows import select_timeline_windows
+from .timeline_axis import TimeAxis
 
 
 COLORS = dict(click='#7c3aed', swipe='#0f9d8a', start='#16a34a', resume='#22c55e',
@@ -25,6 +26,7 @@ STYLE = """
 .frame-timeline .timeline-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0;font-size:12px}
 .frame-timeline select{font:inherit;max-width:100%;padding:5px;border:1px solid #cbd5e1;border-radius:4px}
 .frame-timeline .timeline-detail{padding:10px 0 0;border-top:1px solid #e2e8f0;font-size:12px}
+.frame-timeline .timeline-fold-note{font-size:11px;color:#64748b;line-height:1.7;margin:4px 0 10px;overflow-wrap:anywhere}
 .frame-timeline .timeline-alignment{color:#475569;margin:0 0 6px;line-height:1.6}
 .frame-timeline .timeline-window{cursor:pointer;outline:none}
 .frame-timeline .timeline-window[aria-pressed="true"] rect{fill-opacity:.32}
@@ -213,21 +215,24 @@ def _hint(rows):
             (len(rows), sum(bool(row['_jank']) for row in rows), max(row['_d'] for row in rows), '、'.join(names)))
 
 
-def _axis(start, end, y):
+def _axis(start, end, y, axis=None):
+    if axis is not None:
+        return axis.ticks(y)
     return ''.join('<text x="%.2f" y="%d" fill="#64748b" font-size="12" text-anchor="%s">%.2f ms</text>' %
                    (LEFT+WIDTH*i/4, y, 'end' if i==4 else 'start', start+(end-start)*i/4) for i in range(5))
 
 
-def _event_marks(events, origin, start, end, y):
+def _event_marks(events, origin, start, end, y, axis=None):
     groups = defaultdict(list)
     for event in events:
         stamp = event['_t']-origin
         if start <= stamp <= end:
-            groups[(int((stamp-start)/max(.001, end-start)*BINS), event['_kind'])].append(event)
+            position=(axis.x(stamp)-LEFT)/WIDTH if axis else (stamp-start)/max(.001,end-start)
+            groups[(int(position*BINS), event['_kind'])].append(event)
     html = ''
     for (_, kind), members in sorted(groups.items()):
         stamp = members[0]['_t']-origin
-        x = LEFT+WIDTH*(stamp-start)/max(.001, end-start)
+        x = axis.x(stamp) if axis else LEFT+WIDTH*(stamp-start)/max(.001, end-start)
         hint = '%s · %.2f ms' % (LABELS.get(kind, kind), stamp)
         if len(members)>1:
             hint += '～%.2f ms · %d 个事件' % (members[-1]['_t']-origin, len(members))
@@ -237,24 +242,27 @@ def _event_marks(events, origin, start, end, y):
 
 def _overview(model, trial):
     span = model['span']
-    buckets = {side:_buckets(model[side]['rows'], 0, span) for side in ('target', 'baseline')}
+    intervals=[(r['_t'],r['_t']+r['_d']) for side in ('target','baseline') for r in model[side]['rows']]
+    intervals += [(e['_t'],e['_t']) for side in ('target','baseline') for e in model[side]['events']]
+    axis=TimeAxis(0,span,intervals,LEFT,WIDTH)
+    buckets = {side:axis.buckets(model[side]['rows']) for side in ('target','baseline')}
     html = '<div class="timeline-plot"><svg class="timeline-overview" viewBox="0 0 950 155" role="img" aria-label="真实时间下的丢帧分布">'
-    html += _axis(0, span, 18)
+    html += _axis(0, span, 18, axis)
     for side, y, label in (('target', 60, '目标'), ('baseline', 120, '基线')):
         lane = model[side]
         html += '<text class="lane-label" data-trial="%s" x="10" y="%d" font-size="13">%s</text>' % (text(trial), y, label)
         if not lane['rows']:
             html += '<text x="105" y="%d" fill="#64748b" font-size="12">无帧数据</text>' % y
             continue
-        html += '<rect class="timeline-extent" x="105" y="%d" width="%.2f" height="5" fill="#e2e8f0"><title>操作时长 %.2f ms</title></rect>' % (y, WIDTH*lane['end']/span, lane['end'])
+        html += '<rect class="timeline-extent" x="105" y="%d" width="%.2f" height="5" fill="#e2e8f0"><title>操作时长 %.2f ms</title></rect>' % (y, axis.x(lane['end'])-LEFT, lane['end'])
         for bucket, rows in sorted(buckets[side].items()):
             start=min(row['_t'] for row in rows)
             end=max(row['_t']+row['_d'] for row in rows)
-            x = LEFT+WIDTH*start/span
+            x = axis.x(start)
             count = sum(bool(row['_jank']) for row in rows)
             color='#c65d51' if count else '#477ac0' if side=='target' else '#a4b1c2'
-            html += '<rect class="timeline-frame" x="%.2f" y="%d" width="%.2f" height="16" rx="2" fill="%s"><title>%s</title></rect>' % (x,y,max(1,WIDTH*(end-start)/span),color,text(_hint(rows)))
-        html += _event_marks(lane['events'], 0, 0, span, y+23)
+            html += '<rect class="timeline-frame" x="%.2f" y="%d" width="%.2f" height="16" rx="2" fill="%s"><title>%s</title></rect>' % (x,y,max(1,axis.x(end)-axis.x(start)),color,text(_hint(rows)))
+        html += _event_marks(lane['events'], 0, 0, span, y+23, axis)
     for index, window in enumerate(model['windows']):
         for side, top in (('target', 29), ('baseline', 89)):
             segment = window['segment']
@@ -269,9 +277,9 @@ def _overview(model, trial):
                 start,end=0,segment['baseline_end']
             if end <= start:
                 continue
-            x, width = LEFT+WIDTH*start/span, max(3, WIDTH*(end-start)/span)
+            x, width = axis.x(start), max(3, axis.x(end)-axis.x(start))
             html += '<g class="timeline-window" role="button" tabindex="0" data-timeline-select="%d" aria-label="查看区间 %d"><rect class="difference-window" data-kind="%s" data-trial="%s" x="%.2f" y="%d" width="%.2f" height="51" fill="#f6c86d" fill-opacity=".20" stroke="none"/><title>区间 %d · %s</title></g>' % (index, index+1, window['kind'], text(trial), x, top, width, index+1, text(segment['label']))
-    return html+'</svg></div>'
+    return html+axis.marks(28,145)+'</svg></div>'+axis.note()
 
 
 def _detail(window, index):
@@ -284,16 +292,24 @@ def _detail(window, index):
         alignment += '｜事件位置：目标 %.2f ms / 基线 %.2f ms' % (segment['start'], segment['baseline_start'])
     html = '<section class="timeline-detail" data-timeline-panel="%d"%s><p class="timeline-alignment">%s</p>' % (index, ' hidden' if index else '', text(alignment))
     html += '<div class="timeline-legend" role="list" aria-label="放大图图例"><span role="listitem"><i class="timeline-swatch" style="--legend-color:#aab8c8"></i>正常帧</span><span role="listitem"><i class="timeline-swatch" style="--legend-color:#c65d51"></i>丢帧</span></div>'
-    html += '<div class="timeline-plot"><svg class="timeline-zoom" viewBox="0 0 950 195" role="img" aria-label="异常区间的帧耗时对比">'+_axis(start, end, 18)
+    html += '<div class="timeline-plot"><svg class="timeline-zoom" viewBox="0 0 950 195" role="img" aria-label="异常区间的帧耗时对比">'
     visible = {}
     views={side:(start,end) for side in ('target','baseline')}
     if segment.get('comparison_basis')=='whole_operation':
         views['baseline']=(0,max(.001,segment['baseline_end']))
-        html+=_axis(0,views['baseline'][1],113)
     for side in ('target', 'baseline'):
         origin = segment['start'] if side=='target' else segment['baseline_start']
         low,high=views[side]
-        visible[side] = [row for row in window[side+'_rows'] if origin is not None and low <= row['_t']-origin < high]
+        visible[side] = [row for row in window[side+'_rows'] if origin is not None and row['_t']-origin < high and row['_t']-origin+row['_d'] > low]
+    origins={side:segment['start'] if side=='target' else segment['baseline_start'] for side in ('target','baseline')}
+    intervals={side:[(r['_t']-origins[side],r['_t']-origins[side]+r['_d']) for r in visible[side]] for side in visible}
+    if segment.get('comparison_basis')=='whole_operation':
+        axes={side:TimeAxis(*views[side],intervals[side],LEFT,WIDTH) for side in visible}
+        html+=_axis(*views['baseline'],113,axes['baseline'])
+    else:
+        shared=TimeAxis(start,end,intervals['target']+intervals['baseline'],LEFT,WIDTH)
+        axes=dict(target=shared,baseline=shared)
+    html+=_axis(start,end,18,axes['target'])
     peak = max([row['_d'] for rows in visible.values() for row in rows]+[1])
     for side, y, label in (('target', 85, '目标'), ('baseline', 165, '基线')):
         rows = visible[side]
@@ -305,7 +321,8 @@ def _detail(window, index):
         html += '<line x1="105" x2="925" y1="%d" y2="%d" stroke="#dbe3ec"/>' % (y, y)
         origin = segment['start'] if side=='target' else segment['baseline_start']
         low,high=views[side]
-        buckets = _buckets(rows, origin+low, high-low)
+        axis=axes[side]
+        buckets = axis.buckets(rows, origin)
         for bucket, members in sorted(buckets.items()):
             normal = [row for row in members if not row['_jank']]
             jank = [row for row in members if row['_jank']]
@@ -313,10 +330,16 @@ def _detail(window, index):
                 if not items:
                     continue
                 height = max(2, 45*max(row['_d'] for row in items)/peak)
-                html += '<rect class="timeline-frame" x="%.2f" y="%.2f" width="3" height="%.2f" fill="%s"><title>%s</title></rect>' % (LEFT+WIDTH*bucket/BINS+shift, y-height, height, color, text(_hint(items)))
+                html += '<rect class="timeline-frame" x="%.2f" y="%.2f" width="3" height="%.2f" fill="%s"><title>%s</title></rect>' % (min(LEFT+WIDTH-3,axis.x(min(r['_t'] for r in items)-origin)+shift), y-height, height, color, text(_hint(items)))
         html += '<text x="105" y="%d" font-size="11" fill="#64748b">%d 帧 · 丢帧 %d 帧 · 最大耗时 %.2f ms</text>' % (y+17, len(rows), sum(bool(r['_jank']) for r in rows), max(r['_d'] for r in rows))
     html += '<text x="925" y="35" text-anchor="end" font-size="11" fill="#64748b">柱高：帧耗时（共同上限 %.2f ms）</text>' % peak
-    return html+'</svg></div></section>'
+    if axes['target'] is axes['baseline']:
+        html+=axes['target'].marks(38,165)
+        notes=axes['target'].note()
+    else:
+        html+=axes['target'].marks(38,85)+axes['baseline'].marks(118,165)
+        notes=('目标：'+axes['target'].note() if axes['target'].gaps else '')+('基线：'+axes['baseline'].note() if axes['baseline'].gaps else '')
+    return html+'</svg></div>'+notes+'</section>'
 
 
 def trace_links(sides):

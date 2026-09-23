@@ -9,6 +9,7 @@ import math
 from statistics import median
 from .startup_segments import execution_segments
 from .startup_dependencies import critical_dependencies
+from .startup_attribution import build_budget, compare_budgets
 
 PHASES = [('response', '响应', 'start_us', 'response_us'),
           ('present', '首帧准备', 'response_us', 'first_frame_us'),
@@ -146,6 +147,7 @@ def describe_startup(row, facts, post_first_frame_us=2000000):
                 if b>a:
                     row['slices'].append(dict(s,start_us=a,end_us=b,thread_role='dependency'))
     row['execution_tracks'] = execution_segments(row)
+    row['time_budget'] = build_budget(row, facts)
     return row
 
 
@@ -157,6 +159,7 @@ def _feature(row, key):
 
 
 def analyze_startups(rows, min_delta_ms=2., min_ratio=.10):
+    compare_budgets(rows)
     applications, findings = [], []
     grouped = defaultdict(lambda: defaultdict(list))
     for row in rows:

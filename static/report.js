@@ -1336,8 +1336,8 @@ function versionPanel(kind,data,title,showAnalysisFields){
       if(!panel||!root||!selected.length)return;
       panel.hidden=false;root.innerHTML=level?progressiveGrouped(selected,level,title,description):progressiveList(selected,title,description);
     };
-    show('progressiveOverviewPanel','progressiveOverview',rows.slice(0,6),'跨帧与历史问题',overviewDescription);
     const views=data.scope_views||{};
+    show('progressiveOverviewPanel','progressiveOverview',(views.overview||rows).slice(0,6),'跨帧与历史问题',overviewDescription);
     show('progressiveRootCausePanel','progressiveRootCause',views.root_cause||rows,'已取证的问题','同一问题按实际函数、线程和机制归并，并按影响范围排序。');
     const fullPages=REPORT_DATA.unified_scope_previews?.pages||{};
     if(!fullPages.application)show('progressiveApplicationPanel','progressiveApplication',views.application||rows.filter(row=>row.scope?.app_name),'应用级跨帧问题','汇总同一应用内共同出现的特征，并列出涉及用例。','application');

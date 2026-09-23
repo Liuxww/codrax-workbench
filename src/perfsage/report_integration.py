@@ -216,7 +216,8 @@ def attach_unified_case_analyses(
     into the compact ``what / why / action`` cards consumed by the report.
     It does not rerun analysis and it never mixes data from another fixture.
     """
-    from .finding_links import aggregate_scope_findings, organize_findings
+    from .finding_links import organize_findings
+    from .finding_projection import finding_hierarchy
 
     values = [deepcopy(dict(value)) for value in analyses]
     invalid = [index for index, value in enumerate(values)
@@ -226,20 +227,16 @@ def attach_unified_case_analyses(
 
     raw_problems = [problem for value in values for problem in value.get("problems", [])]
     organized = organize_findings(raw_problems)
-    concrete = list(organized.get("problems", []))
+    hierarchy = finding_hierarchy(raw_problems)
+    concrete = hierarchy['operation']
     pending = list(organized.get("pending", []))
-    app_problems = aggregate_scope_findings(concrete, "application")
-    case_problems = aggregate_scope_findings(concrete, "test-case")
+    app_problems = hierarchy['application']
+    case_problems = hierarchy['test-case']
 
     cards = [_unified_problem_card(problem) for problem in concrete]
     app_cards = [_unified_problem_card(problem, level="application") for problem in app_problems]
     case_cards = [_unified_problem_card(problem, level="test_case") for problem in case_problems]
-    operation_cards = [_unified_problem_card(problem, level="operation") for problem in concrete
-                       if (problem.get("scope") or {}).get("operation_ordinal") is not None]
-    order = lambda item: (-int((item.get("impact") or {}).get("affected_frames", 0) or 0),
-                          str(item.get("title") or ""))
-    for rows in (cards, app_cards, case_cards, operation_cards):
-        rows.sort(key=order)
+    operation_cards = [_unified_problem_card(problem, level="operation") for problem in concrete]
 
     result = deepcopy(dict(report_data))
     result["progressive_diagnosis"] = {
@@ -253,6 +250,7 @@ def attach_unified_case_analyses(
         },
         "issue_cases": cards,
         "scope_views": {
+            "overview": app_cards,
             "application": app_cards,
             "test_case": case_cards,
             "operation": operation_cards,
@@ -269,7 +267,7 @@ def attach_unified_case_analyses(
             "analysis_step_count": sum(len(value.get("analysis_trace", [])) for value in values),
         },
     }
-    _merge_unified_overview(result, values, cards)
+    _merge_unified_overview(result, values, app_cards)
     LOGGER.info(json.dumps({
         "stage": "unified_report_merge", "status": "completed",
         "case_count": len(values), "problem_count": len(cards),
@@ -299,12 +297,13 @@ def _merge_unified_overview(result: Dict[str, Any], analyses: Sequence[Mapping[s
         "affected_frames": (card.get("impact") or {}).get("affected_frames", 0),
         "total_frame_ratio": round((card.get("impact") or {}).get("affected_frames", 0) / total * 100, 1),
         "evidence_summary": card.get("why", ""),
+        "source_locations": card.get("source_locations", []),
         "main_atom_operations": [{
-            "app_name": (card.get("scope") or {}).get("app_name", "—"),
-            "test_scene_name": (card.get("scope") or {}).get("test_scene_name", "—"),
-            "atom_scene_operation": (card.get("scope") or {}).get("atom_scene_operation", "—"),
-            "affected_frames": (card.get("impact") or {}).get("affected_frames", 0),
-        }],
+            "app_name": location.get("scope", {}).get("app_name", "—"),
+            "test_scene_name": location.get("scope", {}).get("test_scene_name", "—"),
+            "atom_scene_operation": location.get("scope", {}).get("atom_scene_operation", "—"),
+            "affected_frames": location.get("affected_frames", 0),
+        } for location in card.get("source_locations", [])],
     } for card in cards[:15]]
     overview["root_cause_distribution"] = [{
         "root_cause": card.get("title"),
@@ -372,6 +371,10 @@ def _unified_problem_card(problem: Mapping[str, Any], level: str = "detail") -> 
                                            problem.get("wait_change_evidence") or
                                            problem.get("evidence")) else "observed",
         "representative_frame_keys": representative_keys,
+        "source_locations": [dict(problem_id=location.get('problem_id'),
+            scope=deepcopy(location.get('scope', {})),
+            affected_frames=len(set(location.get('frame_keys', []))))
+            for location in problem.get('source_locations', [])],
     }
 
 

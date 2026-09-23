@@ -93,8 +93,9 @@ def aggregate_scope_findings(problems, level):
             item['increment_relation']={field:sorted({k for p in group for k in p.get('increment_relation',{}).get(field,[])})
                 for field in ('new_frame_keys','persistent_frame_keys','unmatched_frame_keys','not_requested_frame_keys','supported_new_frame_keys')}
             item['increment_relation']['causal_claim']=False
-        item['source_locations']=[dict(problem_id=p.get('problem_id'),scope=deepcopy(p.get('scope',{})),
-            frame_keys=p['impact']['affected_frame_keys']) for p in group]
+        item['source_locations']=[deepcopy(location) for p in group for location in
+            p.get('source_locations',[dict(problem_id=p.get('problem_id'),scope=p.get('scope',{}),
+                frame_keys=p['impact']['affected_frame_keys'])])]
         item['scope']={k:v for k,v in item.get('scope',{}).items()
                        if all(p.get('scope',{}).get(k)==v for p in group)}
         item['evidence']=list({e['frame_key']:deepcopy(e) for p in group for e in p.get('evidence',[]) if 'frame_key' in e}.values())

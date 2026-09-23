@@ -42,6 +42,45 @@ def test_local_increase_survives_faster_total_startup():
     assert result['findings'][0]['expected_benefit_ms'] is None
 
 
+def test_main_budget_is_disjoint_and_excludes_parallel_render_work():
+    f=facts(40000)
+    f['states']=[dict(thread_id=10,start_us=0,end_us=150000,state='Running')]
+    f['slices'].extend([
+        dict(f['slices'][0],id=2,name='child',path=['work','child'],depth=1,start_us=10000,end_us=20000),
+        dict(f['slices'][0],id=3,thread_id=11,thread_role='render',name='parallel',path=['parallel'])])
+    r=describe_startup(row(),f)
+    assert sum(s['duration_ms'] for s in r['time_budget'])==pytest.approx(150)
+    assert sum(s['duration_ms'] for s in r['time_budget'] if s['located'])==pytest.approx(40)
+    assert not any(s['function_name']=='parallel' for s in r['time_budget'])
+
+
+def test_budget_deltas_reconcile_and_do_not_claim_speedup():
+    t=describe_startup(row(first_frame_us=80000),facts(40000))
+    b=describe_startup(row('baseline'),facts())
+    analyze_startups([t,b])
+    c=t['latency_comparisons'][0]
+    assert c['delta_ms']==-20
+    assert sum(e['delta_ms'] for e in c['entries'])==pytest.approx(-20)
+    assert c['located_delta_ms']+c['unassigned_delta_ms']==pytest.approx(-20)
+    assert c['expected_benefit_ms'] is None
+    assert all(not s['located'] for s in t['time_budget']) # absent scheduling is not CPU work
+
+
+def test_dependency_budget_attributes_functions_only_inside_service(tmp_path):
+    record=demo_provider(tmp_path).scan_startups()[0]
+    r=describe_startup(record,parse_ftrace(record['trace_path']))
+    spans=[s for s in r['time_budget'] if s['dependency']]
+    assert sum(s['duration_ms'] for s in spans)==pytest.approx(40)
+    assert any(s['function_name']=='readStartupIndex' and s['thread_name']=='StartupWorker' for s in spans)
+    assert sum(s['duration_ms'] for s in r['time_budget'])==pytest.approx(r['durations_ms']['complete'])
+
+
+def test_budget_without_baseline_has_no_comparison():
+    t=describe_startup(row(),facts())
+    analyze_startups([t])
+    assert t['latency_comparisons']==[]
+
+
 def test_missing_facts_are_not_zero_baseline():
     f=facts();f['slices']=[]
     result=analyze_startups([describe_startup(row(),facts()),describe_startup(row('baseline'),f)])
@@ -201,6 +240,17 @@ def test_startup_report_reuses_frame_style_and_milestones_are_lines():
     assert 'class="execution-segment"' in html
     assert 'class="milestone-line"' in html
     assert 'fill="#8596b7"' not in html
+
+
+def test_startup_legend_does_not_inherit_shared_swatch_dimensions():
+    result=analyze_startups([describe_startup(row(),facts(40000)),describe_startup(row('baseline'),facts())])
+    html=render_startup_report(result)
+    assert '<div class="startup-timeline-legend">' in html
+    assert '<div class="legend">' not in html
+    rule=html.split('.startup-report .startup-timeline-legend{',1)[1].split('}',1)[0]
+    assert 'flex-wrap:wrap' in rule
+    assert 'width:100%' in rule and 'height:auto' in rule
+    assert '.startup-report .startup-timeline-legend>span:before' in html
 
 
 def test_dependency_tracks_come_from_real_binder_links(tmp_path):

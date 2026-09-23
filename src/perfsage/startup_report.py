@@ -1,6 +1,7 @@
 """Offline startup report; individual timelines always represent real records."""
 from html import escape
 from pathlib import Path
+from collections import defaultdict
 from .startup_segments import execution_segments
 
 LABELS = {'response': '响应', 'present': '首帧准备', 'content': '内容加载',
@@ -136,8 +137,20 @@ def render_startup_report(result):
         scale = max(t or 0,b or 0,1)
         bars = '<div class="summary-bars">'+''.join('<div><span>'+label+'</span><i style="width:'+fmt(value/scale*70)+'%;background:'+color+'"></i><strong>'+fmt(value,' ms')+'</strong></div>'
             for label,value,color in [('目标',t,'#2f6fed'),('基线',b,'#a9b4c2')] if value is not None)+'</div>'
+        increases=defaultdict(list)
+        for startup in targets:
+            if startup['application_name']!=app['application_name']:continue
+            first=next((c for c in startup.get('latency_comparisons',[]) if c['endpoint']=='first_frame_us'),None)
+            if not first:continue
+            for item in first['entries']:
+                if item['located'] and item['delta_ms']>=2:
+                    increases[(item['phase'],item['label'])].append(item['delta_ms'])
+        top=sorted(increases.items(),key=lambda x:(-len(x[1]),-sum(x[1])))[:5]
+        drivers=('<h3>首帧前主要耗时差异</h3>'+table(['具体片段','阶段','涉及启动','增量范围'],[
+            [e(label),LABELS[phase],str(len(values)),fmt(min(values))+'～'+fmt(max(values),' ms')]
+            for (phase,label),values in top])) if top else ''
         overview.append('<article><h2>'+e(app['application_name'])+'</h2><p class="sub">目标 '+str(app['target_count'])+' 次 · 基线 '+str(app['baseline_count'])+
-            ' 次 · 首帧送显耗时中位数</p>'+bars+'<div class="two">'+table(['阶段耗时中位数','目标','基线','差值'],rows)+counts+'</div></article>')
+            ' 次 · 首帧送显耗时中位数</p>'+bars+'<div class="two">'+table(['阶段耗时中位数','目标','基线','差值'],rows)+counts+'</div>'+drivers+'</article>')
     findings = []
     for f in result['findings']:
         links = ' '.join('<a href="#'+anchors[(a['trace_id'],a['startup_id'])]+'">'+e(a['startup_id'])+'</a>' for a in f['affected'])
@@ -151,6 +164,15 @@ def render_startup_report(result):
             ('<p class="evidence">调度差异：'+evidence+'</p>' if evidence else '')+'<div class="links">'+links+'</div></article>')
     details = []
     for row in targets:
+        budgets = []
+        for comparison in row.get('latency_comparisons', []):
+            entries = [item for item in comparison['entries'] if abs(item['delta_ms']) >= 2]
+            budgets.append('<h3>'+('首帧送显' if comparison['endpoint']=='first_frame_us' else '启动完成')+
+                '耗时差异 '+fmt(comparison['delta_ms'],' ms')+'</h3>'+
+                table(['耗时片段','阶段','本次目标','基线均值','差值'],[
+                    [e(item['label']),LABELS[item['phase']],fmt(item['target_ms'],' ms'),fmt(item['baseline_ms'],' ms'),
+                     '<b class="bad">'+fmt(item['delta_ms'],' ms')+'</b>' if item['delta_ms']>0 else fmt(item['delta_ms'],' ms')]
+                    for item in entries]) if entries else '')
         fs = [f for f in result['findings'] if f['application_name']==row['application_name'] and any(a['startup_id']==row['startup_id'] and a['trace_id']==row['trace_id'] for a in f['affected'])]
         ref = representative(row,baselines)
         scale = max(row['evidence_end_us']-row['start_us'],ref['evidence_end_us']-ref['start_us'] if ref else 0)
@@ -164,9 +186,10 @@ def render_startup_report(result):
             '<p class="sub">首帧送显 '+fmt(row['durations_ms']['first_frame'],' ms')+
             (' · 启动完成 '+fmt(row['durations_ms']['complete'],' ms') if 'complete' in row['durations_ms'] else ' · 完成时间未提供')+'</p>'+
             timeline(row,scale,fs,'target')+(timeline(ref,scale,[],'baseline') if ref else '')+
-            '<div class="legend"><span style="--c:#c63d35">差异片段</span><span style="--c:#2f6fed">目标执行阶段</span>'+
+            '<div class="startup-timeline-legend"><span style="--c:#c63d35">差异片段</span><span style="--c:#2f6fed">目标执行阶段</span>'+
             '<span style="--c:#a9b4c2">基线执行阶段</span><span style="--c:#9a6518">关键依赖线程／同步等待</span><span style="--c:#e4e9f0">未定位片段</span>'+
             '<span class="milestone-key">响应／首帧／内容加载完成</span></div>'+
+            ''.join(budgets)+
             (table(['差异工作','位置','本次目标','统计基线','差值','对照口径'],local_rows) if local_rows else '<p class="sub">未发现达到当前展示阈值的额外成本</p>')+'</article>')
     errors = result.get('errors',[])
     failures = '<article><h2>未完成分析</h2>'+table(['位置','错误'],[[e(x.get('startup_id',x.get('trace_path',''))),e(x['error'])] for x in errors])+'</article>' if errors else ''
@@ -189,9 +212,10 @@ def render_startup_report(result):
 .startup-report .startup-timeline-scroll{overflow-x:auto;margin-top:12px}
 .startup-report .timeline svg{display:block;width:100%;min-width:1050px;height:auto;font-size:11px}
 .startup-report .track-label,.startup-report .milestone-label{fill:var(--text-muted)}
-.startup-report .legend{display:flex;flex-wrap:wrap;gap:18px;font-size:12px;color:var(--text-muted);margin:14px 0}
-.startup-report .legend span:before{content:"";display:inline-block;width:10px;height:10px;background:var(--c);margin-right:6px}
-.startup-report .legend .milestone-key:before{height:0;border-top:1px dashed var(--text-muted);width:18px;background:none}
+.startup-report .startup-timeline-legend{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;width:100%;height:auto;font-size:12px;line-height:20px;color:var(--text-muted);margin:14px 0 18px}
+.startup-report .startup-timeline-legend>span{display:inline-flex;align-items:center;gap:6px;max-width:100%}
+.startup-report .startup-timeline-legend>span:before{content:"";display:inline-block;flex-shrink:0;width:10px;height:10px;background:var(--c)}
+.startup-report .startup-timeline-legend .milestone-key:before{height:0;border-top:1px dashed var(--text-muted);width:18px;background:none}
 .startup-report .evidence{color:var(--danger-text)}
 .startup-report .summary-bars{margin:12px 0 22px}
 .startup-report .summary-bars div{display:flex;align-items:center;gap:12px;margin:8px 0}
