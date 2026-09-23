@@ -14,6 +14,13 @@ from .interval_findings import interval_findings
 LOGGER = logging.getLogger('perfsage.pipeline')
 
 
+def scan_reusable(scan):
+    """Retry transient computation failures, while retaining stable fallbacks."""
+    return scan is not None and not any(
+        s.get('distribution_comparison', {}).get('status') == 'error'
+        for s in scan.get('scopes', []))
+
+
 def scope_key(row):
     return tuple(str(row.get(k, '')) for k in
                  ('app_name', 'test_scene_name', 'test_scene_trial_id', 'operation_ordinal'))
@@ -61,16 +68,18 @@ def scoped_scan(reader, data, direction_policy=None, *, executor=None):
         def scan_one(selected, key):
             state=getattr(reader,'state',None)
             target_keys={_frame_key(r) for r in selected['target_frames']}
-            cache_key=fingerprint(['independent_scope_scan_v4_target_jank',key,reader.analysis_mode,
+            from .distribution_analysis import backend_identity, ALGORITHM_VERSION
+            statistical_identity=backend_identity() if selected.get('operation_first') and reader.analysis_mode=='difference' else None
+            cache_key=fingerprint(['independent_scope_scan_distribution_v5',ALGORITHM_VERSION,statistical_identity,key,reader.analysis_mode,
                 asdict(direction_policy) if direction_policy is not None else None,
                 {name:selected[name] for name in indexes},
                 {k:m for k,m in selected['matches'].items() if k in target_keys}])
             cached=state.get(cache_key) if state is not None else None
-            if cached is not None:
+            if scan_reusable(cached):
                 LOGGER.info('stage=scope_scan status=cache_hit scope=%s',key)
                 return cached
             result=scoped_scan(reader,selected,direction_policy)
-            if state is not None:
+            if state is not None and scan_reusable(result):
                 state.put(cache_key,result)
             return result
         for key in sorted(indexes['target_frames']):
@@ -135,6 +144,11 @@ def scoped_scan(reader, data, direction_policy=None, *, executor=None):
             summaries.append(summary)
             continue
         summary['investigation_status'] = 'target_jank_priority'
+        if data.get('operation_first') and reader.analysis_mode=='difference':
+            from .distribution_analysis import duration_finding
+            distribution, finding = duration_finding(local,scope,direction_policy)
+            summary['distribution_comparison'] = distribution
+            summary['distribution_findings'] = [finding] if finding else []
         if data.get('operation_first'):
             from .operation_investigation import directions as operation_directions, seeds as operation_seeds
             directions = operation_directions(local,reader.analysis_mode,direction_policy)

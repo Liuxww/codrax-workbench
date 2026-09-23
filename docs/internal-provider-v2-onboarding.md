@@ -48,6 +48,8 @@ V1～V4只是验收分组，不是一次实现一组接口的授权。**每次�
 
 list_operations无需返回operation_type，也不需要适配端转换类型。PerfSage根据合并修正后的operation_name推断类型；名称不明确或包含无法区分主次的多个动作时保留unknown。start/resume/pause/stop仍是事件而非操作类型。旧适配返回的类型仅保留作追溯，不覆盖名称推断结果。
 
+操作修正在 PerfSage 收到完整 `list_operations()` 返回后执行，不由适配端分批过滤或预合并。两侧分别按同一 `test_case_name`、`test_case_execution_id` 处理：名称取 `&` 分隔的最后一段并去除首尾空白；同名的所有片段共用一个逻辑操作和序号，无论原始 ID、前缀、出现位置是否不同。连续 unknown/unmatched 片段的前后正常名称相同时并入该操作；前后名称不同则保留过渡片段，不强行归属，也不合并两端。全量帧、丢帧和事件通过原始 `operation_id` 继承修正后的名称、序号、类型及逻辑操作时间范围。原始 ID 和片段时间由 PerfSage 保留，无新增必传字段。逻辑时长取片段时间并集，不能把片段之间其他操作的耗时算进去。
+
 list_operations同时返回cur_page和next_page。与用户确认这两列的真实来源及含义，未切换页面时两者相同，提取失败不补造页面。只提供cur_page，不额外适配旧模型的current_page字段；映射由PerfSage完成。验收时核对两侧各操作的页面值，并确认帧通过operation_id继承正确的页面信息。
 
 RenderThread供给字段render_mean_cpu_supply暂不启用，允许不传或留空。当前源数据的0不能解释为供给不足；新接入层忽略该字段，不使用主线程供给代替。主线程供给及两线程的调度状态时长照常返回。

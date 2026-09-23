@@ -11,7 +11,7 @@ PerfSage 是面向 Android 系统性能异常的分析智能体，产品方向�
 | [当前实现架构](architecture-implementation.md) | 现有执行路径、技术边界及尚未实现的能力 |
 | [开发上手说明](claudcode-project-handoff.md) | 开发者或编码助手接手项目的检查与验证方式 |
 | [路线图](roadmap-todo.md) | 持续改进方向，不是能力完成证明 |
-| [批量分析 Agent 定位与集成决策](batch-analysis-agent-decisions.md) | 2026-09-23 讨论留档：批量洞察、按需专项协作与受控开源复用；暂缓实施 |
+| [批量分析 Agent 定位与集成决策](batch-analysis-agent-decisions.md) | 批量洞察、按需专项协作与受控开源复用；第一批分布比较已接入 |
 | [v0.1 历史架构](architecture-v0.1.md) | 早期建议生成子系统的历史设计，不是当前框架总架构 |
 
 ## 领域算法与实现参考
@@ -20,6 +20,7 @@ PerfSage 是面向 Android 系统性能异常的分析智能体，产品方向�
 
 - [统一分析任务图](unified-analysis-task-graph-design-v0.1.md)
 - [优先分析主要问题与长尾剪枝](analysis-focus.md)
+- [分布比较组件与验收](distribution-analysis.md)：SciPy 可选依赖、长尾变化、失败降级和微基准。
 - [多任务分析与自适应报告设计 v1](adaptive-analysis-and-report-design-v1.md)：已确认、待实现；统一对象入口，固定总览/问题清单/问题详情，其他洞察视图按数据生成。
 - [多平台、任务驱动的性能分析架构 v2](platform-task-analysis-architecture-v2.md)：待确认设计提案；平台、对象、指标与数据组织解耦，涵盖启动和帧间隔场景，不代表新能力已实现。
 - [单用例主动分析](single-test-case-active-diagnosis-v0.1.md)

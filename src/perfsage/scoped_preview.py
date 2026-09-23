@@ -11,6 +11,7 @@ from .function_change import change_title
 from .system_perspectives import compare_system_observations, compare_jank_thread_loads, numeric
 from .scope_evidence import compact_evidence
 from .operation_timeline import STYLE as FRAME_TIMELINE_STYLE
+from .operation_normalization import canonical_operation_name
 
 
 TIMELINE_STYLE = """
@@ -400,7 +401,7 @@ def scope_key(row, level, operations):
     if level!='application': key+=(row['test_case_name'],)
     if level=='operation':
         op=operations[operation_key(row)]
-        key+=(str(op['operation_index']),op['operation_name'])
+        key+=(str(op['operation_index']),canonical_operation_name(op['operation_name']))
     return key
 
 
@@ -846,7 +847,7 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
             row['_jank']=identity(row) in jank
             row['_operation_start']=operations[side][operation_key(row)]['operation_start_time_us']
             row['_operation_end']=operations[side][operation_key(row)].get('operation_end_time_us')
-            row['_operation_name']=operations[side][operation_key(row)]['operation_name']
+            row['_operation_name']=canonical_operation_name(operations[side][operation_key(row)]['operation_name'])
     styles=render_batch_report({},[]).split('<style>',1)[1].split('</style>',1)[0]+TIMELINE_STYLE+EVIDENCE_STYLE+FRAME_TIMELINE_STYLE
     resource_script=(Path(__file__).resolve().parents[2]/'static'/'resource_tables.js').read_text(encoding='utf-8')
     timeline_script=(Path(__file__).resolve().parents[2]/'static'/'frame_timeline.js').read_text(encoding='utf-8')
@@ -886,7 +887,7 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
             for side,rows in sides.items():
                 for row in rows:
                     op=operations[side][operation_key(row)]
-                    label=row['test_case_name'] if level=='application' else str(op['operation_index'])+' · '+op['operation_name'] if level=='test-case' else str(row['test_case_execution_id'])
+                    label=row['test_case_name'] if level=='application' else str(op['operation_index'])+' · '+canonical_operation_name(op['operation_name']) if level=='test-case' else str(row['test_case_execution_id'])
                     child[label][side].append(row)
             items=[(label,counts(v['target']),counts(v['baseline']) if mode=='difference' else None) for label,v in child.items()]
             items.sort(key=lambda x:-(x[1]-x[2] if x[2] is not None else x[1]))
@@ -894,9 +895,13 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
             if level=='operation':
                 event_sides={}
                 for side,rows in sides.items():
-                    operation_ids={operation_key(row) for row in rows}
+                    def logical_key(row):
+                        op=operations[side].get(operation_key(row))
+                        return (str(row['test_case_name']),str(row['test_case_execution_id']),
+                                str(op['operation_index'])) if op else None
+                    operation_ids={logical_key(row) for row in rows}
                     event_sides[side]=[event for event in raw.get(side,{}).get('events',[])
-                                       if operation_key(event) in operation_ids]
+                                       if logical_key(event) in operation_ids]
                 body+=timeline(sides,event_sides,baseline_available=mode=='difference')
             else:
                 body+=paired_chart(items) if mode=='difference' else single_chart([(l,t) for l,t,b in items])

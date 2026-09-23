@@ -123,6 +123,78 @@ def test_fragment_merge_updates_frames_events_and_engine_operations():
     assert engine['frames'][0]['operation_ordinal']==1
 
 
+def test_complete_catalog_canonicalizes_fragment_only_frames_and_events(tmp_path,monkeypatch):
+    p=Provider()
+    base=p.operations.iloc[0].to_dict()
+    p.operations=pd.DataFrame([dict(base,operation_id=ident,operation_name=name,
+        operation_index=0,operation_start_time_us=index*1000000,operation_duration_s=1)
+        for index,(ident,name) in enumerate([
+            ('start','first prefix&点击A'),('middle','unknown bad fragment'),
+            ('end','different prefix& 点击A '),('transition','unmatched transition'),
+            ('next','prefix&点击B'),('later','another prefix&点击A')])][::-1])
+    # The only observed frame belongs to the middle fragment. Repair must use
+    # the entire catalog, not only the operations containing returned frames.
+    p.frames=p.frames.iloc[:1].copy()
+    p.frames['operation_id']='middle'
+    p.frames['operation_name']='wrong original value'
+    p.frames['frame_start_time_us']=1100000
+    p.jank=p.frames.copy()
+    p.events['operation_id']='end'
+    p.events['event_start_time_us']=2200000
+    session=ProviderSession(p)
+    case=session.load_case('case',mode='optimization')
+    for table in ('frames','jank_frames','events'):
+        item=case['target'][table][0]
+        assert item['operation_name']=='点击A' and item['operation_index']==1
+        assert item['operation_start_time_us']==0 and item['operation_end_time_us']==6000000
+        assert item['operation_duration_s']==4
+        assert item['operation_type']=='click'
+    assert case['target']['frames'][0]['operation_id']=='middle'
+    assert case['target']['events'][0]['operation_id']=='end'
+    context=engine_contexts(case)['A']['target']
+    for table in ('frames','jank_frames','events'):
+        assert context[table][0]['atom_scene_operation']=='点击A'
+        assert context[table][0]['operation_ordinal']==1
+    operation=next(o for o in context['operations'] if o['atom_scene_operation']=='点击A')
+    assert operation['source_operation_ids']==['start','middle','end','later']
+    assert operation['operation_segments_us']==[[0,3000000],[5000000,6000000]]
+    assert operation['atom_scene_duration']==4
+    assert p.frames.iloc[0]['operation_name']=='wrong original value'
+    assert 'operation_end_time_us' not in p.operations.columns
+    import perfsage.scoped_preview as preview
+    observed=[]
+    render=preview.timeline
+    def capture(sides,events,**kwargs):
+        observed.append((sides,events))
+        return render(sides,events,**kwargs)
+    monkeypatch.setattr(preview,'timeline',capture)
+    preview.generate_scope_previews(tmp_path,raw_tables={'target':dict(
+        operations=case['target']['operations'],frames=case['target']['frames'],
+        jank=case['target']['jank_frames'],events=case['target']['events'])},analysis_results=[])
+    sides,events=observed[0]
+    assert sides['target'][0]['_operation_start']==0
+    assert [event['operation_id'] for event in events['target']]==['end']
+    for name in ('application','test-case','operation'):
+        html=(tmp_path/(name+'.html')).read_text(encoding='utf-8')
+        assert 'first prefix' not in html and 'different prefix' not in html
+    html=(tmp_path/'operation.html').read_text(encoding='utf-8')
+    assert '<h2>点击A</h2>' in html and 'data-toc-tail="点击A"' in html
+
+
+def test_report_operation_labels_strip_prefix_from_saved_input(tmp_path):
+    import perfsage.scoped_preview as preview
+    p=Provider()
+    p.operations['operation_name']='source prefix&中间前缀& 浏览内容 '
+    raw=dict(operations=p.operations,frames=p.frames,jank=p.jank,events=p.events)
+    preview.generate_scope_previews(tmp_path,raw_tables={'target':raw},analysis_results=[])
+    for name in ('application','test-case','operation'):
+        html=(tmp_path/(name+'.html')).read_text(encoding='utf-8')
+        assert 'source prefix' not in html and '中间前缀' not in html
+    html=(tmp_path/'operation.html').read_text(encoding='utf-8')
+    assert '<h2>浏览内容</h2>' in html and 'data-toc-tail="浏览内容"' in html
+    assert '1 · 浏览内容' in (tmp_path/'test-case.html').read_text(encoding='utf-8')
+
+
 def test_missing_operation_type_inferred_after_merge():
     p=Provider()
     p.operations=p.operations.drop(columns=['operation_type'])

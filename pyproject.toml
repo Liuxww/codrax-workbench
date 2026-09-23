@@ -14,6 +14,7 @@ api = ["fastapi>=0.100", "uvicorn>=0.22"]
 report = ["Jinja2>=2.11"]
 cases = ["pypdf>=3"]
 dev = ["pytest>=7"]
+statistics = ["scipy>=1.10,<2"]
 
 [project.scripts]
 perfsage = "perfsage.cli:main"

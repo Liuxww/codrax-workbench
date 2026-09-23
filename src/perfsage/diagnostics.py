@@ -44,7 +44,7 @@ class ConsoleProgressFilter(logging.Filter):
             return True  # One configuration line and one timing/progress summary per case.
         if stage == 'trace_cache' and fields.get('event') in {'configured', 'completed'}:
             return True  # Per-batch cache accounting explains avoided five-minute extractions.
-        if stage in {'analysis_focus','operation_investigation','operation_comparison','reference_matching','frame_matching','statistics_assessment'} and fields.get('event') == 'completed':
+        if stage in {'analysis_focus','operation_investigation','operation_comparison','distribution_analysis','reference_matching','frame_matching','statistics_assessment'} and fields.get('event') == 'completed':
             return True  # One concise selection/deferred summary per case, before extraction.
         # Explicitly requested provider arguments must not be throttled, even
         # for quiet conversion calls. Payload contents are omitted upstream.

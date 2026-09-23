@@ -67,13 +67,15 @@ def engine_contexts(case, session=None):
         context = {'schema_version': 'operation_context/0.1', 'analysis': {'pipeline_type': 'android_app'}, 'baseline': {}}
         for side, tables in sides.items():
             frames = [r for r in tables['frames'] if r['app_name']==app]
-            processes = {(r['test_scene_trial_id'], r['atom_scene_operate_id'], r['process_name']) for r in frames}
+            # Events may belong to another source fragment of the same logical
+            # operation. A fragment without observed frames must not lose its events.
+            processes = {(r['test_scene_trial_id'], r['operation_ordinal'], r['process_name']) for r in frames}
             context[side] = {
                 'frames': deepcopy(frames),
                 'jank_frames': [deepcopy(r) for r in tables['jank_frames'] if r['app_name']==app],
                 'operations': [dict(r, app_name=app) for r in tables['operations']],
                 'events': [dict(r, app_name=app) for r in tables['events']
-                           if (r['test_scene_trial_id'], r['atom_scene_operate_id'], r['thread_name']) in processes],
+                           if (r['test_scene_trial_id'], r['operation_ordinal'], r['thread_name']) in processes],
                 'trace_metadata': [],
             }
         result[app] = context

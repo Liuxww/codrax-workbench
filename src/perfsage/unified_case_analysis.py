@@ -10,7 +10,7 @@ from .analysis_state import fingerprint
 from .analysis_task_graph import AnalysisNode, AnalysisTaskGraph
 from .problem_impact import estimate_impact
 from .jank_delta import reconcile_jank_delta
-from .case_scope_scan import scoped_scan
+from .case_scope_scan import scoped_scan, scan_reusable
 from .analysis_fact_access import PreferredFactProvider
 from .analysis_directions import DirectionPolicy
 from .feature_verification import verify_features
@@ -34,6 +34,7 @@ def _public_scopes(scopes):
     for scope in scopes:
         item={'scope':scope['scope']}
         if 'comparison' in scope: item['comparison']=scope['comparison']
+        if 'distribution_comparison' in scope: item['distribution_comparison']=scope['distribution_comparison']
         for side in ('target','baseline'):
             item[side]={key:value for key,value in scope.get(side,{}).items()
                         if key not in {'frame_locations','interval_diagnostics'}}
@@ -195,21 +196,24 @@ class UnifiedCaseAnalyzer:
                               if archive.get('scope') == prepared['scope']
                               for p in archive['problems'] if p.get('predicate')]
         selection = select_branches(prepared, self.focus_policy, history_operations)
-        source = fingerprint(['operation_population_comparison_v4',context, self.mode, reader.fact_version, asdict(self.direction_policy),
+        from .distribution_analysis import backend_identity, ALGORITHM_VERSION
+        statistics_backend=backend_identity() if self.mode=='difference' else {'status':'not_applicable'}
+        source = fingerprint(['operation_distribution_v5',ALGORITHM_VERSION,statistics_backend,context, self.mode, reader.fact_version, asdict(self.direction_policy),
                               asdict(self.focus_policy), selection['selected_frame_keys']])
         selected_keys = set(selection['selected_frame_keys'])
         deferred_keys = set(selection['deferred_frame_keys'])
         # Raw light data are scanned, rather than injecting prebuilt problem results.
         scan_key = fingerprint(['unified_operation_scan_v1', source])
         scan = self.state.get(scan_key)
-        if scan is None:
+        if not scan_reusable(scan):
             reader._trace(reader._events, 'macro_scan', '扫描用例基础事实',
                 '按执行和操作隔离，先观察帧量、送显与节奏，再定位异常帧集合。', next_step='对定位范围按需取证')
             # The scan is CPU-bound Python work.  Threading operation scopes is
             # slower under the GIL, while this whole result already has a
             # durable case-level cache immediately above.
             scan = scoped_scan(reader, prepared, self.direction_policy)
-            self.state.put(scan_key, scan)
+            if scan_reusable(scan):
+                self.state.put(scan_key, scan)
         hypotheses = list(scan['hypotheses'])
         resource_audit=[]
         if self.mode=='difference':
@@ -489,6 +493,17 @@ class UnifiedCaseAnalyzer:
                    for finding in scope_result.get('interval_findings',[])
                    if set(finding.get('impact',{}).get('affected_frame_keys',[])) & selected_keys]
         problems.extend(aggregate_interval_findings(intervals,self.mode))
+        distribution_findings=[p for scope in scan['scopes'] for p in scope.get('distribution_findings',[])
+                               if set(p['impact']['affected_frame_keys']) & selected_keys]
+        from .finding_links import finding_eligibility
+        detailed_members={key for p in problems if p.get('evidence') and any(finding_eligibility(p).values())
+                          for key in p.get('impact',{}).get('affected_frame_keys',[])}
+        for finding in distribution_findings:
+            finding['population_fallback_only']=set(finding['impact']['affected_frame_keys'])<=detailed_members
+        problems.extend(distribution_findings)
+        logging.getLogger('perfsage.pipeline').info(
+            'stage=distribution_analysis event=completed backend=%s scopes=%d findings=%d extra_trace_queries=0',
+            statistics_backend['status'],sum('distribution_comparison' in s for s in scan['scopes']),len(distribution_findings))
         problems=aggregate_cross_execution_clues(problems,self.mode)
         if self.mode=='difference' and prepared['target_frames'] and not prepared['baseline_frames']:
             problems.append(dict(problem_id=fingerprint(['baseline_no_frames',prepared['scope']]),
