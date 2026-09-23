@@ -453,6 +453,19 @@ def evidence_tables(problem, mode):
             'cpu_scheduling':'CPU调度','io_files':'IO文件','blocking_lock':'阻塞锁','lock_owner':'持有方',
             'recursive_blocking_thread_states':'继续检查上游线程状态'}
     rows=[]
+    diagnostics=problem.get('interval_state_diagnostics',[])
+    if diagnostics:
+        from .call_states import LABELS
+        coverage=[]
+        for item in diagnostics:
+            for side,label in (('target','目标'),('baseline','基线')):
+                values=item[side+'_states_ms']
+                missing=item['missing_'+side]
+                coverage.append([text(item['function_name']),label,number(item[side+'_total_ms']),
+                    text('、'.join(LABELS[k]+' '+number(v)+' ms' for k,v in values.items()) or '无'),
+                    text('已解释总耗时；未提供字段不影响此次分解' if item[side+'_accounted'] else
+                         '未提供或部分调用缺失：'+'、'.join(LABELS[k] for k in missing) if missing else '状态合计与总耗时不一致')])
+        html+='<h4>函数状态数据覆盖（帧均）</h4>'+table(['函数','侧别','总耗时 ms','已有状态','覆盖情况'],coverage)
     linked=problem.get('function_wait_evidence',[])
     if linked:
         html+='<h4>函数等待与阻塞区间关联</h4>'+table(['侧别','帧','函数','调用区间 μs','关联线程','证据状态'],[

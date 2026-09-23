@@ -5,6 +5,9 @@ __pycache__/
 .venv-statistics/
 dist/
 build/
+# Local presentation build artifacts and installed JavaScript dependencies.
+.codex-ppt-build/
+node_modules/
 *.egg-info/
 outputs/
 cache/

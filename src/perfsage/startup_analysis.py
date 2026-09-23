@@ -95,6 +95,8 @@ def describe_startup(row, facts, post_first_frame_us=2000000):
     row.update(startup_type=kind, classification_basis='observed_atrace_markers',
                evidence_end_us=evidence_stop, slices=selected,
                diagnostics=facts.get('diagnostics', {}), features={})
+    if 'wakeup_trees' in facts:
+        row['wakeup_trees']=facts['wakeup_trees']
     row['durations_ms'] = {key: (row[end]-row[begin])/1000 for key, _, begin, end in PHASES if row.get(end) is not None}
     row['durations_ms']['first_frame'] = (row['first_frame_us']-row['start_us'])/1000
     if stop is not None:

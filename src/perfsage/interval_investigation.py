@@ -4,6 +4,7 @@ Interval co-occurrence is not a proven per-frame cause or removable duration.
 Successful facts are reusable; failures are retried on the next run.
 """
 import logging
+import json
 from collections import defaultdict
 from statistics import mean
 
@@ -110,6 +111,7 @@ def investigate_intervals(findings, reader, data, max_windows=3, max_requests=12
                 wait_instances=[]
                 stats = defaultdict(float)
                 state_samples = defaultdict(list)
+                state_gaps = {}
                 stack = list(result['payload']['function_trees'])
                 while stack:
                     node = stack.pop()
@@ -123,9 +125,17 @@ def investigate_intervals(findings, reader, data, max_windows=3, max_requests=12
                         stats[node['function_name']] += node['duration_us']/1000
                         state_samples[node['function_name']].append({state:node[field] for state,field in STATE_FIELDS.items()
                             if valid(node.get(field)) and 0 <= node[field] <= node['duration_us']/1000})
+                        gap=state_gaps.setdefault(node['function_name'],dict(call_count=0,missing_counts={},invalid_counts={}))
+                        gap['call_count']+=1
+                        for field in STATE_FIELDS.values():
+                            reason='missing_counts' if node.get(field) is None else 'invalid_counts' if (
+                                not valid(node[field]) or not 0<=node[field]<=node['duration_us']/1000) else None
+                            if reason:
+                                gap[reason][field]=gap[reason].get(field,0)+1
+
                 function_states={name:{state:sum(sample[state] for sample in samples) for state in STATE_FIELDS
                     if all(state in sample for sample in samples)} for name,samples in state_samples.items()}
-                memo[key] = dict(status='available' if stats else 'empty', functions=dict(stats),function_states=function_states,wait_instances=wait_instances)
+                memo[key] = dict(status='available' if stats else 'empty', functions=dict(stats),function_states=function_states,wait_instances=wait_instances,state_gaps=state_gaps)
                 if state is not None:
                     state.put(key, memo[key])
             except Exception as exc:
@@ -133,6 +143,31 @@ def investigate_intervals(findings, reader, data, max_windows=3, max_requests=12
                 LOGGER.warning('stage=interval_evidence status=failed request=%s error=%s', requests[key], exc)
         LOGGER.info('stage=interval_evidence progress=%d/%d failed=%d', len(pending), len(pending),
                     sum(memo[k]['status'] == 'failed' for k in pending))
+    pending_set=set(pending)
+    # One diagnostic per request/function, including cache hits; no re-extraction
+    # and no repeated warning for each finding that references the same request.
+    for key,record in memo.items():
+        if record.get('status')!='available':
+            continue
+        request=requests[key]
+        for name,total in record.get('functions',{}).items():
+            known=record.get('function_states',{}).get(name,{})
+            gap=record.get('state_gaps',{}).get(name,{})
+            missing=gap.get('missing_counts') or {}
+            invalid=gap.get('invalid_counts') or {}
+            unknown=[field for state,field in STATE_FIELDS.items() if state not in known]
+            if not unknown and not invalid:
+                continue
+            diagnostic=dict(side=request['side'],trace_id=request['trace_id'],thread_id=request['thread_id'],
+                start_time_us=request['start_time_us'],end_time_us=request['end_time_us'],function_name=name,
+                source='cache' if key not in pending_set else 'extracted',
+                unavailable_fields=unknown,missing_call_counts=missing,invalid_call_counts=invalid,
+                call_count=gap.get('call_count'),counts_available=bool(gap),
+                available_states_ms=known,total_ms=total,
+                known_states_account_for_total=abs(sum(known.values())-total)<1e-6)
+            LOGGER.warning('stage=function_state_coverage status=partial reason=%s diagnostic=%s',
+                'FUNCTION_STATE_INVALID' if invalid else 'FUNCTION_STATE_MISSING',
+                json.dumps(diagnostic,ensure_ascii=False,sort_keys=True))
     output = []
     for plan in plans:
         selected, window = plan['selected'], plan['window']
@@ -154,29 +189,52 @@ def investigate_intervals(findings, reader, data, max_windows=3, max_requests=12
                 for state in STATE_FIELDS if all(name not in memo[k]['functions'] or
                     state in memo[k].get('function_states',{}).get(name,{}) for k in refs)} for name in total}
         metrics = []
+        state_diagnostics=[]
         if totals['target'] is not None and totals['baseline'] is not None:
             for name, target in totals['target'].items():
                 baseline = totals['baseline'].get(name, 0)
                 target_states=states['target'].get(name,{})
                 baseline_states=states['baseline'].get(name,{} if name in totals['baseline'] else {s:0 for s in STATE_FIELDS})
                 common=set(target_states)&set(baseline_states)
+                total_growth=target-baseline >= max(1,baseline*.2)
+                # Missing zero-valued fields do not make measured positive
+                # contributions unusable. A significant total may consist of
+                # several state deltas below the individual-state threshold.
                 increased=[]
                 for state,label in LABELS.items():
                     if state not in common:
                         continue
                     t,b=target_states[state],baseline_states[state]
-                    if t-b >= max(1,b*.2):
+                    if t-b>1e-6 and (total_growth or t-b >= max(1,b*.2)):
                         increased.append(dict(label=name+' 帧均调用区间'+label,unit='ms',
                             target_values=[t],baseline_values=[b],function_name=name,state=state,
                             state_basis='function_interval_totals'))
+                # Subtract only shared, measured states. This is an arithmetic
+                # remainder, never a fabricated Sleep/D/IO classification.
+                remaining_target=target-sum(target_states[state] for state in common)
+                remaining_baseline=baseline-sum(baseline_states[state] for state in common)
+                if common and remaining_target>=-1e-6 and remaining_baseline>=-1e-6:
+                    rt,rb=max(0,remaining_target),max(0,remaining_baseline)
+                    if rt-rb>1e-6 and (total_growth or rt-rb>=max(1,rb*.2)):
+                        label='未细分非Running时间' if 'running' in common else '未细分状态时间'
+                        increased.append(dict(label=name+' 帧均调用区间'+label,unit='ms',
+                            target_values=[rt],baseline_values=[rb],function_name=name,
+                            remainder=True,state_basis='elapsed_minus_shared_measured_states',
+                            excluded_states=sorted(common)))
                 metrics.extend(increased)
-                if not increased and target-baseline >= max(1, baseline*.2) and len(common)<len(STATE_FIELDS):
-                    label='帧均调用经过时间（其余状态未完整提供）' if common else '帧均调用经过时间（执行/等待未区分）'
-                    metrics.append(dict(label=name+' '+label, unit='ms',
+                if not increased and total_growth:
+                    metrics.append(dict(label=name+' 帧均调用经过时间（缺少可比较的状态数据）',unit='ms',
                         target_values=[target],baseline_values=[baseline],function_name=name,
                         state_coverage=dict(target=sorted(target_states),baseline=sorted(baseline_states)),
-                        state_unavailable_reason='missing_function_state_fields'))
-        metrics.sort(key=lambda m: ('state' not in m, -(m['target_values'][0]-m['baseline_values'][0])))
+                        state_unavailable_reason='missing_comparable_function_states'))
+                state_diagnostics.append(dict(function_name=name,target_total_ms=target,baseline_total_ms=baseline,
+                    target_states_ms=target_states,baseline_states_ms=baseline_states,
+                    shared_states=sorted(common),
+                    missing_target=[s for s in STATE_FIELDS if s not in target_states],
+                    missing_baseline=[s for s in STATE_FIELDS if s not in baseline_states],
+                    target_accounted=abs(sum(target_states.values())-target)<1e-6,
+                    baseline_accounted=abs(sum(baseline_states.values())-baseline)<1e-6))
+        metrics.sort(key=lambda m: ('state' not in m and not m.get('remainder'), -(m['target_values'][0]-m['baseline_values'][0])))
         metrics = metrics[:3]
         # An unconfirmed jank interval alone is not promoted to a concrete cause.
         if not metrics and window['kind'] != 'strong_non_jank':
@@ -190,6 +248,7 @@ def investigate_intervals(findings, reader, data, max_windows=3, max_requests=12
         scope['atom_scene_operation'] = selected['target'][0].get('atom_scene_operation', '')
         first = metrics[0]
         finding = dict(problem_id=fingerprint(['interval_observation_v1', scope, window['start'], window['end']]),
+            interval_state_diagnostics=state_diagnostics,
             scope=scope, title='异常区间：%s增加 %.2f ms' % (first['label'], first['target_values'][0]-first['baseline_values'][0]),
             result_type='phenomenon', root_causes=[], evidence=[], action='',
             impact=estimate_impact(plan['members'], [], 'difference'),

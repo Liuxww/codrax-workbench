@@ -166,10 +166,11 @@ def test_partial_or_missing_baseline_states_are_not_filled_with_zero():
         p=findings[0]
         assert 'Sleep等待增加' not in p['title'] and 'Running执行增加' not in p['title']
         metric=p['operation_comparison']['metrics'][0]
-        assert metric['state_unavailable_reason']=='missing_function_state_fields'
         if mode=='partial':
-            assert '其余状态未完整提供' in p['title']
+            assert '未细分非Running时间增加 14.00 ms' in p['title']
+            assert metric['state_basis']=='elapsed_minus_shared_measured_states'
         else:
+            assert metric['state_unavailable_reason']=='missing_comparable_function_states'
             assert metric['state_coverage']['baseline']==[]
 
 
@@ -182,3 +183,89 @@ def test_interval_sleep_retains_real_function_instances_for_later_blocker_link()
     assert target['end_time_us']-target['start_time_us']==60000
     assert target['sleep_time_ms']==59 and target['function_name']=='decode'
     assert set(target['frame_keys'])=={'target0::'+str(i) for i in range(4)}
+
+
+
+def test_known_states_collectively_explain_growth_without_five_explicit_fields():
+    class SmallContributions(Provider):
+        def extract_threads(self,requests):
+            results=super().extract_threads(requests)
+            for request,result in zip(requests,results):
+                node=result['payload']['function_trees'][0]
+                target=request['side']=='target'
+                node.update(duration_us=8000 if target else 4000,
+                    running_time_ms=2.6 if target else 1.6,sleep_time_ms=5.4 if target else 2.4)
+            return results
+    findings,_=investigate_intervals([],SimpleNamespace(trace_provider=SmallContributions()),data())
+    p=findings[0]
+    metrics=p['operation_comparison']['metrics']
+    assert {m['state'] for m in metrics}=={'running','sleep'}
+    assert all(not m.get('remainder') for m in metrics)
+    assert 'Sleep等待增加 0.75 ms' in p['title']
+    assert p['interval_state_diagnostics'][0]['target_accounted']
+    assert p['interval_state_diagnostics'][0]['baseline_accounted']
+    from perfsage.scoped_preview import evidence_tables
+    html=evidence_tables(p,'difference')
+    assert '已解释总耗时' in html and '其余状态未完整提供' not in html
+
+
+def test_common_running_does_not_hide_residual_when_another_call_lacks_sleep():
+    class PartialCalls(Provider):
+        def extract_threads(self,requests):
+            results=super().extract_threads(requests)
+            for request,result in zip(requests,results):
+                node=result['payload']['function_trees'][0]
+                node['running_time_ms']=1
+                if request['side']=='target':
+                    node.update(duration_us=30000,sleep_time_ms=29)
+                    result['payload']['function_trees'].append(dict(node,start_time_us=node['start_time_us']+30000))
+                    del result['payload']['function_trees'][-1]['sleep_time_ms']
+            return results
+    findings,_=investigate_intervals([],SimpleNamespace(trace_provider=PartialCalls()),data())
+    p=findings[0]
+    assert any(m.get('remainder') for m in p['operation_comparison']['metrics'])
+    assert all(m.get('state')!='sleep' for m in p['operation_comparison']['metrics'])
+    assert 'sleep' in p['interval_state_diagnostics'][0]['missing_target']
+
+
+def test_missing_state_logs_locators_fields_and_cache_hits(tmp_path,caplog):
+    import json
+    import logging
+    reader=SimpleNamespace(trace_provider=StateProvider('partial'),state=AnalysisState(tmp_path/'state-log.db','x'))
+    with caplog.at_level(logging.WARNING,logger='perfsage.pipeline'):
+        investigate_intervals([],reader,data())
+    rows=[json.loads(r.getMessage().split('diagnostic=',1)[1]) for r in caplog.records if 'stage=function_state_coverage' in r.getMessage()]
+    assert len(rows)==2 and {r['side'] for r in rows}=={'target','baseline'}
+    target=next(r for r in rows if r['side']=='target')
+    assert target['trace_id']=='target0' and target['thread_id']==42
+    assert target['function_name']=='decode' and target['end_time_us']>target['start_time_us']
+    assert target['missing_call_counts']['sleep_time_ms']==1
+    assert 'running_time_ms' not in target['unavailable_fields']
+    assert target['source']=='extracted' and target['counts_available']
+    caplog.clear()
+    investigate_intervals([],reader,data())
+    rows=[json.loads(r.getMessage().split('diagnostic=',1)[1]) for r in caplog.records if 'stage=function_state_coverage' in r.getMessage()]
+    assert len(rows)==2 and all(r['source']=='cache' for r in rows)
+
+
+def test_explicit_zero_state_is_not_reported_missing(caplog):
+    investigate_intervals([],SimpleNamespace(trace_provider=StateProvider()),data())
+    assert not any('stage=function_state_coverage' in r.getMessage() for r in caplog.records)
+
+
+def test_invalid_state_is_logged_separately_without_raw_tree(caplog):
+    import json
+    class Invalid(Provider):
+        def extract_threads(self,requests):
+            results=super().extract_threads(requests)
+            for result in results:
+                node=result['payload']['function_trees'][0]
+                node.update(sleep_time_ms=-1, private_payload='DO_NOT_DUMP_TREE')
+            return results
+    investigate_intervals([],SimpleNamespace(trace_provider=Invalid()),data())
+    records=[r for r in caplog.records if 'stage=function_state_coverage' in r.getMessage()]
+    assert len(records)==2
+    assert all('FUNCTION_STATE_INVALID' in r.getMessage() for r in records)
+    row=json.loads(records[0].getMessage().split('diagnostic=',1)[1])
+    assert row['invalid_call_counts']['sleep_time_ms']==1
+    assert 'DO_NOT_DUMP_TREE' not in caplog.text

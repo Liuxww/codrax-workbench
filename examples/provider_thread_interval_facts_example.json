@@ -1,0 +1,29 @@
+{
+  "trace_id": "trace_001",
+  "thread_id": 123,
+  "start_time_us": 1000000,
+  "end_time_us": 1100000,
+  "function_trees": [
+    {"function_name": "prepareContent", "start_time_us": 1010000,
+     "duration_us": 60000, "running_time_ms": 20, "sleep_time_ms": 40, "children": []}
+  ],
+  "wakeup_trees": [
+    {
+      "thread_id": 123, "thread_name": "MainThread",
+      "start_time_us": 1000000, "end_time_us": 1100000,
+      "running_time_ms": 60, "sleep_time_ms": 40,
+      "children": [
+        {
+          "thread_id": 456, "thread_name": "ResourceWorker",
+          "start_time_us": 1020000, "blocked_duration_us": 40000,
+          "running_time_ms": 25, "sleep_time_ms": 15,
+          "children": [
+            {"thread_id": 789, "thread_name": "StorageService",
+             "start_time_us": 1030000, "blocked_duration_us": 15000,
+             "running_time_ms": 15, "children": []}
+          ]
+        }
+      ]
+    }
+  ]
+}

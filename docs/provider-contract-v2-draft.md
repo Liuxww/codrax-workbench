@@ -470,7 +470,17 @@ provider.extract_thread_interval_facts(
 )
 ```
 
-查询指定线程在指定真实时间区间的函数树，函数节点复用前文函数树结构。保留选定区间内的完整函数层级，由PerfSage筛选用于分析和展示；不要求提取整份Trace所有调用，也不要求内部按场景裁剪。第一版该接口不要求返回唤醒树。返回字典包含原样回传的trace_id、thread_id、start_time_us、end_time_us，以及function_trees列表；回传字段用于校验数据归属，不要求额外计算。
+查询指定线程在指定真实时间区间的函数树及唤醒关系树，复用前文树结构。保留选定区间内的完整函数层级，由PerfSage筛选用于分析和展示；不要求提取整份Trace所有调用，也不要求内部按场景裁剪。返回字典包含原样回传的trace_id、thread_id、start_time_us、end_time_us，以及function_trees、wakeup_trees列表；回传字段用于校验数据归属，不要求额外计算。
+
+### 线程区间唤醒树增量（启动与帧深入分析共用）
+
+单区间与批量接口的每项结果均增加 `wakeup_trees`，不改变入参。列表恰有一个根节点，表示本次查询的线程，而非固定主线程或 RenderThread。根节点 `thread_id/start_time_us/end_time_us` 与请求相同，包含线程名和可提供的区间累计调度时长。根节点不使用 `blocked_duration_us`。
+
+children 中每个节点表示阻塞父线程的一次事件，包含 `thread_id/thread_name/start_time_us/blocked_duration_us/children` 及可用累计调度时长。递归、重复阻塞、区间包含、重叠去重语义沿用上文唤醒树；不要求嵌套函数树，PerfSage后续按需取阻塞线程函数。
+
+成功查询但无阻塞：返回根节点且 `children: []`，不能用缺失字段或空森林代替。未提取/无法提取：过渡期省略 `wakeup_trees` 并记录原因，PerfSage打印 `WAKEUP_TREES_MISSING`、保留函数分析，不解释为没有阻塞；新适配验收不接受缺失字段。提取失败应报错，不伪造空树。`null` 与空列表均不是有效的新契约返回。
+
+示例见 [线程区间双树样例](../examples/provider_thread_interval_facts_example.json)。累计状态时长不是状态切换起止时间；本次不新增调度时序字段。旧缓存缺少该字段会发出缺口日志，不自动重复解析；适配完成后需定向失效旧线程事实缓存再做真实验收。
 
 阻塞节点Running较长且执行内容不明时可选择查函数；Runnable较长优先检查调度竞争，继续等待时优先沿阻塞树追溯。上述是选择取证方向的依据，不把单个状态最长直接当作根因。前端只展示支撑结论的关键路径及函数，不展开全部原始树。
 
@@ -491,13 +501,14 @@ provider.extract_thread_interval_facts_batch(
 
 `intervals` 为列表，每项仅包含已有单区间接口的线程 ID、开始及结束时间；时间单位仍为微秒，结束必须晚于开始。可包含同一线程的多个区间，也可包含不同线程；不合并重叠区间，不把多个区间扩成一个大范围。提供方不需要接收帧号或 PerfSage 生成的请求 ID。
 
-返回 Python `list[dict]`，每项完全沿用原有单区间结构：`trace_id`、`thread_id`、`start_time_us`、`end_time_us`、`function_trees`。按四个定位字段关联，不依赖返回顺序。例如下列仅用于说明结构，不得用作真实验收：
+返回 Python `list[dict]`，每项沿用单区间结构：`trace_id`、`thread_id`、`start_time_us`、`end_time_us`、`function_trees`、`wakeup_trees`。按四个定位字段关联，不依赖返回顺序。例如下列仅用于说明结构，不得用作真实验收：
 
 ```python
 [
     {
         "trace_id": "trace_001", "thread_id": 123,
         "start_time_us": 1000000, "end_time_us": 1100000,
+        "wakeup_trees": [{"thread_id":123,"thread_name":"MainThread","start_time_us":1000000,"end_time_us":1100000,"children":[]}],
         "function_trees": [
             {"function_name": "prepareContent", "start_time_us": 1010000,
              "duration_us": 20000, "running_time_ms": 18, "children": []}
@@ -505,6 +516,7 @@ provider.extract_thread_interval_facts_batch(
     },
     {
         "trace_id": "trace_001", "thread_id": 456,
+        "wakeup_trees": [{"thread_id":456,"thread_name":"Worker","start_time_us":1020000,"end_time_us":1080000,"children":[]}],
         "start_time_us": 1020000, "end_time_us": 1080000,
         "function_trees": [
             {"function_name": "decodeResource", "start_time_us": 1030000,
@@ -514,7 +526,7 @@ provider.extract_thread_interval_facts_batch(
 ]
 ```
 
-必须覆盖所有请求的去重区间，不能重复、漏项、改动范围或混入其他 Trace。成功但无节点时保留完整定位字段并返回空 `function_trees`；失败抛异常，不返回空列表伪装整批成功。不要求新增唤醒树或统计字段。
+必须覆盖所有请求的去重区间，不能重复、漏项、改动范围或混入其他 Trace。成功但无函数节点时保留完整定位字段并返回空 `function_trees`；唤醒树仍返回查询线程根节点。失败抛异常，不返回空列表伪装整批成功。调度时长无法获取时省略，不能补零。
 
 PerfSage 先收集本轮各问题已经确定的线程取证请求，去重并按 `(side, trace_id)` 分组；不同组并行，共享现有 `--workers` 全局取证上限，不额外扩大并发。版本/日期、侧别及线程精确区间缓存命中的请求不会提交；同一 Trace 的剩余区间在本轮一次批量提交。后续新发现的区间可以另发批次，不能预先虚构尚未需要的查询。
 

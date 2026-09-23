@@ -690,6 +690,20 @@ class ProviderSession:
             if value.get(field) != expected:
                 _fail('extract_thread_interval_facts.'+field, 'request identity/range mismatch')
         validate_tree(value.get('function_trees'), 'function_trees')
+        if 'wakeup_trees' not in value:
+            LOGGER.warning('stage=thread_facts status=partial reason=WAKEUP_TREES_MISSING '
+                           'trace_id=%s thread_id=%s start_time_us=%s end_time_us=%s '
+                           'action=return_wakeup_trees_in_thread_interval_payload; function_analysis_retained',
+                           trace_id, interval['thread_id'], interval['start_time_us'], interval['end_time_us'])
+        else:
+            path = 'extract_thread_interval_facts.wakeup_trees'
+            validate_tree(value['wakeup_trees'], path, wakeup=True)
+            if len(value['wakeup_trees']) != 1:
+                _fail(path, 'expected one queried-thread root; no blocking means root.children=[]')
+            root = value['wakeup_trees'][0]
+            for field in ('thread_id', 'start_time_us', 'end_time_us'):
+                if root.get(field) != interval[field]:
+                    _fail(path+'[0].'+field, 'root must match requested thread and interval')
         return deepcopy(value)
 
     def extract_thread(self, *, side, trace_id, thread_id, start_time_us, end_time_us):

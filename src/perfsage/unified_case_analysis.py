@@ -198,7 +198,7 @@ class UnifiedCaseAnalyzer:
         selection = select_branches(prepared, self.focus_policy, history_operations)
         from .distribution_analysis import backend_identity, ALGORITHM_VERSION
         statistics_backend=backend_identity() if self.mode=='difference' else {'status':'not_applicable'}
-        source = fingerprint(['operation_population_identity_v13_function_dependencies',ALGORITHM_VERSION,statistics_backend,context, self.mode, reader.fact_version, asdict(self.direction_policy),
+        source = fingerprint(['operation_population_identity_v14_state_remainders',ALGORITHM_VERSION,statistics_backend,context, self.mode, reader.fact_version, asdict(self.direction_policy),
                               asdict(self.focus_policy), selection['selected_frame_keys']])
         selected_keys = set(selection['selected_frame_keys'])
         deferred_keys = set(selection['deferred_frame_keys'])

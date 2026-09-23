@@ -98,6 +98,10 @@ RenderThread供给字段render_mean_cpu_supply暂不启用，允许不传或留�
 
 ### 成功帧事实持久缓存：重跑不重复取证
 
+线程区间唤醒树增量需逐项与用户确认真实获取方式：单条及批量结果增加 `wakeup_trees`，复用帧取证的树形结构，但根节点是请求线程及完整请求范围。参见 [增量契约](provider-contract-v2-draft.md#线程区间唤醒树增量启动与帧深入分析共用) 和 [样例](../examples/provider_thread_interval_facts_example.json)。不得用测试样例、固定空树通过验收。
+
+真实验收至少覆盖：无阻塞的根节点空 children；多个阻塞点；同线程重复阻塞；多级链；不同线程和不同区间混合批次；累计状态缺失不补零；失败不伪造空结果。逐项对照原工具的线程、阻塞起点和时长。旧缓存缺少唤醒树时会提示 `WAKEUP_TREES_MISSING`，需定向失效旧线程缓存再验证新返回；缺失只兼容旧调用，不代表增量验收通过。无需新增调度切换起止时间字段。
+
 在 PerfSage 的 `config/perfsage.local.json` 中增加以下独立配置段，保留原有其他配置；将示例值换成 Provider 当前实际数据范围的版本和测试日期：
 
 ```json

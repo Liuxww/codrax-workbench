@@ -46,6 +46,42 @@ def cached(provider, tmp_path):
         {side:dict(test_version='v1',test_date='2026-09-22') for side in ('target','baseline')}))
 
 
+def test_thread_wakeup_tree_example_and_startup_preservation():
+    import json
+    from pathlib import Path
+    from perfsage.startup_provider import convert
+    value=json.loads((Path(__file__).resolve().parents[1]/'examples/provider_thread_interval_facts_example.json').read_text(encoding='utf-8'))
+    window={k:value[k] for k in ('thread_id','start_time_us','end_time_us')}
+    checked=ProviderSession._validate_thread(value,value['trace_id'],window)
+    assert checked['wakeup_trees'][0]['children'][0]['children'][0]['thread_id']==789
+    facts=convert(checked,dict(process_id=123,application_name='app',start_us=1000000,first_frame_us=1100000,complete_us=1100000))
+    assert facts['wakeup_trees']==value['wakeup_trees']
+    assert facts['states']==[] # cumulative statistics never become fabricated switches
+
+
+@pytest.mark.parametrize('fault',['empty','null','thread','range','child_range'])
+def test_thread_wakeup_invalid_structure_rejected(fault):
+    value=payload('a',interval())
+    root=dict(thread_id=1,thread_name='main',start_time_us=100,end_time_us=200,children=[])
+    value['wakeup_trees']=[root]
+    if fault=='empty':value['wakeup_trees']=[]
+    elif fault=='null':value['wakeup_trees']=None
+    elif fault=='thread':root['thread_id']=9
+    elif fault=='range':root['end_time_us']=210
+    else:root['children']=[dict(thread_id=2,thread_name='worker',start_time_us=190,blocked_duration_us=20,children=[])]
+    with pytest.raises(ValueError):ProviderSession._validate_thread(value,'a',interval())
+
+
+def test_thread_wakeup_missing_warns_empty_children_is_valid(caplog):
+    value=payload('a',interval())
+    ProviderSession._validate_thread(value,'a',interval())
+    assert 'WAKEUP_TREES_MISSING' in caplog.text
+    caplog.clear()
+    value['wakeup_trees']=[dict(thread_id=1,thread_name='main',start_time_us=100,end_time_us=200,children=[])]
+    assert ProviderSession._validate_thread(value,'a',interval())['wakeup_trees'][0]['children']==[]
+    assert 'WAKEUP_TREES_MISSING' not in caplog.text
+
+
 def test_same_trace_deduplicated_without_merging_overlapping_intervals():
     provider=BatchProvider()
     session=ProviderSession(provider)

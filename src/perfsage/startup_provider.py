@@ -22,6 +22,8 @@ def empty_facts(row):
 
 def convert(payload, row):
     facts=empty_facts(row)
+    if 'wakeup_trees' in payload:
+        facts['wakeup_trees']=payload['wakeup_trees']
     stack=[(n,[]) for n in reversed(payload['function_trees'])]
     while stack:
         node,parents=stack.pop()
