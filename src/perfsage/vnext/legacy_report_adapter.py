@@ -5,6 +5,7 @@ presentation adapter so the existing product navigation, cards, filters,
 tables and timelines remain the single visual language.
 """
 from collections import defaultdict
+from copy import deepcopy
 from pathlib import Path
 from statistics import median
 from .investigation import normalize_caller_symbol, normalize_thread_name
@@ -142,6 +143,86 @@ def _display_hypothesis(finding):
     hypotheses=list(finding.get('hypotheses') or [])+list(finding.get('validation_hypotheses') or [])
     return next((row for row in hypotheses if row.get('status')=='supported' and
                  _hypothesis_title(row)!='原因待确认'),hypotheses[0] if hypotheses else {})
+
+
+def _marked_frame_trace_window(finding,hypothesis):
+    """Mark only evidence that can be located in the existing frame timeline."""
+    original=(finding.get('result') or {}).get('frame_trace_window')
+    if not original:return None
+    window=deepcopy(original)
+    if hypothesis.get('status')!='supported':return window
+    tracks=window.get('tracks') or []
+    marked=[];mechanism=hypothesis.get('mechanism')
+    frame_start=int(finding.get('start_ns') or 0)
+    frame_end=int(finding.get('end_ns') or frame_start)
+
+    if mechanism=='function_load':
+        name=str(hypothesis.get('function') or (hypothesis.get('function_detail') or {}).get('name') or '')
+        all_functions=(finding.get('result') or {}).get('functions') or []
+        by_id={str(row.get('id')):row for row in all_functions if row.get('id') is not None}
+        slice_track=next((track for track in tracks if track.get('kind')=='slice'),None)
+        if slice_track and name:
+            existing={str(event.get('id')) for event in slice_track.get('events') or []}
+            matches=[row for row in all_functions if row.get('name')==name and
+                     int(row.get('end_ns') or 0)>frame_start and
+                     int(row.get('start_ns') or frame_end)<frame_end]
+            matches=sorted(matches,key=lambda row:(int(row.get('start_ns') or 0),str(row.get('id'))))[:12]
+            for row in matches:
+                event_id='function:%s' % row.get('id')
+                if event_id not in existing:
+                    left=max(frame_start,int(row['start_ns']))
+                    right=min(frame_end,int(row['end_ns']))
+                    if right<=left:continue
+                    depth=0;parent=row.get('parent_id');seen=set()
+                    while parent is not None and str(parent) in by_id and str(parent) not in seen:
+                        seen.add(str(parent));depth+=1;parent=by_id[str(parent)].get('parent_id')
+                    slice_track.setdefault('events',[]).append(dict(id=event_id,name=name,
+                        start_ms=(left-frame_start)/1e6,end_ms=(right-frame_start)/1e6,
+                        depth=min(depth,12),clipped=left!=row['start_ns'] or right!=row['end_ns']))
+                    existing.add(event_id)
+                marked.append(dict(id=event_id,label=name+' 调用区间'))
+            slice_track['events'].sort(key=lambda row:(row.get('start_ms',0),row.get('depth',0)))
+    else:
+        intervals=[];state_names=set();label=''
+        if mechanism=='lock_contention':
+            detail=hypothesis.get('wait_detail') or {}
+            intervals=detail.get('intervals') or [];state_names={'d'}
+            label=str(detail.get('caller') or '锁等待')+' 阻塞区间'
+        elif mechanism=='io_blocking':
+            detail=hypothesis.get('io_detail') or {}
+            intervals=detail.get('intervals') or [];state_names={'io'}
+            label=str(detail.get('file') or 'IO')+' 等待区间'
+        elif mechanism=='sleep_dependency':
+            detail=hypothesis.get('sleep_detail') or {}
+            intervals=detail.get('intervals') or [];state_names={'sleep'}
+            label=str(detail.get('blocker_thread_name') or '依赖线程')+' 阻塞区间'
+        elif mechanism=='priority_insufficiency':
+            intervals=((finding.get('result') or {}).get('resource_context') or {}).get('target_runnable_intervals') or []
+            state_names={'runnable'};label='Runnable 等待区间（优先级按帧统计）'
+        elif mechanism=='cpu_supply':
+            resource=((finding.get('result') or {}).get('resource_context') or {})
+            reference=float((hypothesis.get('supply_counterfactual') or {}).get('max_observed_cpu_frequency') or 0)
+            if reference:
+                intervals=[row for row in resource.get('cpu_frequency_intervals') or []
+                           if 0<float(row.get('frequency') or 0)<reference]
+            state_names={'running'};label='低于最高频点的 Running 区间'
+        if intervals and state_names:
+            scored=[]
+            for track in tracks:
+                if track.get('kind')!='state':continue
+                for event in track.get('events') or []:
+                    if str(event.get('name') or '').lower() not in state_names:continue
+                    left=frame_start+int(float(event.get('start_ms') or 0)*1e6)
+                    right=frame_start+int(float(event.get('end_ms') or 0)*1e6)
+                    overlap=sum(max(0,min(right,int(interval.get('end_ns') or 0))-
+                                      max(left,int(interval.get('start_ns') or 0)))
+                                for interval in intervals)
+                    if overlap>0:scored.append((overlap,event.get('id')))
+            for _,event_id in sorted(scored,reverse=True)[:12]:
+                marked.append(dict(id=event_id,label=label))
+    window['evidence_events']=marked
+    window['evidence_cause']=_hypothesis_title(hypothesis) if marked else None
+    return window
 
 
 def _hypothesis_detail(hypothesis):
@@ -387,7 +468,7 @@ def adapt(result):
                 trace_url=_trace_url(baseline),
                 metrics=[dict(name=name,value=value/1e6,unit=' ms') for name,value in baseline_states.items()],
                 scheduler_states=[dict(name=name,duration_ms=value/1e6) for name,value in baseline_states.items()])
-        target_window=finding.get('result',{}).get('frame_trace_window')
+        target_window=_marked_frame_trace_window(finding,hypothesis)
         baseline_window=(baseline.get('result',{}).get('frame_trace_window') if baseline else None)
         trace_evidence=(dict(title='支撑本帧结论的 Trace 证据',target=target_window,
                              baseline=baseline_window) if target_window else None)
@@ -427,13 +508,6 @@ def adapt(result):
         location=dict(app_name=scope['app_name'] or '全部数据',test_scene_name=scope['test_scene_name'] or '未提供用例',
                       atom_scene_operation=scope['atom_scene_operation'] or '未提供操作',affected_frames=affected)
         detail=_hypothesis_detail(hypothesis)
-        display_title=title if group.get('id') in formal_ids else '待全量校验 · '+title
-        if group_kind=='jank' and hypothesis.get('status')=='supported' and title!='原因待确认':
-            core.append(dict(root_cause=display_title,perfsage_categories=[group.get('mechanism')],summary=detail,
-                main_app_name=location['app_name'],main_test_scene_name=location['test_scene_name'],
-                main_atom_scene_operation=location['atom_scene_operation'],affected_frames=affected,
-                total_frame_ratio=ratio,main_atom_operations=[location]))
-            root_distribution.append(dict(root_cause=display_title,affected_frames=affected,total_frame_ratio=ratio))
         issue_id=group['id'];representatives=group.get('members',[])[:3]
         issues.append(dict(issue_id=issue_id,app_name=location['app_name'],test_scene_name=location['test_scene_name'],
             atom_scene_operation=location['atom_scene_operation'],root_cause=title,owner_domain='待确认',
@@ -457,6 +531,34 @@ def adapt(result):
             comparison=comparison_summary,
             reproduction=dict(label='%d 个独立来源' % group.get('independent_sources',0))))
         applications[location['app_name']][0]+=affected
+    # The overview is a roll-up of the exact frame conclusions shown on the
+    # frame page. Group-level extrapolation has a different denominator and
+    # must not change either the displayed name or the number of frames.
+    frame_causes={}
+    for frame in frames:
+        finding=by_id.get(frame['frame_key'])
+        if not finding:continue
+        hypothesis=_display_hypothesis(finding)
+        title=frame['target']['root_cause']
+        if hypothesis.get('status')!='supported' or title=='原因待确认':continue
+        bucket=frame_causes.setdefault(title,dict(frames=set(),locations=[],categories=set(),
+                                                   summary=_hypothesis_detail(hypothesis)))
+        if frame['frame_key'] in bucket['frames']:continue
+        bucket['frames'].add(frame['frame_key'])
+        scope=_scope(finding)
+        bucket['locations'].append(dict(app_name=scope['app_name'] or '全部数据',
+            test_scene_name=scope['test_scene_name'] or '未提供用例',
+            atom_scene_operation=scope['atom_scene_operation'] or '未提供操作',affected_frames=1))
+        bucket['categories'].add(hypothesis.get('mechanism','unknown'))
+    for title,bucket in frame_causes.items():
+        affected=len(bucket['frames']);location=bucket['locations'][0]
+        ratio=round(affected/max(1,_number(target_total))*100,1)
+        core.append(dict(root_cause=title,perfsage_categories=sorted(bucket['categories']),
+            summary=bucket['summary'],main_app_name=location['app_name'],
+            main_test_scene_name=location['test_scene_name'],
+            main_atom_scene_operation=location['atom_scene_operation'],affected_frames=affected,
+            total_frame_ratio=ratio,main_atom_operations=bucket['locations']))
+        root_distribution.append(dict(root_cause=title,affected_frames=affected,total_frame_ratio=ratio))
     pattern_cases=[]
     seen_patterns=set()
     attribution_by_signature={row.get('signature_key'):row

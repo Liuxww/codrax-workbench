@@ -15,6 +15,16 @@ from perfsage.sys_trace import probe as probe_sys_trace,SysTraceError
 
 IGNORED={'.git','.pytest_cache','__pycache__','node_modules','outputs','cache'}
 IGNORED_FILES={'manifest.json','metadata.json'}
+TRACE_EXTENSIONS=('.ftrace','.systrace','.trace','.sys','.html','.gz','.zip',
+                  '.perfetto-trace','.pftrace','.htrace')
+
+
+def _trace_candidate(path,trace_conversion):
+    name=Path(path).name.lower()
+    if name.endswith('.txt'):
+        return False
+    return (name.endswith(TRACE_EXTENSIONS) or
+            supports_external_conversion(path,trace_conversion))
 
 
 def digest(path):
@@ -66,18 +76,24 @@ def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conv
         root=Path(item).resolve()
         if not root.exists():
             paths.append((root,'target','missing input'))
-        elif root.is_file(): paths.append((root,(sides or {}).get(str(root),'target'),None))
+        elif root.is_file():
+            paths.append((root,(sides or {}).get(str(root),'target'),
+                          None if _trace_candidate(root,trace_conversion) else 'unsupported trace extension'))
         else:
             for path in sorted(root.rglob('*')):
                 relative=path.relative_to(root)
-                if path.is_file() and path.name.lower() not in IGNORED_FILES and not any(part in IGNORED for part in relative.parts):
+                if (path.is_file() and path.name.lower() not in IGNORED_FILES and
+                        not any(part in IGNORED for part in relative.parts) and
+                        _trace_candidate(path,trace_conversion)):
                     paths.append((path,(sides or {}).get(str(root),(sides or {}).get(str(path),'target')),None))
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
         raise ValueError('scan workers must be a positive integer')
     def inspect(item):
         path,side,error=item
         if error:
-            return TraceSource(stable_id('source',str(path)),str(path),'',0,'missing',side,'failed',error)
+            status='unsupported' if error=='unsupported trace extension' else 'failed'
+            return TraceSource(stable_id('source',str(path)),str(path),'',0,
+                               'unsupported_extension' if status=='unsupported' else 'missing',side,status,error)
         try:
             sha=digest(path); fmt=detect(path,event_names,max_bytes)
             if fmt in ('binary_unsupported','unknown_text','gzip_unsupported_payload',

@@ -574,7 +574,7 @@ class CompactTraceIndex:
 
 
 def trace_records(path,max_bytes,max_line_bytes,lexer_backend='auto',preloaded_data=None,native_context=None,
-                  source_digest=None):
+                  source_digest=None,max_events=1000000):
     """Yield physical line bytes plus an optional native parsed header."""
     path=Path(path);compressed=False
     if preloaded_data is None:
@@ -592,7 +592,8 @@ def trace_records(path,max_bytes,max_line_bytes,lexer_backend='auto',preloaded_d
             native_context['scheduler']={'status':'fallback','states':{},'wakes':{}}
             native_context['markers']={'status':'fallback','spans':{}}
         try:
-            for line,event in iter_sys_event_records(path):
+            for line,event in iter_sys_event_records(path,max_events=max_events,
+                                                     max_segment_bytes=max_bytes):
                 # Direct binary event tuple: no systrace line is materialized
                 # and the text header regex is never involved.
                 if len(event[5].encode('utf-8'))>max_line_bytes:
@@ -939,7 +940,7 @@ class TextTraceSession:
             active[tid]=(stamp,state,line,cpu_id)
         for line,raw,native_header in trace_records(self.path,max_bytes,max_line_bytes,lexer_backend,
                                                      preloaded_data=preloaded_data,native_context=native_context,
-                                                     source_digest=digest_during_parse):
+                                                     source_digest=digest_during_parse,max_events=max_events):
                 self.line_count=line
                 if not native_context_checked and self.lexer_backend=='cpp':
                     candidate=native_context.get('scheduler');marker_candidate=native_context.get('markers')

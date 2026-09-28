@@ -1,6 +1,7 @@
 import struct
 
 from perfsage.native_trace import TextTraceSession
+import perfsage.native_trace as native_trace
 from perfsage.sys_trace import (FILE_HEADER,SEGMENT_HEADER,PAGE_HEADER,EVENT_HEADER,
                                 PAGE_SIZE,probe)
 from perfsage.vnext.importer import scan
@@ -57,6 +58,18 @@ def test_sys_is_detected_and_streamed_directly(tmp_path):
     assert session.source_format=='openharmony_sys'
     assert session.names[1]=='main' and session.names[2]=='worker'
     assert session.states[2].rows==[(1_000_000_010,1_000_000_030,'running',1,2,0)]
+
+
+def test_sys_reader_receives_configured_event_and_segment_budgets(tmp_path,monkeypatch):
+    path=write_sys(tmp_path/'capture.sys')
+    original=native_trace.iter_sys_event_records
+    budgets=[]
+    def recorded(*args,**kwargs):
+        budgets.append(kwargs)
+        yield from original(*args,**kwargs)
+    monkeypatch.setattr(native_trace,'iter_sys_event_records',recorded)
+    TextTraceSession(path,lexer_backend='python',max_events=3,max_bytes=8192)
+    assert budgets==[{'max_events':3,'max_segment_bytes':8192}]
 
 
 def test_vnext_analyzes_sys_without_conversion_artifact(tmp_path):

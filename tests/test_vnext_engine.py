@@ -461,15 +461,21 @@ def test_same_content_is_not_dropped_across_sides(tmp_path):
     assert sum(bool(x.get('shared_content')) for x in result['stage_metrics'])==1
 
 
-def test_unsupported_input_is_reported_without_blocking_supported_source(tmp_path):
+def test_directory_scan_ignores_non_trace_extensions(tmp_path):
     trace = tmp_path / "ok.trace"
     write_trace(trace, 1, "running", "target")
     (tmp_path / "bad.bin").write_bytes(b"\x00\x01\x02")
+    assert [item.path for item in scan([tmp_path])] == [str(trace.resolve())]
+    named=tmp_path/'looks-like-trace.txt'
+    named.write_bytes(trace.read_bytes())
+    assert [item.path for item in scan([tmp_path])] == [str(trace.resolve())]
+    explicit,=scan([named])
+    assert explicit.status=='unsupported' and explicit.format=='unsupported_extension'
     run = create_run([tmp_path], tmp_path / "workspace", workers=1)
     result = analyze_run(run, workers=1)
-    assert result["status"] == "partial"
+    assert result["status"] == "succeeded"
     assert result["coverage"]["analyzed"] == 1
-    assert result["coverage"]["unsupported"] == 1
+    assert result["coverage"]["unsupported"] == 0
 
 
 def test_gzip_text_ftrace_is_detected_and_analyzed_without_temp_extraction(tmp_path):

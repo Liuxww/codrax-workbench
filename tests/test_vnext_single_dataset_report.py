@@ -50,7 +50,7 @@ def test_supported_frame_cause_is_visible_but_not_claimed_globally_confirmed():
                            independent_observations=1)]
     report=adapt(result)
     assert report['overview']['root_cause_distribution'][0]['affected_frames']==1
-    assert report['overview']['core_issues'][0]['root_cause'].startswith('待全量校验 · ')
+    assert report['overview']['core_issues'][0]['root_cause']=='measure高负载'
     assert report['progressive_diagnosis']['scope_views']['root_cause'][0]['status']=='suspected'
 
 
@@ -61,7 +61,19 @@ def test_overview_contains_only_frame_causes_and_no_duplicate_overview_panels():
     result['cross_frame_patterns'].append(dict(result['cross_frame_patterns'][0],id='pattern-2'))
     report=adapt(result)
     assert [row['root_cause'] for row in report['overview']['core_issues']]==[
-        '待全量校验 · measure高负载']
+        'measure高负载']
+
+
+def test_overview_counts_same_conclusions_as_frame_page_not_group_estimates():
+    result=_result()
+    result['findings'][1]['hypotheses']=[dict(result['findings'][0]['hypotheses'][0])]
+    result['groups']=[dict(id='frame',status='supported',mechanism='function_load',
+                           members=['observation-0','observation-1'],affected_metric_count=20)]
+    report=adapt(result)
+    assert [row['target']['root_cause'] for row in report['frame']['items']]==[
+        'measure高负载','measure高负载']
+    assert report['overview']['core_issues'][0]['affected_frames']==2
+    assert report['overview']['root_cause_distribution'][0]['affected_frames']==2
     assert len(report['progressive_diagnosis']['cross_frame_patterns'])==1
     html=render(result)
     assert 'id="crossScopeOverview"' not in html
@@ -95,6 +107,41 @@ def test_frame_trace_window_uses_existing_report_chart():
     html=render(result)
     assert '"trace_evidence"' in html
     assert 'PerfSageFrameTraceEvidence' in html
+
+
+def test_frame_trace_marks_all_supporting_calls_even_when_preview_was_truncated():
+    result=_result()
+    result['groups']=[dict(id='group-1',status='supported',mechanism='function_load',
+                           members=['observation-0'],affected_metric_count=1)]
+    finding=result['findings'][0]
+    finding['result']['functions']=[
+        dict(id=11,parent_id=None,name='measure',start_ns=10_000_000,end_ns=20_000_000),
+        dict(id=12,parent_id=None,name='measure',start_ns=70_000_000,end_ns=80_000_000)]
+    finding['result']['frame_trace_window']={'duration_ms':100,'truncated':True,'tracks':[
+        {'thread_key':'7','thread_name':'main','kind':'slice','events':[
+            {'id':'function:11','name':'measure','start_ms':10,'end_ms':20,'depth':0}]},
+        {'thread_key':'7','thread_name':'main','kind':'state','events':[]}]}
+    window=adapt(result)['frame']['items'][0]['trace_evidence']['target']
+    assert {row['id'] for row in window['evidence_events']}=={'function:11','function:12'}
+    assert {event['id'] for event in window['tracks'][0]['events']}=={'function:11','function:12'}
+    assert finding['result']['frame_trace_window']['tracks'][0]['events']==[
+        {'id':'function:11','name':'measure','start_ms':10,'end_ms':20,'depth':0}]
+
+
+def test_frame_trace_marks_only_io_state_overlapping_causal_interval():
+    result=_result()
+    result['groups']=[dict(id='group-1',status='supported',mechanism='io_blocking',
+                           members=['observation-0'],affected_metric_count=1)]
+    finding=result['findings'][0]
+    finding['hypotheses']=[dict(status='supported',mechanism='io_blocking',
+        io_detail={'file':'dev 1:2 ino 3','count':2,'impact_duration_ns':8_000_000,
+                   'intervals':[{'start_ns':10_000_000,'end_ns':20_000_000}]})]
+    finding['result']['frame_trace_window']={'duration_ms':100,'tracks':[
+        {'thread_key':'7','thread_name':'main','kind':'state','events':[
+            {'id':'state:1','name':'Io','start_ms':11,'end_ms':18},
+            {'id':'state:2','name':'Io','start_ms':60,'end_ms':68}]}]}
+    window=adapt(result)['frame']['items'][0]['trace_evidence']['target']
+    assert [row['id'] for row in window['evidence_events']]==['state:1']
 
 
 def test_application_page_has_one_cross_frame_panel_and_empty_root_is_explained():

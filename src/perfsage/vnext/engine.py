@@ -1166,10 +1166,26 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
         if len(definitions)>1:
             raise ValueError('external jank mode requires one metric definition per run; found: '+
                              ', '.join('%s@%s' % item for item in sorted(definitions)))
+        if not definitions:
+            LOG.warning('run_id=%s stage=jank_detection status=no_external_jank_records '
+                        'mode=external parsed_sources=%d',manifest['run_id'],
+                        sum(raw is not None for _,raw,_ in parsed))
     else:
         metrics=[row for row in metrics if row['metric_kind']!='jank']
         for source,raw,_ in parsed:
-            if raw is not None:metrics.extend(detect_jank(raw,source,jank_config))
+            if raw is None:continue
+            detected=detect_jank(raw,source,jank_config)
+            metrics.extend(detected)
+            if not detected:
+                markers=(sum(row.get('name','').startswith('jank_event_sync:')
+                             for rows in raw.get('functions',{}).values() for row in rows)
+                         if jank_config['mode']=='jank_event_sync' else 0)
+                source['jank_detection']=dict(mode=jank_config['mode'],detected_frames=0,
+                                              jank_event_sync_markers=markers,
+                                              reason='no_matching_jank_events')
+                LOG.warning('run_id=%s stage=jank_detection status=no_matching_events path=%s mode=%s '
+                            'jank_event_sync_markers=%d',manifest['run_id'],source['path'],
+                            jank_config['mode'],markers)
     external_frame_resolution=(resolve_external_frames(metrics,parsed)
                                if jank_config['mode']=='external' else [])
     shallow_entries=[]
