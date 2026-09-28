@@ -72,3 +72,15 @@ def test_frame_gap_counts_all_intermediate_frames_and_df_supported():
 def test_bad_timestamps_fail_not_coerce_to_zero():
     with pytest.raises(ValueError, match='timestamp'):
         InteractionFrameMatcher().annotate([frame('a', 10)], [event(float('nan'))])
+
+
+def test_call_stack_shape_is_only_a_fallback_similarity_signal():
+    matcher=InteractionFrameMatcher()
+    target=frame('Choreographer#doFrame 1',10,
+        _alignment_stack_profile=(('measure',2),('draw',1)))
+    same=frame('Choreographer#doFrame 2',10,
+        _alignment_stack_profile=(('measure',2),('draw',1)))
+    different=frame('Choreographer#doFrame 3',10,
+        _alignment_stack_profile=(('binder',3),))
+    assert matcher.score(target,same,1,{})[0] > matcher.score(target,different,1,{})[0]
+    assert len(matcher.score(target,same,1,{})[1]) > len(matcher.score(target,different,1,{})[1])

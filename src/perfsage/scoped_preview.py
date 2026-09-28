@@ -495,6 +495,29 @@ def _evidence_tables(problem, mode):
                 table(['目标帧','对齐依据','目标操作内区间 ms','基线操作内区间 ms'],[
                     [text(r['frame_key']),text(r['anchor']),number(r['target_start_ms'])+'～'+number(r['target_end_ms']),
                      number(r['baseline_start_ms'])+'～'+number(r['baseline_end_ms'])] for r in behavior['intervals']]))
+    # A statistics-first finding may also carry an operation-level comparison.
+    # Its decisive evidence is the concrete function/blocker statistic; render
+    # that instead of letting the broader operation summary mask it.
+    if problem.get('statistics_evidence'):
+        info=problem['statistics_evidence']
+        label='IO等待 ms' if info['kind']=='blocker_io' else 'CPU执行 ms'
+        out=table(['目标帧','对象',label,'统计总耗时 ms','函数调用次数' if info['kind']=='function_running' else '阻塞次数'],[
+            [text(str(e['frame_key']).partition('::')[2]),text(e['statistic']['name']),
+             number(e['statistic']['value_ms']),number(e['observed_profile'].get('total_ms')),
+             number(e['observed_profile'].get('count'))] for e in problem['evidence']])
+        comparison=problem.get('operation_comparison') or {}
+        metrics=[]
+        for part in comparison.get('parts',[comparison]):
+            for metric in part.get('metrics',[]):
+                from .operation_comparison import comparison_metrics
+                measured=comparison_metrics({'metrics':[metric]})[0]
+                target=metric.get('target',measured['target'])
+                baseline=metric.get('baseline',measured['baseline'])
+                delta=metric.get('delta',measured['delta'])
+                metrics.append([text(metric['label']),number(target),number(baseline),number(delta),text(metric['unit'])])
+        if metrics:
+            out+='<h4>操作内基线对比</h4>'+table(['指标','目标','基线','差值','单位'],metrics)
+        return out
     if problem.get('operation_comparison'):
         comparison=problem['operation_comparison']
         labels={'whole_operation':'整个操作','event_interval':'对应事件区间',
@@ -513,13 +536,6 @@ def _evidence_tables(problem, mode):
         interval=problem.get('interval_trace_evidence')
         location=('<p>执行 '+text(interval['trial'])+' · 操作开始后 '+number(interval['start_ms'])+'～'+number(interval['end_ms'])+' ms</p>') if interval else ''
         return location+table(['执行','对比范围','指标','目标','基线','差值','单位'],rows)
-    if problem.get('statistics_evidence'):
-        info=problem['statistics_evidence']
-        label='IO等待 ms' if info['kind']=='blocker_io' else 'CPU执行 ms'
-        return table(['目标帧','对象',label,'统计总耗时 ms','函数调用次数' if info['kind']=='function_running' else '阻塞次数'],[
-            [text(str(e['frame_key']).partition('::')[2]),text(e['statistic']['name']),
-             number(e['statistic']['value_ms']),number(e['observed_profile'].get('total_ms')),
-             number(e['observed_profile'].get('count'))] for e in problem['evidence']])
     if problem.get('evidence_basis')=='target_feature':
         rows=[]
         waiting=bool(problem.get('target_wait_evidence'))

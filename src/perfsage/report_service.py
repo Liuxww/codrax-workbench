@@ -22,7 +22,7 @@ class FrameReportService:
     Does not load demo credentials, synthesize traces, or grant external access.
     """
     def __init__(self, output_path, *, workflow, report_context=None, code_roots=None,
-                 default_jank_threshold_ms=16.6667, default_report_title="丢帧分析报告",
+                 default_jank_threshold_ms=16.6667, default_report_title="codrax分析报告",
                  configuration_locked=False, progressive_analyzer=None,
                  context_validation_mode="continue", recovery_state_path=None, recovery_batch_size=32,
                  on_checkpoint=None):

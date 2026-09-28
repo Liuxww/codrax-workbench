@@ -199,8 +199,15 @@ def enrich_function_findings(problems,reader,data,mode):
             from .call_states import call_action
             changes=[{'states_ms':{state:value for state,value in m['explanation'].get('state_delta_ms',{}).items() if value>0}}
                      for m in members]
-            item['action']=None if kind=='insufficient_evidence' else call_action(name,changes)
-            if item['action'] and 'more_calls' in kind:
-                item['action']='检查新增调用的输入和结果是否重复；'+item['action']
+            state_action=None if kind=='insufficient_evidence' else call_action(name,changes)
+            action_parts=[]
+            if increased:
+                objects='、'.join(increased)
+                action_parts.append('优先核查%s内已确认耗时增加的子调用：%s。' % (name,objects))
+            if 'more_calls' in kind:
+                action_parts.append('检查新增调用的输入和结果是否重复。')
+            if state_action:
+                action_parts.append(state_action)
+            item['action']=''.join(action_parts) or None
             output.append(item)
     return output

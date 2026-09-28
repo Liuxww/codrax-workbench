@@ -176,6 +176,14 @@ class ProblemHistory:
                         scope=old['scope'],predicate=predicate,measurements=measurements,
                         impact=estimate_impact(hits,[]),
                         action=action if hits else None)
+                else:
+                    current=next((p for p in result.get('problems',[])
+                                  if p.get('problem_id')==old.get('problem_id')),None)
+                    if current is not None:
+                        keys=list((current.get('impact') or {}).get('affected_frame_keys') or [])
+                        row.update(status='present',reason='本次分析再次生成同一稳定问题标识',
+                            hit_frame_keys=keys,scope=current.get('scope',old['scope']),
+                            impact=current.get('impact') or estimate_impact(keys,[]))
                 tracking.append(row)
                 LOGGER.info('stage=history_problem_recheck archive_id=%s problem_id=%s status=%s hits=%d unknown=%d',
                             row['archive_id'],old['problem_id'],row['status'],len(row['hit_frame_keys']),len(row['unknown_frame_keys']))

@@ -334,7 +334,7 @@ def render_batch_report(index, cases, *, introduction=''):
             [text(app),number(count),number(target)] for app,count,target,_ in overview])
     sections=''.join('<article><h2>'+text(app)+'</h2>'+''.join(case_section(k,r) for k,r in apps[app])+'</article>' for app,_,_,_ in overview)
     return '''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PerfSage · 分阶段分析预览</title><style>
+<title>codrax分析报告</title><style>
 *{box-sizing:border-box}body{margin:0;background:#f3f5f8;color:#202c3a;font:14px/1.65 system-ui,"Microsoft YaHei",sans-serif}
 main{max-width:1500px;margin:auto;padding:32px}header{margin-bottom:24px}h1{margin:0;font-size:28px}h2{font-size:22px;margin:0 0 20px}h3{font-size:18px;margin:0}h4{margin:22px 0 10px}
 article,.overview{background:white;border:1px solid #dfe5ec;border-radius:12px;padding:24px;margin-bottom:24px}.case+.case{border-top:2px solid #e4e9ef;margin-top:28px;padding-top:24px}.muted,small{color:#64748b}small{display:block;margin-top:6px}table{border-collapse:collapse;width:100%;min-width:780px}th{background:#edf2f7;color:#475569;text-align:left;white-space:nowrap}td,th{padding:12px 14px;border-bottom:1px solid #e5eaf0;vertical-align:top}td{overflow-wrap:anywhere}td:first-child{min-width:150px;max-width:300px}td:nth-child(2){max-width:390px}.table-wrap{overflow-x:auto}a{color:#2456a6}button{float:right;border:1px solid #ccd5e1;border-radius:6px;padding:8px 16px;background:white;cursor:pointer}@media(max-width:700px){main{padding:14px}article,.overview{padding:16px}}

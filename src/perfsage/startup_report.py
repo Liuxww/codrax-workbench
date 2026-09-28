@@ -228,13 +228,13 @@ def render_startup_report(result):
     sample = '模拟数据样例' if result.get('synthetic') else 'Android 启动分析'
     return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<title>Codrax应用启动分析</title><style>'+shared_css+startup_css+'</style></head>'
+            '<title>codrax分析报告</title><style>'+shared_css+startup_css+'</style></head>'
             '<body class="startup-report"><div class="app-shell"><header class="top-nav">'
-            '<div class="brand"><span class="brand-mark"></span><div><div class="brand-title">Codrax应用启动分析</div>'
+            '<div class="brand"><span class="brand-mark"></span><div><div class="brand-title">codrax分析报告</div>'
             '<div class="brand-subtitle">'+sample+'</div></div></div>'
             '<nav class="tabs"><a class="tab" href="#overview">总览</a>'
             '<a class="tab" href="#issues">问题清单</a><a class="tab" href="#details">启动详情</a></nav></header>'
-            '<main class="page-container"><div class="page-heading"><h1>Codrax应用启动分析</h1></div>'
+            '<main class="page-container"><div class="page-heading"><h1>codrax分析报告</h1></div>'
             '<section id="overview"><h3>总览</h3>'+''.join(overview)+failures+
             '</section><section id="issues"><h3>问题清单</h3>'+
             (''.join(findings) or '<article>未发现达到当前阈值的差异</article>')+

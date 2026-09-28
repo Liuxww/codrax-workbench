@@ -1,4 +1,10 @@
-"""Reuse the existing thread-interval provider contract without reading Trace files."""
+"""Compatibility helpers for historical provider-produced startup facts.
+
+The formal startup pipeline no longer imports this module.  Providers now
+return only startup locators; PerfSage reads and interprets the Trace itself.
+The converters remain temporarily available for callers that need to read old
+cached artifacts, not as an active production extraction path.
+"""
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from uuid import uuid4

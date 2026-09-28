@@ -26,7 +26,9 @@ def critical_dependencies(row,facts,max_threads=3,min_wait_ms=2,minimum_share=.1
         if len(sent)==len(received)==1 and sent[0]['time_us']<=received[0]['time_us']:
             transactions.append((sent[0],received[0]))
     groups=defaultdict(list)
-    caller=row['process_id']
+    caller=row.get('thread_id',row.get('process_id'))
+    if caller is None:
+        raise ValueError('thread_id: required for startup dependency analysis')
     origin,end=row['start_us'],row.get('complete_us') or row['first_frame_us']
     sleeping=[s for s in facts['states'] if s['thread_id']==caller and s['state'] in ('Sleep','Uninterruptible')]
     claimed=set()

@@ -1,0 +1,151 @@
+"""Batch interval/state intersections. All inputs and outputs are integer ns.
+
+Missing coverage is returned explicitly; parent/child intervals are independent.
+No query-by-state Cartesian matrix is constructed.
+"""
+import ctypes
+import os
+from numbers import Integral
+from pathlib import Path
+
+LIMIT = (1 << 63) - 1
+_NATIVE_LIBRARY = None
+
+
+def native_library():
+    global _NATIVE_LIBRARY
+    if _NATIVE_LIBRARY is not None:return _NATIVE_LIBRARY
+    path=os.environ.get('PERFSAGE_INTERVAL_LIBRARY')
+    if not path:raise RuntimeError('set PERFSAGE_INTERVAL_LIBRARY to the compiled library path')
+    lib=ctypes.CDLL(str(Path(path).resolve()));lib.perfsage_interval_abi.restype=ctypes.c_int
+    if lib.perfsage_interval_abi()!=1:raise RuntimeError('unsupported interval library ABI')
+    ptr=ctypes.POINTER(ctypes.c_int64);size=ctypes.POINTER(ctypes.c_size_t)
+    lib.perfsage_state_totals.argtypes=[ptr,ptr,ptr,ptr,ctypes.c_size_t,ctypes.c_size_t,ptr,ctypes.c_size_t,ptr]
+    lib.perfsage_state_totals.restype=ctypes.c_int
+    lib.perfsage_interval_pairs.argtypes=[ptr,ctypes.c_size_t,ptr,ctypes.c_size_t,ptr,ctypes.c_size_t,size]
+    lib.perfsage_interval_pairs.restype=ctypes.c_int
+    if hasattr(lib,'perfsage_interval_pairs_alloc'):
+        lib.perfsage_interval_pairs_alloc.argtypes=[ptr,ctypes.c_size_t,ptr,ctypes.c_size_t,
+            ctypes.POINTER(ptr),size]
+        lib.perfsage_interval_pairs_alloc.restype=ctypes.c_int
+        lib.perfsage_free.argtypes=[ctypes.c_void_p];lib.perfsage_free.restype=None
+    _NATIVE_LIBRARY=lib;return lib
+
+
+def interval_pairs(function_intervals,query_intervals,backend='numpy',max_cells=2_000_000):
+    """Return deterministic ``(query_index,function_index)`` half-open overlaps."""
+    functions=[(integer(a),integer(b)) for a,b in function_intervals]
+    queries=[(integer(a),integer(b)) for a,b in query_intervals]
+    if any(b<=a for a,b in functions+queries):raise ValueError('intervals must have positive duration')
+    if backend=='python':
+        return [(q,f) for q,(a,b) in enumerate(queries) for f,(x,y) in enumerate(functions) if a<y and x<b]
+    if backend not in ('numpy','cpp'):raise ValueError('unknown interval backend: '+backend)
+    import numpy as np
+    f=np.ascontiguousarray(functions,dtype=np.int64).reshape(-1,2)
+    q=np.ascontiguousarray(queries,dtype=np.int64).reshape(-1,2)
+    if backend=='cpp':
+        lib=native_library();required=ctypes.c_size_t(0);ptr=ctypes.POINTER(ctypes.c_int64)
+        def pointer(array):return array.ctypes.data_as(ptr)
+        if hasattr(lib,'perfsage_interval_pairs_alloc'):
+            output=ptr()
+            code=lib.perfsage_interval_pairs_alloc(pointer(f),len(f),pointer(q),len(q),
+                ctypes.byref(output),ctypes.byref(required))
+            if code:raise RuntimeError('native interval pair query rejected inputs: '+str(code))
+            try:
+                if not required.value:return []
+                out=np.ctypeslib.as_array(output,shape=(required.value*2,)).reshape(-1,2).copy()
+            finally:
+                if output:lib.perfsage_free(output)
+            return sorted(tuple(map(int,row)) for row in out)
+        code=lib.perfsage_interval_pairs(pointer(f),len(f),pointer(q),len(q),None,0,ctypes.byref(required))
+        if code not in (0,3):raise RuntimeError('native interval pair count rejected inputs: '+str(code))
+        out=np.empty((required.value,2),dtype=np.int64)
+        code=lib.perfsage_interval_pairs(pointer(f),len(f),pointer(q),len(q),pointer(out),len(out),ctypes.byref(required))
+        if code:raise RuntimeError('native interval pair query rejected inputs: '+str(code))
+        return sorted(tuple(map(int,row)) for row in out)
+    if not len(f) or not len(q):return []
+    chunk=max(1,int(max_cells)//max(1,len(f)));result=[]
+    for offset in range(0,len(q),chunk):
+        block=q[offset:offset+chunk]
+        qi,fi=np.nonzero((block[:,None,0]<f[None,:,1]) & (f[None,:,0]<block[:,None,1]))
+        result.extend((offset+int(a),int(b)) for a,b in zip(qi,fi))
+    return result
+
+
+def integer(value):
+    if isinstance(value, bool) or not isinstance(value, Integral) or not 0 <= value <= LIMIT:
+        raise ValueError('expected nonnegative signed-int64 nanoseconds')
+    return int(value)
+
+
+class StateDurationOperator:
+    def __init__(self, rows, states):
+        self.states = tuple(states)
+        if not self.states or len(set(self.states))!=len(self.states):
+            raise ValueError('states must be nonempty and unique')
+        self.rows = [(integer(a), integer(b), self.states.index(s)) for a,b,s,*_ in rows]
+        if any(b <= a for a,b,_ in self.rows):
+            raise ValueError('state intervals must have positive duration')
+        if any(r[0] < l[1] for l,r in zip(self.rows,self.rows[1:])):
+            raise ValueError('state intervals must be sorted and nonoverlapping')
+        self._arrays = None
+        self._library = None
+
+    def _numpy_arrays(self):
+        import numpy as np
+        if self._arrays is None:
+            raw = np.asarray(self.rows, dtype=np.int64).reshape(-1,3)
+            starts = np.ascontiguousarray(raw[:,0])
+            ends = np.ascontiguousarray(raw[:,1])
+            codes = np.ascontiguousarray(raw[:,2])
+            prefix = np.zeros((len(self.states),len(raw)+1),dtype=np.int64)
+            for code in range(len(self.states)):
+                prefix[code,1:] = np.cumsum(np.where(codes==code,ends-starts,0),dtype=np.int64)
+            self._arrays = starts,ends,codes,prefix
+        return self._arrays
+
+    def query(self, windows, backend='numpy'):
+        windows = [(integer(a),integer(b)) for a,b in windows]
+        if any(b <= a for a,b in windows):
+            raise ValueError('query intervals must have positive duration')
+        if backend == 'python':
+            # Deliberately simple independent oracle, not the production fast path.
+            values=[]
+            for a,b in windows:
+                row=[0]*len(self.states)
+                for x,y,s in self.rows:
+                    row[s]+=max(0,min(b,y)-max(a,x))
+                values.append(row+[b-a-sum(row)])
+            return values
+        if backend not in ('numpy','cpp'):
+            raise ValueError('unknown interval backend: '+backend)
+        import numpy as np
+        queries=np.asarray(windows,dtype=np.int64).reshape(-1,2)
+        starts,ends,codes,prefix=self._numpy_arrays()
+        if backend == 'cpp':
+            return self._cpp(queries,starts,ends,codes,prefix)
+        out=np.zeros((len(queries),len(self.states)+1),dtype=np.int64)
+        if len(queries) and len(starts):
+            lo=np.searchsorted(ends,queries[:,0],side='right')
+            hi=np.searchsorted(starts,queries[:,1],side='left')
+            valid=np.flatnonzero(hi>lo)
+            if len(valid):
+                left,right=lo[valid],hi[valid]
+                out[valid,:-1]=(prefix[:,right]-prefix[:,left]).T
+                out[valid,codes[left]]-=np.maximum(0,queries[valid,0]-starts[left])
+                out[valid,codes[right-1]]-=np.maximum(0,ends[right-1]-queries[valid,1])
+        out[:,-1]=queries[:,1]-queries[:,0]-out[:,:-1].sum(axis=1)
+        return out
+
+    def _cpp(self,queries,starts,ends,codes,prefix):
+        import numpy as np
+        if self._library is None:
+            self._library=native_library()
+        out=np.zeros((len(queries),len(self.states)+1),dtype=np.int64)
+        def pointer(a):
+            return a.ctypes.data_as(ctypes.POINTER(ctypes.c_int64))
+        code=self._library.perfsage_state_totals(pointer(starts),pointer(ends),pointer(codes),
+            pointer(prefix),len(starts),len(self.states),pointer(queries),len(queries),pointer(out))
+        if code:
+            raise RuntimeError('native interval query rejected inputs: '+str(code))
+        return out

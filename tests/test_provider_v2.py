@@ -64,6 +64,16 @@ class Provider:
                                  cgroup='background',priority=101,cpu_load=500.0)])
 
 
+def test_vnext_event_catalog_does_not_load_frame_tables():
+    provider=Provider()
+    rows=ProviderSession(provider).load_event_catalog()
+    assert len(rows)==1
+    assert rows[0]['side']=='target'
+    assert rows[0]['event_type']=='click'
+    assert rows[0]['operation_name']=='open'
+    assert [name for name,_ in provider.calls]==['events']
+
+
 @pytest.mark.parametrize('frame_id', [-1, 123])
 def test_duplicate_frame_numbers_split_by_thread_and_timestamp(frame_id):
     p=Provider()
@@ -495,7 +505,10 @@ def test_trace_batch_groups_frames_reuses_cache_and_keeps_sides_separate():
                  ('target','other','f2','frame_call_tree')])]
     results=bridge.query_batch(queries)
     assert all(r.status=='available' for r in results)
-    assert calls==[('target','t',['f0','f1']),('baseline','t',['f0']),('target','other',['f2'])]
+    # Trace groups are intentionally independent and concurrent.  Verify the
+    # grouping and side isolation, not the nondeterministic thread start order.
+    assert sorted(calls,key=lambda row:(row[1]!='t',row[0]!='target',row[0],row[1]))==[
+        ('target','t',['f0','f1']),('baseline','t',['f0']),('target','other',['f2'])]
     bridge.query_batch(queries)
     session.extract_frame(side='target',trace_id='t',frame_id='f1')
     assert len(calls)==3

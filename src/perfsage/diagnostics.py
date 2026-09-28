@@ -71,7 +71,12 @@ def configure_debug_logging(*, debug: bool = False, log_file: Optional[Path] = N
     """Configure human-visible structured logs for CLI/integration diagnostics."""
     logger = logging.getLogger(LOGGER_NAME)
     logger.handlers.clear()
-    logger.propagate = False
+    # Keep propagation enabled.  The dedicated handler guarantees CLI output,
+    # while propagation lets an embedding application, pytest caplog, or a
+    # central collector observe the same records.  Root log level/filtering
+    # still controls duplication; permanently setting this shared logger to
+    # ``propagate=False`` made later tasks silently lose diagnostics.
+    logger.propagate = True
     logger.setLevel(logging.DEBUG if debug else logging.INFO)
     formatter = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
 

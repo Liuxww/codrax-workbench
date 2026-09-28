@@ -344,8 +344,8 @@
           "recommendation_status": "conditional",
           "mechanism": "只有Shader编译归因、发生场景、编译线程、机型或GPU中的部分事实，缺少Shader身份、图形API和源码入口；不能在当前证据下指定唯一实现。",
           "actions": [
-            "需核查：检查当前编译入口使用shaderc/GLSL、OpenGL编译还是Vulkan Pipeline创建，并确认真实Shader身份与场景有限变体集合。",
-            "命中shaderc与稳定GLSL时进入SPIR-V构建期预置；命中有限管线集合时进入场景前分批预热；命中真实动态变体时进入版本键去重与按需回退分支。"
+            "当前只能定位到Shader或管线准备阶段，还缺少编译入口、真实Shader身份和图形API证据，因此不指定源文件或唯一修改点。",
+            "补齐身份后再分支：稳定GLSL使用SPIR-V构建期预置；有限变体使用有预算预热队列；动态变体使用版本键去重。所有分支都必须包含容量边界、失效管理和按需回退。"
           ],
           "required_action_terms": ["预热", "有限变体", "失效", "回退"],
           "code_strategy": "locate_shader_identity_before_change",

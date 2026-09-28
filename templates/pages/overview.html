@@ -8,21 +8,59 @@
 
   <section class="metric-grid">
     <article class="metric-card">
-      <div class="metric-label">目标版本丢帧</div>
-      <div class="metric-value">{{ report_data.overview.version_comparison.target_frame_count }}</div>
+      <div class="metric-label">{{ layout.target_metric_label | default("目标版本丢帧") }}</div>
+      <div class="metric-value">{% if layout.metric_digits | default(0) == 0 %}{{ report_data.overview.version_comparison.target_frame_count | int }}{% else %}{{ "%.2f"|format(report_data.overview.version_comparison.target_frame_count) }}{% endif %}</div>
       <div class="metric-footnote">{{ report_data.overview.version_comparison.target_version_name | default("目标版本") }}</div>
     </article>
-    <article class="metric-card">
-      <div class="metric-label">基线版本丢帧</div>
-      <div class="metric-value">{{ report_data.overview.version_comparison.baseline_frame_count }}</div>
+    {% if layout.has_baseline | default(true) %}<article class="metric-card">
+      <div class="metric-label">{{ layout.baseline_metric_label | default("基线版本丢帧") }}</div>
+      <div class="metric-value">{% if layout.metric_digits | default(0) == 0 %}{{ report_data.overview.version_comparison.baseline_frame_count | int }}{% else %}{{ "%.2f"|format(report_data.overview.version_comparison.baseline_frame_count) }}{% endif %}</div>
       <div class="metric-footnote">{{ report_data.overview.version_comparison.baseline_version_name | default("基线版本") }}</div>
     </article>
     <article class="metric-card metric-card-emphasis">
-      <div class="metric-label">丢帧变化</div>
-      <div class="metric-value">{{ "%+d"|format(report_data.overview.version_comparison.frame_count_delta) }}</div>
+      <div class="metric-label">{{ layout.delta_metric_label | default("丢帧变化") }}</div>
+      <div class="metric-value">{% if layout.metric_digits | default(0) == 0 %}{{ "%+d"|format(report_data.overview.version_comparison.frame_count_delta | int) }}{% else %}{{ "%+.2f"|format(report_data.overview.version_comparison.frame_count_delta) }}{% endif %}</div>
       <div class="metric-footnote">{{ "%+.1f%%"|format(report_data.overview.version_comparison.frame_count_delta_ratio) }}</div>
-    </article>
+    </article>{% endif %}
   </section>
+
+  {% set comparison = report_data.comparison_audit | default({}, true) %}
+  {% if comparison and layout.has_baseline | default(true) %}
+  <section class="panel comparison-audit-panel">
+    <div class="panel-header">
+      <div>
+        <div class="panel-kicker">比较口径</div>
+        <h2>{{ comparison.method_label }}</h2>
+      </div>
+      <span class="quality-badge {% if comparison.qualified %}quality-valid{% else %}quality-suspect{% endif %}">
+        {% if comparison.qualified %}可比较{% else %}有限比较{% endif %}
+      </span>
+    </div>
+    <div class="table-wrap comparison-audit-table">
+      <table>
+        <thead><tr><th>数据</th><th>执行量</th><th>原始指标</th><th>单次中位数</th><th>四分位范围</th></tr></thead>
+        <tbody>
+          {% for label, row in [("目标", comparison.target), ("基线", comparison.baseline)] %}
+          <tr>
+            <td><strong>{{ label }}</strong></td>
+            <td>{{ row.execution_count if row.execution_count is not none else "—" }}</td>
+            <td>{{ row.raw if row.raw is not none else "—" }}</td>
+            <td>{{ "%.2f"|format(row.median) if row.median is not none else "—" }}</td>
+            <td>{% if row.q1 is not none and row.q3 is not none %}{{ "%.2f"|format(row.q1) }}～{{ "%.2f"|format(row.q3) }}{% else %}—{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if comparison.normalized %}
+    <div class="comparison-normalized">
+      <span>规范化</span><strong>目标 {{ "%.2f"|format(comparison.normalized.target) }}</strong>
+      <strong>基线 {{ "%.2f"|format(comparison.normalized.baseline) }}</strong>
+      <strong>差值 {{ "%+.2f"|format(comparison.normalized.delta) }}</strong>
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
 
   <section class="panel core-issue-panel">
     <div class="panel-header">
@@ -38,7 +76,7 @@
   </section>
 
   <section class="distribution-grid">
-    <article class="panel chart-panel">
+    {% if layout.show_application_distribution | default(true) %}<article class="panel chart-panel">
       <div class="panel-header">
         <div><h2>根因分布</h2><p>目标版本问题根因占比，展示前5项及其他</p></div>
       </div>
@@ -49,9 +87,10 @@
         <div><h2>应用分布</h2><p>目标版本丢帧构成，展示前5项及其他，图例附基线数量</p></div>
       </div>
       <div id="applicationChart" class="distribution-donut"></div>
-    </article>
+    </article>{% endif %}
   </section>
 
+  {% if layout.show_case_distribution | default(true) %}
   <section class="panel evidence-panel">
     <div class="panel-header">
       <div>
@@ -62,13 +101,14 @@
     </div>
     <div id="versionPriorityFrontier" class="scientific-dashboard-chart"></div>
   </section>
+  {% endif %}
 
   <section class="panel system-insight-panel">
     <div class="panel-header">
       <div>
-        <div class="panel-kicker">系统性关注</div>
-        <h2>优先排查方向与关注要点</h2>
-        <p>从版本、应用、用例和操作的跨层级规律中提炼；仅展示可追溯的数据证据，不重复单项根因建议。</p>
+        <div class="panel-kicker">批量分析结论</div>
+        <h2>问题覆盖与归因构成</h2>
+        <p>按影响丢帧数和典型影响时长展示最重要的问题。</p>
       </div>
     </div>
     <div id="crossScopeOverview"></div>
@@ -90,7 +130,7 @@
       <div>
         <div class="panel-kicker">问题传递</div>
         <h2>问题清单</h2>
-        <p>按应用 / 测试用例 / 原子操作 / 根因聚合，可直接复制给对应领域。</p>
+        <p>{% if layout.show_case_distribution | default(true) %}按应用 / 测试用例 / 原子操作 / 根因聚合，可直接复制给对应领域。{% else %}按实际存在的数据维度和证据机制聚合，不生成缺失层级。{% endif %}</p>
       </div>
       <div class="issue-toolbar">
         <input id="issueSearch" type="search" placeholder="搜索应用 / 场景 / 根因 / 领域">

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+import sys
 from typing import Any, Dict, Optional
 
 
@@ -23,17 +24,20 @@ class ReportRenderer:
         static_dir: Optional[Path] = None,
     ):
         root = project_root or Path(__file__).resolve().parents[2]
-        self.template_dir = template_dir or root / "templates"
-        self.static_dir = static_dir or root / "static"
+        source_templates=root / "templates"
+        source_static=root / "static"
+        installed_root=Path(sys.prefix)
+        self.template_dir = template_dir or (source_templates if source_templates.is_dir() else installed_root / "templates")
+        self.static_dir = static_dir or (source_static if source_static.is_dir() else installed_root / "static")
 
-    def render(self, report_data: Dict[str, Any], report_title: str = "丢帧分析报告") -> str:
+    def render(self, report_data: Dict[str, Any], report_title: str = "codrax分析报告") -> str:
         LOGGER.info(json.dumps({"stage": "html_render", "status": "started"}, ensure_ascii=False, sort_keys=True))
         self._validate_data(report_data)
         try:
             from jinja2 import Environment, FileSystemLoader, select_autoescape
         except ImportError as exc:
             raise ReportRenderError(
-                "Jinja2 is required for report rendering; install the 'report' extra"
+                "Jinja2 is required for report rendering; reinstall the complete PerfSage package"
             ) from exc
 
         template_path = self.template_dir / "report.html"
@@ -70,7 +74,7 @@ class ReportRenderer:
         self,
         input_path: Path,
         output_path: Path,
-        report_title: str = "丢帧分析报告",
+        report_title: str = "codrax分析报告",
     ) -> Path:
         try:
             report_data = json.loads(input_path.read_text(encoding="utf-8"))

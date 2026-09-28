@@ -1,47 +1,98 @@
 """Startup execution, one parse per trace, bounded workers and durable facts."""
 from concurrent.futures import ProcessPoolExecutor, as_completed
-import hashlib
 import json
 import logging
 from pathlib import Path
 
 from .report_recovery import atomic_text
-from .startup_trace import parse_ftrace, PARSER_VERSION
+from .stage_cache_vnext import StageCache
+from .vnext.engine import load_trace_snapshot, trace_snapshot_cache_version
+from .trace_pipeline_vnext import compact_snapshot
+from .native_trace import CompactTraceIndex
+from .vnext.importer import scan
 from .startup_analysis import validate_startup, describe_startup, analyze_startups
 from .startup_report import render_startup_report
 from .analysis_progress import AnalysisProgress
 from .diagnostics import PipelineDiagnostics
-from .startup_provider import fetch_startups, identity as startup_identity
 
 LOG = logging.getLogger('perfsage.pipeline')
 
 
-def _parse_cached(path, cache):
+def _parse_cached(path, cache, windows_us=None):
     source = Path(path).resolve()
-    digest = hashlib.sha256(PARSER_VERSION.encode())
-    with source.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024*1024), b''):
-            digest.update(chunk)
-    dest = Path(cache)/(digest.hexdigest()+'.json')
-    if dest.exists():
-        try:
-            facts = json.loads(dest.read_text(encoding='utf-8'))
-            if (facts['parser_version'] == PARSER_VERSION and isinstance(facts.get('slices'),list)
-                    and isinstance(facts.get('states'),list) and facts.get('start_us') is not None
-                    and facts.get('end_us') is not None):
-                return facts, True
-        except (ValueError, KeyError, OSError):
-            pass
-    facts = parse_ftrace(source)
-    atomic_text(dest, json.dumps(facts,ensure_ascii=False,allow_nan=False))
-    return facts, False
+    source_row=scan([source],max_bytes=1024*1024*1024,workers=1)[0].to_dict()
+    if source_row.get('status')!='observed':
+        if source_row.get('format')=='missing':
+            raise FileNotFoundError("No such file or directory: '%s'" % source)
+        raise ValueError('UNSUPPORTED_TRACE: %s (%s)' %
+                         (source_row.get('format'),source_row.get('error') or 'not supported'))
+    digest=source_row['sha256']
+    limits=dict(max_bytes=1024*1024*1024,max_events=20_000_000,max_line_bytes=65536,
+                lexer_backend='auto',compact_index=True,compact_direct_max_bytes=64*1024*1024,
+                compact_windowed_large=True,function_candidate_policy=None)
+    cache=Path(cache);cache.mkdir(parents=True,exist_ok=True)
+    stage=StageCache(cache/(digest+'.sqlite3'))
+    result=stage.run('parse',trace_snapshot_cache_version(limits),
+        dict(sha256=digest,format=source_row['format'],limits=limits),
+        lambda:load_trace_snapshot(source_row,cache/(digest+'.sqlite3'),limits))
+    raw=result.value
+    if raw.get('_compact_index_path') and not raw.get('_compact_hydrated'):
+        windows=[(int(start*1000),int(end*1000)) for start,end in (windows_us or ()) if end>start]
+        with CompactTraceIndex(raw['_compact_index_path']) as index:
+            raw=compact_snapshot(index,raw.get('source_format','text_ftrace'),windows=windows or None)
+        raw['_compact_hydrated']=True
+    return _startup_facts(raw),result.cache_hit
+
+
+def _startup_facts(raw):
+    """Project the shared vNext fact model into the startup analysis view."""
+    names={int(tid):name for tid,name in (raw.get('thread_names') or {}).items()}
+    slices=[]
+    for raw_tid,rows in (raw.get('functions') or {}).items():
+        tid=int(raw_tid);by_id={row.get('id'):row for row in rows}
+        def path_for(item):
+            path=[];seen=set();current=item
+            while current is not None and current.get('id') not in seen:
+                seen.add(current.get('id'));path.append(str(current.get('name') or ''))
+                current=by_id.get(current.get('parent_id'))
+            return list(reversed(path))
+        for row in rows:
+            start,end=int(row['start_ns'])/1000,int(row['end_ns'])/1000
+            if end<=start:continue
+            slices.append(dict(id='%s:%s' % (tid,row.get('id')),thread_id=tid,
+                thread_name=names.get(tid,str(tid)),process_id=tid,
+                thread_role='render' if names.get(tid)=='RenderThread' else 'other',
+                name=str(row.get('name') or ''),path=path_for(row),start_us=start,end_us=end,
+                depth=max(0,len(path_for(row))-1),incomplete=not bool(row.get('marker_complete',True))))
+    state_names={'running':'Running','runnable':'Runnable','sleep':'Sleep','d':'Uninterruptible','io':'IO'}
+    states=[]
+    for raw_tid,rows in (raw.get('states') or {}).items():
+        for item in rows:
+            if item[1]>item[0]:states.append(dict(thread_id=int(raw_tid),start_us=item[0]/1000,
+                end_us=item[1]/1000,state=state_names.get(item[2],str(item[2]))))
+    binder=[]
+    for item in raw.get('binder_events') or []:
+        row=dict(item);row['time_us']=row.pop('timestamp_ns')/1000
+        row['thread_id']=row.pop('emitter_tid')
+        if row.get('flags') is None:row['flags']=1
+        binder.append(row)
+    return dict(parser_version='vnext-trace-facts',start_us=raw.get('first_ns')/1000,
+        end_us=raw.get('last_ns')/1000,slices=slices,states=states,
+        diagnostics=dict(quality_issue_count=raw.get('quality_issue_count',0),
+                         quality=raw.get('quality') or []),binder_events=binder,
+        thread_names=names,capabilities=['vnext_trace_snapshot','scheduler_intervals',
+                                        'function_intervals','wakeup_sources'],
+        vnext_backends=dict(extractor=raw.get('extractor_backend'),
+                            scheduler=raw.get('scheduler_backend'),marker=raw.get('marker_backend')))
 
 
 def run_startup_analysis(provider, output, *, workers=4, synthetic=False):
-    """provider.scan_startups() returns metadata only, no frame/DB methods.
+    """Analyze provider-located startup windows using PerfSage Trace facts.
 
-    This is a new optional provider extension. Existing frame providers are
-    unchanged. Production uses provider thread facts; text parsing is demo-only.
+    ``scan_startups()`` returns only startup milestone timestamps, the owning
+    thread and a Trace locator.  Provider function/scheduler/dependency facts
+    are deliberately ignored: production and synthetic runs share the same
+    PerfSage parser and analysis path.
     """
     diagnostics = PipelineDiagnostics()
     with diagnostics.monitor():
@@ -71,16 +122,16 @@ def _run(provider, output, workers, synthetic, diagnostics):
         except (ValueError,TypeError) as exc:
             errors.append(dict(startup_id=str(raw.get('startup_id',index)) if isinstance(raw,dict) else str(index),error=str(exc)))
             LOG.error('stage=startup_scan index=%d error=%s',index,exc)
-    provider_mode = not synthetic or callable(getattr(provider,'extract_thread_interval_facts_batch',None))
-    provider_facts = {}
-    if provider_mode:
-        provider_facts,provider_errors=fetch_startups(provider,valid,output,workers)
-        errors.extend(provider_errors)
-        for error in provider_errors:
-            LOG.error('stage=startup_trace status=failed details=%s',error)
-    paths = [] if provider_mode else sorted({str(Path(r['trace_path']).resolve()) for r in valid})
+    # Parse each Trace once, regardless of how many startup instances it
+    # contains.  All per-startup windows below are in-memory projections.
+    paths = sorted({str(Path(r['trace_path']).resolve()) for r in valid})
+    windows_by_path={path:[] for path in paths}
+    for row in valid:
+        path=str(Path(row['trace_path']).resolve())
+        stop=row.get('complete_us') or row['first_frame_us']+2_000_000
+        windows_by_path[path].append((row['start_us'],stop))
     diagnostics.event('startup_trace','running')
-    parse_progress = AnalysisProgress('startup_trace_progress',len(paths)) if not provider_mode else None
+    parse_progress = AnalysisProgress('startup_trace_progress',len(paths))
     facts_by_path, parsed, cache_hits = {},0,0
     def collect(path,facts,hit):
         nonlocal parsed,cache_hits
@@ -91,14 +142,14 @@ def _run(provider, output, workers, synthetic, diagnostics):
     if workers==1 or len(paths)<2:
         for path in paths:
             try:
-                collect(path,*_parse_cached(path,output/'trace_cache'))
+                collect(path,*_parse_cached(path,output/'trace_cache',windows_by_path[path]))
             except Exception as exc:
                 errors.append(dict(trace_path=path,error=str(exc)))
                 LOG.exception('stage=startup_trace path=%s status=failed',path)
                 parse_progress.advance(failed=True)
     else:
         with ProcessPoolExecutor(max_workers=min(workers,len(paths))) as pool:
-            tasks={pool.submit(_parse_cached,path,str(output/'trace_cache')):path for path in paths}
+            tasks={pool.submit(_parse_cached,path,str(output/'trace_cache'),windows_by_path[path]):path for path in paths}
             for task in as_completed(tasks):
                 path=tasks[task]
                 try:
@@ -112,7 +163,7 @@ def _run(provider, output, workers, synthetic, diagnostics):
     analysis_progress = AnalysisProgress('startup_analysis_progress',len(valid))
     for index,row in enumerate(valid,1):
         failed = False
-        facts=provider_facts.get(startup_identity(row)) if provider_mode else facts_by_path.get(str(Path(row['trace_path']).resolve()))
+        facts=facts_by_path.get(str(Path(row['trace_path']).resolve()))
         if facts is not None:
             try:
                 item = describe_startup(row,facts)

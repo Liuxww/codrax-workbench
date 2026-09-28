@@ -1,0 +1,113 @@
+"""Deployment diagnostics for the standalone PerfSage vNext engine."""
+from pathlib import Path
+import ctypes
+import json
+import os
+import sys
+import tempfile
+
+
+REPORT_ASSETS=(
+    'templates/report.html',
+    'templates/active_diagnosis.html',
+    'templates/pages/application.html',
+    'templates/pages/frame.html',
+    'templates/pages/operation.html',
+    'templates/pages/overview.html',
+    'templates/pages/root_cause.html',
+    'templates/pages/test_case.html',
+    'static/frame_timeline.js',
+    'static/frame_trace_evidence.js',
+    'static/local_trace.js',
+    'static/operation_evidence.js',
+    'static/report.css',
+    'static/report.js',
+    'static/resource_tables.js',
+)
+
+
+def _asset_root():
+    repository=Path(__file__).resolve().parents[3]
+    if all((repository/path).is_file() for path in REPORT_ASSETS):return repository
+    return Path(sys.prefix)
+
+
+def _check_native(path):
+    library=ctypes.CDLL(str(path))
+    library.perfsage_interval_abi.restype=ctypes.c_int
+    library.perfsage_trace_lexer_abi.restype=ctypes.c_int
+    interval_abi=int(library.perfsage_interval_abi())
+    trace_abi=int(library.perfsage_trace_lexer_abi())
+    if interval_abi!=1:raise RuntimeError('unsupported interval ABI: '+str(interval_abi))
+    if trace_abi!=3:raise RuntimeError('unsupported trace lexer ABI: '+str(trace_abi))
+    return dict(interval_abi=interval_abi,trace_lexer_abi=trace_abi)
+
+
+def diagnose(workspace='outputs/vnext',require_native=False,config_path=None):
+    """Return machine-readable readiness checks without changing analysis state."""
+    checks=[]
+    def add(name,status,detail,**extra):
+        checks.append(dict(name=name,status=status,detail=str(detail),**extra))
+
+    version='.'.join(map(str,sys.version_info[:3]))
+    add('python','ok' if sys.version_info[:2]>=(3,8) else 'failed',version)
+    for module in ('numpy','jinja2','jsonschema'):
+        try:
+            imported=__import__(module);add(module,'ok',getattr(imported,'__version__','installed'))
+        except Exception as exc:add(module,'failed',str(exc),error_type=type(exc).__name__)
+
+    config=Path(config_path).resolve() if config_path else Path(__file__).with_name('default_config.json')
+    try:
+        # Exercise the same merge and contracts as task creation.  Invalid
+        # external-tool arguments must fail here, not after a long batch.
+        from .engine import _configuration
+        from .codrax_runner import validate_config as validate_codrax_config
+        from .io_converter import validate_config as validate_io_conversion_config
+        from .trace_converter import validate_config as validate_trace_conversion_config
+        from .contracts import validate_constraints
+        from perfsage.native_trace import validate_present_fence_adapter
+        value=_configuration(config_path)
+        value['constraints']=validate_constraints(value.get('constraints'))
+        value['codrax']=validate_codrax_config(value.get('codrax'))
+        value['io_conversion']=validate_io_conversion_config(value.get('io_conversion'))
+        value['trace_conversion']=validate_trace_conversion_config(value.get('trace_conversion'))
+        from .jank_detection import validate_config as validate_jank_detection
+        value['jank_detection']=validate_jank_detection(value.get('jank_detection'))
+        value.setdefault('present_fence',{})['adapter']=validate_present_fence_adapter(
+            value.get('present_fence',{}).get('adapter'))
+        workers=value.get('workers',8)
+        if isinstance(workers,bool) or not isinstance(workers,int) or workers<1 or workers>64:
+            raise ValueError('workers must be between 1 and 64')
+        if value.get('backend','numpy') not in ('python','numpy','cpp'):
+            raise ValueError('backend must be python, numpy or cpp')
+        add('runtime_config','ok',config,schema=value.get('schema'),backend=value.get('backend'),
+            codrax_enabled=value['codrax']['enabled'],
+            trace_conversion_enabled=value['trace_conversion']['enabled'])
+    except Exception as exc:add('runtime_config','failed',str(exc),path=str(config),error_type=type(exc).__name__)
+
+    root=_asset_root();missing=[path for path in REPORT_ASSETS if not (root/path).is_file()]
+    add('report_assets','failed' if missing else 'ok',root,missing=missing)
+
+    workspace=Path(workspace).resolve()
+    try:
+        workspace.mkdir(parents=True,exist_ok=True)
+        handle,path=tempfile.mkstemp(prefix='.perfsage-doctor-',dir=str(workspace));os.close(handle)
+        Path(path).unlink()
+        add('workspace','ok',workspace)
+    except Exception as exc:add('workspace','failed',str(exc),path=str(workspace),error_type=type(exc).__name__)
+
+    native_value=os.environ.get('PERFSAGE_NATIVE_LIBRARY') or os.environ.get('PERFSAGE_INTERVAL_LIBRARY')
+    if not native_value:
+        add('native_acceleration','failed' if require_native else 'optional_missing',
+            'PERFSAGE_NATIVE_LIBRARY is not set; NumPy/Python execution remains available')
+    else:
+        native_path=Path(native_value).resolve()
+        try:
+            if not native_path.is_file():raise FileNotFoundError(native_path)
+            add('native_acceleration','ok',native_path,**_check_native(native_path))
+        except Exception as exc:
+            add('native_acceleration','failed',str(exc),path=str(native_path),error_type=type(exc).__name__)
+
+    failures=[row for row in checks if row['status']=='failed']
+    return dict(schema='perfsage-vnext-doctor/1',ok=not failures,workspace=str(workspace),
+                asset_root=str(root),checks=checks,failures=len(failures))

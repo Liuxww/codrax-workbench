@@ -1,0 +1,141 @@
+"""Iterative, auditable validation of concrete frame hypotheses."""
+from collections import defaultdict
+
+from .contracts import stable_id
+from .cross_frame import hypothesis_signature,hypothesis_title,hypothesis_impact_ns
+
+
+VERSION='hypothesis-validation/1'
+_STATE_MECHANISMS={
+    'running':{'function_load','cpu_supply','interrupt_pressure'},
+    'runnable':{'priority_insufficiency'},
+    'sleep':{'sleep_dependency'},
+    'd':{'lock_contention'},
+    'io':{'io_blocking'},
+}
+
+
+def _dominant_state(row):
+    states=(row.get('result') or {}).get('states_ns') or {}
+    values={name:max(0,int(states.get(name) or 0)) for name in _STATE_MECHANISMS}
+    return max(values,key=values.get) if any(values.values()) else None
+
+
+def _supported(row):
+    output=[]
+    hypotheses=list(row.get('validation_hypotheses') or [])+list(row.get('hypotheses') or [])
+    for hypothesis in hypotheses:
+        signature=hypothesis_signature(hypothesis)
+        if signature and signature not in {item[0] for item in output}:output.append((signature,hypothesis))
+    return output
+
+
+def _applicable(row,hypothesis):
+    mechanism=hypothesis.get('mechanism');state=_dominant_state(row)
+    return mechanism in _STATE_MECHANISMS.get(state,set())
+
+
+def _assessed(row):
+    """Whether absence of a cause is strong enough to count as refutation."""
+    if row.get('analysis_depth')!='deep':return False
+    result=row.get('result') or {};continuation=result.get('continuation') or {}
+    coverage=continuation.get('completed_coverage') or {}
+    if coverage and not coverage.get('event_families_complete',False):return False
+    if continuation.get('quality_gaps'):return False
+    return int(result.get('unknown_ns') or 0)==0
+
+
+def validate(findings,representative_plan,max_rounds=3,max_residual_representatives_per_branch=3):
+    """Discover from representatives, validate globally, then revisit residuals.
+
+    The current fact population may already contain deep facts.  This module is
+    intentionally pure: it records which future engine queries can be skipped
+    without coupling selection semantics to Trace extraction.
+    """
+    if isinstance(max_rounds,bool) or not isinstance(max_rounds,int) or max_rounds<1:
+        raise ValueError('max_rounds must be a positive integer')
+    if (isinstance(max_residual_representatives_per_branch,bool) or
+            not isinstance(max_residual_representatives_per_branch,int) or
+            max_residual_representatives_per_branch<1):
+        raise ValueError('max_residual_representatives_per_branch must be a positive integer')
+    by_id={row['observation_id']:row for row in findings}
+    targets=[row for row in findings if row.get('side')=='target' and row.get('metric_kind')=='jank'
+             and (row.get('selection') or {}).get('selected')]
+    target_ids={row['observation_id'] for row in targets}
+    ordered_reps=[identity for identity in representative_plan.get('representative_observation_ids',[])
+                  if identity in target_ids]
+    known={};rounds=[];explained=set();attempted=set()
+    for round_index in range(1,max_rounds+1):
+        if round_index==1:
+            seeds=[identity for identity in ordered_reps if identity not in attempted]
+        else:
+            residual=sorted(target_ids-explained)
+            preferred=[identity for identity in ordered_reps if identity in residual and identity not in attempted]
+            # A failed residual seed must not hide a different unexplained
+            # branch. Retain preferred representatives, then add one stable
+            # untried seed from every still-uncovered state branch.
+            seeds=list(preferred);counts=defaultdict(int)
+            for identity in seeds:counts[_dominant_state(by_id[identity]) or 'unknown']+=1
+            ranked=sorted((identity for identity in residual if identity not in attempted and identity not in seeds),
+                          key=lambda identity:(-(int(by_id[identity].get('end_ns') or 0)-
+                                                 int(by_id[identity].get('start_ns') or 0)),identity))
+            for identity in ranked:
+                if identity in attempted or identity in seeds:continue
+                branch=_dominant_state(by_id[identity]) or 'unknown'
+                if counts[branch]>=max_residual_representatives_per_branch:continue
+                seeds.append(identity);counts[branch]+=1
+        if not seeds:break
+        attempted.update(seeds);new=[]
+        for identity in seeds:
+            for signature,hypothesis in _supported(by_id[identity]):
+                key=repr(signature)
+                if key in known:continue
+                known[key]=dict(id=stable_id('hypothesis',[VERSION,signature]),signature=signature,
+                    title=hypothesis_title(hypothesis),mechanism=hypothesis.get('mechanism'),
+                    origin_observation_ids=[identity],hypothesis=hypothesis)
+                new.append(key)
+        matrix=[];newly_explained=set()
+        for key,catalog in known.items():
+            signature=catalog['signature'];hypothesis=catalog['hypothesis']
+            for row in findings:
+                supported=dict(_supported(row))
+                if signature in supported:
+                    status='supported';impact=hypothesis_impact_ns(supported[signature])
+                    if row['observation_id'] in target_ids:newly_explained.add(row['observation_id'])
+                elif not _applicable(row,hypothesis):status='not_applicable';impact=0
+                elif supported or _assessed(row):status='refuted';impact=0
+                else:status='unassessed';impact=None
+                matrix.append(dict(hypothesis_id=catalog['id'],observation_id=row['observation_id'],
+                                   side=row.get('side'),status=status,impact_duration_ns=impact))
+        before=len(explained);explained.update(newly_explained)
+        rounds.append(dict(round=round_index,seed_observation_ids=seeds,
+            new_hypothesis_ids=[known[key]['id'] for key in new],hypotheses_total=len(known),
+            newly_explained_frames=len(explained)-before,explained_frames=len(explained),
+            residual_frames=len(target_ids-explained),stop_reason=None,matrix=matrix))
+        remaining_unattempted=(target_ids-explained)-attempted
+        if not new and len(explained)==before and not remaining_unattempted:
+            rounds[-1]['stop_reason']='no_new_hypothesis_or_coverage';break
+        if not target_ids-explained:
+            rounds[-1]['stop_reason']='all_target_jank_explained';break
+    final_matrix=rounds[-1]['matrix'] if rounds else []
+    support=defaultdict(lambda:defaultdict(set));unassessed=defaultdict(lambda:defaultdict(set))
+    for row in final_matrix:
+        if row['status']=='supported':support[row['hypothesis_id']][row.get('side')].add(row['observation_id'])
+        elif row['status']=='unassessed':unassessed[row['hypothesis_id']][row.get('side')].add(row['observation_id'])
+    catalog=[]
+    for item in known.values():
+        hid=item['id'];catalog.append(dict(id=hid,title=item['title'],mechanism=item['mechanism'],
+            signature_key=repr(item['signature']),
+            origin_observation_ids=item['origin_observation_ids'],
+            target_supported_observation_ids=sorted(support[hid]['target']),
+            baseline_supported_observation_ids=sorted(support[hid]['baseline']),
+            target_unassessed_observation_ids=sorted(unassessed[hid]['target']),
+            baseline_unassessed_observation_ids=sorted(unassessed[hid]['baseline']),
+            unassessed_observation_ids=sorted(unassessed[hid]['target']|unassessed[hid]['baseline']),
+            validation_complete=not bool(unassessed[hid]['target'])))
+    catalog.sort(key=lambda row:(-len(row['target_supported_observation_ids']),row['title']))
+    return dict(schema=VERSION,rounds=rounds,hypotheses=catalog,
+        target_jank_frames=len(target_ids),explained_target_frames=len(explained),
+        unexplained_target_observation_ids=sorted(target_ids-explained),
+        representative_observation_ids=ordered_reps,
+        coverage_ratio=round(len(explained)/max(1,len(target_ids)),4),matrix=final_matrix)

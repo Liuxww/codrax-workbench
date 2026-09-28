@@ -236,7 +236,10 @@ def test_analysis_collects_all_findings_before_batch_and_uses_wrappers_and_cache
     result=inspect_thread_work(findings,reader,data)
     assert len(source.calls)==2
     assert next(call['intervals'] for call in source.calls if call['trace_id']=='a')==[interval(),interval(2)]
-    assert 'work-1' in result[0]['action'] and 'work-2' in result[1]['action']
+    # Wall-clock-only fixtures retain observations but cannot justify CPU-work advice.
+    assert all('action' not in finding for finding in result)
+    assert result[0]['thread_work_evidence'][0]['functions'][0]['function_name']=='work-1'
+    assert result[1]['thread_work_evidence'][0]['functions'][0]['function_name']=='work-2'
     assert len(result[1]['thread_work_evidence'])==3
     assert inspect_thread_work(expected,reader,data)==result
     assert len(source.calls)==2

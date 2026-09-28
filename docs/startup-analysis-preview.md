@@ -1,8 +1,10 @@
 # Android 启动分析第一版
 
 实现范围：聚合对比发现差异 → 逐次核查 → 每次目标启动详情。不影响原丢帧流程。
-正式路径复用 provider 的线程区间取证接口，不直接读取原始 Trace，不限制文件格式。
-文本 ftrace 读取器仅用于显式模拟模式，不作为正式取证失败后的降级路径。
+Provider 只负责返回启动里程碑、所属主线程和 Trace 路径。正式与模拟路径都由 PerfSage
+读取 Trace 并提取函数、调度状态、Binder 与依赖线程事实，不消费 Provider 生成的详细事实。
+Trace 读取已复用 vNext 的统一事实引擎：同一解析版本、内容寻址阶段缓存、C++ 紧凑索引、
+大 Trace 窗口化物化及统一函数/调度/Binder 事实模型，不再使用启动专属轻量解析链。
 
 ## 快速看效果
 
@@ -10,7 +12,7 @@
 python scripts/demo_startup_analysis.py --output outputs/startup_aggregate_sample --workers 4
 ```
 
-生成 `report.html`、`analysis.json`、模拟 ftrace 和原始事实缓存。模拟数据明确标识，
+生成 `report.html`、`analysis.json`、模拟 ftrace 和 vNext 原始事实缓存。模拟数据明确标识，
 覆盖两个应用、多次冷温热路径、额外调用、局部等待、整体更快但局部增加。
 第一版暂时独立启动报告，不挤入原丢帧六页。
 
@@ -24,28 +26,25 @@ python scripts/run_live_case_analysis.py --analysis-type startup --module YOUR_M
 
 启动分支调用 `create_provider(analysis_type='startup')`，然后调用一次 `scan_startups()`。
 后者读取配置并轻量扫描，返回 list[dict] 或 DataFrame。丢帧分支保持原有无参工厂和调用顺序。
-扫描后按 `(side, trace_id)` 合批调用已有 `extract_thread_interval_facts_batch`，
-参数及 `function_trees` 返回结构沿用 [已有契约](provider-contract-v2-draft.md#同一-trace-的线程区间批量提取可选增量优先使用)。
-指定主线程 ID（当前使用应用 PID），从启动开始到完成时间取证；完成时间未提供时请求到首帧后 2 秒。
-不新增 provider 接口；批量方法不存在时沿用现有封装的单区间方法，批量调用失败不自动拆成单次重新解析。
-取证失败记录日志并保留时间点统计，不回退本地文本解析器，不把失败的函数数据当作零。
-这些新字段名需在实际接入时逐项确认映射，不能假定旧接口已有同名数据。
+PerfSage 按标准化后的 `trace_path` 去重，同一 Trace 只解析一次；一份 Trace 中的多次启动在
+内存事实上分别裁剪，避免重复读取。Trace 读取或解析失败时该启动不进入聚合，错误显式保留，
+不回退调用 Provider 详细事实接口，也不把失败数据当作零。
 
 | 字段 | 含义 |
 |---|---|
 | side | target / baseline；无基线时只返回 target |
 | trace_id | 当前集合中 Trace 标识 |
-| trace_path | 可选来源路径；正式路径不打开该文件，模拟解析模式才需要本地文本路径 |
+| trace_path | PerfSage 可读取的 Trace 路径；必填 |
 | startup_id | 一份 Trace 内的启动实例标识，可含多次启动 |
-| application_name | 应用名称 |
-| process_id | 此次启动应用进程 PID，正整数 |
+| thread_id | 此次启动应用主线程 TID，正整数；Android 主线程同时作为进程 leader 使用 |
+| application_name | 可选；缺失时由 PerfSage 从主线程名推导 |
 | start_us | 点击抬手时间，Trace 内微秒时间轴 |
 | response_us | 桌面图标开始运动时间，同一时间轴 |
 | first_frame_us | 应用首帧全屏送显时间，不等于内容加载完成 |
 | complete_us | 页面内容加载完成时间，可为 None |
 
 必填时间缺失/倒序直接记错，不猜测。失败实例不作为成功缓存，其他实例继续。
-完成时间缺失，公共阶段统计只到首帧，额外请求首帧后 2 秒的观察范围；provider 返回范围内实际存在的函数，不补造超出 Trace 的数据，不称其为启动完成时间。
+完成时间缺失，公共阶段统计只到首帧，PerfSage 继续观察首帧后最多 2 秒；不补造超出 Trace 的数据，不称其为启动完成时间。
 标签非必需，点位组合识别是 fallback 证据，不以单个长函数判断冷热。
 缺少采样点不能证明工作从未执行。公开依据：
 [AOSP](https://android.googlesource.com/platform/frameworks/base/+/master/services/core/java/com/android/server/wm/ActivityMetricsLaunchObserver.java)、
@@ -87,17 +86,15 @@ python scripts/run_live_case_analysis.py --analysis-type startup --module YOUR_M
 线程名和时间轴标签分栏，窄屏横向滚动，不缩放挤压文字。
 字段依据：[Android Binder Trace事件](https://android.googlesource.com/kernel/common/+/refs/heads/android-mainline/drivers/android/binder_trace.h)。
 
-正式模式按不同 Trace 使用线程池并发调用 provider，`--workers` 控制上限，建议先 4；provider 需支持不同 Trace 并发。
-同 Trace 的全部启动请求一次合批，重复区间去重。复用已有 `trace_fact_cache` 内存/磁盘缓存，
-配置各侧 `test_version` 和 `test_date` 后可跨运行复用；未配置则仅本轮复用，避免跨数据集串用。
-失败取证不缓存。更新分析逻辑后重新分析原始事实。显式模拟模式才使用本地文本解析及 `trace_cache/`。
+不同 Trace 使用进程池并发解析，`--workers` 控制上限，建议先 4。同 Trace 的全部启动共享一次解析结果。
+解析缓存按 Trace 内容、vNext 事实版本、原生解析器版本和限制配置寻址；Trace 内容或解析器版本变化时自动失效，失败解析不缓存。
+大 Trace 首次构建一次 `.psidx` 紧凑索引，随后只物化该 Trace 中所有启动窗口的并集，不把完整 Trace 的 Python 对象常驻内存。
+更新分析逻辑但解析器未变化时可复用原始事实。
 真实百份大 Trace 的内存和运行时间尚待测量。
 
-线程接口增量增加 `wakeup_trees`，复用帧唤醒树结构，以查询线程为根；详见线程区间契约。仍不要求逐段调度切换时间。
-当前启动接入层校验并保留这棵树到分析事实中；基于该树的启动依赖解释与后续线程取证调度尚需接线，不能把完成契约更新当作已经完成分析消费。
-累计状态用于完整函数调用的对比；函数跨阶段或被区间截断时不按比例分摊状态。
-正式模式不输出虚构的调度时序或 Binder 依赖，当前扫描字段也未提供 RenderThread ID，所以先分析主线程。
-样例中的依赖线程图来自实验性解析器的模拟事实，不代表已从该 provider 接口获得阻塞关系。
+调度区间、函数树与同步 Binder 依赖均由 PerfSage 从 Trace 重建。累计状态用于完整函数调用的对比；
+函数跨阶段或被区间截断时不按比例分摊状态。无法建立唯一 Binder 或唤醒关系时不虚构依赖。
+RenderThread 和其他关键依赖线程由 Trace 线程与依赖关系识别，不要求扫描接口额外返回。
 
 ## 启动耗时分解
 

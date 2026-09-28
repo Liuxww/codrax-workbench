@@ -106,6 +106,23 @@ def _similarity(target: Mapping[str, Any], baseline: Mapping[str, Any],
         score += 1.0
         if explain: reasons.append("帧标识模板一致")
 
+    # Stack shape is a final discriminator, not a primary alignment signal.
+    # Interaction/lifecycle anchors outrank it, and an interaction ordinal
+    # contradiction has already returned -inf in InteractionFrameMatcher.
+    strong_anchor = bool((target_interaction and baseline_interaction and
+                          target_interaction == baseline_interaction) or
+                         (target_lifecycle and baseline_lifecycle and
+                          target_lifecycle == baseline_lifecycle))
+    target_stack=dict(target.get("_alignment_stack_profile") or ())
+    baseline_stack=dict(baseline.get("_alignment_stack_profile") or ())
+    if not strong_anchor and target_stack and baseline_stack:
+        names=set(target_stack)|set(baseline_stack)
+        shared=sum(min(target_stack.get(name,0),baseline_stack.get(name,0)) for name in names)
+        total=sum(max(target_stack.get(name,0),baseline_stack.get(name,0)) for name in names)
+        similarity=shared/total if total else 0.0
+        score += 0.75*similarity
+        if explain and similarity>=0.5:reasons.append("候选帧调用栈结构相似")
+
     target_duration = target.get("_alignment_duration")
     baseline_duration = baseline.get("_alignment_duration")
     if target_duration is None: target_duration = _float(target, "function_cost")

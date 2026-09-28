@@ -31,7 +31,7 @@ class ProblemVisibility(HTMLParser):
 def findings():
     return [dict(problem_id='issue-'+str(n),title='Work-'+str(n),result_type='root_cause',
                  scope={'app_name':'app','test_scene_name':'case','operation_ordinal':1},
-                 impact={'affected_frames':n,'affected_frame_keys':['f'+str(n)]}) for n in range(1,9)]
+                 impact={'affected_frames':n,'affected_frame_keys':['t::1']}) for n in range(1,9)]
 
 
 def test_display_top_five_keeps_all_other_findings_reachable():
@@ -40,7 +40,7 @@ def test_display_top_five_keeps_all_other_findings_reachable():
     parsed.feed(html)
     assert parsed.visible==['Work-'+str(n) for n in range(8,3,-1)]
     assert parsed.folded==['Work-3','Work-2','Work-1']
-    assert '其他发现（3）' in html
+    assert '其他丢帧问题（3）' in html
     assert len(set(parsed.visible+parsed.folded))==8
 
 

@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import logging
 import re
 from pathlib import Path
@@ -207,61 +208,46 @@ def test_invalid_record_does_not_drop_valid_siblings(tmp_path):
     assert 'response_us' in result['errors'][0]['error']
 
 
-def test_startup_uses_existing_provider_batch_without_local_trace(tmp_path,monkeypatch):
-    import json
-    import perfsage.startup_pipeline as pipeline
-    monkeypatch.setattr(pipeline,'parse_ftrace',lambda *_:pytest.fail('must not read Trace'))
+def test_startup_ignores_provider_trace_facts_and_parses_trace_itself(tmp_path):
+    source=demo_provider(tmp_path).scan_startups()[0]
+    source.pop('application_name')
     class Provider:
-        calls=[]
-        def scan_startups(self):
-            return [row(sid=str(i),trace_path='remote://binary.trace') for i in (1,2)]
+        calls=0
+        def scan_startups(self):return [source]
         def extract_thread_interval_facts_batch(self,**request):
-            self.calls.append(request)
-            return [dict(trace_id=request['trace_id'],**interval,function_trees=[
-                dict(function_name='work',start_time_us=2000,duration_us=20000,
-                     running_time_ms=12,runnable_time_ms=8,children=[])]) for interval in request['intervals']]
+            self.calls+=1
+            raise AssertionError('startup analysis must extract Trace facts itself')
     provider=Provider()
-    result=run_startup_analysis(provider,tmp_path/'out',workers=2)
-    assert result['status']=='PASS' and result['startup_count']==2
-    assert len(provider.calls)==1 and len(provider.calls[0]['intervals'])==1
+    result=run_startup_analysis(provider,tmp_path/'out',workers=1)
+    assert result['status']=='PASS' and result['startup_count']==1
+    assert provider.calls==0
     data=json.loads(Path(result['result_path']).read_text(encoding='utf-8'))
-    startup=data['startups'][0]
-    assert startup['features'][0]['states_ms']=={'Running':12,'Runnable':8}
-    assert startup['critical_dependencies']==[]
-    assert all(s['state']=='Unknown' for s in startup['time_budget'])
+    assert data['startups'][0]['application_name']=='阅读器'
+    assert data['startups'][0]['has_function_evidence']
 
 
-def test_provider_failure_retains_timings_without_parser_fallback(tmp_path,monkeypatch):
-    import perfsage.startup_pipeline as pipeline
-    monkeypatch.setattr(pipeline,'parse_ftrace',lambda *_:pytest.fail('no fallback'))
+def test_missing_trace_fails_without_using_provider_facts(tmp_path):
     class Provider:
-        def scan_startups(self):return [row(trace_path='not-local')]
-        def extract_thread_interval_facts_batch(self,**kwargs):raise RuntimeError('extraction failed')
+        def scan_startups(self):return [row(trace_path=str(tmp_path/'missing.ftrace'))]
+        def extract_thread_interval_facts_batch(self,**kwargs):
+            raise AssertionError('must not be called')
     result=run_startup_analysis(Provider(),tmp_path/'out',workers=1)
-    assert result['status']=='PARTIAL' and result['startup_count']==1
+    assert result['status']=='FAIL' and result['startup_count']==0
     assert result['finding_count']==0
-    assert 'extraction failed' in result['errors'][0]['error']
+    assert 'No such file' in result['errors'][0]['error']
 
 
-def test_provider_cache_reused_and_intervals_batched(tmp_path,monkeypatch):
-    import perfsage.startup_provider as adapter
-    monkeypatch.setattr(adapter,'cache_options',lambda *args:dict(root=str(tmp_path/'facts'),
-        sources={'target':{'test_version':'v1','test_date':'date1'}}))
+def test_trace_is_parsed_once_for_multiple_startups_and_cache_is_reused(tmp_path):
+    records=demo_provider(tmp_path).scan_startups()
+    selected=records[:2]
+    assert selected[0]['trace_path']==selected[1]['trace_path']
     class Provider:
-        calls=[]
-        def scan_startups(self):
-            a=row();a.pop('trace_path')
-            b=dict(a,startup_id='2',start_us=200000,response_us=201000,first_frame_us=300000,complete_us=350000)
-            return [a,b]
-        def extract_thread_interval_facts_batch(self,**request):
-            self.calls.append(request)
-            return [dict(trace_id=request['trace_id'],**i,function_trees=[dict(function_name='work',
-                start_time_us=i['start_time_us']+2000,duration_us=20000,children=[])]) for i in reversed(request['intervals'])]
+        def scan_startups(self):return selected
     p=Provider()
-    assert run_startup_analysis(p,tmp_path/'out',workers=2)['status']=='PASS'
-    assert len(p.calls)==1 and len(p.calls[0]['intervals'])==2
-    assert run_startup_analysis(p,tmp_path/'out',workers=2)['status']=='PASS'
-    assert len(p.calls)==1
+    first=run_startup_analysis(p,tmp_path/'out',workers=2)
+    assert first['status']=='PASS' and first['startup_count']==2 and first['cache_hits']==0
+    second=run_startup_analysis(p,tmp_path/'out',workers=2)
+    assert second['status']=='PASS' and second['startup_count']==2 and second['cache_hits']==1
 
 
 def test_provider_cumulative_states_are_not_prorated_across_milestones():
@@ -381,7 +367,7 @@ def test_dependency_display_budget_and_empty_call_tree(tmp_path):
     deps,audit=critical_dependencies(record,raw,max_threads=1)
     assert len(deps)==1 and deps[0]['thread_name']=='StartupWorker'
     assert audit['identified_threads']==2
-    raw['slices']=[s for s in raw['slices'] if s['process_id']==record['process_id'] and s['thread_id']==record['process_id']]
+    raw['slices']=[s for s in raw['slices'] if s['process_id']==record['thread_id'] and s['thread_id']==record['thread_id']]
     r=describe_startup(record,raw)
     assert len(r['critical_dependencies'])==2
     tracks=[t for t in r['execution_tracks'] if t['thread_role']=='dependency']

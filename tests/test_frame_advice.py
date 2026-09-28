@@ -82,7 +82,7 @@ def test_feedback_only_counts_advice_members_and_renders_steps():
     assert feedback['review']['frames_with_actions']==1
     assert feedback['problems'][0]['impact']['affected_frames']==2
     html=advice_html(feedback['problems'][0])
-    assert '1帧' in html and '第1步' in html and 'base.apk' in html
+    assert '1 帧' in html and '第1步' in html and 'base.apk' in html
 
 
 def test_factory_failure_isolated_from_validated_analysis(tmp_path):

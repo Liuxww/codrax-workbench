@@ -1,0 +1,215 @@
+"""Experimental dependency-addressed cache; never reads production caches."""
+from dataclasses import dataclass
+import gzip
+import json
+import os
+import socket
+import uuid
+from pathlib import Path
+from time import perf_counter,time,sleep
+
+from .analysis_state import AnalysisState, fingerprint, encode
+
+
+@dataclass
+class StageResult:
+    key: str
+    value: object
+    cache_hit: bool
+    elapsed_ms: float
+    cache_reason: str = 'unknown'
+
+
+class StageCache:
+    def __init__(self, path, inline_bytes=1024*1024, lease_wait_seconds=300, lease_stale_seconds=900):
+        self.state=AnalysisState(path,'perfsage-vnext-stages/1')
+        self.inline_bytes=int(inline_bytes)
+        if self.inline_bytes<0:raise ValueError('inline_bytes must be nonnegative')
+        self.artifact_dir=Path(str(self.state.path)+'.artifacts')
+        self.lease_dir=Path(str(self.state.path)+'.leases')
+        self.lease_wait_seconds=float(lease_wait_seconds);self.lease_stale_seconds=float(lease_stale_seconds)
+        if self.lease_wait_seconds<=0 or self.lease_stale_seconds<=0:
+            raise ValueError('lease timeouts must be positive')
+        self.metrics=[]
+
+    def _artifact_path(self,key):return self.artifact_dir/(key+'.json.gz')
+    # Keep the transient lease name short enough for legacy Windows MAX_PATH.
+    # The complete dependency key remains the authoritative SQLite key.  This
+    # file only serializes concurrent writers, so a 128-bit locator is ample.
+    def _lease_path(self,key):return self.lease_dir/(key[:32]+'.lease')
+
+    @staticmethod
+    def _process_alive(pid):
+        try:os.kill(int(pid),0);return True
+        except (OSError,ValueError,TypeError):return False
+
+    def _reclaimable(self,path):
+        try:
+            payload=json.loads(path.read_text(encoding='utf-8'));age=time()-float(payload.get('created',0))
+        except (OSError,ValueError,TypeError,json.JSONDecodeError):
+            try:age=time()-path.stat().st_mtime
+            except OSError:return False
+            return age>=self.lease_stale_seconds
+        if payload.get('host')==socket.gethostname() and not self._process_alive(payload.get('pid')):return True
+        return age>=self.lease_stale_seconds
+
+    def _acquire(self,key):
+        self.lease_dir.mkdir(parents=True,exist_ok=True);path=self._lease_path(key)
+        token=uuid.uuid4().hex;payload=dict(token=token,pid=os.getpid(),host=socket.gethostname(),created=time())
+        deadline=time()+self.lease_wait_seconds
+        while True:
+            try:
+                descriptor=os.open(str(path),os.O_CREAT|os.O_EXCL|os.O_WRONLY)
+                try:os.write(descriptor,json.dumps(payload,separators=(',',':')).encode('utf-8'))
+                finally:os.close(descriptor)
+                return path,token
+            except FileExistsError:
+                if self._reclaimable(path):
+                    try:path.unlink()
+                    except FileNotFoundError:pass
+                    continue
+                if time()>=deadline:raise TimeoutError('stage cache lease wait timed out for '+key)
+                sleep(0.05)
+
+    @staticmethod
+    def _release(path,token):
+        try:payload=json.loads(path.read_text(encoding='utf-8'))
+        except (OSError,json.JSONDecodeError):return
+        if payload.get('token')==token:
+            try:path.unlink()
+            except FileNotFoundError:pass
+
+    def _load(self,key,cached):
+        if not isinstance(cached,dict):return None
+        if 'value' in cached:
+            return cached['value'] if cached.get('checksum')==fingerprint(cached['value']) else None
+        artifact=cached.get('artifact')
+        if not artifact or cached.get('format')!='gzip-json/1':return None
+        path=self._artifact_path(key)
+        try:
+            with gzip.open(str(path),'rt',encoding='utf-8') as stream:value=json.load(stream)
+        except (OSError,EOFError,json.JSONDecodeError):return None
+        return value if cached.get('checksum')==fingerprint(value) else None
+
+    def _lookup_key(self,key):
+        try:cached=self.state.get(key)
+        except json.JSONDecodeError:return None,'invalid_cache_metadata'
+        if cached is None:return None,'cache_entry_absent'
+        value=self._load(key,cached)
+        return ((value,'verified_cache_hit') if value is not None else
+                (None,'invalid_cached_artifact'))
+
+    def _store(self,key,value):
+        payload=encode(value).encode('utf-8');checksum=fingerprint(value)
+        if len(payload)<=self.inline_bytes:
+            self.state.put(key,dict(value=value,checksum=checksum));return
+        self.artifact_dir.mkdir(parents=True,exist_ok=True)
+        path=self._artifact_path(key);temporary=path.with_suffix(path.suffix+'.tmp')
+        # Stage artifacts are an execution cache, not archival storage. Level
+        # 1 avoids spending minutes recompressing large extracted fact sets;
+        # integrity is still guaranteed by the content checksum.
+        with gzip.open(str(temporary),'wb',compresslevel=1) as stream:stream.write(payload)
+        os.replace(str(temporary),str(path))
+        self.state.put(key,dict(artifact=path.name,format='gzip-json/1',checksum=checksum,
+                                uncompressed_bytes=len(payload)))
+
+    def _prepare_store(self,key,value):
+        payload=encode(value).encode('utf-8');checksum=fingerprint(value)
+        if len(payload)<=self.inline_bytes:return dict(value=value,checksum=checksum)
+        self.artifact_dir.mkdir(parents=True,exist_ok=True)
+        path=self._artifact_path(key);temporary=path.with_suffix(path.suffix+'.tmp')
+        with gzip.open(str(temporary),'wb',compresslevel=1) as stream:stream.write(payload)
+        os.replace(str(temporary),str(path))
+        return dict(artifact=path.name,format='gzip-json/1',checksum=checksum,
+                    uncompressed_bytes=len(payload))
+
+    def lookup(self, stage, version, inputs, dependencies=()):
+        """Return a verified hit without running compute, or None."""
+        started=perf_counter()
+        key=fingerprint(['stage/1',stage,version,inputs,list(dependencies)])
+        value,reason=self._lookup_key(key)
+        if value is None:return None
+        return StageResult(key,value,True,(perf_counter()-started)*1000,reason)
+
+    def lookup_many(self,stage,version,inputs_rows,dependencies=()):
+        """Bulk verified lookup aligned to ``inputs_rows``; misses are None."""
+        inputs_rows=list(inputs_rows)
+        if not inputs_rows:return []
+        started=perf_counter()
+        keys=[fingerprint(['stage/1',stage,version,inputs,list(dependencies)]) for inputs in inputs_rows]
+        cached=self.state.get_many(keys);elapsed=(perf_counter()-started)*1000/max(1,len(keys))
+        output=[]
+        for key in keys:
+            value=self._load(key,cached.get(key))
+            output.append(StageResult(key,value,True,elapsed,'verified_cache_hit') if value is not None else None)
+        return output
+
+    def run(self, stage, version, inputs, compute, dependencies=()):
+        """Failures are not cached. Dependency keys invalidate downstream stages."""
+        started=perf_counter()
+        key=fingerprint(['stage/1',stage,version,inputs,list(dependencies)])
+        value,reason=self._lookup_key(key);hit=value is not None
+        if not hit:
+            lease,token=self._acquire(key)
+            try:
+                # A different process may have committed while this process
+                # waited for the lease.  Recheck before doing expensive work.
+                refreshed,_=self._lookup_key(key)
+                if refreshed is not None:
+                    value=refreshed;hit=True;reason='coalesced_after_lease_wait'
+                else:
+                    value=compute()
+                    self._store(key,value)
+                    reason='computed_after_'+reason
+            finally:self._release(lease,token)
+        elapsed=(perf_counter()-started)*1000
+        self.metrics.append(dict(stage=stage,cache_hit=hit,cache_reason=reason,
+                                 elapsed_ms=round(elapsed,3)))
+        return StageResult(key,value,hit,elapsed,reason)
+
+    def run_many(self,stage,version,jobs,dependencies=()):
+        """Run independent small cache items with one SQLite read and write batch.
+
+        Jobs are ``(inputs, compute)`` pairs. Duplicate semantic keys are
+        coalesced. Cross-process leases are acquired in sorted key order to
+        avoid batch deadlocks; a failed compute publishes none of the misses.
+        """
+        jobs=list(jobs)
+        if not jobs:return []
+        started=perf_counter();keys=[];by_key={}
+        for index,(inputs,compute) in enumerate(jobs):
+            key=fingerprint(['stage/1',stage,version,inputs,list(dependencies)])
+            keys.append(key);by_key.setdefault(key,[]).append((index,compute))
+        cached=self.state.get_many(by_key)
+        values={};hits={};reasons={}
+        for key,payload in cached.items():
+            value=self._load(key,payload)
+            if value is not None:values[key]=value;hits[key]=True;reasons[key]='verified_cache_hit'
+            else:reasons[key]='invalid_cached_artifact'
+        for key in set(by_key)-set(cached):reasons[key]='cache_entry_absent'
+        missing=sorted(set(by_key)-set(values));leases=[]
+        try:
+            for key in missing:
+                lease,token=self._acquire(key);leases.append((lease,token))
+            # A competing batch may have committed while leases were pending.
+            refreshed=self.state.get_many(missing)
+            still_missing=[]
+            for key in missing:
+                value=self._load(key,refreshed.get(key))
+                if value is not None:
+                    values[key]=value;hits[key]=True;reasons[key]='coalesced_after_lease_wait'
+                else:still_missing.append(key)
+            prepared={}
+            for key in still_missing:
+                value=by_key[key][0][1]();values[key]=value;hits[key]=False
+                reasons[key]='computed_after_'+reasons.get(key,'cache_entry_absent')
+                prepared[key]=self._prepare_store(key,value)
+            self.state.put_many(prepared)
+        finally:
+            for lease,token in reversed(leases):self._release(lease,token)
+        elapsed=(perf_counter()-started)*1000;share=elapsed/max(1,len(by_key))
+        results=[StageResult(key,values[key],hits[key],share,reasons[key]) for key in keys]
+        self.metrics.extend(dict(stage=stage,cache_hit=row.cache_hit,cache_reason=row.cache_reason,
+                                 elapsed_ms=round(share,3))
+                            for row in results)
+        return results

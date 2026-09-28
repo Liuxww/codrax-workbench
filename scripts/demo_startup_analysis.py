@@ -38,7 +38,7 @@ class DemoProvider:
                         first=response+(440+i*17+(90 if target and app_index==0 else -80 if target else 0))*1000
                         complete=first+(190+i*8)*1000
                         records.append(dict(side=side,trace_id=trace_id,startup_id=side+'-'+str(i+1),
-                            application_name=app,trace_path=str(path.resolve()),process_id=pid,
+                            application_name=app,trace_path=str(path.resolve()),thread_id=pid,
                             start_us=origin,response_us=response,first_frame_us=first,complete_us=complete,
                             startup_type='hot')) # Deliberately wrong label: analysis must use facts.
 

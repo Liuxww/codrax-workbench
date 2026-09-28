@@ -1,0 +1,144 @@
+"""Low-burden source and external metric import."""
+import csv
+import hashlib
+import json
+import gzip
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from .contracts import (TraceSource, stable_id, validate_comparison_context,
+                        validate_metric, validate_present_signal)
+from perfsage.trace_adapters import (looks_like_systrace_html,extract_zip_trace,
+                                     TraceAdapterError,ZIP_SIGNATURES,FTRACE_TOKENS)
+from .trace_converter import supports as supports_external_conversion
+
+
+IGNORED={'.git','.pytest_cache','__pycache__','node_modules','outputs','cache'}
+IGNORED_FILES={'manifest.json','metadata.json'}
+
+
+def digest(path):
+    h=hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for chunk in iter(lambda:stream.read(1024*1024),b''):h.update(chunk)
+    return h.hexdigest()
+
+
+def detect(path,event_names=(),max_bytes=256*1024*1024):
+    path=Path(path)
+    declared=tuple((str(name).strip()+':').encode('utf-8') for name in event_names if str(name).strip())
+    # Real atrace files may contain long option/category headers before their
+    # first physical event.  Probe a bounded 1 MiB prefix instead of assuming
+    # an event appears in the first 4 KiB; this remains O(1) with file size.
+    with path.open('rb') as stream:head=stream.read(1024*1024)
+    if head.startswith(b'\x1f\x8b'):
+        try:
+            with gzip.open(str(path),'rb') as stream:decoded=stream.read(1024*1024)
+        except (OSError,EOFError):
+            return 'gzip_invalid'
+        if b'\x00' not in decoded and any(token in decoded for token in FTRACE_TOKENS+declared):
+            return 'gzip_text_ftrace'
+        return 'gzip_unsupported_payload'
+    if head.startswith(ZIP_SIGNATURES):
+        try:return extract_zip_trace(path,max_bytes,event_names)[1]
+        except TraceAdapterError as exc:return exc.code
+    if b'\x00' in head:return 'binary_unsupported'
+    text=head.decode('utf-8','ignore').lstrip().lower()
+    if text.startswith(('<html','<!doctype','<script')):
+        # Standalone systrace files can place their trace-data script after a
+        # sizeable viewer prelude.  Inspect a bounded prefix, never arbitrary
+        # HTML, and let the parser perform the authoritative full extraction.
+        sample=head
+        if path.stat().st_size>len(head):
+            with path.open('rb') as stream:sample=stream.read(min(path.stat().st_size,32*1024*1024))
+        return 'html_systrace' if looks_like_systrace_html(sample,event_names) else 'html_unsupported'
+    if any(token in head for token in FTRACE_TOKENS+declared):return 'text_ftrace'
+    return 'unknown_text'
+
+
+def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conversion=None,
+         workers=1):
+    paths=[]
+    for item in inputs:
+        root=Path(item).resolve()
+        if not root.exists():
+            paths.append((root,'target','missing input'))
+        elif root.is_file(): paths.append((root,(sides or {}).get(str(root),'target'),None))
+        else:
+            for path in sorted(root.rglob('*')):
+                relative=path.relative_to(root)
+                if path.is_file() and path.name.lower() not in IGNORED_FILES and not any(part in IGNORED for part in relative.parts):
+                    paths.append((path,(sides or {}).get(str(root),(sides or {}).get(str(path),'target')),None))
+    if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
+        raise ValueError('scan workers must be a positive integer')
+    def inspect(item):
+        path,side,error=item
+        if error:
+            return TraceSource(stable_id('source',str(path)),str(path),'',0,'missing',side,'failed',error)
+        try:
+            sha=digest(path); fmt=detect(path,event_names,max_bytes)
+            if fmt in ('binary_unsupported','unknown_text','gzip_unsupported_payload',
+                       'zip_unsupported_payload') and supports_external_conversion(path,trace_conversion):
+                fmt='external_binary'
+            return TraceSource(stable_id('source',[sha,side,str(path)]),str(path),sha,path.stat().st_size,fmt,side,
+                               'observed' if fmt in ('text_ftrace','gzip_text_ftrace','html_systrace',
+                                                     'zip_text_ftrace','zip_html_systrace','external_binary') else 'unsupported')
+        except OSError as exc:
+            return TraceSource(stable_id('source',str(path)),str(path),'',0,'unreadable',side,'failed',str(exc))
+    if workers==1 or len(paths)<2:
+        inspected=list(map(inspect,paths))
+    else:
+        with ThreadPoolExecutor(max_workers=min(workers,len(paths))) as pool:
+            inspected=list(pool.map(inspect,paths))
+    result=[];seen=set()
+    for source in inspected:
+        identity=(source.sha256,source.side,source.path)
+        if identity in seen:continue
+        seen.add(identity);result.append(source)
+    return result
+
+
+def read_metrics(path):
+    return read_metric_bundle(path)['records']
+
+
+def _dedupe_validated(rows,identity_field,label):
+    """Idempotently collapse byte-equivalent identities and reject conflicts."""
+    output=[];seen={}
+    for index,row in enumerate(rows):
+        identity=row[identity_field]
+        canonical=json.dumps(row,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+        prior=seen.get(identity)
+        if prior is None:
+            seen[identity]=(canonical,index);output.append(row);continue
+        if prior[0]!=canonical:
+            raise ValueError('%s[%d]: identity %s conflicts with %s[%d]' % (
+                label,index,identity,label,prior[1]))
+    return output
+
+
+def read_metric_bundle(path):
+    if path is None:return dict(records=[],present_fences=[],comparison_context={})
+    path=Path(path)
+    present=[];comparison_context={}
+    if path.suffix.lower()=='.csv':
+        with path.open(encoding='utf-8-sig',newline='') as stream:rows=list(csv.DictReader(stream))
+        for row in rows:
+            if row.get('scope'):row['scope']=json.loads(row['scope'])
+            if row.get('locations'):row['locations']=json.loads(row['locations'])
+            if row.get('measurement'):row['measurement']=json.loads(row['measurement'])
+            if row.get('count'):row['count']=float(row['count'])
+    else:
+        text=path.read_text(encoding='utf-8')
+        if path.suffix.lower()=='.jsonl':rows=[json.loads(line) for line in text.splitlines() if line.strip()]
+        else:
+            payload=json.loads(text)
+            if isinstance(payload,dict):
+                rows=payload.get('records',[])
+                present=payload.get('present_fences',[])
+                comparison_context=payload.get('comparison_context',{})
+            else:rows=payload
+    records=[validate_metric(row,i) for i,row in enumerate(rows)]
+    signals=[validate_present_signal(row,i) for i,row in enumerate(present)]
+    return dict(records=_dedupe_validated(records,'metric_id','metrics'),
+                present_fences=_dedupe_validated(signals,'event_id','present_fences'),
+                comparison_context=validate_comparison_context(comparison_context))

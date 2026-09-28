@@ -24,11 +24,20 @@ def number(value, label):
 
 def validate_startup(raw):
     row = dict(raw)
-    for key in ('startup_id', 'trace_id', 'application_name', 'process_id'):
+    for key in ('startup_id', 'trace_id', 'trace_path'):
         if row.get(key) is None or str(row[key]).strip() == '':
             raise ValueError('%s: required field missing' % key)
-        if key != 'process_id':
-            row[key] = str(row[key])
+        row[key] = str(row[key])
+    thread_id = row.get('thread_id', row.get('process_id'))
+    if isinstance(thread_id, bool) or not isinstance(thread_id, int) or thread_id <= 0:
+        raise ValueError('thread_id: positive integer required')
+    # Android application main-thread TID is also the process leader ID. Keep
+    # process_id as an internal compatibility alias; providers only need to
+    # return the thread that owns the startup.
+    row['thread_id'] = thread_id
+    row['process_id'] = thread_id
+    application = row.get('application_name')
+    row['application_name'] = str(application).strip() if application is not None else ''
     if isinstance(row.get('complete_us'),float) and math.isnan(row['complete_us']):
         row['complete_us'] = None  # DataFrame nullable optional timestamp.
     if row.get('side') not in ('target', 'baseline'):
@@ -43,9 +52,6 @@ def validate_startup(raw):
         previous = value
     if row['first_frame_us'] <= row['start_us']:
         raise ValueError('first_frame_us must be after start_us')
-    pid = row['process_id']
-    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
-        raise ValueError('process_id: positive integer required')
     return row
 
 
@@ -75,10 +81,18 @@ def describe_startup(row, facts, post_first_frame_us=2000000):
     row = validate_startup(row)
     if row['start_us'] < facts['start_us'] or (row.get('complete_us') or row['first_frame_us']) > facts['end_us']:
         raise ValueError('STARTUP_OUTSIDE_TRACE: required milestone outside recorded trace')
+    if not row['application_name']:
+        names = facts.get('thread_names') or {}
+        row['application_name'] = str(names.get(row['thread_id'], names.get(str(row['thread_id']),
+            'thread-%s' % row['thread_id'])))
     stop = row.get('complete_us')
     evidence_stop = stop if stop is not None else min(facts['end_us'], row['first_frame_us']+post_first_frame_us)
-    all_slices = [dict(s) for s in facts['slices'] if s.get('process_id') == row['process_id']
+    all_slices = [dict(s) for s in facts['slices']
+                  if (s.get('thread_id') == row['thread_id'] or s.get('thread_name') == 'RenderThread')
                   and s['start_us'] < evidence_stop and s['end_us'] > row['start_us']]
+    for item in all_slices:
+        if item.get('thread_id') == row['thread_id']:
+            item['thread_role'] = 'main'
     selected = [s for s in all_slices if s.get('thread_role') in ('main', 'render')]
     markers = {s['name'] for s in selected if s.get('thread_role') == 'main'
                and not s.get('incomplete') and row['start_us'] <= s['start_us'] < row['first_frame_us']}

@@ -1,0 +1,56 @@
+import os
+import random
+import pytest
+from perfsage.interval_ops import StateDurationOperator,interval_pairs,LIMIT
+
+BACKENDS=['numpy']+(['cpp'] if os.environ.get('PERFSAGE_INTERVAL_LIBRARY') else [])
+
+
+@pytest.mark.parametrize('backend',BACKENDS)
+def test_randomized_queries_match_independent_oracle(backend):
+    rng=random.Random(8172); states=('running','runnable','sleep','d')
+    for offset in (0,10**18):
+        rows=[]; cursor=offset
+        for i in range(500):
+            a=cursor+rng.randrange(0,100); cursor=a+rng.randrange(1,1000)
+            rows.append((a,cursor,rng.choice(states)))
+        windows=[(offset+rng.randrange(0,cursor-offset+1000),rng.randrange(1,5000)) for _ in range(300)]
+        windows=[(a,a+length) for a,length in windows]
+        op=StateDurationOperator(rows,states)
+        assert op.query(windows,backend).tolist()==op.query(windows,'python')
+
+
+@pytest.mark.parametrize('backend',BACKENDS)
+def test_half_open_gaps_large_integer_and_empty(backend):
+    op=StateDurationOperator([(LIMIT-20,LIMIT-10,'run')],['run'])
+    windows=[(LIMIT-10,LIMIT),(LIMIT-15,LIMIT-12),(LIMIT-30,LIMIT)]
+    assert op.query(windows,backend).tolist()==[[0,10],[3,0],[10,20]]
+    assert op.query([],backend).shape==(0,2)
+    assert StateDurationOperator([],['run']).query([(0,10)],backend).tolist()==[[0,10]]
+
+
+@pytest.mark.parametrize('rows',[
+    [(0,10,'r'),(5,20,'r')],[(10,20,'r'),(0,5,'r')],[(1,1,'r')],
+    [(0.5,3,'r')],[(True,3,'r')],[(0,LIMIT+1,'r')]])
+def test_rejects_ambiguous_or_overflow_inputs(rows):
+    with pytest.raises(ValueError): StateDurationOperator(rows,['r'])
+
+
+def test_invalid_query_and_backend():
+    op=StateDurationOperator([],['r'])
+    for window in [(1,1),(-1,5),(True,5),(0,1.5),(0,LIMIT+1)]:
+        with pytest.raises(ValueError): op.query([window])
+    with pytest.raises(ValueError): op.query([(0,1)],'invalid')
+
+
+@pytest.mark.parametrize('backend',BACKENDS)
+def test_sparse_interval_pairs_match_independent_oracle_with_half_open_boundaries(backend):
+    rng=random.Random(9901)
+    functions=[];queries=[]
+    for _ in range(150):
+        start=rng.randrange(0,10_000);functions.append((start,start+rng.randrange(1,600)))
+    for _ in range(120):
+        start=rng.randrange(0,10_000);queries.append((start,start+rng.randrange(1,900)))
+    assert interval_pairs(functions,queries,backend)==interval_pairs(functions,queries,'python')
+    assert interval_pairs([(0,10),(10,20)],[(10,11)],backend)==[(0,1)]
+    assert interval_pairs([],queries,backend)==[]

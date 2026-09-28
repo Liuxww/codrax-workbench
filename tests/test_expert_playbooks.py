@@ -633,8 +633,9 @@ class ExpertPlaybookTest(unittest.TestCase):
         )
         self.assertEqual("shader-context-limited", decision["branch_id"])
         self.assertEqual("verify", decision["recommendation_mode"])
-        self.assertTrue(decision["actions"][0].startswith("需核查："))
-        self.assertIn("命中shaderc", decision["actions"][1])
+        self.assertIn("还缺少编译入口", decision["actions"][0])
+        self.assertNotIn("需核查：", decision["actions"][0])
+        self.assertIn("补齐身份后再分支", decision["actions"][1])
         self.assertFalse(any(action.startswith("只有") for action in decision["actions"]))
 
     def test_d_dominant_caller_selects_kernel_work_direction(self):

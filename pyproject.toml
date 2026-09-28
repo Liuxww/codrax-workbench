@@ -7,17 +7,20 @@ name = "perfsage"
 version = "0.1.0"
 description = "Evidence-driven performance solution agent for large Android system codebases"
 requires-python = ">=3.8"
-dependencies = ["jsonschema>=4"]
+dependencies = ["jsonschema>=4", "numpy>=1.21,<3", "Jinja2>=2.11"]
 
 [project.optional-dependencies]
 api = ["fastapi>=0.100", "uvicorn>=0.22"]
-report = ["Jinja2>=2.11"]
+report = []
 cases = ["pypdf>=3"]
 dev = ["pytest>=7"]
 statistics = ["scipy>=1.10,<2"]
+performance = []
 
 [project.scripts]
 perfsage = "perfsage.cli:main"
+perfsage-vnext = "perfsage.vnext.cli:main"
+perfsage-vnext-build-native = "perfsage.vnext.build_native:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -26,4 +29,29 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-perfsage = ["knowledge/*.json"]
+perfsage = ["knowledge/*.json", "vnext/default_config.json"]
+
+[tool.setuptools.data-files]
+templates = ["templates/report.html", "templates/active_diagnosis.html"]
+"templates/pages" = [
+  "templates/pages/application.html",
+  "templates/pages/frame.html",
+  "templates/pages/operation.html",
+  "templates/pages/overview.html",
+  "templates/pages/root_cause.html",
+  "templates/pages/test_case.html",
+]
+static = [
+  "static/frame_timeline.js",
+  "static/frame_trace_evidence.js",
+  "static/local_trace.js",
+  "static/operation_evidence.js",
+  "static/report.css",
+  "static/report.js",
+  "static/resource_tables.js",
+]
+"share/perfsage/native" = ["native/interval_ops.cpp", "native/trace_lexer.cpp"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

@@ -1,0 +1,1139 @@
+"""PerfSage-owned vNext Trace pipeline, independent from provider_v2.
+
+The isolated vNext entry imports this module directly.  Legacy production
+entry points remain unchanged and do not depend on it.
+"""
+from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from bisect import bisect_right
+import heapq
+import hashlib
+import json
+from pathlib import Path
+from time import perf_counter
+
+from . import native_trace
+from .interval_ops import StateDurationOperator,interval_pairs
+from .stage_cache_vnext import StageCache
+
+TRACE_FACT_VERSION='trace-facts/10-sleep-blocker-call-identity'
+TRACE_QUERY_VERSION='trace-query/5-frequency-weighted-competitors'
+STATES=tuple(native_trace.STATES)
+FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
+              'render','draw','traversal','measure','layout','present','gpu','surface','compose')
+DEFAULT_FUNCTION_CANDIDATE_POLICY=dict(semantic_version='android-frame-names/1',
+    match='contains_any',tokens=list(FRAME_TOKENS))
+
+
+def validate_function_candidate_policy(value=None):
+    policy=dict(DEFAULT_FUNCTION_CANDIDATE_POLICY if value is None else value)
+    if policy.get('match')!='contains_any':
+        raise ValueError('function candidate policy match must be contains_any')
+    version=policy.get('semantic_version')
+    tokens=policy.get('tokens')
+    if not isinstance(version,str) or not version.strip():
+        raise ValueError('function candidate policy semantic_version is required')
+    if not isinstance(tokens,list) or not tokens or any(not isinstance(token,str) or not token.strip()
+                                                        for token in tokens):
+        raise ValueError('function candidate policy tokens must be a nonempty string array')
+    policy['semantic_version']=version.strip()
+    policy['tokens']=list(dict.fromkeys(token.strip().lower() for token in tokens))
+    return policy
+
+
+def select_function_catalog(catalog,policy=None):
+    """Apply an extensible semantic policy to a native numeric/name catalog."""
+    policy=validate_function_candidate_policy(policy);tokens=tuple(policy['tokens'])
+    return [row['name_offset'] for row in catalog
+            if any(token in str(row.get('name') or '').lower() for token in tokens)]
+
+
+def _competitor_supply(row,state_rows,windows,frequencies,maximum):
+    """Frequency-only equivalent work; uncovered runtime stays unchanged."""
+    covered=0;equivalent=0.0
+    by_cpu=defaultdict(list)
+    for frequency in frequencies:by_cpu[frequency['cpu']].append(frequency)
+    for state in state_rows:
+        if state[2]!='running' or len(state)<6:continue
+        for window in windows:
+            left=max(state[0],window['start_ns']);right=min(state[1],window['end_ns'])
+            if right<=left:continue
+            for frequency in by_cpu.get(state[5],[]):
+                overlap=max(0,min(right,frequency['end_ns'])-max(left,frequency['start_ns']))
+                if not overlap or not maximum:continue
+                covered+=overlap
+                equivalent+=overlap*min(1,max(0,float(frequency['frequency'])/maximum))
+    running=int(row['running_ns'])
+    estimated=int(round(equivalent+max(0,running-covered)))
+    return dict(row,equivalent_running_ns=estimated,cpu_load=estimated/1e6,
+                frequency_covered_running_ns=covered,frequency_reference=maximum,
+                cpu_load_estimation='frequency_ratio_uncovered_unchanged')
+
+
+def is_frame_like_span(name):
+    lower=str(name or '').lower()
+    return any(token in lower for token in FRAME_TOKENS)
+
+
+def frame_phase(name):
+    """Classify only a measured pipeline role; never infer frame causality."""
+    lower=str(name or '').lower()
+    if any(token in lower for token in ('vsync','choreographer','doframe')):return 'frame_schedule'
+    if any(token in lower for token in ('measure','layout','traversal')):return 'ui_traversal'
+    if any(token in lower for token in ('render','draw')):return 'render'
+    if any(token in lower for token in ('present','surface','compose')):return 'composition'
+    if 'gpu' in lower:return 'gpu'
+    return 'frame_related'
+
+
+def frame_role(name,phase=None):
+    lower=(str(name or '')+' '+str(phase or frame_phase(name))).lower()
+    if 'expected' in lower:return 'expected'
+    if 'actual' in lower:return 'actual'
+    if any(token in lower for token in ('jank','miss','deadline')):return 'jank'
+    if 'gpu' in lower:return 'gpu'
+    if any(token in lower for token in ('render_service','rsuni','rs ','h:render')):return 'render_service'
+    if any(token in lower for token in ('choreographer','doframe','traversal','measure','layout')):return 'ui'
+    if any(token in lower for token in ('present','surface','compose')):return 'composition'
+    return str(phase or 'frame')
+
+
+def frame_timeline(functions,thread_id,thread_name=''):
+    """Build a measured span view; adjacency is explicitly not causality.
+
+    This mirrors the conservative boundary used by Codrax FrameTimeline: only
+    complete frame-like spans are included and neighboring spans create a
+    temporal-sequence edge, never a dependency claim.
+    """
+    items=[]
+    for row in functions:
+        name=str(row.get('name',''))
+        # Marker closure and scheduler-state coverage are independent facts.
+        # A closed DrawFrame span remains a valid measured stage even when a
+        # missing wakeup leaves part of that span's scheduler state unknown.
+        if not row.get('marker_complete',row.get('complete')) or not is_frame_like_span(name):continue
+        phase=frame_phase(name);role=frame_role(name,phase)
+        items.append(dict(index=0,thread_id=thread_id,thread_name=thread_name,name=name,role=role,phase=phase,
+                          role_authority=dict(kind=('frame_marker_role' if role in ('expected','actual','jank')
+                                                   else 'pipeline_stage_role'),
+                                              source='trace_span_name_semantics',evidence=name),
+                          start_ns=row['start_ns'],end_ns=row['end_ns'],duration_ns=row['end_ns']-row['start_ns'],
+                          source_lines=row.get('source_lines',[]),identity_status='partial_no_official_frame_id'))
+    items.sort(key=lambda x:(x['start_ns'],x['end_ns'],x['name']))
+    flows=[]
+    for index,item in enumerate(items,1):item['index']=index
+    for left,right in zip(items,items[1:]):
+        flows.append(dict(from_index=left['index'],to_index=right['index'],
+                          latency_ns=max(0,right['start_ns']-left['end_ns']),
+                          relation_kind='temporal_sequence',relation_source='sorted_complete_span_adjacency',
+                          causality_conclusion='unproven'))
+    return dict(status='observed' if items else 'unsupported',items=items,flows=flows,
+                caveats=['frame_deadline_authority_not_provided','refresh_rate_authority_not_provided',
+                         'temporal_sequence_does_not_prove_causality'])
+
+
+def pair_binder_events(events):
+    """Pair typed endpoints while allowing non-overlapping ID reuse.
+
+    A receive is paired only when exactly one send with the same typed identity
+    is pending at that instant. Concurrent reuse remains ambiguous.
+    """
+    pending=defaultdict(list);pairs=[];ambiguous=[]
+    ordered=sorted((row for row in events if row.get('event') in
+                    ('binder_transaction','binder_transaction_received') and row.get('transaction') is not None),
+                   key=lambda row:(row['timestamp_ns'],0 if row['event']=='binder_transaction' else 1,
+                                   row.get('source_line') or 0))
+    for event in ordered:
+        identity=event['transaction']
+        if event['event']=='binder_transaction':
+            pending[identity].append(event);continue
+        candidates=[row for row in pending[identity] if row['timestamp_ns']<=event['timestamp_ns']]
+        if len(candidates)==1:
+            sent=candidates[0];pending[identity].remove(sent)
+            pairs.append(dict(transaction=identity,start_ns=sent['timestamp_ns'],end_ns=event['timestamp_ns'],
+                sender_tid=sent.get('emitter_tid'),receiver_tid=event.get('emitter_tid'),
+                dest_proc=sent.get('dest_proc'),dest_thread=sent.get('dest_thread'),reply=sent.get('reply'),
+                evidence_lines=[sent.get('source_line'),event.get('source_line')],
+                relation_kind='typed_binder_endpoint_pair',wait_owner_claim=False))
+        else:
+            ambiguous.append(dict(transaction=identity,sends=len(candidates),receives=1,
+                                  reason='no_unique_pending_binder_send_for_receive',
+                                  receive_line=event.get('source_line')))
+    for identity,rows in sorted(pending.items(),key=lambda item:str(item[0])):
+        if rows:
+            ambiguous.append(dict(transaction=identity,sends=len(rows),receives=0,
+                                  reason='binder_send_without_receive',
+                                  send_lines=[row.get('source_line') for row in rows]))
+    return dict(pairs=pairs,ambiguous=ambiguous,status='observed' if pairs else 'partial' if ambiguous else 'unavailable')
+
+
+def wakeup_graph(raw,thread_id,start_ns,end_ns,max_depth=8,max_nodes=256,prior=None,backend='numpy',operators=None,
+                 latest_root_only=False):
+    """Build a bounded multi-hop graph of observed wake sources.
+
+    Edges prove only that one execution context emitted a wakeup after the
+    wakee left the CPU.  They do not prove lock ownership or full wait cause.
+    """
+    if prior:
+        nodes=[dict(row) for row in prior.get('nodes',[])]
+        edges=[dict(row) for row in prior.get('edges',[])]
+        queue=[(int(row['thread_id']),int(row['start_ns']),int(row['end_ns']),int(row['depth']))
+               for row in prior.get('frontier',[])]
+        seen={(int(row['thread_id']),int(row['start_ns']),int(row['end_ns'])) for row in nodes}
+    else:
+        queue=[(int(thread_id),int(start_ns),int(end_ns),0)];seen=set();nodes=[];edges=[]
+    truncated=False;operators={} if operators is None else operators
+    while queue:
+        tid,a,b,depth=queue.pop(0);identity=(tid,a,b)
+        if identity in seen:continue
+        if len(nodes)>=max_nodes:
+            queue.insert(0,(tid,a,b,depth));truncated=True;break
+        seen.add(identity)
+        operator_key=str(tid)
+        if operator_key not in operators:
+            operators[operator_key]=StateDurationOperator(raw.get('states',{}).get(operator_key,[]),STATES)
+        measured=operators[operator_key].query([(a,b)],backend)[0]
+        totals={state:int(measured[index]) for index,state in enumerate(STATES)}
+        nodes.append(dict(thread_id=tid,thread_name=raw.get('thread_names',{}).get(str(tid),''),
+                          start_ns=a,end_ns=b,depth=depth,states_ns=totals))
+        if depth>=max_depth:continue
+        events=[]
+        for event in raw.get('wakes',{}).get(str(tid),[]):
+            low=event.get('wait_start_ns');high=event.get('timestamp_ns');waker=event.get('waker_tid')
+            if low is None or high is None or waker is None or low>=b or high<=a:continue
+            events.append(event)
+        # A concrete Sleep episode ends at one wakeup.  Start its dependency
+        # search from that final wakeup rather than treating earlier wakeups
+        # of the main thread as parallel causes.  Descendants may still have
+        # several blocking episodes, so their branches remain intact.
+        if latest_root_only and depth==0 and events:
+            events=[max(events,key=lambda row:(int(row.get('timestamp_ns',0)),
+                                               int(row.get('source_line') or 0)))]
+        for event in events:
+            low=event.get('wait_start_ns');high=event.get('timestamp_ns');waker=event.get('waker_tid')
+            low=max(a,low);high=min(b,high)
+            edge=dict(wakee_tid=tid,waker_tid=waker,start_ns=low,end_ns=high,
+                      depth=depth+1,
+                      wait_state=event.get('exited_state'),relation='observed_wakeup_source',
+                      causal_claim=False,source_lines=[event.get('wait_start_line'),event.get('source_line')])
+            edges.append(edge);queue.append((int(waker),low,high,depth+1))
+    frontier=[dict(thread_id=tid,start_ns=a,end_ns=b,depth=depth) for tid,a,b,depth in queue]
+    return dict(nodes=nodes,edges=edges,truncated=truncated,frontier=frontier,
+                status='budget_exhausted' if truncated else 'observed_sources' if edges else 'no_observed_wakeup_source',
+                causal_claim=False)
+
+
+def _merged_intervals(intervals):
+    merged=[]
+    for left,right in sorted((int(left),int(right)) for left,right in intervals if int(right)>int(left)):
+        if not merged or left>merged[-1][1]:merged.append([left,right])
+        else:merged[-1][1]=max(merged[-1][1],right)
+    return merged
+
+
+def _subtract_intervals(base,excluded):
+    remaining=[];excluded=_merged_intervals(excluded)
+    for left,right in _merged_intervals(base):
+        cursor=left
+        for cut_left,cut_right in excluded:
+            if cut_right<=cursor:continue
+            if cut_left>=right:break
+            if cut_left>cursor:remaining.append([cursor,min(cut_left,right)])
+            cursor=max(cursor,cut_right)
+            if cursor>=right:break
+        if cursor<right:remaining.append([cursor,right])
+    return remaining
+
+
+def _rank_wakeup_blockers(graph,root_tid,thread_names):
+    grouped={};delegated=defaultdict(list)
+    for edge in graph.get('edges',[]):
+        tid=int(edge['waker_tid'])
+        if tid==int(root_tid):continue
+        item=grouped.setdefault(tid,dict(thread_id=tid,
+            thread_name=thread_names.get(str(tid),''),intervals=[],depth=int(edge.get('depth',1)),
+            direct=False))
+        item['intervals'].append((int(edge['start_ns']),int(edge['end_ns'])))
+        item['depth']=min(item['depth'],int(edge.get('depth',1)))
+        item['direct']=item['direct'] or int(edge['wakee_tid'])==int(root_tid)
+        # When this wakee slept waiting for another thread, that portion is
+        # owned by the descendant, not by this parent.  Subtract it just like
+        # child Running is removed from a function's exclusive cost.
+        wakee=int(edge['wakee_tid'])
+        if wakee!=int(root_tid) and str(edge.get('wait_state','')).lower()=='sleep':
+            delegated[wakee].append((int(edge['start_ns']),int(edge['end_ns'])))
+    ranked=[]
+    for item in grouped.values():
+        responsibility=_merged_intervals(item.pop('intervals'))
+        exclusive=_subtract_intervals(responsibility,delegated.get(item['thread_id'],[]))
+        item['responsibility_ns']=sum(right-left for left,right in responsibility)
+        item['delegated_ns']=item['responsibility_ns']-sum(right-left for left,right in exclusive)
+        item['intervals']=[dict(start_ns=left,end_ns=right) for left,right in exclusive]
+        item['contribution_ns']=sum(right-left for left,right in exclusive)
+        if exclusive:
+            left,right=max(exclusive,key=lambda pair:(pair[1]-pair[0],pair[1]))
+            item['analysis_start_ns']=left;item['analysis_end_ns']=right
+        if item['contribution_ns']>0:ranked.append(item)
+    ranked.sort(key=lambda row:(-row['contribution_ns'],row['depth'],row['thread_id']))
+    return ranked
+
+
+def _blocked_leaf(functions,start_ns,end_ns):
+    """Return the deepest observed leaf covering most of one Sleep episode."""
+    child_ids={row.get('parent_id') for row in functions if row.get('parent_id') is not None}
+    by_id={row.get('id'):row for row in functions}
+    candidates=[]
+    for row in functions:
+        if row.get('id') in child_ids:continue
+        overlap=max(0,min(int(row.get('end_ns',0)),end_ns)-max(int(row.get('start_ns',0)),start_ns))
+        if not overlap:continue
+        depth=0;parent=row.get('parent_id');seen=set()
+        while parent is not None and parent not in seen:
+            seen.add(parent);depth+=1;parent=(by_id.get(parent) or {}).get('parent_id')
+        candidates.append((overlap,depth,int(row.get('start_ns',0)),str(row.get('name') or ''),row))
+    return max(candidates,key=lambda item:(item[0],item[1],item[2],item[3]))[-1] if candidates else None
+
+
+def _merge_interval_results(results):
+    if not results:return None
+    merged=dict(results[0]);merged['states_ns']={state:0 for state in STATES};merged['unknown_ns']=0
+    merged['functions']=[]
+    resource=dict(merged.get('resource_context') or {})
+    for key in ('top_running_threads','target_runnable_intervals','target_runnable_priority_durations',
+                'runnable_running_threads','target_running_intervals','cpu_frequency_points',
+                'cpu_frequency_intervals','cpu_frequency_limit_intervals','interrupt_intervals',
+                'cpu_idle_intervals'):
+        resource[key]=[]
+    resource['interrupt_totals_ns']={};resource['cpu_idle_totals_ns']={}
+    kernel=dict(blocked_reasons=[],io_requests=[],d_intervals=[],io_intervals=[])
+    for batch,result in enumerate(results):
+        for state,value in (result.get('states_ns') or {}).items():
+            merged['states_ns'][state]=merged['states_ns'].get(state,0)+int(value or 0)
+        merged['unknown_ns']+=int(result.get('unknown_ns') or 0)
+        id_map={row.get('id'):(batch,row.get('id')) for row in result.get('functions',[])}
+        for row in result.get('functions',[]):
+            copy=dict(row);copy['id']=id_map.get(row.get('id'))
+            copy['parent_id']=id_map.get(row.get('parent_id'))
+            merged['functions'].append(copy)
+        context=result.get('resource_context') or {}
+        for key in ('top_running_threads','target_runnable_intervals','target_runnable_priority_durations',
+                    'runnable_running_threads','target_running_intervals','cpu_frequency_points',
+                    'cpu_frequency_intervals','cpu_frequency_limit_intervals','interrupt_intervals',
+                    'cpu_idle_intervals'):
+            resource[key].extend(context.get(key) or [])
+        for key in ('interrupt_totals_ns','cpu_idle_totals_ns'):
+            for name,value in (context.get(key) or {}).items():
+                resource[key][name]=resource[key].get(name,0)+int(value or 0)
+        resource['max_observed_cpu_frequency']=max(
+            int(resource.get('max_observed_cpu_frequency') or 0),
+            int(context.get('max_observed_cpu_frequency') or 0))
+        for key in ('blocked_reasons','io_requests','d_intervals','io_intervals'):
+            kernel[key].extend((result.get('kernel_wait_context') or {}).get(key) or [])
+    merged['resource_context']=resource;merged['kernel_wait_context']=kernel
+    priority_totals=defaultdict(int)
+    for row in resource['target_runnable_priority_durations']:
+        priority_totals[row.get('scheduler_priority')]+=int(row.get('duration_ns') or 0)
+    resource['target_runnable_priority_durations']=[
+        dict(scheduler_priority=priority,duration_ns=duration)
+        for priority,duration in sorted(priority_totals.items(),key=lambda item:(-item[1],str(item[0])))]
+    competitor_totals={}
+    for row in resource['runnable_running_threads']:
+        item=competitor_totals.setdefault(row.get('thread_id'),dict(row,running_ns=0,
+            equivalent_running_ns=0,frequency_covered_running_ns=0))
+        item['running_ns']+=int(row.get('running_ns') or 0)
+        item['equivalent_running_ns']+=int(row.get('equivalent_running_ns',row.get('running_ns')) or 0)
+        item['frequency_covered_running_ns']+=int(row.get('frequency_covered_running_ns') or 0)
+        item['cpu_load']=item['equivalent_running_ns']/1e6
+    resource['runnable_running_threads']=sorted(competitor_totals.values(),
+        key=lambda row:(-row['running_ns'],row.get('thread_id') or 0))
+    merged['aggregation']='disjoint_sleep_blocker_intervals'
+    return merged
+
+
+def _sleep_investigations(raw,tid,start_ns,end_ns,functions,backend,operators,query):
+    minimum_ns=int(float(query.get('sleep_wakeup_min_duration_us',100))*1000)
+    segments=[];skipped=0
+    for state in raw.get('states',{}).get(str(tid),[]):
+        if state[2]!='sleep' or state[0]>=end_ns or state[1]<=start_ns:continue
+        left=max(start_ns,int(state[0]));right=min(end_ns,int(state[1]))
+        if right-left<minimum_ns:
+            skipped+=1;continue
+        graph=wakeup_graph(raw,int(tid),left,right,
+            max_depth=int(query.get('max_wakeup_depth',8)),
+            max_nodes=int(query.get('max_wakeup_nodes',256)),backend=backend,
+            operators=operators,latest_root_only=True)
+        ranking=_rank_wakeup_blockers(graph,tid,raw.get('thread_names',{}))
+        top=ranking[0] if ranking else None
+        leaf=_blocked_leaf(functions,left,right)
+        segment=dict(start_ns=left,end_ns=right,duration_ns=right-left,
+            source_lines=[state[3],state[4]],blocked_function=(leaf or {}).get('name'),
+            blocked_function_id=(leaf or {}).get('id'),wakeup_source_graph=graph,
+            blocker_ranking=ranking,top_blocker=top)
+        segments.append(segment)
+    segments.sort(key=lambda row:(-row['duration_ns'],row['start_ns']))
+    aggregate={}
+    for segment in segments:
+        for blocker in segment['blocker_ranking']:
+            item=aggregate.setdefault(blocker['thread_id'],dict(thread_id=blocker['thread_id'],
+                thread_name=blocker.get('thread_name',''),depth=blocker.get('depth',1),direct=False,
+                intervals=[],segment_contributions=[],responsibility_ns=0,delegated_ns=0))
+            item['depth']=min(item['depth'],blocker.get('depth',1));item['direct']|=blocker.get('direct',False)
+            item['responsibility_ns']+=int(blocker.get('responsibility_ns') or 0)
+            item['delegated_ns']+=int(blocker.get('delegated_ns') or 0)
+            item['intervals'].extend((row['start_ns'],row['end_ns']) for row in blocker.get('intervals',[]))
+            item['segment_contributions'].append(dict(start_ns=segment['start_ns'],end_ns=segment['end_ns'],
+                contribution_ns=blocker['contribution_ns'],blocked_function=segment.get('blocked_function')))
+    ranking=[]
+    for item in aggregate.values():
+        merged_intervals=_merged_intervals(item.pop('intervals'))
+        item['intervals']=[dict(start_ns=left,end_ns=right) for left,right in merged_intervals]
+        item['contribution_ns']=sum(right-left for left,right in merged_intervals)
+        item['representative_segment']=max(item['segment_contributions'],
+            key=lambda row:(row['contribution_ns'],row['end_ns']))
+        ranking.append(item)
+    ranking.sort(key=lambda row:(-row['contribution_ns'],row['depth'],row['thread_id']))
+    top=ranking[0] if ranking else None
+    if top and top['intervals']:
+        operator=operators.setdefault(str(top['thread_id']),StateDurationOperator(
+            raw.get('states',{}).get(str(top['thread_id']),[]),STATES))
+        stats=operator.query([(row['start_ns'],row['end_ns']) for row in top['intervals']],backend)
+        state_values={name:sum(int(values[index]) for values in stats)
+                      for index,name in enumerate(STATES)}
+        non_sleep={name:value for name,value in state_values.items() if name!='sleep' and value>0}
+        blocker_state=max(non_sleep,key=non_sleep.get) if non_sleep else (
+            max(state_values,key=state_values.get) if any(state_values.values()) else None)
+        top['states_ns']=state_values;top['dominant_state']=blocker_state
+        if blocker_state in ('running','runnable','d','io'):
+            nested=[]
+            for interval in top['intervals']:
+                nested_query=dict(thread_id=top['thread_id'],start_time_us=interval['start_ns']/1000,
+                    end_time_us=max(interval['start_ns']//1000+1,(interval['end_ns']+999)//1000),analysis_depth='deep',
+                    investigation_profile=blocker_state,max_wakeup_depth=0,max_wakeup_nodes=1,
+                    sleep_wakeup_min_duration_us=query.get('sleep_wakeup_min_duration_us',100))
+                nested_query['start_time_us']=interval['start_ns']//1000
+                nested.append(query_snapshot(raw,[nested_query],backend)[0])
+            top['result']=_merge_interval_results(nested)
+            if blocker_state=='running':
+                # Re-measure function instances only over this thread's
+                # exclusive blocking intervals. A long marker may extend far
+                # outside them; using its full lifetime would both overcount
+                # Running and incorrectly mark an otherwise complete slice as
+                # unknown.
+                measured_functions=[]
+                raw_functions=raw.get('functions',{}).get(str(top['thread_id']),[])
+                # Preserve the original call-tree relation inside each blocking
+                # interval. Flattening every marker into a root node attributes
+                # the same Running slice to every nested function and can make
+                # their evidence sum exceed the interval (and even the frame).
+                for interval_index,interval in enumerate(top['intervals']):
+                    clipped=[]
+                    for function in raw_functions:
+                        left=max(int(function.get('start_ns',0)),int(interval['start_ns']))
+                        right=min(int(function.get('end_ns',0)),int(interval['end_ns']))
+                        if right>left:clipped.append((function,left,right))
+                    present_ids={function.get('id') for function,_,_ in clipped}
+                    for function,left,right in clipped:
+                        totals=operator.query([(left,right)],backend)[0]
+                        parent=function.get('parent_id')
+                        measured_functions.append(dict(function,
+                            id=('sleep-blocker',interval_index,function.get('id')),
+                            call_identity=('sleep-blocker-call',function.get('id')),
+                            parent_id=(('sleep-blocker',interval_index,parent)
+                                       if parent in present_ids else None),
+                            start_ns=left,end_ns=right,
+                            states_ns={name:int(totals[index]) for index,name in enumerate(STATES)},
+                            unknown_ns=int(totals[-1]),complete=int(totals[-1])==0,
+                            scheduler_coverage_complete=int(totals[-1])==0,
+                            marker_complete=bool(function.get('marker_complete',True))))
+                top['result']['functions']=measured_functions
+    return dict(minimum_duration_us=minimum_ns/1000,segments=segments,skipped_short_sleep_count=skipped,
+                blocker_ranking=ranking,top_blocker=top,
+                status='ready' if top and top.get('result') else 'dependency_unresolved')
+
+
+def file_digest(path):
+    digest=hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for chunk in iter(lambda:stream.read(1024*1024),b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def snapshot(path,expected_digest,limits=None):
+    session=native_trace.TextTraceSession(path,**(limits or {}))
+    # The serialized stage cache needs raw interval rows, not the secondary
+    # bisect/prefix indices held by StateIndex. Transfer ownership of the row
+    # lists first and release those packed query indices before flattening the
+    # marker forest; otherwise snapshot construction temporarily retains two
+    # complete representations of a large Trace.
+    state_rows={str(t):index.rows for t,index in session.states.items()}
+    session.states.clear()
+    functions={}
+    for tid in list(session.spans):
+        roots=session.spans.pop(tid)
+        rows=[]; stack=[(root,None) for root in reversed(roots)]
+        while stack:
+            node,parent=stack.pop(); identity=len(rows)
+            rows.append(dict(id=identity,parent_id=parent,name=node['function_name'],
+                start_ns=node['start_ns'],end_ns=node['end_ns'],
+                source_lines=[node['begin_line'],node['end_line']],
+                marker_complete=True,
+                async_marker=bool(node.get('async_marker')),cookie=node.get('cookie'),
+                finish_tid=node.get('finish_tid')))
+            stack.extend((child,identity) for child in reversed(node['children']))
+        functions[str(tid)]=rows
+        session.span_ends.pop(tid,None)
+    roots=None
+    observed_digest=getattr(session,'source_sha256',None) or file_digest(path)
+    if observed_digest!=expected_digest:
+        raise ValueError('source changed while parsing; refusing to cache')
+    binder=pair_binder_events(session.binder_events)
+    return dict(states=state_rows,functions=functions,
+        thread_names={str(t):name for t,name in session.names.items()},
+        priorities={str(t):rows for t,rows in session.priorities.items()},
+        cpu_frequencies={str(cpu):rows for cpu,rows in session.cpu_frequencies.items()},
+        cpu_frequency_limits={str(cpu):rows for cpu,rows in session.cpu_frequency_limits.items()},
+        blocked_reasons={str(t):rows for t,rows in session.blocked_reasons.items()},
+        binder_events=session.binder_events,binder_pairs=binder,io_intervals=session.io_intervals,
+        filemap_events=session.filemap_events,
+        present_signals=session.present_signals,present_fence_adapter=session.present_fence_adapter,
+        interrupt_intervals=session.interrupt_intervals,cpu_idle_intervals=session.cpu_idle_intervals,
+        thread_lifecycles={str(t):rows for t,rows in session.thread_lifecycles.items()},
+        wakes={str(t):rows for t,rows in session.wakes.items()},event_count=session.event_count,
+        quality=session.quality,quality_issue_count=session.quality_issue_count,
+        open_markers=getattr(session,'open_marker_count',0),first_ns=session.first_ns,last_ns=session.last_ns,
+        source_format=session.source_format,archive_member=getattr(session,'archive_member',None),
+        adapter_caveats=(['evidence_line_numbers_reference_extracted_trace_payload']
+                         if session.source_format in ('html_systrace','zip_text_ftrace','zip_html_systrace') else []),
+        extractor_backend=session.lexer_backend,scheduler_backend=session.scheduler_backend,
+        marker_backend=session.marker_backend)
+
+
+def compact_snapshot(index,source_format='text_ftrace',windows=None):
+    """Materialize the existing fact model from a ``psidx/2`` mmap.
+
+    Only compact records are visited; the source Trace is not reopened.  This
+    keeps every downstream query/root-cause rule unchanged while replacing
+    the expensive Python physical-line scan.
+    """
+    merged_windows=_merged_intervals(windows or []) if windows else None
+    window_starts=[row[0] for row in merged_windows] if merged_windows else []
+    window_ends=[row[1] for row in merged_windows] if merged_windows else []
+    def overlaps(left,right):
+        if merged_windows is None:return True
+        position=bisect_right(window_ends,left)
+        return position<len(window_starts) and window_starts[position]<right
+    def contains(stamp):return overlaps(stamp,stamp+1)
+    states=defaultdict(list);observed_first={}
+    def observe_thread(tid,stamp,line):
+        if not tid:return
+        observed_first[tid]=min(observed_first.get(tid,(stamp,line)),(stamp,line))
+    # Read fixed records directly once to retain O(N), not O(T*N).
+    for position in range(index.state_count):
+        row=native_trace._COMPACT_STATE.unpack_from(index._map,
+            index.state_offset+position*native_trace._COMPACT_STATE.size)
+        left,right,tid,cpu,state,first,last=row
+        observe_thread(tid,left,first)
+        if not overlaps(left,right):continue
+        states[str(tid)].append([left,right,native_trace._COMPACT_STATES.get(state,'unknown'),
+                                 first,last,None if cpu<0 else cpu])
+    wakes=defaultdict(list)
+    for row in index.iter_wakes():
+        wait_start=row.get('wait_start_ns')
+        if not (contains(row['timestamp_ns']) or
+                (wait_start is not None and overlaps(wait_start,row['timestamp_ns']))):continue
+        wakes[str(row['wakee_tid'])].append(row)
+    functions=defaultdict(list)
+    for row in index.iter_functions():
+        observe_thread(row['owner_tid'],row['start_ns'],row['begin_line'])
+        if not overlaps(row['start_ns'],row['end_ns']):continue
+        owner=str(row.pop('owner_tid'));name=row.pop('function_name')
+        row.update(name=name,source_lines=[row.pop('begin_line'),row.pop('end_line')],
+                   marker_complete=True,cookie=None)
+        functions[owner].append(row)
+    for rows in functions.values():
+        identities={row['id']:position for position,row in enumerate(rows)}
+        for position,row in enumerate(rows):
+            parent=row.get('parent_id');row['id']=position
+            row['parent_id']=identities.get(parent) if parent is not None else None
+    thread_names=index.thread_names();quality=[];quality_count=int(index.quality_issues)
+    priorities=defaultdict(list);cpu_frequencies=defaultdict(list);cpu_frequency_limits=defaultdict(list)
+    blocked_reasons=defaultdict(list);binder_events=[];filemap_events=[];io_intervals=[]
+    thread_lifecycles=defaultdict(list);lifecycle_live={};lifecycle_sequence=defaultdict(int)
+    cpu_idle_active={};cpu_idle_intervals=[];pending_io=defaultdict(list)
+    interrupt_stacks=defaultdict(list);interrupt_intervals=[]
+    def issue(line,reason):
+        nonlocal quality_count
+        quality_count+=1
+        if len(quality)<20:quality.append(dict(line=line,reason=reason))
+    def optional(body,name,fields):return native_trace.optional_integer_field(body,name,fields)
+    def required(body,name,fields):return native_trace.integer_field(body,name,fields)
+    def observe_lifecycle(target,stamp,line,authority):
+        if not target:return
+        if target in lifecycle_live:issue(line,'thread_lifecycle_duplicate_birth');return
+        lifecycle_sequence[target]+=1
+        item=dict(thread_id=target,incarnation=lifecycle_sequence[target],start_ns=stamp,end_ns=None,
+                  start_line=line,start_authority=authority,end_line=None,end_authority=None)
+        lifecycle_live[target]=item;thread_lifecycles[target].append(item)
+    def close_lifecycle(target,stamp,line,authority):
+        item=lifecycle_live.pop(target,None)
+        if item is None:issue(line,'thread_lifecycle_end_without_observed_start');return
+        if stamp<item['start_ns']:issue(line,'thread_lifecycle_clock_regression');return
+        item.update(end_ns=stamp,end_line=line,end_authority=authority)
+    first_ns=None;last_ns=None
+    def observe_time(stamp):
+        nonlocal first_ns,last_ns
+        first_ns=stamp if first_ns is None else min(first_ns,stamp)
+        last_ns=stamp if last_ns is None else max(last_ns,stamp)
+    for rows in states.values():
+        for row in rows:observe_time(row[0]);observe_time(row[1])
+    for rows in functions.values():
+        for row in rows:observe_time(row['start_ns']);observe_time(row['end_ns'])
+    for event in index.iter_resource_events():
+        stamp=int(event['timestamp_ns']);tid=int(event['emitter_tid']);cpu=int(event['cpu'])
+        observe_thread(tid,stamp,event['source_line'])
+        if not contains(stamp):continue
+        observe_time(stamp)
+        kind=event['event'];body=event['body'];line=int(event['source_line'])
+        fields=native_trace.parsed_fields(body)
+        try:
+            if kind=='__sched_priority':
+                if tid:
+                    values=fields.get('priority',[])
+                    if len(values)!=1:raise native_trace.TraceExtractionError('missing, duplicate or invalid priority')
+                    priorities[tid].append((stamp,int(values[0]),line,'sched_switch'))
+            elif kind=='cpu_frequency':
+                cpu_frequencies[required(body,'cpu_id',fields)].append(
+                    (stamp,required(body,'state',fields),line))
+            elif kind=='cpu_frequency_limits':
+                cpu_frequency_limits[required(body,'cpu_id',fields)].append(
+                    (stamp,required(body,'min',fields),required(body,'max',fields),line))
+            elif kind=='cpu_idle':
+                values=fields.get('state',[]);target=required(body,'cpu_id',fields)
+                if len(values)!=1:raise native_trace.TraceExtractionError('missing, duplicate or invalid state')
+                idle_state=int(values[0]);is_exit=idle_state in (-1,4294967295,18446744073709551615)
+                if is_exit:
+                    entry=cpu_idle_active.pop(target,None)
+                    if entry is None:issue(line,'cpu_idle_exit_without_entry')
+                    elif stamp<=entry['start_ns']:issue(line,'cpu_idle_nonpositive_interval')
+                    else:cpu_idle_intervals.append(dict(cpu=target,idle_state=entry['idle_state'],
+                        start_ns=entry['start_ns'],end_ns=stamp,entry_line=entry['entry_line'],exit_line=line,
+                        relation_kind='typed_cpu_idle_entry_exit'))
+                else:
+                    if target in cpu_idle_active:issue(line,'cpu_idle_duplicate_entry')
+                    cpu_idle_active[target]=dict(start_ns=stamp,idle_state=idle_state,entry_line=line)
+            elif kind=='sched_pi_setprio':
+                target=required(body,'pid',fields);priorities[target].append(
+                    (stamp,required(body,'newprio',fields),line,'sched_pi_setprio'))
+            elif kind in ('sched_process_fork','task_newtask'):
+                child=optional(body,'child_pid',fields)
+                if child is None:child=optional(body,'pid',fields)
+                if child is None:issue(line,kind+'_missing_child_identity')
+                else:observe_lifecycle(child,stamp,line,kind)
+            elif kind in ('sched_process_exit','sched_process_free'):
+                target=optional(body,'pid',fields);close_lifecycle(tid if target is None else target,stamp,line,kind)
+            elif kind=='sched_blocked_reason':
+                target=optional(body,'pid',fields)
+                if target is None:issue(line,'sched_blocked_reason_missing_pid')
+                else:
+                    io_wait=optional(body,'io_wait',fields)
+                    if io_wait is None:io_wait=optional(body,'iowait',fields)
+                    blocked_reasons[target].append(dict(timestamp_ns=stamp,
+                        caller=(fields.get('caller') or [None])[0],io_wait=io_wait,source_line=line,raw=body))
+            elif kind in ('binder_transaction','binder_transaction_received'):
+                transaction=optional(body,'transaction',fields)
+                if transaction is None:transaction=optional(body,'debug_id',fields)
+                if transaction is None:issue(line,'binder_transaction_missing_identity')
+                else:binder_events.append(dict(timestamp_ns=stamp,event=kind,transaction=transaction,
+                    emitter_tid=tid,dest_proc=optional(body,'dest_proc',fields),
+                    dest_thread=optional(body,'dest_thread',fields),reply=optional(body,'reply',fields),
+                    flags=native_trace.optional_integer_field_auto(body,'flags',fields),
+                    source_line=line))
+            elif kind in ('block_rq_issue','block_rq_insert','block_rq_complete'):
+                import re
+                dev=re.search(r'(?:^|\s)dev=(\S+)',body);sector=re.search(r'(?:^|\s)sector=(\d+)',body)
+                if dev and sector:
+                    count=optional(body,'nr_sector',fields);key=(dev.group(1),int(sector.group(1)),count)
+                    if kind=='block_rq_issue':pending_io[key].append(dict(start_ns=stamp,issuer_tid=tid,
+                        dev=key[0],sector=key[1],nr_sector=count,source_line=line,event=kind))
+                    elif kind=='block_rq_complete':
+                        candidates=pending_io[key]
+                        if len(candidates)==1:
+                            request=candidates.pop();request.update(end_ns=stamp,complete_tid=tid,
+                                complete_line=line,relation_kind='typed_block_issue_complete');io_intervals.append(request)
+                        elif candidates:issue(line,'block_rq_complete_ambiguous_pending_identity');candidates.clear()
+                        else:issue(line,'block_rq_complete_without_unique_issue')
+            elif kind=='mm_filemap_add_to_page_cache':
+                import re
+                dev=re.search(r'(?:^|\s)(?:dev|s_dev)(?:=|\s+)(\S+)',body)
+                ino=re.search(r'(?:^|\s)(?:ino|i_ino)(?:=|\s+)((?:0x)?[0-9A-Fa-f]+)',body)
+                if not dev or not ino:issue(line,'mm_filemap_add_to_page_cache_missing_dev_or_ino')
+                else:
+                    value=ino.group(1);order=optional(body,'order',fields)
+                    if order is None:
+                        match=re.search(r'(?:^|\s)order\s+(\d+)(?:\s|$)',body);order=int(match.group(1)) if match else None
+                    item=dict(timestamp_ns=stamp,issuer_tid=tid,dev=dev.group(1),
+                        ino=int(value,16 if value.lower().startswith('0x') else 10),source_line=line,event=kind)
+                    if order is not None and 0<=order<=30:item.update(folio_order=order,page_count=1<<order)
+                    filemap_events.append(item)
+            elif kind in ('irq_handler_entry','irq_handler_exit','softirq_entry','softirq_exit','ipi_entry','ipi_exit'):
+                import re
+                if kind.startswith('irq_handler_'):family='irq';vector=optional(body,'irq',fields)
+                elif kind.startswith('softirq_'):family='softirq';vector=optional(body,'vec',fields)
+                else:
+                    family='ipi';match=re.search(r'(?:^|\s)(?:reason|name)=(.+?)(?=\s+\w+=|$)',body)
+                    vector=(match.group(1).strip().lower() if match else body.strip().lower()) or None
+                if vector is None:issue(line,kind+'_missing_typed_identity')
+                else:
+                    key=(family,cpu,vector)
+                    if kind.endswith('_entry'):interrupt_stacks[key].append(dict(family=family,cpu=cpu,
+                        vector=vector,start_ns=stamp,entry_tid=tid,entry_line=line))
+                    elif interrupt_stacks[key]:
+                        interval=interrupt_stacks[key].pop();interval.update(end_ns=stamp,exit_tid=tid,
+                            exit_line=line,relation_kind='typed_interrupt_entry_exit');interrupt_intervals.append(interval)
+                    else:issue(line,kind+'_without_matching_entry')
+        except (ValueError,native_trace.TraceExtractionError) as exc:issue(line,str(exc))
+    if cpu_idle_active:issue(index.parsed_lines,'unclosed_cpu_idle_endpoints_at_eof')
+    if any(interrupt_stacks.values()):issue(index.parsed_lines,'unclosed_interrupt_endpoints_at_eof')
+    for tid,(stamp,line) in observed_first.items():
+        if tid not in thread_lifecycles:
+            thread_lifecycles[tid].append(dict(thread_id=tid,incarnation=1,start_ns=stamp,end_ns=None,
+                start_line=line,
+                start_authority='first_observed_event',end_line=None,end_authority=None))
+    # Apply platform IO reclassification to exactly the same scheduler rows.
+    for wakee,events in wakes.items():
+        rows=states.get(wakee,[]);available={i for i,row in enumerate(rows) if row[2]=='sleep'}
+        for event in sorted(events,key=lambda row:(row['timestamp_ns'],row['source_line'])):
+            waker_name=str(thread_names.get(str(event.get('waker_tid')),'')).strip().lower()
+            import re
+            if not re.fullmatch(r'udk-irq-\d+',waker_name) or event.get('exited_state')!='sleep':continue
+            a=event.get('wait_start_ns');b=event.get('timestamp_ns')
+            match=next((i for i in available if a is not None and rows[i][0]==a and rows[i][1]==b),None)
+            if match is not None:available.remove(match);rows[match][2]='io';event['exited_state']='io'
+    for tid,reasons in blocked_reasons.items():
+        rows=states.get(str(tid),[]);available={i for i,row in enumerate(rows) if row[2]=='d'}
+        for reason in sorted(reasons,key=lambda row:(row['timestamp_ns'],row['source_line'])):
+            stamp=reason['timestamp_ns'];candidates=[]
+            for i in available:
+                row=rows[i];contained=row[0]<=stamp<row[1];near=abs(stamp-row[0])<=1_000_000
+                if contained or near:candidates.append((0 if contained else 1,abs(stamp-row[0]),
+                    abs(reason['source_line']-row[3]),i))
+            if not candidates:continue
+            i=min(candidates)[-1];available.remove(i);row=rows[i]
+            reason.update(wait_start_ns=row[0],wait_end_ns=row[1],wait_duration_ns=row[1]-row[0],
+                          resolved_wait_state='io' if reason.get('io_wait')==1 else 'd')
+            if reason.get('io_wait')==1:row[2]='io'
+    return dict(states=dict(states),functions=dict(functions),thread_names=thread_names,
+        priorities={str(k):sorted(v) for k,v in priorities.items()},
+        cpu_frequencies={str(k):sorted(v) for k,v in cpu_frequencies.items()},
+        cpu_frequency_limits={str(k):sorted(v) for k,v in cpu_frequency_limits.items()},
+        blocked_reasons={str(k):sorted(v,key=lambda row:row['timestamp_ns']) for k,v in blocked_reasons.items()},
+        binder_events=sorted(binder_events,key=lambda row:row['timestamp_ns']),
+        binder_pairs=pair_binder_events(binder_events),io_intervals=sorted(io_intervals,key=lambda row:row['start_ns']),
+        filemap_events=sorted(filemap_events,key=lambda row:row['timestamp_ns']),present_signals=[],
+        present_fence_adapter=dict(enabled=False,event_names=[]),
+        interrupt_intervals=sorted(interrupt_intervals,key=lambda row:row['start_ns']),
+        cpu_idle_intervals=sorted(cpu_idle_intervals,key=lambda row:row['start_ns']),
+        thread_lifecycles={str(k):v for k,v in thread_lifecycles.items()},wakes=dict(wakes),
+        event_count=index.parsed_events,quality=quality,quality_issue_count=quality_count,open_markers=0,
+        first_ns=first_ns,last_ns=last_ns,
+        source_format=source_format,archive_member=None,adapter_caveats=[],extractor_backend='cpp_compact_index',
+        scheduler_backend='cpp_compact_index',marker_backend='cpp_compact_index')
+
+
+def compact_discovery_snapshot(index,source_format='text_ftrace',fallback_functions=20,
+                               candidate_policy=None):
+    """Return bounded facts used only to choose deep-analysis windows.
+
+    C++ performs numeric cataloging and batch filtering.  Python owns the
+    extensible semantic predicate that decides which names are frame-like.
+    """
+    functions=defaultdict(list);catalog=index.function_catalog()
+    first_ns=min((row['first_start_ns'] for row in catalog),default=None)
+    last_ns=max((row['last_end_ns'] for row in catalog),default=None)
+    policy=validate_function_candidate_policy(candidate_policy)
+    selected_offsets=select_function_catalog(catalog,policy)
+    selected=index.select_functions(selected_offsets,
+        fallback_limit=(fallback_functions if not selected_offsets else 0))
+    for row in selected:
+        functions[str(row['owner_tid'])].append(dict(id=row['id'],parent_id=row['parent_id'],
+            name=row['function_name'],start_ns=row['start_ns'],end_ns=row['end_ns'],
+            source_lines=[row['begin_line'],row['end_line']],marker_complete=True,
+            async_marker=row['async_marker'],cookie=None,finish_tid=row['finish_tid']))
+    aggregate_facts=index.global_summary()
+    return dict(states={},functions=dict(functions),thread_names=index.thread_names(),priorities={},
+        cpu_frequencies={},cpu_frequency_limits={},blocked_reasons={},binder_events=[],
+        binder_pairs={'pairs':[],'ambiguous':[],'status':'unavailable'},io_intervals=[],filemap_events=[],
+        present_signals=[],present_fence_adapter=dict(enabled=False,event_names=[]),interrupt_intervals=[],
+        cpu_idle_intervals=[],thread_lifecycles={},wakes={},event_count=index.parsed_events,
+        quality=[],quality_issue_count=index.quality_issues,open_markers=0,first_ns=first_ns,last_ns=last_ns,
+        source_format=source_format,archive_member=None,adapter_caveats=['details_loaded_by_selected_window'],
+        extractor_backend='cpp_compact_discovery',scheduler_backend='cpp_compact_windowed',
+        marker_backend='cpp_compact_windowed',aggregate_facts=aggregate_facts,
+        function_candidate_policy=policy,
+        _compact_index_path=str(index.path),_compact_hydrated=False)
+
+
+def intersecting_pairs(functions,windows):
+    """Sweep nonempty half-open intervals, O((F+Q) log(F+Q) + output)."""
+    events=[]
+    for i,node in enumerate(functions):
+        if node['end_ns']>node['start_ns']:
+            events.extend(((node['start_ns'],1,0,i),(node['end_ns'],0,0,i)))
+    for i,(a,b) in enumerate(windows):
+        events.extend(((a,1,1,i),(b,0,1,i)))
+    active=[{},{}]
+    for _,start,kind,i in sorted(events):
+        if not start:
+            active[kind].pop(i,None)
+        else:
+            for other in active[1-kind]:
+                yield (other,i) if kind==0 else (i,other)
+            active[kind][i]=None
+
+
+def query_snapshot(raw,queries,backend):
+    if raw.get('_compact_index_path') and not raw.get('_compact_hydrated'):
+        windows=[]
+        for query in queries:
+            a=native_trace.microseconds(query['start_time_us']);b=native_trace.microseconds(query['end_time_us'])
+            if b<=a:raise ValueError('end must exceed start')
+            windows.append((a,b))
+        with native_trace.CompactTraceIndex(raw['_compact_index_path']) as index:
+            selected=compact_snapshot(index,raw.get('source_format','text_ftrace'),windows=windows)
+        selected['_compact_hydrated']=True
+        return query_snapshot(selected,queries,backend)
+    grouped=defaultdict(list); results=[None]*len(queries)
+    state_operators={}
+    def state_operator(tid):
+        key=str(tid)
+        if key not in state_operators:
+            state_operators[key]=StateDurationOperator(raw['states'].get(key,[]),STATES)
+        return state_operators[key]
+    for position,query in enumerate(queries):
+        tid=query['thread_id']
+        if isinstance(tid,bool) or not isinstance(tid,int) or tid<=0:
+            raise ValueError('thread_id must be a positive integer')
+        a=native_trace.microseconds(query['start_time_us'])
+        b=native_trace.microseconds(query['end_time_us'])
+        if b<=a: raise ValueError('end must exceed start')
+        if int(query.get('max_wakeup_depth',8))<0 or int(query.get('max_wakeup_nodes',256))<1:
+            raise ValueError('wakeup depth must be nonnegative and node budget positive')
+        grouped[str(tid)].append((position,a,b))
+    for tid,items in grouped.items():
+        operator=state_operator(tid)
+        windows=[(a,b) for _,a,b in items]
+        totals=operator.query(windows,backend)
+        functions=raw['functions'].get(tid,[])
+        # Keep adjacency lists only for intersections actually requested.
+        selected=defaultdict(list)
+        function_intervals=[(row['start_ns'],row['end_ns']) for row in functions if row['end_ns']>row['start_ns']]
+        function_ids=[index for index,row in enumerate(functions) if row['end_ns']>row['start_ns']]
+        for q,compact_f in interval_pairs(function_intervals,windows,backend):selected[q].append(function_ids[compact_f])
+        ids=sorted({f for values in selected.values() for f in values})
+        positive=[f for f in ids if functions[f]['end_ns']>functions[f]['start_ns']]
+        measured=operator.query([(functions[f]['start_ns'],functions[f]['end_ns']) for f in positive],backend)
+        values={f:row for f,row in zip(positive,measured)}
+        # Query every competing thread once for all deep windows.  The old
+        # implementation rescanned every state interval for every target
+        # window in Python (Q*T*I).  This keeps orchestration in Python while
+        # moving overlap work to the selected NumPy/C++ interval backend.
+        competing_by_local=defaultdict(list)
+        runnable_competing_by_local=defaultdict(dict)
+        deep_locals=[local for local,(position,_,_) in enumerate(items)
+                     if queries[position].get('analysis_depth','deep')=='deep' and
+                     queries[position].get('investigation_profile','all') in ('all','runnable')]
+        if deep_locals:
+            deep_windows=[windows[local] for local in deep_locals]
+            runnable_windows=[];runnable_window_owners=[]
+            target_state_rows=raw.get('states',{}).get(tid,[])
+            for local in deep_locals:
+                left,right=windows[local]
+                for state_row in target_state_rows:
+                    if state_row[2]!='runnable' or state_row[0]>=right or state_row[1]<=left:continue
+                    clipped=(max(left,state_row[0]),min(right,state_row[1]))
+                    if clipped[1]>clipped[0]:
+                        runnable_windows.append(clipped);runnable_window_owners.append(local)
+            running_code=STATES.index('running')
+            for other_tid,state_rows in raw['states'].items():
+                if other_tid==tid:continue
+                other_operator=state_operator(other_tid)
+                other_values=other_operator.query(deep_windows,backend)
+                points=raw.get('priorities',{}).get(other_tid,[])
+                for offset,stats in enumerate(other_values):
+                    running=int(stats[running_code])
+                    if not running:continue
+                    local=deep_locals[offset];_,right=windows[local]
+                    priority=next((point[1] for point in reversed(points) if point[0]<=right),None)
+                    competing_by_local[local].append(dict(thread_id=int(other_tid),
+                        thread_name=raw.get('thread_names',{}).get(other_tid,''),running_ns=running,
+                        scheduler_priority=priority))
+                if runnable_windows:
+                    runnable_values=other_operator.query(runnable_windows,backend)
+                    totals_by_local=defaultdict(int)
+                    for owner,stats in zip(runnable_window_owners,runnable_values):
+                        totals_by_local[owner]+=int(stats[running_code])
+                    for local,running in totals_by_local.items():
+                        if not running:continue
+                        _,right=windows[local]
+                        priority=next((point[1] for point in reversed(points) if point[0]<=right),None)
+                        runnable_competing_by_local[local][int(other_tid)]=dict(
+                            thread_id=int(other_tid),thread_name=raw.get('thread_names',{}).get(other_tid,''),
+                            running_ns=running,scheduler_priority=priority)
+            for rows in competing_by_local.values():rows.sort(key=lambda x:(-x['running_ns'],x['thread_id']))
+        for local,(position,_,_) in enumerate(items):
+            _,a,b=items[local]
+            deep=queries[position].get('analysis_depth','deep')=='deep'
+            profile=queries[position].get('investigation_profile','all') if deep else 'shallow'
+            need_wakeup=profile in ('all','sleep')
+            need_supply=profile in ('all','running','runnable')
+            need_priority=profile in ('all','runnable')
+            need_kernel=profile in ('all','d','io')
+            need_filemap=profile in ('all','io')
+            need_binder=profile in ('all','sleep')
+            need_interrupts=profile in ('all','running')
+            need_idle=profile in ('all','runnable')
+            row=totals[local]
+            calls=[]
+            for f in sorted(selected[local]):
+                stats=values[f]
+                scheduler_complete=int(stats[-1])==0
+                calls.append(dict(functions[f],states_ns={s:int(v) for s,v in zip(STATES,stats)},
+                    unknown_ns=int(stats[-1]),complete=scheduler_complete,
+                    scheduler_coverage_complete=scheduler_complete,
+                    marker_complete=bool(functions[f].get('marker_complete',True))))
+            competing=competing_by_local.get(local,[])
+            sleep_analysis=(_sleep_investigations(raw,int(tid),a,b,calls,backend,state_operators,
+                                                   queries[position]) if need_wakeup else
+                dict(minimum_duration_us=queries[position].get('sleep_wakeup_min_duration_us',100),
+                     segments=[],skipped_short_sleep_count=0,blocker_ranking=[],top_blocker=None,
+                     status='not_requested_'+profile))
+            if need_wakeup and queries[position].get('resume_wakeup_graph'):
+                wake_graph=wakeup_graph(raw,int(tid),a,b,
+                    max_depth=int(queries[position].get('max_wakeup_depth',8)),
+                    max_nodes=int(queries[position].get('max_wakeup_nodes',256)),
+                    prior=queries[position].get('resume_wakeup_graph'),backend=backend,
+                    operators=state_operators)
+            elif need_wakeup and sleep_analysis.get('segments'):
+                wake_graph=sleep_analysis['segments'][0]['wakeup_source_graph']
+            else:
+                wake_graph=dict(nodes=[],edges=[],truncated=False,frontier=[],
+                    status=('below_minimum_sleep_duration' if need_wakeup else 'not_requested_'+profile),
+                    causal_claim=False)
+            own_points=raw.get('priorities',{}).get(tid,[])
+            own_priority=(next((point[1] for point in reversed(own_points) if point[0]<=b),None)
+                          if need_priority else None)
+            runnable_priority_durations={}
+            target_runnable_intervals=[]
+            if need_priority:
+                for state_row in raw.get('states',{}).get(tid,[]):
+                    if state_row[2]!='runnable' or state_row[0]>=b or state_row[1]<=a:continue
+                    left=max(a,state_row[0]);right=min(b,state_row[1])
+                    if right<=left:continue
+                    target_runnable_intervals.append(dict(start_ns=left,end_ns=right,
+                                                          source_lines=[state_row[3],state_row[4]]))
+                    prior=next((point for point in reversed(own_points) if point[0]<=left),None)
+                    anchors=[]
+                    if prior:anchors.append((left,prior[1]))
+                    anchors.extend((point[0],point[1]) for point in own_points if left<point[0]<right)
+                    for index,(segment_start,priority) in enumerate(anchors):
+                        segment_end=anchors[index+1][0] if index+1<len(anchors) else right
+                        if segment_end>segment_start:
+                            runnable_priority_durations[priority]=(
+                                runnable_priority_durations.get(priority,0)+segment_end-segment_start)
+            frequency_points=[]
+            frequency_intervals=[]
+            for cpu,points in (raw.get('cpu_frequencies',{}).items() if need_supply else []):
+                selected_points=[dict(cpu=int(cpu),timestamp_ns=p[0],frequency=p[1],source_line=p[2])
+                                 for p in points if a<=p[0]<b]
+                frequency_points.extend(selected_points)
+                prior=next((point for point in reversed(points) if point[0]<=a),None)
+                anchors=[]
+                if prior:anchors.append((a,prior[1],prior[2],prior[0]<a))
+                anchors.extend((point[0],point[1],point[2],False) for point in points if a<point[0]<b)
+                # The value is persistent until the next event on the same CPU.
+                for index,(left,frequency,source_line,carried) in enumerate(anchors):
+                    right=anchors[index+1][0] if index+1<len(anchors) else b
+                    if right>left:
+                        frequency_intervals.append(dict(cpu=int(cpu),start_ns=left,end_ns=right,
+                            frequency=frequency,source_line=source_line,carried_from_before_window=carried))
+            frequency_limit_intervals=[]
+            for cpu,points in (raw.get('cpu_frequency_limits',{}).items() if need_supply else []):
+                prior=next((point for point in reversed(points) if point[0]<=a),None)
+                anchors=[]
+                if prior:anchors.append((a,prior[1],prior[2],prior[3],prior[0]<a))
+                anchors.extend((point[0],point[1],point[2],point[3],False) for point in points if a<point[0]<b)
+                for index,(left,minimum,maximum,source_line,carried) in enumerate(anchors):
+                    right=anchors[index+1][0] if index+1<len(anchors) else b
+                    if right>left:
+                        frequency_limit_intervals.append(dict(cpu=int(cpu),start_ns=left,end_ns=right,
+                            min_frequency=minimum,max_frequency=maximum,source_line=source_line,
+                            carried_from_before_window=carried))
+            target_wait_intervals={'d':[],'io':[]}
+            if need_kernel:
+                for state_row in raw.get('states',{}).get(tid,[]):
+                    state=state_row[2]
+                    if state not in target_wait_intervals or state_row[0]>=b or state_row[1]<=a:continue
+                    left=max(a,int(state_row[0]));right=min(b,int(state_row[1]))
+                    if right>left:
+                        target_wait_intervals[state].append(dict(
+                            start_ns=left,end_ns=right,source_lines=[state_row[3],state_row[4]]))
+            blocked=[]
+            if need_kernel:
+                for event in raw.get('blocked_reasons',{}).get(tid,[]):
+                    wait_start=event.get('wait_start_ns');wait_end=event.get('wait_end_ns')
+                    event_in_window=a<=event['timestamp_ns']<b
+                    interval_in_window=(wait_start is not None and wait_end is not None and
+                                        int(wait_start)<b and int(wait_end)>a)
+                    if event_in_window or interval_in_window:blocked.append(dict(event))
+            io_requests=[]
+            if need_filemap:
+                io_bounds=[(row['start_ns'],row['end_ns']) for row in target_wait_intervals['io']]
+                # File identity comes only from filemap events in this first
+                # version. Block request issue/complete pairs do not identify
+                # a file and therefore must not participate in attribution.
+                for event in raw.get('filemap_events',[]):
+                    stamp=int(event['timestamp_ns'])
+                    if event.get('issuer_tid')!=int(tid) or not a<=stamp<b:continue
+                    matched_io_intervals=[]
+                    for left,right in io_bounds:
+                        if left<=stamp<right:matched_io_intervals.append((left,right))
+                    if not matched_io_intervals:continue
+                    request_row=dict(event,
+                        io_state_intervals=[dict(start_ns=left,end_ns=right)
+                                            for left,right in matched_io_intervals],
+                        io_state_match=True)
+                    io_requests.append(request_row)
+            binder=([event for event in raw.get('binder_events',[])
+                    if event['timestamp_ns']>=a and event['timestamp_ns']<b and
+                    (event.get('emitter_tid')==int(tid) or event.get('dest_thread')==int(tid))] if need_binder else [])
+            binder_pairs=([pair for pair in raw.get('binder_pairs',{}).get('pairs',[]) if
+                          pair['start_ns']<b and pair['end_ns']>=a and
+                          int(tid) in (pair.get('sender_tid'),pair.get('receiver_tid'),pair.get('dest_thread'))] if need_binder else [])
+            # Keep target CPU residency as a first-class fact. Running supply
+            # must be judged on the CPUs/time slices where this thread ran.
+            target_running=[row for row in raw.get('states',{}).get(tid,[])
+                            if row[2]=='running' and len(row)>5 and row[5] is not None and row[0]<b and row[1]>a]
+            target_running_intervals=[dict(start_ns=max(a,row[0]),end_ns=min(b,row[1]),
+                                           cpu=int(row[5]),source_lines=[row[3],row[4]])
+                                      for row in target_running if min(b,row[1])>max(a,row[0])]
+            interrupts=[]
+            for event in (raw.get('interrupt_intervals',[]) if need_interrupts else []):
+                overlaps=[max(0,min(b,event['end_ns'],row[1])-max(a,event['start_ns'],row[0]))
+                          for row in target_running if row[5]==event['cpu']]
+                overlap=sum(overlaps)
+                if overlap:
+                    interrupts.append(dict(event,target_running_overlap_ns=overlap,
+                                           attribution='same_cpu_inside_target_running_slice'))
+            interrupt_totals={}
+            for event in interrupts:
+                key='%s:%s' % (event['family'],event['vector'])
+                interrupt_totals[key]=interrupt_totals.get(key,0)+event['target_running_overlap_ns']
+            idle_intervals=[]
+            idle_totals={}
+            for event in (raw.get('cpu_idle_intervals',[]) if need_idle else []):
+                overlap=max(0,min(b,event['end_ns'])-max(a,event['start_ns']))
+                if overlap:
+                    idle_intervals.append(dict(event,overlap_ns=overlap))
+                    cpu=str(event['cpu']);idle_totals[cpu]=idle_totals.get(cpu,0)+overlap
+            lifecycles=[]
+            for life in raw.get('thread_lifecycles',{}).get(tid,[]):
+                right=life.get('end_ns') if life.get('end_ns') is not None else raw.get('last_ns',b)
+                if life.get('start_ns',0)<b and right>a:lifecycles.append(life)
+            identity_status=('single_incarnation' if len(lifecycles)==1 else
+                             'multiple_incarnations' if len(lifecycles)>1 else 'lifecycle_unavailable')
+            maximum_frequency=max(
+                [point[1] for points in raw.get('cpu_frequencies',{}).values() for point in points]+
+                [point[2] for points in raw.get('cpu_frequency_limits',{}).values() for point in points]+[0])
+            runnable_threads=sorted(runnable_competing_by_local.get(local,{}).values(),
+                key=lambda item:(-item['running_ns'],item['thread_id']))[:20]
+            runnable_threads=[_competitor_supply(item,raw['states'].get(str(item['thread_id']),[]),
+                target_runnable_intervals,frequency_intervals,maximum_frequency) for item in runnable_threads]
+            results[position]=dict(queries[position],states_ns={s:int(v) for s,v in zip(STATES,row)},
+                unknown_ns=int(row[-1]),functions=calls,quality=raw['quality'],
+                thread_name=raw.get('thread_names',{}).get(tid,''),
+                thread_identity={'status':identity_status,'incarnations':lifecycles},
+                investigation_profile=profile,
+                frame_timeline=frame_timeline(calls,int(tid),raw.get('thread_names',{}).get(tid,'')),
+                resource_context={'top_running_threads':competing[:20],
+                    'target_scheduler_priority':own_priority,'cpu_frequency_points':frequency_points,
+                    'target_runnable_intervals':target_runnable_intervals,
+                    'target_runnable_priority_durations':[
+                        dict(scheduler_priority=priority,duration_ns=duration)
+                        for priority,duration in sorted(runnable_priority_durations.items(),
+                                                        key=lambda item:(-item[1],item[0]))],
+                    'runnable_running_threads':runnable_threads,
+                    'priority_semantics':'linux_sched_lower_number_is_higher',
+                    'target_running_intervals':target_running_intervals,
+                    'max_observed_cpu_frequency':max(
+                        [point[1] for points in raw.get('cpu_frequencies',{}).values() for point in points]+
+                        [point[2] for points in raw.get('cpu_frequency_limits',{}).values() for point in points]+[0]),
+                    'cpu_frequency_intervals':frequency_intervals,
+                    'cpu_frequency_limit_intervals':frequency_limit_intervals,
+                    'interrupt_intervals':interrupts,
+                    'interrupt_totals_ns':dict(sorted(interrupt_totals.items(),key=lambda item:(-item[1],item[0]))),
+                    'cpu_idle_intervals':idle_intervals,
+                    'cpu_idle_totals_ns':dict(sorted(idle_totals.items(),key=lambda item:(-item[1],item[0])))},
+                kernel_wait_context={'blocked_reasons':blocked,'io_requests':io_requests,
+                    'd_intervals':target_wait_intervals['d'],'io_intervals':target_wait_intervals['io']},
+                binder_context={'events':binder,'pairs':binder_pairs,
+                    'ambiguous':raw.get('binder_pairs',{}).get('ambiguous',[]) if need_binder else [],
+                    'pairing_claim':bool(binder_pairs),'wait_owner_claim':False},
+                wakeup_source_graph=wake_graph,
+                sleep_investigation=sleep_analysis,
+                causal_claim=False)
+    return results
+
+
+def run_trace(entry,cache_path,backend='numpy',analysis_version='interval-states/1'):
+    started=perf_counter(); path=Path(entry['path']).resolve()
+    digest=file_digest(path)
+    source_ms=(perf_counter()-started)*1000
+    cache=StageCache(cache_path)
+    # Actual parser code changes invalidate facts, independently of downstream rules.
+    parser_version=['snapshot/2',file_digest(native_trace.__file__),file_digest(__file__)]
+    parsed=cache.run('parse',parser_version,dict(path=str(path),sha256=digest),lambda:snapshot(path,digest))
+    from . import interval_ops
+    queried=cache.run('query',[analysis_version,backend,file_digest(__file__),file_digest(interval_ops.__file__)],
+        dict(side=entry['side'],trace_id=entry['trace_id'],queries=entry['queries']),
+        lambda:query_snapshot(parsed.value,entry['queries'],backend),dependencies=[parsed.key])
+    return dict(side=entry['side'],trace_id=entry['trace_id'],path=str(path),
+        source_sha256=digest,parse_key=parsed.key,query_key=queried.key,results=queried.value,
+        metrics=[dict(stage='source_hash',cache_hit=False,elapsed_ms=round(source_ms,3))]+cache.metrics)
+
+
+def _worker(args):
+    entry,cache_path,backend,version=args
+    try:
+        return dict(status='available',**run_trace(entry,cache_path,backend,version))
+    except Exception as exc:
+        return dict(status='failed',side=entry.get('side'),trace_id=entry.get('trace_id'),
+                    error_type=type(exc).__name__,error=str(exc))
+
+
+def run_manifest(manifest,cache_path,backend='numpy',workers=1,analysis_version='interval-states/1'):
+    if isinstance(workers,bool) or not isinstance(workers,int) or not 1<=workers<=8:
+        raise ValueError('workers must be between 1 and 8; size for available memory')
+    manifest=Path(manifest).resolve()
+    data=json.loads(manifest.read_text(encoding='utf-8'))
+    entries=data['traces']; tasks=[]; identities=set()
+    for raw in entries:
+        entry=dict(raw); identity=(entry['side'],entry['trace_id'])
+        if entry['side'] not in ('baseline','target') or identity in identities:
+            raise ValueError('invalid side or duplicate trace identity')
+        identities.add(identity)
+        path=Path(entry['path'])
+        entry['path']=str(path if path.is_absolute() else manifest.parent/path)
+        tasks.append((entry,str(Path(cache_path).resolve()),backend,analysis_version))
+    started=perf_counter()
+    if workers==1:
+        result=list(map(_worker,tasks))
+    else:
+        # One Trace per process task: preserve ordering within each Trace.
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            result=list(pool.map(_worker,tasks,chunksize=1))
+    return dict(schema='trace-vnext-results/1',synthetic=data.get('synthetic',False),
+        backend=backend,workers=workers,elapsed_ms=round((perf_counter()-started)*1000,3),
+        traces=result,capabilities=['text_trace','state_intersections','marker_functions'],
+        unsupported=['frame_identification','jank_root_cause','binder_owner','io_file_attribution',
+                     'cross_scenario_reasoning','production_report'])

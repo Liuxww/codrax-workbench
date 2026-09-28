@@ -17,6 +17,13 @@ from .diagnostics import configure_debug_logging
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="perfsage")
     subparsers = parser.add_subparsers(dest="command")
+    vnext = subparsers.add_parser(
+        "vnext", help="explicitly run the isolated vNext batch Trace engine"
+    )
+    vnext.add_argument(
+        "vnext_args", nargs=argparse.REMAINDER,
+        help="vNext command and arguments, for example: run TRACE_DIR --workspace OUTPUT",
+    )
     analyze = subparsers.add_parser("analyze", help="analyze one IssueCard JSON")
     analyze.add_argument("input", type=Path)
     analyze.add_argument("--output", type=Path)
@@ -26,7 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
     render = subparsers.add_parser("render-report", help="render one offline HTML report")
     render.add_argument("input", type=Path, help="ReportData JSON")
     render.add_argument("output", type=Path, help="output HTML")
-    render.add_argument("--title", default="丢帧分析报告")
+    render.add_argument("--title", default="codrax分析报告")
     render.add_argument("--debug", action="store_true", help="emit safe structured pipeline logs")
     render.add_argument("--log-file", type=Path, help="write safe structured pipeline logs to this file")
     render.add_argument(
@@ -97,6 +104,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "vnext":
+        from .vnext.cli import main as vnext_main
+        if not args.vnext_args:
+            return vnext_main(["--help"])
+        return vnext_main(args.vnext_args)
     if args.command == "analyze-operations":
         try:
             from .operation_pattern_mining import OperationPatternMiner

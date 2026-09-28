@@ -1,0 +1,26 @@
+# PerfSage branch fixture derived from donghu.ftrace dialect; seed_sha256=e15d3dfc7963739c648a3f4f40095cabff19716575949bf38ea02ef732672b25
+idle                    -0     (17267) [003] .... 13769.791708: sched_switch: prev_comm=idle prev_pid=0 prev_prio=-2 prev_state=R ==> next_comm=app-main next_pid=17267 next_prio=80
+app-main                -17267 (17267) [003] .... 13769.791709: print: B|17267|Choreographer#doFrame 900001
+app-main                -17267 (17267) [003] .... 13769.791710: print: B|17267|waitCacheA
+app-main                -17267 (17267) [003] .... 13769.796708: sched_switch: prev_comm=app-main prev_pid=17267 prev_prio=80 prev_state=S ==> next_comm=CacheWorker next_pid=45001 next_prio=50
+CacheWorker             -45001 (17267) [003] .... 13769.796709: print: B|45001|FillCache
+CacheWorker             -45001 (17267) [003] .... 13769.855708: print: E|45001
+CacheWorker             -45001 (17267) [003] .... 13769.856708: sched_wakeup: comm=thread pid=17267 prio=50 target_cpu=003 success=1
+CacheWorker             -45001 (17267) [003] .... 13769.857708: sched_switch: prev_comm=CacheWorker prev_pid=45001 prev_prio=50 prev_state=R ==> next_comm=app-main next_pid=17267 next_prio=50
+app-main                -17267 (17267) [003] .... 13769.861708: print: E|17267
+app-main                -17267 (17267) [003] .... 13769.862708: print: B|17267|waitDeepOnce
+app-main                -17267 (17267) [003] .... 13769.863708: sched_switch: prev_comm=app-main prev_pid=17267 prev_prio=50 prev_state=S ==> next_comm=DeepWorker next_pid=45002 next_prio=50
+DeepWorker              -45002 (17267) [003] .... 13769.863709: print: B|45002|OneOffDeepWork
+DeepWorker              -45002 (17267) [003] .... 13769.952708: print: E|45002
+DeepWorker              -45002 (17267) [003] .... 13769.953708: sched_wakeup: comm=thread pid=17267 prio=50 target_cpu=003 success=1
+DeepWorker              -45002 (17267) [003] .... 13769.954708: sched_switch: prev_comm=DeepWorker prev_pid=45002 prev_prio=50 prev_state=R ==> next_comm=app-main next_pid=17267 next_prio=50
+app-main                -17267 (17267) [003] .... 13769.957708: print: E|17267
+app-main                -17267 (17267) [003] .... 13769.958708: print: B|17267|waitCacheB
+app-main                -17267 (17267) [003] .... 13769.959708: sched_switch: prev_comm=app-main prev_pid=17267 prev_prio=50 prev_state=S ==> next_comm=CacheWorker next_pid=45001 next_prio=50
+CacheWorker             -45001 (17267) [003] .... 13769.959709: print: B|45001|FillCache
+CacheWorker             -45001 (17267) [003] .... 13770.018708: print: E|45001
+CacheWorker             -45001 (17267) [003] .... 13770.019708: sched_wakeup: comm=thread pid=17267 prio=50 target_cpu=003 success=1
+CacheWorker             -45001 (17267) [003] .... 13770.020708: sched_switch: prev_comm=CacheWorker prev_pid=45001 prev_prio=50 prev_state=R ==> next_comm=app-main next_pid=17267 next_prio=50
+app-main                -17267 (17267) [003] .... 13770.023708: print: E|17267
+app-main                -17267 (17267) [003] .... 13770.024707: print: E|17267
+app-main                -17267 (17267) [003] .... 13770.024708: sched_switch: prev_comm=app-main prev_pid=17267 prev_prio=80 prev_state=R ==> next_comm=idle next_pid=0 next_prio=-2

@@ -271,6 +271,59 @@ class ProviderSession:
             return result
         return deepcopy(self._get(('operations',), 'list_operations', validate))
 
+    def load_event_catalog(self):
+        """Load interaction/lifecycle metadata without loading either frame table.
+
+        The vNext importer uses this narrow path once and persists the validated
+        rows in its immutable import manifest.  Analysis workers therefore never
+        call the provider and a provider integration does not accidentally pay
+        the cost of ``load_frames`` merely to improve frame alignment.
+        """
+        catalog = self.list_operations()
+        output = []
+        for side, operations in catalog.items():
+            by_case = {}
+            for operation in operations:
+                by_case.setdefault(operation['test_case_name'], []).append(operation)
+            for test_case_name, case_operations in sorted(by_case.items()):
+                ids = sorted({row['test_case_execution_id'] for row in case_operations}, key=str)
+                kwargs = dict(side=side, test_case_name=test_case_name,
+                              test_case_execution_ids=ids)
+                by_operation = {operation_key(row): row for row in case_operations}
+                def validate(value, side=side, test_case_name=test_case_name,
+                             ids=ids, by_operation=by_operation):
+                    rows = records(value, side+'.events',
+                        OWNER + ('thread_name', 'thread_id', 'event_type',
+                                 'event_start_time_us'))
+                    selected = []
+                    for index, row in enumerate(rows):
+                        if (row['test_case_name'] != test_case_name or
+                                row['test_case_execution_id'] not in ids):
+                            continue
+                        path = '%s.events[%d]' % (side,index)
+                        operation = by_operation.get(operation_key(row))
+                        if operation is None:
+                            _fail(path+'.operation_id',
+                                  'OPERATION_NOT_FOUND: event operation is absent from list_operations')
+                        _number(row['event_start_time_us'], path+'.event_start_time_us')
+                        end = row.get('event_end_time_us')
+                        if end is not None:
+                            _number(end, path+'.event_end_time_us')
+                            if end < row['event_start_time_us']:
+                                _fail(path+'.event_end_time_us', 'ends before start')
+                        inherit_operation(row, operation)
+                        row['side'] = side
+                        allowed = ('side','test_case_name','test_case_execution_id','operation_id',
+                                   'operation_name','operation_index','operation_type',
+                                   'thread_name','thread_id','event_type','status',
+                                   'event_start_time_us','event_end_time_us')
+                        selected.append({field:row.get(field) for field in allowed
+                                         if field in row})
+                    return selected
+                key = ('load_events_vnext',side,test_case_name,tuple(ids))
+                output.extend(self._get(key,'load_events',validate,compact_progress=True,**kwargs))
+        return deepcopy(output)
+
     def load_case(self, test_case_name, *, mode='difference', skip_without_target_jank=False):
         if mode not in ('difference', 'optimization'): raise ValueError('invalid analysis mode')
         catalog = self.list_operations()

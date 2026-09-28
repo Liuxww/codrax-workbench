@@ -1,0 +1,481 @@
+"""Bounded delegation of unresolved single-frame investigations to Codrax."""
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from pathlib import Path
+from queue import Empty, Queue
+from string import Formatter
+from threading import Lock
+from time import perf_counter
+import json
+import logging
+import math
+import os
+import subprocess
+
+from perfsage.stage_cache_vnext import StageCache
+from .contracts import stable_id
+from .cross_frame import hypothesis_impact_ns,hypothesis_signature
+
+
+LOG=logging.getLogger(__name__)
+RESULT_SCHEMA="perfsage-codrax-frame-result/1"
+CODRAX_INTEGRATION_VERSION='codrax-integration/4'
+CODRAX_ROOT_CAUSE_SCHEMA=2
+CODRAX_CAUSAL_QUALIFIERS={'proven','frame_unproven','not_applicable'}
+CODRAX_IMPACT_CALIBERS={'effective_attribution','window_projection'}
+CODRAX_ROOT_CAUSE_CATEGORIES={'io_blocking','lock_contention','synchronous_binder','priority_inversion',
+    'gc_long_pause','cpu_scheduling_delay','phase_high_load','jit_compilation','shader_compilation',
+    'sleep_blocking','compute_supply_shortage'}
+CODRAX_THREAD_CATEGORIES={'io_blocking','synchronous_binder','priority_inversion','cpu_scheduling_delay',
+    'jit_compilation','shader_compilation','sleep_blocking'}
+CODRAX_ARGUMENT_FIELDS={'request_json','output_json','trace_path','observation_id','request_prompt',
+                        'thread_id','start_us','end_us'}
+
+
+class CodraxCancelled(RuntimeError):
+    """Raised after an explicit PerfSage cancellation stops a child process."""
+
+
+def _validate_argument_template(arguments,index):
+    fields=[]
+    for argument in arguments:
+        try:parts=Formatter().parse(argument)
+        except ValueError as exc:
+            raise ValueError('codrax.executables[%d].args: invalid format string: %s' % (index,exc)) from exc
+        for _,field_name,format_spec,conversion in parts:
+            if field_name is None:continue
+            if field_name not in CODRAX_ARGUMENT_FIELDS:
+                raise ValueError('codrax.executables[%d].args: unknown placeholder {%s}' % (index,field_name))
+            if format_spec or conversion:
+                raise ValueError('codrax.executables[%d].args: placeholder {%s} must not use conversion or format spec' %
+                                 (index,field_name))
+            fields.append(field_name)
+    if 'output_json' not in fields:
+        raise ValueError('codrax.executables[%d].args: {output_json} is required for the Codrax disk artifact' % index)
+
+
+def validate_config(value):
+    if value is None:return dict(enabled=False,executables=[])
+    if not isinstance(value,dict):raise ValueError('codrax: expected object')
+    output=dict(value);output.setdefault('enabled',False);output.setdefault('executables',[])
+    output.setdefault('timeout_seconds',900);output.setdefault('max_tasks_per_run',32)
+    output.setdefault('max_deterministic_explained_ratio',0.30)
+    output.setdefault('min_residual_duration_ms',5.0)
+    if not isinstance(output['enabled'],bool):raise ValueError('codrax.enabled: expected boolean')
+    if isinstance(output['timeout_seconds'],bool) or not isinstance(output['timeout_seconds'],(int,float)) or output['timeout_seconds']<=0:
+        raise ValueError('codrax.timeout_seconds: expected positive number')
+    if isinstance(output['max_tasks_per_run'],bool) or not isinstance(output['max_tasks_per_run'],int) or output['max_tasks_per_run']<0:
+        raise ValueError('codrax.max_tasks_per_run: expected nonnegative integer')
+    ratio=output['max_deterministic_explained_ratio']
+    if isinstance(ratio,bool) or not isinstance(ratio,(int,float)) or not 0<=float(ratio)<=1:
+        raise ValueError('codrax.max_deterministic_explained_ratio: expected number from 0 to 1')
+    output['max_deterministic_explained_ratio']=float(ratio)
+    residual=output['min_residual_duration_ms']
+    if isinstance(residual,bool) or not isinstance(residual,(int,float)) or float(residual)<0:
+        raise ValueError('codrax.min_residual_duration_ms: expected nonnegative number')
+    output['min_residual_duration_ms']=float(residual)
+    if not isinstance(output.get('semantic_version'),str) or not output.get('semantic_version','').strip():
+        if output['enabled']:raise ValueError('codrax.semantic_version: required when enabled')
+        output['semantic_version']='unconfigured'
+    if not isinstance(output['executables'],list):raise ValueError('codrax.executables: expected array')
+    rows=[];seen=set()
+    for index,item in enumerate(output['executables']):
+        if isinstance(item,str):item=dict(path=item)
+        if not isinstance(item,dict):raise ValueError('codrax.executables[%d]: expected object' % index)
+        row=dict(item);row.setdefault('id','codrax-%d' % (index+1));row.setdefault('args',[
+            '--request','{request_prompt}','--htrace','{trace_path}',
+            '--root-causes-out','{output_json}'])
+        if not isinstance(row['id'],str) or not row['id'].strip() or row['id'] in seen:
+            raise ValueError('codrax.executables[%d].id: expected unique non-empty string' % index)
+        seen.add(row['id'])
+        if not isinstance(row.get('path'),str) or not row['path'].strip():
+            raise ValueError('codrax.executables[%d].path: required string' % index)
+        path=Path(os.path.expandvars(row['path'])).expanduser().resolve()
+        if output['enabled'] and not path.is_file():
+            raise ValueError('codrax.executables[%d].path: executable not found: %s' % (index,path))
+        row['path']=str(path)
+        if not isinstance(row['args'],list) or any(not isinstance(arg,str) for arg in row['args']):
+            raise ValueError('codrax.executables[%d].args: expected string array' % index)
+        _validate_argument_template(row['args'],index)
+        if row.get('cwd') is not None and (not isinstance(row['cwd'],str) or not row['cwd'].strip()):
+            raise ValueError('codrax.executables[%d].cwd: expected non-empty string' % index)
+        if row.get('cwd'):
+            cwd=Path(os.path.expandvars(row['cwd'])).expanduser().resolve()
+            if output['enabled'] and not cwd.is_dir():
+                raise ValueError('codrax.executables[%d].cwd: directory not found: %s' % (index,cwd))
+            row['cwd']=str(cwd)
+        rows.append(row)
+    output['executables']=rows
+    if output['enabled'] and not rows:raise ValueError('codrax.executables: at least one executable is required')
+    return output
+
+
+def _required_explanation_ns(finding):
+    """Return the duration that must be removed to cross the jank boundary."""
+    window_ns=max(1,int(finding.get('end_ns') or 0)-int(finding.get('start_ns') or 0))
+    scope=finding.get('scope') or {}
+    threshold_ns=finding.get('threshold_ns')
+    if threshold_ns is None and scope.get('threshold_ms') is not None:
+        threshold_ns=float(scope['threshold_ms'])*1_000_000
+    if threshold_ns is None and scope.get('refresh_hz'):
+        threshold_ns=1_000_000_000/float(scope['refresh_hz'])
+    if threshold_ns is None:return window_ns
+    return max(1,int(window_ns-float(threshold_ns)))
+
+
+def _deterministic_impact_ns(finding):
+    """Sum distinct PerfSage-attributed impacts without double counting clones."""
+    impacts={}
+    hypotheses=list(finding.get('hypotheses') or [])+list(finding.get('validation_hypotheses') or [])
+    for hypothesis in hypotheses:
+        signature=hypothesis_signature(hypothesis)
+        if signature is None:
+            impact=int(hypothesis.get('candidate_impact_ns') or 0)
+            identity=('candidate',hypothesis.get('mechanism'),hypothesis.get('state'))
+        else:
+            impact=hypothesis_impact_ns(hypothesis)
+            identity=('supported',signature)
+        if impact>0:impacts[identity]=max(impact,impacts.get(identity,0))
+    return sum(impacts.values())
+
+
+def _evidence_complete(finding):
+    if finding.get('analysis_depth')!='deep':return False,'deep_analysis_not_completed'
+    result=finding.get('result') or {}
+    if int(result.get('unknown_ns') or 0)>0:return False,'scheduler_coverage_incomplete'
+    continuation=result.get('continuation') or {}
+    coverage=continuation.get('completed_coverage') or {}
+    if coverage and not coverage.get('event_families_complete',False):
+        return False,'event_family_coverage_incomplete'
+    if continuation.get('quality_gaps'):return False,'trace_quality_gap'
+    return True,None
+
+
+def _delegation_eligibility(finding,config):
+    """Codrax is a residual single-frame specialist, not a global analyst."""
+    base=dict(eligible=False,reason=None,required_explanation_ns=0,
+              deterministic_impact_ns=0,explained_ratio=0.0,residual_ns=0)
+    if finding.get('side')!='target' or finding.get('metric_kind')!='jank':
+        return dict(base,reason='not_target_jank')
+    purpose=finding.get('analysis_purpose') or ('frame_root_cause' if finding.get('metric_kind')=='jank' else None)
+    if purpose!='frame_root_cause':
+        return dict(base,reason='not_frame_root_cause_analysis')
+    if not (finding.get('selection') or {}).get('selected'):
+        return dict(base,reason='not_selected_for_investigation')
+    complete,reason=_evidence_complete(finding)
+    if not complete:return dict(base,reason=reason)
+    required=_required_explanation_ns(finding)
+    explained=min(required,_deterministic_impact_ns(finding))
+    ratio=explained/required if required else 1.0
+    residual=max(0,required-explained)
+    detail=dict(base,required_explanation_ns=required,deterministic_impact_ns=explained,
+                explained_ratio=round(ratio,6),residual_ns=residual)
+    if ratio>config['max_deterministic_explained_ratio']:
+        return dict(detail,reason='deterministic_contribution_not_small')
+    if residual<float(config['min_residual_duration_ms'])*1_000_000:
+        return dict(detail,reason='residual_below_minimum')
+    return dict(detail,eligible=True,reason='large_unexplained_single_frame_residual')
+
+
+def _normalize_result(payload):
+    if not isinstance(payload,dict):raise ValueError('Codrax result must be a JSON object')
+    # Codrax --root-causes-out writes a guaranteed-delivery envelope.  An
+    # unavailable artifact means "no valid model selection", never "no root
+    # cause exists".  Preserve that distinction as unknown.
+    if payload.get('artifact_schema_version')!=1:
+        raise ValueError('Codrax artifact_schema_version must be 1')
+    delivery_status=payload.get('status')
+    if delivery_status=='unavailable':
+        return dict(schema=RESULT_SCHEMA,status='unknown',conclusions=[],summary=None,
+                    raw_schema='codrax-explicit-root-causes/1',reason_code=payload.get('reason_code'))
+    if delivery_status!='available':
+        raise ValueError('Codrax root-cause artifact.status must be available or unavailable')
+    report=payload.get('trace_root_causes')
+    if not isinstance(report,dict):raise ValueError('Codrax available artifact requires trace_root_causes object')
+    if report.get('schema_version')!=CODRAX_ROOT_CAUSE_SCHEMA:
+        raise ValueError('Codrax trace_root_causes.schema_version must be 2')
+    root_causes=report.get('root_causes')
+    if not isinstance(root_causes,list):raise ValueError('Codrax trace_root_causes.root_causes must be an array')
+    rows=[];identities=set()
+    for index,item in enumerate(root_causes):
+        if not isinstance(item,dict):raise ValueError('Codrax root_causes entries must be objects')
+        if not isinstance(item.get('summary'),str) or not item['summary'].strip():
+            raise ValueError('Codrax root cause summary is required')
+        cause=str(item.get('description') or item.get('summary') or '').strip()
+        if not cause:raise ValueError('Codrax root cause requires description or summary')
+        if len(str(item.get('description') or '').strip())>320:
+            raise ValueError('Codrax root cause description exceeds 320 characters')
+        if item.get('rank')!=index+1:raise ValueError('Codrax root_causes ranks must be contiguous and one-based')
+        category=item.get('category')
+        if category not in CODRAX_ROOT_CAUSE_CATEGORIES:raise ValueError('Codrax root cause category is invalid')
+        thread_name=item.get('thread_name');resource_name=item.get('resource_name');phase_name=item.get('phase_name')
+        if category in CODRAX_THREAD_CATEGORIES and (not isinstance(thread_name,str) or not thread_name.strip()):
+            raise ValueError('Codrax root cause thread_name is required for '+category)
+        if category=='lock_contention' and (not isinstance(resource_name,str) or not resource_name.strip()):
+            raise ValueError('Codrax root cause resource_name is required for lock_contention')
+        if category=='phase_high_load' and (not isinstance(phase_name,str) or not phase_name.strip()):
+            raise ValueError('Codrax root cause phase_name is required for phase_high_load')
+        qualifier=item.get('causal_qualifier')
+        if qualifier not in CODRAX_CAUSAL_QUALIFIERS:raise ValueError('Codrax root cause causal_qualifier is invalid')
+        caliber=item.get('impact_caliber')
+        if caliber not in CODRAX_IMPACT_CALIBERS:raise ValueError('Codrax root cause impact_caliber is invalid')
+        mechanism_qualifier=item.get('mechanism_qualifier') or ''
+        if mechanism_qualifier not in ('','lower_priority_dependency_candidate'):
+            raise ValueError('Codrax root cause mechanism_qualifier is invalid')
+        impact=item.get('impact_seconds')
+        if isinstance(impact,bool) or not isinstance(impact,(int,float)) or not math.isfinite(impact) or impact<=0:
+            raise ValueError('Codrax root cause impact_seconds must be finite and positive')
+        impact_breakdown=item.get('impact_breakdown')
+        if impact_breakdown is not None:
+            if not isinstance(impact_breakdown,dict):raise ValueError('Codrax root cause impact_breakdown must be an object')
+            runnable=impact_breakdown.get('runnable_seconds');deficit=impact_breakdown.get('running_deficit_seconds')
+            if any(isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value<0
+                   for value in (runnable,deficit)):
+                raise ValueError('Codrax root cause impact_breakdown components must be finite and non-negative')
+            if caliber!='effective_attribution' or abs(float(runnable)+float(deficit)-float(impact))>1.001e-6:
+                raise ValueError('Codrax root cause impact_breakdown must compose effective attribution')
+            if impact_breakdown.get('capability_source','') not in ('','default_table','evidence_table','freq_only'):
+                raise ValueError('Codrax root cause impact_breakdown capability_source is invalid')
+        evidence=item.get('evidence')
+        if (not isinstance(evidence,list) or not 1<=len(evidence)<=4 or
+                any(not isinstance(value,str) or not value.strip() or len(value.strip())>240 for value in evidence)):
+            raise ValueError('Codrax root cause evidence must contain 1 to 4 non-empty entries of at most 240 characters')
+        identity=(category,str(thread_name or '').strip(),str(resource_name or '').strip(),
+                  str(phase_name or '').strip(),str(item.get('artifact_label') or '').strip())
+        if identity in identities:raise ValueError('Codrax root causes contain duplicate typed identity')
+        identities.add(identity)
+        rows.append(dict(cause=cause,mechanism=category,function=resource_name or phase_name,
+            thread_name=thread_name,resource_name=resource_name,phase_name=phase_name,
+            artifact_label=item.get('artifact_label'),window_scope=item.get('window_scope'),
+            evidence=[value.strip() for value in evidence],impact_ms=float(impact)*1000,
+            impact_caliber=caliber,impact_breakdown=impact_breakdown,
+            mechanism_qualifier=mechanism_qualifier or None,causal_qualifier=qualifier,
+            rank=item.get('rank'),summary=item.get('summary')))
+    return dict(schema=RESULT_SCHEMA,status='explained' if rows else 'unknown',conclusions=rows,
+                summary=None,raw_schema='codrax-trace-root-causes/2')
+
+
+def _request(finding,source):
+    locator={}
+    refs=finding.get('evidence_refs') or []
+    if len(refs)>1 and isinstance(refs[1],dict):locator=dict(refs[1])
+    preliminary=(finding.get('hypotheses') or [{}])[0]
+    return dict(schema='perfsage-codrax-frame-request/1',observation_id=finding['observation_id'],
+        trace=dict(path=source['path'],trace_id=finding.get('trace_id'),source_id=finding.get('source_id'),
+                   sha256=source.get('sha256'),side=finding.get('side')),
+        frame=dict(thread_id=finding.get('thread_id'),start_time_us=finding.get('start_ns',0)//1000,
+                   end_time_us=max(finding.get('start_ns',0)//1000+1,finding.get('end_ns',0)//1000),
+                   locator=locator),
+        scope=finding.get('scope') or {},metric=dict(kind=finding.get('metric_kind'),
+                   metric_id=finding.get('metric_id'),count=finding.get('count')),
+        preliminary=dict(status=preliminary.get('status'),mechanism=preliminary.get('mechanism'),
+                         reason=preliminary.get('reason')),
+        required_result_schema=RESULT_SCHEMA)
+
+
+def _prompt(request):
+    frame=request['frame'];metric=request['metric'];preliminary=request['preliminary']
+    return ('分析所附 Trace 中指定目标帧的单帧根因。只输出能够由 Trace 证据支撑的线程、函数、资源或机制；'
+            '无法形成可靠根因时保持 unavailable，不要猜测。目标线程 TID={tid}，时间窗={start}..{end} us，'
+            '指标={kind}，PerfSage 初步状态={status}，初步机制={mechanism}。').format(
+                tid=frame.get('thread_id'),start=frame['start_time_us'],end=frame['end_time_us'],
+                kind=metric.get('kind'),status=preliminary.get('status'),mechanism=preliminary.get('mechanism'))
+
+
+def _execute(endpoint,task_dir,request,timeout,cancel_check=None):
+    identity=request['observation_id'];directory=task_dir/identity;directory.mkdir(parents=True,exist_ok=True)
+    request_path=directory/'request.json';output_path=directory/'result.json'
+    # A retry must never accept a result left by an earlier process.  Codrax
+    # owns creation of this invocation's explicit artifact.
+    if output_path.exists():output_path.unlink()
+    request_path.write_text(json.dumps(request,ensure_ascii=False,indent=2),encoding='utf-8')
+    values=dict(request_json=str(request_path),output_json=str(output_path),
+        trace_path=request['trace']['path'],observation_id=identity,
+        request_prompt=_prompt(request),
+        thread_id=request['frame'].get('thread_id') or '',
+        start_us=request['frame']['start_time_us'],end_us=request['frame']['end_time_us'])
+    try:arguments=[arg.format(**values) for arg in endpoint['args']]
+    except KeyError as exc:raise ValueError('unknown Codrax argument placeholder: '+str(exc)) from exc
+    started=perf_counter();process=subprocess.Popen([endpoint['path']]+arguments,
+        cwd=endpoint.get('cwd'),stdout=subprocess.PIPE,stderr=subprocess.PIPE,shell=False)
+    deadline=started+timeout
+    while True:
+        if cancel_check is not None and cancel_check():
+            process.kill();process.communicate()
+            raise CodraxCancelled('Codrax execution cancelled by PerfSage run request')
+        remaining=deadline-perf_counter()
+        if remaining<=0:
+            process.kill();process.communicate()
+            raise TimeoutError('Codrax execution exceeded %.1f seconds' % timeout)
+        try:
+            stdout,stderr=process.communicate(timeout=min(1.0,remaining));break
+        except subprocess.TimeoutExpired:
+            continue
+    elapsed=(perf_counter()-started)*1000
+    if process.returncode:
+        detail=stderr.decode('utf-8','replace')[-2000:]
+        raise RuntimeError('Codrax exited with code %d: %s' % (process.returncode,detail))
+    if not output_path.is_file():raise RuntimeError('Codrax did not create '+str(output_path))
+    raw=output_path.read_bytes()
+    try:payload=json.loads(raw.decode('utf-8-sig'))
+    except (UnicodeDecodeError,json.JSONDecodeError) as exc:raise ValueError('Codrax output is not valid UTF-8 JSON') from exc
+    return dict(result=_normalize_result(payload),endpoint_id=endpoint['id'],elapsed_ms=round(elapsed,3))
+
+
+def delegate(run_dir,findings,sources,config,cancel_check=None):
+    """Delegate only material unexplained residuals of fully analysed frames."""
+    config=validate_config(config)
+    summary=dict(enabled=config['enabled'],eligible=0,submitted=0,succeeded=0,supported=0,candidate=0,
+                 unknown=0,failed=0,
+                 cache_hits=0,deferred=0,results=[],ineligible_reasons={})
+    if not config['enabled'] or config['max_tasks_per_run']==0:return summary,[]
+    by_source={row['source_id']:row for row in sources}
+    eligible=[]
+    for finding in findings:
+        audit=_delegation_eligibility(finding,config)
+        if finding.get('source_id') not in by_source:
+            audit=dict(audit,eligible=False,reason='trace_source_unavailable')
+        finding['codrax_eligibility']=audit
+        if audit['eligible']:eligible.append(finding)
+        else:
+            reason=audit['reason'];summary['ineligible_reasons'][reason]=summary['ineligible_reasons'].get(reason,0)+1
+    eligible.sort(key=lambda row:(-float(row.get('count') or 0),
+        -max(0,row.get('end_ns',0)-row.get('start_ns',0)),row['observation_id']))
+    summary['eligible']=len(eligible);selected=eligible[:config['max_tasks_per_run']]
+    summary['deferred']=len(eligible)-len(selected)
+    cache=StageCache(Path(run_dir).parent/'codrax-cache.sqlite')
+    version=['codrax-frame/3',config['semantic_version']]
+    pending=[]
+    for finding in selected:
+        request=_request(finding,by_source[finding['source_id']])
+        hit=cache.lookup('codrax_frame',version,request)
+        if hit is not None:
+            summary['cache_hits']+=1;summary['results'].append(dict(observation_id=finding['observation_id'],
+                status='succeeded',cache_hit=True,**hit.value));continue
+        pending.append((finding,request))
+    summary['submitted']=len(pending)
+    queue=Queue()
+    for item in pending:queue.put(item)
+    task_dir=Path(run_dir)/'codrax';task_dir.mkdir(parents=True,exist_ok=True)
+    progress_lock=Lock();progress={'finished':0,'active':{}}
+    def worker(endpoint):
+        rows=[]
+        while True:
+            if cancel_check is not None and cancel_check():
+                raise CodraxCancelled('Codrax delegation cancelled by PerfSage run request')
+            try:finding,request=queue.get_nowait()
+            except Empty:break
+            with progress_lock:progress['active'][endpoint['id']]=finding['observation_id']
+            task_status='running'
+            try:
+                value=_execute(endpoint,task_dir,request,float(config['timeout_seconds']),cancel_check)
+                rows.append((finding,request,dict(observation_id=finding['observation_id'],status='succeeded',cache_hit=False,**value)))
+                task_status='succeeded'
+            except CodraxCancelled:
+                task_status='cancelled'
+                raise
+            except Exception as exc:
+                rows.append((finding,request,dict(observation_id=finding['observation_id'],status='failed',cache_hit=False,
+                    endpoint_id=endpoint['id'],error_type=type(exc).__name__,error=str(exc))))
+                task_status='failed'
+            finally:
+                queue.task_done()
+                with progress_lock:
+                    progress['finished']+=1;progress['active'].pop(endpoint['id'],None)
+                    finished=progress['finished']
+                LOG.warning('run_id=%s stage=codrax_single_frame progress=%d/%d endpoint=%s observation_id=%s status=%s',
+                    Path(run_dir).name,finished,len(pending),endpoint['id'],finding['observation_id'],task_status)
+        return rows
+    executed=[]
+    cancelled=None
+    with ThreadPoolExecutor(max_workers=len(config['executables'])) as pool:
+        remaining={pool.submit(worker,endpoint) for endpoint in config['executables']}
+        while remaining:
+            done,remaining=wait(remaining,timeout=30,return_when=FIRST_COMPLETED)
+            if not done:
+                with progress_lock:
+                    active=dict(progress['active']);finished=progress['finished']
+                LOG.warning('run_id=%s stage=codrax_single_frame progress=%d/%d status=running active=%s',
+                            Path(run_dir).name,finished,len(pending),active)
+                continue
+            for future in done:
+                try:executed.extend(future.result())
+                except CodraxCancelled as exc:cancelled=exc
+    # Successful siblings remain reusable after an explicit cancellation;
+    # failed or half-written tasks are never cached.
+    if cancelled is not None:
+        for finding,request,row in executed:
+            if row['status']=='succeeded':
+                value={key:row[key] for key in ('result','endpoint_id','elapsed_ms')}
+                cache.run('codrax_frame',version,request,lambda value=value:value)
+        raise cancelled
+    for finding,request,row in executed:
+        if row['status']=='succeeded':
+            value={key:row[key] for key in ('result','endpoint_id','elapsed_ms')}
+            cache.run('codrax_frame',version,request,lambda value=value:value)
+        summary['results'].append(row)
+    by_id={row['observation_id']:row for row in summary['results']}
+    decisions=[]
+    for finding in selected:
+        audit=by_id.get(finding['observation_id'])
+        if not audit:continue
+        request=_request(finding,by_source[finding['source_id']])
+        if audit['status']=='failed':
+            summary['failed']+=1;finding['codrax']=audit
+            decisions.append(dict(id=stable_id('decision',[finding['observation_id'],'codrax']),
+                goal='explain_selected_performance_observation',action='delegate_codrax',outcome='failed',
+                reason=audit.get('error') or 'Codrax execution failed',constraints={},
+                inputs=[request['trace'],request['frame']],candidate_hypotheses=[],
+                expected_query_scope=request['frame'],expected_cost='bounded_external_single_frame',
+                support_criterion='Codrax JSON conclusion satisfies result contract',
+                refute_criterion='Codrax returns unavailable, invalid output or fails',
+                alternative_action='retain PerfSage candidate and continue version-level aggregation',
+                actual_result=dict(status='failed',error_type=audit.get('error_type'),error=audit.get('error')),
+                stop_reason='codrax_execution_failed'))
+            continue
+        result=audit['result'];finding['codrax']=audit
+        if result['status']=='explained':
+            summary['succeeded']+=1;conclusion=result['conclusions'][0]
+            finding['prior_hypotheses']=finding['hypotheses']
+            finding['hypotheses']=[dict(mechanism=item['mechanism'],
+                status='supported' if item.get('causal_qualifier')=='proven' else 'candidate',
+                reason=item['cause'],cause=item['cause'],function=item.get('function'),
+                thread_name=item.get('thread_name'),resource_name=item.get('resource_name'),
+                evidence=item['evidence'],source='codrax',rank=item.get('rank'),
+                impact_ms=item.get('impact_ms'),impact_caliber=item.get('impact_caliber'),
+                causal_qualifier=item.get('causal_qualifier'))
+                for item in result['conclusions']]
+            supported=[item for item in finding['hypotheses'] if item['status']=='supported']
+            summary['supported']+=bool(supported);summary['candidate']+=not bool(supported)
+            if supported:finding['causal_function']=supported[0].get('function')
+            outcome='supported' if supported else 'candidate'
+            stop_reason=('codrax_conclusion_available' if supported else
+                         'codrax_frame_causality_unproven')
+            decisions.append(dict(id=stable_id('decision',[finding['observation_id'],'codrax']),
+                goal='explain_selected_performance_observation',action='delegate_codrax',outcome=outcome,
+                reason=conclusion['cause'],constraints={},inputs=[request['trace'],request['frame']],
+                candidate_hypotheses=[dict(mechanism=item['mechanism'],
+                    status='supported' if item.get('causal_qualifier')=='proven' else 'candidate',
+                    causal_qualifier=item.get('causal_qualifier'),impact_caliber=item.get('impact_caliber'))
+                    for item in result['conclusions']],
+                expected_query_scope=request['frame'],expected_cost='bounded_external_single_frame',
+                support_criterion='Codrax JSON conclusion satisfies result contract and causal_qualifier=proven',
+                refute_criterion='Codrax returns unknown, partial, invalid JSON or fails',
+                alternative_action='retain PerfSage candidate and continue version-level aggregation',
+                actual_result=dict(status=outcome,mechanism=conclusion['mechanism'],reason=conclusion['cause'],
+                    causal_qualifier=conclusion.get('causal_qualifier'),
+                    impact_caliber=conclusion.get('impact_caliber')),
+                stop_reason=stop_reason))
+        else:
+            summary['unknown']+=1
+            decisions.append(dict(id=stable_id('decision',[finding['observation_id'],'codrax']),
+                goal='explain_selected_performance_observation',action='delegate_codrax',outcome='insufficient',
+                reason=result.get('reason_code') or 'Codrax did not produce a reliable root cause',constraints={},
+                inputs=[request['trace'],request['frame']],candidate_hypotheses=[],
+                expected_query_scope=request['frame'],expected_cost='bounded_external_single_frame',
+                support_criterion='Codrax JSON conclusion satisfies result contract',
+                refute_criterion='Codrax returns unavailable, invalid output or fails',
+                alternative_action='retain PerfSage candidate and continue version-level aggregation',
+                actual_result=dict(status=result['status'],reason_code=result.get('reason_code')),
+                stop_reason='codrax_conclusion_unavailable'))
+    summary['results'].sort(key=lambda row:row['observation_id'])
+    return summary,decisions

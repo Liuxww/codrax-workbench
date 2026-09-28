@@ -111,7 +111,7 @@
       "mechanism_id": "hwui_render_submission",
       "when": {"build_time_spirv_candidate": true},
       "mode": "modify",
-      "actions": ["将稳定GLSL在构建期编译为SPIR-V并随版本交付，帧内直接加载已编译模块；动态变体或校验失败时保留运行时编译回退。"],
+      "actions": ["将稳定GLSL在构建期AOT编译为SPIR-V并随版本交付，帧内直接加载已编译模块；动态Shader或校验失败时才回退运行时编译。产物键包含应用版本、Shader源码版本、图形接口与驱动信息，并设容量上限和失效策略。"],
       "required_action_terms": ["SPIR-V", "构建期", "Shader", "回退"],
       "risks": ["产物必须随应用、Shader、图形接口、GPU或驱动兼容性失效", "不得把单机产物用于全部设备"]
     },
@@ -121,7 +121,7 @@
       "mechanism_id": "hwui_render_submission",
       "when": {"finite_variant_set": true},
       "mode": "modify",
-      "actions": ["只在进入目标场景前预热该交互实际需要的有限Shader或管线集合，设置预算和版本化缓存；预热未完成时继续按需编译回退。"],
+      "actions": ["只在进入目标场景前按首个可见结果的优先级，分批预热该交互实际需要的有限Shader或管线集合；设置时间、数量预算和容量上限，版本或驱动变化时失效，预热未完成时继续按需编译回退。"],
       "required_action_terms": ["预热", "有限", "Shader", "回退"],
       "risks": ["禁止启动时编译应用全部Shader", "预热必须受空间、功耗和场景取消控制"]
     },

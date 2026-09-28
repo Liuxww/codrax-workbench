@@ -60,18 +60,21 @@ def test_completed_scopes_reused_after_one_failure(tmp_path):
             self.visits=[]
         def _observe(self,data):
             row=data['target_frames'][0]
-            identity=(str(row['test_scene_trial_id']),row['operation_ordinal'])
+            identity=(str(row['test_scene_trial_id']),str(row['operation_ordinal']))
             self.visits.append(identity)
-            if self.broken and identity==('2',2):
+            if self.broken and identity==('2','2'):
                 raise ValueError('repairable scope failure')
             return super()._observe(data)
     reader=Reader()
+    data=prepared()
+    data['target_jank']=list(data['target_frames'])
+    data['target_jank_keys']={r['trace_path_id']+'::'+r['function_name'] for r in data['target_frames']}
     with ThreadPoolExecutor(max_workers=3) as pool:
         with pytest.raises(RuntimeError,match='incomplete'):
-            scoped_scan(reader,prepared(),executor=pool)
+            scoped_scan(reader,data,executor=pool)
         assert len(reader.visits)==4
         reader.visits=[]
         reader.broken=False
-        result=scoped_scan(reader,prepared(),executor=pool)
+        result=scoped_scan(reader,data,executor=pool)
     assert len(result['scopes'])==4
-    assert reader.visits==[('2',2)]
+    assert reader.visits==[('2','2')]
