@@ -228,6 +228,76 @@ def test_frame_trace_marks_only_io_state_overlapping_causal_interval():
     assert [row['id'] for row in window['evidence_events']]==['state:1']
 
 
+def test_java_lock_trace_marks_monitor_slice_not_sleep_state():
+    result=_result()
+    result['groups']=[dict(id='lock',status='supported',mechanism='lock_contention',
+                           members=['observation-0'],affected_metric_count=1)]
+    finding=result['findings'][0]
+    finding['thread_id']=7
+    finding['hypotheses']=[dict(status='supported',mechanism='lock_contention',
+        wait_detail=dict(lock_kind='java_monitor',caller='Example.java:42',
+                         marker='monitor contention at Example.java:42',
+                         intervals=[dict(start_ns=10_000_000,end_ns=20_000_000)]))]
+    finding['result']['frame_trace_window']=dict(duration_ms=100,tracks=[
+        dict(thread_key='7',thread_name='main',kind='state',events=[
+            dict(id='sleep',name='Sleep',start_ms=10,end_ms=20)]),
+        dict(thread_key='7',thread_name='main',kind='slice',events=[
+            dict(id='monitor',name='monitor contention at Example.java:42',
+                 start_ms=10,end_ms=20,depth=0)])])
+    window=adapt(result)['frame']['items'][0]['trace_evidence']['target']
+    assert [row['id'] for row in window['evidence_events']]==['monitor']
+    assert window['main_thread_key']=='7'
+
+
+def test_java_lock_trace_restores_truncated_marker_from_frame_facts():
+    result=_result()
+    result['groups']=[dict(id='lock',status='supported',mechanism='lock_contention',
+                           members=['observation-0'],affected_metric_count=1)]
+    finding=result['findings'][0]
+    finding['thread_id']=7
+    finding['hypotheses']=[dict(status='supported',mechanism='lock_contention',
+        wait_detail=dict(lock_kind='java_monitor',marker='Lock contention at Example.java:42',
+                         intervals=[dict(start_ns=10_000_000,end_ns=20_000_000)]))]
+    finding['result']['functions']=[dict(id=5,name='Lock contention at Example.java:42',
+                                          start_ns=10_000_000,end_ns=20_000_000)]
+    finding['result']['frame_trace_window']=dict(duration_ms=100,tracks=[
+        dict(thread_key='7',thread_name='main',kind='state',events=[
+            dict(id='sleep',name='Sleep',start_ms=10,end_ms=20)])])
+    window=adapt(result)['frame']['items'][0]['trace_evidence']['target']
+    assert [row['id'] for row in window['evidence_events']]==['function:5']
+    assert any(track['kind']=='slice' and track['events'][0]['id']=='function:5'
+               for track in window['tracks'])
+
+
+def test_d_lock_trace_marks_application_d_not_dependency_sleep():
+    result=_result()
+    result['groups']=[dict(id='lock',status='supported',mechanism='lock_contention',
+                           members=['observation-0'],affected_metric_count=1)]
+    finding=result['findings'][0]
+    finding['thread_id']=7
+    finding['hypotheses']=[dict(status='supported',mechanism='lock_contention',
+        wait_detail=dict(lock_kind='d',caller='mutex_lock',
+                         intervals=[dict(start_ns=10_000_000,end_ns=20_000_000)]))]
+    finding['result']['frame_trace_window']=dict(duration_ms=100,tracks=[
+        dict(thread_key='8',thread_name='worker',kind='state',events=[
+            dict(id='worker-d',name='D',start_ms=10,end_ms=20)]),
+        dict(thread_key='7',thread_name='main',kind='state',events=[
+            dict(id='main-d',name='D',start_ms=10,end_ms=20),
+            dict(id='main-sleep',name='Sleep',start_ms=10,end_ms=20)])])
+    window=adapt(result)['frame']['items'][0]['trace_evidence']['target']
+    assert [row['id'] for row in window['evidence_events']]==['main-d']
+
+
+def test_unconfirmed_frame_has_no_trace_evidence_chart():
+    result=_result()
+    result['findings'][0]['hypotheses']=[dict(status='proposed',mechanism='unknown')]
+    result['findings'][0]['result']['frame_trace_window']=dict(duration_ms=100,tracks=[
+        dict(thread_key='7',thread_name='main',kind='state',events=[])])
+    result['groups']=[dict(id='unknown',status='candidate',mechanism='unknown',
+                           members=['observation-0'],affected_metric_count=1)]
+    assert adapt(result)['frame']['items'][0]['trace_evidence'] is None
+
+
 def test_application_page_has_one_cross_frame_panel_and_empty_root_is_explained():
     html=render(_result())
     assert '<section id="progressiveApplicationPanel"' not in html

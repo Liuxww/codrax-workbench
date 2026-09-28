@@ -5,6 +5,19 @@ const w={duration_ms:10,tracks,relations:[{kind:'wakeup',label:'唤醒',source_t
 let html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:w,description:'合成Trace'}});
 assert(html.includes('marker-end='));assert(html.includes('调度唤醒'));assert(html.includes('event:1'));
 assert(html.includes('main'));assert(html.includes('worker'));
+const reversed={...w,main_thread_key:'0',tracks:[tracks[1],tracks[0]]};
+html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:reversed}});
+assert(html.indexOf('>main</text>')<html.indexOf('>worker</text>'));
+const wakeup={...reversed,evidence_kind:'wakeup_chain',
+  evidence_events:[{id:'wait',label:'等待'}],
+  evidence_relations:['wake'],
+  tracks:[...reversed.tracks,{thread_key:'1',thread_name:'worker',kind:'wakeup',events:[
+    {id:'wake-point',name:'发出唤醒',start_ms:8,end_ms:8,depth:0}]}],
+  relations:[{...w.relations[0],id:'wake'}]};
+html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:wakeup}});
+assert(!html.includes('<circle'));
+assert(!html.includes('stroke-width="3"'));
+assert(html.includes('stroke="#c92539"'));
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:{...w,relations:[]}}});
 assert(!html.includes('marker-end='));assert(html.includes('不绘制阻塞箭头'));
 assert.equal(globalThis.PerfSageFrameTraceEvidence.render({}), '');

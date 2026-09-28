@@ -11,7 +11,7 @@ def metrics(rows):
         start_us=float(row['frame_start_time_us'])
         duration_ms=float(row['frame_duration_ms'])
         scope={key:row.get(key) for key in (
-            'application_name','process_name','test_case_name','test_case_execution_id',
+            'application_name','process_name','thread_name','test_case_name','test_case_execution_id',
             'operation_id','operation_name','operation_index','operation_type') if row.get(key) is not None}
         scope.update(provider_trace_id=provider_trace_id,frame_id=frame_id,
                      frame_id_kind='external_frame_id',provider_frame_start_time_us=start_us,

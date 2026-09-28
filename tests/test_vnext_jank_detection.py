@@ -1,4 +1,10 @@
+import json
+
 from perfsage.vnext.jank_detection import detect,validate_config
+from perfsage.trace_pipeline_vnext import file_digest,snapshot
+from perfsage.vnext.engine import (create_run,analyze_run,_without_excluded_jank_threads,
+                                   _unlabelled_candidates)
+from perfsage.vnext.provider_jank import metrics as provider_jank_metrics
 
 
 def _raw():
@@ -44,9 +50,134 @@ def test_thresholds_are_configurable():
     assert detect(_raw(),_source(),{'mode':'frame_interval','refresh_hz':60,'frame_interval_ms':60})==[]
 
 
-def test_only_four_modes_are_accepted():
-    for mode in ('jank_event_sync','frame_duration','frame_interval','external'):
+def test_only_five_modes_are_accepted():
+    for mode in ('jank_event_sync','frame_duration','frame_interval','present_fence','external'):
         assert validate_config({'mode':mode})['mode']==mode
     try:validate_config({'mode':'auto'})
     except ValueError as exc:assert 'jank_detection.mode' in str(exc)
     else:raise AssertionError('auto must not silently mix jank definitions')
+
+
+def test_present_fence_requires_more_than_two_missed_slots_and_unique_app_frame():
+    ms=1_000_000
+    # Four normal 10 ms periods establish cadence. 30 ms misses exactly two
+    # opportunities and is intentionally excluded. 40 ms misses three.
+    times=[10,20,30,40,50,80,120]
+    rows=[dict(id=i,name='H:Waiting for PresentFence_0 %d|I38' % (100+i),
+               start_ns=(stamp-1)*ms,end_ns=stamp*ms,marker_complete=True)
+          for i,stamp in enumerate(times)]
+    rows.append(dict(id=10,name='Choreographer#doFrame 42',start_ns=90*ms,end_ns=110*ms))
+    raw=dict(functions={'20':rows})
+    diagnostics={}
+    records=detect(raw,_source(),{'mode':'present_fence','refresh_hz':60},diagnostics)
+    assert len(records)==1
+    record=records[0]
+    assert record['count']==1 and record['count_unit']=='affected_frames'
+    assert record['scope']['do_frame_vsync_id']==42
+    assert record['scope']['missed_refresh_opportunities']==3
+    assert record['scope']['frame_association_quality']=='temporal_candidate_not_buffer_confirmed'
+    assert record['locations'][0]['start']==90*ms
+    assert diagnostics['qualifying_gaps']==1
+    assert diagnostics['associated_frames']==1
+    raw['thread_names']={'10':'android.anim','20':'main'}
+    raw['functions']['10']=[dict(id=12,name='Choreographer#doFrame 99',
+                                start_ns=95*ms,end_ns=112*ms)]
+    assert len(detect(raw,_source(),{'mode':'present_fence','refresh_hz':60}))==1
+    raw['functions']['20'].append(dict(id=11,name='Choreographer#doFrame 43',
+                                       start_ns=100*ms,end_ns=115*ms))
+    assert detect(raw,_source(),{'mode':'present_fence','refresh_hz':60})==[]
+
+
+def test_frame_interval_never_uses_android_anim_as_a_neighbor():
+    ms=1_000_000
+    def frame(identity,start):
+        return dict(id=identity,name='frameTimelineInfo(frameNumber=%d, vsyncId=%d)' %
+                    (identity,identity),start_ns=start*ms,end_ns=(start+1)*ms)
+    raw=dict(thread_names={'10':'android.anim','20':'main'},functions={
+        '10':[frame(1,15),frame(2,25)],'20':[frame(3,10),frame(4,50)]})
+    rows=detect(raw,_source(),{'mode':'frame_interval','refresh_hz':60})
+    assert len(rows)==1 and rows[0]['locations'][0]['thread_id']==20
+
+
+def test_present_fence_text_trace_flows_into_existing_jank_record(tmp_path):
+    events=[]
+    for index,millisecond in enumerate((10,20,30,40,50,90)):
+        for suffix,marker in ((-1,'B|1864|H:Waiting for PresentFence_0 %d|I38' % (100+index)),
+                              (0,'E|1864|I38')):
+            timestamp='100.%06d' % (millisecond*1000+suffix*10)
+            events.append((millisecond*1000+suffix,
+                'PresentFence_0-17085 ( 1864) [001] .... %s: print: %s' % (timestamp,marker)))
+    events.extend([
+        (60000,'app-main-17267 (17267) [002] .... 100.060000: print: B|37722|Choreographer#doFrame 641508'),
+        (80000,'app-main-17267 (17267) [002] .... 100.080000: print: E|37722'),
+    ])
+    path=tmp_path/'present.ftrace'
+    path.write_text('\n'.join(line for _,line in sorted(events))+'\n',encoding='utf-8')
+    raw=snapshot(path,file_digest(path),dict(max_bytes=100000,max_events=1000,lexer_backend='python'))
+    rows=detect(raw,_source(),{'mode':'present_fence','refresh_hz':60})
+    assert len(rows)==1
+    assert rows[0]['scope']['do_frame_vsync_id']==641508
+    assert rows[0]['scope']['missed_refresh_opportunities']==3
+    assert rows[0]['locations'][0]['thread_id']==17267
+    run=create_run([path],tmp_path/'runs',jank_mode='present_fence',workers=1)
+    result=analyze_run(run,workers=1)
+    assert len([row for row in result['findings'] if row.get('metric_kind')=='jank'])==1
+    assert result['sources'][0]['jank_detection']['associated_frames']==1
+    assert (run/'report.html').is_file()
+    configured=create_run([path],tmp_path/'configured-runs',jank_mode='present_fence',
+                          refresh_hz=100,workers=1)
+    manifest=json.loads((configured/'import.json').read_text(encoding='utf-8'))
+    assert manifest['config']['jank_detection']['fence_refresh_hz']==100
+
+
+def test_android_anim_jank_is_excluded_for_trace_and_external_records():
+    source=dict(source_id='trace-a',path='/traces/trace-a.ftrace',side='target')
+    parsed=[(source,dict(thread_names={'10':'android.anim','20':'main'}),{})]
+    records=[
+        dict(record_id='trace-animation',metric_kind='jank',side='target',scope={},
+             locations=[dict(trace_id='trace-a',thread_id=10)]),
+        dict(record_id='external-animation',metric_kind='jank',side='target',
+             scope=dict(thread_name=' Android.Anim '),locations=[dict(trace_id='unknown')]),
+        dict(record_id='normal',metric_kind='jank',side='target',scope={},
+             locations=[dict(trace_id='trace-a',thread_id=20)]),
+        dict(record_id='startup',metric_kind='startup',side='target',scope={},
+             locations=[dict(trace_id='trace-a',thread_id=10)]),
+    ]
+    kept,excluded=_without_excluded_jank_threads(records,parsed)
+    assert [row['record_id'] for row in kept]==['normal','startup']
+    assert [row['record_id'] for row in excluded]==['trace-animation','external-animation']
+
+
+def test_android_anim_frame_is_removed_before_jank_analysis(tmp_path):
+    path=tmp_path/'two-threads.ftrace'
+    path.write_text('\n'.join([
+        'android.anim-10 ( 100) [000] .... 1.000000: print: B|100|Choreographer#doFrame 1',
+        'android.anim-10 ( 100) [000] .... 1.120000: print: E|100',
+        'main-20 ( 200) [001] .... 1.200000: print: B|200|Choreographer#doFrame 2',
+        'main-20 ( 200) [001] .... 1.320000: print: E|200',
+    ])+'\n',encoding='utf-8')
+    run=create_run([path],tmp_path/'runs',jank_mode='frame_duration',workers=1)
+    result=analyze_run(run,workers=1)
+    janks=[row for row in result['metrics'] if row['metric_kind']=='jank']
+    assert len(janks)==1
+    assert janks[0]['locations'][0]['thread_id']==20
+    assert all(row.get('thread_id')!=10 for row in result['findings'] if row.get('metric_kind')=='jank')
+
+
+def test_provider_thread_name_is_preserved_for_animation_exclusion():
+    rows=[dict(trace_id='trace-a',side='target',frame_id='7',thread_id=10,
+               thread_name='android.anim',frame_start_time_us=1000,
+               frame_duration_ms=30,application_name='app')]
+    record=provider_jank_metrics(rows)[0]
+    assert record['scope']['thread_name']=='android.anim'
+    kept,excluded=_without_excluded_jank_threads([record],[])
+    assert kept==[] and excluded==[record]
+
+
+def test_unlabelled_investigation_never_selects_android_anim():
+    anim=dict(id=1,name='Choreographer#doFrame 1',start_ns=0,end_ns=100)
+    main=dict(id=2,name='Choreographer#doFrame 2',start_ns=0,end_ns=50)
+    raw=dict(thread_names={'10':'android.anim','20':'main'},functions={'10':[anim],'20':[main]})
+    assert _unlabelled_candidates(raw)==[(20,main)]
+    raw['functions']['20']=[dict(main,name='unlabelled work')]
+    assert _unlabelled_candidates(raw)==[(20,raw['functions']['20'][0])]

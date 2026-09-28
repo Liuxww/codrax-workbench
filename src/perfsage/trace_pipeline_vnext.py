@@ -197,6 +197,7 @@ def frame_trace_window(raw, thread_id, start_ns, end_ns, functions, *, max_state
     window=build_trace_window(states+slices+dependency_events,start_us=start_ns/1000,end_us=end_ns/1000,
         title=thread_name+'完整一帧',source_kind='vnext_frame_facts',
         max_events=max_states+max_functions+len(dependency_events))
+    window['main_thread_key']=thread_key
     window['truncated']=state_count>len(states) or function_count>len(candidates) or dependency_truncated
     return window if window['tracks'] else None
 

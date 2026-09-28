@@ -26,7 +26,8 @@ from . import metrics as metrics_module
 from . import codrax_runner as codrax_runner_module
 from .catalog import Catalog
 from .contracts import stable_id,validate_constraints
-from .jank_detection import validate_config as validate_jank_detection, detect as detect_jank
+from .jank_detection import (validate_config as validate_jank_detection, detect as detect_jank,
+                             excluded_jank_thread,JANK_DETECTION_VERSION)
 from .importer import scan,read_metric_bundle
 from .investigation import (analyze_observation,group_findings,attach_counterexamples,
                             invalidate_optimizations_from_group_validation,plan_evidence_query)
@@ -270,6 +271,9 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
     config['analysis_policy']=policy
     fence_config=config.setdefault('present_fence',{})
     fence_config['adapter']=native_trace.validate_present_fence_adapter(fence_config.get('adapter'))
+    if config['jank_detection']['mode']=='present_fence':
+        config['jank_detection']['fence_refresh_hz']=fence_config.get('refresh_hz')
+        config['jank_detection']['fence_period_tolerance']=fence_config.get('period_tolerance',.20)
     max_trace_bytes=int(config.get('budgets',{}).get('max_trace_bytes',256*1024*1024))
     sides={str(Path(p).resolve()):'target' for p in inputs}
     all_inputs=list(inputs)
@@ -293,6 +297,8 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
     if refresh_hz is not None:
         config.setdefault('present_fence',{})['refresh_hz']=refresh_hz
         config['jank_detection']['refresh_hz']=float(refresh_hz)
+        if config['jank_detection']['mode']=='present_fence':
+            config['jank_detection']['fence_refresh_hz']=float(refresh_hz)
     if source_index is not None:config['source_index']=str(Path(source_index).resolve())
     config['history_runs']=list(dict.fromkeys(str(value) for value in (history_runs or []) if str(value).strip()))
     metric_bundle=read_metric_bundle(metrics)
@@ -566,13 +572,42 @@ def _analysis_fingerprint(manifest,backend):
             trace_adapters=trace_adapters_module.TRACE_ADAPTER_VERSION,
             investigation=investigation_module.INVESTIGATION_VERSION,
             codrax=codrax_runner_module.CODRAX_INTEGRATION_VERSION,
-            anomaly=anomaly_module.ANOMALY_VERSION,metrics=metrics_module.METRICS_VERSION)))
+            anomaly=anomaly_module.ANOMALY_VERSION,metrics=metrics_module.METRICS_VERSION,
+            jank_detection=JANK_DETECTION_VERSION)))
 
 
 def _locations_for(metrics,source):
     names={source['source_id'],Path(source['path']).name,Path(source['path']).stem}
     return [(record,location,index) for record in metrics if record.get('side')==source.get('side')
             for index,location in enumerate(record.get('locations',[])) if str(location.get('trace_id')) in names]
+
+
+def _without_excluded_jank_threads(metrics,parsed):
+    """Exclude animation-thread jank before counts, investigation and reports."""
+    by_trace={}
+    for source,raw,_ in parsed:
+        if raw is None:continue
+        path=Path(source['path'])
+        for alias in (source['source_id'],str(path),str(path.resolve()),path.name,path.stem):
+            by_trace.setdefault((source['side'],str(alias)),[]).append(raw.get('thread_names') or {})
+    kept=[];excluded=[]
+    for record in metrics:
+        if record.get('metric_kind')!='jank':
+            kept.append(record);continue
+        scope=record.get('scope') or {}
+        reject=excluded_jank_thread(record.get('thread_name')) or excluded_jank_thread(scope.get('thread_name'))
+        for location in record.get('locations') or []:
+            if reject:break
+            if excluded_jank_thread(location.get('thread_name')):
+                reject=True;break
+            identities=(location.get('thread_id'),location.get('provider_thread_id'),
+                        scope.get('provider_thread_id'))
+            for names in by_trace.get((record.get('side'),str(location.get('trace_id'))),[]):
+                if any(tid is not None and excluded_jank_thread(names.get(str(tid))) for tid in identities):
+                    reject=True;break
+            if reject:break
+        (excluded if reject else kept).append(record)
+    return kept,excluded
 
 
 def _window(location):
@@ -608,10 +643,14 @@ def metric_associations(metrics,sources):
 def _unlabelled_candidates(raw):
     candidates=[]
     for tid,rows in raw['functions'].items():
+        if excluded_jank_thread((raw.get('thread_names') or {}).get(str(tid))):
+            continue
         for row in rows:
             if trace_pipeline_module.is_frame_like_span(row['name']):candidates.append((int(tid),row))
     if not candidates:
-        candidates=sorted([(int(tid),row) for tid,rows in raw['functions'].items() for row in rows],
+        candidates=sorted([(int(tid),row) for tid,rows in raw['functions'].items()
+                           if not excluded_jank_thread((raw.get('thread_names') or {}).get(str(tid)))
+                           for row in rows],
                           key=lambda p:p[1]['end_ns']-p[1]['start_ns'],reverse=True)[:20]
     return candidates
 
@@ -1174,20 +1213,44 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
         metrics=[row for row in metrics if row['metric_kind']!='jank']
         for source,raw,_ in parsed:
             if raw is None:continue
-            detected=detect_jank(raw,source,jank_config)
+            detection_details={}
+            detected=detect_jank(raw,source,jank_config,diagnostics=detection_details)
             metrics.extend(detected)
+            if jank_config['mode']=='present_fence':
+                source['jank_detection']=dict(mode='present_fence',detected_frames=len(detected),
+                                              **detection_details)
             if not detected:
                 markers=(sum(row.get('name','').startswith('jank_event_sync:')
                              for rows in raw.get('functions',{}).values() for row in rows)
                          if jank_config['mode']=='jank_event_sync' else 0)
-                source['jank_detection']=dict(mode=jank_config['mode'],detected_frames=0,
-                                              jank_event_sync_markers=markers,
-                                              reason='no_matching_jank_events')
-                LOG.warning('run_id=%s stage=jank_detection status=no_matching_events path=%s mode=%s '
-                            'jank_event_sync_markers=%d',manifest['run_id'],source['path'],
-                            jank_config['mode'],markers)
+                if jank_config['mode']=='present_fence':
+                    reason=('no_completed_present_fence_waits' if not detection_details['signal_count']
+                            else 'no_continuous_present_fence_pairs' if not detection_details['continuous_pairs']
+                            else 'no_gap_misses_more_than_two' if not detection_details['qualifying_gaps']
+                            else 'no_unique_application_frame_in_qualifying_gap')
+                else:
+                    reason='no_matching_jank_events'
+                source.setdefault('jank_detection',{}).update(mode=jank_config['mode'],
+                                                               detected_frames=0,reason=reason)
+                if jank_config['mode']=='jank_event_sync':
+                    source['jank_detection']['jank_event_sync_markers']=markers
+                if jank_config['mode']=='jank_event_sync':
+                    LOG.warning('run_id=%s stage=jank_detection status=%s path=%s mode=%s '
+                                'jank_event_sync_markers=%d',manifest['run_id'],reason,
+                                source['path'],jank_config['mode'],markers)
+                else:
+                    LOG.warning('run_id=%s stage=jank_detection status=%s path=%s mode=%s',
+                                manifest['run_id'],reason,source['path'],jank_config['mode'])
+    metrics,excluded_jank=_without_excluded_jank_threads(metrics,parsed)
     external_frame_resolution=(resolve_external_frames(metrics,parsed)
                                if jank_config['mode']=='external' else [])
+    # Resolution may identify a Trace thread that the external row did not
+    # name, so apply the same exclusion once more before creating observations.
+    metrics,late_exclusions=_without_excluded_jank_threads(metrics,parsed)
+    excluded_jank.extend(late_exclusions)
+    if excluded_jank:
+        LOG.warning('run_id=%s stage=jank_detection status=excluded_thread thread=android.anim '
+                    'records=%d',manifest['run_id'],len(excluded_jank))
     shallow_entries=[]
     for source,raw,measurement in parsed:
         source=dict(source)
@@ -1589,7 +1652,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
     elif io_conversion.get('status')!='succeeded':
         limitations.append('io_file_identity_conversion_'+str(io_conversion.get('status') or 'partial'))
     adapter_enabled=bool(config.get('present_fence',{}).get('adapter',{}).get('event_names'))
-    if not adapter_enabled:
+    if not adapter_enabled and jank_config['mode']!='present_fence':
         limitations.append('present_fence_direct_trace_detection_not_configured')
     elif any(row.get('status')!='observed' for row in fence_quality):
         limitations.append('present_fence_trace_adapter_partial')

@@ -115,20 +115,23 @@ Provider 帧号优先由 vNext Trace 索引解析；缺号或平台身份未命�
 按线程和开始时间选取 1 秒内最近帧。不能同时使用 Provider 丢帧标签和 `--metrics`
 中的另一套 jank 记录。未配置 provider 时仍可用 `--metrics` 提供 external 标签。
 
-### 丢帧判定口径（四选一）
+### 丢帧判定口径（五选一）
 
 每次运行只允许选择一种丢帧判定口径。选定后，目标、基线、聚合、影响范围和报告均使用同一口径；引擎不会再自动尝试其他口径，也不会用另一种口径补齐结果：
+
+所有丢帧口径均排除线程名为 `android.anim` 的帧；该线程仍可作为其他线程问题的调度或唤醒链证据。Provider 提供的丢帧若无法从 Trace 线程 ID 解析线程名，应同时提供 `thread_name` 以执行这一排除规则。
 
 - `jank_event_sync`：使用 Trace 中明确声明的 `jank_event_sync` 事件及其 `jank_frames`。
 - `frame_duration`：以完整 `Choreographer#doFrame` 函数区间的帧长判定。
 - `frame_interval`：以相邻 `frameTimelineInfo` 的送帧间隔判定。
+- `present_fence`：从完成的 `Waiting for PresentFence_*` 区间观察连续送显间隔，按配置的刷新率或该 Trace 的短间隔估算刷新周期；严格只计入丢失超过 2 个刷新机会的间隔。必须在间隔内有唯一结束的应用 `doFrame` 才生成帧分析记录；该关联仅是时间候选，不宣称已通过 buffer 确认。
 - `external`：只使用 `--metrics` 导入的外部丢帧结果，不从 Trace 推导丢帧。为了避免混用，同一次运行的外部丢帧数据只能包含一个指标定义及修订版本。
 
 影响帧数按“实际异常帧记录数”统计，一条帧始终只计 1 帧。某帧持续 8 个刷新周期仍是影响 1 帧；`jank_frames`、跨越刷新周期数和耗时只作为严重程度保留，不会累加到影响帧数。外部模式输入的 `count` 也必须是实际受影响帧数。
 
 `jank_event_sync` 的根因取证窗口随严重程度自适应：以关联 `Choreographer#doFrame` 的结束时间为锚点，窗口长度为 `jank_frames × (1 / refresh_hz)`。打点中的 `start_ts/end_ts` 作为检测器统计窗口单独保留，不直接冒充应用帧执行区间。若 Trace 无法关联到 `doFrame`，则以打点 `end_ts` 为窗口终点，仍使用相同的严重程度窗口长度。
 
-四种运行方式分别为：
+五种运行方式分别为：
 
 ```powershell
 # 1. Trace 明确丢帧事件
@@ -145,13 +148,17 @@ python scripts/run_trace_vnext.py run D:\traces\target `
   --jank-mode frame_interval --refresh-hz 60 `
   --config config\vnext\default.json --workspace outputs\vnext
 
-# 4. 外部提供
+# 4. PresentFence；可在配置文件 present_fence.refresh_hz 指定刷新率
+python scripts/run_trace_vnext.py run D:\traces\target `
+  --jank-mode present_fence --workspace outputs\vnext
+
+# 5. 外部提供
 python scripts/run_trace_vnext.py run D:\traces\target `
   --jank-mode external --metrics D:\exports\performance_metrics.json `
   --workspace outputs\vnext
 ```
 
-为兼容既有生产调用，未传 `--jank-mode` 时默认 `external`；这不是自动识别。运行所选口径会写入 `import.json` 的 `config.jank_detection`，每条结果也会携带对应的 `metric_definition_id`，便于复核整条链路是否使用了同一判定。PresentFence 仍可作为 Trace 证据，但不再隐式充当第五种丢帧口径。
+为兼容既有生产调用，未传 `--jank-mode` 时默认 `external`；这不是自动识别。运行所选口径会写入 `import.json` 的 `config.jank_detection`，每条结果也会携带对应的 `metric_definition_id`，便于复核整条链路是否使用了同一判定。`present_fence` 必须显式选择，不与其他口径混用。若间隔里没有唯一应用帧，或缺少足够的连续 fence 来估算周期且未配置刷新率，不会强行归因。
 
 所有分析阈值集中在配置文件的 `thresholds` 中，不再提供对应命令行参数：
 
@@ -451,9 +458,9 @@ python scripts/run_trace_vnext.py stress --workspace outputs\vnext-stress --trac
 ]}
 ```
 
-同时传 `--refresh-hz 60` 后，系统以相邻真实上屏信号间隔生成独立的 `present_fence_gap` 丢帧估计。`auto` 模式下外部权威 jank 记录优先，不会重复混入 fence 估计。启动与丢帧同时存在时分别形成比较契约。
+上面的 `present_fences` 是独立的外部信号契约；当前 `--jank-mode present_fence` 检测器读取 Trace 中完成的 `Waiting for PresentFence_*` 标记，不会自动把 `present_fences` 或其他 jank 口径混入分析，也不存在 `auto` 丢帧口径。
 
-文本 Trace 中如果存在平台已经确认语义的真实 present-signal 事件，也可以在配置中显式声明事件和字段映射，由 PerfSage 一次解析后直接生成同一指标：
+文本 Trace 中如果存在平台已经确认语义的其他 present-signal 事件，可以在配置中显式声明事件和字段映射，提取为独立的 `present_signals` 事实；该适配器尚不参与本次 `present_fence` 丢帧判定：
 
 ```json
 {

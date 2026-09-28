@@ -300,6 +300,7 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
                         mark(event['id'],'阻塞线程高负载函数：'+function)
     if not relations:return None
     window['tracks']=tracks+list(extra_tracks.values())
+    window['main_thread_key']=str(main)
     window['relations']=relations
     window['evidence_relations']=[row['id'] for row in relations]
     window['evidence_events']=marked
@@ -312,8 +313,11 @@ def _marked_frame_trace_window(finding,hypothesis):
     """Mark only evidence that can be located in the existing frame timeline."""
     original=(finding.get('result') or {}).get('frame_trace_window')
     if not original:return None
+    if hypothesis.get('status')!='supported' or _hypothesis_title(hypothesis)=='原因待确认':
+        return None
     window=deepcopy(original)
-    if hypothesis.get('status')!='supported':return window
+    if finding.get('thread_id') is not None:
+        window['main_thread_key']=str(finding['thread_id'])
     if hypothesis.get('mechanism')=='sleep_dependency':
         # A single Sleep block or a call stack is not wakeup-chain evidence.
         # Omit this chart when the observed relation path is unavailable.
@@ -354,8 +358,48 @@ def _marked_frame_trace_window(finding,hypothesis):
         if mechanism=='lock_contention':
             detail=hypothesis.get('wait_detail') or {}
             intervals=detail.get('intervals') or []
-            state_names={'sleep'} if detail.get('lock_kind')=='java_monitor' else {'d'}
+            state_names=set() if detail.get('lock_kind')=='java_monitor' else {'d'}
             label=str(detail.get('caller') or '锁等待')+' 阻塞区间'
+            if detail.get('lock_kind')=='java_monitor' and intervals:
+                marker=str(detail.get('marker') or '').casefold()
+                main_key=str(window.get('main_thread_key') or '')
+                main_slices=next((track for track in tracks if track.get('kind')=='slice' and
+                                  str(track.get('thread_key'))==main_key),None)
+                for row in (finding.get('result') or {}).get('functions') or []:
+                    name=str(row.get('name') or '')
+                    if not (('monitor contention' in name.casefold() or
+                             'lock contention' in name.casefold()) and
+                            (not marker or name.casefold()==marker)):
+                        continue
+                    left=max(frame_start,int(row.get('start_ns') or 0))
+                    right=min(frame_end,int(row.get('end_ns') or 0))
+                    if right<=left or not any(min(right,int(span['end_ns']))>
+                                              max(left,int(span['start_ns'])) for span in intervals):
+                        continue
+                    if main_slices is None:
+                        main_slices=dict(thread_key=main_key,
+                            thread_name=next((track.get('thread_name') for track in tracks
+                                              if str(track.get('thread_key'))==main_key),main_key),
+                            kind='slice',events=[])
+                        tracks.append(main_slices)
+                    event_id='function:%s' % row.get('id')
+                    if not any(str(event.get('id'))==event_id for event in main_slices['events']):
+                        main_slices['events'].append(dict(id=event_id,name=name,
+                            start_ms=(left-frame_start)/1e6,end_ms=(right-frame_start)/1e6,
+                            depth=0,clipped=left!=row['start_ns'] or right!=row['end_ns']))
+                for track in tracks:
+                    if track.get('kind')!='slice':continue
+                    if str(track.get('thread_key'))!=main_key:continue
+                    for event in track.get('events') or []:
+                        name=str(event.get('name') or '').casefold()
+                        if not (('monitor contention' in name or 'lock contention' in name) and
+                                (not marker or name==marker)):
+                            continue
+                        left=frame_start+int(float(event.get('start_ms') or 0)*1e6)
+                        right=frame_start+int(float(event.get('end_ms') or 0)*1e6)
+                        if any(min(right,int(row['end_ns']))>max(left,int(row['start_ns']))
+                               for row in intervals):
+                            marked.append(dict(id=event['id'],label=label))
         elif mechanism=='io_blocking':
             detail=hypothesis.get('io_detail') or {}
             intervals=detail.get('intervals') or [];state_names={'io'}
@@ -374,6 +418,8 @@ def _marked_frame_trace_window(finding,hypothesis):
             scored=[]
             for track in tracks:
                 if track.get('kind')!='state':continue
+                if mechanism=='lock_contention' and str(track.get('thread_key'))!=str(
+                        window.get('main_thread_key')):continue
                 for event in track.get('events') or []:
                     if str(event.get('name') or '').lower() not in state_names:continue
                     left=frame_start+int(float(event.get('start_ms') or 0)*1e6)
