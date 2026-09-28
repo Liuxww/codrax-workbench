@@ -109,6 +109,50 @@ def test_frame_trace_window_uses_existing_report_chart():
     assert 'PerfSageFrameTraceEvidence' in html
 
 
+def test_sleep_trace_highlights_each_wakeup_path_instead_of_function_stack():
+    result=_result();finding=result['findings'][0]
+    finding['thread_id']=10
+    finding['hypotheses']=[dict(status='supported',mechanism='sleep_dependency',
+        sleep_detail=dict(blocked_function='waitForResult',blocker_thread_id=30,
+                          blocker_thread_name='worker',contribution_ns=40_000_000,
+                          sleep_segment_count=2,root_cause=dict(status='supported',
+                              mechanism='function_load',function='loadData')))]
+    finding['result']['frame_trace_window']=dict(duration_ms=100,tracks=[
+        dict(thread_key='10',thread_name='main',kind='state',events=[
+            dict(id='state:0',name='Sleep',start_ms=10,end_ms=30,depth=0),
+            dict(id='state:1',name='Sleep',start_ms=50,end_ms=70,depth=0)]),
+        dict(thread_key='10',thread_name='main',kind='slice',events=[
+            dict(id='function:1',name='waitForResult',start_ms=0,end_ms=100,depth=0)]),
+        dict(thread_key='20',thread_name='binder',kind='state',events=[
+            dict(id='state:20:0',name='Sleep',start_ms=15,end_ms=30,depth=0)]),
+        dict(thread_key='20',thread_name='binder',kind='slice',events=[
+            dict(id='function:20:1',name='binder transaction',start_ms=10,end_ms=35,depth=0)])])
+    def edge(wakee,waker,left,right):
+        return dict(wakee_tid=wakee,waker_tid=waker,start_ns=left*1_000_000,
+                    end_ns=right*1_000_000,source_lines=[left,right])
+    finding['result']['sleep_investigation']=dict(segments=[
+        dict(start_ns=10_000_000,end_ns=30_000_000,
+             blocker_ranking=[dict(thread_id=30,contribution_ns=10_000_000)],
+             wakeup_source_graph=dict(nodes=[dict(thread_id=20,thread_name='binder'),
+                                             dict(thread_id=30,thread_name='worker')],
+                                      edges=[edge(10,20,10,30),edge(20,30,15,30)])),
+        dict(start_ns=50_000_000,end_ns=70_000_000,
+             blocker_ranking=[dict(thread_id=30,contribution_ns=20_000_000)],
+             wakeup_source_graph=dict(nodes=[dict(thread_id=30,thread_name='worker')],
+                                      edges=[edge(10,30,50,70)]))])
+    result['groups']=[dict(id='sleep',status='supported',mechanism='sleep_dependency',
+                           members=['observation-0'],affected_metric_count=1)]
+    window=adapt(result)['frame']['items'][0]['trace_evidence']['target']
+    assert window['evidence_kind']=='wakeup_chain'
+    assert len(window['relations'])==3
+    assert {row['id'] for row in window['evidence_events']} >= {'state:0','state:1'}
+    assert all(track['kind']!='slice' or track['thread_key']=='20' for track in window['tracks'])
+    assert any(event['name']=='binder transaction' for track in window['tracks']
+               for event in track['events'])
+    assert 'state:20:0' in {row['id'] for row in window['evidence_events']}
+    assert {track['thread_key'] for track in window['tracks']}=={'10','20','30'}
+
+
 def test_frame_trace_marks_all_supporting_calls_even_when_preview_was_truncated():
     result=_result()
     result['groups']=[dict(id='group-1',status='supported',mechanism='function_load',

@@ -133,7 +133,8 @@ def frame_timeline(functions,thread_id,thread_name=''):
                          'temporal_sequence_does_not_prove_causality'])
 
 
-def frame_trace_window(raw, thread_id, start_ns, end_ns, functions, *, max_states=180, max_functions=80):
+def frame_trace_window(raw, thread_id, start_ns, end_ns, functions, *, max_states=180, max_functions=80,
+                       dependency_thread_ids=()):
     """Adapt already extracted frame facts to the existing Perfetto-style view.
 
     No Trace is reopened here.  A bounded selection keeps reports usable for
@@ -169,9 +170,34 @@ def frame_trace_window(raw, thread_id, start_ns, end_ns, functions, *, max_state
         dur_us=(row['end_ns']-row['start_ns'])/1000,kind='slice',
         name=str(row.get('name') or '未知函数'),depth=depth(row))
         for index,row in enumerate(candidates)]
-    window=build_trace_window(states+slices,start_us=start_ns/1000,end_us=end_ns/1000,
-        title=thread_name+'完整一帧',source_kind='vnext_frame_facts',max_events=max_states+max_functions)
-    window['truncated']=state_count>len(states) or function_count>len(candidates)
+    dependency_events=[];dependency_truncated=False
+    for dependency_tid in list(dict.fromkeys(str(value) for value in dependency_thread_ids))[:8]:
+        if dependency_tid==thread_key:continue
+        dependency_name=raw.get('thread_names',{}).get(dependency_tid) or dependency_tid
+        state_rows=[row for row in raw.get('states',{}).get(dependency_tid,[])
+                    if row[0]<end_ns and row[1]>start_ns and row[1]>row[0]]
+        call_rows=[row for row in raw.get('functions',{}).get(dependency_tid,[])
+                   if row.get('start_ns',0)<end_ns and row.get('end_ns',0)>start_ns]
+        dependency_truncated|=len(state_rows)>max_states or len(call_rows)>max_functions
+        for index,row in enumerate(state_rows[:max_states]):
+            dependency_events.append(dict(id='state:%s:%d' % (dependency_tid,index),
+                thread_key=dependency_tid,thread_name=dependency_name,ts_us=row[0]/1000,
+                dur_us=(row[1]-row[0])/1000,kind='state',name=str(row[2]).capitalize()))
+        selected=sorted(call_rows,key=lambda row:(
+            -(min(end_ns,row['end_ns'])-max(start_ns,row['start_ns'])),row['start_ns']))[:max_functions]
+        by_dependency_id={str(row.get('id')):row for row in selected if row.get('id') is not None}
+        for index,row in enumerate(selected):
+            depth=0;parent=row.get('parent_id');seen=set()
+            while parent is not None and str(parent) in by_dependency_id and str(parent) not in seen:
+                seen.add(str(parent));depth+=1;parent=by_dependency_id[str(parent)].get('parent_id')
+            dependency_events.append(dict(id='function:%s:%s' % (dependency_tid,row.get('id',index)),
+                thread_key=dependency_tid,thread_name=dependency_name,
+                ts_us=row['start_ns']/1000,dur_us=(row['end_ns']-row['start_ns'])/1000,
+                kind='slice',name=str(row.get('name') or '未知函数'),depth=min(depth,12)))
+    window=build_trace_window(states+slices+dependency_events,start_us=start_ns/1000,end_us=end_ns/1000,
+        title=thread_name+'完整一帧',source_kind='vnext_frame_facts',
+        max_events=max_states+max_functions+len(dependency_events))
+    window['truncated']=state_count>len(states) or function_count>len(candidates) or dependency_truncated
     return window if window['tracks'] else None
 
 
@@ -1126,9 +1152,16 @@ def query_snapshot(raw,queries,backend):
                 sleep_investigation=sleep_analysis,
                 causal_claim=False)
             if queries[position].get('include_frame_trace'):
+                dependency_ids=[]
+                top_blocker=(sleep_analysis.get('top_blocker') or {}).get('thread_id')
+                if top_blocker is not None:dependency_ids.append(top_blocker)
+                for segment in sleep_analysis.get('segments') or []:
+                    for node in (segment.get('wakeup_source_graph') or {}).get('nodes') or []:
+                        if node.get('thread_id') is not None:dependency_ids.append(node['thread_id'])
                 results[position]['frame_trace_window']=frame_trace_window(raw,int(tid),
                     int(queries[position].get('frame_start_ns',a)),
-                    int(queries[position].get('frame_end_ns',b)),calls)
+                    int(queries[position].get('frame_end_ns',b)),calls,
+                    dependency_thread_ids=dependency_ids)
     return results
 
 

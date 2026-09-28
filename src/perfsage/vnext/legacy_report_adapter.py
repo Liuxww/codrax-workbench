@@ -145,12 +145,120 @@ def _display_hypothesis(finding):
                  _hypothesis_title(row)!='原因待确认'),hypotheses[0] if hypotheses else {})
 
 
+def _marked_sleep_wakeup_chain(window,finding,hypothesis):
+    """Project observed wakeup edges, not a call stack, onto the frame chart."""
+    analysis=(finding.get('result') or {}).get('sleep_investigation') or {}
+    detail=hypothesis.get('sleep_detail') or {}
+    blocker=detail.get('blocker_thread_id')
+    main=finding.get('thread_id')
+    if blocker is None or main is None:return None
+    try:main=int(main);blocker=int(blocker)
+    except (TypeError,ValueError):return None
+    frame_start=int(finding.get('start_ns') or 0)
+    frame_end=int(finding.get('end_ns') or frame_start)
+    if frame_end<=frame_start:return None
+    duration=(frame_end-frame_start)/1e6
+    available_tracks=window.get('tracks') or []
+    if not any(track.get('kind')=='state' and str(track.get('thread_key'))==str(main)
+               for track in available_tracks):return None
+    tracks=[]
+    main_track=next(track for track in available_tracks if track.get('kind')=='state' and
+                    str(track.get('thread_key'))==str(main))
+    thread_names={str(main):main_track.get('thread_name') or str(main),
+                  str(blocker):detail.get('blocker_thread_name') or str(blocker)}
+    extra_tracks={};marked=[];relations=[];seen_edges=set();seen_states=set()
+
+    def ms(stamp):return min(duration,max(0,(int(stamp)-frame_start)/1e6))
+    def add_event(tid,kind,event,name):
+        key=(str(tid),kind)
+        track=extra_tracks.setdefault(key,dict(thread_key=str(tid),
+            thread_name=thread_names.get(str(tid)) or '线程%s' % tid,kind=kind,events=[]))
+        if not any(row['id']==event['id'] for row in track['events']):track['events'].append(event)
+        marked.append(dict(id=event['id'],label=name))
+
+    for segment_index,segment in enumerate(analysis.get('segments') or []):
+        if not any(int(row.get('thread_id') or -1)==blocker and
+                   int(row.get('contribution_ns') or 0)>0
+                   for row in segment.get('blocker_ranking') or []):continue
+        graph=segment.get('wakeup_source_graph') or {}
+        nodes=graph.get('nodes') or []
+        thread_names.update({str(row['thread_id']):row.get('thread_name') or str(row['thread_id'])
+                             for row in nodes if row.get('thread_id') is not None})
+        by_wakee={}
+        for edge in graph.get('edges') or []:
+            by_wakee.setdefault(int(edge['wakee_tid']),[]).append(edge)
+        queue=[(main,[])];visited={main};path=None
+        while queue:
+            tid,prior=queue.pop(0)
+            if tid==blocker:path=prior;break
+            for edge in sorted(by_wakee.get(tid,[]),key=lambda row:int(row.get('end_ns') or 0)):
+                waker=int(edge['waker_tid'])
+                if waker not in visited:
+                    visited.add(waker);queue.append((waker,prior+[edge]))
+        if not path:continue
+        path_threads={main,blocker}|{int(edge['wakee_tid']) for edge in path}|{int(edge['waker_tid']) for edge in path}
+        for track in available_tracks:
+            if track not in tracks and str(track.get('thread_key')) in {str(value) for value in path_threads}:
+                if track.get('kind')=='state' or (track.get('kind')=='slice' and
+                    str(track.get('thread_key'))!=str(main)):
+                    tracks.append(track)
+        # Preserve every relevant main-thread Sleep, not only the longest one.
+        for track in tracks:
+            if str(track.get('thread_key'))!=str(main):continue
+            for event in track.get('events') or []:
+                if str(event.get('name') or '').lower()!='sleep':continue
+                left=frame_start+int(float(event.get('start_ms') or 0)*1e6)
+                right=frame_start+int(float(event.get('end_ms') or 0)*1e6)
+                if min(right,int(segment['end_ns']))>max(left,int(segment['start_ns'])):
+                    if event['id'] not in seen_states:
+                        seen_states.add(event['id']);marked.append(dict(id=event['id'],label='主线程 Sleep 等待'))
+        for edge_index,edge in enumerate(path):
+            wakee=int(edge['wakee_tid']);waker=int(edge['waker_tid'])
+            left=ms(edge['start_ns']);right=ms(edge['end_ns'])
+            if right<=left:continue
+            identity=(wakee,waker,int(edge['start_ns']),int(edge['end_ns']))
+            if identity in seen_edges:continue
+            seen_edges.add(identity)
+            wait_id='sleep-wait:%d:%d' % (segment_index,edge_index)
+            if wakee!=main:
+                actual=[event for track in tracks if track.get('kind')=='state' and
+                        str(track.get('thread_key'))==str(wakee)
+                        for event in track.get('events') or []
+                        if str(event.get('name') or '').lower()=='sleep' and
+                        min(right,float(event.get('end_ms') or 0))>max(left,float(event.get('start_ms') or 0))]
+                if actual:
+                    for event in actual:marked.append(dict(id=event['id'],label='唤醒链等待区间'))
+                else:
+                    add_event(wakee,'dependency',dict(id=wait_id,name='等待唤醒',
+                        start_ms=left,end_ms=right,depth=0), '唤醒链等待区间')
+            wake_id='sleep-wake:%d:%d' % (segment_index,edge_index)
+            add_event(waker,'wakeup',dict(id=wake_id,name='发出唤醒',
+                start_ms=right,end_ms=right,depth=0), '唤醒事件')
+            relations.append(dict(id='sleep-relation:%d:%d' % (segment_index,edge_index),
+                kind='wakeup',source_thread=str(waker),target_thread=str(wakee),
+                source_ms=right,target_ms=right,
+                label='%s 唤醒 %s' % (thread_names.get(str(waker),waker),thread_names.get(str(wakee),wakee)),
+                evidence_id=','.join(str(value) for value in edge.get('source_lines') or [])))
+    if not relations:return None
+    window['tracks']=tracks+list(extra_tracks.values())
+    window['relations']=relations
+    window['evidence_relations']=[row['id'] for row in relations]
+    window['evidence_events']=marked
+    window['evidence_kind']='wakeup_chain'
+    window['evidence_cause']=_hypothesis_title(hypothesis)
+    return window
+
+
 def _marked_frame_trace_window(finding,hypothesis):
     """Mark only evidence that can be located in the existing frame timeline."""
     original=(finding.get('result') or {}).get('frame_trace_window')
     if not original:return None
     window=deepcopy(original)
     if hypothesis.get('status')!='supported':return window
+    if hypothesis.get('mechanism')=='sleep_dependency':
+        # A single Sleep block or a call stack is not wakeup-chain evidence.
+        # Omit this chart when the observed relation path is unavailable.
+        return _marked_sleep_wakeup_chain(window,finding,hypothesis)
     tracks=window.get('tracks') or []
     marked=[];mechanism=hypothesis.get('mechanism')
     frame_start=int(finding.get('start_ns') or 0)
@@ -186,16 +294,13 @@ def _marked_frame_trace_window(finding,hypothesis):
         intervals=[];state_names=set();label=''
         if mechanism=='lock_contention':
             detail=hypothesis.get('wait_detail') or {}
-            intervals=detail.get('intervals') or [];state_names={'d'}
+            intervals=detail.get('intervals') or []
+            state_names={'sleep'} if detail.get('lock_kind')=='java_monitor' else {'d'}
             label=str(detail.get('caller') or '锁等待')+' 阻塞区间'
         elif mechanism=='io_blocking':
             detail=hypothesis.get('io_detail') or {}
             intervals=detail.get('intervals') or [];state_names={'io'}
             label=str(detail.get('file') or 'IO')+' 等待区间'
-        elif mechanism=='sleep_dependency':
-            detail=hypothesis.get('sleep_detail') or {}
-            intervals=detail.get('intervals') or [];state_names={'sleep'}
-            label=str(detail.get('blocker_thread_name') or '依赖线程')+' 阻塞区间'
         elif mechanism=='priority_insufficiency':
             intervals=((finding.get('result') or {}).get('resource_context') or {}).get('target_runnable_intervals') or []
             state_names={'runnable'};label='Runnable 等待区间（优先级按帧统计）'
@@ -236,6 +341,9 @@ def _hypothesis_detail(hypothesis):
             int(_number(detail.get('sleep_segment_count'))),_hypothesis_detail(nested))
     if hypothesis.get('mechanism')=='lock_contention':
         detail=hypothesis.get('wait_detail') or {}
+        if detail.get('lock_kind')=='java_monitor':
+            return 'Java锁等待：%s，影响时长 %.2f ms' % (
+                detail.get('caller') or '位置未知',_number(detail.get('impact_duration_ns'))/1e6)
         return '%s：caller时长 %.2f ms，影响时长 %.2f ms' % (
             normalize_caller_symbol(detail.get('caller')) or '未知caller',_number(detail.get('duration_ns'))/1e6,
             _number(detail.get('impact_duration_ns'))/1e6)

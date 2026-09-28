@@ -33,6 +33,35 @@ def test_frame_trace_window_reuses_existing_evidence_view_for_whole_frame():
     assert not window.get('relations')
 
 
+def test_frame_trace_window_includes_real_dependency_thread_facts():
+    raw={'thread_names':{'7':'main','8':'binder'},
+         'states':{'7':[(0,100_000_000,'sleep',1,2,0)],
+                   '8':[(0,30_000_000,'sleep',3,4,0),(30_000_000,100_000_000,'running',5,6,0)]},
+         'functions':{'8':[dict(id=3,parent_id=None,name='binder transaction',
+                                start_ns=0,end_ns=100_000_000)]}}
+    window=frame_trace_window(raw,7,0,100_000_000,[],dependency_thread_ids=[8])
+    binder=[track for track in window['tracks'] if track['thread_key']=='8']
+    assert {track['kind'] for track in binder}=={'state','slice'}
+    assert any(event['name']=='binder transaction' for track in binder
+               for event in track['events'])
+
+
+def test_java_lock_marker_overlapping_sleep_preempts_generic_wakeup_branch():
+    marker=('monitor contention with owner Binder:100 (42) at void Owner.run '
+            '(Owner.java:10) blocking from void Main.draw (Main.java:2280)')
+    result={'states_ns':{'running':10_000_000,'runnable':0,'sleep':80_000_000,'d':0,'io':0},
+            'functions':[dict(name=marker,start_ns=10_000_000,end_ns=90_000_000)],
+            'sleep_investigation':{'segments':[dict(start_ns=10_000_000,end_ns=90_000_000)]}}
+    observation={'observation_id':'java-lock','thread_id':7,'start_ns':0,'end_ns':100_000_000,
+                 'comparison':{'status':'single_dataset'},'result':result}
+    hypotheses,_,_=analyze_observation(observation,observation)
+    assert hypotheses[0]['mechanism']=='lock_contention'
+    assert hypotheses[0]['status']=='supported'
+    assert hypotheses[0]['wait_detail']['caller']=='Main.java:2280'
+    assert hypotheses[0]['wait_detail']['impact_duration_ns']==80_000_000
+    assert _hypothesis_title(hypotheses[0])=='Main.java:2280锁竞争'
+
+
 def test_frame_query_carries_trace_window_without_reopening_trace(tmp_path):
     workload=write_trace(tmp_path/'frame.trace',1,'missing_wakeup','target')
     raw=snapshot(workload['path'],file_digest(workload['path']))

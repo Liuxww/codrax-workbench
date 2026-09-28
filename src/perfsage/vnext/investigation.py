@@ -5,12 +5,14 @@ from .contracts import stable_id
 from .anomaly import normalize_name
 
 
-INVESTIGATION_VERSION='deterministic-investigation/24-normalized-thread-instances'
+INVESTIGATION_VERSION='deterministic-investigation/25-java-sleep-locks'
 
 STATE_LABELS={'running':'执行负载','runnable':'CPU调度等待','sleep':'同步等待',
               'd':'不可中断等待','io':'IO等待'}
 
 _CALLER_OFFSET_RE=re.compile(r'\+(?:0x)?[0-9a-fA-F]+(?:/(?:0x)?[0-9a-fA-F]+)*$')
+_JAVA_LOCK_RE=re.compile(r'\b(?:monitor|lock)\s+contention\b',re.I)
+_JAVA_LOCATION_RE=re.compile(r'([\w.$/-]+\.java):(\d+)')
 _THREAD_INSTANCE_RULES=(
     (re.compile(r'^binder:[^_:\s]+_[0-9a-f]+$',re.I),'binder'),
     (re.compile(r'^hwbinder:[^_:\s]+_[0-9a-f]+$',re.I),'HwBinder'),
@@ -38,6 +40,34 @@ def normalize_thread_name(value):
         match=pattern.fullmatch(name)
         if match:return replacement or match.group(1)
     return name
+
+
+def _sleep_java_lock(functions,segments):
+    """Attribute observed Sleep overlap to an explicit ART lock slice only."""
+    ranked=[]
+    for function in functions or []:
+        name=str(function.get('name') or '')
+        if not _JAVA_LOCK_RE.search(name):continue
+        left=int(function.get('start_ns') or 0);right=int(function.get('end_ns') or 0)
+        if right<=left:continue
+        overlaps=[]
+        for segment in segments or []:
+            start=max(left,int(segment.get('start_ns') or 0))
+            end=min(right,int(segment.get('end_ns') or 0))
+            if end>start:overlaps.append((start,end))
+        duration,merged=_merged_duration(overlaps)
+        if duration<=0:continue
+        locations=list(_JAVA_LOCATION_RE.finditer(name))
+        location=locations[-1] if locations else None
+        # The last location is the blocked method's source site in ART's
+        # "... at ... blocking from ..." marker. Never infer a lock owner.
+        caller=('%s:%s' % (location.group(1),location.group(2)) if location else 'Java')
+        ranked.append(dict(caller=caller,marker=name,lock_kind='java_monitor',
+            source_file=location.group(1) if location else None,
+            source_line=int(location.group(2)) if location else None,
+            duration_ns=duration,impact_duration_ns=duration,
+            intervals=[dict(start_ns=a,end_ns=b) for a,b in merged]))
+    return max(ranked,key=lambda item:(item['duration_ns'],item['caller'])) if ranked else None
 
 
 def plan_evidence_query(observation,constraints=None):
@@ -314,9 +344,14 @@ def analyze_observation(observation, facts, constraints=None, policy=None):
                                         top['name'],top['calls'],explanatory_ns/1000000,share*100)
         elif dominant=='sleep':
             analysis=result.get('sleep_investigation') or {}
+            java_lock=_sleep_java_lock(result.get('functions'),analysis.get('segments'))
             top=analysis.get('top_blocker') or {}
             nested_result=top.get('result')
-            if nested_result:
+            if java_lock:
+                wait_detail=java_lock;mechanism='lock_contention';status='supported'
+                reason='%s锁竞争，影响时长 %.2f ms' % (
+                    java_lock['caller'],java_lock['impact_duration_ns']/1e6)
+            elif nested_result:
                 # The dependency tree has already attributed Sleep to this
                 # blocker.  Its own Sleep time must not recursively win the
                 # state selector again; analyse the accumulated executable /
