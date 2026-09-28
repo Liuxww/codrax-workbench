@@ -583,7 +583,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const appPalette=["#2f7d78","#4f928d","#75aaa5","#9bc1bd","#bfd8d5","#dce7e5"];
     const palette=containerId==='rootCauseChart'?rootPalette:appPalette;
     const source=(rows||[]).map(row=>({...row,_value:Number(row[valueKey]||0)})).filter(row=>row._value>0).sort((a,b)=>b._value-a._value);
-    if(!source.length){el.innerHTML='<div class="empty-row">暂无数据</div>';return;}
+    if(!source.length){el.innerHTML=containerId==='rootCauseChart'
+      ?'<div class="empty-row">尚无可汇总的根因；跨帧观察不计入根因</div>'
+      :'<div class="empty-row">暂无应用归属数据</div>';return;}
     const items=source.length>6?[...source.slice(0,5),{
       [labelKey]:"其他",
       _value:source.slice(5).reduce((sum,row)=>sum+row._value,0),
@@ -1175,10 +1177,10 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const target=Number(distribution?.target_count||0),baseline=Number(distribution?.baseline_count||0);
     const hasBaseline=Boolean(REPORT_DATA.report_layout?.has_baseline);
     const delta=target-baseline;
-    const validation=(progressiveData().analysis_coverage?.hypothesis_validation?.by_application||{})[appName]
+    const validation=(progressiveData().analysis_coverage?.frame_diagnosis_by_application||{})[appName]
       ||progressiveData().analysis_coverage?.hypothesis_validation||{};
     const explained=Number(validation.explained_target_frames||0),unexplained=Number(validation.unexplained_target_frames||0);
-    return `<section class="capability-card application-summary-card"><div><span class="panel-kicker">应用结论</span><h3>${esc(appName)}</h3><p>${hasBaseline?`目标丢帧 ${target} 帧，基线 ${baseline} 帧，${delta>0?`增加 ${delta} 帧`:delta<0?`减少 ${-delta} 帧`:'数量持平'}。`:`共发现 ${target} 个丢帧。`}</p></div><div class="application-summary-metrics"><span>目标<strong>${esc(target)}</strong></span>${hasBaseline?`<span>基线<strong>${esc(baseline)}</strong></span><span>差值<strong class="${delta>0?'value-up':delta<0?'value-down':''}">${delta>0?'+':''}${esc(delta)}</strong></span>`:''}<span>已定位<strong>${esc(explained)}</strong></span><span>待接力<strong>${esc(unexplained)}</strong></span></div></section>`;
+    return `<section class="capability-card application-summary-card"><div><span class="panel-kicker">应用结论</span><h3>${esc(appName)}</h3><p>${hasBaseline?`目标丢帧 ${target} 帧，基线 ${baseline} 帧，${delta>0?`增加 ${delta} 帧`:delta<0?`减少 ${-delta} 帧`:'数量持平'}。`:`共发现 ${target} 个丢帧。`}</p></div><div class="application-summary-metrics"><span>目标<strong>${esc(target)}</strong></span>${hasBaseline?`<span>基线<strong>${esc(baseline)}</strong></span><span>差值<strong class="${delta>0?'value-up':delta<0?'value-down':''}">${delta>0?'+':''}${esc(delta)}</strong></span>`:''}<span>帧内已定位<strong>${esc(explained)}</strong></span><span>原因未明<strong>${esc(unexplained)}</strong></span></div></section>`;
   }
   function qualityBadge(status){
     const labels={valid:"可用",suspect:"可疑",invalid:"隔离",not_evaluated:"未评估"};

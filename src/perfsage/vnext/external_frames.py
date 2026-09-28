@@ -46,8 +46,9 @@ def resolve(records,parsed):
     audits=[]
     for source,raw,_ in parsed:
         if raw is None:continue
-        names={str(source['source_id']),__import__('pathlib').Path(source['path']).name,
-               __import__('pathlib').Path(source['path']).stem}
+        source_path=__import__('pathlib').Path(source['path'])
+        names={str(source['source_id']),str(source_path),str(source_path.resolve()),
+               source_path.name,source_path.stem}
         frames=_index(raw)
         for record in records:
             if record.get('side')!=source.get('side'):continue
@@ -55,13 +56,42 @@ def resolve(records,parsed):
                 if str(location.get('trace_id')) not in names:continue
                 if location.get('start') is not None and location.get('end') is not None:continue
                 kind,value=_requested(record,location);matches=frames.get(kind,{}).get(value,[]) if kind else []
+                scope=record.get('scope') or {}
+                hint_us=location.get('provider_frame_start_time_us',scope.get('provider_frame_start_time_us'))
+                hint_ns=int(round(float(hint_us)*1000)) if hint_us is not None else None
+                hint_tid=location.get('provider_thread_id',scope.get('provider_thread_id'))
+                if matches and hint_ns is not None:
+                    matches=sorted(matches,key=lambda row:(abs(row[1]-hint_ns),
+                        row[0]!=int(hint_tid) if hint_tid is not None else False,row[1],row[0]))
+                elif matches:
+                    matches=sorted(matches,key=lambda row:(row[1],row[0]))
+                # Missing/-1 frame numbers and platform-specific external IDs
+                # cannot always be joined by identity.  Provider and Trace
+                # frame timestamps use different conventions, so use the
+                # agreed bounded fallback: nearest application frame within
+                # one second, preferring the declared thread.
+                fallback=False
+                if not matches and hint_ns is not None:
+                    candidates=[];seen=set()
+                    for values in frames.values():
+                        for entries in values.values():
+                            for item in entries:
+                                identity=item[:3]
+                                if identity not in seen:seen.add(identity);candidates.append(item)
+                    if hint_tid is not None:
+                        same_thread=[row for row in candidates if row[0]==int(hint_tid)]
+                        if same_thread:candidates=same_thread
+                    candidates.sort(key=lambda row:(abs(row[1]-hint_ns),row[1],row[0]))
+                    if candidates and abs(candidates[0][1]-hint_ns)<=1_000_000_000:
+                        matches=[candidates[0]];fallback=True
                 if not matches:
                     audits.append(dict(metric_id=record.get('metric_id'),trace_id=location.get('trace_id'),
                         frame_id_kind=kind,frame_id=value,status='unresolved'))
                     continue
-                tid,start,end,phase=sorted(matches,key=lambda row:(row[1],row[0]))[0]
+                tid,start,end,phase=matches[0]
                 location.update(start=start,end=end,unit='ns',thread_id=tid,phase=phase,
-                                resolved_by='perfsage_trace_frame_index')
+                                resolved_by=('provider_time_nearest_within_1s' if fallback
+                                             else 'perfsage_trace_frame_index'))
                 audits.append(dict(metric_id=record.get('metric_id'),trace_id=location.get('trace_id'),
                     frame_id_kind=kind,frame_id=value,status='resolved',match_count=len(matches)))
     return audits

@@ -17,6 +17,7 @@ from perfsage.trace_pipeline_vnext import file_digest,snapshot,query_snapshot
 from perfsage.provider_v2 import ProviderSession
 from perfsage import trace_pipeline_vnext as trace_pipeline_module
 from perfsage import native_trace
+from perfsage.native_library import discover_native_library
 from perfsage import trace_adapters as trace_adapters_module
 from . import ENGINE_VERSION, REPORT_VERSION
 from . import investigation as investigation_module
@@ -50,6 +51,7 @@ from .trace_converter import (convert as convert_trace,validate_config as valida
                               TRACE_CONVERTER_VERSION)
 from .reconciliation import build_reconciliation
 from .legacy_frame_matching import plan as plan_frame_matches
+from .provider_jank import metrics as provider_jank_metrics
 
 LOG=logging.getLogger('perfsage.vnext')
 CANCEL_FILE='cancel.request.json'
@@ -282,9 +284,9 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
     if config['workers']<1 or config['workers']>64:raise ValueError('workers must be between 1 and 64')
     if config['backend'] not in ('python','numpy','cpp'):raise ValueError('backend must be python, numpy or cpp')
     if config['backend']=='cpp':
-        library=os.environ.get('PERFSAGE_INTERVAL_LIBRARY')
+        library=discover_native_library()
         if not library or not Path(library).is_file():
-            raise RuntimeError('cpp backend requested but PERFSAGE_INTERVAL_LIBRARY is not a readable compiled library')
+            raise RuntimeError('cpp backend requested but no readable native library was found; run scripts/build_vnext_native.py')
     elif config['backend']=='numpy':
         try:__import__('numpy')
         except ImportError as exc:raise RuntimeError('numpy backend requested but NumPy is not installed') from exc
@@ -294,11 +296,22 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
     if source_index is not None:config['source_index']=str(Path(source_index).resolve())
     config['history_runs']=list(dict.fromkeys(str(value) for value in (history_runs or []) if str(value).strip()))
     metric_bundle=read_metric_bundle(metrics)
-    provider_events = ProviderSession(provider).load_event_catalog() if provider is not None else []
+    provider_session=ProviderSession(provider) if provider is not None else None
+    provider_events=provider_session.load_event_catalog() if provider_session is not None else []
+    provider_jank=[]
+    if provider_session is not None and config['jank_detection']['mode']=='external':
+        supplied=[row for row in metric_bundle['records'] if row.get('metric_kind')=='jank']
+        if supplied:
+            raise ValueError('external jank authority is ambiguous: use provider load_jank_frames '
+                             'or --metrics jank records, not both')
+        provider_rows=provider_session.load_jank_frame_catalog(
+            ('target','baseline') if baseline else ('target',))
+        provider_jank=provider_jank_metrics(provider_rows)
+        metric_bundle['records'].extend(provider_jank)
     manifest=dict(schema='perfsage-vnext-import/1',run_id=run_id,created=time(),sources=sources,
                    metrics=metric_bundle['records'],present_fences=metric_bundle['present_fences'],
                    comparison_context=metric_bundle['comparison_context'],
-                   provider_events=provider_events,
+                   provider_events=provider_events,provider_jank_count=len(provider_jank),
                    config=config,capability_status='unverified_input')
     path=run/'import.json';write_json(path,manifest)
     append_event(run,run_id=run_id,stage='import',status='succeeded',sources=len(sources))
@@ -458,7 +471,7 @@ def _parse_version(limits=None):
     lexer_backend=(limits or {}).get('lexer_backend','python')
     native_identity=None
     if lexer_backend=='cpp':
-        library=os.environ.get('PERFSAGE_NATIVE_LIBRARY') or os.environ.get('PERFSAGE_INTERVAL_LIBRARY')
+        library=discover_native_library()
         native_identity=file_digest(library) if library and Path(library).is_file() else 'missing'
     conversion=(limits or {}).get('trace_conversion') or {}
     candidate_policy=trace_pipeline_module.validate_function_candidate_policy(
@@ -1059,8 +1072,8 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
     # contention while still reusing parsing across runs and both sides.
     cache_root=run.parent/'stage-cache';cache_root.mkdir(parents=True,exist_ok=True)
     budgets=config.get('budgets',{})
-    native_path=os.environ.get('PERFSAGE_NATIVE_LIBRARY') or os.environ.get('PERFSAGE_INTERVAL_LIBRARY')
-    lexer_backend='cpp' if backend=='cpp' or native_path else 'python'
+    native_path=discover_native_library()
+    lexer_backend='cpp' if native_path and backend!='python' else 'python'
     limits=dict(max_bytes=int(budgets.get('max_trace_bytes',256*1024*1024)),
                 max_events=int(budgets.get('max_events_per_trace',1000000)),lexer_backend=lexer_backend,
                 compact_direct_max_bytes=int(budgets.get('compact_direct_max_bytes',8*1024*1024)),

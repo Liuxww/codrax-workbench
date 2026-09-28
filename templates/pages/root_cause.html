@@ -1,5 +1,8 @@
 <section id="page-root-cause" class="report-page">
   <div class="page-heading"><div><h1>根因分析</h1><p>结合帧差异结论或目标帧问题，查看具体证据与优化建议。</p></div></div>
+  {% if not report_data.overview.root_cause_distribution %}
+  <section class="panel"><div class="empty-state">当前数据尚无可汇总的具体根因；已发现的跨帧规律会在应用分析中单独展示，不计作根因。</div></section>
+  {% endif %}
   <section class="panel solution-panel">
     <div class="panel-header">
       <div>

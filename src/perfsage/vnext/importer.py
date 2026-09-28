@@ -10,6 +10,7 @@ from .contracts import (TraceSource, stable_id, validate_comparison_context,
 from perfsage.trace_adapters import (looks_like_systrace_html,extract_zip_trace,
                                      TraceAdapterError,ZIP_SIGNATURES,FTRACE_TOKENS)
 from .trace_converter import supports as supports_external_conversion
+from perfsage.sys_trace import probe as probe_sys_trace,SysTraceError
 
 
 IGNORED={'.git','.pytest_cache','__pycache__','node_modules','outputs','cache'}
@@ -30,6 +31,9 @@ def detect(path,event_names=(),max_bytes=256*1024*1024):
     # first physical event.  Probe a bounded 1 MiB prefix instead of assuming
     # an event appears in the first 4 KiB; this remains O(1) with file size.
     with path.open('rb') as stream:head=stream.read(1024*1024)
+    if path.suffix.lower()=='.sys':
+        try:probe_sys_trace(path);return 'openharmony_sys'
+        except (OSError,SysTraceError):return 'openharmony_sys_invalid'
     if head.startswith(b'\x1f\x8b'):
         try:
             with gzip.open(str(path),'rb') as stream:decoded=stream.read(1024*1024)
@@ -81,7 +85,8 @@ def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conv
                 fmt='external_binary'
             return TraceSource(stable_id('source',[sha,side,str(path)]),str(path),sha,path.stat().st_size,fmt,side,
                                'observed' if fmt in ('text_ftrace','gzip_text_ftrace','html_systrace',
-                                                     'zip_text_ftrace','zip_html_systrace','external_binary') else 'unsupported')
+                                                     'zip_text_ftrace','zip_html_systrace','external_binary',
+                                                     'openharmony_sys') else 'unsupported')
         except OSError as exc:
             return TraceSource(stable_id('source',str(path)),str(path),'',0,'unreadable',side,'failed',str(exc))
     if workers==1 or len(paths)<2:

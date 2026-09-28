@@ -74,6 +74,16 @@ def test_vnext_event_catalog_does_not_load_frame_tables():
     assert [name for name,_ in provider.calls]==['events']
 
 
+def test_vnext_jank_catalog_loads_labels_without_full_frames_or_trace_facts():
+    provider=Provider()
+    rows=ProviderSession(provider).load_jank_frame_catalog(('target',))
+    assert len(rows)==1
+    assert rows[0]['side']=='target'
+    assert rows[0]['frame_id']=='f0'
+    assert rows[0]['operation_name']=='open'
+    assert [name for name,_ in provider.calls]==['jank']
+
+
 @pytest.mark.parametrize('frame_id', [-1, 123])
 def test_duplicate_frame_numbers_split_by_thread_and_timestamp(frame_id):
     p=Provider()

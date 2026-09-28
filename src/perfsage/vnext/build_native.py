@@ -6,6 +6,7 @@ import subprocess
 import sys
 import shutil
 import tempfile
+from perfsage.native_library import default_output_path
 
 
 def _windows_build_environment(base_environment):
@@ -61,7 +62,7 @@ def _source_directory():
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler',help='MSVC, GCC or Clang C++ compiler; auto-detected when omitted')
-    parser.add_argument('--output',type=Path,help='output library; defaults to build/perfsage_vnext platform name')
+    parser.add_argument('--output',type=Path,help='output library; defaults to the project build directory')
     args=parser.parse_args(argv)
     if not args.compiler:
         repository=Path(__file__).resolve().parents[3]
@@ -71,7 +72,7 @@ def main(argv=None):
                              for value in [shutil.which(name)] if value),None))
         if not args.compiler:parser.error('no C++ compiler found; install MSVC, Clang or GCC or pass --compiler')
     if args.output is None:
-        args.output=Path('build')/('perfsage_vnext.dll' if sys.platform=='win32' else 'libperfsage_vnext.so')
+        args.output=default_output_path()
     native=_source_directory();sources=[native/'interval_ops.cpp',native/'trace_lexer.cpp']
     args.output.parent.mkdir(parents=True,exist_ok=True)
     compiler=Path(args.compiler)

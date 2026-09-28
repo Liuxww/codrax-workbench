@@ -3,6 +3,7 @@ import gzip
 import zipfile
 import sys
 import pytest
+import pandas as pd
 from pathlib import Path
 
 from perfsage.synthetic_trace import write_trace
@@ -53,6 +54,71 @@ def _metric(path):
     ]}
     path.write_text(json.dumps(payload), encoding="utf-8")
     return path
+
+
+class _VNextExternalJankProvider:
+    def __init__(self,trace_name='provider.trace',frame_id='100'):
+        self.trace_name=trace_name;self.frame_id=frame_id;self.calls=[]
+        self.operations=pd.DataFrame([dict(test_case_name='case',test_case_execution_id='one',
+            operation_id='op',operation_name='open',operation_index=1,operation_type='click',
+            operation_start_time_us=0,operation_duration_s=2)])
+    def list_operations(self):return {'target':self.operations}
+    def load_jank_frames(self,**kwargs):
+        self.calls.append('load_jank_frames')
+        return pd.DataFrame([dict(trace_id=self.trace_name,frame_id=self.frame_id,application_name='reader',
+            test_case_name='case',test_case_execution_id='one',operation_id='op',process_name='reader',
+            thread_id=10,frame_start_time_us=1000001,frame_duration_ms=120)])
+    def load_events(self,**kwargs):
+        self.calls.append('load_events')
+        return pd.DataFrame(columns=['test_case_name','test_case_execution_id','operation_id',
+            'thread_name','thread_id','event_type','event_start_time_us'])
+    def load_frames(self,**kwargs):
+        raise AssertionError('vNext provider mode must not load full frame tables')
+
+
+def test_provider_is_external_jank_authority_while_vnext_resolves_trace_frame(tmp_path):
+    trace=tmp_path/'provider.trace'
+    trace.write_text(
+        'main-10 ( 100) [000] .... 1.000000: sched_switch: prev_pid=20 prev_state=R ==> next_pid=10\n'
+        'main-10 ( 100) [000] .... 1.000001: tracing_mark_write: B|10|Choreographer#doFrame 100\n'
+        'main-10 ( 100) [000] .... 1.120001: tracing_mark_write: E\n',encoding='utf-8')
+    provider=_VNextExternalJankProvider(trace.name)
+    run=create_run([trace],tmp_path/'workspace',provider=provider,jank_mode='external',workers=1)
+    imported=json.loads((run/'import.json').read_text(encoding='utf-8'))
+    assert imported['provider_jank_count']==1
+    assert imported['metrics'][0]['metric_definition_id']=='provider_jank_frame'
+    assert provider.calls==['load_events','load_jank_frames']
+    result=analyze_run(run,workers=1)
+    metric=next(row for row in result['metrics'] if row['metric_definition_id']=='provider_jank_frame')
+    assert metric['locations'][0]['resolved_by']=='perfsage_trace_frame_index'
+    assert metric['locations'][0]['start']==1000001000
+    assert result['findings'] and result['findings'][0]['scope']['test_case_name']=='case'
+
+
+def test_provider_and_metric_file_cannot_both_define_external_jank(tmp_path):
+    trace=tmp_path/'provider.trace';write_trace(trace,1,'running','target')
+    provider=_VNextExternalJankProvider(trace.name)
+    metrics=tmp_path/'metrics.json';metrics.write_text(json.dumps({'records':[{
+        'record_id':'other','metric_kind':'jank','metric_definition_id':'other-jank',
+        'definition_revision':'1','side':'target','count':1,
+        'locations':[{'trace_id':trace.name,'unit':'us','start':1000001,'end':1000010}]}]}),encoding='utf-8')
+    with pytest.raises(ValueError,match='authority is ambiguous'):
+        create_run([trace],tmp_path/'workspace',provider=provider,metrics=metrics,
+                   jank_mode='external',workers=1)
+
+
+def test_provider_missing_frame_number_uses_bounded_trace_time_fallback(tmp_path):
+    trace=tmp_path/'provider.trace'
+    trace.write_text(
+        'main-10 ( 100) [000] .... 1.000000: sched_switch: prev_pid=20 prev_state=R ==> next_pid=10\n'
+        'main-10 ( 100) [000] .... 1.000001: tracing_mark_write: B|10|Choreographer#doFrame 100\n'
+        'main-10 ( 100) [000] .... 1.120001: tracing_mark_write: E\n',encoding='utf-8')
+    provider=_VNextExternalJankProvider(trace.name,frame_id=-1)
+    result=analyze_run(create_run([trace],tmp_path/'workspace',provider=provider,
+        jank_mode='external',workers=1),workers=1)
+    metric=next(row for row in result['metrics'] if row['metric_definition_id']=='provider_jank_frame')
+    assert metric['locations'][0]['resolved_by']=='provider_time_nearest_within_1s'
+    assert metric['locations'][0]['start']==1000001000
 
 
 def test_directory_run_generates_report_and_reuses_parse_cache(tmp_path):

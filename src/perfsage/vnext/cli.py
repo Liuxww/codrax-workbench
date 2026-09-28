@@ -1,6 +1,7 @@
 """Command line entry for the isolated PerfSage vNext engine."""
 import argparse
 import importlib
+import importlib.util
 import json
 import logging
 from pathlib import Path
@@ -31,8 +32,9 @@ def main(argv=None):
     imp.add_argument('--backend',choices=['python','numpy','cpp']);imp.add_argument('--workers',type=int);imp.add_argument('--refresh-hz',type=float);imp.add_argument('--config');imp.add_argument('--source-index')
     imp.add_argument('--history-run',action='append',default=[])
     imp.add_argument('--jank-mode',choices=['jank_event_sync','frame_duration','frame_interval','external'])
-    imp.add_argument('--provider-module',help='optional module exporting create_provider(); used for click/lifecycle metadata')
+    imp.add_argument('--provider-module',help='optional module exporting create_provider(); external mode also loads jank frame identities')
     imp.add_argument('--provider-root',type=Path,help='optional import root for --provider-module')
+    imp.add_argument('--provider',help='provider module name or Python file; replaces --provider-module/--provider-root')
     analyze=commands.add_parser('analyze');analyze.add_argument('run_dir');analyze.add_argument('--workers',type=int);analyze.add_argument('--backend',choices=['python','numpy','cpp'])
     resume=commands.add_parser('resume');resume.add_argument('run_dir');resume.add_argument('--workers',type=int);resume.add_argument('--backend',choices=['python','numpy','cpp'])
     continuation=commands.add_parser('continue');continuation.add_argument('run_dir');continuation.add_argument('--additional-nodes',type=int,default=256)
@@ -45,11 +47,12 @@ def main(argv=None):
     status=commands.add_parser('status');status.add_argument('run_dir')
     cancel=commands.add_parser('cancel',help='request a durable cooperative stop for an active run')
     cancel.add_argument('run_dir');cancel.add_argument('--reason',default='user_requested')
-    full=commands.add_parser('run');full.add_argument('inputs',nargs='+');full.add_argument('--baseline',action='append',default=[]);full.add_argument('--workspace',default='outputs/vnext');full.add_argument('--metrics');full.add_argument('--run-id');full.add_argument('--workers',type=int);full.add_argument('--backend',choices=['python','numpy','cpp']);full.add_argument('--refresh-hz',type=float);full.add_argument('--config');full.add_argument('--source-index')
-    full.add_argument('--history-run',action='append',default=[])
+    full=commands.add_parser('run');full.add_argument('inputs',nargs='+',help='target Trace file(s) or directory');full.add_argument('--baseline',action='append',default=[],help='baseline Trace file or directory');full.add_argument('--workspace',default='outputs/vnext',help='report output directory');full.add_argument('--metrics',help=argparse.SUPPRESS);full.add_argument('--run-id',help=argparse.SUPPRESS);full.add_argument('--workers',type=int,help='parallel Trace workers');full.add_argument('--backend',choices=['python','numpy','cpp'],help=argparse.SUPPRESS);full.add_argument('--refresh-hz',type=float,help=argparse.SUPPRESS);full.add_argument('--config',help=argparse.SUPPRESS);full.add_argument('--source-index',help=argparse.SUPPRESS)
+    full.add_argument('--history-run',action='append',default=[],help=argparse.SUPPRESS)
     full.add_argument('--jank-mode',choices=['jank_event_sync','frame_duration','frame_interval','external'])
-    full.add_argument('--provider-module',help='optional module exporting create_provider(); used for click/lifecycle metadata')
-    full.add_argument('--provider-root',type=Path,help='optional import root for --provider-module')
+    full.add_argument('--provider-module',help=argparse.SUPPRESS)
+    full.add_argument('--provider-root',type=Path,help=argparse.SUPPRESS)
+    full.add_argument('--provider',help='provider module name or Python file; replaces --provider-module/--provider-root')
     compare=commands.add_parser('compare');compare.add_argument('left');compare.add_argument('right');compare.add_argument('--output')
     reconcile=commands.add_parser('reconcile',help='export the D4 analysis reconciliation package')
     reconcile.add_argument('run_dir');reconcile.add_argument('--output');reconcile.add_argument('--feedback')
@@ -73,11 +76,24 @@ def main(argv=None):
         result=probe_inputs(args.inputs,output=args.output,config_path=args.config,metrics=args.metrics)
     elif args.command in ('import','run'):
         provider=None
-        if args.provider_module:
-            if args.provider_root:sys.path.insert(0,str(args.provider_root.resolve()))
-            module=importlib.import_module(args.provider_module)
+        if args.provider and (args.provider_module or args.provider_root):
+            parser.error('--provider cannot be combined with --provider-module/--provider-root')
+        if args.provider or args.provider_module:
+            if args.provider and Path(args.provider).is_file():
+                path=Path(args.provider).resolve()
+                spec=importlib.util.spec_from_file_location('_perfsage_user_provider',path)
+                if spec is None or spec.loader is None:parser.error('cannot load provider file: '+str(path))
+                module=importlib.util.module_from_spec(spec)
+                sys.path.insert(0,str(path.parent))
+                sys.modules[spec.name]=module
+                spec.loader.exec_module(module)
+            elif args.provider:
+                module=importlib.import_module(args.provider)
+            else:
+                if args.provider_root:sys.path.insert(0,str(args.provider_root.resolve()))
+                module=importlib.import_module(args.provider_module)
             factory=getattr(module,'create_provider',None)
-            if not callable(factory):parser.error('--provider-module must export create_provider()')
+            if not callable(factory):parser.error('provider must export create_provider()')
             provider=factory()
         run=create_run(args.inputs,args.workspace,baseline=args.baseline,metrics=args.metrics,refresh_hz=args.refresh_hz,run_id=args.run_id,backend=args.backend,workers=args.workers,config_path=args.config,source_index=args.source_index,history_runs=args.history_run,jank_mode=args.jank_mode,provider=provider)
         if args.command=='import':result=dict(run_dir=str(run),next='analyze')

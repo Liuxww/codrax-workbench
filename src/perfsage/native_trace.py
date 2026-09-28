@@ -21,9 +21,11 @@ from time import monotonic,sleep
 
 from .trace_adapters import (extract_systrace_html,extract_zip_trace,
                              TraceAdapterError,ZIP_SIGNATURES)
+from .sys_trace import iter_event_records as iter_sys_event_records,SysTraceError
+from .native_library import discover_native_library
 
 LOG=logging.getLogger('perfsage.pipeline')
-TRACE_PARSER_VERSION='text-trace-parser/14-binder-hex-flags'
+TRACE_PARSER_VERSION='trace-parser/15-direct-openharmony-sys'
 HEADER=re.compile(r'^\s*(?P<name>.+)-(?P<tid>\d+)\s+(?:\(\s*[^)]*\)\s+)?\[(?P<cpu>\d+)\]\s+\S+\s+(?P<seconds>\d+)\.(?P<fraction>\d{1,9}):\s+(?P<kind>[\w]+):\s*(?P<body>.*)$')
 FIELD=re.compile(r'(?:^|\s)([A-Za-z_]\w*)=(\S+)')
 STATES={'running':'running_time_ms','runnable':'runnable_time_ms','sleep':'sleep_time_ms',
@@ -147,15 +149,7 @@ _TRACE_LEXER_LIBRARY=None
 
 def discover_trace_lexer_library():
     """Return an explicit or locally built native library when available."""
-    if os.environ.get('PERFSAGE_DISABLE_NATIVE','').strip().lower() in ('1','true','yes'):
-        return None
-    explicit=os.environ.get('PERFSAGE_NATIVE_LIBRARY') or os.environ.get('PERFSAGE_INTERVAL_LIBRARY')
-    if explicit:return Path(explicit).resolve()
-    suffix='.dll' if os.name=='nt' else '.dylib' if os.sys.platform=='darwin' else '.so'
-    module=Path(__file__).resolve()
-    candidates=(module.with_name('perfsage_vnext'+suffix),
-                module.parents[2]/'build'/('perfsage_vnext'+suffix))
-    return next((path for path in candidates if path.is_file()),None)
+    return discover_native_library()
 
 
 def trace_lexer_library(required=False):
@@ -163,7 +157,7 @@ def trace_lexer_library(required=False):
     if _TRACE_LEXER_LIBRARY is not None:return _TRACE_LEXER_LIBRARY
     path=discover_trace_lexer_library()
     if not path:
-        if required:raise TraceExtractionError('set PERFSAGE_NATIVE_LIBRARY to use the C++ trace lexer')
+        if required:raise TraceExtractionError('build the native library with scripts/build_vnext_native.py to use the C++ trace lexer')
         return None
     try:
         library=ctypes.CDLL(str(Path(path).resolve()))
@@ -585,6 +579,28 @@ def trace_records(path,max_bytes,max_line_bytes,lexer_backend='auto',preloaded_d
     path=Path(path);compressed=False
     if preloaded_data is None:
         with path.open('rb') as probe:compressed=probe.read(2)==b'\x1f\x8b'
+    direct_sys=(preloaded_data is None and path.suffix.lower()=='.sys')
+    if direct_sys:
+        if path.stat().st_size>max_bytes:raise TraceExtractionError('trace byte budget exceeded')
+        # Hash the immutable binary source, not a decoded representation. The
+        # event reader seeks between metadata and raw segments and therefore
+        # cannot safely share the digest stream.
+        if source_digest is not None:
+            with path.open('rb') as stream:
+                for block in iter(lambda:stream.read(4*1024*1024),b''):source_digest.update(block)
+        if native_context is not None:
+            native_context['scheduler']={'status':'fallback','states':{},'wakes':{}}
+            native_context['markers']={'status':'fallback','spans':{}}
+        try:
+            for line,event in iter_sys_event_records(path):
+                # Direct binary event tuple: no systrace line is materialized
+                # and the text header regex is never involved.
+                if len(event[5].encode('utf-8'))>max_line_bytes:
+                    raise TraceExtractionError('decoded event exceeds record budget')
+                yield line,b'',event
+        except SysTraceError as exc:
+            raise TraceExtractionError('invalid OpenHarmony .sys Trace: '+str(exc)) from exc
+        return
     library=None if compressed or lexer_backend=='python' else trace_lexer_library(lexer_backend=='cpp')
     # The allocating native ABI is intentionally used only for bounded
     # buffers.  Keeping the complete input, native row vector, returned row
@@ -832,7 +848,9 @@ class TextTraceSession:
         if self.path.stat().st_size>max_bytes:
             raise TraceExtractionError('trace byte budget exceeded')
         with self.path.open('rb') as probe:head=probe.read(min(max_bytes,1024*1024))
-        compressed=head.startswith(b'\x1f\x8b');preloaded_data=None;self.source_format='gzip_text_ftrace' if compressed else 'text_ftrace'
+        compressed=head.startswith(b'\x1f\x8b');preloaded_data=None
+        self.source_format=('openharmony_sys' if self.path.suffix.lower()=='.sys' else
+                            'gzip_text_ftrace' if compressed else 'text_ftrace')
         stripped=head.lstrip().lower()
         if not compressed and head.startswith(ZIP_SIGNATURES):
             try:preloaded_data,self.source_format,self.archive_member=extract_zip_trace(

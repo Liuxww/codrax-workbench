@@ -1,5 +1,44 @@
 # PerfSage vNext 使用说明
 
+## 直接分析 OpenHarmony `.sys`
+
+Linux 下的最简运行方式（从项目根目录执行）：
+
+```bash
+python scripts/build_vnext_native.py   # 只需编译一次；默认输出到项目 build/ 目录
+python scripts/run_trace_vnext.py doctor --require-native
+python scripts/run_trace_vnext.py run /data/traces --jank-mode frame_duration
+```
+
+如果丢帧帧号由内部 Provider 给出，并且要读取点击／生命周期事件：
+
+```bash
+python scripts/run_trace_vnext.py run /data/traces/target \
+  --baseline /data/traces/baseline \
+  --provider /opt/perfsage-adapter/internal_provider.py
+```
+
+`--provider` 也接受可导入的模块名；模块需提供 `create_provider()`。默认丢帧口径为
+`external`；自行识别时须显式选择 `--jank-mode`。输出默认写入 `outputs/vnext/<run-id>/report.html`。
+`--workers`、`--backend`、`--config` 等高级参数仍可使用，但日常运行无需填写。
+构建器会根据平台选择 `build/libperfsage_vnext.so`、`build/libperfsage_vnext.dylib`
+或 `build/perfsage_vnext.dll`，运行时自动发现；不再要求设置原生库环境变量。
+在已安装的包中构建时，默认输出到安装包的 `perfsage` 目录。
+
+普通 `.sys` 文件是 vNext 原生输入，不需要、也不会先转换成 `.ftrace`：
+
+```bash
+python scripts/run_trace_vnext.py run /data/traces --workspace outputs/sys-analysis --workers 8 --backend numpy
+```
+
+入口会直接读取 HiTrace 文件头、事件格式、线程/TGID 表和每 CPU raw event page，逐事件构建与文本 Trace 相同的事实模型。`*.sys.zip`、`*.sys.gz` 仍属于容器格式，不会被伪装成普通 `.sys`；应先解包得到原始 `.sys`。当前直接读取格式为 OpenHarmony `hitrace --raw` 生成的自描述 HiTrace 容器，其他恰好使用 `.sys` 后缀的二进制文件会明确标记为不支持。
+
+运行前可用以下命令确认输入识别结果和 native 加速库：
+
+```bash
+python scripts/run_trace_vnext.py doctor
+```
+
 Trace 输入架构、统一事实契约和首次解析基准见
 [`trace-ingestion-architecture.md`](trace-ingestion-architecture.md)。
 
@@ -9,7 +48,7 @@ vNext 是独立入口，不改变旧 `run.py` 与 `perfsage` 命令。当前支�
 
 正式环境使用 Python 3.8 及以上版本，并使用较新的 pip/setuptools 从项目根目录安装：
 
-```powershell
+```bash
 python -m pip install .
 perfsage-vnext doctor --workspace outputs\vnext --config config\vnext\default.json
 ```
@@ -51,21 +90,30 @@ python scripts/run_trace_vnext.py run D:\traces\target `
 
 等价入口是 `python -m perfsage.vnext run ...`；以 editable/正式包安装后也可直接使用 `perfsage-vnext run ...`。统一主入口提供显式切换面：`perfsage vnext run ...`。只有出现 `vnext` 子命令才进入新引擎，原有 `perfsage analyze`、`analyze-frames` 等命令的行为不变；回滚时继续调用旧子命令即可。
 
-默认配置是 `config/vnext/default.json`。可用 `--config path/to/override.json` 覆盖；命令行的 `--workers`、`--backend` 优先级最高。
+默认配置随包提供于 `src/perfsage/vnext/default_config.json`。可用 `--config path/to/override.json` 覆盖；命令行的 `--workers`、`--backend` 优先级最高。
 默认解析并发为 8；可根据服务器资源通过 `--workers 1..64` 调整。并发发生在不同 Trace 之间，同一 Trace 仍只构建一份内容寻址索引。
 
-### Provider 点击／生命周期元数据（可选）
+### Provider 丢帧标签与点击／生命周期元数据（可选）
 
-帧函数、调度状态和调用栈始终由 vNext 直接从 Trace 提取。若帧级匹配还需要业务侧已经识别好的点击、滑动和生命周期事件，可在正式 `import` 或 `run` 入口直接接入原 provider：
+帧函数、调度状态、调用栈和唤醒关系始终由 vNext 直接从 Trace 提取。选择
+`external` 丢帧口径时，原 provider 的 `load_jank_frames()` 可以直接提供丢帧帧号；
+点击、滑动和生命周期仍由 `load_events()` 提供：
 
 ```powershell
-python scripts/run_trace_vnext.py run D:\traces\target `
-  --baseline D:\traces\baseline --metrics D:\exports\performance_metrics.json `
-  --provider-module internal_provider --provider-root D:\adapter `
-  --workspace outputs\vnext --workers 8
+python scripts/run_trace_vnext.py run /data/traces/target \
+  --baseline /data/traces/baseline \
+  --provider-module internal_provider --provider-root /opt/perfsage-adapter \
+  --jank-mode external --backend cpp \
+  --workspace outputs/vnext --workers 8
 ```
 
-模块继续导出无参 `create_provider()`，并实现既有 `list_operations()` 与 `load_events()`；不新增内部接口。导入阶段仅调用这两个接口，不加载 full/jank 帧表。事件在校验和操作归一化后写入当前运行的 `import.json.provider_events`，后续分析、恢复和重绘只读该快照，不会再次访问 provider。未配置 provider 时仍可运行，但帧匹配只使用 Trace 自提取的帧时序和调用栈相似度，不猜测点击或生命周期。
+模块继续导出无参 `create_provider()`，并实现既有 `list_operations()`、
+`load_jank_frames()` 与 `load_events()`；不新增内部接口。导入阶段不会调用
+`load_frames()`，也不会调用 provider 的 Trace 事实提取接口。丢帧标签和事件在校验、
+操作归一化后写入当前运行的 `import.json`，后续分析、恢复和重绘只读该快照。
+Provider 帧号优先由 vNext Trace 索引解析；缺号或平台身份未命中时，才在同 Trace 中
+按线程和开始时间选取 1 秒内最近帧。不能同时使用 Provider 丢帧标签和 `--metrics`
+中的另一套 jank 记录。未配置 provider 时仍可用 `--metrics` 提供 external 标签。
 
 ### 丢帧判定口径（四选一）
 
@@ -137,7 +185,7 @@ perfsage-vnext cancel outputs\vnext\<run-id> --reason operator_requested
 
 取消请求会持久化在运行目录中，状态可由 `perfsage-vnext status <run-dir>` 查询。PerfSage 会在阶段和批次边界停止；正在执行的 Codrax 子进程会被终止，已经成功提交的缓存仍可复用。之后显式执行 `perfsage-vnext resume <run-dir>` 会清除取消请求并继续运行。突然断电或进程崩溃仍使用同一个 `resume`，不要删除运行目录。
 
-`--backend cpp` 不会静默回退。先用 `scripts/build_vnext_native.py --compiler <cl.exe、g++或clang++> --output <库路径>` 构建，再把同一路径设置到 `PERFSAGE_NATIVE_LIBRARY` 与 `PERFSAGE_INTERVAL_LIBRARY`。原生库同时提供单次扫描的文本 ftrace 词法层、完整输入上的调度状态区间／唤醒等待边／marker 函数树重建，以及函数窗口稀疏相交算子；输入连续性不足或 marker 身份歧义时只将对应语义分支回退 Python，并在产物中记录实际后端。跨 ABI 返回的动态数组均由原生库显式释放。未构建时请选择默认 `numpy`。
+`--backend cpp` 不会静默回退。先用 `python scripts/build_vnext_native.py` 构建；默认产物会自动发现，无需设置环境变量。仅在使用自定义库位置时才设置 `PERFSAGE_NATIVE_LIBRARY` 或 `PERFSAGE_INTERVAL_LIBRARY`。原生库同时提供文本 ftrace 词法层、调度状态区间／唤醒等待边／marker 函数树重建，以及函数窗口稀疏相交算子；输入连续性不足或 marker 身份歧义时只将对应语义分支回退 Python，并在产物中记录实际后端。未构建时默认仍可使用 `numpy`。
 
 ## Codrax 单帧协作（可选）
 

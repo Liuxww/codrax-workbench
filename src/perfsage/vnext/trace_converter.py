@@ -17,7 +17,10 @@ from .fact_model import load_facts
 
 
 TRACE_CONVERTER_VERSION='trace-converter/1'
-DEFAULT_EXTENSIONS=['.perfetto-trace','.pftrace','.htrace','.sys',
+# Plain ``.sys`` is a first-class PerfSage input and must never be routed
+# through a binary-to-text converter. Compressed/container variants remain
+# explicit adapter formats until their envelope handling is implemented.
+DEFAULT_EXTENSIONS=['.perfetto-trace','.pftrace','.htrace',
                     '.sys.zip','.htrace.zip','.sys.gz','.htrace.gz']
 
 

@@ -1,0 +1,69 @@
+import struct
+
+from perfsage.native_trace import TextTraceSession
+from perfsage.sys_trace import (FILE_HEADER,SEGMENT_HEADER,PAGE_HEADER,EVENT_HEADER,
+                                PAGE_SIZE,probe)
+from perfsage.vnext.importer import scan
+from perfsage.vnext.engine import create_run,analyze_run
+
+
+FORMAT='''name: sched_switch
+ID: 42
+format:
+ field:unsigned short common_type; offset:0; size:2; signed:0;
+ field:unsigned char common_flags; offset:2; size:1; signed:0;
+ field:unsigned char common_preempt_count; offset:3; size:1; signed:0;
+ field:int common_pid; offset:4; size:4; signed:1;
+ field:char prev_comm[16]; offset:8; size:16; signed:1;
+ field:pid_t prev_pid; offset:24; size:4; signed:1;
+ field:int prev_prio; offset:28; size:4; signed:1;
+ field:char prev_state[8]; offset:32; size:8; signed:1;
+ field:char next_comm[16]; offset:40; size:16; signed:1;
+ field:pid_t next_pid; offset:56; size:4; signed:1;
+ field:int next_prio; offset:60; size:4; signed:1;
+print fmt: ignored
+'''.encode()
+
+
+def event(prev,nxt,state,emitter):
+    data=bytearray(64)
+    struct.pack_into('<HBBi',data,0,42,0,0,emitter)
+    data[8:12]=b'main';struct.pack_into('<ii',data,24,prev,120)
+    data[32:32+len(state)]=state.encode()
+    data[40:46]=b'worker';struct.pack_into('<ii',data,56,nxt,110)
+    return bytes(data)
+
+
+def write_sys(path):
+    rows=[]
+    for delta,data in ((10,event(1,2,'S',1)),(30,event(2,1,'R',2))):
+        rows.append(EVENT_HEADER.pack(delta,len(data))+data)
+    payload=b''.join(rows);page=bytearray(PAGE_SIZE)
+    PAGE_HEADER.pack_into(page,0,1_000_000_000,len(payload),0)
+    page[PAGE_HEADER.size:PAGE_HEADER.size+len(payload)]=payload
+    segments=[]
+    for kind,data in ((1,FORMAT),(2,b'1 main\n2 worker\n'),(3,b'1 1\n2 1\n'),(4,bytes(page))):
+        segments.append(SEGMENT_HEADER.pack(kind,len(data))+data)
+    path.write_bytes(FILE_HEADER.pack(0x1234,1,1,2)+b''.join(segments))
+    return path
+
+
+def test_sys_is_detected_and_streamed_directly(tmp_path):
+    path=write_sys(tmp_path/'capture.sys')
+    assert probe(path)['cpu_count']==1
+    source,=scan([path])
+    assert source.format=='openharmony_sys' and source.status=='observed'
+    session=TextTraceSession(path,lexer_backend='python')
+    assert session.source_format=='openharmony_sys'
+    assert session.names[1]=='main' and session.names[2]=='worker'
+    assert session.states[2].rows==[(1_000_000_010,1_000_000_030,'running',1,2,0)]
+
+
+def test_vnext_analyzes_sys_without_conversion_artifact(tmp_path):
+    path=write_sys(tmp_path/'capture.sys')
+    run=create_run([path],tmp_path/'workspace',workers=1)
+    result=analyze_run(run,workers=1)
+    assert result['coverage']['analyzed']==1
+    assert result['sources'][0]['format']=='openharmony_sys'
+    assert 'conversion' not in result['sources'][0]
+    assert not (tmp_path/'workspace'/'stage-cache'/'converted-traces').exists()

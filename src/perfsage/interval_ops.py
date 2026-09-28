@@ -7,6 +7,7 @@ import ctypes
 import os
 from numbers import Integral
 from pathlib import Path
+from .native_library import discover_native_library
 
 LIMIT = (1 << 63) - 1
 _NATIVE_LIBRARY = None
@@ -15,8 +16,8 @@ _NATIVE_LIBRARY = None
 def native_library():
     global _NATIVE_LIBRARY
     if _NATIVE_LIBRARY is not None:return _NATIVE_LIBRARY
-    path=os.environ.get('PERFSAGE_INTERVAL_LIBRARY')
-    if not path:raise RuntimeError('set PERFSAGE_INTERVAL_LIBRARY to the compiled library path')
+    path=discover_native_library()
+    if not path:raise RuntimeError('build the native library with scripts/build_vnext_native.py to use the C++ backend')
     lib=ctypes.CDLL(str(Path(path).resolve()));lib.perfsage_interval_abi.restype=ctypes.c_int
     if lib.perfsage_interval_abi()!=1:raise RuntimeError('unsupported interval library ABI')
     ptr=ctypes.POINTER(ctypes.c_int64);size=ctypes.POINTER(ctypes.c_size_t)

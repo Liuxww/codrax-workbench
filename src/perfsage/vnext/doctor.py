@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+from perfsage.native_library import discover_native_library
 
 
 REPORT_ASSETS=(
@@ -55,6 +56,14 @@ def diagnose(workspace='outputs/vnext',require_native=False,config_path=None):
         try:
             imported=__import__(module);add(module,'ok',getattr(imported,'__version__','installed'))
         except Exception as exc:add(module,'failed',str(exc),error_type=type(exc).__name__)
+    try:
+        from perfsage.sys_trace import FILE_HEADER,SEGMENT_HEADER,PAGE_HEADER,EVENT_HEADER
+        add('openharmony_sys_reader','ok','direct binary event reader',
+            file_header_bytes=FILE_HEADER.size,segment_header_bytes=SEGMENT_HEADER.size,
+            page_header_bytes=PAGE_HEADER.size,event_header_bytes=EVENT_HEADER.size,
+            intermediate_text=False)
+    except Exception as exc:
+        add('openharmony_sys_reader','failed',str(exc),error_type=type(exc).__name__)
 
     config=Path(config_path).resolve() if config_path else Path(__file__).with_name('default_config.json')
     try:
@@ -96,10 +105,10 @@ def diagnose(workspace='outputs/vnext',require_native=False,config_path=None):
         add('workspace','ok',workspace)
     except Exception as exc:add('workspace','failed',str(exc),path=str(workspace),error_type=type(exc).__name__)
 
-    native_value=os.environ.get('PERFSAGE_NATIVE_LIBRARY') or os.environ.get('PERFSAGE_INTERVAL_LIBRARY')
+    native_value=discover_native_library()
     if not native_value:
         add('native_acceleration','failed' if require_native else 'optional_missing',
-            'PERFSAGE_NATIVE_LIBRARY is not set; NumPy/Python execution remains available')
+            'native library not found; build with scripts/build_vnext_native.py or use NumPy/Python')
     else:
         native_path=Path(native_value).resolve()
         try:

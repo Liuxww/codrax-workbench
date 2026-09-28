@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import os
 import subprocess
 import sys
 
@@ -52,6 +53,7 @@ def test_doctor_falls_back_to_installed_report_assets(tmp_path,monkeypatch):
 def test_doctor_accepts_core_runtime_without_optional_native(tmp_path,monkeypatch):
     monkeypatch.delenv('PERFSAGE_NATIVE_LIBRARY',raising=False)
     monkeypatch.delenv('PERFSAGE_INTERVAL_LIBRARY',raising=False)
+    monkeypatch.setenv('PERFSAGE_DISABLE_NATIVE','1')
     result=diagnose(tmp_path)
     assert result['ok'] is True
     statuses={row['name']:row['status'] for row in result['checks']}
@@ -63,6 +65,7 @@ def test_doctor_accepts_core_runtime_without_optional_native(tmp_path,monkeypatc
 def test_doctor_can_require_native(tmp_path,monkeypatch):
     monkeypatch.delenv('PERFSAGE_NATIVE_LIBRARY',raising=False)
     monkeypatch.delenv('PERFSAGE_INTERVAL_LIBRARY',raising=False)
+    monkeypatch.setenv('PERFSAGE_DISABLE_NATIVE','1')
     result=diagnose(tmp_path,require_native=True)
     assert result['ok'] is False
     assert any(row['name']=='native_acceleration' and row['status']=='failed' for row in result['checks'])
@@ -114,10 +117,24 @@ def test_vnext_cli_exposes_durable_cancel_command(monkeypatch,capsys):
     assert json.loads(capsys.readouterr().out)=={'run_dir':'run-dir','reason':'operator'}
 
 
+def test_vnext_cli_accepts_single_provider_file_option(tmp_path,monkeypatch,capsys):
+    from perfsage.vnext import cli
+    adapter=tmp_path/'adapter.py'
+    adapter.write_text('def create_provider():\n    return object()\n',encoding='utf-8')
+    captured={}
+    def create(inputs,workspace,**kwargs):
+        captured.update(kwargs)
+        return tmp_path/'run'
+    monkeypatch.setattr(cli,'create_run',create)
+    assert cli.main(['import',str(tmp_path),'--provider',str(adapter)])==0
+    assert captured['provider'] is not None
+
+
 def test_python_script_entry_propagates_doctor_failure_to_shell(tmp_path):
     command=[sys.executable,str(ROOT/'scripts'/'run_trace_vnext.py'),'doctor',
              '--workspace',str(tmp_path/'workspace'),'--require-native']
-    result=subprocess.run(command,cwd=str(ROOT),capture_output=True,text=True)
+    result=subprocess.run(command,cwd=str(ROOT),capture_output=True,text=True,
+                          env=dict(os.environ,PERFSAGE_DISABLE_NATIVE='1'))
     assert result.returncode==1
     payload=json.loads(result.stdout)
     assert payload['ok'] is False

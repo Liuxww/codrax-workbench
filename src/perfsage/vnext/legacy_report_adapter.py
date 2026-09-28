@@ -278,7 +278,7 @@ def _pattern_detail(pattern,attribution=None,has_baseline=False):
     return detail
 
 
-def _pattern_title(pattern):
+def _pattern_title(pattern,has_baseline=True):
     """Project old cached titles into the current report vocabulary."""
     title=str(pattern.get('title') or '跨帧规律')
     exact={
@@ -311,9 +311,13 @@ def _pattern_title(pattern):
                                'function_concentration_pattern','resource_concentration_pattern'}:
         delta=pattern.get('delta') or {};value=abs(_number(delta.get('median_value')))
         unit=str(delta.get('unit') or '')
-        direction='减少' if (pattern.get('evidence') or {}).get('direction')=='low' else '增加'
+        within_group=not has_baseline and pattern.get('kind') in {
+            'function_concentration_pattern','resource_concentration_pattern'}
+        direction=('低于同组中位数' if (pattern.get('evidence') or {}).get('direction')=='low'
+                   else '高于同组中位数') if within_group else (
+                   '减少' if (pattern.get('evidence') or {}).get('direction')=='low' else '增加')
         if title.endswith('分布'):title=title[:-2]
-        if title.endswith(('增加','降低','减少')):
+        if not within_group and title.endswith(('增加','降低','减少')):
             direction=''
         if unit in {'ms','ms/帧','毫秒','毫秒/帧'}:unit='ms'
         elif unit in {'次','次/帧'}:unit='次'
@@ -327,7 +331,13 @@ def adapt(result):
     findings=result.get('findings',[]);by_id={row['observation_id']:row for row in findings}
     profile=_report_profile(result,findings)
     optimizations={row.get('observation_id'):row for row in result.get('optimizations',[]) if row.get('observation_id')}
-    groups=result.get('formal_groups',result.get('groups',[]));target_total,baseline_total=_overall(result,profile['metric_kind'])
+    formal_groups=result.get('formal_groups') or []
+    # Preserve concrete frame findings when population-wide validation is
+    # incomplete, but mark them provisional instead of confirmed.
+    groups=formal_groups or [group for group in result.get('groups',[])
+                            if group.get('status')=='supported' and group.get('members')]
+    formal_ids={group.get('id') for group in formal_groups}
+    target_total,baseline_total=_overall(result,profile['metric_kind'])
     if profile['metric_kind']!='startup':
         target_total=int(round(target_total));baseline_total=int(round(baseline_total))
     impact_total=profile.get('impact_total') or target_total
@@ -406,17 +416,18 @@ def adapt(result):
         location=dict(app_name=scope['app_name'] or '全部数据',test_scene_name=scope['test_scene_name'] or '未提供用例',
                       atom_scene_operation=scope['atom_scene_operation'] or '未提供操作',affected_frames=affected)
         detail=_hypothesis_detail(hypothesis)
-        core.append(dict(root_cause=title,perfsage_categories=[group.get('mechanism')],summary=detail,
+        display_title=title if group.get('id') in formal_ids else '待全量校验 · '+title
+        core.append(dict(root_cause=display_title,perfsage_categories=[group.get('mechanism')],summary=detail,
             main_app_name=location['app_name'],main_test_scene_name=location['test_scene_name'],
             main_atom_scene_operation=location['atom_scene_operation'],affected_frames=affected,
             total_frame_ratio=ratio,main_atom_operations=[location]))
-        root_distribution.append(dict(root_cause=title,affected_frames=affected,total_frame_ratio=ratio))
+        root_distribution.append(dict(root_cause=display_title,affected_frames=affected,total_frame_ratio=ratio))
         issue_id=group['id'];representatives=group.get('members',[])[:3]
         issues.append(dict(issue_id=issue_id,app_name=location['app_name'],test_scene_name=location['test_scene_name'],
             atom_scene_operation=location['atom_scene_operation'],root_cause=title,owner_domain='待确认',
             affected_frames=affected,total_frame_ratio=ratio,evidence_summary=detail,
             representative_frame_keys=representatives))
-        status={'supported':'confirmed','candidate':'suspected'}.get(group.get('status'),'observation')
+        status=('confirmed' if group.get('id') in formal_ids else 'suspected')
         action=(optimization.get('change') if optimization else '')
         if optimization and optimization.get('source_evidence'):
             evidence=optimization['source_evidence']
@@ -448,7 +459,7 @@ def adapt(result):
         detail=_pattern_detail(pattern,attribution,profile['has_baseline']);location=dict(
             app_name=scope['app_name'] or '全部数据',test_scene_name=scope['test_scene_name'] or '未提供用例',
             atom_scene_operation=scope['atom_scene_operation'] or '未提供操作',affected_frames=affected)
-        ratio=round(affected/population*100,1);title=_pattern_title(pattern)
+        ratio=round(affected/population*100,1);title=_pattern_title(pattern,profile['has_baseline'])
         case=dict(id=pattern['id'],title=title,status='observation',scope=scope,what=title,why=detail,action='',
             result_type='phenomenon',pattern_kind=pattern.get('kind'),
             impact=dict(affected_jank_frames=affected,affected_frames=affected,
@@ -456,17 +467,47 @@ def adapt(result):
             comparison=comparison_summary,
             reproduction=dict(label='%d/%d帧' % (affected,population)))
         pattern_cases.append(case)
+    if not core:
+        # No confirmed root cause does not imply there is nothing useful in a
+        # single-dataset report. Keep factual population observations distinct
+        # from the root-cause distribution.
+        for case in sorted(pattern_cases,key=lambda row:-_number(
+                (row.get('impact') or {}).get('affected_jank_frames')))[:6]:
+            scope=case['scope'];affected=int(_number(case['impact'].get('affected_jank_frames')))
+            core.append(dict(root_cause='跨帧观察 · '+case['title'],perfsage_categories=['observation'],
+                summary=case['why'],main_app_name=scope.get('app_name') or '全部数据',
+                main_test_scene_name=scope.get('test_scene_name') or '',
+                main_atom_scene_operation=scope.get('atom_scene_operation') or '',
+                affected_frames=affected,
+                total_frame_ratio=round(affected/max(1,_number(target_total))*100,1),
+                main_atom_operations=[]))
     progressive.sort(key=lambda row:(-_number((row.get('impact') or {}).get('affected_jank_frames'),
                                                (row.get('impact') or {}).get('affected_samples',0)),row.get('title','')))
     core.sort(key=lambda row:(-_number(row.get('affected_frames')),row.get('root_cause','')))
     issues.sort(key=lambda row:(-_number(row.get('affected_frames')),row.get('root_cause','')))
     application_metrics=defaultdict(lambda:[0,0])
+    inferred_metric_apps={}
+    for finding in findings:
+        if finding.get('metric_id') and _scope(finding)['app_name']:
+            inferred_metric_apps.setdefault(finding['metric_id'],_scope(finding)['app_name'])
     for metric in result.get('metrics',[]):
         scope=_scope(dict(scope=metric.get('scope',{})))
-        if not scope['app_name']:continue
+        app_name=scope['app_name'] or inferred_metric_apps.get(metric.get('metric_id'))
+        if not app_name:continue
         if metric.get('metric_kind')!=profile['metric_kind']:continue
         value=(1 if metric.get('metric_kind')=='startup' else _number(metric.get('count')))
-        application_metrics[scope['app_name']][0 if metric.get('side')=='target' else 1]+=value
+        application_metrics[app_name][0 if metric.get('side')=='target' else 1]+=value
+    if not application_metrics:
+        seen=set()
+        for finding in findings:
+            if finding.get('metric_kind')!=profile['metric_kind']:continue
+            app_name=_scope(finding)['app_name']
+            identity=finding.get('metric_id') or finding.get('observation_id')
+            key=(finding.get('side'),app_name,identity)
+            if not app_name or key in seen:continue
+            seen.add(key)
+            value=1 if profile['metric_kind']=='startup' else _number(finding.get('count'),1)
+            application_metrics[app_name][0 if finding.get('side')=='target' else 1]+=value
     distribution_source=application_metrics or applications
     application_distribution=[dict(app_name=name,target_count=values[0],baseline_count=values[1])
                               for name,values in sorted(distribution_source.items(),key=lambda item:(-item[1][0],item[0]))]
@@ -525,16 +566,21 @@ def adapt(result):
         ) for row in attribution.get('problems',[])],
     )
     validation=result.get('hypothesis_validation') or {}
-    unexplained_ids=set(validation.get('unexplained_target_observation_ids') or [])
     validation_by_application=defaultdict(lambda:{'target_jank_frames':0,'explained_target_frames':0,
                                                    'unexplained_target_frames':0})
+    counted_observations=set()
     for finding in findings:
-        if (finding.get('side')!='target' or finding.get('metric_kind')!='jank' or
-                not (finding.get('selection') or {}).get('selected')):continue
+        if finding.get('side')!='target' or finding.get('metric_kind')!='jank':continue
+        identity=finding.get('observation_id')
+        if identity in counted_observations:continue
+        counted_observations.add(identity)
         app_name=_scope(finding).get('app_name') or '全部数据'
-        row=validation_by_application[app_name];row['target_jank_frames']+=1
-        if finding.get('observation_id') in unexplained_ids:row['unexplained_target_frames']+=1
-        else:row['explained_target_frames']+=1
+        count=int(_number(finding.get('count'),1))
+        row=validation_by_application[app_name];row['target_jank_frames']+=count
+        located=any(h.get('status')=='supported' and _hypothesis_title(h)!='原因待确认'
+                    for h in finding.get('hypotheses') or [])
+        if located:row['explained_target_frames']+=count
+        else:row['unexplained_target_frames']+=count
     formal_member_ids={identity for group in groups for identity in group.get('members',[])}
     pending_compat=[]
     for group in result.get('groups',[]):
@@ -571,13 +617,13 @@ def adapt(result):
             scope_views=views,cross_frame_patterns=pattern_cases,analysis_coverage=dict(result.get('coverage') or {},
                 fragment_inventory=result.get('fragment_inventory') or {},
                 population_discovery=result.get('population_discovery') or {},
+                frame_diagnosis_by_application=dict(validation_by_application),
                 hypothesis_validation={
                     'target_jank_frames':validation.get('target_jank_frames',0),
                     'explained_target_frames':validation.get('explained_target_frames',0),
                     'unexplained_target_frames':len(validation.get(
                         'unexplained_target_observation_ids') or []),
-                    'coverage_ratio':validation.get('coverage_ratio',0),
-                    'by_application':dict(validation_by_application)}),
+                    'coverage_ratio':validation.get('coverage_ratio',0)}),
             summary=dict(case_count=len(result.get('scope_views',[])),problem_count=len(groups),
                 metric_kind=profile['metric_kind'],target_jank_count=target_total if profile['metric_kind']=='jank' else None,
                 target_sample_count=impact_total,

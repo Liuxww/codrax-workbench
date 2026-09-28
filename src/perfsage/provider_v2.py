@@ -324,6 +324,66 @@ class ProviderSession:
                 output.extend(self._get(key,'load_events',validate,compact_progress=True,**kwargs))
         return deepcopy(output)
 
+    def load_jank_frame_catalog(self, sides=('target','baseline')):
+        """Load only provider-owned jank labels for the vNext Trace engine.
+
+        This deliberately does not call ``load_frames`` or any Trace-fact
+        extraction method.  The provider remains the authority for which
+        frames are jank; vNext resolves those identities against its own Trace
+        index and extracts every scheduler/function/wakeup fact itself.
+        """
+        requested=tuple(dict.fromkeys(str(side) for side in sides))
+        if not requested or any(side not in ('target','baseline') for side in requested):
+            raise ValueError('sides must contain target and/or baseline')
+        catalog=self.list_operations();output=[]
+        for side in requested:
+            if side not in catalog:
+                _fail(side+'.operations',
+                      'requested Trace side is missing from provider list_operations')
+            operations=catalog.get(side,[])
+            by_case={}
+            for operation in operations:
+                by_case.setdefault(operation['test_case_name'],[]).append(operation)
+            for test_case_name,case_operations in sorted(by_case.items()):
+                ids=sorted({row['test_case_execution_id'] for row in case_operations},key=str)
+                kwargs=dict(side=side,test_case_name=test_case_name,
+                            test_case_execution_ids=ids)
+                by_operation={operation_key(row):row for row in case_operations}
+                def validate(value,side=side,test_case_name=test_case_name,ids=ids,
+                             by_operation=by_operation,case_operations=case_operations):
+                    required=OWNER+FRAME_KEY+('application_name','process_name','thread_id',
+                                              'frame_start_time_us','frame_duration_ms')
+                    rows=records(value,side+'.jank_frames',required);selected=[];seen=set()
+                    for index,row in enumerate(rows):
+                        if (row['test_case_name']!=test_case_name or
+                                row['test_case_execution_id'] not in ids):continue
+                        path='%s.jank_frames[%d]' % (side,index)
+                        operation=by_operation.get(operation_key(row))
+                        if operation is None:
+                            operation=next((candidate for candidate in case_operations
+                                if str(candidate['operation_id'])==str(row['operation_id'])),None)
+                        if operation is None:
+                            _fail(path+'.operation_id',
+                                  'OPERATION_NOT_FOUND: frame operation is absent from list_operations')
+                        if operation['test_case_execution_id']!=row['test_case_execution_id']:
+                            _fail(path+'.test_case_execution_id','OPERATION_EXECUTION_MISMATCH')
+                        for field in ('thread_id','frame_start_time_us','frame_duration_ms'):
+                            _number(row[field],path+'.'+field)
+                        identity=(str(row['trace_id']),str(row['frame_id']),int(row['thread_id']),
+                                  float(row['frame_start_time_us']))
+                        if identity in seen:
+                            LOGGER.warning('stage=provider_contract status=degraded action=keep_first '
+                                           'reason=duplicate_external_jank side=%s case=%s index=%d',
+                                           side,test_case_name,index)
+                            continue
+                        seen.add(identity);inherit_operation(row,operation);row['side']=side
+                        selected.append(row)
+                    return selected
+                key=('load_jank_frames_vnext',side,test_case_name,tuple(ids))
+                output.extend(self._get(key,'load_jank_frames',validate,
+                    compact_progress=True,**kwargs))
+        return deepcopy(output)
+
     def load_case(self, test_case_name, *, mode='difference', skip_without_target_jank=False):
         if mode not in ('difference', 'optimization'): raise ValueError('invalid analysis mode')
         catalog = self.list_operations()
