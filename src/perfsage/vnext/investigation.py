@@ -652,9 +652,7 @@ def group_findings(findings):
                         else feature_values['normalized_top_function'])
         specialist_cause=(members[0][1].get('cause')
                           if feature_values.get('specialist_cause') not in (None,'__missing__') else None)
-        canonical_conclusion=(None if feature_values.get('conclusion') in (None,'__missing__')
-                              else feature_values['conclusion'])
-        display_cause=(canonical_conclusion or specialist_cause or
+        display_cause=(specialist_cause or _root_cause_label(members[0][1]) or
                        ((function_value or '线程')+'高负载' if mechanism=='function_load' else
                         '供给不足' if mechanism=='cpu_supply' else
                         '优先级不足' if mechanism=='priority_insufficiency' else
@@ -700,11 +698,16 @@ def attach_counterexamples(groups,findings):
                 values=_group_features(finding,hypothesis)
                 # A normal occurrence of the same concrete function is a valid
                 # counterexample even though its anomaly mechanism is unknown.
-                matches=function_specific or hypothesis.get('mechanism')==group.get('mechanism')
-                for name,expected in expected_features.items():
-                    actual=values.get(name)
-                    actual=actual if actual not in ('',(),None) else '__missing__'
-                    if actual!=expected:matches=False;break
+                if function_specific:
+                    matches=(values.get('normalized_top_function')==
+                             expected_features['normalized_top_function'])
+                else:
+                    matches=hypothesis.get('mechanism')==group.get('mechanism')
+                    for name,expected in expected_features.items():
+                        if name=='conclusion':continue
+                        actual=values.get(name)
+                        actual=actual if actual not in ('',(),None) else '__missing__'
+                        if actual!=expected:matches=False;break
                 if matches:same=True;break
             if same:counter.append(finding['observation_id'])
         previous_status=group.get('status')

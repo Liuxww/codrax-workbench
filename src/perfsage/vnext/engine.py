@@ -665,6 +665,8 @@ def derive_observations(source,raw,metrics,backend,max_threads=32,max_wakeup_nod
                 query=dict(thread_id=int(tid),start_time_us=window[0]//1000,end_time_us=max(window[0]//1000+1,window[1]//1000),
                            max_wakeup_nodes=max_wakeup_nodes,max_wakeup_depth=max_wakeup_depth,
                            analysis_depth=analysis_depth)
+                if record['metric_kind'] in ('jank','jank_reference'):
+                    query.update(include_frame_trace=True,frame_start_ns=window[0],frame_end_ns=window[1])
                 scope=dict(record.get('scope',{}))
                 if record.get('startup_type') is not None:scope.setdefault('startup_type',record['startup_type'])
                 if location.get('phase') is not None:scope['startup_phase']=location['phase']
@@ -1194,6 +1196,8 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
                     seen_metrics.add(identity);relevant.append(record)
             inputs=dict(source_id=source['source_id'],sha256=source.get('sha256'),side=source.get('side'),
                         metrics=relevant,backend=backend,max_threads=max_threads_per_metric)
+            if any(row.get('metric_kind') in ('jank','jank_reference') for row in relevant):
+                inputs['frame_trace_schema']='whole-frame-evidence/1'
             shallow_entries.append((source,raw,relevant,inputs))
     # Unlabelled directories can contain hundreds of thousands of frame-like
     # spans.  Build a compact global inventory first, then expand only robust
@@ -1257,7 +1261,8 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
             if raw is None:continue
             queries=[dict(thread_id=int(row['thread_id']),start_time_us=int(row['start_ns'])//1000,
                           end_time_us=max(int(row['start_ns'])//1000+1,int(row['end_ns'])//1000),
-                          analysis_depth='shallow') for row in rows]
+                          analysis_depth='shallow',include_frame_trace=True,
+                          frame_start_ns=int(row['start_ns']),frame_end_ns=int(row['end_ns'])) for row in rows]
             for reference,facts in zip(rows,query_snapshot(raw,queries,backend)):
                 reference['result']=facts
                 observations.append(reference)
@@ -1317,6 +1322,9 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
                     max_wakeup_depth=int(budgets.get('max_wakeup_depth',8)),
                     sleep_wakeup_min_duration_us=float(
                         (config.get('analysis_policy') or {}).get('sleep_wakeup_min_duration_us',100)))
+                if observation.get('metric_kind') in ('jank','jank_reference'):
+                    query.update(include_frame_trace=True,frame_start_ns=observation['start_ns'],
+                                 frame_end_ns=observation['end_ns'])
                 inputs=dict(sha256=source.get('sha256'),query=query,backend=backend)
                 prepared.append((observation,query,inputs))
             hits=fact_query_cache.lookup_many('deep_query',fact_query_version,[item[2] for item in prepared])

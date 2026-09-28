@@ -33,8 +33,8 @@ def test_report_explained_jank_uses_metric_union_not_group_sum():
             'optimizations':[],'scope_views':[]}
     report=adapt(result)
     summary=report['progressive_diagnosis']['summary']
-    assert summary['explained_jank_count']==2
-    assert summary['unresolved_jank_count']==0
+    assert summary['explained_jank_count']==0
+    assert summary['unresolved_jank_count']==2
 
 
 def _finding(identity,function='',cause='',source='deterministic',state='running'):
@@ -109,5 +109,5 @@ def test_application_view_contains_patterns_without_repeating_root_cause_cards()
                    'by_metric_kind':{'jank':{'target':1,'baseline':0}}},
         'optimizations':[],'scope_views':[],'cross_frame_patterns':[pattern]}
     report=adapt(result);views=report['progressive_diagnosis']['scope_views']
-    assert [row['id'] for row in views['root_cause']]==['g']
-    assert [row['id'] for row in views['application']]==['p']
+    assert views['root_cause']==[]  # Candidate causes are not confirmed problems.
+    assert views['application']==[]  # Repeated roots are not population anomalies.

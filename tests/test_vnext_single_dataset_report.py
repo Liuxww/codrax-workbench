@@ -18,7 +18,7 @@ def _result():
                              start_ns=index*100_000_000,end_ns=(index+1)*100_000_000,
                              result={'states_ns':{}},hypotheses=[hypothesis]))
     pattern=dict(id='pattern-1',kind='function_concentration_pattern',
-                 title='measure调用次数分布',scope={'application':'reader'},
+                 title='measure调用次数分布',scope={'application':'reader'},reportable=True,
                  affected_frames=2,population_frames=2,delta={'median_value':3,'unit':'次/帧',
                  'reference':'within_scope_robust_center'},evidence={'direction':'high'})
     return dict(analysis_mode='single_dataset',metrics=metrics,findings=findings,groups=[],
@@ -39,7 +39,7 @@ def test_inferred_application_counts_and_single_dataset_wording():
                       'unexplained_target_frames':1}
     title=report['progressive_diagnosis']['cross_frame_patterns'][0]['title']
     assert title=='measure调用次数高于同组中位数3次'
-    assert report['overview']['core_issues'][0]['root_cause'].startswith('跨帧观察 · ')
+    assert report['overview']['core_issues']==[]
     assert report['overview']['root_cause_distribution']==[]
 
 
@@ -52,6 +52,49 @@ def test_supported_frame_cause_is_visible_but_not_claimed_globally_confirmed():
     assert report['overview']['root_cause_distribution'][0]['affected_frames']==1
     assert report['overview']['core_issues'][0]['root_cause'].startswith('待全量校验 · ')
     assert report['progressive_diagnosis']['scope_views']['root_cause'][0]['status']=='suspected'
+
+
+def test_overview_contains_only_frame_causes_and_no_duplicate_overview_panels():
+    result=_result()
+    result['groups']=[dict(id='frame',status='supported',mechanism='function_load',
+                           members=['observation-0'],affected_metric_count=1)]
+    result['cross_frame_patterns'].append(dict(result['cross_frame_patterns'][0],id='pattern-2'))
+    report=adapt(result)
+    assert [row['root_cause'] for row in report['overview']['core_issues']]==[
+        '待全量校验 · measure高负载']
+    assert len(report['progressive_diagnosis']['cross_frame_patterns'])==1
+    html=render(result)
+    assert 'id="crossScopeOverview"' not in html
+    assert 'id="progressiveOverviewPanel"' not in html
+
+
+def test_absolute_supported_evidence_is_not_counted_as_unknown():
+    result=_result()
+    result['findings'][1]['validation_hypotheses']=[dict(status='supported',
+        mechanism='function_load',function='renderItem42',
+        function_detail={'name':'renderItem42','exclusive_running_ns':10_000_000})]
+    result['groups']=[dict(id='frame',status='supported',mechanism='function_load',
+                           members=['observation-1'],affected_metric_count=1)]
+    report=adapt(result)
+    coverage=report['progressive_diagnosis']['analysis_coverage']['frame_diagnosis_by_application']['reader']
+    assert coverage['explained_target_frames']==2
+    assert coverage['unexplained_target_frames']==0
+    assert report['frame']['items'][0]['target']['root_cause']=='renderItem42高负载'
+
+
+def test_frame_trace_window_uses_existing_report_chart():
+    result=_result()
+    result['groups']=[dict(id='group-1',status='supported',mechanism='function_load',
+                           members=['observation-0'],affected_metric_count=1,
+                           independent_observations=1)]
+    result['findings'][0]['result']['frame_trace_window']={
+        'duration_ms':100,'tracks':[{'thread_key':'7','thread_name':'main','kind':'state',
+            'events':[{'name':'Running','start_ms':0,'end_ms':40,'depth':0}]}]}
+    report=adapt(result)
+    assert report['frame']['items'][0]['trace_evidence']['target']['duration_ms']==100
+    html=render(result)
+    assert '"trace_evidence"' in html
+    assert 'PerfSageFrameTraceEvidence' in html
 
 
 def test_application_page_has_one_cross_frame_panel_and_empty_root_is_explained():

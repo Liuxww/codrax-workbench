@@ -1,6 +1,7 @@
 """Population-level anomaly discovery independent of single-frame causality."""
 from collections import Counter,defaultdict
 from statistics import median
+from math import comb,erfc,exp,lgamma,sqrt
 import re
 
 from .anomaly import normalize_name
@@ -279,7 +280,7 @@ def _absolute_resource_features(row):
         raw_name=normalize_thread_name(item.get('thread_name')) or '线程%s' % item.get('thread_id')
         name=normalize_name(raw_name) or raw_name
         add('competing_thread',name,float(item.get('running_ns') or 0)/1e6,
-            '%s线程CPU竞争时长分布' % name)
+            '%s线程CPU竞争时长分布' % raw_name)
     available.update(('io_duration','blocked_caller','interrupt','priority_duration'))
     io_ms=sum(max(0,int(item.get('end_ns') or 0)-int(item.get('start_ns') or 0))
               for item in waits.get('io_intervals') or [])/1e6
@@ -313,7 +314,7 @@ def _absolute_resource_features(row):
         raw_blocker=normalize_thread_name(detail.get('blocker_thread_name'))
         blocker=normalize_name(raw_blocker) if raw_blocker else None
         if blocker:add('sleep_blocker',blocker,float(detail.get('contribution_ns') or 0)/1e6,
-                       '%s阻塞贡献时长分布' % blocker)
+                       '%s阻塞贡献时长分布' % raw_blocker)
     return values,available
 
 
@@ -480,11 +481,13 @@ def _validate_counterexamples(pattern,scope,all_rows,config):
     A beta(0.5, 0.5) correction keeps relative risk finite for zero-hit
     controls without pretending that an unobserved event has probability zero.
     """
-    controls=[row for row in all_rows if row.get('side')=='target' and _control_scope_matches(row,scope)
-              and not (row.get('selection') or {}).get('selected')
-              and row.get('metric_kind') in ('jank','jank_control','basic_investigation')]
-    evaluated=[value for value in (_pattern_hit(row,pattern) for row in controls) if value is not None]
-    control_hits=sum(evaluated)
+    matching=[row for row in all_rows if row.get('side')=='target' and
+              _control_scope_matches(row,scope) and
+              row.get('metric_kind') in ('jank','jank_control','basic_investigation')]
+    controls=[row for row in matching if not (row.get('selection') or {}).get('selected')]
+    evaluated=[(row,hit) for row in controls
+               for hit in [_pattern_hit(row,pattern)] if hit is not None]
+    control_hits=sum(hit for _,hit in evaluated)
     jank_hits=int(pattern.get('affected_frames') or 0)
     jank_total=max(jank_hits,int(pattern.get('population_frames') or 0))
     control_total=len(evaluated)
@@ -498,13 +501,80 @@ def _validate_counterexamples(pattern,scope,all_rows,config):
     max_false_positive=float(config.get('max_normal_hit_rate',.2))
     enough=control_total>=min_controls
     discriminative=enough and lift>=min_lift and control_rate<=max_false_positive
+    def source_key(row):
+        return str(row.get('source_id') or row.get('observation_id'))
+    jank_rows=[row for row in matching if row.get('metric_kind')=='jank' and
+               (row.get('selection') or {}).get('selected')]
+    jank_evaluated=[(row,hit) for row in jank_rows
+                    for hit in [_pattern_hit(row,pattern)] if hit is not None]
+    jank_sources={};normal_sources={}
+    for row,hit in jank_evaluated:
+        key=source_key(row);jank_sources[key]=jank_sources.get(key,False) or bool(hit)
+    for row,hit in evaluated:
+        key=source_key(row);normal_sources[key]=normal_sources.get(key,False) or bool(hit)
+    common=set(jank_sources)&set(normal_sources)
+    if common:
+        jank_only=sum(jank_sources[key] and not normal_sources[key] for key in common)
+        normal_only=sum(normal_sources[key] and not jank_sources[key] for key in common)
+        p_value=_paired_source_p_value(jank_only,normal_only)
+        test='one_sided_mcnemar_exact' if jank_only+normal_only<=1000 else 'one_sided_mcnemar_normal'
+        test_unit='paired_source'
+    else:
+        p_value=_association_p_value(sum(jank_sources.values()),len(jank_sources),
+                                     sum(normal_sources.values()),len(normal_sources))
+        test=_association_test_name(sum(jank_sources.values()),len(jank_sources),
+                                    sum(normal_sources.values()),len(normal_sources))
+        test_unit='independent_source'
     return dict(method='same_scope_normal_frame_relative_risk',
         status='confirmed' if discriminative else 'insufficient_control' if not enough else 'rejected_normal_feature',
         reportable=bool(discriminative),jank_hits=jank_hits,jank_total=jank_total,
         jank_hit_rate=round(jank_rate,4),normal_hits=control_hits,normal_total=control_total,
         normal_hit_rate=(round(control_rate,4) if control_rate is not None else None),
         relative_risk=round(lift,4),min_control_frames=min_controls,
-        min_relative_risk=min_lift,max_normal_hit_rate=max_false_positive)
+        min_relative_risk=min_lift,max_normal_hit_rate=max_false_positive,
+        p_value=p_value,significance_test=test,significance_unit=test_unit,
+        jank_sources=len(jank_sources),normal_sources=len(normal_sources),
+        paired_sources=len(common),jank_only_sources=(jank_only if common else None),
+        normal_only_sources=(normal_only if common else None))
+
+
+def _paired_source_p_value(jank_only,normal_only):
+    discordant=jank_only+normal_only
+    if not discordant:return 1.0
+    if discordant>1000:
+        return min(1.0,max(0.0,erfc((jank_only-normal_only-1)/sqrt(discordant*2))/2))
+    return min(1.0,sum(comb(discordant,x) for x in range(jank_only,discordant+1))/2**discordant)
+
+
+def _association_p_value(jank_hits,jank_total,normal_hits,normal_total):
+    """One-sided Fisher test for sparse tables; pooled proportion test otherwise."""
+    if not jank_total or not normal_total:return 1.0
+    successes=jank_hits+normal_hits;total=jank_total+normal_total
+    expected=(jank_total*successes/total,normal_total*successes/total,
+              jank_total*(total-successes)/total,normal_total*(total-successes)/total)
+    if min(expected)>=5:
+        pooled=successes/total
+        variance=pooled*(1-pooled)*(1/jank_total+1/normal_total)
+        if variance<=0:return 1.0
+        z=(jank_hits/jank_total-normal_hits/normal_total)/sqrt(variance)
+        return min(1.0,max(0.0,erfc(z/sqrt(2))/2))
+    def log_choose(n,k):
+        return lgamma(n+1)-lgamma(k+1)-lgamma(n-k+1)
+    upper=min(successes,jank_total)
+    denominator=log_choose(total,jank_total)
+    return min(1.0,sum(exp(log_choose(successes,x)+
+                           log_choose(total-successes,jank_total-x)-denominator)
+                       for x in range(jank_hits,upper+1)
+                       if 0<=jank_total-x<=total-successes))
+
+
+def _association_test_name(jank_hits,jank_total,normal_hits,normal_total):
+    total=jank_total+normal_total
+    if not total:return 'not_testable'
+    successes=jank_hits+normal_hits
+    expected=(jank_total*successes/total,normal_total*successes/total,
+              jank_total*(total-successes)/total,normal_total*(total-successes)/total)
+    return 'one_sided_two_proportion_z' if min(expected)>=5 else 'one_sided_fisher_exact'
 
 
 def discover(findings,has_baseline=False,config=None):
@@ -538,10 +608,27 @@ def discover(findings,has_baseline=False,config=None):
         scope=tuple(sorted((str(key),str(value)) for key,value in (pattern.get('scope') or {}).items()))
         validation=_validate_counterexamples(pattern,scope,all_targets,validation_config)
         pattern['counterexample_validation']=validation
-        pattern['status']=validation['status']
-        pattern['reportable']=validation['reportable']
         (pattern.get('evidence') or {}).update(
             normal_frames=validation['normal_total'],normal_hits=validation['normal_hits'],
             normal_hit_rate=validation['normal_hit_rate'],relative_risk=validation['relative_risk'])
+    # Benjamini-Hochberg controls false discoveries across all examined patterns.
+    ranked=sorted(patterns,key=lambda row:row['counterexample_validation']['p_value'])
+    alpha=float(validation_config.get('max_false_discovery_rate',.05))
+    if not 0<alpha<=1:raise ValueError('max_false_discovery_rate must be in (0, 1]')
+    minimum=1.0
+    for rank in range(len(ranked),0,-1):
+        pattern=ranked[rank-1];validation=pattern['counterexample_validation']
+        minimum=min(minimum,validation['p_value']*len(ranked)/rank)
+        validation['q_value']=round(minimum,8)
+        validation['multiple_testing']='benjamini_hochberg'
+        validation['max_false_discovery_rate']=alpha
+        effect_gate_passed=validation['reportable']
+        validation['effect_gate_passed']=effect_gate_passed
+        reportable=effect_gate_passed and minimum<=alpha
+        validation['reportable']=reportable
+        pattern['reportable']=reportable
+        pattern['status']=('significant_association' if reportable else
+                           validation['status'] if not effect_gate_passed else 'not_significant')
+        validation['status']=pattern['status']
     patterns.sort(key=lambda row:(-row['affected_frames'],-row['coverage_ratio'],row['title'],row['id']))
     return patterns

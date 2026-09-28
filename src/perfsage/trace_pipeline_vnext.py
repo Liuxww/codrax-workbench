@@ -14,6 +14,7 @@ from time import perf_counter
 
 from . import native_trace
 from .interval_ops import StateDurationOperator,interval_pairs
+from .local_trace import build_trace_window
 from .stage_cache_vnext import StageCache
 
 TRACE_FACT_VERSION='trace-facts/10-sleep-blocker-call-identity'
@@ -130,6 +131,48 @@ def frame_timeline(functions,thread_id,thread_name=''):
     return dict(status='observed' if items else 'unsupported',items=items,flows=flows,
                 caveats=['frame_deadline_authority_not_provided','refresh_rate_authority_not_provided',
                          'temporal_sequence_does_not_prove_causality'])
+
+
+def frame_trace_window(raw, thread_id, start_ns, end_ns, functions, *, max_states=180, max_functions=80):
+    """Adapt already extracted frame facts to the existing Perfetto-style view.
+
+    No Trace is reopened here.  A bounded selection keeps reports usable for
+    large batches; omitted slices are explicitly marked as truncated.
+    """
+    thread_key=str(thread_id)
+    thread_name=raw.get('thread_names',{}).get(thread_key) or thread_key
+    states=[]
+    for index,row in enumerate(raw.get('states',{}).get(thread_key,[])):
+        left,right,state=row[:3]
+        if left>=end_ns or right<=start_ns or right<=left:continue
+        states.append(dict(id='state:%d' % index,thread_key=thread_key,thread_name=thread_name,
+            ts_us=left/1000,dur_us=(right-left)/1000,kind='state',name=str(state).capitalize()))
+    states.sort(key=lambda row:row['ts_us'])
+    state_count=len(states)
+    if state_count>max_states:
+        positions=sorted({round(index*(state_count-1)/max(1,max_states-1)) for index in range(max_states)})
+        states=[states[index] for index in positions]
+
+    candidates=[row for row in functions if row.get('end_ns',0)>row.get('start_ns',0)]
+    function_count=len(candidates)
+    if function_count>max_functions:
+        candidates=sorted(candidates,key=lambda row:(
+            -(min(end_ns,row['end_ns'])-max(start_ns,row['start_ns'])),row['start_ns']))[:max_functions]
+    by_id={str(row.get('id')):row for row in candidates if row.get('id') is not None}
+    def depth(row):
+        result=0;seen=set();parent=row.get('parent_id')
+        while parent is not None and str(parent) in by_id and str(parent) not in seen:
+            seen.add(str(parent));result+=1;parent=by_id[str(parent)].get('parent_id')
+        return min(result,12)
+    slices=[dict(id='function:%s' % row.get('id',index),thread_key=thread_key,
+        thread_name=thread_name,ts_us=row['start_ns']/1000,
+        dur_us=(row['end_ns']-row['start_ns'])/1000,kind='slice',
+        name=str(row.get('name') or '未知函数'),depth=depth(row))
+        for index,row in enumerate(candidates)]
+    window=build_trace_window(states+slices,start_us=start_ns/1000,end_us=end_ns/1000,
+        title=thread_name+'完整一帧',source_kind='vnext_frame_facts',max_events=max_states+max_functions)
+    window['truncated']=state_count>len(states) or function_count>len(candidates)
+    return window if window['tracks'] else None
 
 
 def pair_binder_events(events):
@@ -1082,6 +1125,10 @@ def query_snapshot(raw,queries,backend):
                 wakeup_source_graph=wake_graph,
                 sleep_investigation=sleep_analysis,
                 causal_claim=False)
+            if queries[position].get('include_frame_trace'):
+                results[position]['frame_trace_window']=frame_trace_window(raw,int(tid),
+                    int(queries[position].get('frame_start_ns',a)),
+                    int(queries[position].get('frame_end_ns',b)),calls)
     return results
 
 

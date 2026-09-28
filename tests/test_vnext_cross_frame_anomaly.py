@@ -1,4 +1,22 @@
-from perfsage.vnext.cross_frame_anomaly import discover
+from perfsage.vnext.cross_frame_anomaly import discover,_association_p_value
+
+
+def test_sparse_association_uses_exact_one_sided_fisher_probability():
+    assert abs(_association_p_value(3,3,0,8)-1/165)<1e-10
+    assert abs(_association_p_value(2,8,0,8)-.23333333333333334)<1e-10
+
+
+def test_normal_frames_from_same_traces_are_paired_not_independent_replicates():
+    rows=[observation(identity,3,6_000_000) for identity in ('a','b','c')]
+    controls=with_normal_controls(rows,count=8)[3:]
+    for index in range(3):controls[index]['source_id']=rows[index]['source_id']
+    patterns=discover(rows+controls,has_baseline=True)
+    assert patterns
+    assert all(row['reportable'] is False for row in patterns)
+    assert all(row['counterexample_validation']['significance_test']=='one_sided_mcnemar_exact'
+               for row in patterns)
+    assert all(row['counterexample_validation']['paired_sources']==3 for row in patterns)
+    assert all(row['counterexample_validation']['p_value']==.125 for row in patterns)
 
 
 def observation(identity,call_delta,running_delta_ns,phase=.25):
@@ -45,6 +63,7 @@ def test_discovers_repeated_function_call_and_running_changes_in_characteristic_
     assert calls['reportable'] is True
     assert calls['counterexample_validation']['normal_hits']==0
     assert calls['counterexample_validation']['relative_risk']>2
+    assert calls['counterexample_validation']['q_value']<=.05
 
 
 def test_does_not_publish_one_off_or_inconsistent_function_change():
@@ -115,10 +134,12 @@ def test_single_dataset_discovers_specific_competing_thread_and_validates_normal
     patterns=discover(rows+controls,has_baseline=False)
     resource=[row for row in patterns if row['kind']=='resource_concentration_pattern']
     assert len(resource)==1
-    assert resource[0]['title']=='renderworker-{n}线程CPU竞争时长分布'
+    assert resource[0]['title']=='RenderWorker-9线程CPU竞争时长分布'
     assert resource[0]['affected_frames']==2
-    assert resource[0]['reportable'] is True
+    assert resource[0]['reportable'] is False
+    assert resource[0]['status']=='not_significant'
     assert resource[0]['counterexample_validation']['normal_hits']==0
+    assert resource[0]['counterexample_validation']['q_value']>.05
 
 
 def test_resource_feature_common_in_normal_frames_is_rejected():

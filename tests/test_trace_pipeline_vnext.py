@@ -11,11 +11,36 @@ from perfsage.stage_cache_vnext import StageCache
 from perfsage.synthetic_trace import SCENARIOS,write_trace,write_corpus
 from perfsage.trace_pipeline_vnext import (run_trace,run_manifest,intersecting_pairs,frame_timeline,
     pair_binder_events,wakeup_graph,query_snapshot,is_frame_like_span,frame_phase,frame_role,
-    snapshot,file_digest)
+    snapshot,file_digest,frame_trace_window)
 from perfsage.vnext.investigation import analyze_observation
 from perfsage.vnext.legacy_report_adapter import _hypothesis_title
 
 QUERY_BACKENDS=['python','numpy']+(['cpp'] if os.environ.get('PERFSAGE_INTERVAL_LIBRARY') else [])
+
+
+def test_frame_trace_window_reuses_existing_evidence_view_for_whole_frame():
+    raw={'thread_names':{'7':'main'},'states':{'7':[(0,40_000_000,'running',1,2,0),
+        (40_000_000,100_000_000,'sleep',2,3,None)]}}
+    functions=[dict(id=1,parent_id=None,name='doFrame',start_ns=0,end_ns=100_000_000),
+               dict(id=2,parent_id=1,name='measure',start_ns=5_000_000,end_ns=35_000_000)]
+    window=frame_trace_window(raw,7,0,100_000_000,functions)
+    assert window['duration_ms']==100
+    assert {track['kind'] for track in window['tracks']}=={'state','slice'}
+    assert [event['name'] for track in window['tracks'] if track['kind']=='state'
+            for event in track['events']]==['Running','Sleep']
+    assert next(event['depth'] for track in window['tracks'] if track['kind']=='slice'
+                for event in track['events'] if event['name']=='measure')==1
+    assert not window.get('relations')
+
+
+def test_frame_query_carries_trace_window_without_reopening_trace(tmp_path):
+    workload=write_trace(tmp_path/'frame.trace',1,'missing_wakeup','target')
+    raw=snapshot(workload['path'],file_digest(workload['path']))
+    query=dict(workload['queries'][0],include_frame_trace=True)
+    result=query_snapshot(raw,[query],'python')[0]
+    window=result['frame_trace_window']
+    assert window and window['duration_ms']>0
+    assert any(track['kind']=='slice' for track in window['tracks'])
 
 
 def test_frame_timeline_is_measured_and_never_claims_adjacency_is_causal():

@@ -93,6 +93,10 @@ def test_provider_is_external_jank_authority_while_vnext_resolves_trace_frame(tm
     assert metric['locations'][0]['resolved_by']=='perfsage_trace_frame_index'
     assert metric['locations'][0]['start']==1000001000
     assert result['findings'] and result['findings'][0]['scope']['test_case_name']=='case'
+    frame=next(row for row in adapt_report(result)['frame']['items']
+               if row['frame_key']==result['findings'][0]['observation_id'])
+    assert frame['trace_evidence']['target']['duration_ms']>0
+    assert any(track['kind']=='slice' for track in frame['trace_evidence']['target']['tracks'])
 
 
 def test_provider_and_metric_file_cannot_both_define_external_jank(tmp_path):

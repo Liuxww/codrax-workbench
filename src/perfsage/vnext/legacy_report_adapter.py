@@ -7,7 +7,6 @@ tables and timelines remain the single visual language.
 from collections import defaultdict
 from pathlib import Path
 from statistics import median
-from .anomaly import normalize_name
 from .investigation import normalize_caller_symbol, normalize_thread_name
 
 
@@ -133,9 +132,16 @@ def _hypothesis_title(hypothesis):
         return '供给不足'
     if hypothesis.get('mechanism')=='function_load':
         detail=hypothesis.get('function_detail') or {}
-        name=normalize_name(hypothesis.get('function') or detail.get('name') or '')
+        name=str(hypothesis.get('function') or detail.get('name') or '')
         return (name or '线程')+'高负载'
     return '原因待确认'
+
+
+def _display_hypothesis(finding):
+    """Use a supported concrete cause, including absolute validation evidence."""
+    hypotheses=list(finding.get('hypotheses') or [])+list(finding.get('validation_hypotheses') or [])
+    return next((row for row in hypotheses if row.get('status')=='supported' and
+                 _hypothesis_title(row)!='原因待确认'),hypotheses[0] if hypotheses else {})
 
 
 def _hypothesis_detail(hypothesis):
@@ -348,7 +354,7 @@ def adapt(result):
     for finding in findings:
         if (finding.get('side')!='target' or finding['observation_id'] not in frame_members or
                 finding.get('metric_kind')!='jank'):continue
-        hypothesis=(finding.get('hypotheses') or [{}])[0];scope=_scope(finding)
+        hypothesis=_display_hypothesis(finding);scope=_scope(finding)
         comparison=finding.get('comparison',{});baseline=by_id.get(comparison.get('baseline_observation_id'))
         cause=_hypothesis_title(hypothesis)
         cause_detail=_hypothesis_detail(hypothesis)
@@ -381,6 +387,10 @@ def adapt(result):
                 trace_url=_trace_url(baseline),
                 metrics=[dict(name=name,value=value/1e6,unit=' ms') for name,value in baseline_states.items()],
                 scheduler_states=[dict(name=name,duration_ms=value/1e6) for name,value in baseline_states.items()])
+        target_window=finding.get('result',{}).get('frame_trace_window')
+        baseline_window=(baseline.get('result',{}).get('frame_trace_window') if baseline else None)
+        trace_evidence=(dict(title='支撑本帧结论的 Trace 证据',target=target_window,
+                             baseline=baseline_window) if target_window else None)
         frames.append(dict(frame_key=finding['observation_id'],**scope,target=target,baseline=baseline_data,
             baseline_match=(dict(matched=bool(baseline),
                                  reason=('；'.join(str(value) for value in comparison.get('frame_match_reasons',[]))
@@ -392,6 +402,7 @@ def adapt(result):
                                high_load_threads=high_load_threads,io_file=io_other_files,
                                other_functions=other_functions)]
                           if high_load_threads or io_other_files or other_functions else []),
+            trace_evidence=trace_evidence,
             comparison_summary='',comparison_evidence=[]))
 
     core=[];root_distribution=[];issues=[];progressive=[];applications=defaultdict(lambda:[0,0])
@@ -400,13 +411,13 @@ def adapt(result):
         if not rows:continue
         representative=rows[0];scope=_scope(representative)
         phase=representative.get('startup_phase') if representative.get('metric_kind')=='startup' else None
-        title=(_hypothesis_title((representative.get('hypotheses') or [{}])[0])
-               if not phase else str(phase)+' · '+_hypothesis_title((representative.get('hypotheses') or [{}])[0]))
+        hypothesis=_display_hypothesis(representative)
+        title=(_hypothesis_title(hypothesis) if not phase else
+               str(phase)+' · '+_hypothesis_title(hypothesis))
         group_kinds={row.get('metric_kind') for row in rows}
         group_kind=next(iter(group_kinds)) if len(group_kinds)==1 else 'mixed'
         affected=int(round(group.get('affected_metric_count') or group.get('independent_observations') or 0))
         if affected<1:affected=group.get('independent_observations',1)
-        hypothesis=(representative.get('hypotheses') or [{}])[0]
         optimization=next((optimizations[identity] for identity in group.get('members',[])
                            if identity in optimizations and optimizations[identity].get('recommendation_status')=='ready_for_review'),None)
         kind_ledger=result.get('ledgers',{}).get('by_metric_kind',{}).get(group_kind,{})
@@ -417,11 +428,12 @@ def adapt(result):
                       atom_scene_operation=scope['atom_scene_operation'] or '未提供操作',affected_frames=affected)
         detail=_hypothesis_detail(hypothesis)
         display_title=title if group.get('id') in formal_ids else '待全量校验 · '+title
-        core.append(dict(root_cause=display_title,perfsage_categories=[group.get('mechanism')],summary=detail,
-            main_app_name=location['app_name'],main_test_scene_name=location['test_scene_name'],
-            main_atom_scene_operation=location['atom_scene_operation'],affected_frames=affected,
-            total_frame_ratio=ratio,main_atom_operations=[location]))
-        root_distribution.append(dict(root_cause=display_title,affected_frames=affected,total_frame_ratio=ratio))
+        if group_kind=='jank' and hypothesis.get('status')=='supported' and title!='原因待确认':
+            core.append(dict(root_cause=display_title,perfsage_categories=[group.get('mechanism')],summary=detail,
+                main_app_name=location['app_name'],main_test_scene_name=location['test_scene_name'],
+                main_atom_scene_operation=location['atom_scene_operation'],affected_frames=affected,
+                total_frame_ratio=ratio,main_atom_operations=[location]))
+            root_distribution.append(dict(root_cause=display_title,affected_frames=affected,total_frame_ratio=ratio))
         issue_id=group['id'];representatives=group.get('members',[])[:3]
         issues.append(dict(issue_id=issue_id,app_name=location['app_name'],test_scene_name=location['test_scene_name'],
             atom_scene_operation=location['atom_scene_operation'],root_cause=title,owner_domain='待确认',
@@ -446,12 +458,14 @@ def adapt(result):
             reproduction=dict(label='%d 个独立来源' % group.get('independent_sources',0))))
         applications[location['app_name']][0]+=affected
     pattern_cases=[]
+    seen_patterns=set()
     attribution_by_signature={row.get('signature_key'):row
         for row in (result.get('impact_attribution') or {}).get('problems',[]) if row.get('signature_key')}
     pattern_attribution={row.get('pattern_id'):row
         for row in (result.get('pattern_impact_attribution') or {}).get('patterns',[]) if row.get('pattern_id')}
-    for pattern in result.get('cross_frame_patterns',[]):
-        if pattern.get('reportable') is False:continue
+    for pattern in sorted(result.get('cross_frame_patterns',[]),
+                          key=lambda row:-_number(row.get('affected_frames'))):
+        if pattern.get('reportable') is not True or pattern.get('kind')=='repeated_root_cause':continue
         scope=_scope(dict(scope=pattern.get('scope') or {}));affected=int(_number(pattern.get('affected_frames')))
         population=max(1,int(_number(pattern.get('population_frames'),affected)))
         attribution=(pattern_attribution.get(pattern.get('id')) or
@@ -460,6 +474,12 @@ def adapt(result):
             app_name=scope['app_name'] or '全部数据',test_scene_name=scope['test_scene_name'] or '未提供用例',
             atom_scene_operation=scope['atom_scene_operation'] or '未提供操作',affected_frames=affected)
         ratio=round(affected/population*100,1);title=_pattern_title(pattern,profile['has_baseline'])
+        # Distinct frame-phase buckets may produce the same user-facing finding.
+        # Show the strongest validated instance once, retaining full candidates
+        # in the native analysis result for audit.
+        pattern_key=(tuple(sorted(scope.items())),title)
+        if pattern_key in seen_patterns:continue
+        seen_patterns.add(pattern_key)
         case=dict(id=pattern['id'],title=title,status='observation',scope=scope,what=title,why=detail,action='',
             result_type='phenomenon',pattern_kind=pattern.get('kind'),
             impact=dict(affected_jank_frames=affected,affected_frames=affected,
@@ -467,20 +487,6 @@ def adapt(result):
             comparison=comparison_summary,
             reproduction=dict(label='%d/%d帧' % (affected,population)))
         pattern_cases.append(case)
-    if not core:
-        # No confirmed root cause does not imply there is nothing useful in a
-        # single-dataset report. Keep factual population observations distinct
-        # from the root-cause distribution.
-        for case in sorted(pattern_cases,key=lambda row:-_number(
-                (row.get('impact') or {}).get('affected_jank_frames')))[:6]:
-            scope=case['scope'];affected=int(_number(case['impact'].get('affected_jank_frames')))
-            core.append(dict(root_cause='跨帧观察 · '+case['title'],perfsage_categories=['observation'],
-                summary=case['why'],main_app_name=scope.get('app_name') or '全部数据',
-                main_test_scene_name=scope.get('test_scene_name') or '',
-                main_atom_scene_operation=scope.get('atom_scene_operation') or '',
-                affected_frames=affected,
-                total_frame_ratio=round(affected/max(1,_number(target_total))*100,1),
-                main_atom_operations=[]))
     progressive.sort(key=lambda row:(-_number((row.get('impact') or {}).get('affected_jank_frames'),
                                                (row.get('impact') or {}).get('affected_samples',0)),row.get('title','')))
     core.sort(key=lambda row:(-_number(row.get('affected_frames')),row.get('root_cause','')))
@@ -517,7 +523,7 @@ def adapt(result):
     # presentation of the same frame conclusion in two sections.
     application_cases=[row for row in pattern_cases if row['scope'].get('app_name')
                        and row.get('pattern_kind')!='repeated_root_cause']
-    views=dict(overview=progressive[:6],root_cause=root_cause_cases,
+    views=dict(overview=[],root_cause=root_cause_cases,
                application=application_cases,
                test_case=[row for row in progressive if row['scope'].get('test_scene_name')],
                operation=[row for row in progressive if row['scope'].get('atom_scene_operation')])
@@ -577,16 +583,18 @@ def adapt(result):
         app_name=_scope(finding).get('app_name') or '全部数据'
         count=int(_number(finding.get('count'),1))
         row=validation_by_application[app_name];row['target_jank_frames']+=count
-        located=any(h.get('status')=='supported' and _hypothesis_title(h)!='原因待确认'
-                    for h in finding.get('hypotheses') or [])
+        located=(_display_hypothesis(finding).get('status')=='supported' and
+                 _hypothesis_title(_display_hypothesis(finding))!='原因待确认')
         if located:row['explained_target_frames']+=count
         else:row['unexplained_target_frames']+=count
-    formal_member_ids={identity for group in groups for identity in group.get('members',[])}
     pending_compat=[]
+    presented={identity for group in groups for identity in group.get('members',[])}
     for group in result.get('groups',[]):
-        pending=[identity for identity in group.get('members',[]) if identity not in formal_member_ids and identity in by_id]
+        pending=[identity for identity in group.get('members',[])
+                 if identity not in presented and identity in by_id and
+                 _display_hypothesis(by_id[identity]).get('status')!='supported']
         if not pending:continue
-        finding=by_id[pending[0]];scope=_scope(finding)
+        scope=_scope(by_id[pending[0]])
         pending_compat.append(dict(id=group.get('id'),title='原因待确认',status='observation',scope=scope,
             what='原因待确认',why='',action='',impact=dict(affected_jank_frames=0,affected_frames=0,
                 expected_benefit_frames=None,exact=False,unit_label='帧'),comparison={},reproduction={}))

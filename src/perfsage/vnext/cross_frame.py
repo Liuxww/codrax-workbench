@@ -65,11 +65,11 @@ def _title(hypothesis):
     if mechanism=='sleep_dependency':
         detail=hypothesis.get('sleep_detail') or {};root=detail.get('root_cause') or {}
         return '%s被%s阻塞，%s' % (
-            normalize_name(detail.get('blocked_function') or '') or '主线程函数',
+            str(detail.get('blocked_function') or '') or '主线程函数',
             normalize_thread_name(detail.get('blocker_thread_name')) or '未知线程',_title(root))
     if mechanism=='function_load':
         detail=hypothesis.get('function_detail') or {}
-        return '%s高负载' % (normalize_name(hypothesis.get('function') or detail.get('name') or '') or '线程')
+        return '%s高负载' % (str(hypothesis.get('function') or detail.get('name') or '') or '线程')
     if mechanism=='lock_contention':
         return '%s锁竞争' % (normalize_caller_symbol((hypothesis.get('wait_detail') or {}).get('caller')) or '线程')
     if mechanism=='io_blocking':
