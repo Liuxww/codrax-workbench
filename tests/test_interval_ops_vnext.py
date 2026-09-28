@@ -38,9 +38,17 @@ def test_rejects_ambiguous_or_overflow_inputs(rows):
 
 def test_invalid_query_and_backend():
     op=StateDurationOperator([],['r'])
-    for window in [(1,1),(-1,5),(True,5),(0,1.5),(0,LIMIT+1)]:
+    for window in [(2,1),(-1,5),(True,5),(0,1.5),(0,LIMIT+1)]:
         with pytest.raises(ValueError): op.query([window])
     with pytest.raises(ValueError): op.query([(0,1)],'invalid')
+
+
+@pytest.mark.parametrize('backend',BACKENDS)
+def test_zero_duration_query_is_empty_evidence_and_preserves_batch_order(backend):
+    op=StateDurationOperator([(0,10,'r')],['r'])
+    result=op.query([(4,4),(2,7),(10,10)],backend)
+    values=result if backend=='python' else result.tolist()
+    assert values==[[0,0],[5,0],[0,0]]
 
 
 @pytest.mark.parametrize('backend',BACKENDS)

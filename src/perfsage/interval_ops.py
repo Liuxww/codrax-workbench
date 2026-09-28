@@ -106,8 +106,35 @@ class StateDurationOperator:
 
     def query(self, windows, backend='numpy'):
         windows = [(integer(a),integer(b)) for a,b in windows]
-        if any(b <= a for a,b in windows):
-            raise ValueError('query intervals must have positive duration')
+        reversed_windows=[(index,a,b) for index,(a,b) in enumerate(windows) if b<a]
+        if reversed_windows:
+            index,a,b=reversed_windows[0]
+            raise ValueError(
+                'query interval end precedes start at index %d: start=%d end=%d' %
+                (index,a,b))
+        if backend not in ('python','numpy','cpp'):
+            raise ValueError('unknown interval backend: '+backend)
+        # Clipping a real Trace fact to an analysis boundary, or converting a
+        # sub-microsecond provider window to integer nanoseconds, can produce
+        # an empty half-open interval [t,t).  It contains no evidence and is
+        # therefore a valid query with zero duration in every state.  Native
+        # kernels intentionally accept only positive spans, so keep their ABI
+        # strict and remove empty rows at this Python/C++ boundary before the
+        # batch call, restoring the original row cardinality afterwards.
+        empty_positions=[index for index,(a,b) in enumerate(windows) if b==a]
+        if empty_positions:
+            positive_positions=[index for index,(a,b) in enumerate(windows) if b>a]
+            positive=[windows[index] for index in positive_positions]
+            if backend=='python':
+                measured=self.query(positive,backend) if positive else []
+                output=[[0]*(len(self.states)+1) for _ in windows]
+                for index,row in zip(positive_positions,measured):output[index]=row
+                return output
+            import numpy as np
+            output=np.zeros((len(windows),len(self.states)+1),dtype=np.int64)
+            if positive:
+                output[positive_positions]=self.query(positive,backend)
+            return output
         if backend == 'python':
             # Deliberately simple independent oracle, not the production fast path.
             values=[]
@@ -117,8 +144,6 @@ class StateDurationOperator:
                     row[s]+=max(0,min(b,y)-max(a,x))
                 values.append(row+[b-a-sum(row)])
             return values
-        if backend not in ('numpy','cpp'):
-            raise ValueError('unknown interval backend: '+backend)
         import numpy as np
         queries=np.asarray(windows,dtype=np.int64).reshape(-1,2)
         starts,ends,codes,prefix=self._numpy_arrays()
