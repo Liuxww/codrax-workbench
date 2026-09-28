@@ -72,9 +72,9 @@ def verify(workspace="outputs/vnext-verification", workers=2):
         for row in result['decisions']
         if row.get('action')=='select_state_branch')
     report_text = (run / "report.html").read_text(encoding="utf-8")
-    checks['report_comparison_audit']=(
-        '比较口径' in report_text and '可信配对' in report_text
-        and '执行量' in report_text and '四分位范围' in report_text)
+    checks['overview_omits_comparison_audit']=(
+        'comparison-audit-panel' not in report_text
+        and '比较口径' not in report_text)
     checks["adaptive_six_page"] = all(
         'data-page-target="%s"' % page in report_text
         for page in ("overview", "root-cause", "application", "test-case", "operation", "frame")

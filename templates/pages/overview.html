@@ -24,44 +24,6 @@
     </article>{% endif %}
   </section>
 
-  {% set comparison = report_data.comparison_audit | default({}, true) %}
-  {% if comparison and layout.has_baseline | default(true) %}
-  <section class="panel comparison-audit-panel">
-    <div class="panel-header">
-      <div>
-        <div class="panel-kicker">比较口径</div>
-        <h2>{{ comparison.method_label }}</h2>
-      </div>
-      <span class="quality-badge {% if comparison.qualified %}quality-valid{% else %}quality-suspect{% endif %}">
-        {% if comparison.qualified %}可比较{% else %}有限比较{% endif %}
-      </span>
-    </div>
-    <div class="table-wrap comparison-audit-table">
-      <table>
-        <thead><tr><th>数据</th><th>执行量</th><th>原始指标</th><th>单次中位数</th><th>四分位范围</th></tr></thead>
-        <tbody>
-          {% for label, row in [("目标", comparison.target), ("基线", comparison.baseline)] %}
-          <tr>
-            <td><strong>{{ label }}</strong></td>
-            <td>{{ row.execution_count if row.execution_count is not none else "—" }}</td>
-            <td>{{ row.raw if row.raw is not none else "—" }}</td>
-            <td>{{ "%.2f"|format(row.median) if row.median is not none else "—" }}</td>
-            <td>{% if row.q1 is not none and row.q3 is not none %}{{ "%.2f"|format(row.q1) }}～{{ "%.2f"|format(row.q3) }}{% else %}—{% endif %}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% if comparison.normalized %}
-    <div class="comparison-normalized">
-      <span>规范化</span><strong>目标 {{ "%.2f"|format(comparison.normalized.target) }}</strong>
-      <strong>基线 {{ "%.2f"|format(comparison.normalized.baseline) }}</strong>
-      <strong>差值 {{ "%+.2f"|format(comparison.normalized.delta) }}</strong>
-    </div>
-    {% endif %}
-  </section>
-  {% endif %}
-
   <section class="panel core-issue-panel">
     <div class="panel-header">
       <div>

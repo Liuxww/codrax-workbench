@@ -18,7 +18,7 @@ from .local_trace import build_trace_window
 from .stage_cache_vnext import StageCache
 
 TRACE_FACT_VERSION='trace-facts/10-sleep-blocker-call-identity'
-TRACE_QUERY_VERSION='trace-query/5-frequency-weighted-competitors'
+TRACE_QUERY_VERSION='trace-query/6-multihop-frame-dependency-lanes'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
               'render','draw','traversal','measure','layout','present','gpu','surface','compose')

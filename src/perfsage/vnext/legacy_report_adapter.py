@@ -166,7 +166,7 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
                     str(track.get('thread_key'))==str(main))
     thread_names={str(main):main_track.get('thread_name') or str(main),
                   str(blocker):detail.get('blocker_thread_name') or str(blocker)}
-    extra_tracks={};marked=[];relations=[];seen_edges=set();seen_states=set()
+    extra_tracks={};marked=[];relations=[];seen_edges=set();seen_states=set();seen_marks=set()
 
     def ms(stamp):return min(duration,max(0,(int(stamp)-frame_start)/1e6))
     def add_event(tid,kind,event,name):
@@ -174,7 +174,22 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
         track=extra_tracks.setdefault(key,dict(thread_key=str(tid),
             thread_name=thread_names.get(str(tid)) or '线程%s' % tid,kind=kind,events=[]))
         if not any(row['id']==event['id'] for row in track['events']):track['events'].append(event)
-        marked.append(dict(id=event['id'],label=name))
+        mark(event['id'],name)
+
+    def mark(event_id,label):
+        if event_id not in seen_marks:
+            seen_marks.add(event_id);marked.append(dict(id=event_id,label=label))
+
+    def overlaps(event,intervals):
+        left=frame_start+int(float(event.get('start_ms') or 0)*1e6)
+        right=frame_start+int(float(event.get('end_ms') or 0)*1e6)
+        return any(min(right,int(row['end_ns']))>max(left,int(row['start_ns']))
+                   for row in intervals)
+
+    def supporting_state_names(mechanism):
+        return {'function_load':{'running'},'cpu_supply':{'running'},
+                'priority_insufficiency':{'runnable'},'lock_contention':{'d','sleep'},
+                'io_blocking':{'io'}}.get(mechanism,set())
 
     for segment_index,segment in enumerate(analysis.get('segments') or []):
         if not any(int(row.get('thread_id') or -1)==blocker and
@@ -199,9 +214,31 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
         path_threads={main,blocker}|{int(edge['wakee_tid']) for edge in path}|{int(edge['waker_tid']) for edge in path}
         for track in available_tracks:
             if track not in tracks and str(track.get('thread_key')) in {str(value) for value in path_threads}:
-                if track.get('kind')=='state' or (track.get('kind')=='slice' and
-                    str(track.get('thread_key'))!=str(main)):
+                if track.get('kind') in ('state','slice'):
                     tracks.append(track)
+        # The waiting function is a main-thread fact, not part of the wakeup
+        # chain. Show and mark its observed slice without projecting the whole
+        # main-thread call stack into the focused chart.
+        blocked_name=str(segment.get('blocked_function') or detail.get('blocked_function') or '')
+        blocked_id=segment.get('blocked_function_id')
+        main_slices=[track for track in tracks if track.get('kind')=='slice' and
+                     str(track.get('thread_key'))==str(main)]
+        matched_function=False
+        for track in main_slices:
+            for event in track.get('events') or []:
+                if ((blocked_id is not None and str(event.get('id'))=='function:%s' % blocked_id) or
+                    (blocked_name and event.get('name')==blocked_name)) and overlaps(event,[segment]):
+                    mark(event['id'],'主线程被阻塞函数：'+blocked_name)
+                    matched_function=True
+        if blocked_name and not matched_function:
+            # The leaf can be absent from a bounded preview. This annotation
+            # covers only the observed Sleep episode; it is not a fabricated
+            # complete function-call duration.
+            left=ms(segment['start_ns']);right=ms(segment['end_ns'])
+            if right>left:
+                add_event(main,'slice',dict(id='blocked-function:%d' % segment_index,
+                    name=blocked_name+'（Sleep 时被阻塞）',start_ms=left,end_ms=right,
+                    depth=0,annotation_only=True), '主线程被阻塞函数：'+blocked_name)
         # Preserve every relevant main-thread Sleep, not only the longest one.
         for track in tracks:
             if str(track.get('thread_key'))!=str(main):continue
@@ -211,7 +248,7 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
                 right=frame_start+int(float(event.get('end_ms') or 0)*1e6)
                 if min(right,int(segment['end_ns']))>max(left,int(segment['start_ns'])):
                     if event['id'] not in seen_states:
-                        seen_states.add(event['id']);marked.append(dict(id=event['id'],label='主线程 Sleep 等待'))
+                        seen_states.add(event['id']);mark(event['id'],'主线程 Sleep 等待')
         for edge_index,edge in enumerate(path):
             wakee=int(edge['wakee_tid']);waker=int(edge['waker_tid'])
             left=ms(edge['start_ns']);right=ms(edge['end_ns'])
@@ -227,7 +264,7 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
                         if str(event.get('name') or '').lower()=='sleep' and
                         min(right,float(event.get('end_ms') or 0))>max(left,float(event.get('start_ms') or 0))]
                 if actual:
-                    for event in actual:marked.append(dict(id=event['id'],label='唤醒链等待区间'))
+                    for event in actual:mark(event['id'],'唤醒链等待区间')
                 else:
                     add_event(wakee,'dependency',dict(id=wait_id,name='等待唤醒',
                         start_ms=left,end_ms=right,depth=0), '唤醒链等待区间')
@@ -239,6 +276,28 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
                 source_ms=right,target_ms=right,
                 label='%s 唤醒 %s' % (thread_names.get(str(waker),waker),thread_names.get(str(wakee),wakee)),
                 evidence_id=','.join(str(value) for value in edge.get('source_lines') or [])))
+    if relations:
+        nested=detail.get('root_cause') or {}
+        mechanism=nested.get('mechanism')
+        blocker_intervals=detail.get('intervals') or [
+            dict(start_ns=segment['start_ns'],end_ns=segment['end_ns'])
+            for segment in analysis.get('segments') or []
+            if any(int(row.get('thread_id') or -1)==blocker for row in segment.get('blocker_ranking') or [])]
+        state_names=supporting_state_names(mechanism)
+        cause_label=_hypothesis_title(nested)
+        if mechanism=='io_blocking':
+            file_name=(nested.get('io_detail') or {}).get('file')
+            if file_name:cause_label+=' · '+str(file_name)
+        for track in tracks:
+            if str(track.get('thread_key'))!=str(blocker):continue
+            for event in track.get('events') or []:
+                if not overlaps(event,blocker_intervals):continue
+                if track.get('kind')=='state' and str(event.get('name') or '').lower() in state_names:
+                    mark(event['id'],cause_label+'：'+str(event['name']))
+                elif track.get('kind')=='slice' and mechanism=='function_load':
+                    function=str(nested.get('function') or (nested.get('function_detail') or {}).get('name') or '')
+                    if function and event.get('name')==function:
+                        mark(event['id'],'阻塞线程高负载函数：'+function)
     if not relations:return None
     window['tracks']=tracks+list(extra_tracks.values())
     window['relations']=relations

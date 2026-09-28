@@ -38,6 +38,19 @@ class ReportingTest(unittest.TestCase):
         self.assertNotIn('id="rootCauseSolutionList"', overview)
         self.assertIn('id="rootCauseSolutionList"', root_cause)
 
+    def test_overview_omits_comparison_basis_card(self):
+        data = json.loads((ROOT / "sample_report_data.json").read_text(encoding="utf-8"))
+        data["comparison_audit"] = {
+            "method_label": "可信配对", "qualified": True,
+            "target": {"execution_count": 2, "raw": 3, "median": 1.5, "q1": 1, "q3": 2},
+            "baseline": {"execution_count": 2, "raw": 2, "median": 1, "q1": 1, "q3": 1},
+        }
+        html = ReportRenderer(project_root=ROOT).render(data)
+        overview = html.split('id="page-overview"', 1)[1].split('id="page-root-cause"', 1)[0]
+        self.assertNotIn('comparison-audit-panel', overview)
+        self.assertNotIn('比较口径', overview)
+        self.assertIn('core-issue-panel', overview)
+
     def test_rejects_missing_section(self):
         with self.assertRaises(ReportRenderError):
             ReportRenderer(project_root=ROOT).render({"overview": {}})

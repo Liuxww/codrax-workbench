@@ -126,7 +126,13 @@ def test_sleep_trace_highlights_each_wakeup_path_instead_of_function_stack():
         dict(thread_key='20',thread_name='binder',kind='state',events=[
             dict(id='state:20:0',name='Sleep',start_ms=15,end_ms=30,depth=0)]),
         dict(thread_key='20',thread_name='binder',kind='slice',events=[
-            dict(id='function:20:1',name='binder transaction',start_ms=10,end_ms=35,depth=0)])])
+            dict(id='function:20:1',name='binder transaction',start_ms=10,end_ms=35,depth=0)]),
+        dict(thread_key='30',thread_name='worker',kind='state',events=[
+            dict(id='state:30:0',name='Running',start_ms=16,end_ms=29,depth=0),
+            dict(id='state:30:1',name='Running',start_ms=55,end_ms=68,depth=0)]),
+        dict(thread_key='30',thread_name='worker',kind='slice',events=[
+            dict(id='function:30:1',name='loadData',start_ms=16,end_ms=29,depth=0),
+            dict(id='function:30:2',name='loadData',start_ms=55,end_ms=68,depth=0)])])
     def edge(wakee,waker,left,right):
         return dict(wakee_tid=wakee,waker_tid=waker,start_ns=left*1_000_000,
                     end_ns=right*1_000_000,source_lines=[left,right])
@@ -146,11 +152,45 @@ def test_sleep_trace_highlights_each_wakeup_path_instead_of_function_stack():
     assert window['evidence_kind']=='wakeup_chain'
     assert len(window['relations'])==3
     assert {row['id'] for row in window['evidence_events']} >= {'state:0','state:1'}
-    assert all(track['kind']!='slice' or track['thread_key']=='20' for track in window['tracks'])
+    assert any(track['kind']=='slice' and track['thread_key']=='10' for track in window['tracks'])
     assert any(event['name']=='binder transaction' for track in window['tracks']
                for event in track['events'])
     assert 'state:20:0' in {row['id'] for row in window['evidence_events']}
+    assert {'function:1','state:30:0','state:30:1','function:30:1','function:30:2'} <= {
+        row['id'] for row in window['evidence_events']}
     assert {track['thread_key'] for track in window['tracks']}=={'10','20','30'}
+
+
+def test_sleep_trace_marks_blocker_state_for_supported_nested_mechanisms():
+    for mechanism,state_name in [('priority_insufficiency','Runnable'),
+                                 ('cpu_supply','Running'),('lock_contention','D'),
+                                 ('io_blocking','Io')]:
+        result=_result();finding=result['findings'][0]
+        finding['thread_id']=10
+        finding['hypotheses']=[dict(status='supported',mechanism='sleep_dependency',
+            sleep_detail=dict(blocked_function='waitForResult',blocker_thread_id=20,
+                blocker_thread_name='worker',intervals=[dict(start_ns=12_000_000,end_ns=28_000_000)],
+                root_cause=dict(status='supported',mechanism=mechanism)))]
+        finding['result']['frame_trace_window']=dict(duration_ms=100,tracks=[
+            dict(thread_key='10',thread_name='main',kind='state',events=[
+                dict(id='main-sleep',name='Sleep',start_ms=10,end_ms=30,depth=0)]),
+            dict(thread_key='20',thread_name='worker',kind='state',events=[
+                dict(id='blocker-state',name=state_name,start_ms=12,end_ms=28,depth=0)])])
+        finding['result']['sleep_investigation']=dict(segments=[dict(
+            start_ns=10_000_000,end_ns=30_000_000,blocked_function='waitForResult',
+            blocker_ranking=[dict(thread_id=20,contribution_ns=16_000_000)],
+            wakeup_source_graph=dict(nodes=[dict(thread_id=20,thread_name='worker')],
+                edges=[dict(wakee_tid=10,waker_tid=20,start_ns=10_000_000,
+                            end_ns=30_000_000,source_lines=[1,2])]))])
+        result['groups']=[dict(id='sleep',status='supported',mechanism='sleep_dependency',
+                              members=['observation-0'],affected_metric_count=1)]
+        window=adapt(result)['frame']['items'][0]['trace_evidence']['target']
+        assert len(window['relations'])==1
+        assert {'main-sleep','blocker-state','blocked-function:0'} <= {
+            row['id'] for row in window['evidence_events']}
+        assert any(track['thread_key']=='10' and track['kind']=='slice' and
+                   any(event['name']=='waitForResult（Sleep 时被阻塞）' for event in track['events'])
+                   for track in window['tracks'])
 
 
 def test_frame_trace_marks_all_supporting_calls_even_when_preview_was_truncated():
