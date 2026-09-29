@@ -27,6 +27,7 @@ LOG = logging.getLogger('perfsage.vnext.windows')
 # The resync diagnostic ("Choreographer#doFrame - resynced ...") is not a
 # second frame. Require a numeric VSYNC immediately after the doFrame marker.
 _DOFRAME = re.compile(r'^\s*(?:Choreographer[#.]doFrame|doFrame)\s+\d+\b', re.I)
+_HM_FRAME = re.compile(r'^\s*(?:H:)?OnVsyncEvent(?:\s|$)', re.I)
 _PRESENT = re.compile(r'Waiting for PresentFence', re.I)
 _SWAP = re.compile(r'(?:^|[#.: ])(?:egl)?swapBuffers(?:WithDamageKHR)?(?:$|[ (])', re.I)
 
@@ -42,7 +43,10 @@ def _candidate_frames(raw, start_ns, end_ns, limit=256):
         if name == 'android.anim':
             continue
         for span in spans:
-            if not _DOFRAME.search(span.get('name') or ''):
+            # HM's application UI callback wraps the frame work. FlushTask is
+            # nested work and UIVsyncTask is a timing summary, not another frame.
+            if not (_DOFRAME.search(span.get('name') or '') or
+                    _HM_FRAME.search(span.get('name') or '')):
                 continue
             left, right = int(span['start_ns']), int(span['end_ns'])
             overlap = _overlap(left, right, start_ns, end_ns)

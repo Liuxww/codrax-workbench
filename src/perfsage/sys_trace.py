@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import logging
+import heapq
+import mmap
 import re
 import struct
 
@@ -135,6 +137,14 @@ def _body(data,event,values=None):
 
 def _semantic_scheduler(event_name,values):
     if event_name=='sched_switch':
+        # HiTrace HM kernels store shortened field names and a numeric state.
+        # Mapping follows OpenHarmony hitrace_converter/parse_functions.py,
+        # parse_sched_switch_hm_new (also used by the lite variant).
+        if 'prev_tid' in values:
+            values=dict(values,prev_pid=values.get('prev_tid'),next_pid=values.get('next_tid'),
+                        prev_prio=values.get('pprio'),next_prio=values.get('nprio'),
+                        prev_state={0:'R',1:'S',2:'D',0x10:'X',0x100:'R+'}.get(
+                            int(values.get('pstate','-1')), '?'))
         required=('prev_pid','next_pid','prev_state')
         if not all(name in values for name in required):return None
         try:return dict(prev_pid=int(values['prev_pid']),next_pid=int(values['next_pid']),
@@ -147,6 +157,37 @@ def _semantic_scheduler(event_name,values):
             success=int(values['success']) if 'success' in values else None)
         except ValueError:return None
     return None
+
+
+def _ordered_records(data,segments):
+    """Merge overlapping CPU pages in time order without retaining decoded events.
+
+    Container/page order is not execution order, including for one CPU. Keep
+    only page descriptors and cursors into currently overlapping pages.
+    """
+    pages=[]
+    for offset,size in segments:
+        for page in range(offset,offset+size-PAGE_SIZE+1,PAGE_SIZE):
+            base,_,cpu=PAGE_HEADER.unpack_from(data,page)
+            cursor=page+PAGE_HEADER.size
+            delta,length=EVENT_HEADER.unpack_from(data,cursor)
+            if length:pages.append((base+delta,page,base,cpu))
+    pages.sort()
+    active=[];position=0
+    def add(cursor,end,base,cpu):
+        if cursor+EVENT_HEADER.size>end:return
+        delta,length=EVENT_HEADER.unpack_from(data,cursor)
+        cursor+=EVENT_HEADER.size
+        if not length:return
+        if cursor+length>end:raise SysTraceError('raw event exceeds page')
+        heapq.heappush(active,(base+delta,cursor,length,end,base,cpu))
+    while position<len(pages) or active:
+        while position<len(pages) and (not active or pages[position][0]<=active[0][0]):
+            _,page,base,cpu=pages[position];position+=1
+            add(page+PAGE_HEADER.size,page+PAGE_SIZE,base,cpu)
+        stamp,cursor,length,end,base,cpu=heapq.heappop(active)
+        yield stamp,cpu,data[cursor:cursor+length]
+        add(cursor+((length+3)&~3),end,base,cpu)
 
 
 def _semantic_marker(event_name,body):
@@ -247,49 +288,31 @@ def iter_event_records(path,max_events=1_000_000,max_segment_bytes=256*1024*1024
             else:stream.seek(segment_size,1)
         if not formats:raise SysTraceError('HiTrace contains no event format metadata')
         line_number=0;malformed_records=0
-        for offset,segment_size in raw_segments:
-            stream.seek(offset);remaining=segment_size
-            while remaining>=PAGE_SIZE:
-                page=_read_exact(stream,PAGE_SIZE,'raw event page');remaining-=PAGE_SIZE
-                base,length,cpu=PAGE_HEADER.unpack_from(page)
-                # The upstream reference walks the whole fixed-size page and
-                # terminates at the zero event header. Across kernel versions
-                # ``length`` has not had one stable include-header convention,
-                # so treating it as a hard end can silently drop the tail.
-                page_end=PAGE_SIZE
-                cursor=PAGE_HEADER.size
-                while cursor+EVENT_HEADER.size<=page_end:
-                    delta,event_size=EVENT_HEADER.unpack_from(page,cursor);cursor+=EVENT_HEADER.size
-                    if event_size==0:break
-                    aligned=(event_size+3)&~3
-                    if cursor+event_size>page_end:raise SysTraceError('raw event exceeds page')
-                    data=page[cursor:cursor+event_size];cursor+=aligned
-                    if len(data)<2:continue
-                    event_id=int.from_bytes(data[:2],'little');event=formats.get(event_id)
-                    if event is None:continue
-                    line_number+=1
-                    if line_number>max_events:raise SysTraceError('trace event budget exceeded')
-                    try:
-                        fields={field.name:field for field in event.fields}
-                        pid=_integer(data,fields['common_pid']) if 'common_pid' in fields else 0
-                        values={field.name:_field_value(data,field) for field in event.fields
-                                if not field.name.startswith('common_')}
-                        body=_body(data,event,values)
-                    except SysTraceError as exc:
-                        # A truncated payload must not discard all later pages.
-                        # Do not fabricate partial field values for this event.
-                        malformed_records+=1
-                        if malformed_records<=3:
-                            LOG.warning('OpenHarmony .sys skipped malformed event record '
-                                        'event=%s id=%d record=%d reason=%s',
-                                        event.name,event_id,line_number,exc)
-                        continue
-                    name='<idle>' if pid==0 else cmdlines.get(pid,'<...>')
-                    timestamp_ns=int(base)+int(delta)
-                    scheduler=_semantic_scheduler(event.name,values)
-                    marker=_semantic_marker(event.name,body)
-                    yield line_number,(name,pid,cpu,timestamp_ns,event.name,body,scheduler,marker)
-            if remaining:stream.seek(remaining,1)
+        field_maps={key:{field.name:field for field in event.fields} for key,event in formats.items()}
+        with mmap.mmap(stream.fileno(),0,access=mmap.ACCESS_READ) as mapped:
+            for timestamp_ns,cpu,data in _ordered_records(mapped,raw_segments):
+                if len(data)<2:continue
+                event_id=int.from_bytes(data[:2],'little');event=formats.get(event_id)
+                if event is None:continue
+                line_number+=1
+                if line_number>max_events:raise SysTraceError('trace event budget exceeded')
+                try:
+                    fields=field_maps[event_id]
+                    pid=_integer(data,fields['common_pid']) if 'common_pid' in fields else 0
+                    values={field.name:_field_value(data,field) for field in event.fields
+                            if not field.name.startswith('common_')}
+                    body=_body(data,event,values)
+                except SysTraceError as exc:
+                    malformed_records+=1
+                    if malformed_records<=3:
+                        LOG.warning('OpenHarmony .sys skipped malformed event record '
+                                    'event=%s id=%d record=%d reason=%s',
+                                    event.name,event_id,line_number,exc)
+                    continue
+                name='<idle>' if pid==0 else cmdlines.get(pid,'<...>')
+                scheduler=_semantic_scheduler(event.name,values)
+                marker=_semantic_marker(event.name,body)
+                yield line_number,(name,pid,cpu,timestamp_ns,event.name,body,scheduler,marker)
         if malformed_records:
             LOG.warning('OpenHarmony .sys skipped malformed event records total=%d',
                         malformed_records)

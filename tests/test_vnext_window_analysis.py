@@ -6,6 +6,17 @@ import json
 from test_sys_trace import write_sys
 
 
+def test_hm_frame_window_uses_ui_callback_not_nested_work_or_summary():
+    raw=dict(thread_names={'3166':'app'},functions={'3166':[
+        dict(name='H:OnVsyncEvent now:123|I39',start_ns=100,end_ns=300),
+        dict(name='H:UITaskScheduler::FlushTask|I39',start_ns=120,end_ns=280),
+        dict(name='H:UIVsyncTask[timestamp:123][vsyncID:1]|M0539',start_ns=290,end_ns=295)]})
+    frames,truncated=_candidate_frames(raw,150,250)
+    assert not truncated
+    assert len(frames)==1 and frames[0]['thread_id']==3166
+    assert (frames[0]['start_ns'],frames[0]['end_ns'])==(100,300)
+
+
 def _trace(tmp_path):
     path = tmp_path / 'two_frames.ftrace'
     path.write_text('\n'.join([
