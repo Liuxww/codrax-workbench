@@ -59,6 +59,8 @@ def main(argv=None):
     windows.add_argument('excel',help='xlsx with Trace路径、开始时间、结束时间')
     windows.add_argument('--kind',required=True,choices=['fence-gap','startup'],
                          help='fence gap or application startup; separate workbooks may use the same columns')
+    windows.add_argument('--frame-platform',choices=['all','aosp','harmony'],default='all',
+                         help='which application frame markers to analyze (default: all)')
     windows.add_argument('--workspace',default='outputs/window-analysis')
     windows.add_argument('--app-name',help='application name for all rows; optional when Excel has 应用名')
     windows.add_argument('--download-workers',type=int,default=4)
@@ -90,7 +92,8 @@ def main(argv=None):
         from .window_analysis import run_window_workbook
         report=run_window_workbook(args.excel,args.workspace,kind=args.kind,
             download_workers=args.download_workers,trace_workers=args.workers,
-            backend=args.backend,config_path=args.config,app_name=args.app_name)
+            backend=args.backend,config_path=args.config,app_name=args.app_name,
+            frame_platform=args.frame_platform)
         result=dict(status='completed',report=str(report),result=str(report.parent/'result.json'))
     elif args.command in ('import','run'):
         provider=None

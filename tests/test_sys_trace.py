@@ -60,6 +60,7 @@ def test_sys_is_detected_and_streamed_directly(tmp_path):
     session=TextTraceSession(path,lexer_backend='python')
     assert session.source_format=='openharmony_sys'
     assert session.names[1]=='main' and session.names[2]=='worker'
+    assert session.thread_process_ids=={1:1,2:1}
     assert session.states[2].rows==[(1_000_000_010,1_000_000_030,'running',1,2,0)]
 
 
@@ -68,7 +69,7 @@ def test_sys_reader_receives_configured_event_and_segment_budgets(tmp_path,monke
     original=native_trace.iter_sys_event_records
     budgets=[]
     def recorded(*args,**kwargs):
-        budgets.append(kwargs)
+        budgets.append({key:value for key,value in kwargs.items() if key!='identity_context'})
         yield from original(*args,**kwargs)
     monkeypatch.setattr(native_trace,'iter_sys_event_records',recorded)
     TextTraceSession(path,lexer_backend='python',max_events=3,max_bytes=8192)

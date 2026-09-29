@@ -25,7 +25,7 @@ from .sys_trace import iter_event_records as iter_sys_event_records,SysTraceErro
 from .native_library import discover_native_library
 
 LOG=logging.getLogger('perfsage.pipeline')
-TRACE_PARSER_VERSION='trace-parser/16-ordered-hm-scheduler'
+TRACE_PARSER_VERSION='trace-parser/17-thread-process-identity'
 HEADER=re.compile(r'^\s*(?P<name>.+)-(?P<tid>\d+)\s+(?:\(\s*[^)]*\)\s+)?\[(?P<cpu>\d+)\]\s+\S+\s+(?P<seconds>\d+)\.(?P<fraction>\d{1,9}):\s+(?P<kind>[\w]+):\s*(?P<body>.*)$')
 FIELD=re.compile(r'(?:^|\s)([A-Za-z_]\w*)=(\S+)')
 STATES={'running':'running_time_ms','runnable':'runnable_time_ms','sleep':'sleep_time_ms',
@@ -430,6 +430,12 @@ class CompactTraceIndex:
             output[str(tid)]=self._string(offset,length)
         return output
 
+    def thread_process_ids(self):
+        candidates=defaultdict(set)
+        for event in self.iter_resource_events(kinds=['__thread_process']):
+            candidates[str(event['emitter_tid'])].add(int(event['body'].split('=',1)[1]))
+        return {tid:next(iter(pids)) for tid,pids in candidates.items() if len(pids)==1}
+
     def global_summary(self):
         """Return bounded native aggregates for shallow anomaly discovery."""
         library=trace_lexer_library(True)
@@ -593,7 +599,7 @@ def trace_records(path,max_bytes,max_line_bytes,lexer_backend='auto',preloaded_d
             native_context['markers']={'status':'fallback','spans':{}}
         try:
             for line,event in iter_sys_event_records(path,max_events=max_events,
-                                                     max_segment_bytes=max_bytes):
+                                                     max_segment_bytes=max_bytes,identity_context=native_context):
                 # Direct binary event tuple: no systrace line is materialized
                 # and the text header regex is never involved.
                 if len(event[5].encode('utf-8'))>max_line_bytes:
@@ -879,6 +885,7 @@ class TextTraceSession:
         active={}; stacks=defaultdict(list);async_pending=defaultdict(list); last_cpu={}; running_cpu={}
         last=0; first=None
         native_schedule=None;native_markers=None;native_context={};native_context_checked=False
+        process_candidates=defaultdict(set)
         # For direct, uncompressed text input, compute source identity during
         # the mandatory parse scan.  This avoids a second full-file read while
         # preserving the same SHA-256 integrity check used by the cache.
@@ -1076,6 +1083,13 @@ class TextTraceSession:
                         if not before or before[1] not in ('running','runnable'):
                             change(target,stamp,'runnable',line)
                     elif kind in ('tracing_mark_write','trace_marker','print','tracing_mark_write_xacct','xacct_tracing_mark_write'):
+                        # Atrace marker PID is the process, while the event's TID
+                        # is the emitting thread (including RenderThread).
+                        identity_pid=(native_marker.get('pid') if native_marker else None)
+                        if identity_pid is None and body[:2] in ('B|','S|','F|'):
+                            identity_text=body.split('|',2)[1]
+                            if identity_text.isdigit():identity_pid=int(identity_text)
+                        if identity_pid and tid:process_candidates[tid].add(int(identity_pid))
                         if native_markers is not None:continue
                         action=native_marker['action'] if native_marker else body[:1]
                         if action=='B':
@@ -1351,6 +1365,11 @@ class TextTraceSession:
         self.present_signals=sorted(present_signals,key=lambda r:(r['signal_ns'],r['event_id']))
         self.present_fence_adapter=dict(present_adapter,enabled=bool(present_event_names))
         self.thread_lifecycles={tid:rows for tid,rows in thread_lifecycles.items()}
+        for tid,pid in native_context.get('thread_process_ids',{}).items():
+            if int(tid)>0 and int(pid)>0:process_candidates[int(tid)].add(int(pid))
+        self.thread_process_ids={tid:next(iter(pids)) for tid,pids in process_candidates.items() if len(pids)==1}
+        for tid,name in native_context.get('thread_names',{}).items():
+            self.names.setdefault(int(tid),name)
         self.wake_stamps={tid:array('q',(r['timestamp_ns'] for r in rows)) for tid,rows in self.wakes.items()}
         self.wait_edges={tid:[r for r in rows if r['wait_start_ns'] is not None and r['timestamp_ns']>r['wait_start_ns']] for tid,rows in self.wakes.items()}
         self.wait_starts={tid:array('q',(r['wait_start_ns'] for r in rows)) for tid,rows in self.wait_edges.items()}

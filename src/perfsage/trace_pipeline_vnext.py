@@ -572,6 +572,7 @@ def snapshot(path,expected_digest,limits=None):
     binder=pair_binder_events(session.binder_events)
     return dict(states=state_rows,functions=functions,
         thread_names={str(t):name for t,name in session.names.items()},
+        thread_process_ids={str(t):pid for t,pid in session.thread_process_ids.items()},
         priorities={str(t):rows for t,rows in session.priorities.items()},
         cpu_frequencies={str(cpu):rows for cpu,rows in session.cpu_frequencies.items()},
         cpu_frequency_limits={str(cpu):rows for cpu,rows in session.cpu_frequency_limits.items()},
@@ -820,7 +821,8 @@ def compact_snapshot(index,source_format='text_ftrace',windows=None):
         event_count=index.parsed_events,quality=quality,quality_issue_count=quality_count,open_markers=0,
         first_ns=first_ns,last_ns=last_ns,
         source_format=source_format,archive_member=None,adapter_caveats=[],extractor_backend='cpp_compact_index',
-        scheduler_backend='cpp_compact_index',marker_backend='cpp_compact_index')
+        scheduler_backend='cpp_compact_index',marker_backend='cpp_compact_index',
+        thread_process_ids=index.thread_process_ids())
 
 
 def compact_discovery_snapshot(index,source_format='text_ftrace',fallback_functions=20,
@@ -851,6 +853,7 @@ def compact_discovery_snapshot(index,source_format='text_ftrace',fallback_functi
             async_marker=row['async_marker'],cookie=None,finish_tid=row['finish_tid']))
     aggregate_facts=index.global_summary()
     return dict(states={},functions=dict(functions),thread_names=index.thread_names(),priorities={},
+        thread_process_ids=index.thread_process_ids(),
         cpu_frequencies={},cpu_frequency_limits={},blocked_reasons={},binder_events=[],
         binder_pairs={'pairs':[],'ambiguous':[],'status':'unavailable'},io_intervals=[],filemap_events=[],
         present_signals=[],present_fence_adapter=dict(enabled=False,event_names=[]),interrupt_intervals=[],

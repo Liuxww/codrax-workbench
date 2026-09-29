@@ -502,6 +502,7 @@ EXPORT int perfsage_build_trace_index(const char* input_utf8,const char* output_
     std::vector<char> strings;
     std::unordered_map<std::string,std::uint64_t> interned;
     std::unordered_map<std::int64_t,std::pair<std::uint64_t,std::uint32_t>> thread_names;
+    std::unordered_map<std::int64_t,std::int64_t> thread_processes;
     std::unordered_map<std::int64_t,ActiveState> active;
     std::unordered_map<std::int64_t,std::int64_t> running_cpu,last_cpu;
     std::unordered_map<std::int64_t,std::vector<std::size_t>> stacks;
@@ -535,6 +536,18 @@ EXPORT int perfsage_build_trace_index(const char* input_utf8,const char* output_
         if (row.name_length) {
             const auto offset=intern(line.data()+row.name_start,static_cast<std::size_t>(row.name_length));
             thread_names[row.tid]={offset,static_cast<std::uint32_t>(row.name_length)};
+        }
+        if (row.semantic_status==1 && row.tid>0 && row.semantic_a>0 &&
+            (row.semantic_kind==MARKER_BEGIN || row.semantic_kind==MARKER_ASYNC_BEGIN)) {
+            const auto previous=thread_processes.find(row.tid);
+            if (previous==thread_processes.end() || previous->second!=row.semantic_a) {
+                thread_processes[row.tid]=row.semantic_a;
+                const auto body=std::string("pid=")+std::to_string(row.semantic_a);
+                const auto kind=intern("__thread_process",16);
+                const auto offset=intern(body.data(),body.size());
+                events.push_back({row.timestamp_ns,row.tid,row.cpu,kind,offset,16,
+                    static_cast<std::uint32_t>(body.size()),line_number,0});
+            }
         }
         if (indexed_resource_kind(line.data(),static_cast<std::size_t>(row.kind_start),
                                   static_cast<std::size_t>(row.kind_start+row.kind_length))) {

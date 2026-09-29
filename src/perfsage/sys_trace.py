@@ -258,7 +258,7 @@ def event_time_bounds_ns(path):
     return (first,last)
 
 
-def iter_event_records(path,max_events=1_000_000,max_segment_bytes=256*1024*1024):
+def iter_event_records(path,max_events=1_000_000,max_segment_bytes=256*1024*1024,identity_context=None):
     """Yield normalized event tuples directly from binary records.
 
     The tuple shape matches the native C++ lexer result consumed by the fact
@@ -287,6 +287,9 @@ def iter_event_records(path,max_events=1_000_000,max_segment_bytes=256*1024*1024
                 raw_segments.append((offset,segment_size));stream.seek(segment_size,1)
             else:stream.seek(segment_size,1)
         if not formats:raise SysTraceError('HiTrace contains no event format metadata')
+        if identity_context is not None:
+            identity_context['thread_process_ids']=dict(tgids)
+            identity_context['thread_names']=dict(cmdlines)
         line_number=0;malformed_records=0
         field_maps={key:{field.name:field for field in event.fields} for key,event in formats.items()}
         with mmap.mmap(stream.fileno(),0,access=mmap.ACCESS_READ) as mapped:

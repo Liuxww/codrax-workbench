@@ -9,26 +9,35 @@ def _window_finding(row):
     window=row['window'];number=window['row']
     decision=row.get('frame_decision') or {}
     detail=next(iter(row.get('details') or []),None)
-    representative=decision.get('representative') if detail else None
+    gap_details=(row.get('submission_gap_analysis') or {}).get('details') or []
+    fallback=row.get('fallback') or {}
+    representative=decision.get('representative') if detail or gap_details or fallback else None
     if detail and detail.get('evidence_status')=='supported':
         hypothesis=detail['hypothesis'];status='supported'
+    elif gap_details:
+        winner=max(gap_details,key=lambda item:item.get('impact_ms') or 0)
+        hypothesis=dict(winner['hypothesis'],source='submission_gap',
+            summary=winner['conclusion'],status='supported')
+        status='supported'
+    elif fallback:
+        status=fallback['evidence_status']
+        hypothesis=dict(source=fallback['source'],mechanism='window_investigation',
+            status=status,summary=fallback['conclusion'],reason=fallback.get('reason'),
+            candidate_impact_ns=int((fallback.get('impact_ms') or 0)*1e6))
     else:
         submission=row.get('renderthread_submission') or {}
         evidence=('候选绘帧 %d 帧；RenderThread swapBuffers %d 次；%s' % (
             row.get('frame_count',0),len(submission.get('markers') or []),
-            'Trace 仅发现一个 RenderThread（应用归属未验证）' if submission.get('attribution')=='single_render_thread_candidate'
+            '应用同进程 RenderThread' if submission.get('attribution')=='same_process'
             else '线程归属未确认'))
         markers=submission.get('markers') or []
         if markers:
             evidence+='；'+', '.join('%s（TID %s，%.3f ms）' % (
                 marker['name'],marker['thread_id'],marker['start_ns']/1e6)
                 for marker in markers[:5])
-        confirmed_non_submission=(decision.get('kind')=='short_frames' and
-            submission.get('attribution')=='single_render_thread_candidate' and
-            submission.get('marker_available') and not submission.get('markers'))
-        status='supported' if confirmed_non_submission else 'insufficient'
+        status='insufficient'
         hypothesis=dict(source='window_observation',mechanism='window_presentation',
-            status=status,summary=row['conclusion'],reason=evidence)
+            status=status,summary='原因未明确',reason=evidence)
     start=int(representative['start_ns']) if representative else int(round(window['start_ms']*1e6))
     end=int(representative['end_ns']) if representative else int(round(window['end_ms']*1e6))
     if end<=start:end=start+1

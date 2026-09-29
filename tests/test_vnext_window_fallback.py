@@ -1,0 +1,67 @@
+from perfsage.vnext import window_fallback
+import json
+
+
+def _row(number):
+    return dict(window=dict(row=number,start_ms=100,end_ms=120,
+        local_trace='capture.ftrace',application_name='播放器'),
+        status='analyzed',findings=[],frame_decision=dict(kind='long_frame',representative=dict(
+            name='Choreographer#doFrame 7',thread_id=12,start_ns=100_000_000,
+            end_ns=120_000_000)),details=[])
+
+
+def test_multiple_llm_endpoints_share_unresolved_queue_and_codrax_only_gets_residual(monkeypatch,tmp_path):
+    rows=[_row(2),_row(3),_row(4)]
+    monkeypatch.setenv('TEST_LLM_KEY_1','secret')
+    monkeypatch.setenv('TEST_LLM_KEY_2','secret')
+    visited=[]
+    def ask(endpoint,row,timeout):
+        visited.append((endpoint['id'],row['window']['row']))
+        if row['window']['row']==3:return None
+        return dict(conclusion='measure高负载',evidence_status='candidate',source='llm',
+            endpoint_id=endpoint['id'])
+    monkeypatch.setattr(window_fallback,'_ask_llm',ask)
+    monkeypatch.setattr(window_fallback,'validate_codrax',lambda value:dict(
+        enabled=True,max_tasks_per_run=10,timeout_seconds=5,
+        executables=[dict(id='codrax-1')]))
+    codrax_rows=[]
+    def fake_execute(endpoint,task_dir,request,timeout):
+        codrax_rows.append(request['observation_id'])
+        return dict(result=dict(conclusions=[dict(causal_qualifier='proven',summary='线程锁竞争',
+            cause='线程锁竞争',evidence=['lock'],impact_ms=10)]))
+    monkeypatch.setattr(window_fallback,'execute_codrax',fake_execute)
+    config=dict(window_llm=dict(enabled=True,max_tasks_per_run=10,timeout_seconds=5,
+        endpoints=[dict(id='llm-1',url='https://example.com/v1/chat/completions',
+            model='x',api_key_env='TEST_LLM_KEY_1'),dict(id='llm-2',
+            url='https://example.com/v1/chat/completions',model='y',
+            api_key_env='TEST_LLM_KEY_2')]),codrax={},budgets=dict(max_trace_bytes=1000000))
+    window_fallback.apply_fallbacks(rows,config,tmp_path)
+    assert len(visited)==3
+    assert codrax_rows==['window-3']
+    assert rows[0]['fallback']['source']=='llm'
+    assert rows[1]['fallback']['source']=='codrax'
+
+
+def test_unresolved_fence_window_is_not_presented_as_proven_cause():
+    from perfsage.vnext.window_report import _window_finding
+    row=_row(2);row['conclusion']='送显间隔仍待定位'
+    finding,status=_window_finding(row)
+    assert status=='insufficient'
+    assert finding['hypotheses'][0]['summary']=='原因未明确'
+
+
+def test_llm_cannot_turn_uncited_claim_into_window_cause(monkeypatch):
+    monkeypatch.setenv('TEST_LLM_KEY_1','secret')
+    row=_row(2)
+    row['details']=[dict(frame=dict(thread_id=12),states_ms={'running':10.0},result={})]
+    endpoint=dict(id='llm-1',url='https://example.com/v1/chat/completions',
+                  model='test',api_key_env='TEST_LLM_KEY_1')
+    class Reply:
+        def __init__(self,value):self.value=value
+        def __enter__(self):return self
+        def __exit__(self,*args):return False
+        def read(self):return json.dumps({'choices':[{'message':{'content':json.dumps(
+            self.value)}}]}).encode()
+    monkeypatch.setattr(window_fallback,'urlopen',lambda *args,**kwargs:Reply(dict(
+        status='explained',cause='未观察到的文件 IO 阻塞',evidence_ids=['unknown'])))
+    assert window_fallback._ask_llm(endpoint,row,5) is None

@@ -17,6 +17,17 @@ def test_hm_frame_window_uses_ui_callback_not_nested_work_or_summary():
     assert (frames[0]['start_ns'],frames[0]['end_ns'])==(100,300)
 
 
+def test_frame_platform_filter_defaults_to_both():
+    raw=dict(thread_names={'1':'main'},functions={'1':[
+        dict(name='Choreographer#doFrame 1',start_ns=10,end_ns=20),
+        dict(name='H:OnVsyncEvent now:123',start_ns=30,end_ns=40)]})
+    assert len(_candidate_frames(raw,0,50)[0])==2
+    assert [row['name'] for row in _candidate_frames(raw,0,50,frame_platform='aosp')[0]]==[
+        'Choreographer#doFrame 1']
+    assert [row['name'] for row in _candidate_frames(raw,0,50,frame_platform='harmony')[0]]==[
+        'H:OnVsyncEvent now:123']
+
+
 def _trace(tmp_path):
     path = tmp_path / 'two_frames.ftrace'
     path.write_text('\n'.join([
@@ -72,17 +83,40 @@ def test_multiple_short_frames_use_renderthread_submission_not_scheduler_fallbac
     assert 'RenderThread 有 1 个 swapBuffers 打点' in row['conclusion']
 
 
+def test_submission_uses_only_same_process_renderthread(tmp_path):
+    path=_short_frames_trace(tmp_path,swap=True)
+    text=path.read_text(encoding='utf-8')
+    other=('RenderThread-224 ( 223) [001] .... 100.038000: print: B|223|eglSwapBuffers\n'
+           'RenderThread-224 ( 223) [001] .... 100.039000: print: E|223\n')
+    text=text.replace('app-main-123 ( 123) [000] .... 100.100000:',
+                      other+'app-main-123 ( 123) [000] .... 100.100000:')
+    path.write_text(text,encoding='utf-8')
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    row,=_analyze_one_trace(path,[_row(path,100010,100060)],'fence-gap',config,'python')
+    submission=row['renderthread_submission']
+    assert submission['application_pid']==123
+    assert submission['thread_ids']==[124]
+    assert [marker['thread_id'] for marker in submission['markers']]==[124]
+    assert submission['attribution']=='same_process'
+
+
+def test_single_renderthread_is_not_assumed_to_belong_to_application():
+    raw=dict(thread_names={'1':'main','2':'RenderThread'},functions={},thread_process_ids={'1':1,'2':20})
+    submission=window_analysis._renderthread_swaps(raw,0,100,application_thread_ids=[1])
+    assert submission['status']=='no_matching_render_thread'
+    assert submission['markers']==[] and submission['thread_ids']==[]
+
+
 def test_multiple_short_frames_without_swap_do_not_claim_actual_present(tmp_path):
     path=_short_frames_trace(tmp_path,swap=False)
     config=_configuration(None);config['_workspace']=str(tmp_path)
     row,=_analyze_one_trace(path,[_row(path,100010,100060)],'fence-gap',config,'python')
     assert row['renderthread_submission']['marker_available'] is True
     assert row['renderthread_submission']['markers']==[]
-    assert '未见 RenderThread 提交' in row['conclusion']
     payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
     assert len(payload['frame']['items'])==1
     assert payload['frame']['items'][0]['target']['vsync_id']=='区间 #2'
-    assert payload['frame']['items'][0]['target']['root_cause']==row['conclusion']
+    assert payload['frame']['items'][0]['target']['root_cause']=='原因未明确'
     assert payload['report_layout']['pages']==['overview','root-cause','application','frame']
 
 
