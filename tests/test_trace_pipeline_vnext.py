@@ -15,6 +15,43 @@ from perfsage.trace_pipeline_vnext import (run_trace,run_manifest,intersecting_p
 from perfsage.vnext.investigation import analyze_observation
 from perfsage.vnext.legacy_report_adapter import _hypothesis_title
 
+
+def test_compact_window_hydration_reused_across_deep_rounds(tmp_path, monkeypatch):
+    import perfsage.trace_pipeline_vnext as pipeline
+    path = write_trace(tmp_path/'hydration.trace', 1, 'nested', 'target')['path']
+    facts = snapshot(path, file_digest(path))
+    raw = {'_compact_index_path': str(path), '_compact_hydrated': False,
+           'source_format': 'text_ftrace'}
+    calls = []
+
+    class Index:
+        def __init__(self, path):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+
+    def hydrate(index, source_format, windows):
+        calls.append(list(windows))
+        return dict(facts)
+
+    monkeypatch.setattr(pipeline.native_trace, 'CompactTraceIndex', Index)
+    monkeypatch.setattr(pipeline, 'compact_snapshot', hydrate)
+    tid = int(next(iter(facts['states'])))
+    left = facts['first_ns'] // 1000
+    right = max(left + 2, facts['last_ns'] // 1000)
+    wide = dict(thread_id=tid, start_time_us=left, end_time_us=right,
+                analysis_depth='shallow')
+    narrow = dict(wide, start_time_us=left + 1, analysis_depth='deep',
+                  investigation_profile='running')
+    assert query_snapshot(raw, [wide], 'python') == query_snapshot(facts, [wide], 'python')
+    assert query_snapshot(raw, [narrow], 'python') == query_snapshot(facts, [narrow], 'python')
+    assert len(calls) == 1
+    outside = dict(wide, start_time_us=right, end_time_us=right + 1)
+    assert query_snapshot(raw, [outside], 'python') == query_snapshot(facts, [outside], 'python')
+    assert len(calls) == 2
+
 QUERY_BACKENDS=['python','numpy']+(['cpp'] if os.environ.get('PERFSAGE_INTERVAL_LIBRARY') else [])
 
 

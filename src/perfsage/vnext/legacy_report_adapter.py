@@ -111,6 +111,8 @@ def _report_profile(result, findings):
 
 
 def _hypothesis_title(hypothesis):
+    if hypothesis.get('source')=='window_observation':
+        return hypothesis.get('summary') or '原因待确认'
     if hypothesis.get('source')=='codrax':
         return hypothesis.get('summary') or hypothesis.get('cause') or '原因待确认'
     if hypothesis.get('mechanism')=='sleep_dependency':
@@ -438,6 +440,8 @@ def _marked_frame_trace_window(finding,hypothesis):
 
 
 def _hypothesis_detail(hypothesis):
+    if hypothesis.get('source')=='window_observation':
+        return hypothesis.get('reason') or ''
     if hypothesis.get('source')=='codrax':
         return hypothesis.get('cause') or '证据不足'
     if hypothesis.get('status')!='supported':return ''

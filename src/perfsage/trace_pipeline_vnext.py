@@ -884,14 +884,27 @@ def intersecting_pairs(functions,windows):
 
 def query_snapshot(raw,queries,backend):
     if raw.get('_compact_index_path') and not raw.get('_compact_hydrated'):
+        if not queries:return []
         windows=[]
         for query in queries:
             a=native_trace.microseconds(query['start_time_us']);b=native_trace.microseconds(query['end_time_us'])
             if b<=a:raise ValueError('end must exceed start')
             windows.append((a,b))
+        # Shallow, representative and population-validation queries frequently
+        # revisit the same frame windows. Hydrating the compact index for each
+        # batch scanned every fixed record again (O(rounds * trace_size)).
+        # Reuse the materialized fact model when its covered windows contain
+        # this batch. A query outside that coverage expands the union exactly;
+        # it never silently uses incomplete facts.
+        cached=raw.get('_query_hydration')
+        if cached and all(any(left<=a and b<=right for left,right in cached['windows'])
+                          for a,b in windows):
+            return query_snapshot(cached['facts'],queries,backend)
+        coverage=_merged_intervals((cached['windows'] if cached else [])+windows)
         with native_trace.CompactTraceIndex(raw['_compact_index_path']) as index:
-            selected=compact_snapshot(index,raw.get('source_format','text_ftrace'),windows=windows)
+            selected=compact_snapshot(index,raw.get('source_format','text_ftrace'),windows=coverage)
         selected['_compact_hydrated']=True
+        raw['_query_hydration']=dict(windows=coverage,facts=selected)
         return query_snapshot(selected,queries,backend)
     grouped=defaultdict(list); results=[None]*len(queries)
     state_operators={}

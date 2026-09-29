@@ -1,0 +1,80 @@
+"""Present one observed fence window as one established frame-report item."""
+from pathlib import Path
+
+from perfsage.reporting import ReportRenderer
+from .legacy_report_adapter import adapt
+
+
+def _window_finding(row):
+    window=row['window'];number=window['row']
+    decision=row.get('frame_decision') or {}
+    detail=next(iter(row.get('details') or []),None)
+    representative=decision.get('representative') if detail else None
+    if detail and detail.get('evidence_status')=='supported':
+        hypothesis=detail['hypothesis'];status='supported'
+    else:
+        submission=row.get('renderthread_submission') or {}
+        evidence=('候选绘帧 %d 帧；RenderThread swapBuffers %d 次；%s' % (
+            row.get('frame_count',0),len(submission.get('markers') or []),
+            'Trace 仅发现一个 RenderThread（应用归属未验证）' if submission.get('attribution')=='single_render_thread_candidate'
+            else '线程归属未确认'))
+        markers=submission.get('markers') or []
+        if markers:
+            evidence+='；'+', '.join('%s（TID %s，%.3f ms）' % (
+                marker['name'],marker['thread_id'],marker['start_ns']/1e6)
+                for marker in markers[:5])
+        confirmed_non_submission=(decision.get('kind')=='short_frames' and
+            submission.get('attribution')=='single_render_thread_candidate' and
+            submission.get('marker_available') and not submission.get('markers'))
+        status='supported' if confirmed_non_submission else 'insufficient'
+        hypothesis=dict(source='window_observation',mechanism='window_presentation',
+            status=status,summary=row['conclusion'],reason=evidence)
+    start=int(representative['start_ns']) if representative else int(round(window['start_ms']*1e6))
+    end=int(representative['end_ns']) if representative else int(round(window['end_ms']*1e6))
+    if end<=start:end=start+1
+    identifier='window-%s' % number
+    return dict(observation_id=identifier,source_id=str(window.get('local_trace') or ''),
+        trace_id=Path(window.get('local_trace') or 'trace').stem,side='target',
+        thread_id=(int(representative['thread_id']) if representative else 0),
+        metric_id=identifier,metric_kind='jank',count=1,
+        scope=dict(application=window['application_name'],frame_vsync_id='区间 #%s' % number,
+                   observation_start_ms=window['start_ms'],observation_end_ms=window['end_ms']),
+        start_ns=start,end_ns=end,top_function=(representative['name'] if representative else
+            '观测区间 #%s' % number),result=(detail['result'] if detail else {}),
+        hypotheses=[hypothesis],comparison=dict(status='single_dataset'),
+        evidence_refs=[window.get('local_trace')],analysis_depth='deep' if detail else 'window',
+        window_evidence=dict(status=row['status'],frame_count=row.get('frame_count',0),
+            renderthread_submission=row.get('renderthread_submission'),
+            experience_impact=row.get('experience_impact'))),status
+
+
+def build_fence_window_payload(result):
+    """Project interval findings onto the established report data contract."""
+    findings=[];groups=[];metrics=[]
+    for row in result['windows']:
+        finding,status=_window_finding(row)
+        identity=finding['observation_id'];findings.append(finding)
+        groups.append(dict(id='group-'+identity,status=status,members=[identity],
+            mechanism=finding['hypotheses'][0]['mechanism'],independent_observations=1,
+            independent_sources=1,affected_metric_count=1))
+        metrics.append(dict(metric_id=identity,metric_kind='jank',count=1,
+            side='target',scope=finding['scope']))
+    count=len(findings)
+    native=dict(schema='perfsage-vnext-analysis/1',analysis_mode='single_dataset',
+        findings=findings,groups=groups,metrics=metrics,
+        sources=[dict(source_id=str(index),side='target',status='observed')
+                 for index in range(result.get('trace_count',0))],
+        coverage=dict(sources=result.get('trace_count',0),analyzed=count),
+        ledgers=dict(overall=dict(target=count,baseline=0),
+            by_metric_kind=dict(jank=dict(target=count,baseline=0))),
+        comparison_contract=dict(method='single_dataset',reasons=[]))
+    payload=adapt(native)
+    payload['report_layout'].update(target_metric_label='观测区间',impact_unit='个区间',
+        report_subtitle='PresentFence 观测区间分析')
+    return payload
+
+
+def render_fence_window_report(result):
+    """Reuse the production report renderer, navigation and frame details."""
+    payload=build_fence_window_payload(result)
+    return ReportRenderer().render(payload,report_title='codrax分析报告')

@@ -1,6 +1,7 @@
 from perfsage.vnext.engine import _configuration
 from perfsage.vnext import window_analysis
 from perfsage.vnext.window_analysis import _analyze_one_trace, _candidate_frames
+from perfsage.vnext.window_report import build_fence_window_payload
 import json
 from test_sys_trace import write_sys
 
@@ -23,6 +24,57 @@ def _row(path, start, end):
                 start_ms=start, end_ms=end)
 
 
+def _short_frames_trace(tmp_path, *, swap):
+    lines=[
+        'app-main-123 ( 123) [000] .... 100.010000: print: B|123|Choreographer#doFrame 1',
+        'app-main-123 ( 123) [000] .... 100.015000: print: E|123',
+        'app-main-123 ( 123) [000] .... 100.030000: print: B|123|Choreographer#doFrame 2',
+        'app-main-123 ( 123) [000] .... 100.035000: print: E|123',
+    ]
+    if swap:
+        lines.extend([
+            'RenderThread-124 ( 123) [001] .... 100.036000: print: B|123|eglSwapBuffersWithDamageKHR',
+            'RenderThread-124 ( 123) [001] .... 100.037000: print: E|123',
+        ])
+    else:
+        lines.extend([
+            'RenderThread-124 ( 123) [001] .... 100.080000: print: B|123|eglSwapBuffersWithDamageKHR',
+            'RenderThread-124 ( 123) [001] .... 100.081000: print: E|123',
+        ])
+    lines.extend([
+        'app-main-123 ( 123) [000] .... 100.100000: print: B|123|trace-tail',
+        'app-main-123 ( 123) [000] .... 100.101000: print: E|123',
+    ])
+    path=tmp_path/'short_frames.ftrace'
+    path.write_text('\n'.join(lines)+'\n',encoding='utf-8')
+    return path
+
+
+def test_multiple_short_frames_use_renderthread_submission_not_scheduler_fallback(tmp_path):
+    path=_short_frames_trace(tmp_path,swap=True)
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    row,=_analyze_one_trace(path,[_row(path,100010,100060)],'fence-gap',config,'python')
+    assert row['frame_decision']['kind']=='short_frames'
+    assert row['frame_count']==2
+    assert row['details']==[]
+    assert len(row['renderthread_submission']['markers'])==1
+    assert 'RenderThread 有 1 个 swapBuffers 打点' in row['conclusion']
+
+
+def test_multiple_short_frames_without_swap_do_not_claim_actual_present(tmp_path):
+    path=_short_frames_trace(tmp_path,swap=False)
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    row,=_analyze_one_trace(path,[_row(path,100010,100060)],'fence-gap',config,'python')
+    assert row['renderthread_submission']['marker_available'] is True
+    assert row['renderthread_submission']['markers']==[]
+    assert '未见 RenderThread 提交' in row['conclusion']
+    payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
+    assert len(payload['frame']['items'])==1
+    assert payload['frame']['items'][0]['target']['vsync_id']=='区间 #2'
+    assert payload['frame']['items'][0]['target']['root_cause']==row['conclusion']
+    assert payload['report_layout']['pages']==['overview','root-cause','application','frame']
+
+
 def test_fence_window_covers_partial_and_multiple_frames_without_counting_it_as_jank(tmp_path):
     path = _trace(tmp_path)
     config = _configuration(None)
@@ -33,7 +85,7 @@ def test_fence_window_covers_partial_and_multiple_frames_without_counting_it_as_
     assert [item['frame_count'] for item in result] == [2, 1, 0]
     assert result[0]['application_attribution'] == 'unverified'
     assert result[0]['details'][0]['frame']['overlap_ns'] == 10_000_000
-    assert 'doFrame' in result[2]['conclusion']
+    assert result[2]['frame_decision']['kind']=='long_frame'
 
 
 def test_startup_uses_same_trace_windows_without_jank_count(tmp_path):
@@ -59,9 +111,9 @@ def test_fence_window_investigates_complete_frames_before_observed_gap(tmp_path,
     row,=_analyze_one_trace(path,[_row(path,100070,100090)],'fence-gap',config,'python')
     assert row['frame_count']==0
     assert row['preceding_frame_count']==2
-    assert [detail['frame']['relation'] for detail in row['details']]==['prior','prior']
+    assert [detail['frame']['relation'] for detail in row['details']]==['prior']
     assert [(query['start_time_us'],query['end_time_us']) for query in requested]==[
-        (100010000,100030000),(100040000,100060000)]
+        (100040000,100060000)]
     assert any(item['title']=='应用未绘帧（待核实）' for item in row['observations'])
 
 
@@ -75,7 +127,7 @@ def test_present_signal_gap_is_candidate_not_confirmed_application_cause(tmp_pat
         return source,raw,status
     monkeypatch.setattr(window_analysis,'_parse_source',with_present)
     row,=_analyze_one_trace(path,[_row(path,100070,100090)],'fence-gap',config,'python')
-    assert any(item['title']=='应用未送显（待核实）' and item['status']=='candidate'
+    assert any(item['title']=='区间无 PresentFence 信号' and item['status']=='candidate'
                for item in row['observations'])
 
 
