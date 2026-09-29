@@ -21,8 +21,8 @@ _MAIN = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 _REL = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
 _HEADERS = {
     'trace': {'trace路径', 'trace文件', 'trace链接', 'trace地址', 'trace_path', 'trace_url'},
-    'start_us': {'开始时间', '开始时间(us)', '开始时间(微秒)', 'start_us', 'start_time_us'},
-    'end_us': {'结束时间', '结束时间(us)', '结束时间(微秒)', 'end_us', 'end_time_us'},
+    'start_ms': {'开始时间', '开始时间(ms)', '开始时间(毫秒)', 'start_ms', 'start_time_ms'},
+    'end_ms': {'结束时间', '结束时间(ms)', '结束时间(毫秒)', 'end_ms', 'end_time_ms'},
     'application': {'应用名', 'application_name', 'app_name'},
 }
 _SUFFIXES = ('.sys', '.ftrace', '.systrace', '.trace', '.htrace',
@@ -87,11 +87,11 @@ def _number(value, row, name):
     try:
         number = float(value)
     except (TypeError, ValueError) as exc:
-        raise ValueError('Excel row %d: %s must be a Trace-local microsecond number' %
+        raise ValueError('Excel row %d: %s must be a Trace-local millisecond number' %
                          (row, name)) from exc
     if not number >= 0 or not number < float('inf'):
         raise ValueError('Excel row %d: %s must be finite and nonnegative' % (row, name))
-    return int(round(number))
+    return number
 
 
 def read_windows(workbook_path, default_application=None):
@@ -112,7 +112,7 @@ def read_windows(workbook_path, default_application=None):
                     if field in columns:
                         raise ValueError('Excel has duplicate %s columns' % field)
                     columns[field] = column
-        missing = {'trace', 'start_us', 'end_us'} - set(columns)
+        missing = {'trace', 'start_ms', 'end_ms'} - set(columns)
         if missing:
             raise ValueError('Excel missing columns: ' + ', '.join(sorted(missing)))
         output = []
@@ -134,12 +134,12 @@ def read_windows(workbook_path, default_application=None):
             if not trace or not application:
                 raise ValueError('Excel row %d: Trace path and application name are required; '
                                  'use an 应用名 column or --app-name' % row_number)
-            start = _number(cell('start_us')['value'], row_number, 'start_us')
-            end = _number(cell('end_us')['value'], row_number, 'end_us')
+            start = _number(cell('start_ms')['value'], row_number, 'start_ms')
+            end = _number(cell('end_ms')['value'], row_number, 'end_ms')
             if end <= start:
-                raise ValueError('Excel row %d: end_us must exceed start_us' % row_number)
+                raise ValueError('Excel row %d: end_ms must exceed start_ms' % row_number)
             output.append(dict(row=row_number, trace=trace, application_name=application,
-                               start_us=start, end_us=end))
+                               start_ms=start, end_ms=end))
     if not output:
         raise ValueError('Excel has no analysis intervals')
     return output

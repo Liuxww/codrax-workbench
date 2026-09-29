@@ -12,21 +12,23 @@ def _trace(tmp_path):
         'app-main-123 ( 123) [000] .... 100.030000: print: E|123',
         'app-main-123 ( 123) [000] .... 100.040000: print: B|123|Choreographer#doFrame 2',
         'app-main-123 ( 123) [000] .... 100.060000: print: E|123',
+        'app-main-123 ( 123) [000] .... 100.100000: print: B|123|trace-tail',
+        'app-main-123 ( 123) [000] .... 100.101000: print: E|123',
     ]) + '\n', encoding='utf-8')
     return path
 
 
 def _row(path, start, end):
     return dict(row=2, local_trace=str(path), application_name='阅读器',
-                start_us=start, end_us=end)
+                start_ms=start, end_ms=end)
 
 
 def test_fence_window_covers_partial_and_multiple_frames_without_counting_it_as_jank(tmp_path):
     path = _trace(tmp_path)
     config = _configuration(None)
     config['_workspace'] = str(tmp_path)
-    rows = [_row(path, 100020000, 100050000), _row(path, 100011000, 100029000),
-            _row(path, 100031000, 100039000)]
+    rows = [_row(path, 100020, 100050), _row(path, 100011, 100029),
+            _row(path, 100031, 100039)]
     result = _analyze_one_trace(path, rows, 'fence-gap', config, 'python')
     assert [item['frame_count'] for item in result] == [2, 1, 0]
     assert result[0]['application_attribution'] == 'unverified'
@@ -38,18 +40,85 @@ def test_startup_uses_same_trace_windows_without_jank_count(tmp_path):
     path = _trace(tmp_path)
     config = _configuration(None)
     config['_workspace'] = str(tmp_path)
-    result = _analyze_one_trace(path, [_row(path, 100010000, 100060000)],
+    result = _analyze_one_trace(path, [_row(path, 100010, 100060)],
                                 'startup', config, 'python')
     assert result[0]['status'] == 'analyzed'
     assert result[0]['frame_count'] == 2
     assert 'jank_count' not in result[0]
 
 
+def test_fence_window_investigates_complete_frames_before_observed_gap(tmp_path,monkeypatch):
+    path=_trace(tmp_path)
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    real_query=window_analysis.query_snapshot
+    requested=[]
+    def query(raw,queries,backend):
+        requested.extend(queries)
+        return real_query(raw,queries,backend)
+    monkeypatch.setattr(window_analysis,'query_snapshot',query)
+    row,=_analyze_one_trace(path,[_row(path,100070,100090)],'fence-gap',config,'python')
+    assert row['frame_count']==0
+    assert row['preceding_frame_count']==2
+    assert [detail['frame']['relation'] for detail in row['details']]==['prior','prior']
+    assert [(query['start_time_us'],query['end_time_us']) for query in requested]==[
+        (100010000,100030000),(100040000,100060000)]
+    assert any(item['title']=='应用未绘帧（待核实）' for item in row['observations'])
+
+
+def test_present_signal_gap_is_candidate_not_confirmed_application_cause(tmp_path,monkeypatch):
+    path=_trace(tmp_path)
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    real_parse=window_analysis._parse_source
+    def with_present(payload):
+        source,raw,status=real_parse(payload)
+        raw['present_signals']=[dict(signal_ns=100_025_000_000)]
+        return source,raw,status
+    monkeypatch.setattr(window_analysis,'_parse_source',with_present)
+    row,=_analyze_one_trace(path,[_row(path,100070,100090)],'fence-gap',config,'python')
+    assert any(item['title']=='应用未送显（待核实）' and item['status']=='candidate'
+               for item in row['observations'])
+
+
+def test_supported_frame_cause_reuses_existing_trace_evidence_renderer(tmp_path,monkeypatch):
+    path=_trace(tmp_path)
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    def supported(*args,**kwargs):
+        return ([dict(mechanism='function_load',status='supported',
+                      function='Choreographer#doFrame 1',
+                      function_detail=dict(exclusive_running_ns=5_000_000))],[],[])
+    monkeypatch.setattr(window_analysis,'analyze_observation',supported)
+    row,=_analyze_one_trace(path,[_row(path,100020,100050)],'fence-gap',config,'python')
+    assert row['findings'][0]['conclusion']=='Choreographer#doFrame 1高负载'
+    assert row['details'][0]['trace_evidence']['target']['tracks']
+    html=window_analysis._html(dict(kind='fence-gap',trace_count=1,windows=[row]))
+    assert 'PerfSageFrameTraceEvidence.render' in html
+    assert 'window-chart-2-0' in html
+
+
+def test_explicit_first_draw_has_separate_experience_note(tmp_path, monkeypatch):
+    path = _trace(tmp_path)
+    config = _configuration(None)
+    config['_workspace'] = str(tmp_path)
+    original = window_analysis._parse_source
+    def with_first_draw(payload):
+        source, raw, status = original(payload)
+        raw['functions']['123'].append(dict(name='FIRST_DRAW_FRAME',
+                                             start_ns=100_020_000_000,
+                                             end_ns=100_021_000_000))
+        return source, raw, status
+    monkeypatch.setattr(window_analysis, '_parse_source', with_first_draw)
+    row, = _analyze_one_trace(path, [_row(path, 100020, 100050)],
+                              'fence-gap', config, 'python')
+    assert row['experience_impact']['code'] == 'first_window_draw'
+    html = window_analysis._html(dict(kind='fence-gap', trace_count=1, windows=[row]))
+    assert '窗口首绘帧延迟' in html
+
+
 def test_window_command_pipeline_writes_report_without_exposing_trace_url(tmp_path, monkeypatch):
     path = _trace(tmp_path)
     monkeypatch.setattr(window_analysis, 'read_windows', lambda *_, **__: [
         dict(row=2, trace=str(path), application_name='阅读器',
-             start_us=100020000, end_us=100050000)])
+             start_ms=100020, end_ms=100050)])
     output = tmp_path / 'report-output'
     report = window_analysis.run_window_workbook('internal.xlsx', output,
         kind='fence-gap', download_workers=2, trace_workers=1, backend='python')
@@ -57,14 +126,17 @@ def test_window_command_pipeline_writes_report_without_exposing_trace_url(tmp_pa
     result = json.loads((output / 'result.json').read_text(encoding='utf-8'))
     assert result['windows'][0]['frame_count'] == 2
     assert result['windows'][0]['window']['application_name'] == '阅读器'
-    assert 'codrax分析报告' in report.read_text(encoding='utf-8')
+    html=report.read_text(encoding='utf-8')
+    assert 'codrax分析报告' in html
+    assert all('id="page-'+page+'"' in html for page in
+               ('overview','root-cause','application','frame'))
 
 
 def test_binary_sys_uses_native_trace_reader_without_converter(tmp_path):
     path = write_sys(tmp_path / 'capture.sys')
     config = _configuration(None)
     config['_workspace'] = str(tmp_path)
-    result = _analyze_one_trace(path, [_row(path, 1_000_000, 1_000_001)],
+    result = _analyze_one_trace(path, [_row(path, 1000, 1000.001)],
                                 'fence-gap', config, 'python')
     assert result[0]['status'] == 'analyzed'
     assert result[0]['frame_count'] == 0
@@ -80,7 +152,7 @@ def test_binary_sys_window_uses_physical_event_bounds_when_decoded_bounds_are_na
         raw['first_ns']=1_100_000_000;raw['last_ns']=1_200_000_000
         return source,raw,status
     monkeypatch.setattr(window_analysis,'_parse_source',narrow_decoded_bounds)
-    result=_analyze_one_trace(path,[_row(path,1_000_000,1_000_001)],
+    result=_analyze_one_trace(path,[_row(path,1000,1000.001)],
                               'fence-gap',config,'python')
     assert result[0]['status']=='analyzed'
 
@@ -88,12 +160,12 @@ def test_binary_sys_window_uses_physical_event_bounds_when_decoded_bounds_are_na
 def test_outside_binary_sys_window_reports_both_clock_ranges(tmp_path,caplog):
     path=write_sys(tmp_path/'capture.sys')
     config=_configuration(None);config['_workspace']=str(tmp_path)
-    result=_analyze_one_trace(path,[_row(path,2_000_000,2_000_001)],
+    result=_analyze_one_trace(path,[_row(path,2000,2000.001)],
                               'fence-gap',config,'python')
     assert result[0]['status']=='outside_trace'
-    assert result[0]['trace_bounds_us']==(1_000_000,1_000_000)
-    assert 'input_us=2000000..2000001' in caplog.text
-    assert 'trace_us=1000000..1000000' in caplog.text
+    assert result[0]['trace_bounds_ms']==(1000.00001,1000.00003)
+    assert 'input_ms=2000..2000.001' in caplog.text
+    assert 'trace_ms=1000.00001..1000.00003' in caplog.text
 
 
 def test_resynced_doframe_diagnostic_is_not_a_second_frame():
