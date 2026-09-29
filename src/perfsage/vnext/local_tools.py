@@ -1,0 +1,213 @@
+"""Best-effort local data tools for provider-free Trace analysis.
+
+Tools are deliberately separate processes.  They receive only a request file
+and return a result file; a missing, timed-out or malformed tool never changes
+the selected jank detection mode or aborts Trace analysis.
+"""
+import json
+import logging
+from pathlib import Path
+import subprocess
+import sys
+import hashlib
+import math
+from concurrent.futures import ThreadPoolExecutor
+
+from .provider_jank import metrics as jank_metrics
+
+
+LOG = logging.getLogger(__name__)
+SCHEMA = 'perfsage-local-tool/1'
+
+
+def _records(payload, name):
+    if not isinstance(payload, dict) or payload.get('schema') != SCHEMA:
+        raise ValueError('%s: result.schema must be %s' % (name, SCHEMA))
+    records = payload.get('records')
+    if not isinstance(records, list) or any(not isinstance(row, dict) for row in records):
+        raise ValueError('%s: result.records must be an array of objects' % name)
+    return records
+
+
+def _run_one(name, directory, request_path, output_dir, timeout_seconds, output_stem=None):
+    script = directory / (name + '.py')
+    if not script.is_file():
+        return [], dict(status='not_installed', records=0)
+    output_path = output_dir / ((output_stem or name) + '.json')
+    if output_path.exists():
+        output_path.unlink()
+    try:
+        process = subprocess.run(
+            [sys.executable, str(script), '--request-json', str(request_path),
+             '--result-json', str(output_path)],
+            cwd=str(directory), capture_output=True, text=True,
+            timeout=timeout_seconds, check=False)
+        if process.returncode:
+            raise RuntimeError('exit %d: %s' % (process.returncode, process.stderr[-1000:]))
+        if not output_path.is_file():
+            raise RuntimeError('result file was not created')
+        records = _records(json.loads(output_path.read_text(encoding='utf-8-sig')), name)
+        return records, dict(status='succeeded', records=len(records))
+    except Exception as exc:
+        LOG.warning('stage=local_tool tool=%s status=failed error=%s', name, exc)
+        return [], dict(status='failed', records=0, error_type=type(exc).__name__, error=str(exc))
+
+
+def _scope_rows(rows, source):
+    output=[]
+    for index,row in enumerate(rows):
+        values={name:row.get(name) for name in ('test_case_name','execution_id','operation_name')}
+        if any(value is None or str(value).strip()=='' for value in values.values()):
+            raise ValueError('scope_catalog.records[%d]: case, execution and operation are required' % index)
+        try:
+            start=float(row['start_us']);end=float(row['end_us'])
+        except (KeyError,TypeError,ValueError) as exc:
+            raise ValueError('scope_catalog.records[%d]: start_us/end_us required' % index) from exc
+        if not math.isfinite(start) or not math.isfinite(end) or end<=start:
+            raise ValueError('scope_catalog.records[%d]: invalid time interval' % index)
+        output.append(dict(source_id=source['source_id'],side=source['side'],
+            trace_path=source['path'],start_us=start,end_us=end,
+            test_case_name=str(values['test_case_name']).strip(),
+            test_case_execution_id=str(values['execution_id']).strip(),
+            operation_name=str(values['operation_name']).strip()))
+    return output
+
+
+def _ordered_scopes(rows):
+    ordinal={}
+    for row in sorted(rows,key=lambda item:(item['side'],item['test_case_name'],
+                                              item['test_case_execution_id'],item['start_us'])):
+        group=(row['side'],row['test_case_name'],row['test_case_execution_id'])
+        names=ordinal.setdefault(group,{})
+        row['operation_index']=names.setdefault(row['operation_name'],len(names)+1)
+    return rows
+
+
+def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120):
+    """Run installed import tools; return validated optional facts and status."""
+    directory = (Path(tool_dir) if tool_dir else
+                 Path(__file__).resolve().parents[3] / 'local_tools').resolve()
+    output_dir = Path(run_dir) / 'local-tools'
+    output_dir.mkdir(parents=True, exist_ok=True)
+    request_path = output_dir / 'request.json'
+    request_path.write_text(json.dumps(dict(schema=SCHEMA, jank_mode=mode,
+        sources=[dict(source_id=row['source_id'], side=row['side'], trace_path=row['path'],
+                      trace_id=Path(row['path']).name, sha256=row.get('sha256'))
+                 for row in sources]), ensure_ascii=False, indent=2), encoding='utf-8')
+    facts = dict(scopes=[], jank=[], status={})
+    scope_sources=[source for source in sources if source.get('status','observed')=='observed']
+    scope_jobs=[]
+    for index,source in enumerate(scope_sources):
+        scope_request=output_dir/('scope-request-%d.json' % index)
+        scope_request.write_text(json.dumps(dict(schema=SCHEMA,jank_mode=mode,
+            sources=[dict(source_id=source['source_id'],side=source['side'],
+                          trace_path=source['path'],trace_id=Path(source['path']).name,
+                          sha256=source.get('sha256'))]),ensure_ascii=False,indent=2),encoding='utf-8')
+        scope_jobs.append((source,scope_request,'scope_catalog-%d' % index))
+    with ThreadPoolExecutor(max_workers=min(8,max(1,len(scope_jobs)+(mode=='external')))) as pool:
+        scope_futures=[pool.submit(_run_one,'scope_catalog',directory,scope_request,
+            output_dir,timeout_seconds,stem) for _,scope_request,stem in scope_jobs]
+        jank_future=(pool.submit(_run_one,'external_jank',directory,request_path,
+            output_dir,timeout_seconds) if mode=='external' else None)
+        scope_results=[future.result() for future in scope_futures]
+        jank_result=jank_future.result() if jank_future else None
+    per_source=[]
+    for (source,_,_), (rows,status) in zip(scope_jobs,scope_results):
+        if rows:
+            try:
+                rows=_scope_rows(rows,source)
+                facts['scopes'].extend(rows)
+            except Exception as exc:
+                LOG.warning('stage=local_tool tool=scope_catalog status=failed source_id=%s error=%s',
+                            source['source_id'],exc)
+                status=dict(status='failed',records=0,error_type=type(exc).__name__,error=str(exc))
+        per_source.append(dict(source_id=source['source_id'],side=source['side'],**status))
+    states={item['status'] for item in per_source}
+    aggregate=('not_installed' if not per_source or states=={'not_installed'} else
+               'succeeded' if states=={'succeeded'} else
+               'failed' if states=={'failed'} else 'partial')
+    facts['scopes']=_ordered_scopes(facts['scopes'])
+    facts['status']['scope_catalog']=dict(status=aggregate,records=len(facts['scopes']),
+                                          sources=per_source)
+    if jank_result is None:
+        facts['status']['external_jank']=dict(status='not_applicable',records=0)
+    else:
+        rows,status=jank_result
+        facts['status']['external_jank']=status
+        if rows:
+            try:
+                facts['jank']=jank_metrics(rows)
+            except Exception as exc:
+                LOG.warning('stage=local_tool tool=external_jank status=failed error=%s',exc)
+                facts['status']['external_jank']=dict(status='failed',records=0,
+                    error_type=type(exc).__name__,error=str(exc))
+    return facts
+
+
+def io_converter_config(tool_dir=None):
+    """Auto-discover the optional file-map tool using the existing IO protocol."""
+    directory = (Path(tool_dir) if tool_dir else
+                 Path(__file__).resolve().parents[3] / 'local_tools').resolve()
+    script = directory / 'io_file_map.py'
+    if not script.is_file():
+        return None
+    digest = hashlib.sha256(script.read_bytes()).hexdigest()[:16]
+    return dict(enabled=True, executable=sys.executable, cwd=str(directory),
+                semantic_version='local-io-file-map/' + digest,
+                timeout_seconds=120, cache=False,
+                args=[str(script), '--request-json', '{request_json}',
+                      '--result-json', '{output_json}'])
+
+
+def _source_matches(record, source):
+    if record.get('_unresolved_source'):
+        return False
+    if record.get('source_id') is not None:
+        return record['source_id'] == source.get('source_id')
+    if record.get('side') != source.get('side'):
+        return False
+    locator = str(record.get('trace_path') or record.get('trace_id') or '')
+    return locator in (source.get('path'), source.get('source_id'),
+                       Path(source.get('path', '')).name)
+
+
+def apply_scopes(observations, sources, records):
+    """Attach the narrowest covering operation/case interval to observations."""
+    by_id = {row['source_id']: row for row in sources}
+    by_source = {identity: [] for identity in by_id}
+    for record in records:
+        if record.get('source_id') in by_source:
+            by_source[record['source_id']].append(record)
+        elif not record.get('_unresolved_source'):
+            for identity, source in by_id.items():
+                if _source_matches(record, source):
+                    by_source[identity].append(record)
+    fields = ('application_name', 'test_case_name', 'test_case_execution_id',
+              'operation_name', 'operation_index', 'operation_type')
+    for observation in observations:
+        source = by_id.get(observation.get('source_id'))
+        if source is None:
+            continue
+        start = observation.get('start_ns')
+        if start is None:
+            continue
+        timestamp_us = float(start) / 1000
+        candidates = []
+        for row in by_source.get(observation.get('source_id'), ()):
+            try:
+                if float(row['start_us']) <= timestamp_us < float(row['end_us']):
+                    candidates.append(row)
+            except (KeyError, TypeError, ValueError):
+                continue
+        if not candidates:
+            continue
+        candidates.sort(key=lambda row: (float(row['end_us']) - float(row['start_us']),
+                                         -float(row['start_us'])))
+        scope = observation.setdefault('scope', {})
+        for field in fields:
+            value = candidates[0].get(field)
+            if value not in (None, ''):
+                scope[field] = value
+        if scope.get('application_name') and not scope.get('application'):
+            scope['application'] = scope['application_name']
+    return observations

@@ -5,6 +5,7 @@ sequences are passed to :class:`InteractionFrameMatcher`, which remains the
 single implementation of frame similarity and monotone alignment.
 """
 from collections import Counter, defaultdict
+from bisect import bisect_left, insort
 from pathlib import Path
 import re
 
@@ -12,12 +13,14 @@ from perfsage.analysis_intervals import locate_frames
 from perfsage.diagnosis_orchestrator import _frame_key
 from perfsage.interaction_alignment import InteractionFrameMatcher
 from perfsage.progressive_facts import canonicalize_dynamic_name
+from perfsage.trace_events import extract as extract_trace_events
 from perfsage.vnext.contracts import stable_id
 
 
 DO_FRAME = re.compile(r"^Choreographer#doFrame\s+(\d+)\s*$")
-EVENT_KINDS = frozenset(("click", "swipe", "start", "resume", "pause", "stop"))
-LIFECYCLE_KINDS = frozenset(("start", "resume", "pause", "stop"))
+FTRACE_LINE_TIME = re.compile(rb"\s(\d+\.\d{3,9}):\s+[^\s:]+:")
+EVENT_KINDS = frozenset(("click", "swipe", "gesture", "bind", "start", "resume", "pause", "stop"))
+LIFECYCLE_KINDS = frozenset(("bind", "start", "resume", "pause", "stop"))
 
 
 def _contract_pairs(contract):
@@ -134,12 +137,7 @@ def _frame_rows(raw, source, thread_ids, matching_scope):
 
 
 def _provider_events(rows, matching_scope):
-    """Normalize only provider-supplied interaction and lifecycle facts.
-
-    Trace marker/function names are deliberately not interpreted here.  The
-    provider owns gesture reconstruction and lifecycle identification; the
-    matcher owns only ordering, anchoring and scoring.
-    """
+    """Normalize observed interaction and lifecycle anchors for the matcher."""
     output = []
     for index, source in enumerate(rows or ()):
         row = dict(source)
@@ -161,10 +159,93 @@ def _provider_events(rows, matching_scope):
             end_timestamp=row.get("event_end_time_us", row.get("end_timestamp")),
             thread_name=thread_name,
             thread_id=row.get("thread_id"),
-            status="input" if kind in ("click", "swipe") else kind,
+            status="input" if kind in ("click", "swipe", "gesture") else kind,
             type=kind, _provider_event_index=index))
     return sorted(output, key=lambda row:(row["timestamp"], row["status"],
                                           row["_provider_event_index"]))
+
+
+def _trace_event_rows(raw, frame_thread_ids, matching_scope):
+    """Look on located frame threads and an explicitly named app main thread."""
+    tids=set(frame_thread_ids)
+    app_name=str(matching_scope.get('app_name') or '')
+    if app_name:
+        tids.update(int(tid) for tid,name in (raw.get('thread_names') or {}).items()
+                    if str(tid).isdigit() and (str(name)==app_name or
+                    (len(str(name))>=8 and app_name.endswith(str(name)))))
+    events=extract_trace_events(raw,tids,app_name=app_name or None)
+    for row in events:
+        # The matcher keys frames by app identity, not the kernel comm label.
+        # This re-labels only events already proven to belong to a selected
+        # application thread, never arbitrary InputDispatcher events.
+        row['thread_name']=app_name or row['thread_name']
+    return events
+
+
+def _merge_event_rows(primary, extracted):
+    """Keep caller-provided labels while filling missing Trace event families."""
+    merged=[dict(row) for row in (primary or ())]
+    times=defaultdict(list)
+    def family(row):
+        value=str(row.get('event_type') or row.get('type') or row.get('status') or '').lower()
+        if value in {'lifecycle','interaction','input'}:
+            value=str(row.get('status') or row.get('type') or value).lower()
+        return 'interaction' if value in {'click','swipe','gesture'} else value
+    for row in merged:
+        stamp=row.get('event_start_time_us',row.get('timestamp'))
+        try:insort(times[family(row)],float(stamp))
+        except (TypeError,ValueError):pass
+    for row in extracted:
+        stamp=float(row['event_start_time_us'])
+        group=times[family(row)]
+        index=bisect_left(group,stamp-1000)
+        if index<len(group) and group[index]<=stamp+1000:
+            continue
+        merged.append(row)
+        insort(group,stamp)
+    return merged
+
+
+def _capture_end_ns(raw, source):
+    """Read the actual last trace timestamp, not a compact function index bound.
+
+    The compact index's ``last_ns`` only covers selected function markers, so
+    it can end well before the capture. A bounded tail read avoids reparsing a
+    large Trace and leaves binary/unknown formats unclassified.
+    """
+    explicit=raw.get('capture_end_ns')
+    if explicit is not None:
+        return int(explicit)
+    path=Path(source.get('path') or '')
+    if path.suffix.lower() not in {'.ftrace','.systrace','.trace'} or not path.is_file():
+        return None
+    try:
+        with path.open('rb') as stream:
+            stream.seek(0,2)
+            stream.seek(max(0,stream.tell()-262144))
+            tail=stream.read()
+        times=FTRACE_LINE_TIME.findall(tail)
+        return int(float(times[-1])*1_000_000_000) if times else None
+    except (OSError,ValueError):
+        return None
+
+
+def _baseline_capture_misses_frame(frame, target_events, baseline_events,
+                                   baseline_capture_end_ns):
+    """True only when a shared lifecycle anchor proves baseline ended early."""
+    if baseline_capture_end_ns is None:
+        return False
+    target_us=frame['kernel_time']
+    for kind in ('resume','start','bind'):
+        target_anchors=[row['timestamp'] for row in target_events
+                        if row['status']==kind and row['timestamp']<=target_us]
+        baseline_anchors=[row['timestamp'] for row in baseline_events
+                          if row['status']==kind and row['timestamp']*1000<=baseline_capture_end_ns]
+        if target_anchors and baseline_anchors:
+            # A 100 ms tolerance covers marker and capture-bound rounding.
+            return (target_us-max(target_anchors) >
+                    baseline_capture_end_ns/1000-max(baseline_anchors)+100_000)
+    return False
 
 
 def _annotate_provider_lifecycle(frames, events):
@@ -222,6 +303,10 @@ def _events_for_scope(provider_events, source_id, observation):
     expected = {field:_scope_value(scope,names) for field,names in aliases.items()}
     output=[]
     for row in provider_events:
+        if row.get('_unresolved_source'):
+            continue
+        if row.get('source_id') is not None and row['source_id'] != source_id:
+            continue
         if row.get("side") != observation.get("side"):
             continue
         # Only dimensions present on both sides constrain selection. A missing
@@ -269,6 +354,7 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
     rows = []
     references = []
     scored_groups = 0
+    observed_event_anchors = 0
     for group_key, members in groups.items():
         target_source_id, baseline_source_id, _ = group_key
         members["targets"] = list({row["observation_id"]: row for row in members["targets"]}.values())
@@ -285,15 +371,18 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
         baseline_threads = {int(row["thread_id"]) for row in members["baselines"] if row.get("thread_id") is not None}
         target_frames = _frame_rows(target_raw, target_source, target_threads, matching_scope)
         baseline_frames = _frame_rows(baseline_raw, baseline_source, baseline_threads, matching_scope)
-        # Click/swipe and lifecycle semantics are provided by the data provider.
-        # PerfSage still derives call-stack shape from the Trace above, but it
-        # never guesses business events from marker/function names.
         target_event_rows = ((events_by_source or {}).get(target_source_id) if events_by_source
                              else _events_for_scope(provider_events,target_source_id,members["targets"][0]))
         baseline_event_rows = ((events_by_source or {}).get(baseline_source_id) if events_by_source
                                else _events_for_scope(provider_events,baseline_source_id,members["baselines"][0]))
+        target_event_rows=_merge_event_rows(target_event_rows,
+            _trace_event_rows(target_raw,target_threads,matching_scope))
+        baseline_event_rows=_merge_event_rows(baseline_event_rows,
+            _trace_event_rows(baseline_raw,baseline_threads,matching_scope))
         target_events=_provider_events(target_event_rows,matching_scope)
         baseline_events=_provider_events(baseline_event_rows,matching_scope)
+        baseline_capture_end_ns=_capture_end_ns(baseline_raw,baseline_source)
+        observed_event_anchors+=len(target_events)+len(baseline_events)
         _annotate_provider_lifecycle(target_frames,target_events)
         _annotate_provider_lifecycle(baseline_frames,baseline_events)
         bundles = matcher.align_operations(target_frames, baseline_frames,target_events,baseline_events)
@@ -312,6 +401,11 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
             if located is None:
                 rows.append(dict(target_observation_id=target["observation_id"], status="unmatched",
                                  reason="target_frame_not_located"))
+                continue
+            if _baseline_capture_misses_frame(located,target_events,baseline_events,
+                                              baseline_capture_end_ns):
+                rows.append(dict(target_observation_id=target['observation_id'],
+                                 status='unmatched',reason='baseline_capture_not_covered'))
                 continue
             target_key = "%s::%s" % (located["trace_path_id"], located["function_name"])
             match = matches.get(target_key)
@@ -352,5 +446,5 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
         rows=rows, baseline_references=list({row["observation_id"]: row for row in references}.values()),
         counts={name: counts[name] for name in ("baseline_jank", "baseline_normal", "unmatched")},
         target_jank_frames=len(rows), all_target_janks_attempted=True, aligned_groups=scored_groups,
-        limitations=(["interaction_and_lifecycle_events_require_provider_data"] if not provider_events and not events_by_source else []) + [
+        limitations=(["trace_interaction_lifecycle_anchors_unavailable"] if not observed_event_anchors else []) + [
                      "candidate_population_is_paired_trace_main_thread"])

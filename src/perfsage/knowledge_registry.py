@@ -38,6 +38,15 @@ class KnowledgeRegistry:
             return cls.bundled_harmony()
         raise KnowledgeCardError("no bundled knowledge package for platform: %s" % platform)
 
+    @staticmethod
+    def official_sources(platform: str) -> Dict[str, List[Dict[str, str]]]:
+        """Auditable public-source catalog; OpenHarmony and HarmonyOS differ."""
+        with resources.open_text("perfsage.knowledge", "official_sources.json", encoding="utf-8") as handle:
+            sources = json.load(handle)
+        if platform not in sources:
+            raise KnowledgeCardError("no official source catalog for platform: %s" % platform)
+        return deepcopy(sources[platform])
+
     @classmethod
     def from_files(cls, files: Iterable[Path], *, include_pending: bool = False) -> "KnowledgeRegistry":
         cards: List[Dict[str, Any]] = []

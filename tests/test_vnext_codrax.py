@@ -1,8 +1,9 @@
 import json
 import sys
+from pathlib import Path
 import pytest
 
-from perfsage.vnext.codrax_runner import (_delegation_eligibility,_normalize_result,delegate,
+from perfsage.vnext.codrax_runner import (_codrax_text_path,_delegation_eligibility,_normalize_result,delegate,
                                           validate_config,CodraxCancelled)
 from perfsage.synthetic_trace import write_trace
 from perfsage.vnext.engine import create_run,analyze_run
@@ -45,12 +46,13 @@ def test_codrax_only_accepts_large_low_explanation_residual_after_complete_deep_
     assert major['reason']=='deterministic_contribution_not_small'
 
 
-def test_codrax_never_substitutes_for_deep_extraction_or_missing_trace_evidence():
+def test_codrax_requires_deep_extraction_but_can_inspect_incomplete_local_coverage():
     config=validate_config({'enabled':False,'min_residual_duration_ms':0})
     shallow=_delegation_eligibility(eligibility_finding(depth='shallow'),config)
     assert shallow['reason']=='deep_analysis_not_completed'
     incomplete=_delegation_eligibility(eligibility_finding(unknown_ns=1),config)
-    assert incomplete['reason']=='scheduler_coverage_incomplete'
+    assert incomplete['eligible'] is True
+    assert incomplete['local_coverage_gap']=='scheduler_coverage_incomplete'
 
 
 def test_cross_frame_anomaly_discovery_never_delegates_to_codrax():
@@ -80,6 +82,30 @@ def test_normalizes_real_codrax_root_cause_artifact():
     assert result['conclusions'][0]['cause']=='worker holds mutex-A'
     assert result['conclusions'][0]['mechanism']=='lock_contention'
     assert result['conclusions'][0]['impact_ms']==12.0
+
+
+def test_normalizes_real_disk_v2_report_and_rejects_wrong_trace_or_window():
+    direct={'schema_version':2,'status':'available','root_causes':[{
+        'rank':1,'category':'compute_supply_shortage','thread_name':'app-10',
+        'artifact_label':'capture.ftrace','window_scope':{
+            'query_window_start_ts':1.0,'query_window_end_ts':1.2},
+        'impact_seconds':0.005,'impact_caliber':'effective_attribution',
+        'causal_qualifier':'not_applicable','summary':'供给不足',
+        'evidence':['TID 10 frequency evidence']}]}
+    request={'trace':{'path':'/tmp/capture.ftrace'},'frame':{
+        'start_time_us':1_050_000,'end_time_us':1_150_000}}
+    result=_normalize_result(direct,request)
+    assert result['status']=='explained'
+    assert result['conclusions'][0]['causal_qualifier']=='not_applicable'
+    wrong=dict(direct,root_causes=[dict(direct['root_causes'][0],artifact_label='other.ftrace')])
+    with pytest.raises(ValueError,match='artifact_label'):_normalize_result(wrong,request)
+    wrong=dict(direct,root_causes=[dict(direct['root_causes'][0],
+        window_scope={'query_window_start_ts':2.0,'query_window_end_ts':2.2})])
+    with pytest.raises(ValueError,match='query window'):_normalize_result(wrong,request)
+    missing=dict(direct,root_causes=[{key:value for key,value in direct['root_causes'][0].items()
+        if key!='window_scope'}])
+    with pytest.raises(ValueError,match='requires Trace label and query window'):
+        _normalize_result(missing,request)
 
 
 def test_unavailable_is_unknown_not_no_problem():
@@ -141,8 +167,10 @@ def test_frame_unproven_codrax_conclusion_stays_candidate(tmp_path):
         'path':sys.executable,'args':[str(script),'--root-causes-out','{output_json}']} ]})
     summary,decisions=delegate(tmp_path/'run',[finding],[{'source_id':'s1','path':str(trace),'sha256':'x'}],config)
     assert summary['succeeded']==1 and summary['candidate']==1 and summary['supported']==0
-    assert finding['hypotheses'][0]['status']=='candidate'
-    assert finding['hypotheses'][0]['impact_caliber']=='window_projection'
+    assert finding['hypotheses'][0]['status']=='insufficient'
+    assert any(row.get('source')=='codrax' and row['status']=='candidate'
+               for row in finding['hypotheses'])
+    assert next(row for row in finding['hypotheses'] if row.get('source')=='codrax')['impact_caliber']=='window_projection'
     assert decisions[0]['outcome']=='candidate'
     assert decisions[0]['stop_reason']=='codrax_frame_causality_unproven'
 
@@ -198,6 +226,32 @@ def test_enabled_codrax_requires_explicit_disk_artifact_placeholder():
     with pytest.raises(ValueError,match='output_json.*required'):
         validate_config({'enabled':True,'semantic_version':'v1','executables':[
             {'path':sys.executable,'args':['--request','{request_prompt}']} ]})
+
+
+def test_codrax_binary_sys_requires_text_conversion(tmp_path):
+    binary=tmp_path/'capture.sys';binary.write_bytes(b'\x00\x13\x01\x02binary')
+    assert _codrax_text_path({'path':str(binary),'format':'openharmony_sys'}) is None
+    text_trace=tmp_path/'capture-text.sys'
+    text_trace.write_text('# trace\nworker-1 [000] 1.000000: tracing_mark_write: B|1|doFrame\n',encoding='utf-8')
+    assert _codrax_text_path({'path':str(text_trace),'format':'openharmony_sys'})==str(text_trace)
+
+
+def test_codrax_runs_beneath_trace_directory_and_writes_absolute_artifact(tmp_path):
+    from perfsage.vnext.codrax_runner import _execute
+    trace_dir=tmp_path/'capture';trace_dir.mkdir()
+    trace=trace_dir/'frame.ftrace';trace.write_text('trace',encoding='utf-8')
+    script=tmp_path/'cwd_probe.py'
+    script.write_text(
+        'import json,os,sys\n'
+        'json.dump({"artifact_schema_version":1,"status":"unavailable",'
+        '"reason_code":os.getcwd()},open(sys.argv[1],"w",encoding="utf-8"))\n',encoding='utf-8')
+    request={'observation_id':'frame-1','trace':{'path':str(trace)},'frame':{
+        'thread_id':10,'start_time_us':100,'end_time_us':200},'metric':{'kind':'jank'},
+        'preliminary':{},'scope':{}}
+    result=_execute({'id':'probe','path':sys.executable,'args':[str(script),'{output_json}']},
+                    tmp_path/'perfsage-output'/'codrax',request,30)
+    assert Path(result['result']['reason_code'])==trace_dir
+    assert (tmp_path/'perfsage-output'/'codrax'/'frame-1'/'result.json').is_file()
 
 
 def test_codrax_rejects_unknown_argument_placeholder_before_execution():
@@ -305,9 +359,33 @@ def test_delegate_preserves_every_codrax_root_cause_for_version_grouping(tmp_pat
                                      '--root-causes-out','{output_json}']} ]})
     summary,decisions=delegate(tmp_path/'run',[finding],[{'source_id':'s1','path':str(trace),'sha256':'x'}],config)
     assert summary['succeeded']==1
-    assert [row['mechanism'] for row in finding['hypotheses']]==['synchronous_binder','compute_supply_shortage']
-    assert [row['status'] for row in finding['hypotheses']]==['supported','candidate']
+    codrax_rows=[row for row in finding['hypotheses'] if row.get('source')=='codrax']
+    assert [row['mechanism'] for row in codrax_rows]==['synchronous_binder','compute_supply_shortage']
+    assert [row['status'] for row in codrax_rows]==['supported','candidate']
     assert len(decisions[0]['candidate_hypotheses'])==2
+
+
+def test_codrax_unproven_result_preserves_local_frame_conclusion(tmp_path):
+    script=tmp_path/'candidate.py'
+    script.write_text(
+        'import argparse,json\n'
+        'p=argparse.ArgumentParser();p.add_argument("--root-causes-out");a=p.parse_args()\n'
+        'json.dump({"artifact_schema_version":1,"status":"available","trace_root_causes":'
+        '{"schema_version":2,"root_causes":[{"rank":1,"category":"compute_supply_shortage",'
+        '"impact_seconds":0.001,"impact_caliber":"window_projection",'
+        '"causal_qualifier":"not_applicable","summary":"candidate",'
+        '"description":"candidate only","evidence":["frequency observed"]}]}},'
+        'open(a.root_causes_out,"w",encoding="utf-8"))\n',encoding='utf-8')
+    trace=tmp_path/'trace.txt';trace.write_text('trace',encoding='utf-8')
+    finding=eligibility_finding()
+    original=list(finding['hypotheses'])
+    config=validate_config({'enabled':True,'semantic_version':'candidate-v1',
+        'min_residual_duration_ms':0,'executables':[{'path':sys.executable,
+        'args':[str(script),'--root-causes-out','{output_json}']}]})
+    summary,_=delegate(tmp_path/'run',[finding],[{'source_id':'s1','path':str(trace)}],config)
+    assert summary['candidate']==1 and summary['supported']==0
+    assert finding['hypotheses'][0]==original[0]
+    assert finding['hypotheses'][1]['source']=='codrax'
 
 
 def test_engine_uses_codrax_file_before_version_grouping(tmp_path):

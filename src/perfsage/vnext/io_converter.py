@@ -150,12 +150,16 @@ def enrich(run_dir,observations,sources,config):
     if not config['enabled'] or not request['records']:
         summary['status']='not_applicable' if not request['records'] else 'disabled'
         return summary
-    cache=StageCache(Path(run_dir).parent/'io-conversion-cache.sqlite')
     try:
-        cached=cache.run('io_conversion',['io-conversion/2-dev-inode',config['semantic_version']],request,
-                         lambda:_execute(run_dir,request,config))
-        converted=cached.value['records'];summary['cache_hit']=cached.cache_hit
-        summary['elapsed_ms']=cached.value.get('elapsed_ms')
+        if config.get('cache',True):
+            cache=StageCache(Path(run_dir).parent/'io-conversion-cache.sqlite')
+            cached=cache.run('io_conversion',['io-conversion/2-dev-inode',config['semantic_version']],request,
+                             lambda:_execute(run_dir,request,config))
+            converted=cached.value['records'];summary['cache_hit']=cached.cache_hit
+            summary['elapsed_ms']=cached.value.get('elapsed_ms')
+        else:
+            result=_execute(run_dir,request,config)
+            converted=result['records'];summary['elapsed_ms']=result.get('elapsed_ms')
     except Exception as exc:
         summary.update(status='failed',failed=len(request['records']),error_type=type(exc).__name__,error=str(exc))
         return summary

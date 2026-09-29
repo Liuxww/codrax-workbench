@@ -74,6 +74,18 @@
       {"title": "Perfetto: Android jank detection with FrameTimeline", "url": "https://perfetto.dev/docs/data-sources/frametimeline"}
     ]
   },
+  "openharmony": {
+    "trace_semantics": [
+      {"title": "OpenHarmony: 常用Trace使用指导", "url": "https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/performance/common-trace-using-instructions.md"}
+    ],
+    "trace_collection": [
+      {"title": "OpenHarmony: HiTrace 采集与标签", "url": "https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/dfx/hitrace.md"},
+      {"title": "OpenHarmony: HiTraceMeter 用户态打点", "url": "https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/dfx/hitracemeter-view.md"}
+    ],
+    "jank_diagnostics": [
+      {"title": "OpenHarmony: 主线程超时事件", "url": "https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/dfx/hiappevent-watcher-mainthreadjank-events.md"}
+    ]
+  },
   "harmony": {
     "concurrency": [
       {"title": "Huawei Developer: Overview of Concurrency in Time-Consuming Tasks", "url": "https://developer.huawei.com/consumer/en/doc/harmonyos-guides-V14/time-consuming-task-overview-V14"}

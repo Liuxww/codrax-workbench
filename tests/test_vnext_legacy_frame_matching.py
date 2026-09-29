@@ -1,4 +1,4 @@
-from perfsage.vnext.legacy_frame_matching import plan
+from perfsage.vnext.legacy_frame_matching import plan, _capture_end_ns, _merge_event_rows
 
 
 def _raw(prefix):
@@ -93,6 +93,26 @@ def test_provider_click_events_are_forwarded_to_frame_matcher():
     assert any('同类型同序号交互' in reason for reason in result['rows'][0]['reasons'])
 
 
+def test_trace_paired_clicks_are_used_without_provider():
+    target = _observation('target-jank', 'target', 'tm', 'target-source', 1_000_000, 2_000_000)
+    baseline = _observation('baseline-jank', 'baseline', 'bm', 'baseline-source', 3_000_000, 4_000_000)
+    target_raw=_raw('reader');baseline_raw=_raw('reader')
+    for raw,down,up in ((target_raw,500_000,510_000),(baseline_raw,400_000,410_000)):
+        raw['functions']['10'].extend([
+            {'id':3,'parent_id':None,'name':'dispatchTouchEvent ACTION_DOWN',
+             'start_ns':down,'end_ns':down+1000},
+            {'id':4,'parent_id':None,'name':'dispatchTouchEvent ACTION_UP',
+             'start_ns':up,'end_ns':up+1000}])
+    contract={'method':'paired','matched_pairs':[{'target_metric_id':'tm','baseline_metric_id':'bm'}]}
+    sources={'target-source':{'source_id':'target-source','path':'target.trace'},
+             'baseline-source':{'source_id':'baseline-source','path':'baseline.trace'}}
+    result=plan([target,baseline],{'target-source':target_raw,'baseline-source':baseline_raw},
+                sources,contract)
+    assert result['counts']['baseline_normal']==1
+    assert any('同类型同序号交互' in reason for reason in result['rows'][0]['reasons'])
+    assert 'trace_interaction_lifecycle_anchors_unavailable' not in result['limitations']
+
+
 def test_formal_provider_event_catalog_is_selected_by_business_scope():
     target = _observation('target-jank', 'target', 'tm', 'target-source', 1_000_000, 2_000_000)
     baseline = _observation('baseline-jank', 'baseline', 'bm', 'baseline-source', 3_000_000, 4_000_000)
@@ -162,3 +182,36 @@ def test_frame_stack_profile_is_derived_from_trace_leaf_functions(monkeypatch):
     plan([target,baseline],{'target-source':target_raw,'baseline-source':baseline_raw},sources,contract)
     assert observed['target'] == observed['baseline']
     assert observed['target'] == (('measure item <number>', 1),)
+
+
+def test_baseline_capture_ending_before_target_phase_is_not_ordinary_unmatched(tmp_path):
+    target=_observation('target-jank','target','tm','target-source',9_000_000_000,9_001_000_000)
+    baseline=_observation('baseline-jank','baseline','bm','baseline-source',4_000_000_000,4_001_000_000)
+    target_raw={'thread_names':{'10':'reader'},'functions':{'10':[
+        {'id':1,'parent_id':None,'name':'activityResume','start_ns':1_000_000_000,'end_ns':1_001_000_000},
+        {'id':2,'parent_id':None,'name':'Choreographer#doFrame 1','start_ns':9_000_000_000,'end_ns':9_001_000_000}]}}
+    baseline_raw={'thread_names':{'10':'reader'},'capture_end_ns':7_000_000_000,'functions':{'10':[
+        {'id':1,'parent_id':None,'name':'activityResume','start_ns':1_000_000_000,'end_ns':1_001_000_000},
+        {'id':2,'parent_id':None,'name':'Choreographer#doFrame 2','start_ns':4_000_000_000,'end_ns':4_001_000_000}]}}
+    contract={'method':'paired','matched_pairs':[{'target_metric_id':'tm','baseline_metric_id':'bm'}]}
+    sources={'target-source':{'source_id':'target-source','path':str(tmp_path/'target.ftrace')},
+             'baseline-source':{'source_id':'baseline-source','path':str(tmp_path/'baseline.ftrace')}}
+    result=plan([target,baseline],{'target-source':target_raw,'baseline-source':baseline_raw},sources,contract)
+    assert result['rows'][0]['reason']=='baseline_capture_not_covered'
+    assert not result['baseline_references']
+
+
+def test_capture_end_uses_actual_ftrace_tail_not_last_selected_function(tmp_path):
+    path=tmp_path/'baseline.ftrace'
+    path.write_text('app-10 [000] .... 1.000000: tracing_mark_write: B|10|foo\n'
+                    'idle-0 [001] .... 7.123456: sched_switch: x\n')
+    assert _capture_end_ns({'last_ns':1_000_000_000},{'path':str(path)})==7_123_456_000
+
+
+def test_provider_click_and_trace_lifecycle_are_combined_without_duplicate_touch():
+    primary=[{'event_type':'click','event_start_time_us':250,'thread_name':'reader'}]
+    extracted=[{'event_type':'gesture','event_start_time_us':250,'thread_name':'reader'},
+               {'event_type':'resume','event_start_time_us':100,'thread_name':'reader'}]
+    result=_merge_event_rows(primary,extracted)
+    assert [(row['event_type'],row['event_start_time_us']) for row in result]==[
+        ('click',250),('resume',100)]

@@ -42,7 +42,7 @@ class InteractionFrameMatcher:
         self.expiry_us = float(expiry_ms) * 1000
         if not 0 < self.near_us < self.expiry_us:
             raise ValueError('require 0 < near_ms < expiry_ms')
-        self.kind_mapping = kind_mapping or {'click': 'click', 'swipe': 'swipe'}
+        self.kind_mapping = kind_mapping or {'click': 'click', 'swipe': 'swipe', 'gesture': 'gesture'}
 
     def annotate(self, frames, events):
         frames, events = records(frames), records(events)
@@ -62,7 +62,7 @@ class InteractionFrameMatcher:
             status = str(row.get('status') or '').lower()
             raw_kind = row.get('type') if status == 'input' else status
             kind = self.kind_mapping.get(str(raw_kind or '').lower())
-            if kind not in {'click', 'swipe'}:
+            if kind not in {'click', 'swipe', 'gesture'}:
                 diagnostics['events_not_used'] += 1
                 continue
             group = scope(row)
@@ -105,9 +105,17 @@ class InteractionFrameMatcher:
 
     def _score(self, target, baseline, duration_scale, state_scales, explain):
         a, b = target.get('_interaction_v2'), baseline.get('_interaction_v2')
-        if a and b and a['anchor'] != b['anchor']:
+        left_phase=target.get('_lifecycle_anchor')
+        right_phase=baseline.get('_lifecycle_anchor')
+        if left_phase and right_phase and left_phase[0]!=right_phase[0]:
+            return -math.inf, ['生命周期阶段不同，不匹配'] if explain else []
+        if a and b and a['anchor'] != b['anchor'] and 'gesture' not in (a['anchor'][0],b['anchor'][0]):
             return -math.inf, ['交互类型或操作内序号不同，不匹配'] if explain else []
         score, reasons = _similarity(target, baseline, duration_scale, state_scales, explain)
+        if a and b and 'gesture' in (a['anchor'][0],b['anchor'][0]) and a['anchor']!=b['anchor']:
+            # Numeric MOVE without coordinates cannot distinguish a tap with
+            # jitter from a swipe; never turn that uncertainty into a veto.
+            return score,reasons
         if not a or not b or max(a['offset_us'], b['offset_us']) > self.expiry_us:
             return score, reasons
         if max(a['offset_us'], b['offset_us']) < self.near_us:

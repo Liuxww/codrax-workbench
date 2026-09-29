@@ -18,7 +18,7 @@ from .cross_frame import hypothesis_impact_ns,hypothesis_signature
 
 LOG=logging.getLogger(__name__)
 RESULT_SCHEMA="perfsage-codrax-frame-result/1"
-CODRAX_INTEGRATION_VERSION='codrax-integration/4'
+CODRAX_INTEGRATION_VERSION='codrax-integration/5-scoped-artifact'
 CODRAX_ROOT_CAUSE_SCHEMA=2
 CODRAX_CAUSAL_QUALIFIERS={'proven','frame_unproven','not_applicable'}
 CODRAX_IMPACT_CALIBERS={'effective_attribution','window_projection'}
@@ -159,16 +159,23 @@ def _delegation_eligibility(finding,config):
     purpose=finding.get('analysis_purpose') or ('frame_root_cause' if finding.get('metric_kind')=='jank' else None)
     if purpose!='frame_root_cause':
         return dict(base,reason='not_frame_root_cause_analysis')
+    if not isinstance(finding.get('thread_id'),int) or finding['thread_id']<=0 or \
+            int(finding.get('end_ns') or 0)<=int(finding.get('start_ns') or 0):
+        return dict(base,reason='thread_or_frame_window_unavailable')
     if not (finding.get('selection') or {}).get('selected'):
         return dict(base,reason='not_selected_for_investigation')
-    complete,reason=_evidence_complete(finding)
-    if not complete:return dict(base,reason=reason)
+    complete,coverage_gap=_evidence_complete(finding)
+    if finding.get('analysis_depth')!='deep':
+        return dict(base,reason='deep_analysis_not_completed')
+    # Incomplete local event coverage is exactly a reason to ask the specialist
+    # to inspect the raw Trace. It must not silently disable delegation.
     required=_required_explanation_ns(finding)
     explained=min(required,_deterministic_impact_ns(finding))
     ratio=explained/required if required else 1.0
     residual=max(0,required-explained)
     detail=dict(base,required_explanation_ns=required,deterministic_impact_ns=explained,
-                explained_ratio=round(ratio,6),residual_ns=residual)
+                explained_ratio=round(ratio,6),residual_ns=residual,
+                local_evidence_complete=complete,local_coverage_gap=coverage_gap)
     if ratio>config['max_deterministic_explained_ratio']:
         return dict(detail,reason='deterministic_contribution_not_small')
     if residual<float(config['min_residual_duration_ms'])*1_000_000:
@@ -176,8 +183,14 @@ def _delegation_eligibility(finding,config):
     return dict(detail,eligible=True,reason='large_unexplained_single_frame_residual')
 
 
-def _normalize_result(payload):
+def _normalize_result(payload,request=None):
     if not isinstance(payload,dict):raise ValueError('Codrax result must be a JSON object')
+    # Codrax's normal on-disk *.root-causes.json is the v2 report itself;
+    # --root-causes-out may additionally wrap that same report in an envelope.
+    direct_v2=payload.get('schema_version')==CODRAX_ROOT_CAUSE_SCHEMA
+    if direct_v2:
+        payload={'artifact_schema_version':1,'status':payload.get('status'),
+                 'trace_root_causes':payload}
     # Codrax --root-causes-out writes a guaranteed-delivery envelope.  An
     # unavailable artifact means "no valid model selection", never "no root
     # cause exists".  Preserve that distinction as unknown.
@@ -205,6 +218,20 @@ def _normalize_result(payload):
         if len(str(item.get('description') or '').strip())>320:
             raise ValueError('Codrax root cause description exceeds 320 characters')
         if item.get('rank')!=index+1:raise ValueError('Codrax root_causes ranks must be contiguous and one-based')
+        if request is not None:
+            expected=Path(request['trace']['path']).name
+            if direct_v2 and (not item.get('artifact_label') or not item.get('window_scope')):
+                raise ValueError('Codrax direct result requires Trace label and query window for frame validation')
+            if item.get('artifact_label') is not None and item['artifact_label']!=expected:
+                raise ValueError('Codrax root cause artifact_label differs from requested Trace')
+            window=item.get('window_scope') or {}
+            left=window.get('query_window_start_ts');right=window.get('query_window_end_ts')
+            start=request['frame']['start_time_us']/1_000_000
+            end=request['frame']['end_time_us']/1_000_000
+            if window and (not isinstance(left,(int,float)) or not isinstance(right,(int,float)) or
+                    not math.isfinite(left) or not math.isfinite(right) or right<=left or
+                    left>end or right<start or right-left>max(0.5,3*(end-start))):
+                raise ValueError('Codrax root cause query window does not match requested frame')
         category=item.get('category')
         if category not in CODRAX_ROOT_CAUSE_CATEGORIES:raise ValueError('Codrax root cause category is invalid')
         thread_name=item.get('thread_name');resource_name=item.get('resource_name');phase_name=item.get('phase_name')
@@ -224,6 +251,9 @@ def _normalize_result(payload):
         impact=item.get('impact_seconds')
         if isinstance(impact,bool) or not isinstance(impact,(int,float)) or not math.isfinite(impact) or impact<=0:
             raise ValueError('Codrax root cause impact_seconds must be finite and positive')
+        if request is not None and item.get('window_scope') and \
+                impact>(request['frame']['end_time_us']-request['frame']['start_time_us'])/1_000_000+0.001:
+            raise ValueError('Codrax root cause impact exceeds requested frame window')
         impact_breakdown=item.get('impact_breakdown')
         if impact_breakdown is not None:
             if not isinstance(impact_breakdown,dict):raise ValueError('Codrax root cause impact_breakdown must be an object')
@@ -260,7 +290,7 @@ def _request(finding,source):
     if len(refs)>1 and isinstance(refs[1],dict):locator=dict(refs[1])
     preliminary=(finding.get('hypotheses') or [{}])[0]
     return dict(schema='perfsage-codrax-frame-request/1',observation_id=finding['observation_id'],
-        trace=dict(path=source['path'],trace_id=finding.get('trace_id'),source_id=finding.get('source_id'),
+        trace=dict(path=_codrax_text_path(source),trace_id=finding.get('trace_id'),source_id=finding.get('source_id'),
                    sha256=source.get('sha256'),side=finding.get('side')),
         frame=dict(thread_id=finding.get('thread_id'),start_time_us=finding.get('start_ns',0)//1000,
                    end_time_us=max(finding.get('start_ns',0)//1000+1,finding.get('end_ns',0)//1000),
@@ -272,17 +302,43 @@ def _request(finding,source):
         required_result_schema=RESULT_SCHEMA)
 
 
+def _codrax_text_path(source):
+    converted=source.get('codrax_trace_path')
+    if converted:return str(converted)
+    path=str(source.get('path') or '')
+    if source.get('format')=='openharmony_sys':
+        try:
+            with Path(path).open('rb') as stream:sample=stream.read(4096)
+        except OSError:return None
+        printable=sum(byte in (9,10,13) or 32<=byte<=126 or byte>=128 for byte in sample)
+        if not sample or b'\0' in sample or b'\n' not in sample or printable/len(sample)<0.95:
+            return None
+        return path
+    if source.get('format')=='text_ftrace' or (
+            not source.get('format') and Path(path).suffix.lower() in {'.txt','.ftrace','.systrace'}):
+        return path
+    return None
+
+
 def _prompt(request):
     frame=request['frame'];metric=request['metric'];preliminary=request['preliminary']
-    return ('分析所附 Trace 中指定目标帧的单帧根因。只输出能够由 Trace 证据支撑的线程、函数、资源或机制；'
-            '无法形成可靠根因时保持 unavailable，不要猜测。目标线程 TID={tid}，时间窗={start}..{end} us，'
-            '指标={kind}，PerfSage 初步状态={status}，初步机制={mechanism}。').format(
+    scope=request.get('scope') or {}
+    return ('仅分析所附文本 Trace 中 TID={tid} 的目标帧，Trace 绝对时间窗 {start}..{end} 微秒。'
+            '帧 VSYNC={vsync}，丢帧判据={detector}，阈值={threshold} ms。'
+            '问题：该线程在此窗口内为何未及时完成绘帧？沿真实唤醒/调度/函数/锁/IO 链定位，'
+            '明确导致目标帧延迟的线程 TID、函数或资源及发生区间；区分目标自身与依赖线程。'
+            '窗口外事件只可作上下文，不得计入影响时长；不要把同窗相关性当成因果。'
+            '只保留对这帧有时间重叠和依赖证据的根因，无法确认则返回 unavailable。'
+            '指标={kind}，已知初步状态={status}，初步机制={mechanism}，本地线索={reason}。').format(
                 tid=frame.get('thread_id'),start=frame['start_time_us'],end=frame['end_time_us'],
-                kind=metric.get('kind'),status=preliminary.get('status'),mechanism=preliminary.get('mechanism'))
+                vsync=scope.get('do_frame_vsync_id') or '未知',detector=scope.get('detector') or '外部丢帧标记',
+                threshold=scope.get('threshold_ms') or '未提供',kind=metric.get('kind'),
+                status=preliminary.get('status'),mechanism=preliminary.get('mechanism'),
+                reason=preliminary.get('reason') or '无')
 
 
 def _execute(endpoint,task_dir,request,timeout,cancel_check=None):
-    identity=request['observation_id'];directory=task_dir/identity;directory.mkdir(parents=True,exist_ok=True)
+    identity=request['observation_id'];directory=(task_dir/identity).resolve();directory.mkdir(parents=True,exist_ok=True)
     request_path=directory/'request.json';output_path=directory/'result.json'
     # A retry must never accept a result left by an earlier process.  Codrax
     # owns creation of this invocation's explicit artifact.
@@ -295,8 +351,17 @@ def _execute(endpoint,task_dir,request,timeout,cancel_check=None):
         start_us=request['frame']['start_time_us'],end_us=request['frame']['end_time_us'])
     try:arguments=[arg.format(**values) for arg in endpoint['args']]
     except KeyError as exc:raise ValueError('unknown Codrax argument placeholder: '+str(exc)) from exc
+    trace_path=Path(request['trace']['path']).resolve()
+    working_dir=trace_path.parent
+    if endpoint.get('cwd'):
+        configured=Path(endpoint['cwd']).resolve()
+        try:trace_path.relative_to(configured)
+        except ValueError:
+            LOG.warning('stage=codrax_single_frame configured_cwd_outside_trace=%s using_trace_parent=%s',
+                        configured,working_dir)
+        else:working_dir=configured
     started=perf_counter();process=subprocess.Popen([endpoint['path']]+arguments,
-        cwd=endpoint.get('cwd'),stdout=subprocess.PIPE,stderr=subprocess.PIPE,shell=False)
+        cwd=str(working_dir),stdout=subprocess.PIPE,stderr=subprocess.PIPE,shell=False)
     deadline=started+timeout
     while True:
         if cancel_check is not None and cancel_check():
@@ -318,7 +383,7 @@ def _execute(endpoint,task_dir,request,timeout,cancel_check=None):
     raw=output_path.read_bytes()
     try:payload=json.loads(raw.decode('utf-8-sig'))
     except (UnicodeDecodeError,json.JSONDecodeError) as exc:raise ValueError('Codrax output is not valid UTF-8 JSON') from exc
-    return dict(result=_normalize_result(payload),endpoint_id=endpoint['id'],elapsed_ms=round(elapsed,3))
+    return dict(result=_normalize_result(payload,request),endpoint_id=endpoint['id'],elapsed_ms=round(elapsed,3))
 
 
 def delegate(run_dir,findings,sources,config,cancel_check=None):
@@ -334,6 +399,8 @@ def delegate(run_dir,findings,sources,config,cancel_check=None):
         audit=_delegation_eligibility(finding,config)
         if finding.get('source_id') not in by_source:
             audit=dict(audit,eligible=False,reason='trace_source_unavailable')
+        elif not _codrax_text_path(by_source[finding['source_id']]):
+            audit=dict(audit,eligible=False,reason='codrax_text_trace_unavailable')
         finding['codrax_eligibility']=audit
         if audit['eligible']:eligible.append(finding)
         else:
@@ -343,7 +410,7 @@ def delegate(run_dir,findings,sources,config,cancel_check=None):
     summary['eligible']=len(eligible);selected=eligible[:config['max_tasks_per_run']]
     summary['deferred']=len(eligible)-len(selected)
     cache=StageCache(Path(run_dir).parent/'codrax-cache.sqlite')
-    version=['codrax-frame/3',config['semantic_version']]
+    version=['codrax-frame/6',config['semantic_version']]
     pending=[]
     for finding in selected:
         request=_request(finding,by_source[finding['source_id']])
@@ -404,12 +471,12 @@ def delegate(run_dir,findings,sources,config,cancel_check=None):
     # failed or half-written tasks are never cached.
     if cancelled is not None:
         for finding,request,row in executed:
-            if row['status']=='succeeded':
+            if row['status']=='succeeded' and row['result']['status']=='explained':
                 value={key:row[key] for key in ('result','endpoint_id','elapsed_ms')}
                 cache.run('codrax_frame',version,request,lambda value=value:value)
         raise cancelled
     for finding,request,row in executed:
-        if row['status']=='succeeded':
+        if row['status']=='succeeded' and row['result']['status']=='explained':
             value={key:row[key] for key in ('result','endpoint_id','elapsed_ms')}
             cache.run('codrax_frame',version,request,lambda value=value:value)
         summary['results'].append(row)
@@ -435,16 +502,21 @@ def delegate(run_dir,findings,sources,config,cancel_check=None):
         result=audit['result'];finding['codrax']=audit
         if result['status']=='explained':
             summary['succeeded']+=1;conclusion=result['conclusions'][0]
-            finding['prior_hypotheses']=finding['hypotheses']
-            finding['hypotheses']=[dict(mechanism=item['mechanism'],
+            prior=list(finding.get('hypotheses') or [])
+            finding['prior_hypotheses']=prior
+            codrax_hypotheses=[dict(mechanism=item['mechanism'],
                 status='supported' if item.get('causal_qualifier')=='proven' else 'candidate',
-                reason=item['cause'],cause=item['cause'],function=item.get('function'),
+                reason=item['cause'],cause=item['cause'],summary=item.get('summary'),
+                function=item.get('function'),
                 thread_name=item.get('thread_name'),resource_name=item.get('resource_name'),
                 evidence=item['evidence'],source='codrax',rank=item.get('rank'),
                 impact_ms=item.get('impact_ms'),impact_caliber=item.get('impact_caliber'),
                 causal_qualifier=item.get('causal_qualifier'))
                 for item in result['conclusions']]
-            supported=[item for item in finding['hypotheses'] if item['status']=='supported']
+            supported=[item for item in codrax_hypotheses if item['status']=='supported']
+            # Unproven specialist observations must not erase existing local
+            # findings or turn a candidate into the displayed frame cause.
+            finding['hypotheses']=(codrax_hypotheses+prior if supported else prior+codrax_hypotheses)
             summary['supported']+=bool(supported);summary['candidate']+=not bool(supported)
             if supported:finding['causal_function']=supported[0].get('function')
             outcome='supported' if supported else 'candidate'

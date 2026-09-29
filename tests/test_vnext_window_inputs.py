@@ -1,0 +1,95 @@
+from email.message import Message
+from io import BytesIO
+from pathlib import Path
+from zipfile import ZipFile
+
+import pytest
+
+from perfsage.vnext import window_inputs
+
+
+def _workbook(path, trace='https://example.invalid/a.sys', end=200,
+              include_application=True):
+    workbook = ('<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                '<sheets><sheet name="区间" sheetId="1" r:id="rId1"/></sheets></workbook>')
+    relationships = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                     '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>')
+    sheet = ('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+             'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+             '<sheetData><row r="1">'
+             '<c r="A1" t="inlineStr"><is><t>Trace路径</t></is></c>'
+             '<c r="B1" t="inlineStr"><is><t>开始时间</t></is></c>'
+             '<c r="C1" t="inlineStr"><is><t>结束时间</t></is></c>%s</row>'
+             '<row r="2"><c r="A2" t="inlineStr"><is><t>下载</t></is></c>'
+             '<c r="B2"><v>100</v></c><c r="C2"><v>%d</v></c>%s</row></sheetData>'
+             '<hyperlinks><hyperlink ref="A2" r:id="rId2"/></hyperlinks></worksheet>') % (
+                 '<c r="D1" t="inlineStr"><is><t>应用名</t></is></c>' if include_application else '',
+                 end,
+                 '<c r="D2" t="inlineStr"><is><t>阅读器</t></is></c>' if include_application else '')
+    link = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId2" Target="%s" TargetMode="External"/></Relationships>' % trace)
+    with ZipFile(path, 'w') as archive:
+        archive.writestr('xl/workbook.xml', workbook)
+        archive.writestr('xl/_rels/workbook.xml.rels', relationships)
+        archive.writestr('xl/worksheets/sheet1.xml', sheet)
+        archive.writestr('xl/worksheets/_rels/sheet1.xml.rels', link)
+
+
+def test_xlsx_reads_hyperlink_target_and_trace_local_microseconds(tmp_path):
+    path = tmp_path / 'windows.xlsx'
+    _workbook(path)
+    rows = window_inputs.read_windows(path)
+    assert rows == [dict(row=2, trace='https://example.invalid/a.sys',
+                         application_name='阅读器', start_us=100, end_us=200)]
+
+
+def test_three_column_workbook_uses_command_application_name(tmp_path):
+    path = tmp_path / 'windows.xlsx'
+    _workbook(path, include_application=False)
+    rows = window_inputs.read_windows(path, default_application='浏览器')
+    assert rows[0]['application_name'] == '浏览器'
+
+
+def test_downloads_one_copy_per_url_and_reuses_cache(tmp_path, monkeypatch):
+    payload = b'example binary trace'
+    calls = []
+
+    class Response:
+        def __init__(self):
+            self.stream = BytesIO(payload)
+            self.headers = Message()
+            self.headers.add_header('Content-Disposition', 'attachment; filename="sample.sys"')
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            self.stream.close()
+
+        def read(self, size):
+            return self.stream.read(size)
+
+    def open_url(request, timeout):
+        calls.append(request.full_url)
+        return Response()
+
+    monkeypatch.setattr(window_inputs, 'urlopen', open_url)
+    rows = [dict(row=index, trace='https://example.invalid/download?token=secret',
+                 application_name='阅读器', start_us=100, end_us=200)
+            for index in (2, 3)]
+    first = window_inputs.acquire_traces(rows, tmp_path / 'cache', workers=4)
+    second = window_inputs.acquire_traces(rows, tmp_path / 'cache', workers=4)
+    assert len(calls) == 1
+    assert all(row['local_trace'] == first[0]['local_trace'] for row in first + second)
+    assert all(row['download_cache_hit'] for row in second)
+    assert Path(first[0]['local_trace']).read_bytes() == payload
+    assert 'token=secret' not in (tmp_path / 'cache' / 'download-index.json').read_text()
+    assert 'trace' not in first[0]
+
+
+def test_rejects_nonpositive_interval(tmp_path):
+    path = tmp_path / 'windows.xlsx'
+    _workbook(path, end=100)
+    with pytest.raises(ValueError, match='end_us'):
+        window_inputs.read_windows(path)

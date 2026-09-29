@@ -13,7 +13,7 @@ def locate_frames(frames, events):
     for event in events:
         status = str(event.get('status', '')).lower()
         kind = str(event.get('type', '')).lower() if status == 'input' else status
-        family = 'interaction' if kind in {'click', 'swipe'} else 'lifecycle' if kind in {'start', 'resume', 'pause', 'stop'} else None
+        family = 'interaction' if kind in {'click', 'swipe', 'gesture'} else 'lifecycle' if kind in {'bind', 'start', 'resume', 'pause', 'stop'} else None
         if family is None:
             continue
         stamp = event.get('timestamp')

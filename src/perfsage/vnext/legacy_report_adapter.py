@@ -111,6 +111,8 @@ def _report_profile(result, findings):
 
 
 def _hypothesis_title(hypothesis):
+    if hypothesis.get('source')=='codrax':
+        return hypothesis.get('summary') or hypothesis.get('cause') or '原因待确认'
     if hypothesis.get('mechanism')=='sleep_dependency':
         detail=hypothesis.get('sleep_detail') or {}
         nested=detail.get('root_cause') or {}
@@ -436,6 +438,8 @@ def _marked_frame_trace_window(finding,hypothesis):
 
 
 def _hypothesis_detail(hypothesis):
+    if hypothesis.get('source')=='codrax':
+        return hypothesis.get('cause') or '证据不足'
     if hypothesis.get('status')!='supported':return ''
     if hypothesis.get('mechanism')=='sleep_dependency':
         detail=hypothesis.get('sleep_detail') or {}
@@ -629,6 +633,9 @@ def _pattern_title(pattern,has_baseline=True):
 
 def adapt(result):
     findings=result.get('findings',[]);by_id={row['observation_id']:row for row in findings}
+    unmatched_frame_reasons={row['target_observation_id']:row.get('reason')
+        for row in ((result.get('comparison_contract') or {}).get('frame_matching') or {}).get('rows',[])
+        if row.get('status')=='unmatched' and row.get('target_observation_id')}
     profile=_report_profile(result,findings)
     optimizations={row.get('observation_id'):row for row in result.get('optimizations',[]) if row.get('observation_id')}
     formal_groups=result.get('formal_groups') or []
@@ -688,7 +695,10 @@ def adapt(result):
         frames.append(dict(frame_key=finding['observation_id'],**scope,target=target,baseline=baseline_data,
             baseline_match=(dict(matched=bool(baseline),
                                  reason=('；'.join(str(value) for value in comparison.get('frame_match_reasons',[]))
-                                         or '帧级匹配算法配对') if baseline else '无可信逐样本配对',
+                                         or '帧级匹配算法配对') if baseline else
+                                 ('基线 Trace 采集未覆盖该时段'
+                                  if unmatched_frame_reasons.get(finding['observation_id'])=='baseline_capture_not_covered'
+                                  else '无可信逐样本配对'),
                                  score=comparison.get('frame_match_score'))
                             if profile['has_baseline'] else dict(not_applicable=True)),
             difference_results=target['analysis_results'] if baseline else [],

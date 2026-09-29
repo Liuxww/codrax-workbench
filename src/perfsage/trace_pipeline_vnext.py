@@ -15,13 +15,18 @@ from time import perf_counter
 from . import native_trace
 from .interval_ops import StateDurationOperator,interval_pairs
 from .local_trace import build_trace_window
+from .trace_events import relevant_marker_name
+from .platform_knowledge import frame_marker_meaning
 from .stage_cache_vnext import StageCache
 
-TRACE_FACT_VERSION='trace-facts/10-sleep-blocker-call-identity'
+TRACE_FACT_VERSION='trace-facts/13-input-dispatcher-motion-anchors'
 TRACE_QUERY_VERSION='trace-query/6-multihop-frame-dependency-lanes'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
-              'render','draw','traversal','measure','layout','present','gpu','surface','compose')
+              'render','draw','traversal','measure','layout','present','gpu','surface','compose',
+              'uitaskscheduler::flushtask',
+              'rsmainthread::processcommand','rsmainthread::docomposition',
+              'rsmainthread::calcocclusion')
 DEFAULT_FUNCTION_CANDIDATE_POLICY=dict(semantic_version='android-frame-names/1',
     match='contains_any',tokens=list(FRAME_TOKENS))
 
@@ -72,12 +77,15 @@ def _competitor_supply(row,state_rows,windows,frequencies,maximum):
 
 
 def is_frame_like_span(name):
+    if frame_marker_meaning(name) is not None:return True
     lower=str(name or '').lower()
     return any(token in lower for token in FRAME_TOKENS)
 
 
 def frame_phase(name):
     """Classify only a measured pipeline role; never infer frame causality."""
+    official=frame_marker_meaning(name)
+    if official is not None:return official.phase
     lower=str(name or '').lower()
     if any(token in lower for token in ('vsync','choreographer','doframe')):return 'frame_schedule'
     if any(token in lower for token in ('measure','layout','traversal')):return 'ui_traversal'
@@ -113,11 +121,15 @@ def frame_timeline(functions,thread_id,thread_name=''):
         # A closed DrawFrame span remains a valid measured stage even when a
         # missing wakeup leaves part of that span's scheduler state unknown.
         if not row.get('marker_complete',row.get('complete')) or not is_frame_like_span(name):continue
-        phase=frame_phase(name);role=frame_role(name,phase)
+        official=frame_marker_meaning(name)
+        phase=frame_phase(name)
+        role=('render_service' if official and official.subsystem=='render_service'
+              else frame_role(name,phase))
         items.append(dict(index=0,thread_id=thread_id,thread_name=thread_name,name=name,role=role,phase=phase,
                           role_authority=dict(kind=('frame_marker_role' if role in ('expected','actual','jank')
                                                    else 'pipeline_stage_role'),
-                                              source='trace_span_name_semantics',evidence=name),
+                                              source=('official_marker_semantics' if official else 'trace_span_name_semantics'),
+                                              evidence=name,reference=(official.source if official else None)),
                           start_ns=row['start_ns'],end_ns=row['end_ns'],duration_ns=row['end_ns']-row['start_ns'],
                           source_lines=row.get('source_lines',[]),identity_status='partial_no_official_frame_id'))
     items.sort(key=lambda x:(x['start_ns'],x['end_ns'],x['name']))
@@ -823,6 +835,13 @@ def compact_discovery_snapshot(index,source_format='text_ftrace',fallback_functi
     last_ns=max((row['last_end_ns'] for row in catalog),default=None)
     policy=validate_function_candidate_policy(candidate_policy)
     selected_offsets=select_function_catalog(catalog,policy)
+    event_catalog=[row for row in catalog if relevant_marker_name(row.get('name'))]
+    # Event anchors are optional matching hints.  Never materialize an
+    # unbounded population of touch spans in a large discovery snapshot.
+    event_markers_selected=sum(int(row['count']) for row in event_catalog)<=50000
+    if event_markers_selected:
+        selected_offsets=list(set(selected_offsets)|
+                              {row['name_offset'] for row in event_catalog})
     selected=index.select_functions(selected_offsets,
         fallback_limit=(fallback_functions if not selected_offsets else 0))
     for row in selected:
@@ -841,6 +860,7 @@ def compact_discovery_snapshot(index,source_format='text_ftrace',fallback_functi
         extractor_backend='cpp_compact_discovery',scheduler_backend='cpp_compact_windowed',
         marker_backend='cpp_compact_windowed',aggregate_facts=aggregate_facts,
         function_candidate_policy=policy,
+        interaction_marker_coverage=('selected' if event_markers_selected else 'budget_skipped'),
         _compact_index_path=str(index.path),_compact_hydrated=False)
 
 

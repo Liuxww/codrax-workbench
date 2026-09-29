@@ -1,0 +1,238 @@
+"""Read externally identified Trace windows and cache their Trace downloads.
+
+The workbook is an input catalog, not jank evidence: one row can cover part of
+one frame or several frames.  URLs are keyed by a digest so signed credentials
+never appear in the on-disk download index or ordinary progress messages.
+"""
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+from urllib.request import Request, url2pathname, urlopen
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+import hashlib
+import json
+import logging
+import os
+import re
+
+
+_MAIN = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+_REL = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
+_HEADERS = {
+    'trace': {'trace路径', 'trace文件', 'trace链接', 'trace地址', 'trace_path', 'trace_url'},
+    'start_us': {'开始时间', '开始时间(us)', '开始时间(微秒)', 'start_us', 'start_time_us'},
+    'end_us': {'结束时间', '结束时间(us)', '结束时间(微秒)', 'end_us', 'end_time_us'},
+    'application': {'应用名', 'application_name', 'app_name'},
+}
+_SUFFIXES = ('.sys', '.ftrace', '.systrace', '.trace', '.htrace',
+             '.pftrace', '.perfetto-trace', '.sys.gz', '.sys.zip')
+LOG = logging.getLogger('perfsage.vnext.windows')
+
+
+def _text(cell, shared):
+    if cell.get('t') == 'inlineStr':
+        return ''.join(node.text or '' for node in cell.iter(_MAIN + 't'))
+    value = cell.find(_MAIN + 'v')
+    if value is None:
+        return ''
+    if cell.get('t') == 's':
+        return shared[int(value.text)]
+    return value.text or ''
+
+
+def _sheet_rows(archive):
+    """Yield first-sheet cells, including real hyperlink targets."""
+    workbook = ET.fromstring(archive.read('xl/workbook.xml'))
+    first = workbook.find(_MAIN + 'sheets/' + _MAIN + 'sheet')
+    if first is None:
+        raise ValueError('Excel has no worksheet')
+    rel_id = first.get(_REL + 'id')
+    relations = ET.fromstring(archive.read('xl/_rels/workbook.xml.rels'))
+    target = next((node.get('Target') for node in relations
+                   if node.get('Id') == rel_id), None)
+    if not target:
+        raise ValueError('Excel first worksheet is missing')
+    target = target.lstrip('/')
+    sheet_path = (target if target.startswith('xl/') else 'xl/' + target).replace('\\', '/')
+    sheet = ET.fromstring(archive.read(sheet_path))
+    shared = []
+    if 'xl/sharedStrings.xml' in archive.namelist():
+        strings = ET.fromstring(archive.read('xl/sharedStrings.xml'))
+        shared = [''.join(node.text or '' for node in item.iter(_MAIN + 't'))
+                  for item in strings.findall(_MAIN + 'si')]
+    sheet_rel_path = str(Path(sheet_path).parent).replace('\\', '/') + '/_rels/' + Path(sheet_path).name + '.rels'
+    links = {}
+    if sheet_rel_path in archive.namelist():
+        rels = ET.fromstring(archive.read(sheet_rel_path))
+        by_id = {node.get('Id'): node.get('Target') for node in rels}
+        for node in sheet.findall('.//' + _MAIN + 'hyperlink'):
+            address = by_id.get(node.get(_REL + 'id')) or node.get('location')
+            if address:
+                links[node.get('ref')] = address
+    for row in sheet.findall('.//' + _MAIN + 'sheetData/' + _MAIN + 'row'):
+        cells = {}
+        for cell in row.findall(_MAIN + 'c'):
+            address = cell.get('r', '')
+            column = re.match(r'[A-Z]+', address, flags=re.I)
+            if not column:
+                continue
+            cells[column.group().upper()] = dict(value=_text(cell, shared),
+                                                  link=links.get(address))
+        if cells:
+            yield int(row.get('r', '0')), cells
+
+
+def _number(value, row, name):
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('Excel row %d: %s must be a Trace-local microsecond number' %
+                         (row, name)) from exc
+    if not number >= 0 or not number < float('inf'):
+        raise ValueError('Excel row %d: %s must be finite and nonnegative' % (row, name))
+    return int(round(number))
+
+
+def read_windows(workbook_path, default_application=None):
+    """Read an .xlsx catalog; preserve row numbers for actionable failures."""
+    workbook_path = Path(workbook_path).resolve()
+    if workbook_path.suffix.lower() != '.xlsx':
+        raise ValueError('interval input must be an .xlsx workbook')
+    with ZipFile(workbook_path) as archive:
+        rows = iter(_sheet_rows(archive))
+        _, header_cells = next(rows, (None, None))
+        if not header_cells:
+            raise ValueError('Excel has no header row')
+        columns = {}
+        for column, cell in header_cells.items():
+            name = str(cell['value']).strip().lower().replace(' ', '')
+            for field, aliases in _HEADERS.items():
+                if name in aliases:
+                    if field in columns:
+                        raise ValueError('Excel has duplicate %s columns' % field)
+                    columns[field] = column
+        missing = {'trace', 'start_us', 'end_us'} - set(columns)
+        if missing:
+            raise ValueError('Excel missing columns: ' + ', '.join(sorted(missing)))
+        output = []
+        for row_number, cells in rows:
+            def cell(field):
+                return cells.get(columns[field], {'value': '', 'link': None}) if field in columns else {
+                    'value': '', 'link': None}
+            if all(not str(cell(field)['value']).strip() and not cell(field)['link']
+                   for field in columns):
+                continue
+            trace = str(cell('trace')['link'] or cell('trace')['value']).strip()
+            parsed_trace = urlsplit(trace)
+            if parsed_trace.scheme == 'file':
+                trace = url2pathname(('//' + parsed_trace.netloc if parsed_trace.netloc else '') +
+                                     unquote(parsed_trace.path))
+            elif not parsed_trace.scheme and not Path(trace).is_absolute():
+                trace = str((workbook_path.parent / trace).resolve())
+            application = str(cell('application')['value'] or default_application or '').strip()
+            if not trace or not application:
+                raise ValueError('Excel row %d: Trace path and application name are required; '
+                                 'use an 应用名 column or --app-name' % row_number)
+            start = _number(cell('start_us')['value'], row_number, 'start_us')
+            end = _number(cell('end_us')['value'], row_number, 'end_us')
+            if end <= start:
+                raise ValueError('Excel row %d: end_us must exceed start_us' % row_number)
+            output.append(dict(row=row_number, trace=trace, application_name=application,
+                               start_us=start, end_us=end))
+    if not output:
+        raise ValueError('Excel has no analysis intervals')
+    return output
+
+
+def _extension(name):
+    clean = unquote(str(name).split('?', 1)[0]).lower()
+    return next((suffix for suffix in sorted(_SUFFIXES, key=len, reverse=True)
+                 if clean.endswith(suffix)), '')
+
+
+def acquire_traces(rows, cache_root, *, workers=4, timeout_seconds=120,
+                   max_bytes=2 * 1024 * 1024 * 1024):
+    """Resolve local paths and bounded concurrent downloads, once per URL."""
+    cache_root = Path(cache_root).resolve()
+    cache_root.mkdir(parents=True, exist_ok=True)
+    index_path = cache_root / 'download-index.json'
+    index = json.loads(index_path.read_text(encoding='utf-8')) if index_path.is_file() else {}
+    unique = list(dict.fromkeys(row['trace'] for row in rows))
+    if not 1 <= int(workers) <= 16:
+        raise ValueError('download workers must be between 1 and 16')
+
+    def obtain(location):
+        parsed = urlsplit(location)
+        if parsed.scheme not in ('http', 'https'):
+            if parsed.scheme and not (len(parsed.scheme) == 1 and location[1:2] == ':'):
+                raise ValueError('Trace path must be a local file or http(s) URL')
+            path = Path(location).expanduser().resolve()
+            if not path.is_file():
+                raise FileNotFoundError('Trace path not found: ' + str(path))
+            return dict(path=str(path), downloaded=False, cache_hit=True,
+                        size_bytes=path.stat().st_size)
+        key = hashlib.sha256(location.encode('utf-8')).hexdigest()
+        prior = index.get(key) or {}
+        previous_path = cache_root / str(prior.get('filename', ''))
+        if prior.get('filename') and previous_path.is_file() and previous_path.stat().st_size == prior.get('size_bytes'):
+            return dict(path=str(previous_path), downloaded=True, cache_hit=True,
+                        size_bytes=prior['size_bytes'], sha256=prior.get('sha256'), key=key,
+                        filename=prior['filename'])
+        temporary = cache_root / (key + '.part')
+        try:
+            request = Request(location, headers={'User-Agent': 'PerfSage/interval-trace-fetch'})
+            with urlopen(request, timeout=timeout_seconds) as response, temporary.open('wb') as stream:
+                length = 0
+                digest = hashlib.sha256()
+                while True:
+                    block = response.read(1024 * 1024)
+                    if not block:
+                        break
+                    length += len(block)
+                    if length > max_bytes:
+                        raise ValueError('downloaded Trace exceeds max_bytes')
+                    stream.write(block)
+                    digest.update(block)
+                disposition = response.headers.get_filename() or ''
+            if not length:
+                raise ValueError('downloaded Trace is empty')
+            suffix = _extension(disposition) or _extension(parsed.path)
+            if not suffix:
+                from perfsage.sys_trace import probe, SysTraceError
+                try:
+                    probe(temporary)
+                    suffix = '.sys'
+                except (OSError, SysTraceError):
+                    raise ValueError('Trace URL has no supported file suffix or recognizable .sys payload')
+            filename = digest.hexdigest() + suffix
+            destination = cache_root / filename
+            if destination.is_file() and destination.stat().st_size == length:
+                temporary.unlink()
+            else:
+                os.replace(str(temporary), str(destination))
+            return dict(path=str(destination), downloaded=True, cache_hit=False,
+                        size_bytes=length, sha256=digest.hexdigest(), key=key, filename=filename)
+        except Exception:
+            if temporary.exists():
+                temporary.unlink()
+            raise
+
+    results = {}
+    with ThreadPoolExecutor(max_workers=min(workers, len(unique))) as pool:
+        futures = {pool.submit(obtain, trace): trace for trace in unique}
+        for completed, future in enumerate(as_completed(futures), 1):
+            trace = futures[future]
+            results[trace] = future.result()
+            item = results[trace]
+            LOG.warning('stage=trace_acquire progress=%d/%d cache_hit=%s size_bytes=%d',
+                        completed, len(unique), item['cache_hit'], item['size_bytes'])
+            if item.get('downloaded'):
+                index[item['key']] = {field: item[field] for field in ('filename', 'size_bytes', 'sha256')}
+                temporary = index_path.with_suffix('.json.tmp')
+                temporary.write_text(json.dumps(index, indent=2), encoding='utf-8')
+                os.replace(str(temporary), str(index_path))
+    return [dict({key: value for key, value in row.items() if key != 'trace'},
+                 trace_key=hashlib.sha256(row['trace'].encode('utf-8')).hexdigest()[:16],
+                 local_trace=results[row['trace']]['path'],
+                 download_cache_hit=results[row['trace']]['cache_hit']) for row in rows]

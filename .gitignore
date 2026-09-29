@@ -14,5 +14,9 @@ node_modules/
 outputs/
 cache/
 config/perfsage.local.json
+local_tools/
 evaluation/*.sqlite*
 evaluation/*_result.json
+
+# codrax runtime artifacts (logs, memory, blob caches, worktrees, plans)
+.codrax/

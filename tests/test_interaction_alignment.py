@@ -84,3 +84,17 @@ def test_call_stack_shape_is_only_a_fallback_similarity_signal():
         _alignment_stack_profile=(('binder',3),))
     assert matcher.score(target,same,1,{})[0] > matcher.score(target,different,1,{})[0]
     assert len(matcher.score(target,same,1,{})[1]) > len(matcher.score(target,different,1,{})[1])
+
+
+def test_generic_numeric_gesture_is_compatible_with_typed_swipe():
+    matcher=InteractionFrameMatcher()
+    target,_=matcher.annotate([frame('a',300)],[event(100,'gesture')])
+    baseline,_=matcher.annotate([frame('b',300)],[event(100,'swipe')])
+    assert matcher.score_only(target[0],baseline[0],1,{}) > float('-inf')
+
+
+def test_different_observed_lifecycle_stages_cannot_match():
+    matcher=InteractionFrameMatcher()
+    target=frame('a',300,_lifecycle_anchor=('resume',1))
+    baseline=frame('b',300,_lifecycle_anchor=('bind',1))
+    assert matcher.score_only(target,baseline,1,{}) == float('-inf')

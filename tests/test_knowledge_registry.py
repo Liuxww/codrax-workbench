@@ -32,6 +32,12 @@ class KnowledgeRegistryTest(unittest.TestCase):
         self.assertTrue(card["official_sources"])
         self.assertIn("developer.huawei.com", card["official_sources"][0]["url"])
 
+    def test_openharmony_dfx_sources_are_separate_from_commercial_harmony_cards(self):
+        sources = KnowledgeRegistry.official_sources("openharmony")
+        self.assertIn("trace_collection", sources)
+        self.assertIn("openharmony/docs", sources["trace_collection"][0]["url"])
+        self.assertNotIn("trace_collection", KnowledgeRegistry.official_sources("harmony"))
+
 
 if __name__ == "__main__":
     unittest.main()

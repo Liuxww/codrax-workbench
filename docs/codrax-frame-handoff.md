@@ -1,0 +1,30 @@
+# Codrax 单帧接力
+
+Perfsage 仅在目标丢帧已经完成深度取证、确定性原因覆盖很小且残余时长达到门槛时接力 Codrax。跨帧规律和启动分析不触发此接力。
+
+在 vNext 配置的 `codrax` 段中启用，并填入本机实际可执行文件路径；可以配置多个进程并发执行：
+
+```json
+{
+  "codrax": {
+    "enabled": true,
+    "semantic_version": "codrax-root-causes-v2",
+    "timeout_seconds": 900,
+    "max_tasks_per_run": 16,
+    "executables": [
+      {"id": "codrax-1", "path": "F:/codrax/codrax.exe"},
+      {"id": "codrax-2", "path": "F:/codrax/codrax.exe"}
+    ]
+  }
+}
+```
+
+默认命令参数是 `--request {request_prompt} --htrace {trace_path} --root-causes-out {output_json}`。每个请求固定目标线程 TID、目标帧在 Trace 时间轴上的微秒区间和待解释的单帧延迟。二进制 Trace 若已由配置中的转换器转成文本，传给 Codrax 的是转换后的文本文件；文本 Trace 直接传原文件。
+
+Codrax 子进程的工作目录默认设为**当前传入的文本 Trace 所在目录**，而不是 Perfsage 项目目录；若配置 `cwd`，只有该目录包含这份 Trace 时才采用它。Perfsage 的 `request.json` 和显式 `result.json` 始终使用绝对路径。Codrax 自身还可能在工作目录的 `.codrax` 下写日志、缓存和默认报告，因此该目录需要可写；若不能写，可把 Trace 硬链接或复制到一个可写的工作目录再分析。
+
+读取 Codrax 落盘的 JSON 后校验 schema、连续排名、类别、影响时长、证据。直接落盘的 v2 结果必须含 Trace 文件名和查询时间窗，且必须对应当前请求；旧式外层交付结构有定位元数据时也会核对。`causal_qualifier=proven` 才是已确认原因；`frame_unproven` 或 `not_applicable` 只保留为候选，不能计入已定位，也不会覆盖已有的本地结论。任务失败、结果校验失败或 Codrax 返回 `unavailable` 均保留原有分析结果，不缓存不可用结果。本地事件覆盖不完整不会阻止接力，但会保留为审核缺口。
+
+提供的 `F:/Pythonproject/trace/.codrax/output/20260929-021547.390-51152.root-causes.json` 是直接落盘的 v2 结构；`--root-causes-out` 还可能生成带外层交付状态的结构，两者都可读取。该现有文件来自独立查询，不能不经帧号、TID 和时间窗匹配就直接并入另一轮报告。
+
+这里的校验是结构、Trace 身份、查询窗口和影响时长的一致性检查，不等于独立重建 Codrax 的因果证明。若 Codrax 不能提供具有帧级因果资格的结果，报告仍保持本地结论或“原因待确认”。

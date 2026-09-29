@@ -87,8 +87,11 @@ def describe_startup(row, facts, post_first_frame_us=2000000):
             'thread-%s' % row['thread_id'])))
     stop = row.get('complete_us')
     evidence_stop = stop if stop is not None else min(facts['end_us'], row['first_frame_us']+post_first_frame_us)
+    render_ids=set(row.get('render_thread_ids') or [])
     all_slices = [dict(s) for s in facts['slices']
-                  if (s.get('thread_id') == row['thread_id'] or s.get('thread_name') == 'RenderThread')
+                  if (s.get('thread_id') == row['thread_id'] or
+                      (s.get('thread_name') == 'RenderThread' and
+                       (not render_ids or s.get('thread_id') in render_ids)))
                   and s['start_us'] < evidence_stop and s['end_us'] > row['start_us']]
     for item in all_slices:
         if item.get('thread_id') == row['thread_id']:
@@ -257,6 +260,30 @@ def analyze_startups(rows, min_delta_ms=2., min_ratio=.10):
                 affected=affected, affected_count=len(affected), state_deltas_ms=state_deltas,
                 evidence_level='observed_difference' if bv else 'observed_cost', expected_benefit_ms=None))
     findings.sort(key=lambda f: (-f['affected_count'], -(f['delta_ms'] or f['target']['median']), f['name']))
+    # A large Trace contains thousands of nested spans. The report is a
+    # prioritized inventory; the complete per-startup facts remain below.
+    if len(findings)>32:
+        has_baseline=any(row['side']=='baseline' for row in rows)
+        by_app_phase=defaultdict(list)
+        for finding in findings:
+            by_app_phase[(finding['application_name'],finding['phase'])].append(finding)
+        selected=[]
+        for candidates in by_app_phase.values():
+            # Leaf costs are more actionable than inclusive parents; keep a
+            # bounded inventory in the report, full facts remain in startups.
+            parent_paths={path[:depth] for item in candidates
+                          for path in [tuple(item['path'])]
+                          for depth in range(1,len(path))}
+            leaves=[item for item in candidates if tuple(item['path']) not in parent_paths]
+            pool=leaves or candidates
+            pool.sort(key=lambda item:(-item['affected_count'] if has_baseline else 0,
+                -(item['delta_ms'] or 0) if has_baseline else -(item['target']['median'] or 0),
+                item['name']))
+            selected.extend(pool[:12 if has_baseline else 8])
+        findings=sorted(selected,key=lambda item:(
+            -item['affected_count'] if has_baseline else 0,
+            -(item['delta_ms'] or 0) if has_baseline else -(item['target']['median'] or 0),
+            item['name']))[:32 if has_baseline else 24]
     # The structured result uses JSON-compatible feature arrays, not tuple keys.
     details = [dict(r, features=list(r['features'].values())) for r in rows]
     return dict(schema_version='startup-preview-1', applications=applications, findings=findings,

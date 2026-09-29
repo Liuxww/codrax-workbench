@@ -68,7 +68,16 @@ def timeline(row, scale, affected, side):
         pieces.append('<text class="track-label" x="0" y="%d">%s</text>' % (offset+28,e(detail)))
         if tid in dependencies:
             pieces.append('<text class="track-label" x="0" y="%d">主线程阻塞 %s ms</text>' % (offset+42,fmt(dependencies[tid]['blocking_ms'])))
-        for segment in track['segments']:
+        segments=track['segments']
+        if len(segments)>300:
+            # Preserve the longest measured work and explicit startup markers
+            # without producing an unreadable multi-megabyte SVG.
+            important={'bindApplication','activityStart','activityResume',
+                       'performTraversals','DrawFrame'}
+            segments=sorted(sorted(segments,key=lambda item:(
+                item['name'] not in important,-(item['end_us']-item['start_us'])))[:300],
+                key=lambda item:(item['start_us'],item['end_us']))
+        for segment in segments:
             lo,hi=segment['start_us'],segment['end_us']
             matches=[]
             if side=='target' and segment['observed']:
@@ -106,7 +115,9 @@ def timeline(row, scale, affected, side):
             point=x(relation['service_end_us'])
             pieces.append('<path class="dependency-link" d="M %.2f %d L %.2f %d" stroke="#9a6518" stroke-dasharray="3 3" fill="none"><title>%s → 主线程：同步Binder返回</title></path>' %
                           (point,dep_y,point,main_y+43,e(dep['thread_name'])))
-    milestones=[('响应',row['response_us']),('首帧送显',row['first_frame_us'])]
+    automatic=(row.get('milestone_evidence') or {}).get('first_frame')=='application_QueuedBuffer_not_present_fence'
+    milestones=[('响应代理' if automatic else '响应',row['response_us']),
+                ('首帧提交' if automatic else '首帧送显',row['first_frame_us'])]
     if row.get('complete_us') is not None:milestones.append(('内容加载完成',row['complete_us']))
     for level,(label,ts) in enumerate(milestones):
         px=x(ts)
@@ -123,13 +134,15 @@ def timeline(row, scale, affected, side):
 def render_startup_report(result):
     targets = [r for r in result['startups'] if r['side']=='target']
     baselines = [r for r in result['startups'] if r['side']=='baseline']
+    first_label=('首帧提交' if any((r.get('milestone_evidence') or {}).get('first_frame')==
+                    'application_QueuedBuffer_not_present_fence' for r in targets) else '首帧送显')
     anchors = {(r['trace_id'],r['startup_id']): 'startup-%d' % i for i,r in enumerate(targets)}
     overview = []
     for app in result['applications']:
         rows = []
         for key, stats in app['metrics'].items():
             t,b = med(stats['target']),med(stats['baseline'])
-            rows.append([LABELS[key],fmt(t,' ms'),fmt(b,' ms'),
+            rows.append([first_label if key=='first_frame' else LABELS[key],fmt(t,' ms'),fmt(b,' ms'),
                          '<b class="bad">+'+fmt(t-b,' ms')+'</b>' if b is not None and t>b else fmt(t-b if b is not None else None,' ms')])
         counts = table(['启动类型','目标次数','基线次数'],[[KINDS[k],app['types']['target'][k],app['types']['baseline'][k]] for k in KINDS])
         t = med(app['metrics']['first_frame']['target'])
@@ -150,7 +163,7 @@ def render_startup_report(result):
             [e(label),LABELS[phase],str(len(values)),fmt(min(values))+'～'+fmt(max(values),' ms')]
             for (phase,label),values in top])) if top else ''
         overview.append('<article><h2>'+e(app['application_name'])+'</h2><p class="sub">目标 '+str(app['target_count'])+' 次 · 基线 '+str(app['baseline_count'])+
-            ' 次 · 首帧送显耗时中位数</p>'+bars+'<div class="two">'+table(['阶段耗时中位数','目标','基线','差值'],rows)+counts+'</div>'+drivers+'</article>')
+            ' 次 · '+first_label+'耗时中位数</p>'+bars+'<div class="two">'+table(['阶段耗时中位数','目标','基线','差值'],rows)+counts+'</div>'+drivers+'</article>')
     findings = []
     for f in result['findings']:
         links = ' '.join('<a href="#'+anchors[(a['trace_id'],a['startup_id'])]+'">'+e(a['startup_id'])+'</a>' for a in f['affected'])
@@ -164,10 +177,16 @@ def render_startup_report(result):
             ('<p class="evidence">调度差异：'+evidence+'</p>' if evidence else '')+'<div class="links">'+links+'</div></article>')
     details = []
     for row in targets:
+        automatic=(row.get('milestone_evidence') or {}).get('first_frame')=='application_QueuedBuffer_not_present_fence'
+        first_label='首帧提交' if automatic else '首帧送显'
+        flow=row.get('android_flow') or []
+        flow_table=('<h3>启动阶段与关键流程</h3>'+table(
+            ['一级阶段','关键流程','耗时'],[[e(item['group']),e(item['stage']),
+            fmt(item['duration_ms'],' ms')] for item in flow])) if flow else ''
         budgets = []
         for comparison in row.get('latency_comparisons', []):
             entries = [item for item in comparison['entries'] if abs(item['delta_ms']) >= 2]
-            budgets.append('<h3>'+('首帧送显' if comparison['endpoint']=='first_frame_us' else '启动完成')+
+            budgets.append('<h3>'+(first_label if comparison['endpoint']=='first_frame_us' else '启动完成')+
                 '耗时差异 '+fmt(comparison['delta_ms'],' ms')+'</h3>'+
                 table(['耗时片段','阶段','本次目标','基线均值','差值'],[
                     [e(item['label'])+(' · <b class="bad">目标新增</b>' if item.get('change_kind')=='target_only' else ''),LABELS[item['phase']],fmt(item['target_ms'],' ms'),fmt(item['baseline_ms'],' ms'),
@@ -183,13 +202,13 @@ def render_startup_report(result):
                 fmt(a['baseline_ms'],' ms'),'<b class="bad">'+fmt(a['delta_ms'],' ms')+'</b>',
                 '同类型基线中位数' if a['reference_scope']=='same_type' else '基线中位数'])
         details.append('<article id="'+anchors[(row['trace_id'],row['startup_id'])]+'"><h2>'+e(row['application_name'])+' · '+e(row['startup_id'])+'</h2>'+
-            '<p class="sub">首帧送显 '+fmt(row['durations_ms']['first_frame'],' ms')+
+            '<p class="sub">'+first_label+' '+fmt(row['durations_ms']['first_frame'],' ms')+
             (' · 启动完成 '+fmt(row['durations_ms']['complete'],' ms') if 'complete' in row['durations_ms'] else ' · 完成时间未提供')+'</p>'+
             timeline(row,scale,fs,'target')+(timeline(ref,scale,[],'baseline') if ref else '')+
             '<div class="startup-timeline-legend"><span style="--c:#c63d35">差异片段</span><span style="--c:#2f6fed">目标执行阶段</span>'+
             '<span style="--c:#a9b4c2">基线执行阶段</span><span style="--c:#9a6518">关键依赖线程／同步等待</span><span style="--c:#e4e9f0">未定位片段</span>'+
             '<span class="milestone-key">响应／首帧／内容加载完成</span></div>'+
-            ''.join(budgets)+
+            flow_table+''.join(budgets)+
             (table(['差异工作','位置','本次目标','统计基线','差值','对照口径'],local_rows) if local_rows else '<p class="sub">未发现达到当前展示阈值的额外成本</p>')+'</article>')
     errors = result.get('errors',[])
     failures = '<article><h2>未完成分析</h2>'+table(['位置','错误'],[[e(x.get('startup_id',x.get('trace_path',''))),e(x['error'])] for x in errors])+'</article>' if errors else ''

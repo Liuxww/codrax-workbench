@@ -17,6 +17,7 @@ from perfsage.trace_pipeline_vnext import file_digest,snapshot,query_snapshot
 from perfsage.provider_v2 import ProviderSession
 from perfsage import trace_pipeline_vnext as trace_pipeline_module
 from perfsage import native_trace
+from perfsage.platform_knowledge import OPENHARMONY_DFX_TAGS, required_trace_tags
 from perfsage.native_library import discover_native_library
 from perfsage import trace_adapters as trace_adapters_module
 from . import ENGINE_VERSION, REPORT_VERSION
@@ -47,6 +48,8 @@ from .external_frames import resolve as resolve_external_frames
 from .application_scope import infer as infer_application_scope,build_resource_lenses
 from .codrax_runner import delegate as delegate_codrax,validate_config as validate_codrax_config
 from .io_converter import enrich as enrich_io,validate_config as validate_io_conversion_config
+from .local_tools import (collect as collect_local_tools,apply_scopes as apply_local_scopes,
+                          io_converter_config as local_io_converter_config)
 from .fact_model import load_facts
 from .trace_converter import (convert as convert_trace,validate_config as validate_trace_conversion_config,
                               TRACE_CONVERTER_VERSION)
@@ -222,12 +225,15 @@ def _configuration(path=None):
     return config
 
 
-def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,provider=None):
+def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,provider=None,tool_dir=None):
     workspace=Path(workspace).resolve();workspace.mkdir(parents=True,exist_ok=True)
     run_id=run_id or time_id();run=workspace/run_id;run.mkdir(parents=True,exist_ok=False)
     config=_configuration(config_path)
     config['constraints']=validate_constraints(config.get('constraints'))
     config['codrax']=validate_codrax_config(config.get('codrax'))
+    if not (config.get('io_conversion') or {}).get('enabled'):
+        local_io=local_io_converter_config(tool_dir)
+        if local_io is not None:config['io_conversion']=local_io
     config['io_conversion']=validate_io_conversion_config(config.get('io_conversion'))
     config['trace_conversion']=validate_trace_conversion_config(config.get('trace_conversion'))
     config['function_candidate_policy']=trace_pipeline_module.validate_function_candidate_policy(
@@ -302,6 +308,12 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
     if source_index is not None:config['source_index']=str(Path(source_index).resolve())
     config['history_runs']=list(dict.fromkeys(str(value) for value in (history_runs or []) if str(value).strip()))
     metric_bundle=read_metric_bundle(metrics)
+    local=collect_local_tools(run,sources,config['jank_detection']['mode'],tool_dir)
+    if local['jank']:
+        if any(row.get('metric_kind')=='jank' for row in metric_bundle['records']):
+            local['status']['external_jank']=dict(status='ignored_ambiguous',records=0)
+        else:
+            metric_bundle['records'].extend(local['jank'])
     provider_session=ProviderSession(provider) if provider is not None else None
     provider_events=provider_session.load_event_catalog() if provider_session is not None else []
     provider_jank=[]
@@ -318,6 +330,7 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
                    metrics=metric_bundle['records'],present_fences=metric_bundle['present_fences'],
                    comparison_context=metric_bundle['comparison_context'],
                    provider_events=provider_events,provider_jank_count=len(provider_jank),
+                   local_scopes=local['scopes'],local_tool_status=local['status'],
                    config=config,capability_status='unverified_input')
     path=run/'import.json';write_json(path,manifest)
     append_event(run,run_id=run_id,stage='import',status='succeeded',sources=len(sources))
@@ -565,6 +578,7 @@ def _analysis_fingerprint(manifest,backend):
         sources=[(row.get('source_id'),row.get('sha256'),row.get('side'),row.get('status')) for row in manifest['sources']],
         metrics=manifest.get('metrics',[]),present_fences=manifest.get('present_fences',[]),
         provider_events=manifest.get('provider_events',[]),
+        local_scopes=manifest.get('local_scopes',[]),
         comparison_context=manifest.get('comparison_context',{}),config=manifest.get('config',{}),
         implementation=dict(engine=ENGINE_VERSION,
             trace_facts=trace_pipeline_module.TRACE_FACT_VERSION,
@@ -1254,8 +1268,16 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
     shallow_entries=[]
     for source,raw,measurement in parsed:
         source=dict(source)
+        if source.get('format')=='openharmony_sys':
+            # Acquisition requirements are advisory metadata, not evidence
+            # that these tags were actually enabled in this capture.
+            source['dfx_evidence_requirements']={family:required_trace_tags('openharmony',family)
+                for family in OPENHARMONY_DFX_TAGS}
         if raw is not None:
             source['fact_capabilities']=fact_capabilities(raw)
+            conversion=(raw.get('source_conversion') or {})
+            if conversion.get('output_format')=='text_ftrace' and conversion.get('path'):
+                source['codrax_trace_path']=conversion['path']
             source['extractor_backend']=raw.get('extractor_backend','unknown')
             source['scheduler_backend']=raw.get('scheduler_backend','unknown')
             source['marker_backend']=raw.get('marker_backend','unknown')
@@ -1322,6 +1344,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
             derive_normal_frame_controls(source,raw,relevant,backend,max_controls)))
     for controls in fact_query_cache.run_many('normal_frame_controls',fact_query_version,control_jobs):
         observations.extend(controls.value)
+    apply_local_scopes(observations,sources,manifest.get('local_scopes') or [])
     infer_application_scope(observations)
     has_baseline=any(row.get('side')=='baseline' for row in manifest.get('sources',[])) or any(
         row.get('side')=='baseline' for row in manifest.get('metrics',[]))

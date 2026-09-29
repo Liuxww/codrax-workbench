@@ -32,6 +32,7 @@ def main(argv=None):
     imp.add_argument('--backend',choices=['python','numpy','cpp']);imp.add_argument('--workers',type=int);imp.add_argument('--refresh-hz',type=float);imp.add_argument('--config');imp.add_argument('--source-index')
     imp.add_argument('--history-run',action='append',default=[])
     imp.add_argument('--jank-mode',choices=['jank_event_sync','frame_duration','frame_interval','present_fence','external'])
+    imp.add_argument('--tool-dir',type=Path,help='local auxiliary scripts; defaults to project local_tools/')
     imp.add_argument('--provider-module',help='optional module exporting create_provider(); external mode also loads jank frame identities')
     imp.add_argument('--provider-root',type=Path,help='optional import root for --provider-module')
     imp.add_argument('--provider',help='provider module name or Python file; replaces --provider-module/--provider-root')
@@ -50,9 +51,20 @@ def main(argv=None):
     full=commands.add_parser('run');full.add_argument('inputs',nargs='+',help='target Trace file(s) or directory');full.add_argument('--baseline',action='append',default=[],help='baseline Trace file or directory');full.add_argument('--workspace',default='outputs/vnext',help='report output directory');full.add_argument('--metrics',help=argparse.SUPPRESS);full.add_argument('--run-id',help=argparse.SUPPRESS);full.add_argument('--workers',type=int,help='parallel Trace workers');full.add_argument('--backend',choices=['python','numpy','cpp'],help=argparse.SUPPRESS);full.add_argument('--refresh-hz',type=float,help=argparse.SUPPRESS);full.add_argument('--config',help=argparse.SUPPRESS);full.add_argument('--source-index',help=argparse.SUPPRESS)
     full.add_argument('--history-run',action='append',default=[],help=argparse.SUPPRESS)
     full.add_argument('--jank-mode',choices=['jank_event_sync','frame_duration','frame_interval','present_fence','external'])
+    full.add_argument('--tool-dir',type=Path,help='local auxiliary scripts; defaults to project local_tools/')
     full.add_argument('--provider-module',help=argparse.SUPPRESS)
     full.add_argument('--provider-root',type=Path,help=argparse.SUPPRESS)
     full.add_argument('--provider',help='provider module name or Python file; replaces --provider-module/--provider-root')
+    windows=commands.add_parser('run-windows',help='analyze Trace-local intervals listed in an Excel workbook')
+    windows.add_argument('excel',help='xlsx with Trace路径、开始时间、结束时间')
+    windows.add_argument('--kind',required=True,choices=['fence-gap','startup'],
+                         help='fence gap or application startup; separate workbooks may use the same columns')
+    windows.add_argument('--workspace',default='outputs/window-analysis')
+    windows.add_argument('--app-name',help='application name for all rows; optional when Excel has 应用名')
+    windows.add_argument('--download-workers',type=int,default=4)
+    windows.add_argument('--workers',type=int,default=2,help='parallel Trace parsing workers')
+    windows.add_argument('--backend',choices=['python','numpy','cpp'],default='numpy')
+    windows.add_argument('--config',help='vNext config for non-.sys binary Trace conversion')
     compare=commands.add_parser('compare');compare.add_argument('left');compare.add_argument('right');compare.add_argument('--output')
     reconcile=commands.add_parser('reconcile',help='export the D4 analysis reconciliation package')
     reconcile.add_argument('run_dir');reconcile.add_argument('--output');reconcile.add_argument('--feedback')
@@ -74,6 +86,12 @@ def main(argv=None):
         result=verify(args.workspace,args.workers)
     elif args.command=='probe':
         result=probe_inputs(args.inputs,output=args.output,config_path=args.config,metrics=args.metrics)
+    elif args.command=='run-windows':
+        from .window_analysis import run_window_workbook
+        report=run_window_workbook(args.excel,args.workspace,kind=args.kind,
+            download_workers=args.download_workers,trace_workers=args.workers,
+            backend=args.backend,config_path=args.config,app_name=args.app_name)
+        result=dict(status='completed',report=str(report),result=str(report.parent/'result.json'))
     elif args.command in ('import','run'):
         provider=None
         if args.provider and (args.provider_module or args.provider_root):
@@ -95,7 +113,7 @@ def main(argv=None):
             factory=getattr(module,'create_provider',None)
             if not callable(factory):parser.error('provider must export create_provider()')
             provider=factory()
-        run=create_run(args.inputs,args.workspace,baseline=args.baseline,metrics=args.metrics,refresh_hz=args.refresh_hz,run_id=args.run_id,backend=args.backend,workers=args.workers,config_path=args.config,source_index=args.source_index,history_runs=args.history_run,jank_mode=args.jank_mode,provider=provider)
+        run=create_run(args.inputs,args.workspace,baseline=args.baseline,metrics=args.metrics,refresh_hz=args.refresh_hz,run_id=args.run_id,backend=args.backend,workers=args.workers,config_path=args.config,source_index=args.source_index,history_runs=args.history_run,jank_mode=args.jank_mode,provider=provider,tool_dir=args.tool_dir)
         if args.command=='import':result=dict(run_dir=str(run),next='analyze')
         else:
             data=analyze_run(run);result=dict(run_dir=str(run),status=data['status'],report=str(run/'report.html'))
