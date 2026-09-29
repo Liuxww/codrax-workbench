@@ -178,6 +178,30 @@ def test_directory_run_generates_report_and_reuses_parse_cache(tmp_path):
     assert grouping_node['status']=='succeeded'
 
 
+@pytest.mark.skipif(native_trace.discover_trace_lexer_library() is None,
+                    reason='native library unavailable')
+def test_cold_compact_shallow_and_normal_controls_share_one_query(tmp_path,monkeypatch):
+    from perfsage.vnext import engine as engine_module
+    target=tmp_path/'target.trace';baseline=tmp_path/'baseline.trace'
+    write_trace(target,2,'running','target');write_trace(baseline,2,'running','baseline')
+    metrics=_metric(tmp_path/'metrics.json')
+    original=engine_module.query_snapshot
+    calls=[]
+    def recorded(raw,queries,backend):
+        calls.append((raw.get('_compact_index_path'),len(queries),
+                      [query.get('analysis_depth') for query in queries]))
+        return original(raw,queries,backend)
+    monkeypatch.setattr(engine_module,'query_snapshot',recorded)
+    config=tmp_path/'windowed.json'
+    config.write_text(json.dumps({'budgets':{'compact_direct_max_bytes':0}}),encoding='utf-8')
+    run=create_run([target],tmp_path/'workspace',baseline=[baseline],metrics=metrics,
+                   backend='cpp',workers=1,config_path=config)
+    result=analyze_run(run,workers=1)
+    assert result['coverage']['normal_control_observations']==1
+    assert any(path and count==2 and depths==['shallow','shallow']
+               for path,count,depths in calls)
+
+
 def test_unrelated_metric_revision_does_not_invalidate_every_source_shallow_cache(tmp_path):
     first_trace=tmp_path/'first.trace';second_trace=tmp_path/'second.trace'
     write_trace(first_trace,2,'running','target');write_trace(second_trace,2,'runnable','target')

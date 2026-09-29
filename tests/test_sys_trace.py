@@ -1,4 +1,5 @@
 import struct
+import logging
 
 from perfsage.native_trace import TextTraceSession
 import perfsage.native_trace as native_trace
@@ -70,6 +71,35 @@ def test_sys_reader_receives_configured_event_and_segment_budgets(tmp_path,monke
     monkeypatch.setattr(native_trace,'iter_sys_event_records',recorded)
     TextTraceSession(path,lexer_backend='python',max_events=3,max_bytes=8192)
     assert budgets==[{'max_events':3,'max_segment_bytes':8192}]
+
+
+def test_sys_skips_one_truncated_cmd_event_and_keeps_later_scheduler_facts(tmp_path,caplog):
+    path=tmp_path/'truncated-cmd.sys'
+    cmd_format='''name: sched_process_exec
+ID: 43
+format:
+ field:unsigned short common_type; offset:0; size:2; signed:0;
+ field:int common_pid; offset:4; size:4; signed:1;
+ field:char cmd[16]; offset:8; size:16; signed:1;
+print fmt: ignored
+'''.encode()
+    bad=bytearray(12);struct.pack_into('<Hi',bad,0,43,1)
+    rows=[EVENT_HEADER.pack(5,len(bad))+bytes(bad)]
+    rows.extend(EVENT_HEADER.pack(delta,len(data))+data for delta,data in (
+        (10,event(1,2,'S',1)),(30,event(2,1,'R',2))))
+    payload=b''.join(rows);page=bytearray(PAGE_SIZE)
+    PAGE_HEADER.pack_into(page,0,1_000_000_000,len(payload),0)
+    page[PAGE_HEADER.size:PAGE_HEADER.size+len(payload)]=payload
+    segments=[]
+    for kind,data in ((1,FORMAT+cmd_format),(2,b'1 main\n2 worker\n'),
+                      (3,b'1 1\n2 1\n'),(4,bytes(page))):
+        segments.append(SEGMENT_HEADER.pack(kind,len(data))+data)
+    path.write_bytes(FILE_HEADER.pack(0x1234,1,1,2)+b''.join(segments))
+    with caplog.at_level(logging.WARNING,logger='perfsage.sys_trace'):
+        session=TextTraceSession(path,lexer_backend='python')
+    assert session.states[2].rows==[(1_000_000_010,1_000_000_030,'running',2,3,0)]
+    assert 'event string field exceeds record: cmd' in caplog.text
+    assert 'skipped malformed event records total=1' in caplog.text
 
 
 def test_vnext_analyzes_sys_without_conversion_artifact(tmp_path):

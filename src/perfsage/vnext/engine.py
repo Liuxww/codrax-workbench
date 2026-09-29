@@ -689,7 +689,7 @@ def _aggregate_thread_signals(raw):
 
 
 def derive_observations(source,raw,metrics,backend,max_threads=32,max_wakeup_nodes=256,max_wakeup_depth=8,
-                        analysis_depth='deep',candidate_plan=None):
+                        analysis_depth='deep',candidate_plan=None,defer_query=False):
     pending=[]
     locations=_locations_for(metrics,source)
     if locations:
@@ -750,15 +750,20 @@ def derive_observations(source,raw,metrics,backend,max_threads=32,max_wakeup_nod
                 scope={'frame_phase':phase,'frame_role':role},start_ns=row['start_ns'],end_ns=row['end_ns'],
                 evidence_refs=[source['path'],row['source_lines']],analysis_depth=analysis_depth,
                 selection_hint=(candidate_plan.get(plan_key) if candidate_plan is not None else None))))
-    if not pending:return []
-    results=query_snapshot(raw,[query for query,_ in pending],backend)
+    if defer_query:return pending
+    return _materialize_observations(pending,query_snapshot(raw,[query for query,_ in pending],backend)
+                                     if pending else [])
+
+
+def _materialize_observations(pending,results):
+    if len(pending)!=len(results):raise ValueError('observation query result count mismatch')
     observations=[]
     for (_,observation),result in zip(pending,results):
         observation['result']=result;observations.append(observation)
     return observations
 
 
-def derive_normal_frame_controls(source,raw,metrics,backend,max_controls=64):
+def derive_normal_frame_controls(source,raw,metrics,backend,max_controls=64,defer_query=False):
     """Materialize a bounded, shallow normal-frame cohort for counterexamples."""
     if source.get('side')!='target' or max_controls<1:return []
     metric_windows=[];metric_threads=set()
@@ -794,12 +799,9 @@ def derive_normal_frame_controls(source,raw,metrics,backend,max_controls=64):
             start_ns=start,end_ns=end,evidence_refs=[source['path'],row.get('source_lines')],
             analysis_depth='shallow',selection_hint={'selected':False,'kind':'normal_frame_control',
                 'reason':'bounded_same_trace_counterexample'})))
-    if not pending:return []
-    results=query_snapshot(raw,[query for query,_ in pending],backend)
-    output=[]
-    for (_,observation),result in zip(pending,results):
-        observation['result']=result;output.append(observation)
-    return output
+    if defer_query:return pending
+    return _materialize_observations(pending,query_snapshot(raw,[query for query,_ in pending],backend)
+                                     if pending else [])
 
 
 def fact_capabilities(raw):
@@ -1328,12 +1330,10 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
         max_threads=max_threads_per_metric,max_wakeup_nodes=int(budgets.get('max_investigation_nodes',256)),
         max_wakeup_depth=int(budgets.get('max_wakeup_depth',8)),analysis_depth='shallow',candidate_plan=candidate_plan))
         for source,raw,relevant,candidate_plan,inputs in planned_entries]
-    for shallow in fact_query_cache.run_many('shallow_observations',fact_query_version,shallow_jobs):
-        observations.extend(shallow.value)
     iterative_config=config.get('iterative_analysis') or {}
     max_controls=int(iterative_config.get('max_normal_control_frames_per_source',16))
     if max_controls<0:raise ValueError('max_normal_control_frames_per_source must be non-negative')
-    control_jobs=[]
+    control_jobs=[];control_entries=[]
     for source,raw,relevant,_ in shallow_entries:
         if source.get('side')!='target' or not any(row.get('metric_kind')=='jank' for row in relevant):continue
         inputs=dict(source_id=source['source_id'],sha256=source.get('sha256'),backend=backend,
@@ -1342,6 +1342,48 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
                     control_schema='normal-frame-control/2')
         control_jobs.append((inputs,lambda source=source,raw=raw,relevant=relevant:
             derive_normal_frame_controls(source,raw,relevant,backend,max_controls)))
+        control_entries.append((source,raw,relevant))
+    # Both shallow and normal-control queries may need the same compact Trace.
+    # For cold cache misses, plan both sets of windows and hydrate them in one
+    # index pass. Keep the two stage-cache records independent so a warm run
+    # can reuse either result without materializing its counterpart.
+    if control_jobs:
+        shallow_hits=fact_query_cache.lookup_many('shallow_observations',fact_query_version,
+            [inputs for inputs,_ in shallow_jobs])
+        control_hits=fact_query_cache.lookup_many('normal_frame_controls',fact_query_version,
+            [inputs for inputs,_ in control_jobs])
+        shallow_positions={entry[0]['source_id']:position for position,entry in enumerate(planned_entries)}
+        for control_position,(source,raw,relevant) in enumerate(control_entries):
+            shallow_position=shallow_positions[source['source_id']]
+            if (shallow_hits[shallow_position] is not None or control_hits[control_position] is not None
+                    or not raw.get('_compact_index_path') or raw.get('_compact_hydrated')):continue
+            _,_,_,candidate_plan,_=planned_entries[shallow_position]
+            shallow_pending=derive_observations(source,raw,relevant,backend,
+                max_threads=max_threads_per_metric,
+                max_wakeup_nodes=int(budgets.get('max_investigation_nodes',256)),
+                max_wakeup_depth=int(budgets.get('max_wakeup_depth',8)),
+                analysis_depth='shallow',candidate_plan=candidate_plan,defer_query=True)
+            control_pending=derive_normal_frame_controls(source,raw,relevant,backend,max_controls,
+                defer_query=True)
+            if not shallow_pending or not control_pending:continue
+            shared={}
+            def shared_result(kind,raw=raw,shallow_pending=shallow_pending,
+                              control_pending=control_pending,shared=shared):
+                if not shared:
+                    pending=shallow_pending+control_pending
+                    results=query_snapshot(raw,[query for query,_ in pending],backend)
+                    boundary=len(shallow_pending)
+                    shared['shallow']=_materialize_observations(shallow_pending,results[:boundary])
+                    shared['control']=_materialize_observations(control_pending,results[boundary:])
+                return shared[kind]
+            shallow_inputs,_=shallow_jobs[shallow_position]
+            control_inputs,_=control_jobs[control_position]
+            shallow_jobs[shallow_position]=(shallow_inputs,
+                lambda shared_result=shared_result:shared_result('shallow'))
+            control_jobs[control_position]=(control_inputs,
+                lambda shared_result=shared_result:shared_result('control'))
+    for shallow in fact_query_cache.run_many('shallow_observations',fact_query_version,shallow_jobs):
+        observations.extend(shallow.value)
     for controls in fact_query_cache.run_many('normal_frame_controls',fact_query_version,control_jobs):
         observations.extend(controls.value)
     apply_local_scopes(observations,sources,manifest.get('local_scopes') or [])

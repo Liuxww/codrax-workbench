@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import logging
 import re
 import struct
 
@@ -24,6 +25,7 @@ SEGMENT_EVENT_FORMAT=1
 SEGMENT_CMDLINES=2
 SEGMENT_TGIDS=3
 SEGMENT_RAW_TRACE=4
+LOG=logging.getLogger(__name__)
 
 
 class SysTraceError(ValueError):
@@ -118,9 +120,10 @@ def _field_value(data,field):
     return str(value)
 
 
-def _body(data,event):
-    values={field.name:_field_value(data,field) for field in event.fields
-            if not field.name.startswith('common_')}
+def _body(data,event,values=None):
+    if values is None:
+        values={field.name:_field_value(data,field) for field in event.fields
+                if not field.name.startswith('common_')}
     # Trace markers are grammar, not key/value fields. Preserve the buffer so
     # the existing marker state machine sees B/E/S/F records unchanged.
     if event.name in ('tracing_mark_write','trace_marker','print',
@@ -207,7 +210,7 @@ def iter_event_records(path,max_events=1_000_000,max_segment_bytes=256*1024*1024
                 raw_segments.append((offset,segment_size));stream.seek(segment_size,1)
             else:stream.seek(segment_size,1)
         if not formats:raise SysTraceError('HiTrace contains no event format metadata')
-        line_number=0
+        line_number=0;malformed_records=0
         for offset,segment_size in raw_segments:
             stream.seek(offset);remaining=segment_size
             while remaining>=PAGE_SIZE:
@@ -228,16 +231,29 @@ def iter_event_records(path,max_events=1_000_000,max_segment_bytes=256*1024*1024
                     if len(data)<2:continue
                     event_id=int.from_bytes(data[:2],'little');event=formats.get(event_id)
                     if event is None:continue
-                    fields={field.name:field for field in event.fields}
-                    pid=_integer(data,fields['common_pid']) if 'common_pid' in fields else 0
-                    name='<idle>' if pid==0 else cmdlines.get(pid,'<...>')
-                    timestamp_ns=int(base)+int(delta)
-                    values={field.name:_field_value(data,field) for field in event.fields
-                            if not field.name.startswith('common_')}
-                    body=_body(data,event)
                     line_number+=1
                     if line_number>max_events:raise SysTraceError('trace event budget exceeded')
+                    try:
+                        fields={field.name:field for field in event.fields}
+                        pid=_integer(data,fields['common_pid']) if 'common_pid' in fields else 0
+                        values={field.name:_field_value(data,field) for field in event.fields
+                                if not field.name.startswith('common_')}
+                        body=_body(data,event,values)
+                    except SysTraceError as exc:
+                        # A truncated payload must not discard all later pages.
+                        # Do not fabricate partial field values for this event.
+                        malformed_records+=1
+                        if malformed_records<=3:
+                            LOG.warning('OpenHarmony .sys skipped malformed event record '
+                                        'event=%s id=%d record=%d reason=%s',
+                                        event.name,event_id,line_number,exc)
+                        continue
+                    name='<idle>' if pid==0 else cmdlines.get(pid,'<...>')
+                    timestamp_ns=int(base)+int(delta)
                     scheduler=_semantic_scheduler(event.name,values)
                     marker=_semantic_marker(event.name,body)
                     yield line_number,(name,pid,cpu,timestamp_ns,event.name,body,scheduler,marker)
             if remaining:stream.seek(remaining,1)
+        if malformed_records:
+            LOG.warning('OpenHarmony .sys skipped malformed event records total=%d',
+                        malformed_records)

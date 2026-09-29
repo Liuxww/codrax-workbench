@@ -106,6 +106,25 @@ def test_compact_discovery_lazily_hydrates_only_query_windows(tmp_path):
 
 
 @pytest.mark.skipif(discover_trace_lexer_library() is None,reason='native library unavailable')
+def test_compact_query_batch_preserves_individual_window_facts(tmp_path):
+    from perfsage.trace_pipeline_vnext import compact_discovery_snapshot,query_snapshot
+    source=Path(__file__).parent/'fixtures'/'donghu_root_cause_branches'/'d_lock.ftrace'
+    with build_compact_trace_index(source,tmp_path/'batch.psidx') as index:
+        discovery=compact_discovery_snapshot(index)
+    queries=[dict(thread_id=17267,start_time_us=13765791708,end_time_us=13765851708,
+                  analysis_depth='shallow'),
+             dict(thread_id=17267,start_time_us=13765851708,end_time_us=13765912708,
+                  analysis_depth='shallow')]
+    batched=query_snapshot(discovery,queries,'python')
+    separate=[query_snapshot(discovery,[query],'python')[0] for query in queries]
+    for actual,expected in zip(batched,separate):
+        assert actual['states_ns']==expected['states_ns']
+        assert actual['unknown_ns']==expected['unknown_ns']
+        assert [(row['name'],row['start_ns'],row['end_ns']) for row in actual['functions']]==[
+            (row['name'],row['start_ns'],row['end_ns']) for row in expected['functions']]
+
+
+@pytest.mark.skipif(discover_trace_lexer_library() is None,reason='native library unavailable')
 def test_native_function_catalog_and_policy_selection_match_reference_scan(tmp_path):
     from perfsage.trace_pipeline_vnext import is_frame_like_span
     source=Path(__file__).parent/'fixtures'/'donghu_root_cause_branches'/'d_lock.ftrace'
