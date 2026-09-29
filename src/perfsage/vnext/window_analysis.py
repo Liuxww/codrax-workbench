@@ -656,9 +656,8 @@ def run_window_workbook(workbook_path, workspace, *, kind, download_workers=4,
             LOG.warning('stage=interval_trace status=completed trace=%s windows=%d',
                         Path(path).name, len(batch))
     results.sort(key=lambda row: row['window']['row'])
-    if kind=='fence-gap':
-        from .window_fallback import apply_fallbacks
-        apply_fallbacks(results,config,workspace)
+    from .window_fallback import apply_fallbacks
+    apply_fallbacks(results,config,workspace,kind=kind)
     report = dict(kind=kind, trace_count=len(by_trace), windows=results)
     (workspace / 'result.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     if kind=='fence-gap':

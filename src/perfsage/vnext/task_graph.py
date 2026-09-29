@@ -5,7 +5,7 @@ from .contracts import stable_id
 def build(sources, observations, decisions, groups, optimizations, constraints=None, codrax=None,
           fragment_inventory=None,io_conversion=None,patterns=None,
           representative_plan=None,hypothesis_validation=None,impact_attribution=None,
-          population_discovery=None,deep_investigation_plan=None):
+          population_discovery=None,deep_investigation_plan=None,llm=None):
     nodes=[];edges=[]
     def node(kind,key,status='succeeded',**detail):
         identity=stable_id('task',[kind,key]);nodes.append(dict(id=identity,kind=kind,status=status,**detail));return identity
@@ -89,13 +89,20 @@ def build(sources, observations, decisions, groups, optimizations, constraints=N
         item=node('decision',record['id'],action=record['action'],outcome=record['outcome'],reason=record['reason'])
         decision_nodes[record['id']]=item
         edges.append(dict(source=investigation,target=item,condition=record['action']))
+    llm=llm or {'enabled':False,'eligible':0,'submitted':0,'answered':0,'unresolved':0}
+    model=node('llm_single_frame','bounded-evidence-json',
+        status='disabled' if not llm.get('enabled') else 'succeeded',
+        eligible=llm.get('eligible',0),submitted=llm.get('submitted',0),
+        answered=llm.get('answered',0),unresolved=llm.get('unresolved',0))
+    edges.append(dict(source=investigation,target=model,
+                      condition='selected_target_frame_with_large_unexplained_residual'))
     codrax=codrax or {'enabled':False,'eligible':0,'submitted':0,'succeeded':0,'unknown':0,'failed':0,'deferred':0}
     specialist=node('codrax_single_frame','bounded-file-json',
         status=('disabled' if not codrax.get('enabled') else 'partial' if codrax.get('failed') else 'succeeded'),
         eligible=codrax.get('eligible',0),submitted=codrax.get('submitted',0),succeeded=codrax.get('succeeded',0),
         unknown=codrax.get('unknown',0),failed=codrax.get('failed',0),deferred=codrax.get('deferred',0))
-    edges.append(dict(source=investigation,target=specialist,
-                      condition='frame_root_cause_only_and_deep_complete_with_large_low-explanation_residual'))
+    edges.append(dict(source=model,target=specialist,
+                      condition='llm_unresolved_and_frame_root_cause_with_large_residual'))
     patterns=patterns or []
     reportable_patterns=[row for row in patterns if row.get('reportable') is not False]
     pattern_membership={}
@@ -138,4 +145,4 @@ def build(sources, observations, decisions, groups, optimizations, constraints=N
     rendered=node('render','vnext-report/1',status='ready')
     edges.append(dict(source=reconciled,target=rendered,condition='reconciliation_artifact_committed'))
     return dict(schema='perfsage-task-graph/1',policy='deterministic_state_first',nodes=nodes,edges=edges,
-                llm_calls=0,bounded=True)
+                llm_calls=llm.get('submitted',0),bounded=True)

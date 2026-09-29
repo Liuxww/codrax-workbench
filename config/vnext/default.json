@@ -47,6 +47,13 @@
       }
   },
   "source_index": null,
+  "llm": {
+    "enabled": false,
+    "max_tasks_per_run": 32,
+    "timeout_seconds": 60,
+    "max_deterministic_explained_ratio": 0.3,
+    "endpoints": []
+  },
   "codrax": {
     "enabled": false,
     "semantic_version": "unconfigured",

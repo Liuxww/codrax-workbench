@@ -25,6 +25,7 @@ from . import investigation as investigation_module
 from . import anomaly as anomaly_module
 from . import metrics as metrics_module
 from . import codrax_runner as codrax_runner_module
+from . import llm_runner as llm_runner_module
 from .catalog import Catalog
 from .contracts import stable_id,validate_constraints
 from .jank_detection import (validate_config as validate_jank_detection, detect as detect_jank,
@@ -47,6 +48,7 @@ from .impact_attribution import build as build_impact_attribution,build_pattern_
 from .external_frames import resolve as resolve_external_frames
 from .application_scope import infer as infer_application_scope,build_resource_lenses
 from .codrax_runner import delegate as delegate_codrax,validate_config as validate_codrax_config
+from .llm_runner import resolve_frames as resolve_llm_frames,validate_config as validate_llm_config
 from .io_converter import enrich as enrich_io,validate_config as validate_io_conversion_config
 from .local_tools import (collect as collect_local_tools,apply_scopes as apply_local_scopes,
                           io_converter_config as local_io_converter_config)
@@ -231,6 +233,7 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
     config=_configuration(config_path)
     config['constraints']=validate_constraints(config.get('constraints'))
     config['codrax']=validate_codrax_config(config.get('codrax'))
+    config['llm']=validate_llm_config(config.get('llm'))
     if not (config.get('io_conversion') or {}).get('enabled'):
         local_io=local_io_converter_config(tool_dir)
         if local_io is not None:config['io_conversion']=local_io
@@ -585,6 +588,7 @@ def _analysis_fingerprint(manifest,backend):
             trace_parser=native_trace.TRACE_PARSER_VERSION,
             trace_adapters=trace_adapters_module.TRACE_ADAPTER_VERSION,
             investigation=investigation_module.INVESTIGATION_VERSION,
+            llm=llm_runner_module.LLM_INTEGRATION_VERSION,
             codrax=codrax_runner_module.CODRAX_INTEGRATION_VERSION,
             anomaly=anomaly_module.ANOMALY_VERSION,metrics=metrics_module.METRICS_VERSION,
             jank_detection=JANK_DETECTION_VERSION)))
@@ -1118,7 +1122,8 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
                     existing.get('groups',[]),existing.get('optimizations',[]),
                     config.get('constraints',{}),existing.get('codrax'),
                     population_discovery=existing.get('population_discovery'),
-                    deep_investigation_plan=existing.get('deep_investigation_plan'))
+                    deep_investigation_plan=existing.get('deep_investigation_plan'),
+                    llm=existing.get('llm'))
                 write_json(existing_path,existing)
                 _export_reconciliation(run,existing)
             if not (run/'report.html').is_file():render_run(run)
@@ -1609,6 +1614,9 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
         findings.append(dict(reference,hypotheses=[],decision_ids=[],validation_hypotheses=[],
             comparison_contract_id=contract['id'],top_function=None,causal_function=None,
             comparison_highlight=None,analysis_purpose='baseline_frame_reference'))
+    llm_summary=resolve_llm_frames(findings,config.get('llm'))
+    LOG.warning('run_id=%s stage=llm_single_frame progress=%d/%d answered=%d',
+                manifest['run_id'],llm_summary['submitted'],llm_summary['eligible'],llm_summary['answered'])
     _raise_if_cancelled(run,'codrax_single_frame')
     try:
         codrax_summary,codrax_decisions=delegate_codrax(
@@ -1696,7 +1704,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
                                 hypothesis_validation=hypothesis_validation,
                                 impact_attribution=impact_attribution,
                                 population_discovery=population_discovery,
-                                deep_investigation_plan=deep_investigation_plan)
+                                deep_investigation_plan=deep_investigation_plan,llm=llm_summary)
     observed_count=sum(s['status']=='observed' for s in sources)
     unresolved_metrics=sum(row['status']!='matched' for row in associations)
     unresolved_fences=sum(row.get('status')!='observed' for row in fence_quality)
@@ -1744,7 +1752,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
         pattern_impact_attribution=pattern_impact_attribution,
         application_resource_lenses=application_resource_lenses,
         external_frame_resolution=external_frame_resolution,fragment_inventory=fragment_plan['inventory'],
-        decisions=decisions,optimizations=optimizations,codrax=codrax_summary,io_conversion=io_conversion,
+        decisions=decisions,optimizations=optimizations,llm=llm_summary,codrax=codrax_summary,io_conversion=io_conversion,
         task_graph=task_graph,coverage=dict(sources=len(sources),analyzed=observed_count,
             failed=sum(s['status']=='failed' for s in sources),unsupported=sum(s['status']=='unsupported' for s in sources),
             budget_exhausted=sum(s['status']=='budget_exhausted' for s in sources),
@@ -1889,6 +1897,7 @@ def _continue_investigation(run_dir,*,additional_nodes=256,observation_ids=None)
     decisions=[];optimizations=[];source_index=load_index(config.get('source_index'))
     for finding in findings:
         _raise_if_cancelled(run,'continue_investigation_recompute')
+        finding.pop('llm_resolution',None)
         hypotheses,records,candidate=analyze_observation(
             finding,finding,config.get('constraints',{}),config.get('analysis_policy',{}))
         finding['hypotheses']=hypotheses;finding['decision_ids']=[row['id'] for row in records]
@@ -1905,6 +1914,8 @@ def _continue_investigation(run_dir,*,additional_nodes=256,observation_ids=None)
     selected=[row for row in findings if row.get('side')=='target' and row.get('selection',{}).get('selected')]
     selected.sort(key=lambda row:(-float(row.get('count',0)),-max(0,row.get('end_ns',0)-row.get('start_ns',0)),row['observation_id']))
     result['decisions']=decisions;result['optimizations']=optimizations
+    llm_summary=resolve_llm_frames(findings,config.get('llm'))
+    result['llm']=llm_summary
     try:
         codrax_summary,codrax_decisions=delegate_codrax(
             run,findings,result.get('sources',[]),config.get('codrax'),
@@ -1940,7 +1951,7 @@ def _continue_investigation(run_dir,*,additional_nodes=256,observation_ids=None)
         patterns=cross_frame_patterns,representative_plan=representative_plan,
         hypothesis_validation=hypothesis_validation,impact_attribution=impact_attribution,
         population_discovery=result.get('population_discovery'),
-        deep_investigation_plan=result.get('deep_investigation_plan'))
+        deep_investigation_plan=result.get('deep_investigation_plan'),llm=llm_summary)
     books=result.setdefault('ledgers',{})
     books['mechanisms'],books['mechanism_coverage_on_worsened']=mechanism_ledger(
         findings,books.get('transitions',{}))

@@ -1,4 +1,4 @@
-from perfsage.vnext import window_fallback
+from perfsage.vnext import window_fallback,llm_runner
 import json
 
 
@@ -10,7 +10,7 @@ def _row(number):
             end_ns=120_000_000)),details=[])
 
 
-def test_multiple_llm_endpoints_share_unresolved_queue_and_codrax_only_gets_residual(monkeypatch,tmp_path):
+def test_multiple_llm_endpoints_share_queue_and_codrax_checks_unproven_candidates(monkeypatch,tmp_path):
     rows=[_row(2),_row(3),_row(4)]
     monkeypatch.setenv('TEST_LLM_KEY_1','secret')
     monkeypatch.setenv('TEST_LLM_KEY_2','secret')
@@ -37,8 +37,8 @@ def test_multiple_llm_endpoints_share_unresolved_queue_and_codrax_only_gets_resi
             api_key_env='TEST_LLM_KEY_2')]),codrax={},budgets=dict(max_trace_bytes=1000000))
     window_fallback.apply_fallbacks(rows,config,tmp_path)
     assert len(visited)==3
-    assert codrax_rows==['window-3']
-    assert rows[0]['fallback']['source']=='llm'
+    assert codrax_rows==['window-2','window-3','window-4']
+    assert rows[0]['fallback']['source']=='codrax'
     assert rows[1]['fallback']['source']=='codrax'
 
 
@@ -62,6 +62,6 @@ def test_llm_cannot_turn_uncited_claim_into_window_cause(monkeypatch):
         def __exit__(self,*args):return False
         def read(self):return json.dumps({'choices':[{'message':{'content':json.dumps(
             self.value)}}]}).encode()
-    monkeypatch.setattr(window_fallback,'urlopen',lambda *args,**kwargs:Reply(dict(
+    monkeypatch.setattr(llm_runner,'urlopen',lambda *args,**kwargs:Reply(dict(
         status='explained',cause='未观察到的文件 IO 阻塞',evidence_ids=['unknown'])))
     assert window_fallback._ask_llm(endpoint,row,5) is None

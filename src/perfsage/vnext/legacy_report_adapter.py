@@ -442,6 +442,9 @@ def _marked_frame_trace_window(finding,hypothesis):
 def _hypothesis_detail(hypothesis):
     if hypothesis.get('source')=='window_observation':
         return hypothesis.get('reason') or ''
+    if hypothesis.get('source')=='llm':
+        return '待核实线索：%s；%s' % (hypothesis.get('summary') or '未形成具体结论',
+                                   hypothesis.get('reason') or '仅有模型推断')
     if hypothesis.get('source')=='codrax':
         return hypothesis.get('cause') or '证据不足'
     if hypothesis.get('status')!='supported':return ''

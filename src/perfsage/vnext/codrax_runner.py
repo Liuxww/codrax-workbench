@@ -14,6 +14,7 @@ import subprocess
 from perfsage.stage_cache_vnext import StageCache
 from .contracts import stable_id
 from .cross_frame import hypothesis_impact_ns,hypothesis_signature
+from .trace_converter import convert as convert_trace,validate_config as validate_trace_conversion
 
 
 LOG=logging.getLogger(__name__)
@@ -394,13 +395,29 @@ def delegate(run_dir,findings,sources,config,cancel_check=None):
                  cache_hits=0,deferred=0,results=[],ineligible_reasons={})
     if not config['enabled'] or config['max_tasks_per_run']==0:return summary,[]
     by_source={row['source_id']:row for row in sources}
+    converted_sources=set()
     eligible=[]
     for finding in findings:
         audit=_delegation_eligibility(finding,config)
         if finding.get('source_id') not in by_source:
             audit=dict(audit,eligible=False,reason='trace_source_unavailable')
-        elif not _codrax_text_path(by_source[finding['source_id']]):
-            audit=dict(audit,eligible=False,reason='codrax_text_trace_unavailable')
+        elif audit['eligible']:
+            source=by_source[finding['source_id']]
+            if not _codrax_text_path(source) and source['source_id'] not in converted_sources:
+                converted_sources.add(source['source_id'])
+                adapter=config.get('text_conversion') or {}
+                if adapter.get('enabled') and Path(source.get('path') or '').suffix.lower()=='.sys':
+                    try:
+                        adapter=dict(validate_trace_conversion(adapter),extensions=['.sys'])
+                        converted=convert_trace(source['path'],source['sha256'],adapter,
+                            Path(run_dir).parent/'codrax-text-traces',
+                            int(adapter.get('max_trace_bytes',2147483648)))
+                        source['codrax_trace_path']=converted['path']
+                    except Exception as exc:
+                        LOG.warning('stage=codrax_trace_conversion source=%s status=failed error=%s',
+                                    source['source_id'],type(exc).__name__)
+            if not _codrax_text_path(source):
+                audit=dict(audit,eligible=False,reason='codrax_text_trace_unavailable')
         finding['codrax_eligibility']=audit
         if audit['eligible']:eligible.append(finding)
         else:

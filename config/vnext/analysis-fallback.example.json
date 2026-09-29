@@ -2,7 +2,7 @@
   "window_analysis": {
     "max_gap_queries_per_trace": 24
   },
-  "window_llm": {
+  "llm": {
     "enabled": false,
     "max_tasks_per_run": 32,
     "timeout_seconds": 60,
@@ -44,7 +44,8 @@
       "output_format": "text_ftrace",
       "executable": "/absolute/path/to/official/hitrace_converter",
       "args": ["--input", "{input_path}", "--output", "{output_path}"],
-      "timeout_seconds": 600
+      "timeout_seconds": 600,
+      "max_trace_bytes": 8589934592
     }
   }
 }

@@ -1,13 +1,10 @@
 """Bounded, evidence-grounded fallback for externally observed Trace windows."""
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from queue import Empty, Queue
-from urllib.request import Request, urlopen
 import json
 import logging
-import os
 
 from .codrax_runner import _execute as execute_codrax, validate_config as validate_codrax
+from .llm_runner import ask as ask_llm, validate_config as validate_llm, run_queue
 from .trace_converter import convert as convert_trace, validate_config as validate_conversion
 
 
@@ -58,89 +55,29 @@ def _facts(row):
 
 
 def _llm_config(value):
-    value=value or {}
-    if not isinstance(value,dict):raise ValueError('window_llm must be an object')
-    output=dict(value);output.setdefault('enabled',False);output.setdefault('endpoints',[])
-    output.setdefault('max_tasks_per_run',32);output.setdefault('timeout_seconds',60)
-    if not output['enabled']:return output
-    if isinstance(output['max_tasks_per_run'],bool) or not isinstance(output['max_tasks_per_run'],int) or \
-            output['max_tasks_per_run']<0:
-        raise ValueError('window_llm.max_tasks_per_run must be a nonnegative integer')
-    if isinstance(output['timeout_seconds'],bool) or not isinstance(output['timeout_seconds'],(int,float)) or \
-            output['timeout_seconds']<=0:
-        raise ValueError('window_llm.timeout_seconds must be positive')
-    if not isinstance(output['endpoints'],list) or not output['endpoints']:
-        raise ValueError('window_llm.endpoints requires at least one API')
-    seen=set()
-    for endpoint in output['endpoints']:
-        if not isinstance(endpoint,dict) or not all(endpoint.get(key) for key in ('id','url','model','api_key_env')):
-            raise ValueError('window_llm endpoint requires id, url, model and api_key_env')
-        if endpoint['id'] in seen:raise ValueError('window_llm endpoint ids must be unique')
-        seen.add(endpoint['id'])
-        if not str(endpoint['url']).startswith('https://'):
-            raise ValueError('window_llm endpoint must use https')
-        if not os.environ.get(endpoint['api_key_env']):
-            raise ValueError('window_llm API key environment variable is missing: '+endpoint['api_key_env'])
-    return output
+    return validate_llm(value)
 
 
 def _ask_llm(endpoint,row,timeout):
     facts=_facts(row)
-    if not facts:return None
-    allowed={item['id'] for item in facts}
-    prompt={'window_ms':[row['window']['start_ms'],row['window']['end_ms']],
-        'question':'What concrete thread, function, lock, IO file, or supply issue delayed this observed interval? '
-                   'A swapBuffers marker proves submission only, not actual display. '
-                   'Do not infer causality from absence of markers alone. '
-                   'If facts cannot establish a concrete cause, return status unresolved.',
-        'facts':facts,'response_schema':{'status':'explained|unresolved',
-            'cause':'short concrete cause or empty','evidence_ids':['fact id'],
-            'reason':'one short sentence grounded in the cited facts'}}
-    body=json.dumps({'model':endpoint['model'],'messages':[
-        {'role':'system','content':'Analyze only provided Trace facts. Respond with one JSON object. '
-         'Never invent a thread, function, file, lock or duration. No markdown.'},
-        {'role':'user','content':json.dumps(prompt,ensure_ascii=False)}]},ensure_ascii=False).encode('utf-8')
-    request=Request(endpoint['url'],data=body,headers={'Content-Type':'application/json',
-        'Authorization':'Bearer '+os.environ[endpoint['api_key_env']]},method='POST')
-    with urlopen(request,timeout=float(endpoint.get('timeout_seconds') or timeout)) as response:
-        reply=json.load(response)
-    content=reply['choices'][0]['message']['content']
-    if isinstance(content,list):content=''.join(part.get('text','') for part in content if isinstance(part,dict))
-    value=json.loads(content)
-    ids=value.get('evidence_ids') or []
-    cause=str(value.get('cause') or '').strip()
-    if value.get('status')!='explained' or not cause or not isinstance(ids,list) or not ids or \
-            any(item not in allowed for item in ids) or len(cause)>120:
-        return None
+    kind=row.get('analysis_kind') or 'fence-gap'
+    question=('Identify a concrete cause of the startup delay from these Trace facts.' if kind=='startup'
+        else 'Identify a concrete cause of this observed fence interval. '
+             'swapBuffers proves submission, not presentation. An absent marker alone is not a cause.')
+    answer=ask_llm(endpoint,dict(kind=kind,window_ms=[row['window']['start_ms'],
+        row['window']['end_ms']],question=question),
+        facts,timeout)
+    if not answer:return None
     # At least one actual frame/scheduler/function fact must support a cause;
     # a no-submit interval alone cannot establish why a display fence was late.
     if not any(item.startswith(('scheduler_','function_','gap_cause_','gap_scheduler_','gap_function_'))
-               for item in ids):
+               for item in answer['evidence_ids']):
         return None
-    return dict(conclusion=cause,evidence_status='candidate',source='llm',
-        evidence_ids=ids,reason=str(value.get('reason') or '')[:320],endpoint_id=endpoint['id'])
+    return answer
 
 
 def _parallel_jobs(rows,endpoints,limit,run_one,label):
-    selected=rows[:max(0,int(limit))]
-    queue=Queue()
-    for row in selected:queue.put(row)
-    output={}
-    def worker(endpoint):
-        local=[]
-        while True:
-            try:row=queue.get_nowait()
-            except Empty:break
-            try:local.append((row['window']['row'],run_one(endpoint,row)))
-            except Exception as exc:
-                LOG.warning('stage=%s row=%s endpoint=%s status=failed error=%s',
-                    label,row['window']['row'],endpoint['id'],type(exc).__name__)
-                local.append((row['window']['row'],None))
-            finally:queue.task_done()
-        return local
-    with ThreadPoolExecutor(max_workers=len(endpoints)) as pool:
-        for batch in pool.map(worker,endpoints):output.update(batch)
-    return output
+    return run_queue(rows,endpoints,limit,lambda row:row['window']['row'],run_one,label)
 
 
 def _codrax_request(row,trace_path):
@@ -155,11 +92,12 @@ def _codrax_request(row,trace_path):
         preliminary=dict(status='unresolved',mechanism=None,reason='observed fence gap'))
 
 
-def apply_fallbacks(rows,config,workspace):
-    """First LLM, then Codrax, only for still-unexplained fence windows."""
+def apply_fallbacks(rows,config,workspace,kind='fence-gap'):
+    """Use one LLM pool for unresolved windows; Codrax remains frame-only."""
     unresolved=[row for row in rows if row.get('status')=='analyzed' and
-        not row.get('findings') and row.get('frame_decision')]
-    try:llm=_llm_config(config.get('window_llm'))
+        not row.get('findings') and (row.get('frame_decision') or kind=='startup')]
+    for row in unresolved:row['analysis_kind']=kind
+    try:llm=_llm_config(config.get('llm') or config.get('window_llm'))
     except ValueError as exc:
         LOG.warning('stage=window_llm status=disabled reason=%s',exc)
         llm=dict(enabled=False)
@@ -178,8 +116,12 @@ def apply_fallbacks(rows,config,workspace):
         for row in unresolved:
             if not row.get('fallback'):row['conclusion']='原因未明确'
         return
-    pending=[row for row in unresolved if not row.get('fallback')]
-    if not pending:return
+    pending=[row for row in unresolved if (row.get('fallback') or {}).get('evidence_status')!='supported' and
+        (row.get('frame_decision') or {}).get('representative')]
+    if not pending:
+        for row in unresolved:
+            if not row.get('fallback'):row['conclusion']='原因未明确'
+        return
     text_cache={}
     def run_codrax(endpoint,row):
         source=Path(row['window']['local_trace']).resolve()
