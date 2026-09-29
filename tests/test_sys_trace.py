@@ -4,7 +4,7 @@ import logging
 from perfsage.native_trace import TextTraceSession
 import perfsage.native_trace as native_trace
 from perfsage.sys_trace import (FILE_HEADER,SEGMENT_HEADER,PAGE_HEADER,EVENT_HEADER,
-                                PAGE_SIZE,probe)
+                                PAGE_SIZE,probe,event_time_bounds_ns)
 from perfsage.vnext.importer import scan
 from perfsage.vnext.engine import create_run,analyze_run
 
@@ -53,6 +53,7 @@ def write_sys(path):
 def test_sys_is_detected_and_streamed_directly(tmp_path):
     path=write_sys(tmp_path/'capture.sys')
     assert probe(path)['cpu_count']==1
+    assert event_time_bounds_ns(path)==(1_000_000_010,1_000_000_030)
     source,=scan([path])
     assert source.format=='openharmony_sys' and source.status=='observed'
     session=TextTraceSession(path,lexer_backend='python')

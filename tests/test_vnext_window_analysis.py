@@ -71,6 +71,31 @@ def test_binary_sys_uses_native_trace_reader_without_converter(tmp_path):
     assert not (tmp_path / 'converted-traces').exists()
 
 
+def test_binary_sys_window_uses_physical_event_bounds_when_decoded_bounds_are_narrow(tmp_path,monkeypatch):
+    path=write_sys(tmp_path/'capture.sys')
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    original=window_analysis._parse_source
+    def narrow_decoded_bounds(payload):
+        source,raw,status=original(payload)
+        raw['first_ns']=1_100_000_000;raw['last_ns']=1_200_000_000
+        return source,raw,status
+    monkeypatch.setattr(window_analysis,'_parse_source',narrow_decoded_bounds)
+    result=_analyze_one_trace(path,[_row(path,1_000_000,1_000_001)],
+                              'fence-gap',config,'python')
+    assert result[0]['status']=='analyzed'
+
+
+def test_outside_binary_sys_window_reports_both_clock_ranges(tmp_path,caplog):
+    path=write_sys(tmp_path/'capture.sys')
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    result=_analyze_one_trace(path,[_row(path,2_000_000,2_000_001)],
+                              'fence-gap',config,'python')
+    assert result[0]['status']=='outside_trace'
+    assert result[0]['trace_bounds_us']==(1_000_000,1_000_000)
+    assert 'input_us=2000000..2000001' in caplog.text
+    assert 'trace_us=1000000..1000000' in caplog.text
+
+
 def test_resynced_doframe_diagnostic_is_not_a_second_frame():
     raw = dict(thread_names={'10': 'main'}, functions={'10': [
         dict(name='Choreographer#doFrame 641508', start_ns=10, end_ns=100),

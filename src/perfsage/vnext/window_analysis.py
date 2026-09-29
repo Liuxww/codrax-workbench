@@ -12,6 +12,7 @@ import logging
 import re
 
 from perfsage.trace_pipeline_vnext import query_snapshot
+from perfsage.sys_trace import event_time_bounds_ns
 from .engine import _configuration, _parse_source
 from .importer import scan
 from .investigation import analyze_observation
@@ -101,10 +102,29 @@ def _analyze_one_trace(path, rows, kind, config, backend):
     policy = config.get('analysis_policy') or {}
     policy = dict(policy, **{key: value for key, value in (config.get('thresholds') or {}).items()
                              if value is not None})
+    trace_first=raw.get('first_ns');trace_last=raw.get('last_ns')
+    physical_checked=False
     for window in rows:
         start_ns, end_ns = window['start_us'] * 1000, window['end_us'] * 1000
-        if raw.get('first_ns') is not None and (end_ns <= raw['first_ns'] or start_ns >= raw['last_ns']):
+        # The trace bound is an event timestamp, not an interval end.  A
+        # window containing the final event is still inside the trace.
+        outside=(trace_first is not None and trace_last is not None and
+                 (end_ns <= trace_first or start_ns > trace_last))
+        if outside and source['format']=='openharmony_sys' and not physical_checked:
+            physical_checked=True
+            physical_first,physical_last=event_time_bounds_ns(path)
+            if physical_first is not None:
+                trace_first=min(trace_first,physical_first)
+                trace_last=max(trace_last,physical_last)
+                outside=end_ns<=trace_first or start_ns>trace_last
+        if outside:
+            bounds_us=(trace_first//1000,trace_last//1000)
+            LOG.warning('stage=interval_trace status=outside_trace row=%d '
+                        'input_us=%d..%d trace_us=%d..%d format=%s',
+                        window['row'],window['start_us'],window['end_us'],
+                        *bounds_us,source['format'])
             results.append(dict(window=window, status='outside_trace', conclusion='时间区间不在 Trace 内',
+                                trace_bounds_us=bounds_us,
                                 frame_count=0, details=[], findings=[], fence_markers=[]))
             continue
         frames, truncated = _candidate_frames(raw, start_ns, end_ns)
@@ -181,6 +201,9 @@ def _html(result):
     cards = []
     for row in result['windows']:
         item = row['window']
+        bounds=row.get('trace_bounds_us')
+        bounds_note=('<p class="window-boundary">Trace 范围：%d～%d μs</p>' % tuple(bounds)
+                     if row['status']=='outside_trace' and bounds else '')
         details = ''.join('<tr><td>%s</td><td>%s</td><td>%.2f ms</td><td>%s</td><td>%s</td></tr>' % (
             h(detail['frame']['thread_name'] or detail['frame']['thread_id']),
             h(detail['frame']['name']), detail['frame']['overlap_ns'] / 1e6,
@@ -193,14 +216,15 @@ def _html(result):
         fence_rows = ''.join('<tr><td>%s</td><td>%.2f ms</td><td>%.2f ms</td></tr>' % (
             h(marker['name']), marker['start_ns'] / 1e6, marker['end_ns'] / 1e6)
             for marker in row['fence_markers'])
-        cards.append('<section class="panel" id="window-%d"><div class="panel-header"><div>'
-                     '<h2>%s · %d～%d μs</h2><p>%s</p></div></div>'
+        cards.append('<section class="panel window-panel" id="window-%d"><div class="panel-header"><div>'
+                     '<div class="panel-kicker">区间 #%d</div><h2>%s · %d～%d μs</h2><p>%s</p></div></div>'
                      '<p><strong>%s</strong></p><p>观测到 %d 个 doFrame、%d 个 PresentFence 等待片段。'
-                     '应用线程归属：%s%s</p>%s%s%s</section>' % (
-                         item['row'], h(item['application_name']), item['start_us'], item['end_us'],
+                     '应用线程归属：%s%s</p>%s%s%s%s</section>' % (
+                         item['row'], item['row'], h(item['application_name']), item['start_us'], item['end_us'],
                          h(Path(item['local_trace']).name), h(row['conclusion']), row['frame_count'],
                          len(row['fence_markers']), '未验证',
                          '；候选帧超过 256，仅分析前 256 帧' if row.get('frames_truncated') else '',
+                         bounds_note,
                          ('<div class="table-wrap"><table class="data-table"><thead><tr><th>结论</th>'
                           '<th>候选绘帧</th><th>线程内候选耗时</th></tr></thead><tbody>%s</tbody></table></div>' % findings
                           if findings else ''),
@@ -212,21 +236,39 @@ def _html(result):
                           '<table class="data-table"><thead><tr><th>打点</th><th>开始 (ms)</th>'
                           '<th>结束 (ms)</th></tr></thead><tbody>%s</tbody></table></div></details>' % fence_rows
                           if fence_rows else '')))
+    analyzed=sum(row['status']=='analyzed' for row in result['windows'])
+    identified=sum(bool(row.get('findings')) for row in result['windows'])
     return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" '
             'content="width=device-width,initial-scale=1"><title>codrax分析报告</title><style>%s'
-            '.window-index{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px}.window-index a{padding:8px 12px;'
-            'border-radius:8px;background:var(--primary-soft);color:var(--primary);text-decoration:none}'
-            '.panel{margin-bottom:18px}.panel>p{line-height:1.65}.data-table{min-width:650px}details{margin-top:14px}'
+            '.window-layout{display:grid;grid-template-columns:220px minmax(0,1fr);gap:20px;align-items:start}'
+            '.window-index{position:sticky;top:16px;max-height:calc(100vh - 32px);overflow:auto;padding:14px}'
+            '.window-index summary{cursor:pointer;font-weight:600;color:var(--text-strong)}'
+            '.window-index a{display:block;padding:8px 6px;color:var(--primary);text-decoration:none;'
+            'border-radius:6px;font-size:13px}.window-index a:hover{background:var(--primary-soft)}'
+            '.window-panel{margin-bottom:20px;scroll-margin-top:20px}.window-panel>p{line-height:1.65}'
+            '.window-boundary{color:var(--text-muted);font-size:13px}.window-main{min-width:0}'
+            '.window-main .metric-grid{margin-bottom:20px}.data-table{min-width:650px}details{margin-top:14px}'
+            '@media(max-width:820px){.window-layout{grid-template-columns:1fr}.window-index{position:static;max-height:none}}'
             '</style></head><body><div class="app-shell"><header class="top-nav"><div class="brand">'
             '<span class="brand-mark"></span><div><div class="brand-title">codrax分析报告</div>'
-            '<div class="brand-subtitle">%s</div></div></div></header><main class="page-container">'
-            '<div class="page-heading"><h1>区间分析</h1><p>%d 个区间，%d 份 Trace</p></div>'
-            '<nav class="window-index">%s</nav>%s</main></div></body></html>') % (
+            '<div class="brand-subtitle">%s</div></div></div>'
+            '<nav class="tabs"><button class="tab active" type="button">区间分析</button></nav>'
+            '</header><main class="page-container"><div class="window-layout">'
+            '<aside class="panel window-index"><details open><summary>目录</summary>%s</details></aside>'
+            '<div class="window-main"><div class="page-heading"><h1>区间分析</h1>'
+            '<p>按输入区间展示可核查的 Trace 事实与结论</p></div>'
+            '<section class="metric-grid"><article class="metric-card"><div class="metric-label">输入区间</div>'
+            '<div class="metric-value">%d</div></article><article class="metric-card">'
+            '<div class="metric-label">已分析区间</div><div class="metric-value">%d</div></article>'
+            '<article class="metric-card"><div class="metric-label">有具体发现的区间</div>'
+            '<div class="metric-value">%d</div></article><article class="metric-card">'
+            '<div class="metric-label">Trace 数</div><div class="metric-value">%d</div></article></section>'
+            '%s</div></div></main></div></body></html>') % (
                 stylesheet, 'PresentFence 间隔' if result['kind'] == 'fence-gap' else '应用启动',
-                len(result['windows']), result['trace_count'],
                 ''.join('<a href="#window-%d">%s · #%d</a>' % (
                     row['window']['row'], h(row['window']['application_name']), row['window']['row'])
-                    for row in result['windows']), ''.join(cards))
+                    for row in result['windows']), len(result['windows']), analyzed, identified,
+                result['trace_count'], ''.join(cards))
 
 
 def run_window_workbook(workbook_path, workspace, *, kind, download_workers=4,

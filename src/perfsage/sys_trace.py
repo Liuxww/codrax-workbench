@@ -181,6 +181,42 @@ def probe(path):
                 first_segment_type=segment_type)
 
 
+def event_time_bounds_ns(path):
+    """Read physical .sys event timestamps without requiring event-field decoding.
+
+    A valid time window must not be called outside the Trace merely because
+    the first or last event format is unsupported or an event was skipped.
+    """
+    path=Path(path);first=None;last=None
+    with path.open('rb') as stream:
+        _,_,_,reserved=FILE_HEADER.unpack(_read_exact(stream,FILE_HEADER.size,'HiTrace file header'))
+        cpu_count=(reserved>>1)&0x1f
+        if cpu_count<1:raise SysTraceError('invalid HiTrace CPU count')
+        size=path.stat().st_size
+        while stream.tell()<size:
+            segment_type,segment_size=SEGMENT_HEADER.unpack(
+                _read_exact(stream,SEGMENT_HEADER.size,'HiTrace segment header'))
+            if segment_size>size-stream.tell():raise SysTraceError('invalid HiTrace segment size')
+            if not SEGMENT_RAW_TRACE<=segment_type<=SEGMENT_RAW_TRACE+cpu_count:
+                stream.seek(segment_size,1);continue
+            remaining=segment_size
+            while remaining>=PAGE_SIZE:
+                page=_read_exact(stream,PAGE_SIZE,'raw event page');remaining-=PAGE_SIZE
+                base,_,_=PAGE_HEADER.unpack_from(page)
+                cursor=PAGE_HEADER.size
+                while cursor+EVENT_HEADER.size<=PAGE_SIZE:
+                    delta,event_size=EVENT_HEADER.unpack_from(page,cursor)
+                    cursor+=EVENT_HEADER.size
+                    if event_size==0:break
+                    if cursor+event_size>PAGE_SIZE:raise SysTraceError('raw event exceeds page')
+                    stamp=int(base)+int(delta)
+                    first=stamp if first is None else min(first,stamp)
+                    last=stamp if last is None else max(last,stamp)
+                    cursor+=(event_size+3)&~3
+            if remaining:stream.seek(remaining,1)
+    return (first,last)
+
+
 def iter_event_records(path,max_events=1_000_000,max_segment_bytes=256*1024*1024):
     """Yield normalized event tuples directly from binary records.
 
