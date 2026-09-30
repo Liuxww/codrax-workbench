@@ -201,7 +201,12 @@ def render_startup_report(result):
             local_rows.append(['<a href="#'+f['id']+'">'+e(f['name'])+'</a>',LABELS[f['phase']],fmt(a['duration_ms'],' ms'),
                 fmt(a['baseline_ms'],' ms'),'<b class="bad">'+fmt(a['delta_ms'],' ms')+'</b>',
                 '同类型基线中位数' if a['reference_scope']=='same_type' else '基线中位数'])
+        scope=' · '.join(e(row.get(key)) for key in ('test_case_name','operation_name') if row.get(key))
+        trace_url=str(row.get('trace_url') or '')
+        trace_link=(' · <a href="'+e(trace_url)+'" target="_blank" rel="noopener noreferrer">打开 Trace</a>'
+                    if trace_url.startswith(('https://','http://')) else '')
         details.append('<article id="'+anchors[(row['trace_id'],row['startup_id'])]+'"><h2>'+e(row['application_name'])+' · '+e(row['startup_id'])+'</h2>'+
+            ('<p class="sub">'+scope+trace_link+'</p>' if scope or trace_link else '')+
             '<p class="sub">'+first_label+' '+fmt(row['durations_ms']['first_frame'],' ms')+
             (' · 启动完成 '+fmt(row['durations_ms']['complete'],' ms') if 'complete' in row['durations_ms'] else ' · 完成时间未提供')+'</p>'+
             timeline(row,scale,fs,'target')+(timeline(ref,scale,[],'baseline') if ref else '')+

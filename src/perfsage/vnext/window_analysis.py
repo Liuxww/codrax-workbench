@@ -253,8 +253,20 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=()):
 def _window_frame_decision(frames,start_ns,end_ns,refresh_hz):
     """Prefer a closed frame-start gap; retain a complete long-frame fallback."""
     period_ns=int(round(1e9/float(refresh_hz or 60)))
+    # Discovery may look back 200 ms or more for evidence, but that entire
+    # history is not one causal candidate set.  Match the visible chart's
+    # bounded context: at most the three immediately preceding frames per
+    # thread, plus frames touching the supplied interval.  Otherwise an old
+    # unrelated gap can mask the short-frame cohort in the actual window.
+    prior_by_thread=defaultdict(list)
+    relevant=[]
+    for frame in frames:
+        if frame.get('relation')=='prior':prior_by_thread[frame['thread_id']].append(frame)
+        else:relevant.append(frame)
+    for rows in prior_by_thread.values():
+        relevant.extend(sorted(rows,key=lambda row:row['start_ns'])[-3:])
     by_thread=defaultdict(list)
-    for frame in frames:by_thread[frame['thread_id']].append(frame)
+    for frame in relevant:by_thread[frame['thread_id']].append(frame)
     threshold_ns=2*period_ns
     intervals=[]
     for thread_frames in by_thread.values():
@@ -271,7 +283,7 @@ def _window_frame_decision(frames,start_ns,end_ns,refresh_hz):
     # A window may contain only one frame, or several overlapping doFrames
     # whose starts stay close even though one frame itself runs for 70 ms.
     # Such a complete frame still has the established per-frame investigation.
-    long_spans=[frame for frame in frames if frame.get('marker_complete',True) and
+    long_spans=[frame for frame in relevant if frame.get('marker_complete',True) and
                 frame['end_ns']-frame['start_ns']>threshold_ns]
     span=(max(long_spans,key=lambda row:(row.get('relation')=='overlap',
         row.get('overlap_ns',0),row['end_ns']-row['start_ns'],row['end_ns']))
@@ -734,8 +746,7 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
                             '、'.join(submission_sequence['frame_ids']),
                             submission_sequence['first_submitted_frame_id'])))
                 elif count:
-                    conclusion=('RenderThread 有 %d 个 swapBuffers 打点；送显间隔仍待定位' % count
-                                if unique_render else
+                    conclusion=('应用已提交Buffer %d次' % count if unique_render else
                                 'Trace 有 RenderThread swapBuffers；应用关联待确认')
                 elif unique_render:
                     conclusion='应用未送显'
@@ -768,6 +779,12 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
                             frame_decision=frame_decision,renderthread_submission=swaps,
                             submission_sequence=submission_sequence,
                             draw_sequence=draw_sequence,
+                            multi_frame_analysis=(dict(conclusion=conclusion,
+                                evidence_kind='same_process_buffer_submission')
+                                if kind=='fence-gap' and frame_decision['kind']=='short_frames'
+                                and swaps.get('attribution')=='same_process'
+                                and swaps.get('markers') and not draw_sequence
+                                and not submission_sequence else None),
                             thread_interaction=thread_interaction,
                             frame_ids=frame_ids,
                             submission_gap_analysis=gap_analysis,
@@ -991,6 +1008,11 @@ def run_window_workbook(workbook_path, workspace, *, kind, download_workers=4,
         raise ValueError('frame_platform must be all, aosp or harmony')
     if not 1 <= int(trace_workers) <= 32:
         raise ValueError('Trace workers must be between 1 and 32')
+    if kind == 'startup':
+        from .startup_windows import run_startup_workbook
+        return run_startup_workbook(workbook_path, workspace,
+            download_workers=download_workers, trace_workers=trace_workers,
+            config_path=config_path, app_name=app_name)
     workspace = Path(workspace).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
     config = _configuration(config_path)

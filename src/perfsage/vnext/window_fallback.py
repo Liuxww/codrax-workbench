@@ -111,6 +111,12 @@ def apply_fallbacks(rows,config,workspace,kind='fence-gap'):
         if (kind=='fence-gap' and submission.get('attribution')=='same_process' and
                 submission.get('thread_ids') and not submission.get('markers')):
             return '应用未送显'
+        # The short-frame cohort may already establish a concrete observation
+        # (for example a submitted Buffer).  Model unavailability must not
+        # erase that observation and replace it with a generic unknown cause.
+        observed=str((row.get('multi_frame_analysis') or {}).get('conclusion') or '').strip()
+        if kind=='fence-gap' and observed:
+            return observed
         return '原因未明确'
     for row in unresolved:row['analysis_kind']=kind
     try:llm=_llm_config(config.get('llm') or config.get('window_llm'))

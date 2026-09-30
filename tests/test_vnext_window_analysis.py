@@ -138,6 +138,16 @@ def test_four_frames_with_one_70ms_span_selects_long_frame():
     assert decision['representative']['do_frame_vsync_id']=='1'
 
 
+def test_old_gap_outside_three_preceding_frames_does_not_mask_short_cohort():
+    starts=[0,80,100,120,140,160]
+    frames=[dict(thread_id=1,start_ns=start*1_000_000,
+        end_ns=(start+5)*1_000_000,
+        relation='prior' if start<160 else 'overlap',marker_complete=True)
+        for start in starts]
+    decision=window_analysis._window_frame_decision(frames,160_000_000,180_000_000,60)
+    assert decision['kind']=='short_frames'
+
+
 def test_first_five_frames_without_swap_before_sixth_are_reported(tmp_path):
     path=tmp_path/'six_frames.ftrace'
     lines=[]
@@ -410,9 +420,58 @@ def test_multi_frame_submission_gap_passes_selected_thread_facts_to_report():
                     hypothesis=dict(status='supported',mechanism='scheduler_wait'))]))
     finding,_=_window_finding(row)
     assert finding['thread_id']==7
-    assert finding['result'] is result
+    assert finding['result']=={}  # no selected long frame: no per-frame scheduler card
+    assert finding['hypotheses'][0]['summary']=='FFRT 等待'
     assert finding['scope']['platform']=='openharmony'
     assert finding['start_ns']==5_000_000
+
+
+def test_long_frame_schedule_comes_from_selected_frame_not_render_cause():
+    selected=dict(thread_id=123,start_ns=10_000_000,end_ns=80_000_000,
+        name='Choreographer#doFrame 17',platform='android')
+    main_fact=dict(states_ns={'running':30_000_000})
+    render_fact=dict(states_ns={'sleep':60_000_000})
+    row=dict(window=dict(row=2,local_trace='sample.ftrace',application_name='app',
+        start_ms=10,end_ms=80),status='analyzed',frame_count=1,
+        frame_decision=dict(kind='long_frame',basis='frame_duration',representative=selected,
+            interval=dict(start_ns=10_000_000,end_ns=80_000_000)),
+        details=[dict(frame=dict(thread_id=124,start_ns=10_000_000,role='render_thread'),
+            evidence_status='supported',hypothesis=dict(status='supported',
+                mechanism='function_load',function='RenderWork'),result=render_fact),
+            dict(frame=selected,evidence_status='insufficient',hypothesis={},result=main_fact)])
+    finding,_=_window_finding(row)
+    assert finding['hypotheses'][0]['function']=='RenderWork'
+    assert finding['thread_id']==123
+    assert finding['result'] is main_fact
+
+
+def test_short_frames_preserve_multi_frame_observation_without_scheduler(tmp_path):
+    path=_short_frames_trace(tmp_path,swap=True)
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    row,=_analyze_one_trace(path,[_row(path,100010,100060)],'fence-gap',config,'python')
+    assert row['frame_decision']['kind']=='short_frames'
+    assert row['conclusion']=='前序1帧未送显'
+    finding,_=_window_finding(row)
+    assert finding['hypotheses'][0]['summary']=='前序1帧未送显'
+    assert finding['result']=={}
+
+
+def test_short_frames_with_confirmed_submissions_keep_factual_conclusion():
+    row=dict(window=dict(row=4,local_trace='sample.ftrace',application_name='app',
+        start_ms=10,end_ms=40),status='analyzed',frame_count=3,
+        frame_decision=dict(kind='short_frames',representative=None),details=[],
+        conclusion='应用已提交Buffer 2次',
+        multi_frame_analysis=dict(conclusion='应用已提交Buffer 2次',
+                                  evidence_kind='same_process_buffer_submission'),
+        renderthread_submission=dict(attribution='same_process',thread_ids=[124],
+            markers=[dict(thread_id=124,name='swapBuffers',start_ns=20_000_000,
+                          end_ns=21_000_000),
+                     dict(thread_id=124,name='swapBuffers',start_ns=30_000_000,
+                          end_ns=31_000_000)]))
+    finding,status=_window_finding(row)
+    assert finding['hypotheses'][0]['summary']=='应用已提交Buffer 2次'
+    assert status=='insufficient'  # submission alone does not prove the fence-gap cause
+    assert finding['result']=={}
 
 
 def test_startup_uses_same_trace_windows_without_jank_count(tmp_path):

@@ -14,11 +14,18 @@ def _interval_label(window):
 def _window_finding(row):
     window=row['window'];number=window['row']
     decision=row.get('frame_decision') or {}
-    detail=next(iter(row.get('details') or []),None)
+    long_frame=(decision.get('kind')=='long_frame' or
+                (decision.get('kind') is None and bool(decision.get('representative'))))
+    detail=next(iter(row.get('details') or []),None) if long_frame else None
+    selected_frame=decision.get('representative') if long_frame else None
+    selected_detail=next((item for item in row.get('details') or []
+        if item.get('frame') is selected_frame or
+        (selected_frame and item.get('frame',{}).get('thread_id')==selected_frame.get('thread_id')
+         and item.get('frame',{}).get('start_ns')==selected_frame.get('start_ns'))),None)
     gap_details=(row.get('submission_gap_analysis') or {}).get('details') or []
     gap_winner=max(gap_details,key=lambda item:item.get('impact_ms') or 0) if gap_details else None
     fallback=row.get('fallback') or {}
-    representative=decision.get('representative') if detail or fallback else None
+    representative=selected_frame
     if detail and detail.get('evidence_status')=='supported':
         hypothesis=detail['hypothesis'];status='supported'
     elif gap_winner:
@@ -47,10 +54,12 @@ def _window_finding(row):
                  bool(submission.get('thread_ids')) and not markers)
         deterministic=bool(draw_sequence.get('count') or sequence.get('count') or no_swap)
         status='supported' if deterministic else 'insufficient'
+        observed_conclusion=str((row.get('multi_frame_analysis') or {}).get('conclusion') or '').strip()
         hypothesis=dict(source='window_observation',mechanism='window_presentation',
             status=status,summary=('应用未绘制' if draw_sequence.get('count') else
                                    '前序%d帧未送显' % sequence['count'] if sequence.get('count')
-                                   else '应用未送显' if no_swap else '原因未明确'),
+                                   else '应用未送显' if no_swap else
+                                   observed_conclusion if observed_conclusion else '原因未明确'),
             reason=evidence)
     gap=(row.get('submission_gap_analysis') or {}).get('gap') or {}
     interval=decision.get('interval') or {}
@@ -64,7 +73,7 @@ def _window_finding(row):
     identifier='window-%s' % number
     return dict(observation_id=identifier,source_id=str(window.get('local_trace') or ''),
         trace_id=Path(window.get('local_trace') or 'trace').stem,side='target',
-        thread_id=(int(detail['frame']['thread_id']) if detail and detail.get('frame') else
+        thread_id=(int(selected_frame['thread_id']) if selected_frame else
                    int(representative['thread_id']) if representative else
                    int(gap_winner['thread_id']) if gap_winner else 0),
         metric_id=identifier,metric_kind='jank',count=1,
@@ -77,11 +86,15 @@ def _window_finding(row):
                    observation_start_ms=window['start_ms'],observation_end_ms=window['end_ms']),
         start_ns=start,end_ns=end,top_function=(representative['name'] if representative else
             gap_winner['thread_name'] if gap_winner else '观测区间 '+_interval_label(window)),
-        result=(detail['result'] if detail else gap_winner['result'] if gap_winner else {}),
+        # Scheduler values in the frame card belong to the selected main-frame
+        # interval only.  A RenderThread hypothesis can be the cause without
+        # replacing that frame's scheduler evidence.  Short-frame cohorts have
+        # no selected long frame and therefore no per-frame scheduler card.
+        result=(selected_detail['result'] if selected_detail else {}),
         hypotheses=[hypothesis],comparison=dict(status='single_dataset'),
         evidence_refs=[window.get('trace_url') or window.get('local_trace'),
                        window.get('local_trace')],
-        analysis_depth='deep' if detail else 'window',
+        analysis_depth='deep' if long_frame and selected_detail else 'window',
         window_evidence=dict(status=row['status'],frame_count=row.get('frame_count',0),
             interval_label=_interval_label(window),frame_ids=row.get('frame_ids') or [],
             interval_measurement=(decision.get('basis') if decision.get('kind')=='long_frame'
