@@ -44,13 +44,15 @@ def validate_startup(raw):
         raise ValueError('side: expected target or baseline')
     previous = None
     for key in ('start_us', 'response_us', 'first_frame_us', 'complete_us'):
-        if key == 'complete_us' and row.get(key) is None:
+        if key in ('first_frame_us', 'complete_us') and row.get(key) is None:
             continue
         value = number(row.get(key), key)
         if previous is not None and value < previous:
             raise ValueError('%s: timestamp precedes previous milestone' % key)
         previous = value
-    if row['first_frame_us'] <= row['start_us']:
+    if row.get('first_frame_us') is None and row.get('complete_us') is None:
+        raise ValueError('first_frame_us or complete_us: an observed analysis endpoint is required')
+    if row.get('first_frame_us') is not None and row['first_frame_us'] <= row['start_us']:
         raise ValueError('first_frame_us must be after start_us')
     return row
 
@@ -72,14 +74,19 @@ def summary(values):
 
 def phase_at(row, ts):
     for key, _, begin, end in PHASES:
-        if row.get(end) is not None and row[begin] <= ts < row[end]:
+        if row.get(begin) is not None and row.get(end) is not None and row[begin] <= ts < row[end]:
             return key
     return 'after_first_frame'
 
 
 def describe_startup(row, facts, post_first_frame_us=2000000):
     row = validate_startup(row)
-    if row['start_us'] < facts['start_us'] or (row.get('complete_us') or row['first_frame_us']) > facts['end_us']:
+    external_start=(row.get('milestone_evidence') or {}).get('start')=='external_Excel_interval_start'
+    external_end=(row.get('milestone_evidence') or {}).get('complete')=='external_Excel_interval_end'
+    leading_gap=facts['start_us']-row['start_us']
+    trailing_gap=(row.get('complete_us') or row.get('first_frame_us') or facts['end_us'])-facts['end_us']
+    if ((leading_gap>0 and (not external_start or leading_gap>100_000)) or
+            (trailing_gap>0 and (not external_end or trailing_gap>100_000))):
         raise ValueError('STARTUP_OUTSIDE_TRACE: required milestone outside recorded trace')
     if not row['application_name']:
         names = facts.get('thread_names') or {}
@@ -98,7 +105,7 @@ def describe_startup(row, facts, post_first_frame_us=2000000):
             item['thread_role'] = 'main'
     selected = [s for s in all_slices if s.get('thread_role') in ('main', 'render')]
     markers = {s['name'] for s in selected if s.get('thread_role') == 'main'
-               and not s.get('incomplete') and row['start_us'] <= s['start_us'] < row['first_frame_us']}
+               and not s.get('incomplete') and row['start_us'] <= s['start_us'] < (row.get('first_frame_us') or evidence_stop)}
     if {'bindApplication', 'activityStart', 'activityResume'} <= markers:
         kind = 'cold'
     elif {'activityStart', 'activityResume'} <= markers:
@@ -114,12 +121,17 @@ def describe_startup(row, facts, post_first_frame_us=2000000):
                diagnostics=facts.get('diagnostics', {}), features={})
     if 'wakeup_trees' in facts:
         row['wakeup_trees']=facts['wakeup_trees']
-    row['durations_ms'] = {key: (row[end]-row[begin])/1000 for key, _, begin, end in PHASES if row.get(end) is not None}
-    row['durations_ms']['first_frame'] = (row['first_frame_us']-row['start_us'])/1000
+    row['durations_ms'] = {key: (row[end]-row[begin])/1000 for key, _, begin, end in PHASES
+                           if row.get(begin) is not None and row.get(end) is not None}
+    if row.get('first_frame_us') is not None:
+        row['durations_ms']['first_frame'] = (row['first_frame_us']-row['start_us'])/1000
     if stop is not None:
         row['durations_ms']['complete'] = (stop-row['start_us'])/1000
-    intervals = [(key, row[begin], row[end]) for key, _, begin, end in PHASES if row.get(end) is not None]
-    if stop is None and evidence_stop > row['first_frame_us']:
+    intervals = [(key, row[begin], row[end]) for key, _, begin, end in PHASES
+                 if row.get(begin) is not None and row.get(end) is not None]
+    if row.get('first_frame_us') is None and evidence_stop > row['response_us']:
+        intervals.append(('startup_work',row['response_us'],evidence_stop))
+    if stop is None and row.get('first_frame_us') is not None and evidence_stop > row['first_frame_us']:
         intervals.append(('after_first_frame', row['first_frame_us'], evidence_stop))
     groups = defaultdict(list)
     for s in selected:
@@ -196,6 +208,10 @@ def analyze_startups(rows, min_delta_ms=2., min_ratio=.10):
         metrics = {}
         for metric in ('response', 'present', 'content', 'first_frame', 'complete'):
             # Completion comparisons exist only when every observation has an endpoint.
+            if metric in ('content', 'complete') and any(
+                    (r.get('milestone_evidence') or {}).get('complete')=='external_Excel_interval_end'
+                    for r in target+baseline):
+                continue
             if metric in ('content', 'complete') and any(r.get('complete_us') is None for r in target+baseline):
                 continue
             metrics[metric] = {side: summary([r['durations_ms'][metric] for r in data if metric in r['durations_ms']])

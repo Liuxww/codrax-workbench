@@ -29,6 +29,16 @@ html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:overla
 const barY=name=>Number(html.match(new RegExp('data-frame-trace-detail="[^"]*'+name+'[^"]*"[^>]*><rect[^>]* y="(\\d+)"'))?.[1]);
 assert.notEqual(barY('parent'),barY('child'));
 assert.equal(barY('parent'),barY('next'));
+const twoParents={duration_ms:12,main_thread_key:'1',tracks:[{thread_key:'1',thread_name:'main',kind:'slice',events:[
+  {id:'first',name:'first root',start_ms:0,end_ms:8,depth:0,parent_event_id:null},
+  {id:'first-child',name:'first child',start_ms:2,end_ms:7,depth:1,parent_event_id:'first'},
+  {id:'second',name:'second root',start_ms:4,end_ms:12,depth:0,parent_event_id:null},
+  {id:'second-child',name:'second child',start_ms:5,end_ms:10,depth:1,parent_event_id:'second'}]}]};
+html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:twoParents}});
+assert.notEqual(barY('first child'),barY('second root'));
+assert.notEqual(barY('second child'),barY('first root'));
+assert.equal(barY('first child')-barY('first root'),22);
+assert.equal(barY('second child')-barY('second root'),22);
 console.log('frame Trace evidence: 10 assertions passed');
 if(process.argv[2]){
   const fs=require('node:fs');

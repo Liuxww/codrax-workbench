@@ -70,6 +70,23 @@ def test_frame_trace_window_reuses_existing_evidence_view_for_whole_frame():
     assert not window.get('relations')
 
 
+def test_frame_trace_window_retains_parent_chain_when_function_limit_applies():
+    raw={'thread_names':{'7':'main'},'states':{'7':[]}}
+    functions=[
+        dict(id=1,parent_id=None,name='first',start_ns=0,end_ns=60_000_000),
+        dict(id=2,parent_id=1,name='first child',start_ns=10_000_000,end_ns=50_000_000),
+        dict(id=3,parent_id=None,name='second',start_ns=40_000_000,end_ns=100_000_000),
+        dict(id=4,parent_id=3,name='second child',start_ns=50_000_000,end_ns=90_000_000),
+        dict(id=5,parent_id=None,name='tiny noise',start_ns=95_000_000,end_ns=96_000_000),
+    ]
+    window=frame_trace_window(raw,7,0,100_000_000,functions,max_functions=4)
+    events={item['name']:item for track in window['tracks'] if track['kind']=='slice'
+            for item in track['events']}
+    assert events['first child']['parent_event_id']==events['first']['id']
+    assert events['second child']['parent_event_id']==events['second']['id']
+    assert events['first child']['parent_event_id']!=events['second']['id']
+
+
 @pytest.mark.parametrize('backend',QUERY_BACKENDS)
 def test_function_spanning_frames_is_measured_only_inside_each_frame(backend):
     raw={'states':{'7':[(0,100_000_000,'running',1,2,0),

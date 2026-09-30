@@ -94,7 +94,13 @@ def main(argv=None):
             download_workers=args.download_workers,trace_workers=args.workers,
             backend=args.backend,config_path=args.config,app_name=args.app_name,
             frame_platform=args.frame_platform)
-        result=dict(status='completed',report=str(report),result=str(report.parent/'result.json'))
+        summary=json.loads((report.parent/'result.json').read_text(encoding='utf-8'))
+        result=dict(status=summary.get('status','completed'),report=str(report),
+                    result=str(report.parent/'result.json'))
+        if args.kind=='startup':
+            result.update(startup_count=len(summary.get('startups',[])),
+                          unresolved_count=sum(item.get('status')=='application_unresolved'
+                                               for item in summary.get('windows',[])))
     elif args.command in ('import','run'):
         provider=None
         if args.provider and (args.provider_module or args.provider_root):

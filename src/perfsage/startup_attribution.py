@@ -19,7 +19,9 @@ def build_budget(row, facts):
         if state['thread_id'] in tids and state['end_us'] > origin and state['start_us'] < end:
             states[state['thread_id']].append(state)
     series = {}
-    boundaries = {origin, end, row['response_us'], row['first_frame_us']}
+    boundaries = {origin, end, row['response_us']}
+    if row.get('first_frame_us') is not None:
+        boundaries.add(row['first_frame_us'])
     for kind, data in [('state', states), ('call', tracks)]:
         for tid in tids:
             items = sorted(data.get(tid, []), key=lambda s: s['start_us'])
@@ -62,7 +64,9 @@ def build_budget(row, facts):
         label += (name + ' · ' if known_call else '') + labels.get(state, state)
         if not located:
             label = '未归因 · ' + label
-        phase = 'response' if a < row['response_us'] else 'present' if a < row['first_frame_us'] else 'content'
+        phase = ('response' if a < row['response_us'] else
+                 'startup_work' if row.get('first_frame_us') is None else
+                 'present' if a < row['first_frame_us'] else 'content')
         spans.append(dict(start_us=a, end_us=b, duration_ms=(b-a)/1000, phase=phase,
                           thread_name=thread, function_name=name if known_call else '', path=path,
                           state=state, dependency=dependency, located=located, label=label))
@@ -87,6 +91,8 @@ def compare_budgets(rows):
         peers = [r for r in baseline if row['startup_type'] != 'unknown' and r['startup_type'] == row['startup_type']] or baseline
         comparisons = []
         for endpoint in ('first_frame_us', 'complete_us'):
+            if endpoint=='complete_us' and (row.get('milestone_evidence') or {}).get('complete')=='external_Excel_interval_end':
+                continue
             if row.get(endpoint) is None or not peers or any(r.get(endpoint) is None for r in peers):
                 continue
             target = buckets(row, endpoint)

@@ -7,6 +7,41 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const ordered=[...events].sort((a,b)=>Number(a.start_ms)-Number(b.start_ms)||
       Number(b.end_ms)-Number(b.start_ms)-(Number(a.end_ms)-Number(a.start_ms))||
       Number(a.depth||0)-Number(b.depth||0));
+    if(events.some(event=>event.parent_event_id)){
+      const byId=new Map(events.map(event=>[String(event.id),event]));
+      const groups=new Map();
+      function ancestry(event){
+        const chain=[event],seen=new Set([String(event.id)]);
+        let current=event;
+        while(current.parent_event_id){
+          const parent=byId.get(String(current.parent_event_id));
+          if(!parent||seen.has(String(parent.id))||Number(parent.start_ms)>Number(current.start_ms)+1e-6||
+             Number(parent.end_ms)<Number(current.end_ms)-1e-6)break;
+          chain.unshift(parent);seen.add(String(parent.id));current=parent;
+        }
+        return chain;
+      }
+      for(const event of ordered){
+        const chain=ancestry(event),root=chain[0];
+        if(!groups.has(root))groups.set(root,[]);
+        groups.get(root).push({event,depth:chain.length-1});
+      }
+      for(const [root,items] of [...groups.entries()].sort((a,b)=>Number(a[0].start_ms)-Number(b[0].start_ms))){
+        const localEnds=[],localLanes=new Map();
+        for(const {event,depth} of items.sort((a,b)=>a.depth-b.depth||Number(a.event.start_ms)-Number(b.event.start_ms))){
+          const start=Number(event.start_ms),end=Math.max(start,Number(event.end_ms));
+          let lane=depth;
+          while(localEnds[lane]!=null&&localEnds[lane]>start+1e-6)lane++;
+          localEnds[lane]=end;localLanes.set(event,lane);
+        }
+        const start=Number(root.start_ms),end=Number(root.end_ms);
+        let base=0;
+        while(localEnds.some((_,offset)=>ends[base+offset]!=null&&ends[base+offset]>start+1e-6))base++;
+        for(let offset=0;offset<localEnds.length;offset++)ends[base+offset]=end;
+        for(const {event} of items)lanes.set(event,base+localLanes.get(event));
+      }
+      return {lanes,height:Math.max(1,ends.length)*22};
+    }
     for(const event of ordered){
       const start=Number(event.start_ms),end=Math.max(start,Number(event.end_ms));
       let lane=Math.max(0,Math.min(24,Number(event.depth)||0));

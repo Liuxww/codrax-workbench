@@ -39,6 +39,7 @@ def build_trace_window(rows, *, start_us, end_us, title="局部Trace", max_event
             "duration_ms": None if row.get("open_end") else dur / 1000, "depth": max(0, int(row.get("depth", 0))),
             "open_end": bool(row.get("open_end")),
             "clipped": ts < start_us or ts + dur > end_us,
+            "parent_event_id": row.get("parent_event_id"),
         })
     result = {"schema_version": "1.0", "title": title, "source_kind": source_kind,
               "duration_ms": (end_us-start_us)/1000, "truncated": available > max_events,

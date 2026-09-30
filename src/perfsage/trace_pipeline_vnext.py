@@ -166,21 +166,49 @@ def frame_trace_window(raw, thread_id, start_ns, end_ns, functions, *, max_state
         positions=sorted({round(index*(state_count-1)/max(1,max_states-1)) for index in range(max_states)})
         states=[states[index] for index in positions]
 
+    def nested_selection(rows, limit):
+        """Keep a visible slice only with its containing parent chain."""
+        eligible=[row for row in rows if row.get('end_ns',0)>row.get('start_ns',0)]
+        by_id={str(row['id']):row for row in eligible if row.get('id') is not None}
+        ranked=sorted(eligible,key=lambda row:(
+            -(min(end_ns,row['end_ns'])-max(start_ns,row['start_ns'])),row['start_ns']))
+        selected={}
+        for row in ranked:
+            chain=[];current=row;seen=set();valid=True
+            while current is not None:
+                identity=str(current.get('id'))
+                if identity in seen:
+                    valid=False;break
+                seen.add(identity);chain.append(current)
+                parent=by_id.get(str(current.get('parent_id')))
+                if parent is None:break
+                if parent['start_ns']>current['start_ns'] or parent['end_ns']<current['end_ns']:
+                    # Inconsistent source nesting is not visualized as a child.
+                    break
+                current=parent
+            if not valid:continue
+            if len(set(selected).union(str(item.get('id')) for item in chain))>limit:continue
+            for item in reversed(chain):selected[str(item.get('id'))]=item
+        return list(selected.values())
+
     candidates=[row for row in functions if row.get('end_ns',0)>row.get('start_ns',0)]
     function_count=len(candidates)
     if function_count>max_functions:
-        candidates=sorted(candidates,key=lambda row:(
-            -(min(end_ns,row['end_ns'])-max(start_ns,row['start_ns'])),row['start_ns']))[:max_functions]
+        candidates=nested_selection(candidates,max_functions)
     by_id={str(row.get('id')):row for row in candidates if row.get('id') is not None}
+    def parent_of(row, lookup):
+        parent=lookup.get(str(row.get('parent_id')))
+        return parent if parent is not None and parent['start_ns']<=row['start_ns'] and parent['end_ns']>=row['end_ns'] else None
     def depth(row):
-        result=0;seen=set();parent=row.get('parent_id')
-        while parent is not None and str(parent) in by_id and str(parent) not in seen:
-            seen.add(str(parent));result+=1;parent=by_id[str(parent)].get('parent_id')
+        result=0;seen=set();parent=parent_of(row,by_id)
+        while parent is not None and str(parent.get('id')) not in seen:
+            seen.add(str(parent.get('id')));result+=1;parent=parent_of(parent,by_id)
         return min(result,12)
     slices=[dict(id='function:%s' % row.get('id',index),thread_key=thread_key,
         thread_name=thread_name,ts_us=row['start_ns']/1000,
         dur_us=(row['end_ns']-row['start_ns'])/1000,kind='slice',
-        name=str(row.get('name') or '未知函数'),depth=depth(row))
+        name=str(row.get('name') or '未知函数'),depth=depth(row),
+        parent_event_id=('function:%s' % parent_of(row,by_id)['id']) if parent_of(row,by_id) else None)
         for index,row in enumerate(candidates)]
     dependency_events=[];dependency_truncated=False
     for dependency_tid in list(dict.fromkeys(str(value) for value in dependency_thread_ids))[:8]:
@@ -195,17 +223,18 @@ def frame_trace_window(raw, thread_id, start_ns, end_ns, functions, *, max_state
             dependency_events.append(dict(id='state:%s:%d' % (dependency_tid,index),
                 thread_key=dependency_tid,thread_name=dependency_name,ts_us=row[0]/1000,
                 dur_us=(row[1]-row[0])/1000,kind='state',name=str(row[2]).capitalize()))
-        selected=sorted(call_rows,key=lambda row:(
-            -(min(end_ns,row['end_ns'])-max(start_ns,row['start_ns'])),row['start_ns']))[:max_functions]
+        selected=nested_selection(call_rows,max_functions)
         by_dependency_id={str(row.get('id')):row for row in selected if row.get('id') is not None}
         for index,row in enumerate(selected):
-            depth=0;parent=row.get('parent_id');seen=set()
-            while parent is not None and str(parent) in by_dependency_id and str(parent) not in seen:
-                seen.add(str(parent));depth+=1;parent=by_dependency_id[str(parent)].get('parent_id')
+            child_depth=0;parent=parent_of(row,by_dependency_id);seen=set()
+            while parent is not None and str(parent.get('id')) not in seen:
+                seen.add(str(parent.get('id')));child_depth+=1;parent=parent_of(parent,by_dependency_id)
             dependency_events.append(dict(id='function:%s:%s' % (dependency_tid,row.get('id',index)),
                 thread_key=dependency_tid,thread_name=dependency_name,
                 ts_us=row['start_ns']/1000,dur_us=(row['end_ns']-row['start_ns'])/1000,
-                kind='slice',name=str(row.get('name') or '未知函数'),depth=min(depth,12)))
+                kind='slice',name=str(row.get('name') or '未知函数'),depth=min(child_depth,12),
+                parent_event_id=('function:%s:%s' % (dependency_tid,parent_of(row,by_dependency_id)['id']))
+                    if parent_of(row,by_dependency_id) else None))
     window=build_trace_window(states+slices+dependency_events,start_us=start_ns/1000,end_us=end_ns/1000,
         title=thread_name+'完整一帧',source_kind='vnext_frame_facts',
         max_events=max_states+max_functions+len(dependency_events))

@@ -5,7 +5,8 @@ from collections import defaultdict
 from .startup_segments import execution_segments
 
 LABELS = {'response': '响应', 'present': '首帧准备', 'content': '内容加载',
-          'after_first_frame': '首帧后观察', 'first_frame': '首帧送显', 'complete': '启动完成'}
+          'after_first_frame': '首帧后观察', 'startup_work': '启动过程（首帧未观测）',
+          'first_frame': '首帧送显', 'complete': '启动完成'}
 KINDS = {'cold': '冷', 'warm': '温', 'hot': '热', 'unknown': '未知'}
 
 
@@ -116,9 +117,12 @@ def timeline(row, scale, affected, side):
             pieces.append('<path class="dependency-link" d="M %.2f %d L %.2f %d" stroke="#9a6518" stroke-dasharray="3 3" fill="none"><title>%s → 主线程：同步Binder返回</title></path>' %
                           (point,dep_y,point,main_y+43,e(dep['thread_name'])))
     automatic=(row.get('milestone_evidence') or {}).get('first_frame')=='application_QueuedBuffer_not_present_fence'
-    milestones=[('响应代理' if automatic else '响应',row['response_us']),
-                ('首帧提交' if automatic else '首帧送显',row['first_frame_us'])]
-    if row.get('complete_us') is not None:milestones.append(('内容加载完成',row['complete_us']))
+    milestones=[('响应代理' if automatic else '响应',row['response_us'])]
+    if row.get('first_frame_us') is not None:
+        milestones.append(('首帧提交' if automatic else '首帧送显',row['first_frame_us']))
+    if row.get('complete_us') is not None:
+        milestones.append(('观察区间结束' if (row.get('milestone_evidence') or {}).get('complete')=='external_Excel_interval_end'
+                           else '内容加载完成',row['complete_us']))
     for level,(label,ts) in enumerate(milestones):
         px=x(ts)
         anchor='end' if px>gutter+width-100 else 'start'
@@ -145,8 +149,8 @@ def render_startup_report(result):
             rows.append([first_label if key=='first_frame' else LABELS[key],fmt(t,' ms'),fmt(b,' ms'),
                          '<b class="bad">+'+fmt(t-b,' ms')+'</b>' if b is not None and t>b else fmt(t-b if b is not None else None,' ms')])
         counts = table(['启动类型','目标次数','基线次数'],[[KINDS[k],app['types']['target'][k],app['types']['baseline'][k]] for k in KINDS])
-        t = med(app['metrics']['first_frame']['target'])
-        b = med(app['metrics']['first_frame']['baseline'])
+        t = med(app['metrics'].get('first_frame',{}).get('target'))
+        b = med(app['metrics'].get('first_frame',{}).get('baseline'))
         scale = max(t or 0,b or 0,1)
         bars = '<div class="summary-bars">'+''.join('<div><span>'+label+'</span><i style="width:'+fmt(value/scale*70)+'%;background:'+color+'"></i><strong>'+fmt(value,' ms')+'</strong></div>'
             for label,value,color in [('目标',t,'#2f6fed'),('基线',b,'#a9b4c2')] if value is not None)+'</div>'
@@ -163,7 +167,7 @@ def render_startup_report(result):
             [e(label),LABELS[phase],str(len(values)),fmt(min(values))+'～'+fmt(max(values),' ms')]
             for (phase,label),values in top])) if top else ''
         overview.append('<article><h2>'+e(app['application_name'])+'</h2><p class="sub">目标 '+str(app['target_count'])+' 次 · 基线 '+str(app['baseline_count'])+
-            ' 次 · '+first_label+'耗时中位数</p>'+bars+'<div class="two">'+table(['阶段耗时中位数','目标','基线','差值'],rows)+counts+'</div>'+drivers+'</article>')
+            ' 次 · '+first_label+'耗时中位数'+('（未观测）' if t is None else '')+'</p>'+bars+'<div class="two">'+table(['阶段耗时中位数','目标','基线','差值'],rows)+counts+'</div>'+drivers+'</article>')
     findings = []
     for f in result['findings']:
         links = ' '.join('<a href="#'+anchors[(a['trace_id'],a['startup_id'])]+'">'+e(a['startup_id'])+'</a>' for a in f['affected'])
@@ -186,7 +190,9 @@ def render_startup_report(result):
         budgets = []
         for comparison in row.get('latency_comparisons', []):
             entries = [item for item in comparison['entries'] if abs(item['delta_ms']) >= 2]
-            budgets.append('<h3>'+(first_label if comparison['endpoint']=='first_frame_us' else '启动完成')+
+            budgets.append('<h3>'+(first_label if comparison['endpoint']=='first_frame_us' else
+                                  '观察区间' if (row.get('milestone_evidence') or {}).get('complete')=='external_Excel_interval_end'
+                                  else '启动完成')+
                 '耗时差异 '+fmt(comparison['delta_ms'],' ms')+'</h3>'+
                 table(['耗时片段','阶段','本次目标','基线均值','差值'],[
                     [e(item['label'])+(' · <b class="bad">目标新增</b>' if item.get('change_kind')=='target_only' else ''),LABELS[item['phase']],fmt(item['target_ms'],' ms'),fmt(item['baseline_ms'],' ms'),
@@ -207,8 +213,9 @@ def render_startup_report(result):
                     if trace_url.startswith(('https://','http://')) else '')
         details.append('<article id="'+anchors[(row['trace_id'],row['startup_id'])]+'"><h2>'+e(row['application_name'])+' · '+e(row['startup_id'])+'</h2>'+
             ('<p class="sub">'+scope+trace_link+'</p>' if scope or trace_link else '')+
-            '<p class="sub">'+first_label+' '+fmt(row['durations_ms']['first_frame'],' ms')+
-            (' · 启动完成 '+fmt(row['durations_ms']['complete'],' ms') if 'complete' in row['durations_ms'] else ' · 完成时间未提供')+'</p>'+
+            '<p class="sub">'+first_label+' '+fmt(row['durations_ms'].get('first_frame'),' ms')+
+            (' · 观察区间 '+fmt(row['durations_ms']['complete'],' ms') if (row.get('milestone_evidence') or {}).get('complete')=='external_Excel_interval_end'
+             else ' · 启动完成 '+fmt(row['durations_ms']['complete'],' ms') if 'complete' in row['durations_ms'] else ' · 完成时间未提供')+'</p>'+
             timeline(row,scale,fs,'target')+(timeline(ref,scale,[],'baseline') if ref else '')+
             '<div class="startup-timeline-legend"><span style="--c:#c63d35">差异片段</span><span style="--c:#2f6fed">目标执行阶段</span>'+
             '<span style="--c:#a9b4c2">基线执行阶段</span><span style="--c:#9a6518">关键依赖线程／同步等待</span><span style="--c:#e4e9f0">未定位片段</span>'+

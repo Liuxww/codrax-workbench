@@ -80,7 +80,10 @@ def _startup_facts(raw):
         end_us=raw.get('last_ns')/1000,slices=slices,states=states,
         diagnostics=dict(quality_issue_count=raw.get('quality_issue_count',0),
                          quality=raw.get('quality') or []),binder_events=binder,
-        thread_names=names,capabilities=['vnext_trace_snapshot','scheduler_intervals',
+        thread_names=names,
+        thread_process_ids={int(tid):int(pid) for tid,pid in
+                            (raw.get('thread_process_ids') or {}).items()},
+        capabilities=['vnext_trace_snapshot','scheduler_intervals',
                                         'function_intervals','wakeup_sources'],
         vnext_backends=dict(extractor=raw.get('extractor_backend'),
                             scheduler=raw.get('scheduler_backend'),marker=raw.get('marker_backend')))
