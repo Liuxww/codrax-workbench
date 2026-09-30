@@ -199,7 +199,10 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=()):
     """
     names=raw.get('thread_names') or {}
     render_ids={str(tid) for tid,name in names.items() if 'renderthread' in name.lower()}
-    if not render_ids:return dict(status='no_render_thread',markers=[],thread_ids=[])
+    if not render_ids:
+        return dict(status='no_render_thread',markers=[],thread_ids=[],
+                    attribution='no_same_process_render_thread',
+                    attribution_reason='no_render_thread_marker_in_trace')
     process_ids=raw.get('thread_process_ids') or {}
     owners={str(tid) for tid in application_thread_ids}
     processes={int(process_ids[tid]) for tid in owners if process_ids.get(tid)}
@@ -1071,9 +1074,12 @@ def run_window_workbook(workbook_path, workspace, *, kind, download_workers=4,
                 else:reason='no_buffer_submission_observed'
             else:reason='application_frame_not_found'
             row['diagnostic_reason']=reason
+            if reason=='application_renderthread_unmatched':
+                row['diagnostic_detail']=submission.get('attribution_reason') or submission.get('status')
             if reason not in ('supported_cause','frame_sequence_observed'):
-                LOG.warning('stage=window_attribution row=%s decision=%s reason=%s candidates=%s',
-                    row['window']['row'],decision.get('kind'),reason,row.get('candidate_thread_count',0))
+                LOG.warning('stage=window_attribution row=%s decision=%s reason=%s detail=%s candidates=%s',
+                    row['window']['row'],decision.get('kind'),reason,
+                    row.get('diagnostic_detail') or '-',row.get('candidate_thread_count',0))
     report = dict(kind=kind, trace_count=len(by_trace), windows=results)
     (workspace / 'result.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     if kind=='fence-gap':

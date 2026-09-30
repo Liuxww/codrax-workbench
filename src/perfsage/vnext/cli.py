@@ -105,6 +105,9 @@ def main(argv=None):
             from collections import Counter
             result['diagnostic_reasons']=dict(Counter(
                 row.get('diagnostic_reason','unknown') for row in summary.get('windows',[])))
+            result['renderthread_unmatched_details']=dict(Counter(
+                row.get('diagnostic_detail','unknown') for row in summary.get('windows',[])
+                if row.get('diagnostic_reason')=='application_renderthread_unmatched'))
     elif args.command in ('import','run'):
         provider=None
         if args.provider and (args.provider_module or args.provider_root):

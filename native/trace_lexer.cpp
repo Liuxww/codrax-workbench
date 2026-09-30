@@ -327,6 +327,22 @@ static bool parse_header(const char* data,std::size_t begin,std::size_t end,Perf
     return true;
 }
 
+static std::int64_t header_tgid(const std::string& line,const PerfSageTraceLine& row) {
+    // atrace may put the TGID in "comm-TID ( TGID ) [CPU]" even when the
+    // trace contains no B|TGID marker. Preserve that identity in the compact
+    // index so frame and RenderThread ownership can be checked reliably.
+    const auto name_end=static_cast<std::size_t>(row.name_start+row.name_length);
+    const auto cpu_open=line.find('[',name_end);
+    if (cpu_open==std::string::npos) return 0;
+    const auto open=line.find('(',name_end);
+    if (open==std::string::npos || open>=cpu_open) return 0;
+    const auto close=line.find(')',open+1);
+    if (close==std::string::npos || close>=cpu_open) return 0;
+    std::size_t a=open+1,b=close;trim(line.data(),a,b);
+    std::int64_t pid=0;
+    return number(line.data(),a,b,pid) && pid>0 ? pid : 0;
+}
+
 static int scan_rows(const char* data,std::size_t size,std::size_t max_line_bytes,
                      std::vector<PerfSageTraceLine>& rows) {
     if (!data || !valid_utf8_without_nul(data,size)) return 5;
@@ -537,12 +553,16 @@ EXPORT int perfsage_build_trace_index(const char* input_utf8,const char* output_
             const auto offset=intern(line.data()+row.name_start,static_cast<std::size_t>(row.name_length));
             thread_names[row.tid]={offset,static_cast<std::uint32_t>(row.name_length)};
         }
-        if (row.semantic_status==1 && row.tid>0 && row.semantic_a>0 &&
-            (row.semantic_kind==MARKER_BEGIN || row.semantic_kind==MARKER_ASYNC_BEGIN)) {
+        const auto prefix_pid=header_tgid(line,row);
+        const auto observed_pid=prefix_pid>0 ? prefix_pid :
+            (row.semantic_status==1 && row.semantic_a>0 &&
+             (row.semantic_kind==MARKER_BEGIN || row.semantic_kind==MARKER_ASYNC_BEGIN)
+                ? row.semantic_a : 0);
+        if (row.tid>0 && observed_pid>0) {
             const auto previous=thread_processes.find(row.tid);
-            if (previous==thread_processes.end() || previous->second!=row.semantic_a) {
-                thread_processes[row.tid]=row.semantic_a;
-                const auto body=std::string("pid=")+std::to_string(row.semantic_a);
+            if (previous==thread_processes.end() || previous->second!=observed_pid) {
+                thread_processes[row.tid]=observed_pid;
+                const auto body=std::string("pid=")+std::to_string(observed_pid);
                 const auto kind=intern("__thread_process",16);
                 const auto offset=intern(body.data(),body.size());
                 events.push_back({row.timestamp_ns,row.tid,row.cpu,kind,offset,16,

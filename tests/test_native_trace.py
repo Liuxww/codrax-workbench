@@ -48,6 +48,8 @@ def test_compact_index_preserves_scheduler_and_nested_markers(tmp_path):
         assert outer['function_name']=='outer' and inner['function_name']=='inner'
         assert inner['parent_id']==outer['id']
         assert index.thread_names()['10']=='main'
+        assert index.thread_process_ids()['10']==100
+        assert index.thread_process_ids()['20']==100
         assert index.resource_events({'cpu_frequency'})==[dict(timestamp_ns=999_000_000,
             emitter_tid=20,cpu=0,event='cpu_frequency',body='state=1800000 cpu_id=0',source_line=1)]
 
