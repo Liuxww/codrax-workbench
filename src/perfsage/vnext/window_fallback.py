@@ -95,7 +95,12 @@ def _codrax_request(row,trace_path):
 def apply_fallbacks(rows,config,workspace,kind='fence-gap'):
     """Use one LLM pool for unresolved windows; Codrax remains frame-only."""
     unresolved=[row for row in rows if row.get('status')=='analyzed' and
-        not row.get('findings') and (row.get('frame_decision') or kind=='startup')]
+        not row.get('findings') and (row.get('frame_decision') or kind=='startup') and
+        not (row.get('draw_sequence') or {}).get('count') and
+        not (row.get('submission_sequence') or {}).get('count') and
+        not (kind=='fence-gap' and (row.get('renderthread_submission') or {}).get('attribution')=='same_process'
+             and (row.get('renderthread_submission') or {}).get('thread_ids')
+             and not (row.get('renderthread_submission') or {}).get('markers'))]
     def unresolved_label(row):
         if kind=='fence-gap' and (row.get('draw_sequence') or {}).get('count'):
             return '应用未绘制'

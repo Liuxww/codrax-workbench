@@ -43,9 +43,10 @@ def _window_finding(row):
             evidence+='；'+', '.join('%s（TID %s，%.3f ms）' % (
                 marker['name'],marker['thread_id'],marker['start_ns']/1e6)
                 for marker in markers[:5])
-        status='insufficient'
         no_swap=(submission.get('attribution')=='same_process' and
                  bool(submission.get('thread_ids')) and not markers)
+        deterministic=bool(draw_sequence.get('count') or sequence.get('count') or no_swap)
+        status='supported' if deterministic else 'insufficient'
         hypothesis=dict(source='window_observation',mechanism='window_presentation',
             status=status,summary=('应用未绘制' if draw_sequence.get('count') else
                                    '前序%d帧未送显' % sequence['count'] if sequence.get('count')

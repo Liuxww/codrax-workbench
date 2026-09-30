@@ -131,7 +131,12 @@ def _fence_markers(raw, start_ns, end_ns):
 def _interval_trace_chart(raw, frames, swaps, fence_markers, start_ns, end_ns,
                           lookback_ns, backend):
     """Reuse frame Trace tracks for a short-frame cohort, without claiming causality."""
-    beginning=max(0,start_ns-lookback_ns)
+    prior=sorted((frame for frame in frames if frame.get('relation')=='prior'),
+                 key=lambda row:row['start_ns'])
+    # Show at most three preceding frames, and never let their context occupy
+    # more time than the user's actual observation window.
+    beginning=(max(start_ns-(end_ns-start_ns),prior[max(0,len(prior)-3)]['start_ns'])
+               if prior else start_ns)
     # Prefer the main thread that actually drew in the observed interval.
     ranked=Counter(frame['thread_id'] for frame in frames if frame.get('relation')=='overlap')
     if not ranked:
@@ -521,8 +526,6 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
             if kind=='fence-gap' else None)
         submission_sequence=(_preceding_unsubmitted_frames(frames,swaps,start_ns,end_ns)
             if kind=='fence-gap' and frame_decision['kind']=='short_frames' else None)
-        draw_sequence=(_preceding_undrawn_frames(raw,frames,swaps,start_ns,end_ns)
-            if kind=='fence-gap' and frame_decision['kind']=='short_frames' else None)
         candidates=([frame_decision['representative']] if frame_decision and
                     frame_decision['representative'] else
                     (frames if kind=='startup' and frames else
@@ -666,7 +669,29 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
                 interval_trace_evidence=dict(title='区间及前序 Trace 证据',
                     description='同一时间轴对照应用主线程、同进程 RenderThread 与 PresentFence 线程；浅黄为观测区间。',
                     target=interval_chart)
-        experience = (classify_experience(raw,start_ns,end_ns,
+        # Compact discovery retains only selected marker names. The interval
+        # chart query has now hydrated this exact window, including nested
+        # doFrame and RenderThread DrawFrame slices. Reuse it for classification.
+        evidence_raw=(raw.get('_query_hydration') or {}).get('facts') or raw
+        draw_sequence=(_preceding_undrawn_frames(evidence_raw,frames,swaps,start_ns,end_ns)
+            if kind=='fence-gap' and frame_decision['kind']=='short_frames' else None)
+        experience_raw=evidence_raw
+        if evidence_raw is not raw and kind=='fence-gap':
+            # Discovery retains touch/lifecycle anchors outside the chart's
+            # shorter visual context. Keep those anchors for experience labels.
+            relevant_tids={str(frame['thread_id']) for frame in frames
+                           if frame.get('relation')=='overlap'}
+            merged={}
+            for tid in relevant_tids:
+                candidates_for_tid=(evidence_raw.get('functions') or {}).get(tid,[])+\
+                                   (raw.get('functions') or {}).get(tid,[])
+                seen=set();merged[tid]=[]
+                for span in candidates_for_tid:
+                    key=(span.get('name'),span.get('start_ns'),span.get('end_ns'))
+                    if key in seen:continue
+                    seen.add(key);merged[tid].append(span)
+            experience_raw=dict(evidence_raw,functions=merged)
+        experience = (classify_experience(experience_raw,start_ns,end_ns,
                       frames=[frame for frame in frames if frame.get('relation')=='overlap'],
                       operation_name=window.get('operation_name'))
                       if kind=='fence-gap' else None)

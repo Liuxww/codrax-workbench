@@ -120,7 +120,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
               ${m.degraded ? '<span class="degrade-badge">劣化</span>' : ""}
             </div>
           </div>`).join("")}
-            </div>` : '<p class="muted">未提供该版本的调度状态，无法比较。</p>'}
+            </div>` : ''}
 
         ${showAnalysisFields && data?.evidence?`<div class="evidence-box">
           <details open><summary>证据</summary>

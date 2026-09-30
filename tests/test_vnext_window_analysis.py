@@ -7,6 +7,7 @@ from perfsage.vnext.experience_impact import classify_experience
 from perfsage.reporting import ReportRenderer
 import json
 from test_sys_trace import write_sys
+from test_vnext_window_inputs import _workbook
 
 
 def test_hm_frame_window_uses_ui_callback_not_nested_work_or_summary():
@@ -105,8 +106,10 @@ def _row(path, start, end):
 def test_single_complete_70ms_frame_enters_deep_frame_analysis(tmp_path):
     path=tmp_path/'one_long_frame.ftrace'
     path.write_text('\n'.join([
+        'app-main-123 ( 123) [000] .... 100.009000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app-main next_pid=123 next_prio=120',
         'app-main-123 ( 123) [000] .... 100.010000: print: B|123|Choreographer#doFrame 17',
         'app-main-123 ( 123) [000] .... 100.080000: print: E|123',
+        'app-main-123 ( 123) [000] .... 100.081000: sched_switch: prev_comm=app-main prev_pid=123 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120',
         'app-main-123 ( 123) [000] .... 100.100000: print: B|123|tail',
         'app-main-123 ( 123) [000] .... 100.101000: print: E|123',
     ])+'\n',encoding='utf-8')
@@ -118,6 +121,7 @@ def test_single_complete_70ms_frame_enters_deep_frame_analysis(tmp_path):
     assert len(row['details'])>=1
     assert str(row['details'][0]['frame']['do_frame_vsync_id'])=='17'
     assert row['details'][0]['frame']['end_ns']-row['details'][0]['frame']['start_ns']==70_000_000
+    assert row['details'][0]['result']['states_ns'].get('running',0)>0
 
 
 def test_four_frames_with_one_70ms_span_selects_long_frame():
@@ -184,6 +188,23 @@ def test_empty_doframes_before_first_render_draw_are_not_drawn(tmp_path):
     assert payload['frame']['items'][0]['target']['root_cause']=='应用未绘制'
 
 
+def test_empty_doframe_detection_uses_hydrated_window_not_sparse_discovery(tmp_path,monkeypatch):
+    path=_short_frames_trace(tmp_path,swap=True)
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    original_chart=window_analysis._interval_trace_chart
+    def hydrate_for_chart(raw,frames,swaps,fences,start,end,lookback,backend):
+        chart=original_chart(raw,frames,swaps,fences,start,end,lookback,backend)
+        facts=dict(raw,functions={key:list(value) for key,value in raw['functions'].items()})
+        facts['functions']['124'].append(dict(name='DrawFrame',
+            start_ns=100_033_000_000,end_ns=100_034_000_000,marker_complete=True))
+        raw['_query_hydration']=dict(facts=facts,windows=[(start,end)])
+        return chart
+    monkeypatch.setattr(window_analysis,'_interval_trace_chart',hydrate_for_chart)
+    row,=_analyze_one_trace(path,[_row(path,100010,100060)],'fence-gap',config,'python')
+    assert row['draw_sequence']['count']==1
+    assert row['conclusion']=='应用未绘制'
+
+
 def test_initial_touch_moves_note_reaches_frame_report(tmp_path):
     path=_short_frames_trace(tmp_path,swap=True)
     config=_configuration(None);config['_workspace']=str(tmp_path)
@@ -233,7 +254,7 @@ def test_multiple_short_frames_use_renderthread_submission_not_scheduler_fallbac
     chart=row['interval_trace_evidence']['target']
     assert chart['source_kind']=='fence_window_cohort'
     assert chart['main_thread_key']=='123'
-    assert chart['focus']['start_ms']>0
+    assert chart['focus']['start_ms']==0  # no preceding frame to display
     assert {track['thread_key'] for track in chart['tracks']}>={'123','124'}
     payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
     assert payload['frame']['items'][0]['trace_evidence']['target']['source_kind']=='fence_window_cohort'
@@ -253,6 +274,24 @@ def test_multi_frame_chart_includes_presentfence_thread_and_prior_context(tmp_pa
     assert chart['interval_regions'][1]['label']=='观测区间'
     assert any(event['name']=='Waiting for PresentFence' for track in chart['tracks']
                for event in track['events'])
+
+
+def test_interval_chart_prior_context_is_bounded_by_three_frames_and_window_duration(tmp_path):
+    path=tmp_path/'many_prior_frames.ftrace'
+    lines=[]
+    for number in range(1,7):
+        stamp=100+number*.010
+        lines.append('app-main-123 ( 123) [000] .... %.6f: print: B|123|Choreographer#doFrame %d' % (stamp,number))
+        lines.append('app-main-123 ( 123) [000] .... %.6f: print: E|123' % (stamp+.005))
+    lines.extend([
+        'app-main-123 ( 123) [000] .... 100.100000: print: B|123|tail',
+        'app-main-123 ( 123) [000] .... 100.101000: print: E|123'])
+    path.write_text('\n'.join(lines)+'\n',encoding='utf-8')
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    row,=_analyze_one_trace(path,[_row(path,100055,100075)],'fence-gap',config,'python')
+    chart=row['interval_trace_evidence']['target']
+    assert 0<=chart['focus']['start_ms']<=20
+    assert chart['interval_regions'][0]['end_ms']<=20
 
 
 def test_submission_uses_only_same_process_renderthread(tmp_path):
@@ -290,6 +329,7 @@ def test_multiple_short_frames_without_swap_do_not_claim_actual_present(tmp_path
     assert payload['frame']['items'][0]['target']['vsync_id']=='1、2'
     assert payload['frame']['items'][0]['interval_label']=='100010～100060 ms'
     assert payload['frame']['items'][0]['target']['root_cause']=='应用未送显'
+    assert payload['overview']['core_issues']
     assert payload['report_layout']['pages']==['overview','root-cause','application','frame']
 
 
@@ -509,6 +549,39 @@ def test_window_command_pipeline_writes_report_without_exposing_trace_url(tmp_pa
     assert 'codrax分析报告' in html
     assert all('id="page-'+page+'"' in html for page in
                ('overview','root-cause','application','frame'))
+
+
+def test_startup_and_frame_windows_accept_identical_excel_columns(tmp_path):
+    trace=_trace(tmp_path)
+    workbook=tmp_path/'same-columns.xlsx'
+    _workbook(workbook,trace=trace.as_uri(),start=100020.125,end=100050.875,
+              include_scope=True)
+    results=[]
+    for kind in ('fence-gap','startup'):
+        output=tmp_path/kind
+        window_analysis.run_window_workbook(workbook,output,kind=kind,
+            download_workers=1,trace_workers=1,backend='python')
+        row=json.loads((output/'result.json').read_text(encoding='utf-8'))['windows'][0]['window']
+        results.append({field:row[field] for field in
+            ('application_name','test_case_name','operation_name','start_ms','end_ms','trace_url')})
+    assert results[0]==results[1]
+    assert results[0]['start_ms']==100020.125
+    assert results[0]['test_case_name']=='播放用例'
+
+
+def test_formal_window_entry_keeps_deterministic_submission_conclusion(tmp_path,monkeypatch):
+    path=_short_frames_trace(tmp_path,swap=False)
+    monkeypatch.setattr(window_analysis,'read_windows',lambda *_,**__:[
+        dict(row=2,trace=str(path),application_name='阅读器',
+             start_ms=100010,end_ms=100060)])
+    output=tmp_path/'formal-window'
+    report=window_analysis.run_window_workbook('internal.xlsx',output,
+        kind='fence-gap',download_workers=1,trace_workers=1,backend='python')
+    result=json.loads((output/'result.json').read_text(encoding='utf-8'))
+    assert result['windows'][0]['conclusion']=='应用未送显'
+    html=report.read_text(encoding='utf-8')
+    assert '\\u5e94\\u7528\\u672a\\u9001\\u663e' in html
+    assert '未提供该版本的调度状态，无法比较' not in html
 
 
 def test_binary_sys_uses_native_trace_reader_without_converter(tmp_path):

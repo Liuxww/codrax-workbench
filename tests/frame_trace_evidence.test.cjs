@@ -21,7 +21,15 @@ assert(html.includes('stroke="#c92539"'));
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:{...w,relations:[]}}});
 assert(!html.includes('marker-end='));assert(html.includes('不绘制阻塞箭头'));
 assert.equal(globalThis.PerfSageFrameTraceEvidence.render({}), '');
-console.log('frame Trace evidence: 8 assertions passed');
+const overlapping={duration_ms:12,main_thread_key:'1',tracks:[{thread_key:'1',thread_name:'main',kind:'slice',events:[
+  {id:'parent',name:'parent',start_ms:0,end_ms:10,depth:0},
+  {id:'child',name:'child',start_ms:2,end_ms:8,depth:0},
+  {id:'next',name:'next',start_ms:10,end_ms:12,depth:0}]}]};
+html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:overlapping}});
+const barY=name=>Number(html.match(new RegExp('data-frame-trace-detail="[^"]*'+name+'[^"]*"[^>]*><rect[^>]* y="(\\d+)"'))?.[1]);
+assert.notEqual(barY('parent'),barY('child'));
+assert.equal(barY('parent'),barY('next'));
+console.log('frame Trace evidence: 10 assertions passed');
 if(process.argv[2]){
   const fs=require('node:fs');
   const report=fs.readFileSync(process.argv[2],'utf8');

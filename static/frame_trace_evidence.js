@@ -2,6 +2,19 @@
 globalThis.PerfSageFrameTraceEvidence=(()=>{
   const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmt=v=>Number(v).toFixed(2);let serial=0;
+  function sliceLanes(events){
+    const lanes=new Map(),ends=[];
+    const ordered=[...events].sort((a,b)=>Number(a.start_ms)-Number(b.start_ms)||
+      Number(b.end_ms)-Number(b.start_ms)-(Number(a.end_ms)-Number(a.start_ms))||
+      Number(a.depth||0)-Number(b.depth||0));
+    for(const event of ordered){
+      const start=Number(event.start_ms),end=Math.max(start,Number(event.end_ms));
+      let lane=Math.max(0,Math.min(24,Number(event.depth)||0));
+      while(ends[lane]!=null&&ends[lane]>start+1e-6)lane++;
+      ends[lane]=end;lanes.set(event,lane);
+    }
+    return {lanes,height:Math.max(1,ends.length)*22};
+  }
   function windowView(w,label,open){
     if(!w)return '';
     const id='frame-evidence-'+(++serial),duration=Math.max(.01,w.duration_ms),x=t=>180+t/duration*920;
@@ -19,9 +32,10 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     orderedThreads.forEach(([key,tracks])=>{
       anchors.set(key,y+10);pieces.push(`<text x="5" y="${y+13}" font-size="13" font-weight="600">${esc(tracks[0].thread_name)}</text>`);
       tracks.sort((a,b)=>a.kind==='state'?-1:b.kind==='state'?1:0).forEach(track=>{
-        const height=track.kind==='state'||track.kind==='wakeup'?24:Math.max(1,...track.events.map(e=>e.depth+1))*22;
+        const layout=track.kind==='slice'?sliceLanes(track.events||[]):null;
+        const height=track.kind==='state'||track.kind==='wakeup'?24:layout?layout.height:Math.max(1,...track.events.map(e=>e.depth+1))*22;
         track.events.forEach(e=>{
-          const yy=y+(track.kind==='state'||track.kind==='wakeup'?0:e.depth*22),color=track.kind==='wakeup'?'#c92539':track.kind==='dependency'?'#9c75c3':track.kind==='slice'?'#7cabc0':e.name==='Running'?'#64ac8c':/^R/.test(e.name)?'#e0aa56':'#b5bdc9';
+          const yy=y+(track.kind==='state'||track.kind==='wakeup'?0:(layout?layout.lanes.get(e):e.depth)*22),color=track.kind==='wakeup'?'#c92539':track.kind==='dependency'?'#9c75c3':track.kind==='slice'?'#7cabc0':e.name==='Running'?'#64ac8c':/^R/.test(e.name)?'#e0aa56':'#b5bdc9';
           const key=evidence.get(String(e.id));
           const point=track.kind==='wakeup';
           const text=`${key?'关键证据 · '+key.label+'；':''}${tracks[0].thread_name} · ${e.name}：${point?fmt(e.start_ms)+' ms':fmt(e.start_ms)+' ～ '+fmt(e.end_ms)+' ms；窗口内耗时 '+fmt(e.end_ms-e.start_ms)+' ms'}${e.open_end?'；事件结束未知':e.clipped?'；事件被窗口截断':''}`;
