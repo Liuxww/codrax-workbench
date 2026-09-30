@@ -9,6 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 from statistics import median
 from .investigation import normalize_caller_symbol, normalize_thread_name
+from .frame_mechanisms import build_frame_mechanism_context, frame_mechanism_hypotheses
 
 
 def _scope(finding):
@@ -439,6 +440,60 @@ def _marked_frame_trace_window(finding,hypothesis):
     return window
 
 
+def _mark_supplementary_frame_causes(window,finding,causes):
+    """Locate each displayed mechanism root in the same frame evidence view."""
+    if not window:return None
+    frame_start=int(finding.get('start_ns') or 0)
+    frame_end=int(finding.get('end_ns') or frame_start)
+    if frame_end<=frame_start:return window
+    tracks=window.setdefault('tracks',[])
+    marked=window.setdefault('evidence_events',[])
+    names={str(finding.get('thread_id')):str((finding.get('result') or {}).get('thread_name') or '')}
+    result=finding.get('result') or {}
+    for row in result.get('causal_dependency_functions') or []:
+        names[str(row.get('thread_id'))]=str(row.get('thread_name') or '')
+    for row in result.get('associated_render_functions') or []:
+        names[str(row.get('thread_id'))]=str(row.get('thread_name') or '')
+    causes_with_marks=[]
+    if window.get('evidence_events') or window.get('evidence_relations'):
+        causes_with_marks.append(dict(rank=1,title=window.get('evidence_cause') or '确定性根因'))
+    for cause in causes:
+        rank=int(cause.get('rank') or 0)
+        matched=False
+        for index,marker in enumerate(cause.get('trace_markers') or []):
+            tid=str(marker.get('thread_id') or finding.get('thread_id') or '')
+            start=max(frame_start,int(marker.get('start_ns') or 0))
+            end=min(frame_end,int(marker.get('end_ns') or 0))
+            if not tid or end<=start:continue
+            name=str(marker.get('name') or '')
+            candidates=[track for track in tracks if track.get('kind')=='slice' and
+                        str(track.get('thread_key'))==tid]
+            track=candidates[0] if candidates else None
+            if track is None:
+                track=dict(thread_key=tid,thread_name=names.get(tid) or tid,
+                           kind='slice',events=[])
+                tracks.append(track)
+            events=[event for event in track.get('events') or []
+                    if str(event.get('name') or '').replace('H:','',1)==name and
+                    min(frame_start+int(float(event.get('end_ms') or 0)*1e6),end)>
+                    max(frame_start+int(float(event.get('start_ms') or 0)*1e6),start)]
+            if not events:
+                event=dict(id='mechanism:%d:%d:%s' % (rank,index,tid),name=name,
+                    start_ms=(start-frame_start)/1e6,end_ms=(end-frame_start)/1e6,
+                    depth=0,clipped=bool(start!=marker.get('start_ns') or
+                                         end!=marker.get('end_ns')))
+                track['events'].append(event)
+                events=[event]
+            for event in events:
+                marked.append(dict(id=event['id'],rank=rank,label='%d. %s：%s' % (
+                    rank,cause.get('root_cause') or '补充根因',name)))
+                matched=True
+        if matched:causes_with_marks.append(dict(rank=rank,title=cause.get('root_cause') or ''))
+    if causes_with_marks:
+        window['evidence_causes']=causes_with_marks
+    return window
+
+
 def _hypothesis_detail(hypothesis):
     if hypothesis.get('source')=='window_observation':
         return hypothesis.get('reason') or ''
@@ -658,6 +713,8 @@ def adapt(result):
     comparison_summary=_comparison_summary(result,profile['metric_kind'])
     members={identity for group in groups for identity in group.get('members',[])}
     frame_members={identity for group in result.get('groups',[]) for identity in group.get('members',[])}
+    mechanism_candidates={}
+    mechanism_context=build_frame_mechanism_context(findings,mechanism_candidates)
     frames=[]
     for finding in findings:
         if (finding.get('side')!='target' or finding['observation_id'] not in frame_members or
@@ -680,6 +737,9 @@ def adapt(result):
                                            rank=1,evidence=cause_detail,
                                            high_load_threads=high_load_threads,
                                            priority_competitors=[])])
+        target['analysis_results'].extend(frame_mechanism_hypotheses(
+            finding,baseline=baseline,context=mechanism_context,limit=2,
+            candidate_cache=mechanism_candidates))
         baseline_data=None
         if baseline:
             baseline_states=baseline.get('result',{}).get('states_ns',{})
@@ -696,6 +756,11 @@ def adapt(result):
                 metrics=[dict(name=name,value=value/1e6,unit=' ms') for name,value in baseline_states.items()],
                 scheduler_states=[dict(name=name,duration_ms=value/1e6) for name,value in baseline_states.items()])
         target_window=_marked_frame_trace_window(finding,hypothesis)
+        extra_causes=target['analysis_results'][1:]
+        if target_window is None and extra_causes and (finding.get('result') or {}).get('frame_trace_window'):
+            target_window=deepcopy(finding['result']['frame_trace_window'])
+            target_window['main_thread_key']=str(finding.get('thread_id') or '')
+        target_window=_mark_supplementary_frame_causes(target_window,finding,extra_causes)
         baseline_window=(baseline.get('result',{}).get('frame_trace_window') if baseline else None)
         trace_evidence=(dict(title='支撑本帧结论的 Trace 证据',target=target_window,
                              baseline=baseline_window) if target_window else None)

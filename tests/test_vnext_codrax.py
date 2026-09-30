@@ -3,7 +3,9 @@ import sys
 from pathlib import Path
 import pytest
 
-from perfsage.vnext.codrax_runner import (_codrax_text_path,_delegation_eligibility,_normalize_result,delegate,
+from perfsage.vnext.codrax_runner import (_bounded_codrax_text,_codrax_text_path,
+                                          _stage_codrax_text_source,
+                                          _delegation_eligibility,_normalize_result,delegate,
                                           validate_config,CodraxCancelled)
 from perfsage.synthetic_trace import write_trace
 from perfsage.vnext.engine import create_run,analyze_run
@@ -21,6 +23,38 @@ def artifact(causes=None,status='available'):
         value['trace_root_causes']={'schema_version':2,'root_causes':normalized}
     else:value['reason_code']='valid_model_root_cause_selection_unavailable'
     return value
+
+
+def test_external_text_trace_is_staged_under_writable_run_workspace(tmp_path):
+    external=tmp_path/'external'/'capture.ftrace'
+    external.parent.mkdir();external.write_text('trace facts',encoding='utf-8')
+    run=tmp_path/'workspace'/'run-1';run.mkdir(parents=True)
+    source={'path':str(external),'format':'text_ftrace','sha256':'a'*64}
+    staged=Path(_stage_codrax_text_source(source,run))
+    assert staged.parent==run.parent/'codrax-text-traces'
+    assert staged.read_bytes()==external.read_bytes()
+    assert source['codrax_trace_path']==str(staged)
+    assert _stage_codrax_text_source(source,run)==str(staged)
+
+
+def test_large_converted_trace_is_scoped_to_frame_context(tmp_path):
+    trace=tmp_path/'converted.systrace'
+    lines=['# tracer: nop\n']+[
+        'worker-7 ( 7) [000] .... %d.000000: sched_switch: event=%d\n' % (second,second)
+        for second in range(100,160)]
+    lines.extend('# codrax_span/v1 start_ns=%d end_ns=%d name=work\n' % (
+        second*1_000_000_000,(second+1)*1_000_000_000)
+        for second in range(100,160))
+    trace.write_text(''.join(lines),encoding='utf-8')
+    scoped=Path(_bounded_codrax_text(trace,tmp_path,130_000_000,130_010_000,
+                                     max_bytes=800,context_us=1_000_000))
+    content=scoped.read_text(encoding='utf-8')
+    assert scoped!=trace
+    assert '129.000000' in content and '130.000000' in content and '131.000000' in content
+    assert '128.000000' not in content and '132.000000' not in content
+    assert 'start_ns=130000000000' in content
+    assert 'start_ns=159000000000' not in content
+    assert '159.000000' in trace.read_text(encoding='utf-8')
 
 
 def eligibility_finding(impact_ns=0,depth='deep',unknown_ns=0):

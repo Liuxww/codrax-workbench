@@ -20,7 +20,7 @@ from .platform_knowledge import frame_marker_meaning
 from .stage_cache_vnext import StageCache
 
 TRACE_FACT_VERSION='trace-facts/13-input-dispatcher-motion-anchors'
-TRACE_QUERY_VERSION='trace-query/6-multihop-frame-dependency-lanes'
+TRACE_QUERY_VERSION='trace-query/9-vsync-linked-render-functions'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
               'render','draw','traversal','measure','layout','present','gpu','surface','compose',
@@ -936,10 +936,20 @@ def query_snapshot(raw,queries,backend):
         function_intervals=[(row['start_ns'],row['end_ns']) for row in functions if row['end_ns']>row['start_ns']]
         function_ids=[index for index,row in enumerate(functions) if row['end_ns']>row['start_ns']]
         for q,compact_f in interval_pairs(function_intervals,windows,backend):selected[q].append(function_ids[compact_f])
-        ids=sorted({f for values in selected.values() for f in values})
-        positive=[f for f in ids if functions[f]['end_ns']>functions[f]['start_ns']]
-        measured=operator.query([(functions[f]['start_ns'],functions[f]['end_ns']) for f in positive],backend)
-        values={f:row for f,row in zip(positive,measured)}
+        # A marker may span several frames.  Measure the intersection with
+        # each requested window, never the marker's entire lifetime; otherwise
+        # one frame can inherit hundreds of milliseconds from another frame.
+        function_windows=[]
+        function_keys=[]
+        for local,(_,a,b) in enumerate(items):
+            for f in sorted(selected[local]):
+                left=max(a,functions[f]['start_ns'])
+                right=min(b,functions[f]['end_ns'])
+                if right>left:
+                    function_keys.append((local,f))
+                    function_windows.append((left,right))
+        measured=operator.query(function_windows,backend) if function_windows else []
+        values={key:row for key,row in zip(function_keys,measured)}
         # Query every competing thread once for all deep windows.  The old
         # implementation rescanned every state interval for every target
         # window in Python (Q*T*I).  This keeps orchestration in Python while
@@ -1002,9 +1012,13 @@ def query_snapshot(raw,queries,backend):
             row=totals[local]
             calls=[]
             for f in sorted(selected[local]):
-                stats=values[f]
+                stats=values.get((local,f))
+                if stats is None:continue
                 scheduler_complete=int(stats[-1])==0
-                calls.append(dict(functions[f],states_ns={s:int(v) for s,v in zip(STATES,stats)},
+                left=max(a,functions[f]['start_ns'])
+                right=min(b,functions[f]['end_ns'])
+                calls.append(dict(functions[f],start_ns=left,end_ns=right,
+                    states_ns={s:int(v) for s,v in zip(STATES,stats)},
                     unknown_ns=int(stats[-1]),complete=scheduler_complete,
                     scheduler_coverage_complete=scheduler_complete,
                     marker_complete=bool(functions[f].get('marker_complete',True))))
@@ -1189,7 +1203,85 @@ def query_snapshot(raw,queries,backend):
                 sleep_investigation=sleep_analysis,
                 causal_claim=False)
             if queries[position].get('include_frame_trace'):
+                # Wakeup-chain ranking supplies the causal association and
+                # exclusive responsibility intervals. Inspect the leading
+                # contributors instead of projecting arbitrary overlapping
+                # worker activity onto the frame.
+                causal_threads=[]
+                for blocker in (sleep_analysis.get('blocker_ranking') or [])[:4]:
+                    blocker_tid=str(blocker.get('thread_id') or '')
+                    contribution=int(blocker.get('contribution_ns') or 0)
+                    if contribution<2_000_000 or not blocker_tid:continue
+                    if blocker.get('result'):
+                        blocker_functions=(blocker['result'].get('functions') or [])
+                    else:
+                        blocker_functions=[]
+                        intervals=[(int(item['start_ns']),int(item['end_ns']))
+                                   for item in blocker.get('intervals') or []]
+                        source_functions=raw.get('functions',{}).get(blocker_tid,[])
+                        ranges=[(item['start_ns'],item['end_ns']) for item in source_functions]
+                        pairs=interval_pairs(ranges,intervals,backend) if intervals and ranges else []
+                        spans=[]
+                        for interval_index,function_index in pairs:
+                            left=max(intervals[interval_index][0],ranges[function_index][0])
+                            right=min(intervals[interval_index][1],ranges[function_index][1])
+                            if right>left:spans.append((function_index,left,right))
+                        state_values=state_operator(blocker_tid).query(
+                            [(left,right) for _,left,right in spans],backend) if spans else []
+                        for (function_index,left,right),stats in zip(spans,state_values):
+                            item=source_functions[function_index]
+                            blocker_functions.append(dict(item,start_ns=left,end_ns=right,
+                                thread_id=int(blocker_tid),
+                                states_ns={state:int(value) for state,value in zip(STATES,stats)},
+                                complete=int(stats[-1])==0,
+                                marker_complete=bool(item.get('marker_complete',True))))
+                    causal_threads.append(dict(thread_id=int(blocker_tid),
+                        thread_name=blocker.get('thread_name') or '',
+                        contribution_ns=contribution,functions=blocker_functions))
+                results[position]['causal_dependency_functions']=causal_threads
+                # RenderThread belongs to the same application process, unlike
+                # nearby RenderService work. Keep its evidence separate from
+                # the selected thread's deterministic scheduler facts.
+                process_id=raw.get('thread_process_ids',{}).get(tid)
+                render_functions=[]
+                frame_vsync=queries[position].get('frame_vsync_id')
+                if process_id is not None:
+                    for related_tid,related_name in raw.get('thread_names',{}).items():
+                        if (related_tid==tid or
+                                raw.get('thread_process_ids',{}).get(related_tid)!=process_id or
+                                not str(related_name).lower().startswith('renderthread')):
+                            continue
+                        related_rows=raw.get('functions',{}).get(related_tid,[])
+                        linked_frames=[item for item in related_rows
+                            if frame_vsync is not None and
+                            str(item.get('name') or '').strip().lower()==(
+                                'drawframes '+str(frame_vsync)).lower() and
+                            item.get('marker_complete',True) and
+                            item['start_ns']<b and item['end_ns']>a]
+                        if len(linked_frames)!=1:continue
+                        linked=linked_frames[0]
+                        related_windows=[(item['start_ns'],item['end_ns']) for item in related_rows]
+                        indices={index for _,index in interval_pairs(related_windows,[(a,b)],backend)}
+                        clipped=[]
+                        for index in sorted(indices):
+                            item=related_rows[index]
+                            left=max(a,item['start_ns']);right=min(b,item['end_ns'])
+                            if (right>left and item['start_ns']>=linked['start_ns'] and
+                                    item['end_ns']<=linked['end_ns']):
+                                clipped.append((item,left,right))
+                        related_stats=state_operator(related_tid).query(
+                            [(left,right) for _,left,right in clipped],backend) if clipped else []
+                        for (item,left,right),stats in zip(clipped,related_stats):
+                            complete=int(stats[-1])==0
+                            render_functions.append(dict(item,start_ns=left,end_ns=right,
+                                thread_id=int(related_tid),thread_name=related_name,
+                                association='vsync_linked_render_thread',
+                                states_ns={state:int(value) for state,value in zip(STATES,stats)},
+                                complete=complete,marker_complete=bool(item.get('marker_complete',True))))
+                results[position]['associated_render_functions']=render_functions
                 dependency_ids=[]
+                dependency_ids.extend(row['thread_id'] for row in render_functions)
+                dependency_ids.extend(row['thread_id'] for row in causal_threads)
                 top_blocker=(sleep_analysis.get('top_blocker') or {}).get('thread_id')
                 if top_blocker is not None:dependency_ids.append(top_blocker)
                 for segment in sleep_analysis.get('segments') or []:

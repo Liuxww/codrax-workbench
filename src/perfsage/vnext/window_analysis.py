@@ -26,7 +26,7 @@ from .window_inputs import acquire_traces, read_windows
 LOG = logging.getLogger('perfsage.vnext.windows')
 # The resync diagnostic ("Choreographer#doFrame - resynced ...") is not a
 # second frame. Require a numeric VSYNC immediately after the doFrame marker.
-_DOFRAME = re.compile(r'^\s*(?:Choreographer[#.]doFrame|doFrame)\s+\d+\b', re.I)
+_DOFRAME = re.compile(r'^\s*(?:Choreographer[#.]doFrame|doFrame)\s+(\d+)\b', re.I)
 _HM_FRAME = re.compile(r'^\s*(?:H:)?OnVsyncEvent(?:\s|$)', re.I)
 _PRESENT = re.compile(r'Waiting for PresentFence', re.I)
 _SWAP = re.compile(r'(?:^|[#.: ])(?:egl)?swapBuffers(?:WithDamageKHR)?(?:$|[ (])', re.I)
@@ -55,6 +55,9 @@ def _candidate_frames(raw, start_ns, end_ns, limit=256, frame_platform='all'):
             if overlap:
                 rows.append(dict(thread_id=int(tid), thread_name=name, name=span['name'],
                                  start_ns=left, end_ns=right, overlap_ns=overlap,
+                                 platform='android' if is_aosp else 'openharmony',
+                                 do_frame_vsync_id=int(_DOFRAME.search(span['name']).group(1))
+                                     if is_aosp else None,
                                  marker_complete=span.get('marker_complete', True)))
     rows.sort(key=lambda row: (row['start_ns'], row['thread_id']))
     return rows[:limit], len(rows) > limit
@@ -183,7 +186,8 @@ def _investigate_submission_gap(raw,swaps,frames,start_ns,end_ns,backend,policy)
     queries=[dict(thread_id=tid,start_time_us=gap['start_ns']//1000,
         end_time_us=max(gap['start_ns']//1000+1,(gap['end_ns']+999)//1000),
         analysis_depth='deep',max_wakeup_depth=8,max_wakeup_nodes=256,
-        include_frame_trace=False) for tid in thread_ids]
+        include_frame_trace=True,frame_start_ns=gap['start_ns'],
+        frame_end_ns=gap['end_ns']) for tid in thread_ids]
     facts=query_snapshot(raw,queries,backend)
     details=[]
     observations=[]
@@ -195,7 +199,8 @@ def _investigate_submission_gap(raw,swaps,frames,start_ns,end_ns,backend,policy)
             functions=[str(item.get('name') or item.get('function_name') or '')[:160]
                        for item in (fact.get('functions') or [])[:8]]))
         observation=dict(thread_id=tid,start_ns=gap['start_ns'],end_ns=gap['end_ns'],
-            result=fact,observation_id='submission-gap:%s:%s' % (gap['start_ns'],tid))
+            result=fact,scope=dict(platform=overlapping[0].get('platform')),
+            observation_id='submission-gap:%s:%s' % (gap['start_ns'],tid))
         hypotheses,_,_=analyze_observation(observation,fact,policy=policy)
         supported=next((row for row in hypotheses if row.get('status')=='supported'),None)
         if supported:
@@ -209,7 +214,8 @@ def _investigate_submission_gap(raw,swaps,frames,start_ns,end_ns,backend,policy)
             details.append(dict(thread_id=tid,thread_name=(raw.get('thread_names') or {}).get(str(tid),''),
                 conclusion=_hypothesis_title(supported),hypothesis=supported,
                 impact_ms=round(min(gap['duration_ns'],impact_ns)/1e6,3),
-                evidence_status='supported',result=fact))
+                evidence_status='supported',result=fact,
+                platform=overlapping[0].get('platform')))
     return dict(gap=gap,details=details,observations=observations)
 
 
@@ -308,13 +314,16 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
                         end_time_us=max(left // 1000 + 1,(right + 999) // 1000),
                         analysis_depth='deep', max_wakeup_depth=8, max_wakeup_nodes=256,
                         include_frame_trace=index<8 and kind=='fence-gap',
-                        frame_start_ns=left,frame_end_ns=right)
+                        frame_start_ns=left,frame_end_ns=right,
+                        frame_vsync_id=frame.get('do_frame_vsync_id'))
                    for index,(frame,(left,right)) in enumerate(zip(candidates,bounds))]
         facts = query_snapshot(raw, queries, backend) if queries else []
         details = []
         for frame,(left,right),fact in zip(candidates,bounds,facts):
             observation = dict(thread_id=frame['thread_id'],
                                start_ns=left,end_ns=right,result=fact,
+                               scope=dict(platform=frame.get('platform'),
+                                          do_frame_vsync_id=frame.get('do_frame_vsync_id')),
                                observation_id='%s:%s:%s' % (window['row'], frame['thread_id'], frame['start_ns']))
             hypotheses, _, _ = analyze_observation(observation, fact, policy=policy)
             hypothesis = hypotheses[0] if hypotheses else {}

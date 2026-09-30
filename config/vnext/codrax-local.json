@@ -1,0 +1,33 @@
+{
+  "codrax": {
+    "enabled": true,
+    "semantic_version": "codrax-local/1",
+    "timeout_seconds": 900,
+    "max_tasks_per_run": 8,
+    "max_deterministic_explained_ratio": 0.3,
+    "min_residual_duration_ms": 5.0,
+    "executables": [
+      {
+        "id": "local-codrax",
+        "path": "F:/codrax/codrax.exe",
+        "args": [
+          "--request", "{request_prompt}",
+          "--htrace", "{trace_path}",
+          "--providers", "F:/codrax/providers.yaml",
+          "--cache-dir", "F:/Pythonproject/PerfSage/outputs/codrax-tool-cache",
+          "--root-causes-out", "{output_json}"
+        ]
+      }
+    ],
+    "text_conversion": {
+      "enabled": true,
+      "semantic_version": "codrax-trace-convert-workspace-cache/1",
+      "timeout_seconds": 600,
+      "executable": "F:/codrax/codrax.exe",
+      "args": ["trace", "convert", "--input", "{input_path}", "--output", "{output_path}",
+               "--cache-dir", "F:/Pythonproject/PerfSage/outputs/codrax-tool-cache"],
+      "extensions": [".sys"],
+      "output_format": "text_ftrace"
+    }
+  }
+}

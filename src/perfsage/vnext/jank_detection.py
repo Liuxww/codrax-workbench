@@ -14,9 +14,15 @@ from .contracts import stable_id, validate_metric
 
 
 JANK_MODES=('jank_event_sync','frame_duration','frame_interval','present_fence','external')
-JANK_DETECTION_VERSION='jank-detection/2-exclude-android-anim'
+JANK_DETECTION_VERSION='jank-detection/3-harmony-app-frames'
 EXCLUDED_JANK_THREAD_NAMES=frozenset({'android.anim'})
 DO_FRAME=re.compile(r'^Choreographer#doFrame\s+(\d+)\s*$')
+HM_APP_FRAME=re.compile(r'^(?:H:)?OnVsyncEvent\s+now:(\d+)\b',re.I)
+HM_RECEIVE_VSYNC=re.compile(r'^(?:H:)?ReceiveVsync\b.*?\bnow:(\d+)\b.*?\bvsyncId:(\d+)\b',re.I)
+HM_TRANSACTION=re.compile(r'^(?:H:)?MarshRSTransactionData\b.*?\btransactionFlag:\[(\d+),(\d+)\].*?\btimestamp:(\d+)\b',re.I)
+HM_RS_COMMAND=re.compile(r'^(?:H:)?RSMainThread::ProcessCommand(?:Uni)?\b',re.I)
+HM_RS_COMPOSITION=re.compile(r'^(?:H:)?RSMainThread::DoComposition\b',re.I)
+HM_TRANSACTION_FLAG=re.compile(r'\[(\d+),(\d+)\]')
 PRESENT_WAIT=re.compile(r'^H:Waiting for PresentFence_(\d+)\s+(\d+)(?:\|.*)?$')
 JANK_EVENT=re.compile(r'^jank_event_sync:\s*(.*)$',re.I)
 FRAME_TIMELINE=re.compile(r'^frameTimelineInfo\(frameNumber=(\d+),\s*vsyncId=(\d+)',re.I)
@@ -75,6 +81,64 @@ def _ancestors(rows,row):
         current=by_id.get(current['parent_id'])
         if current is None:break
         yield current
+
+
+def _harmony_frames(raw):
+    """Identify application callbacks and retain only identity-proven RS links.
+
+    A VSync callback is an application-frame attempt even when it sends no
+    drawing transaction.  A matching transaction flag proves RS consumed that
+    submission; it does not prove that its pixels reached the display.
+    """
+    processes=raw.get('thread_process_ids') or {}
+    receives={};transactions=defaultdict(list);rs_commands=defaultdict(list)
+    rs_compositions=defaultdict(list);frames=[]
+    for tid,rows in (raw.get('functions') or {}).items():
+        process=processes.get(str(tid))
+        for row in rows:
+            name=str(row.get('name') or '')
+            if HM_RS_COMMAND.match(name):
+                for match in HM_TRANSACTION_FLAG.finditer(name):
+                    rs_commands[(int(match.group(1)),int(match.group(2)))].append((int(tid),row))
+            if HM_RS_COMPOSITION.match(name) and row.get('marker_complete',True):
+                rs_compositions[int(tid)].append(row)
+            if process is None:continue
+            received=HM_RECEIVE_VSYNC.match(name)
+            if received:
+                receives.setdefault((int(process),int(received.group(1))),int(received.group(2)))
+            transaction=HM_TRANSACTION.match(name)
+            if transaction and int(transaction.group(1))==int(process):
+                timestamp=int(transaction.group(3))
+                if timestamp:
+                    key=(int(process),timestamp)
+                    transactions[key].append(((int(transaction.group(1)),int(transaction.group(2))),row))
+            frame=HM_APP_FRAME.match(name)
+            if (frame and row.get('marker_complete',True) and
+                    int(row['end_ns'])>int(row['start_ns'])):
+                frames.append(dict(tid=int(tid),row=row,process_id=int(process),
+                                   vsync_timestamp_ns=int(frame.group(1))))
+    for frame in frames:
+        key=(frame['process_id'],frame['vsync_timestamp_ns'])
+        frame['vsync_id']=receives.get(key)
+        candidates=[item for item in transactions.get(key,())
+                    if int(frame['row']['start_ns'])<=int(item[1]['start_ns'])<=int(frame['row']['end_ns'])]
+        if candidates:
+            flag,transaction=min(candidates,key=lambda item:int(item[1]['start_ns']))
+            frame['transaction_flag']=flag
+            frame['transaction_start_ns']=int(transaction['start_ns'])
+            commands=[item for item in rs_commands.get(flag,())
+                      if int(item[1]['start_ns'])>=int(transaction['start_ns'])]
+            if commands:
+                rs_tid,command=min(commands,key=lambda item:int(item[1]['start_ns']))
+                command_start=int(command['start_ns'])
+                frame['rs_command_start_ns']=command_start
+                compositions=[row for row in rs_compositions.get(rs_tid,())
+                              if int(row['start_ns'])<=command_start<int(row['end_ns'])]
+                if compositions:
+                    composition=min(compositions,key=lambda row:int(row['end_ns'])-int(row['start_ns']))
+                    frame['rs_frame_start_ns']=int(composition['start_ns'])
+                    frame['rs_frame_end_ns']=int(composition['end_ns'])
+    return frames
 
 
 def _event_sync(raw,source,config):
@@ -140,6 +204,34 @@ def _duration(raw,source,config):
                      equivalent_refresh_periods=duration/period_ns),
                 'one_detected_frame; duration_is_severity',duration_ns=duration,threshold_ns=int(threshold_ns),
                 period_ns=period_ns,authority='configured_threshold'))
+    for frame in _harmony_frames(raw):
+        row=frame['row'];duration=int(row['end_ns'])-int(row['start_ns'])
+        if duration<=threshold_ns:continue
+        missed=max(1,int(math.ceil(duration/period_ns))-1)
+        flag=frame.get('transaction_flag')
+        scope=dict(detector='frame_duration',platform='openharmony',
+                   app_vsync_timestamp_ns=frame['vsync_timestamp_ns'],
+                   vsync_id=frame.get('vsync_id'),threshold_ms=threshold_ms,
+                   refresh_hz=refresh,missed_refresh_opportunities=missed,
+                   equivalent_refresh_periods=duration/period_ns,
+                   rs_association=('transaction_flag_exact' if frame.get('rs_command_start_ns') is not None
+                                   else 'transaction_submitted_rs_unconfirmed' if flag else
+                                   'no_matching_drawing_transaction'))
+        if flag:
+            scope['transaction_flag']=list(flag)
+            scope['transaction_start_ns']=frame['transaction_start_ns']
+        if frame.get('rs_command_start_ns') is not None:
+            scope['rs_command_start_ns']=frame['rs_command_start_ns']
+        if frame.get('rs_frame_start_ns') is not None:
+            scope['rs_frame_start_ns']=frame['rs_frame_start_ns']
+            scope['rs_frame_end_ns']=frame['rs_frame_end_ns']
+        record_id=stable_id('harmony-frame-duration',[source['source_id'],frame['tid'],
+            row['start_ns'],row['end_ns'],frame['vsync_timestamp_ns'],threshold_ms,refresh])
+        output.append(_record(source,record_id,'frame_duration',
+            _location(source['source_id'],frame['tid'],row['start_ns'],row['end_ns'],
+                      'application_frame_production'),scope,
+            'one_detected_application_frame; duration_is_severity',duration_ns=duration,
+            threshold_ns=int(threshold_ns),period_ns=period_ns,authority='configured_threshold'))
     return output
 
 
@@ -154,10 +246,15 @@ def _interval(raw,source,config):
             if match:
                 frames_by_thread[str(tid)].append(dict(tid=int(tid),start_ns=int(row['start_ns']),
                     end_ns=int(row['end_ns']),frame_number=int(match.group(1)),vsync_id=int(match.group(2))))
+    for frame in _harmony_frames(raw):
+        frames_by_thread[str(frame['tid'])].append(dict(tid=frame['tid'],
+            start_ns=int(frame['row']['start_ns']),end_ns=int(frame['row']['end_ns']),
+            frame_number=None,vsync_id=frame.get('vsync_id'),platform='openharmony',
+            app_vsync_timestamp_ns=frame['vsync_timestamp_ns']))
     output=[]
     pairs=[]
     for frames in frames_by_thread.values():
-        frames.sort(key=lambda row:(row['start_ns'],row['frame_number']))
+        frames.sort(key=lambda row:(row['start_ns'],row['frame_number'] or -1))
         pairs.extend(zip(frames,frames[1:]))
     for left,right in pairs:
         gap=right['start_ns']-left['start_ns']
@@ -165,11 +262,14 @@ def _interval(raw,source,config):
         missed=max(1,int(math.ceil(gap/period_ns))-1)
         record_id=stable_id('frame-interval',[source['source_id'],left['frame_number'],right['frame_number'],
                                               left['start_ns'],right['start_ns'],threshold_ms,refresh])
+        platform=right.get('platform')
         output.append(_record(source,record_id,'frame_interval',
             _location(source['source_id'],right['tid'],left['start_ns'],right['start_ns'],'submitted_frame_interval'),
             dict(detector='frame_interval',previous_frame_number=left['frame_number'],
                  frame_number=right['frame_number'],threshold_ms=threshold_ms,refresh_hz=refresh,
-                 missed_refresh_opportunities=missed,equivalent_refresh_periods=gap/period_ns),
+                 missed_refresh_opportunities=missed,equivalent_refresh_periods=gap/period_ns,
+                 platform=platform,vsync_id=right.get('vsync_id'),
+                 app_vsync_timestamp_ns=right.get('app_vsync_timestamp_ns')),
             'one_detected_frame; interval_is_severity',interval_ns=gap,threshold_ns=int(threshold_ns),
             period_ns=period_ns,authority='configured_threshold'))
     return output

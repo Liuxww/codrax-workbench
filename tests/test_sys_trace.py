@@ -5,7 +5,8 @@ import pytest
 from perfsage.native_trace import TextTraceSession
 import perfsage.native_trace as native_trace
 from perfsage.sys_trace import (FILE_HEADER,SEGMENT_HEADER,PAGE_HEADER,EVENT_HEADER,
-                                PAGE_SIZE,probe,event_time_bounds_ns,_semantic_scheduler)
+                                PAGE_SIZE,probe,event_time_bounds_ns,_semantic_scheduler,
+                                _semantic_marker)
 from perfsage.vnext.importer import scan
 from perfsage.vnext.engine import create_run,analyze_run
 
@@ -120,6 +121,16 @@ def test_hm_scheduler_state_codes(code,state):
     result=_semantic_scheduler('sched_switch',dict(prev_tid='1',next_tid='2',
         pprio='20',nprio='21',pstate=str(code)))
     assert result==dict(prev_pid=1,next_pid=2,prev_prio=20,next_prio=21,prev_state=state)
+
+
+def test_hm_marker_metadata_is_not_part_of_name_or_async_cookie():
+    assert _semantic_marker('print','B|15255|H:OnVsyncEvent now:157299990549|I39')==dict(
+        action='B',pid=15255,name='H:OnVsyncEvent now:157299990549')
+    assert _semantic_marker('print','B|15255|H:MarshRSTransactionData '
+        'transactionFlag:[15255,6]|M0538')==dict(action='B',pid=15255,
+        name='H:MarshRSTransactionData transactionFlag:[15255,6]')
+    assert _semantic_marker('print','S|15255|task|cookie-1|M0538')==dict(
+        action='S',pid=15255,name='task',cookie='cookie-1')
 
 
 def test_hm_binary_interleaved_cpu_pages_produce_nonzero_window_states(tmp_path):

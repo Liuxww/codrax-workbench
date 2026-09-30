@@ -70,6 +70,30 @@ def test_frame_trace_window_reuses_existing_evidence_view_for_whole_frame():
     assert not window.get('relations')
 
 
+@pytest.mark.parametrize('backend',QUERY_BACKENDS)
+def test_function_spanning_frames_is_measured_only_inside_each_frame(backend):
+    raw={'states':{'7':[(0,100_000_000,'running',1,2,0),
+                        (100_000_000,200_000_000,'sleep',2,3,None)]},
+         'functions':{'7':[dict(id=1,parent_id=None,name='long marker',
+                                start_ns=0,end_ns=200_000_000)]},
+         'thread_names':{'7':'main'},'priorities':{},'cpu_frequencies':{},
+         'cpu_frequency_limits':{},'cpu_idle_intervals':[],'blocked_reasons':{},
+         'binder_events':[],'binder_pairs':{},'io_intervals':[],
+         'interrupt_intervals':[],'wakes':{},'quality':[],'thread_lifecycles':{},
+         'last_ns':200_000_000}
+    queries=[dict(thread_id=7,start_time_us=0,end_time_us=100_000,
+                  investigation_profile='running',include_frame_trace=True),
+             dict(thread_id=7,start_time_us=100_000,end_time_us=200_000,
+                  investigation_profile='running',include_frame_trace=True)]
+    first,second=query_snapshot(raw,queries,backend)
+    assert first['functions'][0]['states_ns']['running']==100_000_000
+    assert second['functions'][0]['states_ns']['running']==0
+    assert first['functions'][0]['end_ns']==100_000_000
+    assert second['functions'][0]['start_ns']==100_000_000
+    assert first['frame_trace_window']['duration_ms']==100
+    assert second['frame_trace_window']['duration_ms']==100
+
+
 def test_frame_trace_window_includes_real_dependency_thread_facts():
     raw={'thread_names':{'7':'main','8':'binder'},
          'states':{'7':[(0,100_000_000,'sleep',1,2,0)],
@@ -81,6 +105,37 @@ def test_frame_trace_window_includes_real_dependency_thread_facts():
     assert {track['kind'] for track in binder}=={'state','slice'}
     assert any(event['name']=='binder transaction' for track in binder
                for event in track['events'])
+
+
+def test_frame_query_extracts_only_same_process_render_thread_markers():
+    raw={'states':{'7':[(0,50_000_000,'running',1,2,0)],
+                   '8':[(0,50_000_000,'running',3,4,0)],
+                   '9':[(0,50_000_000,'running',5,6,0)]},
+         'functions':{'7':[dict(id=1,name='Choreographer#doFrame',
+                                  start_ns=0,end_ns=50_000_000)],
+                      '8':[dict(id=4,name='DrawFrames 641508',
+                                  start_ns=5_000_000,end_ns=40_000_000),
+                           dict(id=2,name='glCompileShader',
+                                  start_ns=10_000_000,end_ns=30_000_000)],
+                      '9':[dict(id=3,name='glCompileShader',
+                                  start_ns=10_000_000,end_ns=30_000_000)]},
+         'thread_names':{'7':'main','8':'RenderThread','9':'RenderThread'},
+         'thread_process_ids':{'7':100,'8':100,'9':200},
+         'priorities':{},'cpu_frequencies':{},'cpu_frequency_limits':{},
+         'cpu_idle_intervals':[],'blocked_reasons':{},'binder_events':[],
+         'binder_pairs':{},'io_intervals':[],'interrupt_intervals':[],
+         'wakes':{},'quality':[],'thread_lifecycles':{},'last_ns':50_000_000}
+    result=query_snapshot(raw,[dict(thread_id=7,start_time_us=0,end_time_us=50_000,
+        investigation_profile='running',include_frame_trace=True,
+        frame_vsync_id=641508)],'python')[0]
+    assert {row['thread_id'] for row in result['associated_render_functions']}=={8}
+    shader=next(row for row in result['associated_render_functions']
+                if row['name']=='glCompileShader')
+    assert shader['states_ns']['running']==20_000_000
+    unlinked=query_snapshot(raw,[dict(thread_id=7,start_time_us=0,end_time_us=50_000,
+        investigation_profile='running',include_frame_trace=True,
+        frame_vsync_id=641509)],'python')[0]
+    assert unlinked['associated_render_functions']==[]
 
 
 def test_java_lock_marker_overlapping_sleep_preempts_generic_wakeup_branch():

@@ -122,8 +122,8 @@ Provider 帧号优先由 vNext Trace 索引解析；缺号或平台身份未命�
 所有丢帧口径均排除线程名为 `android.anim` 的帧；该线程仍可作为其他线程问题的调度或唤醒链证据。Provider 提供的丢帧若无法从 Trace 线程 ID 解析线程名，应同时提供 `thread_name` 以执行这一排除规则。
 
 - `jank_event_sync`：使用 Trace 中明确声明的 `jank_event_sync` 事件及其 `jank_frames`。
-- `frame_duration`：以完整 `Choreographer#doFrame` 函数区间的帧长判定。
-- `frame_interval`：以相邻 `frameTimelineInfo` 的送帧间隔判定。
+- `frame_duration`：Android 使用完整 `Choreographer#doFrame`；鸿蒙使用应用进程内完整 `OnVsyncEvent now:...` 区间的耗时判定。鸿蒙帧可用相同 VSync 时间戳关联 `ReceiveVsync` 的 `vsyncId`，用 `MarshRSTransactionData` 与 RS `ProcessCommandUni` 中相同的事务标识记录提交/接收证据；事务关联不等于实际送显。
+- `frame_interval`：Android 使用相邻 `frameTimelineInfo`；鸿蒙使用同一应用线程上相邻完整 `OnVsyncEvent` 的开始时间间隔判定。
 - `present_fence`：从完成的 `Waiting for PresentFence_*` 区间观察连续送显间隔，按配置的刷新率或该 Trace 的短间隔估算刷新周期；严格只计入丢失超过 2 个刷新机会的间隔。必须在间隔内有唯一结束的应用 `doFrame` 才生成帧分析记录；该关联仅是时间候选，不宣称已通过 buffer 确认。
 - `external`：只使用 `--metrics` 导入的外部丢帧结果，不从 Trace 推导丢帧。为了避免混用，同一次运行的外部丢帧数据只能包含一个指标定义及修订版本。
 

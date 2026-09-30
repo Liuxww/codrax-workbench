@@ -9,6 +9,8 @@ import json
 import logging
 import math
 import os
+import re
+import shutil
 import subprocess
 
 from perfsage.stage_cache_vnext import StageCache
@@ -19,7 +21,7 @@ from .trace_converter import convert as convert_trace,validate_config as validat
 
 LOG=logging.getLogger(__name__)
 RESULT_SCHEMA="perfsage-codrax-frame-result/1"
-CODRAX_INTEGRATION_VERSION='codrax-integration/5-scoped-artifact'
+CODRAX_INTEGRATION_VERSION='codrax-integration/6-bounded-trace-context'
 CODRAX_ROOT_CAUSE_SCHEMA=2
 CODRAX_CAUSAL_QUALIFIERS={'proven','frame_unproven','not_applicable'}
 CODRAX_IMPACT_CALIBERS={'effective_attribution','window_projection'}
@@ -321,6 +323,88 @@ def _codrax_text_path(source):
     return None
 
 
+def _stage_codrax_text_source(source,run_dir):
+    """Keep Codrax's Trace and runtime anchor inside a writable run workspace."""
+    text_path=_codrax_text_path(source)
+    if not text_path:return None
+    original=Path(text_path).resolve()
+    workspace=Path(run_dir).resolve().parent
+    try:
+        original.relative_to(workspace)
+        return str(original)
+    except ValueError:
+        pass
+    staging=workspace/'codrax-text-traces'
+    staging.mkdir(parents=True,exist_ok=True)
+    digest=str(source.get('sha256') or '')
+    if not digest:
+        raise ValueError('Codrax staging requires a source SHA-256')
+    destination=staging/(digest+'-'+original.name)
+    if not destination.is_file() or destination.stat().st_size!=original.stat().st_size:
+        temporary=staging/('.'+destination.name+'.%d.tmp' % os.getpid())
+        try:
+            shutil.copyfile(str(original),str(temporary))
+            os.replace(str(temporary),str(destination))
+        finally:
+            if temporary.exists():temporary.unlink()
+    source['codrax_trace_path']=str(destination)
+    return str(destination)
+
+
+_TEXT_TRACE_TIMESTAMP=re.compile(rb'\]\s+\S+\s+([0-9]+\.[0-9]+):')
+_TEXT_TRACE_COMMENT_POINT=re.compile(rb'\b(?:ts_ns|timestamp_ns)=([0-9]+)\b')
+_TEXT_TRACE_COMMENT_START=re.compile(rb'\bstart_ns=([0-9]+)\b')
+_TEXT_TRACE_COMMENT_END=re.compile(rb'\bend_ns=([0-9]+)\b')
+
+
+def _bounded_codrax_text(path,directory,start_us,end_us,max_bytes=512*1024*1024,
+                         context_us=2_000_000):
+    """Keep a large converted Trace below Codrax's attachment cap.
+
+    The scoped copy preserves original event lines and includes two seconds
+    of context on either side of the requested frame. It does not invent or
+    repair unmatched B/E events; Codrax must treat incomplete context as such.
+    """
+    source=Path(path)
+    if source.stat().st_size<=max_bytes:return str(source)
+    low_us=max(0,int(start_us)-context_us)
+    high_us=int(end_us)+context_us
+    low=low_us/1_000_000
+    high=high_us/1_000_000
+    low_ns=low_us*1000;high_ns=high_us*1000
+    output=Path(directory)/'frame-context.ftrace'
+    temporary=output.with_suffix('.ftrace.tmp')
+    kept=0;written=0;header=True
+    try:
+        with source.open('rb') as reader,temporary.open('wb') as writer:
+            for line in reader:
+                match=_TEXT_TRACE_TIMESTAMP.search(line)
+                if match is None:
+                    if not line.lstrip().startswith(b'#'):continue
+                    if header:include=True
+                    else:
+                        point=_TEXT_TRACE_COMMENT_POINT.search(line)
+                        start=_TEXT_TRACE_COMMENT_START.search(line)
+                        end=_TEXT_TRACE_COMMENT_END.search(line)
+                        include=(low_ns<=int(point.group(1))<=high_ns if point else
+                            int(start.group(1))<=high_ns and int(end.group(1))>=low_ns
+                            if start and end else
+                            low_ns<=int(start.group(1))<=high_ns if start else False)
+                else:
+                    header=False
+                    include=low<=float(match.group(1))<=high
+                    if include:kept+=1
+                if include:
+                    writer.write(line);written+=len(line)
+                    if written>max_bytes:
+                        raise ValueError('Codrax frame context exceeds attachment limit')
+        if not kept:raise ValueError('Codrax frame context contains no Trace events')
+        os.replace(str(temporary),str(output))
+    finally:
+        if temporary.exists():temporary.unlink()
+    return str(output)
+
+
 def _prompt(request):
     frame=request['frame'];metric=request['metric'];preliminary=request['preliminary']
     scope=request.get('scope') or {}
@@ -341,6 +425,11 @@ def _prompt(request):
 def _execute(endpoint,task_dir,request,timeout,cancel_check=None):
     identity=request['observation_id'];directory=(task_dir/identity).resolve();directory.mkdir(parents=True,exist_ok=True)
     request_path=directory/'request.json';output_path=directory/'result.json'
+    scoped_path=_bounded_codrax_text(request['trace']['path'],directory,
+        request['frame']['start_time_us'],request['frame']['end_time_us'])
+    if scoped_path!=request['trace']['path']:
+        request=dict(request,trace=dict(request['trace'],original_path=request['trace']['path'],
+                                        path=scoped_path,context_scoped=True))
     # A retry must never accept a result left by an earlier process.  Codrax
     # owns creation of this invocation's explicit artifact.
     if output_path.exists():output_path.unlink()
@@ -414,8 +503,14 @@ def delegate(run_dir,findings,sources,config,cancel_check=None):
                             int(adapter.get('max_trace_bytes',2147483648)))
                         source['codrax_trace_path']=converted['path']
                     except Exception as exc:
-                        LOG.warning('stage=codrax_trace_conversion source=%s status=failed error=%s',
-                                    source['source_id'],type(exc).__name__)
+                        LOG.warning('stage=codrax_trace_conversion source=%s status=failed error=%s detail=%s',
+                                    source['source_id'],type(exc).__name__,str(exc)[:500])
+            if _codrax_text_path(source):
+                try:_stage_codrax_text_source(source,run_dir)
+                except Exception as exc:
+                    LOG.warning('stage=codrax_trace_staging source=%s status=failed error=%s',
+                                source['source_id'],type(exc).__name__)
+                    audit=dict(audit,eligible=False,reason='codrax_text_trace_staging_failed')
             if not _codrax_text_path(source):
                 audit=dict(audit,eligible=False,reason='codrax_text_trace_unavailable')
         finding['codrax_eligibility']=audit
@@ -427,7 +522,7 @@ def delegate(run_dir,findings,sources,config,cancel_check=None):
     summary['eligible']=len(eligible);selected=eligible[:config['max_tasks_per_run']]
     summary['deferred']=len(eligible)-len(selected)
     cache=StageCache(Path(run_dir).parent/'codrax-cache.sqlite')
-    version=['codrax-frame/6',config['semantic_version']]
+    version=['codrax-frame/7',config['semantic_version']]
     pending=[]
     for finding in selected:
         request=_request(finding,by_source[finding['source_id']])

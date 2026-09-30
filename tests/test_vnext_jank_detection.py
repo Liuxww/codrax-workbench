@@ -50,6 +50,39 @@ def test_thresholds_are_configurable():
     assert detect(_raw(),_source(),{'mode':'frame_interval','refresh_hz':60,'frame_interval_ms':60})==[]
 
 
+def test_harmony_app_frame_reuses_frame_detection_and_exact_rs_transaction_link():
+    ms=1_000_000
+    raw=dict(thread_process_ids={'10':100,'11':100,'20':200},functions={
+        '10':[
+            dict(name='H:ReceiveVsync name:WM_100 now:1000000000 expectedEnd:1016666667 '
+                      'vsyncId:7, fd:1',start_ns=1000*ms,end_ns=1001*ms),
+            dict(name='H:OnVsyncEvent now:1000000000',start_ns=1001*ms,end_ns=1040*ms,
+                 marker_complete=True),
+            dict(name='H:MarshRSTransactionData cmdCount: 2, '
+                      'transactionFlag:[100,6], tid:10, timestamp:1000000000',
+                 start_ns=1030*ms,end_ns=1031*ms),
+            dict(name='H:OnVsyncEvent now:1050000000',start_ns=1051*ms,end_ns=1055*ms,
+                 marker_complete=True)],
+        '20':[dict(name='H:RSMainThread::DoComposition: 1044',
+                   start_ns=1044*ms,end_ns=1048*ms,marker_complete=True),
+              dict(name='H:RSMainThread::ProcessCommandUni [100,6]',
+                   start_ns=1045*ms,end_ns=1046*ms)]})
+    frames=detect(raw,_source(),{'mode':'frame_duration','refresh_hz':60})
+    assert len(frames)==1
+    assert frames[0]['locations'][0]['phase']=='application_frame_production'
+    assert frames[0]['scope']['vsync_id']==7
+    assert frames[0]['scope']['transaction_flag']==[100,6]
+    assert frames[0]['scope']['rs_association']=='transaction_flag_exact'
+    assert frames[0]['scope']['rs_command_start_ns']==1045*ms
+    assert frames[0]['scope']['rs_frame_start_ns']==1044*ms
+    assert frames[0]['scope']['rs_frame_end_ns']==1048*ms
+    intervals=detect(raw,_source(),{'mode':'frame_interval','refresh_hz':60,
+                                  'frame_interval_ms':45})
+    assert len(intervals)==1
+    assert intervals[0]['scope']['platform']=='openharmony'
+    assert intervals[0]['scope']['vsync_id'] is None
+
+
 def test_only_five_modes_are_accepted():
     for mode in ('jank_event_sync','frame_duration','frame_interval','present_fence','external'):
         assert validate_config({'mode':mode})['mode']==mode

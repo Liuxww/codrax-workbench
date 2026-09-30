@@ -25,7 +25,7 @@ from .sys_trace import iter_event_records as iter_sys_event_records,SysTraceErro
 from .native_library import discover_native_library
 
 LOG=logging.getLogger('perfsage.pipeline')
-TRACE_PARSER_VERSION='trace-parser/17-thread-process-identity'
+TRACE_PARSER_VERSION='trace-parser/18-harmony-marker-metadata'
 HEADER=re.compile(r'^\s*(?P<name>.+)-(?P<tid>\d+)\s+(?:\(\s*[^)]*\)\s+)?\[(?P<cpu>\d+)\]\s+\S+\s+(?P<seconds>\d+)\.(?P<fraction>\d{1,9}):\s+(?P<kind>[\w]+):\s*(?P<body>.*)$')
 FIELD=re.compile(r'(?:^|\s)([A-Za-z_]\w*)=(\S+)')
 STATES={'running':'running_time_ms','runnable':'runnable_time_ms','sleep':'sleep_time_ms',

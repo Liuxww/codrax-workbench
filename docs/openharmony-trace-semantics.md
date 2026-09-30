@@ -4,7 +4,7 @@
 
 ## 输入与采集
 
-- `hitrace --text` 输出文本，`--raw` 输出二进制；二者是容器格式，不改变事件本身的因果证明标准。二进制输入由已选定的官方转换路径处理后，再进入 PerfSage 文本事件提取。
+- `hitrace --text` 输出文本，`--raw` 输出二进制；二者是容器格式，不改变事件本身的因果证明标准。当前 `.sys` 可由 PerfSage 直接解码事件，不必先转换为文本；其他二进制容器仍按其配置的转换路径处理。
 - 官方 tag 中，`binder` 是内核态 Binder 通信，`rpc` 是用户态 RPC/IPC 通信，`sched` 是内核调度，`ace`/`graphic` 分别覆盖 ArkUI/图形侧。采集缺少相应 tag 时，报告只能标记证据缺失，不能推断该机制不存在。
 - 同一 Trace 的时间戳须采用同一时钟口径；不同 Trace 不以原始绝对时间直接拼接。
 
@@ -18,11 +18,13 @@
 
 API 19 及以后，记录尾部可有级别及 Tag 集合、自定义类别和键值对，例如 `B|pid|H:name|M62|key=value`、`E|pid|M62`、`S|pid|H:name|taskId|M62|category|key=value`。后续字段采用竖线追加；中间空字段保留分隔符，尾部空字段可省略。`H:[ChainId,SpanId,ParentSpanId]#name` 中的链路 ID 与打点名称须分别保留。API 19 前的异步任务 ID 可与名称以空格分隔。用户态单条打点有长度上限，未闭合、截断或配对歧义只能输出质量问题，不能补造终点。
 
-**当前缺口：** Python 与 C++ 的 marker 解析路径目前都偏向早期简式 `B|pid|name` 和 `S|pid|name|cookie`。对新格式，`B` 的名称可能混入 `|M62` 等附加字段；`S/F` 的 cookie 可能混入尾部字段，造成 `async_marker_end_without_unique_begin`。这不是“原 Trace 必然没有成对打点”的证据。修复应在两条解析路径使用同一套版本兼容的字段规范化测试，再验证 `.sys` 容器解码后的结果；不能只改报告文案。
+**当前边界：** 原生 `.sys` 读取路径已剥离 `B/E/S/F` 末尾的 `|M...`、`|I...` 元数据，不再把它们混入名称或异步 cookie。文本 Trace 与 C++ lexer 的各类新格式仍需独立验证；未配对的异步 marker 是质量信息，不得据此推断原 Trace 必然缺少成对打点。
 
 ## 渲染事实，而非固定因果链
 
 官方列出的 ArkUI 侧关键标记包括 `OnVsyncEvent`、`FlushVsync`、`UITaskScheduler::FlushTask`、`FlushLayoutTask`、`FlushRenderTask`、`Layout`、`FrameNode::RenderTask`。RS 侧包括 `RSMainThread::ProcessCommand`、`DoComposition`、`CalcOcclusion`、`ProcessSurfaceNode`、`Repaint`/`Redraw`、`RenderFrame`、`SwapBuffers`、`Commit`。这些可作为阶段候选和跨帧统计特征；只有时间重叠、线程/进程身份及明确关联证据成立时，才能把应用帧与 RS/送显事件连成同一帧。名称相邻不等于帧身份或因果关系。
+
+当前鸿蒙帧长和帧间隔口径以应用侧完整 `OnVsyncEvent now:...` 为帧候选；同进程 `ReceiveVsync` 的 `now` 可补出 `vsyncId`。`MarshRSTransactionData transactionFlag:[pid,seq]` 与 RS `ProcessCommandUni [pid,seq]` 完全一致时，建立应用提交到 RS 接收的关联；该命令落在完整 `DoComposition` 区间内时，再记录 RS 帧范围作为证据。RS 帧不额外计为第二条受影响应用帧，也不把后续 `CommitLayers`、`PresentFence` 自动归为同一应用帧。
 
 页面加载和列表场景还可观察 `PageRouterManager::RunPage/LoadPage`、`LoadPageSource`、`Build`、`MeasureListItem`、`OnIdle`、`List predict`、`Builder:BuildLazyItem`。其中索引、节点数、URL 等参数可用作同类操作内的差异特征，但不是单独的异常结论。
 

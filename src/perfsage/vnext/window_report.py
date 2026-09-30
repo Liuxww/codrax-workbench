@@ -10,14 +10,14 @@ def _window_finding(row):
     decision=row.get('frame_decision') or {}
     detail=next(iter(row.get('details') or []),None)
     gap_details=(row.get('submission_gap_analysis') or {}).get('details') or []
+    gap_winner=max(gap_details,key=lambda item:item.get('impact_ms') or 0) if gap_details else None
     fallback=row.get('fallback') or {}
-    representative=decision.get('representative') if detail or gap_details or fallback else None
+    representative=decision.get('representative') if detail or fallback else None
     if detail and detail.get('evidence_status')=='supported':
         hypothesis=detail['hypothesis'];status='supported'
-    elif gap_details:
-        winner=max(gap_details,key=lambda item:item.get('impact_ms') or 0)
-        hypothesis=dict(winner['hypothesis'],source='submission_gap',
-            summary=winner['conclusion'],status='supported')
+    elif gap_winner:
+        hypothesis=dict(gap_winner['hypothesis'],source='submission_gap',
+            summary=gap_winner['conclusion'],status='supported')
         status='supported'
     elif fallback:
         status=fallback['evidence_status']
@@ -38,18 +38,26 @@ def _window_finding(row):
         status='insufficient'
         hypothesis=dict(source='window_observation',mechanism='window_presentation',
             status=status,summary='原因未明确',reason=evidence)
-    start=int(representative['start_ns']) if representative else int(round(window['start_ms']*1e6))
-    end=int(representative['end_ns']) if representative else int(round(window['end_ms']*1e6))
+    gap=(row.get('submission_gap_analysis') or {}).get('gap') or {}
+    start=(int(representative['start_ns']) if representative else
+           int(gap['start_ns']) if gap_winner else int(round(window['start_ms']*1e6)))
+    end=(int(representative['end_ns']) if representative else
+         int(gap['end_ns']) if gap_winner else int(round(window['end_ms']*1e6)))
     if end<=start:end=start+1
     identifier='window-%s' % number
     return dict(observation_id=identifier,source_id=str(window.get('local_trace') or ''),
         trace_id=Path(window.get('local_trace') or 'trace').stem,side='target',
-        thread_id=(int(representative['thread_id']) if representative else 0),
+        thread_id=(int(representative['thread_id']) if representative else
+                   int(gap_winner['thread_id']) if gap_winner else 0),
         metric_id=identifier,metric_kind='jank',count=1,
         scope=dict(application=window['application_name'],frame_vsync_id='区间 #%s' % number,
+                   platform=(representative or {}).get('platform') or
+                            (gap_winner or {}).get('platform'),
+                   do_frame_vsync_id=(representative or {}).get('do_frame_vsync_id'),
                    observation_start_ms=window['start_ms'],observation_end_ms=window['end_ms']),
         start_ns=start,end_ns=end,top_function=(representative['name'] if representative else
-            '观测区间 #%s' % number),result=(detail['result'] if detail else {}),
+            gap_winner['thread_name'] if gap_winner else '观测区间 #%s' % number),
+        result=(detail['result'] if detail else gap_winner['result'] if gap_winner else {}),
         hypotheses=[hypothesis],comparison=dict(status='single_dataset'),
         evidence_refs=[window.get('local_trace')],analysis_depth='deep' if detail else 'window',
         window_evidence=dict(status=row['status'],frame_count=row.get('frame_count',0),

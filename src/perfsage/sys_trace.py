@@ -194,6 +194,10 @@ def _semantic_marker(event_name,body):
     if event_name not in ('tracing_mark_write','trace_marker','print',
                           'tracing_mark_write_xacct','xacct_tracing_mark_write') or not body:
         return None
+    # HiTraceMeter API 19+ appends tag/level metadata after the marker's
+    # semantic fields (for example B|pid|name|M0538).  These fields are not
+    # part of the function name or the asynchronous pairing cookie.
+    body=re.sub(r'\|[MI]\d+(?:\|.*)?$', '', body)
     action=body[:1];result={'action':action}
     if action=='E':return result
     parts=body.split('|',3)

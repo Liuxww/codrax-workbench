@@ -1,7 +1,7 @@
 from perfsage.vnext.engine import _configuration
 from perfsage.vnext import window_analysis
 from perfsage.vnext.window_analysis import _analyze_one_trace, _candidate_frames
-from perfsage.vnext.window_report import build_fence_window_payload
+from perfsage.vnext.window_report import _window_finding, build_fence_window_payload
 import json
 from test_sys_trace import write_sys
 
@@ -131,6 +131,37 @@ def test_fence_window_covers_partial_and_multiple_frames_without_counting_it_as_
     assert result[0]['application_attribution'] == 'unverified'
     assert result[0]['details'][0]['frame']['overlap_ns'] == 10_000_000
     assert result[2]['frame_decision']['kind']=='long_frame'
+
+
+def test_excel_window_keeps_frame_identity_for_mechanism_slots():
+    row=dict(window=dict(row=2,local_trace='sample.ftrace',application_name='app',
+                         start_ms=1,end_ms=30),status='analyzed',frame_count=1,
+             frame_decision=dict(representative=dict(thread_id=4,start_ns=1_000_000,
+                 end_ns=30_000_000,name='Choreographer#doFrame 17',
+                 platform='android',do_frame_vsync_id=17)),
+             details=[dict(evidence_status='supported',hypothesis=dict(status='supported',
+                 mechanism='function_load',function='work'),result=dict(functions=[]))])
+    finding,_=_window_finding(row)
+    assert finding['scope']['platform']=='android'
+    assert finding['scope']['do_frame_vsync_id']==17
+
+
+def test_multi_frame_submission_gap_passes_selected_thread_facts_to_report():
+    result={'functions':[dict(name='H:ffrt::wait',start_ns=5_000_000,
+        end_ns=19_000_000,complete=True,marker_complete=True,
+        states_ns={'sleep':11_000_000})]}
+    row=dict(window=dict(row=3,local_trace='sample.sys',application_name='app',
+                         start_ms=5,end_ms=20),status='analyzed',frame_count=3,
+             frame_decision=dict(representative=None),details=[],
+             submission_gap_analysis=dict(gap=dict(start_ns=5_000_000,end_ns=20_000_000),
+                 details=[dict(thread_id=7,thread_name='app',platform='openharmony',
+                    impact_ms=11,conclusion='FFRT 等待',result=result,
+                    hypothesis=dict(status='supported',mechanism='scheduler_wait'))]))
+    finding,_=_window_finding(row)
+    assert finding['thread_id']==7
+    assert finding['result'] is result
+    assert finding['scope']['platform']=='openharmony'
+    assert finding['start_ns']==5_000_000
 
 
 def test_startup_uses_same_trace_windows_without_jank_count(tmp_path):

@@ -724,6 +724,7 @@ def derive_observations(source,raw,metrics,backend,max_threads=32,max_wakeup_nod
                            analysis_depth=analysis_depth)
                 if record['metric_kind'] in ('jank','jank_reference'):
                     query.update(include_frame_trace=True,frame_start_ns=window[0],frame_end_ns=window[1])
+                    query['frame_vsync_id']=(record.get('scope') or {}).get('do_frame_vsync_id')
                 scope=dict(record.get('scope',{}))
                 if record.get('startup_type') is not None:scope.setdefault('startup_type',record['startup_type'])
                 if location.get('phase') is not None:scope['startup_phase']=location['phase']
@@ -1474,6 +1475,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
                 if observation.get('metric_kind') in ('jank','jank_reference'):
                     query.update(include_frame_trace=True,frame_start_ns=observation['start_ns'],
                                  frame_end_ns=observation['end_ns'])
+                    query['frame_vsync_id']=(observation.get('scope') or {}).get('do_frame_vsync_id')
                 inputs=dict(sha256=source.get('sha256'),query=query,backend=backend)
                 prepared.append((observation,query,inputs))
             hits=fact_query_cache.lookup_many('deep_query',fact_query_version,[item[2] for item in prepared])
