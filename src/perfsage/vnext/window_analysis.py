@@ -1044,6 +1044,36 @@ def run_window_workbook(workbook_path, workspace, *, kind, download_workers=4,
     results.sort(key=lambda row: row['window']['row'])
     from .window_fallback import apply_fallbacks
     apply_fallbacks(results,config,workspace,kind=kind)
+    if kind=='fence-gap':
+        for row in results:
+            decision=row.get('frame_decision') or {}
+            details=row.get('details') or []
+            submission=row.get('renderthread_submission') or {}
+            if row.get('status')!='analyzed':
+                reason=row.get('status') or 'trace_unavailable'
+            elif row.get('findings') or (row.get('fallback') or {}).get('evidence_status')=='supported':
+                reason='supported_cause'
+            elif row.get('draw_sequence') or row.get('submission_sequence'):
+                reason='frame_sequence_observed'
+            elif decision.get('kind')=='long_frame':
+                if not details:reason='long_frame_query_empty'
+                elif not any(sum((item.get('result') or {}).get('states_ns',{}).values())>0
+                             for item in details):reason='scheduler_evidence_missing'
+                elif any(item.get('evidence_status')=='supported' and
+                         item.get('conclusion')=='原因待确认' for item in details):
+                    reason='supported_mechanism_title_unmapped'
+                else:reason='frame_cause_not_supported'
+            elif decision.get('kind')=='short_frames':
+                if submission.get('attribution')!='same_process':
+                    reason='application_renderthread_unmatched'
+                elif submission.get('markers'):
+                    reason='buffer_submitted_fence_cause_unlinked'
+                else:reason='no_buffer_submission_observed'
+            else:reason='application_frame_not_found'
+            row['diagnostic_reason']=reason
+            if reason not in ('supported_cause','frame_sequence_observed'):
+                LOG.warning('stage=window_attribution row=%s decision=%s reason=%s candidates=%s',
+                    row['window']['row'],decision.get('kind'),reason,row.get('candidate_thread_count',0))
     report = dict(kind=kind, trace_count=len(by_trace), windows=results)
     (workspace / 'result.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     if kind=='fence-gap':

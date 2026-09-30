@@ -101,6 +101,10 @@ def main(argv=None):
             result.update(startup_count=len(summary.get('startups',[])),
                           unresolved_count=sum(item.get('status')=='application_unresolved'
                                                for item in summary.get('windows',[])))
+        elif args.kind=='fence-gap':
+            from collections import Counter
+            result['diagnostic_reasons']=dict(Counter(
+                row.get('diagnostic_reason','unknown') for row in summary.get('windows',[])))
     elif args.command in ('import','run'):
         provider=None
         if args.provider and (args.provider_module or args.provider_root):

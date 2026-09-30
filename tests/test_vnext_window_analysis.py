@@ -603,6 +603,9 @@ def test_window_command_pipeline_writes_report_without_exposing_trace_url(tmp_pa
     assert report.is_file()
     result = json.loads((output / 'result.json').read_text(encoding='utf-8'))
     assert result['windows'][0]['frame_count'] == 2
+    assert result['windows'][0]['diagnostic_reason'] in (
+        'application_renderthread_unmatched','buffer_submitted_fence_cause_unlinked',
+        'frame_sequence_observed','no_buffer_submission_observed','supported_cause')
     assert result['windows'][0]['window']['application_name'] == '阅读器'
     html=report.read_text(encoding='utf-8')
     assert 'codrax分析报告' in html
@@ -638,6 +641,7 @@ def test_formal_window_entry_keeps_deterministic_submission_conclusion(tmp_path,
         kind='fence-gap',download_workers=1,trace_workers=1,backend='python')
     result=json.loads((output/'result.json').read_text(encoding='utf-8'))
     assert result['windows'][0]['conclusion']=='应用未送显'
+    assert result['windows'][0]['diagnostic_reason']=='no_buffer_submission_observed'
     html=report.read_text(encoding='utf-8')
     assert '\\u5e94\\u7528\\u672a\\u9001\\u663e' in html
     assert '未提供该版本的调度状态，无法比较' not in html

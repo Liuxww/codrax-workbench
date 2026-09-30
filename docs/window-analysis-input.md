@@ -49,6 +49,12 @@ python scripts/run_trace_vnext.py run-windows startup_windows.xlsx \
 
 结果位于指定 workspace 的 `report.html` 和 `result.json`。下载缓存放在
 `trace-downloads/`，同一 URL 在一次运行中只请求一次，后续运行复用已完成的文件。
+`--kind fence-gap` 的命令行输出包含 `diagnostic_reasons` 计数，`result.json`
+每个区间包含 `diagnostic_reason`。例如 `scheduler_evidence_missing` 是选到
+长帧但没有调度状态，`frame_cause_not_supported` 是取得状态后未满足确定性根因
+证据条件，`application_renderthread_unmatched` 是短帧组无法确认同进程渲染线程，
+`buffer_submitted_fence_cause_unlinked` 是已看到提交但缺少解释 Fence 间隔的关联
+证据。这些是排查分类，不作为根因显示在报告中。
 下载索引只保存 URL 哈希，不保存可能含访问令牌的完整地址。不同 URL 即使
 指向同一文件，在首次取得内容前不能安全地认定相同；相同内容下载后以
 SHA-256 合并存储。
