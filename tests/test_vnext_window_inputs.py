@@ -9,7 +9,7 @@ from perfsage.vnext import window_inputs
 
 
 def _workbook(path, trace='https://example.invalid/a.sys', start=100, end=200,
-              include_application=True):
+              include_application=True, include_scope=False):
     workbook = ('<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
                 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
                 '<sheets><sheet name="区间" sheetId="1" r:id="rId1"/></sheets></workbook>')
@@ -20,13 +20,20 @@ def _workbook(path, trace='https://example.invalid/a.sys', start=100, end=200,
              '<sheetData><row r="1">'
              '<c r="A1" t="inlineStr"><is><t>Trace路径</t></is></c>'
              '<c r="B1" t="inlineStr"><is><t>开始时间</t></is></c>'
-             '<c r="C1" t="inlineStr"><is><t>结束时间</t></is></c>%s</row>'
+             '<c r="C1" t="inlineStr"><is><t>结束时间</t></is></c>%s%s</row>'
              '<row r="2"><c r="A2" t="inlineStr"><is><t>下载</t></is></c>'
-             '<c r="B2"><v>%s</v></c><c r="C2"><v>%s</v></c>%s</row></sheetData>'
+             '<c r="B2"><v>%s</v></c><c r="C2"><v>%s</v></c>%s%s</row></sheetData>'
              '<hyperlinks><hyperlink ref="A2" r:id="rId2"/></hyperlinks></worksheet>') % (
                  '<c r="D1" t="inlineStr"><is><t>应用名</t></is></c>' if include_application else '',
+                 ('<c r="E1" t="inlineStr"><is><t>用例</t></is></c>'
+                  '<c r="F1" t="inlineStr"><is><t>操作</t></is></c>'
+                  '<c r="G1" t="inlineStr"><is><t>url</t></is></c>') if include_scope else '',
                  start, end,
-                 '<c r="D2" t="inlineStr"><is><t>阅读器</t></is></c>' if include_application else '')
+                 '<c r="D2" t="inlineStr"><is><t>阅读器</t></is></c>' if include_application else '',
+                 ('<c r="E2" t="inlineStr"><is><t>播放用例</t></is></c>'
+                  '<c r="F2" t="inlineStr"><is><t>点击播放</t></is></c>'
+                  '<c r="G2" t="inlineStr"><is><t>https://example.invalid/source.sys</t></is></c>')
+                 if include_scope else '')
     link = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
             '<Relationship Id="rId2" Target="%s" TargetMode="External"/></Relationships>' % trace)
     with ZipFile(path, 'w') as archive:
@@ -41,7 +48,8 @@ def test_xlsx_reads_hyperlink_target_and_trace_local_milliseconds(tmp_path):
     _workbook(path)
     rows = window_inputs.read_windows(path)
     assert rows == [dict(row=2, trace='https://example.invalid/a.sys',
-                         application_name='阅读器', start_ms=100, end_ms=200)]
+                         application_name='阅读器', test_case_name='', operation_name='',
+                         trace_url='https://example.invalid/a.sys',start_ms=100, end_ms=200)]
 
 
 def test_three_column_workbook_uses_command_application_name(tmp_path):
@@ -49,6 +57,15 @@ def test_three_column_workbook_uses_command_application_name(tmp_path):
     _workbook(path, include_application=False)
     rows = window_inputs.read_windows(path, default_application='浏览器')
     assert rows[0]['application_name'] == '浏览器'
+
+
+def test_xlsx_reads_case_operation_and_report_url_separately(tmp_path):
+    path=tmp_path/'scoped.xlsx'
+    _workbook(path,include_scope=True)
+    row,=window_inputs.read_windows(path)
+    assert (row['test_case_name'],row['operation_name'])==('播放用例','点击播放')
+    assert row['trace']=='https://example.invalid/a.sys'
+    assert row['trace_url']=='https://example.invalid/source.sys'
 
 
 def test_excel_millisecond_fraction_is_preserved(tmp_path):

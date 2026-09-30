@@ -21,9 +21,12 @@ _MAIN = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 _REL = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
 _HEADERS = {
     'trace': {'trace路径', 'trace文件', 'trace链接', 'trace地址', 'trace_path', 'trace_url'},
+    'url': {'url', 'trace原始链接', '原始trace链接'},
     'start_ms': {'开始时间', '开始时间(ms)', '开始时间(毫秒)', 'start_ms', 'start_time_ms'},
     'end_ms': {'结束时间', '结束时间(ms)', '结束时间(毫秒)', 'end_ms', 'end_time_ms'},
     'application': {'应用名', 'application_name', 'app_name'},
+    'test_case': {'用例', '用例名', '测试用例', 'test_case', 'test_case_name'},
+    'operation': {'操作', '操作名', 'operation', 'operation_name'},
 }
 _SUFFIXES = ('.sys', '.ftrace', '.systrace', '.trace', '.htrace',
              '.pftrace', '.perfetto-trace', '.sys.gz', '.sys.zip')
@@ -131,6 +134,9 @@ def read_windows(workbook_path, default_application=None):
             elif not parsed_trace.scheme and not Path(trace).is_absolute():
                 trace = str((workbook_path.parent / trace).resolve())
             application = str(cell('application')['value'] or default_application or '').strip()
+            report_url = str(cell('url')['link'] or cell('url')['value'] or '').strip()
+            if not report_url and urlsplit(trace).scheme in ('http', 'https'):
+                report_url = trace
             if not trace or not application:
                 raise ValueError('Excel row %d: Trace path and application name are required; '
                                  'use an 应用名 column or --app-name' % row_number)
@@ -139,7 +145,9 @@ def read_windows(workbook_path, default_application=None):
             if end <= start:
                 raise ValueError('Excel row %d: end_ms must exceed start_ms' % row_number)
             output.append(dict(row=row_number, trace=trace, application_name=application,
-                               start_ms=start, end_ms=end))
+                               test_case_name=str(cell('test_case')['value'] or '').strip(),
+                               operation_name=str(cell('operation')['value'] or '').strip(),
+                               trace_url=report_url, start_ms=start, end_ms=end))
     if not output:
         raise ValueError('Excel has no analysis intervals')
     return output

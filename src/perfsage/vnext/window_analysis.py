@@ -18,6 +18,7 @@ from .engine import _configuration, _parse_source
 from .experience_impact import classify_experience
 from .importer import scan
 from .investigation import analyze_observation
+from .jank_detection import HM_RECEIVE_VSYNC
 from .legacy_report_adapter import _hypothesis_title, _marked_frame_trace_window
 from .trace_converter import validate_config as validate_conversion
 from .window_inputs import acquire_traces, read_windows
@@ -28,6 +29,7 @@ LOG = logging.getLogger('perfsage.vnext.windows')
 # second frame. Require a numeric VSYNC immediately after the doFrame marker.
 _DOFRAME = re.compile(r'^\s*(?:Choreographer[#.]doFrame|doFrame)\s+(\d+)\b', re.I)
 _HM_FRAME = re.compile(r'^\s*(?:H:)?OnVsyncEvent(?:\s|$)', re.I)
+_HM_FRAME_TIME = re.compile(r'\bnow:(\d+)\b', re.I)
 _PRESENT = re.compile(r'Waiting for PresentFence', re.I)
 _SWAP = re.compile(r'(?:^|[#.: ])(?:egl)?swapBuffers(?:WithDamageKHR)?(?:$|[ (])', re.I)
 
@@ -38,11 +40,20 @@ def _overlap(left, right, start, end):
 
 def _candidate_frames(raw, start_ns, end_ns, limit=256, frame_platform='all'):
     rows = []
+    processes=raw.get('thread_process_ids') or {}
+    collect_received=(frame_platform in ('all','harmony') and
+                      '_window_received_vsync' not in raw)
+    received=raw.get('_window_received_vsync') or {}
     for tid, spans in (raw.get('functions') or {}).items():
         name = (raw.get('thread_names') or {}).get(str(tid), '')
         if name == 'android.anim':
             continue
         for span in spans:
+            if collect_received:
+                receive=HM_RECEIVE_VSYNC.match(span.get('name') or '')
+                pid=processes.get(str(tid))
+                if receive and pid is not None:
+                    received[(int(pid),receive.group(1))]=receive.group(2)
             # HM's application UI callback wraps the frame work. FlushTask is
             # nested work and UIVsyncTask is a timing summary, not another frame.
             is_aosp=bool(_DOFRAME.search(span.get('name') or ''))
@@ -53,12 +64,24 @@ def _candidate_frames(raw, start_ns, end_ns, limit=256, frame_platform='all'):
             left, right = int(span['start_ns']), int(span['end_ns'])
             overlap = _overlap(left, right, start_ns, end_ns)
             if overlap:
+                harmony_time=_HM_FRAME_TIME.search(span['name']) if is_harmony else None
                 rows.append(dict(thread_id=int(tid), thread_name=name, name=span['name'],
                                  start_ns=left, end_ns=right, overlap_ns=overlap,
                                  platform='android' if is_aosp else 'openharmony',
                                  do_frame_vsync_id=int(_DOFRAME.search(span['name']).group(1))
                                      if is_aosp else None,
+                                 frame_id=('now:'+harmony_time.group(1)) if harmony_time else None,
                                  marker_complete=span.get('marker_complete', True)))
+    if collect_received:
+        raw['_window_received_vsync']=received
+    for row in rows:
+        if row['platform']!='openharmony' or not row.get('frame_id'):
+            continue
+        pid=processes.get(str(row['thread_id']))
+        if pid is not None:
+            resolved=received.get((int(pid),row['frame_id'][4:]))
+            if resolved is not None:
+                row['frame_id']=resolved
     rows.sort(key=lambda row: (row['start_ns'], row['thread_id']))
     return rows[:limit], len(rows) > limit
 
@@ -72,12 +95,12 @@ def _relevant_frames(raw, start_ns, end_ns, *, lookback_ns, limit=256,frame_plat
     overlapping = [dict(row, relation='overlap',
                         overlap_ns=_overlap(row['start_ns'],row['end_ns'],start_ns,end_ns))
                    for row in frames if row['end_ns']>start_ns]
-    # A distant preceding frame is weak evidence.  Retain the nearest few;
-    # in-window frames remain first priority for the investigation budget.
+    # In-window frames remain first priority. Keep the full bounded preceding
+    # window so its longest frame cannot disappear behind the latest 12.
     selected = overlapping[:limit]
     remaining = max(0, limit-len(selected))
-    selected = prior[-min(12, remaining):]+selected
-    return selected, truncated or len(overlapping)>limit or len(prior)>12
+    selected = prior[-remaining:]+selected
+    return selected, truncated or len(overlapping)>limit or len(prior)>remaining
 
 
 def _fence_markers(raw, start_ns, end_ns):
@@ -149,17 +172,35 @@ def _window_frame_decision(frames,start_ns,end_ns,refresh_hz):
     """One representative long frame, otherwise inspect submission as a cohort."""
     period_ns=int(round(1e9/float(refresh_hz or 60)))
     overlapping=[row for row in frames if row.get('relation')=='overlap']
-    # A long frame finishing just before the observed fence interval can be
-    # causal. It must be adjacent; older lookback frames are context only.
-    adjacent=[row for row in frames if row.get('relation')=='prior' and
-              0<=start_ns-row['end_ns']<=period_ns]
-    candidates=overlapping+adjacent
-    long_frames=[row for row in candidates if row['end_ns']-row['start_ns']>period_ns]
+    preceding=[row for row in frames if row.get('relation')=='prior']
+    candidates=overlapping+preceding
+    threshold_ns=2*period_ns
+    long_frames=[row for row in candidates if row['end_ns']-row['start_ns']>threshold_ns]
     if long_frames:
-        selected=max(long_frames,key=lambda row:(row['end_ns']-row['start_ns'],row['overlap_ns']))
-        return dict(kind='long_frame',representative=selected,threshold_ns=period_ns)
-    return dict(kind='short_frames' if overlapping else 'no_frame',representative=None,
-                threshold_ns=period_ns)
+        selected=max(long_frames,key=lambda row:(row['end_ns']-row['start_ns'],
+                                                row['overlap_ns'],row['end_ns']))
+        return dict(kind='long_frame',representative=selected,threshold_ns=threshold_ns,
+                    refresh_period_ns=period_ns)
+    return dict(kind='short_frames' if candidates else 'no_frame',representative=None,
+                threshold_ns=threshold_ns,refresh_period_ns=period_ns)
+
+
+def _window_frame_ids(frames, decision):
+    """Report Trace-backed frame identities, never the Excel row number."""
+    overlapping=[row for row in frames if row.get('relation')=='overlap']
+    representative=(decision or {}).get('representative')
+    selected=([representative] if representative and
+              representative.get('relation')=='prior' else [])+overlapping
+    if not selected and frames:
+        selected=[frames[-1]]
+    identities=[]
+    for frame in selected:
+        value=frame.get('do_frame_vsync_id')
+        if value is None:
+            value=frame.get('frame_id')
+        if value is not None and str(value) not in identities:
+            identities.append(str(value))
+    return identities
 
 
 def _largest_submission_gap(swaps,start_ns,end_ns):
@@ -168,7 +209,7 @@ def _largest_submission_gap(swaps,start_ns,end_ns):
     A swap marker is a submission, not a present fence.  This interval is a
     place to investigate, never by itself a claimed display root cause.
     """
-    if swaps.get('attribution')!='same_process' or not swaps.get('marker_available'):
+    if swaps.get('attribution')!='same_process' or not swaps.get('thread_ids'):
         return None
     points=[start_ns]+sorted(max(start_ns,min(end_ns,int(row['end_ns']))) for row in
         swaps.get('markers') or [] if start_ns<int(row['end_ns'])<end_ns)+[end_ns]
@@ -296,11 +337,9 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
                          if start_ns<=int(signal['signal_ns'])<end_ns]
         frame_decision=(_window_frame_decision(frames,start_ns,end_ns,
             (config.get('jank_detection') or {}).get('refresh_hz',60)) if kind=='fence-gap' else None)
-        swaps=(_renderthread_swaps(raw,min([start_ns]+[frame['start_ns'] for frame in frames
-            if frame.get('relation')=='overlap']),end_ns,
-            application_thread_ids=[frame['thread_id'] for frame in frames
-                if frame.get('relation')=='overlap'] or
-                ([frame_decision['representative']['thread_id']] if frame_decision['representative'] else []))
+        frame_ids=_window_frame_ids(frames,frame_decision) if kind=='fence-gap' else []
+        swaps=(_renderthread_swaps(raw,min([start_ns]+[frame['start_ns'] for frame in frames]),end_ns,
+            application_thread_ids=[frame['thread_id'] for frame in frames])
             if kind=='fence-gap' else None)
         candidates=([frame_decision['representative']] if frame_decision and
                     frame_decision['representative'] else
@@ -362,7 +401,7 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
         if kind=='fence-gap' and frame_decision['kind']=='short_frames' and not findings and \
                 gap_queries_used<gap_query_budget:
             possible_gap=_largest_submission_gap(swaps,start_ns,end_ns)
-            if possible_gap and possible_gap['duration_ns']>=frame_decision['threshold_ns']:
+            if possible_gap and possible_gap['duration_ns']>=frame_decision['refresh_period_ns']:
                 gap_queries_used+=1
                 gap_analysis=_investigate_submission_gap(raw,swaps,frames,start_ns,end_ns,backend,policy)
             if gap_analysis and gap_analysis['details']:
@@ -372,7 +411,8 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
         in_window_count=sum(frame.get('relation')=='overlap' for frame in frames)
         preceding_count=sum(frame.get('relation')=='prior' for frame in frames)
         experience = (classify_experience(raw,start_ns,end_ns,
-                      frames=[frame for frame in frames if frame.get('relation')=='overlap'])
+                      frames=[frame for frame in frames if frame.get('relation')=='overlap'],
+                      operation_name=window.get('operation_name'))
                       if kind=='fence-gap' else None)
         observations=[]
         if kind == 'fence-gap':
@@ -401,8 +441,8 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
                     conclusion=('RenderThread 有 %d 个 swapBuffers 打点；送显间隔仍待定位' % count
                                 if unique_render else
                                 'Trace 有 RenderThread swapBuffers；应用关联待确认')
-                elif unique_render and swaps.get('marker_available'):
-                    conclusion='多帧已绘制，未见 RenderThread 提交'
+                elif unique_render:
+                    conclusion='候选帧已绘制，未见应用 RenderThread swapBuffers，应用未送显'
                 else:
                     conclusion='多帧已绘制，提交状态待确认'
                 observations.append(dict(title='RenderThread swapBuffers',
@@ -428,6 +468,7 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
                             candidate_thread_count=len({item['thread_id'] for item in candidates}),
                             application_attribution='unverified', details=details, findings=findings,
                             frame_decision=frame_decision,renderthread_submission=swaps,
+                            frame_ids=frame_ids,
                             submission_gap_analysis=gap_analysis,
                             observations=observations,present_signal_count=len(present_signals),
                             experience_impact=experience,
@@ -440,6 +481,9 @@ def _html(result):
     stylesheet = (Path(__file__).resolve().parents[3] / 'static' / 'report.css').read_text(encoding='utf-8')
     def h(value):
         return escape(str(value), quote=True)
+    def interval_label(window):
+        return '%s～%s ms' % (window['start_ms'],window['end_ms'])
+    labels={row['window']['row']:interval_label(row['window']) for row in result['windows']}
     cards = []
     chart_payload={}
     for row in result['windows']:
@@ -476,12 +520,20 @@ def _html(result):
             chart_id='window-chart-%d-%d' % (item['row'],index)
             chart_payload[chart_id]=detail['trace_evidence']
             chart_blocks.append('<div class="window-chart" id="%s"></div>' % chart_id)
+        scope_text=' · '.join(h(value) for value in
+            (item.get('test_case_name'),item.get('operation_name')) if value)
+        source_url=item.get('trace_url') or ''
+        source_link=('<a href="%s" target="_blank" rel="noopener noreferrer">打开 Trace</a>' %
+                     h(source_url) if source_url.startswith(('https://','http://')) else '')
         cards.append('<section class="panel window-panel" id="window-%d"><div class="panel-header"><div>'
-                     '<div class="panel-kicker">区间 #%d</div><h2>%s · %s～%s ms</h2><p>%s</p></div></div>'
+                     '<div class="panel-kicker">区间</div><h2>%s · %s</h2><p>%s%s%s</p></div></div>'
                      '<p><strong>%s</strong></p><p>区间内绘帧 %d · 前序候选帧 %d · 送显信号 %d · PresentFence 等待片段 %d。'
                      '应用线程归属：%s%s</p>%s%s%s%s%s%s%s</section>' % (
-                         item['row'], item['row'], h(item['application_name']), item['start_ms'], item['end_ms'],
-                         h(Path(item['local_trace']).name), h(row['conclusion']), row['frame_count'],
+                         item['row'], h(item['application_name']), h(interval_label(item)),
+                         h(Path(item['local_trace']).name),
+                         (' · '+scope_text if scope_text else ''),
+                         (' · '+source_link if source_link else ''),
+                         h(row['conclusion']), row['frame_count'],
                          row.get('preceding_frame_count',0),row.get('present_signal_count',0),
                          len(row['fence_markers']), '未验证',
                          '；部分候选帧未进入分析预算' if row.get('frames_truncated') else '',
@@ -537,7 +589,7 @@ def _html(result):
                                    for title,count in info['roots'].most_common(5)) or '—',
                           '、'.join('%s（%d 个区间）' % (h(title),count)
                                    for title,count in info['observations'].most_common(5)) or '—',
-                          ' '.join('<a href="#window-%d">区间 #%d</a>' % (number,number)
+                          ' '.join('<a href="#window-%d">%s</a>' % (number,h(labels[number]))
                                    for number in info['windows']))
                       for name,info in sorted(applications.items(),key=lambda pair:-len(pair[1]['windows'])))
     overview_rows=''.join('<tr><td>%s</td><td>%d 个区间</td><td>%d 个候选帧</td>'
@@ -621,8 +673,9 @@ def _html(result):
                 table(['发现','覆盖区间','候选帧','候选影响时长','详情'],root_rows) if root_rows else '<p>当前未获得具体帧内根因。</p>',
                 table(['现象','覆盖区间','证据边界','详情'],structural_rows) if structural_rows else '<p>当前无区间级现象。</p>',
                 app_cards,
-                ''.join('<a href="#window-%d">%s · #%d</a>' % (
-                    row['window']['row'], h(row['window']['application_name']), row['window']['row'])
+                ''.join('<a href="#window-%d">%s · %s</a>' % (
+                    row['window']['row'], h(row['window']['application_name']),
+                    h(interval_label(row['window'])))
                     for row in result['windows']),h(detail_label),h(detail_subtitle),
                 ''.join(cards),chart_js,chart_json)
 

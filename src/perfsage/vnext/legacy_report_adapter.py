@@ -7,6 +7,7 @@ tables and timelines remain the single visual language.
 from collections import defaultdict
 from copy import deepcopy
 from pathlib import Path
+from urllib.parse import urlsplit
 from statistics import median
 from .investigation import normalize_caller_symbol, normalize_thread_name
 from .frame_mechanisms import build_frame_mechanism_context, frame_mechanism_hypotheses
@@ -29,6 +30,8 @@ def _number(value,default=0):
 def _trace_url(finding):
     value=(finding.get('evidence_refs') or [None])[0]
     if not isinstance(value,str) or not value:return None
+    if urlsplit(value).scheme in ('http','https'):
+        return value
     try:return Path(value).resolve().as_uri()
     except (OSError,ValueError):return value
 
@@ -737,6 +740,13 @@ def adapt(result):
                                            rank=1,evidence=cause_detail,
                                            high_load_threads=high_load_threads,
                                            priority_competitors=[])])
+        interval=(finding.get('window_evidence') or {})
+        if interval:
+            frame_ids=interval.get('frame_ids') or []
+            target['vsync_id']='、'.join(str(value) for value in frame_ids) if frame_ids else None
+        experience=(finding.get('window_evidence') or {}).get('experience_impact') or {}
+        if experience.get('code')=='first_frame_after_operation':
+            target['experience_note']=experience.get('conclusion')
         target['analysis_results'].extend(frame_mechanism_hypotheses(
             finding,baseline=baseline,context=mechanism_context,limit=2,
             candidate_cache=mechanism_candidates))
@@ -765,6 +775,7 @@ def adapt(result):
         trace_evidence=(dict(title='支撑本帧结论的 Trace 证据',target=target_window,
                              baseline=baseline_window) if target_window else None)
         frames.append(dict(frame_key=finding['observation_id'],**scope,target=target,baseline=baseline_data,
+            interval_label=interval.get('interval_label') if interval else None,
             baseline_match=(dict(matched=bool(baseline),
                                  reason=('；'.join(str(value) for value in comparison.get('frame_match_reasons',[]))
                                          or '帧级匹配算法配对') if baseline else

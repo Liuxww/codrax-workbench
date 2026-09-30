@@ -392,7 +392,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       <div class="frame-header">
         <div>
           <div class="frame-title">
-            <h2>帧 ID：${esc(frameDisplayName(i,idx))}</h2>
+            <h2>${i.interval_label?`区间：${esc(i.interval_label)}`:`帧 ID：${esc(frameDisplayName(i,idx))}`}</h2>
               ${matchReason?`<span class="frame-match-reason">匹配原因：${esc(matchReason)}</span>`:""}
               ${badge}
               ${i.trace_evidence?'<span class="status-badge status-matched">Trace证据图</span>':''}
@@ -400,6 +400,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           <div class="context-line">
             ${esc(i.app_name||"未知应用")} · ${esc(i.test_scene_name||"未知测试用例")} · ${esc(i.atom_scene_operation||"未知原子操作")}
           </div>
+          ${i.target?.experience_note?`<div class="context-line">${esc(i.target.experience_note)}</div>`:""}
         </div>
       </div>
 

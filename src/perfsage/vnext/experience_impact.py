@@ -10,6 +10,8 @@ import re
 _FIRST_DRAW = re.compile(r'(?<![\w])(?:FIRST_DRAW_FRAME|first[ _-]?draw[ _-]?frame)(?![\w])', re.I)
 _PREDICTION_ERROR = re.compile(r'(?<![\w])PredictionError(?![\w])', re.I)
 _TOUCH = re.compile(r'(?<![\w])ACTION_(?:DOWN|UP|MOVE)(?![\w])', re.I)
+_OPERATION_END = re.compile(r'(?<![\w])(?:ACTION_UP|Activity(?:Start|Resume|Pause|Stop))(?![\w])', re.I)
+_FRAME_START = re.compile(r'^\s*(?:Choreographer[#.]doFrame\s+\d+|(?:H:)?OnVsyncEvent(?:\s|$))', re.I)
 
 
 def _markers(raw, start_ns, end_ns, pattern, thread_ids=None):
@@ -24,7 +26,27 @@ def _markers(raw, start_ns, end_ns, pattern, thread_ids=None):
     return found
 
 
-def classify_experience(raw, start_ns, end_ns, *, frames):
+def _first_frame_after_operation(raw, frames, operation_name):
+    """Require an observed operation marker and the next frame on that thread."""
+    if not operation_name or not frames:
+        return None
+    frame=min(frames,key=lambda item:int(item['start_ns']))
+    tid=str(frame['thread_id'])
+    start=int(frame['start_ns'])
+    spans=(raw.get('functions') or {}).get(tid,[])
+    markers=[item for item in spans if _OPERATION_END.search(item.get('name') or '')
+             and 0<=start-int(item['end_ns'])<=500_000_000]
+    if not markers:
+        return None
+    marker=max(markers,key=lambda item:int(item['end_ns']))
+    marker_end=int(marker['end_ns'])
+    if any(_FRAME_START.search(item.get('name') or '') and
+           marker_end<int(item['start_ns'])<start for item in spans):
+        return None
+    return marker
+
+
+def classify_experience(raw, start_ns, end_ns, *, frames, operation_name=None):
     """Return a bounded statement; never infer visibility from missing events.
 
     `FIRST_DRAW_FRAME` denotes a new Window's first draw, not the first frame
@@ -36,6 +58,12 @@ def classify_experience(raw, start_ns, end_ns, *, frames):
         return dict(status='likely_low', code='first_window_draw',
                     conclusion='窗口首绘帧延迟，通常不造成动画跳帧',
                     evidence='候选绘帧线程明确标记 FIRST_DRAW_FRAME；不能据此排除启动响应延迟')
+    operation_marker=_first_frame_after_operation(raw,frames,operation_name)
+    if operation_marker:
+        return dict(status='contextual',code='first_frame_after_operation',
+                    conclusion='%s后的第一帧' % operation_name,
+                    evidence='同一主线程在 %s 后的第一帧；没有前序动画帧，但不能排除响应延迟' %
+                             (operation_marker.get('name') or '操作事件'))
     if _markers(raw, start_ns, end_ns, _PREDICTION_ERROR) and len(frames) <= 1:
         return dict(status='likely_low', code='isolated_prediction_error',
                     conclusion='单次显示预测偏差通常不易察觉',

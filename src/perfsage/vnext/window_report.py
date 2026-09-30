@@ -5,6 +5,12 @@ from perfsage.reporting import ReportRenderer
 from .legacy_report_adapter import adapt
 
 
+def _interval_label(window):
+    def number(value):
+        return ('%.6f' % float(value)).rstrip('0').rstrip('.')
+    return '%s～%s ms' % (number(window['start_ms']),number(window['end_ms']))
+
+
 def _window_finding(row):
     window=row['window'];number=window['row']
     decision=row.get('frame_decision') or {}
@@ -36,8 +42,10 @@ def _window_finding(row):
                 marker['name'],marker['thread_id'],marker['start_ns']/1e6)
                 for marker in markers[:5])
         status='insufficient'
+        no_swap=(submission.get('attribution')=='same_process' and
+                 bool(submission.get('thread_ids')) and not markers)
         hypothesis=dict(source='window_observation',mechanism='window_presentation',
-            status=status,summary='原因未明确',reason=evidence)
+            status=status,summary='应用未送显' if no_swap else '原因未明确',reason=evidence)
     gap=(row.get('submission_gap_analysis') or {}).get('gap') or {}
     start=(int(representative['start_ns']) if representative else
            int(gap['start_ns']) if gap_winner else int(round(window['start_ms']*1e6)))
@@ -50,17 +58,22 @@ def _window_finding(row):
         thread_id=(int(representative['thread_id']) if representative else
                    int(gap_winner['thread_id']) if gap_winner else 0),
         metric_id=identifier,metric_kind='jank',count=1,
-        scope=dict(application=window['application_name'],frame_vsync_id='区间 #%s' % number,
+        scope=dict(application=window['application_name'],
+                   test_case=window.get('test_case_name') or '',
+                   operation=window.get('operation_name') or '',
                    platform=(representative or {}).get('platform') or
                             (gap_winner or {}).get('platform'),
                    do_frame_vsync_id=(representative or {}).get('do_frame_vsync_id'),
                    observation_start_ms=window['start_ms'],observation_end_ms=window['end_ms']),
         start_ns=start,end_ns=end,top_function=(representative['name'] if representative else
-            gap_winner['thread_name'] if gap_winner else '观测区间 #%s' % number),
+            gap_winner['thread_name'] if gap_winner else '观测区间 '+_interval_label(window)),
         result=(detail['result'] if detail else gap_winner['result'] if gap_winner else {}),
         hypotheses=[hypothesis],comparison=dict(status='single_dataset'),
-        evidence_refs=[window.get('local_trace')],analysis_depth='deep' if detail else 'window',
+        evidence_refs=[window.get('trace_url') or window.get('local_trace'),
+                       window.get('local_trace')],
+        analysis_depth='deep' if detail else 'window',
         window_evidence=dict(status=row['status'],frame_count=row.get('frame_count',0),
+            interval_label=_interval_label(window),frame_ids=row.get('frame_ids') or [],
             renderthread_submission=row.get('renderthread_submission'),
             experience_impact=row.get('experience_impact'))),status
 

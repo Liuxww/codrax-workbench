@@ -1,6 +1,6 @@
 # vNext 通用分析回退
 
-这是 vNext 的通用回退配置，用于普通 `run` 帧分析、`run-windows --kind fence-gap` 和 `run-windows --kind startup`。普通帧分析先完成确定性取证，再将影响较大且解释不足的目标帧交给 LLM，仍未解答时交给 Codrax；跨帧规律不触发 Codrax。启动区间可使用同一 LLM 池，但不把整个启动区间交给单帧专用的 Codrax。观测区间分析先识别应用绘帧、同进程 RenderThread 的 `swapBuffers` 和最长未提交区间，再在该区间有限地查询主线程与 RenderThread 的调度、函数等事实。`swapBuffers` 只代表提交，不证明已经送显；单纯缺少打点不会被当成根因。
+这是 vNext 的通用回退配置，用于普通 `run` 帧分析、`run-windows --kind fence-gap` 和 `run-windows --kind startup`。普通帧分析先完成确定性取证，再将影响较大且解释不足的目标帧交给 LLM，仍未解答时交给 Codrax；跨帧规律不触发 Codrax。启动区间可使用同一 LLM 池，但不把整个启动区间交给单帧专用的 Codrax。观测区间分析先识别应用绘帧、同进程 RenderThread 的 `swapBuffers` 和最长未提交区间，再在该区间有限地查询主线程与 RenderThread 的调度、函数等事实。按业务口径 `swapBuffers` 算应用侧送显；同进程 RenderThread 的区间内没有 `swapBuffers` 则报告“应用未送显”，但这只是观察到的结果，不能单凭它确定为什么未送显，也不能替代硬件 present 证据。
 
 只有确定性取证仍无具体结论的区间才进入 LLM。LLM 只收到提取出的少量事实，不收到原始 Trace；输出必须是 JSON，引用输入事实 ID，且包含具体原因，否则视为未解答。LLM 答案仍属于候选解释；有完整目标帧时继续交给 Codrax 寻求确定性证据。Codrax 结果沿用已有的落盘 JSON 契约，仅 `causal_qualifier=proven` 会写入确定根因。三步都不能确认时，报告保留候选线索与证据，不把中间状态伪装成已证明的根因。
 

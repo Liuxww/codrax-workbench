@@ -2,6 +2,8 @@ from perfsage.vnext.engine import _configuration
 from perfsage.vnext import window_analysis
 from perfsage.vnext.window_analysis import _analyze_one_trace, _candidate_frames
 from perfsage.vnext.window_report import _window_finding, build_fence_window_payload
+from perfsage.vnext.experience_impact import classify_experience
+from perfsage.reporting import ReportRenderer
 import json
 from test_sys_trace import write_sys
 
@@ -15,6 +17,25 @@ def test_hm_frame_window_uses_ui_callback_not_nested_work_or_summary():
     assert not truncated
     assert len(frames)==1 and frames[0]['thread_id']==3166
     assert (frames[0]['start_ns'],frames[0]['end_ns'])==(100,300)
+    assert window_analysis._window_frame_ids([dict(frames[0],relation='overlap')],None)==['now:123']
+
+
+def test_hm_window_uses_receive_vsync_id_when_trace_links_it():
+    raw=dict(thread_names={'3166':'app'},thread_process_ids={'3166':3000},
+        functions={'3166':[
+            dict(name='H:ReceiveVsync now:123 vsyncId:77',start_ns=80,end_ns=90),
+            dict(name='H:OnVsyncEvent now:123|I39',start_ns=100,end_ns=300)]})
+    frames,_=_candidate_frames(raw,150,250)
+    assert window_analysis._window_frame_ids([dict(frames[0],relation='overlap')],None)==['77']
+
+
+def test_multi_frame_window_lists_each_observed_frame_id():
+    raw=dict(thread_names={'1':'main'},functions={'1':[
+        dict(name='Choreographer#doFrame 17',start_ns=10,end_ns=20),
+        dict(name='Choreographer#doFrame 18',start_ns=25,end_ns=35)]})
+    frames,_=_candidate_frames(raw,0,40)
+    assert window_analysis._window_frame_ids(
+        [dict(frame,relation='overlap') for frame in frames],None)==['17','18']
 
 
 def test_frame_platform_filter_defaults_to_both():
@@ -26,6 +47,30 @@ def test_frame_platform_filter_defaults_to_both():
         'Choreographer#doFrame 1']
     assert [row['name'] for row in _candidate_frames(raw,0,50,frame_platform='harmony')[0]]==[
         'H:OnVsyncEvent now:123']
+
+
+def test_window_long_frame_requires_strictly_more_than_two_periods_and_checks_prior():
+    period=16_666_667
+    prior=dict(thread_id=1,start_ns=0,end_ns=2*period,relation='prior',overlap_ns=0)
+    decision=window_analysis._window_frame_decision([prior],3*period,4*period,60)
+    assert decision['kind']=='short_frames'
+    prior['end_ns']+=1
+    decision=window_analysis._window_frame_decision([prior],3*period,4*period,60)
+    assert decision['kind']=='long_frame'
+    assert decision['representative'] is prior
+
+
+def test_operation_first_frame_requires_marker_and_no_intervening_frame():
+    first=dict(thread_id=1,start_ns=20_000_000,end_ns=25_000_000)
+    raw=dict(functions={'1':[dict(name='ACTION_UP',start_ns=10_000_000,end_ns=11_000_000),
+        dict(name='Choreographer#doFrame 1',start_ns=20_000_000,end_ns=25_000_000)]})
+    note=classify_experience(raw,20_000_000,30_000_000,frames=[first],operation_name='点击播放')
+    assert note['code']=='first_frame_after_operation'
+    assert note['conclusion']=='点击播放后的第一帧'
+    raw['functions']['1'].insert(1,dict(name='Choreographer#doFrame 0',
+        start_ns=15_000_000,end_ns=18_000_000))
+    note=classify_experience(raw,20_000_000,30_000_000,frames=[first],operation_name='点击播放')
+    assert note['code']!='first_frame_after_operation'
 
 
 def _trace(tmp_path):
@@ -115,15 +160,31 @@ def test_multiple_short_frames_without_swap_do_not_claim_actual_present(tmp_path
     assert row['renderthread_submission']['markers']==[]
     payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
     assert len(payload['frame']['items'])==1
-    assert payload['frame']['items'][0]['target']['vsync_id']=='区间 #2'
-    assert payload['frame']['items'][0]['target']['root_cause']=='原因未明确'
+    assert payload['frame']['items'][0]['target']['vsync_id']=='1、2'
+    assert payload['frame']['items'][0]['interval_label']=='100010～100060 ms'
+    assert payload['frame']['items'][0]['target']['root_cause']=='应用未送显'
     assert payload['report_layout']['pages']==['overview','root-cause','application','frame']
+
+
+def test_known_renderthread_without_any_swap_is_unsubmitted(tmp_path):
+    path=_short_frames_trace(tmp_path,swap=False)
+    text=path.read_text(encoding='utf-8').replace('eglSwapBuffersWithDamageKHR','DrawFrame')
+    path.write_text(text,encoding='utf-8')
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    row,=_analyze_one_trace(path,[_row(path,100010,100060)],'fence-gap',config,'python')
+    assert row['renderthread_submission']['attribution']=='same_process'
+    assert not row['renderthread_submission']['marker_available']
+    assert row['renderthread_submission']['markers']==[]
+    assert '应用未送显' in row['conclusion']
+    payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
+    assert payload['frame']['items'][0]['target']['root_cause']=='应用未送显'
 
 
 def test_fence_window_covers_partial_and_multiple_frames_without_counting_it_as_jank(tmp_path):
     path = _trace(tmp_path)
     config = _configuration(None)
     config['_workspace'] = str(tmp_path)
+    config['jank_detection']['refresh_hz']=120
     rows = [_row(path, 100020, 100050), _row(path, 100011, 100029),
             _row(path, 100031, 100039)]
     result = _analyze_one_trace(path, rows, 'fence-gap', config, 'python')
@@ -144,6 +205,28 @@ def test_excel_window_keeps_frame_identity_for_mechanism_slots():
     finding,_=_window_finding(row)
     assert finding['scope']['platform']=='android'
     assert finding['scope']['do_frame_vsync_id']==17
+
+
+def test_excel_scope_and_original_url_flow_to_report():
+    url='https://example.invalid/trace.sys?token=sample'
+    row=dict(window=dict(row=2,local_trace='sample.sys',trace_url=url,
+        application_name='应用',test_case_name='启动用例',operation_name='点击图标',
+        start_ms=1,end_ms=30),status='analyzed',frame_count=2,frame_ids=['17','18'],
+        frame_decision=dict(representative=None),details=[],
+        experience_impact=dict(code='first_frame_after_operation',conclusion='点击图标后的第一帧'))
+    finding,_=_window_finding(row)
+    assert finding['scope']['test_case']=='启动用例'
+    assert finding['scope']['operation']=='点击图标'
+    payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
+    assert payload['report_layout']['pages']==[
+        'overview','root-cause','application','test-case','operation','frame']
+    assert payload['frame']['items'][0]['target']['trace_url']==url
+    assert payload['frame']['items'][0]['interval_label']=='1～30 ms'
+    assert payload['frame']['items'][0]['target']['vsync_id']=='17、18'
+    assert payload['frame']['items'][0]['target']['experience_note']=='点击图标后的第一帧'
+    html=ReportRenderer().render(payload)
+    assert url in html
+    assert json.dumps('点击图标后的第一帧',ensure_ascii=True)[1:-1] in html
 
 
 def test_multi_frame_submission_gap_passes_selected_thread_facts_to_report():
@@ -178,6 +261,7 @@ def test_startup_uses_same_trace_windows_without_jank_count(tmp_path):
 def test_fence_window_investigates_complete_frames_before_observed_gap(tmp_path,monkeypatch):
     path=_trace(tmp_path)
     config=_configuration(None);config['_workspace']=str(tmp_path)
+    config['jank_detection']['refresh_hz']=120
     real_query=window_analysis.query_snapshot
     requested=[]
     def query(raw,queries,backend):
@@ -196,6 +280,7 @@ def test_fence_window_investigates_complete_frames_before_observed_gap(tmp_path,
 def test_present_signal_gap_is_candidate_not_confirmed_application_cause(tmp_path,monkeypatch):
     path=_trace(tmp_path)
     config=_configuration(None);config['_workspace']=str(tmp_path)
+    config['jank_detection']['refresh_hz']=120
     real_parse=window_analysis._parse_source
     def with_present(payload):
         source,raw,status=real_parse(payload)
@@ -210,6 +295,7 @@ def test_present_signal_gap_is_candidate_not_confirmed_application_cause(tmp_pat
 def test_supported_frame_cause_reuses_existing_trace_evidence_renderer(tmp_path,monkeypatch):
     path=_trace(tmp_path)
     config=_configuration(None);config['_workspace']=str(tmp_path)
+    config['jank_detection']['refresh_hz']=120
     def supported(*args,**kwargs):
         return ([dict(mechanism='function_load',status='supported',
                       function='Choreographer#doFrame 1',
