@@ -55,6 +55,28 @@ def test_shader_compilation_and_gc_pause_fill_only_two_supplementary_slots():
     assert [row['rank'] for row in roots]==[1,2,3]
 
 
+def test_image_decoder_source_is_named_only_when_overlapping_real_decode():
+    finding=_finding('android',[
+        _function('ImageDecoder#decodeBitmap',1_000_000,23_000_000),
+        _function('ID#w=900;h=600;src=/images/cover.webp',2_000_000,22_000_000)])
+    roots=frame_mechanism_hypotheses(finding)
+    assert roots[0]['root_cause_id']=='image_decode'
+    assert roots[0]['root_cause']=='cover.webp 图片解码占用关键帧'
+    assert roots[0]['impact_duration_ms']==22
+    finding['result']['functions']=[_function('ID#w=900;h=600;src=/images/cover.webp',
+                                             2_000_000,22_000_000)]
+    assert frame_mechanism_hypotheses(finding)==[]
+
+
+def test_explicit_image_encode_marker_can_form_supplementary_cause():
+    finding=_finding('android',[
+        _function('Bitmap.compress',1_000_000,15_000_000),
+        _function('save /images/thumb.png',2_000_000,14_000_000)])
+    root=frame_mechanism_hypotheses(finding)[0]
+    assert root['root_cause_id']=='image_encode'
+    assert root['root_cause']=='thumb.png 图片编码占用关键帧'
+
+
 def test_generic_measure_and_incomplete_markers_do_not_become_causes():
     finding=_finding('android',[
         _function('GC',20_000_000,30_000_000,complete=False),

@@ -109,7 +109,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
       <div class="version-panel-content">
         <div class="kv-grid">
           ${kv("帧 ID",data?.vsync_id)}
-          ${kv("帧时长",data?.frame_duration_ms!=null?displayNumber(data.frame_duration_ms)+" ms":"")}
+          ${kv(data?.duration_label||"帧时长",data?.frame_duration_ms!=null?displayNumber(data.frame_duration_ms)+" ms":"")}
         </div>
 
           ${metricRows.length ? `<div class="side-metrics"><div class="side-metrics-heading">调度状态时长</div>

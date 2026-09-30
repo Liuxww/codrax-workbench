@@ -744,8 +744,11 @@ def adapt(result):
         if interval:
             frame_ids=interval.get('frame_ids') or []
             target['vsync_id']='、'.join(str(value) for value in frame_ids) if frame_ids else None
+            target['duration_label']=('绘帧间隔' if interval.get('interval_measurement')=='frame_interval'
+                                      else '帧时长' if interval.get('interval_measurement')=='frame_duration'
+                                      else '观测区间')
         experience=(finding.get('window_evidence') or {}).get('experience_impact') or {}
-        if experience.get('code')=='first_frame_after_operation':
+        if experience.get('code') in ('first_frame_after_operation','initial_touch_moves'):
             target['experience_note']=experience.get('conclusion')
         target['analysis_results'].extend(frame_mechanism_hypotheses(
             finding,baseline=baseline,context=mechanism_context,limit=2,
@@ -774,6 +777,9 @@ def adapt(result):
         baseline_window=(baseline.get('result',{}).get('frame_trace_window') if baseline else None)
         trace_evidence=(dict(title='支撑本帧结论的 Trace 证据',target=target_window,
                              baseline=baseline_window) if target_window else None)
+        interval_trace_evidence=interval.get('trace_evidence') if interval else None
+        if interval_trace_evidence:
+            trace_evidence=interval_trace_evidence
         frames.append(dict(frame_key=finding['observation_id'],**scope,target=target,baseline=baseline_data,
             interval_label=interval.get('interval_label') if interval else None,
             baseline_match=(dict(matched=bool(baseline),

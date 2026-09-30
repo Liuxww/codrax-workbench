@@ -97,6 +97,11 @@ def apply_fallbacks(rows,config,workspace,kind='fence-gap'):
     unresolved=[row for row in rows if row.get('status')=='analyzed' and
         not row.get('findings') and (row.get('frame_decision') or kind=='startup')]
     def unresolved_label(row):
+        if kind=='fence-gap' and (row.get('draw_sequence') or {}).get('count'):
+            return '应用未绘制'
+        sequence=row.get('submission_sequence') or {}
+        if kind=='fence-gap' and sequence.get('count'):
+            return '前序%d帧未送显' % sequence['count']
         submission=row.get('renderthread_submission') or {}
         if (kind=='fence-gap' and submission.get('attribution')=='same_process' and
                 submission.get('thread_ids') and not submission.get('markers')):

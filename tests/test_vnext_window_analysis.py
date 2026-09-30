@@ -2,6 +2,7 @@ from perfsage.vnext.engine import _configuration
 from perfsage.vnext import window_analysis
 from perfsage.vnext.window_analysis import _analyze_one_trace, _candidate_frames
 from perfsage.vnext.window_report import _window_finding, build_fence_window_payload
+from perfsage.vnext.window_fallback import apply_fallbacks
 from perfsage.vnext.experience_impact import classify_experience
 from perfsage.reporting import ReportRenderer
 import json
@@ -51,13 +52,23 @@ def test_frame_platform_filter_defaults_to_both():
 
 def test_window_long_frame_requires_strictly_more_than_two_periods_and_checks_prior():
     period=16_666_667
-    prior=dict(thread_id=1,start_ns=0,end_ns=2*period,relation='prior',overlap_ns=0)
-    decision=window_analysis._window_frame_decision([prior],3*period,4*period,60)
+    prior=dict(thread_id=1,start_ns=0,end_ns=period,relation='prior',overlap_ns=0)
+    next_frame=dict(thread_id=1,start_ns=2*period,end_ns=3*period,
+                    relation='prior',overlap_ns=0)
+    decision=window_analysis._window_frame_decision([prior,next_frame],3*period,4*period,60)
     assert decision['kind']=='short_frames'
-    prior['end_ns']+=1
-    decision=window_analysis._window_frame_decision([prior],3*period,4*period,60)
+    next_frame['start_ns']+=1
+    decision=window_analysis._window_frame_decision([prior,next_frame],3*period,4*period,60)
     assert decision['kind']=='long_frame'
-    assert decision['representative'] is prior
+    assert decision['representative'] is next_frame
+    assert decision['interval']['interval_ns']==2*period+1
+    # A complete long doFrame is a separate route into per-frame analysis.
+    duration=window_analysis._window_frame_decision([dict(prior,end_ns=10*period)],
+        3*period,4*period,60)
+    assert duration['kind']=='long_frame' and duration['basis']=='frame_duration'
+    assert window_analysis._window_frame_decision([
+        dict(prior,end_ns=10*period,marker_complete=False)],
+        3*period,4*period,60)['kind']=='short_frames'
 
 
 def test_operation_first_frame_requires_marker_and_no_intervening_frame():
@@ -89,6 +100,98 @@ def _trace(tmp_path):
 def _row(path, start, end):
     return dict(row=2, local_trace=str(path), application_name='阅读器',
                 start_ms=start, end_ms=end)
+
+
+def test_single_complete_70ms_frame_enters_deep_frame_analysis(tmp_path):
+    path=tmp_path/'one_long_frame.ftrace'
+    path.write_text('\n'.join([
+        'app-main-123 ( 123) [000] .... 100.010000: print: B|123|Choreographer#doFrame 17',
+        'app-main-123 ( 123) [000] .... 100.080000: print: E|123',
+        'app-main-123 ( 123) [000] .... 100.100000: print: B|123|tail',
+        'app-main-123 ( 123) [000] .... 100.101000: print: E|123',
+    ])+'\n',encoding='utf-8')
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    row,=_analyze_one_trace(path,[_row(path,100010,100090)],'fence-gap',config,'python')
+    assert row['frame_count']==1
+    assert row['frame_decision']['kind']=='long_frame'
+    assert row['frame_decision']['basis']=='frame_duration'
+    assert len(row['details'])>=1
+    assert str(row['details'][0]['frame']['do_frame_vsync_id'])=='17'
+    assert row['details'][0]['frame']['end_ns']-row['details'][0]['frame']['start_ns']==70_000_000
+
+
+def test_four_frames_with_one_70ms_span_selects_long_frame():
+    # The following frame may start even later than the 70 ms doFrame ends.
+    # Analyze the 70 ms frame, not that following short frame.
+    spans=[(0,5),(10,80),(85,90),(95,100)]
+    frames=[dict(thread_id=1,start_ns=start*1_000_000,end_ns=end*1_000_000,
+        relation='overlap',overlap_ns=(end-start)*1_000_000,
+        marker_complete=True,do_frame_vsync_id=str(index))
+        for index,(start,end) in enumerate(spans)]
+    decision=window_analysis._window_frame_decision(frames,0,110_000_000,60)
+    assert decision['kind']=='long_frame'
+    assert decision['basis']=='frame_duration'
+    assert decision['representative']['do_frame_vsync_id']=='1'
+
+
+def test_first_five_frames_without_swap_before_sixth_are_reported(tmp_path):
+    path=tmp_path/'six_frames.ftrace'
+    lines=[]
+    for number in range(1,7):
+        start=100+number*0.010
+        lines.append('app-main-123 ( 123) [000] .... %.6f: print: B|123|Choreographer#doFrame %d' % (start,number))
+        lines.append('app-main-123 ( 123) [000] .... %.6f: print: E|123' % (start+0.005))
+    lines.extend([
+        'RenderThread-124 ( 123) [001] .... 100.066000: print: B|123|eglSwapBuffersWithDamageKHR',
+        'RenderThread-124 ( 123) [001] .... 100.067000: print: E|123',
+        'app-main-123 ( 123) [000] .... 100.100000: print: B|123|tail',
+        'app-main-123 ( 123) [000] .... 100.101000: print: E|123',
+    ])
+    path.write_text('\n'.join(lines)+'\n',encoding='utf-8')
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    row,=_analyze_one_trace(path,[_row(path,100010,100080)],'fence-gap',config,'python')
+    assert row['frame_decision']['kind']=='short_frames'
+    assert row['submission_sequence']['count']==5
+    assert row['submission_sequence']['frame_ids']==['1','2','3','4','5']
+    assert row['conclusion']=='前序5帧未送显'
+    apply_fallbacks([row],config,tmp_path)
+    assert row['conclusion']=='前序5帧未送显'
+    payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
+    assert payload['frame']['items'][0]['target']['root_cause']=='前序5帧未送显'
+
+
+def test_empty_doframes_before_first_render_draw_are_not_drawn(tmp_path):
+    path=tmp_path/'empty_doframes.ftrace'
+    lines=[]
+    for number in range(1,5):
+        start=100+number*0.010
+        lines.append('app-main-123 ( 123) [000] .... %.6f: print: B|123|Choreographer#doFrame %d' % (start,number))
+        lines.append('app-main-123 ( 123) [000] .... %.6f: print: E|123' % (start+0.005))
+    lines.extend([
+        'RenderThread-124 ( 123) [001] .... 100.043000: print: B|123|DrawFrame',
+        'RenderThread-124 ( 123) [001] .... 100.044000: print: E|123',
+        'RenderThread-124 ( 123) [001] .... 100.045000: print: B|123|eglSwapBuffers',
+        'RenderThread-124 ( 123) [001] .... 100.046000: print: E|123',
+        'app-main-123 ( 123) [000] .... 100.100000: print: B|123|tail',
+        'app-main-123 ( 123) [000] .... 100.101000: print: E|123',
+    ])
+    path.write_text('\n'.join(lines)+'\n',encoding='utf-8')
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    row,=_analyze_one_trace(path,[_row(path,100010,100060)],'fence-gap',config,'python')
+    assert row['draw_sequence']['count']==3
+    assert row['conclusion']=='应用未绘制'
+    payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
+    assert payload['frame']['items'][0]['target']['root_cause']=='应用未绘制'
+
+
+def test_initial_touch_moves_note_reaches_frame_report(tmp_path):
+    path=_short_frames_trace(tmp_path,swap=True)
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    row,=_analyze_one_trace(path,[_row(path,100010,100060)],'fence-gap',config,'python')
+    row['experience_impact']=dict(code='initial_touch_moves',status='likely_low',
+                                  conclusion='刚按下后的前2次滑动，体验影响较小')
+    payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
+    assert payload['frame']['items'][0]['target']['experience_note'].startswith('刚按下')
 
 
 def _short_frames_trace(tmp_path, *, swap):
@@ -125,7 +228,31 @@ def test_multiple_short_frames_use_renderthread_submission_not_scheduler_fallbac
     assert row['frame_count']==2
     assert row['details']==[]
     assert len(row['renderthread_submission']['markers'])==1
-    assert 'RenderThread 有 1 个 swapBuffers 打点' in row['conclusion']
+    assert row['conclusion']=='前序1帧未送显'
+    assert row['submission_sequence']['frame_ids']==['1']
+    chart=row['interval_trace_evidence']['target']
+    assert chart['source_kind']=='fence_window_cohort'
+    assert chart['main_thread_key']=='123'
+    assert chart['focus']['start_ms']>0
+    assert {track['thread_key'] for track in chart['tracks']}>={'123','124'}
+    payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
+    assert payload['frame']['items'][0]['trace_evidence']['target']['source_kind']=='fence_window_cohort'
+
+
+def test_multi_frame_chart_includes_presentfence_thread_and_prior_context(tmp_path):
+    path=_short_frames_trace(tmp_path,swap=True)
+    text=path.read_text(encoding='utf-8')
+    text+=('surfaceflinger-555 ( 555) [002] .... 100.020000: print: B|555|Waiting for PresentFence\n'
+           'surfaceflinger-555 ( 555) [002] .... 100.027000: print: E|555\n')
+    path.write_text(text,encoding='utf-8')
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    row,=_analyze_one_trace(path,[_row(path,100030,100060)],'fence-gap',config,'python')
+    chart=row['interval_trace_evidence']['target']
+    assert {track['thread_key'] for track in chart['tracks']}>={'123','124','555'}
+    assert chart['interval_regions'][0]['label']=='前序区间'
+    assert chart['interval_regions'][1]['label']=='观测区间'
+    assert any(event['name']=='Waiting for PresentFence' for track in chart['tracks']
+               for event in track['events'])
 
 
 def test_submission_uses_only_same_process_renderthread(tmp_path):
@@ -192,6 +319,7 @@ def test_fence_window_covers_partial_and_multiple_frames_without_counting_it_as_
     assert result[0]['application_attribution'] == 'unverified'
     assert result[0]['details'][0]['frame']['overlap_ns'] == 10_000_000
     assert result[2]['frame_decision']['kind']=='long_frame'
+    assert result[2]['frame_decision']['basis']=='frame_duration'
 
 
 def test_excel_window_keeps_frame_identity_for_mechanism_slots():
@@ -273,8 +401,45 @@ def test_fence_window_investigates_complete_frames_before_observed_gap(tmp_path,
     assert row['preceding_frame_count']==2
     assert [detail['frame']['relation'] for detail in row['details']]==['prior']
     assert [(query['start_time_us'],query['end_time_us']) for query in requested]==[
-        (100040000,100060000)]
+        (100010000,100040000)]
     assert any(item['title']=='应用未绘帧（待核实）' for item in row['observations'])
+
+
+def test_long_frame_interval_uses_two_period_supply_limit_and_both_threads(tmp_path,monkeypatch):
+    path=tmp_path/'post_wait.ftrace'
+    path.write_text('\n'.join([
+        'app-main-123 ( 123) [000] .... 100.010000: print: B|123|Choreographer#doFrame 1',
+        'app-main-123 ( 123) [000] .... 100.012000: print: B|123|postAndWait',
+        'app-main-123 ( 123) [000] .... 100.044000: print: E|123',
+        'app-main-123 ( 123) [000] .... 100.045000: print: E|123',
+        'RenderThread-124 ( 123) [001] .... 100.015000: print: B|123|eglSwapBuffersWithDamageKHR',
+        'RenderThread-124 ( 123) [001] .... 100.042000: print: E|123',
+        'app-main-123 ( 123) [000] .... 100.050000: print: B|123|Choreographer#doFrame 2',
+        'app-main-123 ( 123) [000] .... 100.055000: print: E|123',
+        'app-main-123 ( 123) [000] .... 100.100000: print: B|123|trace-tail',
+        'app-main-123 ( 123) [000] .... 100.101000: print: E|123',
+    ])+'\n',encoding='utf-8')
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    config['thresholds']['supply_threshold_ms']=100
+    seen=[]
+    def analyze(observation,fact,policy=None,**kwargs):
+        seen.append((observation['thread_id'],policy['supply_threshold_ms']))
+        return ([dict(status='supported',mechanism='function_load',
+                      function='RenderWork' if observation['thread_id']==124 else 'postAndWait',
+                      candidate_impact_ns=(25_000_000 if observation['thread_id']==124
+                                           else 5_000_000))],[],None)
+    monkeypatch.setattr(window_analysis,'analyze_observation',analyze)
+    row,=_analyze_one_trace(path,[_row(path,100020,100060)],'fence-gap',config,'python')
+    assert row['frame_decision']['kind']=='long_frame'
+    assert row['frame_decision']['basis']=='frame_duration'
+    assert row['frame_decision']['interval']['interval_ns']==35_000_000
+    assert {tid for tid,_ in seen}=={123,124}
+    assert all(abs(threshold-2*1000/60)<.001 for _,threshold in seen)
+    assert row['details'][0]['frame']['thread_id']==124
+    assert row['details'][0]['post_and_wait_observed'] is True
+    chart=row['details'][0]['trace_evidence']['target']
+    assert chart['main_thread_key']=='123'
+    assert {track['thread_key'] for track in chart['tracks']}>={'123','124'}
 
 
 def test_present_signal_gap_is_candidate_not_confirmed_application_cause(tmp_path,monkeypatch):

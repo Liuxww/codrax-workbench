@@ -33,3 +33,18 @@ def test_prediction_error_only_likely_low_if_isolated():
 def test_no_marker_is_unknown_even_without_doframe():
     result = classify_experience({'functions': {}}, 0, 30, frames=[])
     assert result['status'] == 'undetermined'
+
+
+def test_first_moves_after_action_down_are_likely_low_impact():
+    raw={'functions':{'123':[
+        {'name':'ACTION_DOWN','start_ns':100_000_000,'end_ns':101_000_000},
+        {'name':'ACTION_MOVE','start_ns':110_000_000,'end_ns':111_000_000},
+        {'name':'ACTION_MOVE','start_ns':120_000_000,'end_ns':121_000_000}]}}
+    result=classify_experience(raw,105_000_000,130_000_000,
+                               frames=[{'thread_id':123}])
+    assert result['code']=='initial_touch_moves'
+    assert result['status']=='likely_low'
+    raw['functions']['123'].append({'name':'ACTION_UP','start_ns':125_000_000,
+                                    'end_ns':126_000_000})
+    assert classify_experience(raw,105_000_000,130_000_000,
+                               frames=[{'thread_id':123}])['code']!='initial_touch_moves'

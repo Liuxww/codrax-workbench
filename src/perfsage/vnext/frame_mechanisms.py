@@ -28,8 +28,13 @@ _SHADER=re.compile(r'(?:^|[.#: ])(?:glCompileShader|compileShader|shader_compile
                    r'compilePipeline)(?:\b|[ (])',re.I)
 _GC_WAIT=re.compile(r'(?:WaitForGcToComplete|SuspendAll|GC pause|StopTheWorld|WaitForGC)',re.I)
 _JIT=re.compile(r'(?:^|[.#: ])(?:JitCompile|CompileMethod|JIT compilation|JitCompiler)(?:\b|[ (])',re.I)
-_IMAGE_DECODE=re.compile(r'(?:BitmapFactory\.decode(?:File|Resource|Stream|ByteArray)?|decodeBitmap|SkCodec::getPixels|'
+_IMAGE_DECODE=re.compile(r'(?:BitmapFactory[.#]decode(?:FileDescriptor|File|Resource|Stream|ByteArray)?|'
+                         r'ImageDecoder[#.]decode(?:Bitmap|Drawable)|decodeFileDescriptor|decodeBitmap|'
+                         r'SkCodec::getPixels|SkAndroidCodec::getAndroidPixels|'
                          r'ImageSource.*Decode|decodeImage)(?:\b|[ (])',re.I)
+_IMAGE_ENCODE=re.compile(r'(?:Bitmap[.#]compress|Sk(?:Png|Jpeg|Webp|Avif)Encoder::Encode|'
+                         r'encodeBitmap|encodeImage)(?:\b|[ (])',re.I)
+_IMAGE_FILE=re.compile(r'(?<![\w])([^\s;={},<>"\']+\.(?:png|jpe?g|webp|gif|bmp|heic|heif|avif))(?![\w])',re.I)
 _TEXTURE_UPLOAD=re.compile(r'(?:glTexImage2D|glTexSubImage2D|uploadTexture|UploadBitmap)',re.I)
 _RECLAIM=re.compile(r'(?:direct[ _-]?reclaim|try_to_free_pages|do_try_to_free_pages|'
                     r'handle_mm_fault|major_page_fault)(?:\b|[ (])',re.I)
@@ -67,6 +72,7 @@ _ANDROID_LOCK_WAIT=re.compile(r'^(?:monitor contention|Lock contention|'
 _BLOCKER_LABEL={
     'shader_compile':'Shader 编译', 'gc_pause':'GC 停顿',
     'jit_compile':'JIT 编译', 'image_decode':'图片解码',
+    'image_encode':'图片编码',
     'texture_upload':'纹理上传', 'memory_reclaim':'内存回收/缺页',
     'android_repeated_traversal':'重复布局遍历',
     'binder_wait':'同步 Binder 等待', 'compose_recomposition':'Compose 重组',
@@ -139,6 +145,28 @@ def _associated_render_slices(finding):
 def _matches(rows,pattern):return [row for row in rows if pattern.search(row['name'])]
 
 
+def _image_codec_candidate(rows,pattern,identity,label):
+    decodes=_matches(rows,pattern)
+    if not decodes:return None
+    named=[]
+    for decode in decodes:
+        for row in rows:
+            if row.get('thread_id')!=decode.get('thread_id') or not (
+                    row['start']<decode['end'] and row['end']>decode['start']):continue
+            match=_IMAGE_FILE.search(row['name'])
+            if match:named.append((decode,match.group(1).split('/')[-1].split('\\')[-1]))
+    names=list(dict.fromkeys(name for _,name in named))
+    title=('%s %s占用关键帧' % (names[0],label) if len(names)==1 else
+           '%d 个图片%s占用关键帧' % (len(names),label[-2:]) if names else
+           '%s占用关键帧' % label)
+    candidate=_candidate(identity,title,decodes,3_000_000,ANDROID_GUIDE,
+                         'resource_codec',details='、'.join(names[:5]))
+    if candidate and named:
+        candidate['trace_markers']=[dict(thread_id=row.get('thread_id'),name=row['name'],
+            start_ns=row['start'],end_ns=row['end']) for row in decodes[:8]]
+    return candidate
+
+
 def _duration(rows):
     """Union on one thread; overlapping parent/child slices cannot be added."""
     intervals=sorted((row['start'],row['end']) for row in rows)
@@ -190,8 +218,8 @@ def _mechanism_candidates(finding, *, include_blocker=True):
         2_000_000,ANDROID_GUIDE,'runtime_gc'))
     add(_candidate('jit_compile','JIT 编译占用关键帧',_matches(rows,_JIT),
         3_000_000,ANDROID_GUIDE,'runtime_compile'))
-    add(_candidate('image_decode','图片解码占用关键帧',_matches(rows,_IMAGE_DECODE),
-        3_000_000,ANDROID_GUIDE,'resource_decode'))
+    add(_image_codec_candidate(rows,_IMAGE_DECODE,'image_decode','图片解码'))
+    add(_image_codec_candidate(rows,_IMAGE_ENCODE,'image_encode','图片编码'))
     add(_candidate('texture_upload','纹理上传占用关键帧',_matches(render_path,_TEXTURE_UPLOAD),
         3_000_000,ANDROID_TRACE,'gpu_upload'))
     add(_candidate('memory_reclaim','内存回收/缺页阻塞关键帧',_matches(rows,_RECLAIM),

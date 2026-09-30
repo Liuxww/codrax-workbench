@@ -32,6 +32,8 @@ def _window_finding(row):
             candidate_impact_ns=int((fallback.get('impact_ms') or 0)*1e6))
     else:
         submission=row.get('renderthread_submission') or {}
+        draw_sequence=row.get('draw_sequence') or {}
+        sequence=row.get('submission_sequence') or {}
         evidence=('候选绘帧 %d 帧；RenderThread swapBuffers %d 次；%s' % (
             row.get('frame_count',0),len(submission.get('markers') or []),
             '应用同进程 RenderThread' if submission.get('attribution')=='same_process'
@@ -45,17 +47,24 @@ def _window_finding(row):
         no_swap=(submission.get('attribution')=='same_process' and
                  bool(submission.get('thread_ids')) and not markers)
         hypothesis=dict(source='window_observation',mechanism='window_presentation',
-            status=status,summary='应用未送显' if no_swap else '原因未明确',reason=evidence)
+            status=status,summary=('应用未绘制' if draw_sequence.get('count') else
+                                   '前序%d帧未送显' % sequence['count'] if sequence.get('count')
+                                   else '应用未送显' if no_swap else '原因未明确'),
+            reason=evidence)
     gap=(row.get('submission_gap_analysis') or {}).get('gap') or {}
-    start=(int(representative['start_ns']) if representative else
+    interval=decision.get('interval') or {}
+    start=(int(interval['start_ns']) if interval else
+           int(representative['start_ns']) if representative else
            int(gap['start_ns']) if gap_winner else int(round(window['start_ms']*1e6)))
-    end=(int(representative['end_ns']) if representative else
+    end=(int(interval['end_ns']) if interval else
+         int(representative['end_ns']) if representative else
          int(gap['end_ns']) if gap_winner else int(round(window['end_ms']*1e6)))
     if end<=start:end=start+1
     identifier='window-%s' % number
     return dict(observation_id=identifier,source_id=str(window.get('local_trace') or ''),
         trace_id=Path(window.get('local_trace') or 'trace').stem,side='target',
-        thread_id=(int(representative['thread_id']) if representative else
+        thread_id=(int(detail['frame']['thread_id']) if detail and detail.get('frame') else
+                   int(representative['thread_id']) if representative else
                    int(gap_winner['thread_id']) if gap_winner else 0),
         metric_id=identifier,metric_kind='jank',count=1,
         scope=dict(application=window['application_name'],
@@ -74,7 +83,13 @@ def _window_finding(row):
         analysis_depth='deep' if detail else 'window',
         window_evidence=dict(status=row['status'],frame_count=row.get('frame_count',0),
             interval_label=_interval_label(window),frame_ids=row.get('frame_ids') or [],
+            interval_measurement=(decision.get('basis') if decision.get('kind')=='long_frame'
+                                  else 'observation_window'),
+            thread_interaction=row.get('thread_interaction'),
+            trace_evidence=row.get('interval_trace_evidence'),
             renderthread_submission=row.get('renderthread_submission'),
+            submission_sequence=row.get('submission_sequence'),
+            draw_sequence=row.get('draw_sequence'),
             experience_impact=row.get('experience_impact'))),status
 
 

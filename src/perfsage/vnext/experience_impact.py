@@ -10,6 +10,9 @@ import re
 _FIRST_DRAW = re.compile(r'(?<![\w])(?:FIRST_DRAW_FRAME|first[ _-]?draw[ _-]?frame)(?![\w])', re.I)
 _PREDICTION_ERROR = re.compile(r'(?<![\w])PredictionError(?![\w])', re.I)
 _TOUCH = re.compile(r'(?<![\w])ACTION_(?:DOWN|UP|MOVE)(?![\w])', re.I)
+_DOWN = re.compile(r'(?<![\w])ACTION_DOWN(?![\w])', re.I)
+_MOVE = re.compile(r'(?<![\w])ACTION_MOVE(?![\w])', re.I)
+_UP = re.compile(r'(?<![\w])ACTION_UP(?![\w])', re.I)
 _OPERATION_END = re.compile(r'(?<![\w])(?:ACTION_UP|Activity(?:Start|Resume|Pause|Stop))(?![\w])', re.I)
 _FRAME_START = re.compile(r'^\s*(?:Choreographer[#.]doFrame\s+\d+|(?:H:)?OnVsyncEvent(?:\s|$))', re.I)
 
@@ -46,6 +49,25 @@ def _first_frame_after_operation(raw, frames, operation_name):
     return marker
 
 
+def _initial_touch_moves(raw, start_ns, end_ns, thread_ids):
+    """Recognize only the first few moves immediately following a traced down."""
+    if not thread_ids:return None
+    for tid in thread_ids:
+        spans=sorted((span for span in (raw.get('functions') or {}).get(tid,[])
+                      if start_ns-200_000_000<=int(span['start_ns'])<end_ns),
+                     key=lambda span:int(span['start_ns']))
+        downs=[span for span in spans if _DOWN.search(span.get('name') or '') and
+               int(span['start_ns'])<=start_ns]
+        if not downs:continue
+        down=max(downs,key=lambda span:int(span['start_ns']))
+        events=[span for span in spans if int(span['start_ns'])>=int(down['start_ns'])]
+        moves=[span for span in events if _MOVE.search(span.get('name') or '')]
+        if (1<=len(moves)<=3 and not any(_UP.search(span.get('name') or '') for span in events)
+                and int(moves[0]['start_ns'])-int(down['start_ns'])<=200_000_000):
+            return len(moves)
+    return None
+
+
 def classify_experience(raw, start_ns, end_ns, *, frames, operation_name=None):
     """Return a bounded statement; never infer visibility from missing events.
 
@@ -64,6 +86,11 @@ def classify_experience(raw, start_ns, end_ns, *, frames, operation_name=None):
                     conclusion='%s后的第一帧' % operation_name,
                     evidence='同一主线程在 %s 后的第一帧；没有前序动画帧，但不能排除响应延迟' %
                              (operation_marker.get('name') or '操作事件'))
+    initial_moves=_initial_touch_moves(raw,start_ns,end_ns,frame_thread_ids)
+    if initial_moves:
+        return dict(status='likely_low',code='initial_touch_moves',
+                    conclusion='刚按下后的前%d次滑动，体验影响较小' % initial_moves,
+                    evidence='同一应用绘帧线程观察到 ACTION_DOWN 后的前%d次 ACTION_MOVE，未见 ACTION_UP；不代表完全无影响' % initial_moves)
     if _markers(raw, start_ns, end_ns, _PREDICTION_ERROR) and len(frames) <= 1:
         return dict(status='likely_low', code='isolated_prediction_error',
                     conclusion='单次显示预测偏差通常不易察觉',
