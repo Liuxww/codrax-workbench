@@ -3,6 +3,7 @@ from pathlib import Path
 
 from perfsage.reporting import ReportRenderer
 from .legacy_report_adapter import adapt
+from .experience_impact import normalize_experience
 
 
 def _interval_label(window):
@@ -14,6 +15,7 @@ def _interval_label(window):
 def _window_finding(row):
     window=row['window'];number=window['row']
     decision=row.get('frame_decision') or {}
+    experience=normalize_experience(row.get('experience_impact') or {})
     long_frame=(decision.get('kind') in ('long_frame','fence_frame') or
                 (decision.get('kind') is None and bool(decision.get('representative'))))
     detail=next(iter(row.get('details') or []),None) if long_frame else None
@@ -33,11 +35,10 @@ def _window_finding(row):
         hypothesis=dict(source=fallback['source'],mechanism='window_investigation',
             status=status,summary=fallback['conclusion'],reason=fallback.get('reason'),
             candidate_impact_ns=int((fallback.get('impact_ms') or 0)*1e6))
-    elif (row.get('experience_impact') or {}).get('code')=='click_first_frame':
-        experience=row['experience_impact']
+    elif experience.get('code')=='click_first_frame':
         status='insufficient'
         hypothesis=dict(source='window_observation',mechanism='window_presentation',
-            status=status,summary=experience['conclusion'],reason=experience['evidence'])
+            status=status,summary=experience['conclusion'],reason=experience.get('evidence'))
     else:
         submission=row.get('renderthread_submission') or {}
         draw_sequence=row.get('draw_sequence') or {}
@@ -112,7 +113,7 @@ def _window_finding(row):
             submission_sequence=row.get('submission_sequence'),
             draw_sequence=row.get('draw_sequence'),
             unresolved_diagnostics=row.get('unresolved_diagnostics') or [],
-            experience_impact=row.get('experience_impact'))),status
+            experience_impact=experience)),status
 
 
 def build_fence_window_payload(result):

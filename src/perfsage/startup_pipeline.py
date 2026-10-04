@@ -79,6 +79,7 @@ def _startup_facts(raw):
         if row.get('flags') is None:row['flags']=1
         binder.append(row)
     return dict(parser_version='vnext-trace-facts',start_us=raw.get('first_ns')/1000,
+        _trace_snapshot=raw,
         end_us=raw.get('last_ns')/1000,slices=slices,states=states,
         diagnostics=dict(quality_issue_count=raw.get('quality_issue_count',0),
                          quality=raw.get('quality') or []),binder_events=binder,
@@ -91,7 +92,7 @@ def _startup_facts(raw):
                             scheduler=raw.get('scheduler_backend'),marker=raw.get('marker_backend')))
 
 
-def run_startup_analysis(provider, output, *, workers=4, synthetic=False, preloaded_facts=None):
+def run_startup_analysis(provider, output, *, workers=4, synthetic=False, preloaded_facts=None, analysis_config=None):
     """Analyze provider-located startup windows using PerfSage Trace facts.
 
     ``scan_startups()`` returns only startup milestone timestamps, the owning
@@ -101,10 +102,10 @@ def run_startup_analysis(provider, output, *, workers=4, synthetic=False, preloa
     """
     diagnostics = PipelineDiagnostics()
     with diagnostics.monitor():
-        return _run(provider, output, workers, synthetic, diagnostics,preloaded_facts)
+        return _run(provider, output, workers, synthetic, diagnostics,preloaded_facts,analysis_config)
 
 
-def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None):
+def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,analysis_config=None):
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
         raise ValueError('workers must be a positive integer')
     output = Path(output)
@@ -140,6 +141,7 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None)
     facts_by_path, parsed, cache_hits = {},0,0
     def collect(path,facts,hit):
         nonlocal parsed,cache_hits
+        if analysis_config is not None:facts['_startup_wait_config']=analysis_config
         facts_by_path[path]=facts
         parsed+=1
         cache_hits+=int(hit)

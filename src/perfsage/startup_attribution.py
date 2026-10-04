@@ -7,6 +7,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from statistics import mean
 from .startup_flow import _title
+from .startup_wait_analysis import WAIT_STATES,resolved_wait_title
 from .startup_milestones import phase_before_first_frame,response_anchor
 
 
@@ -122,8 +123,10 @@ def compare_budgets(rows):
         if first:
             for item in first['entries']:
                 if item['delta_ms']<2 or not item['function_name'] or item['state']=='Unknown':continue
+                title=resolved_wait_title(row,item['path'],item['state'])
+                if item['state'] in WAIT_STATES and not title:continue
                 row['regression_causes'].append(dict(item,
-                    title=_title(item['function_name'],item['path'],item['state'])))
+                    title=title or _title(item['function_name'],item['path'],item['state'])))
             row['regression_causes']=row['regression_causes'][:3]
         view=row.get('trace_view')
         if view is not None:

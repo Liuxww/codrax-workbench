@@ -35,6 +35,9 @@
     "sleep_wakeup_min_duration_us": 100
   },
   "analysis_policy": {},
+  "startup_analysis": {
+    "max_wait_queries_per_startup": 32
+  },
     "iterative_analysis": {
       "max_rounds": 3,
       "max_representatives_per_group": 3,

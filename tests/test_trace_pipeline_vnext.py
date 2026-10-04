@@ -94,7 +94,12 @@ def test_frame_chart_filters_counters_before_metadata_is_removed():
               dict(base,id=12,name='inputconsumer',kind='counter'),
               dict(base,id=13,name='H:print: C|7|inputconsumer|1'),
               dict(base,id=14,name='print C 7 inputconsumer 1'),
-              dict(base,id=15,name='C|7|inputconsumer|1')]
+              dict(base,id=15,name='C|7|inputconsumer|1'),
+              dict(base,id=16,name='inputconsumer',async_marker=True),
+              dict(base,id=17,name='inputconsumer',marker_type='S'),
+              dict(base,id=18,name='inputconsumer',ph='F'),
+              dict(base,id=19,name='S|7|inputconsumer|1'),
+              dict(base,id=20,name='print: F|7|inputconsumer|1')]
     normal=dict(base,id=1,name='inputconsumer')
     raw=dict(thread_names={'7':'main','8':'worker'},states={},functions={'8':counters})
     window=frame_trace_window(raw,7,0,10_000_000,[normal]+counters,

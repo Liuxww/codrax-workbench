@@ -14,13 +14,13 @@ from time import perf_counter
 
 from . import native_trace
 from .interval_ops import StateDurationOperator,interval_pairs
-from .local_trace import build_trace_window, is_counter_event
+from .local_trace import build_trace_window, is_non_stack_marker
 from .trace_events import relevant_marker_name
 from .platform_knowledge import frame_marker_meaning
 from .stage_cache_vnext import StageCache
 
 TRACE_FACT_VERSION='trace-facts/14-marker-process-identity'
-TRACE_QUERY_VERSION='trace-query/10-hide-counter-chart-events'
+TRACE_QUERY_VERSION='trace-query/11-sync-stack-chart-events'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
               'render','draw','traversal','measure','layout','present','gpu','surface','compose',
@@ -192,7 +192,7 @@ def frame_trace_window(raw, thread_id, start_ns, end_ns, functions, *, max_state
         return list(selected.values())
 
     candidates=[row for row in functions if row.get('end_ns',0)>row.get('start_ns',0)
-                and not is_counter_event(row)]
+                and not is_non_stack_marker(row)]
     function_count=len(candidates)
     if function_count>max_functions:
         candidates=nested_selection(candidates,max_functions)
@@ -219,7 +219,7 @@ def frame_trace_window(raw, thread_id, start_ns, end_ns, functions, *, max_state
                     if row[0]<end_ns and row[1]>start_ns and row[1]>row[0]]
         call_rows=[row for row in raw.get('functions',{}).get(dependency_tid,[])
                    if row.get('start_ns',0)<end_ns and row.get('end_ns',0)>start_ns
-                   and not is_counter_event(row)]
+                   and not is_non_stack_marker(row)]
         dependency_truncated|=len(state_rows)>max_states or len(call_rows)>max_functions
         for index,row in enumerate(state_rows[:max_states]):
             dependency_events.append(dict(id='state:%s:%d' % (dependency_tid,index),
@@ -1326,7 +1326,7 @@ def query_snapshot(raw,queries,backend):
                 results[position]['frame_trace_window']=frame_trace_window(raw,int(tid),
                     int(queries[position].get('frame_start_ns',a)),
                     int(queries[position].get('frame_end_ns',b)),calls,
-                    dependency_thread_ids=dependency_ids)
+                    dependency_thread_ids=dependency_ids) if queries[position].get('include_trace_window',True) else None
     return results
 
 

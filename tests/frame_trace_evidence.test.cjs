@@ -69,10 +69,16 @@ const bareCounterWindow={duration_ms:10,tracks:[{thread_key:'1',thread_name:'mai
   {id:'phase-name',name:'phaseCounter',ph:'C',start_ms:0,end_ms:10},
   {id:'hm-name',name:'H:print: C|1|hmCounter|2',start_ms:0,end_ms:10},
   {id:'space-name',name:'print C 1 spaceCounter 2',start_ms:0,end_ms:10},
+  {id:'async-name',name:'asyncWork',async_marker:true,start_ms:0,end_ms:10},
+  {id:'start-name',name:'startWork',marker_type:'S',start_ms:0,end_ms:10},
+  {id:'finish-name',name:'finishWork',ph:'F',start_ms:0,end_ms:10},
+  {id:'raw-start',name:'S|1|rawAsync|2',start_ms:0,end_ms:10},
+  {id:'raw-finish',name:'print: F|1|rawFinish|2',start_ms:0,end_ms:10},
   {id:'normal-name',name:'normalWork',start_ms:0,end_ms:10}]}]};
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:bareCounterWindow}});
 assert(html.includes('normalWork'));
-for(const name of ['inputconsumer','phaseCounter','hmCounter','spaceCounter'])assert(!html.includes(name));
+for(const name of ['inputconsumer','phaseCounter','hmCounter','spaceCounter',
+                   'asyncWork','startWork','finishWork','rawAsync','rawFinish'])assert(!html.includes(name));
 console.log('frame Trace evidence: 10 assertions passed');
 const startup={...w,source_kind:'startup_trace_facts',overview_phases:[{label:'响应',start_ms:0,end_ms:3}],
   overview_stages:[{label:'初始化',start_ms:3,end_ms:9}],focus_regions:[{label:'工作线程阻塞',start_ms:4,end_ms:6,duration_ms:2}]};

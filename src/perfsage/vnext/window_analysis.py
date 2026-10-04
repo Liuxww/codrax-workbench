@@ -993,6 +993,10 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
         else:
             conclusion = (('候选耗时来源：' + findings[0]['conclusion'] + '；应用线程归属未确认') if findings else
                           '区间内尚未确认导致启动耗时的具体线程或函数')
+        if kind=='fence-gap' and experience.get('code')=='click_first_frame' and not findings and \
+                conclusion in ('原因未明确','原因待确认','长帧原因待确认',
+                               '帧间隔原因待确认','Fence关联帧原因待确认'):
+            conclusion=experience['conclusion']
         results.append(dict(window=window, status='analyzed', conclusion=conclusion,
                             frame_count=in_window_count if kind=='fence-gap' else len(frames),
                             preceding_frame_count=preceding_count,

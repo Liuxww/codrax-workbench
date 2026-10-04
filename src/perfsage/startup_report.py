@@ -222,11 +222,15 @@ def _single_report(result):
             stage_rows.append([e(part['group']),e(part['stage']),
                 fmt((part['start_us']-row['start_us'])/1000)+'～'+fmt((part['end_us']-row['start_us'])/1000)+' ms',
                 fmt(part['duration_ms'],' ms'),'<br>'.join(e(c['title'])+' '+fmt(c['duration_ms'],' ms') for c in part['causes'][:2]) or '—'])
-            costs=[[e(c['thread_name']),e(c['function_name']),e(c['state']),fmt(c['duration_ms'],' ms'),c['count']] for c in part['causes']]
+            costs=[[e(c['thread_name']),e(c['title']),e(c['state']),fmt(c['duration_ms'],' ms'),c['count']] for c in part['causes']]
             render=[[e(c['thread_name']),e(c['function_name']),'调用区间',fmt(c['duration_ms'],' ms'),c['count']] for c in part['render_work']]
             if costs or render:
+                from .startup_wait_analysis import wait_evidence_text
+                evidence=list(dict.fromkeys(wait_evidence_text(h) for c in part['causes']
+                                            for h in c.get('wait_root_causes',[])))
                 costs_html.append('<details open><summary>'+e(part['stage'])+' · '+fmt(part['duration_ms'],' ms')+'</summary>'+
                     (table(['线程','具体工作','状态','耗时','调用次数'],costs) if costs else '')+
+                    ('<h4>阻塞证据</h4>'+''.join('<p>'+e(t)+'</p>' for t in evidence) if evidence else '')+
                     ('<h4>关联渲染线程</h4>'+table(['线程','具体工作','度量','耗时','调用次数'],render) if render else '')+'</details>')
         url=str(row.get('trace_url') or '')
         trace_link='<a href="'+e(url)+'" target="_blank" rel="noopener noreferrer">打开 Trace</a>' if url.startswith(('https://','http://')) else ''
@@ -358,6 +362,12 @@ def render_startup_report(result):
             conclusions=('<h3>本次主要耗时增加</h3>'+table(
                 ['具体工作','线程','本次目标','基线组均值','增加时长'],local_rows[:3])) if local_rows else ''
         reference_key=(ref['trace_id'],ref['startup_id']) if ref else None
+        from .startup_wait_analysis import wait_evidence_text
+        blocking_evidence=list(dict.fromkeys(wait_evidence_text(h)
+            for part in row.get('flow_analysis',{}).get('stages',[])
+            for cost in part['causes'] for h in cost.get('wait_root_causes',[])))
+        if blocking_evidence:
+            conclusions+='<h3>阻塞证据</h3>'+''.join('<p>'+e(text)+'</p>' for text in blocking_evidence[:8])
         reference_label=labels.get(reference_key,'')
         reference_html=('<h3>时序对照 · '+e(reference_label)+'</h3><p class="sub">'+source_label(ref,result.get('synthetic',False))+
             '</p>') if ref else ''

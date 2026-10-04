@@ -6,6 +6,7 @@ on all named disjoint budget cells, not just each launch's top three causes.
 from collections import defaultdict
 from statistics import median,mean
 from .startup_flow import _title
+from .startup_wait_analysis import WAIT_STATES,resolved_wait_title
 
 
 def route_key(row):
@@ -41,6 +42,8 @@ def summarize_startups(rows,min_delta_ms=2.,min_ratio=.10):
             values=defaultdict(float)
             for span in row.get('time_budget',[]):
                 if not span['function_name'] or span['state']=='Unknown':continue
+                if span.get('conclusion_supported') is False:continue
+                if span['state'] in WAIT_STATES and not resolved_wait_title(row,span['path'],span['state']):continue
                 end=min(span['end_us'],row.get('first_frame_us') or row['evidence_end_us'])
                 if end<=span['start_us']:continue
                 identity=(span['phase'],span['thread_name'],span['state'],tuple(span['path'] or [span['function_name']]))
@@ -58,7 +61,9 @@ def summarize_startups(rows,min_delta_ms=2.,min_ratio=.10):
                 if not affected:continue
                 phase,thread,state,path=identity
                 deltas=[a['delta_ms'] for a in affected]
-                problems.append(dict(title=_title(path[-1],list(path),state),phase=phase,
+                title=next((resolved_wait_title(r,list(path),state) for r,_ in observed_t
+                            if resolved_wait_title(r,list(path),state)),None)
+                problems.append(dict(title=title or _title(path[-1],list(path),state),phase=phase,
                     thread_name=thread,state=state,path=list(path),baseline_ms=ref,
                     target_occurrences=sum(values.get(identity,0.)>0 for _,values in observed_t),
                     baseline_occurrences=sum(values.get(identity,0.)>0 for _,values in observed_b),

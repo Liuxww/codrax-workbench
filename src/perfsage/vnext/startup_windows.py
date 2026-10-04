@@ -187,7 +187,7 @@ def run_startup_workbook(workbook_path, workspace, *, download_workers=4,
                                                startup_id=record['startup_id'],
                                                first_frame_observed=record.get('first_frame_us') is not None)
     outcome = run_startup_analysis(_WindowStartupProvider(records), workspace,
-                                   workers=trace_workers)
+                                    workers=trace_workers,analysis_config=config)
     analysis_path = workspace / 'analysis.json'
     result = json.loads(analysis_path.read_text(encoding='utf-8'))
     result['windows'] = [window_results[item['row']] for item in windows]

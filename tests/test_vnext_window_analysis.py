@@ -165,7 +165,7 @@ def test_short_frame_before_long_fence_wait_is_analyzed_and_reports_click_first_
     assert decision['present_fence_gap']['duration_ns']==70_000_000
     assert (123,100_040_000_000,100_044_000_000) in seen
     assert row['details'] and row['experience_impact']['code']=='click_first_frame'
-    assert '前2次 ACTION_MOVE' in row['experience_impact']['conclusion']
+    assert '前2次 ACTION_MOVE' in row['experience_impact']['evidence']
     apply_fallbacks([row],config,tmp_path)
     assert row['conclusion']==('TouchWork高负载' if supported else
                                row['experience_impact']['conclusion'])
@@ -564,8 +564,10 @@ def test_initial_touch_moves_note_reaches_frame_report(tmp_path):
     payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
     target=payload['frame']['items'][0]['target']
     assert 'experience_note' not in target
-    assert any(result['root_cause'].startswith('刚按下')
-               for result in target['analysis_results'])
+    assert target['root_cause']=='点击首帧（ACTION_DOWN 后初始滑动）'
+    assert [result['root_cause'] for result in target['analysis_results']]==[
+        '点击首帧（ACTION_DOWN 后初始滑动）']
+    assert '前2次滑动' in target['analysis_results'][0]['evidence']
 
 
 def _short_frames_trace(tmp_path, *, swap):

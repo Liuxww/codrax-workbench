@@ -15,6 +15,16 @@ _MOVE = re.compile(r'(?<![\w])ACTION_MOVE(?![\w])', re.I)
 _UP = re.compile(r'(?<![\w])ACTION_UP(?![\w])', re.I)
 _OPERATION_END = re.compile(r'(?<![\w])(?:ACTION_UP|Activity(?:Start|Resume|Pause|Stop))(?![\w])', re.I)
 _FRAME_START = re.compile(r'^\s*(?:Choreographer[#.]doFrame\s+\d+|(?:H:)?OnVsyncEvent(?:\s|$))', re.I)
+CLICK_FIRST_FRAME_CONCLUSION='点击首帧（ACTION_DOWN 后初始滑动）'
+
+
+def normalize_experience(experience):
+    """Unify the earlier cohort and selected-frame labels, including saved runs."""
+    if experience.get('code') in ('initial_touch_moves','click_first_frame'):
+        return dict(experience,code='click_first_frame',status='contextual',
+                    conclusion=CLICK_FIRST_FRAME_CONCLUSION,
+                    evidence=experience.get('evidence') or experience.get('conclusion') or '')
+    return experience
 
 
 def _markers(raw, start_ns, end_ns, pattern, thread_ids=None):
@@ -88,14 +98,10 @@ def classify_experience(raw, start_ns, end_ns, *, frames, operation_name=None):
                              (operation_marker.get('name') or '操作事件'))
     initial_moves=_initial_touch_moves(raw,start_ns,end_ns,frame_thread_ids)
     if initial_moves:
-        if len(frames)==1 and frames[0].get('start_ns') is not None:
-            return dict(status='contextual',code='click_first_frame',
-                conclusion='点击首帧（ACTION_DOWN 后前%d次 ACTION_MOVE）' % initial_moves,
-                evidence='同一应用帧线程观察到 ACTION_DOWN 后前%d次 ACTION_MOVE，未见 ACTION_UP；'
-                         '按触摸初始阶段口径归类，不代表已排除响应延迟' % initial_moves)
-        return dict(status='likely_low',code='initial_touch_moves',
-                    conclusion='刚按下后的前%d次滑动，体验影响较小' % initial_moves,
-                    evidence='同一应用绘帧线程观察到 ACTION_DOWN 后的前%d次 ACTION_MOVE，未见 ACTION_UP；不代表完全无影响' % initial_moves)
+        return dict(status='contextual',code='click_first_frame',
+            conclusion=CLICK_FIRST_FRAME_CONCLUSION,
+            evidence='同一应用帧线程观察到 ACTION_DOWN 后前%d次 ACTION_MOVE，未见 ACTION_UP；'
+                     '按触摸初始阶段口径归类，不代表已排除响应延迟' % initial_moves)
     if _markers(raw, start_ns, end_ns, _PREDICTION_ERROR) and len(frames) <= 1:
         return dict(status='likely_low', code='isolated_prediction_error',
                     conclusion='单次显示预测偏差通常不易察觉',

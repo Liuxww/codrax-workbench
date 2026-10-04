@@ -1,0 +1,61 @@
+from copy import deepcopy
+
+from perfsage.startup_wait_analysis import explain_startup_waits,wait_evidence_text
+
+
+def fixture():
+    raw=dict(states={'10':[[0,20_000_000,'sleep',1,2,0]],
+                     '20':[[0,20_000_000,'running',3,4,0]]},
+        functions={'10':[dict(id=0,parent_id=None,name='postAndWait',start_ns=0,end_ns=20_000_000)],
+                   '20':[dict(id=0,parent_id=None,name='decodeImage',start_ns=0,end_ns=20_000_000)]},
+        thread_names={'10':'app','20':'RenderThread'},
+        wakes={'10':[dict(wait_start_ns=0,timestamp_ns=20_000_000,waker_tid=20,exited_state='sleep')]},
+        priorities={},cpu_frequencies={},cpu_frequency_limits={},cpu_idle_intervals=[],
+        blocked_reasons={},binder_events=[],binder_pairs={'pairs':[],'ambiguous':[]},
+        io_intervals=[],filemap_events=[],interrupt_intervals=[],thread_lifecycles={},quality=[],last_ns=20_000_000)
+    cost=dict(state='Sleep',duration_ms=20.,intervals_us=[[0.,20_000.]],thread_name='主线程',
+              function_name='postAndWait',path=['postAndWait'],count=1,title='postAndWait等待')
+    row=dict(thread_id=10,execution_tracks=[],flow_analysis={'stages':[dict(causes=[cost])]},
+             time_budget=[dict(cost,start_us=0.,end_us=20_000.,dependency=False)])
+    facts=dict(_trace_snapshot=raw,_startup_wait_config=dict(backend='python',thresholds={}))
+    return row,facts
+
+
+def test_wait_uses_shared_frame_blocker_analysis_without_trace_chart():
+    row,facts=fixture()
+    explain_startup_waits(row,facts)
+    cost=row['flow_analysis']['stages'][0]['causes'][0]
+    assert cost['title']=='postAndWait被RenderThread阻塞，decodeImage高负载'
+    assert cost['impact_ms']==20
+    assert 'decodeImage：Running 20.00 ms，调用 1 次' in wait_evidence_text(cost['wait_root_causes'][0])
+    assert row['time_budget'][0]['resolved_title']==cost['title']
+    again=deepcopy(row)
+    explain_startup_waits(again,facts)
+    assert again['wait_analysis']['queries']==0  # identical facts/window reused
+
+
+def test_unresolved_wait_not_promoted_and_query_budget_is_bounded():
+    row,facts=fixture()
+    facts['_trace_snapshot']['wakes']={}
+    explain_startup_waits(row,facts)
+    assert row['flow_analysis']['stages'][0]['causes']==[]
+    assert not row['time_budget'][0]['conclusion_supported']
+    assert row['wait_analysis']['branches'][0]['unresolved']
+    row,facts=fixture()
+    facts['_startup_wait_config']['startup_analysis']={'max_wait_queries_per_startup':0}
+    explain_startup_waits(row,facts)
+    assert row['wait_analysis']['queries']==0
+    assert row['wait_analysis']['branches'][0]['unresolved'][0]['reason']=='startup_wait_query_budget'
+
+
+def test_fractional_microseconds_and_multihop_exclusive_blocker():
+    row,facts=fixture()
+    raw=facts['_trace_snapshot']
+    raw['states']['20']=[[0,20_000_000,'sleep',3,4,0]]
+    raw['states']['30']=[[0,20_000_000,'running',5,6,0]]
+    raw['functions']['30']=[dict(id=0,parent_id=None,name='loadResource',start_ns=0,end_ns=20_000_000)]
+    raw['thread_names']['30']='worker'
+    raw['wakes']['20']=[dict(wait_start_ns=0,timestamp_ns=20_000_000,waker_tid=30,exited_state='sleep')]
+    row['flow_analysis']['stages'][0]['causes'][0]['intervals_us']=[[.25,19999.75]]
+    explain_startup_waits(row,facts)
+    assert row['flow_analysis']['stages'][0]['causes'][0]['title']=='postAndWait被worker阻塞，loadResource高负载'

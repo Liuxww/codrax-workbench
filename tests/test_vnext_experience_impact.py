@@ -35,19 +35,28 @@ def test_no_marker_is_unknown_even_without_doframe():
     assert result['status'] == 'undetermined'
 
 
-def test_first_moves_after_action_down_are_likely_low_impact():
+def test_first_moves_after_action_down_share_one_context_conclusion():
     raw={'functions':{'123':[
         {'name':'ACTION_DOWN','start_ns':100_000_000,'end_ns':101_000_000},
         {'name':'ACTION_MOVE','start_ns':110_000_000,'end_ns':111_000_000},
         {'name':'ACTION_MOVE','start_ns':120_000_000,'end_ns':121_000_000}]}}
     result=classify_experience(raw,105_000_000,130_000_000,
                                frames=[{'thread_id':123}])
-    assert result['code']=='initial_touch_moves'
-    assert result['status']=='likely_low'
+    assert result['code']=='click_first_frame'
+    assert result['status']=='contextual'
+    multi=classify_experience(raw,105_000_000,130_000_000,
+                             frames=[{'thread_id':123},{'thread_id':123}])
+    assert multi['conclusion']==result['conclusion']
+    raw['functions']['123'].append({'name':'ACTION_MOVE','start_ns':122_000_000,
+                                    'end_ns':123_000_000})
+    three=classify_experience(raw,105_000_000,130_000_000,
+                             frames=[{'thread_id':123},{'thread_id':123}])
+    assert three['conclusion']==result['conclusion']
+    assert '前3次 ACTION_MOVE' in three['evidence']
     raw['functions']['123'].append({'name':'ACTION_UP','start_ns':125_000_000,
                                     'end_ns':126_000_000})
     assert classify_experience(raw,105_000_000,130_000_000,
-                               frames=[{'thread_id':123}])['code']!='initial_touch_moves'
+                               frames=[{'thread_id':123}])['code']!='click_first_frame'
 
 
 def test_click_first_frame_uses_selected_frame_touch_context_not_later_moves():
@@ -59,7 +68,7 @@ def test_click_first_frame_uses_selected_frame_touch_context_not_later_moves():
     result=classify_experience(raw,frame['start_ns'],frame['end_ns'],frames=[frame])
     assert result['code']=='click_first_frame'
     assert result['status']=='contextual'
-    assert '前2次 ACTION_MOVE' in result['conclusion']
+    assert '前2次 ACTION_MOVE' in result['evidence']
     later=dict(frame,start_ns=152_000_000,end_ns=157_000_000)
     assert classify_experience(raw,later['start_ns'],later['end_ns'],frames=[later])['code']!='click_first_frame'
     spans.append({'name':'ACTION_UP','start_ns':121_000_000,'end_ns':122_000_000})

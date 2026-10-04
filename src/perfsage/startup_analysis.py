@@ -217,6 +217,8 @@ def describe_startup(row, facts, post_first_frame_us=2000000):
     row['time_budget'] = build_budget(row, facts)
     from .startup_flow import analyze_flow
     row['flow_analysis'] = analyze_flow(row)
+    from .startup_wait_analysis import explain_startup_waits
+    explain_startup_waits(row,facts)
     from .startup_trace_view import startup_trace_view
     row['trace_view'] = startup_trace_view(row,facts)
     return row
@@ -324,8 +326,18 @@ def analyze_startups(rows, min_delta_ms=2., min_ratio=.10):
                 b = [v['states_ms'][state] for _, v in brows if state in (v.get('states_ms') or {})]
                 if t and b and median(t)-median(b) >= min_delta_ms:
                     state_deltas[state] = median(t)-median(b)
+            from .startup_wait_analysis import WAIT_STATES,resolved_wait_title
+            totals={state:sum((v.get('states_ms') or {}).get(state,0) for _,v in trows)
+                    for state in ('Running','Runnable','Sleep','Uninterruptible','IO')}
+            dominant=max(totals,key=totals.get)
+            name=prototype['name']
+            if totals[dominant]>0 and dominant in WAIT_STATES:
+                titles=[resolved_wait_title(r,prototype['path'],dominant) for r,_ in trows]
+                titles=[title for title in titles if title]
+                if not titles:continue
+                name=max(set(titles),key=titles.count)
             findings.append(dict(id='startup-problem-%d' % (len(findings)+1), application_name=app,
-                name=prototype['name'], path=prototype['path'], phase=key[0], role=key[1], reason=reason,
+                name=name, path=prototype['path'], phase=key[0], role=key[1], reason=reason,
                 target=summary(tv), baseline=summary(bv), delta_ms=delta,
                 target_count=summary([v['count'] for _, v in trows]), baseline_count=summary([v['count'] for _, v in brows]),
                 target_occurrences=hits, baseline_occurrences=baseline_hits, target_samples=len(trows), baseline_samples=len(brows),

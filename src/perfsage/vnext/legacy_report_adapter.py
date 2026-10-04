@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from statistics import median
 from .investigation import normalize_caller_symbol, normalize_thread_name
 from .frame_mechanisms import build_frame_mechanism_context, frame_mechanism_hypotheses
+from .experience_impact import normalize_experience
 
 
 def _scope(finding):
@@ -761,9 +762,18 @@ def adapt(result):
             target['duration_label']=('绘帧间隔' if interval.get('interval_measurement')=='frame_interval'
                                       else '帧时长' if interval.get('interval_measurement')=='frame_duration'
                                       else '观测区间')
-        experience=(finding.get('window_evidence') or {}).get('experience_impact') or {}
+        experience=normalize_experience((finding.get('window_evidence') or {}).get('experience_impact') or {})
         if experience.get('code') in ('first_frame_after_operation','initial_touch_moves','click_first_frame'):
             conclusion=experience.get('conclusion')
+            if conclusion:
+                placeholders={'原因未明确','原因待确认','长帧原因待确认','帧间隔原因待确认','Fence关联帧原因待确认'}
+                def replaced(value):
+                    return value in placeholders or (experience['code']=='click_first_frame' and
+                        str(value or '').startswith(('刚按下后的前','点击首帧')))
+                target['analysis_results']=[item for item in target['analysis_results']
+                                            if not replaced(item.get('root_cause'))]
+                if replaced(target.get('root_cause')):
+                    target['root_cause']=conclusion
             if conclusion and not any(item.get('root_cause')==conclusion
                                       for item in target['analysis_results']):
                 target['analysis_results'].append(dict(

@@ -111,9 +111,10 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     // including older payloads that mixed print C markers into slice tracks.
     const displayTracks=[];
     for(const track of w.tracks||[]){
-      if(track.kind==='counter')continue;
-      const events=(track.events||[]).filter(event=>event.marker_type!=='C'&&event.ph!=='C'&&event.kind!=='counter'&&
-        !/^\s*(?:H:\s*)?(?:print\s*:?\s*C\b|C\s*\|)/.test(String(event.name||'')));
+      if(['counter','async'].includes(track.kind))continue;
+      const events=(track.events||[]).filter(event=>!['S','F','C'].includes(event.marker_type)&&
+        !['S','F','C'].includes(event.ph)&&!['counter','async'].includes(event.kind)&&!event.async_marker&&
+        !/^\s*(?:H:\s*)?(?:print\s*:?\s*[SFC]\b|[SFC]\s*\|)/.test(String(event.name||'')));
       if(events.length)displayTracks.push({...track,events});
     }
     const byThread=new Map();

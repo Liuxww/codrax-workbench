@@ -151,6 +151,9 @@ def startup_trace_view(row,facts):
            for cost in part['causes'] if cost['state'] in ('Sleep','Uninterruptible','IO') and cost['duration_ms']>=2
            for interval in cost['intervals_us']]
     source=facts.get('wakeup_source',{})
+    waits.extend((r['start_us'],r['end_us']) for branch in row.get('wait_analysis',{}).get('branches',[])
+                 if branch['state'] in ('Sleep','Uninterruptible','IO')
+                 for r in branch['supported']+branch['unresolved'] if r['end_us']-r['start_us']>=2000)
     edges={}
     for wake in source.get('wakes',{}).get(str(main),[]):
         lo,hi=wake.get('wait_start_ns'),wake.get('timestamp_ns')
