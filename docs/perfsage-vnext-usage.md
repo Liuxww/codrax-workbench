@@ -41,7 +41,7 @@ python scripts/run_trace_vnext.py doctor
 
 Trace 输入架构、统一事实契约和首次解析基准见
 [`trace-ingestion-architecture.md`](trace-ingestion-architecture.md)。
-
+g
 vNext 是独立入口，不改变旧 `run.py` 与 `perfsage` 命令。当前支持文本 ftrace/atrace 已声明子集、gzip 压缩的同类文本、包含明确 `trace-data` script 的 systrace HTML，以及仅含一个有效文本/HTML Trace 的受限 ZIP 容器；其他格式默认明确显示 unsupported，不生成空结论。HTML/ZIP 中的证据行号指向提取后的 ftrace 载荷。ZIP 不解压到磁盘，多个有效 Trace、解压预算超限或加密成员会明确拒绝。Perfetto protobuf／HiTrace 二进制可通过显式转换适配器接入；PerfSage 不猜测二进制布局。
 
 ## 安装

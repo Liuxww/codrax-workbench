@@ -114,6 +114,7 @@ def _window_finding(row):
             interval_measurement=(decision.get('basis') if decision.get('kind')=='long_frame'
                                   else 'observation_window'),
             present_fence_gap=decision.get('present_fence_gap'),
+            analysis_interval=decision.get('analysis_interval'),
             frame_association=decision.get('association'),
             frame_association_status=decision.get('association_status'),
             candidate_frames=decision.get('candidate_frames') or [],

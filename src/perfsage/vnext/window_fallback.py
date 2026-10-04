@@ -83,7 +83,8 @@ def _parallel_jobs(rows,endpoints,limit,run_one,label):
 def _codrax_request(row,trace_path):
     frame=(row.get('frame_decision') or {}).get('representative')
     if not frame:return None
-    start=int(frame['start_ns']);end=int(frame['end_ns'])
+    interval=(row.get('frame_decision') or {}).get('analysis_interval') or frame
+    start=int(interval['start_ns']);end=int(interval['end_ns'])
     if end<=start:return None
     return dict(observation_id='window-%s' % row['window']['row'],
         trace=dict(path=str(trace_path)),frame=dict(thread_id=int(frame['thread_id']),

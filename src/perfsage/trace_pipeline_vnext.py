@@ -20,7 +20,7 @@ from .platform_knowledge import frame_marker_meaning
 from .stage_cache_vnext import StageCache
 
 TRACE_FACT_VERSION='trace-facts/15-raw-inode-identity'
-TRACE_QUERY_VERSION='trace-query/11-sync-stack-chart-events'
+TRACE_QUERY_VERSION='trace-query/12-sleep-priority-context'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
               'render','draw','traversal','measure','layout','present','gpu','surface','compose',
@@ -1039,7 +1039,7 @@ def query_snapshot(raw,queries,backend):
             profile=queries[position].get('investigation_profile','all') if deep else 'shallow'
             need_wakeup=profile in ('all','sleep')
             need_supply=profile in ('all','running','runnable')
-            need_priority=profile in ('all','runnable')
+            need_priority=profile in ('all','runnable','sleep')
             need_kernel=profile in ('all','d','io')
             need_filemap=profile in ('all','io')
             need_binder=profile in ('all','sleep')

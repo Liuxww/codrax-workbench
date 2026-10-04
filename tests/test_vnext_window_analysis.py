@@ -946,10 +946,40 @@ def test_fence_window_investigates_complete_frames_before_observed_gap(tmp_path,
     assert row['preceding_frame_count']==2
     assert [detail['frame']['relation'] for detail in row['details']]==['prior']
     assert [(query['start_time_us'],query['end_time_us']) for query in requested]==[
-        (100040000,100060000)]
+        (100030000,100060000)]
     assert row['frame_decision']['basis']=='frame_duration'
     assert row['frame_decision']['interval']['interval_ns']==20_000_000
     assert any(item['title']=='应用未绘帧（待核实）' for item in row['observations'])
+
+
+def test_long_frame_includes_work_between_previous_and_current_doframe(tmp_path,monkeypatch):
+    from perfsage.vnext.window_fallback import _codrax_request
+    path=_trace(tmp_path)
+    text=path.read_text(encoding='utf-8')
+    text+='\n'.join([
+        'app-main-123 ( 123) [000] .... 100.032000: print: B|123|BetweenFrameWork',
+        'app-main-123 ( 123) [000] .... 100.038000: print: E|123',
+    ])+'\n'
+    path.write_text(text,encoding='utf-8')
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    config['jank_detection']['refresh_hz']=120
+    captured=[]
+    def analyze(observation,fact,**kwargs):
+        captured.append((observation,fact))
+        return ([dict(status='supported',mechanism='function_load',function='BetweenFrameWork')],[],None)
+    monkeypatch.setattr(window_analysis,'analyze_observation',analyze)
+    row,=_analyze_one_trace(path,[_row(path,100040,100060)],'fence-gap',config,'python')
+    decision=row['frame_decision']
+    assert decision['interval']['interval_ns']==20_000_000
+    assert decision['analysis_interval']['start_ns']==100_030_000_000
+    observation,fact=captured[0]
+    assert observation['start_ns']==100_030_000_000
+    assert any(item['name']=='BetweenFrameWork' for item in fact['functions'])
+    chart=row['details'][0]['trace_evidence']['target']
+    assert any(event['name']=='BetweenFrameWork' for track in chart['tracks'] for event in track['events'])
+    finding,_=_window_finding(row)
+    assert finding['start_ns']==100_040_000_000 and finding['end_ns']==100_060_000_000
+    assert _codrax_request(row,path)['frame']['start_time_us']==100030000
 
 
 def test_long_frame_interval_uses_two_period_supply_limit_and_both_threads(tmp_path,monkeypatch):

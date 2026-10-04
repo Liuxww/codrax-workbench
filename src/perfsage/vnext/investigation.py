@@ -380,16 +380,18 @@ def analyze_observation(observation, facts, constraints=None, policy=None):
                 priority_rows=blocker_context.get('target_runnable_priority_durations') or []
                 known_rows=[row for row in priority_rows if row.get('scheduler_priority') is not None]
                 dominant_priority=max(known_rows,key=lambda row:row.get('duration_ns',0)) if known_rows else None
-                blocker_priority=(dominant_priority or {}).get('scheduler_priority')
+                blocker_priority=((dominant_priority or {}).get('scheduler_priority')
+                                  if dominant_priority else blocker_context.get('target_scheduler_priority'))
                 priority_ns=int((dominant_priority or {}).get('duration_ns') or 0)
                 runnable_ns=int(nested_states.get('runnable') or 0)
+                if not dominant_priority and blocker_priority is not None:priority_ns=runnable_ns
                 runnable_dominant=(runnable_ns>max([0]+[int(value or 0)
                     for state,value in nested_states.items() if state!='runnable']))
                 same_semantics=(semantics is not None and semantics==blocker_context.get('priority_semantics'))
                 lower_priority=(same_semantics and main_priority is not None and blocker_priority is not None and (
                     (semantics=='linux_sched_lower_number_is_higher' and blocker_priority>main_priority) or
                     (semantics=='higher_number_is_higher' and blocker_priority<main_priority)))
-                if runnable_dominant and lower_priority and priority_ns>0 and priority_ns>=runnable_ns*0.5:
+                if runnable_dominant and lower_priority and priority_ns>0:
                     nested=dict(mechanism='priority_inversion',status='supported',
                         reason='阻塞线程优先级 %s 低于等待线程优先级 %s，阻塞贡献区间内以 Runnable 为主（%.2f ms）' % (
                             blocker_priority,main_priority,runnable_ns/1e6),
@@ -419,6 +421,10 @@ def analyze_observation(observation, facts, constraints=None, policy=None):
                         complete_function_count=sum(bool(function.get('complete') and
                             function.get('scheduler_coverage_complete',function.get('complete')))
                             for function in blocker_functions),
+                        priority_comparison=dict(waiting_thread_priority=main_priority,
+                            blocker_thread_priority=blocker_priority,semantics=semantics,
+                            same_semantics=same_semantics,lower_priority=lower_priority,
+                            runnable_dominant=runnable_dominant),
                         function_load_min_duration_ms=float(policy.get('function_load_min_duration_ms',1.0)),
                         function_load_min_running_ratio=float(policy.get('function_load_min_running_ratio',0.10))))
                 if nested and nested.get('status')=='supported':
@@ -431,8 +437,14 @@ def analyze_observation(observation, facts, constraints=None, policy=None):
                 else:
                     mechanism='synchronous_wait';status='insufficient'
                     candidate_impact_ns=max(0,int(top.get('contribution_ns') or 0))
-                    reason='%s被%s阻塞，但阻塞线程现有事实仍无法进入确定性根因分支：%s' % (
-                        blocked_function,blocker_name,nested_reason)
+                    diagnostic=sleep_detail['analysis_diagnostic']
+                    state_summary='、'.join('%s %.2f ms' % (STATE_LABELS.get(state,state),
+                        int(nested_states.get(state) or 0)/1e6) for state in ('running','runnable','d','io'))
+                    reason=('%s被%s阻塞，阻塞线程根因待确认：%s；阻塞贡献区间内 %s；'
+                            '完整函数 %d/%d，未知时长 %.2f ms，自身 Sleep %.2f ms 已排除') % (
+                        blocked_function,blocker_name,nested_reason,state_summary,
+                        diagnostic['complete_function_count'],diagnostic['function_count'],
+                        diagnostic['unknown_ns']/1e6,diagnostic['excluded_sleep_ns']/1e6)
             elif analysis.get('segments'):
                 status='insufficient';reason='已检查所有不小于100微秒的Sleep，但唤醒关系不足以定位阻塞线程'
             else:

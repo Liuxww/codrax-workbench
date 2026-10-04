@@ -5,13 +5,14 @@
 Python 解释器执行脚本；每个脚本都接受 `--request-json PATH --result-json PATH`。
 脚本必须将 UTF-8 JSON 写到结果路径，退出码为 0。标准输出不是数据接口。
 
-普通输入来自 `run` / `import` 的 Trace 路径。`scope_catalog.py` 每次只处理
-一份 Trace；PerfSage 分别调用目标与基线 Trace，并在请求中给出上下文：
+`scope_catalog.py` 按分析数据目录返回完整的操作执行序列。同一目录、同一目标/基线侧导入时只调用一次，PerfSage 根据当前数据时间区间匹配序列，不要求工具逐 Trace 判断操作归属。请求如下：
 
 ```json
 {
   "schema": "perfsage-local-tool/1",
   "jank_mode": "external",
+  "data_directory": "/absolute/path/to/case-data",
+  "side": "target",
   "sources": [{
     "source_id": "source-...",
     "side": "target",
@@ -23,8 +24,7 @@ Python 解释器执行脚本；每个脚本都接受 `--request-json PATH --resu
 ```
 
 `side` 是 `target` 或 `baseline`，由 PerfSage 从 `--baseline` 判断；
-`scope_catalog.py` 的请求中 `sources` 始终只有一项，输出不需要重复 `side`
-或 Trace 路径。所有时间均为该 Trace 时间轴上的微秒。
+`scope_catalog.py` 的请求中 `sources` 是该目录、该侧的 Trace 上下文清单，输出不需要重复 `side`、Trace 路径或帧号。操作开始结束时间必须与当前分析数据使用同一时间轴，单位为微秒；不同 Trace 若使用不同起点，工具应先给出同一时间轴上的序列，不能直接混用相对时间。
 `external_jank.py` 仍可收到整轮多份 Trace 的清单。每个结果文件均使用
 `{"schema":"perfsage-local-tool/1","records":[...]}`。
 
@@ -32,36 +32,28 @@ Python 解释器执行脚本；每个脚本都接受 `--request-json PATH --resu
 
 | 脚本 | 调用时机 | `records` 内容 |
 | --- | --- | --- |
-| `scope_catalog.py` | 每份 Trace 导入时调用一次 | 每条只需 `test_case_name`, `execution_id`, `operation_name`, `start_us`, `end_us`。PerfSage 注入目标/基线和 Trace 身份，并按同一用例执行中的首次出现顺序计算操作序号。同一次操作跨多段时返回多条。 |
+| `scope_catalog.py` | 每个数据目录、每侧导入时调用一次 | 返回操作执行序列。每条包含 `test_case_name`, `execution_id`, `operation_name`, `start_us`, `end_us`。PerfSage 自行按时间匹配当前数据的用例和操作；完整序列保存在本次运行中，后续查序列不重复调用工具。 |
 | `external_jank.py` | 仅 `jank_mode=external` | 每条是一帧：`side`, `trace_id`, `trace_path`（推荐）, `frame_id`, `frame_start_time_us`, `frame_duration_ms`, `thread_id`；可选 `application_name`, `test_case_name`, `test_case_execution_id`, `operation_name`, `operation_index`, `operation_type`。一条只算影响一帧。 |
-| `io_file_map.py` | 解析完 Trace 后，发现 dev/ino 时批量调用 | 采用下述 IO 批量转换契约。脚本可以自己读取内部生成的映射文件，不需把映射表复制给 PerfSage。 |
+| `io_file_map.py` | 发现 dev/ino 后，同一运行每个数据目录加载一次 | 直接返回 `dev:{ino:file}` 字典，PerfSage 本地查询。 |
 
-IO 脚本请求采用现有 `perfsage-io-conversion-request/1`：`records` 每条包含
-`conversion_id`, `source_id`, `trace_id`, `source_sha256`,
-`raw_identity:{"dev":"...","ino":...}` 以及 `occurrences`。脚本返回：
+IO 脚本请求及兼容旧协议详见 [vNext 使用文档](perfsage-vnext-usage.md#io-文件身份转换可选)。新请求为 `{"schema":"perfsage-io-map-request/1","data_directory":"...","semantic_version":"..."}`，脚本直接返回：
 
 ```json
-{
-  "schema": "perfsage-io-conversion-result/1",
-  "records": [{
-    "conversion_id": "请求中的 conversion_id",
-    "status": "mapped",
-    "mapped": {"display_name": "实际文件名"}
-  }]
-}
+{"123:456":{"0x123":"ddd.jpg"}}
 ```
 
-例如 `scope_catalog.py` 可返回：
+例如 `scope_catalog.py` 可直接返回以下执行序列，也兼容原有 `{"schema":"perfsage-local-tool/1","records":[...]}` 外层：
 
 ```json
-{"schema":"perfsage-local-tool/1","records":[
+[
   {"test_case_name":"用例A","execution_id":"执行1","operation_name":"浏览内容",
-   "start_us":1000000,"end_us":2400000}
-]}
+   "start_us":1000000,"end_us":2400000},
+  {"test_case_name":"用例A","execution_id":"执行1","operation_name":"打开详情",
+   "start_us":2400000,"end_us":3000000}
+]
 ```
 
-无法唯一映射的 IO 记录返回 `unresolved` 或 `ambiguous`，不要猜测文件名。
-`io_file_map.py` 每轮实际调用，不缓存映射结果，保证内部映射文件更新后生效。
+PerfSage 使用 `[start_us,end_us)` 区间匹配；当前数据有结束时间时要求完整包含。跨操作边界、同一区间有冲突归属、目录或目标/基线侧不同，均不强行归属。IO 查不到键时记录 `unresolved`，不猜测文件名；同一运行复用完整映射，新的运行重新加载。
 
 ## 失败与降级
 

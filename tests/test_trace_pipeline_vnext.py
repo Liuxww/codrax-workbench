@@ -290,6 +290,25 @@ def test_wakeup_graph_is_multihop_bounded_and_preserves_frontier():
     assert len({(row['thread_id'],row['start_ns'],row['end_ns']) for row in continued['nodes']})==3
 
 
+def test_sleep_profile_keeps_waiting_priority_for_runnable_blocker_inversion():
+    raw=dict(states={'10':[[0,50_000_000,'sleep',1,2,0]],
+                     '20':[[0,40_000_000,'runnable',3,4,1],
+                           [40_000_000,50_000_000,'running',4,5,1]]},
+        functions={'10':[dict(id=1,parent_id=None,name='postAndWait',start_ns=0,end_ns=50_000_000)],'20':[]},
+        thread_names={'10':'main','20':'worker'},
+        wakes={'10':[dict(wait_start_ns=0,timestamp_ns=50_000_000,waker_tid=20,exited_state='sleep')]},
+        priorities={'10':[(0,110,1,'sched_switch')],'20':[(0,120,3,'sched_switch')]},
+        cpu_frequencies={},cpu_frequency_limits={},cpu_idle_intervals=[],blocked_reasons={},
+        binder_events=[],binder_pairs={'pairs':[],'ambiguous':[]},io_intervals=[],filemap_events=[],
+        interrupt_intervals=[],thread_lifecycles={},quality=[],first_ns=0,last_ns=50_000_000)
+    fact,=query_snapshot(raw,[dict(thread_id=10,start_time_us=0,end_time_us=50000,
+                                   analysis_depth='deep',investigation_profile='sleep')],'python')
+    assert fact['resource_context']['target_scheduler_priority']==110
+    hypothesis=analyze_observation(dict(observation_id='f',thread_id=10,start_ns=0,end_ns=50_000_000),fact)[0][0]
+    assert hypothesis['status']=='supported'
+    assert hypothesis['sleep_detail']['root_cause']['mechanism']=='priority_inversion'
+
+
 def test_sleep_analysis_aggregates_all_long_sleeps_with_exclusive_blocker_cost():
     raw={'states':{
             '10':[[0,200_000,'sleep',1,2,0],[300_000,500_000,'sleep',3,4,0]],

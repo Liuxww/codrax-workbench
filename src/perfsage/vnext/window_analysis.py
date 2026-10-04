@@ -379,7 +379,14 @@ def _window_frame_decision(frames,start_ns,end_ns,refresh_hz):
         if long_spans else None)
     if span:
         duration=span['end_ns']-span['start_ns']
+        preceding=[frame for frame in frames if frame['thread_id']==span['thread_id'] and
+                   frame.get('marker_complete',True) and frame['end_ns']<=span['start_ns']]
+        previous=max(preceding,key=lambda frame:(frame['start_ns'],frame['end_ns'])) if preceding else None
+        analysis_start=previous['end_ns'] if previous else span['start_ns']
         return dict(kind='long_frame',basis='frame_duration',representative=span,
+                    analysis_interval=dict(start_ns=analysis_start,end_ns=span['end_ns'],
+                        interval_ns=span['end_ns']-analysis_start,
+                        basis='previous_frame_end_to_current_frame_end' if previous else 'frame_duration'),
                     interval=dict(start_ns=span['start_ns'],end_ns=span['end_ns'],
                                   interval_ns=duration,observation_overlap_ns=span.get('overlap_ns',0)),
                     threshold_ns=threshold_ns,refresh_period_ns=period_ns)
@@ -722,9 +729,11 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
                     (frames if kind=='startup' and frames else
                      _fallback_threads(raw,start_ns,end_ns) if kind=='startup' else []))
         # Short frames linked to a long fence gap still need sequence analysis.
+        analysis_interval=((frame_decision.get('analysis_interval') or frame_decision.get('interval'))
+                           if frame_decision else None)
         if kind=='fence-gap' and frame_decision['kind']=='long_frame' and \
                 swaps.get('attribution')=='same_process' and swaps.get('thread_ids'):
-            interval=frame_decision['interval']
+            interval=analysis_interval
             render_tid=next((marker['thread_id'] for marker in swaps['markers']
                 if marker['thread_id'] in swaps['thread_ids'] and
                 _overlap(marker['start_ns'],marker['end_ns'],
@@ -732,9 +741,9 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
             candidates.append(dict(thread_id=render_tid,
                 thread_name=(raw.get('thread_names') or {}).get(str(render_tid),'RenderThread'),
                 name='RenderThread',platform=candidates[0].get('platform'),
-                start_ns=frame_decision['interval']['start_ns'],
-                end_ns=frame_decision['interval']['end_ns'],role='render_thread'))
-        bounds=[(frame_decision['interval']['start_ns'],frame_decision['interval']['end_ns'])
+                start_ns=interval['start_ns'],
+                end_ns=interval['end_ns'],role='render_thread'))
+        bounds=[(analysis_interval['start_ns'],analysis_interval['end_ns'])
                 if kind=='fence-gap' and (frame_decision['kind']=='long_frame' or
                     frame.get('role')=='render_thread') else
                 (frame['start_ns'],frame['end_ns']) if kind=='fence-gap' else
@@ -803,8 +812,8 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
         thread_interaction=None
         if kind=='fence-gap' and frame_decision['kind'] in ('long_frame','fence_frame') and \
                 any(item['frame'].get('role')=='render_thread' and
-                    item['frame']['start_ns']==frame_decision['interval']['start_ns'] and
-                    item['frame']['end_ns']==frame_decision['interval']['end_ns']
+                    item['frame']['start_ns']==analysis_interval['start_ns'] and
+                    item['frame']['end_ns']==analysis_interval['end_ns']
                     for item in details):
             main_detail=details[0]
             main_calls=main_detail['result'].get('functions') or []

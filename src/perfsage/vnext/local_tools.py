@@ -21,6 +21,10 @@ SCHEMA = 'perfsage-local-tool/1'
 
 
 def _records(payload, name):
+    if name=='scope_catalog' and isinstance(payload,list):
+        if any(not isinstance(row,dict) for row in payload):
+            raise ValueError('scope_catalog: execution sequence must contain objects')
+        return payload
     if not isinstance(payload, dict) or payload.get('schema') != SCHEMA:
         raise ValueError('%s: result.schema must be %s' % (name, SCHEMA))
     records = payload.get('records')
@@ -65,8 +69,8 @@ def _scope_rows(rows, source):
             raise ValueError('scope_catalog.records[%d]: start_us/end_us required' % index) from exc
         if not math.isfinite(start) or not math.isfinite(end) or end<=start:
             raise ValueError('scope_catalog.records[%d]: invalid time interval' % index)
-        output.append(dict(source_id=source['source_id'],side=source['side'],
-            trace_path=source['path'],start_us=start,end_us=end,
+        output.append(dict(side=source['side'],data_directory=source['data_directory'],
+            start_us=start,end_us=end,
             test_case_name=str(values['test_case_name']).strip(),
             test_case_execution_id=str(values['execution_id']).strip(),
             operation_name=str(values['operation_name']).strip()))
@@ -77,7 +81,7 @@ def _ordered_scopes(rows):
     ordinal={}
     for row in sorted(rows,key=lambda item:(item['side'],item['test_case_name'],
                                               item['test_case_execution_id'],item['start_us'])):
-        group=(row['side'],row['test_case_name'],row['test_case_execution_id'])
+        group=(row['side'],row.get('data_directory'),row['test_case_name'],row['test_case_execution_id'])
         names=ordinal.setdefault(group,{})
         row['operation_index']=names.setdefault(row['operation_name'],len(names)+1)
     return rows
@@ -96,14 +100,20 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120):
                  for row in sources]), ensure_ascii=False, indent=2), encoding='utf-8')
     facts = dict(scopes=[], jank=[], status={})
     scope_sources=[source for source in sources if source.get('status','observed')=='observed']
+    scope_groups={}
+    for source in scope_sources:
+        root=str(Path(source.get('data_directory') or Path(source['path']).parent).resolve())
+        scope_groups.setdefault((source['side'],root),[]).append(source)
     scope_jobs=[]
-    for index,source in enumerate(scope_sources):
+    for index,((side,root),group) in enumerate(scope_groups.items()):
+        context=dict(side=side,data_directory=root)
         scope_request=output_dir/('scope-request-%d.json' % index)
         scope_request.write_text(json.dumps(dict(schema=SCHEMA,jank_mode=mode,
+            data_directory=root,side=side,
             sources=[dict(source_id=source['source_id'],side=source['side'],
                           trace_path=source['path'],trace_id=Path(source['path']).name,
-                          sha256=source.get('sha256'))]),ensure_ascii=False,indent=2),encoding='utf-8')
-        scope_jobs.append((source,scope_request,'scope_catalog-%d' % index))
+                          sha256=source.get('sha256')) for source in group]),ensure_ascii=False,indent=2),encoding='utf-8')
+        scope_jobs.append((context,scope_request,'scope_catalog-%d' % index))
     with ThreadPoolExecutor(max_workers=min(8,max(1,len(scope_jobs)+(mode=='external')))) as pool:
         scope_futures=[pool.submit(_run_one,'scope_catalog',directory,scope_request,
             output_dir,timeout_seconds,stem) for _,scope_request,stem in scope_jobs]
@@ -118,10 +128,10 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120):
                 rows=_scope_rows(rows,source)
                 facts['scopes'].extend(rows)
             except Exception as exc:
-                LOG.warning('stage=local_tool tool=scope_catalog status=failed source_id=%s error=%s',
-                            source['source_id'],exc)
+                LOG.warning('stage=local_tool tool=scope_catalog status=failed data_directory=%s error=%s',
+                            source['data_directory'],exc)
                 status=dict(status='failed',records=0,error_type=type(exc).__name__,error=str(exc))
-        per_source.append(dict(source_id=source['source_id'],side=source['side'],**status))
+        per_source.append(dict(data_directory=source['data_directory'],side=source['side'],**status))
     states={item['status'] for item in per_source}
     aggregate=('not_installed' if not per_source or states=={'not_installed'} else
                'succeeded' if states=={'succeeded'} else
@@ -161,6 +171,9 @@ def io_converter_config(tool_dir=None):
 
 
 def _source_matches(record, source):
+    if record.get('data_directory'):
+        root=Path(source.get('data_directory') or Path(source.get('path','')).parent).resolve()
+        return record.get('side')==source.get('side') and Path(record['data_directory']).resolve()==root
     if record.get('_unresolved_source'):
         return False
     if record.get('source_id') is not None:
@@ -193,10 +206,11 @@ def apply_scopes(observations, sources, records):
         if start is None:
             continue
         timestamp_us = float(start) / 1000
+        end_us=float(observation.get('end_ns',start))/1000
         candidates = []
         for row in by_source.get(observation.get('source_id'), ()):
             try:
-                if float(row['start_us']) <= timestamp_us < float(row['end_us']):
+                if float(row['start_us']) <= timestamp_us < float(row['end_us']) and end_us<=float(row['end_us']):
                     candidates.append(row)
             except (KeyError, TypeError, ValueError):
                 continue
@@ -204,6 +218,9 @@ def apply_scopes(observations, sources, records):
             continue
         candidates.sort(key=lambda row: (float(row['end_us']) - float(row['start_us']),
                                          -float(row['start_us'])))
+        best=candidates[0]
+        ties=[row for row in candidates if (row['start_us'],row['end_us'])==(best['start_us'],best['end_us'])]
+        if len({tuple(row.get(field) for field in fields) for row in ties})>1:continue
         scope = observation.setdefault('scope', {})
         for field in fields:
             value = candidates[0].get(field)
