@@ -121,7 +121,7 @@ Provider 帧号优先由 vNext Trace 索引解析；缺号或平台身份未命�
 
 所有丢帧口径均排除线程名为 `android.anim` 的帧；该线程仍可作为其他线程问题的调度或唤醒链证据。Provider 提供的丢帧若无法从 Trace 线程 ID 解析线程名，应同时提供 `thread_name` 以执行这一排除规则。
 
-- `jank_event_sync`：使用 Trace 中明确声明的 `jank_event_sync` 事件及其 `jank_frames`。
+- `trace_marker`：使用用户指定的完整 Trace 点位区间；支持点位出现即异常、字段大于零、点位耗时超过阈值三种规则。点位名称通过 `--jank-marker` 或配置 `jank_detection.marker.name` 指定。
 - `frame_duration`：Android 使用完整 `Choreographer#doFrame`；鸿蒙使用应用进程内完整 `OnVsyncEvent now:...` 区间的耗时判定。鸿蒙帧可用相同 VSync 时间戳关联 `ReceiveVsync` 的 `vsyncId`，用 `MarshRSTransactionData` 与 RS `ProcessCommandUni` 中相同的事务标识记录提交/接收证据；事务关联不等于实际送显。
 - `frame_interval`：Android 使用相邻 `frameTimelineInfo`；鸿蒙使用同一应用线程上相邻完整 `OnVsyncEvent` 的开始时间间隔判定。
 - `present_fence`：从完成的 `Waiting for PresentFence_*` 区间观察连续送显间隔，按配置的刷新率或该 Trace 的短间隔估算刷新周期；严格只计入丢失超过 2 个刷新机会的间隔。必须在间隔内有唯一结束的应用 `doFrame` 才生成帧分析记录；该关联仅是时间候选，不宣称已通过 buffer 确认。
@@ -129,14 +129,33 @@ Provider 帧号优先由 vNext Trace 索引解析；缺号或平台身份未命�
 
 影响帧数按“实际异常帧记录数”统计，一条帧始终只计 1 帧。某帧持续 8 个刷新周期仍是影响 1 帧；`jank_frames`、跨越刷新周期数和耗时只作为严重程度保留，不会累加到影响帧数。外部模式输入的 `count` 也必须是实际受影响帧数。
 
-`jank_event_sync` 的根因取证窗口随严重程度自适应：以关联 `Choreographer#doFrame` 的结束时间为锚点，窗口长度为 `jank_frames × (1 / refresh_hz)`。打点中的 `start_ts/end_ts` 作为检测器统计窗口单独保留，不直接冒充应用帧执行区间。若 Trace 无法关联到 `doFrame`，则以打点 `end_ts` 为窗口终点，仍使用相同的严重程度窗口长度。
+`trace_marker` 不预设平台或点位字段：默认精确匹配名称，出现一个完整点位区间就生成一条异常记录。取证窗口使用该点位自身的 Trace 起止时间，不猜测载荷中 start_ts/end_ts 的单位或含义。字段值仅作严重程度，每条匹配记录仍计 1 个影响帧；调用方需保证点位代表一条异常帧记录。重复／嵌套的不同点位不会自动猜测为同一帧。未闭合或零长度点位不生成记录，并写入 incomplete_markers；字段缺失或无效写入 invalid_fields，不能当作已确认正常。
+
+旧的 `--jank-mode jank_event_sync` 已移除；原点位可通过下面的通用配置迁移，不再内置专用字段或 doFrame 锚点。旧模式任务需要重新导入，原有报告文件不受影响。
+
+```json
+{
+  "jank_detection": {
+    "mode": "trace_marker",
+    "marker": {
+      "name": "jank_event_sync:",
+      "match": "prefix",
+      "rule": "positive_field",
+      "field": "jank_frames"
+    }
+  }
+}
+```
+
+`match` 可选 `exact`（默认）或 `prefix`，区分大小写；`rule` 可选 `occurrence`（默认）、`positive_field`、`duration`。字段规则读取点位名称中的 `字段=数值`，仅正有限数值触发；耗时规则要求提供正数 `threshold_ms`，严格大于阈值才触发。规则配置进入指标版本，不同规则不会被当成同一比较口径。更换点位只需修改配置，无需改解析代码。
+
 
 五种运行方式分别为：
 
 ```powershell
-# 1. Trace 明确丢帧事件
+# 1. 用户指定异常点位（默认出现即异常）
 python scripts/run_trace_vnext.py run D:\traces\target `
-  --jank-mode jank_event_sync --workspace outputs\vnext
+  --jank-mode trace_marker --jank-marker "MyDroppedFrame" --workspace outputs\vnext
 
 # 2. 帧长；阈值从配置文件 thresholds.frame_duration_ms 读取
 python scripts/run_trace_vnext.py run D:\traces\target `

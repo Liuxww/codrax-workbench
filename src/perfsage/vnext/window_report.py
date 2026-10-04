@@ -23,7 +23,13 @@ def _window_finding(row):
         (selected_frame and item.get('frame',{}).get('thread_id')==selected_frame.get('thread_id')
          and item.get('frame',{}).get('start_ns')==selected_frame.get('start_ns'))),None)
     gap_details=(row.get('submission_gap_analysis') or {}).get('details') or []
-    gap_winner=max(gap_details,key=lambda item:item.get('impact_ms') or 0) if gap_details else None
+    # A directly observed frame-to-DrawFrame/swapBuffers sequence is the
+    # primary multi-frame finding. Gap work may remain supporting evidence,
+    # but must not turn the card back into a single-thread root cause.
+    has_sequence=bool((row.get('draw_sequence') or {}).get('count') or
+                      (row.get('submission_sequence') or {}).get('count'))
+    gap_winner=(max(gap_details,key=lambda item:item.get('impact_ms') or 0)
+                if gap_details and not has_sequence else None)
     fallback=row.get('fallback') or {}
     representative=selected_frame
     if detail and detail.get('evidence_status')=='supported':
@@ -57,7 +63,7 @@ def _window_finding(row):
         observed_conclusion=str((row.get('multi_frame_analysis') or {}).get('conclusion') or '').strip()
         hypothesis=dict(source='window_observation',mechanism='window_presentation',
             status=status,summary=('应用未绘制' if draw_sequence.get('count') else
-                                   '前序%d帧未送显' % sequence['count'] if sequence.get('count')
+                                   '前序帧未送显' if sequence.get('count')
                                    else '应用未送显' if no_swap else
                                    observed_conclusion if observed_conclusion else '原因未明确'),
             reason=evidence)

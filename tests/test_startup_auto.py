@@ -24,7 +24,9 @@ def test_scans_launcher_click_to_app_buffer_with_nested_flow(tmp_path):
     assert row['start_us']==1_000_000 and row['first_frame_us']==1_400_000
     assert row['complete_us'] is None
     assert sum(item['duration_ms'] for item in row['android_flow'])==400
-    assert [item['group'] for item in row['android_flow']]==['响应']+['首帧准备']*5
+    assert all(item['group']=='启动过程' for item in row['android_flow'])
+    assert row['response_us'] is None
+    assert row['startup_request_us']==1_050_000
 
 
 def test_does_not_infer_launch_without_launcher_up(tmp_path):
@@ -36,3 +38,15 @@ def test_does_not_infer_launch_without_launcher_up(tmp_path):
         _line(44,42,1.400000,'C','QueuedBuffer - com.example.app/Main#0BLAST#0|1'),
     ]),encoding='utf-8')
     assert scan_startups(trace)==[]
+
+
+def test_missing_system_request_does_not_drop_launch(tmp_path):
+    trace=tmp_path/'startup.ftrace'
+    trace.write_text(''.join([
+        _line(20,20,1.,'B','publishMotionEvent(inputChannel=launcher, action=1)'),
+        _line(42,42,1.1,'B','bindApplication'),
+        _line(42,42,1.2,'B','activityStart'),
+        _line(42,42,1.25,'B','activityResume'),
+        _line(44,42,1.4,'C','QueuedBuffer - com.example.app/Main#0BLAST#0|1')]),encoding='utf-8')
+    row=scan_startups(trace)[0]
+    assert row['response_us'] is None and row['startup_request_us'] is None

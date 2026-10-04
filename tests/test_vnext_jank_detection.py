@@ -1,3 +1,4 @@
+from pathlib import Path
 import json
 
 from perfsage.vnext.jank_detection import detect,validate_config
@@ -25,21 +26,18 @@ def _source():return {'source_id':'trace-a','side':'target'}
 
 
 def test_modes_are_mutually_exclusive_and_produce_different_authorities():
-    event=detect(_raw(),_source(),{'mode':'jank_event_sync','refresh_hz':60})
+    event=detect(_raw(),_source(),{'mode':'trace_marker','refresh_hz':60,'marker':{'name':'jank_event_sync:', 'match':'prefix','rule':'positive_field','field':'jank_frames'}})
     duration=detect(_raw(),_source(),{'mode':'frame_duration','refresh_hz':60})
     interval=detect(_raw(),_source(),{'mode':'frame_interval','refresh_hz':60})
     assert [(row['metric_definition_id'],row['count'],row['count_unit']) for row in event]==[
-        ('jank_event_sync',1,'affected_frames')]
+        ('trace_marker',1,'affected_frames')]
     assert [(row['metric_definition_id'],row['count'],row['count_unit']) for row in duration]==[
         ('frame_duration',1,'affected_frames')]
     assert [(row['metric_definition_id'],row['count'],row['count_unit']) for row in interval]==[
         ('frame_interval',1,'affected_frames')]
-    assert event[0]['scope']['declared_jank_frames']==7
-    assert event[0]['scope']['analysis_window_basis']=='severity_refresh_periods_ending_at_do_frame_end'
-    assert event[0]['locations'][0]['end']==140_000_000
-    assert event[0]['locations'][0]['end']-event[0]['locations'][0]['start']==round(7*1_000_000_000/60)
-    assert event[0]['scope']['detector_window_start_ns']==90
-    assert event[0]['scope']['detector_window_end_ns']==150
+    assert event[0]['scope']['severity']==7
+    assert event[0]['locations'][0]['start']==139_000_000
+    assert event[0]['locations'][0]['end']==139_100_000
     assert duration[0]['scope']['missed_refresh_opportunities']==2
     assert interval[0]['scope']['missed_refresh_opportunities']==2
     assert detect(_raw(),_source(),{'mode':'external','refresh_hz':60})==[]
@@ -84,8 +82,8 @@ def test_harmony_app_frame_reuses_frame_detection_and_exact_rs_transaction_link(
 
 
 def test_only_five_modes_are_accepted():
-    for mode in ('jank_event_sync','frame_duration','frame_interval','present_fence','external'):
-        assert validate_config({'mode':mode})['mode']==mode
+    for mode in ('trace_marker','frame_duration','frame_interval','present_fence','external'):
+        assert validate_config({'mode':mode,'marker':{'name':'custom'}})['mode']==mode
     try:validate_config({'mode':'auto'})
     except ValueError as exc:assert 'jank_detection.mode' in str(exc)
     else:raise AssertionError('auto must not silently mix jank definitions')
@@ -214,3 +212,58 @@ def test_unlabelled_investigation_never_selects_android_anim():
     assert _unlabelled_candidates(raw)==[(20,main)]
     raw['functions']['20']=[dict(main,name='unlabelled work')]
     assert _unlabelled_candidates(raw)==[(20,raw['functions']['20'][0])]
+
+
+def test_marker_rules_and_quality_are_explicit():
+    import pytest
+    raw={'functions':{'10':[
+        dict(id=1,name='Late: missed=3',start_ns=100,end_ns=200),
+        dict(id=2,name='Late: missed=0',start_ns=201,end_ns=300),
+        dict(id=3,name='Late: other=3',start_ns=301,end_ns=400),
+        dict(id=4,name='Late: missed=nan',start_ns=401,end_ns=500),
+        dict(id=5,name='Late: missed=2',start_ns=501,end_ns=600,marker_complete=False),
+        dict(id=6,name='NotLate: missed=4',start_ns=601,end_ns=700)]}}
+    cfg=dict(mode='trace_marker',marker=dict(name='Late:',match='prefix',rule='positive_field',field='missed'))
+    diagnostics={};rows=detect(raw,_source(),cfg,diagnostics)
+    assert len(rows)==1 and rows[0]['scope']['severity']==3 and rows[0]['count']==1
+    assert diagnostics['invalid_fields']==2 and diagnostics['incomplete_markers']==1
+    assert diagnostics['matched_markers']==5
+    for invalid in ({'mode':'jank_event_sync'},{'mode':'trace_marker'},
+                    dict(mode='trace_marker',marker=dict(name='X',rule='positive_field'))):
+        with pytest.raises(ValueError):validate_config(invalid)
+    duration=dict(mode='trace_marker',marker=dict(name='Late:',match='prefix',rule='duration',threshold_ms=.0001))
+    assert detect(raw,_source(),duration)==[]  # strictly greater, not >=
+    exact=dict(mode='trace_marker',marker=dict(name='Late: missed=3'))
+    assert len(detect(raw,_source(),exact))==1
+    assert detect(raw,_source(),exact)[0]['definition_revision']!=rows[0]['definition_revision']
+
+
+def test_custom_marker_cli_runs_from_text_trace(tmp_path,capsys):
+    from perfsage.vnext.cli import main
+    trace=tmp_path/'custom.ftrace'
+    trace.write_text('app-10 ( 10) [001] .... 100.000000: tracing_mark_write: B|10|CustomMiss\n'
+                     'app-10 ( 10) [001] .... 100.020000: tracing_mark_write: E|10\n',encoding='utf-8')
+    assert main(['run',str(trace),'--jank-mode','trace_marker','--jank-marker','CustomMiss',
+                 '--backend','python','--workers','1','--workspace',str(tmp_path/'runs')])==0
+    result=json.loads(capsys.readouterr().out)
+    data=json.loads((Path(result['run_dir'])/'analysis.json').read_text(encoding='utf-8'))
+    assert data['sources'][0]['jank_detection']['qualifying_markers']==1
+    assert any(row.get('metric_kind')=='jank' for row in data['findings'])
+
+
+def test_marker_cli_rejects_old_option_and_wrong_mode():
+    import pytest
+    from perfsage.vnext.cli import main
+    with pytest.raises(SystemExit):
+        main(['import','unused','--jank-mode','jank_event_sync'])
+
+
+def test_marker_import_registers_custom_name_for_compact_discovery(tmp_path):
+    from perfsage.trace_pipeline_vnext import select_function_catalog
+    path=tmp_path/'input.ftrace'
+    path.write_text('app-10 [001] .... 100.0: tracing_mark_write: B|10|CustomMiss\n'
+                    'app-10 [001] .... 100.1: tracing_mark_write: E|10\n')
+    run=create_run([path],tmp_path/'runs',jank_mode='trace_marker',jank_marker='CustomMiss')
+    config=json.loads((run/'import.json').read_text(encoding='utf-8'))['config']
+    assert select_function_catalog([{'name':'CustomMiss','name_offset':17}],
+                                   config['function_candidate_policy'])==[17]

@@ -67,7 +67,8 @@ def test_window_locates_application_without_launcher_input():
     record,error=_discover_in_window(window,facts,'music.ftrace')
     assert error is None
     assert record['thread_id']==42 and record['application_name']=='音乐'
-    assert record['response_us']==1_030_000
+    assert record['response_us'] is None
+    assert record['response_anchor_us']==1_030_000
     assert record['first_frame_us']==1_400_000
     assert record['complete_us']==1_600_000
 

@@ -227,7 +227,7 @@ def _configuration(path=None):
     return config
 
 
-def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,provider=None,tool_dir=None):
+def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,provider=None,tool_dir=None):
     workspace=Path(workspace).resolve();workspace.mkdir(parents=True,exist_ok=True)
     run_id=run_id or time_id();run=workspace/run_id;run.mkdir(parents=True,exist_ok=False)
     config=_configuration(config_path)
@@ -244,9 +244,18 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
     thresholds=dict(config.get('thresholds') or {})
     jank_config=dict(config.get('jank_detection') or {})
     if jank_mode is not None:jank_config['mode']=jank_mode
+    if jank_marker is not None:
+        if jank_config['mode']!='trace_marker':
+            raise ValueError('--jank-marker requires --jank-mode trace_marker')
+        jank_config['marker']=dict(jank_config.get('marker') or {},name=jank_marker)
     for name in ('frame_duration_ms','frame_interval_ms'):
         jank_config[name]=thresholds.get(name)
     config['jank_detection']=validate_jank_detection(jank_config)
+    if jank_config['mode']=='trace_marker':
+        policy=dict(config['function_candidate_policy'])
+        policy['tokens']=list(policy['tokens'])+[config['jank_detection']['marker']['name'].lower()]
+        config['function_candidate_policy']=trace_pipeline_module.validate_function_candidate_policy(policy)
+
     policy=dict(config.get('analysis_policy') or {})
     for name in ('supply_threshold_ms','low_priority_threshold','low_priority_min_duration_ms',
                  'low_priority_min_runnable_ratio','function_load_min_duration_ms',
@@ -1238,13 +1247,10 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
             detection_details={}
             detected=detect_jank(raw,source,jank_config,diagnostics=detection_details)
             metrics.extend(detected)
-            if jank_config['mode']=='present_fence':
-                source['jank_detection']=dict(mode='present_fence',detected_frames=len(detected),
+            if jank_config['mode'] in ('present_fence','trace_marker'):
+                source['jank_detection']=dict(mode=jank_config['mode'],detected_frames=len(detected),
                                               **detection_details)
             if not detected:
-                markers=(sum(row.get('name','').startswith('jank_event_sync:')
-                             for rows in raw.get('functions',{}).values() for row in rows)
-                         if jank_config['mode']=='jank_event_sync' else 0)
                 if jank_config['mode']=='present_fence':
                     reason=('no_completed_present_fence_waits' if not detection_details['signal_count']
                             else 'no_continuous_present_fence_pairs' if not detection_details['continuous_pairs']
@@ -1254,15 +1260,10 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
                     reason='no_matching_jank_events'
                 source.setdefault('jank_detection',{}).update(mode=jank_config['mode'],
                                                                detected_frames=0,reason=reason)
-                if jank_config['mode']=='jank_event_sync':
-                    source['jank_detection']['jank_event_sync_markers']=markers
-                if jank_config['mode']=='jank_event_sync':
-                    LOG.warning('run_id=%s stage=jank_detection status=%s path=%s mode=%s '
-                                'jank_event_sync_markers=%d',manifest['run_id'],reason,
-                                source['path'],jank_config['mode'],markers)
-                else:
-                    LOG.warning('run_id=%s stage=jank_detection status=%s path=%s mode=%s',
-                                manifest['run_id'],reason,source['path'],jank_config['mode'])
+                if jank_config['mode']=='trace_marker':
+                    source['jank_detection'].update(detection_details)
+                LOG.warning('run_id=%s stage=jank_detection status=%s path=%s mode=%s details=%s',
+                            manifest['run_id'],reason,source['path'],jank_config['mode'],detection_details)
     metrics,excluded_jank=_without_excluded_jank_threads(metrics,parsed)
     external_frame_resolution=(resolve_external_frames(metrics,parsed)
                                if jank_config['mode']=='external' else [])

@@ -6,6 +6,8 @@ import re
 
 from perfsage.startup_auto import scan_startups
 from perfsage.startup_pipeline import _parse_cached, run_startup_analysis
+from perfsage.startup_association import load_association_config
+from perfsage.startup_identity import is_shell_assistant
 
 from .window_inputs import acquire_traces, read_windows
 
@@ -23,14 +25,17 @@ def _match_launch(window, launches):
     start = window['start_ms'] * 1000
     end = window['end_ms'] * 1000
     eligible = [row for row in launches
-                if start <= row['start_us'] < end and
-                start < row['response_us'] < row['first_frame_us'] <= end]
+                if not is_shell_assistant(row.get('application_name','')) and
+                start <= row['start_us'] < end and
+                row.get('first_frame_us') is not None and
+                row['start_us'] < row['first_frame_us'] <= end and
+                (row.get('response_us') is None or start <= row['response_us'] < row['first_frame_us'])]
     return min(eligible, key=lambda row: abs(row['start_us'] - start)) if eligible else None
 
 
 _FRAME = re.compile(r'(?:Choreographer[#.]doFrame|OnVsyncEvent)', re.I)
 _SUBMIT = re.compile(r'(?:egl)?swapBuffers|QueuedBuffer|MarshRSTransactionData', re.I)
-_LIFECYCLE = re.compile(r'bindApplication|activityStart|activityResume|Ability.*(?:Start|Foreground)', re.I)
+_LIFECYCLE = re.compile(r'bindApplication|activityStart|activityResume|HandleLaunchApplication|JsAbilityStage::(?:LoadModule|OnCreate)|JsUIAbility::(?:Init|OnStart|OnSceneCreated|OnForeground)', re.I)
 _REQUEST = re.compile(r'startActivityInner|startActivity|StartAbility|AbilityManager', re.I)
 _SYSTEM_THREAD = re.compile(r'^(?:system_server|surfaceflinger|launcher|render_service|rsmain)', re.I)
 
@@ -55,6 +60,8 @@ def _discover_in_window(window, facts, path):
     ranked=[]
     for pid,items in by_pid.items():
         main=names.get(pid,'')
+        if is_shell_assistant(main) or any(is_shell_assistant(item['name']) for item in items
+                                          if 'HandleLaunchAbility' in item['name']):continue
         if _SYSTEM_THREAD.search(str(main)):continue
         own=[item for item in items if item['thread_id']==pid]
         if not own:continue
@@ -94,21 +101,22 @@ def _discover_in_window(window, facts, path):
     flow=[]
     for (left_name,left),(right_name,right) in zip(boundaries,boundaries[1:]):
         if right>left:
-            flow.append(dict(group='响应' if right<=response else
-                                   '首帧准备' if first else '启动过程（首帧未观测）',
+            flow.append(dict(group='启动过程',
                              stage=right_name,start_us=left,end_us=right,
                              duration_ms=round((right-left)/1000,3)))
-    return dict(side='target',trace_id=Path(path).stem,
+    harmony=Path(path).suffix.lower()=='.sys'
+    return dict(side='target',platform='harmony' if harmony else 'aosp',trace_id=Path(path).stem,
         startup_id='Excel row %d' % window['row'],trace_path=str(path),
         thread_id=pid,render_thread_ids=sorted({item['thread_id'] for item in submits
                                                 if item['thread_id']!=pid}),
         application_name=window['application_name'],
-        start_us=start,response_us=response,first_frame_us=first,
+        start_us=start,response_us=None,response_anchor_us=response,first_frame_us=first,
         complete_us=end,test_case_name=window.get('test_case_name',''),
         operation_name=window.get('operation_name',''),trace_url=window.get('trace_url',''),
         milestone_evidence=dict(start='external_Excel_interval_start',
-            response=('startActivity_proxy' if requests else 'first_application_startup_work_proxy'),
-            first_frame='application_QueuedBuffer_not_present_fence' if first else 'not_observed',
+            response='desktop_presentation_not_observed',
+            first_frame=('application_RS_transaction_not_present_fence' if harmony else
+                         'application_QueuedBuffer_not_present_fence') if first else 'not_observed',
             complete='external_Excel_interval_end'),android_flow=flow),None
 
 
@@ -119,6 +127,7 @@ def run_startup_workbook(workbook_path, workspace, *, download_workers=4,
     workspace.mkdir(parents=True, exist_ok=True)
     from .engine import _configuration
     config = _configuration(config_path)
+    association_config=load_association_config(config_path)
     windows = acquire_traces(read_windows(workbook_path, default_application=app_name),
                              workspace / 'trace-downloads', workers=download_workers,
                              max_bytes=int(config['budgets']['max_trace_bytes']))
@@ -130,7 +139,7 @@ def run_startup_workbook(workbook_path, workspace, *, download_workers=4,
     for path, trace_windows in by_trace.items():
         launches=[]
         if Path(path).suffix.lower() in ('.ftrace', '.systrace', '.trace'):
-            try:launches=scan_startups(path)
+            try:launches=scan_startups(path,association_config=association_config)
             except (OSError,ValueError):pass  # unified Trace facts remain usable
         facts=None;parse_error=None
         for item in trace_windows:
@@ -143,7 +152,10 @@ def run_startup_workbook(workbook_path, workspace, *, download_workers=4,
                              for row in trace_windows])
                     except (OSError,ValueError) as exc:parse_error=str(exc)
                 if parse_error is None:
-                    found,reason=_discover_in_window(item,facts,path)
+                    from perfsage.startup_guest import locate_guest_startups
+                    guest_launches=locate_guest_startups(facts,path,association_config=association_config)
+                    found=_match_launch(item,guest_launches)
+                    if found is None:found,reason=_discover_in_window(item,facts,path)
                 else:reason='Trace parsing failed: '+parse_error
                 if found is None:
                     errors.append(dict(startup_id='Excel row %d' % item['row'],

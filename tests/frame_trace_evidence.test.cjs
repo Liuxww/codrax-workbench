@@ -7,7 +7,7 @@ assert(html.includes('marker-end='));assert(html.includes('调度唤醒'));asser
 assert(html.includes('main'));assert(html.includes('worker'));
 const reversed={...w,main_thread_key:'0',tracks:[tracks[1],tracks[0]]};
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:reversed}});
-assert(html.indexOf('>main</text>')<html.indexOf('>worker</text>'));
+assert(html.indexOf('>main</tspan>')<html.indexOf('>worker</tspan>'));
 const wakeup={...reversed,evidence_kind:'wakeup_chain',
   evidence_events:[{id:'wait',label:'等待'}],
   evidence_relations:['wake'],
@@ -40,6 +40,15 @@ assert.notEqual(barY('second child'),barY('first root'));
 assert.equal(barY('first child')-barY('first root'),22);
 assert.equal(barY('second child')-barY('second root'),22);
 console.log('frame Trace evidence: 10 assertions passed');
+const startup={...w,source_kind:'startup_trace_facts',overview_phases:[{label:'响应',start_ms:0,end_ms:3}],
+  overview_stages:[{label:'初始化',start_ms:3,end_ms:9}],focus_regions:[{label:'工作线程阻塞',start_ms:4,end_ms:6,duration_ms:2}]};
+html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:startup}});
+assert(html.includes('启动全程概览'));
+assert(html.includes('data-startup-focus='));
+assert(html.includes('局部放大'));
+assert(html.includes('<details class="frame-trace-side" ><summary>完整时序（按需展开）'));
+assert(html.includes('2.00 ms'));
+console.log('startup overview/focus: 5 assertions passed');
 if(process.argv[2]){
   const fs=require('node:fs');
   const report=fs.readFileSync(process.argv[2],'utf8');

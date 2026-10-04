@@ -63,6 +63,7 @@ def _startup_facts(raw):
                 thread_name=names.get(tid,str(tid)),process_id=tid,
                 thread_role='render' if names.get(tid)=='RenderThread' else 'other',
                 name=str(row.get('name') or ''),path=path_for(row),start_us=start,end_us=end,
+                parent_id=('%s:%s'%(tid,row['parent_id'])) if row.get('parent_id') is not None else None,
                 depth=max(0,len(path_for(row))-1),incomplete=not bool(row.get('marker_complete',True))))
     state_names={'running':'Running','runnable':'Runnable','sleep':'Sleep','d':'Uninterruptible','io':'IO'}
     states=[]
@@ -80,7 +81,7 @@ def _startup_facts(raw):
         end_us=raw.get('last_ns')/1000,slices=slices,states=states,
         diagnostics=dict(quality_issue_count=raw.get('quality_issue_count',0),
                          quality=raw.get('quality') or []),binder_events=binder,
-        thread_names=names,
+        thread_names=names,wakeup_source={key:raw.get(key,{}) for key in ('wakes','states','thread_names')},
         thread_process_ids={int(tid):int(pid) for tid,pid in
                             (raw.get('thread_process_ids') or {}).items()},
         capabilities=['vnext_trace_snapshot','scheduler_intervals',
@@ -89,7 +90,7 @@ def _startup_facts(raw):
                             scheduler=raw.get('scheduler_backend'),marker=raw.get('marker_backend')))
 
 
-def run_startup_analysis(provider, output, *, workers=4, synthetic=False):
+def run_startup_analysis(provider, output, *, workers=4, synthetic=False, preloaded_facts=None):
     """Analyze provider-located startup windows using PerfSage Trace facts.
 
     ``scan_startups()`` returns only startup milestone timestamps, the owning
@@ -99,10 +100,10 @@ def run_startup_analysis(provider, output, *, workers=4, synthetic=False):
     """
     diagnostics = PipelineDiagnostics()
     with diagnostics.monitor():
-        return _run(provider, output, workers, synthetic, diagnostics)
+        return _run(provider, output, workers, synthetic, diagnostics,preloaded_facts)
 
 
-def _run(provider, output, workers, synthetic, diagnostics):
+def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None):
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
         raise ValueError('workers must be a positive integer')
     output = Path(output)
@@ -142,6 +143,10 @@ def _run(provider, output, workers, synthetic, diagnostics):
         parsed+=1
         cache_hits+=int(hit)
         parse_progress.advance()
+    for path in list(paths):
+        if path in (preloaded_facts or {}):
+            collect(path,*preloaded_facts[path])
+    paths=[path for path in paths if path not in facts_by_path]
     if workers==1 or len(paths)<2:
         for path in paths:
             try:

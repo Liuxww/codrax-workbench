@@ -43,6 +43,78 @@ def test_local_increase_survives_faster_total_startup():
     assert result['findings'][0]['expected_benefit_ms'] is None
 
 
+def test_each_startup_conclusion_uses_local_increment_not_absolute_cost():
+    def measured(side,sid,first_cost,second_cost):
+        f=facts(first_cost,'largeWork')
+        f['slices'].append(dict(f['slices'][0],id=2,name='smallWork',path=['smallWork'],
+            start_us=60000,end_us=60000+second_cost))
+        f['states']=[dict(thread_id=10,start_us=0,end_us=200000,state='Running')]
+        return describe_startup(row(side,sid,complete_us=None),f)
+    base=measured('baseline','b',40000,2000)
+    first=measured('target','t1',42000,12000)
+    second=measured('target','t2',55000,2000)
+    result=analyze_startups([first,second,base])
+    assert first['regression_causes'][0]['function_name']=='smallWork'
+    assert first['regression_causes'][0]['delta_ms']==10
+    assert second['regression_causes'][0]['function_name']=='largeWork'
+    assert second['regression_causes'][0]['delta_ms']==15
+    assert [f['degradation_ms'] for f in result['findings']]==sorted(
+        [f['degradation_ms'] for f in result['findings']],reverse=True)
+    html=render_startup_report(result)
+    assert '本次主要耗时增加' in html
+
+
+def test_single_startup_flow_uses_measured_leaf_costs_not_comparisons():
+    f=facts(60000,'bindApplication')
+    f['slices'].extend([
+        dict(f['slices'][0],id=2,name='makeApplication',path=['bindApplication','makeApplication'],
+             depth=1,start_us=10000,end_us=30000),
+        dict(f['slices'][0],id=3,name='postStartupAnimation',path=['postStartupAnimation'],
+             start_us=110000,end_us=500000)])
+    f['states']=[dict(thread_id=10,start_us=0,end_us=500000,state='Running')]
+    described=describe_startup(row(complete_us=None),f)
+    stages=described['flow_analysis']['stages']
+    init=next(s for s in stages if s['stage']=='Application 初始化')
+    assert init['duration_ms']==60
+    assert sum(c['duration_ms'] for c in init['causes'])==60
+    assert next(c for c in init['causes'] if c['function_name']=='makeApplication')['duration_ms']==20
+    assert sum(s['duration_ms'] for s in stages if s['group']!='首帧后观察')==100
+    result=analyze_startups([described])
+    assert result['analysis_mode']=='single'
+    assert not any('postStartupAnimation' in finding['name'] for finding in result['findings'])
+    html=render_startup_report(result)
+    visible=re.sub(r'<script>.*?</script>','',html,flags=re.S)
+    assert all(word not in visible for word in ('目标','基线','差异','差值'))
+    assert 'Application 初始化' in html and '完成</td>' in html and '未观测' in html
+
+
+def test_startup_chart_keeps_multihop_wakeup_and_blocker_states():
+    f=facts()
+    f['thread_names']={10:'app',20:'worker',30:'service'}
+    f['states']=[dict(thread_id=tid,start_us=2000,end_us=22000,state='Sleep' if tid!=30 else 'Running')
+                 for tid in (10,20,30)]
+    f['slices'] += [dict(f['slices'][0],id=tid,thread_id=tid,thread_name=f['thread_names'][tid]) for tid in (20,30)]
+    def wake(tid,lo,hi):
+        return dict(wait_start_ns=lo*1000,timestamp_ns=hi*1000,waker_tid=tid,
+                    exited_state='sleep',source_line=tid,wait_start_line=1)
+    f['wakeup_source']=dict(thread_names={str(k):v for k,v in f['thread_names'].items()},
+        states={str(tid):[[2000000,22000000,'sleep' if tid!=30 else 'running']] for tid in (10,20,30)},
+        wakes={'10':[wake(20,2000,22000)],'20':[wake(30,3000,18000)]})
+    r=describe_startup(row(complete_us=None),f)
+    chart=r['trace_view']
+    assert {(edge['source_thread'],edge['target_thread']) for edge in chart['relations']}=={('20','10'),('30','20')}
+    assert any(t['thread_key']=='20' and t['kind']=='state' for t in chart['tracks'])
+    assert chart['thread_order'][0]=='10'
+
+
+def test_startup_chart_recovers_sched_names_without_ellipsis(tmp_path):
+    from perfsage.startup_trace_view import _thread_names
+    trace=tmp_path/'names.ftrace'
+    trace.write_text('<...>-20 [000] .... 1.0: sched_switch: prev_comm=queued-work-loop prev_pid=20 prev_prio=120 prev_state=S ==> next_comm=RenderThread next_pid=30 next_prio=120\n')
+    names=_thread_names(trace,{20,30},{20:'<...>',30:'<...>'})
+    assert names=={20:'queued-work-loop',30:'RenderThread'}
+
+
 def test_main_budget_is_disjoint_and_excludes_parallel_render_work():
     f=facts(40000)
     f['states']=[dict(thread_id=10,start_us=0,end_us=150000,state='Running')]
@@ -162,7 +234,7 @@ def test_report_has_every_target_and_no_synthetic_baseline_timeline():
     rows.append(describe_startup(row('baseline'),facts()))
     result=analyze_startups(rows)
     html=render_startup_report(result)
-    assert html.count('启动真实时间轴')==6
+    assert html.count('data-startup-trace=')==6
     assert '统计基线' in html
     for i in range(3):
         assert 'id="startup-%d"' % i in html
@@ -290,7 +362,7 @@ def test_report_escapes_trace_names():
     r=analyze_startups([describe_startup(row(),facts(name='<script>alert(1)</script>'))])
     html=render_startup_report(r)
     assert '<script>alert' not in html
-    assert '&lt;script&gt;' in html
+    assert '\\u003cscript>' in html or '&lt;script&gt;' in html
 
 
 def test_execution_segments_are_disjoint_and_not_milestone_divisions():
@@ -316,9 +388,20 @@ def test_startup_report_reuses_frame_style_and_milestones_are_lines():
     shared=(Path(__file__).resolve().parents[1]/'static/report.css').read_text(encoding='utf-8')
     assert shared in html
     assert 'class="top-nav"' in html
-    assert 'class="execution-segment"' in html
-    assert 'class="milestone-line"' in html
+    assert 'PerfSageFrameTraceEvidence.render(startupViews' in html
+    assert r['startups'][0]['trace_view']['milestones'][0]['label']=='响应'
     assert 'fill="#8596b7"' not in html
+
+
+def test_startup_page_selection_uses_frame_tab_buttons_and_deep_links():
+    html=render_startup_report(analyze_startups([describe_startup(row(),facts(40000))]))
+    assert 'class="tab active" data-page-target="overview"' in html
+    assert 'class="tab" data-page-target="details"' in html
+    assert 'id="overview" class="report-page active"' in html
+    assert 'id="details" class="report-page"' in html
+    assert '<a class="tab"' not in html
+    assert "destination?.closest('.report-page')" in html
+    assert "window.addEventListener('hashchange', navigate)" in html
 
 
 def test_startup_legend_does_not_inherit_shared_swatch_dimensions():
@@ -341,9 +424,11 @@ def test_dependency_tracks_come_from_real_binder_links(tmp_path):
     assert [t['thread_role'] for t in r['execution_tracks']]==['main','render','dependency','dependency']
     assert any(s['name']=='readStartupIndex' for s in r['execution_tracks'][2]['segments'])
     html=render_startup_report(analyze_startups([r]))
-    assert 'class="dependency-link"' in html
-    assert 'class="startup-timeline-scroll"' in html
-    assert 'width="1140"' in html
+    chart=r['trace_view']
+    assert {rel['source_thread'] for rel in chart['relations']}=={str(dep['thread_id']) for dep in r['critical_dependencies']}
+    assert chart['main_thread_key']==str(r['thread_id'])
+    assert any(t['thread_name'].startswith('StartupWorker · TID ') for t in chart['tracks'])
+    assert 'PerfSageFrameTraceEvidence.render(startupViews' in html
 
 
 @pytest.mark.parametrize('mutation',['missing_reply','async','wake_only','wrong_receiver'])

@@ -8,6 +8,7 @@ import hashlib
 import re
 
 from .startup_pipeline import run_startup_analysis
+from .startup_association import associate_desktop_clicks,load_association_config
 
 
 _STAMP=re.compile(rb'\s(\d+\.\d{3,9}):\s+tracing_mark_write:\s+([BC])\|(\d+)\|(.+)$')
@@ -17,17 +18,19 @@ _BUFFER=re.compile(rb'^QueuedBuffer - ([^/|#]+)')
 _PROCESS=re.compile(rb'^(?:startProcess|Start proc):\s*([^\s|]+)')
 
 
-def scan_startups(path, side='target', application=None):
+def scan_startups(path, side='target', application=None,association_config=None):
     """Return observed milestones; unknown presentation/completion stays unknown."""
     path=Path(path).resolve()
     if not path.is_file():raise FileNotFoundError(path)
+    association_config=association_config or load_association_config()
     launches=[];requests=[];process_starts=[];lifecycles={};buffers=[]
+    harmony_ups=[];desktop_pids=set()
     with path.open('rb',buffering=1024*1024) as stream:
         for line in stream:
             if not any(token in line for token in
                     (b'publishMotionEvent(',b'startActivityInner',b'startProcess:',
                      b'Start proc:',b'bindApplication',b'activityStart',
-                     b'activityResume',b'QueuedBuffer - ')):
+                     b'activityResume',b'QueuedBuffer - ',b'DispatchTouchEvent',b'startSceneFromIcon')):
                 continue
             match=_STAMP.search(line)
             if not match:continue
@@ -36,7 +39,15 @@ def scan_startups(path, side='target', application=None):
             if kind==b'B':
                 motion=_ACTION.match(marker)
                 if motion and motion[2]==b'1' and b'launcher' in motion[1].lower():
-                    launches.append(timestamp)
+                    thread=_TID.match(line)
+                    launches.append(dict(time_us=timestamp,process_id=int(match[3]),
+                        thread_id=int(thread[1]) if thread else None,source='android_launcher_UP'))
+                if b'startSceneFromIcon' in marker:desktop_pids.add(int(match[3]))
+                if b'DispatchTouchEvent' in marker and re.search(rb'\btype\s*[=:]\s*1\b',marker):
+                    thread=_TID.match(line)
+                    harmony_ups.append(dict(time_us=timestamp,process_id=int(match[3]),
+                        thread_id=int(thread[1]) if thread else None,source='harmony_desktop_UP',
+                        desktop_header=bool(re.search(rb'SceneBoard|launcher',line[:match.start()],re.I))))
                 if marker==b'startActivityInner':requests.append(timestamp)
                 process=_PROCESS.match(marker)
                 if process:process_starts.append((timestamp,process[1].decode('utf-8','replace')))
@@ -65,44 +76,51 @@ def scan_startups(path, side='target', application=None):
         first_frame,package,_=app_buffers[0]
         render_threads=sorted({emitter for stamp,pkg,emitter in app_buffers
                                if pkg==package and emitter is not None and emitter!=tid})
-        if application and application.lower() not in package.lower():continue
         # Bind-to-first-buffer identifies the launch instance, not merely a
         # later Activity resume. A short rolling window prevents cross-app
         # attribution in captures with multiple launches.
         origin=bind or started
-        nearby=[stamp for stamp in launches if origin-3_000_000<=stamp<=origin]
-        if not nearby:continue
-        input_up=nearby[-1]
-        response=next((stamp for stamp in requests if input_up<=stamp<=origin),None)
-        if response is None:continue
+        input_up=origin
+        delay=association_config['max_click_to_launch_ms']*1000
+        request=next((stamp for stamp in reversed(requests) if started-delay<=stamp<=started),None)
+        # Keep the request as an internal flow anchor, never as desktop
+        # presentation. Missing request evidence must not drop the launch.
+        response=request if request is not None else origin
         process_start=next((stamp for stamp,name in process_starts
             if name==package and response<=stamp<=origin),None)
-        boundaries=[('输入抬手',input_up),('系统接收启动请求',response)]
-        if process_start is not None:boundaries.append(('创建应用进程',process_start))
-        if bind is not None:boundaries.append(('绑定应用',bind))
-        boundaries.extend([('启动 Activity',started),('恢复 Activity',resume),
-                           ('应用首个 Buffer 提交',first_frame)])
-        boundaries.sort(key=lambda item:item[1])
-        android_flow=[dict(group=('响应' if right_time<=response else '首帧准备'),
-            stage=right_name,start_us=left_time,end_us=right_time,
-            duration_ms=round((right_time-left_time)/1000,3))
-            for (_,left_time),(right_name,right_time) in zip(boundaries,boundaries[1:])
-            if right_time>left_time]
         trace_id=hashlib.sha256(str(path).encode('utf-8')).hexdigest()[:12]
         records.append(dict(side=side,trace_id=trace_id,
             startup_id='%s-%s-%d' % (trace_id,tid,len(records)+1),
             trace_path=str(path),thread_id=tid,application_name=package,
             render_thread_ids=render_threads,
-            start_us=input_up,response_us=response,first_frame_us=first_frame,
+            platform='aosp',activation_us=started,
+            start_us=input_up,response_us=None,response_anchor_us=response,
+            first_frame_us=first_frame,
             complete_us=None,
-            milestone_evidence=dict(start='launcher_publishMotionEvent_ACTION_UP',
-                response='startActivityInner_system_request_proxy',
+            milestone_evidence=dict(start='application_lifecycle_start_not_input_up',
+                response='desktop_presentation_not_observed',
                 first_frame='application_QueuedBuffer_not_present_fence',
                 complete='not_observed'),
-            android_flow=android_flow,
+            startup_request_us=request,process_start_us=process_start,
             android_flow_markers=[dict(time_us=stamp,name=name) for stamp,name in events
                                   if input_up<=stamp<=first_frame]))
-    return records
+    clicks=[c for c in harmony_ups if c['process_id'] in desktop_pids or c['desktop_header']]+launches
+    if not clicks:return []
+    records=associate_desktop_clicks(records,clicks,association_config)
+    for row in records:
+        row['response_anchor_us']=max(row['start_us'],row['response_anchor_us'])
+        markers=[(row['start_us'],'输入抬手' if row['desktop_association']['status']=='matched' else '应用启动工作开始')]
+        markers += [(m['time_us'],m['name']) for m in row['android_flow_markers'] if m['time_us']>=row['start_us']]
+        markers += [(row[key],label) for key,label in
+                    [('startup_request_us','系统接收启动请求'),('process_start_us','创建应用进程')]
+                    if row.get(key) is not None and row['start_us']<=row[key]<=row['first_frame_us']]
+        markers.append((row['first_frame_us'],'应用首个 Buffer 提交'))
+        markers.sort()
+        row['android_flow']=[dict(group='启动过程',stage=label,start_us=a,end_us=b,duration_ms=(b-a)/1000)
+            for (a,_),(b,label) in zip(markers,markers[1:]) if b>a]
+    # Filter only AFTER association; hiding another app must not turn an
+    # ambiguous physical click into a seemingly unique launch.
+    return [r for r in records if not application or application.lower() in r['application_name'].lower()]
 
 
 class _AutoProvider:
@@ -110,10 +128,22 @@ class _AutoProvider:
     def scan_startups(self):return self.records
 
 
-def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4):
-    records=[]
+def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,synthetic=False,trace_cache=None,association_config=None):
+    association_config=association_config or load_association_config()
+    records=[];preloaded={}
     for side,paths in (('target',targets),('baseline',baselines)):
-        for path in paths:records.extend(scan_startups(path,side,application))
+        for path in paths:
+            if Path(path).suffix.lower()=='.sys':
+                from .startup_pipeline import _parse_cached
+                from .startup_harmony import locate_startups
+                key=str(Path(path).resolve())
+                if key not in preloaded:
+                    preloaded[key]=_parse_cached(key,Path(trace_cache) if trace_cache else Path(output)/'trace_cache')
+                facts=preloaded[key][0]
+                records.extend(locate_startups(facts,key,side,application))
+                from .startup_guest import locate_guest_startups
+                records.extend(locate_guest_startups(facts,key,side,application,association_config))
+            else:records.extend(scan_startups(path,side,application,association_config))
     if not any(row['side']=='target' for row in records):
-        raise ValueError('No startup with launcher ACTION_UP, activityStart/resume and app QueuedBuffer was located')
-    return run_startup_analysis(_AutoProvider(records),output,workers=workers)
+        raise ValueError('No application startup lifecycle and owning main thread were located; ordinary frame traffic is not a startup')
+    return run_startup_analysis(_AutoProvider(records),output,workers=workers,preloaded_facts=preloaded,synthetic=synthetic)

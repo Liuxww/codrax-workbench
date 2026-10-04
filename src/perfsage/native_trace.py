@@ -25,7 +25,7 @@ from .sys_trace import iter_event_records as iter_sys_event_records,SysTraceErro
 from .native_library import discover_native_library
 
 LOG=logging.getLogger('perfsage.pipeline')
-TRACE_PARSER_VERSION='trace-parser/18-harmony-marker-metadata'
+TRACE_PARSER_VERSION='trace-parser/19-marker-process-identity'
 HEADER=re.compile(r'^\s*(?P<name>.+)-(?P<tid>\d+)\s+(?:\(\s*[^)]*\)\s+)?\[(?P<cpu>\d+)\]\s+\S+\s+(?P<seconds>\d+)\.(?P<fraction>\d{1,9}):\s+(?P<kind>[\w]+):\s*(?P<body>.*)$')
 FIELD=re.compile(r'(?:^|\s)([A-Za-z_]\w*)=(\S+)')
 STATES={'running':'running_time_ms','runnable':'runnable_time_ms','sleep':'sleep_time_ms',
@@ -1103,7 +1103,7 @@ class TextTraceSession:
                                 marker_damage(line,'marker_nesting_budget_reset',tid)
                                 stacks[tid].clear()
                             stacks[tid].append(dict(function_name=parts[2],start_ns=stamp,
-                                begin_line=line,children=[]))
+                                begin_line=line,children=[],process_id=int(parts[1])))
                         elif action=='E' and (native_marker is not None or body=='E' or body.startswith('E|')):
                             if not stacks[tid]:
                                 marker_damage(line,'unmatched_marker_end',tid); continue
@@ -1119,7 +1119,8 @@ class TextTraceSession:
                                 raise TraceExtractionError('invalid async marker begin')
                             key=(int(parts[1]),parts[2],parts[3])
                             async_pending[key].append(dict(function_name=parts[2],start_ns=stamp,
-                                begin_line=line,children=[],async_marker=True,cookie=parts[3],owner_tid=tid))
+                                begin_line=line,children=[],async_marker=True,cookie=parts[3],
+                                owner_tid=tid,process_id=int(parts[1])))
                         elif action=='F':
                             parts=(None,str(native_marker['pid']),native_marker['name'],native_marker['cookie']) if native_marker else body.split('|',3)
                             if len(parts)!=4 or not parts[1].isdigit() or not parts[2] or not parts[3]:

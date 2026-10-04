@@ -13,8 +13,8 @@ from statistics import median
 from .contracts import stable_id, validate_metric
 
 
-JANK_MODES=('jank_event_sync','frame_duration','frame_interval','present_fence','external')
-JANK_DETECTION_VERSION='jank-detection/3-harmony-app-frames'
+JANK_MODES=('trace_marker','frame_duration','frame_interval','present_fence','external')
+JANK_DETECTION_VERSION='jank-detection/4-user-trace-marker'
 EXCLUDED_JANK_THREAD_NAMES=frozenset({'android.anim'})
 DO_FRAME=re.compile(r'^Choreographer#doFrame\s+(\d+)\s*$')
 HM_APP_FRAME=re.compile(r'^(?:H:)?OnVsyncEvent\s+now:(\d+)\b',re.I)
@@ -24,7 +24,6 @@ HM_RS_COMMAND=re.compile(r'^(?:H:)?RSMainThread::ProcessCommand(?:Uni)?\b',re.I)
 HM_RS_COMPOSITION=re.compile(r'^(?:H:)?RSMainThread::DoComposition\b',re.I)
 HM_TRANSACTION_FLAG=re.compile(r'\[(\d+),(\d+)\]')
 PRESENT_WAIT=re.compile(r'^H:Waiting for PresentFence_(\d+)\s+(\d+)(?:\|.*)?$')
-JANK_EVENT=re.compile(r'^jank_event_sync:\s*(.*)$',re.I)
 FRAME_TIMELINE=re.compile(r'^frameTimelineInfo\(frameNumber=(\d+),\s*vsyncId=(\d+)',re.I)
 FIELD=re.compile(r'([A-Za-z_][A-Za-z0-9_]*)=([^,\s]+)')
 
@@ -35,10 +34,31 @@ def excluded_jank_thread(name):
 
 def validate_config(value):
     value=dict(value or {})
-    mode=str(value.get('mode') or 'jank_event_sync').strip()
+    mode=str(value.get('mode') or 'external').strip()
     if mode not in JANK_MODES:
         raise ValueError('jank_detection.mode must be one of '+', '.join(JANK_MODES))
     value['mode']=mode
+    if mode=='trace_marker':
+        marker=dict(value.get('marker') or {})
+        name=marker.get('name')
+        if not isinstance(name,str) or not name.strip():
+            raise ValueError('jank_detection.marker.name: required for trace_marker')
+        marker['name']=name.strip()
+        marker.setdefault('match','exact');marker.setdefault('rule','occurrence')
+        if marker['match'] not in ('exact','prefix'):
+            raise ValueError('jank_detection.marker.match: expected exact or prefix')
+        if marker['rule'] not in ('occurrence','positive_field','duration'):
+            raise ValueError('jank_detection.marker.rule: expected occurrence, positive_field or duration')
+        if marker['rule']=='positive_field':
+            field=marker.get('field')
+            if not isinstance(field,str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',field):
+                raise ValueError('jank_detection.marker.field: required field name')
+        if marker['rule']=='duration':
+            threshold=marker.get('threshold_ms')
+            if (isinstance(threshold,bool) or not isinstance(threshold,(int,float)) or
+                    not math.isfinite(threshold) or threshold<=0):
+                raise ValueError('jank_detection.marker.threshold_ms: required positive finite number')
+        value['marker']=marker
     refresh=value.get('refresh_hz',60.0)
     if isinstance(refresh,bool) or not isinstance(refresh,(int,float)) or not 0<float(refresh)<=1000:
         raise ValueError('jank_detection.refresh_hz must be a positive number')
@@ -141,46 +161,56 @@ def _harmony_frames(raw):
     return frames
 
 
-def _event_sync(raw,source,config):
-    refresh=config['refresh_hz'];period_ns=1_000_000_000/refresh
-    output=[];seen=set()
+def marker_matches(name, marker):
+    name=str(name or '')
+    return name==marker['name'] if marker['match']=='exact' else name.startswith(marker['name'])
+
+
+def _trace_marker(raw,source,config,diagnostics=None):
+    """Interpret only the marker and rule explicitly declared by the user.
+
+    Field values are severity, not a count of distinct affected frames.
+    The marker's Trace interval is used; payload timestamps are not guessed.
+    """
+    details={} if diagnostics is None else diagnostics
+    details.update(matched_markers=0,invalid_fields=0,incomplete_markers=0,
+                   qualifying_markers=0)
+    marker=config['marker'];output=[];seen=set()
+    rule_id=stable_id('marker-rule',marker)
     for tid,rows in raw.get('functions',{}).items():
+        if excluded_jank_thread((raw.get('thread_names') or {}).get(str(tid))):continue
         for row in rows:
-            match=JANK_EVENT.match(row.get('name',''))
-            if not match:continue
-            fields=dict(FIELD.findall(match.group(1)))
-            try:count=int(fields.get('jank_frames','0'))
-            except ValueError:continue
-            if count<=0:continue
-            start=int(fields.get('start_ts',row['start_ns']));end=int(fields.get('end_ts',row['end_ns']))
-            if end<=start:start,end=int(row['start_ns']),int(row['end_ns'])
-            do_frame_row=next((parent for parent in _ancestors(rows,row)
-                               if DO_FRAME.match(parent.get('name',''))),None)
-            do_frame=DO_FRAME.match(do_frame_row.get('name','')) if do_frame_row else None
-            vsync_id=int(do_frame.group(1)) if do_frame else None
-            # jank_event_sync start/end describes the detector's aggregation
-            # window, not necessarily the affected application's doFrame.
-            # Root-cause evidence therefore uses a severity-sized context
-            # ending at the enclosing doFrame. This keeps one affected frame
-            # while expanding evidence in direct proportion to its severity.
-            anchor_end=int(do_frame_row['end_ns']) if do_frame_row else end
-            severity_window_ns=max(1,int(round(count*period_ns)))
-            analysis_start=anchor_end-severity_window_ns
-            analysis_end=anchor_end
-            identity=(fields.get('appid'),start,end,count,vsync_id)
+            if not marker_matches(row.get('name'),marker):continue
+            details['matched_markers']+=1
+            start=int(row['start_ns']);end=int(row['end_ns'])
+            if not row.get('marker_complete',True) or end<=start:
+                details['incomplete_markers']+=1
+                continue
+            severity=None
+            if marker['rule']=='positive_field':
+                fields=dict(FIELD.findall(row['name']))
+                try:severity=float(fields[marker['field']])
+                except (KeyError,ValueError,TypeError):
+                    details['invalid_fields']+=1
+                    continue
+                if not math.isfinite(severity):
+                    details['invalid_fields']+=1
+                    continue
+                if severity<=0:continue
+            elif marker['rule']=='duration':
+                if end-start<=marker['threshold_ms']*1_000_000:continue
+            identity=(int(tid),row.get('id'),start,end,row['name'])
             if identity in seen:continue
             seen.add(identity)
-            record_id=stable_id('jank-event-sync',[source['source_id'],identity])
-            output.append(_record(source,record_id,'jank_event_sync',
-                _location(source['source_id'],tid,analysis_start,analysis_end,'application_frame_production'),
-                dict(detector='jank_event_sync',appid=fields.get('appid'),do_frame_vsync_id=vsync_id,
-                     declared_jank_frames=count,refresh_hz=refresh,
-                     analysis_window_basis='severity_refresh_periods_ending_at_do_frame_end',
-                     severity_window_ns=severity_window_ns,
-                     detector_window_start_ns=start,detector_window_end_ns=end,
-                     do_frame_start_ns=(int(do_frame_row['start_ns']) if do_frame_row else None),
-                     do_frame_end_ns=(int(do_frame_row['end_ns']) if do_frame_row else None)),
-                'one_detected_frame; declared_jank_frames_is_severity',authority='trace_marker'))
+            record=_record(source,stable_id('trace-marker',[source['source_id'],identity,rule_id]),
+                'trace_marker',_location(source['source_id'],tid,start,end,'user_trace_marker'),
+                dict(detector='trace_marker',marker_name=row['name'],marker_rule=dict(marker),
+                     severity=severity,analysis_window_basis='marker_interval'),
+                'one_qualifying_marker_record; field_value_is_severity',
+                authority='user_marker_rule',duration_ns=end-start)
+            record['definition_revision']=rule_id
+            output.append(record)
+            details['qualifying_markers']+=1
     return output
 
 
@@ -362,7 +392,7 @@ def detect(raw,source,config,diagnostics=None):
     """Return jank records from exactly one selected detector."""
     config=validate_config(config);mode=config['mode']
     if mode=='external':return []
-    if mode=='jank_event_sync':return _event_sync(raw,source,config)
+    if mode=='trace_marker':return _trace_marker(raw,source,config,diagnostics)
     if mode=='frame_duration':return _duration(raw,source,config)
     if mode=='frame_interval':return _interval(raw,source,config)
     if mode=='present_fence':return _present_fence(raw,source,config,diagnostics)

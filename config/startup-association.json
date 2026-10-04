@@ -1,0 +1,5 @@
+{
+  "startup_association": {
+    "max_click_to_launch_ms": 5000
+  }
+}

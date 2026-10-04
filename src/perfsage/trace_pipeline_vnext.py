@@ -19,7 +19,7 @@ from .trace_events import relevant_marker_name
 from .platform_knowledge import frame_marker_meaning
 from .stage_cache_vnext import StageCache
 
-TRACE_FACT_VERSION='trace-facts/13-input-dispatcher-motion-anchors'
+TRACE_FACT_VERSION='trace-facts/14-marker-process-identity'
 TRACE_QUERY_VERSION='trace-query/9-vsync-linked-render-functions'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
@@ -588,6 +588,7 @@ def snapshot(path,expected_digest,limits=None):
             rows.append(dict(id=identity,parent_id=parent,name=node['function_name'],
                 start_ns=node['start_ns'],end_ns=node['end_ns'],
                 source_lines=[node['begin_line'],node['end_line']],
+                process_id=node.get('process_id'),
                 marker_complete=True,
                 async_marker=bool(node.get('async_marker')),cookie=node.get('cookie'),
                 finish_tid=node.get('finish_tid')))
@@ -656,12 +657,14 @@ def compact_snapshot(index,source_format='text_ftrace',windows=None):
                 (wait_start is not None and overlaps(wait_start,row['timestamp_ns']))):continue
         wakes[str(row['wakee_tid'])].append(row)
     functions=defaultdict(list)
+    thread_process_ids=index.thread_process_ids()
     for row in index.iter_functions():
         observe_thread(row['owner_tid'],row['start_ns'],row['begin_line'])
         if not overlaps(row['start_ns'],row['end_ns']):continue
         owner=str(row.pop('owner_tid'));name=row.pop('function_name')
         row.update(name=name,source_lines=[row.pop('begin_line'),row.pop('end_line')],
-                   marker_complete=True,cookie=None)
+                   marker_complete=True,cookie=None,
+                   process_id=thread_process_ids.get(owner))
         functions[owner].append(row)
     for rows in functions.values():
         identities={row['id']:position for position,row in enumerate(rows)}
@@ -862,6 +865,7 @@ def compact_discovery_snapshot(index,source_format='text_ftrace',fallback_functi
     extensible semantic predicate that decides which names are frame-like.
     """
     functions=defaultdict(list);catalog=index.function_catalog()
+    thread_process_ids=index.thread_process_ids()
     first_ns=min((row['first_start_ns'] for row in catalog),default=None)
     last_ns=max((row['last_end_ns'] for row in catalog),default=None)
     policy=validate_function_candidate_policy(candidate_policy)
@@ -879,10 +883,11 @@ def compact_discovery_snapshot(index,source_format='text_ftrace',fallback_functi
         functions[str(row['owner_tid'])].append(dict(id=row['id'],parent_id=row['parent_id'],
             name=row['function_name'],start_ns=row['start_ns'],end_ns=row['end_ns'],
             source_lines=[row['begin_line'],row['end_line']],marker_complete=True,
+            process_id=thread_process_ids.get(str(row['owner_tid'])),
             async_marker=row['async_marker'],cookie=None,finish_tid=row['finish_tid']))
     aggregate_facts=index.global_summary()
     return dict(states={},functions=dict(functions),thread_names=index.thread_names(),priorities={},
-        thread_process_ids=index.thread_process_ids(),
+        thread_process_ids=thread_process_ids,
         cpu_frequencies={},cpu_frequency_limits={},blocked_reasons={},binder_events=[],
         binder_pairs={'pairs':[],'ambiguous':[],'status':'unavailable'},io_intervals=[],filemap_events=[],
         present_signals=[],present_fence_adapter=dict(enabled=False,event_names=[]),interrupt_intervals=[],

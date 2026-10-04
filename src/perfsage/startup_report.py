@@ -2,12 +2,16 @@
 from html import escape
 from pathlib import Path
 from collections import defaultdict
+import json
+import hashlib
 from .startup_segments import execution_segments
+from .startup_milestones import response_observed
 
-LABELS = {'response': '响应', 'present': '首帧准备', 'content': '内容加载',
+LABELS = {'response': '响应', 'present': '首帧', 'content': '完成',
           'after_first_frame': '首帧后观察', 'startup_work': '启动过程（首帧未观测）',
           'first_frame': '首帧送显', 'complete': '启动完成'}
 KINDS = {'cold': '冷', 'warm': '温', 'hot': '热', 'unknown': '未知'}
+SUBMISSION_PROXIES={'application_QueuedBuffer_not_present_fence','application_RS_transaction_not_present_fence'}
 
 
 def e(value):
@@ -16,6 +20,15 @@ def e(value):
 
 def fmt(value, unit=''):
     return '—' if value is None else ('%.2f' % value).rstrip('0').rstrip('.')+unit
+
+
+def association_label(row):
+    association=row.get('desktop_association')
+    if not association:return ''
+    if association['status']=='matched':
+        text='明确标识' if association['method']=='explicit_package' else '同时间轴唯一候选（兜底）'
+    else:text='关联待确认' if association['status']=='ambiguous' else '未关联'
+    return '<p class="sub">桌面点击关联：'+e(text)+'</p>'
 
 
 def med(stat):
@@ -49,7 +62,39 @@ def representative(target, baselines):
     return best if score(best) != (0, 0) else None
 
 
-def timeline(row, scale, affected, side):
+def startup_labels(rows):
+    counts=defaultdict(int)
+    labels={}
+    for row in rows:
+        key=(row['application_name'],row['side'])
+        counts[key]+=1
+        labels[(row['trace_id'],row['startup_id'])]=('目标' if row['side']=='target' else '基线')+'第 '+str(counts[key])+' 次'
+    return labels
+
+
+def population_problems(result):
+    """One measured problem identity shared by all three report pages."""
+    output=[]
+    for index,group in enumerate(result.get('population_summaries',[])):
+        for kind in ('repeated_problems','individual_problems'):
+            for problem in group[kind]:
+                identity=json.dumps([group['application_name'],group.get('startup_type'),
+                    group.get('test_case_name'),group.get('operation_name'),[s['stage'] for s in group.get('stages',[])],
+                    problem['path'],problem['thread_name'],problem['state']],ensure_ascii=False,sort_keys=True)
+                output.append(dict(problem,id='startup-problem-'+hashlib.sha256(identity.encode()).hexdigest()[:16],
+                    application_name=group['application_name'],group_index=index,kind=kind))
+    return output
+
+
+def source_label(row,synthetic):
+    source=row.get('sample_provenance',{})
+    kind=('原始时序截取（未改耗时）' if source.get('timestamp_modified') is False else '改造样本') if synthetic else '原始采集'
+    return kind+' · '+e(Path(row['trace_path']).name)
+
+
+def timeline(row, scale, affected, side, single=False):
+    if row.get('trace_view'):
+        return '<div class="startup-trace-view" data-startup-trace="'+e(str(row['trace_id'])+':'+str(row['startup_id']))+'"></div>'
     origin, end = row['start_us'], row['evidence_end_us']
     width = 950
     gutter = 180
@@ -69,7 +114,8 @@ def timeline(row, scale, affected, side):
         pieces.append('<text class="track-label" x="0" y="%d">%s</text>' % (offset+28,e(detail)))
         if tid in dependencies:
             pieces.append('<text class="track-label" x="0" y="%d">主线程阻塞 %s ms</text>' % (offset+42,fmt(dependencies[tid]['blocking_ms'])))
-        segments=track['segments']
+        segments=[dict(s,start_us=max(origin,s['start_us']),end_us=min(end,s['end_us']))
+                  for s in track['segments'] if s['end_us']>origin and s['start_us']<end]
         if len(segments)>300:
             # Preserve the longest measured work and explicit startup markers
             # without producing an unreadable multi-megabyte SVG.
@@ -93,7 +139,8 @@ def timeline(row, scale, affected, side):
                 color='#f7f8fa'
             title=e(segment['name'])+'\n'+fmt((lo-origin)/1000)+'～'+fmt((hi-origin)/1000)+' ms · '+fmt((hi-lo)/1000)+' ms'
             for f,item in matches:
-                title+='\n'+e(f['name'])+'：'+e(f['reason'])+'；本次 '+fmt(item['duration_ms'],' ms')+'，基线中位数 '+fmt(item['baseline_ms'],' ms')
+                title+='\n'+e(f['name'])+'：'+e(f['reason'])+'；本次 '+fmt(item['duration_ms'],' ms')
+                if not single:title+='，基线中位数 '+fmt(item['baseline_ms'],' ms')
             w=max(.1,x(hi)-x(lo))
             pieces.append('<rect class="execution-segment" data-observed="%s" x="%.2f" y="%d" width="%.2f" height="36" fill="%s" stroke="%s" stroke-width="1"><title>%s</title></rect>' %
                           ('true' if segment['observed'] else 'false',x(lo),offset,w,color,'white' if segment['observed'] else '#e4e9f0',title))
@@ -116,8 +163,9 @@ def timeline(row, scale, affected, side):
             point=x(relation['service_end_us'])
             pieces.append('<path class="dependency-link" d="M %.2f %d L %.2f %d" stroke="#9a6518" stroke-dasharray="3 3" fill="none"><title>%s → 主线程：同步Binder返回</title></path>' %
                           (point,dep_y,point,main_y+43,e(dep['thread_name'])))
-    automatic=(row.get('milestone_evidence') or {}).get('first_frame')=='application_QueuedBuffer_not_present_fence'
-    milestones=[('响应代理' if automatic else '响应',row['response_us'])]
+    automatic=(row.get('milestone_evidence') or {}).get('first_frame') in SUBMISSION_PROXIES
+    response_evidence=(row.get('milestone_evidence') or {}).get('response')
+    milestones=[('响应',row['response_us'])] if response_observed(row) else []
     if row.get('first_frame_us') is not None:
         milestones.append(('首帧提交' if automatic else '首帧送显',row['first_frame_us']))
     if row.get('complete_us') is not None:
@@ -132,15 +180,76 @@ def timeline(row, scale, affected, side):
     for index in range(6):
         pieces.append('<text x="%.2f" y="%d">%s ms</text>' % (gutter+min(width-55,index*width/5),offset+12,fmt(scale*index/5/1000)))
     return '<div class="timeline %s"><strong>%s · %s · %s启动</strong><div class="startup-timeline-scroll"><svg width="1140" height="%d" viewBox="0 0 1140 %d" role="img" aria-label="%s启动真实时间轴">%s</svg></div></div>' % (side,
-        '目标' if side=='target' else '基线参考',e(row['startup_id']),KINDS[row['startup_type']],offset+25,offset+25,e(row['startup_id']),''.join(pieces))
+        '启动过程' if single else '目标' if side=='target' else '基线参考',e(row['startup_id']),KINDS[row['startup_type']],offset+25,offset+25,e(row['startup_id']),''.join(pieces))
+
+
+def _single_report(result):
+    """Single-group measured startup costs, never fictitious comparison deltas."""
+    overview,findings,details=[],[],[]
+    for index,row in enumerate(result['startups']):
+        anchor='startup-%d'%index
+        flow=row['flow_analysis']
+        stages=flow['stages']
+        automatic=(row.get('milestone_evidence') or {}).get('first_frame') in SUBMISSION_PROXIES
+        first_label='首帧提交' if automatic else '首帧送显'
+        metrics=[['响应',fmt(row['durations_ms'].get('response'),' ms') if response_observed(row) else '未观测'],
+                 ['首帧','首帧未观测' if row.get('first_frame_us') is None else
+                  fmt(row['durations_ms'].get('present'),' ms') if response_observed(row) else '未观测'],
+                 ['完成',fmt(row['durations_ms'].get('content'),' ms') if flow['completion_observed'] else '未观测']]
+        if (row.get('milestone_evidence') or {}).get('start')=='application_lifecycle_start_not_input_up':
+            metrics[0]=['响应','未观测']
+        core=[(part,cost) for part in stages if part['group']!='首帧后观察' for cost in part['causes']]
+        core.sort(key=lambda item:-item[1]['duration_ms'])
+        overview.append('<article><h2>'+e(row['application_name'])+'</h2>'+table(['启动指标','耗时'],metrics)+
+            '<h3>主要耗时</h3>'+table(['流程','具体工作','状态','耗时'],[
+                [e(p['stage']),e(c['title']),e(c['state']),'<b class="bad">'+fmt(c['duration_ms'],' ms')+'</b>']
+                for p,c in core[:5]])+'<div class="links"><a href="#'+anchor+'">查看启动过程</a></div></article>')
+        affected=[]
+        for part,cost in core[:8]:
+            affected.append(dict(role='dependency' if cost['thread_name']!='主线程' else 'main',
+                path=cost['path'],name=cost['function_name'],reason=cost['title'],affected=[dict(
+                    startup_id=row['startup_id'],trace_id=row['trace_id'],intervals_us=cost['intervals_us'],
+                    duration_ms=cost['duration_ms'])]))
+            findings.append('<article><h2>'+e(cost['title'])+'</h2><p class="sub">'+
+                e(row['application_name'])+' · '+e(part['group'])+' · '+e(part['stage'])+'</p>'+table(
+                ['线程','具体函数','状态','耗时','调用次数'],[[e(cost['thread_name']),e(cost['function_name']),
+                e(cost['state']),'<b class="bad">'+fmt(cost['duration_ms'],' ms')+'</b>',cost['count']]])+
+                '<div class="links"><a href="#'+anchor+'">查看启动过程</a></div></article>')
+        stage_rows=[]
+        costs_html=[]
+        for part in stages:
+            stage_rows.append([e(part['group']),e(part['stage']),
+                fmt((part['start_us']-row['start_us'])/1000)+'～'+fmt((part['end_us']-row['start_us'])/1000)+' ms',
+                fmt(part['duration_ms'],' ms'),'<br>'.join(e(c['title'])+' '+fmt(c['duration_ms'],' ms') for c in part['causes'][:2]) or '—'])
+            costs=[[e(c['thread_name']),e(c['function_name']),e(c['state']),fmt(c['duration_ms'],' ms'),c['count']] for c in part['causes']]
+            render=[[e(c['thread_name']),e(c['function_name']),'调用区间',fmt(c['duration_ms'],' ms'),c['count']] for c in part['render_work']]
+            if costs or render:
+                costs_html.append('<details open><summary>'+e(part['stage'])+' · '+fmt(part['duration_ms'],' ms')+'</summary>'+
+                    (table(['线程','具体工作','状态','耗时','调用次数'],costs) if costs else '')+
+                    ('<h4>关联渲染线程</h4>'+table(['线程','具体工作','度量','耗时','调用次数'],render) if render else '')+'</details>')
+        url=str(row.get('trace_url') or '')
+        trace_link='<a href="'+e(url)+'" target="_blank" rel="noopener noreferrer">打开 Trace</a>' if url.startswith(('https://','http://')) else ''
+        chart_end=row['complete_us'] if flow['completion_observed'] else row.get('first_frame_us') or row['evidence_end_us']
+        chart_row=dict(row,evidence_end_us=chart_end)
+        details.append('<article id="'+anchor+'"><h2>'+e(row['application_name'])+' · '+e(row['startup_id'])+'</h2>'+trace_link+
+            association_label(row)+
+            timeline(chart_row,max(1,chart_end-row['start_us']),affected,'target',single=True)+
+            '<div class="startup-timeline-legend"><span style="--c:#c63d35">主要耗时工作</span><span style="--c:#2f6fed">执行过程</span>'+
+            '<span style="--c:#9a6518">关键依赖线程／同步等待</span><span class="milestone-key">响应／'+first_label+'／完成</span></div>'+
+            '<h3>启动流程</h3>'+table(['阶段','流程','启动后时间','耗时','主要耗时原因'],stage_rows)+''.join(costs_html)+'</article>')
+    return _render_page(result,overview,findings,details,single=True)
 
 
 def render_startup_report(result):
     targets = [r for r in result['startups'] if r['side']=='target']
     baselines = [r for r in result['startups'] if r['side']=='baseline']
-    first_label=('首帧提交' if any((r.get('milestone_evidence') or {}).get('first_frame')==
-                    'application_QueuedBuffer_not_present_fence' for r in targets) else '首帧送显')
+    if not baselines:
+        return _single_report(result)
+    first_label=('首帧提交' if any((r.get('milestone_evidence') or {}).get('first_frame') in
+                    SUBMISSION_PROXIES for r in targets) else '首帧送显')
     anchors = {(r['trace_id'],r['startup_id']): 'startup-%d' % i for i,r in enumerate(targets)}
+    labels=startup_labels(result['startups'])
+    problems=population_problems(result)
     overview = []
     for app in result['applications']:
         rows = []
@@ -162,26 +271,48 @@ def render_startup_report(result):
             for item in first['entries']:
                 if item['located'] and item['delta_ms']>=2:
                     increases[(item['phase'],item['label'])].append(item['delta_ms'])
-        top=sorted(increases.items(),key=lambda x:(-len(x[1]),-sum(x[1])))[:5]
+        top=sorted(increases.items(),key=lambda x:(-sum(x[1])/len(x[1]),-len(x[1])))[:5]
         drivers=('<h3>首帧前主要耗时差异</h3>'+table(['具体片段','阶段','涉及启动','增量范围'],[
             [e(label),LABELS[phase],str(len(values)),fmt(min(values))+'～'+fmt(max(values),' ms')]
             for (phase,label),values in top])) if top else ''
+        groups=[group for group in result.get('population_summaries',[]) if group['application_name']==app['application_name']]
+        population=''.join(_population_html(group,anchors,problems,labels,result.get('synthetic',False)) for group in groups)
+        delta=t-b if t is not None and b is not None else None
+        headline=(first_label+'耗时中位数'+('增加 '+fmt(delta,' ms') if delta is not None and delta>0 else
+            '减少 '+fmt(-delta,' ms') if delta is not None and delta<0 else '持平' if delta==0 else '未观测')) if len(groups)<=1 else ''
         overview.append('<article><h2>'+e(app['application_name'])+'</h2><p class="sub">目标 '+str(app['target_count'])+' 次 · 基线 '+str(app['baseline_count'])+
-            ' 次 · '+first_label+'耗时中位数'+('（未观测）' if t is None else '')+'</p>'+bars+'<div class="two">'+table(['阶段耗时中位数','目标','基线','差值'],rows)+counts+'</div>'+drivers+'</article>')
+            ' 次'+(' · '+first_label+'耗时中位数'+('（未观测）' if t is None else '') if len(groups)<=1 else '')+'</p>'+
+            ('<h3>'+headline+'</h3>' if headline else '')+
+            (bars+'<div class="two">'+table(['阶段耗时中位数','目标','基线','差值'],rows)+counts+'</div>' if len(groups)<=1 else counts)+
+            (population or drivers)+'</article>')
     findings = []
-    for f in result['findings']:
+    for f in ([] if result.get('population_summaries') else result['findings']):
         links = ' '.join('<a href="#'+anchors[(a['trace_id'],a['startup_id'])]+'">'+e(a['startup_id'])+'</a>' for a in f['affected'])
         evidence = '、'.join(e(k)+' +'+fmt(v,' ms') for k,v in f['state_deltas_ms'].items())
         findings.append('<article id="'+f['id']+'"><div class="headline"><h2>'+e(f['name'])+' · '+e(f['reason'])+'</h2><b class="badge">涉及 '+str(f['affected_count'])+' 次启动</b></div>'+
             '<p class="sub">'+e(f['application_name'])+' · '+LABELS[f['phase']]+' · '+e(' → '.join(f['path']))+'</p>'+
             table(['数据','目标','基线','差值'],[
+                ['受影响启动增量中位数','—','—','<b class="bad">+'+fmt(f['degradation_ms'],' ms')+'</b>'],
                 ['点位耗时中位数',fmt(med(f['target']),' ms'),fmt(med(f['baseline']),' ms'),'<b class="bad">'+fmt(f['delta_ms'],' ms')+'</b>'],
                 ['每次启动调用次数中位数',fmt(med(f['target_count'])),fmt(med(f['baseline_count'])),fmt(med(f['target_count'])-med(f['baseline_count']) if f['baseline_count'] else None)],
                 ['点位出现次数 / 已取证启动次数',str(f['target_occurrences'])+'/'+str(f['target_samples']),str(f['baseline_occurrences'])+'/'+str(f['baseline_samples']) if f['baseline_samples'] else '—','']])+
             ('<p class="evidence">调度差异：'+evidence+'</p>' if evidence else '')+'<div class="links">'+links+'</div></article>')
+    for p in sorted(problems,key=lambda p:(-p['affected_count'],-p['delta_ms'])):
+        links=' '.join('<a href="#'+anchors[(a['trace_id'],a['startup_id'])]+'">'+e(labels[(a['trace_id'],a['startup_id'])])+'</a>'
+            for a in p['affected'] if (a['trace_id'],a['startup_id']) in anchors)
+        findings.append('<article id="'+p['id']+'"><h2>'+e(p['title'])+'</h2><p class="sub">'+e(p['application_name'])+
+            ' · '+e(p['thread_name'])+' · '+LABELS[p['phase']]+'</p>'+table(
+                ['具体工作','增加的目标启动','增加时长中位数','增加范围','基线组均值'],[[
+                e(p['path'][-1]),str(p['affected_count'])+'/'+str(p['target_samples'])+' 次',
+                '<b class="bad">+'+fmt(p['delta_ms'],' ms')+'</b>',fmt(p['minimum_ms'])+'～'+fmt(p['maximum_ms'],' ms'),fmt(p['baseline_ms'],' ms')]])+
+            '<details><summary>调用路径与出现次数</summary>'+e(' → '.join(p['path']))+table(['目标出现','基线出现'],[[
+                str(p['target_occurrences'])+'/'+str(p['target_samples']),str(p['baseline_occurrences'])+'/'+str(p['baseline_samples'])]])+'</details>'+
+            '<div class="links">'+links+'</div></article>')
     details = []
-    for row in targets:
-        automatic=(row.get('milestone_evidence') or {}).get('first_frame')=='application_QueuedBuffer_not_present_fence'
+    def regression_delta(row):
+        return next((c['delta_ms'] for c in row.get('latency_comparisons',[]) if c['endpoint']=='first_frame_us'),None)
+    for row in sorted(targets,key=lambda r:regression_delta(r) or 0,reverse=True):
+        automatic=(row.get('milestone_evidence') or {}).get('first_frame') in SUBMISSION_PROXIES
         first_label='首帧提交' if automatic else '首帧送显'
         flow=row.get('android_flow') or []
         flow_table=('<h3>启动阶段与关键流程</h3>'+table(
@@ -202,29 +333,108 @@ def render_startup_report(result):
         ref = representative(row,baselines)
         scale = max(row['evidence_end_us']-row['start_us'],ref['evidence_end_us']-ref['start_us'] if ref else 0)
         local_rows = []
-        for f in fs:
+        def local_delta(f):
+            return next(a['delta_ms'] or 0 for a in f['affected'] if a['startup_id']==row['startup_id'] and a['trace_id']==row['trace_id'])
+        for f in sorted(fs,key=local_delta,reverse=True):
             a = next(a for a in f['affected'] if a['startup_id']==row['startup_id'] and a['trace_id']==row['trace_id'])
             local_rows.append(['<a href="#'+f['id']+'">'+e(f['name'])+'</a>',LABELS[f['phase']],fmt(a['duration_ms'],' ms'),
                 fmt(a['baseline_ms'],' ms'),'<b class="bad">'+fmt(a['delta_ms'],' ms')+'</b>',
                 '同类型基线中位数' if a['reference_scope']=='same_type' else '基线中位数'])
+        conclusion_rows=[[e(c['thread_name']),e(c['title']),fmt(c['target_ms'],' ms'),fmt(c['baseline_ms'],' ms'),
+                          '<b class="bad">+'+fmt(c['delta_ms'],' ms')+'</b>']
+                         for c in row.get('regression_causes',[])]
+        conclusions=('<h3>本次主要耗时增加</h3>'+table(
+            ['线程','具体工作','本次目标','基线均值','增加时长'],conclusion_rows)) if conclusion_rows else ''
+        if result.get('population_summaries'):
+            matched=[]
+            for p in problems:
+                for a in p['affected']:
+                    if (a['trace_id'],a['startup_id'])==(row['trace_id'],row['startup_id']):matched.append((p,a))
+            matched.sort(key=lambda pair:-pair[1]['delta_ms'])
+            local_rows=[['<a href="#'+p['id']+'">'+e(p['title'])+'</a>',e(p['thread_name']),
+                fmt(p['baseline_ms']+a['delta_ms'],' ms'),fmt(p['baseline_ms'],' ms'),
+                '<b class="bad">+'+fmt(a['delta_ms'],' ms')+'</b>'] for p,a in matched]
+            conclusions=('<h3>本次主要耗时增加</h3>'+table(
+                ['具体工作','线程','本次目标','基线组均值','增加时长'],local_rows[:3])) if local_rows else ''
+        reference_key=(ref['trace_id'],ref['startup_id']) if ref else None
+        reference_label=labels.get(reference_key,'')
+        reference_html=('<h3>时序对照 · '+e(reference_label)+'</h3><p class="sub">'+source_label(ref,result.get('synthetic',False))+
+            '</p>') if ref else ''
+        delta=regression_delta(row)
         scope=' · '.join(e(row.get(key)) for key in ('test_case_name','operation_name') if row.get(key))
         trace_url=str(row.get('trace_url') or '')
         trace_link=(' · <a href="'+e(trace_url)+'" target="_blank" rel="noopener noreferrer">打开 Trace</a>'
                     if trace_url.startswith(('https://','http://')) else '')
-        details.append('<article id="'+anchors[(row['trace_id'],row['startup_id'])]+'"><h2>'+e(row['application_name'])+' · '+e(row['startup_id'])+'</h2>'+
+        details.append('<article id="'+anchors[(row['trace_id'],row['startup_id'])]+'"><h2>'+e(row['application_name'])+' · '+e(labels[(row['trace_id'],row['startup_id'])])+'</h2>'+
+            association_label(row)+
+            '<p class="sub">'+source_label(row,result.get('synthetic',False))+'</p>'+
             ('<p class="sub">'+scope+trace_link+'</p>' if scope or trace_link else '')+
             '<p class="sub">'+first_label+' '+fmt(row['durations_ms'].get('first_frame'),' ms')+
             (' · 观察区间 '+fmt(row['durations_ms']['complete'],' ms') if (row.get('milestone_evidence') or {}).get('complete')=='external_Excel_interval_end'
              else ' · 启动完成 '+fmt(row['durations_ms']['complete'],' ms') if 'complete' in row['durations_ms'] else ' · 完成时间未提供')+'</p>'+
-            timeline(row,scale,fs,'target')+(timeline(ref,scale,[],'baseline') if ref else '')+
+            '<h3>'+first_label+('暂无可比基线统计' if delta is None else '比基线组均值'+('增加 '+fmt(delta,' ms') if delta>0 else '减少 '+fmt(-delta,' ms') if delta<0 else '持平'))+'</h3>'+
+            conclusions+'<h3>本次目标时序</h3>'+timeline(row,scale,fs,'target')+reference_html+(timeline(ref,scale,[],'baseline') if ref else '')+
             '<div class="startup-timeline-legend"><span style="--c:#c63d35">差异片段</span><span style="--c:#2f6fed">目标执行阶段</span>'+
             '<span style="--c:#a9b4c2">基线执行阶段</span><span style="--c:#9a6518">关键依赖线程／同步等待</span><span style="--c:#e4e9f0">未定位片段</span>'+
             '<span class="milestone-key">响应／首帧／内容加载完成</span></div>'+
-            flow_table+''.join(budgets)+
-            (table(['差异工作','位置','本次目标','统计基线','差值','对照口径'],local_rows) if local_rows else '<p class="sub">未发现达到当前展示阈值的额外成本</p>')+'</article>')
+            '<details><summary>启动流程与统计基线明细</summary>'+flow_table+''.join(budgets)+
+            ((table(['差异工作','线程','本次目标','基线组均值','增加时长'],local_rows[3:]) if len(local_rows)>3 else '')
+                if result.get('population_summaries') else table(['差异工作','位置','本次目标','统计基线','差值','对照口径'],local_rows))+'</details></article>')
+    details.append('<article><h2>基线启动来源</h2>'+table(['应用','启动次数','数据来源','首帧耗时'],[
+        [e(r['application_name']),e(labels[(r['trace_id'],r['startup_id'])]),source_label(r,result.get('synthetic',False)),
+         fmt(r['durations_ms'].get('first_frame'),' ms')] for r in baselines])+'</article>')
+    return _render_page(result,overview,findings,details)
+
+
+def _population_html(group,anchors,problems=(),labels=None,synthetic=False):
+    """Statistical stages and recurrence, visibly separate from real traces."""
+    colors=['#537bb5','#6375aa','#688c97','#5f947d','#9b875e','#a06d78','#828ca0','#6e89b1']
+    stages=group['stages']
+    maximum=max([sum(s[side+'_ms'] or 0 for s in stages) for side in ('target','baseline')]+[1])
+    ribbons=[]
+    for side,label in [('baseline','基线'),('target','目标')]:
+        if not group[side+'_count']:continue
+        pieces=[]
+        for index,s in enumerate(stages):
+            value=s[side+'_ms']
+            if value is None or value<=0:continue
+            pieces.append('<span style="width:%.4f%%;background:%s" title="%s：%s ms">%s</span>' %
+                (100*value/maximum,colors[index%len(colors)],e(s['stage']),fmt(value),
+                 e(s['stage']) if value/maximum>=.12 else ''))
+        ribbons.append('<div class="population-flow-row"><span>'+label+'</span><div class="population-flow">'+''.join(pieces)+'</div></div>')
+    scope=' · '.join(e(group[k]) for k in ('test_case_name','operation_name') if group.get(k))
+    core=group['repeated_problems'][:3]
+    core_rows=[]
+    for p in core:
+        canonical=next((item for item in problems if item['application_name']==group['application_name'] and
+            item['path']==p['path'] and item['thread_name']==p['thread_name'] and item['state']==p['state'] and item['affected']==p['affected']),None)
+        title=('<a href="#'+canonical['id']+'">'+e(p['title'])+'</a>') if canonical else e(p['title'])
+        core_rows.append([title,'<b class="bad">'+str(p['affected_count'])+'/'+str(p['target_samples'])+' 次</b>',
+            '<b class="bad">+'+fmt(p['delta_ms'],' ms')+'</b>',fmt(p['minimum_ms'])+'～'+fmt(p['maximum_ms'],' ms')])
+    html=('<h3>主要共性问题</h3>'+table(['具体工作','增加的目标启动','增加中位数（对比基线均值）','增加范围'],core_rows)) if core_rows else ''
+    html+='<h3>批量启动流程 · '+KINDS[group['startup_type']]+'启动</h3>'
+    if scope:html+='<p class="sub">'+scope+'</p>'
+    html+='<p class="sub">各流程独立统计中位数（非单次启动时序） · 目标 '+str(group['target_count'])+' 次 · 基线 '+str(group['baseline_count'])+' 次</p>'+''.join(ribbons)
+    html+=table(['流程阶段','基线中位数','目标中位数','差值','目标／基线样本数'],[
+        ['<span style="color:'+colors[i%len(colors)]+'">●</span> '+e(s['stage']),fmt(s['baseline_ms'],' ms'),fmt(s['target_ms'],' ms'),
+         '<b class="bad">+'+fmt(s['delta_ms'],' ms')+'</b>' if s['delta_ms'] is not None and s['delta_ms']>0 else fmt(s['delta_ms'],' ms'),
+         str(s['target_samples'])+'／'+str(s['baseline_samples'])] for i,s in enumerate(stages)])
+    representative=group.get('representative_target')
+    if representative and (representative['trace_id'],representative['startup_id']) in anchors:
+        html+='<div class="links"><a href="#'+anchors[(representative['trace_id'],representative['startup_id'])]+'">查看接近目标中位数的启动'+('样本' if synthetic else '记录')+'</a></div>'
+    return html
+
+
+def _render_page(result,overview,findings,details,single=False):
     errors = result.get('errors',[])
     failures = '<article><h2>未完成分析</h2>'+table(['位置','错误'],[[e(x.get('startup_id',x.get('trace_path',''))),e(x['error'])] for x in errors])+'</article>' if errors else ''
     shared_css = (Path(__file__).resolve().parents[2]/'static/report.css').read_text(encoding='utf-8')
+    viewer=(Path(__file__).resolve().parents[2]/'static/frame_trace_evidence.js').read_text(encoding='utf-8')
+    views={str(row['trace_id'])+':'+str(row['startup_id']):dict(trace_evidence=dict(
+        title='启动关键线程时序',description='',single_group=single,startup=True,
+        target=row['trace_view'])) for row in result['startups'] if row.get('trace_view')}
+    navigation=(Path(__file__).resolve().parents[2]/'static/startup_navigation.js').read_text(encoding='utf-8')
+    trace_script='<script>'+viewer+'\nconst startupViews='+json.dumps(views,ensure_ascii=False).replace('<','\\u003c')+';document.querySelectorAll("[data-startup-trace]").forEach(node=>{node.innerHTML=PerfSageFrameTraceEvidence.render(startupViews[node.dataset.startupTrace]);});\n'+navigation+'</script>'
     startup_css = """
 .startup-report{font-size:13px;line-height:1.6}
 .startup-report a{color:var(--primary);text-decoration:none}
@@ -238,6 +448,11 @@ def render_startup_report(result):
 .startup-report .badge{white-space:nowrap;background:var(--danger-soft);color:var(--danger-text);border-radius:999px;padding:5px 9px;font-size:12px}
 .startup-report b.bad{color:var(--danger-text);font-size:inherit}
 .startup-report .links{display:flex;flex-wrap:wrap;gap:12px;margin-top:14px}
+.startup-focus-options{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 14px}
+.startup-focus-button{font:inherit;color:var(--text-strong);background:var(--panel-bg);border:1px solid var(--border);border-radius:6px;padding:6px 10px;cursor:pointer;text-align:left}
+.startup-focus-button[aria-pressed="true"]{border-color:var(--primary);color:var(--primary)}
+.startup-phase-status{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0}
+.startup-phase-status>div{border:1px solid var(--border);border-radius:6px;padding:10px 12px;display:flex;justify-content:space-between;gap:8px;font-size:13px}
 .startup-report .timeline{border:1px solid var(--border);border-radius:10px;margin:12px 0;padding:14px;background:var(--target-soft)}
 .startup-report .timeline.baseline{background:var(--baseline-soft)}
 .startup-report .startup-timeline-scroll{overflow-x:auto;margin-top:12px}
@@ -253,21 +468,26 @@ def render_startup_report(result):
 .startup-report .summary-bars i{display:block;height:10px;border-radius:999px}
 .startup-report .summary-bars span{min-width:30px}
 .startup-report .summary-bars strong{font-size:13px}
+.startup-report .population-flow-row{display:flex;align-items:center;gap:10px;margin:12px 0;font-size:13px}
+.startup-report .population-flow-row>span{width:32px;flex-shrink:0}
+.startup-report .population-flow{display:flex;flex:1;height:36px;overflow:hidden;border-radius:6px;background:var(--panel-bg)}
+.startup-report .population-flow>span{display:flex;align-items:center;justify-content:center;overflow:hidden;color:white;font-size:12px;white-space:nowrap;box-shadow:inset -1px 0 0 #ffffff55}
 .startup-report section{scroll-margin-top:80px}
 @media(max-width:760px){.startup-report .two{grid-template-columns:1fr}.startup-report .headline{display:block}.startup-report .top-nav{flex-wrap:wrap}}
 """
-    sample = '模拟数据样例' if result.get('synthetic') else 'Android 启动分析'
+    platforms={r.get('platform','aosp') for r in result['startups']}
+    sample = '模拟数据样例' if result.get('synthetic') else '鸿蒙应用启动分析' if platforms=={'harmony'} else 'Android / 鸿蒙应用启动分析' if 'harmony' in platforms else 'Android 启动分析'
     return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>codrax分析报告</title><style>'+shared_css+startup_css+'</style></head>'
             '<body class="startup-report"><div class="app-shell"><header class="top-nav">'
             '<div class="brand"><span class="brand-mark"></span><div><div class="brand-title">codrax分析报告</div>'
             '<div class="brand-subtitle">'+sample+'</div></div></div>'
-            '<nav class="tabs"><a class="tab" href="#overview">总览</a>'
-            '<a class="tab" href="#issues">问题清单</a><a class="tab" href="#details">启动详情</a></nav></header>'
+            '<nav class="tabs" aria-label="报告页面"><button type="button" class="tab active" data-page-target="overview" aria-current="page">总览</button>'
+            '<button type="button" class="tab" data-page-target="issues">问题清单</button><button type="button" class="tab" data-page-target="details">启动详情</button></nav></header>'
             '<main class="page-container"><div class="page-heading"><h1>codrax分析报告</h1></div>'
-            '<section id="overview"><h3>总览</h3>'+''.join(overview)+failures+
-            '</section><section id="issues"><h3>问题清单</h3>'+
-            (''.join(findings) or '<article>未发现达到当前阈值的差异</article>')+
-            '</section><section id="details"><h3>每次启动详情</h3>'+''.join(details)+
-            '</section></main></div></body></html>')
+            '<section id="overview" class="report-page active"><h3>总览</h3>'+''.join(overview)+failures+
+            '</section><section id="issues" class="report-page"><h3>问题清单</h3>'+
+            (''.join(findings) or ('<article>未提取到具体耗时工作</article>' if single else '<article>未发现达到当前阈值的差异</article>'))+
+            '</section><section id="details" class="report-page"><h3>每次启动详情</h3>'+''.join(details)+
+            '</section></main></div>'+trace_script+'</body></html>')

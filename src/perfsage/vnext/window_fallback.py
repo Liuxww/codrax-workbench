@@ -106,7 +106,7 @@ def apply_fallbacks(rows,config,workspace,kind='fence-gap'):
             return '应用未绘制'
         sequence=row.get('submission_sequence') or {}
         if kind=='fence-gap' and sequence.get('count'):
-            return '前序%d帧未送显' % sequence['count']
+            return '前序帧未送显'
         submission=row.get('renderthread_submission') or {}
         if (kind=='fence-gap' and submission.get('attribution')=='same_process' and
                 submission.get('thread_ids') and not submission.get('markers')):

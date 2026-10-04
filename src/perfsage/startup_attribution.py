@@ -6,6 +6,8 @@ work is excluded. Missing facts remain unassigned; state names are not causes.
 from bisect import bisect_right
 from collections import defaultdict
 from statistics import mean
+from .startup_flow import _title
+from .startup_milestones import phase_before_first_frame,response_anchor
 
 
 def build_budget(row, facts):
@@ -19,7 +21,7 @@ def build_budget(row, facts):
         if state['thread_id'] in tids and state['end_us'] > origin and state['start_us'] < end:
             states[state['thread_id']].append(state)
     series = {}
-    boundaries = {origin, end, row['response_us']}
+    boundaries = {origin, end, response_anchor(row)}
     if row.get('first_frame_us') is not None:
         boundaries.add(row['first_frame_us'])
     for kind, data in [('state', states), ('call', tracks)]:
@@ -64,9 +66,7 @@ def build_budget(row, facts):
         label += (name + ' · ' if known_call else '') + labels.get(state, state)
         if not located:
             label = '未归因 · ' + label
-        phase = ('response' if a < row['response_us'] else
-                 'startup_work' if row.get('first_frame_us') is None else
-                 'present' if a < row['first_frame_us'] else 'content')
+        phase = (phase_before_first_frame(row,a) if row.get('first_frame_us') is None or a<row['first_frame_us'] else 'content')
         spans.append(dict(start_us=a, end_us=b, duration_ms=(b-a)/1000, phase=phase,
                           thread_name=thread, function_name=name if known_call else '', path=path,
                           state=state, dependency=dependency, located=located, label=label))
@@ -100,8 +100,12 @@ def compare_budgets(rows):
             entries = []
             for key in set(target).union(*(set(b) for b in bases)):
                 ref = mean(b.get(key, 0.) for b in bases)
+                evidence=next((s for s in row.get('time_budget',[]) if
+                    (s['phase'],s['label'],tuple(s['path']),s['located'])==key),{})
                 entries.append(dict(phase=key[0], label=key[1], located=key[3], target_ms=target.get(key, 0.),
                                     baseline_ms=ref, delta_ms=target.get(key, 0.)-ref,
+                                    function_name=evidence.get('function_name',''),path=list(key[2]),
+                                    state=evidence.get('state','Unknown'),thread_name=evidence.get('thread_name',''),
                                     change_kind='target_only' if key in target and not any(key in b for b in bases) else 'difference'))
             entries.sort(key=lambda e: (-e['delta_ms'], e['label']))
             delta = (row[endpoint]-row['start_us'])/1000-mean((r[endpoint]-r['start_us'])/1000 for r in peers)
@@ -111,3 +115,21 @@ def compare_budgets(rows):
                 unassigned_delta_ms=sum(e['delta_ms'] for e in entries if not e['located']),
                 evidence_level='main_thread_time_budget', expected_benefit_ms=None))
         row['latency_comparisons'] = comparisons
+        first=next((c for c in comparisons if c['endpoint']=='first_frame_us'),None)
+        # Conclusions use disjoint local deltas, not the largest absolute cost
+        # or a shared aggregate finding copied onto every launch.
+        row['regression_causes']=[]
+        if first:
+            for item in first['entries']:
+                if item['delta_ms']<2 or not item['function_name'] or item['state']=='Unknown':continue
+                row['regression_causes'].append(dict(item,
+                    title=_title(item['function_name'],item['path'],item['state'])))
+            row['regression_causes']=row['regression_causes'][:3]
+        view=row.get('trace_view')
+        if view is not None:
+            view['evidence_events']=[]
+            for rank,cause in enumerate(row['regression_causes'],1):
+                for span in row.get('slices',[]):
+                    if span['name']==cause['function_name'] and list(span.get('path') or [])==cause['path'] and span['start_us']<(row.get('first_frame_us') or row['evidence_end_us']):
+                        view['evidence_events'].append(dict(id=str(span['id']),rank=rank,
+                            label=cause['title']+' · 增加 %.2f ms'%cause['delta_ms']))

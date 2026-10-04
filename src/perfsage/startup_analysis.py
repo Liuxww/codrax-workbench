@@ -10,10 +10,11 @@ from statistics import median
 from .startup_segments import execution_segments
 from .startup_dependencies import critical_dependencies
 from .startup_attribution import build_budget, compare_budgets
+from .startup_milestones import response_observed
 
 PHASES = [('response', '响应', 'start_us', 'response_us'),
-          ('present', '首帧准备', 'response_us', 'first_frame_us'),
-          ('content', '内容加载', 'first_frame_us', 'complete_us')]
+          ('present', '首帧', 'response_us', 'first_frame_us'),
+          ('content', '完成', 'first_frame_us', 'complete_us')]
 
 
 def number(value, label):
@@ -44,6 +45,8 @@ def validate_startup(raw):
         raise ValueError('side: expected target or baseline')
     previous = None
     for key in ('start_us', 'response_us', 'first_frame_us', 'complete_us'):
+        if key=='response_us' and row.get(key) is None and (row.get('milestone_evidence') or {}).get('response')=='desktop_presentation_not_observed':
+            continue
         if key in ('first_frame_us', 'complete_us') and row.get(key) is None:
             continue
         value = number(row.get(key), key)
@@ -73,6 +76,8 @@ def summary(values):
 
 
 def phase_at(row, ts):
+    if not response_observed(row) and ts<(row.get('first_frame_us') or row['evidence_end_us']):
+        return 'startup_work'
     for key, _, begin, end in PHASES:
         if row.get(begin) is not None and row.get(end) is not None and row[begin] <= ts < row[end]:
             return key
@@ -81,6 +86,9 @@ def phase_at(row, ts):
 
 def describe_startup(row, facts, post_first_frame_us=2000000):
     row = validate_startup(row)
+    if not response_observed(row):
+        row.setdefault('response_anchor_us',row.get('response_us') or row['start_us'])
+        row['response_us']=None
     external_start=(row.get('milestone_evidence') or {}).get('start')=='external_Excel_interval_start'
     external_end=(row.get('milestone_evidence') or {}).get('complete')=='external_Excel_interval_end'
     leading_gap=facts['start_us']-row['start_us']
@@ -97,16 +105,22 @@ def describe_startup(row, facts, post_first_frame_us=2000000):
     render_ids=set(row.get('render_thread_ids') or [])
     all_slices = [dict(s) for s in facts['slices']
                   if (s.get('thread_id') == row['thread_id'] or
-                      (s.get('thread_name') == 'RenderThread' and
+                      ((s.get('thread_name') == 'RenderThread' or
+                        (row.get('platform')=='harmony' and s.get('thread_id') in render_ids)) and
                        (not render_ids or s.get('thread_id') in render_ids)))
                   and s['start_us'] < evidence_stop and s['end_us'] > row['start_us']]
     for item in all_slices:
         if item.get('thread_id') == row['thread_id']:
             item['thread_role'] = 'main'
+        elif item['thread_id'] in render_ids:item['thread_role']='render'
     selected = [s for s in all_slices if s.get('thread_role') in ('main', 'render')]
     markers = {s['name'] for s in selected if s.get('thread_role') == 'main'
                and not s.get('incomplete') and row['start_us'] <= s['start_us'] < (row.get('first_frame_us') or evidence_stop)}
-    if {'bindApplication', 'activityStart', 'activityResume'} <= markers:
+    if row.get('platform')=='harmony':
+        kind=('cold' if any('HandleLaunchApplication' in m for m in markers) else
+              'warm' if any('JsUIAbility::OnStart' in m for m in markers) else
+              'hot' if any('JsUIAbility::OnForeground' in m for m in markers) else 'unknown')
+    elif {'bindApplication', 'activityStart', 'activityResume'} <= markers:
         kind = 'cold'
     elif {'activityStart', 'activityResume'} <= markers:
         kind = 'warm'
@@ -123,13 +137,20 @@ def describe_startup(row, facts, post_first_frame_us=2000000):
         row['wakeup_trees']=facts['wakeup_trees']
     row['durations_ms'] = {key: (row[end]-row[begin])/1000 for key, _, begin, end in PHASES
                            if row.get(begin) is not None and row.get(end) is not None}
+    if not response_observed(row):
+        row['durations_ms'].pop('response',None)
+        row['durations_ms'].pop('present',None)
     if row.get('first_frame_us') is not None:
         row['durations_ms']['first_frame'] = (row['first_frame_us']-row['start_us'])/1000
     if stop is not None:
         row['durations_ms']['complete'] = (stop-row['start_us'])/1000
     intervals = [(key, row[begin], row[end]) for key, _, begin, end in PHASES
                  if row.get(begin) is not None and row.get(end) is not None]
-    if row.get('first_frame_us') is None and evidence_stop > row['response_us']:
+    if not response_observed(row):
+        intervals=[i for i in intervals if i[0] not in ('response','present')]
+        endpoint=row.get('first_frame_us') or evidence_stop
+        intervals.append(('startup_work',row['start_us'],endpoint))
+    if response_observed(row) and row.get('first_frame_us') is None and evidence_stop > row['response_us']:
         intervals.append(('startup_work',row['response_us'],evidence_stop))
     if stop is None and row.get('first_frame_us') is not None and evidence_stop > row['first_frame_us']:
         intervals.append(('after_first_frame', row['first_frame_us'], evidence_stop))
@@ -185,6 +206,10 @@ def describe_startup(row, facts, post_first_frame_us=2000000):
                     row['slices'].append(dict(s,start_us=a,end_us=b,thread_role='dependency'))
     row['execution_tracks'] = execution_segments(row)
     row['time_budget'] = build_budget(row, facts)
+    from .startup_flow import analyze_flow
+    row['flow_analysis'] = analyze_flow(row)
+    from .startup_trace_view import startup_trace_view
+    row['trace_view'] = startup_trace_view(row,facts)
     return row
 
 
@@ -197,6 +222,8 @@ def _feature(row, key):
 
 def analyze_startups(rows, min_delta_ms=2., min_ratio=.10):
     compare_budgets(rows)
+    from .startup_summary import summarize_startups
+    population=summarize_startups(rows,min_delta_ms,min_ratio)
     applications, findings = [], []
     grouped = defaultdict(lambda: defaultdict(list))
     for row in rows:
@@ -207,6 +234,11 @@ def analyze_startups(rows, min_delta_ms=2., min_ratio=.10):
             continue
         metrics = {}
         for metric in ('response', 'present', 'content', 'first_frame', 'complete'):
+            if not any(metric in r['durations_ms'] for r in target+baseline):continue
+            if metric=='response' and any(
+                    (r.get('milestone_evidence') or {}).get('start')=='application_lifecycle_start_not_input_up'
+                    for r in target+baseline):
+                continue  # First observed app work is not an observed input-response latency.
             # Completion comparisons exist only when every observation has an endpoint.
             if metric in ('content', 'complete') and any(
                     (r.get('milestone_evidence') or {}).get('complete')=='external_Excel_interval_end'
@@ -219,6 +251,21 @@ def analyze_startups(rows, min_delta_ms=2., min_ratio=.10):
         applications.append(dict(application_name=app, target_count=len(target), baseline_count=len(baseline),
             metrics=metrics, types={side: {kind: sum(r['startup_type'] == kind for r in data)
                  for kind in ('cold', 'warm', 'hot', 'unknown')} for side, data in [('target', target), ('baseline', baseline)]}))
+        if not any(r['side']=='baseline' for r in rows):
+            measured=defaultdict(list)
+            for record in target:
+                for stage in record['flow_analysis']['stages']:
+                    if stage['group']=='首帧后观察':continue
+                    for cost in stage['causes']:
+                        measured[(stage['group'],stage['stage'],cost['title'],cost['state'],tuple(cost['path']))].append(
+                            dict(startup_id=record['startup_id'],trace_id=record['trace_id'],**cost))
+            for (phase,stage,title,state,path),evidence in measured.items():
+                findings.append(dict(id='startup-problem-%d'%(len(findings)+1),application_name=app,
+                    name=title,phase=phase,stage=stage,state=state,path=list(path),
+                    duration_ms=summary([item['duration_ms'] for item in evidence]),
+                    count=summary([item['count'] for item in evidence]),affected=evidence,
+                    affected_count=len(evidence),evidence_level='measured_startup_cost',expected_benefit_ms=None))
+            continue
         for key in sorted({k for r in target for k in r['features']}):
             if key[0] in ('content', 'after_first_frame') and baseline and any(r.get('complete_us') is None for r in target+baseline):
                 # A fixed observation window and a measured completion window
@@ -274,8 +321,14 @@ def analyze_startups(rows, min_delta_ms=2., min_ratio=.10):
                 target_count=summary([v['count'] for _, v in trows]), baseline_count=summary([v['count'] for _, v in brows]),
                 target_occurrences=hits, baseline_occurrences=baseline_hits, target_samples=len(trows), baseline_samples=len(brows),
                 affected=affected, affected_count=len(affected), state_deltas_ms=state_deltas,
+                degradation_ms=median([max(0,a['delta_ms'] or 0) for a in affected]),
                 evidence_level='observed_difference' if bv else 'observed_cost', expected_benefit_ms=None))
-    findings.sort(key=lambda f: (-f['affected_count'], -(f['delta_ms'] or f['target']['median']), f['name']))
+    if not any(r['side']=='baseline' for r in rows):
+        findings.sort(key=lambda f:(-f['duration_ms']['median'],-f['affected_count'],f['name']))
+        return dict(schema_version='startup-preview-1',analysis_mode='single',applications=applications,
+                    population_summaries=population,
+                    findings=findings[:32],startups=[dict(r,features=list(r['features'].values())) for r in rows])
+    findings.sort(key=lambda f: (-f['degradation_ms'],-f['affected_count'],f['name']))
     # A large Trace contains thousands of nested spans. The report is a
     # prioritized inventory; the complete per-startup facts remain below.
     if len(findings)>32:
@@ -292,15 +345,16 @@ def analyze_startups(rows, min_delta_ms=2., min_ratio=.10):
                           for depth in range(1,len(path))}
             leaves=[item for item in candidates if tuple(item['path']) not in parent_paths]
             pool=leaves or candidates
-            pool.sort(key=lambda item:(-item['affected_count'] if has_baseline else 0,
-                -(item['delta_ms'] or 0) if has_baseline else -(item['target']['median'] or 0),
+            pool.sort(key=lambda item:(-item['degradation_ms'] if has_baseline else 0,
+                -item['affected_count'] if has_baseline else -(item['target']['median'] or 0),
                 item['name']))
             selected.extend(pool[:12 if has_baseline else 8])
         findings=sorted(selected,key=lambda item:(
-            -item['affected_count'] if has_baseline else 0,
-            -(item['delta_ms'] or 0) if has_baseline else -(item['target']['median'] or 0),
+            -item['degradation_ms'] if has_baseline else 0,
+            -item['affected_count'] if has_baseline else -(item['target']['median'] or 0),
             item['name']))[:32 if has_baseline else 24]
     # The structured result uses JSON-compatible feature arrays, not tuple keys.
     details = [dict(r, features=list(r['features'].values())) for r in rows]
     return dict(schema_version='startup-preview-1', applications=applications, findings=findings,
+                population_summaries=population,
                 startups=details, thresholds=dict(min_delta_ms=min_delta_ms, min_ratio=min_ratio))

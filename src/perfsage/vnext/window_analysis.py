@@ -34,7 +34,12 @@ _HM_FRAME_TIME = re.compile(r'\bnow:(\d+)\b', re.I)
 _PRESENT = re.compile(r'Waiting for PresentFence', re.I)
 _SWAP = re.compile(r'(?:^|[#.: ])(?:egl)?swapBuffers(?:WithDamageKHR)?(?:$|[ (])', re.I)
 _POST_AND_WAIT = re.compile(r'postAndWait', re.I)
-_RENDER_DRAW = re.compile(r'(?:^|[#.: ])(?:syncAndDrawFrame|drawFrame|DrawFrame)(?:$|[ (])',re.I)
+_RENDER_DRAW = re.compile(r'(?:^|[#.: ])(?:syncAndDrawFrame|drawFrames?)(?:$|[ (])',re.I)
+_FRAME_BOOKKEEPING = re.compile(
+    r'^Choreographer#(?:setMetaDataFps|scheduleVsyncLocked)(?:\s|$)', re.I)
+_FRAME_DRAW_WORK = re.compile(
+    r'(?:^|[#.: ])(?:traversal|performTraversals|draw|measure|layout|recordView|syncAndDrawFrame)(?:$|[ #(])',
+    re.I)
 
 
 def _overlap(left, right, start, end):
@@ -70,6 +75,7 @@ def _candidate_frames(raw, start_ns, end_ns, limit=256, frame_platform='all'):
                 harmony_time=_HM_FRAME_TIME.search(span['name']) if is_harmony else None
                 rows.append(dict(thread_id=int(tid), thread_name=name, name=span['name'],
                                  start_ns=left, end_ns=right, overlap_ns=overlap,
+                                 process_id=span.get('process_id') or processes.get(str(tid)),
                                  platform='android' if is_aosp else 'openharmony',
                                  do_frame_vsync_id=int(_DOFRAME.search(span['name']).group(1))
                                      if is_aosp else None,
@@ -190,7 +196,8 @@ def _interval_trace_chart(raw, frames, swaps, fence_markers, start_ns, end_ns,
         truncated=truncated)
 
 
-def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=()):
+def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
+                        application_frames=()):
     """Find completed RenderThread submit markers without reopening text Trace.
 
     eglSwapBuffers means a buffer was submitted, not that a display fence
@@ -205,21 +212,21 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=()):
                     attribution_reason='no_render_thread_marker_in_trace')
     process_ids=raw.get('thread_process_ids') or {}
     owners={str(tid) for tid in application_thread_ids}
-    processes={int(process_ids[tid]) for tid in owners if process_ids.get(tid)}
-    if not owners or len(processes)!=1 or any(not process_ids.get(tid) for tid in owners):
+    frame_rows=list(application_frames)
+    resolved=[(str(frame['thread_id']),frame.get('process_id') or
+               process_ids.get(str(frame['thread_id']))) for frame in frame_rows]
+    resolved.extend((tid,process_ids.get(tid)) for tid in owners
+                    if not any(frame_tid==tid for frame_tid,_ in resolved))
+    processes={int(pid) for _,pid in resolved if pid}
+    if not owners or len(processes)!=1 or any(not pid for _,pid in resolved):
         reason=('no_application_frame' if not owners else
-                'main_thread_pid_missing' if any(not process_ids.get(tid) for tid in owners)
+                'main_thread_pid_missing' if any(not pid for _,pid in resolved)
                 else 'multiple_application_processes')
         return dict(status='application_identity_unresolved',markers=[],thread_ids=[],
                     attribution='application_identity_unresolved',marker_available=False,
-                    attribution_reason=reason)
+                    attribution_reason=reason,
+                    missing_owner_tids=sorted({int(tid) for tid,pid in resolved if not pid}))
     application_pid=next(iter(processes))
-    render_ids={tid for tid in render_ids if process_ids.get(tid)==application_pid}
-    if not render_ids:
-        return dict(status='no_matching_render_thread',markers=[],thread_ids=[],
-                    application_pid=application_pid,attribution='no_same_process_render_thread',
-                    marker_available=False,
-                    attribution_reason='no_render_thread_in_application_process')
     catalog=raw.get('_renderthread_swap_catalog')
     if catalog is None:
         all_rows=[];marker_available=False
@@ -232,7 +239,8 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=()):
             for span in selected:
                 if 'renderthread' in names.get(str(span['owner_tid']),'').lower():
                     all_rows.append(dict(thread_id=int(span['owner_tid']),name=span['function_name'],
-                        start_ns=int(span['start_ns']),end_ns=int(span['end_ns'])))
+                        start_ns=int(span['start_ns']),end_ns=int(span['end_ns']),
+                        process_id=process_ids.get(str(span['owner_tid']))))
         else:
             marker_available=any(_SWAP.search(span.get('name') or '') for spans in
                 (raw.get('functions') or {}).values() for span in spans)
@@ -241,11 +249,21 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=()):
                 for span in (raw.get('functions') or {}).get(tid,[]):
                     if _SWAP.search(span.get('name') or '') and span.get('marker_complete',True):
                         all_rows.append(dict(thread_id=int(tid),name=span['name'],
-                            start_ns=int(span['start_ns']),end_ns=int(span['end_ns'])))
+                            start_ns=int(span['start_ns']),end_ns=int(span['end_ns']),
+                            process_id=span.get('process_id') or process_ids.get(str(tid))))
         all_rows.sort(key=lambda row:(row['start_ns'],row['thread_id']))
         catalog=dict(markers=all_rows,marker_available=marker_available)
         raw['_renderthread_swap_catalog']=catalog
-    owned_rows=[row for row in catalog['markers'] if str(row['thread_id']) in render_ids]
+    render_ids={tid for tid in render_ids if process_ids.get(tid) and
+                int(process_ids[tid])==application_pid}
+    owned_rows=[row for row in catalog['markers'] if row.get('process_id') and
+                int(row['process_id'])==application_pid]
+    render_ids.update(str(row['thread_id']) for row in owned_rows)
+    if not render_ids:
+        return dict(status='no_matching_render_thread',markers=[],thread_ids=[],
+                    application_pid=application_pid,attribution='no_same_process_render_thread',
+                    marker_available=False,
+                    attribution_reason='no_render_thread_in_application_process')
     rows=[row for row in owned_rows if row['start_ns']<end_ns and row['end_ns']>start_ns]
     return dict(status='observed' if rows else 'not_observed',markers=rows[:256],
                 thread_ids=sorted(int(tid) for tid in render_ids),
@@ -400,7 +418,10 @@ def _preceding_undrawn_frames(raw,frames,swaps,start_ns,end_ns):
         if not frame.get('marker_complete',True):return None
         if any(int(span['start_ns'])>=frame['start_ns'] and
                int(span['end_ns'])<=frame['end_ns'] and
-               (int(span['start_ns']),int(span['end_ns']))!=(frame['start_ns'],frame['end_ns'])
+               (int(span['start_ns']),int(span['end_ns']))!=(frame['start_ns'],frame['end_ns']) and
+               (_FRAME_DRAW_WORK.search(span.get('name') or '') or
+                (not _FRAME_BOOKKEEPING.search(span.get('name') or '') and
+                 int(span['end_ns'])-int(span['start_ns'])>=1_000_000))
                for span in main_spans):
             return None
     return dict(status='preceding_frames_not_drawn',count=first,
@@ -537,7 +558,8 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
                           [frame for frame in frames if frame.get('relation')=='overlap'] or
                           frames[-1:])
         swaps=(_renderthread_swaps(raw,min([start_ns]+[frame['start_ns'] for frame in frames]),end_ns,
-            application_thread_ids=[frame['thread_id'] for frame in ownership_frames])
+            application_thread_ids=[frame['thread_id'] for frame in ownership_frames],
+            application_frames=ownership_frames)
             if kind=='fence-gap' else None)
         submission_sequence=(_preceding_unsubmitted_frames(frames,swaps,start_ns,end_ns)
             if kind=='fence-gap' and frame_decision['kind']=='short_frames' else None)
@@ -739,11 +761,11 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
                 if draw_sequence:
                     conclusion='应用未绘制'
                     observations.append(dict(title='前序绘帧',status='observed',
-                        evidence='%s 的 doFrame 无子节点，且无对应 RenderThread drawFrame；%s 首次观察到绘制' % (
+                            evidence='%s 的 doFrame 无绘制节点，且无对应 RenderThread drawFrame；%s 首次观察到绘制' % (
                             '、'.join(draw_sequence['frame_ids']),
                             draw_sequence['first_drawn_frame_id'])))
                 elif submission_sequence:
-                    conclusion='前序%d帧未送显' % submission_sequence['count']
+                    conclusion='前序帧未送显'
                     observations.append(dict(title='前序帧送显',status='observed',
                         evidence='%s 未见对应 swapBuffers；%s 后首次观察到同进程 RenderThread swapBuffers' % (
                             '、'.join(submission_sequence['frame_ids']),
@@ -760,7 +782,11 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
                     evidence='%d 次；%s' % (count,
                         '同进程 RenderThread' if unique_render else
                         '多线程归属不明' if swaps['thread_ids'] else '未识别 RenderThread')))
-                if gap_analysis and gap_analysis['details']:
+                # A gap-level thread finding explains work during the wait, but
+                # cannot replace a directly observed multi-frame draw/submission
+                # sequence. Keep the sequence as the interval's primary result.
+                if gap_analysis and gap_analysis['details'] and not (
+                        draw_sequence or submission_sequence):
                     conclusion=winner['conclusion']
             else:
                 conclusion='区间内未见应用绘帧，前序绘帧和应用归属待核实'
@@ -1077,9 +1103,11 @@ def run_window_workbook(workbook_path, workspace, *, kind, download_workers=4,
             if reason=='application_renderthread_unmatched':
                 row['diagnostic_detail']=submission.get('attribution_reason') or submission.get('status')
             if reason not in ('supported_cause','frame_sequence_observed'):
-                LOG.warning('stage=window_attribution row=%s decision=%s reason=%s detail=%s candidates=%s',
+                LOG.warning('stage=window_attribution row=%s decision=%s reason=%s detail=%s '
+                            'missing_owner_tids=%s candidates=%s',
                     row['window']['row'],decision.get('kind'),reason,
-                    row.get('diagnostic_detail') or '-',row.get('candidate_thread_count',0))
+                    row.get('diagnostic_detail') or '-',submission.get('missing_owner_tids') or [],
+                    row.get('candidate_thread_count',0))
     report = dict(kind=kind, trace_count=len(by_trace), windows=results)
     (workspace / 'result.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     if kind=='fence-gap':
