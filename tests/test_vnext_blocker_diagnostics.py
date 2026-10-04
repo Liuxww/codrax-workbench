@@ -11,7 +11,6 @@ from perfsage.vnext.window_report import build_fence_window_payload, render_fenc
     ('incomplete_functions','没有完整叶子函数证据'),
     ('small_function','不足以认定为根因'),
     ('missing_caller','没有可关联到D区间的caller证据'),
-    ('missing_priority','未观察到可比较的并发 Running 线程'),
 ])
 def test_unresolved_blocker_preserves_actual_branch_reason(kind,expected):
     blocker={'states_ns':{'running':10_000_000},'functions':[]}
@@ -54,12 +53,14 @@ def test_unresolved_blocker_preserves_actual_branch_reason(kind,expected):
     target=build_fence_window_payload(result)['frame']['items'][0]['target']
     assert target['root_cause']=='长帧原因待确认'
     assert expected in target['analysis_limitations'][0]
+    assert expected in target['analysis_results'][0]['evidence']
     html=render_fence_window_report(result)
     assert json.dumps(expected)[1:-1] in html
-    assert '未明确原因' in html
+    assert '未明确原因：' not in html
 
 
-def test_runnable_blocker_with_scalar_priority_needs_no_same_cpu_competitor():
+@pytest.mark.parametrize('comparison',[{},dict(status='paired',state_delta_ns={'sleep':20_000_000})])
+def test_runnable_blocker_with_scalar_priority_needs_no_same_cpu_competitor(comparison):
     semantics='linux_sched_lower_number_is_higher'
     blocker=dict(states_ns=dict(runnable=10_000_000),functions=[],resource_context=dict(
         priority_semantics=semantics,target_scheduler_priority=120,
@@ -68,9 +69,36 @@ def test_runnable_blocker_with_scalar_priority_needs_no_same_cpu_competitor():
         priority_semantics=semantics,target_scheduler_priority=110),sleep_investigation=dict(
         top_blocker=dict(thread_id=20,thread_name='worker',contribution_ns=10_000_000,
             representative_segment=dict(blocked_function='postAndWait'),result=blocker)))
-    hypothesis=analyze_observation(dict(observation_id='f',thread_id=10),fact)[0][0]
+    hypothesis=analyze_observation(dict(observation_id='f',thread_id=10,comparison=comparison),fact)[0][0]
     assert hypothesis['sleep_detail']['root_cause']['mechanism']=='priority_inversion'
     assert hypothesis['status']=='supported'
+
+
+def test_regular_jank_run_reports_runnable_blocker_priority_inversion(tmp_path):
+    from perfsage.vnext.engine import create_run,analyze_run
+    path=tmp_path/'ordinary-jank.trace'
+    def line(stamp,tid,name,cpu,event,body):
+        return '%s-%d ( %d) [%03d] .... %s: %s: %s\n' % (name,tid,tid,cpu,stamp,event,body)
+    path.write_text(
+        line('0.999000',30,'other',0,'sched_switch','prev_pid=30 prev_prio=120 prev_state=R ==> next_pid=10 next_prio=110')+
+        line('1.000000',10,'main',0,'print','B|10|Choreographer#doFrame 1')+
+        line('1.001000',10,'main',0,'print','B|10|postAndWait')+
+        line('1.002000',10,'main',0,'sched_switch','prev_pid=10 prev_prio=110 prev_state=S ==> next_pid=30 next_prio=120')+
+        line('1.002000',20,'worker',1,'sched_switch','prev_pid=20 prev_prio=120 prev_state=R ==> next_pid=40 next_prio=100')+
+        line('1.050000',40,'busy',1,'sched_switch','prev_pid=40 prev_prio=100 prev_state=R ==> next_pid=20 next_prio=120')+
+        line('1.051000',20,'worker',1,'sched_wakeup','pid=10 prio=110 success=1 target_cpu=0')+
+        line('1.052000',30,'other',0,'sched_switch','prev_pid=30 prev_prio=120 prev_state=R ==> next_pid=10 next_prio=110')+
+        line('1.054000',10,'main',0,'print','E|10')+
+        line('1.060000',10,'main',0,'print','E|10')+
+        line('1.061000',10,'main',0,'sched_switch','prev_pid=10 prev_prio=110 prev_state=R ==> next_pid=30 next_prio=120'),
+        encoding='utf-8')
+    run=create_run([path],tmp_path/'workspace',workers=1,jank_mode='frame_duration')
+    result=analyze_run(run,workers=1)
+    roots=[hypothesis for finding in result['findings']
+           for hypothesis in finding.get('hypotheses',[])+finding.get('validation_hypotheses',[])]
+    assert any(hypothesis.get('status')=='supported' and
+               (hypothesis.get('sleep_detail') or {}).get('root_cause',{}).get('mechanism')=='priority_inversion'
+               for hypothesis in roots)
 
 
 def test_supported_blocker_keeps_root_cause_and_has_no_unresolved_note():
@@ -108,6 +136,10 @@ def test_lower_priority_runnable_blocker_is_priority_inversion(
     hypothesis=analyze_observation(dict(observation_id='frame',thread_id=10),fact)[0][0]
     nested=hypothesis['sleep_detail']['root_cause']
     assert (nested['mechanism']=='priority_inversion') is expected
+    if not expected and running_ns<10_000_000:
+        assert nested['mechanism']=='cpu_scheduling_delay'
+        assert hypothesis['status']=='supported'
+        assert '抢占' not in hypothesis['reason']
     if expected:
         assert hypothesis['status']=='supported'
         assert hypothesis['mechanism']=='sleep_dependency'

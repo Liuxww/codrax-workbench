@@ -400,7 +400,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           <div class="context-line">
             ${esc(i.app_name||"未知应用")} · ${esc(i.test_scene_name||"未知测试用例")} · ${esc(i.atom_scene_operation||"未知原子操作")}
           </div>
-          ${(i.target?.analysis_limitations||[]).map(reason=>`<div class="context-line">未明确原因：${esc(reason)}</div>`).join("")}
         </div>
       </div>
 
@@ -414,7 +413,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
 
           ${matched
           ? analysisResultList(i.difference_results||[],"差异分析",i.key_evidence||[],true)
-          : analysisResultList(i.target?.analysis_results||[],"单帧分析",i.key_evidence||[],false)}
+          : analysisResultList(i.target?.analysis_results||[],i.interval_label?"分析结论":"单帧分析",i.key_evidence||[],false)}
           ${globalThis.PerfSageFrameTraceEvidence?.render(i)||""}
           ${i.processing_status?'':frameSolutionList(i)}
         ${crossFrameInsightList(i)}

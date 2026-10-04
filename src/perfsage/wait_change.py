@@ -154,17 +154,8 @@ def _wait_explanation(kind, profile, observation, main_thread_name='', blocked_t
             return dict(code='priority_inversion',title='%s等待CPU增加，疑似优先级反转' % thread,
                 summary='%s调度优先级%s，低于应用关键线程%s；这支持优先级反转的怀疑，但不能单独证明调度因果。' %
                     (thread,dep_priority,main_priority),threads=[thread],competitors=[])
-        own_load=max(thread_values['load']) if thread_values.get('load') else None
-        competitors=[dict(thread=name,cpu_load=value) for value,name in loads
-                     if own_load is not None and value>own_load+1e-6][:5]
-        if competitors:
-            names='、'.join(item['thread'] for item in competitors[:3])
-            more='等' if len(competitors)>3 else ''
-            return dict(code='cpu_competition',title='%s等待CPU增加，疑似与%s%s竞争CPU' % (thread,names,more),
-                summary='%s的Runnable时长增加，同帧%s的负载高于该线程；尚无同核同时运行证据，不能确定为抢占。' %
-                    (thread,names),threads=[thread],competitors=competitors)
-        return dict(code='runnable_unresolved',title='%s等待CPU增加，竞争来源尚未确认' % thread,
-            summary='Trace确认%s的Runnable时长增加，但同帧事实未提供足以解释该等待的优先级差或竞争线程。' % thread,
+        return dict(code='cpu_scheduling_delay',title='%sCPU调度延迟' % thread,
+            summary='Trace确认%s的Runnable等待增加，未满足优先级反转条件，按CPU调度延迟归类。' % thread,
             threads=[thread],competitors=[])
     if 'sleep_increase' in kind:
         upstream=profile.get('upstream_profiles') or []
@@ -371,7 +362,7 @@ def enrich_wait_findings(problems,reader,data,mode):
                 dependency_thread=(explanation.get('threads') or [signature[2]])[0]
                 explanation=dict(explanation,competitors=competitors,
                     title='%s等待CPU增加，疑似与%s%s竞争CPU' % (dependency_thread,names,more),
-                    summary='%s的Runnable时长增加，同帧%s的负载高于该线程；尚无同核同时运行证据，不能确定为抢占。' %
+                    summary='%s的Runnable时长增加；同帧%s的负载记录仅作为并发状态证据。' %
                         (dependency_thread,names))
             unresolved=explanation['code'] in {'runnable_unresolved','sleep_upstream_missing',
                 'measured_wait_change','sleep_blocked_by_unknown','sleep_blocked_by_sleep'}

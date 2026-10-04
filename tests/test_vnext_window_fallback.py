@@ -75,7 +75,7 @@ def test_long_frame_without_buffer_still_receives_fallback(monkeypatch,tmp_path)
 
 def test_unconfirmed_blocker_explains_missing_branch_and_fact_coverage():
     from perfsage.vnext.investigation import analyze_observation
-    blocker=dict(states_ns=dict(runnable=8_000_000,sleep=2_000_000),
+    blocker=dict(states_ns=dict(running=8_000_000,sleep=2_000_000),
                  unknown_ns=1_000_000,functions=[],resource_context={})
     fact=dict(states_ns=dict(sleep=10_000_000),functions=[],sleep_investigation=dict(
         top_blocker=dict(thread_id=13,thread_name='worker',contribution_ns=10_000_000,
@@ -84,11 +84,11 @@ def test_unconfirmed_blocker_explains_missing_branch_and_fact_coverage():
     hypotheses,_,_=analyze_observation(observation,fact)
     hypothesis=hypotheses[0]
     assert hypothesis['status']=='insufficient'
-    assert '未观察到可比较的并发 Running 线程' in hypothesis['reason']
+    assert '没有完整叶子函数证据' in hypothesis['reason']
     assert '完整函数 0/0' in hypothesis['reason']
     assert '未知时长 1.00 ms' in hypothesis['reason']
     assert '自身 Sleep 2.00 ms 已排除' in hypothesis['reason']
-    assert hypothesis['sleep_detail']['analysis_diagnostic']['states_ns']['runnable']==8_000_000
+    assert hypothesis['sleep_detail']['analysis_diagnostic']['states_ns']['running']==8_000_000
 
 
 def test_llm_cannot_turn_uncited_claim_into_window_cause(monkeypatch):

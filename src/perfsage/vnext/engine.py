@@ -1519,7 +1519,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
     # without a root cause receive new representatives in bounded rounds.
     mechanism_profiles={
         'function_load':{'running'},'cpu_supply':{'running'},'interrupt_pressure':{'running'},
-        'priority_insufficiency':{'runnable'},'sleep_dependency':{'sleep'},
+        'priority_insufficiency':{'runnable'},'cpu_scheduling_delay':{'runnable'},'sleep_dependency':{'sleep'},
         'lock_contention':{'d'},'io_blocking':{'io'}}
     supported_seed_ids=set();preliminary={};validation_targets=set();extraction_rounds=[]
     constraints=config.get('constraints',{});analysis_policy=config.get('analysis_policy',{})

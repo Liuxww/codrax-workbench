@@ -140,6 +140,8 @@ def _hypothesis_title(hypothesis):
         return '优先级不足'
     if hypothesis.get('mechanism')=='priority_inversion':
         return '优先级反转'
+    if hypothesis.get('mechanism')=='cpu_scheduling_delay':
+        return 'CPU调度延迟'
     if hypothesis.get('mechanism')=='cpu_supply':
         return '供给不足'
     if hypothesis.get('mechanism')=='function_load':
@@ -199,7 +201,7 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
 
     def supporting_state_names(mechanism):
         return {'function_load':{'running'},'cpu_supply':{'running'},
-                'priority_insufficiency':{'runnable'},'priority_inversion':{'runnable'},'lock_contention':{'d','sleep'},
+                'priority_insufficiency':{'runnable'},'priority_inversion':{'runnable'},'cpu_scheduling_delay':{'runnable'},'lock_contention':{'d','sleep'},
                 'io_blocking':{'io'}}.get(mechanism,set())
 
     for segment_index,segment in enumerate(analysis.get('segments') or []):
@@ -540,6 +542,8 @@ def _hypothesis_detail(hypothesis):
         return '等待线程优先级 %s；阻塞线程优先级 %s；Runnable %.2f ms' % (
             detail.get('waiting_thread_priority'),detail.get('blocker_thread_priority'),
             _number(detail.get('runnable_ns'))/1e6)
+    if hypothesis.get('mechanism')=='cpu_scheduling_delay':
+        return hypothesis.get('reason') or '已观察到 Runnable 等待调度'
     if hypothesis.get('mechanism')=='cpu_supply':
         supply=hypothesis.get('supply_counterfactual') or {}
         ratio=supply.get('supply_ratio')

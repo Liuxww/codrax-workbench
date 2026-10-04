@@ -86,7 +86,7 @@ def test_different_mechanisms_split_members_and_do_not_claim_root():
     assert len({p['action'] for p in result})==3
 
 
-def test_runnable_is_explained_by_priority_or_same_frame_competition():
+def test_runnable_is_priority_inversion_or_cpu_scheduling_delay():
     profile={'thread_names':['Worker']}
     priority_observation={'values':[
         {'kind':'priority','name':'svc / Worker','value':60},
@@ -101,12 +101,12 @@ def test_runnable_is_explained_by_priority_or_same_frame_competition():
         {'kind':'load','name':'system / BusyWorker','value':24},
     ]}
     result=_wait_explanation('runnable_increase',profile,competition_observation,'App')
-    assert result['code']=='runnable_unresolved'  # absent own load is not zero
+    assert result['code']=='cpu_scheduling_delay'
     competition_observation['values'].append({'kind':'load','name':'Worker','value':5})
     result=_wait_explanation('runnable_increase',profile,competition_observation,'App')
-    assert result['code']=='cpu_competition'
-    assert result['competitors'][0]['thread']=='system / BusyWorker'
-    assert result['title']=='Worker等待CPU增加，疑似与system / BusyWorker竞争CPU'
+    assert result['code']=='cpu_scheduling_delay'
+    assert result['competitors']==[]
+    assert result['title']=='WorkerCPU调度延迟'
 
 
 def test_sleep_follows_dependency_tree_to_active_owner():
@@ -122,5 +122,5 @@ def test_sleep_follows_dependency_tree_to_active_owner():
 def test_unexplained_scheduler_state_is_not_fabricated_as_root_cause():
     runnable=_wait_explanation('runnable_increase',{'thread_names':['Worker']},None,'App')
     sleeping=_wait_explanation('sleep_increase',{'thread_names':['Worker'],'upstream_profiles':[]},None,'App')
-    assert runnable['code']=='runnable_unresolved'
+    assert runnable['code']=='cpu_scheduling_delay'
     assert sleeping['code']=='sleep_upstream_missing'

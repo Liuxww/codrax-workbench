@@ -5,7 +5,7 @@ from .contracts import stable_id
 from .anomaly import normalize_name
 
 
-INVESTIGATION_VERSION='deterministic-investigation/27-blocker-priority-inversion'
+INVESTIGATION_VERSION='deterministic-investigation/29-runnable-priority-only'
 
 STATE_LABELS={'running':'执行负载','runnable':'CPU调度等待','sleep':'同步等待',
               'd':'不可中断等待','io':'IO等待'}
@@ -222,6 +222,7 @@ def _root_cause_label(hypothesis):
         return str(hypothesis.get('function') or detail.get('name') or '线程')+'高负载'
     if mechanism=='priority_insufficiency':return '优先级不足'
     if mechanism=='priority_inversion':return '优先级反转'
+    if mechanism=='cpu_scheduling_delay':return 'CPU调度延迟'
     if mechanism=='lock_contention':
         return str((hypothesis.get('wait_detail') or {}).get('caller') or '线程')+'锁竞争'
     if mechanism=='io_blocking':
@@ -404,6 +405,17 @@ def analyze_observation(observation, facts, constraints=None, policy=None):
                 blocker_name=normalize_thread_name(top.get('thread_name')) or '线程%s' % top.get('thread_id')
                 blocker_functions=nested_result.get('functions') or []
                 nested_reason=(nested or {}).get('reason') or '阻塞线程分析未返回具体证据结论'
+                if runnable_dominant and (nested or {}).get('mechanism')!='priority_inversion':
+                    if main_priority is None:priority_reason='等待线程优先级未提取，无法比较优先级反转'
+                    elif blocker_priority is None:priority_reason='阻塞线程优先级未提取，无法比较优先级反转'
+                    elif not same_semantics or semantics not in ('linux_sched_lower_number_is_higher','higher_number_is_higher'):
+                        priority_reason='优先级数值方向缺失或不一致，无法比较优先级反转'
+                    else:priority_reason='阻塞线程优先级 %s 不低于等待线程优先级 %s，未满足优先级反转条件' % (blocker_priority,main_priority)
+                    nested_reason='阻塞线程 Runnable %.2f ms；%s' % (runnable_ns/1e6,priority_reason)
+                    nested=dict(mechanism='cpu_scheduling_delay',status='supported',reason=nested_reason,
+                        candidate_impact_ns=runnable_ns,
+                        priority_detail=dict(waiting_thread_priority=main_priority,
+                            blocker_thread_priority=blocker_priority,semantics=semantics))
                 if nested_reason=='scheduler_evidence_missing':
                     nested_reason='扣除阻塞线程自身 Sleep 后，缺少 Running、Runnable、D 或 IO 调度事实'
                 sleep_detail=dict(blocked_function=blocked_function,
@@ -489,16 +501,13 @@ def analyze_observation(observation, facts, constraints=None, policy=None):
                 reason='Runnable 等待增加；目标区间 CPU 最高频率约束中位值相对基线降低 %s（Trace 频率单位）' % abs(limit_delta)
             elif frequency_delta is not None and frequency_delta<0:
                 reason='Runnable 等待增加；目标区间 CPU 中位频率相对基线降低 %s（Trace 频率单位）' % abs(frequency_delta)
-            elif competing_delta:
-                name,value=max(competing_delta,key=lambda item:item[1])
-                reason='Runnable 等待增加；并发线程 %s 的 Running 相对基线增加 %.2f ms' % (name,value/1000000)
-            elif competitors:
-                top=competitors[0]
-                reason='Runnable 等待增加；同区间 Running 最高的线程为 %s(%s)，但尚未证明同 CPU 抢占关系' % (
-                    top.get('thread_name') or '未知线程',top.get('thread_id'))
             else:
-                reason='Runnable 等待增加；未观察到可比较的并发 Running 线程'
-            if mechanism!='priority_insufficiency':status='candidate'
+                reason='Runnable 等待 %.2f ms；%s' % (runnable_ns/1e6,
+                    '当前调度优先级未提取' if target_priority is None else
+                    '当前调度优先级 %s，未满足优先级不足判定条件' % target_priority)
+            if mechanism!='priority_insufficiency':
+                mechanism='cpu_scheduling_delay';status='supported'
+                candidate_impact_ns=runnable_ns
         elif dominant=='d':
             waits=result.get('kernel_wait_context',{})
             blocked=waits.get('blocked_reasons',[])
