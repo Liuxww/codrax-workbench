@@ -32,6 +32,11 @@ def _window_finding(row):
     representative=selected_frame
     if detail and detail.get('evidence_status')=='supported':
         hypothesis=detail['hypothesis'];status='supported'
+    elif row.get('interval_work'):
+        work=row['interval_work'][0];status='supported'
+        hypothesis=dict(source='window_observation',mechanism='window_investigation',status=status,
+            summary=work['root_cause'],reason=work['evidence'],
+            candidate_impact_ns=int(work['impact_duration_ms']*1e6))
     elif fallback:
         status=fallback['evidence_status']
         hypothesis=dict(source=fallback['source'],mechanism='window_investigation',
@@ -115,6 +120,7 @@ def _window_finding(row):
                                   else 'observation_window'),
             present_fence_gap=decision.get('present_fence_gap'),
             analysis_interval=decision.get('analysis_interval'),
+            interval_work=row.get('interval_work') or [],
             frame_association=decision.get('association'),
             frame_association_status=decision.get('association_status'),
             candidate_frames=decision.get('candidate_frames') or [],

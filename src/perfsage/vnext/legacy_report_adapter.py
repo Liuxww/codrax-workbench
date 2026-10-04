@@ -785,6 +785,10 @@ def adapt(result):
                     rank=len(target['analysis_results'])+1,
                     evidence=experience.get('evidence') or '',
                     high_load_threads=[],priority_competitors=[]))
+        for work in interval.get('interval_work') or []:
+            if not any(item.get('root_cause')==work['root_cause'] for item in target['analysis_results']):
+                target['analysis_results'].append(dict(work,rank=len(target['analysis_results'])+1,
+                    high_load_threads=[],priority_competitors=[]))
         target['analysis_results'].extend(frame_mechanism_hypotheses(
             finding,baseline=baseline,context=mechanism_context,limit=2,
             candidate_cache=mechanism_candidates))

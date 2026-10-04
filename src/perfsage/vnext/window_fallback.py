@@ -108,6 +108,7 @@ def apply_fallbacks(rows,config,workspace,kind='fence-gap'):
                  not (row.get('renderthread_submission') or {}).get('frame_id_link_available') and
                  (row.get('renderthread_submission') or {}).get('window_markers')))]
     def unresolved_label(row):
+        if row.get('interval_work'):return row['interval_work'][0]['root_cause']
         experience=row.get('experience_impact') or {}
         if kind=='fence-gap' and experience.get('code')=='click_first_frame':
             return experience['conclusion']

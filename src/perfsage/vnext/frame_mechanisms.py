@@ -178,6 +178,27 @@ def _duration(rows):
     return total+right-left
 
 
+def interval_image_work_hypotheses(finding):
+    """Recognize explicit codec wall-time across an operation interval."""
+    result=finding.get('result') or {}
+    functions=[dict(row,complete=True) for row in result.get('functions') or []
+               if row.get('marker_complete',True) and not row.get('async_marker')]
+    rows=_slices(dict(finding,result=dict(result,functions=functions)))
+    output=[]
+    for pattern,identity,label in [(_IMAGE_DECODE,'image_decode','图片解码'),
+                                   (_IMAGE_ENCODE,'image_encode','图片编码')]:
+        candidate=_image_codec_candidate(rows,pattern,identity,label)
+        if candidate:
+            output.append(dict(root_cause=candidate['title'].replace('关键帧','分析区间'),
+                root_cause_id=identity,source='trace_interval_work',
+                evidence='%s：区间内调用耗时 %.2f ms，%d 次；%s' % (
+                    candidate['marker'],candidate['measured_ns']/1e6,candidate['calls'],candidate['details']),
+                impact_duration_ms=candidate['impact_ns']/1e6,
+                start_ns=finding['start_ns'],end_ns=finding['end_ns'],
+                thread_id=finding['thread_id'],trace_markers=candidate['trace_markers']))
+    return output
+
+
 def _candidate(identity,title,rows,minimum_ns,source,family=None,details='',mark_rows=None):
     duration=_duration(rows)
     if duration<minimum_ns:return None

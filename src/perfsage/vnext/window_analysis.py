@@ -21,6 +21,7 @@ from .importer import scan
 from .investigation import analyze_observation
 from .jank_detection import HM_RECEIVE_VSYNC, PRESENT_WAIT
 from .legacy_report_adapter import _hypothesis_title, _marked_frame_trace_window
+from .frame_mechanisms import interval_image_work_hypotheses
 from .trace_converter import validate_config as validate_conversion
 from .window_inputs import acquire_traces, read_windows
 
@@ -142,8 +143,7 @@ def _interval_trace_chart(raw, frames, swaps, fence_markers, start_ns, end_ns,
     prior=sorted((frame for frame in frames if frame.get('relation')=='prior'),
                  key=lambda row:row['start_ns'])
     # Preserve two preceding complete frames even for a very narrow window.
-    beginning=(prior[max(0,len(prior)-2)]['start_ns']
-               if prior else start_ns)
+    beginning=max(0,int(raw.get('first_ns') or 0),start_ns-lookback_ns)
     # Prefer the main thread that actually drew in the observed interval.
     ranked=Counter(frame['thread_id'] for frame in frames if frame.get('relation')=='overlap')
     if not ranked:
@@ -699,7 +699,8 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
                                 trace_bounds_ms=bounds_ms,
                                 frame_count=0, details=[], findings=[], fence_markers=[]))
             continue
-        lookback_ns=min(1_000_000_000,max(200_000_000,2*(end_ns-start_ns)))
+        lookback_ns=(3*int(round(1e9/float((config.get('jank_detection') or {}).get('refresh_hz',60))))
+                     if kind=='fence-gap' else min(1_000_000_000,max(200_000_000,2*(end_ns-start_ns))))
         frames, truncated = (_relevant_frames(raw,start_ns,end_ns,lookback_ns=lookback_ns,
                              frame_platform=frame_platform) if kind=='fence-gap' else
                              _candidate_frames(raw,start_ns,end_ns,frame_platform=frame_platform))
@@ -710,6 +711,10 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
             (config.get('jank_detection') or {}).get('refresh_hz',60)) if kind=='fence-gap' else None)
         if kind=='fence-gap':
             frame_decision=_fence_frame_decision(raw,frames,start_ns,end_ns,lookback_ns,frame_decision)
+            if frame_decision['kind']=='long_frame':
+                analysis_interval=frame_decision['analysis_interval']
+                analysis_interval['start_ns']=max(analysis_interval['start_ns'],start_ns-lookback_ns)
+                analysis_interval['interval_ns']=analysis_interval['end_ns']-analysis_interval['start_ns']
         frame_ids=_window_frame_ids(frames,frame_decision) if kind=='fence-gap' else []
         ownership_frames=([frame_decision['representative']] if frame_decision and
                           frame_decision['kind']=='long_frame' else
@@ -875,6 +880,7 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
         in_window_count=sum(frame.get('relation')=='overlap' for frame in frames)
         preceding_count=sum(frame.get('relation')=='prior' for frame in frames)
         interval_trace_evidence=None
+        interval_work=[]
         if kind=='fence-gap' and frame_decision['kind'] in ('short_frames','fence_frame'):
             context_fences=_fence_markers(raw,max(0,start_ns-lookback_ns),end_ns)
             interval_chart=_interval_trace_chart(raw,frames,swaps,context_fences,
@@ -883,6 +889,18 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
                 interval_trace_evidence=dict(title='区间及前序 Trace 证据',
                     description='同一时间轴对照应用主线程、同进程 RenderThread 与 PresentFence 线程；浅黄为观测区间。',
                     target=interval_chart)
+            # Query the continuous interval, including work between doFrames.
+            # This is explicit codec work, not single-frame scheduler inference.
+            work_start=max(0,start_ns-lookback_ns)
+            work_threads=list(dict.fromkeys(frame['thread_id'] for frame in ownership_frames))
+            work_threads.extend(tid for tid in swaps.get('thread_ids',[]) if tid not in work_threads)
+            work_facts=query_snapshot(raw,[dict(thread_id=tid,start_time_us=work_start//1000,
+                end_time_us=(end_ns+999)//1000,analysis_depth='shallow',investigation_profile='none')
+                for tid in work_threads],backend) if work_threads else []
+            for tid,fact in zip(work_threads,work_facts):
+                interval_work.extend(interval_image_work_hypotheses(dict(thread_id=tid,
+                    start_ns=work_start,end_ns=end_ns,result=fact)))
+            interval_work.sort(key=lambda item:-item['impact_duration_ms'])
         if kind=='fence-gap' and frame_decision['kind']=='fence_frame':
             # Touch anchors can be outside the shorter chart context, or be
             # omitted by sparse discovery on a large Trace. Load the bounded
@@ -1012,6 +1030,10 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
                 conclusion in ('原因未明确','原因待确认','长帧原因待确认',
                                '帧间隔原因待确认','Fence关联帧原因待确认'):
             conclusion=experience['conclusion']
+        if interval_work:
+            conclusion=interval_work[0]['root_cause']
+            findings=[dict(conclusion=conclusion,affected_frames=0,
+                           impact_ms=interval_work[0]['impact_duration_ms'])]
         results.append(dict(window=window, status='analyzed', conclusion=conclusion,
                             frame_count=in_window_count if kind=='fence-gap' else len(frames),
                             preceding_frame_count=preceding_count,
@@ -1036,6 +1058,7 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
                             frame_ids=frame_ids,
                             submission_gap_analysis=gap_analysis,
                             interval_trace_evidence=interval_trace_evidence,
+                            interval_work=interval_work,
                             observations=observations,present_signal_count=len(present_signals),
                             experience_impact=experience,
                             present_signal_capability=bool(raw.get('present_signals')),
