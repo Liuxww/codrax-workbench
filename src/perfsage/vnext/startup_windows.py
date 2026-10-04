@@ -7,7 +7,7 @@ import re
 from perfsage.startup_auto import scan_startups
 from perfsage.startup_pipeline import _parse_cached, run_startup_analysis
 from perfsage.startup_association import load_association_config
-from perfsage.startup_identity import is_shell_assistant
+from perfsage.startup_identity import is_shell_assistant,is_binder_worker,is_guest_desktop
 
 from .window_inputs import acquire_traces, read_windows
 
@@ -40,7 +40,7 @@ _REQUEST = re.compile(r'startActivityInner|startActivity|StartAbility|AbilityMan
 _SYSTEM_THREAD = re.compile(r'^(?:system_server|surfaceflinger|launcher|render_service|rsmain)', re.I)
 
 
-def _discover_in_window(window, facts, path):
+def _discover_in_window(window, facts, path, association_config=None):
     """Find the launching process from Trace work within this Excel interval.
 
     A display name is deliberately not equated with a package or thread name.
@@ -54,40 +54,46 @@ def _discover_in_window(window, facts, path):
     processes=facts.get('thread_process_ids') or {}
     names=facts.get('thread_names') or {}
     by_pid=defaultdict(list)
+    by_tid=defaultdict(list)
     for span in spans:
         tid=int(span['thread_id']);pid=int(processes.get(tid,tid))
         by_pid[pid].append(span)
+        by_tid[tid].append(span)
     ranked=[]
-    for pid,items in by_pid.items():
-        main=names.get(pid,'')
+    for tid,own in by_tid.items():
+        pid=int(processes.get(tid,tid))
+        items=by_pid[pid]
+        main=names.get(tid,'')
         if is_shell_assistant(main) or any(is_shell_assistant(item['name']) for item in items
                                           if 'HandleLaunchAbility' in item['name']):continue
-        if _SYSTEM_THREAD.search(str(main)):continue
-        own=[item for item in items if item['thread_id']==pid]
-        if not own:continue
+        if (_SYSTEM_THREAD.search(str(main)) or is_binder_worker(main) or
+            is_guest_desktop(main,(association_config or {}).get('guest_desktop_names',[]))):continue
+        focus=[item for item in own if 'MSG_WINDOW_FOCUS_CHANGED' in item['name'] and
+               not re.search(r'(?:hasFocus|focused|focus)\s*[=:]\s*(?:false|0)\b',item['name'],re.I)]
         lifecycle=[item for item in own if _LIFECYCLE.search(item['name'])]
         frame=[item for item in own if _FRAME.search(item['name'])]
         submit=[item for item in items if _SUBMIT.search(item['name']) and
-                (item['thread_id']!=pid or
+                (item['thread_id']!=tid or
                  'MarshRSTransactionData' in item['name'])]
-        if not lifecycle and not frame:continue
+        if not lifecycle and not frame and not focus:continue
         # Lifecycle is much stronger evidence of a launch than ordinary
         # frame traffic from an already-running background application.
-        score=(int(bool(lifecycle)),len(lifecycle),int(bool(frame and submit)),
+        score=(int(bool(focus)),int(bool(lifecycle)),len(lifecycle),int(bool(frame and submit)),
                len(frame),-min(item['start_us'] for item in own))
-        ranked.append((score,pid,items,lifecycle,frame,submit))
+        ranked.append((score,tid,items,lifecycle,frame,submit,focus))
     if not ranked:return None,'no application main thread with launch or frame/submission evidence'
     ranked.sort(key=lambda row:row[0],reverse=True)
-    if len(ranked)>1 and ranked[0][0][:4]==ranked[1][0][:4]:
+    if len(ranked)>1 and ranked[0][0][:-1]==ranked[1][0][:-1]:
         return None,'multiple application processes have equally strong launch evidence (%s, %s)' % (
             ranked[0][1],ranked[1][1])
-    _,pid,items,lifecycle,frames,submits=ranked[0]
+    _,tid,items,lifecycle,frames,submits,focus=ranked[0]
+    pid=processes.get(tid)
     submissions=sorted((item for item in submits if start<=item['end_us']<=end),
                        key=lambda item:item['end_us'])
     first=submissions[0]['end_us'] if submissions else None
     requests=sorted((item for item in spans if _REQUEST.search(item['name'])
                      and start<=item['start_us']<=(first or end)),key=lambda item:item['start_us'])
-    main_work=sorted((item for item in lifecycle+frames if
+    main_work=sorted((item for item in lifecycle+frames+focus if
                       start<=item['start_us']<=(first or end)),key=lambda item:item['start_us'])
     response=(requests[0]['start_us'] if requests else
               main_work[0]['start_us'] if main_work else None)
@@ -104,11 +110,15 @@ def _discover_in_window(window, facts, path):
             flow.append(dict(group='启动过程',
                              stage=right_name,start_us=left,end_us=right,
                              duration_ms=round((right-left)/1000,3)))
-    harmony=Path(path).suffix.lower()=='.sys'
+    harmony=Path(path).suffix.lower()=='.sys' and not focus and not any(
+        re.search(r'bindApplication|activityStart|activityResume',item['name']) for item in lifecycle)
     return dict(side='target',platform='harmony' if harmony else 'aosp',trace_id=Path(path).stem,
         startup_id='Excel row %d' % window['row'],trace_path=str(path),
-        thread_id=pid,render_thread_ids=sorted({item['thread_id'] for item in submits
-                                                if item['thread_id']!=pid}),
+        thread_id=tid,application_process_id=pid,
+        main_thread_evidence=dict(method='MSG_WINDOW_FOCUS_CHANGED' if focus else 'window_lifecycle_or_frame',
+            thread_id=tid,process_id=pid,event_id=(focus[0] if focus else main_work[0]).get('id') if focus or main_work else None),
+        render_thread_ids=sorted({item['thread_id'] for item in submits
+                                                if item['thread_id']!=tid and not is_binder_worker(names.get(item['thread_id'],''))}),
         application_name=window['application_name'],
         start_us=start,response_us=None,response_anchor_us=response,first_frame_us=first,
         complete_us=end,test_case_name=window.get('test_case_name',''),
@@ -155,7 +165,7 @@ def run_startup_workbook(workbook_path, workspace, *, download_workers=4,
                     from perfsage.startup_guest import locate_guest_startups
                     guest_launches=locate_guest_startups(facts,path,association_config=association_config)
                     found=_match_launch(item,guest_launches)
-                    if found is None:found,reason=_discover_in_window(item,facts,path)
+                    if found is None:found,reason=_discover_in_window(item,facts,path,association_config)
                 else:reason='Trace parsing failed: '+parse_error
                 if found is None:
                     errors.append(dict(startup_id='Excel row %d' % item['row'],
@@ -184,8 +194,8 @@ def run_startup_workbook(workbook_path, workspace, *, download_workers=4,
     if errors:
         result['errors'].extend(errors)
         result['status'] = 'PARTIAL' if records else 'FAIL'
-        analysis_path.write_text(json.dumps(result, ensure_ascii=False, separators=(',',':'),allow_nan=False), encoding='utf-8')
+        analysis_path.write_text(json.dumps(result, ensure_ascii=False, indent=2,allow_nan=False), encoding='utf-8')
         from perfsage.startup_report import render_startup_report
         (workspace / 'report.html').write_text(render_startup_report(result), encoding='utf-8')
-    (workspace / 'result.json').write_text(json.dumps(result, ensure_ascii=False, separators=(',',':'),allow_nan=False), encoding='utf-8')
+    (workspace / 'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2,allow_nan=False), encoding='utf-8')
     return workspace / 'report.html'

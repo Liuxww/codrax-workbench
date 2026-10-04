@@ -24,7 +24,7 @@ def main():
     if html!=render_startup_report(original):
         raise ValueError('Compaction changed the report; original result was not modified')
     target=Path(args.output) if args.output else source.with_name('analysis-compact.json')
-    atomic_text(target,json.dumps(saved,ensure_ascii=False,separators=(',',':'),allow_nan=False))
+    atomic_text(target,json.dumps(saved,ensure_ascii=False,indent=2,allow_nan=False))
     if args.report:atomic_text(Path(args.report),html)
     print(json.dumps(dict(result_path=str(target.resolve()),before_bytes=source.stat().st_size,
                           after_bytes=target.stat().st_size,report_identical=True),ensure_ascii=False))

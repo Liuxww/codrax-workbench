@@ -10,7 +10,7 @@ from collections import defaultdict
 from .local_trace import build_trace_window
 from .trace_pipeline_vnext import wakeup_graph
 from .startup_dependencies import _union
-from .startup_milestones import response_observed
+from .startup_milestones import response_observed,startup_phase_data
 
 
 def _layout_slices(events):
@@ -296,7 +296,7 @@ def startup_trace_view(row,facts):
         ('launcher_DispatchTouchEvent_UP_bundle_link','harmony_desktop_UP_to_AOSP_launch','launcher_publishMotionEvent_ACTION_UP')]
     view['milestones'] += [dict(time_ms=(ts-start)/1000,label=label) for label,ts in
         [('应用启动工作开始' if (row.get('milestone_evidence') or {}).get('start')=='application_lifecycle_start_not_input_up' else '响应',row.get('response_us')),
-         ('首帧送显' if (row.get('milestone_evidence') or {}).get('first_frame')=='application_correlated_present_fence_wait_end' else '首帧提交',row.get('first_frame_us')),
+         ('首帧送显' if (row.get('milestone_evidence') or {}).get('first_frame') in ('application_correlated_present_fence_wait_end','application_swapBuffers_fallback') else '首帧提交',row.get('first_frame_us')),
          ('观察结束' if (row.get('milestone_evidence') or {}).get('complete') in ('external_Excel_interval_end','startup_observation_end') else '完成',row.get('complete_us'))]
         if ts is not None and start<=ts<=end and not (label=='响应' and not response_observed(row))]
     view['relations']=[]
@@ -344,18 +344,6 @@ def startup_trace_view(row,facts):
     for region in sorted(regions,key=lambda r:-r['duration_ms']):
         unique.setdefault((region['label'],region['start_ms'],region['end_ms']),region)
     view['focus_regions']=list(unique.values())[:6]
-    evidence=row.get('milestone_evidence') or {}
-    response=row.get('response_us') if response_observed(row) else None
-    first=row.get('first_frame_us') if evidence.get('first_frame') not in (
-        'application_QueuedBuffer_not_present_fence','application_RS_transaction_not_present_fence','not_observed') else None
-    complete=row.get('complete_us') if evidence.get('complete') not in ('not_observed','startup_observation_end') else None
-    phases=[('响应',start,response,'点击抬手至桌面首帧送显'),
-            ('首帧',response,first,'桌面首帧送显至应用首帧送显'),
-            ('完成',first,complete,'应用首帧送显至分析结束')]
-    view['phase_status']=[dict(label=label,duration_ms=(b-a)/1000 if a is not None and b is not None else None,
-                              definition=definition,status='observed' if a is not None and b is not None else 'not_observed')
-                          for label,a,b,definition in phases]
-    view['overview_phases']=[dict(label=label,start_ms=(a-start)/1000,end_ms=(min(b,end)-start)/1000)
-                             for label,a,b,_ in phases if a is not None and b is not None and min(b,end)>a]
+    view.update(startup_phase_data(row,end))
     row['observed_dependency_thread_ids']=dependency_ids
     return view

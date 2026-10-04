@@ -22,22 +22,12 @@ def _window_finding(row):
         if item.get('frame') is selected_frame or
         (selected_frame and item.get('frame',{}).get('thread_id')==selected_frame.get('thread_id')
          and item.get('frame',{}).get('start_ns')==selected_frame.get('start_ns'))),None)
-    gap_details=(row.get('submission_gap_analysis') or {}).get('details') or []
-    # A directly observed frame-to-DrawFrame/swapBuffers sequence is the
-    # primary multi-frame finding. Gap work may remain supporting evidence,
-    # but must not turn the card back into a single-thread root cause.
-    has_sequence=bool((row.get('draw_sequence') or {}).get('count') or
-                      (row.get('submission_sequence') or {}).get('count'))
-    gap_winner=(max(gap_details,key=lambda item:item.get('impact_ms') or 0)
-                if gap_details and not has_sequence else None)
-    fallback=row.get('fallback') or {}
+    # Ordinary short-frame windows cannot inherit single-frame causes from
+    # older gap investigations or external fallback results.
+    fallback=(row.get('fallback') or {}) if decision.get('kind')!='short_frames' else {}
     representative=selected_frame
     if detail and detail.get('evidence_status')=='supported':
         hypothesis=detail['hypothesis'];status='supported'
-    elif gap_winner:
-        hypothesis=dict(gap_winner['hypothesis'],source='submission_gap',
-            summary=gap_winner['conclusion'],status='supported')
-        status='supported'
     elif fallback:
         status=fallback['evidence_status']
         hypothesis=dict(source=fallback['source'],mechanism='window_investigation',
@@ -67,7 +57,6 @@ def _window_finding(row):
                      not submission.get('frame_id_link_available') and submission.get('window_markers')))
         deterministic=bool(draw_sequence.get('count') or sequence.get('count') or no_swap)
         status='supported' if deterministic else 'insufficient'
-        observed_conclusion=str((row.get('multi_frame_analysis') or {}).get('conclusion') or '').strip()
         hypothesis=dict(source='window_observation',mechanism='window_presentation',
             status=status,summary=('应用未绘制' if draw_sequence.get('count') else
                                    '前序帧未送显' if sequence.get('count')
@@ -75,33 +64,30 @@ def _window_finding(row):
                                    '候选帧提交状态待确认（RenderThread缺少帧号）' if (
                                        submission.get('association')=='frame_vsync_id' and
                                        not submission.get('frame_id_link_available')) else
-                                   observed_conclusion if observed_conclusion else '原因未明确'),
+                                   '原因未明确'),
             reason=evidence)
-    gap=(row.get('submission_gap_analysis') or {}).get('gap') or {}
     interval=decision.get('interval') or {}
     start=(int(interval['start_ns']) if interval else
            int(representative['start_ns']) if representative else
-           int(gap['start_ns']) if gap_winner else int(round(window['start_ms']*1e6)))
+           int(round(window['start_ms']*1e6)))
     end=(int(interval['end_ns']) if interval else
          int(representative['end_ns']) if representative else
-         int(gap['end_ns']) if gap_winner else int(round(window['end_ms']*1e6)))
+         int(round(window['end_ms']*1e6)))
     if end<=start:end=start+1
     identifier='window-%s' % number
     return dict(observation_id=identifier,source_id=str(window.get('local_trace') or ''),
         trace_id=Path(window.get('local_trace') or 'trace').stem,side='target',
         thread_id=(int(selected_frame['thread_id']) if selected_frame else
-                   int(representative['thread_id']) if representative else
-                   int(gap_winner['thread_id']) if gap_winner else 0),
+                   int(representative['thread_id']) if representative else 0),
         metric_id=identifier,metric_kind='jank',count=1,
         scope=dict(application=window['application_name'],
                    test_case=window.get('test_case_name') or '',
                    operation=window.get('operation_name') or '',
-                   platform=(representative or {}).get('platform') or
-                            (gap_winner or {}).get('platform'),
+                   platform=(representative or {}).get('platform'),
                    do_frame_vsync_id=(representative or {}).get('do_frame_vsync_id'),
                    observation_start_ms=window['start_ms'],observation_end_ms=window['end_ms']),
         start_ns=start,end_ns=end,top_function=(representative['name'] if representative else
-            gap_winner['thread_name'] if gap_winner else '观测区间 '+_interval_label(window)),
+            '观测区间 '+_interval_label(window)),
         # Scheduler values in the frame card belong to the selected main-frame
         # interval only.  A RenderThread hypothesis can be the cause without
         # replacing that frame's scheduler evidence.  Short-frame cohorts have
@@ -118,6 +104,8 @@ def _window_finding(row):
                                   else 'observation_window'),
             present_fence_gap=decision.get('present_fence_gap'),
             frame_association=decision.get('association'),
+            frame_association_status=decision.get('association_status'),
+            candidate_frames=decision.get('candidate_frames') or [],
             thread_interaction=row.get('thread_interaction'),
             trace_evidence=row.get('interval_trace_evidence'),
             renderthread_submission=row.get('renderthread_submission'),

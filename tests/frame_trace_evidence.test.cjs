@@ -47,14 +47,22 @@ const counterWindow={duration_ms:12,main_thread_key:'1',thread_order:['1'],track
     {id:'work',name:'drawWork',start_ms:2,end_ms:10,depth:1,parent_event_id:'frame'},
     {id:'counter',name:'print: C|123|bufferCount|2',start_ms:3,end_ms:9,depth:2,parent_event_id:'work'},
     {id:'raw-counter',name:'C|123|frameCount|5',start_ms:4,end_ms:8,depth:3,parent_event_id:'work'},
-    {id:'typed-counter',name:'typedCounter',marker_type:'C',start_ms:4,end_ms:5,depth:2,parent_event_id:'work'}]}]};
+    {id:'typed-counter',name:'typedCounter',marker_type:'C',start_ms:4,end_ms:5,depth:2,parent_event_id:'work'}]},
+    {thread_key:'2',thread_name:'counter-only-thread',kind:'counter',events:[
+      {id:'counter-track',name:'separateCounter',start_ms:0,end_ms:12}]}]};
 const originalCounterWindow=JSON.stringify(counterWindow);
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:counterWindow}});
-assert(html.includes('app main · print: C 计数事件'));
+assert(!html.includes('print: C'));
 assert.equal(barY('drawWork')-barY('doFrame'),22);
-assert(barY('bufferCount')>barY('drawWork'));
-assert(barY('frameCount')>barY('drawWork'));
-assert(barY('typedCounter')>barY('drawWork'));
+for(const name of ['bufferCount','frameCount','typedCounter','separateCounter','counter-only-thread']){
+  assert(!html.includes(name));
+}
+for(const evidence of [{baseline:counterWindow},{startup:true,target:counterWindow}]){
+  const counterHtml=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:evidence});
+  assert(counterHtml.includes('drawWork'));
+  assert(!counterHtml.includes('bufferCount'));
+  assert(!counterHtml.includes('separateCounter'));
+}
 assert.equal(JSON.stringify(counterWindow),originalCounterWindow);
 console.log('frame Trace evidence: 10 assertions passed');
 const startup={...w,source_kind:'startup_trace_facts',overview_phases:[{label:'响应',start_ms:0,end_ms:3}],
@@ -65,6 +73,11 @@ assert(html.includes('data-startup-focus='));
 assert(html.includes('局部放大'));
 assert(html.includes('<details class="frame-trace-side" ><summary>完整时序（按需展开）'));
 assert(html.includes('2.00 ms'));
+assert(html.includes('启动阶段'));
+assert(html.includes('role="button"><rect'));
+const narrowPhase={...startup,overview_phases:[{label:'响应',start_ms:0,end_ms:.01}]};
+html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:narrowPhase}});
+assert(html.includes('font-size="11">响应</text>'));
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:{...startup,overview_phases:[]}}});
 assert(html.includes('响应、首帧、完成：送显及完成边界未确认'));
 assert(!html.includes('fill="#eef1f4"'));

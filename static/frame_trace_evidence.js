@@ -10,6 +10,10 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       .map(e=>({...e,start_ms:Math.max(e.start_ms,lo)-lo,end_ms:Math.min(e.end_ms,hi)-lo,
         clipped:e.clipped||e.start_ms<lo||e.end_ms>hi}))})).filter(t=>t.events.length);
     return {...w,duration_ms:hi-lo,axis_origin_ms:lo,tracks,
+      overview_phases:(w.overview_phases||[]).filter(p=>p.end_ms>lo&&p.start_ms<hi)
+        .map(p=>({...p,start_ms:Math.max(p.start_ms,lo)-lo,end_ms:Math.min(p.end_ms,hi)-lo})),
+      milestones:(w.milestones||[]).filter(p=>p.time_ms>=lo&&p.time_ms<=hi)
+        .map(p=>({...p,time_ms:p.time_ms-lo})),
       milestones:(w.milestones||[]).filter(m=>m.time_ms>=lo&&m.time_ms<=hi).map(m=>({...m,time_ms:m.time_ms-lo})),
       relations:(w.relations||[]).filter(r=>r.source_ms>=lo&&r.source_ms<=hi&&r.target_ms>=lo&&r.target_ms<=hi)
         .map(r=>({...r,source_ms:r.source_ms-lo,target_ms:r.target_ms-lo}))};
@@ -19,16 +23,16 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const key='startup-focus-'+(++serial),regions=w.focus_regions||[];
     startupWindows.set(key,w);
     const x=t=>180+Number(t)/Math.max(.01,w.duration_ms)*920;
-    const bands=(items,y)=>items.map((s,i)=>{
+    const bands=(items,y,phase=false)=>items.map((s,i)=>{
       const width=Math.max(.6,x(s.end_ms)-x(s.start_ms));
-      return `<g><title>${esc(s.label)} · ${fmt(s.start_ms)} ～ ${fmt(s.end_ms)} ms</title><rect x="${x(s.start_ms)}" y="${y}" width="${width}" height="22" rx="2" fill="${['#7cabc0','#64ac8c','#9c9ebd'][i%3]}"/>${width>65?`<text x="${x(s.start_ms)+4}" y="${y+15}" font-size="11">${esc(s.label.slice(0,Math.floor(width/12)))}</text>`:''}</g>`;
+      return `<g><title>${esc(s.label)} · ${fmt(s.start_ms)} ～ ${fmt(s.end_ms)} ms</title><rect x="${x(s.start_ms)}" y="${y}" width="${width}" height="22" rx="2" fill="${['#7cabc0','#64ac8c','#9c9ebd'][i%3]}"/>${phase||width>65?`<text x="${x(s.start_ms)+4}" y="${y+15}" font-size="11">${esc(phase?s.label:s.label.slice(0,Math.floor(width/12)))}</text>`:''}</g>`;
     }).join('');
     const statuses=w.phase_status||['响应','首帧','完成'].map(label=>({label,duration_ms:null}));
     const phases=`<div class="startup-phase-status">${statuses.map(p=>`<div title="${esc(p.definition||'')}"><strong>${esc(p.label)}</strong><span>${p.duration_ms==null?'未观测':fmt(p.duration_ms)+' ms'}</span></div>`).join('')}</div>`;
     // Unknown milestones have no measurable width. Show their named status
     // above, not an empty bar that resembles a measured startup phase.
     const observed=w.overview_phases||[];
-    const phaseRow=observed.length?`<text x="5" y="35" font-size="13">已确认阶段</text>${bands(observed,20)}`:
+    const phaseRow=observed.length?`<text x="5" y="35" font-size="13">启动阶段</text>${bands(observed,20,true)}`:
       '<text x="180" y="35" font-size="12" fill="#65758b">响应、首帧、完成：送显及完成边界未确认</text>';
     const overview=`<svg style="width:100%;min-width:650px" viewBox="0 0 1140 105" role="img" aria-label="启动全程概览">${phaseRow}<text x="5" y="68" font-size="13">执行流程</text>${bands(w.overview_stages||[],53)}<text x="180" y="98" font-size="11">0 ms</text><text x="1100" y="98" text-anchor="end" font-size="11">${fmt(w.duration_ms)} ms</text></svg>`;
     const initial=regions[0]||{start_ms:0,end_ms:Math.min(150,w.duration_ms)};
@@ -87,33 +91,36 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     if(!w)return '';
     const id='frame-evidence-'+(++serial),duration=Math.max(.01,w.duration_ms),x=t=>180+t/duration*920;
     let y=35,pieces=[],anchors=new Map();
+    if(w.source_kind==='startup_trace_facts'){
+      pieces.push('<text x="5" y="49" font-size="13">启动阶段</text>');
+      const phases=w.overview_phases||[];
+      for(const p of phases){
+        const detail=`${p.label}：${fmt(p.start_ms+(w.axis_origin_ms||0))} ～ ${fmt(p.end_ms+(w.axis_origin_ms||0))} ms`;
+        pieces.push(`<g data-frame-trace-detail="${esc(detail)}" tabindex="0" role="button"><rect x="${x(p.start_ms)}" y="35" width="${Math.max(.6,x(p.end_ms)-x(p.start_ms))}" height="20" fill="none" stroke="#65758b"/><text x="${x(p.start_ms)+4}" y="49" font-size="11">${esc(p.label)}</text><title>${esc(detail)}</title></g>`);
+      }
+      if(!phases.length)pieces.push('<text x="180" y="49" font-size="11">响应 / 首帧 / 完成：边界未观测</text>');
+      y=75;
+    }
     const evidence=new Map(),tone=rank=>rank===2?'#b66d00':rank===3?'#6951a5':'#c92539';
     for(const item of w.evidence_events||[]){const key=String(item.id),old=evidence.get(key);
       evidence.set(key,{label:old?old.label+'；'+item.label:item.label,
         rank:Math.min(old?.rank??3,Number(item.rank||1))});}
     const evidenceRelations=new Set((w.evidence_relations||[]).map(String));
     const wakeupChain=w.evidence_kind==='wakeup_chain';
-    // Older reports may carry counters as slices on their emitting thread.
-    // Give those samples their own track, outside the thread's function tree.
+    // Counters are not function spans. Hide them in every evidence view,
+    // including older payloads that mixed print C markers into slice tracks.
     const displayTracks=[];
     for(const track of w.tracks||[]){
-      const counters=[],events=[];
-      for(const event of track.events||[]){
-        const counter=track.kind==='counter'||event.marker_type==='C'||
-          /^\s*(?:print:\s*C\b|C\s*\|)/.test(String(event.name||''));
-        (counter?counters:events).push(event);
-      }
+      if(track.kind==='counter')continue;
+      const events=(track.events||[]).filter(event=>event.marker_type!=='C'&&
+        !/^\s*(?:print:\s*C\b|C\s*\|)/.test(String(event.name||'')));
       if(events.length)displayTracks.push({...track,events});
-      if(counters.length)displayTracks.push({...track,kind:'counter',
-        thread_key:'counter:'+track.thread_key,thread_name:track.thread_name+' · print: C 计数事件',
-        events:counters.map(event=>({...event,depth:0,parent_event_id:null}))});
     }
     const byThread=new Map();
     for(const track of displayTracks){if(!byThread.has(track.thread_key))byThread.set(track.thread_key,[]);byThread.get(track.thread_key).push(track);}
     const threadRank=key=>{const index=(w.thread_order||[]).indexOf(key);return index<0?Number.MAX_SAFE_INTEGER:index;};
     const orderedThreads=[...byThread.entries()].sort((a,b)=>
       (a[0]===String(w.main_thread_key)?-1:0)-(b[0]===String(w.main_thread_key)?-1:0)||
-      (a[1][0].kind==='counter')-(b[1][0].kind==='counter')||
       threadRank(a[0])-threadRank(b[0]));
     orderedThreads.forEach(([key,tracks])=>{
       anchors.set(key,y+10);
@@ -123,7 +130,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
         [...(nameParts[0].match(/.{1,23}/gu)||['']),...(nameParts[1]?['TID '+nameParts[1]]:[])]:[fullName];
       pieces.push(`<text x="5" y="${y+13}" font-size="13" font-weight="600"><title>${esc(fullName)}</title>${nameLines.map((line,i)=>`<tspan x="5" dy="${i?16:0}">${esc(line)}</tspan>`).join('')}</text>`);
       tracks.sort((a,b)=>a.kind==='state'?-1:b.kind==='state'?1:0).forEach(track=>{
-        const layout=track.kind==='slice'||track.kind==='counter'?sliceLanes(track.events||[]):null;
+        const layout=track.kind==='slice'?sliceLanes(track.events||[]):null;
         const height=track.kind==='state'||track.kind==='wakeup'?24:layout?layout.height:Math.max(1,...track.events.map(e=>e.depth+1))*22;
         track.events.forEach(e=>{
           const yy=y+(track.kind==='state'||track.kind==='wakeup'?0:(layout?layout.lanes.get(e):e.depth)*22),color=track.kind==='wakeup'?'#c92539':track.kind==='dependency'?'#9c75c3':track.kind==='slice'?'#7cabc0':e.name==='Running'?'#64ac8c':/^R/.test(e.name)?'#e0aa56':'#b5bdc9';
@@ -154,7 +161,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const causes=w.evidence_causes||[];
     const legend=causes.length?causes.map(item=>`<span class="frame-trace-cause"><i style="border-color:${tone(Number(item.rank))}"></i><strong>${esc(item.rank)}. ${esc(item.title)}</strong></span>`).join('')
       :`<span class="frame-trace-cause"><i></i><strong>${esc(w.evidence_cause||'关键证据')}</strong></span>`;
-    return `<details class="frame-trace-side" ${open?'open':''}><summary>${label} · ${wakeupChain?'唤醒链':w.source_kind==='fence_window_cohort'?'区间及前序关键线程时序':'关键线程时序'}${evidence.size?` <span class="frame-trace-key-count">${wakeupChain?evidenceRelations.size+' 条唤醒关系':evidence.size+' 处关键事件'}</span>`:''}</summary>${w.source_kind==='fence_window_cohort'?'<div class="frame-trace-key-label">前序区间　│　观测区间（浅黄）</div>':''}${evidence.size?`<div class="frame-trace-key-label">${legend}<span>${wakeupChain?'红线为逐级唤醒关系；彩色函数名对应补充根因':w.source_kind==='fence_window_cohort'?'红框标记绘帧、Buffer 提交和 PresentFence 等待':'彩色边框对应编号根因，其余为上下文'}</span></div>`:''}<div style="overflow:auto"><svg style="width:100%;min-width:800px" viewBox="0 0 1140 ${y}" role="img" aria-label="${label}线程等待与关联事件"><defs><marker id="${id}" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#475569"/></marker></defs>${axis}${focus}${intervalBoundary}${pieces.join('')}${arrow.join('')}</svg></div><p>${w.source_kind==='fence_window_cohort'?'同轴展示已观测的绘帧、Buffer 提交与 PresentFence 等待；无打点不等于线程未活动。':w.relations?.length?`已提取 ${w.relations.length} 条关联；点击连线看依据。`:'未取得可验证的线程关联事件，仅展示同期轨道，不绘制阻塞箭头。'}${unavailable?' 部分关联表不可用。':''}${w.truncated||w.relations_truncated?' 达到提取上限，图中证据不完整。':''}</p></details>`;
+    return `<details class="frame-trace-side" ${open?'open':''}><summary>${label} · ${wakeupChain?'唤醒链':w.source_kind==='fence_window_cohort'?'区间及前序关键线程时序':'关键线程时序'}${evidence.size?` <span class="frame-trace-key-count">${wakeupChain?evidenceRelations.size+' 条唤醒关系':evidence.size+' 处关键事件'}</span>`:''}</summary>${w.source_kind==='fence_window_cohort'?'<div class="frame-trace-key-label">前序区间　│　观测区间（浅黄）</div>':''}${evidence.size?`<div class="frame-trace-key-label">${legend}<span>${wakeupChain?'红线为逐级唤醒关系；彩色函数名对应补充根因':w.source_kind==='fence_window_cohort'?'红框标记绘帧、Buffer 提交及间隔超过2帧的 PresentFence':'彩色边框对应编号根因，其余为上下文'}</span></div>`:''}<div style="overflow:auto"><svg style="width:100%;min-width:800px" viewBox="0 0 1140 ${y}" role="img" aria-label="${label}线程等待与关联事件"><defs><marker id="${id}" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#475569"/></marker></defs>${axis}${focus}${intervalBoundary}${pieces.join('')}${arrow.join('')}</svg></div><p>${w.source_kind==='fence_window_cohort'?'同轴展示已观测的绘帧、Buffer 提交与 PresentFence 等待；无打点不等于线程未活动。':w.relations?.length?`已提取 ${w.relations.length} 条关联；点击连线看依据。`:'未取得可验证的线程关联事件，仅展示同期轨道，不绘制阻塞箭头。'}${unavailable?' 部分关联表不可用。':''}${w.truncated||w.relations_truncated?' 达到提取上限，图中证据不完整。':''}</p></details>`;
   }
   function render(frame){const evidence=frame.trace_evidence;if(!evidence)return '';
     if(evidence.startup)return `<section class="frame-trace-evidence"><h4>${esc(evidence.title)}</h4><div class="startup-timeline-legend"><span style="--c:#64ac8c">Running</span><span style="--c:#e0aa56">Runnable</span><span style="--c:#b5bdc9">等待</span><span style="--c:#7cabc0">函数调用栈</span><span style="--c:#c92539">关键耗时与唤醒关系</span></div>${startupView(evidence.target,evidence.single_group?'启动过程':'启动记录')}<p class="frame-trace-detail">点击函数、状态或关联线查看证据。</p></section>`;

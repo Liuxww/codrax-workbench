@@ -5,7 +5,7 @@ from collections import defaultdict
 import json
 import hashlib
 from .startup_segments import execution_segments
-from .startup_milestones import response_observed
+from .startup_milestones import response_observed,startup_phase_data
 from .startup_result import feature_path_keys
 
 LABELS = {'response': '响应', 'present': '首帧', 'content': '完成',
@@ -433,7 +433,8 @@ def _render_page(result,overview,findings,details,single=False):
     viewer=(Path(__file__).resolve().parents[2]/'static/frame_trace_evidence.js').read_text(encoding='utf-8')
     views={str(row['trace_id'])+':'+str(row['startup_id']):dict(trace_evidence=dict(
         title='启动关键线程时序',description='',single_group=single,startup=True,
-        target=row['trace_view'])) for row in result['startups'] if row.get('trace_view')}
+        target=dict(row['trace_view'],**startup_phase_data(row,
+            row['start_us']+row['trace_view']['duration_ms']*1000)))) for row in result['startups'] if row.get('trace_view')}
     navigation=(Path(__file__).resolve().parents[2]/'static/startup_navigation.js').read_text(encoding='utf-8')
     trace_script='<script>'+viewer+'\nconst startupViews='+json.dumps(views,ensure_ascii=False).replace('<','\\u003c')+';document.querySelectorAll("[data-startup-trace]").forEach(node=>{node.innerHTML=PerfSageFrameTraceEvidence.render(startupViews[node.dataset.startupTrace]);});\n'+navigation+'</script>'
     startup_css = """

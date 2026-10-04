@@ -62,3 +62,37 @@ def test_startup_locator_uses_both_fence_boundaries():
     assert row['start_us']==1 and row['response_us']==14 and row['first_frame_us']==60
     assert response_observed(row)
     assert row['complete_us'] is None
+
+
+def test_shared_guest_and_excel_presentation_boundaries():
+    from perfsage.startup_presentation import resolve_startup_presentation
+    data=facts()
+    desktop=[]
+    for span in data['slices']:
+        if span['id']=='unrelated':continue
+        s=dict(span,id='desktop_'+span['id'],start_us=span['start_us']/5,end_us=span['end_us']/5,
+               name=span['name'].replace('pid[42]','pid[7]').replace('123','456')
+                    .replace('3750','3749').replace('1202','1201'),
+               parent_id='desktop_'+span['parent_id'] if span.get('parent_id') else None)
+        desktop.append(s)
+    data['slices']+=desktop
+    data.update(end_us=100,thread_process_ids={42:42,7:7})
+    row=dict(thread_id=42,application_process_id=42,platform='aosp',start_us=1,
+             activation_us=17,first_frame_us=50,complete_us=100,desktop_click_thread_id=7,
+             milestone_evidence=dict(start='external_Excel_interval_start',
+                 response='desktop_presentation_not_observed',
+                 first_frame='application_QueuedBuffer_not_present_fence',complete='external_Excel_interval_end'))
+    resolved=resolve_startup_presentation(row,data)
+    assert resolved['response_us']==12 and resolved['first_frame_us']==60
+    assert resolved['complete_us']==100
+    assert resolved['presentation_links']['application']['fence_serial']=='1202'
+    # Without application RS ownership, do not borrow the desktop fence.
+    data['slices']=[s for s in data['slices'] if s['id']!='owner']
+    data.pop('_startup_presentation_index',None)
+    data['slices'].append(dict(id='swap',thread_id=42,start_us=26,end_us=35,name='eglSwapBuffers'))
+    resolved=resolve_startup_presentation(row,data)
+    assert resolved['response_us']==12 and resolved['first_frame_us']==35
+    assert resolved['milestone_evidence']['first_frame']=='application_swapBuffers_fallback'
+    assert resolved['presentation_links'].get('application') is None
+    row['complete_us']=None
+    assert resolve_startup_presentation(row,data)['complete_us'] is None

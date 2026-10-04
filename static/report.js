@@ -400,7 +400,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           <div class="context-line">
             ${esc(i.app_name||"未知应用")} · ${esc(i.test_scene_name||"未知测试用例")} · ${esc(i.atom_scene_operation||"未知原子操作")}
           </div>
-          ${i.target?.experience_note?`<div class="context-line">${esc(i.target.experience_note)}</div>`:""}
           ${(i.target?.analysis_limitations||[]).map(reason=>`<div class="context-line">未明确原因：${esc(reason)}</div>`).join("")}
         </div>
       </div>

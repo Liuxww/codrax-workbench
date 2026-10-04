@@ -195,7 +195,7 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None)
         result['status']='FAIL'
         result['errors'].append(dict(startup_id='target',error='No target startup could be analyzed'))
     saved=compact_startup_result(result,None if preloaded_facts else (output/'trace_cache').resolve())
-    atomic_text(output/'analysis.json',json.dumps(saved,ensure_ascii=False,separators=(',',':'),allow_nan=False))
+    atomic_text(output/'analysis.json',json.dumps(saved,ensure_ascii=False,indent=2,allow_nan=False))
     atomic_text(output/'report.html',render_startup_report(saved))
     diagnostics.event('startup_report','completed')
     return dict(status=result['status'],report_path=str((output/'report.html').resolve()),

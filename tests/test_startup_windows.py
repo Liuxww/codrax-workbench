@@ -88,6 +88,26 @@ def test_harmony_ui_frame_and_transaction_locate_process():
     assert record['first_frame_us']==1_320_000
 
 
+def test_excel_fallback_prefers_actual_focus_thread_not_binder_process_leader():
+    window=dict(row=3,start_ms=1000,end_ms=1700,application_name='应用')
+    facts=dict(thread_names={100:'Binder:100_1',101:'com.example.app',102:'RenderThread',
+                              103:'com.android.launcher3'},
+        thread_process_ids={100:100,101:100,102:100,103:200},slices=[
+            dict(thread_id=100,name='activityResume',start_us=1_050_000,end_us=1_100_000),
+            dict(thread_id=100,name='Choreographer#doFrame 2',start_us=1_110_000,end_us=1_120_000),
+            dict(thread_id=101,name='MSG_WINDOW_FOCUS_CHANGED',start_us=1_200_000,end_us=1_220_000),
+            dict(thread_id=102,name='eglSwapBuffers',start_us=1_300_000,end_us=1_320_000),
+            dict(thread_id=103,name='MSG_WINDOW_FOCUS_CHANGED',start_us=1_190_000,end_us=1_195_000)])
+    record,error=_discover_in_window(window,facts,'capture.sys')
+    assert error is None
+    assert record['thread_id']==101 and record['application_process_id']==100
+    assert record['platform']=='aosp' and record['render_thread_ids']==[102]
+    assert record['main_thread_evidence']['method']=='MSG_WINDOW_FOCUS_CHANGED'
+    facts['slices']=[s for s in facts['slices'] if s['thread_id']!=101]
+    record,error=_discover_in_window(window,facts,'capture.sys')
+    assert record is None and error
+
+
 def test_excel_startup_without_launcher_marker_still_analyzes(tmp_path):
     trace=tmp_path/'startup.ftrace'
     trace.write_text(''.join([

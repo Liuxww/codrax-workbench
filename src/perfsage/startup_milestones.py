@@ -23,3 +23,20 @@ def phase_before_first_frame(row,ts):
 
 def response_anchor(row):
     return row['response_us'] if response_observed(row) else row.get('response_anchor_us',row['start_us'])
+
+
+def startup_phase_data(row, end=None):
+    """One phase model shared by analysis charts and saved-result rendering."""
+    start=row['start_us'];evidence=row.get('milestone_evidence') or {}
+    response=row.get('response_us') if response_observed(row) else None
+    first=row.get('first_frame_us') if evidence.get('first_frame') not in (
+        'application_QueuedBuffer_not_present_fence','application_RS_transaction_not_present_fence','not_observed') else None
+    complete=row.get('complete_us') if evidence.get('complete') not in ('not_observed','startup_observation_end') else None
+    phases=[('响应',start,response,'点击抬手至桌面首帧送显'),
+            ('首帧',response,first,'桌面首帧送显至应用首帧送显'),
+            ('完成',first,complete,'应用首帧送显至分析结束')]
+    return dict(phase_status=[dict(label=label,duration_ms=(b-a)/1000 if a is not None and b is not None else None,
+        definition=definition,status='observed' if a is not None and b is not None else 'not_observed')
+        for label,a,b,definition in phases],
+        overview_phases=[dict(label=label,start_ms=(a-start)/1000,end_ms=((min(b,end) if end is not None else b)-start)/1000)
+        for label,a,b,_ in phases if a is not None and b is not None and (min(b,end) if end is not None else b)>a])

@@ -107,6 +107,20 @@ def main(argv=None):
             from collections import Counter
             result['diagnostic_reasons']=dict(Counter(
                 row.get('diagnostic_reason','unknown') for row in summary.get('windows',[])))
+            result['unresolved_windows']=[dict(
+                row=row['window']['row'],
+                start_ms=row['window']['start_ms'],end_ms=row['window']['end_ms'],
+                conclusion=row.get('conclusion'),
+                diagnostic_reason=row.get('diagnostic_reason'),
+                diagnostic_detail=row.get('diagnostic_detail'),
+                frame_decision=(row.get('frame_decision') or {}).get('kind'),
+                unresolved_diagnostics=row.get('unresolved_diagnostics') or [])
+                for row in summary.get('windows',[])
+                if row.get('diagnostic_reason') in (
+                    'buffer_submitted_fence_cause_unlinked','frame_cause_not_supported',
+                    'scheduler_evidence_missing','long_frame_query_empty',
+                    'supported_mechanism_title_unmapped','render_frame_id_unavailable',
+                    'application_renderthread_unmatched','application_frame_not_found')]
             result['renderthread_unmatched_details']=dict(Counter(
                 row.get('diagnostic_detail','unknown') for row in summary.get('windows',[])
                 if row.get('diagnostic_reason')=='application_renderthread_unmatched'))

@@ -95,6 +95,7 @@ def _codrax_request(row,trace_path):
 def apply_fallbacks(rows,config,workspace,kind='fence-gap'):
     """Use one LLM pool for unresolved windows; Codrax remains frame-only."""
     unresolved=[row for row in rows if row.get('status')=='analyzed' and
+        not (kind=='fence-gap' and (row.get('frame_decision') or {}).get('kind')=='short_frames') and
         not row.get('findings') and (row.get('frame_decision') or kind=='startup') and
         not (row.get('draw_sequence') or {}).get('count') and
         not (row.get('submission_sequence') or {}).get('count') and
@@ -120,13 +121,13 @@ def apply_fallbacks(rows,config,workspace,kind='fence-gap'):
         if (kind=='fence-gap' and submission.get('attribution')=='same_process' and
                 submission.get('thread_ids') and not submission.get('markers')):
             return '应用未送显'
-        # The short-frame cohort may already establish a concrete observation
-        # (for example a submitted Buffer).  Model unavailability must not
-        # erase that observation and replace it with a generic unknown cause.
-        observed=str((row.get('multi_frame_analysis') or {}).get('conclusion') or '').strip()
-        if kind=='fence-gap' and observed:
-            return observed
+        # Submission facts alone do not establish the cause of a fence gap.
+        # Keep them in the evidence even for results produced by older builds.
         return '原因未明确'
+    for row in rows:
+        if kind=='fence-gap' and (row.get('frame_decision') or {}).get('kind')=='short_frames':
+            row['conclusion']=unresolved_label(row)
+            row.pop('fallback',None)
     for row in unresolved:row['analysis_kind']=kind
     try:llm=_llm_config(config.get('llm') or config.get('window_llm'))
     except ValueError as exc:

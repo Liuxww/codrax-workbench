@@ -5,7 +5,7 @@ from .contracts import stable_id
 from .anomaly import normalize_name
 
 
-INVESTIGATION_VERSION='deterministic-investigation/26-blocker-unresolved-diagnostics'
+INVESTIGATION_VERSION='deterministic-investigation/27-blocker-priority-inversion'
 
 STATE_LABELS={'running':'执行负载','runnable':'CPU调度等待','sleep':'同步等待',
               'd':'不可中断等待','io':'IO等待'}
@@ -221,6 +221,7 @@ def _root_cause_label(hypothesis):
         detail=hypothesis.get('function_detail') or {}
         return str(hypothesis.get('function') or detail.get('name') or '线程')+'高负载'
     if mechanism=='priority_insufficiency':return '优先级不足'
+    if mechanism=='priority_inversion':return '优先级反转'
     if mechanism=='lock_contention':
         return str((hypothesis.get('wait_detail') or {}).get('caller') or '线程')+'锁竞争'
     if mechanism=='io_blocking':
@@ -370,6 +371,32 @@ def analyze_observation(observation, facts, constraints=None, policy=None):
                                                           nested_constraints,policy)
                 nested=next((row for row in nested_hypotheses if row.get('status')=='supported'),
                             nested_hypotheses[0] if nested_hypotheses else None)
+                # Compare the established dependency's priorities directly;
+                # an absolute low-priority threshold is irrelevant here.
+                main_context=result.get('resource_context') or {}
+                blocker_context=nested_result.get('resource_context') or {}
+                semantics=main_context.get('priority_semantics')
+                main_priority=main_context.get('target_scheduler_priority')
+                priority_rows=blocker_context.get('target_runnable_priority_durations') or []
+                known_rows=[row for row in priority_rows if row.get('scheduler_priority') is not None]
+                dominant_priority=max(known_rows,key=lambda row:row.get('duration_ns',0)) if known_rows else None
+                blocker_priority=(dominant_priority or {}).get('scheduler_priority')
+                priority_ns=int((dominant_priority or {}).get('duration_ns') or 0)
+                runnable_ns=int(nested_states.get('runnable') or 0)
+                runnable_dominant=(runnable_ns>max([0]+[int(value or 0)
+                    for state,value in nested_states.items() if state!='runnable']))
+                same_semantics=(semantics is not None and semantics==blocker_context.get('priority_semantics'))
+                lower_priority=(same_semantics and main_priority is not None and blocker_priority is not None and (
+                    (semantics=='linux_sched_lower_number_is_higher' and blocker_priority>main_priority) or
+                    (semantics=='higher_number_is_higher' and blocker_priority<main_priority)))
+                if runnable_dominant and lower_priority and priority_ns>0 and priority_ns>=runnable_ns*0.5:
+                    nested=dict(mechanism='priority_inversion',status='supported',
+                        reason='阻塞线程优先级 %s 低于等待线程优先级 %s，阻塞贡献区间内以 Runnable 为主（%.2f ms）' % (
+                            blocker_priority,main_priority,runnable_ns/1e6),
+                        candidate_impact_ns=runnable_ns,
+                        priority_detail=dict(semantics=semantics,waiting_thread_priority=main_priority,
+                            blocker_thread_priority=blocker_priority,runnable_ns=runnable_ns,
+                            priority_duration_ns=priority_ns,durations=priority_rows))
                 representative=top.get('representative_segment') or {}
                 blocked_function=representative.get('blocked_function') or '主线程函数'
                 blocker_name=normalize_thread_name(top.get('thread_name')) or '线程%s' % top.get('thread_id')

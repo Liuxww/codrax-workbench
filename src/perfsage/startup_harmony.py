@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from .startup_flow import lifecycle_label
-from .startup_identity import is_shell_assistant
+from .startup_identity import is_shell_assistant,is_binder_worker
 from .startup_presentation import HarmonyPresentationIndex
 
 
@@ -27,7 +27,7 @@ def locate_startups(facts,path,side='target',application=None):
         # named system AbilityManager IPC or a background worker.
         if processes.get(tid,tid)!=tid:continue
         name=str(names.get(tid,items[0].get('thread_name',tid)))
-        if is_shell_assistant(name):continue
+        if is_shell_assistant(name) or is_binder_worker(name):continue
         if application and application.lower() not in name.lower():continue
         lifecycle=sorted([s for s in items if lifecycle_label(s['name'],'harmony')],
                          key=lambda s:s['start_us'])

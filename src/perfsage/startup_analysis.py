@@ -11,6 +11,8 @@ from .startup_segments import execution_segments
 from .startup_dependencies import critical_dependencies
 from .startup_attribution import build_budget, compare_budgets
 from .startup_milestones import response_observed
+from .startup_identity import is_binder_worker
+from .startup_presentation import resolve_startup_presentation
 
 PHASES = [('response', '响应', 'start_us', 'response_us'),
           ('present', '首帧', 'response_us', 'first_frame_us'),
@@ -85,7 +87,14 @@ def phase_at(row, ts):
 
 
 def describe_startup(row, facts, post_first_frame_us=2000000):
+    row=resolve_startup_presentation(row,facts)
     row = validate_startup(row)
+    names=facts.get('thread_names') or {}
+    actual_name=names.get(row['thread_id'],names.get(str(row['thread_id']),''))
+    if is_binder_worker(actual_name):
+        raise ValueError('STARTUP_MAIN_THREAD_INVALID: Binder worker cannot be the application UI thread; '
+                         'tid=%s name=%s selection=%s' % (row['thread_id'],actual_name,
+                         (row.get('main_thread_evidence') or {}).get('method','legacy_or_external')))
     if not response_observed(row):
         row.setdefault('response_anchor_us',row.get('response_us') or row['start_us'])
         row['response_us']=None

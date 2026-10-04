@@ -69,3 +69,37 @@ def test_supported_blocker_keeps_root_cause_and_has_no_unresolved_note():
     assert hypothesis['status']=='supported' and hypothesis['mechanism']=='sleep_dependency'
     assert hypothesis['sleep_detail']['root_cause']['function']=='workerWork'
     assert hypothesis['sleep_detail']['analysis_diagnostic']['status']=='supported'
+
+
+@pytest.mark.parametrize('main_priority,blocker_priority,semantics,running_ns,expected',[
+    (110,120,'linux_sched_lower_number_is_higher',1_000_000,True),
+    (20,10,'higher_number_is_higher',1_000_000,True),
+    (120,120,'linux_sched_lower_number_is_higher',1_000_000,False),
+    (120,110,'linux_sched_lower_number_is_higher',1_000_000,False),
+    (None,120,'linux_sched_lower_number_is_higher',1_000_000,False),
+    (110,120,'unknown',1_000_000,False),
+    (110,120,'linux_sched_lower_number_is_higher',20_000_000,False),
+])
+def test_lower_priority_runnable_blocker_is_priority_inversion(
+        main_priority,blocker_priority,semantics,running_ns,expected):
+    blocker=dict(states_ns=dict(runnable=10_000_000,running=running_ns),functions=[],
+        resource_context=dict(priority_semantics=semantics,
+            target_runnable_priority_durations=[dict(
+                scheduler_priority=blocker_priority,duration_ns=10_000_000)]))
+    fact=dict(states_ns=dict(sleep=50_000_000),
+        resource_context=dict(priority_semantics=semantics,target_scheduler_priority=main_priority),
+        sleep_investigation=dict(top_blocker=dict(thread_id=20,thread_name='worker',
+            contribution_ns=20_000_000,representative_segment=dict(blocked_function='waitForResult'),
+            result=blocker)))
+    hypothesis=analyze_observation(dict(observation_id='frame',thread_id=10),fact)[0][0]
+    nested=hypothesis['sleep_detail']['root_cause']
+    assert (nested['mechanism']=='priority_inversion') is expected
+    if expected:
+        assert hypothesis['status']=='supported'
+        assert hypothesis['mechanism']=='sleep_dependency'
+        assert nested['status']=='supported'
+        from perfsage.vnext.legacy_report_adapter import _hypothesis_title, _hypothesis_detail
+        assert _hypothesis_title(hypothesis)=='waitForResult被worker阻塞，优先级反转'
+        assert 'Runnable 10.00 ms' in _hypothesis_detail(hypothesis)
+        assert nested['priority_detail']['waiting_thread_priority']==main_priority
+        assert nested['priority_detail']['blocker_thread_priority']==blocker_priority

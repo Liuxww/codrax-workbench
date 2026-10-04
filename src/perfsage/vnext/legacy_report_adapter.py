@@ -137,6 +137,8 @@ def _hypothesis_title(hypothesis):
         return thread+('' if thread.startswith('线程') or thread.endswith('线程') else '线程')+'IO阻塞'
     if hypothesis.get('mechanism')=='priority_insufficiency':
         return '优先级不足'
+    if hypothesis.get('mechanism')=='priority_inversion':
+        return '优先级反转'
     if hypothesis.get('mechanism')=='cpu_supply':
         return '供给不足'
     if hypothesis.get('mechanism')=='function_load':
@@ -196,7 +198,7 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
 
     def supporting_state_names(mechanism):
         return {'function_load':{'running'},'cpu_supply':{'running'},
-                'priority_insufficiency':{'runnable'},'lock_contention':{'d','sleep'},
+                'priority_insufficiency':{'runnable'},'priority_inversion':{'runnable'},'lock_contention':{'d','sleep'},
                 'io_blocking':{'io'}}.get(mechanism,set())
 
     for segment_index,segment in enumerate(analysis.get('segments') or []):
@@ -532,6 +534,11 @@ def _hypothesis_detail(hypothesis):
         if durations:
             return '；'.join('优先级 %s：%.2f ms' % (
                 row.get('scheduler_priority'),_number(row.get('duration_ns'))/1e6) for row in durations)
+    if hypothesis.get('mechanism')=='priority_inversion':
+        detail=hypothesis.get('priority_detail') or {}
+        return '等待线程优先级 %s；阻塞线程优先级 %s；Runnable %.2f ms' % (
+            detail.get('waiting_thread_priority'),detail.get('blocker_thread_priority'),
+            _number(detail.get('runnable_ns'))/1e6)
     if hypothesis.get('mechanism')=='cpu_supply':
         supply=hypothesis.get('supply_counterfactual') or {}
         ratio=supply.get('supply_ratio')
@@ -756,7 +763,14 @@ def adapt(result):
                                       else '观测区间')
         experience=(finding.get('window_evidence') or {}).get('experience_impact') or {}
         if experience.get('code') in ('first_frame_after_operation','initial_touch_moves','click_first_frame'):
-            target['experience_note']=experience.get('conclusion')
+            conclusion=experience.get('conclusion')
+            if conclusion and not any(item.get('root_cause')==conclusion
+                                      for item in target['analysis_results']):
+                target['analysis_results'].append(dict(
+                    root_cause=conclusion,root_cause_id=experience['code'],
+                    rank=len(target['analysis_results'])+1,
+                    evidence=experience.get('evidence') or '',
+                    high_load_threads=[],priority_competitors=[]))
         target['analysis_results'].extend(frame_mechanism_hypotheses(
             finding,baseline=baseline,context=mechanism_context,limit=2,
             candidate_cache=mechanism_candidates))

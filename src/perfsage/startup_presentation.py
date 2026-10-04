@@ -86,3 +86,63 @@ class HarmonyPresentationIndex:
                             vsync_id=vsync, fence_display=key[0], fence_serial=key[1],
                             draw=draw, render=render, commit=commit, fence=fence, wait=wait))
         return min(candidates, key=lambda c: c['presentation_us']) if candidates else None
+
+
+def resolve_startup_presentation(original, facts):
+    """Use the same presentation resolver for automatic and Excel launches.
+
+    Container applications require an application-owned RS node. When that
+    cross-system link is absent, an owned AOSP swapBuffers is the explicitly
+    labelled fallback; a random RS fence is never assigned to the app.
+    """
+    from .startup_association import desktop_clicks
+    row=dict(original)
+    evidence=dict(row.get('milestone_evidence') or {})
+    links=dict(row.get('presentation_links') or {})
+    pids=facts.get('thread_process_ids') or {}
+    main=row.get('thread_id',row.get('process_id'))
+    pid=row.get('application_process_id',pids.get(main))
+    upper=row.get('complete_us') or min(facts['end_us'],
+        (row.get('first_frame_us') or row['start_us']+10_000_000)+2_000_000)
+    anchor=max(row['start_us'],row.get('activation_us',row.get('response_anchor_us',row['start_us'])))
+    index=facts.get('_startup_presentation_index')
+    if index is None:
+        index=HarmonyPresentationIndex(facts)
+        facts['_startup_presentation_index']=index
+    app=links.get('application') or (index.first(pid,anchor,upper) if pid is not None else None)
+    if app:
+        row.setdefault('application_submission_us',row.get('first_frame_us'))
+        row['first_frame_us']=app['presentation_us']
+        evidence['first_frame']='application_correlated_present_fence_wait_end'
+        links['application']=app
+    elif row.get('platform')=='aosp':
+        owned={main,*row.get('render_thread_ids',[])}
+        swaps=[s for s in facts.get('slices',[]) if s['thread_id'] in owned
+               and anchor<=s['start_us']<s['end_us']<=upper and not s.get('incomplete')
+               and re.search(r'\bswapBuffers\b|eglSwapBuffers',s['name'],re.I)]
+        if swaps:
+            swap=min(swaps,key=lambda s:s['end_us'])
+            row['first_frame_us']=swap['end_us']
+            evidence['first_frame']='application_swapBuffers_fallback'
+            row['first_frame_evidence']=dict(event_id=swap.get('id'),thread_id=swap['thread_id'],
+                timestamp_source='AOSP_swapBuffers_end_RS_link_unavailable')
+    desktop=links.get('desktop')
+    click_tid=row.get('desktop_click_thread_id')
+    if click_tid is None:
+        clicks=[c for c in desktop_clicks(facts) if row['start_us']<=c['time_us']<=anchor]
+        if len(clicks)==1:
+            click_tid=clicks[0]['thread_id']
+            row['desktop_click_thread_id']=click_tid
+    desktop_pid=pids.get(click_tid) if click_tid is not None else None
+    if desktop is None and desktop_pid is not None:
+        desktop=index.first(desktop_pid,row['start_us'],upper)
+    if desktop and (row.get('first_frame_us') is None or desktop['presentation_us']<=row['first_frame_us']):
+        row['response_us']=desktop['presentation_us']
+        evidence['response']='desktop_correlated_present_fence_wait_end'
+        links['desktop']=desktop
+    row['milestone_evidence']=evidence
+    row['presentation_links']=links
+    row['boundary_diagnostics']=dict(response=evidence.get('response'),
+        first_frame=evidence.get('first_frame'),complete=evidence.get('complete'),
+        application_process_id=pid,desktop_process_id=desktop_pid)
+    return row
