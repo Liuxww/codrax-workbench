@@ -14,13 +14,13 @@ from time import perf_counter
 
 from . import native_trace
 from .interval_ops import StateDurationOperator,interval_pairs
-from .local_trace import build_trace_window
+from .local_trace import build_trace_window, is_counter_event
 from .trace_events import relevant_marker_name
 from .platform_knowledge import frame_marker_meaning
 from .stage_cache_vnext import StageCache
 
 TRACE_FACT_VERSION='trace-facts/14-marker-process-identity'
-TRACE_QUERY_VERSION='trace-query/9-vsync-linked-render-functions'
+TRACE_QUERY_VERSION='trace-query/10-hide-counter-chart-events'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
               'render','draw','traversal','measure','layout','present','gpu','surface','compose',
@@ -191,7 +191,8 @@ def frame_trace_window(raw, thread_id, start_ns, end_ns, functions, *, max_state
             for item in reversed(chain):selected[str(item.get('id'))]=item
         return list(selected.values())
 
-    candidates=[row for row in functions if row.get('end_ns',0)>row.get('start_ns',0)]
+    candidates=[row for row in functions if row.get('end_ns',0)>row.get('start_ns',0)
+                and not is_counter_event(row)]
     function_count=len(candidates)
     if function_count>max_functions:
         candidates=nested_selection(candidates,max_functions)
@@ -217,7 +218,8 @@ def frame_trace_window(raw, thread_id, start_ns, end_ns, functions, *, max_state
         state_rows=[row for row in raw.get('states',{}).get(dependency_tid,[])
                     if row[0]<end_ns and row[1]>start_ns and row[1]>row[0]]
         call_rows=[row for row in raw.get('functions',{}).get(dependency_tid,[])
-                   if row.get('start_ns',0)<end_ns and row.get('end_ns',0)>start_ns]
+                   if row.get('start_ns',0)<end_ns and row.get('end_ns',0)>start_ns
+                   and not is_counter_event(row)]
         dependency_truncated|=len(state_rows)>max_states or len(call_rows)>max_functions
         for index,row in enumerate(state_rows[:max_states]):
             dependency_events.append(dict(id='state:%s:%d' % (dependency_tid,index),

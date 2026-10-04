@@ -290,7 +290,21 @@ python scripts/run_trace_vnext.py probe D:\traces `
 
 ## IO 文件身份转换（可选）
 
-PerfSage 自己从 Trace 提取并严格配对 `block_rq_issue/complete`，但块设备和扇区不能凭空还原成文件。已有内部日志转换能力时，可配置一个批量转换可执行程序；这不会把私有数据库或字段带入 PerfSage：
+目录 IO 映射：自动发现的 `local_tools/io_file_map.py` 使用 `directory_map` 模式。每个分析数据根目录只调用一次工具，工具收到如下请求（不传逐帧或逐 Trace 的 IO 请求）：
+
+```json
+{"schema":"perfsage-io-map-request/1","data_directory":"D:/case-data","semantic_version":"local-io-file-map/..."}
+```
+
+工具自行查找目录内的 map 文件，返回完整的 `dev → inode → 文件信息` 字典：
+
+```json
+{"schema":"perfsage-io-map-result/1","files":{"8:0":{"42":"/data/app/cache/index","43":{"path":"/data/app/database.db"}}}}
+```
+
+PerfSage 在本次映射阶段加载字典，后续 IO 身份直接查字典；同一运行再次补查新 inode 时复用已保存的完整字典，不再次调用工具。不同数据目录分别维护字典。`--tool-dir` 指定脚本所在目录，`run` 的输入目录才是数据目录。自定义转换程序可通过 `io_conversion.mode: "directory_map"` 使用相同协议。工具需要实现此目录协议，旧的逐请求转换协议不能直接替代它。
+
+兼容已有批量转换程序时仍支持 `batch_requests` 模式（显式自定义转换配置未指定 mode 时沿用此旧模式）。PerfSage 自己提取 Trace 中的 IO 原始身份，再交给批量转换程序：
 
 ```json
 {
@@ -304,7 +318,7 @@ PerfSage 自己从 Trace 提取并严格配对 `block_rq_issue/complete`，但�
 }
 ```
 
-PerfSage 一次批量写入 `perfsage-io-conversion-request/1`，其中每条记录包含稳定 `conversion_id`、来源身份、`dev/sector/nr_sector` 原始身份及实际出现区间。转换程序必须落盘：
+PerfSage 一次批量写入 `perfsage-io-conversion-request/1`，其中每条记录包含稳定 `conversion_id`、来源身份、`dev/ino` 原始身份及实际出现区间。每条记录还包含 `trace_path`（Trace 完整路径）、`trace_directory`（Trace 所在目录）和 `data_directory`（导入时指定的数据根目录；单文件导入时为文件所在目录）。IO 工具应按每条记录的数据目录寻找配套 map 文件；`--tool-dir` 只指定脚本目录，不是 map 数据目录。旧运行未保存数据根目录时回退至 Trace 所在目录。转换程序必须落盘：
 
 ```json
 {

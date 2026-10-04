@@ -301,6 +301,12 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
     sources=[s.to_dict() for s in scan(all_inputs,sides,
         event_names=fence_config['adapter'].get('event_names',[]),max_bytes=max_trace_bytes,
         trace_conversion=config['trace_conversion'],workers=min(int(config.get('workers',8)),8))]
+    input_roots=[Path(path).resolve() for path in all_inputs]
+    for source in sources:
+        trace_path=Path(source['path']).resolve()
+        directories=[root for root in input_roots if root.is_dir() and root in trace_path.parents]
+        source['data_directory']=str(max(directories,key=lambda root:len(root.parts))
+                                     if directories else trace_path.parent)
     if not sources:raise ValueError('no input files found after directory filtering')
     config.update(engine=ENGINE_VERSION,
         backend=backend or config.get('backend','numpy'),

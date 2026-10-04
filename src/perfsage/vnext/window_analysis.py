@@ -377,15 +377,17 @@ def _window_frame_decision(frames,start_ns,end_ns,refresh_hz):
     span=(max(long_spans,key=lambda row:(row.get('relation')=='overlap',
         row.get('overlap_ns',0),row['end_ns']-row['start_ns'],row['end_ns']))
         if long_spans else None)
-    if span and (selected is None or span.get('relation')=='overlap' or
-                 span['end_ns']-span['start_ns']>selected['interval_ns']):
+    if span:
         duration=span['end_ns']-span['start_ns']
         return dict(kind='long_frame',basis='frame_duration',representative=span,
                     interval=dict(start_ns=span['start_ns'],end_ns=span['end_ns'],
                                   interval_ns=duration,observation_overlap_ns=span.get('overlap_ns',0)),
                     threshold_ns=threshold_ns,refresh_period_ns=period_ns)
     if selected:
-        return dict(kind='long_frame',representative=selected['current'],
+        # Missing frame starts describe a sequence gap, not a slow doFrame.
+        # Keep the interval as evidence without investigating a short frame
+        # (or the idle time before it) as a single-frame cause.
+        return dict(kind='short_frames',representative=None,
                     basis='frame_interval',interval=selected,
                     threshold_ns=threshold_ns,refresh_period_ns=period_ns)
     return dict(kind='short_frames' if frames else 'no_frame',representative=None,
@@ -944,6 +946,11 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
                         conclusion=(experience['conclusion'] if experience.get('code')=='click_first_frame'
                                     else 'Fence关联帧原因待确认')
             elif frame_decision['kind']=='short_frames':
+                if frame_decision.get('basis')=='frame_interval':
+                    observations.append(dict(title='绘帧间隔',status='observed',
+                        evidence='%.2f ms；阈值 %.2f ms；应用帧自身均未超过两帧耗时，按帧序列核对绘制和送显' % (
+                            frame_decision['interval']['interval_ns']/1e6,
+                            frame_decision['threshold_ns']/1e6)))
                 count=len(swaps['markers'])
                 unique_render=swaps.get('attribution')=='same_process'
                 if draw_sequence:

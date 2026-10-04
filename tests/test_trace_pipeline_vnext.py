@@ -87,6 +87,24 @@ def test_frame_trace_window_retains_parent_chain_when_function_limit_applies():
     assert events['first child']['parent_event_id']!=events['second']['id']
 
 
+def test_frame_chart_filters_counters_before_metadata_is_removed():
+    base=dict(start_ns=0,end_ns=10_000_000,parent_id=None)
+    counters=[dict(base,id=10,name='inputconsumer',marker_type='C'),
+              dict(base,id=11,name='inputconsumer',ph='C'),
+              dict(base,id=12,name='inputconsumer',kind='counter'),
+              dict(base,id=13,name='H:print: C|7|inputconsumer|1'),
+              dict(base,id=14,name='print C 7 inputconsumer 1'),
+              dict(base,id=15,name='C|7|inputconsumer|1')]
+    normal=dict(base,id=1,name='inputconsumer')
+    raw=dict(thread_names={'7':'main','8':'worker'},states={},functions={'8':counters})
+    window=frame_trace_window(raw,7,0,10_000_000,[normal]+counters,
+                             max_functions=1,dependency_thread_ids=[8])
+    events=[event for track in window['tracks'] for event in track['events']]
+    assert [event['id'] for event in events]==['function:1']
+    assert events[0]['name']=='inputconsumer'  # preserve an actual same-name function
+    assert not window['truncated']
+
+
 @pytest.mark.parametrize('backend',QUERY_BACKENDS)
 def test_function_spanning_frames_is_measured_only_inside_each_frame(backend):
     raw={'states':{'7':[(0,100_000_000,'running',1,2,0),

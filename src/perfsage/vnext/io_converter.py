@@ -12,6 +12,8 @@ from .contracts import stable_id
 
 REQUEST_SCHEMA='perfsage-io-conversion-request/1'
 RESULT_SCHEMA='perfsage-io-conversion-result/1'
+MAP_REQUEST_SCHEMA='perfsage-io-map-request/1'
+MAP_RESULT_SCHEMA='perfsage-io-map-result/1'
 
 
 def _validate_argument_template(arguments):
@@ -35,6 +37,9 @@ def validate_config(value):
     if value is None:return dict(enabled=False,semantic_version='unconfigured')
     if not isinstance(value,dict):raise ValueError('io_conversion: expected object')
     output=dict(value);output.setdefault('enabled',False);output.setdefault('timeout_seconds',120)
+    output.setdefault('mode','batch_requests')
+    if output['mode'] not in ('batch_requests','directory_map'):
+        raise ValueError('io_conversion.mode must be batch_requests or directory_map')
     output.setdefault('args',['--request-json','{request_json}','--result-json','{output_json}'])
     if not isinstance(output['enabled'],bool):raise ValueError('io_conversion.enabled: expected boolean')
     if (isinstance(output['timeout_seconds'],bool) or
@@ -80,11 +85,15 @@ def _request(observations,sources):
     for observation in observations:
         source_id=observation.get('source_id')
         source=source_by_id.get(source_id,{})
+        trace_path=Path(source['path']).resolve() if source.get('path') else None
         requests=list(_io_requests(observation.get('result',{})))
         for row in requests:
             identity,raw=_identity(source_id,row)
             item=records.setdefault(identity,dict(conversion_id=identity,source_id=source_id,
                 trace_id=source.get('trace_id') or Path(source.get('path','')).name,
+                trace_path=str(trace_path) if trace_path else None,
+                trace_directory=str(trace_path.parent) if trace_path else None,
+                data_directory=source.get('data_directory') or (str(trace_path.parent) if trace_path else None),
                 source_sha256=source.get('sha256'),raw_identity=raw,occurrences=[]))
             occurrence=dict(observation_id=observation.get('observation_id'),
                 issuer_tid=row.get('issuer_tid'),timestamp_ns=row.get('timestamp_ns'))
@@ -119,7 +128,7 @@ def _validate_result(payload,request):
     return output
 
 
-def _execute(run_dir,request,config):
+def _execute(run_dir,request,config,validator=_validate_result):
     directory=Path(run_dir)/'io-conversion';directory.mkdir(parents=True,exist_ok=True)
     request_path=directory/'request.json';output_path=directory/'result.json'
     if output_path.exists():output_path.unlink()
@@ -139,7 +148,62 @@ def _execute(run_dir,request,config):
     if not output_path.is_file():raise RuntimeError('IO converter did not create '+str(output_path))
     try:payload=json.loads(output_path.read_text(encoding='utf-8-sig'))
     except (UnicodeDecodeError,json.JSONDecodeError) as exc:raise ValueError('IO converter output is not valid UTF-8 JSON') from exc
-    return dict(records=_validate_result(payload,request),elapsed_ms=round((perf_counter()-started)*1000,3))
+    return dict(records=validator(payload,request),elapsed_ms=round((perf_counter()-started)*1000,3))
+
+
+def _validate_directory_map(payload,request):
+    if not isinstance(payload,dict) or payload.get('schema')!=MAP_RESULT_SCHEMA:
+        raise ValueError('IO map result.schema must be '+MAP_RESULT_SCHEMA)
+    files=payload.get('files')
+    if not isinstance(files,dict):raise ValueError('IO map files must be a dev-to-inode dictionary')
+    output={}
+    for dev,inodes in files.items():
+        if not isinstance(inodes,dict):raise ValueError('IO map device entries must be inode dictionaries')
+        output[str(dev)]={}
+        for inode,mapped in inodes.items():
+            if isinstance(mapped,str) and mapped.strip():mapped=dict(path=mapped)
+            if not isinstance(mapped,dict) or not any(isinstance(mapped.get(key),str) and mapped[key].strip()
+                    for key in ('file_identity','normalized_key','display_name','path')):
+                raise ValueError('IO map inode entries require a file path or mapped identity')
+            output[str(dev)][str(inode)]=dict(mapped)
+    return output
+
+
+def _directory_map_records(run_dir,request,config):
+    """Load each data directory once, then resolve all identities locally."""
+    directories=sorted({row['data_directory'] for row in request['records'] if row.get('data_directory')})
+    maps={};errors={};elapsed_ms=0.0;loaded=0;reused=0
+    for directory in directories:
+        map_request=dict(schema=MAP_REQUEST_SCHEMA,data_directory=directory,
+                         semantic_version=config['semantic_version'])
+        map_run=Path(run_dir)/'io-maps'/stable_id('directory',directory)
+        saved_request=map_run/'io-conversion'/'request.json'
+        saved_result=map_run/'io-conversion'/'result.json'
+        try:
+            if (saved_request.is_file() and saved_result.is_file() and
+                    json.loads(saved_request.read_text(encoding='utf-8'))==map_request):
+                maps[directory]=_validate_directory_map(
+                    json.loads(saved_result.read_text(encoding='utf-8-sig')),map_request)
+                reused+=1
+            else:
+                result=_execute(map_run,map_request,config,validator=_validate_directory_map)
+                maps[directory]=result['records'];elapsed_ms+=result['elapsed_ms'];loaded+=1
+        except Exception as exc:
+            errors[directory]=str(exc)
+    converted={}
+    for row in request['records']:
+        identity=row['conversion_id'];directory=row.get('data_directory');raw=row['raw_identity']
+        mapped=maps.get(directory,{}).get(str(raw['dev']),{}).get(str(raw['ino']))
+        if mapped is not None:
+            converted[identity]=dict(conversion_id=identity,status='mapped',mapped=mapped)
+        elif directory in errors:
+            converted[identity]=dict(conversion_id=identity,status='failed',reason=errors[directory])
+        else:
+            converted[identity]=dict(conversion_id=identity,status='unresolved',
+                reason='io_map_identity_not_found' if directory else 'data_directory_missing')
+    return converted,dict(mode='directory_map',directories=len(directories),
+        maps_loaded=loaded,maps_reused=reused,elapsed_ms=round(elapsed_ms,3),
+        cache_hit=bool(directories) and reused==len(directories))
 
 
 def enrich(run_dir,observations,sources,config):
@@ -151,7 +215,10 @@ def enrich(run_dir,observations,sources,config):
         summary['status']='not_applicable' if not request['records'] else 'disabled'
         return summary
     try:
-        if config.get('cache',True):
+        if config['mode']=='directory_map':
+            converted,map_summary=_directory_map_records(run_dir,request,config)
+            summary.update(map_summary)
+        elif config.get('cache',True):
             cache=StageCache(Path(run_dir).parent/'io-conversion-cache.sqlite')
             cached=cache.run('io_conversion',['io-conversion/2-dev-inode',config['semantic_version']],request,
                              lambda:_execute(run_dir,request,config))

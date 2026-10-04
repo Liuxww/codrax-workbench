@@ -8,8 +8,17 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import defaultdict
 from pathlib import Path
+
+
+_COUNTER_NAME=re.compile(r'^\s*(?:H:\s*)?(?:print\s*:?\s*C\b|C\s*\|)')
+
+
+def is_counter_event(row):
+    return (row.get('kind')=='counter' or row.get('marker_type')=='C' or row.get('ph')=='C' or
+            bool(_COUNTER_NAME.match(str(row.get('name') or ''))))
 
 
 def build_trace_window(rows, *, start_us, end_us, title="局部Trace", max_events=3000,
@@ -22,6 +31,7 @@ def build_trace_window(rows, *, start_us, end_us, title="局部Trace", max_event
     tracks = defaultdict(list)
     available = 0
     for row in rows:
+        if is_counter_event(row):continue
         ts, dur = float(row["ts_us"]), float(row["dur_us"])
         if not math.isfinite(ts) or not math.isfinite(dur) or dur < 0:
             continue

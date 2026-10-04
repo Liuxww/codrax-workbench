@@ -153,6 +153,7 @@ def io_converter_config(tool_dir=None):
         return None
     digest = hashlib.sha256(script.read_bytes()).hexdigest()[:16]
     return dict(enabled=True, executable=sys.executable, cwd=str(directory),
+                mode='directory_map',
                 semantic_version='local-io-file-map/' + digest,
                 timeout_seconds=120, cache=False,
                 args=[str(script), '--request-json', '{request_json}',

@@ -112,8 +112,8 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const displayTracks=[];
     for(const track of w.tracks||[]){
       if(track.kind==='counter')continue;
-      const events=(track.events||[]).filter(event=>event.marker_type!=='C'&&
-        !/^\s*(?:print:\s*C\b|C\s*\|)/.test(String(event.name||'')));
+      const events=(track.events||[]).filter(event=>event.marker_type!=='C'&&event.ph!=='C'&&event.kind!=='counter'&&
+        !/^\s*(?:H:\s*)?(?:print\s*:?\s*C\b|C\s*\|)/.test(String(event.name||'')));
       if(events.length)displayTracks.push({...track,events});
     }
     const byThread=new Map();

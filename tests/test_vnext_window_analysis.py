@@ -61,8 +61,9 @@ def test_window_long_frame_requires_strictly_more_than_two_periods_and_checks_pr
     assert decision['kind']=='short_frames'
     next_frame['start_ns']+=1
     decision=window_analysis._window_frame_decision([prior,next_frame],3*period,4*period,60)
-    assert decision['kind']=='long_frame'
-    assert decision['representative'] is next_frame
+    assert decision['kind']=='short_frames'
+    assert decision['basis']=='frame_interval'
+    assert decision['representative'] is None
     assert decision['interval']['interval_ns']==2*period+1
     # A complete long doFrame is a separate route into per-frame analysis.
     duration=window_analysis._window_frame_decision([dict(prior,end_ns=10*period)],
@@ -71,6 +72,26 @@ def test_window_long_frame_requires_strictly_more_than_two_periods_and_checks_pr
     assert window_analysis._window_frame_decision([
         dict(prior,end_ns=10*period,marker_complete=False)],
         3*period,4*period,60)['kind']=='short_frames'
+
+
+def test_short_frames_after_missing_vsyncs_do_not_enter_single_frame_analysis(tmp_path,monkeypatch):
+    path=tmp_path/'short_after_gap.ftrace'
+    path.write_text('\n'.join([
+        'app-main-123 ( 123) [000] .... 100.010000: print: B|123|Choreographer#doFrame 1',
+        'app-main-123 ( 123) [000] .... 100.014000: print: E|123',
+        'app-main-123 ( 123) [000] .... 100.100000: print: B|123|Choreographer#doFrame 6',
+        'app-main-123 ( 123) [000] .... 100.103000: print: E|123',
+    ])+'\n',encoding='utf-8')
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    def forbidden(*args,**kwargs):
+        raise AssertionError('a frame-start gap must not invoke single-frame analysis')
+    monkeypatch.setattr(window_analysis,'analyze_observation',forbidden)
+    row,=_analyze_one_trace(path,[_row(path,100090,100110)],'fence-gap',config,'python')
+    assert row['frame_decision']['kind']=='short_frames'
+    assert row['frame_decision']['basis']=='frame_interval'
+    assert row['frame_decision']['interval']['interval_ns']==90_000_000
+    assert row['details']==[] and row['findings']==[]
+    assert any(item['title']=='绘帧间隔' for item in row['observations'])
 
 
 def test_operation_first_frame_requires_marker_and_no_intervening_frame():
@@ -889,7 +910,9 @@ def test_fence_window_investigates_complete_frames_before_observed_gap(tmp_path,
     assert row['preceding_frame_count']==2
     assert [detail['frame']['relation'] for detail in row['details']]==['prior']
     assert [(query['start_time_us'],query['end_time_us']) for query in requested]==[
-        (100010000,100040000)]
+        (100040000,100060000)]
+    assert row['frame_decision']['basis']=='frame_duration'
+    assert row['frame_decision']['interval']['interval_ns']==20_000_000
     assert any(item['title']=='应用未绘帧（待核实）' for item in row['observations'])
 
 

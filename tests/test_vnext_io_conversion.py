@@ -25,6 +25,73 @@ def observation():
             ]}}}
 
 
+def test_io_request_passes_per_source_data_and_trace_directories(tmp_path):
+    from perfsage.vnext.io_converter import _request
+    first=observation();second=observation()
+    second.update(source_id='s2',observation_id='o2')
+    sources=[dict(source_id=identity,path=str(tmp_path/directory/'traces'/'sample.trace'),
+                  data_directory=str(tmp_path/directory),sha256=identity)
+             for identity,directory in [('s1','case-a'),('s2','case-b')]]
+    request=_request([first,second],sources)
+    records={row['source_id']:row for row in request['records']}
+    for source in sources:
+        row=records[source['source_id']]
+        assert row['data_directory']==source['data_directory']
+        assert row['trace_path']==source['path']
+        assert row['trace_directory']==str(tmp_path/('case-a' if source['source_id']=='s1' else 'case-b')/'traces')
+
+
+def test_directory_import_records_original_data_root(tmp_path):
+    from perfsage.synthetic_trace import write_trace
+    root=tmp_path/'case-data';nested=root/'traces';nested.mkdir(parents=True)
+    trace=nested/'sample.trace';write_trace(trace,1,'running','target')
+    run=create_run([root],tmp_path/'workspace',workers=1)
+    manifest=json.loads((run/'import.json').read_text(encoding='utf-8'))
+    assert manifest['sources'][0]['data_directory']==str(root.resolve())
+
+
+def test_directory_map_loads_once_and_new_requests_only_query_the_dictionary(tmp_path):
+    from perfsage.vnext.local_tools import io_converter_config
+    tools=tmp_path/'tools';tools.mkdir()
+    calls=tools/'calls.jsonl'
+    (tools/'io_file_map.py').write_text(
+        'import argparse,json\n'
+        'from pathlib import Path\n'
+        'p=argparse.ArgumentParser();p.add_argument("--request-json");p.add_argument("--result-json");a=p.parse_args()\n'
+        'q=json.loads(Path(a.request_json).read_text(encoding="utf-8"))\n'
+        'assert q["schema"]=="perfsage-io-map-request/1"\n'
+        'assert "records" not in q and "trace_path" not in q\n'
+        'with Path("calls.jsonl").open("a",encoding="utf-8") as f:f.write(json.dumps(q)+"\\n")\n'
+        'files={"8:0":{str(i):q["data_directory"]+"/file-"+str(i) for i in (42,43,44)}}\n'
+        'Path(a.result_json).write_text(json.dumps({"schema":"perfsage-io-map-result/1","files":files}),encoding="utf-8")\n',
+        encoding='utf-8')
+    config=io_converter_config(tools)
+    assert config['mode']=='directory_map'
+    root=tmp_path/'case-data'
+    sources=[dict(source_id=identity,path=str(root/(identity+'.trace')),data_directory=str(root))
+             for identity in ('s1','s2')]
+    first=observation();second=observation();second.update(source_id='s2',observation_id='o2')
+    second['result']['kernel_wait_context']['io_requests'][0]['ino']=43
+    run=tmp_path/'run'
+    summary=enrich(run,[first,second],sources,config)
+    assert summary['mapped']==2 and summary['maps_loaded']==1
+    assert len(calls.read_text(encoding='utf-8').splitlines())==1
+    for row,inode in [(first,42),(second,43)]:
+        assert row['result']['kernel_wait_context']['io_requests'][0]['conversion']['mapped']['path']==str(root)+'/file-'+str(inode)
+    # Another inode query uses the complete map, not a converter-result cache
+    # tied to the previous batch of requested identities.
+    second['result']['kernel_wait_context']['io_requests'][0]['ino']=44
+    summary=enrich(run,[second],sources,config)
+    assert summary['mapped']==1 and summary['maps_loaded']==0 and summary['maps_reused']==1
+    assert len(calls.read_text(encoding='utf-8').splitlines())==1
+    # The same inode in another dataset requires that dataset's own map.
+    sources[1]['data_directory']=str(tmp_path/'another-data')
+    summary=enrich(run,[second],sources,config)
+    assert summary['maps_loaded']==1
+    assert len(calls.read_text(encoding='utf-8').splitlines())==2
+    assert second['result']['kernel_wait_context']['io_requests'][0]['conversion']['mapped']['path']==str(tmp_path/'another-data')+'/file-44'
+
+
 def test_batch_io_converter_enriches_facts_is_cached_and_drives_specific_conclusion(tmp_path):
     script=tmp_path/'converter.py'
     script.write_text(
