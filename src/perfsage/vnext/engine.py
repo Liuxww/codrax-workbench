@@ -217,7 +217,9 @@ def _export_reconciliation(run, result):
 def _configuration(path=None):
     packaged=Path(__file__).with_name('default_config.json')
     repository=Path(__file__).resolve().parents[3]/'config'/'vnext'/'default.json'
-    default=packaged if packaged.is_file() else repository
+    # Source checkouts use the editable repository defaults. Installed packages
+    # retain the bundled defaults when that repository file is unavailable.
+    default=repository if repository.is_file() else packaged
     config=read_json(default) if default.is_file() else {}
     if path:
         override=read_json(path)

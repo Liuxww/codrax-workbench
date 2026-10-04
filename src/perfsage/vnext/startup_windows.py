@@ -184,8 +184,8 @@ def run_startup_workbook(workbook_path, workspace, *, download_workers=4,
     if errors:
         result['errors'].extend(errors)
         result['status'] = 'PARTIAL' if records else 'FAIL'
-        analysis_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+        analysis_path.write_text(json.dumps(result, ensure_ascii=False, separators=(',',':'),allow_nan=False), encoding='utf-8')
         from perfsage.startup_report import render_startup_report
         (workspace / 'report.html').write_text(render_startup_report(result), encoding='utf-8')
-    (workspace / 'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+    (workspace / 'result.json').write_text(json.dumps(result, ensure_ascii=False, separators=(',',':'),allow_nan=False), encoding='utf-8')
     return workspace / 'report.html'

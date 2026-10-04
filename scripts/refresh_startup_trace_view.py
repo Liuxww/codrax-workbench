@@ -7,6 +7,7 @@ import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 from perfsage.startup_pipeline import _parse_cached
 from perfsage.startup_trace_view import startup_trace_view
+from perfsage.startup_analysis import describe_startup
 from perfsage.startup_report import render_startup_report
 from perfsage.report_recovery import atomic_text
 
@@ -23,7 +24,13 @@ def main():
         end=row.get('complete_us') or min(row['evidence_end_us'],
             (row.get('first_frame_us') or row['evidence_end_us'])+200_000)
         facts,hit=_parse_cached(row['trace_path'],args.trace_cache,[(row['start_us'],end)])
-        row['trace_view']=startup_trace_view(row,facts)
+        chart_row=row
+        if 'slices' not in row or 'execution_tracks' not in row:
+            # Compact results keep conclusions, not duplicate intermediate
+            # stacks. Rehydrate only for this explicit chart refresh request.
+            hydrated=describe_startup(row,facts)
+            chart_row=dict(row,slices=hydrated['slices'],execution_tracks=hydrated['execution_tracks'])
+        row['trace_view']=startup_trace_view(chart_row,facts)
         context=row['trace_view'].get('context_thread_ids',{})
         print('%d/%d desktop=%s RS=%s cache=%s'%(index,len(rows),context.get('desktop'),context.get('rs'),hit),flush=True)
         print('RS selected frames:',json.dumps(row['trace_view'].get('rs_frame_selection',[]),ensure_ascii=True),flush=True)

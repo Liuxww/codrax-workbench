@@ -93,11 +93,28 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
         rank:Math.min(old?.rank??3,Number(item.rank||1))});}
     const evidenceRelations=new Set((w.evidence_relations||[]).map(String));
     const wakeupChain=w.evidence_kind==='wakeup_chain';
+    // Older reports may carry counters as slices on their emitting thread.
+    // Give those samples their own track, outside the thread's function tree.
+    const displayTracks=[];
+    for(const track of w.tracks||[]){
+      const counters=[],events=[];
+      for(const event of track.events||[]){
+        const counter=track.kind==='counter'||event.marker_type==='C'||
+          /^\s*(?:print:\s*C\b|C\s*\|)/.test(String(event.name||''));
+        (counter?counters:events).push(event);
+      }
+      if(events.length)displayTracks.push({...track,events});
+      if(counters.length)displayTracks.push({...track,kind:'counter',
+        thread_key:'counter:'+track.thread_key,thread_name:track.thread_name+' · print: C 计数事件',
+        events:counters.map(event=>({...event,depth:0,parent_event_id:null}))});
+    }
     const byThread=new Map();
-    for(const track of w.tracks||[]){if(!byThread.has(track.thread_key))byThread.set(track.thread_key,[]);byThread.get(track.thread_key).push(track);}
-    const orderedThreads=[...byThread.entries()].sort((a,b)=>w.thread_order?
-      w.thread_order.indexOf(a[0])-w.thread_order.indexOf(b[0]):
-      (a[0]===String(w.main_thread_key)?-1:0)-(b[0]===String(w.main_thread_key)?-1:0));
+    for(const track of displayTracks){if(!byThread.has(track.thread_key))byThread.set(track.thread_key,[]);byThread.get(track.thread_key).push(track);}
+    const threadRank=key=>{const index=(w.thread_order||[]).indexOf(key);return index<0?Number.MAX_SAFE_INTEGER:index;};
+    const orderedThreads=[...byThread.entries()].sort((a,b)=>
+      (a[0]===String(w.main_thread_key)?-1:0)-(b[0]===String(w.main_thread_key)?-1:0)||
+      (a[1][0].kind==='counter')-(b[1][0].kind==='counter')||
+      threadRank(a[0])-threadRank(b[0]));
     orderedThreads.forEach(([key,tracks])=>{
       anchors.set(key,y+10);
       const fullName=tracks[0].thread_name;
@@ -106,7 +123,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
         [...(nameParts[0].match(/.{1,23}/gu)||['']),...(nameParts[1]?['TID '+nameParts[1]]:[])]:[fullName];
       pieces.push(`<text x="5" y="${y+13}" font-size="13" font-weight="600"><title>${esc(fullName)}</title>${nameLines.map((line,i)=>`<tspan x="5" dy="${i?16:0}">${esc(line)}</tspan>`).join('')}</text>`);
       tracks.sort((a,b)=>a.kind==='state'?-1:b.kind==='state'?1:0).forEach(track=>{
-        const layout=track.kind==='slice'?sliceLanes(track.events||[]):null;
+        const layout=track.kind==='slice'||track.kind==='counter'?sliceLanes(track.events||[]):null;
         const height=track.kind==='state'||track.kind==='wakeup'?24:layout?layout.height:Math.max(1,...track.events.map(e=>e.depth+1))*22;
         track.events.forEach(e=>{
           const yy=y+(track.kind==='state'||track.kind==='wakeup'?0:(layout?layout.lanes.get(e):e.depth)*22),color=track.kind==='wakeup'?'#c92539':track.kind==='dependency'?'#9c75c3':track.kind==='slice'?'#7cabc0':e.name==='Running'?'#64ac8c':/^R/.test(e.name)?'#e0aa56':'#b5bdc9';

@@ -14,7 +14,10 @@ def load_association_config(path=None):
     delay=cfg.get('max_click_to_launch_ms',5000)
     if isinstance(delay,bool) or not isinstance(delay,(int,float)) or not 0<delay<=60000:
         raise ValueError('startup_association.max_click_to_launch_ms must be in (0, 60000]')
-    return dict(max_click_to_launch_ms=delay)
+    exclusions=cfg.get('guest_desktop_names',[])
+    if not isinstance(exclusions,list) or any(not isinstance(item,str) for item in exclusions):
+        raise ValueError('startup_association.guest_desktop_names must be a list of names')
+    return dict(max_click_to_launch_ms=delay,guest_desktop_names=exclusions)
 
 
 def desktop_clicks(facts):

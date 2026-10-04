@@ -57,6 +57,37 @@ def test_guest_in_binary_facts_uses_harmony_up_and_aosp_flow():
     assert row['response_us'] is None
 
 
+def test_guest_focus_thread_can_differ_from_process_leader():
+    facts=dict(start_us=0,end_us=1000,
+        thread_names={1:'SceneBoard',42:'com.app',77:'com.app',44:'RenderThread'},
+        thread_process_ids={1:1,42:77,77:77,44:77},slices=[
+            dict(id='up',thread_id=1,start_us=100,end_us=120,name='DispatchTouchEvent type=1'),
+            dict(id='focus',thread_id=42,start_us=200,end_us=220,name='MSG_WINDOW_FOCUS_CHANGED hasFocus=true'),
+            dict(id='swap',thread_id=44,start_us=260,end_us=280,name='eglSwapBuffers')])
+    row=locate_guest_startups(facts,'capture.sys')[0]
+    assert row['thread_id']==42 and row['application_process_id']==77
+    assert row['render_thread_ids']==[44] and row['start_us']==100
+    assert row['main_thread_evidence']['event_id']=='focus'
+    facts['slices']=facts['slices'][1:]
+    assert locate_guest_startups(facts,'capture.sys')==[]
+
+
+def test_guest_desktop_binder_and_focus_loss_are_not_startup_targets():
+    facts=dict(start_us=0,end_us=1000,thread_names={1:'SceneBoard',42:'com.android.launcher3'},
+        thread_process_ids={1:1,42:99},slices=[
+            dict(id='up',thread_id=1,start_us=100,end_us=120,name='DispatchTouchEvent type=1'),
+            dict(id='focus',thread_id=42,start_us=200,end_us=220,name='MSG_WINDOW_FOCUS_CHANGED')])
+    assert locate_guest_startups(facts,'capture.sys')==[]
+    facts['thread_names'][42]='Binder:99_2'
+    assert locate_guest_startups(facts,'capture.sys')==[]
+    facts['thread_names'][42]='guest.home'
+    config=dict(max_click_to_launch_ms=5000,guest_desktop_names=['guest.home'])
+    assert locate_guest_startups(facts,'capture.sys',association_config=config)==[]
+    facts['thread_names'][42]='com.app'
+    facts['slices'][1]['name']='MSG_WINDOW_FOCUS_CHANGED hasFocus=false'
+    assert locate_guest_startups(facts,'capture.sys')==[]
+
+
 def test_text_harmony_desktop_without_android_up(tmp_path):
     path=tmp_path/'capture.ftrace'
     path.write_text(''.join([

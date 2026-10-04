@@ -1,5 +1,6 @@
 {
   "startup_association": {
-    "max_click_to_launch_ms": 5000
+    "max_click_to_launch_ms": 5000,
+    "guest_desktop_names": []
   }
 }

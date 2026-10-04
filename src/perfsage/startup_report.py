@@ -6,6 +6,7 @@ import json
 import hashlib
 from .startup_segments import execution_segments
 from .startup_milestones import response_observed
+from .startup_result import feature_path_keys
 
 LABELS = {'response': '响应', 'present': '首帧', 'content': '完成',
           'after_first_frame': '首帧后观察', 'startup_work': '启动过程（首帧未观测）',
@@ -53,9 +54,9 @@ def representative(target, baselines):
     pool = [r for r in baselines if r['application_name'] == target['application_name']]
     if not pool:
         return None
-    keys = {tuple(f['path']) for f in target['features']}
+    keys = feature_path_keys(target)
     def score(row):
-        other = {tuple(f['path']) for f in row['features']}
+        other = feature_path_keys(row)
         return (int(target['startup_type'] != 'unknown' and target['startup_type'] == row['startup_type']),
                 len(keys & other)/max(1, len(keys | other)))
     best = max(pool, key=score)

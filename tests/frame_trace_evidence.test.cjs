@@ -8,6 +8,8 @@ assert(html.includes('main'));assert(html.includes('worker'));
 const reversed={...w,main_thread_key:'0',tracks:[tracks[1],tracks[0]]};
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:reversed}});
 assert(html.indexOf('>main</tspan>')<html.indexOf('>worker</tspan>'));
+html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:{...reversed,thread_order:['0']}}});
+assert(html.indexOf('>main</tspan>')<html.indexOf('>worker</tspan>'));
 const wakeup={...reversed,evidence_kind:'wakeup_chain',
   evidence_events:[{id:'wait',label:'等待'}],
   evidence_relations:['wake'],
@@ -39,6 +41,21 @@ assert.notEqual(barY('first child'),barY('second root'));
 assert.notEqual(barY('second child'),barY('first root'));
 assert.equal(barY('first child')-barY('first root'),22);
 assert.equal(barY('second child')-barY('second root'),22);
+const counterWindow={duration_ms:12,main_thread_key:'1',thread_order:['1'],tracks:[{
+  thread_key:'1',thread_name:'app main',kind:'slice',events:[
+    {id:'frame',name:'doFrame',start_ms:0,end_ms:12,depth:0},
+    {id:'work',name:'drawWork',start_ms:2,end_ms:10,depth:1,parent_event_id:'frame'},
+    {id:'counter',name:'print: C|123|bufferCount|2',start_ms:3,end_ms:9,depth:2,parent_event_id:'work'},
+    {id:'raw-counter',name:'C|123|frameCount|5',start_ms:4,end_ms:8,depth:3,parent_event_id:'work'},
+    {id:'typed-counter',name:'typedCounter',marker_type:'C',start_ms:4,end_ms:5,depth:2,parent_event_id:'work'}]}]};
+const originalCounterWindow=JSON.stringify(counterWindow);
+html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:counterWindow}});
+assert(html.includes('app main · print: C 计数事件'));
+assert.equal(barY('drawWork')-barY('doFrame'),22);
+assert(barY('bufferCount')>barY('drawWork'));
+assert(barY('frameCount')>barY('drawWork'));
+assert(barY('typedCounter')>barY('drawWork'));
+assert.equal(JSON.stringify(counterWindow),originalCounterWindow);
 console.log('frame Trace evidence: 10 assertions passed');
 const startup={...w,source_kind:'startup_trace_facts',overview_phases:[{label:'响应',start_ms:0,end_ms:3}],
   overview_stages:[{label:'初始化',start_ms:3,end_ms:9}],focus_regions:[{label:'工作线程阻塞',start_ms:4,end_ms:6,duration_ms:2}]};

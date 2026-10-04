@@ -12,6 +12,7 @@ from .native_trace import CompactTraceIndex
 from .vnext.importer import scan
 from .startup_analysis import validate_startup, describe_startup, analyze_startups
 from .startup_report import render_startup_report
+from .startup_result import compact_startup_result
 from .analysis_progress import AnalysisProgress
 from .diagnostics import PipelineDiagnostics
 
@@ -193,8 +194,9 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None)
     if not any(r['side']=='target' for r in described):
         result['status']='FAIL'
         result['errors'].append(dict(startup_id='target',error='No target startup could be analyzed'))
-    atomic_text(output/'analysis.json',json.dumps(result,ensure_ascii=False,indent=2,allow_nan=False))
-    atomic_text(output/'report.html',render_startup_report(result))
+    saved=compact_startup_result(result,None if preloaded_facts else (output/'trace_cache').resolve())
+    atomic_text(output/'analysis.json',json.dumps(saved,ensure_ascii=False,separators=(',',':'),allow_nan=False))
+    atomic_text(output/'report.html',render_startup_report(saved))
     diagnostics.event('startup_report','completed')
     return dict(status=result['status'],report_path=str((output/'report.html').resolve()),
                 result_path=str((output/'analysis.json').resolve()),startup_count=len(described),
