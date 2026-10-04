@@ -95,11 +95,12 @@ def _codrax_request(row,trace_path):
 def apply_fallbacks(rows,config,workspace,kind='fence-gap'):
     """Use one LLM pool for unresolved windows; Codrax remains frame-only."""
     unresolved=[row for row in rows if row.get('status')=='analyzed' and
-        not (kind=='fence-gap' and (row.get('frame_decision') or {}).get('kind')=='short_frames') and
+        not (kind=='fence-gap' and (row.get('frame_decision') or {}).get('kind') in ('short_frames','fence_frame')) and
         not row.get('findings') and (row.get('frame_decision') or kind=='startup') and
         not (row.get('draw_sequence') or {}).get('count') and
         not (row.get('submission_sequence') or {}).get('count') and
         not (kind=='fence-gap' and (row.get('renderthread_submission') or {}).get('attribution')=='same_process'
+             and (row.get('frame_decision') or {}).get('kind')!='long_frame'
              and (row.get('renderthread_submission') or {}).get('thread_ids')
              and not (row.get('renderthread_submission') or {}).get('markers') and not (
                  (row.get('renderthread_submission') or {}).get('association')=='frame_vsync_id' and
@@ -109,6 +110,8 @@ def apply_fallbacks(rows,config,workspace,kind='fence-gap'):
         experience=row.get('experience_impact') or {}
         if kind=='fence-gap' and experience.get('code')=='click_first_frame':
             return experience['conclusion']
+        if kind=='fence-gap' and (row.get('frame_decision') or {}).get('kind')=='long_frame':
+            return '长帧原因待确认'
         if kind=='fence-gap' and (row.get('draw_sequence') or {}).get('count'):
             return '应用未绘制'
         sequence=row.get('submission_sequence') or {}
@@ -125,7 +128,7 @@ def apply_fallbacks(rows,config,workspace,kind='fence-gap'):
         # Keep them in the evidence even for results produced by older builds.
         return '原因未明确'
     for row in rows:
-        if kind=='fence-gap' and (row.get('frame_decision') or {}).get('kind')=='short_frames':
+        if kind=='fence-gap' and (row.get('frame_decision') or {}).get('kind') in ('short_frames','fence_frame'):
             row['conclusion']=unresolved_label(row)
             row.pop('fallback',None)
     for row in unresolved:row['analysis_kind']=kind

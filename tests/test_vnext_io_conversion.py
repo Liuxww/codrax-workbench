@@ -62,8 +62,8 @@ def test_directory_map_loads_once_and_new_requests_only_query_the_dictionary(tmp
         'assert q["schema"]=="perfsage-io-map-request/1"\n'
         'assert "records" not in q and "trace_path" not in q\n'
         'with Path("calls.jsonl").open("a",encoding="utf-8") as f:f.write(json.dumps(q)+"\\n")\n'
-        'files={"8:0":{str(i):q["data_directory"]+"/file-"+str(i) for i in (42,43,44)}}\n'
-        'Path(a.result_json).write_text(json.dumps({"schema":"perfsage-io-map-result/1","files":files}),encoding="utf-8")\n',
+        'files={"8:0":{hex(i):q["data_directory"]+"/file-"+str(i) for i in (42,43,44)}}\n'
+        'Path(a.result_json).write_text(json.dumps(files),encoding="utf-8")\n',
         encoding='utf-8')
     config=io_converter_config(tools)
     assert config['mode']=='directory_map'
@@ -90,6 +90,35 @@ def test_directory_map_loads_once_and_new_requests_only_query_the_dictionary(tmp
     assert summary['maps_loaded']==1
     assert len(calls.read_text(encoding='utf-8').splitlines())==2
     assert second['result']['kernel_wait_context']['io_requests'][0]['conversion']['mapped']['path']==str(tmp_path/'another-data')+'/file-44'
+
+
+@pytest.mark.parametrize('envelope',[False,True])
+def test_directory_map_device_and_hex_inode_matching(tmp_path,monkeypatch,envelope):
+    from perfsage.vnext import io_converter
+    files={'123:456':{'0x123':'ddd.jpg'},'123:457':{'291':'other.jpg'}}
+    payload=dict(schema=io_converter.MAP_RESULT_SCHEMA,files=files) if envelope else files
+    def execute(run,request,config,validator):
+        return dict(records=validator(payload,request),elapsed_ms=0)
+    monkeypatch.setattr(io_converter,'_execute',execute)
+    row=observation();io=row['result']['kernel_wait_context']['io_requests'][0]
+    io.update(dev='123:456',ino=291,ino_text='0x123')
+    assert io_converter._request([row],[dict(source_id='s1')])['records'][0]['raw_identity']=={
+        'dev':'123:456','ino':'0x123'}
+    source=[dict(source_id='s1',path=str(tmp_path/'trace'),data_directory=str(tmp_path))]
+    config=dict(enabled=True,mode='directory_map',semantic_version='fixture/1',executable=sys.executable)
+    assert enrich(tmp_path/'run',[row],source,config)['mapped']==1
+    assert io['conversion']['mapped']['path']=='ddd.jpg'
+    io.update(dev='123:457',ino='0x123')
+    assert enrich(tmp_path/'run',[row],source,config)['mapped']==1
+    assert io['conversion']['mapped']['path']=='other.jpg'
+    io.update(dev='999:999',ino=291)
+    assert enrich(tmp_path/'run',[row],source,config)['unresolved']==1
+
+
+def test_directory_map_rejects_conflicting_equivalent_inodes():
+    from perfsage.vnext.io_converter import _validate_directory_map
+    with pytest.raises(ValueError,match='conflicting paths'):
+        _validate_directory_map({'123:456':{'0x123':'one.jpg','291':'two.jpg'}},{})
 
 
 def test_batch_io_converter_enriches_facts_is_cached_and_drives_specific_conclusion(tmp_path):

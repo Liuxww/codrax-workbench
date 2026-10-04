@@ -47,7 +47,30 @@ def test_unresolved_fence_window_is_not_presented_as_proven_cause():
     row=_row(2);row['conclusion']='送显间隔仍待定位'
     finding,status=_window_finding(row)
     assert status=='insufficient'
-    assert finding['hypotheses'][0]['summary']=='原因未明确'
+    assert finding['hypotheses'][0]['summary']=='长帧原因待确认'
+
+
+def test_long_frame_without_buffer_still_receives_fallback(monkeypatch,tmp_path):
+    from perfsage.vnext.window_report import _window_finding
+    row=_row(2)
+    row['renderthread_submission']=dict(attribution='same_process',thread_ids=[13],markers=[])
+    row['details']=[dict(frame=row['frame_decision']['representative'],evidence_status='insufficient',
+                        hypothesis=dict(status='insufficient',reason='阻塞线程现有事实无法进入确定性根因分支'),result={})]
+    window_fallback.apply_fallbacks([row],{},tmp_path)
+    assert row['conclusion']=='长帧原因待确认'
+    finding,status=_window_finding(row)
+    assert status=='insufficient'
+    assert finding['hypotheses'][0]['reason']=='阻塞线程现有事实无法进入确定性根因分支'
+    seen=[]
+    monkeypatch.setattr(window_fallback,'_llm_config',lambda _:dict(enabled=True,
+        endpoints=[dict(id='test')],max_tasks_per_run=1,timeout_seconds=5))
+    def ask(endpoint,current,timeout):
+        seen.append(current['window']['row'])
+        return dict(conclusion='线程锁竞争',evidence_status='supported',source='llm')
+    monkeypatch.setattr(window_fallback,'_ask_llm',ask)
+    window_fallback.apply_fallbacks([row],{},tmp_path)
+    assert seen==[2]
+    assert _window_finding(row)[0]['hypotheses'][0]['summary']=='线程锁竞争'
 
 
 def test_llm_cannot_turn_uncited_claim_into_window_cause(monkeypatch):

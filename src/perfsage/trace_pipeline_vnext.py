@@ -19,7 +19,7 @@ from .trace_events import relevant_marker_name
 from .platform_knowledge import frame_marker_meaning
 from .stage_cache_vnext import StageCache
 
-TRACE_FACT_VERSION='trace-facts/14-marker-process-identity'
+TRACE_FACT_VERSION='trace-facts/15-raw-inode-identity'
 TRACE_QUERY_VERSION='trace-query/11-sync-stack-chart-events'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
@@ -790,7 +790,7 @@ def compact_snapshot(index,source_format='text_ftrace',windows=None):
                     if order is None:
                         match=re.search(r'(?:^|\s)order\s+(\d+)(?:\s|$)',body);order=int(match.group(1)) if match else None
                     item=dict(timestamp_ns=stamp,issuer_tid=tid,dev=dev.group(1),
-                        ino=int(value,16 if value.lower().startswith('0x') else 10),source_line=line,event=kind)
+                        ino=int(value,16 if value.lower().startswith('0x') else 10),ino_text=value,source_line=line,event=kind)
                     if order is not None and 0<=order<=30:item.update(folio_order=order,page_count=1<<order)
                     filemap_events.append(item)
             elif kind in ('irq_handler_entry','irq_handler_exit','softirq_entry','softirq_exit','ipi_entry','ipi_exit'):

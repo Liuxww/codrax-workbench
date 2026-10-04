@@ -622,7 +622,7 @@ def test_real_field_spellings_parse_iowait_and_hex_inode(tmp_path):
     session=TextTraceSession(path,lexer_backend='python')
     assert session.query_thread(10,1000000,1007000)['state_totals_ms']['io']==4
     assert session.filemap_events==[{'timestamp_ns':1_002_000_000,'issuer_tid':10,
-        'dev':'260:132','ino':int('259ff',16),'source_line':4,
+        'dev':'260:132','ino':int('259ff',16),'ino_text':'0x259ff','source_line':4,
         'event':'mm_filemap_add_to_page_cache'}]
 
 

@@ -705,22 +705,24 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
             frame_decision=_fence_frame_decision(raw,frames,start_ns,end_ns,lookback_ns,frame_decision)
         frame_ids=_window_frame_ids(frames,frame_decision) if kind=='fence-gap' else []
         ownership_frames=([frame_decision['representative']] if frame_decision and
-                          frame_decision.get('representative') else
+                          frame_decision['kind']=='long_frame' else
                           [frame for frame in frames if frame.get('relation')=='overlap'] or
-                          frames[-1:])
+                          (frame_decision or {}).get('candidate_frames') or frames[-1:])
+        if frame_decision and frame_decision['kind']=='fence_frame':
+            ownership_frames=[frame for frame in frames if frame.get('relation')=='overlap'
+                              or frame in frame_decision.get('candidate_frames',[])]
         swaps=(_renderthread_swaps(raw,min([start_ns]+[frame['start_ns'] for frame in frames]),end_ns,
             application_thread_ids=[frame['thread_id'] for frame in ownership_frames],
             application_frames=ownership_frames)
             if kind=='fence-gap' else None)
         submission_sequence=(_preceding_unsubmitted_frames(frames,swaps,start_ns,end_ns)
-            if kind=='fence-gap' and frame_decision['kind']=='short_frames' else None)
+            if kind=='fence-gap' and frame_decision['kind'] in ('short_frames','fence_frame') else None)
         candidates=([frame_decision['representative']] if frame_decision and
-                    frame_decision['representative'] else
+                    frame_decision['representative'] and frame_decision['kind']=='long_frame' else
                     (frames if kind=='startup' and frames else
                      _fallback_threads(raw,start_ns,end_ns) if kind=='startup' else []))
-        if kind=='fence-gap' and frame_decision['kind']=='fence_frame':
-            candidates=list(frame_decision.get('candidate_frames') or candidates)
-        if kind=='fence-gap' and frame_decision['kind'] in ('long_frame','fence_frame') and \
+        # Short frames linked to a long fence gap still need sequence analysis.
+        if kind=='fence-gap' and frame_decision['kind']=='long_frame' and \
                 swaps.get('attribution')=='same_process' and swaps.get('thread_ids'):
             interval=frame_decision['interval']
             render_tid=next((marker['thread_id'] for marker in swaps['markers']
@@ -886,7 +888,7 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
         # doFrame and RenderThread DrawFrame slices. Reuse it for classification.
         evidence_raw=(raw.get('_query_hydration') or {}).get('facts') or raw
         draw_sequence=(_preceding_undrawn_frames(evidence_raw,frames,swaps,start_ns,end_ns)
-            if kind=='fence-gap' and frame_decision['kind']=='short_frames' else None)
+            if kind=='fence-gap' and frame_decision['kind'] in ('short_frames','fence_frame') else None)
         experience_raw=evidence_raw
         if evidence_raw is not raw and kind=='fence-gap':
             # Discovery retains touch/lifecycle anchors outside the chart's
@@ -924,7 +926,7 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
             if in_window_count==0:
                 observations.append(dict(title='应用未绘帧（待核实）',status='candidate',
                     evidence='区间内无 doFrame；前序候选 %d 帧，尚无应用线程身份对应关系' % preceding_count))
-            if frame_decision['kind'] in ('long_frame','fence_frame'):
+            if frame_decision['kind']=='long_frame':
                 selected=frame_decision['representative']
                 duration=frame_decision['interval']['interval_ns']/1e6
                 interval_basis=frame_decision.get('basis')=='frame_interval'
@@ -945,7 +947,11 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
                     if not findings:
                         conclusion=(experience['conclusion'] if experience.get('code')=='click_first_frame'
                                     else 'Fence关联帧原因待确认')
-            elif frame_decision['kind']=='short_frames':
+            elif frame_decision['kind'] in ('short_frames','fence_frame'):
+                if frame_decision.get('present_fence_gap'):
+                    observations.append(dict(title='PresentFence长间隔关联帧',status='candidate',
+                        evidence='Fence 间隔 %.2f ms；短帧按帧序列核对绘制和送显' % (
+                            frame_decision['present_fence_gap']['duration_ns']/1e6)))
                 if frame_decision.get('basis')=='frame_interval':
                     observations.append(dict(title='绘帧间隔',status='observed',
                         evidence='%.2f ms；阈值 %.2f ms；应用帧自身均未超过两帧耗时，按帧序列核对绘制和送显' % (
@@ -1289,7 +1295,7 @@ def run_window_workbook(workbook_path, workspace, *, kind, download_workers=4,
                 reason='frame_sequence_observed'
             elif (row.get('experience_impact') or {}).get('code')=='click_first_frame':
                 reason='fence_frame_context_observed'
-            elif decision.get('kind') in ('long_frame','fence_frame'):
+            elif decision.get('kind')=='long_frame':
                 if not details:reason='long_frame_query_empty'
                 elif not any(sum((item.get('result') or {}).get('states_ns',{}).values())>0
                              for item in details):reason='scheduler_evidence_missing'
@@ -1297,7 +1303,7 @@ def run_window_workbook(workbook_path, workspace, *, kind, download_workers=4,
                          item.get('conclusion')=='原因待确认' for item in details):
                     reason='supported_mechanism_title_unmapped'
                 else:reason='frame_cause_not_supported'
-            elif decision.get('kind')=='short_frames':
+            elif decision.get('kind') in ('short_frames','fence_frame'):
                 if submission.get('attribution')!='same_process':
                     reason='application_renderthread_unmatched'
                 elif (submission.get('association')=='frame_vsync_id' and

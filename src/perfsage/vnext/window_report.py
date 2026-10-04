@@ -16,9 +16,11 @@ def _window_finding(row):
     window=row['window'];number=window['row']
     decision=row.get('frame_decision') or {}
     experience=normalize_experience(row.get('experience_impact') or {})
-    long_frame=(decision.get('kind') in ('long_frame','fence_frame') or
+    long_frame=(decision.get('kind')=='long_frame' or
                 (decision.get('kind') is None and bool(decision.get('representative'))))
-    detail=next(iter(row.get('details') or []),None) if long_frame else None
+    details=row.get('details') or []
+    detail=(next((item for item in details if item.get('evidence_status')=='supported'),
+                 next(iter(details),None)) if long_frame else None)
     selected_frame=decision.get('representative') if long_frame else None
     selected_detail=next((item for item in row.get('details') or []
         if item.get('frame') is selected_frame or
@@ -26,7 +28,7 @@ def _window_finding(row):
          and item.get('frame',{}).get('start_ns')==selected_frame.get('start_ns'))),None)
     # Ordinary short-frame windows cannot inherit single-frame causes from
     # older gap investigations or external fallback results.
-    fallback=(row.get('fallback') or {}) if decision.get('kind')!='short_frames' else {}
+    fallback=(row.get('fallback') or {}) if decision.get('kind') not in ('short_frames','fence_frame') else {}
     representative=selected_frame
     if detail and detail.get('evidence_status')=='supported':
         hypothesis=detail['hypothesis'];status='supported'
@@ -39,6 +41,15 @@ def _window_finding(row):
         status='insufficient'
         hypothesis=dict(source='window_observation',mechanism='window_presentation',
             status=status,summary=experience['conclusion'],reason=experience.get('evidence'))
+    elif long_frame:
+        status='insufficient'
+        reasons=[item.get('reason') or (item.get('hypothesis') or {}).get('reason')
+                 for item in details]
+        reasons.extend(item.get('reason') for item in row.get('unresolved_diagnostics') or [])
+        reasons=list(dict.fromkeys(reason for reason in reasons if reason))
+        reason='；'.join(reasons) or ('长帧分析未返回具体未确认原因' if details else '未提取到长帧线程分析事实')
+        hypothesis=dict(source='window_observation',mechanism='window_investigation',
+            status=status,summary='长帧原因待确认',reason=reason)
     else:
         submission=row.get('renderthread_submission') or {}
         draw_sequence=row.get('draw_sequence') or {}
@@ -67,7 +78,7 @@ def _window_finding(row):
                                        not submission.get('frame_id_link_available')) else
                                    '原因未明确'),
             reason=evidence)
-    interval=decision.get('interval') or {}
+    interval=(decision.get('interval') or {}) if long_frame else {}
     start=(int(interval['start_ns']) if interval else
            int(representative['start_ns']) if representative else
            int(round(window['start_ms']*1e6)))
@@ -100,8 +111,7 @@ def _window_finding(row):
         analysis_depth='deep' if long_frame and selected_detail else 'window',
         window_evidence=dict(status=row['status'],frame_count=row.get('frame_count',0),
             interval_label=_interval_label(window),frame_ids=row.get('frame_ids') or [],
-            interval_measurement=('frame_duration' if decision.get('kind')=='fence_frame' else
-                                  decision.get('basis') if decision.get('kind')=='long_frame'
+            interval_measurement=(decision.get('basis') if decision.get('kind')=='long_frame'
                                   else 'observation_window'),
             present_fence_gap=decision.get('present_fence_gap'),
             frame_association=decision.get('association'),

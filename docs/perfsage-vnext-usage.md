@@ -296,11 +296,13 @@ python scripts/run_trace_vnext.py probe D:\traces `
 {"schema":"perfsage-io-map-request/1","data_directory":"D:/case-data","semantic_version":"local-io-file-map/..."}
 ```
 
-工具自行查找目录内的 map 文件，返回完整的 `dev → inode → 文件信息` 字典：
+工具自行查找目录内的 map 文件，直接返回完整的 `dev → inode → 文件` 字典，格式为 `{"dev":{"ino":"file"}}`。例如 `123:456` 是完整的设备号键，`0x123` 是 inode 键：
 
 ```json
-{"schema":"perfsage-io-map-result/1","files":{"8:0":{"42":"/data/app/cache/index","43":{"path":"/data/app/database.db"}}}}
+{"123:456":{"0x123":"ddd.jpg"}}
 ```
+
+Trace 原始格式为 `dev 123:456 ino 0x123`。PerfSage 保留原始 inode 文本，直接按 `map["123:456"]["0x123"]` 两级键匹配上例的 `ddd.jpg`，不需要工具转换进制。不按文件名猜测，不跨设备匹配。旧解析结果中的整数 inode 和旧的 `{"schema":"perfsage-io-map-result/1","files":{...}}` 外层格式仍兼容。
 
 PerfSage 在本次映射阶段加载字典，后续 IO 身份直接查字典；同一运行再次补查新 inode 时复用已保存的完整字典，不再次调用工具。不同数据目录分别维护字典。`--tool-dir` 指定脚本所在目录，`run` 的输入目录才是数据目录。自定义转换程序可通过 `io_conversion.mode: "directory_map"` 使用相同协议。工具需要实现此目录协议，旧的逐请求转换协议不能直接替代它。
 

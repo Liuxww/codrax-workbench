@@ -94,6 +94,42 @@ def test_short_frames_after_missing_vsyncs_do_not_enter_single_frame_analysis(tm
     assert any(item['title']=='绘帧间隔' for item in row['observations'])
 
 
+def test_short_frame_fence_cohort_without_buffers_reports_not_presented(tmp_path,monkeypatch):
+    path=tmp_path/'short_fence_no_buffers.ftrace'
+    events=[]
+    for frame_id,stamp in enumerate((100.010,100.030,100.050),1):
+        events.extend([(123,'app-main',stamp,'Choreographer#doFrame %d' % frame_id,.004),
+                       (123,'app-main',stamp+.001,'postAndWait',.002),
+                       (124,'RenderThread',stamp+.001,'DrawFrames %d' % frame_id,.004)])
+    events.append((555,'surfaceflinger',100.055,'Waiting for PresentFence',.070))
+    lines=[]
+    for tid,name,stamp,marker,duration in events:
+        pid=123 if tid in (123,124) else tid
+        lines.extend(['%s-%d ( %d) [000] .... %.6f: print: B|%d|%s' %
+                      (name,tid,pid,stamp,pid,marker),
+                      '%s-%d ( %d) [000] .... %.6f: print: E|%d' %
+                      (name,tid,pid,stamp+duration,pid)])
+    path.write_text('\n'.join(lines)+'\n',encoding='utf-8')
+    def forbidden(*args,**kwargs):
+        raise AssertionError('short fence-associated frames must use cohort analysis')
+    monkeypatch.setattr(window_analysis,'analyze_observation',forbidden)
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    row,=_analyze_one_trace(path,[_row(path,100020,100120)],'fence-gap',config,'python')
+    assert row['frame_decision']['kind']=='fence_frame'
+    assert row['details']==[] and row['findings']==[]
+    assert row['conclusion']=='应用未送显'
+    assert len(row['renderthread_submission']['frame_submissions'])==3
+    assert all(item['submission_count']==0 for item in row['renderthread_submission']['frame_submissions'])
+    # Old saved frame/fallback causes must not reappear in regenerated reports.
+    row['details']=[dict(frame=row['frame_decision']['representative'],evidence_status='supported',
+                         hypothesis=dict(status='supported',mechanism='cpu_supply'),result={})]
+    row['fallback']=dict(evidence_status='supported',source='old',conclusion='postAndWait被worker阻塞')
+    apply_fallbacks([row],config,tmp_path)
+    target=build_fence_window_payload(dict(trace_count=1,windows=[row]))['frame']['items'][0]['target']
+    assert target['root_cause']=='应用未送显'
+    assert [item['root_cause'] for item in target['analysis_results']]==['应用未送显']
+
+
 def test_operation_first_frame_requires_marker_and_no_intervening_frame():
     first=dict(thread_id=1,start_ns=20_000_000,end_ns=25_000_000)
     raw=dict(functions={'1':[dict(name='ACTION_UP',start_ns=10_000_000,end_ns=11_000_000),
@@ -163,12 +199,11 @@ def test_short_frame_before_long_fence_wait_is_analyzed_and_reports_click_first_
     assert decision['representative']['do_frame_vsync_id']==3
     assert decision['interval']['interval_ns']==4_000_000
     assert decision['present_fence_gap']['duration_ns']==70_000_000
-    assert (123,100_040_000_000,100_044_000_000) in seen
-    assert row['details'] and row['experience_impact']['code']=='click_first_frame'
+    assert seen==[]
+    assert row['details']==[] and row['experience_impact']['code']=='click_first_frame'
     assert '前2次 ACTION_MOVE' in row['experience_impact']['evidence']
     apply_fallbacks([row],config,tmp_path)
-    assert row['conclusion']==('TouchWork高负载' if supported else
-                               row['experience_impact']['conclusion'])
+    assert row['conclusion']==row['experience_impact']['conclusion']
     payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
     item=payload['frame']['items'][0]['target']
     assert item['root_cause']==row['conclusion']
@@ -176,10 +211,10 @@ def test_short_frame_before_long_fence_wait_is_analyzed_and_reports_click_first_
     experience_results=[result for result in item['analysis_results']
                         if result['root_cause']==row['experience_impact']['conclusion']]
     assert len(experience_results)==1
-    assert item['duration_label']=='帧时长'
+    assert item['duration_label']=='观测区间'
     finding,status=_window_finding(row)
-    assert finding['analysis_depth']=='deep'
-    assert status==('supported' if supported else 'insufficient')
+    assert finding['analysis_depth']=='window'
+    assert status=='insufficient'
     # Validate the formal command's diagnostics and saved HTML, not just the adapter.
     monkeypatch.setattr(window_analysis,'read_windows',lambda *_,**__:[
         dict(row=2,trace=str(path),application_name='阅读器',start_ms=100050,end_ms=100110)])
@@ -187,7 +222,7 @@ def test_short_frame_before_long_fence_wait_is_analyzed_and_reports_click_first_
     report=window_analysis.run_window_workbook('internal.xlsx',output,
         kind='fence-gap',download_workers=1,trace_workers=1,backend='python')
     saved=json.loads((output/'result.json').read_text(encoding='utf-8'))['windows'][0]
-    assert saved['diagnostic_reason']==('supported_cause' if supported else 'fence_frame_context_observed')
+    assert saved['diagnostic_reason']=='fence_frame_context_observed'
     assert json.dumps('点击首帧')[1:-1] in report.read_text(encoding='utf-8')
 
 
@@ -289,14 +324,13 @@ def test_narrow_window_analyzes_prior_candidates_in_their_own_intervals(tmp_path
     monkeypatch.setattr(window_analysis,'analyze_observation',investigate)
     config=_configuration(None);config['_workspace']=str(tmp_path)
     row,=_analyze_one_trace(path,[_row(path,100040,100045)],'fence-gap',config,'python')
-    assert set(seen)=={(100_010_000_000,100_012_000_000),
-                       (100_020_000_000,100_022_000_000),(100_042_000_000,100_044_000_000)}
-    assert row['conclusion']=='PriorWork高负载'
-    assert row['frame_decision']['representative']['do_frame_vsync_id']==2
+    assert seen==[]
+    assert row['conclusion']=='多帧已绘制，提交状态待确认'
+    assert row['frame_decision']['representative']['do_frame_vsync_id']==3
     finding,status=_window_finding(row)
-    assert status=='supported'
-    assert finding['start_ns']==100_020_000_000
-    assert finding['end_ns']==100_022_000_000
+    assert status=='insufficient'
+    assert finding['start_ns']==100_040_000_000
+    assert finding['end_ns']==100_045_000_000
     assert finding['window_evidence']['interval_label']=='100040～100045 ms'
 
 

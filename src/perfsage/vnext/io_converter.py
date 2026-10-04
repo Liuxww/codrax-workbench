@@ -69,7 +69,7 @@ def validate_config(value):
 
 
 def _identity(source_id,row):
-    raw=dict(dev=str(row.get('dev') or ''),ino=row.get('ino'))
+    raw=dict(dev=str(row.get('dev') or ''),ino=row.get('ino_text') or row.get('ino'))
     return stable_id('io',[source_id,raw]),raw
 
 
@@ -151,10 +151,21 @@ def _execute(run_dir,request,config,validator=_validate_result):
     return dict(records=validator(payload,request),elapsed_ms=round((perf_counter()-started)*1000,3))
 
 
+def _inode_key(value):
+    text=str(value).strip()
+    try:return str(int(text,16 if text.lower().startswith('0x') else 10))
+    except ValueError:return text
+
+
 def _validate_directory_map(payload,request):
-    if not isinstance(payload,dict) or payload.get('schema')!=MAP_RESULT_SCHEMA:
-        raise ValueError('IO map result.schema must be '+MAP_RESULT_SCHEMA)
-    files=payload.get('files')
+    if not isinstance(payload,dict):raise ValueError('IO map result must be a dev-to-inode dictionary')
+    # The tool returns {dev: {ino: file}} directly. Accept the earlier
+    # versioned envelope as well so saved directory maps remain reusable.
+    if 'schema' in payload:
+        if payload['schema']!=MAP_RESULT_SCHEMA:
+            raise ValueError('IO map result.schema must be '+MAP_RESULT_SCHEMA)
+        files=payload.get('files')
+    else:files=payload
     if not isinstance(files,dict):raise ValueError('IO map files must be a dev-to-inode dictionary')
     output={}
     for dev,inodes in files.items():
@@ -165,6 +176,10 @@ def _validate_directory_map(payload,request):
             if not isinstance(mapped,dict) or not any(isinstance(mapped.get(key),str) and mapped[key].strip()
                     for key in ('file_identity','normalized_key','display_name','path')):
                 raise ValueError('IO map inode entries require a file path or mapped identity')
+            key=_inode_key(inode)
+            if key in output[str(dev)] and output[str(dev)][key]!=mapped:
+                raise ValueError('IO map contains conflicting paths for device %s inode %s' % (dev,key))
+            output[str(dev)][key]=dict(mapped)
             output[str(dev)][str(inode)]=dict(mapped)
     return output
 
@@ -193,7 +208,9 @@ def _directory_map_records(run_dir,request,config):
     converted={}
     for row in request['records']:
         identity=row['conversion_id'];directory=row.get('data_directory');raw=row['raw_identity']
-        mapped=maps.get(directory,{}).get(str(raw['dev']),{}).get(str(raw['ino']))
+        inodes=maps.get(directory,{}).get(str(raw['dev']),{})
+        mapped=inodes.get(str(raw['ino']))
+        if mapped is None:mapped=inodes.get(_inode_key(raw['ino']))
         if mapped is not None:
             converted[identity]=dict(conversion_id=identity,status='mapped',mapped=mapped)
         elif directory in errors:

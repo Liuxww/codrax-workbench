@@ -1245,7 +1245,7 @@ class TextTraceSession:
                                 order=int(order_match.group(1)) if order_match else None
                             page_count=(1<<order if order is not None and 0<=order<=30 else None)
                             filemap_event=dict(timestamp_ns=stamp,issuer_tid=tid,
-                                dev=dev.group(1),ino=int(ino_text,16 if ino_text.lower().startswith('0x') else 10),source_line=line,
+                                dev=dev.group(1),ino=int(ino_text,16 if ino_text.lower().startswith('0x') else 10),ino_text=ino_text,source_line=line,
                                 event='mm_filemap_add_to_page_cache')
                             if page_count is not None:
                                 filemap_event.update(folio_order=order,page_count=page_count)
