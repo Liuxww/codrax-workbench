@@ -48,6 +48,9 @@ assert(html.includes('data-startup-focus='));
 assert(html.includes('局部放大'));
 assert(html.includes('<details class="frame-trace-side" ><summary>完整时序（按需展开）'));
 assert(html.includes('2.00 ms'));
+html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:{...startup,overview_phases:[]}}});
+assert(html.includes('响应、首帧、完成：送显及完成边界未确认'));
+assert(!html.includes('fill="#eef1f4"'));
 console.log('startup overview/focus: 5 assertions passed');
 if(process.argv[2]){
   const fs=require('node:fs');

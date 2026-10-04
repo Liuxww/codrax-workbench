@@ -55,6 +55,14 @@ python scripts/run_trace_vnext.py run-windows startup_windows.xlsx \
 证据条件，`application_renderthread_unmatched` 是短帧组无法确认同进程渲染线程，
 `buffer_submitted_fence_cause_unlinked` 是已看到提交但缺少解释 Fence 间隔的关联
 证据。这些是排查分类，不作为根因显示在报告中。
+长帧／Fence 关联帧未确认根因时，帧详情补充“未明确原因”；`diagnostic_detail`
+及 `unresolved_diagnostics` 保留对应线程的实际分析失败原因。已定位阻塞线程
+但无法确认其根因时，`hypothesis.sleep_detail.root_cause` 保存阻塞线程的子结论，
+`sleep_detail.analysis_diagnostic` 保存子分支失败原因、归属阻塞区间的调度状态、
+被排除的自身 Sleep、函数总数、完整函数数及函数负载门槛。
+外层 `hypothesis.function` 为 null 只表示没有在当前线程形成确定性函数负载结论，
+不能据此判断 Trace 没有函数信息。诊断区间仅取唤醒关系归属的阻塞贡献区间，
+不会将阻塞线程整段 Trace 中的工作全算入该帧。
 下载索引只保存 URL 哈希，不保存可能含访问令牌的完整地址。不同 URL 即使
 指向同一文件，在首次取得内容前不能安全地认定相同；相同内容下载后以
 SHA-256 合并存储。
@@ -74,11 +82,34 @@ Fence 区间是外部观测到的时间窗，不一定覆盖造成该间隔的�
 候选仅取紧邻区间前的最多三帧及区间内帧，避免较早的无关间隔遮蔽当前
 短帧组的未绘制、未提交或已提交 Buffer 等分析。
 
+应用帧未超过两个刷新周期时，仍检查观测区间内严格超过两个刷新周期的
+PresentFence 等待或相邻完成时间间隔。同一显示、同一线程的 Fence 才能配对；
+带 Fence ID 的记录要求 ID 连续。定位长间隔后，从当前 Fence 等待起点向前
+选择最近的完整应用帧，复用帧内根因分析及同进程 RenderThread 查询。
+显式 PresentFence 信号则从当前信号时间向前查找。`frame_decision.kind`
+为 `fence_frame`，保留 `present_fence_gap` 和时间关联依据；应用帧本身仍可为短帧，
+报告帧时长及调度状态使用该应用帧的真实范围。
+
+触摸事件按所选应用帧核对，包含帧前最多 200 ms 的同线程历史。按触摸初始阶段
+口径，ACTION_DOWN 后前 1～3 次 ACTION_MOVE、尚未出现 ACTION_UP 的关联帧
+展示“点击首帧”及 MOVE 次数。该结论保留为触摸场景说明；若已有确定性帧内根因，
+根因照常显示。只有触摸场景而没有确定性耗时原因时，诊断为
+`fence_frame_context_observed`，报告保留点击首帧说明，不将其标为已证实的耗时根因。
+
 按当前业务口径，同进程 RenderThread 的 `swapBuffers` 视为应用侧送显。若确认
 该 RenderThread 而区间内没有 `swapBuffers`，报告写“应用未送显”；这仍不等于
 已解释为什么没有送显。若线程归属不明，则不下这个结论。这里的“应用侧送显”
 不等同于硬件 present；有 `swapBuffers` 而 fence 间隔仍长，需要看后续证据。
 没有 `doFrame` 只说明该区间未观测到绘帧。Excel“应用名”不直接映射到进程。
+
+候选应用帧有帧号时，提交次数按该帧号匹配同进程 RenderThread 的
+`DrawFrames <帧号>`（也支持 `DrawFrame`／`syncAndDrawFrame`），只统计匹配
+RenderThread 帧范围内的 `swapBuffers`。区间里其他帧的提交不计入候选帧，
+不能根据提交时间落在哪个 doFrame 之后就认为该 doFrame 已提交。
+`renderthread_submission.frame_submissions` 保存每帧的 RenderThread 匹配节点、
+状态和提交次数；`markers` 是候选帧的关联提交，`window_markers` 仅为同进程
+区间提交背景。若 Trace 有提交但 RenderThread 缺少可匹配帧号，报告说明
+“候选帧提交状态待确认”，诊断为 `render_frame_id_unavailable`。
 # 体验影响判断
 
 PresentFence 间隔、帧长和帧内根因不等于用户一定看到了卡顿。丢帧区间分析会单独给出 `experience_impact`；没有足够证据时为 `undetermined`，不会把缺少打点解释为“无影响”。报告仅突出有明确低可感知依据的区间，帧内原因仍照常保留。

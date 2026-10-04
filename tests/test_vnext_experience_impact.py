@@ -48,3 +48,21 @@ def test_first_moves_after_action_down_are_likely_low_impact():
                                     'end_ns':126_000_000})
     assert classify_experience(raw,105_000_000,130_000_000,
                                frames=[{'thread_id':123}])['code']!='initial_touch_moves'
+
+
+def test_click_first_frame_uses_selected_frame_touch_context_not_later_moves():
+    spans=[{'name':'ACTION_DOWN','start_ns':100_000_000,'end_ns':101_000_000}]
+    spans.extend({'name':'ACTION_MOVE','start_ns':stamp,'end_ns':stamp+1_000_000}
+                 for stamp in (110_000_000,120_000_000,140_000_000,150_000_000))
+    raw={'functions':{'123':spans}}
+    frame={'thread_id':123,'start_ns':122_000_000,'end_ns':127_000_000}
+    result=classify_experience(raw,frame['start_ns'],frame['end_ns'],frames=[frame])
+    assert result['code']=='click_first_frame'
+    assert result['status']=='contextual'
+    assert '前2次 ACTION_MOVE' in result['conclusion']
+    later=dict(frame,start_ns=152_000_000,end_ns=157_000_000)
+    assert classify_experience(raw,later['start_ns'],later['end_ns'],frames=[later])['code']!='click_first_frame'
+    spans.append({'name':'ACTION_UP','start_ns':121_000_000,'end_ns':122_000_000})
+    assert classify_experience(raw,frame['start_ns'],frame['end_ns'],frames=[frame])['code']!='click_first_frame'
+    assert classify_experience(raw,frame['start_ns'],frame['end_ns'],
+                               frames=[dict(frame,thread_id=456)])['code']!='click_first_frame'

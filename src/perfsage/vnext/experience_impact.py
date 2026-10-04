@@ -88,6 +88,11 @@ def classify_experience(raw, start_ns, end_ns, *, frames, operation_name=None):
                              (operation_marker.get('name') or '操作事件'))
     initial_moves=_initial_touch_moves(raw,start_ns,end_ns,frame_thread_ids)
     if initial_moves:
+        if len(frames)==1 and frames[0].get('start_ns') is not None:
+            return dict(status='contextual',code='click_first_frame',
+                conclusion='点击首帧（ACTION_DOWN 后前%d次 ACTION_MOVE）' % initial_moves,
+                evidence='同一应用帧线程观察到 ACTION_DOWN 后前%d次 ACTION_MOVE，未见 ACTION_UP；'
+                         '按触摸初始阶段口径归类，不代表已排除响应延迟' % initial_moves)
         return dict(status='likely_low',code='initial_touch_moves',
                     conclusion='刚按下后的前%d次滑动，体验影响较小' % initial_moves,
                     evidence='同一应用绘帧线程观察到 ACTION_DOWN 后的前%d次 ACTION_MOVE，未见 ACTION_UP；不代表完全无影响' % initial_moves)

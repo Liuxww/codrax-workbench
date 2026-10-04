@@ -57,6 +57,15 @@ def _first_context_frames(row,slices,desktop_ids,rs_ids,start,end):
         if roots:desktop_frames.append(roots[0])
     rs_frames=[]
     selections=[]
+    linked_roles=set()
+    for role,link in (row.get('presentation_links') or {}).items():
+        if not link:continue
+        linked_roles.add(role)
+        rs_frames.extend(link[key] for key in ('render','commit','wait'))
+        selections.append(dict(role=role,event_id=str(link['render']['id']),
+            owner_pid=link['process_id'],evidence_id=str(link['draw']['id']),
+            presentation_confirmed=True,vsync_id=link['vsync_id'],
+            fence_serial=link['fence_serial'],timestamp_source=link['timestamp_source']))
     main=row['thread_id']
     app_anchor=row.get('first_frame_us')
     # A WindowScene bearing an app's name can still be a desktop-owned splash
@@ -65,6 +74,7 @@ def _first_context_frames(row,slices,desktop_ids,rs_ids,start,end):
             for tid in [frame['thread_id']]]
     if app_anchor is not None:owners.append(('application',main,app_anchor))
     for role,pid,anchor in owners:
+        if role in linked_roles:continue
         markers=sorted((s for s in slices if s['thread_id'] in rs_ids and
                         anchor<=s['start_us']<end and
                         re.search(r'\bpid\s*[\[=:]\s*'+str(pid)+r'\b',s['name'])),
@@ -193,6 +203,11 @@ def startup_trace_view(row,facts):
         sorted(owners)+sorted(keep-{main},key=lambda tid:-scores.get(tid,0))))
     dependency_ids=[tid for tid in chosen if tid!=main and tid>0][:8]
     desktop_ids,rs_ids=_context_threads(row,facts,start,end)
+    for link in (row.get('presentation_links') or {}).values():
+        if link:
+            for key in ('render','commit','wait'):
+                tid=link[key]['thread_id']
+                if tid not in rs_ids:rs_ids.append(tid)
     click_tid=row.get('desktop_click_thread_id')
     if click_tid is not None and click_tid not in desktop_ids:desktop_ids.append(click_tid)
     tids={main,*dependency_ids,*desktop_ids,*rs_ids,*[t['thread_id'] for t in row['execution_tracks'] if t['thread_role']=='render']}
@@ -265,7 +280,8 @@ def startup_trace_view(row,facts):
     independent_keys=list(dict.fromkeys(e['thread_key'] for e in events if e['thread_key'].startswith('async:')))
     view['thread_order'][1:1]=independent_keys
     view['context_thread_ids']=dict(desktop=desktop_ids,rs=rs_ids)
-    view['presentation_attribution']='unassigned_RS_context'
+    view['presentation_attribution']='correlated_present_fence' if any(
+        (row.get('presentation_links') or {}).values()) else 'unassigned_RS_context'
     view['rs_frame_selection']=rs_selections
     for track in view['tracks']:
         if track['thread_key'].startswith('async:'):
@@ -280,7 +296,7 @@ def startup_trace_view(row,facts):
         ('launcher_DispatchTouchEvent_UP_bundle_link','harmony_desktop_UP_to_AOSP_launch','launcher_publishMotionEvent_ACTION_UP')]
     view['milestones'] += [dict(time_ms=(ts-start)/1000,label=label) for label,ts in
         [('应用启动工作开始' if (row.get('milestone_evidence') or {}).get('start')=='application_lifecycle_start_not_input_up' else '响应',row.get('response_us')),
-         ('首帧提交',row.get('first_frame_us')),
+         ('首帧送显' if (row.get('milestone_evidence') or {}).get('first_frame')=='application_correlated_present_fence_wait_end' else '首帧提交',row.get('first_frame_us')),
          ('观察结束' if (row.get('milestone_evidence') or {}).get('complete') in ('external_Excel_interval_end','startup_observation_end') else '完成',row.get('complete_us'))]
         if ts is not None and start<=ts<=end and not (label=='响应' and not response_observed(row))]
     view['relations']=[]
@@ -298,6 +314,11 @@ def startup_trace_view(row,facts):
                 source_ms=(rel['service_end_us']-start)/1000,target_ms=(rel['end_us']-start)/1000,
                 label='同步 Binder 返回',evidence_id=str(rel['reply_id'])))
     view['evidence_events']=[]
+    for role,link in (row.get('presentation_links') or {}).items():
+        if link:
+            for key in ('draw','commit','fence','wait'):
+                view['evidence_events'].append(dict(id=str(link[key]['id']),rank=1,
+                    label=('桌面响应' if role=='desktop' else '应用首帧')+'送显关联'))
     for part in row['flow_analysis']['stages']:
         if part['group']=='首帧后观察':continue
         for cost in part['causes'][:2]:

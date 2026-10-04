@@ -14,7 +14,7 @@ def _interval_label(window):
 def _window_finding(row):
     window=row['window'];number=window['row']
     decision=row.get('frame_decision') or {}
-    long_frame=(decision.get('kind')=='long_frame' or
+    long_frame=(decision.get('kind') in ('long_frame','fence_frame') or
                 (decision.get('kind') is None and bool(decision.get('representative'))))
     detail=next(iter(row.get('details') or []),None) if long_frame else None
     selected_frame=decision.get('representative') if long_frame else None
@@ -43,6 +43,11 @@ def _window_finding(row):
         hypothesis=dict(source=fallback['source'],mechanism='window_investigation',
             status=status,summary=fallback['conclusion'],reason=fallback.get('reason'),
             candidate_impact_ns=int((fallback.get('impact_ms') or 0)*1e6))
+    elif (row.get('experience_impact') or {}).get('code')=='click_first_frame':
+        experience=row['experience_impact']
+        status='insufficient'
+        hypothesis=dict(source='window_observation',mechanism='window_presentation',
+            status=status,summary=experience['conclusion'],reason=experience['evidence'])
     else:
         submission=row.get('renderthread_submission') or {}
         draw_sequence=row.get('draw_sequence') or {}
@@ -57,7 +62,9 @@ def _window_finding(row):
                 marker['name'],marker['thread_id'],marker['start_ns']/1e6)
                 for marker in markers[:5])
         no_swap=(submission.get('attribution')=='same_process' and
-                 bool(submission.get('thread_ids')) and not markers)
+                 bool(submission.get('thread_ids')) and not markers and not (
+                     submission.get('association')=='frame_vsync_id' and
+                     not submission.get('frame_id_link_available') and submission.get('window_markers')))
         deterministic=bool(draw_sequence.get('count') or sequence.get('count') or no_swap)
         status='supported' if deterministic else 'insufficient'
         observed_conclusion=str((row.get('multi_frame_analysis') or {}).get('conclusion') or '').strip()
@@ -65,6 +72,9 @@ def _window_finding(row):
             status=status,summary=('应用未绘制' if draw_sequence.get('count') else
                                    '前序帧未送显' if sequence.get('count')
                                    else '应用未送显' if no_swap else
+                                   '候选帧提交状态待确认（RenderThread缺少帧号）' if (
+                                       submission.get('association')=='frame_vsync_id' and
+                                       not submission.get('frame_id_link_available')) else
                                    observed_conclusion if observed_conclusion else '原因未明确'),
             reason=evidence)
     gap=(row.get('submission_gap_analysis') or {}).get('gap') or {}
@@ -103,13 +113,17 @@ def _window_finding(row):
         analysis_depth='deep' if long_frame and selected_detail else 'window',
         window_evidence=dict(status=row['status'],frame_count=row.get('frame_count',0),
             interval_label=_interval_label(window),frame_ids=row.get('frame_ids') or [],
-            interval_measurement=(decision.get('basis') if decision.get('kind')=='long_frame'
+            interval_measurement=('frame_duration' if decision.get('kind')=='fence_frame' else
+                                  decision.get('basis') if decision.get('kind')=='long_frame'
                                   else 'observation_window'),
+            present_fence_gap=decision.get('present_fence_gap'),
+            frame_association=decision.get('association'),
             thread_interaction=row.get('thread_interaction'),
             trace_evidence=row.get('interval_trace_evidence'),
             renderthread_submission=row.get('renderthread_submission'),
             submission_sequence=row.get('submission_sequence'),
             draw_sequence=row.get('draw_sequence'),
+            unresolved_diagnostics=row.get('unresolved_diagnostics') or [],
             experience_impact=row.get('experience_impact'))),status
 
 

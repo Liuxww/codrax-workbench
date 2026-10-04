@@ -11,6 +11,18 @@ from perfsage.report_recovery import atomic_text
 
 def refresh(result_path,output=None,manifest_path=None):
     result_path=Path(result_path)
+    if result_path.suffix.lower()=='.html':
+        if manifest_path:raise ValueError('manifest requires an analysis JSON input')
+        # Visual-only refresh preserves the report's previously selected facts.
+        html=result_path.read_text(encoding='utf-8')
+        marker='<script>/* Frame-key-bound evidence, not a standalone Trace explorer. */'
+        begin=html.index(marker)+len('<script>')
+        end=html.index('const startupViews=',begin)
+        viewer=(Path(__file__).resolve().parents[1]/'static/frame_trace_evidence.js').read_text(encoding='utf-8')
+        target=Path(output) if output else result_path
+        atomic_text(target,html[:begin]+viewer+'\n'+html[end:])
+        print('Report:',target.resolve())
+        return
     result=json.loads(result_path.read_text(encoding='utf-8'))
     if manifest_path:
         manifest=json.loads(Path(manifest_path).read_text(encoding='utf-8'))

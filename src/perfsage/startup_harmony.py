@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .startup_flow import lifecycle_label
 from .startup_identity import is_shell_assistant
+from .startup_presentation import HarmonyPresentationIndex
 
 
 def locate_startups(facts,path,side='target',application=None):
@@ -19,6 +20,7 @@ def locate_startups(facts,path,side='target',application=None):
     for span in facts.get('slices') or []:
         by_thread.setdefault(span['thread_id'],[]).append(span)
     records=[]
+    presentation_index=HarmonyPresentationIndex(facts)
     trace_id=hashlib.sha256(str(Path(path).resolve()).encode()).hexdigest()[:12]
     for tid,items in by_thread.items():
         # Lifecycle evidence belongs to the app main thread, not a similarly
@@ -67,17 +69,27 @@ def locate_startups(facts,path,side='target',application=None):
                 and ('MarshRSTransactionData' in s['name'] or 'FlushMessages' in s['name'])],
                 key=lambda s:s['end_us'])
             first=submits[0]['end_us'] if submits else None
+            app_presentation=presentation_index.first(tid, seed['start_us'], upper)
+            if app_presentation:first=app_presentation['presentation_us']
+            desktop_presentation=(presentation_index.first(launcher_pid,start,
+                min(upper,app_presentation['draw']['start_us'] if app_presentation else seed['start_us']))
+                if up and launcher_pid is not None else None)
+            response=desktop_presentation['presentation_us'] if desktop_presentation else None
+            if response is not None and first is not None and response>first:
+                desktop_presentation=None;response=None
             stop=first or min(upper,start+10_000_000)
             if stop<=start:continue
             records.append(dict(side=side,platform='harmony',trace_id=trace_id,
                 startup_id='%s-%s-%d'%(trace_id,tid,index+1),trace_path=str(Path(path).resolve()),
                 thread_id=tid,application_name=package,
                 render_thread_ids=sorted({s['thread_id'] for s in submits if s['thread_id']!=tid}),
-                start_us=start,response_us=None,response_anchor_us=lifecycle_start,
+                start_us=start,response_us=response,response_anchor_us=lifecycle_start,
+                desktop_click_thread_id=icon['thread_id'] if icon else None,
+                presentation_links=dict(desktop=desktop_presentation,application=app_presentation),
                 desktop_submission_us=desktop_submission,first_frame_us=first,
                 complete_us=None if first else stop,
                 milestone_evidence=dict(start='launcher_DispatchTouchEvent_UP_bundle_link' if up else 'application_lifecycle_start_not_input_up',
-                    response='desktop_presentation_not_observed',
-                    first_frame='application_RS_transaction_not_present_fence' if first else 'not_observed',
+                    response='desktop_correlated_present_fence_wait_end' if desktop_presentation else 'desktop_presentation_not_observed',
+                    first_frame='application_correlated_present_fence_wait_end' if app_presentation else 'application_RS_transaction_not_present_fence' if first else 'not_observed',
                     complete='not_observed' if first else 'startup_observation_end')))
     return records

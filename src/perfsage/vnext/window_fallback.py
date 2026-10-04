@@ -100,14 +100,23 @@ def apply_fallbacks(rows,config,workspace,kind='fence-gap'):
         not (row.get('submission_sequence') or {}).get('count') and
         not (kind=='fence-gap' and (row.get('renderthread_submission') or {}).get('attribution')=='same_process'
              and (row.get('renderthread_submission') or {}).get('thread_ids')
-             and not (row.get('renderthread_submission') or {}).get('markers'))]
+             and not (row.get('renderthread_submission') or {}).get('markers') and not (
+                 (row.get('renderthread_submission') or {}).get('association')=='frame_vsync_id' and
+                 not (row.get('renderthread_submission') or {}).get('frame_id_link_available') and
+                 (row.get('renderthread_submission') or {}).get('window_markers')))]
     def unresolved_label(row):
+        experience=row.get('experience_impact') or {}
+        if kind=='fence-gap' and experience.get('code')=='click_first_frame':
+            return experience['conclusion']
         if kind=='fence-gap' and (row.get('draw_sequence') or {}).get('count'):
             return '应用未绘制'
         sequence=row.get('submission_sequence') or {}
         if kind=='fence-gap' and sequence.get('count'):
             return '前序帧未送显'
         submission=row.get('renderthread_submission') or {}
+        if (submission.get('association')=='frame_vsync_id' and
+                not submission.get('frame_id_link_available') and submission.get('window_markers')):
+            return '候选帧提交状态待确认（RenderThread缺少帧号）'
         if (kind=='fence-gap' and submission.get('attribution')=='same_process' and
                 submission.get('thread_ids') and not submission.get('markers')):
             return '应用未送显'

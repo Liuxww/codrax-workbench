@@ -6,6 +6,7 @@ from perfsage.vnext.window_fallback import apply_fallbacks
 from perfsage.vnext.experience_impact import classify_experience
 from perfsage.reporting import ReportRenderer
 import json
+import pytest
 from test_sys_trace import write_sys
 from test_vnext_window_inputs import _workbook
 
@@ -85,6 +86,131 @@ def test_operation_first_frame_requires_marker_and_no_intervening_frame():
     assert note['code']!='first_frame_after_operation'
 
 
+@pytest.mark.parametrize('supported',[False,True])
+@pytest.mark.parametrize('sparse',[False,True])
+def test_short_frame_before_long_fence_wait_is_analyzed_and_reports_click_first_frame(
+        tmp_path,monkeypatch,supported,sparse):
+    path=tmp_path/'short_touch_frame_long_fence.ftrace'
+    events=[(123,'app-main',100.010,'Choreographer#doFrame 1',.004),
+            (123,'app-main',100.020,'ACTION_DOWN',.001),
+            (123,'app-main',100.025,'Choreographer#doFrame 2',.004),
+            (123,'app-main',100.030,'ACTION_MOVE',.001),
+            (123,'app-main',100.039,'ACTION_MOVE',.001),
+            (123,'app-main',100.040,'Choreographer#doFrame 3',.004),
+            (124,'RenderThread',100.042,'eglSwapBuffers',.001),
+            (555,'surfaceflinger',100.045,'Waiting for PresentFence',.070),
+            (123,'app-main',100.150,'tail',.001)]
+    lines=[]
+    for tid,name,stamp,marker,duration in events:
+        pid=123 if tid in (123,124) else tid
+        lines.extend(['%s-%d ( %d) [000] .... %.6f: print: B|%d|%s' %
+                      (name,tid,pid,stamp,pid,marker),
+                      '%s-%d ( %d) [000] .... %.6f: print: E|%d' %
+                      (name,tid,pid,stamp+duration,pid)])
+    path.write_text('\n'.join(lines)+'\n',encoding='utf-8')
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    if sparse:
+        parse=window_analysis._parse_source
+        query=window_analysis.query_snapshot
+        full={}
+        def sparse_parse(payload):
+            source,raw,status=parse(payload)
+            full['facts']=dict(raw,functions={tid:list(spans)
+                for tid,spans in raw['functions'].items()})
+            raw['functions']={tid:[span for span in spans if 'ACTION_' not in span['name']]
+                              for tid,spans in raw['functions'].items()}
+            return source,raw,status
+        def hydrated_query(raw,queries,backend):
+            facts=query(raw,queries,backend)
+            if any(item.get('investigation_profile')=='none' and
+                   item['start_time_us']<99_900_000 for item in queries):
+                raw['_query_hydration']=dict(facts=full['facts'])
+            return facts
+        monkeypatch.setattr(window_analysis,'_parse_source',sparse_parse)
+        monkeypatch.setattr(window_analysis,'query_snapshot',hydrated_query)
+    seen=[]
+    def investigate(observation,fact,**kwargs):
+        seen.append((observation['thread_id'],observation['start_ns'],observation['end_ns']))
+        if supported and observation['thread_id']==123:
+            return ([dict(status='supported',mechanism='function_load',function='TouchWork',
+                          candidate_impact_ns=2_000_000)],[],None)
+        return ([dict(status='insufficient')],[],None)
+    monkeypatch.setattr(window_analysis,'analyze_observation',investigate)
+    row,=_analyze_one_trace(path,[_row(path,100050,100110)],'fence-gap',config,'python')
+    decision=row['frame_decision']
+    assert decision['kind']=='fence_frame'
+    assert decision['representative']['do_frame_vsync_id']==3
+    assert decision['interval']['interval_ns']==4_000_000
+    assert decision['present_fence_gap']['duration_ns']==70_000_000
+    assert (123,100_040_000_000,100_044_000_000) in seen
+    assert row['details'] and row['experience_impact']['code']=='click_first_frame'
+    assert '前2次 ACTION_MOVE' in row['experience_impact']['conclusion']
+    apply_fallbacks([row],config,tmp_path)
+    assert row['conclusion']==('TouchWork高负载' if supported else
+                               row['experience_impact']['conclusion'])
+    payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
+    item=payload['frame']['items'][0]['target']
+    assert item['root_cause']==row['conclusion']
+    assert item['experience_note'].startswith('点击首帧')
+    assert item['duration_label']=='帧时长'
+    finding,status=_window_finding(row)
+    assert finding['analysis_depth']=='deep'
+    assert status==('supported' if supported else 'insufficient')
+    # Validate the formal command's diagnostics and saved HTML, not just the adapter.
+    monkeypatch.setattr(window_analysis,'read_windows',lambda *_,**__:[
+        dict(row=2,trace=str(path),application_name='阅读器',start_ms=100050,end_ms=100110)])
+    output=tmp_path/'formal'
+    report=window_analysis.run_window_workbook('internal.xlsx',output,
+        kind='fence-gap',download_workers=1,trace_workers=1,backend='python')
+    saved=json.loads((output/'result.json').read_text(encoding='utf-8'))['windows'][0]
+    assert saved['diagnostic_reason']==('supported_cause' if supported else 'fence_frame_context_observed')
+    assert json.dumps('点击首帧')[1:-1] in report.read_text(encoding='utf-8')
+
+
+def test_long_present_completion_gap_uses_nearest_frame_before_current_wait():
+    frames=[dict(thread_id=123,start_ns=start,end_ns=start+1_000_000,
+                 relation='overlap',marker_complete=True) for start in
+            (20_000_000,35_000_000,48_000_000,55_000_000)]
+    raw=dict(functions={'555':[
+        dict(name='H:Waiting for PresentFence_0 1',start_ns=10_000_000,end_ns=11_000_000),
+        dict(name='H:Waiting for PresentFence_0 2',start_ns=50_000_000,end_ns=51_000_000)]})
+    short=window_analysis._window_frame_decision(frames,20_000_000,60_000_000,60)
+    assert short['kind']=='short_frames'
+    decision=window_analysis._fence_frame_decision(raw,frames,20_000_000,60_000_000,
+                                                 200_000_000,short)
+    assert decision['kind']=='fence_frame'
+    assert decision['representative']['start_ns']==48_000_000
+    assert decision['present_fence_gap']['source']=='present_fence_completions'
+    assert decision['present_fence_gap']['duration_ns']==40_000_000
+    raw['functions']['555'][1]['name']='H:Waiting for PresentFence_0 3'
+    raw.pop('_window_fence_catalog',None)
+    assert window_analysis._fence_frame_decision(raw,frames,20_000_000,60_000_000,
+        200_000_000,short)['kind']=='short_frames'  # missing fence ID is not an observed interval
+    raw['functions']['555'][1]['name']='H:Waiting for PresentFence_1 2'
+    raw.pop('_window_fence_catalog',None)
+    assert window_analysis._fence_frame_decision(raw,frames,20_000_000,60_000_000,
+        200_000_000,short)['kind']=='short_frames'  # do not pair distinct displays
+
+
+def test_fence_frame_requires_strict_threshold_and_preceding_completed_frame():
+    frame=dict(thread_id=123,start_ns=0,end_ns=1_000_000,relation='prior')
+    short=window_analysis._window_frame_decision([frame],10_000_000,50_000_000,60)
+    wait=dict(name='Waiting for PresentFence',start_ns=10_000_000,
+              end_ns=10_000_000+short['threshold_ns'])
+    raw=dict(functions={'555':[wait]})
+    choose=lambda frames:window_analysis._fence_frame_decision(
+        raw,frames,10_000_000,50_000_000,200_000_000,short)
+    assert choose([frame])['kind']=='short_frames'
+    wait['end_ns']+=1
+    raw.pop('_window_fence_catalog',None)
+    assert choose([frame])['kind']=='fence_frame'
+    assert choose([dict(frame,marker_complete=False)])['kind']=='short_frames'
+    assert choose([dict(frame,start_ns=11_000_000,end_ns=12_000_000)])['kind']=='short_frames'
+    wait['marker_complete']=False
+    raw.pop('_window_fence_catalog',None)
+    assert choose([frame])['kind']=='short_frames'
+
+
 def _trace(tmp_path):
     path = tmp_path / 'two_frames.ftrace'
     path.write_text('\n'.join([
@@ -155,9 +281,15 @@ def test_first_five_frames_without_swap_before_sixth_are_reported(tmp_path):
         start=100+number*0.010
         lines.append('app-main-123 ( 123) [000] .... %.6f: print: B|123|Choreographer#doFrame %d' % (start,number))
         lines.append('app-main-123 ( 123) [000] .... %.6f: print: E|123' % (start+0.005))
+        if number<6:
+            lines.append('RenderThread-124 ( 123) [001] .... %.6f: print: B|123|DrawFrames %d' %
+                         (start+.001,number))
+            lines.append('RenderThread-124 ( 123) [001] .... %.6f: print: E|123' % (start+.004))
     lines.extend([
+        'RenderThread-124 ( 123) [001] .... 100.065500: print: B|123|DrawFrames 6',
         'RenderThread-124 ( 123) [001] .... 100.066000: print: B|123|eglSwapBuffersWithDamageKHR',
         'RenderThread-124 ( 123) [001] .... 100.067000: print: E|123',
+        'RenderThread-124 ( 123) [001] .... 100.067500: print: E|123',
         'app-main-123 ( 123) [000] .... 100.100000: print: B|123|tail',
         'app-main-123 ( 123) [000] .... 100.101000: print: E|123',
     ])
@@ -172,6 +304,96 @@ def test_first_five_frames_without_swap_before_sixth_are_reported(tmp_path):
     assert row['conclusion']=='前序帧未送显'
     payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
     assert payload['frame']['items'][0]['target']['root_cause']=='前序帧未送显'
+
+
+@pytest.mark.parametrize('submit_candidate',[False,True])
+def test_five_candidate_frame_ids_exclude_nineteen_other_frame_submissions(tmp_path,submit_candidate):
+    path=tmp_path/'five_candidates_nineteen_other_submissions.ftrace'
+    events=[]
+    def span(tid,pid,name,stamp,duration):
+        events.extend([(stamp,'%s-%d ( %d) [000] .... %.6f: print: B|%d|%s' % (
+            'RenderThread' if tid!=pid else 'app-main',tid,pid,stamp,pid,name)),
+            (stamp+duration,'%s-%d ( %d) [000] .... %.6f: print: E|%d' % (
+                'RenderThread' if tid!=pid else 'app-main',tid,pid,stamp+duration,pid))])
+    for frame_id in range(1,6):
+        stamp=100+frame_id*.010
+        span(123,123,'Choreographer#doFrame %d'%frame_id,stamp,.002)
+        span(124,123,'DrawFrames %d'%frame_id,stamp+.003,.002)
+        if submit_candidate and frame_id==3:
+            span(124,123,'eglSwapBuffers',stamp+.0035,.0005)
+    for frame_id in range(100,119):
+        stamp=100.060+(frame_id-100)*.002
+        span(124,123,'DrawFrames %d'%frame_id,stamp,.0015)
+        span(124,123,'eglSwapBuffers',stamp+.0005,.0005)
+    # Matching ID on another application's RenderThread is also unrelated.
+    span(224,223,'DrawFrames 1',100.014,.001)
+    span(224,223,'eglSwapBuffers',100.0142,.0005)
+    span(123,123,'tail',100.150,.001)
+    path.write_text('\n'.join(line for _,line in sorted(events))+'\n',encoding='utf-8')
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    row,=_analyze_one_trace(path,[_row(path,100010,100100)],'fence-gap',config,'python')
+    assert row['frame_count']==5
+    submission=row['renderthread_submission']
+    assert submission['association']=='frame_vsync_id'
+    assert len(submission['window_markers'])==19+int(submit_candidate)
+    assert len(submission['markers'])==int(submit_candidate)
+    assert [item['frame_id'] for item in submission['frame_submissions']]==['1','2','3','4','5']
+    assert [item['submission_count'] for item in submission['frame_submissions']]==[
+        0,0,int(submit_candidate),0,0]
+    assert row['conclusion']==('前序帧未送显' if submit_candidate else '应用未送显')
+    if submit_candidate:
+        assert row['submission_sequence']['frame_ids']==['1','2']
+        assert row['submission_sequence']['association']=='same_process_renderthread_frame_vsync_id'
+    apply_fallbacks([row],config,tmp_path)
+    payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
+    assert payload['frame']['items'][0]['target']['root_cause']==row['conclusion']
+
+
+def test_numberless_render_submissions_do_not_prove_candidate_frame_submission(tmp_path):
+    path=_short_frames_trace(tmp_path,swap=True)
+    text=path.read_text(encoding='utf-8').replace('DrawFrames 1','DrawFrames').replace('DrawFrames 2','DrawFrames')
+    path.write_text(text,encoding='utf-8')
+    config=_configuration(None);config['_workspace']=str(tmp_path)
+    row,=_analyze_one_trace(path,[_row(path,100010,100060)],'fence-gap',config,'python')
+    submission=row['renderthread_submission']
+    assert len(submission['window_markers'])==1 and submission['markers']==[]
+    assert row['submission_sequence'] is None and row['draw_sequence'] is None
+    assert row['conclusion']=='候选帧提交状态待确认（RenderThread缺少帧号）'
+    apply_fallbacks([row],config,tmp_path)
+    finding,status=_window_finding(row)
+    assert finding['hypotheses'][0]['summary']==row['conclusion']
+    assert status=='insufficient'
+
+
+@pytest.mark.parametrize('compact',[False,True])
+def test_render_submission_follows_frame_id_even_after_the_next_main_frame(monkeypatch,compact):
+    spans=[dict(name='DrawFrames 17',start_ns=15,end_ns=20),
+           dict(name='eglSwapBuffers',start_ns=17,end_ns=18),
+           dict(name='DrawFrames 18',start_ns=25,end_ns=30),
+           dict(name='eglSwapBuffers',start_ns=31,end_ns=32)]
+    raw=dict(thread_names={'1':'main','2':'RenderThread'},thread_process_ids={'1':1,'2':1},
+             functions={'2':spans})
+    if compact:
+        class Index:
+            def __init__(self,*args):pass
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+            def function_catalog(self):
+                return [dict(name=span['name'],name_offset=i) for i,span in enumerate(spans)]
+            def select_functions(self,offsets):
+                assert 0 in offsets and 2 in offsets  # numbered render stages must be discovered
+                return [dict(owner_tid=2,function_name=spans[i]['name'],
+                             start_ns=spans[i]['start_ns'],end_ns=spans[i]['end_ns']) for i in offsets]
+        monkeypatch.setattr(window_analysis,'CompactTraceIndex',Index)
+        raw.update(_compact_index_path='index',functions={})
+    frames=[dict(thread_id=1,start_ns=0,end_ns=2,do_frame_vsync_id=17,relation='overlap'),
+            dict(thread_id=1,start_ns=10,end_ns=12,do_frame_vsync_id=18,relation='overlap')]
+    submission=window_analysis._renderthread_swaps(raw,0,40,
+        application_thread_ids=[1],application_frames=frames)
+    assert [item['submission_count'] for item in submission['frame_submissions']]==[1,0]
+    assert [marker['frame_id'] for marker in submission['markers']]==['17']
+    assert len(submission['window_markers'])==2  # bare swap after DrawFrames 18 is unlinked
+    assert window_analysis._preceding_unsubmitted_frames(frames,submission,0,40) is None
 
 
 def test_submission_gap_cause_does_not_hide_preceding_unsubmitted_frames(tmp_path,monkeypatch):
@@ -223,19 +445,23 @@ def test_empty_doframes_before_first_render_draw_are_not_drawn(tmp_path):
 
 def test_empty_doframe_detection_uses_hydrated_window_not_sparse_discovery(tmp_path,monkeypatch):
     path=_short_frames_trace(tmp_path,swap=True)
+    path.write_text(path.read_text(encoding='utf-8').replace(
+        'RenderThread-124 ( 123) [001] .... 100.012000: print: B|123|DrawFrames 1\n'
+        'RenderThread-124 ( 123) [001] .... 100.014000: print: E|123\n',''),encoding='utf-8')
     config=_configuration(None);config['_workspace']=str(tmp_path)
     original_chart=window_analysis._interval_trace_chart
     def hydrate_for_chart(raw,frames,swaps,fences,start,end,lookback,backend):
         chart=original_chart(raw,frames,swaps,fences,start,end,lookback,backend)
         facts=dict(raw,functions={key:list(value) for key,value in raw['functions'].items()})
-        facts['functions']['124'].append(dict(name='DrawFrame',
-            start_ns=100_033_000_000,end_ns=100_034_000_000,marker_complete=True))
+        facts['functions']['123'].append(dict(name='performTraversals',
+            start_ns=100_012_000_000,end_ns=100_014_000_000,marker_complete=True))
         raw['_query_hydration']=dict(facts=facts,windows=[(start,end)])
         return chart
     monkeypatch.setattr(window_analysis,'_interval_trace_chart',hydrate_for_chart)
     row,=_analyze_one_trace(path,[_row(path,100010,100060)],'fence-gap',config,'python')
-    assert row['draw_sequence']['count']==1
-    assert row['conclusion']=='应用未绘制'
+    assert row['draw_sequence'] is None  # hydrated work prevents an empty-frame claim
+    assert row['submission_sequence']['count']==1
+    assert row['conclusion']=='前序帧未送显'
 
 
 def test_initial_touch_moves_note_reaches_frame_report(tmp_path):
@@ -254,16 +480,22 @@ def _short_frames_trace(tmp_path, *, swap):
         'app-main-123 ( 123) [000] .... 100.015000: print: E|123',
         'app-main-123 ( 123) [000] .... 100.030000: print: B|123|Choreographer#doFrame 2',
         'app-main-123 ( 123) [000] .... 100.035000: print: E|123',
+        'RenderThread-124 ( 123) [001] .... 100.012000: print: B|123|DrawFrames 1',
+        'RenderThread-124 ( 123) [001] .... 100.014000: print: E|123',
     ]
     if swap:
         lines.extend([
+            'RenderThread-124 ( 123) [001] .... 100.033000: print: B|123|DrawFrames 2',
             'RenderThread-124 ( 123) [001] .... 100.036000: print: B|123|eglSwapBuffersWithDamageKHR',
             'RenderThread-124 ( 123) [001] .... 100.037000: print: E|123',
+            'RenderThread-124 ( 123) [001] .... 100.038000: print: E|123',
         ])
     else:
         lines.extend([
+            'RenderThread-124 ( 123) [001] .... 100.079000: print: B|123|DrawFrames 2',
             'RenderThread-124 ( 123) [001] .... 100.080000: print: B|123|eglSwapBuffersWithDamageKHR',
             'RenderThread-124 ( 123) [001] .... 100.081000: print: E|123',
+            'RenderThread-124 ( 123) [001] .... 100.082000: print: E|123',
         ])
     lines.extend([
         'app-main-123 ( 123) [000] .... 100.100000: print: B|123|trace-tail',

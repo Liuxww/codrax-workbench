@@ -5,7 +5,7 @@ from .contracts import stable_id
 from .anomaly import normalize_name
 
 
-INVESTIGATION_VERSION='deterministic-investigation/25-java-sleep-locks'
+INVESTIGATION_VERSION='deterministic-investigation/26-blocker-unresolved-diagnostics'
 
 STATE_LABELS={'running':'执行负载','runnable':'CPU调度等待','sleep':'同步等待',
               'd':'不可中断等待','io':'IO等待'}
@@ -373,22 +373,39 @@ def analyze_observation(observation, facts, constraints=None, policy=None):
                 representative=top.get('representative_segment') or {}
                 blocked_function=representative.get('blocked_function') or '主线程函数'
                 blocker_name=normalize_thread_name(top.get('thread_name')) or '线程%s' % top.get('thread_id')
+                blocker_functions=nested_result.get('functions') or []
+                nested_reason=(nested or {}).get('reason') or '阻塞线程分析未返回具体证据结论'
+                if nested_reason=='scheduler_evidence_missing':
+                    nested_reason='扣除阻塞线程自身 Sleep 后，缺少 Running、Runnable、D 或 IO 调度事实'
+                sleep_detail=dict(blocked_function=blocked_function,
+                    blocker_thread_id=top.get('thread_id'),blocker_thread_name=blocker_name,
+                    contribution_ns=int(top.get('contribution_ns') or 0),
+                    sleep_segment_count=len(top.get('segment_contributions') or []),
+                    intervals=top.get('intervals') or [],root_cause=nested,
+                    analysis_diagnostic=dict(status=(nested or {}).get('status') or 'insufficient',
+                        scope='attributed_blocking_intervals',
+                        mechanism=(nested or {}).get('mechanism'),reason=nested_reason,
+                        states_ns=nested_states,
+                        excluded_sleep_ns=int((top['result'].get('states_ns') or {}).get('sleep') or 0),
+                        unknown_ns=int(nested_result.get('unknown_ns') or 0),
+                        function_count=len(blocker_functions),
+                        complete_function_count=sum(bool(function.get('complete') and
+                            function.get('scheduler_coverage_complete',function.get('complete')))
+                            for function in blocker_functions),
+                        function_load_min_duration_ms=float(policy.get('function_load_min_duration_ms',1.0)),
+                        function_load_min_running_ratio=float(policy.get('function_load_min_running_ratio',0.10))))
                 if nested and nested.get('status')=='supported':
                     mechanism='sleep_dependency';status='supported'
                     cause='%s被%s阻塞，%s' % (blocked_function,blocker_name,_root_cause_label(nested))
                     reason=('%s；累计阻塞贡献 %.2f ms，覆盖 %d 段 Sleep') % (
                         cause,int(top.get('contribution_ns') or 0)/1000000,
                         len(top.get('segment_contributions') or []))
-                    sleep_detail=dict(blocked_function=blocked_function,
-                        blocker_thread_id=top.get('thread_id'),blocker_thread_name=blocker_name,
-                        contribution_ns=int(top.get('contribution_ns') or 0),
-                        sleep_segment_count=len(top.get('segment_contributions') or []),
-                        intervals=top.get('intervals') or [],root_cause=nested,cause=cause)
+                    sleep_detail['cause']=cause
                 else:
                     mechanism='synchronous_wait';status='insufficient'
                     candidate_impact_ns=max(0,int(top.get('contribution_ns') or 0))
-                    reason='%s被%s阻塞，但阻塞线程现有事实仍无法进入确定性根因分支' % (
-                        blocked_function,blocker_name)
+                    reason='%s被%s阻塞，但阻塞线程现有事实仍无法进入确定性根因分支：%s' % (
+                        blocked_function,blocker_name,nested_reason)
             elif analysis.get('segments'):
                 status='insufficient';reason='已检查所有不小于100微秒的Sleep，但唤醒关系不足以定位阻塞线程'
             else:

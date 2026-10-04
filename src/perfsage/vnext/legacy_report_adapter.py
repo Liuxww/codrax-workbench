@@ -741,6 +741,13 @@ def adapt(result):
                                            high_load_threads=high_load_threads,
                                            priority_competitors=[])])
         interval=(finding.get('window_evidence') or {})
+        limitations=interval.get('unresolved_diagnostics') or []
+        if hypothesis.get('status')!='supported':
+            if limitations:
+                target['analysis_limitations']=['TID %s：%s' % (item.get('thread_id'),item['reason'])
+                    for item in limitations if item.get('reason')]
+            elif hypothesis.get('reason'):
+                target['analysis_limitations']=[hypothesis['reason']]
         if interval:
             frame_ids=interval.get('frame_ids') or []
             target['vsync_id']='、'.join(str(value) for value in frame_ids) if frame_ids else None
@@ -748,7 +755,7 @@ def adapt(result):
                                       else '帧时长' if interval.get('interval_measurement')=='frame_duration'
                                       else '观测区间')
         experience=(finding.get('window_evidence') or {}).get('experience_impact') or {}
-        if experience.get('code') in ('first_frame_after_operation','initial_touch_moves'):
+        if experience.get('code') in ('first_frame_after_operation','initial_touch_moves','click_first_frame'):
             target['experience_note']=experience.get('conclusion')
         target['analysis_results'].extend(frame_mechanism_hypotheses(
             finding,baseline=baseline,context=mechanism_context,limit=2,

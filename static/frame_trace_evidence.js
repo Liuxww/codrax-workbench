@@ -25,7 +25,12 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     }).join('');
     const statuses=w.phase_status||['响应','首帧','完成'].map(label=>({label,duration_ms:null}));
     const phases=`<div class="startup-phase-status">${statuses.map(p=>`<div title="${esc(p.definition||'')}"><strong>${esc(p.label)}</strong><span>${p.duration_ms==null?'未观测':fmt(p.duration_ms)+' ms'}</span></div>`).join('')}</div>`;
-    const overview=`<svg style="width:100%;min-width:650px" viewBox="0 0 1140 105" role="img" aria-label="启动全程概览"><text x="5" y="35" font-size="13">响应／首帧／完成</text><rect x="180" y="20" width="920" height="22" fill="#eef1f4" rx="2"/>${bands(w.overview_phases||[],20)}<text x="5" y="68" font-size="13">执行流程</text>${bands(w.overview_stages||[],53)}<text x="180" y="98" font-size="11">0 ms</text><text x="1100" y="98" text-anchor="end" font-size="11">${fmt(w.duration_ms)} ms</text></svg>`;
+    // Unknown milestones have no measurable width. Show their named status
+    // above, not an empty bar that resembles a measured startup phase.
+    const observed=w.overview_phases||[];
+    const phaseRow=observed.length?`<text x="5" y="35" font-size="13">已确认阶段</text>${bands(observed,20)}`:
+      '<text x="180" y="35" font-size="12" fill="#65758b">响应、首帧、完成：送显及完成边界未确认</text>';
+    const overview=`<svg style="width:100%;min-width:650px" viewBox="0 0 1140 105" role="img" aria-label="启动全程概览">${phaseRow}<text x="5" y="68" font-size="13">执行流程</text>${bands(w.overview_stages||[],53)}<text x="180" y="98" font-size="11">0 ms</text><text x="1100" y="98" text-anchor="end" font-size="11">${fmt(w.duration_ms)} ms</text></svg>`;
     const initial=regions[0]||{start_ms:0,end_ms:Math.min(150,w.duration_ms)};
     const buttons=regions.map((r,i)=>`<button type="button" class="startup-focus-button" data-startup-focus="${key}" data-region="${i}" aria-pressed="${i===0}" title="${esc(r.label)}">${esc(r.label)} · ${fmt(r.duration_ms)} ms</button>`).join('');
     return `<div data-startup-focus-panel="${key}">${phases}<div style="overflow:auto">${overview}</div><div class="startup-focus-options">${buttons}</div><div class="startup-focus-local">${windowView(cropStartup(w,initial),'局部放大 · '+fmt(initial.start_ms)+' ～ '+fmt(initial.end_ms)+' ms',true)}</div>${windowView(w,'完整时序（按需展开）',false)}</div>`;
