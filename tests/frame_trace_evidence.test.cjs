@@ -80,6 +80,17 @@ assert(html.includes('normalWork'));
 for(const name of ['inputconsumer','phaseCounter','hmCounter','spaceCounter',
                    'asyncWork','startWork','finishWork','rawAsync','rawFinish'])assert(!html.includes(name));
 console.log('frame Trace evidence: 10 assertions passed');
+const startupMarkerWindow={...bareCounterWindow,source_kind:'startup_trace_facts',
+  tracks:[...bareCounterWindow.tracks,{thread_key:'async:1:drawnCompleted',thread_name:'app',kind:'slice',
+    events:[{id:'legacy-async',name:'H:drawnCompleted reportTime:123',start_ms:0,end_ms:10}]}]};
+html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:startupMarkerWindow}});
+assert(html.includes('normalWork'));
+for(const name of ['inputconsumer','phaseCounter','hmCounter','spaceCounter','asyncWork',
+                  'startWork','finishWork','rawAsync','rawFinish','drawnCompleted'])assert(!html.includes(name));
+html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:{...startupMarkerWindow,
+  evidence_kind:'wakeup_chain',focus_regions:[{label:'normalWork高负载',start_ms:0,end_ms:10,
+    evidence_events:[{id:'normal-name',rank:1,label:'normalWork高负载'}]}]}}});
+assert(html.includes('fill="#7cabc0" stroke="#c92539" stroke-width="3"'));
 const startup={...w,source_kind:'startup_trace_facts',overview_phases:[{label:'响应',start_ms:0,end_ms:3}],
   overview_stages:[{label:'初始化',start_ms:3,end_ms:9}],focus_regions:[{label:'工作线程阻塞',start_ms:4,end_ms:6,duration_ms:2}]};
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:startup}});
@@ -87,6 +98,9 @@ assert(html.includes('启动全程概览'));
 assert(html.includes('data-startup-focus='));
 assert(html.includes('局部放大'));
 assert(html.includes('<details class="frame-trace-side" ><summary>完整时序（按需展开）'));
+assert(!html.includes('完整时序（按需展开） ·'));
+html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:{...startup,evidence_kind:'wakeup_chain'}}});
+assert(!html.includes('完整时序（按需展开） · 唤醒链'));
 assert(html.includes('2.00 ms'));
 assert(html.includes('启动阶段'));
 assert(html.includes('role="button"><rect'));
@@ -97,6 +111,53 @@ html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,
 assert(html.includes('响应、首帧、完成：送显及完成边界未确认'));
 assert(!html.includes('fill="#eef1f4"'));
 console.log('startup overview/focus: 5 assertions passed');
+{
+  const vm=require('node:vm'),fs=require('node:fs'),listeners={};
+  const context={document:{addEventListener:(type,handler)=>{(listeners[type]??=[]).push(handler);}}};
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(require.resolve('../static/frame_trace_evidence.js'),'utf8'),context);
+  const view={...startup,focus_regions:[{label:'本阶段根因',start_ms:4,end_ms:4.01,duration_ms:.01},{label:'其他阶段根因',start_ms:5,end_ms:6,duration_ms:1}],overview_phases:[{label:'响应',start_ms:0,end_ms:3},{label:'首帧',start_ms:3,end_ms:10}],overview_stages:[{label:'极短的完整流程名称',start_ms:4,end_ms:4.01}]};
+  const markup=context.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:view}});
+  const key=markup.match(/data-startup-focus-panel="([^"]+)"/)[1];
+  assert(markup.includes('aria-label="极短的完整流程名称'));
+  assert(markup.includes('data-startup-stage-picker='));
+  const info={textContent:''},attrs={},picker={value:'',dataset:{startupStagePicker:key},closest:()=>panel};
+  const rect={setAttribute:(k,v)=>{attrs[k]=v;}};
+  const node={dataset:{startupStage:key,stageIndex:'0'},closest:()=>panel,
+    querySelector:()=>rect,setAttribute:(k,v)=>{attrs[k]=v;}};
+  const status={hidden:true,textContent:''};
+  const problems=[{dataset:{startupProblemStart:'4',startupProblemEnd:'5'}},{dataset:{startupProblemStart:'5',startupProblemEnd:'6'}}];
+  const article={querySelectorAll:()=>problems,querySelector:()=>status};
+  const local={innerHTML:''},focusButtons=[0,1].map(i=>({dataset:{region:String(i)},setAttribute:()=>{}}));
+  const panel={closest:()=>article,querySelector:selector=>selector==='.startup-stage-detail'?info:selector==='.startup-focus-local'?local:picker,querySelectorAll:selector=>selector==='[data-startup-focus]'?focusButtons:[node]};
+  const target={closest:selector=>selector==='[data-startup-stage]'?node:null};
+  for(const handler of listeners.click)handler({target,type:'click'});
+  assert(info.textContent.includes('极短的完整流程名称'));
+  assert(info.textContent.includes('首帧'));
+  assert(info.textContent.includes('耗时 0.01 ms'));
+  assert.equal(picker.value,'0');assert.equal(attrs['aria-pressed'],'true');
+  assert.equal(problems[0].hidden,false);assert.equal(problems[1].hidden,true);
+  assert.equal(status.textContent,'当前阶段／流程的问题');
+  assert.equal(focusButtons[0].hidden,false);assert.equal(focusButtons[1].hidden,true);
+  assert(local.innerHTML.includes('局部放大 · 4.00 ～ 4.01 ms'));
+  info.textContent='';let prevented=false;
+  for(const handler of listeners.keydown)handler({target,type:'keydown',key:'Enter',preventDefault:()=>{prevented=true;}});
+  assert(prevented&&info.textContent.includes('极短的完整流程名称'));
+  info.textContent='';
+  for(const handler of listeners.change)handler({target:{closest:()=>picker}});
+  assert(info.textContent.includes('极短的完整流程名称'));
+  assert(markup.includes('data-stage-index="phase:0"'));
+  picker.value='phase:0';
+  for(const handler of listeners.change)handler({target:{closest:()=>picker}});
+  assert(info.textContent.startsWith('响应 ·'));
+  assert(problems.every(p=>p.hidden));assert(focusButtons.every(b=>b.hidden));
+  assert(local.innerHTML.includes('局部放大 · 0.00 ～ 3.00 ms'));
+  picker.value='';
+  for(const handler of listeners.change)handler({target:{closest:()=>picker}});
+  assert(problems.every(p=>!p.hidden));assert(status.hidden);
+  assert(focusButtons.every(b=>!b.hidden));
+  console.log('startup stage click / keyboard / picker: passed');
+}
 if(process.argv[2]){
   const fs=require('node:fs');
   const report=fs.readFileSync(process.argv[2],'utf8');

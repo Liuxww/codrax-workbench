@@ -121,6 +121,8 @@ def _window_finding(row):
             present_fence_gap=decision.get('present_fence_gap'),
             analysis_interval=decision.get('analysis_interval'),
             interval_work=row.get('interval_work') or [],
+            explanations=row.get('explanations') or [],
+            explanation_diagnostics=row.get('explanation_diagnostics') or [],
             frame_association=decision.get('association'),
             frame_association_status=decision.get('association_status'),
             candidate_frames=decision.get('candidate_frames') or [],

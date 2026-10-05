@@ -1,6 +1,8 @@
 """Isolated vNext orchestration: import, analyze, render, resume and compare."""
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
+from dataclasses import replace
+from contextlib import nullcontext
 from pathlib import Path
 from time import perf_counter,time
 from datetime import datetime
@@ -12,6 +14,8 @@ import tempfile
 import uuid
 
 from perfsage.stage_cache_vnext import StageCache
+from perfsage.query_runtime import SourceQueryRuntime, SourceQueryJob
+from perfsage.fact_query_index import FactQueryIndex
 from perfsage.interval_ops import StateDurationOperator
 from perfsage.trace_pipeline_vnext import file_digest,snapshot,query_snapshot
 from perfsage.provider_v2 import ProviderSession
@@ -27,18 +31,26 @@ from . import metrics as metrics_module
 from . import codrax_runner as codrax_runner_module
 from . import llm_runner as llm_runner_module
 from .catalog import Catalog
+from .configuration import load_configuration
+from .run_pipeline import (AnalysisContext, ParsedSources, PreparedFacts, DeepEvidence,
+                           InvestigationResults, ValidatedAnalysis, ContinuedEvidence,
+                           MetricAuthority, SourceFactInventory, ShallowQueryJobs, BatchStageCache,
+                           PopulationValidation, GroupedFindings, RunAssessment, DeepQueryPlan)
+from typing import Any, Dict
 from .contracts import stable_id,validate_constraints
 from .jank_detection import (validate_config as validate_jank_detection, detect as detect_jank,
                              excluded_jank_thread,JANK_DETECTION_VERSION)
 from .importer import scan,read_metric_bundle
-from .investigation import (analyze_observation,group_findings,attach_counterexamples,
-                            invalidate_optimizations_from_group_validation,plan_evidence_query)
+from .investigation import (group_findings,attach_counterexamples,
+                            invalidate_optimizations_from_group_validation)
+from ..analysis.pipeline import analyze_observation, plan_evidence_query, analysis_policy
 from .anomaly import select as select_anomalies, normalize_name, plan_unlabelled_fragments
 from .metrics import comparison_contract,single_dataset_contract,ledgers,mechanism_ledger
 from .report import render
 from .task_graph import build as build_task_graph
 from .source_review import load_index,review as review_source
 from .aggregation import build_scope_views
+from .metric_locations import MetricLocationIndex
 from .cross_frame import discover as discover_cross_frame_patterns,hypothesis_signature
 from .cross_frame_anomaly import discover as discover_cross_frame_anomalies
 from .representative_selection import select as select_representatives
@@ -215,24 +227,25 @@ def _export_reconciliation(run, result):
 
 
 def _configuration(path=None):
-    packaged=Path(__file__).with_name('default_config.json')
-    repository=Path(__file__).resolve().parents[3]/'config'/'vnext'/'default.json'
-    # Source checkouts use the editable repository defaults. Installed packages
-    # retain the bundled defaults when that repository file is unavailable.
-    default=repository if repository.is_file() else packaged
-    config=read_json(default) if default.is_file() else {}
-    if path:
-        override=read_json(path)
-        for key,value in override.items():
-            if isinstance(value,dict) and isinstance(config.get(key),dict):config[key].update(value)
-            else:config[key]=value
-    return config
+    """Compatibility export; configuration logic lives outside orchestration."""
+    return load_configuration(path, module_path=__file__)
 
 
-def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,provider=None,tool_dir=None):
+def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,provider=None,tool_dir=None,analysis_config=None,resume_import=False):
     workspace=Path(workspace).resolve();workspace.mkdir(parents=True,exist_ok=True)
-    run_id=run_id or time_id();run=workspace/run_id;run.mkdir(parents=True,exist_ok=False)
-    config=_configuration(config_path)
+    if resume_import and (analysis_config is None or run_id is None):
+        raise ValueError('import resume requires an explicit run and frozen configuration')
+    run_id=run_id or time_id();run=workspace/run_id
+    if resume_import and (run/'import.json').exists():raise ValueError('completed import cannot be overwritten')
+    run.mkdir(parents=True,exist_ok=resume_import)
+    if analysis_config is not None and config_path is not None:
+        raise ValueError('use frozen analysis_config or config_path, not both')
+    # Task submissions already resolved configuration. Do not reload mutable
+    # machine defaults underneath that snapshot; retain the CLI merge path.
+    if analysis_config is not None:
+        if not isinstance(analysis_config,dict):raise ValueError('analysis_config must be an object')
+        config=json.loads(json.dumps(analysis_config,allow_nan=False))
+    else:config=_configuration(config_path)
     config['constraints']=validate_constraints(config.get('constraints'))
     config['codrax']=validate_codrax_config(config.get('codrax'))
     config['llm']=validate_llm_config(config.get('llm'))
@@ -326,7 +339,8 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
         if config['jank_detection']['mode']=='present_fence':
             config['jank_detection']['fence_refresh_hz']=float(refresh_hz)
     if source_index is not None:config['source_index']=str(Path(source_index).resolve())
-    config['history_runs']=list(dict.fromkeys(str(value) for value in (history_runs or []) if str(value).strip()))
+    selected_history=(config.get('history_runs') or []) if analysis_config is not None and history_runs is None else (history_runs or [])
+    config['history_runs']=list(dict.fromkeys(str(value) for value in selected_history if str(value).strip()))
     metric_bundle=read_metric_bundle(metrics)
     local=collect_local_tools(run,sources,config['jank_detection']['mode'],tool_dir)
     if local['jank']:
@@ -408,6 +422,7 @@ def probe_inputs(inputs, output=None, config_path=None, metrics=None):
                  trace_conversion=config['trace_conversion'],workers=min(int(config.get('workers',8)),8))
     scan_elapsed=round((perf_counter()-scan_started)*1000,3)
     rows=[];parse_elapsed=0
+    from .evidence_capabilities import source_capabilities
     known_capabilities=('scheduler_intervals','synchronous_markers','asynchronous_markers',
         'wakeup_sources','binder_endpoints_partial','typed_block_io_pairs','kernel_blocked_reasons',
         'cpu_frequency_points','cpu_idle_intervals','explicit_present_signals')
@@ -451,8 +466,10 @@ def probe_inputs(inputs, output=None, config_path=None, metrics=None):
                 if raw.get('cpu_idle_intervals'):item['capabilities'].append('cpu_idle_intervals')
                 if raw.get('present_signals'):item['capabilities'].append('explicit_present_signals')
                 item['unavailable_capabilities']=[name for name in known_capabilities if name not in item['capabilities']]
+                item['evidence_capabilities']=source_capabilities(item,raw)
             except Exception as exc:
                 item.update(status='failed',error=str(exc),error_type=type(exc).__name__)
+        if 'evidence_capabilities' not in item:item['evidence_capabilities']=source_capabilities(item)
         rows.append(item)
     metric_error=None;metric_bundle=dict(records=[],present_fences=[],comparison_context={})
     if metrics:
@@ -612,9 +629,7 @@ def _analysis_fingerprint(manifest,backend):
 
 
 def _locations_for(metrics,source):
-    names={source['source_id'],Path(source['path']).name,Path(source['path']).stem}
-    return [(record,location,index) for record in metrics if record.get('side')==source.get('side')
-            for index,location in enumerate(record.get('locations',[])) if str(location.get('trace_id')) in names]
+    return MetricLocationIndex(metrics).locations_for(source)
 
 
 def _without_excluded_jank_threads(metrics,parsed):
@@ -710,7 +725,7 @@ def _aggregate_thread_signals(raw):
 
 
 def derive_observations(source,raw,metrics,backend,max_threads=32,max_wakeup_nodes=256,max_wakeup_depth=8,
-                        analysis_depth='deep',candidate_plan=None,defer_query=False):
+                        analysis_depth='deep',candidate_plan=None,defer_query=False,query_facts=None):
     pending=[]
     locations=_locations_for(metrics,source)
     if locations:
@@ -750,6 +765,7 @@ def derive_observations(source,raw,metrics,backend,max_threads=32,max_wakeup_nod
                     source_id=source['source_id'],trace_id=Path(source['path']).stem,side=source['side'],thread_id=tid,
                     metric_id=record['metric_id'],metric_kind=record['metric_kind'],count=record['count'],scope=scope,
                     sample_id=record.get('sample_id'),metric_definition_id=record.get('metric_definition_id'),
+                    definition_revision=record.get('definition_revision'),
                     startup_type=record.get('startup_type'),startup_phase=location.get('phase'),
                     measurement=record.get('measurement'),
                     analysis_depth=analysis_depth,
@@ -773,7 +789,7 @@ def derive_observations(source,raw,metrics,backend,max_threads=32,max_wakeup_nod
                 evidence_refs=[source['path'],row['source_lines']],analysis_depth=analysis_depth,
                 selection_hint=(candidate_plan.get(plan_key) if candidate_plan is not None else None))))
     if defer_query:return pending
-    return _materialize_observations(pending,query_snapshot(raw,[query for query,_ in pending],backend)
+    return _materialize_observations(pending,(query_snapshot if query_facts is None else query_facts)(raw,[query for query,_ in pending],backend)
                                      if pending else [])
 
 
@@ -785,8 +801,8 @@ def _materialize_observations(pending,results):
     return observations
 
 
-def derive_normal_frame_controls(source,raw,metrics,backend,max_controls=64,defer_query=False):
-    """Materialize a bounded, shallow normal-frame cohort for counterexamples."""
+def derive_normal_frame_controls(source,raw,metrics,backend,max_controls=64,defer_query=False,query_facts=None):
+    """Materialize bounded controls; an absent anomaly label is not normality."""
     if source.get('side')!='target' or max_controls<1:return []
     metric_windows=[];metric_threads=set()
     for _,location,_ in _locations_for(metrics,source):
@@ -808,6 +824,10 @@ def derive_normal_frame_controls(source,raw,metrics,backend,max_controls=64,defe
                           for index in range(max_controls)})
         candidates=[candidates[index] for index in positions]
     pending=[]
+    duration_metrics=[m for m in metrics if m.get('metric_kind')=='jank']
+    thresholds={m.get('threshold_ns') for m in duration_metrics}
+    normal_threshold=(next(iter(thresholds)) if len(thresholds)==1 and None not in thresholds
+                      and all(m.get('metric_definition_id')=='frame_duration' for m in duration_metrics) else None)
     for tid,row in candidates:
         start=int(row['start_ns']);end=int(row['end_ns'])
         phase=trace_pipeline_module.frame_phase(row['name'])
@@ -818,11 +838,13 @@ def derive_normal_frame_controls(source,raw,metrics,backend,max_controls=64,defe
             source['source_id'],tid,row['id'],start,end]),source_id=source['source_id'],
             trace_id=Path(source['path']).stem,side='target',thread_id=int(tid),metric_id=None,
             metric_kind='jank_control',count=0,scope={'frame_phase':phase,'frame_role':role},
+            control_status=('normal_verified' if normal_threshold is not None and
+                            row.get('marker_complete') is True and end-start<=normal_threshold else 'unlabelled'),
             start_ns=start,end_ns=end,evidence_refs=[source['path'],row.get('source_lines')],
             analysis_depth='shallow',selection_hint={'selected':False,'kind':'normal_frame_control',
-                'reason':'bounded_same_trace_counterexample'})))
+                'reason':'bounded_same_trace_control; outcome_requires_proof'})))
     if defer_query:return pending
-    return _materialize_observations(pending,query_snapshot(raw,[query for query,_ in pending],backend)
+    return _materialize_observations(pending,(query_snapshot if query_facts is None else query_facts)(raw,[query for query,_ in pending],backend)
                                      if pending else [])
 
 
@@ -1118,7 +1140,7 @@ def comparison_highlight(comparison):
     return dict(kind='none')
 
 
-def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
+def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext):
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json');config=manifest['config']
     _raise_if_cancelled(run,'analysis_start')
     workers=config.get('workers',8) if workers is None else workers;backend=backend or config.get('backend','numpy')
@@ -1134,20 +1156,50 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
                 and existing.get('status')=='succeeded'):
             LOG.warning('run_id=%s stage=resume status=reused reason=successful_analysis_fingerprint_match',manifest['run_id'])
             append_event(run,run_id=manifest['run_id'],stage='resume',status='reused',reason='successful_analysis_fingerprint_match')
-            if not (run/'reconciliation.json').is_file():
-                existing['task_graph']=build_task_graph(
-                    existing.get('sources',[]),existing.get('findings',[]),existing.get('decisions',[]),
-                    existing.get('groups',[]),existing.get('optimizations',[]),
-                    config.get('constraints',{}),existing.get('codrax'),
-                    population_discovery=existing.get('population_discovery'),
-                    deep_investigation_plan=existing.get('deep_investigation_plan'),
-                    llm=existing.get('llm'))
-                write_json(existing_path,existing)
-                _export_reconciliation(run,existing)
-            if not (run/'report.html').is_file():render_run(run)
+            with publication_guard():
+                if not (run/'reconciliation.json').is_file():
+                    existing['task_graph']=build_task_graph(
+                        existing.get('sources',[]),existing.get('findings',[]),existing.get('decisions',[]),
+                        existing.get('groups',[]),existing.get('optimizations',[]),
+                        config.get('constraints',{}),existing.get('codrax'),
+                        population_discovery=existing.get('population_discovery'),
+                        deep_investigation_plan=existing.get('deep_investigation_plan'),
+                        llm=existing.get('llm'))
+                    write_json(existing_path,existing)
+                    _export_reconciliation(run,existing)
+                if not (run/'report.html').is_file():render_run(run)
             return existing
     catalog=Catalog(run.parent/'catalog.sqlite');catalog.stage(manifest['run_id'],'analyze','running')
     started=perf_counter()
+    context = AnalysisContext(
+        run=run,
+        manifest=manifest,
+        config=config,
+        workers=workers,
+        backend=backend,
+        analysis_fingerprint=analysis_fingerprint,
+        catalog=catalog,
+        started=started,
+        publication_guard=publication_guard,
+    )
+    parsed_sources = _parse_run_sources(context)
+    with SourceQueryRuntime(workers,query_snapshot,
+                            lambda: _raise_if_cancelled(run,'fact_query')) as runtime:
+        context=replace(context,query_runtime=runtime)
+        facts = _prepare_run_facts(context, parsed_sources)
+        evidence = _extract_run_evidence(context, parsed_sources, facts)
+        investigation = _investigate_run_evidence(context, facts)
+        validated = _validate_run_findings(context, parsed_sources, investigation, facts, evidence)
+        return _persist_run_analysis(context, validated)
+
+
+def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
+    """Parse each content digest once; preserve ordered aliases and pool retry behavior."""
+    backend = context.backend
+    config = context.config
+    manifest = context.manifest
+    run = context.run
+    workers = context.workers
     # One database per content digest avoids cross-process SQLite writer
     # contention while still reusing parsing across runs and both sides.
     cache_root=run.parent/'stage-cache';cache_root.mkdir(parents=True,exist_ok=True)
@@ -1187,17 +1239,28 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
         retry=[]
         try:
             with ProcessPoolExecutor(max_workers=min(workers,len(pending) or 1)) as pool:
-                futures={pool.submit(_parse_source,task):task for task in pending}
-                for position,future in enumerate(as_completed(futures),len(completed)+1):
+                queued=iter(pending)
+                futures={}
+                def submit_next():
+                    _raise_if_cancelled(run,'parse')
+                    task=next(queued,None)
+                    if task is not None:futures[pool.submit(_parse_source,task)]=task
+                for _ in range(min(workers,len(pending))):submit_next()
+                position=len(completed)
+                while futures:
+                    future=next(as_completed(futures))
+                    task=futures.pop(future)
+                    position+=1
                     _raise_if_cancelled(run,'parse')
                     try:completed.append(future.result())
                     except BrokenProcessPool:
-                        retry.append(futures[future]);raise
+                        retry.append(task);raise
                     except Exception as exc:
-                        task=futures[future];source=task[0];failed=dict(source,status='failed',error=str(exc))
+                        source=task[0];failed=dict(source,status='failed',error=str(exc))
                         completed.append((failed,None,dict(stage='parse',status='failed',error_type=type(exc).__name__,error=str(exc))))
                     LOG.warning('run_id=%s stage=parse progress=%d/%d status=running',manifest['run_id'],position,len(tasks))
                     append_event(run,run_id=manifest['run_id'],stage='parse',status='running',finished=position,total=len(tasks))
+                    submit_next()
         except BrokenProcessPool as exc:
             finished={row[0]['source_id'] for row in completed}
             retry=[task for task in pending if task[0]['source_id'] not in finished]
@@ -1229,13 +1292,16 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
     if tasks:
         LOG.warning('run_id=%s stage=parse progress=%d/%d status=completed',manifest['run_id'],len(parsed),len(tasks))
         append_event(run,run_id=manifest['run_id'],stage='parse',status='completed',finished=len(parsed),total=len(tasks))
-    sources=[];observations=[];metrics=list(manifest['metrics']);stage_metrics=[];raw_by_source={};source_by_id={}
-    fact_query_cache=StageCache(run.parent/'fact-query-cache.sqlite')
-    fact_query_version=[trace_pipeline_module.TRACE_QUERY_VERSION,
-                        trace_pipeline_module.TRACE_FACT_VERSION]
-    # A run has one, and only one, jank authority. Non-jank metrics remain
-    # untouched, but external and Trace-derived jank records are never mixed.
-    fence_quality=[]
+    return ParsedSources(
+        budgets=budgets,
+        max_threads_per_metric=max_threads_per_metric,
+        parsed=parsed,
+    )
+
+
+def _resolve_run_metric_authority(manifest, config, parsed):
+    """Choose the sole jank authority and resolve/exclude external frame identities."""
+    metrics=list(manifest['metrics'])
     jank_config=validate_jank_detection(config.get('jank_detection'))
     config['jank_detection']=jank_config
     if jank_config['mode']=='external':
@@ -1282,7 +1348,14 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
     if excluded_jank:
         LOG.warning('run_id=%s stage=jank_detection status=excluded_thread thread=android.anim '
                     'records=%d',manifest['run_id'],len(excluded_jank))
+    return MetricAuthority(metrics, jank_config, external_frame_resolution)
+
+
+def _prepare_source_fact_inventory(parsed, metrics, backend, max_threads_per_metric):
+    """Annotate source capabilities and collect only source-local cache dependencies."""
+    sources=[];stage_metrics=[];raw_by_source={};source_by_id={}
     shallow_entries=[]
+    metric_locations = MetricLocationIndex(metrics)
     for source,raw,measurement in parsed:
         source=dict(source)
         if source.get('format')=='openharmony_sys':
@@ -1291,6 +1364,12 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
             source['dfx_evidence_requirements']={family:required_trace_tags('openharmony',family)
                 for family in OPENHARMONY_DFX_TAGS}
         if raw is not None:
+            # Parsing has completed: this engine owns an immutable fact
+            # generation, including noncompact .sys facts. Caller-owned
+            # query_snapshot inputs retain their fresh-per-batch behavior.
+            raw['_query_index_owned']=True
+            if '_fact_query_index' not in raw:
+                raw['_fact_query_index']=FactQueryIndex()
             source['fact_capabilities']=fact_capabilities(raw)
             conversion=(raw.get('source_conversion') or {})
             if conversion.get('output_format')=='text_ftrace' and conversion.get('path'):
@@ -1307,16 +1386,17 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
             # records that actually locate into this source.  Using every
             # record on the same side made one unrelated metric revision
             # invalidate the shallow cache for every Trace in a large batch.
-            relevant=[];seen_metrics=set()
-            for record,_,_ in _locations_for(metrics,source):
-                identity=record.get('metric_id') or id(record)
-                if identity not in seen_metrics:
-                    seen_metrics.add(identity);relevant.append(record)
+            relevant = metric_locations.records_for(source)
             inputs=dict(source_id=source['source_id'],sha256=source.get('sha256'),side=source.get('side'),
                         metrics=relevant,backend=backend,max_threads=max_threads_per_metric)
             if any(row.get('metric_kind') in ('jank','jank_reference') for row in relevant):
                 inputs['frame_trace_schema']='whole-frame-evidence/1'
             shallow_entries.append((source,raw,relevant,inputs))
+    return SourceFactInventory(sources, stage_metrics, raw_by_source, source_by_id, shallow_entries)
+
+
+def _plan_run_fragments(shallow_entries, budgets):
+    """Inventory unlabelled fragments before materializing bounded representatives."""
     # Unlabelled directories can contain hundreds of thousands of frame-like
     # spans.  Build a compact global inventory first, then expand only robust
     # anomalies and bounded normal/reference representatives into full facts.
@@ -1336,16 +1416,22 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
                 normal_fragments_not_planned=0,omitted_planned_fragments=0,
                 selected_anomaly_fragments=0,materialized_anomaly_fragments=0,omitted_anomaly_fragments=0,
                 materialized_sources=0,omitted_sources=0,budget=int(budgets.get('max_unlabelled_observations',2000))))
+    return fragment_plan
+
+
+def _plan_shallow_query_jobs(shallow_entries, fragment_plan, budgets, iterative_config,
+                             backend, max_threads_per_metric, query_facts=None):
+    """Plan shallow observations and independent normal controls without querying."""
     planned_entries=[]
     for source,raw,relevant,inputs in shallow_entries:
         candidate_plan=None if relevant else fragment_plan['by_source'].get(source['source_id'],{})
         planned_inputs=dict(inputs,candidate_plan=candidate_plan)
         planned_entries.append((source,raw,relevant,candidate_plan,planned_inputs))
-    shallow_jobs=[(inputs,lambda source=source,raw=raw,relevant=relevant,candidate_plan=candidate_plan:derive_observations(source,raw,relevant,backend,
+    shallow_jobs=[(inputs,SourceQueryJob(id(raw),lambda source=source,raw=raw,relevant=relevant,candidate_plan=candidate_plan:derive_observations(source,raw,relevant,backend,
         max_threads=max_threads_per_metric,max_wakeup_nodes=int(budgets.get('max_investigation_nodes',256)),
-        max_wakeup_depth=int(budgets.get('max_wakeup_depth',8)),analysis_depth='shallow',candidate_plan=candidate_plan))
+        max_wakeup_depth=int(budgets.get('max_wakeup_depth',8)),analysis_depth='shallow',candidate_plan=candidate_plan,
+        query_facts=query_facts)))
         for source,raw,relevant,candidate_plan,inputs in planned_entries]
-    iterative_config=config.get('iterative_analysis') or {}
     max_controls=int(iterative_config.get('max_normal_control_frames_per_source',16))
     if max_controls<0:raise ValueError('max_normal_control_frames_per_source must be non-negative')
     control_jobs=[];control_entries=[]
@@ -1355,9 +1441,20 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
                     metric_ids=sorted(str(row.get('metric_id')) for row in relevant
                                       if row.get('metric_kind')=='jank'),max_controls=max_controls,
                     control_schema='normal-frame-control/2')
-        control_jobs.append((inputs,lambda source=source,raw=raw,relevant=relevant:
-            derive_normal_frame_controls(source,raw,relevant,backend,max_controls)))
+        control_jobs.append((inputs,SourceQueryJob(id(raw),lambda source=source,raw=raw,relevant=relevant:
+            derive_normal_frame_controls(source,raw,relevant,backend,max_controls,query_facts=query_facts))))
         control_entries.append((source,raw,relevant))
+    return ShallowQueryJobs(planned_entries, shallow_jobs, control_entries, control_jobs, max_controls)
+
+
+def _coalesce_compact_query_jobs(plan: ShallowQueryJobs, fact_query_cache: BatchStageCache,
+                                 fact_query_version, backend, budgets, max_threads_per_metric, query):
+    """Combine cold compact windows while retaining independent cache records."""
+    planned_entries = plan.planned_entries
+    shallow_jobs = plan.shallow_jobs
+    control_entries = plan.control_entries
+    control_jobs = plan.control_jobs
+    max_controls = plan.max_controls
     # Both shallow and normal-control queries may need the same compact Trace.
     # For cold cache misses, plan both sets of windows and hydrate them in one
     # index pass. Keep the two stage-cache records independent so a warm run
@@ -1386,7 +1483,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
                               control_pending=control_pending,shared=shared):
                 if not shared:
                     pending=shallow_pending+control_pending
-                    results=query_snapshot(raw,[query for query,_ in pending],backend)
+                    results=query(raw,[query for query,_ in pending],backend)
                     boundary=len(shallow_pending)
                     shared['shallow']=_materialize_observations(shallow_pending,results[:boundary])
                     shared['control']=_materialize_observations(control_pending,results[boundary:])
@@ -1394,50 +1491,114 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
             shallow_inputs,_=shallow_jobs[shallow_position]
             control_inputs,_=control_jobs[control_position]
             shallow_jobs[shallow_position]=(shallow_inputs,
-                lambda shared_result=shared_result:shared_result('shallow'))
+                SourceQueryJob(id(raw),lambda shared_result=shared_result:shared_result('shallow')))
             control_jobs[control_position]=(control_inputs,
-                lambda shared_result=shared_result:shared_result('control'))
-    for shallow in fact_query_cache.run_many('shallow_observations',fact_query_version,shallow_jobs):
+                SourceQueryJob(id(raw),lambda shared_result=shared_result:shared_result('control')))
+
+def _query_run_shallow_facts(plan: ShallowQueryJobs, fact_query_cache: BatchStageCache,
+                             fact_query_version):
+    """Execute the two ordered cache batches and return concrete observations."""
+    observations = []
+    for shallow in fact_query_cache.run_many('shallow_observations', fact_query_version, plan.shallow_jobs):
         observations.extend(shallow.value)
-    for controls in fact_query_cache.run_many('normal_frame_controls',fact_query_version,control_jobs):
+    for controls in fact_query_cache.run_many('normal_frame_controls', fact_query_version, plan.control_jobs):
         observations.extend(controls.value)
-    apply_local_scopes(observations,sources,manifest.get('local_scopes') or [])
+    return observations
+
+
+def _attach_baseline_frame_references(observations, raw_by_source, source_by_id,
+                                      contract, provider_events, backend, query):
+    """Resolve matched baseline references and hydrate only available source facts."""
+    frame_matching=plan_frame_matches(
+        observations,raw_by_source,source_by_id,contract,
+        provider_events=provider_events)
+    references=list(frame_matching.pop('baseline_references',[]))
+    references_by_source={}
+    for reference in references:
+        references_by_source.setdefault(reference['source_id'],[]).append(reference)
+    for source_id,rows in references_by_source.items():
+        raw=raw_by_source.get(source_id)
+        if raw is None:continue
+        queries=[dict(thread_id=int(row['thread_id']),start_time_us=int(row['start_ns'])//1000,
+                      end_time_us=max(int(row['start_ns'])//1000+1,int(row['end_ns'])//1000),
+                      analysis_depth='shallow',include_frame_trace=True,
+                      frame_start_ns=int(row['start_ns']),frame_end_ns=int(row['end_ns'])) for row in rows]
+        for reference,facts in zip(rows,query(raw,queries,backend)):
+            reference['result']=facts
+            observations.append(reference)
+    available={row['observation_id'] for row in observations}
+    contract['frame_matches']=[dict(row) for row in frame_matching['rows']
+        if row.get('baseline_observation_id') in available]
+    contract['frame_matching']=frame_matching
+    attach_comparisons(observations,contract)
+
+def _prepare_run_facts(
+        context: AnalysisContext, parsed_sources: ParsedSources) -> PreparedFacts:
+    """Compose metric authority, source facts, shallow queries and comparisons."""
+    backend = context.backend
+    budgets = parsed_sources.budgets
+    config = context.config
+    manifest = context.manifest
+    max_threads_per_metric = parsed_sources.max_threads_per_metric
+    runtime=context.query_runtime
+    query_facts=query_snapshot if runtime is None else runtime.query
+    fact_query_cache = StageCache(context.run.parent/'fact-query-cache.sqlite',
+        **({'compute_many':runtime.compute_many} if runtime is not None else {}))
+    fact_query_version = [trace_pipeline_module.TRACE_QUERY_VERSION,
+                          trace_pipeline_module.TRACE_FACT_VERSION]
+    authority = _resolve_run_metric_authority(manifest, config, parsed_sources.parsed)
+    metrics = authority.metrics
+    jank_config = authority.jank_config
+    external_frame_resolution = authority.external_frame_resolution
+    fence_quality = []
+    inventory = _prepare_source_fact_inventory(
+        parsed_sources.parsed, metrics, backend, max_threads_per_metric)
+    sources = inventory.sources
+    stage_metrics = inventory.stage_metrics
+    raw_by_source = inventory.raw_by_source
+    source_by_id = inventory.source_by_id
+    fragment_plan = _plan_run_fragments(inventory.shallow_entries, budgets)
+    iterative_config = config.get('iterative_analysis') or {}
+    plan = _plan_shallow_query_jobs(inventory.shallow_entries, fragment_plan, budgets,
+                                   iterative_config, backend, max_threads_per_metric,query_facts)
+    _coalesce_compact_query_jobs(plan, fact_query_cache, fact_query_version, backend,
+                                 budgets, max_threads_per_metric, query_facts)
+    try:
+        observations = _query_run_shallow_facts(plan, fact_query_cache, fact_query_version)
+    finally:
+        if runtime is not None:fact_query_cache.compute_many=None
+    apply_local_scopes(observations, sources, manifest.get('local_scopes') or [])
     infer_application_scope(observations)
-    has_baseline=any(row.get('side')=='baseline' for row in manifest.get('sources',[])) or any(
-        row.get('side')=='baseline' for row in manifest.get('metrics',[]))
-    contract=(comparison_contract(metrics,manifest.get('comparison_context')) if has_baseline
-              else single_dataset_contract(metrics))
+    has_baseline = any(row.get('side') == 'baseline' for row in manifest.get('sources', [])) or any(
+        row.get('side') == 'baseline' for row in manifest.get('metrics', []))
+    contract = (comparison_contract(metrics, manifest.get('comparison_context')) if has_baseline
+                else single_dataset_contract(metrics))
     if has_baseline:
-        frame_matching=plan_frame_matches(
-            observations,raw_by_source,source_by_id,contract,
-            provider_events=manifest.get('provider_events'))
-        references=list(frame_matching.pop('baseline_references',[]))
-        references_by_source={}
-        for reference in references:
-            references_by_source.setdefault(reference['source_id'],[]).append(reference)
-        for source_id,rows in references_by_source.items():
-            raw=raw_by_source.get(source_id)
-            if raw is None:continue
-            queries=[dict(thread_id=int(row['thread_id']),start_time_us=int(row['start_ns'])//1000,
-                          end_time_us=max(int(row['start_ns'])//1000+1,int(row['end_ns'])//1000),
-                          analysis_depth='shallow',include_frame_trace=True,
-                          frame_start_ns=int(row['start_ns']),frame_end_ns=int(row['end_ns'])) for row in rows]
-            for reference,facts in zip(rows,query_snapshot(raw,queries,backend)):
-                reference['result']=facts
-                observations.append(reference)
-        available={row['observation_id'] for row in observations}
-        contract['frame_matches']=[dict(row) for row in frame_matching['rows']
-            if row.get('baseline_observation_id') in available]
-        contract['frame_matching']=frame_matching
-        attach_comparisons(observations,contract)
+        _attach_baseline_frame_references(observations, raw_by_source, source_by_id,
+            contract, manifest.get('provider_events'), backend, query_facts)
     # Cross-frame output is built only after concrete per-frame hypotheses are
     # available. Shallow states guide investigation but are not report findings.
-    cross_frame_patterns=[]
-    select_anomalies(observations)
-    population_discovery=discover_population_anomalies(observations)
-    representative_plan=select_representatives(
-        observations,int(iterative_config.get('max_representatives_per_group',3)),
-        population_discovery.get('investigate_observation_ids'))
+    return PreparedFacts(
+        contract=contract,
+        external_frame_resolution=external_frame_resolution,
+        fact_query_cache=fact_query_cache,
+        fact_query_version=fact_query_version,
+        fence_quality=fence_quality,
+        fragment_plan=fragment_plan,
+        has_baseline=has_baseline,
+        iterative_config=iterative_config,
+        jank_config=jank_config,
+        metrics=metrics,
+        observations=observations,
+        raw_by_source=raw_by_source,
+        source_by_id=source_by_id,
+        sources=sources,
+        stage_metrics=stage_metrics,
+    )
+
+
+def _plan_deep_investigation(observations, population_discovery, constraints):
+    """Select target profiles and the trusted baseline references they require."""
     # Full-batch shallow facts decide what deserves investigation.  Deep facts
     # are then fetched only for selected targets and the baseline observations
     # required by their trusted pair/cohort comparison.
@@ -1446,7 +1607,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
     for observation in observations:
         if observation.get('side')!='target' or not observation.get('selection',{}).get('selected'):continue
         if observation.get('observation_id') not in investigation_population:continue
-        plan=plan_evidence_query(observation,config.get('constraints',{}));observation['investigation_plan']=plan
+        plan=plan_evidence_query(observation,constraints);observation['investigation_plan']=plan
         profile=plan['profile'];comparison=observation.get('comparison',{})
         if profile=='none':continue
         deep_plan.setdefault(observation['observation_id'],set()).add(profile)
@@ -1458,55 +1619,53 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
             deep_plan.setdefault(identity,set()).add(profile)
             if identity in by_observation:
                 by_observation[identity].setdefault('investigation_plan',dict(plan,reason='baseline_reference_for_'+plan['reason']))
-    materialized_deep=set()
-    def materialize_deep(identities,stage):
-        pending=sorted(set(identities)-materialized_deep)
-        by_source={}
-        for identity in pending:
-            observation=by_observation.get(identity)
-            if observation:by_source.setdefault(observation['source_id'],[]).append(observation)
-        finished=0
-        LOG.warning('run_id=%s stage=%s progress=0/%d status=running',manifest['run_id'],stage,len(pending))
-        append_event(run,run_id=manifest['run_id'],stage=stage,status='running',finished=0,total=len(pending))
-        for source_id,rows in sorted(by_source.items()):
-            _raise_if_cancelled(run,stage)
-            raw=raw_by_source[source_id];source=source_by_id[source_id];prepared=[]
-            for observation in rows:
-                profiles=deep_plan.get(observation['observation_id'],set())
-                profile=next(iter(profiles)) if len(profiles)==1 else 'all'
-                query=dict(thread_id=int(observation['thread_id']),start_time_us=observation['start_ns']//1000,
-                    end_time_us=max(observation['start_ns']//1000+1,observation['end_ns']//1000),analysis_depth='deep',
-                    investigation_profile=profile,
-                    max_wakeup_nodes=int(budgets.get('max_investigation_nodes',256)),
-                    max_wakeup_depth=int(budgets.get('max_wakeup_depth',8)),
-                    sleep_wakeup_min_duration_us=float(
-                        (config.get('analysis_policy') or {}).get('sleep_wakeup_min_duration_us',100)))
-                if observation.get('metric_kind') in ('jank','jank_reference'):
-                    query.update(include_frame_trace=True,frame_start_ns=observation['start_ns'],
-                                 frame_end_ns=observation['end_ns'])
-                    query['frame_vsync_id']=(observation.get('scope') or {}).get('do_frame_vsync_id')
-                inputs=dict(sha256=source.get('sha256'),query=query,backend=backend)
-                prepared.append((observation,query,inputs))
-            hits=fact_query_cache.lookup_many('deep_query',fact_query_version,[item[2] for item in prepared])
-            misses=[query for (_,query,_),hit in zip(prepared,hits) if hit is None]
-            computed=iter(query_snapshot(raw,misses,backend) if misses else [])
-            jobs=[]
-            for (_,_,inputs),hit in zip(prepared,hits):
-                value=hit.value if hit is not None else next(computed)
-                jobs.append((inputs,lambda value=value:value))
-            results=fact_query_cache.run_many('deep_query',fact_query_version,jobs)
-            for (observation,query,_),deep in zip(prepared,results):
-                result=deep.value
-                result['continuation']=_continuation_protocol(observation,source,query,result,generation=1)
-                observation['result']=result;observation['analysis_depth']='deep'
-                materialized_deep.add(observation['observation_id']);finished+=1
-            LOG.warning('run_id=%s stage=%s progress=%d/%d status=running',
-                        manifest['run_id'],stage,finished,len(pending))
-            append_event(run,run_id=manifest['run_id'],stage=stage,status='running',
-                         finished=finished,total=len(pending))
-        append_event(run,run_id=manifest['run_id'],stage=stage,status='completed',
-                     finished=finished,total=len(pending))
+    return DeepQueryPlan(by_observation,deep_plan,reference_ids,investigation_population)
 
+
+def _query_deep_source(rows, raw, source, deep_plan, budgets, policy, backend,
+                       fact_query_cache: BatchStageCache, fact_query_version, materialized_deep, query_facts):
+    """Batch only cache misses, then attach continuation facts in observation order."""
+    prepared=[]
+    for observation in rows:
+        profiles=deep_plan.get(observation['observation_id'],set())
+        profile=next(iter(profiles)) if len(profiles)==1 else 'all'
+        query=dict(thread_id=int(observation['thread_id']),start_time_us=observation['start_ns']//1000,
+            end_time_us=max(observation['start_ns']//1000+1,observation['end_ns']//1000),analysis_depth='deep',
+            investigation_profile=profile,
+            max_wakeup_nodes=int(budgets.get('max_investigation_nodes',256)),
+            max_wakeup_depth=int(budgets.get('max_wakeup_depth',8)),
+            sleep_wakeup_min_duration_us=float(
+                policy.get('sleep_wakeup_min_duration_us',100)))
+        if observation.get('metric_kind') in ('jank','jank_reference'):
+            query.update(include_frame_trace=True,frame_start_ns=observation['start_ns'],
+                         frame_end_ns=observation['end_ns'])
+            query['frame_vsync_id']=(observation.get('scope') or {}).get('do_frame_vsync_id')
+        inputs=dict(sha256=source.get('sha256'),query=query,backend=backend)
+        prepared.append((observation,query,inputs))
+    hits=fact_query_cache.lookup_many('deep_query',fact_query_version,[item[2] for item in prepared])
+    misses=[query for (_,query,_),hit in zip(prepared,hits) if hit is None]
+    computed=iter(query_facts(raw,misses,backend) if misses else [])
+    jobs=[]
+    for (_,_,inputs),hit in zip(prepared,hits):
+        value=hit.value if hit is not None else next(computed)
+        jobs.append((inputs,lambda value=value:value))
+    results=fact_query_cache.run_many('deep_query',fact_query_version,jobs)
+    finished = 0
+    for (observation,query,_),deep in zip(prepared,results):
+        result=deep.value
+        result['continuation']=_continuation_protocol(observation,source,query,result,generation=1)
+        observation['result']=result;observation['analysis_depth']='deep'
+        materialized_deep.add(observation['observation_id'])
+        finished += 1
+    return finished
+
+
+
+def _expand_deep_investigation(plan: DeepQueryPlan, representative_plan, materialized_deep,
+                                iterative_config, make_analyzer, materialize_deep):
+    """Expand supported mechanisms and bounded residual representatives through query ports."""
+    by_observation=plan.by_observation;deep_plan=plan.profiles
+    reference_ids=plan.reference_ids;investigation_population=plan.population
     seed_targets={identity for identity in representative_plan.get('representative_observation_ids',[])
                   if identity in deep_plan}
     seed_ids=set(seed_targets)
@@ -1522,15 +1681,14 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
         'priority_insufficiency':{'runnable'},'cpu_scheduling_delay':{'runnable'},'sleep_dependency':{'sleep'},
         'lock_contention':{'d'},'io_blocking':{'io'}}
     supported_seed_ids=set();preliminary={};validation_targets=set();extraction_rounds=[]
-    constraints=config.get('constraints',{});analysis_policy=config.get('analysis_policy',{})
+    analyze = make_analyzer()
     max_rounds=int(iterative_config.get('max_rounds',3))
     residual_per_group=int(iterative_config.get('max_residual_representatives_per_branch',3))
     for round_index in range(1,max_rounds+1):
         for identity in sorted(materialized_deep&investigation_population):
             if identity in preliminary:continue
             observation=by_observation[identity]
-            preliminary[identity]=analyze_observation(
-                observation,observation,constraints,analysis_policy)[0]
+            preliminary[identity]=analyze(observation)
         supported_seed_ids={identity for identity,hypotheses in preliminary.items()
                             if any(row.get('status')=='supported' for row in hypotheses)}
         supported_profiles=set()
@@ -1565,6 +1723,74 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
         supported_representative_ids=sorted(supported_seed_ids),
         validation_target_ids=sorted(validation_targets),materialized_fact_ids=sorted(deep_ids),
         deferred_target_ids=sorted(investigation_population-materialized_deep),rounds=extraction_rounds)
+    return deep_ids,deep_investigation_plan
+
+
+def _extract_run_evidence(
+        context: AnalysisContext, parsed_sources: ParsedSources,
+        facts: PreparedFacts) -> DeepEvidence:
+    """Compose population planning, bounded materialization and IO enrichment."""
+    backend = context.backend
+    budgets = parsed_sources.budgets
+    config = context.config
+    contract = facts.contract
+    fact_query_cache = facts.fact_query_cache
+    fact_query_version = facts.fact_query_version
+    has_baseline = facts.has_baseline
+    iterative_config = facts.iterative_config
+    manifest = context.manifest
+    observations = facts.observations
+    raw_by_source = facts.raw_by_source
+    run = context.run
+    source_by_id = facts.source_by_id
+    sources = facts.sources
+    select_anomalies(observations)
+    population_discovery=discover_population_anomalies(observations)
+    representative_plan=select_representatives(
+        observations,int(iterative_config.get('max_representatives_per_group',3)),
+        population_discovery.get('investigate_observation_ids'))
+    plan=_plan_deep_investigation(observations,population_discovery,config.get('constraints',{}))
+    by_observation=plan.by_observation;deep_plan=plan.profiles
+    materialized_deep=set()
+    runtime=context.query_runtime
+    query_facts=query_snapshot if runtime is None else runtime.query
+    def materialize_deep(identities,stage):
+        pending=sorted(set(identities)-materialized_deep)
+        by_source={}
+        for identity in pending:
+            observation=by_observation.get(identity)
+            if observation:by_source.setdefault(observation['source_id'],[]).append(observation)
+        finished=0
+        LOG.warning('run_id=%s stage=%s progress=0/%d status=running',manifest['run_id'],stage,len(pending))
+        append_event(run,run_id=manifest['run_id'],stage=stage,status='running',finished=0,total=len(pending))
+        def extract_source(source_id,rows):
+            _raise_if_cancelled(run,stage)
+            raw=raw_by_source[source_id];source=source_by_id[source_id];prepared=[]
+            return _query_deep_source(
+                rows,raw,source,deep_plan,budgets,config.get('analysis_policy') or {},
+                backend,fact_query_cache,fact_query_version,materialized_deep,query_facts)
+        jobs=[SourceQueryJob(id(raw_by_source[source_id]),
+                            lambda source_id=source_id,rows=rows:extract_source(source_id,rows))
+              for source_id,rows in sorted(by_source.items())]
+        results=(runtime.compute_many(jobs) if runtime is not None else (job() for job in jobs))
+        for count in results:
+            finished += count
+            LOG.warning('run_id=%s stage=%s progress=%d/%d status=running',
+                        manifest['run_id'],stage,finished,len(pending))
+            append_event(run,run_id=manifest['run_id'],stage=stage,status='running',
+                         finished=finished,total=len(pending))
+        append_event(run,run_id=manifest['run_id'],stage=stage,status='completed',
+                     finished=finished,total=len(pending))
+
+    def make_analyzer():
+        constraints = config.get('constraints', {})
+        resolved_policy = analysis_policy(config)
+        return lambda observation: analyze_observation(
+            observation, observation, constraints, resolved_policy)[0]
+    deep_ids,deep_investigation_plan=_expand_deep_investigation(
+        plan,representative_plan,materialized_deep,iterative_config,
+        make_analyzer,
+        materialize_deep)
     io_conversion=enrich_io(run,observations,sources,config.get('io_conversion'))
     if io_conversion.get('enabled') or io_conversion.get('requested'):
         LOG.warning('run_id=%s stage=io_conversion progress=%d/%d status=%s',manifest['run_id'],
@@ -1575,6 +1801,33 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
                  failed=io_conversion.get('failed',0))
     if has_baseline:attach_comparisons(observations,contract)
     select_anomalies(observations)
+    return DeepEvidence(
+        deep_ids=deep_ids,
+        deep_investigation_plan=deep_investigation_plan,
+        io_conversion=io_conversion,
+        population_discovery=population_discovery,
+        representative_plan=representative_plan,
+    )
+
+
+def _observation_hypotheses(observation, constraints, policy):
+    """Build relative and absolute hypotheses through the same root-rule entry."""
+    hypotheses, records, candidate = analyze_observation(
+        observation, observation, constraints, policy)
+    absolute = dict(observation, comparison={})
+    validation_hypotheses = analyze_observation(absolute, absolute, constraints, policy)[0]
+    return dict(hypotheses=hypotheses, records=records, candidate=candidate,
+                validation_hypotheses=validation_hypotheses)
+
+
+def _investigate_run_evidence(context: AnalysisContext, facts: PreparedFacts) -> InvestigationResults:
+    """Apply shared root rules and optional external explanations to concrete facts."""
+    config = context.config
+    contract = facts.contract
+    manifest = context.manifest
+    observations = facts.observations
+    run = context.run
+    sources = facts.sources
     findings=[];decisions=[];optimizations=[]
     investigation_cache=StageCache(run.parent/'analysis-cache.sqlite')
     investigation_version=[investigation_module.INVESTIGATION_VERSION,'absolute-validation-hypotheses/1']
@@ -1586,18 +1839,12 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
     total_observations=len(investigation_observations);progress_step=max(1,(total_observations+9)//10) if total_observations else 1
     LOG.warning('run_id=%s stage=investigate progress=0/%d status=running',manifest['run_id'],total_observations)
     append_event(run,run_id=manifest['run_id'],stage='investigate',status='running',finished=0,total=total_observations)
-    constraints=config.get('constraints',{});analysis_policy=config.get('analysis_policy',{})
+    constraints=config.get('constraints',{});resolved_policy=analysis_policy(config)
     investigation_jobs=[]
     for observation in investigation_observations:
-        inputs=dict(observation=observation,constraints=constraints,analysis_policy=analysis_policy)
+        inputs=dict(observation=observation,constraints=constraints,analysis_policy=resolved_policy)
         def investigate_payload(observation=observation):
-            hypotheses,records,candidate=analyze_observation(
-                observation,observation,constraints,analysis_policy)
-            absolute=dict(observation,comparison={})
-            validation_hypotheses=analyze_observation(
-                absolute,absolute,constraints,analysis_policy)[0]
-            return dict(hypotheses=hypotheses,records=records,candidate=candidate,
-                        validation_hypotheses=validation_hypotheses)
+            return _observation_hypotheses(observation,constraints,resolved_policy)
         investigation_jobs.append((inputs,investigate_payload))
     investigation_results=investigation_cache.run_many('investigate',investigation_version,investigation_jobs)
     for position,(observation,cached) in enumerate(zip(investigation_observations,investigation_results),1):
@@ -1615,6 +1862,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
                      top_function=leaf_functions[0]['name'] if leaf_functions else None,
                      causal_function=normalize_name(hypotheses[0].get('function')) if hypotheses[0].get('function') else None,
                      comparison_highlight=comparison_highlight(observation.get('comparison',{})))
+        if constraints:finding['constraints']=dict(constraints)
         findings.append(finding);decisions.extend(records)
         if candidate and observation.get('selection',{}).get('selected'):
             optimizations.append(review_source(candidate,source_index))
@@ -1625,6 +1873,9 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
         findings.append(dict(reference,hypotheses=[],decision_ids=[],validation_hypotheses=[],
             comparison_contract_id=contract['id'],top_function=None,causal_function=None,
             comparison_highlight=None,analysis_purpose='baseline_frame_reference'))
+    _apply_investigation_decisions(run,findings,config,context.catalog,facts.raw_by_source,
+        facts.source_by_id,facts.fact_query_cache,resolved_policy,decisions,optimizations,source_index,contract)
+    _raise_if_cancelled(run,'investigation_decision')
     llm_summary=resolve_llm_frames(findings,config.get('llm'))
     LOG.warning('run_id=%s stage=llm_single_frame progress=%d/%d answered=%d',
                 manifest['run_id'],llm_summary['submitted'],llm_summary['eligible'],llm_summary['answered'])
@@ -1635,27 +1886,47 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
     except codrax_runner_module.CodraxCancelled as exc:
         raise AnalysisCancelled(str(exc)) from exc
     decisions.extend(codrax_decisions)
-    cross_frame_patterns=discover_cross_frame_patterns(findings,has_baseline)
-    hypothesis_validation=validate_hypotheses(
-        findings,representative_plan,int(iterative_config.get('max_rounds',3)),
-        int(iterative_config.get('max_residual_representatives_per_branch',3)))
-    complete_hypotheses=[row for row in hypothesis_validation.get('hypotheses',[])
-                         if row.get('validation_complete')]
-    complete_hypothesis_ids={row['id'] for row in complete_hypotheses}
-    validated_signatures={row.get('signature_key') for row in complete_hypotheses}
-    cross_frame_patterns=[row for row in cross_frame_patterns
-                          if (row.get('evidence') or {}).get('signature_key') in validated_signatures]
-    cross_frame_patterns.extend(discover_cross_frame_anomalies(
-        findings,has_baseline,(iterative_config.get('cross_frame_validation') or {})))
-    pattern_impact_attribution=build_pattern_attribution(cross_frame_patterns,findings)
-    cross_frame_patterns.sort(key=lambda row:(-int(row.get('affected_frames') or 0),
-        -int((row.get('impact_attribution') or {}).get('exclusive_frames') or 0),row.get('title',''),row['id']))
+    return InvestigationResults(
+        codrax_summary=codrax_summary,
+        decisions=decisions,
+        findings=findings,
+        investigation_cache=investigation_cache,
+        llm_summary=llm_summary,
+        optimizations=optimizations,
+    )
+
+
+def _sort_cross_frame_patterns(patterns):
+    """Keep the same impact/title ordering for ordinary and continued analysis."""
+    patterns.sort(key=lambda row:(-int(row.get('affected_frames') or 0),
+        -int((row.get('impact_attribution') or {}).get('exclusive_frames') or 0),
+        row.get('title',''),row['id']))
+
+
+def _select_target_findings(findings):
+    """Keep selected target findings in their existing count/duration/id order."""
+    selected = [row for row in findings if row.get('side') == 'target'
+                and row.get('selection', {}).get('selected')]
+    selected.sort(key=lambda row:(-float(row.get('count',0)),
+        -max(0,row.get('end_ns',0)-row.get('start_ns',0)),row['observation_id']))
+    return selected
+
+
+def _complete_validation_hypotheses(hypothesis_validation):
+    """Retain only complete hypotheses without mutating candidate validation."""
+    complete=[row for row in hypothesis_validation.get('hypotheses',[]) if row.get('validation_complete')]
+    return complete,{row['id'] for row in complete},{row.get('signature_key') for row in complete}
+
+
+def _project_formal_validation(findings, hypothesis_validation, complete_hypotheses, complete_hypothesis_ids):
+    """Retain candidate diagnostics and publish coverage from complete hypotheses."""
     formal_matrix=[row for row in hypothesis_validation.get('matrix',[])
                    if row.get('hypothesis_id') in complete_hypothesis_ids]
     target_ids={row['observation_id'] for row in findings if row.get('side')=='target'
                 and row.get('metric_kind')=='jank' and (row.get('selection') or {}).get('selected')}
     formally_explained={row['observation_id'] for row in formal_matrix
-                        if row.get('side')=='target' and row.get('status')=='supported'}
+                        if row.get('side')=='target' and row.get('status')=='supported'
+                        and row['observation_id'] in target_ids}
     hypothesis_validation['candidate_explained_target_frames']=hypothesis_validation.get('explained_target_frames',0)
     hypothesis_validation['candidate_unexplained_target_observation_ids']=list(
         hypothesis_validation.get('unexplained_target_observation_ids') or [])
@@ -1663,26 +1934,34 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
     hypothesis_validation['unexplained_target_observation_ids']=sorted(target_ids-formally_explained)
     hypothesis_validation['coverage_ratio']=round(len(formally_explained)/max(1,len(target_ids)),4)
     formal_validation=dict(hypothesis_validation,hypotheses=complete_hypotheses,matrix=formal_matrix)
+    return formal_validation
+
+
+def _validate_population_findings(findings, representative_plan, iterative_config, has_baseline):
+    """Validate hypotheses before deriving formal impact and cross-frame patterns."""
+    cross_frame_patterns=discover_cross_frame_patterns(findings,has_baseline)
+    hypothesis_validation=validate_hypotheses(
+        findings,representative_plan,int(iterative_config.get('max_rounds',3)),
+        int(iterative_config.get('max_residual_representatives_per_branch',3)))
+    complete_hypotheses,complete_hypothesis_ids,validated_signatures=_complete_validation_hypotheses(hypothesis_validation)
+    cross_frame_patterns=[row for row in cross_frame_patterns
+                          if (row.get('evidence') or {}).get('signature_key') in validated_signatures]
+    cross_frame_patterns.extend(discover_cross_frame_anomalies(
+        findings,has_baseline,(iterative_config.get('cross_frame_validation') or {})))
+    pattern_impact_attribution=build_pattern_attribution(cross_frame_patterns,findings)
+    _sort_cross_frame_patterns(cross_frame_patterns)
+    formal_validation=_project_formal_validation(
+        findings,hypothesis_validation,complete_hypotheses,complete_hypothesis_ids)
     impact_attribution=build_impact_attribution(findings,formal_validation)
-    LOG.warning('run_id=%s stage=cross_frame_discovery progress=%d/%d status=completed',
-                manifest['run_id'],len(cross_frame_patterns),len(cross_frame_patterns))
-    append_event(run,run_id=manifest['run_id'],stage='cross_frame_discovery',status='completed',
-                 finished=len(cross_frame_patterns),total=len(cross_frame_patterns))
-    application_resource_lenses=build_resource_lenses(findings,has_baseline)
-    LOG.warning('run_id=%s stage=codrax_single_frame progress=%d/%d status=%s',manifest['run_id'],
-                codrax_summary.get('submitted',0),codrax_summary.get('eligible',0),
-                'partial' if codrax_summary.get('failed') else 'succeeded')
-    append_event(run,run_id=manifest['run_id'],stage='codrax_single_frame',
-                 status='partial' if codrax_summary.get('failed') else 'succeeded',
-                 finished=codrax_summary.get('submitted',0),total=codrax_summary.get('eligible',0))
-    associations=metric_associations(metrics,sources)
-    books=ledgers(metrics,contract)
+    return PopulationValidation(hypothesis_validation,validated_signatures,cross_frame_patterns,
+                                impact_attribution,pattern_impact_attribution)
+
+
+def _group_validated_findings(findings, validated_signatures, budgets, optimizations):
+    """Keep every selected target finding; formal coverage remains a separate projection."""
     # Baseline observations remain in the mechanism ledger and paired evidence,
     # but the issue list is target-facing.
-    selected_findings=[finding for finding in findings if finding.get('side')=='target' and
-                       finding.get('selection',{}).get('selected')]
-    selected_findings.sort(key=lambda row:(-float(row.get('count',0)),
-        -max(0,row.get('end_ns',0)-row.get('start_ns',0)),row['observation_id']))
+    selected_findings = _select_target_findings(findings)
     # Grouping is a linear fold and must not silently remove target anomalies.
     # The configured value is retained as a diagnostic batch-size hint, not a
     # correctness cap. Deep investigation is bounded earlier per observation.
@@ -1706,16 +1985,11 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
     attach_counterexamples(groups,findings)
     invalidate_optimizations_from_group_validation(groups,optimizations)
     scope_views=build_scope_views(groups,findings)
-    catalog.annotate_history(manifest['run_id'],groups,config.get('history_runs'))
-    books['mechanisms'],books['mechanism_coverage_on_worsened']=mechanism_ledger(
-        findings,books.get('transitions',{}))
-    task_graph=build_task_graph(sources,observations,decisions,groups,optimizations,config.get('constraints',{}),codrax_summary,
-                                fragment_plan['inventory'],io_conversion,patterns=cross_frame_patterns,
-                                representative_plan=representative_plan,
-                                hypothesis_validation=hypothesis_validation,
-                                impact_attribution=impact_attribution,
-                                population_discovery=population_discovery,
-                                deep_investigation_plan=deep_investigation_plan,llm=llm_summary)
+    return GroupedFindings(groups,formal_groups,scope_views,grouping_coverage)
+
+
+def _assess_run_status(sources, metrics, associations, contract, fence_quality, io_conversion):
+    """Assess input/result completeness without changing findings or root causes."""
     observed_count=sum(s['status']=='observed' for s in sources)
     unresolved_metrics=sum(row['status']!='matched' for row in associations)
     unresolved_fences=sum(row.get('status')!='observed' for row in fence_quality)
@@ -1729,6 +2003,12 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
     acceptance_status=('analysis_reconciled' if metrics and not unresolved_metrics and contract_comparable
                        else 'probe_passed' if sources and observed_count==len(sources)
                        else 'synthetic_only' if not sources else 'unverified_input')
+    return RunAssessment(run_status,acceptance_status,observed_count,unresolved_metrics,unresolved_fences)
+
+
+def _project_analysis_limitations(config, jank_config, fence_quality, fragment_inventory,
+                                  observations, io_conversion):
+    """Project the ordered existing limitations without performing investigations."""
     limitations=['text_ftrace_subset','frame_identity_partial','binder_pairing_partial',
                  'lock_owner_not_supported','io_typed_block_events_only']
     if not io_conversion.get('enabled'):
@@ -1740,13 +2020,76 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
         limitations.append('present_fence_direct_trace_detection_not_configured')
     elif any(row.get('status')!='observed' for row in fence_quality):
         limitations.append('present_fence_trace_adapter_partial')
-    if fragment_plan['inventory'].get('status')=='budget_exhausted':
+    if fragment_inventory.get('status')=='budget_exhausted':
         limitations.append('unlabelled_fragment_materialization_budget_exhausted')
     if any(row.get('thread_selection',{}).get('truncated') for row in observations):
         limitations.append('metric_thread_investigation_budget_truncated')
     if any(row.get('result',{}).get('wakeup_source_graph',{}).get('status')=='budget_exhausted' for row in observations):
         limitations.append('wakeup_graph_budget_exhausted_frontier_saved')
+    return limitations
+
+
+def _project_run_coverage(sources, metrics, associations, observations, deep_ids, fragment_inventory, status):
+    """Count primary observations, baseline references and materialization gaps separately."""
+    observed_count=status.observed_count;unresolved_metrics=status.unresolved_metrics
+    unresolved_fences=status.unresolved_fences
     primary_observations=[row for row in observations if row.get('metric_kind')!='jank_reference']
+    return dict(sources=len(sources),analyzed=observed_count,
+            failed=sum(s['status']=='failed' for s in sources),unsupported=sum(s['status']=='unsupported' for s in sources),
+            budget_exhausted=sum(s['status']=='budget_exhausted' for s in sources),
+            metrics=len(metrics),matched_metrics=sum(r['status']=='matched' for r in associations),unresolved_metrics=unresolved_metrics,
+            unresolved_fence_groups=unresolved_fences,observations=len(primary_observations),
+            deep_observations=len(deep_ids),
+            shallow_only_observations=max(0,len(primary_observations)-len(deep_ids)),
+            baseline_reference_observations=len(observations)-len(primary_observations),
+            normal_control_observations=sum(row.get('metric_kind')=='jank_control' for row in observations),
+            fragment_candidates=fragment_inventory.get('candidate_fragments',0),
+            materialized_fragments=fragment_inventory.get('materialized_fragments',0),
+            omitted_fragments=fragment_inventory.get('summarized_only_fragments',0),
+            budget_omitted_fragments=fragment_inventory.get('omitted_planned_fragments',0),
+            omitted_anomaly_fragments=fragment_inventory.get('omitted_anomaly_fragments',0))
+
+
+def _assemble_run_analysis(context, facts, evidence, investigation, population, grouping,
+                            status, associations, books, task_graph, application_resource_lenses):
+    """Assemble the existing analysis schema from computed projections, with no IO."""
+    analysis_fingerprint = context.analysis_fingerprint
+    codrax_summary = investigation.codrax_summary
+    config = context.config
+    contract = facts.contract
+    decisions = investigation.decisions
+    deep_ids = evidence.deep_ids
+    deep_investigation_plan = evidence.deep_investigation_plan
+    external_frame_resolution = facts.external_frame_resolution
+    fact_query_cache = facts.fact_query_cache
+    fence_quality = facts.fence_quality
+    findings = investigation.findings
+    fragment_plan = facts.fragment_plan
+    has_baseline = facts.has_baseline
+    investigation_cache = investigation.investigation_cache
+    io_conversion = evidence.io_conversion
+    jank_config = facts.jank_config
+    llm_summary = investigation.llm_summary
+    manifest = context.manifest
+    metrics = facts.metrics
+    observations = facts.observations
+    optimizations = investigation.optimizations
+    population_discovery = evidence.population_discovery
+    representative_plan = evidence.representative_plan
+    sources = facts.sources
+    stage_metrics = facts.stage_metrics
+    started = context.started
+    cross_frame_patterns=population.cross_frame_patterns
+    hypothesis_validation=population.hypothesis_validation
+    impact_attribution=population.impact_attribution
+    pattern_impact_attribution=population.pattern_impact_attribution
+    groups = grouping.groups
+    formal_groups = grouping.formal_groups
+    scope_views = grouping.scope_views
+    grouping_coverage = grouping.grouping_coverage
+    run_status=status.run_status;acceptance_status=status.acceptance_status
+    limitations=_project_analysis_limitations(config,jank_config,fence_quality,
+        fragment_plan['inventory'],observations,io_conversion)
     result=dict(schema='perfsage-vnext-analysis/1',engine=ENGINE_VERSION,report_contract=REPORT_VERSION,
         run_id=manifest['run_id'],status=run_status,analysis_fingerprint=analysis_fingerprint,
         analysis_mode='comparison' if has_baseline else 'single_dataset',
@@ -1764,86 +2107,182 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False):
         application_resource_lenses=application_resource_lenses,
         external_frame_resolution=external_frame_resolution,fragment_inventory=fragment_plan['inventory'],
         decisions=decisions,optimizations=optimizations,llm=llm_summary,codrax=codrax_summary,io_conversion=io_conversion,
-        task_graph=task_graph,coverage=dict(sources=len(sources),analyzed=observed_count,
-            failed=sum(s['status']=='failed' for s in sources),unsupported=sum(s['status']=='unsupported' for s in sources),
-            budget_exhausted=sum(s['status']=='budget_exhausted' for s in sources),
-            metrics=len(metrics),matched_metrics=sum(r['status']=='matched' for r in associations),unresolved_metrics=unresolved_metrics,
-            unresolved_fence_groups=unresolved_fences,observations=len(primary_observations),
-            deep_observations=len(deep_ids),
-            shallow_only_observations=max(0,len(primary_observations)-len(deep_ids)),
-            baseline_reference_observations=len(observations)-len(primary_observations),
-            normal_control_observations=sum(row.get('metric_kind')=='jank_control' for row in observations),
-            fragment_candidates=fragment_plan['inventory'].get('candidate_fragments',0),
-            materialized_fragments=fragment_plan['inventory'].get('materialized_fragments',0),
-            omitted_fragments=fragment_plan['inventory'].get('summarized_only_fragments',0),
-            budget_omitted_fragments=fragment_plan['inventory'].get('omitted_planned_fragments',0),
-            omitted_anomaly_fragments=fragment_plan['inventory'].get('omitted_anomaly_fragments',0)),
+        task_graph=task_graph,coverage=_project_run_coverage(
+            sources,metrics,associations,observations,deep_ids,fragment_plan['inventory'],status),
         stage_metrics=stage_metrics+fact_query_cache.metrics+investigation_cache.metrics,present_fence_quality=fence_quality,
         grouping_coverage=grouping_coverage,
         elapsed_ms=round((perf_counter()-started)*1000,3),limitations=limitations)
-    write_json(run/'analysis.json',result);catalog.stage(manifest['run_id'],'analyze',result['status'],str(run/'analysis.json'),elapsed_ms=result['elapsed_ms'])
-    catalog.save_groups(manifest['run_id'],groups)
-    append_event(run,run_id=manifest['run_id'],stage='analyze',status=result['status'],elapsed_ms=result['elapsed_ms'],groups=len(groups))
-    _export_reconciliation(run,result)
-    render_run(run)
+    return ValidatedAnalysis(result=result,groups=groups)
+
+
+
+def _validate_run_findings(
+        context: AnalysisContext, parsed_sources: ParsedSources,
+        investigation: InvestigationResults, facts: PreparedFacts,
+        evidence: DeepEvidence) -> ValidatedAnalysis:
+    """Compose population validation, groups, status and the unchanged result schema."""
+    budgets = parsed_sources.budgets
+    catalog = context.catalog
+    codrax_summary = investigation.codrax_summary
+    config = context.config
+    contract = facts.contract
+    decisions = investigation.decisions
+    deep_investigation_plan = evidence.deep_investigation_plan
+    fence_quality = facts.fence_quality
+    findings = investigation.findings
+    fragment_plan = facts.fragment_plan
+    has_baseline = facts.has_baseline
+    io_conversion = evidence.io_conversion
+    iterative_config = facts.iterative_config
+    llm_summary = investigation.llm_summary
+    manifest = context.manifest
+    metrics = facts.metrics
+    observations = facts.observations
+    optimizations = investigation.optimizations
+    population_discovery = evidence.population_discovery
+    representative_plan = evidence.representative_plan
+    run = context.run
+    sources = facts.sources
+    population=_validate_population_findings(findings,representative_plan,iterative_config,has_baseline)
+    cross_frame_patterns=population.cross_frame_patterns
+    hypothesis_validation=population.hypothesis_validation
+    validated_signatures=population.validated_signatures
+    impact_attribution=population.impact_attribution
+    LOG.warning('run_id=%s stage=cross_frame_discovery progress=%d/%d status=completed',
+                manifest['run_id'],len(cross_frame_patterns),len(cross_frame_patterns))
+    append_event(run,run_id=manifest['run_id'],stage='cross_frame_discovery',status='completed',
+                 finished=len(cross_frame_patterns),total=len(cross_frame_patterns))
+    application_resource_lenses=build_resource_lenses(findings,has_baseline)
+    LOG.warning('run_id=%s stage=codrax_single_frame progress=%d/%d status=%s',manifest['run_id'],
+                codrax_summary.get('submitted',0),codrax_summary.get('eligible',0),
+                'partial' if codrax_summary.get('failed') else 'succeeded')
+    append_event(run,run_id=manifest['run_id'],stage='codrax_single_frame',
+                 status='partial' if codrax_summary.get('failed') else 'succeeded',
+                 finished=codrax_summary.get('submitted',0),total=codrax_summary.get('eligible',0))
+    associations=metric_associations(metrics,sources)
+    books=ledgers(metrics,contract)
+    grouping=_group_validated_findings(findings,validated_signatures,budgets,optimizations)
+    groups = grouping.groups
+    catalog.annotate_history(manifest['run_id'],groups,config.get('history_runs'),findings=findings)
+    books['mechanisms'],books['mechanism_coverage_on_worsened']=mechanism_ledger(
+        findings,books.get('transitions',{}))
+    task_graph=build_task_graph(sources,observations,decisions,groups,optimizations,config.get('constraints',{}),codrax_summary,
+                                fragment_plan['inventory'],io_conversion,patterns=cross_frame_patterns,
+                                representative_plan=representative_plan,
+                                hypothesis_validation=hypothesis_validation,
+                                impact_attribution=impact_attribution,
+                                population_discovery=population_discovery,
+                                deep_investigation_plan=deep_investigation_plan,llm=llm_summary)
+    status=_assess_run_status(sources,metrics,associations,contract,fence_quality,io_conversion)
+    validated=_assemble_run_analysis(context,facts,evidence,investigation,population,grouping,
+                                     status,associations,books,task_graph,application_resource_lenses)
+    from .behavior_patterns import retrieve as retrieve_behavior_patterns
+    behavior=retrieve_behavior_patterns(findings,int(budgets.get('max_behavior_candidates',128)))
+    if behavior['patterns']:validated.result['behavior_analysis']=behavior
+    if config.get('history_runs'):
+        from .history_review import review_selected
+        def query_history(row):
+            source=facts.source_by_id[row['source_id']];raw=facts.raw_by_source[row['source_id']]
+            allowed=(config.get('constraints') or {}).get('allowed_thread_ids')
+            if allowed is not None and row['thread_id'] not in allowed:
+                raise ValueError('historical query thread excluded')
+            query=dict(thread_id=row['thread_id'],start_time_us=row['start_ns']//1000,
+                end_time_us=(row['end_ns']+999)//1000,analysis_depth='deep',investigation_profile='all',
+                include_frame_trace=True,include_trace_window=False,
+                max_wakeup_nodes=int(budgets.get('max_investigation_nodes',256)),
+                max_wakeup_depth=int(budgets.get('max_wakeup_depth',8)))
+            identity=dict(source=source['sha256'],query=query,backend=context.backend)
+            hit=facts.fact_query_cache.run('history-query',facts.fact_query_version,identity,
+                lambda:query_snapshot(raw,[query],context.backend)[0])
+            fresh=dict(row,result=hit.value,analysis_depth='deep')
+            payload=_observation_hypotheses(fresh,config.get('constraints',{}),analysis_policy(config))
+            fresh['hypotheses']=payload['hypotheses']
+            checked=group_findings([fresh])
+            for group in checked:
+                group['history_identity']=dict(platform=(row.get('scope') or {}).get('platform'),
+                    application=(row.get('scope') or {}).get('application'),object=group.get('function') or group.get('cause'),
+                    metric_definition=dict(id=row.get('metric_definition_id'),revision=row.get('definition_revision')),
+                    rule_version=group.get('revision'))
+            return dict(groups=checked,evidence_refs=[stable_id('history-query',identity)])
+        validated.result['history_reviews']=review_selected(catalog,manifest['run_id'],config['history_runs'],
+            findings,query=query_history,context=dict(evidence_snapshot=context.analysis_fingerprint,
+            constraints=config.get('constraints',{})),max_queries=int(budgets.get('max_history_queries',8)),
+            cancelled=lambda:cancellation_requested(run))
+    return validated
+
+
+def _persist_run_analysis(context: AnalysisContext, validated: ValidatedAnalysis) -> Dict[str, Any]:
+    """Persist terminal artifacts, reconciliation and report in the established order."""
+    catalog = context.catalog
+    groups = validated.groups
+    manifest = context.manifest
+    result = validated.result
+    run = context.run
+    with context.publication_guard():
+        catalog.save_groups(manifest['run_id'],groups)
+        write_json(run/'analysis.json',result);catalog.stage(manifest['run_id'],'analyze',result['status'],str(run/'analysis.json'),elapsed_ms=result['elapsed_ms'])
+        append_event(run,run_id=manifest['run_id'],stage='analyze',status=result['status'],elapsed_ms=result['elapsed_ms'],groups=len(groups))
+        _export_reconciliation(run,result)
+        render_run(run)
     return result
 
 
-def analyze_run(run_dir,*,workers=None,backend=None,resume=False):
+def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext):
     """Run analysis and durably record terminal failures without caching them."""
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json')
     catalog=Catalog(run.parent/'catalog.sqlite')
     if resume:_clear_cancellation(run,manifest['run_id'])
     try:
-        return _analyze_run(run,workers=workers,backend=backend,resume=resume)
+        return _analyze_run(run,workers=workers,backend=backend,resume=resume,publication_guard=publication_guard)
     except AnalysisCancelled as exc:
-        catalog.stage(manifest['run_id'],'analyze','cancelled',error=str(exc))
-        append_event(run,run_id=manifest['run_id'],stage='analyze',status='cancelled',
-                     error_type='AnalysisCancelled',error=str(exc))
+        with publication_guard():
+            catalog.stage(manifest['run_id'],'analyze','cancelled',error=str(exc))
+            append_event(run,run_id=manifest['run_id'],stage='analyze',status='cancelled',
+                         error_type='AnalysisCancelled',error=str(exc))
         raise
     except KeyboardInterrupt:
         try:
-            catalog.stage(manifest['run_id'],'analyze','cancelled',error='KeyboardInterrupt')
-            append_event(run,run_id=manifest['run_id'],stage='analyze',status='cancelled',error_type='KeyboardInterrupt')
+            with publication_guard():
+                catalog.stage(manifest['run_id'],'analyze','cancelled',error='KeyboardInterrupt')
+                append_event(run,run_id=manifest['run_id'],stage='analyze',status='cancelled',error_type='KeyboardInterrupt')
         finally:
             raise
     except Exception as exc:
         try:
-            catalog.stage(manifest['run_id'],'analyze','failed',error='%s: %s' % (type(exc).__name__,exc))
-            append_event(run,run_id=manifest['run_id'],stage='analyze',status='failed',
-                         error_type=type(exc).__name__,error=str(exc))
+            with publication_guard():
+                catalog.stage(manifest['run_id'],'analyze','failed',error='%s: %s' % (type(exc).__name__,exc))
+                append_event(run,run_id=manifest['run_id'],stage='analyze',status='failed',
+                             error_type=type(exc).__name__,error=str(exc))
         except Exception:
             LOG.exception('run_id=%s stage=analyze status=failure_record_failed',manifest['run_id'])
         raise
 
 
-def _continue_investigation(run_dir,*,additional_nodes=256,observation_ids=None):
-    """Continue saved wakeup frontiers without repeating completed graph traversal.
-
-    This is deliberately separate from ``resume``: resume repairs an interrupted
-    run, while continuation creates a new analysis generation with a larger
-    investigation budget and the same immutable inputs/configuration.
-    """
-    run=Path(run_dir).resolve();manifest=read_json(run/'import.json')
-    _raise_if_cancelled(run,'continue_investigation_start')
-    path=run/'analysis.json'
-    if not path.is_file():raise ValueError('analysis.json is required before investigation continuation')
-    if isinstance(additional_nodes,bool) or int(additional_nodes)<1:
-        raise ValueError('additional_nodes must be a positive integer')
-    additional_nodes=int(additional_nodes);result=read_json(path);config=manifest.get('config',{})
-    requested=set(observation_ids or [])
-    candidates=[]
-    for finding in result.get('findings',[]):
-        graph=finding.get('result',{}).get('wakeup_source_graph',{})
-        if graph.get('status')!='budget_exhausted' or not graph.get('frontier'):continue
-        if requested and finding.get('observation_id') not in requested:continue
+def _select_continuation_candidates(findings, observation_ids):
+    """Select only saved exhausted frontiers, preserving finding order."""
+    requested = set(observation_ids or [])
+    candidates = []
+    for finding in findings:
+        graph = finding.get('result', {}).get('wakeup_source_graph', {})
+        if graph.get('status') != 'budget_exhausted' or not graph.get('frontier'):
+            continue
+        if requested and finding.get('observation_id') not in requested:
+            continue
         candidates.append(finding)
     if requested:
-        known={row.get('observation_id') for row in candidates}
-        missing=sorted(requested-known)
-        if missing:raise ValueError('requested observations have no resumable wakeup frontier: '+', '.join(missing))
-    if not candidates:raise ValueError('no budget-exhausted wakeup frontier is available to continue')
+        known = {row.get('observation_id') for row in candidates}
+        missing = sorted(requested - known)
+        if missing:
+            raise ValueError('requested observations have no resumable wakeup frontier: '
+                             + ', '.join(missing))
+    if not candidates:
+        raise ValueError('no budget-exhausted wakeup frontier is available to continue')
+    return candidates
 
+
+def _resume_investigation_frontiers(run, manifest, result, candidates, additional_nodes):
+    """Validate immutable sources/tokens and query each saved frontier."""
+    config=manifest.get('config',{})
     budgets=config.get('budgets',{});limits=dict(
         max_bytes=int(budgets.get('max_trace_bytes',256*1024*1024)),
         max_events=int(budgets.get('max_events_per_trace',1000000)),
@@ -1900,21 +2339,43 @@ def _continue_investigation(run_dir,*,additional_nodes=256,observation_ids=None)
         LOG.warning('run_id=%s stage=continue_investigation progress=%d/%d status=running',result['run_id'],position,len(candidates))
         append_event(run,run_id=result['run_id'],stage='continue_investigation',status='running',finished=position,total=len(candidates))
 
-    # Re-evaluate deterministic conclusions and all dependent aggregates from
-    # the updated evidence generation.  Input metrics and parsed facts remain
-    # immutable and are not re-imported.
+    return ContinuedEvidence(started, continued, fact_cache.metrics)
+
+
+def _apply_investigation_decisions(run,findings,config,catalog,raw_by_source,source_by_id,
+                                  fact_cache,policy,decisions,optimizations,source_index,contract=None):
+    from .decision_lane import run_lane
+    changed=run_lane(run,findings,config,catalog,raw_by_source,source_by_id,fact_cache,
+                     query_snapshot,_observation_hypotheses,policy,lambda:cancellation_requested(run),
+                     query_identity=(trace_pipeline_module.TRACE_QUERY_VERSION,trace_pipeline_module.TRACE_FACT_VERSION))
+    if changed:attach_comparisons(findings,contract)
+    for finding,payload in changed:
+        payload=_observation_hypotheses(finding,config.get('constraints',{}),policy)
+        finding['hypotheses']=payload['hypotheses'];finding['validation_hypotheses']=payload['validation_hypotheses']
+        finding['decision_ids']=[row['id'] for row in payload['records']]
+        finding['causal_function']=normalize_name(payload['hypotheses'][0].get('function')) if payload['hypotheses'] else None
+        invalid=[dict(old,recommendation_status='stale') for old in optimizations
+                 if old.get('observation_id')==finding['observation_id']]
+        finding.setdefault('invalidated_recommendations',[]).extend(invalid)
+        optimizations[:]=[old for old in optimizations if old.get('observation_id')!=finding['observation_id']]
+        decisions.extend(payload['records'])
+        if payload['candidate']:optimizations.append(review_source(payload['candidate'],source_index))
+
+
+def _recompute_continuation_findings(run, result, config):
+    """Apply the shared root rules and replace generation-dependent explanations."""
     findings=result.get('findings',[])
     attach_comparisons(findings,result.get('comparison_contract'));select_anomalies(findings)
     decisions=[];optimizations=[];source_index=load_index(config.get('source_index'))
     for finding in findings:
         _raise_if_cancelled(run,'continue_investigation_recompute')
         finding.pop('llm_resolution',None)
-        hypotheses,records,candidate=analyze_observation(
-            finding,finding,config.get('constraints',{}),config.get('analysis_policy',{}))
+        finding.pop('llm_candidates',None)
+        payload=_observation_hypotheses(
+            finding,config.get('constraints',{}),analysis_policy(config))
+        hypotheses=payload['hypotheses'];records=payload['records'];candidate=payload['candidate']
         finding['hypotheses']=hypotheses;finding['decision_ids']=[row['id'] for row in records]
-        absolute=dict(finding,comparison={})
-        finding['validation_hypotheses']=analyze_observation(
-            absolute,absolute,config.get('constraints',{}),config.get('analysis_policy',{}))[0]
+        finding['validation_hypotheses']=payload['validation_hypotheses']
         functions=finding.get('result',{}).get('functions',[])
         leaf_functions=investigation_module._exclusive_function_load(
             functions,(finding.get('result',{}).get('resource_context') or {}).get('target_running_intervals'))
@@ -1922,9 +2383,26 @@ def _continue_investigation(run_dir,*,additional_nodes=256,observation_ids=None)
         finding['causal_function']=normalize_name(hypotheses[0].get('function')) if hypotheses[0].get('function') else None
         finding['comparison_highlight']=comparison_highlight(finding.get('comparison',{}));decisions.extend(records)
         if candidate and finding.get('selection',{}).get('selected'):optimizations.append(review_source(candidate,source_index))
-    selected=[row for row in findings if row.get('side')=='target' and row.get('selection',{}).get('selected')]
-    selected.sort(key=lambda row:(-float(row.get('count',0)),-max(0,row.get('end_ns',0)-row.get('start_ns',0)),row['observation_id']))
+    selected = _select_target_findings(findings)
     result['decisions']=decisions;result['optimizations']=optimizations
+    if (config.get('investigation') or {}).get('policy')=='hybrid':
+        manifest=read_json(run/'import.json')
+        sources={row['source_id']:row for row in manifest.get('sources',[])};raws={}
+        for finding in selected:
+            sid=finding['source_id']
+            if sid in raws or sid not in sources:continue
+            source=sources[sid]
+            if _source_snapshot_error(source):raise ValueError('decision source snapshot changed')
+            cache=str(run.parent/'stage-cache'/((source.get('sha256') or sid)+'.sqlite'))
+            limits=dict(max_bytes=int(config.get('budgets',{}).get('max_trace_bytes',256*1024*1024)),
+                        max_events=int(config.get('budgets',{}).get('max_events_per_trace',1000000)),
+                        trace_conversion=config.get('trace_conversion'),
+                        function_candidate_policy=config.get('function_candidate_policy'))
+            parsed=_parse_cache_hit((source,cache,limits)) or _parse_source((source,cache,limits))
+            if parsed[1] is not None:raws[sid]=parsed[1]
+        _apply_investigation_decisions(run,findings,config,Catalog(run.parent/'catalog.sqlite'),raws,sources,
+            StageCache(run.parent/'fact-query-cache.sqlite'),analysis_policy(config),decisions,optimizations,source_index,
+            result.get('comparison_contract'))
     llm_summary=resolve_llm_frames(findings,config.get('llm'))
     result['llm']=llm_summary
     try:
@@ -1934,23 +2412,26 @@ def _continue_investigation(run_dir,*,additional_nodes=256,observation_ids=None)
     except codrax_runner_module.CodraxCancelled as exc:
         raise AnalysisCancelled(str(exc)) from exc
     decisions.extend(codrax_decisions);result['decisions']=decisions;result['codrax']=codrax_summary
+    return selected
+
+
+def _rebuild_continuation_aggregates(run, result, config, selected):
+    """Rebuild validation, groups and statistics from the updated findings."""
+    findings=result.get('findings',[])
+    decisions=result['decisions'];optimizations=result['optimizations']
+    codrax_summary=result['codrax'];llm_summary=result['llm']
     groups=group_findings(selected);attach_counterexamples(groups,findings)
     invalidate_optimizations_from_group_validation(groups,optimizations)
-    Catalog(run.parent/'catalog.sqlite').annotate_history(result['run_id'],groups,config.get('history_runs'))
+    Catalog(run.parent/'catalog.sqlite').annotate_history(result['run_id'],groups,config.get('history_runs'),findings=findings)
     iterative_config=config.get('iterative_analysis') or {}
     representative_plan=select_representatives(
         findings,int(iterative_config.get('max_representatives_per_group',3)))
-    hypothesis_validation=validate_hypotheses(
-        findings,representative_plan,int(iterative_config.get('max_rounds',3)),
-        int(iterative_config.get('max_residual_representatives_per_branch',3)))
-    impact_attribution=build_impact_attribution(findings,hypothesis_validation)
     has_baseline=result.get('analysis_mode')!='single_dataset'
-    cross_frame_patterns=discover_cross_frame_patterns(findings,has_baseline)
-    cross_frame_patterns.extend(discover_cross_frame_anomalies(
-        findings,has_baseline,(iterative_config.get('cross_frame_validation') or {})))
-    pattern_impact_attribution=build_pattern_attribution(cross_frame_patterns,findings)
-    cross_frame_patterns.sort(key=lambda row:(-int(row.get('affected_frames') or 0),
-        -int((row.get('impact_attribution') or {}).get('exclusive_frames') or 0),row.get('title',''),row['id']))
+    population=_validate_population_findings(findings,representative_plan,iterative_config,has_baseline)
+    hypothesis_validation=population.hypothesis_validation
+    impact_attribution=population.impact_attribution
+    cross_frame_patterns=population.cross_frame_patterns
+    pattern_impact_attribution=population.pattern_impact_attribution
     result.update(groups=groups,scope_views=build_scope_views(groups,findings),
         representative_plan=representative_plan,hypothesis_validation=hypothesis_validation,
         impact_attribution=impact_attribution,pattern_impact_attribution=pattern_impact_attribution,
@@ -1969,18 +2450,53 @@ def _continue_investigation(run_dir,*,additional_nodes=256,observation_ids=None)
     result['limitations']=[row for row in result.get('limitations',[]) if row!='wakeup_graph_budget_exhausted_frontier_saved']
     if any(row.get('result',{}).get('wakeup_source_graph',{}).get('status')=='budget_exhausted' for row in findings):
         result['limitations'].append('wakeup_graph_budget_exhausted_frontier_saved')
-    generation=int(result.get('analysis_generation',1))+1;result['analysis_generation']=generation
-    continuation=dict(id=stable_id('continuation',[result['run_id'],generation,continued,additional_nodes]),
-        generation=generation,additional_nodes=additional_nodes,observations=continued,
-        elapsed_ms=round((perf_counter()-started)*1000,3),status='partial' if any(row['remaining_frontier'] for row in continued) else 'succeeded')
-    result.setdefault('continuations',[]).append(continuation)
-    result.setdefault('stage_metrics',[]).extend(fact_cache.metrics)
-    write_json(path,result);Catalog(run.parent/'catalog.sqlite').save_groups(result['run_id'],groups)
-    append_event(run,run_id=result['run_id'],stage='continue_investigation',status=continuation['status'],
-                 generation=generation,finished=len(candidates),total=len(candidates))
-    _export_reconciliation(run,result)
+
+
+def _persist_continuation(run, result, evidence: ContinuedEvidence, additional_nodes, candidate_count):
+    """Publish the new generation before reconciliation and repairable rendering."""
+    generation = int(result.get('analysis_generation', 1)) + 1
+    result['analysis_generation'] = generation
+    continuation = dict(
+        id=stable_id('continuation', [result['run_id'], generation,
+                                     evidence.observations, additional_nodes]),
+        generation=generation, additional_nodes=additional_nodes,
+        observations=evidence.observations,
+        elapsed_ms=round((perf_counter() - evidence.started) * 1000, 3),
+        status='partial' if any(row['remaining_frontier'] for row in evidence.observations)
+        else 'succeeded')
+    result.setdefault('continuations', []).append(continuation)
+    result.setdefault('stage_metrics', []).extend(evidence.stage_metrics)
+    Catalog(run.parent/'catalog.sqlite').save_groups(result['run_id'], result['groups'])
+    write_json(run/'analysis.json', result)
+    append_event(run, run_id=result['run_id'], stage='continue_investigation',
+                 status=continuation['status'], generation=generation,
+                 finished=candidate_count, total=candidate_count)
+    _export_reconciliation(run, result)
     render_run(run)
     return result
+
+def _continue_investigation(run_dir, *, additional_nodes=256, observation_ids=None):
+    """Continue saved frontiers as a new generation of immutable inputs.
+
+    Ordinary resume repairs an interrupted run; continuation expands the
+    investigation budget and recomputes dependent conclusions and aggregates.
+    """
+    run = Path(run_dir).resolve()
+    manifest = read_json(run/'import.json')
+    _raise_if_cancelled(run, 'continue_investigation_start')
+    path = run/'analysis.json'
+    if not path.is_file():
+        raise ValueError('analysis.json is required before investigation continuation')
+    if isinstance(additional_nodes, bool) or int(additional_nodes) < 1:
+        raise ValueError('additional_nodes must be a positive integer')
+    additional_nodes = int(additional_nodes)
+    result = read_json(path)
+    config = manifest.get('config', {})
+    candidates = _select_continuation_candidates(result.get('findings', []), observation_ids)
+    evidence = _resume_investigation_frontiers(run, manifest, result, candidates, additional_nodes)
+    selected = _recompute_continuation_findings(run, result, config)
+    _rebuild_continuation_aggregates(run, result, config, selected)
+    return _persist_continuation(run, result, evidence, additional_nodes, len(candidates))
 
 
 def continue_investigation(run_dir,*,additional_nodes=256,observation_ids=None):

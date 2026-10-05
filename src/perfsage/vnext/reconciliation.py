@@ -75,8 +75,10 @@ def _metric_rows(analysis, manifest):
 
 
 def _fact_rows(analysis):
+    from ..analysis.model_candidates import separate_llm_candidates
     rows=[]
     for finding in analysis.get('findings',[]):
+        finding=separate_llm_candidates(finding)
         result=finding.get('result') or {};hypotheses=finding.get('hypotheses') or [{}];hypothesis=hypotheses[0]
         rows.append(dict(observation_id=finding.get('observation_id'),source_id=finding.get('source_id'),
             trace_id=finding.get('trace_id'),side=finding.get('side'),metric_id=finding.get('metric_id'),
@@ -97,6 +99,7 @@ def _fact_rows(analysis):
                              impact_caliber=row.get('impact_caliber'),impact_ms=row.get('impact_ms'))
                         for row in hypotheses],
             evidence_refs=finding.get('evidence_refs') or [],comparison=finding.get('comparison') or {}))
+        if finding.get('llm_candidates'):rows[-1]['llm_candidates']=finding['llm_candidates']
     return rows
 
 

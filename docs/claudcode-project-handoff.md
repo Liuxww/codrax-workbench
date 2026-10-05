@@ -10,26 +10,22 @@ PerfSage 是面向 Android 系统性能异常的分析智能体。产品方向�
 
 ## 首先阅读
 
-1. 项目首页 README.md。
-2. 目标设计 docs/architecture.md，以及当前实现 docs/architecture-implementation.md；不要混淆目标与现状。
-3. 文档导航 docs/README.md。
-4. 任务涉及的接口契约、源码和回归测试。
-5. 如任务涉及既有建议及报告服务，再阅读 docs/report-service-usage.md。
-
-版本化历史设计只用于追溯。特定部署的接入提示词只在该部署任务中使用，不是通用开发必须执行的任务清单。
+1. [AGENTS.md](../AGENTS.md)：SOLID、共享规则、统计口径与行为保护。
+2. [vnext 使用说明](perfsage-vnext-usage.md)和[当前实现架构](architecture-implementation.md)。
+3. [本地工具契约](local-tools-contract.md)、[窗口输入](window-analysis-input.md)及[配置说明](../config/README.md)。
+4. [公共分析维护](shared-analysis-maintenance.md)与[代码维护记录](code-maintainability-review.md)。
+5. 当前任务涉及的源码、机器契约与回归测试。
 
 ## 执行路径与关键模块
 
-- 智能体组织分析：scripts/run_live_case_analysis.py。
-- 分析调度与核查：src/perfsage/unified_case_analysis.py、case_analysis_batch.py。
-- 数据接入边界：src/perfsage/provider_v2.py、provider_v2_bridge.py。
-- 历史问题回查：src/perfsage/problem_history.py。
-- 建议生成：src/perfsage/solution_mining.py。
-- 机制知识：src/perfsage/knowledge/、expert_playbooks.py。
-- 分阶段报告：src/perfsage/case_batch_report.py。
-- 既有报告服务：src/perfsage/report_service.py；模板与静态资源位于 templates/、static/。
+- 正式入口：`scripts/run_trace_vnext.py`、`src/perfsage/vnext/cli.py` 和 `commands.py`。
+- 运行调度：`src/perfsage/vnext/engine.py`、`run_pipeline.py`、`window_pipeline.py`。
+- 根因规则：`src/perfsage/analysis/`，普通帧、Fence、启动和操作只维护一套。
+- 统一事实：`src/perfsage/trace_pipeline_vnext.py`、`fact_query.py` 及 `vnext/fact_model.py`。
+- 输入接入：`src/perfsage/vnext/importer.py`、`local_tools.py` 与 `window_inputs.py`。
+- 统计与展示：`src/perfsage/vnext/metrics.py`、`aggregation.py`、`legacy_report_adapter.py` 和窗口报告模块。
 
-不同入口目前不共享完全相同的执行流程或页面组织。改动前确认调用链，不用演示服务替代正式入口，不因共享模块而宣称所有能力已互通。
+旧入口代码仍可被兼容链路调用，但不能据此恢复旧适配阶段或复制规则。报告适配器复用展示结构，不重新决定根因。
 
 ## 分析和建议原则
 
@@ -69,11 +65,10 @@ PerfSage 是面向 Android 系统性能异常的分析智能体。产品方向�
 ```bash
 python scripts/run_tests.py
 python scripts/run_tests.py --full
-python examples/run_problem_history_demo.py
 ```
 
 按当前任务选择针对性测试，不必每次修改都运行全部模型评测。模型测试可能故意返回无效输出，需根据断言结果而非单条错误日志判断是否失败。
 
 ## 给编码助手的提示词
 
-> 阅读当前仓库的 README.md、docs/architecture.md 和本文，理解 PerfSage 作为性能分析智能体的定位与当前实现边界。先定位本次任务的接口、执行链和测试，再实施小步修改。不要将特定部署的数据层级写成通用产品模型，不要宣称尚未实现的数据理解能力已完成。
+> 阅读 AGENTS.md、docs/perfsage-vnext-usage.md、docs/architecture-implementation.md 和本文，以 vnext 为准理解当前入口和共享规则。先定位本次任务的接口、执行链和测试，再实施小步修改。不要将特定部署的数据层级写成通用产品模型，不要宣称尚未实现的数据理解能力已完成。

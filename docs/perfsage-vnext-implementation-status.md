@@ -1,5 +1,7 @@
 # PerfSage vNext 实现状态
 
+> 记录边界：本页保留注明日期的实现与验证记录，历史测试数量不是当前全量回归结果。当前入口和配置见 [vnext 使用说明](perfsage-vnext-usage.md)，最新结构等价回归与现存失败见[维护记录](code-maintainability-review.md)。
+
 更新时间：2026-09-28。本文是 `perfsage-vnext-design.md` 的实现对账，不替代设计，也不把合成测试等同于生产验收。
 
 逐交付门的证据与未完成项见 `perfsage-vnext-acceptance-audit.md`。

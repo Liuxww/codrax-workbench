@@ -13,7 +13,7 @@ from .trace_converter import supports as supports_external_conversion
 from perfsage.sys_trace import probe as probe_sys_trace,SysTraceError
 
 
-IGNORED={'.git','.pytest_cache','__pycache__','node_modules','outputs','cache'}
+IGNORED={'.git','.pytest_cache','.codrax','__pycache__','node_modules','outputs','cache'}
 IGNORED_FILES={'manifest.json','metadata.json'}
 TRACE_EXTENSIONS=('.ftrace','.systrace','.trace','.sys','.html','.gz','.zip',
                   '.perfetto-trace','.pftrace','.htrace')

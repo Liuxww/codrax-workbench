@@ -13,15 +13,25 @@ import re
 from bisect import bisect_left, bisect_right
 
 from perfsage.trace_pipeline_vnext import query_snapshot
+from perfsage.fact_query import FactsQuery
+from .window_projection import (project_frame_detail, project_ranked_thread_evidence,
+                                project_window_result, project_interval_chart)
+from .window_pipeline import (TraceBounds, WindowTrace, WindowRequest, TraceLoader,
+                              FrameAnalyzer, WindowSelection, AnalyzedCandidates,
+                              RankedCandidates, IntervalEvidence, WindowExperience,
+                              FrameChartProjector, TraceBoundsReader, IntervalChartPlan, overlap_ns as _overlap)
+from typing import List, Dict, Any, Optional
 from perfsage.native_trace import CompactTraceIndex
 from perfsage.sys_trace import event_time_bounds_ns
-from .engine import _configuration, _parse_source
+from .configuration import load_configuration
+from .engine import _parse_source
 from .experience_impact import classify_experience
 from .importer import scan
-from .investigation import analyze_observation
+from ..analysis.pipeline import (analyze_observation, analysis_policy,
+                                interval_image_work_hypotheses, interval_network_hypotheses)
+from ..analysis.results import _hypothesis_title
 from .jank_detection import HM_RECEIVE_VSYNC, PRESENT_WAIT
-from .legacy_report_adapter import _hypothesis_title, _marked_frame_trace_window
-from .frame_mechanisms import interval_image_work_hypotheses
+from .legacy_report_adapter import _marked_frame_trace_window
 from .trace_converter import validate_config as validate_conversion
 from .window_inputs import acquire_traces, read_windows
 
@@ -43,10 +53,6 @@ _FRAME_BOOKKEEPING = re.compile(
 _FRAME_DRAW_WORK = re.compile(
     r'(?:^|[#.: ])(?:traversal|performTraversals|draw|measure|layout|recordView|syncAndDrawFrame)(?:$|[ #(])',
     re.I)
-
-
-def _overlap(left, right, start, end):
-    return max(0, min(right, end) - max(left, start))
 
 
 def _candidate_frames(raw, start_ns, end_ns, limit=256, frame_platform='all'):
@@ -137,92 +143,91 @@ def _fence_markers(raw, start_ns, end_ns):
     return [row for row in catalog if _overlap(row['start_ns'],row['end_ns'],start_ns,end_ns)][:256]
 
 
-def _interval_trace_chart(raw, frames, swaps, fence_markers, start_ns, end_ns,
-                          lookback_ns, backend, *, threshold_ns=None):
-    """Reuse frame Trace tracks for a short-frame cohort, without claiming causality."""
-    prior=sorted((frame for frame in frames if frame.get('relation')=='prior'),
-                 key=lambda row:row['start_ns'])
+def _plan_interval_chart(trace_first_ns, frames, swaps, fence_markers, start_ns, end_ns, lookback_ns):
+    """Select existing main/render/present tracks and preserve the bounded shallow query."""
     # Preserve two preceding complete frames even for a very narrow window.
-    beginning=max(0,int(raw.get('first_ns') or 0),start_ns-lookback_ns)
+    beginning = max(0, int(trace_first_ns or 0), start_ns-lookback_ns)
     # Prefer the main thread that actually drew in the observed interval.
-    ranked=Counter(frame['thread_id'] for frame in frames if frame.get('relation')=='overlap')
+    ranked = Counter(frame['thread_id'] for frame in frames if frame.get('relation') == 'overlap')
     if not ranked:
-        ranked=Counter(frame['thread_id'] for frame in frames)
-    main_tid=ranked.most_common(1)[0][0] if ranked else None
-    render_ids=(swaps or {}).get('thread_ids') or []
-    render_tid=(next((row['thread_id'] for row in (swaps or {}).get('markers') or []
-                      if row['thread_id'] in render_ids),None)
-                or next(iter(render_ids),None))
-    fence_rank=Counter(row['thread_id'] for row in fence_markers)
-    fence_tid=fence_rank.most_common(1)[0][0] if fence_rank else None
-    tids=list(dict.fromkeys(tid for tid in (main_tid,render_tid,fence_tid) if tid is not None))
-    if not tids:return None
-    queries=[dict(thread_id=int(tid),start_time_us=beginning//1000,
-                  end_time_us=max(beginning//1000+1,(end_ns+999)//1000),
-                  analysis_depth='shallow',investigation_profile='none',
-                  include_frame_trace=True,frame_start_ns=beginning,frame_end_ns=end_ns)
-             for tid in tids]
-    facts=query_snapshot(raw,queries,backend)
-    tracks=[];truncated=False
-    for tid,fact in zip(tids,facts):
-        chart=fact.get('frame_trace_window') or {}
+        ranked = Counter(frame['thread_id'] for frame in frames)
+    main_tid = ranked.most_common(1)[0][0] if ranked else None
+    render_ids = (swaps or {}).get('thread_ids') or []
+    render_tid = (next((row['thread_id'] for row in (swaps or {}).get('markers') or []
+                        if row['thread_id'] in render_ids), None)
+                  or next(iter(render_ids), None))
+    fence_rank = Counter(row['thread_id'] for row in fence_markers)
+    fence_tid = fence_rank.most_common(1)[0][0] if fence_rank else None
+    tids = list(dict.fromkeys(tid for tid in (main_tid, render_tid, fence_tid) if tid is not None))
+    if not tids:
+        return None
+    queries = [dict(thread_id=int(tid), start_time_us=beginning//1000,
+                    end_time_us=max(beginning//1000+1, (end_ns+999)//1000),
+                    analysis_depth='shallow', investigation_profile='none',
+                    include_frame_trace=True, frame_start_ns=beginning, frame_end_ns=end_ns)
+               for tid in tids]
+    return IntervalChartPlan(beginning, start_ns, end_ns, main_tid, render_tid, fence_tid, tids, queries)
+
+
+def _collect_interval_tracks(raw, plan: IntervalChartPlan, backend, facts_query: FactsQuery):
+    """Query once and retain only the selected thread tracks, by reference."""
+    tids = plan.tids
+    facts = facts_query(raw, plan.queries, backend)
+    tracks = []
+    truncated = False
+    for tid, fact in zip(tids, facts):
+        chart = fact.get('frame_trace_window') or {}
         tracks.extend(track for track in chart.get('tracks') or []
-                      if track.get('thread_key')==str(tid))
-        truncated|=bool(chart.get('truncated'))
-    if not tracks:return None
-    boundary=(start_ns-beginning)/1e6
-    duration=(end_ns-beginning)/1e6
-    evidence_events=[]
-    threshold_ns=threshold_ns if threshold_ns is not None else 2*int(round(1e9/60))
+                      if track.get('thread_key') == str(tid))
+        truncated |= bool(chart.get('truncated'))
+    return tracks, truncated
+
+
+def _collect_interval_fence_gaps(raw, plan: IntervalChartPlan, lookback_ns, threshold_ns):
+    """Use completed presents from the same stream, retaining catalog hydration order."""
+    beginning, fence_tid = plan.beginning, plan.fence_tid
+    start_ns, end_ns = plan.start_ns, plan.end_ns
+    threshold_ns = threshold_ns if threshold_ns is not None else 2*int(round(1e9/60))
     # Compare completed presents in their own thread/display stream. Keep
     # the previous fence even when it is outside the visible chart.
-    _fence_markers(raw,max(0,start_ns-lookback_ns),end_ns)
-    fence_groups=defaultdict(list)
+    _fence_markers(raw, max(0, start_ns-lookback_ns), end_ns)
+    fence_groups = defaultdict(list)
     for marker in raw.get('_window_fence_catalog') or []:
-        if marker['thread_id']!=fence_tid:continue
-        match=PRESENT_WAIT.match(marker['name'])
+        if marker['thread_id'] != fence_tid:
+            continue
+        match = PRESENT_WAIT.match(marker['name'])
         fence_groups[match.group(1) if match else None].append(
-            dict(marker,fence_id=int(match.group(2)) if match else None))
-    long_fences={}
+            dict(marker, fence_id=int(match.group(2)) if match else None))
+    long_fences = {}
     for markers in fence_groups.values():
-        ordered=sorted(markers,key=lambda item:item['end_ns'])
-        for previous,current in zip(ordered,ordered[1:]):
-            if current['fence_id'] is not None and current['fence_id']!=previous['fence_id']+1:continue
-            gap_ns=current['end_ns']-previous['end_ns']
-            if gap_ns<=threshold_ns or not _overlap(current['start_ns'],current['end_ns'],beginning,end_ns):continue
-            key=(current['name'],max(beginning,current['start_ns'])-beginning,
-                 min(end_ns,current['end_ns'])-beginning)
-            long_fences[key]=gap_ns
-    highlights=((main_tid,_DOFRAME,'应用绘帧'),
-                (render_tid,_SWAP,'Buffer 提交'),
-                (fence_tid,_PRESENT,'PresentFence 等待'))
-    for tid,pattern,label in highlights:
-        if tid is None:continue
-        found=0
-        for track in tracks:
-            if track['thread_key']!=str(tid) or track['kind']!='slice':continue
-            for event in track['events']:
-                if not pattern.search(event['name']):continue
-                if event['end_ms']<=boundary and label!='PresentFence 等待':continue
-                event_label=label
-                if label=='PresentFence 等待':
-                    key=(event['name'],round(event['start_ms']*1e6),round(event['end_ms']*1e6))
-                    gap_ns=long_fences.get(key)
-                    if gap_ns is None:continue
-                    event_label='PresentFence 间隔超过2帧（%.2f ms）' % (gap_ns/1e6)
-                evidence_events.append(dict(id=event['id'],label=event_label,rank=1))
-                found+=1
-                if found>=4 and label!='PresentFence 等待':break
-            if found>=4 and label!='PresentFence 等待':break
-    return dict(source_kind='fence_window_cohort',title='区间及前序关键线程时序',
-        duration_ms=duration,main_thread_key=str(main_tid or tids[0]),tracks=tracks,
-        focus=dict(start_ms=boundary,end_ms=duration),
-        evidence_events=evidence_events,evidence_cause='区间关键事件',
-        interval_regions=[dict(label='前序区间',start_ms=0,end_ms=boundary),
-                          dict(label='观测区间',start_ms=boundary,end_ms=duration)],
-        truncated=truncated)
+        ordered = sorted(markers, key=lambda item: item['end_ns'])
+        for previous, current in zip(ordered, ordered[1:]):
+            if current['fence_id'] is not None and current['fence_id'] != previous['fence_id']+1:
+                continue
+            gap_ns = current['end_ns']-previous['end_ns']
+            if gap_ns <= threshold_ns or not _overlap(current['start_ns'], current['end_ns'], beginning, end_ns):
+                continue
+            key = (current['name'], max(beginning, current['start_ns'])-beginning,
+                   min(end_ns, current['end_ns'])-beginning)
+            long_fences[key] = gap_ns
+    return long_fences
 
 
+def _interval_trace_chart(raw, frames, swaps, fence_markers, start_ns, end_ns,
+                          lookback_ns, backend, *, threshold_ns=None, facts_query=None):
+    """Compose bounded fact collection and pure interval chart projection."""
+    plan = _plan_interval_chart(raw.get('first_ns'), frames, swaps, fence_markers, start_ns, end_ns, lookback_ns)
+    if plan is None:
+        return None
+    query = query_snapshot if facts_query is None else facts_query
+    tracks, truncated = _collect_interval_tracks(raw, plan, backend, query)
+    if not tracks:
+        return None
+    gaps = _collect_interval_fence_gaps(raw, plan, lookback_ns, threshold_ns)
+    highlights = ((plan.main_tid, _DOFRAME, '应用绘帧'),
+                  (plan.render_tid, _SWAP, 'Buffer 提交'),
+                  (plan.fence_tid, _PRESENT, 'PresentFence 等待'))
+    return project_interval_chart(plan, tracks, truncated, gaps, highlights)
 def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
                         application_frames=()):
     """Find submissions inside same-process RenderThread frames with matching IDs.
@@ -422,7 +427,7 @@ def _window_frame_ids(frames, decision):
 def _fence_frame_decision(raw, frames, start_ns, end_ns, lookback_ns, decision):
     """Investigate the nearest preceding frame even when all frames are short.
 
-    Completed waits supply present timestamps. Keep display/thread streams
+    Wait return times are upper bounds, never hardware signal timestamps. Keep display/thread streams
     separate and, where IDs exist, require consecutive fences. This remains
     a temporal association, rather than a buffer identity match.
     """
@@ -443,19 +448,30 @@ def _fence_frame_decision(raw, frames, start_ns, end_ns, lookback_ns, decision):
             if (current['fence_id'] is not None and
                     current['fence_id']!=previous['fence_id']+1):continue
             gaps.append(dict(start_ns=previous['end_ns'],end_ns=current['end_ns'],
-                anchor_ns=current['start_ns'],source='present_fence_completions',
+                anchor_ns=current['start_ns'],source='present_fence_wait_returns',
+                timestamp_semantics='wait_return_upper_bound',presentation_status='candidate',
                 thread_id=current['thread_id'],fence_starts=fence_starts))
         for marker in ordered:
             gaps.append(dict(start_ns=marker['start_ns'],end_ns=marker['end_ns'],
                 anchor_ns=marker['start_ns'],source='present_fence_wait',
+                timestamp_semantics='wait_slice',presentation_status='candidate',
                 thread_id=marker['thread_id'],fence_starts=fence_starts))
     signals=defaultdict(list)
     for signal in raw.get('present_signals') or []:
-        signals[(signal.get('thread_id'),signal.get('display_id'))].append(int(signal['signal_ns']))
-    for stamps in signals.values():
-        for left,right in zip(sorted(set(stamps)),sorted(set(stamps))[1:]):
-            gaps.append(dict(start_ns=left,end_ns=right,anchor_ns=right,
-                             source='present_fence_signals',fence_starts=sorted(set(stamps))))
+        if (signal.get('virtual_display') or signal.get('fence_kind','present')!='present' or
+                signal.get('sequence_id') is None):continue
+        signals[(signal.get('thread_id'),signal.get('display_id'))].append(signal)
+    for stream in signals.values():
+        ordered=sorted(stream,key=lambda s:int(s['signal_ns']))
+        stamps=sorted(set(int(s['signal_ns']) for s in ordered))
+        for previous,current in zip(ordered,ordered[1:]):
+            if (current['sequence_id']!=previous['sequence_id']+1 or
+                    current.get('refresh_hz')!=previous.get('refresh_hz') or
+                    any(s.get('active_range_known') is False or s.get('idle') or
+                        s.get('intentional_frame_limit') for s in (previous,current))):continue
+            gaps.append(dict(start_ns=int(previous['signal_ns']),end_ns=int(current['signal_ns']),
+                             anchor_ns=int(current['signal_ns']),source='present_fence_signals',
+                             timestamp_semantics='signal_time',presentation_status='observed',fence_starts=stamps))
     gaps=[dict(gap,duration_ns=gap['end_ns']-gap['start_ns']) for gap in gaps
           if gap['end_ns']-gap['start_ns']>decision['threshold_ns'] and
           _overlap(gap['start_ns'],gap['end_ns'],start_ns,end_ns)]
@@ -480,6 +496,10 @@ def _fence_frame_decision(raw, frames, start_ns, end_ns, lookback_ns, decision):
             association_status='temporal_default',candidate_frames=candidates,
             interval=dict(start_ns=selected['start_ns'],end_ns=selected['end_ns'],
                           interval_ns=selected['end_ns']-selected['start_ns']))
+    if gaps:
+        gap={key:value for key,value in max(gaps,key=lambda g:g['duration_ns']).items() if key!='fence_starts'}
+        return dict(decision,present_fence_gap=gap,association_status='unattributed',
+                    presentation_status=gap['presentation_status'])
     return decision
 
 
@@ -650,7 +670,7 @@ def _fallback_threads(raw, start_ns, end_ns, limit=4):
             for active, tid, name in ranked[:limit]]
 
 
-def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
+def _load_window_trace(path, config) -> WindowTrace:
     sources = scan([path], workers=1, max_bytes=int(config['budgets']['max_trace_bytes']),
                    trace_conversion=validate_conversion(config.get('trace_conversion')))
     source = sources[0].to_dict()
@@ -669,400 +689,401 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all'):
     _, raw, parse_status = _parse_source((source, cache_path, limits))
     if raw is None:
         raise ValueError('Trace parse failed: %s' % parse_status.get('error', 'unknown error'))
-    results = []
-    policy = config.get('analysis_policy') or {}
-    policy = dict(policy, **{key: value for key, value in (config.get('thresholds') or {}).items()
-                             if value is not None})
-    trace_first=raw.get('first_ns');trace_last=raw.get('last_ns')
-    physical_checked=False
-    for window in rows:
-        start_ns, end_ns = (int(round(window['start_ms'] * 1_000_000)),
-                            int(round(window['end_ms'] * 1_000_000)))
-        # The trace bound is an event timestamp, not an interval end.  A
-        # window containing the final event is still inside the trace.
-        outside=(trace_first is not None and trace_last is not None and
-                 (end_ns <= trace_first or start_ns > trace_last))
-        if outside and source['format']=='openharmony_sys' and not physical_checked:
-            physical_checked=True
-            physical_first,physical_last=event_time_bounds_ns(path)
-            if physical_first is not None:
-                trace_first=min(trace_first,physical_first)
-                trace_last=max(trace_last,physical_last)
-                outside=end_ns<=trace_first or start_ns>trace_last
-        if outside:
-            bounds_ms=(trace_first/1_000_000,trace_last/1_000_000)
-            LOG.warning('stage=interval_trace status=outside_trace row=%d '
-                        'input_ms=%s..%s trace_ms=%s..%s format=%s',
-                        window['row'],window['start_ms'],window['end_ms'],
-                        *bounds_ms,source['format'])
-            results.append(dict(window=window, status='outside_trace', conclusion='时间区间不在 Trace 内',
-                                trace_bounds_ms=bounds_ms,
-                                frame_count=0, details=[], findings=[], fence_markers=[]))
+    raw_policy = analysis_policy(config, 'window')
+    return WindowTrace(path, source, raw, raw_policy,
+                       TraceBounds(raw.get('first_ns'), raw.get('last_ns')))
+
+
+def _outside_window_result(trace: WindowTrace, request: WindowRequest,
+                           bounds_reader: TraceBoundsReader):
+    source, path, window = trace.source, trace.path, request.window
+    start_ns, end_ns = request.start_ns, request.end_ns
+    trace_first, trace_last = trace.bounds.trace_first, trace.bounds.trace_last
+    physical_checked = trace.bounds.physical_checked
+    # The trace bound is an event timestamp, not an interval end.  A
+    # window containing the final event is still inside the trace.
+    outside = (trace_first is not None and trace_last is not None and
+               (end_ns <= trace_first or start_ns > trace_last))
+    if outside and source['format'] == 'openharmony_sys' and not physical_checked:
+        physical_checked = True
+        physical_first, physical_last = bounds_reader(path)
+        if physical_first is not None:
+            trace_first = min(trace_first, physical_first)
+            trace_last = max(trace_last, physical_last)
+            outside = end_ns <= trace_first or start_ns > trace_last
+    trace.bounds.trace_first = trace_first
+    trace.bounds.trace_last = trace_last
+    trace.bounds.physical_checked = physical_checked
+    if outside:
+        bounds_ms = (trace_first/1_000_000, trace_last/1_000_000)
+        LOG.warning('stage=interval_trace status=outside_trace row=%d '
+                    'input_ms=%s..%s trace_ms=%s..%s format=%s',
+                    window['row'], window['start_ms'], window['end_ms'],
+                    *bounds_ms, source['format'])
+        return dict(window=window, status='outside_trace', conclusion='时间区间不在 Trace 内',
+                    trace_bounds_ms=bounds_ms,
+                    frame_count=0, details=[], findings=[], fence_markers=[])
+    return None
+
+
+def _select_window_scope(request: WindowRequest, trace: WindowTrace) -> WindowSelection:
+    end_ns = request.end_ns
+    frame_platform = request.frame_platform
+    kind = request.kind
+    raw = trace.raw
+    start_ns = request.start_ns
+    lookback_ns = (3*int(round(1e9/float(request.refresh_hz)))
+                   if kind == 'fence-gap' else min(1_000_000_000, max(200_000_000, 2*(end_ns-start_ns))))
+    frames, truncated = (_relevant_frames(raw, start_ns, end_ns, lookback_ns=lookback_ns,
+                                          frame_platform=frame_platform) if kind == 'fence-gap' else
+                         _candidate_frames(raw, start_ns, end_ns, frame_platform=frame_platform))
+    fence_markers = _fence_markers(raw, start_ns, end_ns)
+    present_signals = [signal for signal in raw.get('present_signals') or []
+                       if start_ns <= int(signal['signal_ns']) < end_ns]
+    frame_decision = (_window_frame_decision(frames, start_ns, end_ns,
+                                             request.refresh_hz) if kind == 'fence-gap' else None)
+    if kind == 'fence-gap':
+        frame_decision = _fence_frame_decision(
+            raw, frames, start_ns, end_ns, lookback_ns, frame_decision)
+        if frame_decision['kind'] == 'long_frame':
+            analysis_interval = frame_decision['analysis_interval']
+            analysis_interval['start_ns'] = max(analysis_interval['start_ns'], start_ns-lookback_ns)
+            analysis_interval['interval_ns'] = analysis_interval['end_ns'] - \
+                analysis_interval['start_ns']
+    frame_ids = _window_frame_ids(frames, frame_decision) if kind == 'fence-gap' else []
+    ownership_frames = ([frame_decision['representative']] if frame_decision and
+                        frame_decision['kind'] == 'long_frame' else
+                        [frame for frame in frames if frame.get('relation') == 'overlap'] or
+                        (frame_decision or {}).get('candidate_frames') or frames[-1:])
+    if frame_decision and frame_decision['kind'] == 'fence_frame':
+        ownership_frames = [frame for frame in frames if frame.get('relation') == 'overlap'
+                            or frame in frame_decision.get('candidate_frames', [])]
+    swaps = (_renderthread_swaps(raw, min([start_ns]+[frame['start_ns'] for frame in frames]), end_ns,
+                                 application_thread_ids=[frame['thread_id']
+                                                         for frame in ownership_frames],
+                                 application_frames=ownership_frames)
+             if kind == 'fence-gap' else None)
+    submission_sequence = (_preceding_unsubmitted_frames(frames, swaps, start_ns, end_ns)
+                           if kind == 'fence-gap' and frame_decision['kind'] in ('short_frames', 'fence_frame') else None)
+    candidates = ([frame_decision['representative']] if frame_decision and
+                  frame_decision['representative'] and frame_decision['kind'] == 'long_frame' else
+                  (frames if kind == 'startup' and frames else
+                   _fallback_threads(raw, start_ns, end_ns) if kind == 'startup' and
+                   request.frame_platform != 'aosp' else []))
+    # Short frames linked to a long fence gap still need sequence analysis.
+    analysis_interval = ((frame_decision.get('analysis_interval') or frame_decision.get('interval'))
+                         if frame_decision else None)
+    if kind == 'fence-gap' and frame_decision['kind'] == 'long_frame' and \
+            swaps.get('attribution') == 'same_process' and swaps.get('thread_ids'):
+        interval = analysis_interval
+        render_tid = next((marker['thread_id'] for marker in swaps['markers']
+                           if marker['thread_id'] in swaps['thread_ids'] and
+                           _overlap(marker['start_ns'], marker['end_ns'],
+                                    interval['start_ns'], interval['end_ns'])), swaps['thread_ids'][0])
+        candidates.append(dict(thread_id=render_tid,
+                               thread_name=(raw.get('thread_names') or {}).get(
+                                   str(render_tid), 'RenderThread'),
+                               name='RenderThread', platform=candidates[0].get('platform'),
+                               start_ns=interval['start_ns'],
+                               end_ns=interval['end_ns'], role='render_thread'))
+    if kind=='fence-gap' and frame_platform=='aosp':
+        existing={frame['thread_id'] for frame in candidates}
+        for tid,name in (raw.get('thread_names') or {}).items():
+            if int(tid) in existing or not re.search(r'^(?:RSMainThread|RenderService|SurfaceFlinger)$',str(name),re.I):continue
+            candidates.append(dict(thread_id=int(tid),thread_name=name,name=name,platform='aosp',
+                                   start_ns=start_ns,end_ns=end_ns,role='presentation_service'))
+    bounds = [(analysis_interval['start_ns'], analysis_interval['end_ns'])
+              if kind == 'fence-gap' and (frame_decision['kind'] == 'long_frame' or
+                                          frame.get('role') == 'render_thread') else
+              (frame['start_ns'], frame['end_ns']) if kind == 'fence-gap' else
+              (max(frame['start_ns'], start_ns), min(frame['end_ns'], end_ns))
+              for frame in candidates]
+    queries = [dict(thread_id=frame['thread_id'],
+                    start_time_us=left // 1000,
+                    end_time_us=max(left // 1000 + 1, (right + 999) // 1000),
+                    analysis_depth='deep', max_wakeup_depth=8, max_wakeup_nodes=256,
+                    include_frame_trace=index < 8 and kind == 'fence-gap',
+                    frame_start_ns=left, frame_end_ns=right,
+                    frame_vsync_id=frame.get('do_frame_vsync_id'))
+               for index, (frame, (left, right)) in enumerate(zip(candidates, bounds))]
+    return WindowSelection(
+        analysis_interval=analysis_interval,
+        bounds=bounds,
+        candidates=candidates,
+        fence_markers=fence_markers,
+        frame_decision=frame_decision,
+        frame_ids=frame_ids,
+        frames=frames,
+        lookback_ns=lookback_ns,
+        ownership_frames=ownership_frames,
+        present_signals=present_signals,
+        queries=queries,
+        submission_sequence=submission_sequence,
+        swaps=swaps,
+        truncated=truncated,
+    )
+
+
+def _analyze_window_candidates(request: WindowRequest, selection: WindowSelection, facts_query: FactsQuery, frame_analyzer: FrameAnalyzer, trace: WindowTrace,
+                               chart_projector: FrameChartProjector) -> AnalyzedCandidates:
+    backend = request.backend
+    bounds = selection.bounds
+    candidates = selection.candidates
+    frame_decision = selection.frame_decision
+    kind = request.kind
+    policy = trace.policy
+    queries = selection.queries
+    raw = trace.raw
+    window = request.window
+    facts = facts_query(raw, queries, backend) if queries else []
+    details = []
+    for frame, (left, right), fact in zip(candidates, bounds, facts):
+        observation = dict(thread_id=frame['thread_id'],
+                           start_ns=left, end_ns=right, result=fact,
+                           scope=dict(platform=frame.get('platform'),
+                                      do_frame_vsync_id=frame.get('do_frame_vsync_id')),
+                           observation_id='%s:%s:%s' % (window['row'], frame['thread_id'], frame['start_ns']))
+        window_policy = policy
+        if kind == 'fence-gap' and frame_decision['kind'] in ('long_frame', 'fence_frame'):
+            window_policy = dict(policy, supply_threshold_ms=2 *
+                                 frame_decision['refresh_period_ns']/1_000_000)
+        hypotheses, _, _ = frame_analyzer(observation, fact, policy=window_policy)
+        hypothesis = hypotheses[0] if hypotheses else {}
+        details.append(project_frame_detail(frame, fact, hypothesis, observation, chart_projector))
+    unresolved_diagnostics = [dict(thread_id=item['frame']['thread_id'],
+                                   thread_name=item['frame'].get('thread_name'),
+                                   start_ns=item['frame']['start_ns'], end_ns=item['frame']['end_ns'],
+                                   mechanism=item.get('mechanism'), status=item.get('evidence_status'),
+                                   reason=item.get('reason') or '分析未返回具体原因',
+                                   sleep_detail=item['hypothesis'].get('sleep_detail'))
+                              for item in details if item['evidence_status'] != 'supported']
+    return AnalyzedCandidates(
+        details=details,
+        unresolved_diagnostics=unresolved_diagnostics,
+    )
+
+
+def _rank_window_candidates(selection: WindowSelection, analyzed: AnalyzedCandidates, request: WindowRequest) -> RankedCandidates:
+    analysis_interval = selection.analysis_interval
+    details = analyzed.details
+    frame_decision = selection.frame_decision
+    frame_ids = selection.frame_ids
+    frames = selection.frames
+    kind = request.kind
+    if kind == 'fence-gap' and frame_decision['kind'] == 'fence_frame':
+        supported_main = [item for item in details if item['evidence_status'] == 'supported'
+                          and item['frame'].get('role') not in ('render_thread', 'presentation_service')]
+        if supported_main:
+            primary = max(supported_main, key=lambda item: item['impact_ms'])
+            details.remove(primary)
+            details.insert(0, primary)
+            selected = primary['frame']
+            frame_decision['representative'] = selected
+            frame_decision['interval'] = dict(start_ns=selected['start_ns'], end_ns=selected['end_ns'],
+                                              interval_ns=selected['end_ns']-selected['start_ns'])
+            frame_ids = _window_frame_ids(frames, frame_decision)
+    thread_interaction = None
+    if kind == 'fence-gap' and frame_decision['kind'] in ('long_frame', 'fence_frame') and \
+            any(item['frame'].get('role') == 'render_thread' and
+                item['frame']['start_ns'] == analysis_interval['start_ns'] and
+                item['frame']['end_ns'] == analysis_interval['end_ns']
+                for item in details):
+        main_detail = details[0]
+        main_calls = main_detail['result'].get('functions') or []
+        post_wait = any(_POST_AND_WAIT.search(str(call.get('name') or ''))
+                        for call in main_calls)
+        details.sort(key=lambda item: (item['evidence_status'] == 'supported',
+                                       bool(post_wait and item['frame'].get(
+                                           'role') == 'render_thread'),
+                                       item['impact_ms']), reverse=True)
+        primary = details[0]
+        thread_interaction = dict(status=('post_and_wait_observed' if post_wait else
+                                          'same_process_threads_observed'),
+                                  main_thread_id=main_detail['frame']['thread_id'],
+                                  render_thread_id=next(item['frame']['thread_id'] for item in details
+                                                        if item['frame'].get('role') == 'render_thread'))
+        primary['post_and_wait_observed'] = post_wait
+    return RankedCandidates(
+        details=details,
+        frame_ids=frame_ids,
+        thread_interaction=thread_interaction,
+    )
+
+
+def _group_window_findings(ranked: RankedCandidates, selection: WindowSelection, request: WindowRequest):
+    details = [detail for detail in ranked.details
+               if detail['frame'].get('role') != 'presentation_service']
+    frame_decision = selection.frame_decision
+    frames = selection.frames
+    kind = request.kind
+    grouped = defaultdict(lambda: dict(affected_frames=0, impact_ms=0.0))
+    for detail in (details[:1] if kind == 'fence-gap' and
+                   frame_decision['kind'] in ('long_frame', 'fence_frame') else details):
+        if detail['conclusion'] == '原因待确认' or (kind == 'fence-gap' and not frames):
             continue
-        lookback_ns=(3*int(round(1e9/float((config.get('jank_detection') or {}).get('refresh_hz',60))))
-                     if kind=='fence-gap' else min(1_000_000_000,max(200_000_000,2*(end_ns-start_ns))))
-        frames, truncated = (_relevant_frames(raw,start_ns,end_ns,lookback_ns=lookback_ns,
-                             frame_platform=frame_platform) if kind=='fence-gap' else
-                             _candidate_frames(raw,start_ns,end_ns,frame_platform=frame_platform))
-        fence_markers = _fence_markers(raw, start_ns, end_ns)
-        present_signals=[signal for signal in raw.get('present_signals') or []
-                         if start_ns<=int(signal['signal_ns'])<end_ns]
-        frame_decision=(_window_frame_decision(frames,start_ns,end_ns,
-            (config.get('jank_detection') or {}).get('refresh_hz',60)) if kind=='fence-gap' else None)
-        if kind=='fence-gap':
-            frame_decision=_fence_frame_decision(raw,frames,start_ns,end_ns,lookback_ns,frame_decision)
-            if frame_decision['kind']=='long_frame':
-                analysis_interval=frame_decision['analysis_interval']
-                analysis_interval['start_ns']=max(analysis_interval['start_ns'],start_ns-lookback_ns)
-                analysis_interval['interval_ns']=analysis_interval['end_ns']-analysis_interval['start_ns']
-        frame_ids=_window_frame_ids(frames,frame_decision) if kind=='fence-gap' else []
-        ownership_frames=([frame_decision['representative']] if frame_decision and
-                          frame_decision['kind']=='long_frame' else
-                          [frame for frame in frames if frame.get('relation')=='overlap'] or
-                          (frame_decision or {}).get('candidate_frames') or frames[-1:])
-        if frame_decision and frame_decision['kind']=='fence_frame':
-            ownership_frames=[frame for frame in frames if frame.get('relation')=='overlap'
-                              or frame in frame_decision.get('candidate_frames',[])]
-        swaps=(_renderthread_swaps(raw,min([start_ns]+[frame['start_ns'] for frame in frames]),end_ns,
-            application_thread_ids=[frame['thread_id'] for frame in ownership_frames],
-            application_frames=ownership_frames)
-            if kind=='fence-gap' else None)
-        submission_sequence=(_preceding_unsubmitted_frames(frames,swaps,start_ns,end_ns)
-            if kind=='fence-gap' and frame_decision['kind'] in ('short_frames','fence_frame') else None)
-        candidates=([frame_decision['representative']] if frame_decision and
-                    frame_decision['representative'] and frame_decision['kind']=='long_frame' else
-                    (frames if kind=='startup' and frames else
-                     _fallback_threads(raw,start_ns,end_ns) if kind=='startup' else []))
-        # Short frames linked to a long fence gap still need sequence analysis.
-        analysis_interval=((frame_decision.get('analysis_interval') or frame_decision.get('interval'))
-                           if frame_decision else None)
-        if kind=='fence-gap' and frame_decision['kind']=='long_frame' and \
-                swaps.get('attribution')=='same_process' and swaps.get('thread_ids'):
-            interval=analysis_interval
-            render_tid=next((marker['thread_id'] for marker in swaps['markers']
-                if marker['thread_id'] in swaps['thread_ids'] and
-                _overlap(marker['start_ns'],marker['end_ns'],
-                         interval['start_ns'],interval['end_ns'])),swaps['thread_ids'][0])
-            candidates.append(dict(thread_id=render_tid,
-                thread_name=(raw.get('thread_names') or {}).get(str(render_tid),'RenderThread'),
-                name='RenderThread',platform=candidates[0].get('platform'),
-                start_ns=interval['start_ns'],
-                end_ns=interval['end_ns'],role='render_thread'))
-        bounds=[(analysis_interval['start_ns'],analysis_interval['end_ns'])
-                if kind=='fence-gap' and (frame_decision['kind']=='long_frame' or
-                    frame.get('role')=='render_thread') else
-                (frame['start_ns'],frame['end_ns']) if kind=='fence-gap' else
-                (max(frame['start_ns'],start_ns),min(frame['end_ns'],end_ns))
-                for frame in candidates]
-        queries = [dict(thread_id=frame['thread_id'],
-                        start_time_us=left // 1000,
-                        end_time_us=max(left // 1000 + 1,(right + 999) // 1000),
-                        analysis_depth='deep', max_wakeup_depth=8, max_wakeup_nodes=256,
-                        include_frame_trace=index<8 and kind=='fence-gap',
-                        frame_start_ns=left,frame_end_ns=right,
-                        frame_vsync_id=frame.get('do_frame_vsync_id'))
-                   for index,(frame,(left,right)) in enumerate(zip(candidates,bounds))]
-        facts = query_snapshot(raw, queries, backend) if queries else []
-        details = []
-        for frame,(left,right),fact in zip(candidates,bounds,facts):
-            observation = dict(thread_id=frame['thread_id'],
-                               start_ns=left,end_ns=right,result=fact,
-                               scope=dict(platform=frame.get('platform'),
-                                          do_frame_vsync_id=frame.get('do_frame_vsync_id')),
-                               observation_id='%s:%s:%s' % (window['row'], frame['thread_id'], frame['start_ns']))
-            window_policy=policy
-            if kind=='fence-gap' and frame_decision['kind'] in ('long_frame','fence_frame'):
-                window_policy=dict(policy,supply_threshold_ms=
-                    2*frame_decision['refresh_period_ns']/1_000_000)
-            hypotheses, _, _ = analyze_observation(observation, fact, policy=window_policy)
-            hypothesis = hypotheses[0] if hypotheses else {}
-            title = _hypothesis_title(hypothesis) if hypothesis.get('status') == 'supported' else '原因待确认'
-            chart=_marked_frame_trace_window(observation,hypothesis)
-            impact_ns = int(hypothesis.get('candidate_impact_ns') or 0)
-            if hypothesis.get('mechanism') == 'function_load':
-                impact_ns = max(impact_ns, int((hypothesis.get('function_detail') or {}).get(
-                    'exclusive_running_ns') or 0))
-            if hypothesis.get('mechanism') == 'cpu_supply':
-                impact_ns = max(impact_ns, int((hypothesis.get('supply_counterfactual') or {}).get(
-                    'impact_duration_ns') or 0))
-            details.append(dict(frame=frame, conclusion=title,
-                                evidence_status=hypothesis.get('status', 'insufficient'),
-                                mechanism=hypothesis.get('mechanism'),
-                                hypothesis=hypothesis, result=fact,
-                                impact_ms=round(impact_ns / 1e6, 3),
-                                states_ms={key: round(value / 1e6, 3)
-                                           for key, value in (fact.get('states_ns') or {}).items()},
-                                function=hypothesis.get('function'),
-                                reason=hypothesis.get('reason'),trace_evidence=(
-                                    dict(title='支撑本帧结论的 Trace 证据',target=chart)
-                                    if chart else None)))
-        unresolved_diagnostics=[dict(thread_id=item['frame']['thread_id'],
-            thread_name=item['frame'].get('thread_name'),
-            start_ns=item['frame']['start_ns'],end_ns=item['frame']['end_ns'],
-            mechanism=item.get('mechanism'),status=item.get('evidence_status'),
-            reason=item.get('reason') or '分析未返回具体原因',
-            sleep_detail=item['hypothesis'].get('sleep_detail'))
-            for item in details if item['evidence_status']!='supported']
-        if kind=='fence-gap' and frame_decision['kind']=='fence_frame':
-            supported_main=[item for item in details if item['evidence_status']=='supported'
-                            and item['frame'].get('role')!='render_thread']
-            if supported_main:
-                primary=max(supported_main,key=lambda item:item['impact_ms'])
-                details.remove(primary);details.insert(0,primary)
-                selected=primary['frame']
-                frame_decision['representative']=selected
-                frame_decision['interval']=dict(start_ns=selected['start_ns'],end_ns=selected['end_ns'],
-                    interval_ns=selected['end_ns']-selected['start_ns'])
-                frame_ids=_window_frame_ids(frames,frame_decision)
-        thread_interaction=None
-        if kind=='fence-gap' and frame_decision['kind'] in ('long_frame','fence_frame') and \
-                any(item['frame'].get('role')=='render_thread' and
-                    item['frame']['start_ns']==analysis_interval['start_ns'] and
-                    item['frame']['end_ns']==analysis_interval['end_ns']
-                    for item in details):
-            main_detail=details[0]
-            main_calls=main_detail['result'].get('functions') or []
-            post_wait=any(_POST_AND_WAIT.search(str(call.get('name') or ''))
-                          for call in main_calls)
-            details.sort(key=lambda item:(item['evidence_status']=='supported',
-                bool(post_wait and item['frame'].get('role')=='render_thread'),
-                item['impact_ms']),reverse=True)
-            primary=details[0]
-            chart=(primary.get('trace_evidence') or {}).get('target')
-            main_chart=(main_detail.get('trace_evidence') or {}).get('target')
-            if chart and main_chart and primary is not main_detail:
-                chart['tracks']=[track for track in main_chart.get('tracks') or []
-                    if track.get('thread_key')==str(main_detail['frame']['thread_id'])]+[
-                    track for track in chart.get('tracks') or []
-                    if track.get('thread_key')!=str(main_detail['frame']['thread_id'])]
-                chart['main_thread_key']=str(main_detail['frame']['thread_id'])
-            elif chart:
-                render_detail=next((item for item in details
-                    if item['frame'].get('role')=='render_thread'),None)
-                render_chart=(render_detail.get('trace_evidence') or {}).get('target') if render_detail else None
-                if render_chart:
-                    existing={(track.get('thread_key'),track.get('kind'))
-                              for track in chart.get('tracks') or []}
-                    chart['tracks'].extend(track for track in render_chart.get('tracks') or []
-                        if track.get('thread_key')==str(render_detail['frame']['thread_id'])
-                        and (track.get('thread_key'),track.get('kind')) not in existing)
-            if chart and post_wait:
-                for track in chart.get('tracks') or []:
-                    if track.get('kind')!='slice':continue
-                    for event in track.get('events') or []:
-                        if (_POST_AND_WAIT.search(event['name']) and
-                                track['thread_key']==str(main_detail['frame']['thread_id'])):
-                            chart.setdefault('evidence_events',[]).append(dict(
-                                id=event['id'],label='主线程 postAndWait',rank=1))
-                        elif (_SWAP.search(event['name']) and
-                              track['thread_key']!=str(main_detail['frame']['thread_id'])):
-                            chart.setdefault('evidence_events',[]).append(dict(
-                                id=event['id'],label='RenderThread Buffer 提交',rank=1))
-            thread_interaction=dict(status=('post_and_wait_observed' if post_wait else
-                                            'same_process_threads_observed'),
-                main_thread_id=main_detail['frame']['thread_id'],
-                render_thread_id=next(item['frame']['thread_id'] for item in details
-                    if item['frame'].get('role')=='render_thread'))
-            primary['post_and_wait_observed']=post_wait
-        grouped = defaultdict(lambda: dict(affected_frames=0, impact_ms=0.0))
-        for detail in (details[:1] if kind=='fence-gap' and
-                       frame_decision['kind'] in ('long_frame','fence_frame') else details):
-            if detail['conclusion'] == '原因待确认' or (kind=='fence-gap' and not frames):
-                continue
-            item = grouped[detail['conclusion']]
-            item['affected_frames'] += 1
-            item['impact_ms'] += detail['impact_ms']
-        findings = [dict(conclusion=title, affected_frames=value['affected_frames'],
-                         impact_ms=round(value['impact_ms'], 3))
-                    for title, value in grouped.items()]
-        findings.sort(key=lambda item: (-item['affected_frames'], -item['impact_ms'], item['conclusion']))
-        gap_analysis=None
-        in_window_count=sum(frame.get('relation')=='overlap' for frame in frames)
-        preceding_count=sum(frame.get('relation')=='prior' for frame in frames)
-        interval_trace_evidence=None
-        interval_work=[]
-        if kind=='fence-gap' and frame_decision['kind'] in ('short_frames','fence_frame'):
-            context_fences=_fence_markers(raw,max(0,start_ns-lookback_ns),end_ns)
-            interval_chart=_interval_trace_chart(raw,frames,swaps,context_fences,
-                start_ns,end_ns,lookback_ns,backend,threshold_ns=frame_decision['threshold_ns'])
-            if interval_chart:
-                interval_trace_evidence=dict(title='区间及前序 Trace 证据',
-                    description='同一时间轴对照应用主线程、同进程 RenderThread 与 PresentFence 线程；浅黄为观测区间。',
-                    target=interval_chart)
-            # Query the continuous interval, including work between doFrames.
-            # This is explicit codec work, not single-frame scheduler inference.
-            work_start=max(0,start_ns-lookback_ns)
-            work_threads=list(dict.fromkeys(frame['thread_id'] for frame in ownership_frames))
-            work_threads.extend(tid for tid in swaps.get('thread_ids',[]) if tid not in work_threads)
-            work_facts=query_snapshot(raw,[dict(thread_id=tid,start_time_us=work_start//1000,
-                end_time_us=(end_ns+999)//1000,analysis_depth='shallow',investigation_profile='none')
-                for tid in work_threads],backend) if work_threads else []
-            for tid,fact in zip(work_threads,work_facts):
-                interval_work.extend(interval_image_work_hypotheses(dict(thread_id=tid,
-                    start_ns=work_start,end_ns=end_ns,result=fact)))
-            interval_work.sort(key=lambda item:-item['impact_duration_ms'])
-        if kind=='fence-gap' and frame_decision['kind']=='fence_frame':
-            # Touch anchors can be outside the shorter chart context, or be
-            # omitted by sparse discovery on a large Trace. Load the bounded
-            # history of the selected application thread before classifying.
-            selected=frame_decision['representative']
-            query_snapshot(raw,[dict(thread_id=selected['thread_id'],
-                start_time_us=max(0,selected['start_ns']-200_000_000)//1000,
-                end_time_us=(selected['end_ns']+999)//1000,
-                analysis_depth='shallow',investigation_profile='none')],backend)
-        # Compact discovery retains only selected marker names. The interval
-        # chart query has now hydrated this exact window, including nested
-        # doFrame and RenderThread DrawFrame slices. Reuse it for classification.
-        evidence_raw=(raw.get('_query_hydration') or {}).get('facts') or raw
-        draw_sequence=(_preceding_undrawn_frames(evidence_raw,frames,swaps,start_ns,end_ns)
-            if kind=='fence-gap' and frame_decision['kind'] in ('short_frames','fence_frame') else None)
-        experience_raw=evidence_raw
-        if evidence_raw is not raw and kind=='fence-gap':
-            # Discovery retains touch/lifecycle anchors outside the chart's
-            # shorter visual context. Keep those anchors for experience labels.
-            relevant_tids={str(frame['thread_id']) for frame in frames}
-            merged={}
-            for tid in relevant_tids:
-                candidates_for_tid=(evidence_raw.get('functions') or {}).get(tid,[])+\
-                                   (raw.get('functions') or {}).get(tid,[])
-                seen=set();merged[tid]=[]
-                for span in candidates_for_tid:
-                    key=(span.get('name'),span.get('start_ns'),span.get('end_ns'))
-                    if key in seen:continue
-                    seen.add(key);merged[tid].append(span)
-            experience_raw=dict(evidence_raw,functions=merged)
-        experience_frames=([frame_decision['representative']] if frame_decision and
-            frame_decision['kind']=='fence_frame' else
-            [frame for frame in frames if frame.get('relation')=='overlap'])
-        experience_start=(experience_frames[0]['start_ns'] if frame_decision and
-            frame_decision['kind']=='fence_frame' else start_ns)
-        experience_end=(experience_frames[0]['end_ns'] if frame_decision and
-            frame_decision['kind']=='fence_frame' else end_ns)
-        experience = (classify_experience(experience_raw,experience_start,experience_end,
-                      frames=experience_frames,
-                      operation_name=window.get('operation_name'))
-                      if kind=='fence-gap' else None)
-        observations=[]
-        if kind == 'fence-gap':
-            if fence_markers:
-                wait_ns=sum(_overlap(marker['start_ns'],marker['end_ns'],start_ns,end_ns)
-                            for marker in fence_markers)
-                observations.append(dict(title='PresentFence等待',status='observed',
-                    evidence='%d 个等待片段，区间内累计 %.2f ms' % (
-                        len(fence_markers),wait_ns/1_000_000)))
-            if in_window_count==0:
-                observations.append(dict(title='应用未绘帧（待核实）',status='candidate',
-                    evidence='区间内无 doFrame；前序候选 %d 帧，尚无应用线程身份对应关系' % preceding_count))
-            if frame_decision['kind']=='long_frame':
-                selected=frame_decision['representative']
-                duration=frame_decision['interval']['interval_ns']/1e6
-                interval_basis=frame_decision.get('basis')=='frame_interval'
-                conclusion=(details[0]['conclusion'] if details and
-                            details[0]['evidence_status']=='supported' else
-                            '帧间隔原因待确认' if interval_basis else '长帧原因待确认')
-                observations.append(dict(title='绘帧间隔' if interval_basis else '绘帧耗时',
-                    status='observed',
-                    evidence='%.2f ms；阈值 %.2f ms；%s' % (duration,
-                        frame_decision['threshold_ns']/1e6,
-                        '区间内' if selected.get('relation')=='overlap' else '紧邻区间前')))
-                if frame_decision['kind']=='fence_frame':
-                    gap=frame_decision['present_fence_gap']
-                    observations.append(dict(title='PresentFence长间隔关联帧',status='candidate',
-                        evidence='Fence 间隔 %.2f ms；候选应用帧 %s，耗时 %.2f ms；默认关联应用帧后的下一个PresentFence' % (
-                            gap['duration_ns']/1e6,selected.get('do_frame_vsync_id') or
-                            selected.get('frame_id') or selected['start_ns'],duration)))
-                    if not findings:
-                        conclusion=(experience['conclusion'] if experience.get('code')=='click_first_frame'
-                                    else 'Fence关联帧原因待确认')
-            elif frame_decision['kind'] in ('short_frames','fence_frame'):
-                if frame_decision.get('present_fence_gap'):
-                    observations.append(dict(title='PresentFence长间隔关联帧',status='candidate',
-                        evidence='Fence 间隔 %.2f ms；短帧按帧序列核对绘制和送显' % (
-                            frame_decision['present_fence_gap']['duration_ns']/1e6)))
-                if frame_decision.get('basis')=='frame_interval':
-                    observations.append(dict(title='绘帧间隔',status='observed',
-                        evidence='%.2f ms；阈值 %.2f ms；应用帧自身均未超过两帧耗时，按帧序列核对绘制和送显' % (
-                            frame_decision['interval']['interval_ns']/1e6,
-                            frame_decision['threshold_ns']/1e6)))
-                count=len(swaps['markers'])
-                unique_render=swaps.get('attribution')=='same_process'
-                if draw_sequence:
-                    conclusion='应用未绘制'
-                    observations.append(dict(title='前序绘帧',status='observed',
-                            evidence='%s 的 doFrame 无绘制节点，且无对应 RenderThread drawFrame；%s 首次观察到绘制' % (
-                            '、'.join(draw_sequence['frame_ids']),
-                            draw_sequence['first_drawn_frame_id'])))
-                elif submission_sequence:
-                    conclusion='前序帧未送显'
-                    observations.append(dict(title='前序帧送显',status='observed',
-                        evidence='%s 未见对应 swapBuffers；%s 后首次观察到同进程 RenderThread swapBuffers' % (
-                            '、'.join(submission_sequence['frame_ids']),
-                            submission_sequence['first_submitted_frame_id'])))
-                elif count:
-                    # Buffer submission is evidence, not a fence-gap cause.
-                    conclusion='原因未明确'
-                elif swaps.get('association')=='frame_vsync_id' and \
-                        not swaps.get('frame_id_link_available') and swaps.get('window_markers'):
-                    conclusion='候选帧提交状态待确认（RenderThread缺少帧号）'
-                elif unique_render:
-                    conclusion='应用未送显'
-                else:
-                    conclusion='多帧已绘制，提交状态待确认'
-                observations.append(dict(title='RenderThread swapBuffers',
-                    status='observed' if count else 'candidate',
-                    evidence='%d 次；%s' % (count,
-                        '同进程 RenderThread' if unique_render else
-                        '多线程归属不明' if swaps['thread_ids'] else '未识别 RenderThread')))
-                if swaps.get('association')=='frame_vsync_id':
-                    observations.append(dict(title='按帧号核对Buffer提交',status='observed',
-                        evidence='；'.join('%s：%d 次（%s）' % (
-                            item['frame_id'],item['submission_count'],item['status'])
-                            for item in swaps.get('frame_submissions') or [])))
-            else:
-                conclusion='区间内未见应用绘帧，前序绘帧和应用归属待核实'
-            if raw.get('present_signals') and not present_signals:
-                observations.append(dict(title='区间无 PresentFence 信号',status='candidate',
-                    evidence='仅能说明此 Trace 区间无信号，不能代替应用 buffer 关联'))
-        else:
-            conclusion = (('候选耗时来源：' + findings[0]['conclusion'] + '；应用线程归属未确认') if findings else
-                          '区间内尚未确认导致启动耗时的具体线程或函数')
-        if kind=='fence-gap' and experience.get('code')=='click_first_frame' and not findings and \
-                conclusion in ('原因未明确','原因待确认','长帧原因待确认',
-                               '帧间隔原因待确认','Fence关联帧原因待确认'):
-            conclusion=experience['conclusion']
-        if interval_work:
-            conclusion=interval_work[0]['root_cause']
-            findings=[dict(conclusion=conclusion,affected_frames=0,
-                           impact_ms=interval_work[0]['impact_duration_ms'])]
-        results.append(dict(window=window, status='analyzed', conclusion=conclusion,
-                            frame_count=in_window_count if kind=='fence-gap' else len(frames),
-                            preceding_frame_count=preceding_count,
-                            lookback_ms=lookback_ns/1_000_000 if kind=='fence-gap' else 0,
-                            frames_truncated=truncated,
-                            candidate_thread_count=len({item['thread_id'] for item in candidates}),
-                            application_attribution=('same_process' if swaps and
-                                swaps.get('attribution')=='same_process' else 'unverified'),
-                            details=details, findings=findings,unresolved_diagnostics=unresolved_diagnostics,
-                            frame_decision=frame_decision,renderthread_submission=swaps,
-                            submission_sequence=submission_sequence,
-                            draw_sequence=draw_sequence,
-                            multi_frame_analysis=(dict(conclusion=conclusion,
-                                evidence_kind=('frame_vsync_buffer_submission' if
-                                    swaps.get('association')=='frame_vsync_id' else
-                                    'same_process_buffer_submission'))
-                                if kind=='fence-gap' and frame_decision['kind']=='short_frames'
-                                and swaps.get('attribution')=='same_process'
-                                and swaps.get('markers') and not draw_sequence
-                                and not submission_sequence else None),
-                            thread_interaction=thread_interaction,
-                            frame_ids=frame_ids,
-                            submission_gap_analysis=gap_analysis,
-                            interval_trace_evidence=interval_trace_evidence,
-                            interval_work=interval_work,
-                            observations=observations,present_signal_count=len(present_signals),
-                            experience_impact=experience,
-                            present_signal_capability=bool(raw.get('present_signals')),
-                            fence_markers=fence_markers))
+        item = grouped[detail['conclusion']]
+        item['affected_frames'] += 1
+        item['impact_ms'] += detail['impact_ms']
+    findings = [dict(conclusion=title, affected_frames=value['affected_frames'],
+                     impact_ms=round(value['impact_ms'], 3))
+                for title, value in grouped.items()]
+    findings.sort(key=lambda item: (-item['affected_frames'], -
+                                    item['impact_ms'], item['conclusion']))
+    return findings
+
+
+def _collect_window_interval(request: WindowRequest, facts_query: FactsQuery, selection: WindowSelection, trace: WindowTrace) -> IntervalEvidence:
+    backend = request.backend
+    end_ns = request.end_ns
+    frame_decision = selection.frame_decision
+    frames = selection.frames
+    kind = request.kind
+    lookback_ns = selection.lookback_ns
+    ownership_frames = selection.ownership_frames
+    policy = trace.policy
+    raw = trace.raw
+    start_ns = request.start_ns
+    swaps = selection.swaps
+    gap_analysis = None
+    in_window_count = sum(frame.get('relation') == 'overlap' for frame in frames)
+    preceding_count = sum(frame.get('relation') == 'prior' for frame in frames)
+    interval_trace_evidence = None
+    interval_work = []
+    explanations = []
+    explanation_diagnostics = []
+    if kind == 'fence-gap' and frame_decision['kind'] in ('short_frames', 'fence_frame'):
+        context_fences = _fence_markers(raw, max(0, start_ns-lookback_ns), end_ns)
+        interval_chart = _interval_trace_chart(raw, frames, swaps, context_fences,
+                                               start_ns, end_ns, lookback_ns, backend, threshold_ns=frame_decision['threshold_ns'], facts_query=facts_query)
+        if interval_chart:
+            interval_trace_evidence = dict(title='区间及前序 Trace 证据',
+                                           description='同一时间轴对照应用主线程、同进程 RenderThread 与 PresentFence 线程；浅黄为观测区间。',
+                                           target=interval_chart)
+        # Query the continuous interval, including work between doFrames.
+        # This is explicit codec work, not single-frame scheduler inference.
+        work_start = max(0, start_ns-lookback_ns)
+        work_threads = list(dict.fromkeys(frame['thread_id'] for frame in ownership_frames))
+        work_threads.extend(tid for tid in swaps.get('thread_ids', []) if tid not in work_threads)
+        work_facts = facts_query(raw, [dict(thread_id=tid, start_time_us=work_start//1000,
+                                            end_time_us=(end_ns+999)//1000, analysis_depth='shallow', investigation_profile='none')
+                                       for tid in work_threads], backend) if work_threads else []
+        for tid, fact in zip(work_threads, work_facts):
+            interval_work.extend(interval_image_work_hypotheses(dict(thread_id=tid,
+                                                                     start_ns=work_start, end_ns=end_ns, result=fact)))
+            from ..analysis.pipeline import investigate
+            investigation = investigate(dict(thread_id=tid, start_ns=work_start, end_ns=end_ns,
+                                             constraints=request.constraints,
+                                             scope=dict(platform=next((frame.get('platform') for frame in ownership_frames
+                                                                       if frame['thread_id'] == tid), None)), result=fact), policy)
+            explanations.extend(investigation['causes'])
+            explanation_diagnostics.extend(investigation['diagnostics'])
+        interval_work.sort(key=lambda item: -item['impact_duration_ms'])
+    if kind == 'fence-gap' and frame_decision['kind'] == 'fence_frame':
+        # Touch anchors can be outside the shorter chart context, or be
+        # omitted by sparse discovery on a large Trace. Load the bounded
+        # history of the selected application thread before classifying.
+        selected = frame_decision['representative']
+        facts_query(raw, [dict(thread_id=selected['thread_id'],
+                               start_time_us=max(0, selected['start_ns']-200_000_000)//1000,
+                               end_time_us=(selected['end_ns']+999)//1000,
+                               analysis_depth='shallow', investigation_profile='none')], backend)
+    return IntervalEvidence(
+        explanation_diagnostics=explanation_diagnostics,
+        explanations=explanations,
+        gap_analysis=gap_analysis,
+        in_window_count=in_window_count,
+        interval_trace_evidence=interval_trace_evidence,
+        interval_work=interval_work,
+        preceding_count=preceding_count,
+    )
+
+
+def _classify_window_experience(request: WindowRequest, selection: WindowSelection, trace: WindowTrace) -> WindowExperience:
+    end_ns = request.end_ns
+    frame_decision = selection.frame_decision
+    frames = selection.frames
+    kind = request.kind
+    raw = trace.raw
+    start_ns = request.start_ns
+    swaps = selection.swaps
+    window = request.window
+    # Compact discovery retains only selected marker names. The interval
+    # chart query has now hydrated this exact window, including nested
+    # doFrame and RenderThread DrawFrame slices. Reuse it for classification.
+    evidence_raw = (raw.get('_query_hydration') or {}).get('facts') or raw
+    draw_sequence = (_preceding_undrawn_frames(evidence_raw, frames, swaps, start_ns, end_ns)
+                     if kind == 'fence-gap' and frame_decision['kind'] in ('short_frames', 'fence_frame') else None)
+    experience_raw = evidence_raw
+    if evidence_raw is not raw and kind == 'fence-gap':
+        # Discovery retains touch/lifecycle anchors outside the chart's
+        # shorter visual context. Keep those anchors for experience labels.
+        relevant_tids = {str(frame['thread_id']) for frame in frames}
+        merged = {}
+        for tid in relevant_tids:
+            candidates_for_tid = (evidence_raw.get('functions') or {}).get(tid, []) +\
+                (raw.get('functions') or {}).get(tid, [])
+            seen = set()
+            merged[tid] = []
+            for span in candidates_for_tid:
+                key = (span.get('name'), span.get('start_ns'), span.get('end_ns'))
+                if key in seen:
+                    continue
+                seen.add(key)
+                merged[tid].append(span)
+        experience_raw = dict(evidence_raw, functions=merged)
+    experience_frames = ([frame_decision['representative']] if frame_decision and
+                         frame_decision['kind'] == 'fence_frame' else
+                         [frame for frame in frames if frame.get('relation') == 'overlap'])
+    experience_start = (experience_frames[0]['start_ns'] if frame_decision and
+                        frame_decision['kind'] == 'fence_frame' else start_ns)
+    experience_end = (experience_frames[0]['end_ns'] if frame_decision and
+                      frame_decision['kind'] == 'fence_frame' else end_ns)
+    experience = (classify_experience(experience_raw, experience_start, experience_end,
+                                      frames=experience_frames,
+                                      operation_name=window.get('operation_name'))
+                  if kind == 'fence-gap' else None)
+    return WindowExperience(
+        draw_sequence=draw_sequence,
+        experience=experience,
+    )
+
+
+def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all', *,
+                       trace_loader: Optional[TraceLoader] = None,
+                       facts_query: Optional[FactsQuery] = None,
+                       frame_analyzer: Optional[FrameAnalyzer] = None,
+                       chart_projector: Optional[FrameChartProjector] = None,
+                       bounds_reader: Optional[TraceBoundsReader] = None):
+    """Compose scope, shared facts, candidate ranking and the existing result contract."""
+    trace_loader = _load_window_trace if trace_loader is None else trace_loader
+    facts_query = query_snapshot if facts_query is None else facts_query
+    frame_analyzer = analyze_observation if frame_analyzer is None else frame_analyzer
+    chart_projector = _marked_frame_trace_window if chart_projector is None else chart_projector
+    bounds_reader = event_time_bounds_ns if bounds_reader is None else bounds_reader
+    trace = trace_loader(path, config)
+    results = []
+    for window in rows:
+        request = WindowRequest(window, kind, backend, frame_platform,
+                                int(round(window['start_ms'] * 1_000_000)),
+                                int(round(window['end_ms'] * 1_000_000)),
+                                (config.get('jank_detection') or {}).get('refresh_hz', 60),
+                                config.get('constraints') or {})
+        outside = _outside_window_result(trace, request, bounds_reader)
+        if outside is not None:
+            results.append(outside)
+            continue
+        selection = _select_window_scope(request, trace)
+        analyzed = _analyze_window_candidates(
+            request, selection, facts_query, frame_analyzer, trace, chart_projector)
+        ranked = _rank_window_candidates(selection, analyzed, request)
+        project_ranked_thread_evidence(ranked, _POST_AND_WAIT, _SWAP)
+        findings = _group_window_findings(ranked, selection, request)
+        interval = _collect_window_interval(request, facts_query, selection, trace)
+        experience_info = _classify_window_experience(request, selection, trace)
+        results.append(project_window_result(
+            selection=selection, ranked=ranked, experience_info=experience_info,
+            request=request, interval=interval, findings=findings,
+            present_signal_capability=bool(trace.raw.get('present_signals')), analyzed=analyzed))
     return results
 
 
@@ -1098,6 +1119,10 @@ def _html(result):
         observations=''.join('<li><strong>%s</strong> · %s</li>' % (
             h(observation['title']),h(observation['evidence']))
             for observation in row.get('observations',[]))
+        observations += ''.join('<li><strong>呈现服务补充证据</strong> · %s：%s；%s</li>' % (
+            h(detail['frame'].get('thread_name') or detail['frame']['thread_id']),
+            h(detail['conclusion']), h(detail.get('reason') or '应用关联待验证'))
+            for detail in row.get('presentation_service_details', []))
         experience=row.get('experience_impact')
         experience_note=('<p class="window-experience"><strong>体验影响：</strong>%s'
                          '<span class="window-boundary"> · %s</span></p>' % (
@@ -1271,7 +1296,18 @@ def _html(result):
 
 def run_window_workbook(workbook_path, workspace, *, kind, download_workers=4,
                         trace_workers=2, backend='numpy', config_path=None, app_name=None,
-                        frame_platform='all'):
+                        frame_platform='all', trace_root=None):
+    rows=read_windows(workbook_path,default_application=app_name,trace_root=trace_root)
+    return run_window_rows(rows,workspace,kind=kind,download_workers=download_workers,
+        trace_workers=trace_workers,backend=backend,config_path=config_path,frame_platform=frame_platform)
+
+
+def run_window_rows(input_rows, workspace, *, kind, download_workers=4,trace_workers=2,
+                    backend='numpy',config_path=None,frame_platform='all',analysis_config=None,
+                    completed_batches=None,on_batch=None,cancelled=lambda:False,allow_partial=False,publication_guard=None):
+    """Structured windows delegate to the same facts, roots and report path."""
+    from .window_inputs import validate_window_rows
+    rows=validate_window_rows(input_rows)
     if kind not in ('fence-gap', 'startup'):
         raise ValueError('kind must be fence-gap or startup')
     if frame_platform not in ('all','aosp','harmony'):
@@ -1279,41 +1315,51 @@ def run_window_workbook(workbook_path, workspace, *, kind, download_workers=4,
     if not 1 <= int(trace_workers) <= 32:
         raise ValueError('Trace workers must be between 1 and 32')
     if kind == 'startup':
-        from .startup_windows import run_startup_workbook
-        return run_startup_workbook(workbook_path, workspace,
+        from .startup_windows import run_startup_rows
+        return run_startup_rows(rows, workspace,
             download_workers=download_workers, trace_workers=trace_workers,
-            config_path=config_path, app_name=app_name)
+            config_path=config_path,analysis_config=analysis_config)
     workspace = Path(workspace).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
-    config = _configuration(config_path)
+    config = dict(analysis_config) if analysis_config is not None else load_configuration(config_path)
     config['_workspace'] = str(workspace)
     conversion = validate_conversion(config.get('trace_conversion'))
     config['trace_conversion'] = conversion
-    rows = acquire_traces(read_windows(workbook_path, default_application=app_name),
+    rows = acquire_traces(rows,
                           workspace / 'trace-downloads',
                           workers=download_workers,
                           max_bytes=int(config['budgets']['max_trace_bytes']))
     by_trace = defaultdict(list)
     for row in rows:
         by_trace[row['local_trace']].append(row)
-    results = []
+    results = [];completed_batches=completed_batches or {}
+    from .window_fallback import apply_fallbacks
+    pending={}
+    for path,windows in by_trace.items():
+        saved=list(completed_batches.get(path) or [])
+        results.extend(saved)
+        done={r['window']['row'] for r in saved}
+        pending[path]=[w for w in windows if w['row'] not in done]
     with ThreadPoolExecutor(max_workers=min(max(1, int(trace_workers)), len(by_trace))) as pool:
-        futures = {pool.submit(_analyze_one_trace, path, windows, kind, config, backend,
-                               frame_platform): path
-                   for path, windows in by_trace.items()}
+        def execute(path,windows):
+            if cancelled():return [dict(window=w,status='cancelled') for w in windows]
+            return _analyze_one_trace(path,windows,kind,config,backend,frame_platform)
+        futures = {pool.submit(execute,path,windows): path
+                   for path, windows in pending.items() if windows}
         for future in as_completed(futures):
             path = futures[future]
             try:
                 batch = future.result()
-            except Exception:
+            except Exception as exc:
                 LOG.exception('stage=interval_trace status=failed trace=%s', Path(path).name)
-                raise
+                if not allow_partial:raise
+                batch=[dict(window=w,status='failed',error_type=type(exc).__name__) for w in pending[path]]
+            if not cancelled():apply_fallbacks(batch,config,workspace,kind=kind)
             results.extend(batch)
+            if on_batch:on_batch(path,batch)
             LOG.warning('stage=interval_trace status=completed trace=%s windows=%d',
                         Path(path).name, len(batch))
     results.sort(key=lambda row: row['window']['row'])
-    from .window_fallback import apply_fallbacks
-    apply_fallbacks(results,config,workspace,kind=kind)
     if kind=='fence-gap':
         for row in results:
             decision=row.get('frame_decision') or {}
@@ -1360,11 +1406,16 @@ def run_window_workbook(workbook_path, workspace, *, kind, download_workers=4,
                     row.get('diagnostic_detail') or '-',submission.get('missing_owner_tids') or [],
                     row.get('candidate_thread_count',0))
     report = dict(kind=kind, trace_count=len(by_trace), windows=results)
-    (workspace / 'result.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
-    if kind=='fence-gap':
-        from .window_report import render_fence_window_report
-        html=render_fence_window_report(report)
-    else:
-        html=_html(report)
-    (workspace / 'report.html').write_text(html, encoding='utf-8')
+    if allow_partial or on_batch:
+        report['status']='cancelled' if cancelled() else 'partial' if any(r.get('status')=='failed' for r in results) else 'completed'
+    from contextlib import nullcontext
+    from ..report_recovery import atomic_text
+    with (publication_guard or nullcontext)():
+        atomic_text(workspace/'result.json',json.dumps(report,ensure_ascii=False,indent=2))
+        if kind=='fence-gap':
+            from .window_report import render_fence_window_report
+            html=render_fence_window_report(report)
+        else:
+            html=_html(report)
+        atomic_text(workspace/'report.html',html)
     return workspace / 'report.html'

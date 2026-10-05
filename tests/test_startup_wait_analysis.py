@@ -59,3 +59,42 @@ def test_fractional_microseconds_and_multihop_exclusive_blocker():
     row['flow_analysis']['stages'][0]['causes'][0]['intervals_us']=[[.25,19999.75]]
     explain_startup_waits(row,facts)
     assert row['flow_analysis']['stages'][0]['causes'][0]['title']=='postAndWait被worker阻塞，loadResource高负载'
+
+
+def test_main_running_uses_shared_supply_then_function_load_branch():
+    row,facts=fixture()
+    raw=facts['_trace_snapshot']
+    raw['states']['10']=[[0,20_000_000,'running',1,2,0]]
+    cost=row['flow_analysis']['stages'][0]['causes'][0]
+    cost.update(state='Running',title='postAndWait执行')
+    row['time_budget'][0].update(state='Running')
+    explain_startup_waits(row,facts)
+    resolved=row['flow_analysis']['stages'][0]['causes'][0]
+    assert resolved['title']=='postAndWait高负载'
+    assert resolved['conclusion_supported']
+    assert resolved['impact_ms']==20
+    assert row['time_budget'][0]['resolved_title']=='postAndWait高负载'
+
+
+def test_main_running_without_function_facts_does_not_emit_generic_execution_cause():
+    row,facts=fixture()
+    facts['_trace_snapshot']['states']['10']=[[0,20_000_000,'running',1,2,0]]
+    facts['_trace_snapshot']['functions']['10']=[]
+    row['flow_analysis']['stages'][0]['causes'][0].update(state='Running',title='postAndWait执行')
+    explain_startup_waits(row,facts)
+    assert row['flow_analysis']['stages'][0]['causes']==[]
+    assert row['wait_analysis']['branches'][0]['unresolved']
+
+
+def test_main_running_supply_insufficiency_precedes_high_load():
+    row,facts=fixture()
+    raw=facts['_trace_snapshot']
+    raw['states']['10']=[[0,20_000_000,'running',1,2,0]]
+    raw['cpu_frequencies']={'0':[[0,500,1]],'1':[[0,1000,2]]}
+    row['flow_analysis']['stages'][0]['causes'][0].update(state='Running',title='postAndWait执行')
+    facts['_startup_wait_config']['thresholds']={'supply_threshold_ms':15}
+    explain_startup_waits(row,facts)
+    resolved=row['flow_analysis']['stages'][0]['causes'][0]
+    assert resolved['title']=='供给不足'
+    assert resolved['impact_ms']==10
+    assert '供给 50.0%' in wait_evidence_text(resolved['wait_root_causes'][0])

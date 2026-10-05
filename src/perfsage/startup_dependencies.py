@@ -9,7 +9,7 @@ from collections import defaultdict
 
 def _union(intervals):
     result=[]
-    for a,b in sorted(intervals):
+    for a,b in sorted(intervals,key=lambda span:(span[0],span[1])):
         if result and a<=result[-1][1]:result[-1][1]=max(b,result[-1][1])
         else:result.append([a,b])
     return result

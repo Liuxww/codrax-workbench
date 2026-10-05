@@ -25,6 +25,11 @@ def response_anchor(row):
     return row['response_us'] if response_observed(row) else row.get('response_anchor_us',row['start_us'])
 
 
+def startup_display_end(row):
+    """No invented tail after the last supplied/observed startup boundary."""
+    return row.get('complete_us') or row.get('first_frame_us') or row['evidence_end_us']
+
+
 def startup_phase_data(row, end=None):
     """One phase model shared by analysis charts and saved-result rendering."""
     start=row['start_us'];evidence=row.get('milestone_evidence') or {}

@@ -355,6 +355,25 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
     references = []
     scored_groups = 0
     observed_event_anchors = 0
+    # Cache only scope-independent preparation within this immutable batch.
+    # Lifecycle annotation and matcher inputs remain owned by each group.
+    frame_populations = {}
+    trace_events = {}
+    capture_ends = {}
+
+    def frames_for(raw, source, threads, matching_scope):
+        key = (source['source_id'], tuple(sorted(threads)))
+        if key not in frame_populations:
+            frame_populations[key] = _frame_rows(raw, source, threads, matching_scope)
+        return [dict(row, **matching_scope, process_name=str(matching_scope['app_name']))
+                for row in frame_populations[key]]
+
+    def events_for(raw, source, threads, matching_scope):
+        key = (source['source_id'], tuple(sorted(threads)), matching_scope['app_name'])
+        if key not in trace_events:
+            trace_events[key] = _trace_event_rows(raw, threads, matching_scope)
+        return trace_events[key]
+
     for group_key, members in groups.items():
         target_source_id, baseline_source_id, _ = group_key
         members["targets"] = list({row["observation_id"]: row for row in members["targets"]}.values())
@@ -369,19 +388,21 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
         matching_scope = _shared_scope(members["targets"][0], members["baselines"][0], pair_key)
         target_threads = {int(row["thread_id"]) for row in members["targets"] if row.get("thread_id") is not None}
         baseline_threads = {int(row["thread_id"]) for row in members["baselines"] if row.get("thread_id") is not None}
-        target_frames = _frame_rows(target_raw, target_source, target_threads, matching_scope)
-        baseline_frames = _frame_rows(baseline_raw, baseline_source, baseline_threads, matching_scope)
+        target_frames = frames_for(target_raw, target_source, target_threads, matching_scope)
+        baseline_frames = frames_for(baseline_raw, baseline_source, baseline_threads, matching_scope)
         target_event_rows = ((events_by_source or {}).get(target_source_id) if events_by_source
                              else _events_for_scope(provider_events,target_source_id,members["targets"][0]))
         baseline_event_rows = ((events_by_source or {}).get(baseline_source_id) if events_by_source
                                else _events_for_scope(provider_events,baseline_source_id,members["baselines"][0]))
         target_event_rows=_merge_event_rows(target_event_rows,
-            _trace_event_rows(target_raw,target_threads,matching_scope))
+            events_for(target_raw,target_source,target_threads,matching_scope))
         baseline_event_rows=_merge_event_rows(baseline_event_rows,
-            _trace_event_rows(baseline_raw,baseline_threads,matching_scope))
+            events_for(baseline_raw,baseline_source,baseline_threads,matching_scope))
         target_events=_provider_events(target_event_rows,matching_scope)
         baseline_events=_provider_events(baseline_event_rows,matching_scope)
-        baseline_capture_end_ns=_capture_end_ns(baseline_raw,baseline_source)
+        if baseline_source_id not in capture_ends:
+            capture_ends[baseline_source_id] = _capture_end_ns(baseline_raw,baseline_source)
+        baseline_capture_end_ns=capture_ends[baseline_source_id]
         observed_event_anchors+=len(target_events)+len(baseline_events)
         _annotate_provider_lifecycle(target_frames,target_events)
         _annotate_provider_lifecycle(baseline_frames,baseline_events)

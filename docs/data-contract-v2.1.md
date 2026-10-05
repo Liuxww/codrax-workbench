@@ -1,5 +1,7 @@
 # Codax Engineering → PerfSage 输入语义契约 2.1
 
+> 本文保留共享单帧结构及兼容报告投影的字段语义。vnext 用户不需要实现旧逐帧报告服务或构造完整旧 Provider；输入以 [vnext 使用说明](perfsage-vnext-usage.md)和[本地工具契约](local-tools-contract.md)为准。本文对外部已确认类别的消费约束不替代 `src/perfsage/analysis` 的确定性根因规则。
+
 本文件与`contracts/perfsage-context.schema.json`共同构成生产契约。Schema约束结构，本文件约束含义；二者冲突时停止接入并更新契约，内部Agent不得自行解释。
 
 经过当前机器契约和实际消费链校验的完整三根因、目标/基线样例见 [`examples/perfsage_context_v21_complete.json`](../examples/perfsage_context_v21_complete.json)。适配时替换为真实数据，不得复制样例值作为生产结果。

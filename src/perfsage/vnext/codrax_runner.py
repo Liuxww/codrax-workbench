@@ -127,9 +127,11 @@ def _required_explanation_ns(finding):
 
 def _deterministic_impact_ns(finding):
     """Sum distinct PerfSage-attributed impacts without double counting clones."""
+    from ..analysis.model_candidates import is_llm_candidate
     impacts={}
     hypotheses=list(finding.get('hypotheses') or [])+list(finding.get('validation_hypotheses') or [])
     for hypothesis in hypotheses:
+        if is_llm_candidate(hypothesis):continue
         signature=hypothesis_signature(hypothesis)
         if signature is None:
             impact=int(hypothesis.get('candidate_impact_ns') or 0)
@@ -142,15 +144,9 @@ def _deterministic_impact_ns(finding):
 
 
 def _evidence_complete(finding):
-    if finding.get('analysis_depth')!='deep':return False,'deep_analysis_not_completed'
-    result=finding.get('result') or {}
-    if int(result.get('unknown_ns') or 0)>0:return False,'scheduler_coverage_incomplete'
-    continuation=result.get('continuation') or {}
-    coverage=continuation.get('completed_coverage') or {}
-    if coverage and not coverage.get('event_families_complete',False):
-        return False,'event_family_coverage_incomplete'
-    if continuation.get('quality_gaps'):return False,'trace_quality_gap'
-    return True,None
+    from .hypothesis_validation import evidence_coverage_gap
+    gap=evidence_coverage_gap(finding)
+    return gap is None,gap
 
 
 def _delegation_eligibility(finding,config):

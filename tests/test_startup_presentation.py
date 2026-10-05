@@ -23,6 +23,48 @@ def test_identifier_chain_not_nearest_fence():
     assert HarmonyPresentationIndex(facts()).first(99,0,100) is None
 
 
+def test_same_composition_surface_selection_is_independent_of_set_order():
+    data=facts()
+    data['slices'] += [dict(id='owner2',thread_id=1,start_us=10,end_us=11,
+                           name='QuickPrepare: nodeId[456] pid[42]'),
+                      dict(id='draw2',thread_id=2,start_us=24,end_us=29,
+                           name='RSSurfaceRenderNodeDrawable::OnDraw[other] id:456',parent_id='render')]
+    index=HarmonyPresentationIndex(data)
+    index.nodes[42]=['123','456']
+    first=index.first(42,0,100)
+    index.nodes[42]=['456','123']
+    second=index.first(42,0,100)
+    assert first==second
+    assert first['presentation_us']==60 and first['draw']['id']=='draw2'
+
+
+def test_desktop_owner_overrides_dispatcher_but_missing_fence_stays_unknown():
+    from perfsage.startup_presentation import resolve_startup_presentation
+    data=facts()
+    data.update(end_us=100,thread_names={},thread_process_ids={42:42,9:999})
+    row=dict(thread_id=99,application_process_id=99,platform='aosp',start_us=0,
+             first_frame_us=80,response_us=None,desktop_click_thread_id=9,
+             desktop_application_process_id=42,milestone_evidence={})
+    resolved=resolve_startup_presentation(row,data)
+    assert resolved['response_us']==60
+    assert resolved['boundary_diagnostics']['desktop_process_id']==42
+    data['slices']=[s for s in data['slices'] if s['id']!='wait']
+    data.pop('_startup_presentation_index')
+    assert resolve_startup_presentation(row,data)['response_us'] is None
+
+
+def test_android_dispatcher_process_is_not_used_as_desktop_owner():
+    from perfsage.startup_presentation import resolve_startup_presentation
+    data=facts()
+    data.update(end_us=100,thread_names={},thread_process_ids={99:99,9:42})
+    row=dict(thread_id=99,application_process_id=99,platform='aosp',start_us=0,
+             first_frame_us=80,response_us=None,desktop_click_thread_id=9,
+             milestone_evidence={'start':'launcher_publishMotionEvent_ACTION_UP'})
+    resolved=resolve_startup_presentation(row,data)
+    assert resolved['response_us'] is None
+    assert resolved['boundary_diagnostics']['desktop_process_id'] is None
+
+
 def test_no_cross_vsync_or_missing_wait_promotion():
     data=facts();data['slices'][3]['name']='H:CommitLayers vsyncId:3751'
     assert HarmonyPresentationIndex(data).first(42,0,100) is None

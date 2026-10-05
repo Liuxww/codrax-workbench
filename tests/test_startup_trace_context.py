@@ -14,7 +14,7 @@ def test_desktop_and_rs_are_context_not_inferred_app_owners():
     assert 4 not in rs
 
 
-def test_chart_keeps_app_first_and_post_submission_rs_without_flow_claim():
+def test_chart_keeps_app_first_without_fixed_post_first_frame_tail():
     row=dict(start_us=10,first_frame_us=40,complete_us=None,evidence_end_us=100,
              thread_id=5,application_name='com.app',trace_path='missing.sys',
              flow_analysis=dict(stages=[]),execution_tracks=[],slices=[],
@@ -29,7 +29,7 @@ def test_chart_keeps_app_first_and_post_submission_rs_without_flow_claim():
             for i,(t,a,b,n) in enumerate(specs)])
     view=startup_trace_view(row,facts)
     assert view['thread_order'][0]=='5'
-    assert view['duration_ms']==.09
+    assert view['duration_ms']==.03
     assert view['context_thread_ids']==dict(desktop=[1],rs=[2])
     assert not view['relations']
     assert any(m['label']=='点击抬手' for m in view['milestones'])
@@ -55,7 +55,7 @@ def test_crossing_async_marker_is_not_a_child_of_short_parent():
 
 
 def test_first_desktop_frame_and_owned_rs_only_and_independent_report_track():
-    row=dict(start_us=10,first_frame_us=60,complete_us=None,evidence_end_us=100,
+    row=dict(start_us=10,first_frame_us=60,complete_us=100,evidence_end_us=100,
              thread_id=5,application_name='com.app',trace_path='missing.sys',
              flow_analysis=dict(stages=[]),execution_tracks=[],slices=[],milestone_evidence={})
     specs=[(5,20,80,'H:drawnCompleted reportTime:123'),
@@ -70,11 +70,11 @@ def test_first_desktop_frame_and_owned_rs_only_and_independent_report_track():
            (2,71,72,'QuickPrepare pid[5] nodeId[88]')]
     facts=dict(thread_names={5:'com.app',1:'SceneBoard',2:'render_service'},
         thread_process_ids={5:5,1:1,2:2},states=[],slices=[dict(id=str(i),thread_id=t,
-            thread_name=str(t),start_us=a,end_us=b,name=n,depth=0,path=[n])
+            thread_name=str(t),start_us=a,end_us=b,name=n,depth=0,path=[n],async_marker='drawnCompleted' in n)
             for i,(t,a,b,n) in enumerate(specs)])
     view=startup_trace_view(row,facts)
-    assert view['thread_order'][:2]==['5','async:5:drawnCompleted']
-    assert any(t['thread_key']=='async:5:drawnCompleted' for t in view['tracks'])
+    assert view['thread_order'][0]=='5'
+    assert not any(t['thread_key']=='async:5:drawnCompleted' for t in view['tracks'])
     events=[e for t in view['tracks'] for e in t['events']]
     assert any(e['name']=='desktop layout' for e in events)
     assert not any(e['name']=='later layout' for e in events)

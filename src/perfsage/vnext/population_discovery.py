@@ -10,6 +10,7 @@ from statistics import median
 
 from .anomaly import normalize_name
 from .contracts import stable_id
+from .cohort_identity import cohort_scope,business_labels
 
 
 VERSION='population-discovery/1'
@@ -22,8 +23,7 @@ _VOLATILE={'do_frame_vsync_id','vsync_id','frame_vsync_id','frame_number',
 
 
 def _scope(row):
-    return tuple(sorted((str(key),str(value)) for key,value in (row.get('scope') or {}).items()
-                        if key not in _VOLATILE and value not in (None,'')))
+    return cohort_scope(row)
 
 
 def _duration(row):
@@ -73,8 +73,8 @@ def discover(observations):
     isolated clues are expanded only when they are robustly severe.  Deferred
     rows remain in the output ledger and can be revisited by later rounds.
     """
-    targets=[row for row in observations if row.get('side')=='target'
-             and (row.get('selection') or {}).get('selected')]
+    targets=list({row['observation_id']:row for row in observations if row.get('side')=='target'
+             and (row.get('selection') or {}).get('selected')}.values())
     durations=[_duration(row) for row in targets]
     severe_limit=_robust_limit(durations)
     groups=defaultdict(list)
@@ -108,6 +108,7 @@ def discover(observations):
             id=stable_id('population-candidate',[VERSION,scope,branch,leaf,identities]),
             analysis_purpose='cross_frame_anomaly_discovery',
             scope=dict(scope),clue={'branch':branch,'leaf_function':leaf or None},
+            business_labels=business_labels(rows),candidate_key=stable_id('behavior-candidate',[VERSION,scope,branch,leaf]),
             member_observation_ids=identities,affected_frames=len(rows),
             prevalence=round(prevalence,4),median_duration_ns=int(median([_duration(row) for row in rows])),
             median_paired_delta_ns=(int(median(deltas)) if deltas else None),

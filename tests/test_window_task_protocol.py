@@ -1,0 +1,77 @@
+import json
+from concurrent.futures import ThreadPoolExecutor
+import pytest
+from perfsage.vnext import window_tasks as tasks
+from perfsage.vnext import window_analysis as windows
+from perfsage.vnext.engine import _configuration
+
+
+def request(tmp_path):
+    trace=tmp_path/'synthetic.ftrace'
+    trace.write_text('# synthetic input',encoding='utf-8')
+    return [dict(trace=str(trace),application_name='app',start_ms=1,end_ms=2)]
+
+
+def test_submission_idempotence_is_concurrent_and_configuration_frozen(tmp_path):
+    rows=request(tmp_path);workspace=tmp_path/'tasks'
+    def submit(_):return tasks.submit_window_task(workspace,'request',rows,kind='fence-gap',configuration={})
+    with ThreadPoolExecutor(2) as pool:results=list(pool.map(submit,range(2)))
+    assert results[0]['run_id']==results[1]['run_id']
+    with pytest.raises(ValueError,match='idempotency conflict'):
+        tasks.submit_window_task(workspace,'request',rows,kind='fence-gap',configuration={'workers':3})
+
+
+def test_cancel_resume_and_completed_execution_is_not_repeated(tmp_path,monkeypatch):
+    rows=request(tmp_path);workspace=tmp_path/'tasks';calls=[]
+    task=tasks.submit_window_task(workspace,'request',rows,kind='fence-gap',configuration={})
+    run_id=task['run_id']
+    assert tasks.cancel_window_task(workspace,run_id)['status']=='cancelled'
+    assert tasks.execute_window_task(workspace,run_id)['status']=='cancelled'
+    def execute(rows,run,**options):
+        calls.append(options)
+        assert options['analysis_config']=={}
+        options['on_batch'](rows[0]['trace'],[dict(window=rows[0],status='analyzed')])
+        (run/'result.json').write_text(json.dumps(dict(status='completed')),encoding='utf-8')
+        (run/'report.html').write_text('synthetic report',encoding='utf-8')
+    monkeypatch.setattr(windows,'run_window_rows',execute)
+    assert tasks.execute_window_task(workspace,run_id,resume=True)['status']=='completed'
+    tasks.execute_window_task(workspace,run_id)
+    assert len(calls)==1
+    status=tasks.window_task_status(workspace,run_id,artifact_base_url='https://example.test/artifacts')
+    assert status['artifacts']['report.html'].startswith('https://example.test/artifacts/')
+
+
+def test_changed_input_fails_instead_of_reusing_result(tmp_path):
+    rows=request(tmp_path);workspace=tmp_path/'tasks'
+    task=tasks.submit_window_task(workspace,'request',rows,kind='fence-gap',configuration={})
+    from pathlib import Path
+    Path(rows[0]['trace']).write_text('changed',encoding='utf-8')
+    with pytest.raises(ValueError,match='input content changed'):
+        tasks.execute_window_task(workspace,task['run_id'])
+    assert tasks.window_task_status(workspace,task['run_id'])['status']=='failed'
+
+
+def test_partial_source_failure_and_resume_only_queries_missing_source(tmp_path,monkeypatch):
+    rows=request(tmp_path)
+    second=tmp_path/'second.ftrace';second.write_text('synthetic',encoding='utf-8')
+    rows.append(dict(rows[0],row=2,trace=str(second)))
+    batches={};calls=[];fallback=[]
+    def analyze(path,batch,*args):
+        calls.append(path)
+        if path==str(second) and len(calls)<=2:raise RuntimeError('synthetic worker failure')
+        return [dict(window=w,status='analyzed') for w in batch]
+    monkeypatch.setattr(windows,'_analyze_one_trace',analyze)
+    from perfsage.vnext import window_fallback,window_report
+    monkeypatch.setattr(window_fallback,'apply_fallbacks',lambda result,*a,**kw:fallback.extend(result))
+    monkeypatch.setattr(window_report,'render_fence_window_report',lambda result:'synthetic')
+    def commit(path,batch):batches[path]=[r for r in batch if r['status']=='analyzed']
+    config=_configuration(None)
+    windows.run_window_rows(rows,tmp_path/'run',kind='fence-gap',analysis_config=config,
+        on_batch=commit,allow_partial=True,trace_workers=1)
+    result=json.loads((tmp_path/'run/result.json').read_text(encoding='utf-8'))
+    assert result['status']=='partial' and len(result['windows'])==2
+    fallback.clear()
+    windows.run_window_rows(rows,tmp_path/'run',kind='fence-gap',analysis_config=config,
+        completed_batches=batches,on_batch=commit,allow_partial=True,trace_workers=1)
+    assert calls.count(rows[0]['trace'])==1 and calls.count(str(second))==2
+    assert len(fallback)==1

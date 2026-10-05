@@ -6,7 +6,25 @@
   "function_candidate_policy": {
     "semantic_version": "android-frame-names/1",
     "match": "contains_any",
-    "tokens": ["frame", "timeline", "expected", "actual", "jank", "deadline", "vsync", "choreographer", "render", "draw", "traversal", "measure", "layout", "present", "gpu", "surface", "compose"]
+    "tokens": [
+      "frame",
+      "timeline",
+      "expected",
+      "actual",
+      "jank",
+      "deadline",
+      "vsync",
+      "choreographer",
+      "render",
+      "draw",
+      "traversal",
+      "measure",
+      "layout",
+      "present",
+      "gpu",
+      "surface",
+      "compose"
+    ]
   },
   "budgets": {
     "max_trace_bytes": 1073741824,
@@ -35,16 +53,19 @@
     "sleep_wakeup_min_duration_us": 100
   },
   "analysis_policy": {},
-    "iterative_analysis": {
-      "max_rounds": 3,
-      "max_representatives_per_group": 3,
-      "max_residual_representatives_per_branch": 3,
-      "max_normal_control_frames_per_source": 16,
-      "cross_frame_validation": {
-        "min_control_frames": 5,
-        "min_relative_risk": 2.0,
-        "max_normal_hit_rate": 0.2
-      }
+  "startup_analysis": {
+    "max_wait_queries_per_startup": 32
+  },
+  "iterative_analysis": {
+    "max_rounds": 3,
+    "max_representatives_per_group": 3,
+    "max_residual_representatives_per_branch": 3,
+    "max_normal_control_frames_per_source": 16,
+    "cross_frame_validation": {
+      "min_control_frames": 5,
+      "min_relative_risk": 2.0,
+      "max_normal_hit_rate": 0.2
+    }
   },
   "source_index": null,
   "llm": {
@@ -68,7 +89,12 @@
     "semantic_version": "unconfigured",
     "timeout_seconds": 120,
     "executable": null,
-    "args": ["--request-json", "{request_json}", "--result-json", "{output_json}"]
+    "args": [
+      "--request-json",
+      "{request_json}",
+      "--result-json",
+      "{output_json}"
+    ]
   },
   "trace_conversion": {
     "enabled": false,
@@ -76,22 +102,26 @@
     "semantic_version": "unconfigured",
     "timeout_seconds": 600,
     "executable": null,
-    "args": ["--input", "{input_path}", "--output", "{output_path}"],
-    "extensions": [".perfetto-trace", ".pftrace", ".htrace", ".sys", ".sys.zip", ".htrace.zip", ".sys.gz", ".htrace.gz"]
+    "args": [
+      "--input",
+      "{input_path}",
+      "--output",
+      "{output_path}"
+    ],
+    "extensions": [
+      ".perfetto-trace",
+      ".pftrace",
+      ".htrace",
+      ".sys",
+      ".sys.zip",
+      ".htrace.zip",
+      ".sys.gz",
+      ".htrace.gz"
+    ]
   },
   "constraints": {},
   "present_fence": {
     "refresh_hz": null,
-    "period_tolerance": 0.2,
-    "adapter": {
-      "event_names": [],
-      "display_field": "display_id",
-      "layer_field": "layer_id",
-      "sequence_field": "active_sequence",
-      "slot_field": "slot_index",
-      "refresh_hz_field": "refresh_hz",
-      "virtual_field": "virtual_display",
-      "assume_continuous": false
-    }
+    "period_tolerance": 0.2
   }
 }

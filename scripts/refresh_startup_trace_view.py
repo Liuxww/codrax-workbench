@@ -10,6 +10,7 @@ from perfsage.startup_trace_view import startup_trace_view
 from perfsage.startup_analysis import describe_startup
 from perfsage.startup_report import render_startup_report
 from perfsage.report_recovery import atomic_text
+from perfsage.startup_milestones import startup_display_end
 
 
 def main():
@@ -21,8 +22,7 @@ def main():
     result=json.loads(Path(args.result).read_text(encoding='utf-8'))
     rows=result['startups']
     for index,row in enumerate(rows,1):
-        end=row.get('complete_us') or min(row['evidence_end_us'],
-            (row.get('first_frame_us') or row['evidence_end_us'])+200_000)
+        end=startup_display_end(row)
         facts,hit=_parse_cached(row['trace_path'],args.trace_cache,[(row['start_us'],end)])
         chart_row=row
         if 'slices' not in row or 'execution_tracks' not in row:

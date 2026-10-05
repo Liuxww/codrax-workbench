@@ -174,7 +174,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
   function analysisResultList(results, title, evidenceFacts, matched){
-    const rows=(Array.isArray(results)?results:[]).slice(0,3);
+    const rows=Array.isArray(results)?results:[];
     if(!rows.length)return "";
     const facts=Array.isArray(evidenceFacts)?evidenceFacts:[];
     return `<div class="analysis-result-group">
@@ -414,6 +414,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           ${matched
           ? analysisResultList(i.difference_results||[],"差异分析",i.key_evidence||[],true)
           : analysisResultList(i.target?.analysis_results||[],i.interval_label?"分析结论":"单帧分析",i.key_evidence||[],false)}
+          ${i.target?.llm_candidates?.length?`<details class="analysis-result-group"><summary>模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${i.target.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:""}
+          ${i.target?.explanation_audit?.length?`<details class="analysis-result-group"><summary>进一步分析的证据缺口</summary>${i.target.explanation_audit.map(a=>`<p>${esc(a.explanation||a.detail||a.reason)}${a.query_plan?`；后续取证：${esc(a.query_plan.description||"关联记录与调度事实")}`:""}</p>`).join("")}</details>`:""}
           ${globalThis.PerfSageFrameTraceEvidence?.render(i)||""}
           ${i.processing_status?'':frameSolutionList(i)}
         ${crossFrameInsightList(i)}

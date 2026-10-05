@@ -1,0 +1,147 @@
+from concurrent.futures import Future
+from threading import Barrier, Lock
+from time import sleep
+
+import pytest
+
+from perfsage.query_runtime import SourceQueryRuntime, SourceQueryJob, bounded_results
+from perfsage.stage_cache_vnext import StageCache
+
+
+def test_bounded_queue_preserves_order_and_cancels_on_failure():
+    class Pool:
+        def __init__(self):
+            self.futures = []
+        def submit(self, function, item):
+            future = Future()
+            if item == 3:
+                future.set_exception(ValueError('failure'))
+            elif item < 3:
+                future.set_result(function(item))
+            self.futures.append(future)
+            return future
+    pool = Pool()
+    results = bounded_results(pool, lambda i: i*2, range(10), 2)
+    assert next(results) == 0 and len(pool.futures) == 2
+    assert next(results) == 2 and len(pool.futures) == 3
+    assert next(results) == 4 and len(pool.futures) == 4
+    with pytest.raises(ValueError, match='failure'):
+        next(results)
+    assert len(pool.futures) == 5 and pool.futures[-1].cancelled()
+
+
+def test_independent_sources_overlap_but_aliases_never_race():
+    barrier = Barrier(2)
+    guard = Lock()
+    active, peaks = {}, {}
+    def query(raw, queries, backend):
+        key = id(raw)
+        with guard:
+            active[key] = active.get(key, 0)+1
+            peaks[key] = max(peaks.get(key, 0), active[key])
+        if queries == ['barrier']:
+            barrier.wait(timeout=3)
+        sleep(0.01)
+        with guard:
+            active[key] -= 1
+        raw['_query_hydration'] = {'facts': {}}
+        return queries
+    first, second = ({'_compact_index_path': name} for name in ('first', 'second'))
+    with SourceQueryRuntime(2, query) as runtime:
+        assert list(runtime.compute_many([
+            lambda raw=raw: runtime.query(raw, ['barrier'], 'numpy') for raw in (first, second)
+        ])) == [['barrier'], ['barrier']]
+        assert list(runtime.compute_many([
+            lambda i=i: runtime.query(first, [i], 'numpy') for i in range(8)
+        ])) == [[i] for i in range(8)]
+        assert len(runtime.resident) <= 2
+    assert max(peaks.values()) == 1
+    assert '_query_hydration' not in first and '_query_hydration' not in second
+
+
+def test_parallel_cache_retains_atomic_failure_duplicates_and_warm_hits(tmp_path):
+    calls = []
+    def job(i, fail=False):
+        def compute():
+            calls.append(i)
+            if fail:
+                raise ValueError('failed compute')
+            return {'value': i}
+        return compute
+    with SourceQueryRuntime(2, lambda *args: None) as runtime:
+        cache = StageCache(tmp_path/'cache.sqlite', compute_many=runtime.compute_many)
+        inputs = [{'id': i} for i in (2, 1, 2, 3)]
+        jobs = [(value, job(value['id'])) for value in inputs]
+        results = cache.run_many('test', '1', jobs)
+        assert [row.value for row in results] == [{'value': i} for i in (2, 1, 2, 3)]
+        assert sorted(calls) == [1, 2, 3]
+        results = cache.run_many('test', '1', jobs)
+        assert all(row.cache_hit for row in results) and len(calls) == 3
+        with pytest.raises(ValueError, match='failed compute'):
+            cache.run_many('failure', '1', [({'id': 4}, job(4)), ({'id': 5}, job(5, True))])
+        assert cache.lookup_many('failure', '1', [{'id': 4}, {'id': 5}]) == [None, None]
+        assert not list(cache.lease_dir.glob('*.lease'))
+
+
+def test_alias_jobs_keep_prior_materialization_order_even_before_query():
+    # Source-local assembly can depend on the previously expanded coverage.
+    # A lock acquired only inside query() would not preserve scheduling order.
+    coverage = []
+    def compute(i):
+        if i == 0:
+            sleep(0.03)
+        coverage.append(i)
+        return list(coverage)
+    with SourceQueryRuntime(3, lambda *args: None) as runtime:
+        results = list(runtime.compute_many([
+            SourceQueryJob(7, lambda i=i: compute(i)) for i in range(6)]))
+    assert results == [list(range(i+1)) for i in range(6)]
+
+
+@pytest.mark.parametrize('count', [0, 2])
+def test_invalid_batch_substitute_does_not_publish_partial_cache(tmp_path, count):
+    cache = StageCache(tmp_path/'invalid.sqlite', compute_many=lambda computes: iter([{}]*count))
+    with pytest.raises(ValueError, match='result count mismatch'):
+        cache.run_many('test','1',[({'id': 1},lambda: {})])
+    assert cache.lookup_many('test','1',[{'id': 1}]) == [None]
+    assert not list(cache.lease_dir.glob('*.lease'))
+
+
+def test_run_parallel_queries_preserve_complete_business_outputs(tmp_path):
+    import json
+    from perfsage.synthetic_trace import write_trace
+    from perfsage.vnext import engine
+    target = tmp_path/'target.trace'
+    alias = tmp_path/'alias.trace'
+    baseline = tmp_path/'baseline.trace'
+    write_trace(target, 3, 'running', 'target')
+    alias.write_bytes(target.read_bytes())
+    write_trace(baseline, 3, 'running', 'baseline')
+    records = []
+    for i, (side, path, start, end) in enumerate([
+            ('target', target, 1000001, 1000095),
+            ('target', alias, 1000101, 1000195),
+            ('baseline', baseline, 1000001, 1000080)]):
+        records.append(dict(record_id=str(i),metric_kind='jank',metric_definition_id='external',
+            definition_revision='1',side=side,count=1,sample_id='sample',
+            scope=dict(application='reader',test_case='case',operation='scroll'),
+            locations=[dict(trace_id=path.name,thread_id=10,unit='us',start=start,end=end)]))
+    metrics = tmp_path/'metrics.json'
+    metrics.write_text(json.dumps({'records': records}),encoding='utf-8')
+    outputs = []
+    for workers in (1, 3):
+        run = engine.create_run([target,alias],tmp_path/str(workers),baseline=[baseline],
+                                metrics=metrics,jank_mode='external',workers=3)
+        result = engine.analyze_run(run,workers=workers,backend='numpy')
+        outputs.append({key: result.get(key) for key in (
+            'metrics','findings','groups','decisions','coverage','comparison_contract',
+            'population_discovery','deep_investigation_plan','hypothesis_validation',
+            'impact_attribution','scope_views','application_resource_lenses')})
+        # Separate catalogs intentionally allocate different persistent IDs.
+        # Compare every other group field, including conclusions and statistics.
+        outputs[-1]['groups']=[{key:value for key,value in group.items()
+                               if key not in ('problem_id','problem_revision_id')}
+                              for group in outputs[-1]['groups']]
+        assert result['findings']
+        assert (run/'report.html').is_file()
+    assert outputs[0] == outputs[1]

@@ -1,5 +1,7 @@
 # 根因类别路由约定
 
+> 以下规则仅说明外部已确认类别进入共享兼容结构时的语义，不是 vnext 的根因决策流程。vnext 由 `src/perfsage/analysis` 根据事实确定根因，报告投影保留结果；当前入口见 [vnext 使用说明](perfsage-vnext-usage.md)。
+
 `perfsage_category`由Codax Engineering在最终裁决阶段写入。PerfSage只能消费，不能根据根因文字重新分类。
 
 当前固化规则：

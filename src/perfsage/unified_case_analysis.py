@@ -5,6 +5,7 @@ This module does not replace FrameReportService or trust pre-analysis labels as 
 from collections import defaultdict
 from dataclasses import asdict
 import logging
+from .case_pipeline import CasePreparation, CasePopulation, CaseInvestigation, CaseResolution
 from .active_diagnosis import ActiveDiagnosisOrchestrator
 from .analysis_state import fingerprint
 from .analysis_task_graph import AnalysisNode, AnalysisTaskGraph
@@ -169,7 +170,20 @@ class UnifiedCaseAnalyzer:
             analysis_mode=mode, interaction_matching=interaction_matching)
 
     def run(self, context, *, checkpoint=None):
+        """Compose preparation, statistics, evidence resolution and public report projection."""
         from .diagnosis_orchestrator import _frame_key
+        preparation = self._prepare_case_population(context)
+        population = self._scan_case_statistics(preparation)
+        hypotheses = self._merge_case_plans(population.hypotheses, preparation.prepared,
+            population.scan, preparation.selection, checkpoint)
+        jank_keys = {_frame_key(row) for row in preparation.prepared['target_jank']}
+        investigation = self._investigate_case_population(hypotheses, preparation.prepared,
+            preparation.source, population.statistics_events, jank_keys)
+        resolution = self._resolve_case_evidence(preparation, population, investigation, jank_keys)
+        return self._assemble_case_report(preparation, population, investigation, resolution, jank_keys)
+
+    def _prepare_case_population(self, context):
+        """Prepare caller-isolated rows, reader state, branch selection and cache identity."""
         context = dict(context)
         for side in ('target', 'baseline'):
             context[side] = {name: rows.to_dict('records') if hasattr(rows, 'to_dict') else rows
@@ -202,6 +216,18 @@ class UnifiedCaseAnalyzer:
                               asdict(self.focus_policy), selection['selected_frame_keys']])
         selected_keys = set(selection['selected_frame_keys'])
         deferred_keys = set(selection['deferred_frame_keys'])
+        return CasePreparation(context, prepared, history_token, selection, source,
+                               selected_keys, deferred_keys, statistics_backend)
+
+    def _scan_case_statistics(self, preparation):
+        """Scan selected scopes and close branches already explained by existing statistics."""
+        reader = self.reader
+        context = preparation.context
+        prepared = preparation.prepared
+        source = preparation.source
+        selected_keys = preparation.selected_keys
+        deferred_keys = preparation.deferred_keys
+        selection = preparation.selection
         # Raw light data are scanned, rather than injecting prebuilt problem results.
         scan_key = fingerprint(['unified_operation_scan_v1', source])
         scan = self.state.get(scan_key)
@@ -260,6 +286,11 @@ class UnifiedCaseAnalyzer:
             'deferred_frames=%d selected_branches=%d total_branches=%d',
             len(selected_keys),len(selected_keys)+len(deferred_keys),len(deferred_keys),
             sum(b['status']=='selected' for b in selection['branches']),len(selection['branches']))
+        return CasePopulation(scan,resource_audit,statistics,statistics_result['events'],hypotheses)
+
+    def _merge_case_plans(self, hypotheses, prepared, scan, selection, checkpoint):
+        """Coalesce identical scope/location/fact requests, retaining original fallback observations."""
+        reader = self.reader
         # Several light observations in the same scope frequently request the
         # same call/wakeup tree.  Acquire and aggregate that fact once, then keep
         # the original observations only as fallback descriptions when the fact
@@ -301,9 +332,12 @@ class UnifiedCaseAnalyzer:
             reader._trace(reader._events, 'direction_scan', '判断已有事实指向的方向',
                 '分别观察各项指标；多个方向可同时探查，未发现可执行方向时保留现象。',
                 next_step='按实际命中帧选取事实类型', scope=scope['scope'], directions=active, status='completed')
-        jank_keys = {_frame_key(r) for r in prepared['target_jank']}
-        problems, traces, investigations = [], list(statistics_result['events']), []
+        return hypotheses
 
+    def _investigate_case_population(self, hypotheses, prepared, source, statistics_events, jank_keys):
+        """Prefetch the fact union and execute the existing evidence graph."""
+        reader = self.reader
+        problems, traces, investigations = [], list(statistics_events), []
         measured_cache={}
         # Every remaining plan is deterministic at this point.  Prefetch the
         # union once per fact type so the bridge can group all frames by Trace;
@@ -427,6 +461,19 @@ class UnifiedCaseAnalyzer:
                         impact=estimate_impact(original['impact_candidate_frame_keys'],[],self.mode),root_causes=[],evidence=[],
                         direction_evidence=original.get('direction_evidence'),
                         observation_kind=original.get('kind'),stop_reason=outcome['stop_reason'],action=None))
+        return CaseInvestigation(problems,traces,investigations,measured_cache,explain_wait)
+
+    def _resolve_case_evidence(self, preparation, population, investigation, jank_keys):
+        """Resolve features through the ordered verification/dependency graph."""
+        reader = self.reader
+        prepared = preparation.prepared
+        source = preparation.source
+        selection = preparation.selection
+        scan = population.scan
+        statistics = population.statistics
+        problems = investigation.problems
+        measured_cache = investigation.measured_cache
+        explain_wait = investigation.explain_wait
         # A signature groups observations, never promotes them to an established cause.
         unique = {}
         for p in problems:
@@ -439,7 +486,6 @@ class UnifiedCaseAnalyzer:
                 p['unknown_frame_keys'] = sorted((set(previous['unknown_frame_keys']) |
                     set(p['unknown_frame_keys'])) - set(measurements))
             unique[p['problem_id']] = p
-        unpaired_investigations=[]
         retained, deferred_features = partition_small_features(list(unique.values()),prepared,measured_cache,self.focus_policy)
         selection['deferred_feature_count'] = len(deferred_features)
         if deferred_features:
@@ -502,6 +548,26 @@ class UnifiedCaseAnalyzer:
                             'resolve_function_dependencies':('match_target_janks',)})
         resolved=resolution.run(fingerprint(['resolution_operation_v1',source]),'verify_scope',
             dict(findings=retained))
+        return CaseResolution(resolved,deferred_features)
+
+    def _assemble_case_report(self, preparation, population, investigation, resolution, jank_keys):
+        """Combine resolved, deferred and resource clues, preserving target-jank impact and ordering."""
+        reader = self.reader
+        context = preparation.context
+        prepared = preparation.prepared
+        history_token = preparation.history_token
+        selection = preparation.selection
+        selected_keys = preparation.selected_keys
+        deferred_keys = preparation.deferred_keys
+        statistics_backend = preparation.statistics_backend
+        scan = population.scan
+        resource_audit = population.resource_audit
+        statistics = population.statistics
+        traces = investigation.traces
+        investigations = investigation.investigations
+        resolved = resolution.resolved
+        deferred_features = resolution.deferred_features
+        unpaired_investigations = []
         traces.extend(resolved['events'])
         problems=resolved['context']['findings']
         followups=resolved['context'].get('followups',[])

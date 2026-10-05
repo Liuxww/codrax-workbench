@@ -65,11 +65,38 @@ def interval_pairs(function_intervals,query_intervals,backend='numpy',max_cells=
         if code:raise RuntimeError('native interval pair query rejected inputs: '+str(code))
         return sorted(tuple(map(int,row)) for row in out)
     if not len(f) or not len(q):return []
-    chunk=max(1,int(max_cells)//max(1,len(f)));result=[]
-    for offset in range(0,len(q),chunk):
-        block=q[offset:offset+chunk]
-        qi,fi=np.nonzero((block[:,None,0]<f[None,:,1]) & (f[None,:,0]<block[:,None,1]))
-        result.extend((offset+int(a),int(b)) for a,b in zip(qi,fi))
+    def broadcast_pairs():
+        chunk=max(1,int(max_cells)//max(1,len(f)));result=[]
+        for offset in range(0,len(q),chunk):
+            block=q[offset:offset+chunk]
+            qi,fi=np.nonzero((block[:,None,0]<f[None,:,1]) & (f[None,:,0]<block[:,None,1]))
+            result.extend((offset+int(a),int(b)) for a,b in zip(qi,fi))
+        return result
+
+    # Index preparation is not worthwhile for a handful of windows or small
+    # batches. Preserve the compact vector path for those shapes.
+    if len(q)<=4 or len(f)*len(q)<=65536:
+        return broadcast_pairs()
+    # A prefix maximum retains long enclosing spans even when their start is
+    # far before the query. Bounds only exclude provably disjoint intervals.
+    order=np.argsort(f[:,0],kind='mergesort')
+    ordered=f[order]
+    maximum_ends=np.maximum.accumulate(ordered[:,1])
+    lefts=np.searchsorted(maximum_ends,q[:,0],side='right')
+    rights=np.searchsorted(ordered[:,0],q[:,1],side='left')
+    # Enclosing spans can keep almost every interval in the candidate range.
+    # Such dense batches benefit from broadcasting, without per-window sorts.
+    candidates=sum(max(0,int(right)-int(left)) for left,right in zip(lefts,rights))
+    if candidates*4>=len(f)*len(q):
+        return broadcast_pairs()
+    chunk=max(1,int(max_cells));result=[]
+    for query_index,(left,right) in enumerate(zip(lefts,rights)):
+        matches=[]
+        for offset in range(int(left),int(right),chunk):
+            stop=min(int(right),offset+chunk)
+            selected=ordered[offset:stop,1]>q[query_index,0]
+            matches.extend(int(index) for index in order[offset:stop][selected])
+        result.extend((query_index,index) for index in sorted(matches))
     return result
 
 

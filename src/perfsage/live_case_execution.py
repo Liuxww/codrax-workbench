@@ -1,10 +1,8 @@
 """Bounded case execution shared by thread and process entry modes."""
-import importlib
 import json
 import logging
 import os
 from pathlib import Path
-import sys
 from time import monotonic
 
 from .provider_v2 import ProviderSession
@@ -17,6 +15,7 @@ from .live_report import save_report_inputs
 from .problem_history import ProblemHistory
 from .diagnostics import configure_debug_logging
 from .trace_fact_cache import TraceFactCache
+from .provider_loading import register_provider_root, import_provider_module
 
 def analyze_case(case_name, *, session, provider, output, mode, workers, stage, history, trace_gate=None, inventory_fn=source_inventory,
                  focus_policy=None):
@@ -88,9 +87,9 @@ def initialize_case_process(provider_module, provider_root, options, trace_gate)
     """Construct the provider inside its owner process; never pickle DB handles."""
     global _PROCESS_CASE
     if provider_root:
-        sys.path.insert(0, str(Path(provider_root).resolve()))
+        register_provider_root(provider_root)
     configure_debug_logging()
-    provider = importlib.import_module(provider_module).create_provider()
+    provider = import_provider_module(provider_module).create_provider()
     settings = dict(options)
     trace_fact_cache_options = settings.pop('trace_fact_cache_options', None)
     session = ProviderSession(provider, trace_fact_cache=(TraceFactCache(**trace_fact_cache_options)

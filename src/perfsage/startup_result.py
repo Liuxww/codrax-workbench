@@ -1,6 +1,67 @@
 """Small, report-ready startup results; full facts live in the Trace cache."""
 import hashlib
 import json
+from .startup_milestones import startup_display_end
+
+
+def startup_report_view(row):
+    """Trim previously saved chart tails without reparsing or mutating results."""
+    view=row['trace_view']
+    duration=min(view['duration_ms'],(startup_display_end(row)-row['start_us'])/1000)
+    if duration>=view['duration_ms']:return view
+    result=dict(view,duration_ms=duration)
+    def clip(items):
+        return [dict(item,end_ms=min(duration,item['end_ms']),
+                     **({'clipped':True} if item['end_ms']>duration and 'clipped' in item else {})) for item in items
+                if item['start_ms']<duration and item['end_ms']>0]
+    result['tracks']=[dict(track,events=clip(track['events'])) for track in view.get('tracks',[])]
+    for key in ('overview_stages','overview_phases','focus_regions'):
+        result[key]=clip(view.get(key,[]))
+    result['milestones']=[m for m in view.get('milestones',[]) if m['time_ms']<=duration]
+    result['relations']=[r for r in view.get('relations',[])
+                         if r['source_ms']<=duration and r['target_ms']<=duration]
+    return result
+
+
+def startup_cost_evidence_targets(row,cost):
+    """Use the shared decision's concrete function, including a sleep blocker."""
+    tid=row.get('thread_id') if cost['thread_name']=='主线程' else next(
+        (t['thread_id'] for t in row.get('execution_tracks',[]) if t['thread_name']==cost['thread_name']),None)
+    targets={(str(tid),cost['function_name'])}
+    for hypothesis in cost.get('wait_root_causes',[]):
+        root=hypothesis;root_tid=tid
+        while root.get('sleep_detail'):
+            sleep=root['sleep_detail']
+            targets.add((str(root_tid),sleep.get('blocked_function')))
+            root_tid=sleep.get('blocker_thread_id')
+            root=sleep.get('root_cause') or {}
+        name=(root.get('function_detail') or {}).get('name')
+        if name and root_tid is not None:targets.add((str(root_tid),name))
+    return targets
+
+
+def startup_focus_evidence(row,view):
+    """Bind each local cost to already-selected chart facts, never invent spans."""
+    costs=[c for p in row.get('flow_analysis',{}).get('stages',[]) for c in p.get('causes',[])]
+    regions=[]
+    for region in view.get('focus_regions',[]):
+        matched=[c for c in costs if c['title']==region['label'] and any(
+            b>row['start_us']+region['start_ms']*1000 and a<row['start_us']+region['end_ms']*1000
+            for a,b in c.get('intervals_us',[]))]
+        evidence=[]
+        for track in view.get('tracks',[]):
+            for cost in matched:
+                main=cost['thread_name']=='主线程'
+                own=(str(track['thread_key'])==str(view.get('main_thread_key')) if main else
+                        track['thread_name'].split(' · TID ')[0]==cost['thread_name'])
+                targets=startup_cost_evidence_targets(row,cost)
+                for event in track.get('events',[]):
+                    if event['end_ms']<=region['start_ms'] or event['start_ms']>=region['end_ms']:continue
+                    if (str(track['thread_key']),event['name']) in targets or (own and
+                        (event['name']==cost['function_name'] or (track['kind']=='state' and event['name']==cost['state']))):
+                        evidence.append(dict(id=str(event['id']),rank=1,label=cost['title']))
+        regions.append(dict(region,evidence_events=list({e['id']:e for e in evidence}.values())))
+    return dict(view,focus_regions=regions)
 
 
 def feature_path_keys(row):

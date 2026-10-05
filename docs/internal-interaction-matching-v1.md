@@ -1,12 +1,12 @@
-# 新版交互事件帧匹配：首版接口和调试
+# vnext 共享交互帧匹配实现
 
-本版是新分析路径的独立匹配实现，不替换原生产匹配器，也不代表整套统一任务图已经实现。
+vnext 通过 `src/perfsage/vnext/legacy_frame_matching.py` 将观测转换后委托 `InteractionFrameMatcher`，匹配规则不复制到入口中。下文说明共享算法及其独立测试，不要求新接入实现旧用例 Provider。正式输入以 [vnext 使用说明](perfsage-vnext-usage.md)中的指标和事件契约为准。
 
 ## 数据输入
 
 直接入口为 `InteractionFrameMatcher().align_operations(target_frames, baseline_frames, target_events, baseline_events)`。
 四个输入都支持 DataFrame 或 list[dict]；无需内部计算事件序号、距离或相似度。
-可使用已有批次接口中的 events；若事件单表独立查询，约定数据接口为：
+以下是共享匹配器独立调用的数据示例，不是 vnext 新增的 Provider 接口要求：
 
 ```python
 load_interaction_events(*, side, app_name, test_scene_name, test_scene_trial_id) -> pandas.DataFrame
@@ -49,6 +49,6 @@ python -m pytest tests/test_interaction_alignment.py tests/test_frame_alignment.
 ```
 
 JSON 包含 target/baseline，每侧有 frames/events 两个记录数组。数据库接口正式使用时直接传 DataFrame，不要求导出涉密JSON。
-主动分析可显式设置 `ActiveDiagnosisOrchestrator(..., interaction_matching=True)`；默认不改变旧行为。
+正式 vnext 运行不需要构造 `ActiveDiagnosisOrchestrator`；独立脚本只用于算法调试。
 模拟用例生成的是原始帧和事件，结果经真实匹配产生；不能用模拟通过替代内部实际准确率验收。
 必须核对错误线程排除、点击滑动独立计数、trial/操作隔离、200ms/1s边界、无锚点与未匹配帧保留。

@@ -61,7 +61,7 @@ python scripts\extract_solution_cases.py `
 
 生产中显式加载组合库：
 
-具体输入结构及调用样例见[适配入口](internal-report-entry-adaptation.md)与[数据契约](data-contract-v2.1.md)，本页只描述能力和算法。
+共享结构见[数据契约](data-contract-v2.1.md)。本页记录案例资源及辅助维护工具，不是 vnext 正式接入步骤，也不表示每次 vnext 分析自动加载或调用案例建议工作流。当前入口见 [vnext 使用说明](perfsage-vnext-usage.md)。
 
 每个候选根因最多检索 2 条、每批最多注入 6 条案例。模型输出的 `case_refs` 必须引用真实 `case_id`，否则确定性校验会拒绝；历史收益不会覆盖当前数据计算结果。
 

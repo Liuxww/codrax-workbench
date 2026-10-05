@@ -1,6 +1,48 @@
 from perfsage.vnext.legacy_frame_matching import plan, _capture_end_ns, _merge_event_rows
 
 
+def test_multi_operation_reuses_preparation_but_isolates_mutable_matcher_inputs(monkeypatch):
+    from copy import deepcopy
+    from perfsage.vnext import legacy_frame_matching as matching
+    sources = {side: {'source_id': side, 'path': side + '.trace'}
+               for side in ('target', 'baseline')}
+    raw = {side: _raw('reader') for side in sources}
+    before = deepcopy(raw)
+    observations = []
+    pairs = []
+    for operation in (1, 2, 3):
+        for side in sources:
+            identity = '%s-%s' % (side, operation)
+            row = _observation(identity, side, identity, side, 1_000_000, 2_000_000)
+            row['scope']['operation_ordinal'] = operation
+            observations.append(row)
+        pairs.append({'target_metric_id': 'target-%s' % operation,
+                      'baseline_metric_id': 'baseline-%s' % operation})
+    counts = {'frames': 0, 'events': 0, 'capture': 0}
+    for name, label in (('_frame_rows', 'frames'), ('_trace_event_rows', 'events'),
+                        ('_capture_end_ns', 'capture')):
+        original = getattr(matching, name)
+        def counted(*args, _original=original, _label=label):
+            counts[_label] += 1
+            return _original(*args)
+        monkeypatch.setattr(matching, name, counted)
+    operations = []
+    def align(self, target, baseline, target_events, baseline_events):
+        operation = target[0]['operation_ordinal']
+        assert operation == baseline[0]['operation_ordinal']
+        assert not any('_test_mutation' in row for row in target + baseline)
+        target[0]['_test_mutation'] = True
+        operations.append(operation)
+        return []
+    monkeypatch.setattr(matching.InteractionFrameMatcher, 'align_operations', align)
+    result = matching.plan(observations, raw, sources,
+                           {'method': 'paired', 'matched_pairs': pairs})
+    assert operations == ['1', '2', '3']
+    assert counts == {'frames': 2, 'events': 2, 'capture': 1}
+    assert result['aligned_groups'] == 3
+    assert raw == before
+
+
 def _raw(prefix):
     return {'functions': {'10': [
         {'id': 1, 'parent_id': None, 'name': 'Choreographer#doFrame 101',

@@ -125,7 +125,7 @@ def test_iterative_validation_keeps_missing_evidence_unexplained():
     assert result['rounds'][-1]['stop_reason']=='no_new_hypothesis_or_coverage'
 
 
-def test_deep_complete_absence_refutes_instead_of_remaining_unassessed():
+def test_deep_absence_without_complete_check_remains_insufficient():
     rows=[_observation('a',1),_observation('b',20_000_000)]
     for row in rows:row['selection']={'selected':True};row['hypotheses']=[]
     rows[0]['hypotheses']=[{'mechanism':'function_load','status':'supported','function':'measure',
@@ -135,9 +135,9 @@ def test_deep_complete_absence_refutes_instead_of_remaining_unassessed():
                                        'quality_gaps':[]}
     result=validate_hypotheses(rows,{'representative_observation_ids':['a']},max_rounds=1)
     hypothesis=result['hypotheses'][0]
-    assert hypothesis['validation_complete'] is True
-    assert hypothesis['target_unassessed_observation_ids']==[]
-    assert next(row for row in result['matrix'] if row['observation_id']=='b')['status']=='refuted'
+    assert hypothesis['validation_complete'] is False
+    assert hypothesis['target_unassessed_observation_ids']==['b']
+    assert next(row for row in result['matrix'] if row['observation_id']=='b')['status']=='insufficient'
 
 
 def test_residual_round_samples_each_unexplained_state_branch_before_stopping():
@@ -158,6 +158,8 @@ def test_impact_attribution_uses_unions_and_does_not_double_count_overlap():
         {'observation_id':'t1','side':'target','comparison':{'baseline_observation_id':'b1'}},
         {'observation_id':'t2','side':'target','comparison':{'baseline_observation_id':'b2'}},
         {'observation_id':'b1','side':'baseline'}, {'observation_id':'b2','side':'baseline'}]
+    for row in findings:
+        row.update(metric_kind='jank',selection={'selected':True})
     validation={'target_jank_frames':2,'unexplained_target_observation_ids':[],
         'hypotheses':[{'id':'h1','title':'A','mechanism':'function_load','signature_key':'a'},
                       {'id':'h2','title':'B','mechanism':'io_blocking','signature_key':'b'}],
@@ -172,5 +174,6 @@ def test_impact_attribution_uses_unions_and_does_not_double_count_overlap():
     assert result['overlap_frames']==1
     assert result['accounting_complete'] is True
     first=next(row for row in result['problems'] if row['hypothesis_id']=='h1')
-    assert (first['new_frames'],first['persistent_frames'],first['exclusive_frames'],first['overlap_frames'])==(1,1,1,1)
+    assert (first['new_frames'],first['persistent_frames'],first['exclusive_frames'],first['overlap_frames'])==(0,1,1,1)
+    assert first['unknown_transition_frames']==1
     assert result['primary_assignment']['t2']=='h2'

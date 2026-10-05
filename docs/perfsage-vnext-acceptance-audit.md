@@ -1,5 +1,7 @@
 # PerfSage vNext 交付门审计
 
+> 记录边界：本页为注明日期的交付验收对账，不能用于恢复旧适配阶段或推断当前测试已全部通过。当前接入以 [vnext 使用说明](perfsage-vnext-usage.md)为准，最新结构回归见[维护记录](code-maintainability-review.md)。
+
 更新时间：2026-09-25。审计基准为 `perfsage-vnext-design.md` R5。这里记录能证明当前状态的产物，不把“没有发现失败”当作完成，也不把合成数据等同于真实数据验收。
 
 ## 当前结论

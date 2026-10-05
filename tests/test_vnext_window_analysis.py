@@ -150,15 +150,24 @@ def test_fence_interval_finds_image_decode_between_earlier_frames(tmp_path,monke
     row,=_analyze_one_trace(path,[_row(path,100075,100120)],'fence-gap',config,'python')
     assert row['details']==[]
     assert [item['root_cause_id'] for item in row['interval_work']]==['image_decode']
-    assert 'ddd.jpg' in row['conclusion']
+    assert row['conclusion']=='图片解码占用分析区间'
+    assert 'ddd.jpg' in row['interval_work'][0]['evidence']
     assert row['interval_work'][0]['impact_duration_ms']==9
     assert row['interval_work'][0]['start_ns']==100_075_000_000-3*row['frame_decision']['refresh_period_ns']
     chart=row['interval_trace_evidence']['target']
     names=[event['name'] for track in chart['tracks'] for event in track['events']]
     assert 'decodeBitmap ddd.jpg' in names and 'encodeImage old.png' not in names
     apply_fallbacks([row],config,tmp_path)
-    target=build_fence_window_payload(dict(trace_count=1,windows=[row]))['frame']['items'][0]['target']
+    item=build_fence_window_payload(dict(trace_count=1,windows=[row]))['frame']['items'][0]
+    target=item['target']
     assert target['root_cause']==row['conclusion'] and '原因未明确' not in target['root_cause']
+    report_chart=item['trace_evidence']['target']
+    codec_ids={event['id'] for track in report_chart['tracks'] for event in track['events']
+               if event['name']=='decodeBitmap ddd.jpg'}
+    marks=[mark for mark in report_chart['evidence_events'] if mark['id'] in codec_ids]
+    assert marks and all('图片解码' in mark['label'] for mark in marks)
+    assert all(mark['rank']==1 for mark in marks)
+    assert not any(mark['id'] in codec_ids for mark in chart['evidence_events'])  # keep raw chart immutable
 
 
 def test_operation_first_frame_requires_marker_and_no_intervening_frame():
@@ -270,7 +279,8 @@ def test_long_present_completion_gap_uses_nearest_frame_before_current_wait():
                                                  200_000_000,short)
     assert decision['kind']=='fence_frame'
     assert decision['representative']['start_ns']==48_000_000
-    assert decision['present_fence_gap']['source']=='present_fence_completions'
+    assert decision['present_fence_gap']['source']=='present_fence_wait_returns'
+    assert decision['present_fence_gap']['timestamp_semantics']=='wait_return_upper_bound'
     assert decision['present_fence_gap']['duration_ns']==40_000_000
     raw['functions']['555'][1]['name']='H:Waiting for PresentFence_0 3'
     raw.pop('_window_fence_catalog',None)

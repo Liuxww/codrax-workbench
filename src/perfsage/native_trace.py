@@ -6,6 +6,7 @@ Wakers are event evidence, never silently promoted to blocking owners.
 from bisect import bisect_left, bisect_right
 from array import array
 from collections import defaultdict, OrderedDict
+from .scheduler_episodes import ClosedEpisodeIndex
 from pathlib import Path
 from threading import RLock
 import ctypes
@@ -17,6 +18,7 @@ import mmap
 import os
 import re
 import struct
+from itertools import accumulate
 from time import monotonic,sleep
 
 from .trace_adapters import (extract_systrace_html,extract_zip_trace,
@@ -27,7 +29,7 @@ from .native_library import discover_native_library
 LOG=logging.getLogger('perfsage.pipeline')
 TRACE_PARSER_VERSION='trace-parser/19-marker-process-identity'
 HEADER=re.compile(r'^\s*(?P<name>.+)-(?P<tid>\d+)\s+(?:\(\s*[^)]*\)\s+)?\[(?P<cpu>\d+)\]\s+\S+\s+(?P<seconds>\d+)\.(?P<fraction>\d{1,9}):\s+(?P<kind>[\w]+):\s*(?P<body>.*)$')
-FIELD=re.compile(r'(?:^|\s)([A-Za-z_]\w*)=(\S+)')
+FIELD=re.compile(r'(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)=(\S+)')
 STATES={'running':'running_time_ms','runnable':'runnable_time_ms','sleep':'sleep_time_ms',
         'd':'uninterruptible_sleep_time_ms','io':'io_wait_time_ms'}
 FIELD_EVENT_KINDS={
@@ -529,11 +531,16 @@ class CompactTraceIndex:
             output.append([left,right,_COMPACT_STATES.get(state,'unknown'),first,last,None if cpu<0 else cpu])
         return output
 
+    def iter_state_records(self):
+        for position in range(self.state_count):
+            yield _COMPACT_STATE.unpack_from(self._map,
+                self.state_offset+position*_COMPACT_STATE.size)
+
     def wakes(self,wakee_tid=None,start_ns=None,end_ns=None):
         return list(self.iter_wakes(wakee_tid,start_ns,end_ns))
 
-    def iter_wakes(self,wakee_tid=None,start_ns=None,end_ns=None):
-        for index in range(self.wake_count):
+    def iter_wakes(self,wakee_tid=None,start_ns=None,end_ns=None,*,positions=None):
+        for index in range(self.wake_count) if positions is None else positions:
             row=_COMPACT_WAKE.unpack_from(self._map,self.wake_offset+index*_COMPACT_WAKE.size)
             stamp,waker,wakee,wait_start,state,line,wait_line,event_kind=row
             if wakee_tid is not None and wakee!=int(wakee_tid):continue
@@ -549,8 +556,8 @@ class CompactTraceIndex:
     def functions(self,thread_id=None,start_ns=None,end_ns=None):
         return list(self.iter_functions(thread_id,start_ns,end_ns))
 
-    def iter_functions(self,thread_id=None,start_ns=None,end_ns=None):
-        for index in range(self.function_count):
+    def iter_functions(self,thread_id=None,start_ns=None,end_ns=None,*,positions=None):
+        for index in range(self.function_count) if positions is None else positions:
             row=_COMPACT_FUNCTION.unpack_from(self._map,self.function_offset+index*_COMPACT_FUNCTION.size)
             left,right,owner,finish,parent,name_offset,name_length,first,last,flags=row
             if thread_id is not None and owner!=int(thread_id):continue
@@ -565,9 +572,9 @@ class CompactTraceIndex:
         """Return indexed non-scheduler facts without reopening the Trace."""
         return list(self.iter_resource_events(kinds,thread_id,start_ns,end_ns))
 
-    def iter_resource_events(self,kinds=None,thread_id=None,start_ns=None,end_ns=None):
+    def iter_resource_events(self,kinds=None,thread_id=None,start_ns=None,end_ns=None,*,positions=None):
         selected=None if kinds is None else {str(value) for value in kinds}
-        for index in range(self.event_count):
+        for index in range(self.event_count) if positions is None else positions:
             row=_COMPACT_EVENT.unpack_from(self._map,self.event_offset+index*_COMPACT_EVENT.size)
             stamp,tid,cpu,kind_offset,body_offset,kind_length,body_length,line,_=row
             if thread_id is not None and tid!=int(thread_id):continue
@@ -775,12 +782,8 @@ def trace_records(path,max_bytes,max_line_bytes,lexer_backend='auto',preloaded_d
 
 def parsed_fields(body):
     values=defaultdict(list)
-    for token in body.split():
-        name,separator,value=token.partition('=')
-        if (separator and value and name and name.isascii() and
-                (name[0].isalpha() or name[0]=='_') and
-                name.replace('_','a').isalnum()):
-            values[name].append(value)
+    for name,value in FIELD.findall(body):
+        values[name].append(value)
     return values
 
 
@@ -823,10 +826,12 @@ class StateIndex:
         # numeric size.
         self.starts=array('q',(r[0] for r in self.rows))
         self.ends=array('q',(r[1] for r in self.rows))
-        self.prefix={state:array('q',[0]) for state in STATES}
-        for a,b,state,*_ in self.rows:
-            for name,values in self.prefix.items():
-                values.append(values[-1]+(b-a if name==state else 0))
+        # Keep the previous unpacking error for incomplete interval rows.
+        if any(len(row)<3 for row in self.rows):
+            for a,b,state,*_ in self.rows:pass
+        self.prefix={name:array('q',accumulate(
+            (row[1]-row[0] if name==row[2] else 0 for row in self.rows),initial=0))
+            for name in STATES}
 
     def totals(self,a,b):
         lo=bisect_right(self.ends,a); hi=bisect_left(self.starts,b)
@@ -1311,15 +1316,15 @@ class TextTraceSession:
         for wakee_tid,events in wakes.items():
             rows=[list(row) for row in states.get(wakee_tid,[])]
             available={index for index,row in enumerate(rows) if row[2]=='sleep'}
+            episode_index=ClosedEpisodeIndex(rows,'sleep')
             for event in sorted(events,key=lambda row:(row['timestamp_ns'],row['source_line'])):
                 waker_name=str(self.names.get(event.get('waker_tid'),'')).strip().lower()
                 if not re.fullmatch(r'udk-irq-\d+',waker_name) or event.get('exited_state')!='sleep':continue
                 wait_start=event.get('wait_start_ns');wait_end=event.get('timestamp_ns')
                 if wait_start is None:continue
-                candidate=next((index for index in available
-                                if int(rows[index][0])==int(wait_start) and int(rows[index][1])==int(wait_end)),None)
+                candidate=episode_index.take_exact(available,wait_start,wait_end)
                 if candidate is None:continue
-                available.remove(candidate);rows[candidate][2]='io'
+                rows[candidate][2]='io'
                 event.update(exited_state='io',io_classification='udk_irq_wakeup',
                              io_wait_start_ns=int(wait_start),io_wait_end_ns=int(wait_end))
             states[wakee_tid]=rows
@@ -1330,10 +1335,11 @@ class TextTraceSession:
         for blocked_tid,reasons in blocked_reasons.items():
             rows=[list(row) for row in states.get(blocked_tid,[])]
             available={index for index,row in enumerate(rows) if row[2]=='d'}
+            episode_index=ClosedEpisodeIndex(rows,'d')
             for reason in sorted(reasons,key=lambda row:(row['timestamp_ns'],row['source_line'])):
                 stamp=int(reason['timestamp_ns'])
                 candidates=[]
-                for index in available:
+                for index in episode_index.candidates(available,stamp,1_000_000):
                     row=rows[index];start,end=int(row[0]),int(row[1])
                     contained=start<=stamp<end
                     near_start=abs(stamp-start)<=1_000_000

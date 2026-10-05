@@ -61,11 +61,24 @@ def test_image_decoder_source_is_named_only_when_overlapping_real_decode():
         _function('ID#w=900;h=600;src=/images/cover.webp',2_000_000,22_000_000)])
     roots=frame_mechanism_hypotheses(finding)
     assert roots[0]['root_cause_id']=='image_decode'
-    assert roots[0]['root_cause']=='cover.webp 图片解码占用关键帧'
+    assert roots[0]['root_cause']=='图片解码占用关键帧'
+    assert 'cover.webp' in roots[0]['evidence']
     assert roots[0]['impact_duration_ms']==22
     finding['result']['functions']=[_function('ID#w=900;h=600;src=/images/cover.webp',
                                              2_000_000,22_000_000)]
     assert frame_mechanism_hypotheses(finding)==[]
+
+
+def test_codec_title_is_stable_when_counts_files_and_durations_change():
+    one=_finding('android',[_function('decodeBitmap image1.jpg',1_000_000,5_000_000)])
+    many=_finding('android',[_function('decodeBitmap image2.jpg',1_000_000,7_000_000),
+                             _function('decodeBitmap image3.jpg',8_000_000,15_000_000)])
+    first=frame_mechanism_hypotheses(one)[0]
+    second=frame_mechanism_hypotheses(many)[0]
+    assert first['root_cause']==second['root_cause']=='图片解码占用关键帧'
+    assert not any(char.isdigit() for char in first['root_cause']+second['root_cause'])
+    assert '1 次' in first['evidence'] and '2 次' in second['evidence']
+    assert first['impact_duration_ms']!=second['impact_duration_ms']
 
 
 def test_explicit_image_encode_marker_can_form_supplementary_cause():
@@ -74,7 +87,8 @@ def test_explicit_image_encode_marker_can_form_supplementary_cause():
         _function('save /images/thumb.png',2_000_000,14_000_000)])
     root=frame_mechanism_hypotheses(finding)[0]
     assert root['root_cause_id']=='image_encode'
-    assert root['root_cause']=='thumb.png 图片编码占用关键帧'
+    assert root['root_cause']=='图片编码占用关键帧'
+    assert 'thumb.png' in root['evidence']
 
 
 def test_generic_measure_and_incomplete_markers_do_not_become_causes():

@@ -1,5 +1,7 @@
 # PerfSage v1 根因机制与优化建议倾向
 
+> 本文保留兼容类别与建议知识的语义，不要求 vnext 接入数据库的 root_cause_id_N 列，不作为运行中的根因规则。vnext 规则和第一条根因保护以 [公共分析维护](shared-analysis-maintenance.md)为准。
+
 本文是内部统一根因类别驱动PerfSage建议机制的首版约定。Codrax与PerfSage直接使用同一个`perfsage_category`，不再维护类别映射。
 
 ## 根因字段

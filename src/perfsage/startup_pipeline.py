@@ -1,5 +1,6 @@
 """Startup execution, one parse per trace, bounded workers and durable facts."""
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
+from collections import defaultdict
 import json
 import logging
 from pathlib import Path
@@ -9,6 +10,8 @@ from .stage_cache_vnext import StageCache
 from .vnext.engine import load_trace_snapshot, trace_snapshot_cache_version
 from .trace_pipeline_vnext import compact_snapshot
 from .native_trace import CompactTraceIndex
+from .fact_query_index import FactQueryIndex
+from .query_runtime import bounded_results
 from .vnext.importer import scan
 from .startup_analysis import validate_startup, describe_startup, analyze_startups
 from .startup_report import render_startup_report
@@ -42,6 +45,11 @@ def _parse_cached(path, cache, windows_us=None):
         with CompactTraceIndex(raw['_compact_index_path']) as index:
             raw=compact_snapshot(index,raw.get('source_format','text_ftrace'),windows=windows or None)
         raw['_compact_hydrated']=True
+    # This materialization belongs to the startup runtime. Retain query indexes
+    # across calls; mutable, externally supplied query inputs remain unchanged.
+    raw['_query_index_owned']=True
+    if '_fact_query_index' not in raw:
+        raw['_fact_query_index']=FactQueryIndex()
     return _startup_facts(raw),result.cache_hit
 
 
@@ -60,12 +68,14 @@ def _startup_facts(raw):
         for row in rows:
             start,end=int(row['start_ns'])/1000,int(row['end_ns'])/1000
             if end<=start:continue
+            path=path_for(row)
             slices.append(dict(id='%s:%s' % (tid,row.get('id')),thread_id=tid,
                 thread_name=names.get(tid,str(tid)),process_id=tid,
                 thread_role='render' if names.get(tid)=='RenderThread' else 'other',
-                name=str(row.get('name') or ''),path=path_for(row),start_us=start,end_us=end,
+                name=str(row.get('name') or ''),path=path,start_us=start,end_us=end,
                 parent_id=('%s:%s'%(tid,row['parent_id'])) if row.get('parent_id') is not None else None,
-                depth=max(0,len(path_for(row))-1),incomplete=not bool(row.get('marker_complete',True))))
+                marker_type=row.get('marker_type'),async_marker=bool(row.get('async_marker')),
+                depth=max(0,len(path)-1),incomplete=not bool(row.get('marker_complete',True))))
     state_names={'running':'Running','runnable':'Runnable','sleep':'Sleep','d':'Uninterruptible','io':'IO'}
     states=[]
     for raw_tid,rows in (raw.get('states') or {}).items():
@@ -92,7 +102,7 @@ def _startup_facts(raw):
                             scheduler=raw.get('scheduler_backend'),marker=raw.get('marker_backend')))
 
 
-def run_startup_analysis(provider, output, *, workers=4, synthetic=False, preloaded_facts=None, analysis_config=None):
+def run_startup_analysis(provider, output, *, workers=4, synthetic=False, preloaded_facts=None, analysis_config=None, trace_cache=None):
     """Analyze provider-located startup windows using PerfSage Trace facts.
 
     ``scan_startups()`` returns only startup milestone timestamps, the owning
@@ -102,14 +112,15 @@ def run_startup_analysis(provider, output, *, workers=4, synthetic=False, preloa
     """
     diagnostics = PipelineDiagnostics()
     with diagnostics.monitor():
-        return _run(provider, output, workers, synthetic, diagnostics,preloaded_facts,analysis_config)
+        return _run(provider, output, workers, synthetic, diagnostics,preloaded_facts,analysis_config,trace_cache)
 
 
-def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,analysis_config=None):
+def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,analysis_config=None,trace_cache=None):
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
         raise ValueError('workers must be a positive integer')
     output = Path(output)
     output.mkdir(parents=True,exist_ok=True)
+    cache=Path(trace_cache) if trace_cache is not None else output/'trace_cache'
     diagnostics.event('startup_scan','running')
     records = provider.scan_startups()
     if hasattr(records,'to_dict'):
@@ -153,42 +164,42 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
     if workers==1 or len(paths)<2:
         for path in paths:
             try:
-                collect(path,*_parse_cached(path,output/'trace_cache',windows_by_path[path]))
+                collect(path,*_parse_cached(path,cache,windows_by_path[path]))
             except Exception as exc:
                 errors.append(dict(trace_path=path,error=str(exc)))
                 LOG.exception('stage=startup_trace path=%s status=failed',path)
                 parse_progress.advance(failed=True)
     else:
-        with ProcessPoolExecutor(max_workers=min(workers,len(paths))) as pool:
-            tasks={pool.submit(_parse_cached,path,str(output/'trace_cache'),windows_by_path[path]):path for path in paths}
-            for task in as_completed(tasks):
-                path=tasks[task]
-                try:
-                    collect(path,*task.result())
-                except Exception as exc:
-                    errors.append(dict(trace_path=path,error=str(exc)))
-                    LOG.exception('stage=startup_trace path=%s status=failed',path)
+        # Facts stay in this process, rather than serializing a large Trace
+        # back from each parser worker. Each task owns a separate source.
+        with ThreadPoolExecutor(max_workers=min(workers,len(paths))) as pool:
+            def parse_path(path):
+                try:return path,_parse_cached(path,str(cache),windows_by_path[path]),None
+                except Exception as exc:return path,None,str(exc)
+            for path,value,error in bounded_results(pool,parse_path,paths,workers):
+                if error is None:collect(path,*value)
+                else:
+                    errors.append(dict(trace_path=path,error=error))
+                    LOG.error('stage=startup_trace path=%s status=failed error=%s',path,error)
                     parse_progress.advance(failed=True)
-    described=[]
+    described=[];errors_by_index={}
     diagnostics.event('startup_analysis','running')
     analysis_progress = AnalysisProgress('startup_analysis_progress',len(valid))
-    for index,row in enumerate(valid,1):
-        failed = False
-        facts=facts_by_path.get(str(Path(row['trace_path']).resolve()))
-        if facts is not None:
-            try:
-                item = describe_startup(row,facts)
-                described.append(item)
-                if not item['has_function_evidence']:
-                    LOG.warning('stage=startup_analysis startup=%s reason=NO_FUNCTION_EVIDENCE pid=%s trace=%s; timing metrics retained, function differences unavailable',
-                                row['startup_id'],row['process_id'],row['trace_id'])
-            except ValueError as exc:
-                errors.append(dict(startup_id=row['startup_id'],error=str(exc)))
-                LOG.error('stage=startup_analysis startup=%s error=%s',row['startup_id'],exc)
-                failed = True
-        else:
-            failed = True
-        analysis_progress.advance(failed=failed)
+    for index,item,error in _describe_records(valid,facts_by_path,workers):
+        row=valid[index]
+        if item is not None:
+            described.append((index,item))
+            if not item['has_function_evidence']:
+                LOG.warning('stage=startup_analysis startup=%s reason=NO_FUNCTION_EVIDENCE pid=%s trace=%s; timing metrics retained, function differences unavailable',
+                            row['startup_id'],row['process_id'],row['trace_id'])
+        elif error is not None:
+            LOG.error('stage=startup_analysis startup=%s error=%s',row['startup_id'],error)
+        analysis_progress.advance(failed=item is None)
+        if error is not None:
+            # Keep input order in persisted errors, independent of completion.
+            errors_by_index[index]=dict(startup_id=row['startup_id'],error=error)
+    described=[item for _,item in sorted(described,key=lambda pair:pair[0])]
+    errors.extend(errors_by_index[index] for index in sorted(errors_by_index))
     diagnostics.event('startup_aggregation','running')
     result=analyze_startups(described)
     result.update(errors=errors,synthetic=synthetic,status='PARTIAL' if errors else 'PASS',
@@ -196,10 +207,39 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
     if not any(r['side']=='target' for r in described):
         result['status']='FAIL'
         result['errors'].append(dict(startup_id='target',error='No target startup could be analyzed'))
-    saved=compact_startup_result(result,None if preloaded_facts else (output/'trace_cache').resolve())
+    saved=compact_startup_result(result,None if preloaded_facts else cache.resolve())
     atomic_text(output/'analysis.json',json.dumps(saved,ensure_ascii=False,indent=2,allow_nan=False))
     atomic_text(output/'report.html',render_startup_report(saved))
     diagnostics.event('startup_report','completed')
     return dict(status=result['status'],report_path=str((output/'report.html').resolve()),
                 result_path=str((output/'analysis.json').resolve()),startup_count=len(described),
                 finding_count=len(result['findings']),cache_hits=cache_hits,errors=errors)
+
+
+def _describe_records(records,facts_by_path,workers):
+    """Independent sources overlap; aliases of the same fact owner serialize."""
+    groups=defaultdict(list)
+    for index,row in enumerate(records):
+        facts=facts_by_path.get(str(Path(row['trace_path']).resolve()))
+        if facts is None:
+            yield index,None,None
+            continue
+        owner=facts.get('_trace_snapshot',facts)
+        groups[id(owner)].append((index,row,facts))
+
+    def describe_group(group):
+        results=[]
+        for index,row,facts in group:
+            try:
+                results.append((index,describe_startup(row,facts),None))
+            except ValueError as exc:
+                results.append((index,None,str(exc)))
+        return results
+
+    if workers==1 or len(groups)<2:
+        for group in groups.values():
+            yield from describe_group(group)
+    else:
+        with ThreadPoolExecutor(max_workers=min(workers,len(groups))) as pool:
+            for results in bounded_results(pool,describe_group,groups.values(),workers):
+                yield from results

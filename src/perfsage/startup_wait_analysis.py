@@ -1,28 +1,31 @@
 """Explain startup waits using the SAME deterministic branches as frame analysis."""
-import json
 import math
-from pathlib import Path
+from .analysis.results import wait_evidence_text, wait_impact_ns
 
 WAIT_STATES={'Sleep':'sleep','Uninterruptible':'d','IO':'io','Runnable':'runnable'}
 
 
 def explain_startup_waits(row,facts):
     from .trace_pipeline_vnext import query_snapshot
-    from .vnext.investigation import analyze_observation,_root_cause_label
+    from .analysis.pipeline import analyze_observation, analysis_policy
+    from .analysis.rules import _root_cause_label
     raw=facts.get('_trace_snapshot')
     cfg=facts.get('_startup_wait_config')
     if cfg is None:
-        path=Path(__file__).resolve().parents[2]/'config/vnext/default.json'
-        cfg=json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+        from .vnext.configuration import load_configuration
+        cfg=load_configuration()
         facts['_startup_wait_config']=cfg
-    policy=cfg.get('thresholds',{})
+    policy=analysis_policy(cfg,'startup_wait')
     limit=int(cfg.get('startup_analysis',{}).get('max_wait_queries_per_startup',32))
     cache=facts.setdefault('_startup_wait_query_cache',{})
     used=0;audit=[]
-    stages=row['flow_analysis']['stages']
+    original_stages=row['flow_analysis']['stages']
+    from .startup_observations import startup_call_observations,assign_startup_causes,deduplicate_startup_causes
+    calls=startup_call_observations(row) if raw is not None else None
+    stages=[dict(causes=calls)] if calls is not None else original_stages
     candidates=sorted([(part,cost) for part in stages for cost in part['causes']
                        if cost['state'] in WAIT_STATES or
-                       (cost['state']=='Running' and cost['thread_name']!='主线程')],key=lambda p:-p[1]['duration_ms'])
+                       (cost['state']=='Running' and (raw is not None or cost['thread_name']!='主线程'))],key=lambda p:-p[1]['duration_ms'])
     for part,cost in candidates:
         resolved=[];unresolved=[]
         tid=row['thread_id'] if cost['thread_name']=='主线程' else next(
@@ -66,9 +69,12 @@ def explain_startup_waits(row,facts):
                 impact_ms=sum(wait_impact_ns(i['hypothesis']) for i in items)/1e6)
             part['causes'].append(detail)
     for part in stages:part['causes'].sort(key=lambda c:-c['duration_ms'])
+    if calls is not None:
+        row['startup_causes']=deduplicate_startup_causes(stages[0]['causes'])
+        assign_startup_causes(original_stages,row['startup_causes'])
     # Raw timings stay auditable. Shallow waits are not promoted to findings.
     for span in row.get('time_budget',[]):
-        if span['state'] not in WAIT_STATES and not (span['state']=='Running' and span.get('dependency')):continue
+        if span['state'] not in WAIT_STATES and not (span['state']=='Running' and (raw is not None or span.get('dependency'))):continue
         matches=[item for item in audit if item['path']==span['path'] and item['state']==span['state']]
         supported=[r for item in matches for r in item['supported']
                    if r['start_us']<=span['start_us'] and span['end_us']<=r['end_us']]
@@ -82,34 +88,3 @@ def resolved_wait_title(row,path,state):
     matches=[s for s in row.get('time_budget',[]) if s['path']==path and s['state']==state
              and s.get('conclusion_supported')]
     return max(matches,key=lambda s:s['duration_ms']).get('resolved_title') if matches else None
-
-
-def wait_evidence_text(h):
-    """Measured details, not the generic rule-engine evidence-status message."""
-    sleep=h.get('sleep_detail') or {}
-    if sleep:
-        nested=sleep.get('root_cause') or {}
-        return '%s；%s'%(sleep.get('cause',''),wait_evidence_text(nested))
-    f=h.get('function_detail') or {}
-    if f:return '%s：Running %.2f ms，调用 %s 次'%(f['name'],f['exclusive_running_ns']/1e6,f['calls'])
-    lock=h.get('wait_detail') or {}
-    if lock:return '%s：影响时长 %.2f ms'%(lock.get('caller','锁竞争'),lock.get('impact_duration_ns',0)/1e6)
-    io=h.get('io_detail') or {}
-    if io:return 'IO文件：%s %s次，影响时长 %.2f ms'%(io.get('file',''),io.get('count',0),io.get('impact_duration_ns',0)/1e6)
-    supply=h.get('supply_counterfactual') or {}
-    if supply:return '供给 %.1f%%，影响时长 %.2f ms'%(supply.get('supply_ratio',0)*100,supply.get('impact_duration_ns',0)/1e6)
-    priority=h.get('priority_detail') or {}
-    if priority:return '优先级 %s，Runnable %.2f ms'%(priority.get('target_priority',priority.get('blocker_thread_priority','')),
-        priority.get('runnable_ns',h.get('observed_ns',0))/1e6)
-    return '影响时长 %.2f ms'%(h.get('candidate_impact_ns',0)/1e6)
-
-
-def wait_impact_ns(h):
-    sleep=h.get('sleep_detail') or {}
-    if sleep:
-        return min(int(sleep.get('contribution_ns') or sleep.get('blocking_contribution_ns') or h.get('observed_ns',0)),
-                   wait_impact_ns(sleep.get('root_cause') or {}))
-    if h.get('function_detail'):return int(h['function_detail']['exclusive_running_ns'])
-    for key in ('wait_detail','io_detail','supply_counterfactual'):
-        if h.get(key):return int(h[key].get('impact_duration_ns') or 0)
-    return int(h.get('candidate_impact_ns') or 0)

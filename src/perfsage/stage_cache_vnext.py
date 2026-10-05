@@ -1,6 +1,7 @@
 """Experimental dependency-addressed cache; never reads production caches."""
 from dataclasses import dataclass
 import gzip
+import hashlib
 import json
 import os
 import socket
@@ -21,7 +22,8 @@ class StageResult:
 
 
 class StageCache:
-    def __init__(self, path, inline_bytes=1024*1024, lease_wait_seconds=300, lease_stale_seconds=900):
+    def __init__(self, path, inline_bytes=1024*1024, lease_wait_seconds=300, lease_stale_seconds=900,
+                 *, compute_many=None):
         self.state=AnalysisState(path,'perfsage-vnext-stages/1')
         self.inline_bytes=int(inline_bytes)
         if self.inline_bytes<0:raise ValueError('inline_bytes must be nonnegative')
@@ -31,6 +33,7 @@ class StageCache:
         if self.lease_wait_seconds<=0 or self.lease_stale_seconds<=0:
             raise ValueError('lease timeouts must be positive')
         self.metrics=[]
+        self.compute_many=compute_many
 
     def _artifact_path(self,key):return self.artifact_dir/(key+'.json.gz')
     # Keep the transient lease name short enough for legacy Windows MAX_PATH.
@@ -100,21 +103,13 @@ class StageCache:
                 (None,'invalid_cached_artifact'))
 
     def _store(self,key,value):
-        payload=encode(value).encode('utf-8');checksum=fingerprint(value)
-        if len(payload)<=self.inline_bytes:
-            self.state.put(key,dict(value=value,checksum=checksum));return
-        self.artifact_dir.mkdir(parents=True,exist_ok=True)
-        path=self._artifact_path(key);temporary=path.with_suffix(path.suffix+'.tmp')
-        # Stage artifacts are an execution cache, not archival storage. Level
-        # 1 avoids spending minutes recompressing large extracted fact sets;
-        # integrity is still guaranteed by the content checksum.
-        with gzip.open(str(temporary),'wb',compresslevel=1) as stream:stream.write(payload)
-        os.replace(str(temporary),str(path))
-        self.state.put(key,dict(artifact=path.name,format='gzip-json/1',checksum=checksum,
-                                uncompressed_bytes=len(payload)))
+        self.state.put(key,self._prepare_store(key,value))
 
     def _prepare_store(self,key,value):
-        payload=encode(value).encode('utf-8');checksum=fingerprint(value)
+        payload=encode(value).encode('utf-8')
+        # The semantic checksum is the SHA of these exact canonical bytes;
+        # fingerprint(value) would serialize the same large facts a second time.
+        checksum=hashlib.sha256(payload).hexdigest()
         if len(payload)<=self.inline_bytes:return dict(value=value,checksum=checksum)
         self.artifact_dir.mkdir(parents=True,exist_ok=True)
         path=self._artifact_path(key);temporary=path.with_suffix(path.suffix+'.tmp')
@@ -200,10 +195,18 @@ class StageCache:
                     values[key]=value;hits[key]=True;reasons[key]='coalesced_after_lease_wait'
                 else:still_missing.append(key)
             prepared={}
+            computes=[by_key[key][0][1] for key in still_missing]
+            computed=iter(self.compute_many(computes) if self.compute_many is not None
+                          else (compute() for compute in computes))
             for key in still_missing:
-                value=by_key[key][0][1]();values[key]=value;hits[key]=False
+                try:value=next(computed)
+                except StopIteration:raise ValueError('batch compute result count mismatch')
+                values[key]=value;hits[key]=False
                 reasons[key]='computed_after_'+reasons.get(key,'cache_entry_absent')
                 prepared[key]=self._prepare_store(key,value)
+            try:next(computed)
+            except StopIteration:pass
+            else:raise ValueError('batch compute result count mismatch')
             self.state.put_many(prepared)
         finally:
             for lease,token in reversed(leases):self._release(lease,token)

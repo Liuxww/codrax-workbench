@@ -97,7 +97,26 @@ def _number(value, row, name):
     return number
 
 
-def read_windows(workbook_path, default_application=None):
+def read_window_kind(workbook_path):
+    """Read an optional, uniform analysis type without guessing from Trace names."""
+    kinds=set()
+    with ZipFile(workbook_path) as archive:
+        rows=iter(_sheet_rows(archive));_,headers=next(rows,(None,{}))
+        if not headers:raise ValueError('Excel has no header row')
+        columns=[column for column,cell in headers.items() if str(cell['value']).strip().lower()
+                 in ('分析类型','窗口类型','kind','analysis_kind')]
+        if len(columns)>1:raise ValueError('Excel has duplicate analysis type columns')
+        if not columns:return None
+        for number,cells in rows:
+            value=str(cells.get(columns[0],{}).get('value') or '').strip().lower()
+            if not value:continue
+            if value not in ('fence-gap','startup'):raise ValueError('Excel row %d: analysis type must be fence-gap or startup' % number)
+            kinds.add(value)
+    if len(kinds)>1:raise ValueError('窗口文件包含不同分析类型，请分别运行 fence-gap 和 startup 窗口')
+    return next(iter(kinds),None)
+
+
+def read_windows(workbook_path, default_application=None, trace_root=None):
     """Read an .xlsx catalog; preserve row numbers for actionable failures."""
     workbook_path = Path(workbook_path).resolve()
     if workbook_path.suffix.lower() != '.xlsx':
@@ -132,7 +151,7 @@ def read_windows(workbook_path, default_application=None):
                 trace = url2pathname(('//' + parsed_trace.netloc if parsed_trace.netloc else '') +
                                      unquote(parsed_trace.path))
             elif not parsed_trace.scheme and not Path(trace).is_absolute():
-                trace = str((workbook_path.parent / trace).resolve())
+                trace = str(((Path(trace_root) if trace_root is not None else workbook_path.parent) / trace).resolve())
             application = str(cell('application')['value'] or default_application or '').strip()
             report_url = str(cell('url')['link'] or cell('url')['value'] or '').strip()
             if not report_url and urlsplit(trace).scheme in ('http', 'https'):
@@ -157,6 +176,38 @@ def _extension(name):
     clean = unquote(str(name).split('?', 1)[0]).lower()
     return next((suffix for suffix in sorted(_SUFFIXES, key=len, reverse=True)
                  if clean.endswith(suffix)), '')
+
+
+def validate_window_rows(rows, *, default_application=None, trace_root=None):
+    """Common structured input contract; Excel is only one decoder (time: ms)."""
+    from .contracts import finite
+    if not isinstance(rows,list) or not rows:raise ValueError('windows: expected nonempty array')
+    result=[];identities=set()
+    for index,row in enumerate(rows,1):
+        if not isinstance(row,dict):raise ValueError('window: expected object')
+        identity=row.get('row',index)
+        if isinstance(identity,bool) or not isinstance(identity,int) or identity<1 or identity in identities:
+            raise ValueError('window row: expected unique positive integer')
+        identities.add(identity)
+        trace=row.get('trace');application=row.get('application_name') or default_application
+        if not isinstance(trace,str) or not trace.strip() or not isinstance(application,str) or not application.strip():
+            raise ValueError('window %d: trace and application_name are required'%identity)
+        trace=trace.strip();parsed=urlsplit(trace)
+        if parsed.scheme=='file':
+            trace=url2pathname(('//'+parsed.netloc if parsed.netloc else '')+unquote(parsed.path))
+        elif not parsed.scheme and trace_root is not None and not Path(trace).is_absolute():
+            trace=str((Path(trace_root)/trace).resolve())
+        start=finite(row.get('start_ms'),'start_ms');end=finite(row.get('end_ms'),'end_ms')
+        if not 0<=start<end:raise ValueError('window %d: require 0 <= start_ms < end_ms'%identity)
+        if row.get('unit','ms')!='ms':raise ValueError('window unit must be ms')
+        if row.get('clock_domain','trace-local')!='trace-local':raise ValueError('window clock_domain must be trace-local')
+        url=row.get('trace_url') or (trace if urlsplit(trace).scheme in ('http','https') else '')
+        if url and (not isinstance(url,str) or urlsplit(url).scheme not in ('http','https')):
+            raise ValueError('trace_url must be an http(s) address')
+        result.append(dict(row,row=identity,trace=trace,application_name=application.strip(),
+            start_ms=start,end_ms=end,trace_url=url,test_case_name=str(row.get('test_case_name') or ''),
+            operation_name=str(row.get('operation_name') or '')))
+    return result
 
 
 def acquire_traces(rows, cache_root, *, workers=4, timeout_seconds=120,

@@ -85,7 +85,10 @@ class HarmonyPresentationIndex:
                             timestamp_source='present_fence_wait_end', node_id=node, process_id=pid,
                             vsync_id=vsync, fence_display=key[0], fence_serial=key[1],
                             draw=draw, render=render, commit=commit, fence=fence, wait=wait))
-        return min(candidates, key=lambda c: c['presentation_us']) if candidates else None
+        # Several surfaces can belong to the same composition/fence. Preserve
+        # the presentation boundary, but never let set/hash order pick evidence.
+        return min(candidates, key=lambda c: (c['presentation_us'],c['draw']['start_us'],
+                   str(c['draw'].get('id')),c['node_id'])) if candidates else None
 
 
 def resolve_startup_presentation(original, facts):
@@ -133,7 +136,11 @@ def resolve_startup_presentation(original, facts):
         if len(clicks)==1:
             click_tid=clicks[0]['thread_id']
             row['desktop_click_thread_id']=click_tid
-    desktop_pid=pids.get(click_tid) if click_tid is not None else None
+    # Android publishes the input from system_server, not from the launcher.
+    # Its owned Buffer marker supplies the explicit desktop process identity.
+    desktop_pid=row.get('desktop_application_process_id')
+    if desktop_pid is None and evidence.get('start')!='launcher_publishMotionEvent_ACTION_UP':
+        desktop_pid=pids.get(click_tid) if click_tid is not None else None
     if desktop is None and desktop_pid is not None:
         desktop=index.first(desktop_pid,row['start_us'],upper)
     if desktop and (row.get('first_frame_us') is None or desktop['presentation_us']<=row['first_frame_us']):

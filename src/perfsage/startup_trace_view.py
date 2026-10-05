@@ -7,10 +7,10 @@ import re
 import mmap
 from pathlib import Path
 from collections import defaultdict
-from .local_trace import build_trace_window
+from .local_trace import build_trace_window,is_non_stack_marker
 from .trace_pipeline_vnext import wakeup_graph
 from .startup_dependencies import _union
-from .startup_milestones import response_observed,startup_phase_data
+from .startup_milestones import response_observed,startup_phase_data,startup_display_end
 
 
 def _layout_slices(events):
@@ -141,10 +141,7 @@ def _thread_names(path,tids,names):
 
 def startup_trace_view(row,facts):
     start=row['start_us']
-    # A submission ends app work, not RS presentation. Retain recorded
-    # post-submission context so the downstream RS work remains visible.
-    end=row.get('complete_us') or min(row['evidence_end_us'],
-        (row.get('first_frame_us') or row['evidence_end_us'])+200_000)
+    end=startup_display_end(row)
     if end<=start:return None
     main=row['thread_id'];names=facts.get('thread_names',{})
     waits=[interval for part in row['flow_analysis']['stages'] if part['group']!='首帧后观察'
@@ -268,9 +265,8 @@ def startup_trace_view(row,facts):
             thread_name=names.get(tid,names.get(str(tid),str(tid))),ts_us=item['start_us'],
             dur_us=item['end_us']-item['start_us'],kind='state',name=item['state']))
     for item in selected:
-        # C markers are counter samples, never synchronous function spans.
-        # Non-causal counters are hidden in the startup view by default.
-        if re.match(r'^(?:print:\s*C\b|C\s*\|)',item['name']) or item.get('marker_type')=='C':continue
+        # Reuse the frame-view filter, including decoded S/F marker metadata.
+        if is_non_stack_marker(item):continue
         independent='drawnCompleted' in item['name']
         events.append(dict(id=item['id'],thread_key=('async:'+str(item['thread_id'])+':drawnCompleted') if independent else str(item['thread_id']),thread_name=item['thread_name'],
             ts_us=item['start_us'],dur_us=item['end_us']-item['start_us'],kind='slice',name=item['name'],
@@ -325,8 +321,10 @@ def startup_trace_view(row,facts):
     for part in row['flow_analysis']['stages']:
         if part['group']=='首帧后观察':continue
         for cost in part['causes'][:2]:
+            from .startup_result import startup_cost_evidence_targets
+            targets=startup_cost_evidence_targets(row,cost)
             for item in facts['slices']:
-                if item['thread_id'] not in tids or item['name']!=cost['function_name'] or item['path']!=cost['path']:continue
+                if item['thread_id'] not in tids or (str(item['thread_id']),item['name']) not in targets:continue
                 if any(min(item['end_us'],b)>max(item['start_us'],a) for a,b in cost['intervals_us']):
                     view['evidence_events'].append(dict(id=str(item['id']),rank=1,label=cost['title']))
     view['evidence_kind']='wakeup_chain'
@@ -349,4 +347,12 @@ def startup_trace_view(row,facts):
     view['focus_regions']=list(unique.values())[:6]
     view.update(startup_phase_data(row,end))
     row['observed_dependency_thread_ids']=dependency_ids
+    from .analysis.network import add_network_tracks
+    network_causes=[cause for part in row['flow_analysis']['stages'] for cost in part['causes']
+        for cause in cost.get('wait_root_causes') or [] if cause.get('network_detail')]
+    if network_causes:view=add_network_tracks(view,int(start*1000),int(end*1000),network_causes)
+    from .analysis.explanations import mark_explanations
+    supplementary=row.get('supplementary_explanations') or []
+    if supplementary:
+        view=mark_explanations(view,int(start*1000),int(end*1000),supplementary)
     return view

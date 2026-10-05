@@ -62,3 +62,11 @@ def test_sparse_interval_pairs_match_independent_oracle_with_half_open_boundarie
     assert interval_pairs(functions,queries,backend)==interval_pairs(functions,queries,'python')
     assert interval_pairs([(0,10),(10,20)],[(10,11)],backend)==[(0,1)]
     assert interval_pairs([],queries,backend)==[]
+
+
+@pytest.mark.parametrize('max_cells', [1, 3, 2_000_000])
+def test_indexed_pairs_keep_enclosing_spans_duplicates_and_original_order(max_cells):
+    functions = [(100, 110), (0, LIMIT), (5, 20), (5, 20), (20, 30), (1, 2)]
+    queries = [(20, 21), (LIMIT-1, LIMIT), (10, 100), (0, 1), (30, 100)]
+    assert interval_pairs(functions, queries, 'numpy', max_cells) == interval_pairs(
+        functions, queries, 'python')

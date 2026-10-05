@@ -50,3 +50,23 @@ def test_missing_system_request_does_not_drop_launch(tmp_path):
         _line(44,42,1.4,'C','QueuedBuffer - com.example.app/Main#0BLAST#0|1')]),encoding='utf-8')
     row=scan_startups(trace)[0]
     assert row['response_us'] is None and row['startup_request_us'] is None
+
+
+def test_launcher_owner_is_not_input_dispatcher_and_buffer_is_not_response(tmp_path):
+    trace=tmp_path/'startup.ftrace'
+    lines=[
+        _line(21,20,1.,'B','publishMotionEvent(inputChannel=abc com.vendor.launcher/Home (server), action=1)'),
+        _line(71,70,1.02,'C','QueuedBuffer - com.vendor.launcher/Home#1|1'),
+        _line(42,42,1.1,'B','bindApplication'),
+        _line(42,42,1.2,'B','activityStart'),
+        _line(42,42,1.25,'B','activityResume'),
+        _line(44,42,1.4,'C','QueuedBuffer - com.example.app/Main#0|1')]
+    trace.write_text(''.join(lines),encoding='utf-8')
+    row=scan_startups(trace)[0]
+    assert row['desktop_click_thread_id']==21
+    assert row['desktop_application_process_id']==70
+    assert row['desktop_application_name']=='com.vendor.launcher'
+    assert row['response_us'] is None
+    lines.insert(2,_line(81,80,1.03,'C','QueuedBuffer - com.vendor.launcher/Home#2|1'))
+    trace.write_text(''.join(lines),encoding='utf-8')
+    assert 'desktop_application_process_id' not in scan_startups(trace)[0]

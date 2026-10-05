@@ -40,8 +40,10 @@ def scan_startups(path, side='target', application=None,association_config=None)
                 motion=_ACTION.match(marker)
                 if motion and motion[2]==b'1' and b'launcher' in motion[1].lower():
                     thread=_TID.match(line)
+                    desktop=re.search(rb'([A-Za-z0-9_.]+)/',motion[1])
                     launches.append(dict(time_us=timestamp,process_id=int(match[3]),
-                        thread_id=int(thread[1]) if thread else None,source='android_launcher_UP'))
+                        thread_id=int(thread[1]) if thread else None,source='android_launcher_UP',
+                        desktop_package=desktop[1].decode('utf-8','replace') if desktop else None))
                 if b'startSceneFromIcon' in marker:desktop_pids.add(int(match[3]))
                 if b'DispatchTouchEvent' in marker and re.search(rb'\btype\s*[=:]\s*1\b',marker):
                     thread=_TID.match(line)
@@ -108,6 +110,13 @@ def scan_startups(path, side='target', application=None,association_config=None)
     if not clicks:return []
     records=associate_desktop_clicks(records,clicks,association_config)
     for row in records:
+        desktop_package=row.get('desktop_application_name')
+        owners={pid for stamp,pid,pkg,_ in buffers if desktop_package and pkg==desktop_package
+                and row['start_us']<=stamp<=row['first_frame_us']}
+        if len(owners)==1:
+            row['desktop_application_process_id']=next(iter(owners))
+            row['desktop_process_evidence']=dict(method='launcher_channel_to_owned_QueuedBuffer',
+                package=desktop_package,process_id=row['desktop_application_process_id'])
         row['response_anchor_us']=max(row['start_us'],row['response_anchor_us'])
         markers=[(row['start_us'],'输入抬手' if row['desktop_association']['status']=='matched' else '应用启动工作开始')]
         markers += [(m['time_us'],m['name']) for m in row['android_flow_markers'] if m['time_us']>=row['start_us']]
@@ -129,16 +138,30 @@ class _AutoProvider:
 
 
 def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,synthetic=False,trace_cache=None,association_config=None):
+    if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
+        raise ValueError('workers must be a positive integer')
+    targets=list(targets);baselines=list(baselines)
+    from concurrent.futures import ThreadPoolExecutor
+    from .query_runtime import bounded_results
+    from .startup_pipeline import _parse_cached
     association_config=association_config or load_association_config()
     records=[];preloaded={}
+    cache=Path(trace_cache) if trace_cache else Path(output)/'trace_cache'
+    sys_paths=list(dict.fromkeys(str(Path(path).resolve()) for path in list(targets)+list(baselines)
+                                if Path(path).suffix.lower()=='.sys'))
+    if workers==1 or len(sys_paths)<2:
+        for key in sys_paths:preloaded[key]=_parse_cached(key,cache)
+    else:
+        # Share in-process facts, not pickled multi-gigabyte worker results.
+        with ThreadPoolExecutor(max_workers=min(workers,len(sys_paths))) as pool:
+            def parse_source(key):return key,_parse_cached(key,cache)
+            for key,value in bounded_results(pool,parse_source,sys_paths,workers):
+                preloaded[key]=value
     for side,paths in (('target',targets),('baseline',baselines)):
         for path in paths:
             if Path(path).suffix.lower()=='.sys':
-                from .startup_pipeline import _parse_cached
                 from .startup_harmony import locate_startups
                 key=str(Path(path).resolve())
-                if key not in preloaded:
-                    preloaded[key]=_parse_cached(key,Path(trace_cache) if trace_cache else Path(output)/'trace_cache')
                 facts=preloaded[key][0]
                 records.extend(locate_startups(facts,key,side,application))
                 from .startup_guest import locate_guest_startups
@@ -146,4 +169,5 @@ def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,
             else:records.extend(scan_startups(path,side,application,association_config))
     if not any(row['side']=='target' for row in records):
         raise ValueError('No application startup lifecycle and owning main thread were located; ordinary frame traffic is not a startup')
-    return run_startup_analysis(_AutoProvider(records),output,workers=workers,preloaded_facts=preloaded,synthetic=synthetic)
+    return run_startup_analysis(_AutoProvider(records),output,workers=workers,preloaded_facts=preloaded,synthetic=synthetic,
+                                trace_cache=trace_cache)

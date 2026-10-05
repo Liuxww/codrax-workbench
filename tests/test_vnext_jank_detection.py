@@ -116,7 +116,8 @@ def test_present_fence_requires_more_than_two_missed_slots_and_unique_app_frame(
     assert len(detect(raw,_source(),{'mode':'present_fence','refresh_hz':60}))==1
     raw['functions']['20'].append(dict(id=11,name='Choreographer#doFrame 43',
                                        start_ns=100*ms,end_ns=115*ms))
-    assert detect(raw,_source(),{'mode':'present_fence','refresh_hz':60})==[]
+    ambiguous=detect(raw,_source(),{'mode':'present_fence','refresh_hz':60})
+    assert len(ambiguous)==1 and ambiguous[0]['scope']['frame_association']=='ambiguous'
 
 
 def test_frame_interval_never_uses_android_anim_as_a_neighbor():

@@ -74,7 +74,7 @@ def test_single_startup_flow_uses_measured_leaf_costs_not_comparisons():
     f['states']=[dict(thread_id=10,start_us=0,end_us=500000,state='Running')]
     described=describe_startup(row(complete_us=None),f)
     stages=described['flow_analysis']['stages']
-    init=next(s for s in stages if s['stage']=='Application 初始化')
+    init=next(s for s in stages if s['stage']=='bindApplication')
     assert init['duration_ms']==60
     assert sum(c['duration_ms'] for c in init['causes'])==60
     assert next(c for c in init['causes'] if c['function_name']=='makeApplication')['duration_ms']==20
@@ -85,7 +85,35 @@ def test_single_startup_flow_uses_measured_leaf_costs_not_comparisons():
     html=render_startup_report(result)
     visible=re.sub(r'<script>.*?</script>','',html,flags=re.S)
     assert all(word not in visible for word in ('目标','基线','差异','差值'))
-    assert 'Application 初始化' in html and '完成</td>' in html and '未观测' in html
+    assert 'bindApplication' in html and '完成</td>' in html and '未观测' in html
+    assert '启动事务分发' not in html and '首帧准备' not in html
+
+
+def test_startup_flow_names_follow_trace_markers():
+    from perfsage.startup_flow import lifecycle_label, flow_display_name
+    assert lifecycle_label('H:JsUIAbility::Init','harmony')=='JsUIAbility::Init'
+    assert lifecycle_label('bindApplication','aosp')=='bindApplication'
+    assert flow_display_name('启动事务分发','harmony')=='未识别'
+    assert flow_display_name('应用模块加载','harmony')=='JsAbilityStage::LoadModule'
+
+
+def test_official_startup_flow_groups_nested_work_and_gaps_without_changing_costs():
+    from perfsage.startup_flow import official_flow_stages
+    names=['JsAbilityStage::LoadModule','未识别','JSPandaFileExecutor::ExecuteFromAbcFile',
+           'JsAbilityStage::OnCreate','JsUIAbility::Init','FlushLayoutTask']
+    parts=[dict(stage=name,group='首帧',start_us=i*1000,end_us=(i+1)*1000,
+                duration_ms=1,causes=[{'title':name}],render_work=[]) for i,name in enumerate(names)]
+    grouped=official_flow_stages(parts,'harmony')
+    assert [p['stage'] for p in grouped]==['Application & Ability 初始化','Ability / AbilityStage 生命周期','加载绘制首页']
+    assert [p['duration_ms'] for p in grouped]==[3,2,1]
+    assert [c for p in grouped for c in p['causes']]==[c for p in parts for c in p['causes']]
+    assert parts[0]['end_us']==1000
+    assert official_flow_stages([dict(parts[0],stage='未识别')],'harmony')[0]['stage']=='阶段边界未确认'
+
+
+def test_startup_interval_union_accepts_mixed_fact_and_result_containers():
+    from perfsage.startup_dependencies import _union
+    assert _union([[2,4],(0,3),[0,1],(4,6)])==[[0,6]]
 
 
 def test_startup_chart_keeps_multihop_wakeup_and_blocker_states():

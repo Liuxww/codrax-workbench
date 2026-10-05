@@ -1,4 +1,6 @@
 import json
+from pathlib import Path
+import runpy
 
 from perfsage.vnext.cli import main
 
@@ -14,7 +16,9 @@ def test_window_cli_includes_unresolved_intervals_and_branch_reasons(tmp_path, m
     (tmp_path/'result.json').write_text(json.dumps(dict(windows=windows)),encoding='utf-8')
     monkeypatch.setattr('perfsage.vnext.window_analysis.run_window_workbook',
                         lambda *args, **kwargs: tmp_path/'report.html')
-    assert main(['run-windows','input.xlsx','--kind','fence-gap'])==0
+    workbook=tmp_path/'input.xlsx'
+    runpy.run_path(str(Path(__file__).with_name('test_vnext_window_inputs.py')))['_workbook'](workbook)
+    assert main(['run-windows',str(workbook),'--kind','fence-gap'])==0
     output=json.loads(capsys.readouterr().out)
     assert output['diagnostic_reasons']['frame_cause_not_supported']==1
     unresolved=output['unresolved_windows']

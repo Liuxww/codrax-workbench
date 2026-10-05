@@ -1,0 +1,61 @@
+"""Shared result labels, evidence and impact projections (no Trace queries)."""
+from .rules import normalize_thread_name, normalize_caller_symbol
+from .labels import mechanism_label
+from .model_candidates import is_llm_candidate
+
+
+def _hypothesis_title(hypothesis):
+    if hypothesis.get('source')=='window_observation':
+        return hypothesis.get('summary') or '原因待确认'
+    if hypothesis.get('source')=='codrax':
+        return hypothesis.get('summary') or hypothesis.get('cause') or '原因待确认'
+    if hypothesis.get('mechanism')=='sleep_dependency':
+        detail=hypothesis.get('sleep_detail') or {}
+        nested=detail.get('root_cause') or {}
+        if nested:
+            return '%s被%s阻塞，%s' % (
+                detail.get('blocked_function') or '主线程函数',
+                normalize_thread_name(detail.get('blocker_thread_name')) or '未知线程',_hypothesis_title(nested))
+        return detail.get('cause') or hypothesis.get('cause') or '原因待确认'
+    return mechanism_label(hypothesis,normalize_thread=normalize_thread_name,
+                           normalize_caller=normalize_caller_symbol)
+
+
+def _display_hypothesis(finding):
+    """Use a supported concrete cause, including absolute validation evidence."""
+    hypotheses=[row for row in list(finding.get('hypotheses') or [])+list(finding.get('validation_hypotheses') or [])
+        if not row.get('supplementary') and not is_llm_candidate(row)]
+    return next((row for row in hypotheses if row.get('status')=='supported' and
+                 _hypothesis_title(row)!='原因待确认'),hypotheses[0] if hypotheses else {})
+
+
+def wait_evidence_text(h):
+    """Measured details, not the generic rule-engine evidence-status message."""
+    if h.get('network_detail'):return h['reason']
+    sleep=h.get('sleep_detail') or {}
+    if sleep:
+        nested=sleep.get('root_cause') or {}
+        return '%s；%s'%(sleep.get('cause',''),wait_evidence_text(nested))
+    f=h.get('function_detail') or {}
+    if f:return '%s：Running %.2f ms，调用 %s 次'%(f['name'],f['exclusive_running_ns']/1e6,f['calls'])
+    lock=h.get('wait_detail') or {}
+    if lock:return '%s：影响时长 %.2f ms'%(lock.get('caller','锁竞争'),lock.get('impact_duration_ns',0)/1e6)
+    io=h.get('io_detail') or {}
+    if io:return 'IO文件：%s %s次，影响时长 %.2f ms'%(io.get('file',''),io.get('count',0),io.get('impact_duration_ns',0)/1e6)
+    supply=h.get('supply_counterfactual') or {}
+    if supply:return '供给 %.1f%%，影响时长 %.2f ms'%(supply.get('supply_ratio',0)*100,supply.get('impact_duration_ns',0)/1e6)
+    priority=h.get('priority_detail') or {}
+    if priority:return '优先级 %s，Runnable %.2f ms'%(priority.get('target_priority',priority.get('blocker_thread_priority','')),
+        priority.get('runnable_ns',h.get('observed_ns',0))/1e6)
+    return '影响时长 %.2f ms'%(h.get('candidate_impact_ns',0)/1e6)
+
+
+def wait_impact_ns(h):
+    sleep=h.get('sleep_detail') or {}
+    if sleep:
+        return min(int(sleep.get('contribution_ns') or sleep.get('blocking_contribution_ns') or h.get('observed_ns',0)),
+                   wait_impact_ns(sleep.get('root_cause') or {}))
+    if h.get('function_detail'):return int(h['function_detail']['exclusive_running_ns'])
+    for key in ('wait_detail','io_detail','supply_counterfactual'):
+        if h.get(key):return int(h[key].get('impact_duration_ns') or 0)
+    return int(h.get('candidate_impact_ns') or 0)

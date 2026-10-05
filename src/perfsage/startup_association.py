@@ -79,6 +79,8 @@ def associate_desktop_clicks(records,clicks,config=None):
             click=selected[choices[0]]
             row['start_us']=click['time_us']
             row['desktop_click_thread_id']=click.get('thread_id')
+            if click.get('desktop_package'):
+                row['desktop_application_name']=click['desktop_package']
             row['desktop_association']['evidence_id']=click.get('evidence_id')
             row['milestone_evidence']=dict(row.get('milestone_evidence') or {},
                 start='harmony_desktop_UP_to_AOSP_launch' if harmony else 'launcher_publishMotionEvent_ACTION_UP')

@@ -69,13 +69,13 @@ def diagnose(workspace='outputs/vnext',require_native=False,config_path=None):
     try:
         # Exercise the same merge and contracts as task creation.  Invalid
         # external-tool arguments must fail here, not after a long batch.
-        from .engine import _configuration
+        from .configuration import load_configuration
         from .codrax_runner import validate_config as validate_codrax_config
         from .io_converter import validate_config as validate_io_conversion_config
         from .trace_converter import validate_config as validate_trace_conversion_config
         from .contracts import validate_constraints
         from perfsage.native_trace import validate_present_fence_adapter
-        value=_configuration(config_path)
+        value=load_configuration(config_path)
         value['constraints']=validate_constraints(value.get('constraints'))
         value['codrax']=validate_codrax_config(value.get('codrax'))
         value['io_conversion']=validate_io_conversion_config(value.get('io_conversion'))

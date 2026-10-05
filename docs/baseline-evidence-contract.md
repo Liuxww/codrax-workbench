@@ -1,5 +1,7 @@
 # 已确认：匹配基线的关键证据
 
+> 本文说明共享结构中的基线事实语义，不要求 vnext 用户从旧系统提交逐帧 baseline_context。vnext 的基线选择、指标和可信配对见 [vnext 使用说明](perfsage-vnext-usage.md)。
+
 用户已确认在 `perfsage_context.comparison.baseline_context` 提供基线结构化事实，字段沿用目标侧：`frame_func_info`、`blocking_threads`、`io_file`，以及既有 `availability`。完整结构引用 `perfsage-context.schema.json` 的 causeContext；所有时长为 ms，次数为 count。
 
 示例（结构说明，内网验收必须来自真实提取）：

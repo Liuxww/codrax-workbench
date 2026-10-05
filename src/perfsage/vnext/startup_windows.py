@@ -131,14 +131,20 @@ def _discover_in_window(window, facts, path, association_config=None):
 
 
 def run_startup_workbook(workbook_path, workspace, *, download_workers=4,
-                         trace_workers=2, config_path=None, app_name=None):
+                         trace_workers=2, config_path=None, app_name=None, trace_root=None):
     """Run the existing startup analyzer on Trace-confirmed Excel launches."""
+    return run_startup_rows(read_windows(workbook_path,default_application=app_name,trace_root=trace_root),
+        workspace,download_workers=download_workers,trace_workers=trace_workers,config_path=config_path)
+
+
+def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=2,config_path=None,analysis_config=None):
+    from .window_inputs import validate_window_rows
     workspace = Path(workspace).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
-    from .engine import _configuration
-    config = _configuration(config_path)
-    association_config=load_association_config(config_path)
-    windows = acquire_traces(read_windows(workbook_path, default_application=app_name),
+    from .configuration import load_configuration
+    config = dict(analysis_config) if analysis_config is not None else load_configuration(config_path)
+    association_config=load_association_config(config_path) if analysis_config is None else dict(config.get('startup_association') or {})
+    windows = acquire_traces(validate_window_rows(input_rows),
                              workspace / 'trace-downloads', workers=download_workers,
                              max_bytes=int(config['budgets']['max_trace_bytes']))
     by_trace = defaultdict(list)

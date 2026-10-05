@@ -3,6 +3,7 @@ from collections import defaultdict
 
 from .contracts import stable_id
 from .cross_frame import hypothesis_signature,hypothesis_title,hypothesis_impact_ns
+from .causal_scope import application_association_complete
 
 
 VERSION='hypothesis-validation/1'
@@ -22,6 +23,7 @@ def _dominant_state(row):
 
 
 def _supported(row):
+    if not application_association_complete(row):return []
     output=[]
     hypotheses=list(row.get('validation_hypotheses') or [])+list(row.get('hypotheses') or [])
     for hypothesis in hypotheses:
@@ -30,19 +32,46 @@ def _supported(row):
     return output
 
 
-def _applicable(row,hypothesis):
-    mechanism=hypothesis.get('mechanism');state=_dominant_state(row)
-    return mechanism in _STATE_MECHANISMS.get(state,set())
-
-
-def _assessed(row):
-    """Whether absence of a cause is strong enough to count as refutation."""
-    if row.get('analysis_depth')!='deep':return False
+def evidence_coverage_gap(row):
+    """Missing coverage is unknown, never an implicit successful check."""
+    if row.get('analysis_depth')!='deep':return 'deep_analysis_not_completed'
     result=row.get('result') or {};continuation=result.get('continuation') or {}
+    if result.get('unknown_ns')!=0:return 'scheduler_coverage_incomplete'
     coverage=continuation.get('completed_coverage') or {}
-    if coverage and not coverage.get('event_families_complete',False):return False
-    if continuation.get('quality_gaps'):return False
-    return int(result.get('unknown_ns') or 0)==0
+    for name in ('time_range_complete','thread_scope_complete','event_families_complete'):
+        if coverage.get(name) is not True:return name+'_unproven'
+    if continuation.get('quality_gaps'):return 'trace_quality_gap'
+    if (continuation.get('partial_reasons') or continuation.get('continuation_token') or
+            coverage.get('wakeup_frontier_count') or
+            continuation.get('stop_reason')=='budget_exhausted'):
+        return 'partial_investigation'
+    return None
+
+
+def _assessment(row,hypothesis,signature):
+    """Negative checks need an exact signature and an exhaustive check.
+
+    Ranked root rules emit positives and candidates, not exhaustive negatives;
+    their silence cannot refute a different cause, even within one mechanism.
+    """
+    if not application_association_complete(row):return 'insufficient','application_frame_association_unproven'
+    gap=evidence_coverage_gap(row)
+    states=(row.get('result') or {}).get('states_ns') or {}
+    relevant=[state for state,mechanisms in _STATE_MECHANISMS.items()
+              if hypothesis.get('mechanism') in mechanisms]
+    if (not gap and relevant and
+            all(state in states and states[state]==0 for state in relevant)):
+        return 'not_applicable','required_state_absent'
+    checks=[check for check in row.get('hypothesis_checks') or []
+            if check.get('signature_key')==repr(signature)]
+    if (not gap and any(check.get('complete') is True and check.get('status')=='refuted'
+                        for check in checks)):
+        return 'refuted','complete_signature_check'
+    attempted=checks or row.get('analysis_depth')=='deep' or any(
+        item.get('mechanism')==hypothesis.get('mechanism')
+        for item in list(row.get('hypotheses') or [])+list(row.get('validation_hypotheses') or []))
+    if attempted:return 'insufficient',gap or 'no_complete_signature_check'
+    return 'unassessed','mechanism_not_checked'
 
 
 def validate(findings,representative_plan,max_rounds=3,max_residual_representatives_per_branch=3):
@@ -102,11 +131,12 @@ def validate(findings,representative_plan,max_rounds=3,max_residual_representati
                 if signature in supported:
                     status='supported';impact=hypothesis_impact_ns(supported[signature])
                     if row['observation_id'] in target_ids:newly_explained.add(row['observation_id'])
-                elif not _applicable(row,hypothesis):status='not_applicable';impact=0
-                elif supported or _assessed(row):status='refuted';impact=0
-                else:status='unassessed';impact=None
+                else:
+                    status,reason=_assessment(row,hypothesis,signature)
+                    impact=0 if status in ('refuted','not_applicable') else None
                 matrix.append(dict(hypothesis_id=catalog['id'],observation_id=row['observation_id'],
-                                   side=row.get('side'),status=status,impact_duration_ns=impact))
+                                   side=row.get('side'),status=status,impact_duration_ns=impact,
+                                   reason='matching_positive_evidence' if status=='supported' else reason))
         before=len(explained);explained.update(newly_explained)
         rounds.append(dict(round=round_index,seed_observation_ids=seeds,
             new_hypothesis_ids=[known[key]['id'] for key in new],hypotheses_total=len(known),
@@ -121,7 +151,7 @@ def validate(findings,representative_plan,max_rounds=3,max_residual_representati
     support=defaultdict(lambda:defaultdict(set));unassessed=defaultdict(lambda:defaultdict(set))
     for row in final_matrix:
         if row['status']=='supported':support[row['hypothesis_id']][row.get('side')].add(row['observation_id'])
-        elif row['status']=='unassessed':unassessed[row['hypothesis_id']][row.get('side')].add(row['observation_id'])
+        elif row['status'] in ('unassessed','insufficient'):unassessed[row['hypothesis_id']][row.get('side')].add(row['observation_id'])
     catalog=[]
     for item in known.values():
         hid=item['id'];catalog.append(dict(id=hid,title=item['title'],mechanism=item['mechanism'],
@@ -129,10 +159,11 @@ def validate(findings,representative_plan,max_rounds=3,max_residual_representati
             origin_observation_ids=item['origin_observation_ids'],
             target_supported_observation_ids=sorted(support[hid]['target']),
             baseline_supported_observation_ids=sorted(support[hid]['baseline']),
-            target_unassessed_observation_ids=sorted(unassessed[hid]['target']),
+            target_unassessed_observation_ids=sorted(unassessed[hid]['target']&target_ids),
             baseline_unassessed_observation_ids=sorted(unassessed[hid]['baseline']),
             unassessed_observation_ids=sorted(unassessed[hid]['target']|unassessed[hid]['baseline']),
-            validation_complete=not bool(unassessed[hid]['target'])))
+            validation_complete=not bool(unassessed[hid]['target']&target_ids),
+            baseline_validation_complete=not bool(unassessed[hid]['baseline'])))
     catalog.sort(key=lambda row:(-len(row['target_supported_observation_ids']),row['title']))
     return dict(schema=VERSION,rounds=rounds,hypotheses=catalog,
         target_jank_frames=len(target_ids),explained_target_frames=len(explained),

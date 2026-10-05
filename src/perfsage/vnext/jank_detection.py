@@ -229,7 +229,7 @@ def _duration(raw,source,config):
                 source['source_id'],tid,row['start_ns'],row['end_ns'],vsync_id,threshold_ms,refresh])
             output.append(_record(source,record_id,'frame_duration',
                 _location(source['source_id'],tid,row['start_ns'],row['end_ns'],'do_frame'),
-                dict(detector='frame_duration',do_frame_vsync_id=vsync_id,threshold_ms=threshold_ms,
+                dict(detector='frame_duration',platform='aosp',do_frame_vsync_id=vsync_id,threshold_ms=threshold_ms,
                      refresh_hz=refresh,missed_refresh_opportunities=missed,
                      equivalent_refresh_periods=duration/period_ns),
                 'one_detected_frame; duration_is_severity',duration_ns=duration,threshold_ns=int(threshold_ns),
@@ -308,7 +308,7 @@ def _interval(raw,source,config):
 def _present_fence(raw,source,config,diagnostics=None):
     """Find >2 missed display slots from completed present-fence waits.
 
-    The wait end is an observation of fence completion, not a buffer identity.
+    A wait end is a return timestamp; only explicit signal events prove completion.
     A unique doFrame ending inside the gap is a temporal candidate only; the
     scope records that limitation rather than pretending to have a buffer link.
     """
@@ -324,7 +324,8 @@ def _present_fence(raw,source,config,diagnostics=None):
             if match and row.get('marker_complete',True):
                 start=int(row['start_ns']);end=int(row['end_ns'])
                 if end>start:
-                    signals[match.group(1)].append((int(match.group(2)),end,row))
+                    signals[match.group(1)].append((int(match.group(2)),end,dict(row,
+                        thread_id=int(tid),timestamp_semantics='wait_return_upper_bound')))
                     diagnostics['signal_count']+=1
             match=DO_FRAME.match(name)
             if (match and not excluded_jank_thread((raw.get('thread_names') or {}).get(str(tid)))
@@ -332,6 +333,15 @@ def _present_fence(raw,source,config,diagnostics=None):
                 frames.append((int(row['end_ns']),int(row['start_ns']),int(tid),int(match.group(1)),row))
     frames.sort()
     frame_ends=[frame[0] for frame in frames]
+    explicit=defaultdict(list)
+    for signal in raw.get('present_signals') or []:
+        if signal.get('virtual_display') is True or signal.get('fence_kind','present')!='present':continue
+        sequence=signal.get('sequence_id')
+        if sequence is None:continue
+        explicit[str(signal.get('display_id'))].append((int(sequence),int(signal['signal_ns']),dict(signal,
+            timestamp_semantics='explicit_fence_signal')))
+    # Never mix estimated wait returns with driver-provided signal timestamps.
+    for display,items in explicit.items():signals[display]=items
     output=[]
     explicit_rate=config.get('fence_refresh_hz')
     tolerance=float(config.get('fence_period_tolerance',.20))
@@ -349,6 +359,9 @@ def _present_fence(raw,source,config,diagnostics=None):
             shortest=sorted(gaps)[:max(2,len(gaps)//3)]
             period_ns=float(median(shortest))
             period_source='observed_short_present_intervals'
+        elif any(item[2].get('refresh_hz') for item in items):
+            period_ns=1_000_000_000/next(item[2]['refresh_hz'] for item in items if item[2].get('refresh_hz'))
+            period_source='explicit_signal_refresh_hz'
         else:
             continue
         if period_ns<=0:continue
@@ -356,8 +369,17 @@ def _present_fence(raw,source,config,diagnostics=None):
             if right[0]!=left[0]+1:continue
             gap=right[1]-left[1]
             if gap<=0:continue
-            slots=round(gap/period_ns)
-            if slots<4 or abs(gap/period_ns-slots)>tolerance:continue
+            if (left[2].get('refresh_hz') and right[2].get('refresh_hz') and
+                    left[2]['refresh_hz']!=right[2]['refresh_hz']):
+                diagnostics.setdefault('refresh_switch_pairs',0);diagnostics['refresh_switch_pairs']+=1;continue
+            if any(item[2].get('active_range_known') is False for item in (left,right)):
+                diagnostics.setdefault('activity_coverage_unproven_pairs',0)
+                diagnostics['activity_coverage_unproven_pairs']+=1;continue
+            if any(item[2].get('intentional_frame_limit') or item[2].get('idle') for item in (left,right)):
+                diagnostics.setdefault('non_anomalous_policy_pairs',0);diagnostics['non_anomalous_policy_pairs']+=1;continue
+            local_period=1_000_000_000/right[2]['refresh_hz'] if right[2].get('refresh_hz') else period_ns
+            slots=round(gap/local_period)
+            if slots<4 or abs(gap/local_period-slots)>tolerance:continue
             diagnostics['qualifying_gaps']+=1
             # One gap is one affected application frame, even if it spans
             # several missed display opportunities.
@@ -365,26 +387,40 @@ def _present_fence(raw,source,config,diagnostics=None):
             candidate_end=bisect_right(frame_ends,right[1])
             if candidate_end==candidate_start:
                 diagnostics['unattributed_gaps']+=1
-                continue
-            if candidate_end-candidate_start!=1:
+                association='unattributed'
+            elif candidate_end-candidate_start!=1:
                 diagnostics['ambiguous_gaps']+=1
-                continue
-            frame_end,frame_start,tid,vsync_id,_=frames[candidate_start]
+                association='ambiguous'
+            else:association='unique_do_frame_ending_in_present_gap'
+            if association=='unique_do_frame_ending_in_present_gap':
+                frame_end,frame_start,tid,vsync_id,_=frames[candidate_start]
+            else:
+                frame_start,frame_end=left[1],right[1]
+                tid=right[2].get('thread_id') or left[2].get('thread_id');vsync_id=None
             record_id=stable_id('present-fence-jank',[source['source_id'],display,
                 left[0],right[0],tid,vsync_id])
             scope=dict(detector='present_fence',do_frame_vsync_id=vsync_id,
                 display_id=display,previous_fence_id=left[0],next_fence_id=right[0],
                 previous_fence_signal_ns=left[1],next_fence_signal_ns=right[1],
-                present_gap_ns=gap,estimated_period_ns=round(period_ns),
+                present_gap_ns=gap,estimated_period_ns=round(local_period),
                 period_source=period_source,missed_refresh_opportunities=slots-1,
-                frame_association='unique_do_frame_ending_in_present_gap',
+                frame_association=association,
+                timestamp_semantics=right[2].get('timestamp_semantics'),
+                presentation_status=('observed' if right[2].get('timestamp_semantics')=='explicit_fence_signal' else 'candidate'),
                 frame_association_quality='temporal_candidate_not_buffer_confirmed')
-            output.append(_record(source,record_id,'present_fence',
-                _location(source['source_id'],tid,frame_start,frame_end,'do_frame'),scope,
+            location=(_location(source['source_id'],tid,frame_start,frame_end,'do_frame')
+                      if association=='unique_do_frame_ending_in_present_gap' else
+                      dict(trace_id=source['source_id'],unit='ns',clock_domain='trace-local',start=frame_start,
+                           end=frame_end,phase='presentation_gap'))
+            output.append(_record(source,record_id,'present_fence',location,scope,
                 'one_temporally_associated_application_frame_per_qualifying_present_gap',
-                authority='completed_present_fence_wait',
-                period_ns=round(period_ns),gap_ns=gap))
-            diagnostics['associated_frames']+=1
+                authority=right[2].get('timestamp_semantics'),
+                period_ns=round(local_period),gap_ns=gap))
+            if association!='unique_do_frame_ending_in_present_gap':
+                output[-1].update(count_unit='presentation_intervals',
+                    calculation='one_observed_presentation_interval; application_frame_unconfirmed')
+                output[-1]['scope']['fence_thread_id']=tid
+            if association=='unique_do_frame_ending_in_present_gap':diagnostics['associated_frames']+=1
     return output
 
 

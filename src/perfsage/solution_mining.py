@@ -11,6 +11,7 @@ from pathlib import Path
 from importlib import resources
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from .solution_pipeline import SolutionCandidates, CandidateSources, ModelRefinement
 from .config import Settings
 from .frame_data import CauseAggregate, FrameAnalysisInput, FrameDataAdapter, FrameRecord
 from .model import MockModelClient, ModelClient
@@ -238,6 +239,80 @@ class SolutionMiningWorkflow:
                     assert_public_synthetic_frame_is_safe(row)
                 else:
                     assert_external_frame_is_safe(row)
+        selection = self._prepare_solution_candidates(frame_data, jank_threshold_ms, diagnostics)
+        analysis = selection.analysis
+        candidates = selection.candidates
+        all_candidates = selection.all_candidates
+        fallback_candidates = selection.fallback_candidates
+        suppressed_candidates = selection.suppressed_candidates
+        trace_feedback = selection.trace_feedback
+        if not candidates:
+            result = _attach_reference_solutions({
+                "schema_version": "2.0",
+                "status": "NEED_MORE_EVIDENCE",
+                "summary": (
+                    "候选根因当前缺少该分类生成具体建议所需的最小上下文。"
+                    "没有具备证据与归因耗时的正式根因，OSS补位不能单独生成优化方案。"
+                ),
+                "solutions": [],
+                "warnings": analysis.warnings + (
+                    ["%d个根因因缺少目标Running供给事实，仅记录为输入诊断，未生成优化建议。" % len(suppressed_candidates)]
+                    if suppressed_candidates else []
+                ),
+                "deferred_root_causes": [],
+            }, analysis)
+            diagnostics.event("workflow_complete", "completed", reason_code="NO_FORMAL_CANDIDATE", solution_count=len(result.get("solutions", [])))
+            return diagnostics.attach(_attach_trace_feedback(result, trace_feedback))
+
+        sources = self._retrieve_candidate_sources(candidates, all_candidates, code_roots, code_index_path, diagnostics)
+        code_context = sources.code_context
+        effective_code_roots = sources.effective_code_roots
+        diagnostics.event("knowledge_selection", "started")
+        historical_cases = _cases_for_candidates(candidates, self.case_library)
+        diagnostics.event("knowledge_selection", "completed", historical_case_count=len(historical_cases), category_count=len({item.category for item in candidates}))
+        cache_key = ""
+        if self.cache:
+            cache_key = self.cache.fingerprint({
+                "generator": "portfolio-v4-all-eligible-frames", "optimization_policy": POLICY_VERSION,
+                "analysis": analysis.to_dict(include_frames=True),
+                "refinement_limit": self.max_model_refined_frames,
+                "refinement_enabled": self.settings.enable_model_refinement,
+                "patterns": self.patterns, "code_context": code_context,
+                "model": self.settings.model_name, "report_context": report_context,
+            })
+            cached = self.cache.get(cache_key)
+            if cached:
+                cached.setdefault("metadata", {})["cache_hit"] = True
+                diagnostics.event("solution_cache", "hit")
+                result = _attach_reference_solutions(cached, analysis)
+                diagnostics.event("workflow_complete", "completed", reason_code="CACHE_HIT", solution_count=len(result.get("solutions", [])))
+                return diagnostics.attach(_attach_trace_feedback(result, trace_feedback))
+            diagnostics.event("solution_cache", "miss")
+        if not self.settings.enable_model_refinement:
+            diagnostics.event("llm_call", "skipped", reason_code="MODEL_REFINEMENT_DISABLED")
+            deterministic_raw = {
+                "schema_version": 1,
+                "status": "READY_FOR_REVIEW",
+                "summary": "模型精炼已关闭，已使用确定性知识卡生成每帧主建议。",
+                "solutions": [_fallback_solution(item, self.patterns, index, code_context) for index, item in enumerate(all_candidates, 1)],
+                "deferred_root_causes": [],
+            }
+            portfolio = enrich_solution_portfolio(deterministic_raw, analysis, all_candidates, self.patterns, code_context=code_context)
+            portfolio["metadata"].update({"model_skipped": "disabled", "model_refined_frame_count": 0, "deterministic_frame_count": len(all_candidates)})
+            if self.cache:
+                self.cache.put(cache_key, portfolio)
+            result = _attach_reference_solutions(portfolio, analysis)
+            diagnostics.event("deterministic_fallback", "completed", solution_count=len(result.get("solutions", [])), reason_code="MODEL_REFINEMENT_DISABLED")
+            diagnostics.event("workflow_complete", "completed", solution_count=len(result.get("solutions", [])))
+            return diagnostics.attach(_attach_trace_feedback(result, trace_feedback))
+
+        refinement = self._refine_solution_batches(analysis, candidates, report_context, code_context, diagnostics)
+        if refinement.model_solutions:
+            return self._build_refined_portfolio(selection, sources, refinement, historical_cases, cache_key, diagnostics)
+        return self._build_rejected_portfolio(selection, sources, refinement, historical_cases, cache_key, diagnostics)
+
+    def _prepare_solution_candidates(self, frame_data, jank_threshold_ms, diagnostics):
+        """Adapt input, acquire Trace facts and separate eligible/suppressed candidates."""
         diagnostics.event("input_contract", "started")
         try:
             analysis = FrameDataAdapter(jank_threshold_ms).build(frame_data)
@@ -329,24 +404,11 @@ class SolutionMiningWorkflow:
             model_candidate_count=len(candidates),
             deterministic_candidate_count=len(fallback_candidates),
         )
-        if not candidates:
-            result = _attach_reference_solutions({
-                "schema_version": "2.0",
-                "status": "NEED_MORE_EVIDENCE",
-                "summary": (
-                    "候选根因当前缺少该分类生成具体建议所需的最小上下文。"
-                    "没有具备证据与归因耗时的正式根因，OSS补位不能单独生成优化方案。"
-                ),
-                "solutions": [],
-                "warnings": analysis.warnings + (
-                    ["%d个根因因缺少目标Running供给事实，仅记录为输入诊断，未生成优化建议。" % len(suppressed_candidates)]
-                    if suppressed_candidates else []
-                ),
-                "deferred_root_causes": [],
-            }, analysis)
-            diagnostics.event("workflow_complete", "completed", reason_code="NO_FORMAL_CANDIDATE", solution_count=len(result.get("solutions", [])))
-            return diagnostics.attach(_attach_trace_feedback(result, trace_feedback))
+        return SolutionCandidates(analysis, candidates, all_candidates, fallback_candidates,
+                                  suppressed_candidates, trace_feedback)
 
+    def _retrieve_candidate_sources(self, candidates, all_candidates, code_roots, code_index_path, diagnostics):
+        """Retrieve supplied/AOSP context through the existing ownership policy."""
         code_context: Dict[str, Any] = {}
         user_code_roots = list(code_roots or [])
         bundled_aosp_root = _bundled_aosp_source_root()
@@ -457,45 +519,152 @@ class SolutionMiningWorkflow:
             )
         else:
             diagnostics.event("code_retrieval", "skipped", reason_code="NO_CODE_ROOTS")
-        diagnostics.event("knowledge_selection", "started")
-        historical_cases = _cases_for_candidates(candidates, self.case_library)
-        diagnostics.event("knowledge_selection", "completed", historical_case_count=len(historical_cases), category_count=len({item.category for item in candidates}))
-        cache_key = ""
-        if self.cache:
-            cache_key = self.cache.fingerprint({
-                "generator": "portfolio-v4-all-eligible-frames", "optimization_policy": POLICY_VERSION,
-                "analysis": analysis.to_dict(include_frames=True),
-                "refinement_limit": self.max_model_refined_frames,
-                "refinement_enabled": self.settings.enable_model_refinement,
-                "patterns": self.patterns, "code_context": code_context,
-                "model": self.settings.model_name, "report_context": report_context,
-            })
-            cached = self.cache.get(cache_key)
-            if cached:
-                cached.setdefault("metadata", {})["cache_hit"] = True
-                diagnostics.event("solution_cache", "hit")
-                result = _attach_reference_solutions(cached, analysis)
-                diagnostics.event("workflow_complete", "completed", reason_code="CACHE_HIT", solution_count=len(result.get("solutions", [])))
-                return diagnostics.attach(_attach_trace_feedback(result, trace_feedback))
-            diagnostics.event("solution_cache", "miss")
-        if not self.settings.enable_model_refinement:
-            diagnostics.event("llm_call", "skipped", reason_code="MODEL_REFINEMENT_DISABLED")
-            deterministic_raw = {
-                "schema_version": 1,
-                "status": "READY_FOR_REVIEW",
-                "summary": "模型精炼已关闭，已使用确定性知识卡生成每帧主建议。",
-                "solutions": [_fallback_solution(item, self.patterns, index, code_context) for index, item in enumerate(all_candidates, 1)],
-                "deferred_root_causes": [],
-            }
-            portfolio = enrich_solution_portfolio(deterministic_raw, analysis, all_candidates, self.patterns, code_context=code_context)
-            portfolio["metadata"].update({"model_skipped": "disabled", "model_refined_frame_count": 0, "deterministic_frame_count": len(all_candidates)})
-            if self.cache:
-                self.cache.put(cache_key, portfolio)
-            result = _attach_reference_solutions(portfolio, analysis)
-            diagnostics.event("deterministic_fallback", "completed", solution_count=len(result.get("solutions", [])), reason_code="MODEL_REFINEMENT_DISABLED")
-            diagnostics.event("workflow_complete", "completed", solution_count=len(result.get("solutions", [])))
-            return diagnostics.attach(_attach_trace_feedback(result, trace_feedback))
+        return CandidateSources(code_context, effective_code_roots)
 
+    def _refine_solution_batch(self, batch_number, candidate_batch, analysis,
+                               report_context, code_context, total_batches, diagnostics):
+        """Retry and validate one batch without dispatching or merging other batches."""
+        feedback = None
+        batch_context = _code_context_for_candidates(code_context, candidate_batch)
+        batch_cases = _cases_for_candidates(candidate_batch, self.case_library)
+        local_validation_history: List[List[str]] = []
+        local_model_errors: List[str] = []
+        local_failure_codes: List[str] = []
+        local_raw: Dict[str, Any] = {}
+        local_attempts = 0
+        local_model_calls: List[Dict[str, Any]] = []
+        for retry_number in range(self.settings.max_model_retries + 1):
+            local_attempts += 1
+            attempt_id = (
+                (batch_number - 1) * (self.settings.max_model_retries + 1)
+                + retry_number + 1
+            )
+            diagnostics.event("prompt_build", "started", batch=batch_number)
+            messages = build_solution_messages(
+                analysis, candidate_batch, self.patterns, report_context,
+                batch_context, batch_cases, self.file_semantics, feedback,
+            )
+            try:
+                diagnostics.event(
+                    "llm_call", "started", attempt=attempt_id,
+                    batch=batch_number, total_batches=total_batches,
+                    retry=retry_number + 1,
+                    candidate_count=len(candidate_batch),
+                )
+                local_raw = self.model.generate_json(messages)
+                response_metadata = dict(
+                    getattr(self.model, "last_response_metadata", {}) or {}
+                )
+                local_model_calls.append(response_metadata)
+            except ModelError as exc:
+                local_model_errors.append(str(exc))
+                failure_code = model_error_code(exc)
+                local_failure_codes.append(failure_code)
+                response_metadata = dict(
+                    getattr(self.model, "last_response_metadata", {}) or {}
+                )
+                local_model_calls.append(response_metadata)
+                diagnostics.event(
+                    "llm_call", "failed", attempt=attempt_id,
+                    batch=batch_number, reason_code=failure_code,
+                    api_slot=response_metadata.get("api_slot"),
+                    finish_reason=response_metadata.get("finish_reason"),
+                    content_chars=response_metadata.get("content_chars"),
+                    parse_error=response_metadata.get("parse_error"),
+                )
+                feedback = ["模型调用失败或JSON不完整；请严格按output_contract重新输出最小JSON，不添加解释文字"]
+                continue
+            local_raw, draft_stats = _materialize_model_solution_drafts(
+                local_raw, candidate_batch, self.patterns, batch_context
+            )
+            if draft_stats["draft_count"]:
+                diagnostics.event(
+                    "llm_draft_materialization", "completed",
+                    attempt=attempt_id, batch=batch_number,
+                    draft_count=draft_stats["draft_count"],
+                    applied_action_count=draft_stats["applied_action_count"],
+                    rejected_action_count=draft_stats["rejected_action_count"],
+                )
+            local_raw, removed_count = _drop_invalid_optional_alternatives(local_raw)
+            if removed_count:
+                diagnostics.event(
+                    "llm_normalization", "completed", attempt=attempt_id,
+                    batch=batch_number,
+                    removed_conditional_alternative_count=removed_count,
+                )
+            diagnostics.event(
+                "llm_call", "completed", attempt=attempt_id,
+                batch=batch_number,
+                response_solution_count=(
+                    len(local_raw.get("solutions", []))
+                    if isinstance(local_raw, Mapping) else 0
+                ),
+                latency_ms=response_metadata.get("elapsed_ms"),
+                api_slot=response_metadata.get("api_slot"),
+            )
+            errors = validate_solution_selection(
+                local_raw, candidate_batch, self.patterns,
+                code_context=batch_context, historical_cases=batch_cases,
+            )
+            if not errors:
+                if draft_stats["draft_count"]:
+                    refined_solutions = [
+                        item for item in local_raw.get("solutions", [])
+                        if item.get("generation_source") == "model_draft"
+                    ]
+                    refined_refs = {
+                        _raw_cause_ref_key((item.get("root_cause_refs") or [{}])[0])
+                        for item in refined_solutions
+                    }
+                    refined_candidates = [
+                        item for item in candidate_batch
+                        if _cause_ref_key(item) in refined_refs
+                    ]
+                    normalized_fallback_candidates = [
+                        item for item in candidate_batch
+                        if _cause_ref_key(item) not in refined_refs
+                    ]
+                else:
+                    refined_solutions = list(local_raw.get("solutions", []))
+                    refined_candidates = list(candidate_batch)
+                    normalized_fallback_candidates = []
+                diagnostics.event(
+                    "llm_validation", "passed", attempt=attempt_id,
+                    batch=batch_number,
+                )
+                return {
+                    "batch": batch_number, "succeeded": True,
+                    "raw": local_raw,
+                    "solutions": refined_solutions,
+                    "candidates": refined_candidates,
+                    "fallback_candidates": normalized_fallback_candidates,
+                    "attempts": local_attempts,
+                    "validation_history": local_validation_history,
+                    "model_errors": local_model_errors,
+                    "failure_codes": local_failure_codes,
+                    "model_calls": local_model_calls,
+                }
+            local_validation_history.append(errors)
+            diagnostics.event(
+                "llm_validation", "failed", attempt=attempt_id,
+                batch=batch_number, reason_code="LLM_OUTPUT_REJECTED",
+                error_count=len(errors),
+            )
+            feedback = errors
+        return {
+            "batch": batch_number, "succeeded": False, "raw": local_raw,
+            "solutions": [], "candidates": list(candidate_batch),
+            "fallback_candidates": [],
+            "attempts": local_attempts,
+            "validation_history": local_validation_history,
+            "model_errors": local_model_errors,
+            "failure_codes": local_failure_codes,
+            "model_calls": local_model_calls,
+        }
+
+
+    def _refine_solution_batches(self, analysis, candidates, report_context, code_context, diagnostics):
+        """Dispatch bounded batches and fold completed results in batch order."""
         # Quality-first: full proposals contain actual changes, risks and
         # source-backed code details.  Small batches prevent a length-truncated
         # response from forcing the model to trade away those details.  The
@@ -520,145 +689,6 @@ class SolutionMiningWorkflow:
             concurrency=model_concurrency, batch_size=batch_size,
         )
 
-        def run_batch(batch_number: int, candidate_batch: Sequence[CauseAggregate]):
-            feedback = None
-            batch_context = _code_context_for_candidates(code_context, candidate_batch)
-            batch_cases = _cases_for_candidates(candidate_batch, self.case_library)
-            local_validation_history: List[List[str]] = []
-            local_model_errors: List[str] = []
-            local_failure_codes: List[str] = []
-            local_raw: Dict[str, Any] = {}
-            local_attempts = 0
-            local_model_calls: List[Dict[str, Any]] = []
-            for retry_number in range(self.settings.max_model_retries + 1):
-                local_attempts += 1
-                attempt_id = (
-                    (batch_number - 1) * (self.settings.max_model_retries + 1)
-                    + retry_number + 1
-                )
-                diagnostics.event("prompt_build", "started", batch=batch_number)
-                messages = build_solution_messages(
-                    analysis, candidate_batch, self.patterns, report_context,
-                    batch_context, batch_cases, self.file_semantics, feedback,
-                )
-                try:
-                    diagnostics.event(
-                        "llm_call", "started", attempt=attempt_id,
-                        batch=batch_number, total_batches=total_batches,
-                        retry=retry_number + 1,
-                        candidate_count=len(candidate_batch),
-                    )
-                    local_raw = self.model.generate_json(messages)
-                    response_metadata = dict(
-                        getattr(self.model, "last_response_metadata", {}) or {}
-                    )
-                    local_model_calls.append(response_metadata)
-                except ModelError as exc:
-                    local_model_errors.append(str(exc))
-                    failure_code = model_error_code(exc)
-                    local_failure_codes.append(failure_code)
-                    response_metadata = dict(
-                        getattr(self.model, "last_response_metadata", {}) or {}
-                    )
-                    local_model_calls.append(response_metadata)
-                    diagnostics.event(
-                        "llm_call", "failed", attempt=attempt_id,
-                        batch=batch_number, reason_code=failure_code,
-                        api_slot=response_metadata.get("api_slot"),
-                        finish_reason=response_metadata.get("finish_reason"),
-                        content_chars=response_metadata.get("content_chars"),
-                        parse_error=response_metadata.get("parse_error"),
-                    )
-                    feedback = ["模型调用失败或JSON不完整；请严格按output_contract重新输出最小JSON，不添加解释文字"]
-                    continue
-                local_raw, draft_stats = _materialize_model_solution_drafts(
-                    local_raw, candidate_batch, self.patterns, batch_context
-                )
-                if draft_stats["draft_count"]:
-                    diagnostics.event(
-                        "llm_draft_materialization", "completed",
-                        attempt=attempt_id, batch=batch_number,
-                        draft_count=draft_stats["draft_count"],
-                        applied_action_count=draft_stats["applied_action_count"],
-                        rejected_action_count=draft_stats["rejected_action_count"],
-                    )
-                local_raw, removed_count = _drop_invalid_optional_alternatives(local_raw)
-                if removed_count:
-                    diagnostics.event(
-                        "llm_normalization", "completed", attempt=attempt_id,
-                        batch=batch_number,
-                        removed_conditional_alternative_count=removed_count,
-                    )
-                diagnostics.event(
-                    "llm_call", "completed", attempt=attempt_id,
-                    batch=batch_number,
-                    response_solution_count=(
-                        len(local_raw.get("solutions", []))
-                        if isinstance(local_raw, Mapping) else 0
-                    ),
-                    latency_ms=response_metadata.get("elapsed_ms"),
-                    api_slot=response_metadata.get("api_slot"),
-                )
-                errors = validate_solution_selection(
-                    local_raw, candidate_batch, self.patterns,
-                    code_context=batch_context, historical_cases=batch_cases,
-                )
-                if not errors:
-                    if draft_stats["draft_count"]:
-                        refined_solutions = [
-                            item for item in local_raw.get("solutions", [])
-                            if item.get("generation_source") == "model_draft"
-                        ]
-                        refined_refs = {
-                            _raw_cause_ref_key((item.get("root_cause_refs") or [{}])[0])
-                            for item in refined_solutions
-                        }
-                        refined_candidates = [
-                            item for item in candidate_batch
-                            if _cause_ref_key(item) in refined_refs
-                        ]
-                        normalized_fallback_candidates = [
-                            item for item in candidate_batch
-                            if _cause_ref_key(item) not in refined_refs
-                        ]
-                    else:
-                        refined_solutions = list(local_raw.get("solutions", []))
-                        refined_candidates = list(candidate_batch)
-                        normalized_fallback_candidates = []
-                    diagnostics.event(
-                        "llm_validation", "passed", attempt=attempt_id,
-                        batch=batch_number,
-                    )
-                    return {
-                        "batch": batch_number, "succeeded": True,
-                        "raw": local_raw,
-                        "solutions": refined_solutions,
-                        "candidates": refined_candidates,
-                        "fallback_candidates": normalized_fallback_candidates,
-                        "attempts": local_attempts,
-                        "validation_history": local_validation_history,
-                        "model_errors": local_model_errors,
-                        "failure_codes": local_failure_codes,
-                        "model_calls": local_model_calls,
-                    }
-                local_validation_history.append(errors)
-                diagnostics.event(
-                    "llm_validation", "failed", attempt=attempt_id,
-                    batch=batch_number, reason_code="LLM_OUTPUT_REJECTED",
-                    error_count=len(errors),
-                )
-                feedback = errors
-            return {
-                "batch": batch_number, "succeeded": False, "raw": local_raw,
-                "solutions": [], "candidates": list(candidate_batch),
-                "fallback_candidates": [],
-                "attempts": local_attempts,
-                "validation_history": local_validation_history,
-                "model_errors": local_model_errors,
-                "failure_codes": local_failure_codes,
-                "model_calls": local_model_calls,
-            }
-
         completed_batches: Dict[int, Dict[str, Any]] = {}
         from .analysis_progress import AnalysisProgress
         batch_progress=AnalysisProgress('llm_batch_progress',total_batches)
@@ -666,7 +696,8 @@ class SolutionMiningWorkflow:
             max_workers=model_concurrency, thread_name_prefix="perfsage-llm"
         ) as executor:
             futures = {
-                executor.submit(run_batch, batch_number, candidate_batch): batch_number
+                executor.submit(self._refine_solution_batch, batch_number, candidate_batch,
+                                    analysis, report_context, code_context, total_batches, diagnostics): batch_number
                 for batch_number, candidate_batch in enumerate(candidate_batches, 1)
             }
             for future in as_completed(futures):
@@ -700,46 +731,92 @@ class SolutionMiningWorkflow:
             attempt_count=attempt_count,
         )
 
-        if model_solutions:
-            deterministic_candidates = fallback_candidates + failed_model_candidates
-            combined_raw = {
-                "schema_version": 1,
-                "status": "READY_FOR_REVIEW",
-                "summary": "模型已精炼%d帧；其余帧由确定性专家决策补全。" % len(model_refined_candidates),
-                "solutions": model_solutions + [
-                    _fallback_solution(item, self.patterns, index, code_context)
-                    for index, item in enumerate(deterministic_candidates, 1)
-                ],
-                "deferred_root_causes": [],
-            }
-            portfolio = enrich_solution_portfolio(combined_raw, analysis, all_candidates, self.patterns, code_context=code_context)
-            portfolio["metadata"].update({
-                "model_attempts": attempt_count,
-                "validation_rejections": len(validation_history),
-                "validation_history": validation_history,
-                "model_call": dict(model_call_history[-1] if model_call_history else {}),
-                "model_calls": model_call_history,
-                "code_context": code_context.get("limits", {}),
-                "retrieved_case_ids": [item["case_id"] for item in historical_cases],
-                "categories": sorted({item.category for item in candidates}),
-                "model_refined_frame_count": len(model_refined_candidates),
-                "deterministic_frame_count": len(deterministic_candidates),
-                "model_batch_size": batch_size,
-                "model_concurrency": model_concurrency,
-                "model_failed_batch_count": len(failed_model_candidates) // batch_size + (1 if len(failed_model_candidates) % batch_size else 0),
-            })
-            if failed_model_candidates:
-                portfolio["metadata"]["model_fallback_reason"] = "LLM_PARTIAL_REJECTED"
-            _append_model_result_warnings(
-                portfolio, effective_code_roots, code_context, candidates, self.patterns,
-                deterministic_candidates, len(model_refined_candidates),
-            )
-            if self.cache:
-                self.cache.put(cache_key, portfolio)
-            result = _attach_reference_solutions(portfolio, analysis)
-            diagnostics.event("portfolio_build", "completed", solution_count=len(result.get("solutions", [])), model_solution_count=len(model_refined_candidates), deterministic_solution_count=len(deterministic_candidates))
-            diagnostics.event("workflow_complete", "completed", solution_count=len(result.get("solutions", [])))
-            return diagnostics.attach(_attach_trace_feedback(result, trace_feedback))
+        return ModelRefinement(raw, model_errors, model_failure_codes, validation_history,
+            attempt_count, model_solutions, model_refined_candidates, failed_model_candidates,
+            model_call_history, batch_size, model_concurrency)
+
+    def _build_refined_portfolio(self, selection, sources, refinement, historical_cases, cache_key, diagnostics):
+        """Project accepted batches and deterministic remainder, then publish the portfolio."""
+        analysis = selection.analysis
+        candidates = selection.candidates
+        all_candidates = selection.all_candidates
+        fallback_candidates = selection.fallback_candidates
+        suppressed_candidates = selection.suppressed_candidates
+        trace_feedback = selection.trace_feedback
+        code_context = sources.code_context
+        effective_code_roots = sources.effective_code_roots
+        raw = refinement.raw
+        model_errors = refinement.model_errors
+        model_failure_codes = refinement.model_failure_codes
+        validation_history = refinement.validation_history
+        attempt_count = refinement.attempt_count
+        model_solutions = refinement.model_solutions
+        model_refined_candidates = refinement.model_refined_candidates
+        failed_model_candidates = refinement.failed_model_candidates
+        model_call_history = refinement.model_call_history
+        batch_size = refinement.batch_size
+        model_concurrency = refinement.model_concurrency
+        deterministic_candidates = fallback_candidates + failed_model_candidates
+        combined_raw = {
+            "schema_version": 1,
+            "status": "READY_FOR_REVIEW",
+            "summary": "模型已精炼%d帧；其余帧由确定性专家决策补全。" % len(model_refined_candidates),
+            "solutions": model_solutions + [
+                _fallback_solution(item, self.patterns, index, code_context)
+                for index, item in enumerate(deterministic_candidates, 1)
+            ],
+            "deferred_root_causes": [],
+        }
+        portfolio = enrich_solution_portfolio(combined_raw, analysis, all_candidates, self.patterns, code_context=code_context)
+        portfolio["metadata"].update({
+            "model_attempts": attempt_count,
+            "validation_rejections": len(validation_history),
+            "validation_history": validation_history,
+            "model_call": dict(model_call_history[-1] if model_call_history else {}),
+            "model_calls": model_call_history,
+            "code_context": code_context.get("limits", {}),
+            "retrieved_case_ids": [item["case_id"] for item in historical_cases],
+            "categories": sorted({item.category for item in candidates}),
+            "model_refined_frame_count": len(model_refined_candidates),
+            "deterministic_frame_count": len(deterministic_candidates),
+            "model_batch_size": batch_size,
+            "model_concurrency": model_concurrency,
+            "model_failed_batch_count": len(failed_model_candidates) // batch_size + (1 if len(failed_model_candidates) % batch_size else 0),
+        })
+        if failed_model_candidates:
+            portfolio["metadata"]["model_fallback_reason"] = "LLM_PARTIAL_REJECTED"
+        _append_model_result_warnings(
+            portfolio, effective_code_roots, code_context, candidates, self.patterns,
+            deterministic_candidates, len(model_refined_candidates),
+        )
+        if self.cache:
+            self.cache.put(cache_key, portfolio)
+        result = _attach_reference_solutions(portfolio, analysis)
+        diagnostics.event("portfolio_build", "completed", solution_count=len(result.get("solutions", [])), model_solution_count=len(model_refined_candidates), deterministic_solution_count=len(deterministic_candidates))
+        diagnostics.event("workflow_complete", "completed", solution_count=len(result.get("solutions", [])))
+        return diagnostics.attach(_attach_trace_feedback(result, trace_feedback))
+
+    def _build_rejected_portfolio(self, selection, sources, refinement, historical_cases, cache_key, diagnostics):
+        """Project failed/rejected batches through the existing deterministic fallback."""
+        analysis = selection.analysis
+        candidates = selection.candidates
+        all_candidates = selection.all_candidates
+        fallback_candidates = selection.fallback_candidates
+        suppressed_candidates = selection.suppressed_candidates
+        trace_feedback = selection.trace_feedback
+        code_context = sources.code_context
+        effective_code_roots = sources.effective_code_roots
+        raw = refinement.raw
+        model_errors = refinement.model_errors
+        model_failure_codes = refinement.model_failure_codes
+        validation_history = refinement.validation_history
+        attempt_count = refinement.attempt_count
+        model_solutions = refinement.model_solutions
+        model_refined_candidates = refinement.model_refined_candidates
+        failed_model_candidates = refinement.failed_model_candidates
+        model_call_history = refinement.model_call_history
+        batch_size = refinement.batch_size
+        model_concurrency = refinement.model_concurrency
         final_errors = validation_history[-1] if validation_history else model_errors[-1:]
         failure_detail = "；".join(final_errors[:3])
         if model_errors and not validation_history:

@@ -10,6 +10,9 @@ from statistics import median
 from .anomaly import normalize_name
 from .contracts import stable_id
 from .investigation import normalize_caller_symbol,normalize_thread_name
+from ..analysis.model_candidates import is_llm_candidate
+from .cohort_identity import cohort_scope,business_labels
+from .causal_scope import application_association_complete
 
 
 VERSION='cross-frame-root-cause/2'
@@ -26,7 +29,7 @@ def _scope(row):
 
 
 def _scope_key(row):
-    return tuple(sorted((key,str(value)) for key,value in _scope(row).items()))
+    return cohort_scope(row)
 
 
 def _nested(hypothesis):
@@ -37,7 +40,7 @@ def _nested(hypothesis):
 def _signature(hypothesis):
     """Return the identity of a concrete cause, or None for a shallow clue."""
     mechanism=hypothesis.get('mechanism')
-    if hypothesis.get('status')!='supported':return None
+    if hypothesis.get('status')!='supported' or is_llm_candidate(hypothesis):return None
     if mechanism=='sleep_dependency':
         detail=hypothesis.get('sleep_detail') or {};root=detail.get('root_cause') or {}
         nested=_signature(root)
@@ -53,7 +56,7 @@ def _signature(hypothesis):
         return (mechanism,caller) if caller else None
     if mechanism=='io_blocking':
         detail=hypothesis.get('io_detail') or {}
-        thread=normalize_thread_name(detail.get('thread_name')) or str(detail.get('thread_id') or '')
+        thread=normalize_thread_name(detail.get('thread_name')) or ''
         file_name=str(detail.get('file') or '')
         return (mechanism,thread,file_name) if thread or file_name else None
     if mechanism in ('cpu_supply','priority_insufficiency'):return (mechanism,)
@@ -111,7 +114,8 @@ def discover(findings,has_baseline=False):
     Therefore ``Sleep increased`` and similar scheduler-state summaries can
     never become application-level findings.
     """
-    targets=[row for row in findings if row.get('side')=='target' and row.get('metric_kind')=='jank']
+    targets=list({row['observation_id']:row for row in findings
+                  if row.get('side')=='target' and row.get('metric_kind')=='jank'}.values())
     populations=defaultdict(list)
     for row in targets:populations[_scope_key(row)].append(row)
     patterns=[]
@@ -119,6 +123,7 @@ def discover(findings,has_baseline=False):
         rows=sorted(rows,key=lambda row:(row.get('source_id',''),int(row.get('start_ns') or 0),row['observation_id']))
         total=len(rows);scope=_scope(rows[0]) if rows else {};by_signature=defaultdict(list)
         for row in rows:
+            if not application_association_complete(row):continue
             seen=set()
             candidate_hypotheses=list(row.get('validation_hypotheses') or [])+list(row.get('hypotheses') or [])
             for hypothesis in candidate_hypotheses:
@@ -128,6 +133,20 @@ def discover(findings,has_baseline=False):
         for signature,matches in by_signature.items():
             if len(matches)<2:continue
             members=[row['observation_id'] for row,_ in matches]
+            from .hypothesis_validation import _assessment
+            unverified=[row['observation_id'] for row in rows if row['observation_id'] not in members
+                        and _assessment(row,matches[0][1],signature)[0] in ('unassessed','insufficient')]
+            counterexamples=[row['observation_id'] for row in findings
+                             if row.get('side')=='target' and row.get('metric_kind')=='jank_control'
+                             and row.get('control_status')=='normal_verified'
+                             and _scope_key(row)==key and any(_signature(h)==signature
+                                 for h in list(row.get('hypotheses') or [])+list(row.get('validation_hypotheses') or []))]
+            source_threads={(row.get('source_id'),row.get('thread_id')) for row in rows if row.get('thread_id') is not None}
+            unverified_controls=[row['observation_id'] for row in findings if row.get('side')=='target'
+                and row.get('metric_kind')=='jank_control' and row['observation_id'] not in counterexamples
+                and (row.get('control_status')!='normal_verified' or _scope_key(row)!=key or
+                     _assessment(row,matches[0][1],signature)[0] in ('unassessed','insufficient'))
+                and (_scope_key(row)==key or (row.get('source_id'),row.get('thread_id')) in source_threads)]
             representative=matches[0][1];values=[_impact_ns(hypothesis) for _,hypothesis in matches]
             typical=int(median(values)) if values else 0
             patterns.append(dict(
@@ -144,6 +163,10 @@ def discover(findings,has_baseline=False):
                 explanation={'mechanism':representative.get('mechanism'),'cause':representative.get('cause'),
                              'supported_frames':len(members),'observation_ids':members,
                              'hypothesis':representative}))
+            patterns[-1].update(business_labels=business_labels(rows),
+                unverified_observation_ids=sorted(unverified),counterexample_observation_ids=sorted(set(counterexamples)),
+                unverified_control_observation_ids=sorted(set(unverified_controls)))
+            if counterexamples or unverified_controls:patterns[-1].update(status='candidate',reportable=False)
     patterns.sort(key=lambda row:(-row['affected_frames'],-row['coverage_ratio'],row['title']))
     by_id={row['observation_id']:row for row in findings}
     for pattern in patterns:

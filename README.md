@@ -48,4 +48,6 @@ PerfSage 的最终形态，是一位能够根据输入数据与专业知识独�
 
 本文描述 PerfSage 的产品愿景与最终形态。
 
-[智能体设计](docs/architecture.md) · [开发与使用文档](docs/README.md)
+当前运行与接入统一以 **vnext** 为准，入口为 `python scripts/run_trace_vnext.py run`。
+
+[vnext 使用说明](docs/perfsage-vnext-usage.md) · [当前架构](docs/architecture-implementation.md) · [文档导航](docs/README.md) · [产品目标](docs/architecture.md)

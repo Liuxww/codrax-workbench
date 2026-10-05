@@ -1,5 +1,7 @@
 # PerfSage 智能体设计
 
+> 当前实现和接入统一以 [vnext 使用说明](perfsage-vnext-usage.md)及[实现架构](architecture-implementation.md)为准；本文只保留产品目标，不是旧流程恢复依据。
+
 > 本文描述目标形态；现有实现及其边界见[实现架构说明](architecture-implementation.md)。
 
 ## 核心定位

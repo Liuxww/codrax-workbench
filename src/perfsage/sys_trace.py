@@ -28,6 +28,10 @@ SEGMENT_CMDLINES=2
 SEGMENT_TGIDS=3
 SEGMENT_RAW_TRACE=4
 LOG=logging.getLogger(__name__)
+_INTEGER_READERS={(size,signed):struct.Struct('<'+code).unpack_from
+                  for size,unsigned,signed_code in ((1,'B','b'),(2,'H','h'),(4,'I','i'),(8,'Q','q'))
+                  for signed,code in ((False,unsigned),(True,signed_code))}
+_EVENT_ID=struct.Struct('<H').unpack_from
 
 
 class SysTraceError(ValueError):
@@ -100,7 +104,7 @@ def _integer(data,field):
     end=field.offset+field.size
     if field.offset<0 or field.size not in (1,2,4,8) or end>len(data):
         raise SysTraceError('event field exceeds record: '+field.name)
-    return int.from_bytes(data[field.offset:end],'little',signed=field.signed)
+    return _INTEGER_READERS[field.size,field.signed](data,field.offset)[0]
 
 
 def _string(data,field):
@@ -120,6 +124,40 @@ def _field_value(data,field):
     value=_integer(data,field)
     if field.name in ('caller','ip','parent_ip') or '*' in kind:return '0x%x' % value
     return str(value)
+
+
+def _compile_field_value(field):
+    """Resolve format-dependent dispatch once, retaining record validation."""
+    kind=field.type_name
+    if field.offset<0 or field.size<0:
+        return lambda data:_field_value(data,field)
+    offset,end=field.offset,field.offset+field.size
+    if '__data_loc' in kind and field.size in (1,2,4,8):
+        unpack=_INTEGER_READERS[field.size,field.signed]
+        def located_text(data):
+            length=len(data)
+            if end>length:raise SysTraceError('event string field exceeds record: '+field.name)
+            location=unpack(data,offset)[0]
+            start=location&0xffff;size=(location>>16)&0xffff
+            if start>length or size>length-start:return ''
+            return data[start:start+size].split(b'\0',1)[0].decode('utf-8','replace')
+        return located_text
+    if '__data_loc' in kind:
+        return lambda data:_field_value(data,field)
+    if 'char' in kind:
+        def text(data):
+            if end>len(data):raise SysTraceError('event string field exceeds record: '+field.name)
+            return data[offset:end].split(b'\0',1)[0].decode('utf-8','replace')
+        return text
+    if field.size not in (1,2,4,8):
+        return lambda data:_field_value(data,field)
+    unpack=_INTEGER_READERS[field.size,field.signed]
+    hexadecimal=field.name in ('caller','ip','parent_ip') or '*' in kind
+    def integer_value(data):
+        if end>len(data):raise SysTraceError('event field exceeds record: '+field.name)
+        value=unpack(data,offset)[0]
+        return '0x%x' % value if hexadecimal else str(value)
+    return integer_value
 
 
 def _body(data,event,values=None):
@@ -210,6 +248,36 @@ def _semantic_marker(event_name,body):
     return None
 
 
+def _compile_event_decoder(event):
+    """Bind a format's field and semantic readers without changing its tuple."""
+    fields={field.name:field for field in event.fields}
+    pid_field=fields.get('common_pid')
+    if pid_field is None:
+        def read_pid(data):return 0
+    elif pid_field.offset>=0 and pid_field.size in (1,2,4,8):
+        offset,end=pid_field.offset,pid_field.offset+pid_field.size
+        unpack=_INTEGER_READERS[pid_field.size,pid_field.signed]
+        def read_pid(data):
+            if end>len(data):raise SysTraceError('event field exceeds record: '+pid_field.name)
+            return unpack(data,offset)[0]
+    else:
+        def read_pid(data):return _integer(data,pid_field)
+    readers=tuple((field.name,_compile_field_value(field)) for field in event.fields
+                  if not field.name.startswith('common_'))
+    is_marker=event.name in ('tracing_mark_write','trace_marker','print',
+                             'tracing_mark_write_xacct','xacct_tracing_mark_write')
+    is_scheduler=event.name in ('sched_switch','sched_wakeup','sched_wakeup_new','sched_waking')
+    def decode(data):
+        pid=read_pid(data)
+        values={name:read(data) for name,read in readers}
+        body=(_body(data,event,values) if is_marker else
+              ' '.join('%s=%s' % item for item in values.items()))
+        scheduler=_semantic_scheduler(event.name,values) if is_scheduler else None
+        marker=_semantic_marker(event.name,body) if is_marker else None
+        return pid,body,scheduler,marker
+    return decode
+
+
 def probe(path):
     """Return bounded container metadata, or raise for a malformed file."""
     path=Path(path)
@@ -295,20 +363,16 @@ def iter_event_records(path,max_events=1_000_000,max_segment_bytes=256*1024*1024
             identity_context['thread_process_ids']=dict(tgids)
             identity_context['thread_names']=dict(cmdlines)
         line_number=0;malformed_records=0
-        field_maps={key:{field.name:field for field in event.fields} for key,event in formats.items()}
+        decoders={key:_compile_event_decoder(event) for key,event in formats.items()}
         with mmap.mmap(stream.fileno(),0,access=mmap.ACCESS_READ) as mapped:
             for timestamp_ns,cpu,data in _ordered_records(mapped,raw_segments):
                 if len(data)<2:continue
-                event_id=int.from_bytes(data[:2],'little');event=formats.get(event_id)
+                event_id=_EVENT_ID(data,0)[0];event=formats.get(event_id)
                 if event is None:continue
                 line_number+=1
                 if line_number>max_events:raise SysTraceError('trace event budget exceeded')
                 try:
-                    fields=field_maps[event_id]
-                    pid=_integer(data,fields['common_pid']) if 'common_pid' in fields else 0
-                    values={field.name:_field_value(data,field) for field in event.fields
-                            if not field.name.startswith('common_')}
-                    body=_body(data,event,values)
+                    pid,body,scheduler,marker=decoders[event_id](data)
                 except SysTraceError as exc:
                     malformed_records+=1
                     if malformed_records<=3:
@@ -317,8 +381,6 @@ def iter_event_records(path,max_events=1_000_000,max_segment_bytes=256*1024*1024
                                     event.name,event_id,line_number,exc)
                     continue
                 name='<idle>' if pid==0 else cmdlines.get(pid,'<...>')
-                scheduler=_semantic_scheduler(event.name,values)
-                marker=_semantic_marker(event.name,body)
                 yield line_number,(name,pid,cpu,timestamp_ns,event.name,body,scheduler,marker)
         if malformed_records:
             LOG.warning('OpenHarmony .sys skipped malformed event records total=%d',

@@ -1,0 +1,209 @@
+"""Thin platform task protocol. Hosting, auth and queue ownership stay external.
+
+Window and Trace tasks delegate to their existing execution engines.
+"""
+from pathlib import Path
+from threading import Event,Thread
+from contextlib import contextmanager
+from time import time
+from uuid import uuid4
+import json
+from .catalog import Catalog
+from .contracts import stable_id
+from .importer import digest
+from .window_inputs import validate_window_rows
+from ..report_recovery import atomic_text
+
+SCHEMA='''CREATE TABLE IF NOT EXISTS window_task(
+ request_id TEXT PRIMARY KEY,run_id TEXT UNIQUE,payload TEXT,status TEXT,
+ cancel_requested INTEGER DEFAULT 0,owner TEXT,lease_until REAL DEFAULT 0);'''
+VERSION='window-task/1'
+
+
+def _catalog(workspace):return Catalog(Path(workspace).resolve()/'catalog.sqlite')
+
+
+def _engine_revision():
+    root=Path(__file__).resolve().parents[1]
+    return stable_id('window-engine',[(str(path.relative_to(root)),digest(path))
+        for path in sorted(root.rglob('*.py'))])
+
+
+def _task(db,run_id):
+    row=db.execute('SELECT payload,status,cancel_requested,owner FROM window_task WHERE run_id=?',(run_id,)).fetchone()
+    if not row:raise ValueError('unknown window task')
+    return json.loads(row[0]),row[1],bool(row[2]),row[3]
+
+
+def submit_window_task(workspace,request_id,rows,*,kind,configuration):
+    if not isinstance(request_id,str) or not request_id.strip():raise ValueError('request_id must be nonempty')
+    if kind not in ('fence-gap','startup'):raise ValueError('unsupported window kind')
+    if not isinstance(configuration,dict):raise ValueError('configuration must be an operator-provided object')
+    rows=validate_window_rows(rows)
+    sources={}
+    for row in rows:
+        path=Path(row['trace']).resolve()
+        if not path.is_file():raise ValueError('platform must acquire local Trace before submission')
+        row['trace']=str(path)
+        if str(path) not in sources:sources[str(path)]=digest(path)
+    request=dict(schema=VERSION,kind=kind,rows=rows,configuration=configuration,sources=sources,
+        engine_revision=_engine_revision())
+    return _submit(workspace,request_id,request)
+
+
+def submit_trace_task(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None):
+    """Freeze an explicit Trace file set, not a mutable directory glob."""
+    from .importer import IGNORED,IGNORED_FILES,_trace_candidate
+    if not isinstance(configuration,dict):raise ValueError('configuration must be an object')
+    def expand(values):
+        if not isinstance(values,list) or not values:raise ValueError('inputs must be a nonempty path list')
+        found=[]
+        for value in values:
+            if not isinstance(value,str) or not value:raise ValueError('input path must be a string')
+            root=Path(value).resolve()
+            if not root.exists():raise ValueError('input path missing')
+            paths=[root] if root.is_file() else sorted(p for p in root.rglob('*') if p.is_file()
+                and not any(part in IGNORED for part in p.relative_to(root).parts) and p.name not in IGNORED_FILES)
+            found.extend(str(p) for p in paths if _trace_candidate(p,configuration.get('trace_conversion')))
+        if not found:raise ValueError('input has no Trace files')
+        return list(dict.fromkeys(found))
+    targets=expand(inputs);baselines=expand(baseline) if baseline else []
+    if set(targets)&set(baselines):raise ValueError('same path cannot be both target and baseline')
+    sources={path:digest(path) for path in targets+baselines}
+    if metrics is not None:
+        metrics=str(Path(metrics).resolve())
+        if not Path(metrics).is_file():raise ValueError('metric file missing')
+        sources[metrics]=digest(metrics)
+    request=dict(schema=VERSION,kind='trace',inputs=targets,baseline=baselines,metrics=metrics,
+        configuration=configuration,sources=sources,engine_revision=_engine_revision())
+    return _submit(workspace,request_id,request)
+
+
+def _submit(workspace,request_id,request):
+    if not isinstance(request_id,str) or not request_id.strip():raise ValueError('request_id must be nonempty')
+    encoded=json.dumps(request,sort_keys=True,ensure_ascii=False,allow_nan=False)
+    catalog=_catalog(workspace)
+    with catalog.db() as db:
+        db.executescript(SCHEMA)
+        db.execute('BEGIN IMMEDIATE')  # executescript commits the preceding transaction
+        prior=db.execute('SELECT run_id,payload FROM window_task WHERE request_id=?',(request_id,)).fetchone()
+        if prior:
+            if prior[1]!=encoded:raise ValueError('submission idempotency conflict')
+            run_id=prior[0]
+        else:
+            run_id=uuid4().hex
+            db.execute('INSERT INTO window_task(request_id,run_id,payload,status) VALUES(?,?,?,?)',
+                (request_id,run_id,encoded,'queued'))
+    run=Path(workspace).resolve()/run_id;run.mkdir(exist_ok=True)
+    return window_task_status(workspace,run_id)
+
+
+def window_task_status(workspace,run_id,*,artifact_base_url=None):
+    catalog=_catalog(workspace)
+    with catalog.db() as db:request,status,cancelled,_=_task(db,run_id)
+    run=Path(workspace).resolve()/run_id
+    execution=Path(workspace).resolve()/'e'/run_id if request['kind']=='trace' else run
+    artifacts={name:str(execution/name)
+        for name in ('result.json','analysis.json','report.html') if (execution/name).is_file()}
+    if artifact_base_url:
+        from urllib.parse import urlsplit
+        if urlsplit(artifact_base_url).scheme not in ('https','http'):raise ValueError('artifact base must be http(s)')
+        artifacts={name:artifact_base_url.rstrip('/')+'/'+run_id+'/'+name for name in artifacts}
+    return dict(schema=VERSION,run_id=run_id,run_dir=str(run),kind=request['kind'],status=status,
+        cancel_requested=cancelled,artifacts=artifacts)
+
+
+def cancel_window_task(workspace,run_id):
+    catalog=_catalog(workspace)
+    with catalog.db() as db:
+        request,_,_,_=_task(db,run_id)
+        db.execute("UPDATE window_task SET cancel_requested=1,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END WHERE run_id=?",(run_id,))
+    execution=Path(workspace).resolve()/'e'/run_id
+    if request['kind']=='trace' and (execution/'import.json').is_file():
+        from .engine import request_cancel
+        request_cancel(execution)
+    return window_task_status(workspace,run_id)
+
+
+def execute_window_task(workspace,run_id,*,resume=False):
+    """External queue calls this synchronously; leases prevent duplicate workers.
+
+    Fence checkpoints are committed per source, with successful rows retained.
+    Cancellation is cooperative at source boundaries (not inside native calls).
+    Startup uses its existing analyzer; per-startup crash resume is NOT claimed.
+    """
+    catalog=_catalog(workspace);owner=uuid4().hex
+    with catalog.db() as db:
+        request,status,cancelled,_=_task(db,run_id)
+        lease=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
+        if status=='completed' or (status=='running' and lease>time()):return dict(run_id=run_id,status=status)
+        if cancelled and not resume:return dict(run_id=run_id,status='cancelled')
+        if status!='queued' and not resume:raise ValueError('task needs explicit resume')
+        db.execute("UPDATE window_task SET status='running',owner=?,lease_until=?,cancel_requested=0 WHERE run_id=?",(owner,time()+120,run_id))
+    stop=Event();run=Path(workspace).resolve()/run_id
+    def heartbeat():
+        while not stop.wait(20):
+            with catalog.db() as db:db.execute('UPDATE window_task SET lease_until=? WHERE run_id=? AND owner=?',(time()+120,run_id,owner))
+    def is_cancelled():
+        with catalog.db() as db:
+            _,_,cancelled,current=_task(db,run_id)
+            return cancelled or current!=owner
+    def commit(path,batch):
+        with catalog.db() as db:
+            if _task(db,run_id)[3]!=owner:return
+            checkpoint=run/('checkpoint-'+stable_id('source',path)+'.json')
+            old=json.loads(checkpoint.read_text(encoding='utf-8')) if checkpoint.is_file() else []
+            by_row={row['window']['row']:row for row in old}
+            by_row.update({row['window']['row']:row for row in batch if row.get('status') not in ('failed','cancelled')})
+            atomic_text(checkpoint,json.dumps(list(by_row.values()),ensure_ascii=False,allow_nan=False))
+    @contextmanager
+    def publication_guard():
+        # Hold the owner check and commit under the same metadata transaction;
+        # a newer lease cannot interleave with this worker's final publication.
+        with catalog.db() as db:
+            if _task(db,run_id)[3]!=owner:raise RuntimeError('task lease superseded before publication')
+            yield
+    thread=Thread(target=heartbeat,daemon=True);thread.start()
+    try:
+        revision=_engine_revision()
+        if revision!=request['engine_revision']:raise ValueError('engine changed; submit a new task')
+        for path,identity in request['sources'].items():
+            if digest(path)!=identity:raise ValueError('task input content changed')
+        if request['kind']=='trace':
+            from .engine import create_run,analyze_run
+            execution=Path(workspace).resolve()/'e'/run_id
+            if not (execution/'import.json').is_file():
+                marker=execution/'task-initialization.json'
+                initialization=stable_id('task-initialization',request)
+                if execution.exists():
+                    if not marker.is_file() or json.loads(marker.read_text(encoding='utf-8')).get('identity')!=initialization:
+                        raise ValueError('incomplete import does not belong to this frozen task')
+                else:
+                    execution.mkdir(parents=True)
+                    atomic_text(marker,json.dumps(dict(identity=initialization)))
+                create_run(request['inputs'],Path(workspace).resolve()/'e',run_id=run_id,baseline=request['baseline'],
+                    metrics=request.get('metrics'),analysis_config=request['configuration'],tool_dir=run/'tools',resume_import=True)
+            if is_cancelled():
+                result={'status':'cancelled'}
+            else:result=analyze_run(execution,resume=resume,publication_guard=publication_guard)
+        else:
+            completed={path:json.loads((run/('checkpoint-'+stable_id('source',path)+'.json')).read_text(encoding='utf-8'))
+            for path in request['sources'] if (run/('checkpoint-'+stable_id('source',path)+'.json')).is_file()}
+            from .window_analysis import run_window_rows
+            config=request['configuration']
+            run_window_rows(request['rows'],run,kind=request['kind'],analysis_config=config,
+                trace_workers=config.get('workers',2),backend=config.get('backend','numpy'),
+                frame_platform=config.get('frame_platform','all'),completed_batches=completed,on_batch=commit,
+                cancelled=is_cancelled,allow_partial=True,publication_guard=publication_guard)
+            result=json.loads((run/'result.json').read_text(encoding='utf-8'))
+        terminal=str(result.get('status','completed')).lower()
+        final=('cancelled' if is_cancelled() or terminal=='cancelled' else
+               'failed' if terminal in ('failed','fail') else 'partial' if terminal=='partial' else 'completed')
+    except Exception:
+        if is_cancelled():final='cancelled'
+        else:
+            with catalog.db() as db:db.execute("UPDATE window_task SET status='failed',lease_until=0 WHERE run_id=? AND owner=?",(run_id,owner))
+            raise
+    finally:stop.set();thread.join(timeout=1)
+    with catalog.db() as db:db.execute('UPDATE window_task SET status=?,lease_until=0 WHERE run_id=? AND owner=?',(final,run_id,owner))
+    return window_task_status(workspace,run_id)

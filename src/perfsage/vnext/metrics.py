@@ -212,6 +212,33 @@ def comparison_contract(records, context=None):
         else:
             method='raw_counts_only';reasons.append('trusted_pairing_unavailable')
     exposure_basis=_complete_exposure(context)
+    scoped=any('comparison_scope' in row for row in records) or 'strata' in context
+    scope_audit=None
+    if scoped:
+        from .comparison_scope import pair_eligibility,stratified_rates
+        rejected=[];qualified=[]
+        for pair in pair_rows:
+            status=pair_eligibility(target_index[pair['target_sample_id']],baseline_index[pair['baseline_sample_id']])
+            if status=='eligible':qualified.append(pair)
+            else:rejected.append(dict(pair,reason=status))
+        scope_audit=dict(rejected_pairs=rejected)
+        pair_rows=qualified
+        if method=='paired' and rejected:
+            method='not_comparable';reasons.append('pair_scope_not_comparable')
+        if requested=='stratified_normalized':
+            scope_audit['standardized']=stratified_rates(context.get('strata') or [],context.get('stratum_weights'))
+            if scope_audit['standardized']['status']!='complete':
+                method='not_comparable';reasons.append('stratum_eligibility_incomplete')
+            elif kinds!=['jank']:
+                method='not_comparable';reasons.append('stratified_rate_metric_not_supported')
+            else:
+                strata=scope_audit['standardized']['strata']
+                for side,items in (('target',target),('baseline',baseline)):
+                    count=sum(row[side+'_count'] for row in strata)
+                    exposure_sum=sum(row[side+'_exposure'] for row in strata)
+                    exposure_total=(context.get('exposure',{}).get(side) or {}).get(exposure_basis)
+                    if count!=sum(row['count'] for row in items) or exposure_sum!=exposure_total:
+                        method='not_comparable';reasons.append('stratum_aggregate_not_reconciled')
     requested_universe=context.get('requested_universe',{'target':[],'baseline':[]})
     excluded=context.get('excluded',{'target':[],'baseline':[]})
     source_snapshots={side:sorted({(str(row.get('source_id') or ''),str(row.get('snapshot_id') or ''))
@@ -229,7 +256,8 @@ def comparison_contract(records, context=None):
     identity_payload=[sorted(definitions),method,requested_universe,pair_rows,excluded,source_snapshots,quality,
                       context.get('exposure',{}),context.get('conditions',{}),
                       context.get('matching_rule_version')]
-    return dict(schema='perfsage-comparison-contract/1',id=stable_id('comparison',identity_payload),
+    if scoped:identity_payload.append(scope_audit)
+    result=dict(schema='perfsage-comparison-contract/1',id=stable_id('comparison',identity_payload),
                 method=method,reasons=list(dict.fromkeys(reasons)),target_records=len(target),
                 baseline_records=len(baseline),definitions=[list(x) for x in sorted(definitions)],
                 requested_universe=requested_universe,matched_pairs=pair_rows,excluded=excluded,
@@ -237,6 +265,8 @@ def comparison_contract(records, context=None):
                 exposure=context.get('exposure',{'target':{},'baseline':{}}),
                 exposure_basis=exposure_basis,conditions=context.get('conditions',{}),
                 matching_rule_version=context.get('matching_rule_version'),limitations=limitations)
+    if scoped:result['scope_audit']=scope_audit
+    return result
 
 
 def single_dataset_contract(records):
@@ -303,6 +333,12 @@ def ledgers(records, contract):
                             baseline=baseline_raw/baseline_denominator,
                             delta=target_raw/target_denominator-baseline_raw/baseline_denominator,
                             eligible=contract.get('method')=='stratified_normalized')
+    standardized=(contract.get('scope_audit') or {}).get('standardized')
+    if standardized is not None:
+        normalized=dict(basis=basis,target=standardized['target_rate'],baseline=standardized['baseline_rate'],
+            delta=standardized['rate_difference'],eligible=contract.get('method')=='stratified_normalized',
+            weight_basis=standardized['weight_basis'],strata=standardized['strata'],
+            inference_scope=standardized['inference_scope'])
     normalized_by_kind={}
     transition_by_kind={}
     if contract.get('method')=='multiple_metric_kinds':
@@ -362,6 +398,8 @@ def mechanism_ledger(findings, transition):
     sample may carry several mechanisms and is counted once in coverage by its
     metric identity.
     """
+    from ..analysis.model_candidates import is_llm_candidate
+    from .causal_scope import application_association_complete
     category_by_metric={};worsened=set()
     if transition.get('status')=='observed':
         for category in ('W','I','P','N'):
@@ -378,7 +416,9 @@ def mechanism_ledger(findings, transition):
         metric_id=finding.get('metric_id');side=finding.get('side')
         category=category_by_metric.get((side,metric_id),'unmatched')
         for hypothesis in finding.get('hypotheses') or []:
+            if is_llm_candidate(hypothesis):continue
             status=hypothesis.get('status','insufficient')
+            if status=='supported' and not application_association_complete(finding):status='insufficient'
             entries.append(dict(observation_id=finding.get('observation_id'),metric_id=metric_id,
                 sample_id=finding.get('sample_id'),side=side,transition_category=category,
                 mechanism=hypothesis.get('mechanism','unknown'),status=status,

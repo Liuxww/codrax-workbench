@@ -219,6 +219,8 @@ def describe_startup(row, facts, post_first_frame_us=2000000):
     row['flow_analysis'] = analyze_flow(row)
     from .startup_wait_analysis import explain_startup_waits
     explain_startup_waits(row,facts)
+    from .analysis.startup_explanations import explain_startup
+    explain_startup(row,facts)
     from .startup_trace_view import startup_trace_view
     row['trace_view'] = startup_trace_view(row,facts)
     return row
@@ -265,9 +267,13 @@ def analyze_startups(rows, min_delta_ms=2., min_ratio=.10):
         if not any(r['side']=='baseline' for r in rows):
             measured=defaultdict(list)
             for record in target:
+                seen_causes=set()
                 for stage in record['flow_analysis']['stages']:
                     if stage['group']=='首帧后观察':continue
                     for cost in stage['causes']:
+                        identity=cost.get('cause_id')
+                        if identity and identity in seen_causes:continue
+                        if identity:seen_causes.add(identity)
                         measured[(stage['group'],stage['stage'],cost['title'],cost['state'],tuple(cost['path']))].append(
                             dict(startup_id=record['startup_id'],trace_id=record['trace_id'],**cost))
             for (phase,stage,title,state,path),evidence in measured.items():
@@ -331,7 +337,9 @@ def analyze_startups(rows, min_delta_ms=2., min_ratio=.10):
                     for state in ('Running','Runnable','Sleep','Uninterruptible','IO')}
             dominant=max(totals,key=totals.get)
             name=prototype['name']
-            if totals[dominant]>0 and dominant in WAIT_STATES:
+            running_analyzed=dominant=='Running' and any('conclusion_supported' in span for r,_ in trows
+                for span in r.get('time_budget',[]) if span['path']==prototype['path'] and span['state']=='Running')
+            if totals[dominant]>0 and (dominant in WAIT_STATES or running_analyzed):
                 titles=[resolved_wait_title(r,prototype['path'],dominant) for r,_ in trows]
                 titles=[title for title in titles if title]
                 if not titles:continue

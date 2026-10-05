@@ -10,14 +10,18 @@ def build(findings,validation):
     by_id={row['observation_id']:row for row in findings}
     matrix=validation.get('matrix') or []
     hypotheses={row['id']:row for row in validation.get('hypotheses') or []}
+    target_ids={row['observation_id'] for row in findings if row.get('side')=='target'
+                and row.get('metric_kind')=='jank' and (row.get('selection') or {}).get('selected')}
+    statuses={(row['hypothesis_id'],row['observation_id']):row.get('status') for row in matrix}
     support=defaultdict(lambda:defaultdict(set));impacts=defaultdict(dict)
     for row in matrix:
         if row.get('status')!='supported':continue
         identity=row['observation_id'];hid=row['hypothesis_id'];side=row.get('side') or by_id.get(identity,{}).get('side')
+        if hid not in hypotheses or (side=='target' and identity not in target_ids):continue
         support[hid][side].add(identity);impacts[identity][hid]=int(row.get('impact_duration_ns') or 0)
     target_to_baselines={}
     for identity,finding in by_id.items():
-        if finding.get('side')!='target':continue
+        if identity not in target_ids:continue
         comparison=finding.get('comparison') or {};ids=[]
         if comparison.get('baseline_observation_id'):ids.append(comparison['baseline_observation_id'])
         ids.extend(comparison.get('baseline_observation_ids') or [])
@@ -31,33 +35,42 @@ def build(findings,validation):
     rows=[]
     for hid,item in hypotheses.items():
         target=set(support[hid]['target']);baseline=set(support[hid]['baseline'])
-        persistent=set();new=set();unmatched=set()
+        persistent=set();new=set();unmatched=set();unknown=set()
         for identity in target:
             references=target_to_baselines.get(identity,set())
             if not references:unmatched.add(identity)
             elif references&baseline:persistent.add(identity)
-            else:new.add(identity)
-        paired_baselines={baseline_id for ids in target_to_baselines.values() for baseline_id in ids}
-        improved=(baseline&paired_baselines)-{baseline_id for identity in persistent
-                                              for baseline_id in target_to_baselines.get(identity,set())}
+            elif all(statuses.get((hid,ref)) in ('refuted','not_applicable') for ref in references):new.add(identity)
+            else:unknown.add(identity)
+        baseline_to_targets=defaultdict(set)
+        for identity,references in target_to_baselines.items():
+            for reference in references:baseline_to_targets[reference].add(identity)
+        improved={reference for reference in baseline if baseline_to_targets[reference] and
+                  all(statuses.get((hid,identity)) in ('refuted','not_applicable')
+                      for identity in baseline_to_targets[reference])}
+        unknown_improvement={reference for reference in baseline if baseline_to_targets[reference] and
+                             reference not in improved and not baseline_to_targets[reference]&target}
         exclusive={identity for identity in target if len(target_membership[identity])==1}
         overlap=target-exclusive
         rows.append(dict(hypothesis_id=hid,signature_key=item.get('signature_key'),title=item.get('title'),
             mechanism=item.get('mechanism'),target_affected_frames=len(target),baseline_affected_frames=len(baseline),
             median_impact_ns=int(median([impacts[identity].get(hid,0) for identity in target])) if target else 0,
             new_frames=len(new),persistent_frames=len(persistent),improved_frames=len(improved),
+            unknown_transition_frames=len(unknown),unknown_improvement_frames=len(unknown_improvement),
             unmatched_frames=len(unmatched),exclusive_frames=len(exclusive),overlap_frames=len(overlap),
             primary_frames=sum(primary.get(identity)==hid for identity in target),
             target_observation_ids=sorted(target),baseline_observation_ids=sorted(baseline),
             new_observation_ids=sorted(new),persistent_observation_ids=sorted(persistent),
+            improved_observation_ids=sorted(improved),unknown_transition_observation_ids=sorted(unknown),
+            unknown_improvement_observation_ids=sorted(unknown_improvement),
             unmatched_observation_ids=sorted(unmatched)))
     rows.sort(key=lambda row:(-row['new_frames'],-row['target_affected_frames'],-row['primary_frames'],row['title'] or ''))
     target_union=set(target_membership);explained=set(validation.get('unexplained_target_observation_ids') or [])
-    target_total=int(validation.get('target_jank_frames') or 0)
+    target_total=len(target_ids)
     return dict(schema=VERSION,problems=rows,target_jank_frames=target_total,
         explained_union_frames=len(target_union),unexplained_frames=len(explained),
         overlap_frames=sum(len(hids)>1 for hids in target_membership.values()),
-        accounting_complete=(len(target_union|explained)==target_total),
+        accounting_complete=(target_union|explained==target_ids and not target_union&explained),
         primary_assignment={identity:hid for identity,hid in sorted(primary.items())})
 
 

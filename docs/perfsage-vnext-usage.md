@@ -1,5 +1,64 @@
 # PerfSage vNext 使用说明
 
+## 日常运行入口
+
+统一使用 `run`：普通分析提供 Trace 文件或目录，指定窗口分析追加 `--windows`。
+常用帮助展示输入路径、基线、输出目录、配置、Provider 和窗口选项。
+并发、后端、刷新率和丢帧口径写入配置；旧参数继续兼容，完整列表
+通过 `python scripts/run_trace_vnext.py run --help-all` 查看。
+
+```powershell
+python scripts/run_trace_vnext.py run D:\traces --config config\analysis.json
+python scripts/run_trace_vnext.py run D:\traces --baseline D:\baseline --config config\analysis.json
+python scripts/run_trace_vnext.py run D:\traces --windows windows.xlsx --kind fence-gap
+python scripts/run_trace_vnext.py run --windows startup.xlsx --kind startup
+python scripts/run_trace_vnext.py run windows.xlsx
+python scripts/run_trace_vnext.py status --latest
+python scripts/run_trace_vnext.py resume --latest
+```
+
+`config/analysis.json` 可只包含需要覆盖的设置，例如：
+
+```json
+{
+  "workers": 8,
+  "jank_detection": {"mode": "frame_duration", "refresh_hz": 60},
+  "input": {"provider": "../adapters/provider.py", "tool_dir": "../local_tools"}
+}
+```
+
+无需 Provider 或自定义工具目录时删除 `input`。该组路径相对配置文件所在目录
+解析，Provider 也接受模块名；命令行显式传入的接入参数优先。未指定分析口径时
+仍使用现有默认 `external`，不会自动切换口径。
+
+窗口文件可增加 `分析类型` 列，填 `fence-gap` 或 `startup`；同一文件类型须一致。
+已声明类型时可省略 `--kind`，也可通过 `window_analysis.kind` 配置。缺少类型时
+明确报错，不猜测。配置中的 `window_analysis` 还支持 `app_name`、`frame_platform`、
+`download_workers`；并发和后端复用 `workers`、`backend`。
+提供数据目录时，Excel 相对 Trace 路径按该目录解析；省略目录时按 Excel 所在
+目录解析。绝对路径和 URL 保持原义。窗口模式不支持基线或 Provider 参数。
+旧 `run-windows` 保留兼容，与新入口调用同一窗口分析和摘要逻辑。
+两个窗口入口共用参数定义和配置解析：显式命令行设置优先，其次配置，最后默认值。
+`run-windows` 也可以从 Excel 或配置读取类型，无需重复指定 `--kind`。
+并发、后端、应用默认名、平台和下载并发只在高级帮助展示。
+默认输出目录统一为 `outputs/vnext`，旧入口原来的 `outputs/window-analysis` 可通过
+`--workspace outputs/window-analysis` 保持。窗口解析并发共用配置 `workers`（默认八），
+下载并发默认四、后端默认 NumPy、帧平台默认 `all`。
+
+单独传入 `.xlsx` 文件会进入窗口模式；不会从目录中的 Excel 自动猜测分析范围。
+运行前检查输入是否存在、Trace 是否为空、窗口必填列和本地 Trace 路径；远程
+Trace 在下载阶段检查，调度和事件覆盖在正式解析阶段检查。可选工具缺失会提示
+影响，预检不重复解析整条 Trace，也不自动切换丢帧口径。
+生效配置来源、分析口径、并发和后端输出到 stderr，stdout 保持 JSON，新增
+`summary` 给出数据量、异常量、解释情况和检测诊断。没有识别异常不等于已经
+证明没有性能问题。报告仍保存为文件，不自动打开。
+
+`status --latest` 和 `resume --latest` 默认查找 `outputs/vnext`，可用 `--workspace`
+指定输出目录。状态查询包含窗口报告；恢复只选择有有效 `import.json` 的完整
+Trace 运行。查找范围为输出目录及其直接子目录，不递归猜测其他项目的运行；
+完整运行按创建时间选择，窗口报告按结果文件时间选择。显式运行目录不能与
+`--latest` 同时使用。
+
 ## 直接分析 OpenHarmony `.sys`
 
 Linux 下的最简运行方式（从项目根目录执行）：
@@ -90,7 +149,10 @@ python scripts/run_trace_vnext.py run D:\traces\target `
 
 等价入口是 `python -m perfsage.vnext run ...`；以 editable/正式包安装后也可直接使用 `perfsage-vnext run ...`。统一主入口提供显式切换面：`perfsage vnext run ...`。只有出现 `vnext` 子命令才进入新引擎，原有 `perfsage analyze`、`analyze-frames` 等命令的行为不变；回滚时继续调用旧子命令即可。
 
-默认配置随包提供于 `src/perfsage/vnext/default_config.json`。可用 `--config path/to/override.json` 覆盖；命令行的 `--workers`、`--backend` 优先级最高。
+完整默认值统一来自包内 `src/perfsage/vnext/default_config.json`，源码运行再读取
+精简的用户配置 `config/vnext/default.json`。只写需要修改的设置，不用复制完整默认项。
+可用 `--config path/to/override.json` 覆盖；JSON 对象递归合并、数组整体替换。
+命令行的 `--workers`、`--backend` 优先级最高。
 默认解析并发为 8；可根据服务器资源通过 `--workers 1..64` 调整。并发发生在不同 Trace 之间，同一 Trace 仍只构建一份内容寻址索引。
 
 ### Provider 丢帧标签与点击／生命周期元数据（可选）
