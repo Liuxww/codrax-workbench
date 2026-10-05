@@ -919,3 +919,13 @@ Excel→Trace 解析→共享 Sleep 决策→三阶段与交互报告回归验�
 最终相关回归 217 passed、1 skipped、2 failed。两项失败是现有并行业务修改造成的冻结差异：query 中 Sleep 段 blocked_function/blocked_function_id 从空值变为实际函数绑定；analysis 的 blocker/linux_sched_lower_number_is_higher/110/120 摘要不同。用旧查询实现对照后查询摘要通过、阻塞根因摘要仍失败，本轮存储前后真实报告全部相等。未重写冻结摘要或覆盖其他未提交改动，不宣称全项目全绿。存储选择、冷/热缓存、别名、取消、损坏回退、半开区间、长父调用、连接数和官方标记边界均通过相关测试；三条警告来自既有 numexpr/pandas 环境。
 
 证据：outputs/sys-record-store/summary.json、full-run/comparison-after-final.json、full-run/{before,after,after-enabled,after-final}/summary.json，以及固定源码清单 pinned-code.json。原 Trace 仅只读使用，没有复制或提交私人 Trace，不自动打开报告。
+
+## 2026-10-05 启动时间窗五份 Trace 耗时入口检视
+
+用户报告远端给定时间窗分析五份 Trace 约十分钟，本机没有这次运行的阶段日志，不判断具体耗时占比。代码确认 run_startup_rows 的 by_trace 应用定位循环串行，不使用 trace_workers；ftrace 先全文件 scan_startups，定位失败才经 _parse_cached 取得事实。该事实未通过已有 preloaded_facts 传给 run_startup_analysis，后者再次扫描文件生成 SHA、读取并完整验证解析缓存，再执行 _startup_facts 投影，并不一定重解析原 Trace。SYS 首次解析仍为完整输入；windows_us 仅在 compact text 事实物化分支生效，启动投影还遍历函数和调度区间并为函数重建祖先路径。
+
+后半段已有 ThreadPoolExecutor（源解析和独立事实所有者的实例分析），没有启动入口的 ProcessPoolExecutor；常规 CPython 的 Python CPU 热点受 GIL 限制。CLI 配置 workers 会传给 trace_workers，而直接调用 run_startup_rows 的默认值为 2，不能把所有入口都说成默认只跑两个。startup_trace 诊断是在前序定位结束后才创建，遗漏前序定位的阶段计时。普通批量入口的 SYS 引用/驻留选择未接入 _parse_cached，不能用普通批量测试代表启动窗口入口。
+
+用已有无 launcher 标记的合成集成测试加只读调用观测，确认同一 Trace 依次在 window_application_location 和 startup_trace 调用了两次 _parse_cached，第一次 cache_hit=false，第二次 cache_hit=true；完整启动报告断言通过。证据在 outputs/startup-window-audit/<本次随机目录>/audit.json，不把小样例耗时当作真实五份 Trace 测量。未改生产代码、冻结基线或任何其他未提交修改，不打开报告。
+
+优先改造方向：在既有源调度组合点统一定位与分析的有界调度、复用已加载事实，缓存每源 guest 定位结果；再测冷/热解析、事实投影、等待根因和报告的完整阶段时间。是否采用进程或紧凑窗口事实应由 CPU/RAM 测量决定，不能直接增加线程或剪掉窗口外依赖、祖先调用与调度前序事件来提速。重构需要验证选择范围、缓存身份、返回顺序、预算、取消、恢复和报告等价。
