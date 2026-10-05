@@ -8,7 +8,10 @@ from .window_pipeline import (WindowSelection, RankedCandidates, WindowExperienc
 
 
 def project_frame_detail(frame, fact, hypothesis, observation, mark_chart):
-    title = _hypothesis_title(hypothesis) if hypothesis.get('status') == 'supported' else '原因待确认'
+    label=_hypothesis_title(hypothesis)
+    observed_unresolved=(label=='D状态增加' or
+                         label.endswith('阻塞线程根因待确认'))
+    title = label if hypothesis.get('status') == 'supported' or observed_unresolved else '原因待确认'
     chart = mark_chart(observation, hypothesis)
     impact_ns = int(hypothesis.get('candidate_impact_ns') or 0)
     if hypothesis.get('mechanism') == 'function_load':
@@ -129,7 +132,9 @@ def project_window_result(selection: WindowSelection, ranked: RankedCandidates, 
             duration = frame_decision['interval']['interval_ns']/1e6
             interval_basis = frame_decision.get('basis') == 'frame_interval'
             conclusion = (details[0]['conclusion'] if details and
-                          details[0]['evidence_status'] == 'supported' else
+                          (details[0]['evidence_status'] == 'supported' or
+                           details[0]['conclusion']=='D状态增加' or
+                           details[0]['conclusion'].endswith('阻塞线程根因待确认')) else
                           '帧间隔原因待确认' if interval_basis else '长帧原因待确认')
             observations.append(dict(title='绘帧间隔' if interval_basis else '绘帧耗时',
                                      status='observed',
@@ -190,7 +195,7 @@ def project_window_result(selection: WindowSelection, ranked: RankedCandidates, 
                                              item['frame_id'], item['submission_count'], item['status'])
                                              for item in swaps.get('frame_submissions') or [])))
         else:
-            conclusion = '区间内未见应用绘帧，前序绘帧和应用归属待核实'
+            conclusion = '未找到应用帧'
         if present_signal_capability and not present_signals:
             observations.append(dict(title='区间无 PresentFence 信号', status='candidate',
                                      evidence='仅能说明此 Trace 区间无信号，不能代替应用 buffer 关联'))
@@ -201,10 +206,15 @@ def project_window_result(selection: WindowSelection, ranked: RankedCandidates, 
             conclusion in ('原因未明确', '原因待确认', '长帧原因待确认',
                            '帧间隔原因待确认', 'Fence关联帧原因待确认'):
         conclusion = experience['conclusion']
-    if interval_work:
+    no_application_frame=(kind=='fence-gap' and frame_decision['kind'] not in
+                          ('long_frame','short_frames','fence_frame'))
+    if interval_work and not no_application_frame:
         conclusion = interval_work[0]['root_cause']
         findings = [dict(conclusion=conclusion, affected_frames=0,
                          impact_ms=interval_work[0]['impact_duration_ms'])]
+    if no_application_frame:
+        conclusion='未找到应用帧'
+        findings=[]
     projected = dict(window=window, status='analyzed', conclusion=conclusion,
                 frame_count=in_window_count if kind == 'fence-gap' else len(frames),
                 preceding_frame_count=preceding_count,

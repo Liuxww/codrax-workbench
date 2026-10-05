@@ -12,10 +12,12 @@ import logging
 import os
 import tempfile
 import uuid
+import sqlite3
 
 from perfsage.stage_cache_vnext import StageCache
 from perfsage.query_runtime import SourceQueryRuntime, SourceQueryJob
 from perfsage.fact_query_index import FactQueryIndex
+from perfsage.fact_record_store import SnapshotReference, write_snapshot
 from perfsage.interval_ops import StateDurationOperator
 from perfsage.trace_pipeline_vnext import file_digest,snapshot,query_snapshot
 from perfsage.provider_v2 import ProviderSession
@@ -64,6 +66,7 @@ from .llm_runner import resolve_frames as resolve_llm_frames,validate_config as 
 from .io_converter import enrich as enrich_io,validate_config as validate_io_conversion_config
 from .local_tools import (collect as collect_local_tools,apply_scopes as apply_local_scopes,
                           io_converter_config as local_io_converter_config)
+from ..trace_clock import source_clock_alignment
 from .fact_model import load_facts
 from .trace_converter import (convert as convert_trace,validate_config as validate_trace_conversion_config,
                               TRACE_CONVERTER_VERSION)
@@ -519,8 +522,51 @@ def _parse_cache_hit(args):
     version=_parse_version(limits)
     hit=StageCache(cache).lookup('parse',version,dict(sha256=source['sha256'],format=source['format'],limits=limits))
     if hit is None:return None
-    return _source_with_conversion(source,hit.value,cache_hit=True),hit.value,dict(stage='parse',status='succeeded',cache_hit=True,
-                                 cache_reason=hit.cache_reason,elapsed_ms=round(hit.elapsed_ms,3))
+    result = (_source_with_conversion(source,hit.value,cache_hit=True),hit.value,
+              dict(stage='parse',status='succeeded',cache_hit=True,
+                   cache_reason=hit.cache_reason,elapsed_ms=round(hit.elapsed_ms,3)))
+    return result
+
+
+def _reference_parse_result(args, result):
+    """Compose a derived storage locator after the original cache verification."""
+    source, raw, measurement = result
+    if raw is None or source.get('format') != 'openharmony_sys':
+        return result
+    _, cache, limits = args
+    try:
+        identity = StageCache(cache).stored_identity('parse', _parse_version(limits),
+            dict(sha256=source['sha256'], format=source['format'], limits=limits))
+        if identity is None:
+            return result
+        key, checksum = identity
+        representation = 'warm' if measurement.get('cache_hit') else 'cold'
+        # The semantic key already includes source and budgets. Avoid nesting
+        # two full digests: SQLite on Windows cannot open long temp paths.
+        path = Path(cache).parent/'fact-records'/(key+'.'+representation+'.sqlite')
+        return source, write_snapshot(path, raw, checksum), measurement
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, sqlite3.Error) as exc:
+        LOG.warning('stage=fact_records status=fallback reason=%s', type(exc).__name__)
+        return result
+
+
+def _parse_source_for_worker(args):
+    return _reference_parse_result(args, _parse_source(args))
+
+
+def _open_parse_result(args, result):
+    source, raw, measurement = result
+    if not isinstance(raw, SnapshotReference):
+        return result
+    try:
+        return source, raw.open(), measurement
+    except (OSError, ValueError, sqlite3.Error):
+        # Derived storage is disposable. The original parse cache retains
+        # verification, budgets and recovery responsibility.
+        recovered_source, recovered, recovered_measurement = _parse_source(args)
+        if recovered is None:
+            return recovered_source, recovered, recovered_measurement
+        return recovered_source, recovered, measurement
 
 
 def _parse_version(limits=None):
@@ -1217,6 +1263,14 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
     analysis_sources=[_validated_source(source) for source in manifest['sources']]
     tasks=[(s,str(cache_root/((s.get('sha256') or s['source_id'])+'.sqlite')),limits)
            for s in analysis_sources]
+    # Warm cache hits can create separate mappings for content aliases, so
+    # count source entries rather than only distinct content digests.
+    record_sources=[s for s in analysis_sources
+                    if s.get('format')=='openharmony_sys' and s.get('status')=='observed']
+    # Small batches already retain no more complete SYS facts than the query
+    # residency bound. Avoid derived-store writes and reloading for those runs.
+    use_records=len(record_sources)>workers
+    parse_source=_parse_source_for_worker if use_records else _parse_source
     parsed=[];pending=[];pending_hashes=set()
     for task in tasks:
         cached=_parse_cache_hit(task)
@@ -1224,14 +1278,16 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
             content=task[0].get('sha256') or task[0]['source_id']
             if content not in pending_hashes:
                 pending.append(task);pending_hashes.add(content)
-        else:parsed.append(cached)
+        else:
+            parsed.append(_open_parse_result(task, _reference_parse_result(task, cached))
+                          if use_records else cached)
     ordered={source['source_id']:position for position,source in enumerate(analysis_sources)}
     LOG.warning('run_id=%s stage=parse progress=%d/%d status=running cache_hits=%d',manifest['run_id'],len(parsed),len(tasks),len(parsed))
     append_event(run,run_id=manifest['run_id'],stage='parse',status='running',finished=len(parsed),total=len(tasks),cache_hits=len(parsed))
     if pending and workers==1:
         for position,task in enumerate(pending,len(parsed)+1):
             _raise_if_cancelled(run,'parse')
-            parsed.append(_parse_source(task))
+            parsed.append(_open_parse_result(task, parse_source(task)))
             LOG.warning('run_id=%s stage=parse progress=%d/%d status=running',manifest['run_id'],position,len(tasks))
             append_event(run,run_id=manifest['run_id'],stage='parse',status='running',finished=position,total=len(tasks))
     elif pending:
@@ -1244,7 +1300,7 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
                 def submit_next():
                     _raise_if_cancelled(run,'parse')
                     task=next(queued,None)
-                    if task is not None:futures[pool.submit(_parse_source,task)]=task
+                    if task is not None:futures[pool.submit(parse_source,task)]=task
                 for _ in range(min(workers,len(pending))):submit_next()
                 position=len(completed)
                 while futures:
@@ -1252,7 +1308,7 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
                     task=futures.pop(future)
                     position+=1
                     _raise_if_cancelled(run,'parse')
-                    try:completed.append(future.result())
+                    try:completed.append(_open_parse_result(task, future.result()))
                     except BrokenProcessPool:
                         retry.append(task);raise
                     except Exception as exc:
@@ -1269,7 +1325,7 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
             append_event(run,run_id=manifest['run_id'],stage='parse',status='worker_pool_failed',pending=len(retry),error=str(exc))
             for task in retry:
                 _raise_if_cancelled(run,'parse_retry')
-                completed.append(_parse_source(task))
+                completed.append(_open_parse_result(task, parse_source(task)))
                 LOG.warning('run_id=%s stage=parse progress=%d/%d status=retrying',
                             manifest['run_id'],len(completed),len(tasks))
                 append_event(run,run_id=manifest['run_id'],stage='parse',status='retrying',finished=len(completed),total=len(tasks))
@@ -1321,7 +1377,7 @@ def _resolve_run_metric_authority(manifest, config, parsed):
             detection_details={}
             detected=detect_jank(raw,source,jank_config,diagnostics=detection_details)
             metrics.extend(detected)
-            if jank_config['mode'] in ('present_fence','trace_marker'):
+            if jank_config['mode'] in ('present_fence','trace_marker','jank_event_sync'):
                 source['jank_detection']=dict(mode=jank_config['mode'],detected_frames=len(detected),
                                               **detection_details)
             if not detected:
@@ -1334,7 +1390,7 @@ def _resolve_run_metric_authority(manifest, config, parsed):
                     reason='no_matching_jank_events'
                 source.setdefault('jank_detection',{}).update(mode=jank_config['mode'],
                                                                detected_frames=0,reason=reason)
-                if jank_config['mode']=='trace_marker':
+                if jank_config['mode'] in ('trace_marker','jank_event_sync'):
                     source['jank_detection'].update(detection_details)
                 LOG.warning('run_id=%s stage=jank_detection status=%s path=%s mode=%s details=%s',
                             manifest['run_id'],reason,source['path'],jank_config['mode'],detection_details)
@@ -1371,6 +1427,7 @@ def _prepare_source_fact_inventory(parsed, metrics, backend, max_threads_per_met
             if '_fact_query_index' not in raw:
                 raw['_fact_query_index']=FactQueryIndex()
             source['fact_capabilities']=fact_capabilities(raw)
+            source['clock_alignment']=source_clock_alignment(source['path'],raw)
             conversion=(raw.get('source_conversion') or {})
             if conversion.get('output_format')=='text_ftrace' and conversion.get('path'):
                 source['codrax_trace_path']=conversion['path']
@@ -1863,6 +1920,11 @@ def _investigate_run_evidence(context: AnalysisContext, facts: PreparedFacts) ->
                      causal_function=normalize_name(hypotheses[0].get('function')) if hypotheses[0].get('function') else None,
                      comparison_highlight=comparison_highlight(observation.get('comparison',{})))
         if constraints:finding['constraints']=dict(constraints)
+        if resolved_policy.get('big_core_max_frequency') is not None:
+            finding['frequency_policy']={'big_core_max_frequency':resolved_policy['big_core_max_frequency']}
+        supplementary_policy={key:resolved_policy[key] for key in (
+            'big_core_max_frequency','mechanism_min_impact_ms','mechanism_min_impact_ratio') if key in resolved_policy}
+        if supplementary_policy:finding['supplementary_policy']=supplementary_policy
         findings.append(finding);decisions.extend(records)
         if candidate and observation.get('selection',{}).get('selected'):
             optimizations.append(review_source(candidate,source_index))

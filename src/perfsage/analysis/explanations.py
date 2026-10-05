@@ -10,7 +10,9 @@ from bisect import bisect_left, bisect_right
 from itertools import chain
 
 from .network import network_analysis, LABELS as NETWORK_LABELS, _union, _intersections
-from ..local_trace import is_non_stack_marker
+from ..trace_markers import is_non_stack_marker
+from .frequency_effects import estimate_savings,ramp_effect
+from .impact import mechanism_impact_threshold
 
 PERFETTO='https://perfetto.dev/docs/data-sources/cpu-scheduling'
 GPU_SOURCE='https://perfetto.dev/docs/data-sources/gpu'
@@ -221,11 +223,26 @@ def investigate(finding,policy=None, *, include_existing=True, depth=0):
             impact_duration_ms=h['candidate_impact_ns']/1e6,network_detail=detail,
             thread_id=tid,start_ns=start,end_ns=end,trace_markers=detail.get('trace_markers') or []))
     diagnostics.extend(network_diagnostics)
+    context=result.get('resource_context') or {}
+    reference=policy.get('big_core_max_frequency') or context.get('max_observed_cpu_frequency')
+    reference_kind='configured_big_core_max' if policy.get('big_core_max_frequency') else 'trace_observed_max'
+    ramp=ramp_effect(context,start,end,reference)
+    if ramp and ramp['saved_ns']>=minimum:
+        spans=[(row['start_ns'],row['end_ns']) for row in ramp['intervals']]
+        emit('frequency_ramp_delay','提频慢',spans,POWER,
+            dict(ramp,reference_kind=reference_kind,optimization_benefit_ms=ramp['saved_ns']/1e6))
+        if causes and causes[-1]['root_cause_id']=='frequency_ramp_delay':
+            causes[-1]['impact_duration_ms']=ramp['saved_ns']/1e6
+            causes[-1]['evidence']=('提频慢；影响时长（估算） %.2f ms；分析开始即提升至参考最高频 %s 可节省 %.2f ms；'
+                '%s；仅折算低频 Running，不含 Sleep、Runnable、D、IO；与供给不足估算不可相加') % (
+                ramp['saved_ns']/1e6,reference,ramp['saved_ns']/1e6,
+                '配置的大核最高频' if reference_kind=='configured_big_core_max' else 'Trace观测最高频，未验证硬件大核最高频')
     if include_existing:
         from .mechanisms import _mechanism_candidates, _BLOCKER_LABEL
         for row in _mechanism_candidates(finding,allow_common=True,include_blocker=depth==0):
             base=row['id'].replace('blocker_','',1)
             title=('依赖线程' if row['id'].startswith('blocker_') else '')+_BLOCKER_LABEL.get(base,'中断占用关键CPU' if row['family']=='kernel_irq' else row['title'])+'耗时'
+            if base in ('image_decode','image_encode'):title=row['title']
             causes.append(dict(root_cause=title,root_cause_id=row['id'],
                 source='trace_mechanism',supplementary=True,source_url=row['source_url'],
                 evidence='%s：%.2f ms，%d 次；%s'%(row['marker'],row['impact_ns']/1e6,row['calls'],row['details']),
@@ -324,7 +341,7 @@ def investigate(finding,policy=None, *, include_existing=True, depth=0):
                 source=ARK
             elif family=='resource_limit':
                 labels={'thermal':'温控频率上限限制','power_cap':'功耗频率上限限制','cpu_quota':'CPU配额限制等待',
-                        'frequency_cap':'CPU频率上限下降'}
+                        'frequency_cap':'限频'}
                 kind=record['kind'];title=labels[kind];source=POWER
                 if record.get('evidence_kind')!={'thermal':'thermal_frequency_limit',
                     'power_cap':'power_frequency_limit','cpu_quota':'cgroup_cpu_throttled',
@@ -342,7 +359,25 @@ def investigate(finding,policy=None, *, include_existing=True, depth=0):
                             limit_origin='unknown',optimization_benefit_ms=None) if kind=='frequency_cap' else {})),
                     tracks=[dict(key='resource:'+str(identity),name='资源限制',events=[dict(name=title,start_ns=a,end_ns=b)])])
                 if causes and causes[-1]['root_cause_id']=='resource_'+kind:
-                    causes[-1]['evidence']='%s；关键线程覆盖时长 %.2f ms'%(title,causes[-1]['impact_duration_ms'])
+                    cause=causes[-1]
+                    cause['evidence']='%s；关键线程覆盖时长 %.2f ms'%(title,cause['impact_duration_ms'])
+                    if kind=='frequency_cap':
+                        running=[dict(row,start_ns=max(row['start_ns'],span['start_ns']),end_ns=min(row['end_ns'],span['end_ns']))
+                            for row in record.get('target_states') or [] if row['state']=='running' and row.get('cpu') in record.get('cpus',[])
+                            for span in cause['investigation_detail']['intervals'] if row['start_ns']<span['end_ns'] and row['end_ns']>span['start_ns']]
+                        estimate=estimate_savings(running,context.get('cpu_frequency_intervals') or [],
+                            record['reference_frequency'],bounds=(a,b),binding_cap=record['frequency_cap'])
+                        detail=cause['investigation_detail'];detail.update(estimate,
+                            reference_kind='previous_uncapped_ceiling',active_limit_overlap_ms=cause['impact_duration_ms'],
+                            optimization_benefit_ms=estimate['saved_ns']/1e6 if estimate['saved_ns'] is not None else None)
+                        if estimate['saved_ns'] is not None:
+                            cause['impact_duration_ms']=estimate['saved_ns']/1e6
+                            cause['evidence']=('限频；影响时长（估算） %.2f ms；恢复频率上限 %s 可节省 %.2f ms；'
+                                '仅折算同CPU达到限频上限的Running；与供给不足估算不可相加') % (
+                                estimate['saved_ns']/1e6,record['reference_frequency'],estimate['saved_ns']/1e6)
+                        else:
+                            cause['impact_duration_ms']=0
+                            cause['evidence']+='；不限频可节省时长未确认：缺少达到上限的实际频点证据，覆盖时长不等于收益'
                 continue
             else:raise ValueError('unsupported scenario family')
             tracks=[]
@@ -428,6 +463,18 @@ def investigate(finding,policy=None, *, include_existing=True, depth=0):
     constraints=finding.get('constraints') or {}
     allowed=constraints.get('allowed_thread_ids');excluded=set(constraints.get('exclude_mechanisms') or [])
     selected=[cause for cause in unique.values() if cause['root_cause_id'] not in excluded|superseded]
+    threshold=mechanism_impact_threshold(start,end,policy)
+    significant=[]
+    for cause in selected:
+        if cause['impact_duration_ms']*1e6>=threshold:
+            significant.append(cause)
+        else:
+            diagnostics.append(dict(reason='mechanism_impact_below_threshold',
+                root_cause_id=cause['root_cause_id'],impact_duration_ms=cause['impact_duration_ms'],
+                required_impact_ms=threshold/1e6,
+                investigation_detail=cause.get('investigation_detail') or {},
+                explanation='影响时长不足以作为根因输出；保留原始事实，不提升为主要问题'))
+    selected=significant
     if allowed is not None and tid not in allowed:selected=[]
     messages={'function_state_intervals_missing':'具体调用缺少对应的调度区间，不能确定其实际工作或等待时长',
         'critical_path_evidence_invalid':'跨线程记录缺少有效标识、关键路径关联或证据引用',

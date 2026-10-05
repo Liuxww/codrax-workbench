@@ -4,6 +4,8 @@ from collections import defaultdict
 import json
 import logging
 from pathlib import Path
+from contextlib import nullcontext
+from .startup_checkpoint import startup_identity, check_cancelled
 
 from .report_recovery import atomic_text
 from .stage_cache_vnext import StageCache
@@ -102,7 +104,8 @@ def _startup_facts(raw):
                             scheduler=raw.get('scheduler_backend'),marker=raw.get('marker_backend')))
 
 
-def run_startup_analysis(provider, output, *, workers=4, synthetic=False, preloaded_facts=None, analysis_config=None, trace_cache=None):
+def run_startup_analysis(provider, output, *, workers=4, synthetic=False, preloaded_facts=None, analysis_config=None, trace_cache=None,
+                         completed_records=None,on_record=None,cancelled=lambda:False,publication_guard=None):
     """Analyze provider-located startup windows using PerfSage Trace facts.
 
     ``scan_startups()`` returns only startup milestone timestamps, the owning
@@ -112,15 +115,18 @@ def run_startup_analysis(provider, output, *, workers=4, synthetic=False, preloa
     """
     diagnostics = PipelineDiagnostics()
     with diagnostics.monitor():
-        return _run(provider, output, workers, synthetic, diagnostics,preloaded_facts,analysis_config,trace_cache)
+        return _run(provider, output, workers, synthetic, diagnostics,preloaded_facts,analysis_config,trace_cache,
+                    completed_records,on_record,cancelled,publication_guard)
 
 
-def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,analysis_config=None,trace_cache=None):
+def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,analysis_config=None,trace_cache=None,
+         completed_records=None,on_record=None,cancelled=lambda:False,publication_guard=None):
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
         raise ValueError('workers must be a positive integer')
     output = Path(output)
     output.mkdir(parents=True,exist_ok=True)
     cache=Path(trace_cache) if trace_cache is not None else output/'trace_cache'
+    check_cancelled(cancelled)
     diagnostics.event('startup_scan','running')
     records = provider.scan_startups()
     if hasattr(records,'to_dict'):
@@ -141,9 +147,11 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
             LOG.error('stage=startup_scan index=%d error=%s',index,exc)
     # Parse each Trace once, regardless of how many startup instances it
     # contains.  All per-startup windows below are in-memory projections.
-    paths = sorted({str(Path(r['trace_path']).resolve()) for r in valid})
+    completed_records=completed_records or {}
+    pending=[r for r in valid if startup_identity(r) not in completed_records]
+    paths = sorted({str(Path(r['trace_path']).resolve()) for r in pending})
     windows_by_path={path:[] for path in paths}
-    for row in valid:
+    for row in pending:
         path=str(Path(row['trace_path']).resolve())
         stop=row.get('complete_us') or row['first_frame_us']+2_000_000
         windows_by_path[path].append((row['start_us'],stop))
@@ -163,6 +171,7 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
     paths=[path for path in paths if path not in facts_by_path]
     if workers==1 or len(paths)<2:
         for path in paths:
+            check_cancelled(cancelled)
             try:
                 collect(path,*_parse_cached(path,cache,windows_by_path[path]))
             except Exception as exc:
@@ -174,6 +183,7 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
         # back from each parser worker. Each task owns a separate source.
         with ThreadPoolExecutor(max_workers=min(workers,len(paths))) as pool:
             def parse_path(path):
+                check_cancelled(cancelled)
                 try:return path,_parse_cached(path,str(cache),windows_by_path[path]),None
                 except Exception as exc:return path,None,str(exc)
             for path,value,error in bounded_results(pool,parse_path,paths,workers):
@@ -185,7 +195,9 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
     described=[];errors_by_index={}
     diagnostics.event('startup_analysis','running')
     analysis_progress = AnalysisProgress('startup_analysis_progress',len(valid))
-    for index,item,error in _describe_records(valid,facts_by_path,workers):
+    for index,item,error in _describe_records(valid,facts_by_path,workers,
+            completed_records=completed_records,on_record=on_record,cancelled=cancelled):
+        check_cancelled(cancelled)
         row=valid[index]
         if item is not None:
             described.append((index,item))
@@ -208,18 +220,27 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
         result['status']='FAIL'
         result['errors'].append(dict(startup_id='target',error='No target startup could be analyzed'))
     saved=compact_startup_result(result,None if preloaded_facts else cache.resolve())
-    atomic_text(output/'analysis.json',json.dumps(saved,ensure_ascii=False,indent=2,allow_nan=False))
-    atomic_text(output/'report.html',render_startup_report(saved))
+    payload=json.dumps(saved,ensure_ascii=False,indent=2,allow_nan=False)
+    html=render_startup_report(saved)
+    check_cancelled(cancelled)
+    with (publication_guard or nullcontext)():
+        atomic_text(output/'analysis.json',payload)
+        atomic_text(output/'report.html',html)
     diagnostics.event('startup_report','completed')
     return dict(status=result['status'],report_path=str((output/'report.html').resolve()),
                 result_path=str((output/'analysis.json').resolve()),startup_count=len(described),
                 finding_count=len(result['findings']),cache_hits=cache_hits,errors=errors)
 
 
-def _describe_records(records,facts_by_path,workers):
+def _describe_records(records,facts_by_path,workers,*,completed_records=None,on_record=None,cancelled=lambda:False):
     """Independent sources overlap; aliases of the same fact owner serialize."""
     groups=defaultdict(list)
     for index,row in enumerate(records):
+        check_cancelled(cancelled)
+        prior=(completed_records or {}).get(startup_identity(row))
+        if prior is not None:
+            yield index,prior,None
+            continue
         facts=facts_by_path.get(str(Path(row['trace_path']).resolve()))
         if facts is None:
             yield index,None,None
@@ -230,10 +251,15 @@ def _describe_records(records,facts_by_path,workers):
     def describe_group(group):
         results=[]
         for index,row,facts in group:
+            check_cancelled(cancelled)
             try:
-                results.append((index,describe_startup(row,facts),None))
+                item=describe_startup(row,facts)
             except ValueError as exc:
                 results.append((index,None,str(exc)))
+                continue
+            check_cancelled(cancelled)
+            if on_record:on_record(row,item)
+            results.append((index,item,None))
         return results
 
     if workers==1 or len(groups)<2:

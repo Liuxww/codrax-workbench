@@ -486,7 +486,7 @@ static bool write_bytes(std::ofstream& stream,const void* data,std::size_t bytes
 
 static bool indexed_resource_kind(const char* data,std::size_t a,std::size_t b) {
     static const char* kinds[]={
-        "cpu_frequency","cpu_frequency_limits","cpu_idle","sched_pi_setprio",
+        "cpu_frequency","cpu_frequency_limits","cpu_idle","sched_pi_setprio","trace_event_clock_sync",
         "sched_process_fork","task_newtask","sched_process_exit","sched_process_free",
         "sched_blocked_reason","binder_transaction","binder_transaction_received",
         "block_rq_issue","block_rq_insert","block_rq_complete","mm_filemap_add_to_page_cache",
@@ -569,12 +569,23 @@ EXPORT int perfsage_build_trace_index(const char* input_utf8,const char* output_
                     static_cast<std::uint32_t>(body.size()),line_number,0});
             }
         }
-        if (indexed_resource_kind(line.data(),static_cast<std::size_t>(row.kind_start),
-                                  static_cast<std::size_t>(row.kind_start+row.kind_length))) {
-            const auto kind_offset=intern(line.data()+row.kind_start,static_cast<std::size_t>(row.kind_length));
+        constexpr char clock_marker_prefix[]="trace_event_clock_sync:";
+        constexpr char clock_kind[]="trace_event_clock_sync";
+        const auto kind_a=static_cast<std::size_t>(row.kind_start);
+        const auto kind_b=static_cast<std::size_t>(row.kind_start+row.kind_length);
+        const bool marker_event=token_equals(line.data(),kind_a,kind_b,"print") ||
+            token_equals(line.data(),kind_a,kind_b,"trace_marker") ||
+            token_equals(line.data(),kind_a,kind_b,"tracing_mark_write") ||
+            token_equals(line.data(),kind_a,kind_b,"tracing_mark_write_xacct") ||
+            token_equals(line.data(),kind_a,kind_b,"xacct_tracing_mark_write");
+        const bool clock_marker=marker_event && row.body_length>=sizeof(clock_marker_prefix)-1 &&
+            std::memcmp(line.data()+row.body_start,clock_marker_prefix,sizeof(clock_marker_prefix)-1)==0;
+        if (clock_marker || indexed_resource_kind(line.data(),kind_a,kind_b)) {
+            const auto kind_length=clock_marker ? sizeof(clock_kind)-1 : static_cast<std::size_t>(row.kind_length);
+            const auto kind_offset=clock_marker ? intern(clock_kind,kind_length) : intern(line.data()+row.kind_start,kind_length);
             const auto body_offset=intern(line.data()+row.body_start,static_cast<std::size_t>(row.body_length));
             events.push_back({row.timestamp_ns,row.tid,row.cpu,kind_offset,body_offset,
-                static_cast<std::uint32_t>(row.kind_length),static_cast<std::uint32_t>(row.body_length),
+                static_cast<std::uint32_t>(kind_length),static_cast<std::uint32_t>(row.body_length),
                 line_number,0});
         }
         const auto cpu_last=last_cpu.find(row.cpu);

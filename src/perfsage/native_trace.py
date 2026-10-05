@@ -25,9 +25,10 @@ from .trace_adapters import (extract_systrace_html,extract_zip_trace,
                              TraceAdapterError,ZIP_SIGNATURES)
 from .sys_trace import iter_event_records as iter_sys_event_records,SysTraceError
 from .native_library import discover_native_library
+from .trace_clock import realtime_sync_point, remember_clock_sync, is_clock_sync_event
 
 LOG=logging.getLogger('perfsage.pipeline')
-TRACE_PARSER_VERSION='trace-parser/19-marker-process-identity'
+TRACE_PARSER_VERSION='trace-parser/20-clock-sync-anchors'
 HEADER=re.compile(r'^\s*(?P<name>.+)-(?P<tid>\d+)\s+(?:\(\s*[^)]*\)\s+)?\[(?P<cpu>\d+)\]\s+\S+\s+(?P<seconds>\d+)\.(?P<fraction>\d{1,9}):\s+(?P<kind>[\w]+):\s*(?P<body>.*)$')
 FIELD=re.compile(r'(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)=(\S+)')
 STATES={'running':'running_time_ms','runnable':'runnable_time_ms','sleep':'sleep_time_ms',
@@ -875,6 +876,7 @@ class TextTraceSession:
         self.lexer_backend=('python_gzip' if compressed else 'cpp' if lexer_backend=='cpp' or
             (lexer_backend=='auto' and trace_lexer_library(False) is not None) else 'python')
         self.names={}; self.quality=[]; self.event_count=0; self.quality_issue_count=0
+        self.clock_sync_points=[]
         quality_log_counts=defaultdict(int);quality_logged=set()
         states=defaultdict(list); spans=defaultdict(list); wakes=defaultdict(list)
         priorities=defaultdict(list); cpu_frequencies=defaultdict(list);cpu_frequency_limits=defaultdict(list)
@@ -1005,6 +1007,9 @@ class TextTraceSession:
                 if self.names.get(tid)!=observed_name:self.names[tid]=observed_name
                 if not native_header:
                     kind=match['kind'];body=match['body'];native_scheduler=None;native_marker=None
+                if is_clock_sync_event(kind,body):
+                    point=realtime_sync_point(stamp,body)
+                    remember_clock_sync(self.clock_sync_points,point)
                 # Markers and unrelated event families do not use key/value
                 # fields. Avoid tokenizing every line merely to discard it.
                 fields=parsed_fields(body) if (kind in FIELD_EVENT_KINDS or kind in present_event_names) and native_scheduler is None else {}

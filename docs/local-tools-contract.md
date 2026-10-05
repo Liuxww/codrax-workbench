@@ -24,7 +24,13 @@ Python 解释器执行脚本；每个脚本都接受 `--request-json PATH --resu
 ```
 
 `side` 是 `target` 或 `baseline`，由 PerfSage 从 `--baseline` 判断；
-`scope_catalog.py` 的请求中 `sources` 是该目录、该侧的 Trace 上下文清单，输出不需要重复 `side`、Trace 路径或帧号。操作开始结束时间必须与当前分析数据使用同一时间轴，单位为微秒；不同 Trace 若使用不同起点，工具应先给出同一时间轴上的序列，不能直接混用相对时间。
+`scope_catalog.py` 的请求中 `sources` 是该目录、该侧的 Trace 上下文清单，输出不需要重复 `side`、Trace 路径或帧号。操作开始结束时间单位为微秒。可用 `time_domain: "unix"` 返回北京时间经 UTC+8 转为 Unix 时间戳的序列；也兼容 `time_domain: "trace"` 的原 Trace 时间轴。未声明时，2000 年以后的 Unix 微秒值识别为 `unix`，其余沿用旧 `trace` 口径；建议明确声明，避免单位误用。多个 Trace 的开机累计时间不同，不能直接混用。
+
+鸿蒙文件名中 `@` 前的 14 位日期按北京时间读取，表示采集开始的墙钟时间；`@` 后的数字不当作时间，也不从中推算开机时刻。帧本来的开机累计时间不改写。转换关系为 `帧 Unix 时间 = 采集开始 Unix 时间 + (帧 Trace 时间 - 采集开始 Trace 时间)`。
+
+Trace 的 `trace_event_clock_sync` 可提供事件时间和 `realtime_ts`（Unix 毫秒）的直接配对，各 Trace 独立对齐；同步点冲突时保留不可对齐。窄事实接口也接受已核实的 `capture_start_ns`，与文件名开始时间配对，文件名只有秒精度时匹配会计入该不确定区间。默认不会将第一条事件冒充采集开始：仅有文件名与第一事件时保留 `scope_alignment.status=estimated_first_event`、近似 Unix 时间及 `scope_candidates`，不写入确定的用例/操作 `scope`，不改变根因或已确认统计。第一事件相对采集开始的延迟未知，候选不是完整覆盖证明。
+
+原生快速索引与大文件窗口模式同样保存时钟同步锚点；更新原生代码后应重新构建库（`python scripts/build_vnext_native.py`）。旧库缺少此事件时安全降级为候选，不强行归属。解析缓存版本已更新，原始 Trace 区间、查询预算和根因规则保持原口径。
 `external_jank.py` 仍可收到整轮多份 Trace 的清单。每个结果文件均使用
 `{"schema":"perfsage-local-tool/1","records":[...]}`。
 

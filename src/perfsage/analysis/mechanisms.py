@@ -8,7 +8,8 @@ import re
 from collections import defaultdict
 
 from .rules import normalize_thread_name
-from ..local_trace import is_non_stack_marker
+from .impact import mechanism_impact_threshold
+from ..trace_markers import is_non_stack_marker
 
 
 ANDROID_GUIDE='https://developer.android.com/topic/performance/measuring-performance'
@@ -159,7 +160,7 @@ def _image_codec_candidate(rows,pattern,identity,label):
             match=_IMAGE_FILE.search(row['name'])
             if match:named.append((decode,match.group(1).split('/')[-1].split('\\')[-1]))
     names=list(dict.fromkeys(name for _,name in named))
-    title='%s占用关键帧' % label
+    title=label
     candidate=_candidate(identity,title,decodes,3_000_000,ANDROID_GUIDE,
                          'resource_codec',details=('已识别图片 %d 个：%s' % (
                              len(names),'、'.join(names[:5])) if names else ''))
@@ -180,7 +181,7 @@ def _duration(rows):
     return total+right-left
 
 
-def interval_image_work_hypotheses(finding):
+def interval_image_work_hypotheses(finding,policy=None):
     """Recognize explicit codec wall-time across an operation interval."""
     result=finding.get('result') or {}
     functions=[dict(row,complete=True) for row in result.get('functions') or []
@@ -190,8 +191,8 @@ def interval_image_work_hypotheses(finding):
     for pattern,identity,label in [(_IMAGE_DECODE,'image_decode','图片解码'),
                                    (_IMAGE_ENCODE,'image_encode','图片编码')]:
         candidate=_image_codec_candidate(rows,pattern,identity,label)
-        if candidate:
-            output.append(dict(root_cause=candidate['title'].replace('关键帧','分析区间'),
+        if candidate and candidate['impact_ns']>=mechanism_impact_threshold(finding['start_ns'],finding['end_ns'],policy):
+            output.append(dict(root_cause=candidate['title'],
                 root_cause_id=identity,source='trace_interval_work',
                 evidence='%s：区间内调用耗时 %.2f ms，%d 次；%s' % (
                     candidate['marker'],candidate['measured_ns']/1e6,candidate['calls'],candidate['details']),
@@ -405,7 +406,7 @@ def build_frame_mechanism_context(findings, candidate_cache=None):
 
 
 def frame_mechanism_hypotheses(finding, *, baseline=None, context=None, limit=2,
-                               candidate_cache=None):
+                               candidate_cache=None,policy=None):
     """Select at most two distinct mechanism causes for the existing frame slots."""
     if limit<=0:return []
     cached=(candidate_cache or {}).get(finding.get('observation_id'))
@@ -417,6 +418,7 @@ def frame_mechanism_hypotheses(finding, *, baseline=None, context=None, limit=2,
     recurrence=(context or {}).get(key) or {}
     chosen=[];families=set()
     for row in sorted(candidates,key=lambda item:(-item['impact_ns'],item['id'])):
+        if row['impact_ns']<mechanism_impact_threshold(finding['start_ns'],finding['end_ns'],policy):continue
         if row['family'] in families:continue
         families.add(row['family'])
         duration_ms=round(row['impact_ns']/1e6,2)

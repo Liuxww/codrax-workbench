@@ -9,6 +9,16 @@ def _hypothesis_title(hypothesis):
         return hypothesis.get('summary') or '原因待确认'
     if hypothesis.get('source')=='codrax':
         return hypothesis.get('summary') or hypothesis.get('cause') or '原因待确认'
+    detail=hypothesis.get('sleep_detail') or {}
+    if (hypothesis.get('mechanism')=='synchronous_wait' and
+            detail.get('blocker_thread_name') and detail.get('contribution_ns',0)>0):
+        return '%s被%s阻塞，阻塞线程根因待确认' % (
+            detail.get('blocked_function') or '主线程函数',
+            normalize_thread_name(detail['blocker_thread_name']))
+    if (hypothesis.get('mechanism')=='lock_contention' and
+            hypothesis.get('status')!='supported' and
+            hypothesis.get('reason')=='D状态增加，但没有可关联到D区间的caller证据'):
+        return 'D状态增加'
     if hypothesis.get('mechanism')=='sleep_dependency':
         detail=hypothesis.get('sleep_detail') or {}
         nested=detail.get('root_cause') or {}

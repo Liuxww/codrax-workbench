@@ -130,7 +130,7 @@ def execute_window_task(workspace,run_id,*,resume=False):
 
     Fence checkpoints are committed per source, with successful rows retained.
     Cancellation is cooperative at source boundaries (not inside native calls).
-    Startup uses its existing analyzer; per-startup crash resume is NOT claimed.
+    Startup decisions are checkpointed individually; failed decisions retry.
     """
     catalog=_catalog(workspace);owner=uuid4().hex
     with catalog.db() as db:
@@ -161,7 +161,9 @@ def execute_window_task(workspace,run_id,*,resume=False):
         # Hold the owner check and commit under the same metadata transaction;
         # a newer lease cannot interleave with this worker's final publication.
         with catalog.db() as db:
-            if _task(db,run_id)[3]!=owner:raise RuntimeError('task lease superseded before publication')
+            _,_,cancelled,current=_task(db,run_id)
+            if current!=owner:raise RuntimeError('task lease superseded before publication')
+            if cancelled:raise RuntimeError('task cancelled before publication')
             yield
     thread=Thread(target=heartbeat,daemon=True);thread.start()
     try:
@@ -186,6 +188,24 @@ def execute_window_task(workspace,run_id,*,resume=False):
             if is_cancelled():
                 result={'status':'cancelled'}
             else:result=analyze_run(execution,resume=resume,publication_guard=publication_guard)
+        elif request['kind']=='startup':
+            from ..startup_checkpoint import startup_identity,encode_decision,decode_decision
+            from .startup_windows import run_startup_rows
+            checkpoint=run/'startup-checkpoints.json'
+            saved=json.loads(checkpoint.read_text(encoding='utf-8')) if checkpoint.is_file() else {}
+            completed={key:decode_decision(value) for key,value in saved.items()}
+            def commit_startup(record,decision):
+                value=encode_decision(decision)
+                with publication_guard():
+                    # Read under the lease transaction to serialize worker commits.
+                    prior=json.loads(checkpoint.read_text(encoding='utf-8')) if checkpoint.is_file() else {}
+                    prior[startup_identity(record)]=value
+                    atomic_text(checkpoint,json.dumps(prior,ensure_ascii=False,allow_nan=False))
+            config=request['configuration']
+            run_startup_rows(request['rows'],run,analysis_config=config,
+                trace_workers=config.get('workers',2),completed_records=completed,
+                on_record=commit_startup,cancelled=is_cancelled,publication_guard=publication_guard)
+            result=json.loads((run/'result.json').read_text(encoding='utf-8'))
         else:
             completed={path:json.loads((run/('checkpoint-'+stable_id('source',path)+'.json')).read_text(encoding='utf-8'))
             for path in request['sources'] if (run/('checkpoint-'+stable_id('source',path)+'.json')).is_file()}

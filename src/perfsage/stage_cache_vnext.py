@@ -105,6 +105,22 @@ class StageCache:
     def _store(self,key,value):
         self.state.put(key,self._prepare_store(key,value))
 
+    @staticmethod
+    def identity(stage, version, inputs, dependencies=()):
+        return fingerprint(['stage/1', stage, version, inputs, list(dependencies)])
+
+    def stored_identity(self, stage, version, inputs, dependencies=()):
+        """Locator for a result already verified by run/lookup, without reloading it."""
+        key = self.identity(stage, version, inputs, dependencies)
+        try:
+            metadata = self.state.get(key)
+        except json.JSONDecodeError:
+            return None
+        checksum = metadata.get('checksum') if isinstance(metadata, dict) else None
+        if not isinstance(checksum, str) or len(checksum) != 64:
+            return None
+        return key, checksum
+
     def _prepare_store(self,key,value):
         payload=encode(value).encode('utf-8')
         # The semantic checksum is the SHA of these exact canonical bytes;
@@ -121,7 +137,7 @@ class StageCache:
     def lookup(self, stage, version, inputs, dependencies=()):
         """Return a verified hit without running compute, or None."""
         started=perf_counter()
-        key=fingerprint(['stage/1',stage,version,inputs,list(dependencies)])
+        key=self.identity(stage,version,inputs,dependencies)
         value,reason=self._lookup_key(key)
         if value is None:return None
         return StageResult(key,value,True,(perf_counter()-started)*1000,reason)
@@ -131,7 +147,7 @@ class StageCache:
         inputs_rows=list(inputs_rows)
         if not inputs_rows:return []
         started=perf_counter()
-        keys=[fingerprint(['stage/1',stage,version,inputs,list(dependencies)]) for inputs in inputs_rows]
+        keys=[self.identity(stage,version,inputs,dependencies) for inputs in inputs_rows]
         cached=self.state.get_many(keys);elapsed=(perf_counter()-started)*1000/max(1,len(keys))
         output=[]
         for key in keys:
@@ -142,7 +158,7 @@ class StageCache:
     def run(self, stage, version, inputs, compute, dependencies=()):
         """Failures are not cached. Dependency keys invalidate downstream stages."""
         started=perf_counter()
-        key=fingerprint(['stage/1',stage,version,inputs,list(dependencies)])
+        key=self.identity(stage,version,inputs,dependencies)
         value,reason=self._lookup_key(key);hit=value is not None
         if not hit:
             lease,token=self._acquire(key)
@@ -173,7 +189,7 @@ class StageCache:
         if not jobs:return []
         started=perf_counter();keys=[];by_key={}
         for index,(inputs,compute) in enumerate(jobs):
-            key=fingerprint(['stage/1',stage,version,inputs,list(dependencies)])
+            key=self.identity(stage,version,inputs,dependencies)
             keys.append(key);by_key.setdefault(key,[]).append((index,compute))
         cached=self.state.get_many(by_key)
         values={};hits={};reasons={}

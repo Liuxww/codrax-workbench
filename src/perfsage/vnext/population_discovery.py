@@ -11,6 +11,7 @@ from statistics import median
 from .anomaly import normalize_name
 from .contracts import stable_id
 from .cohort_identity import cohort_scope,business_labels
+from ..trace_markers import is_non_stack_marker
 
 
 VERSION='population-discovery/1'
@@ -41,7 +42,8 @@ def _branch(row):
 
 
 def _leaf(row):
-    functions=(row.get('result') or {}).get('functions') or []
+    functions=[item for item in (row.get('result') or {}).get('functions') or []
+               if not is_non_stack_marker(item)]
     parents={item.get('parent_id') for item in functions if item.get('parent_id') is not None}
     leaves=[item for item in functions if item.get('id') not in parents]
     if not leaves:return ''

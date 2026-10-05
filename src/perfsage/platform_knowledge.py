@@ -45,7 +45,8 @@ def frame_marker_meaning(name: str) -> TraceMarkerMeaning | None:
     """Recognize a distinctive official marker, allowing documented suffix args."""
     value = str(name or "").strip()
     for meaning in OPENHARMONY_FRAME_MARKERS:
-        if value == meaning.marker or value.startswith(meaning.marker + " ") or value.startswith(meaning.marker + "["):
+        marker = meaning.marker
+        if value.startswith(marker) and (len(value) == len(marker) or value[len(marker)] in " ["):
             return meaning
     return None
 

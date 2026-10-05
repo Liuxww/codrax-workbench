@@ -1,4 +1,26 @@
 from perfsage.startup_presentation import HarmonyPresentationIndex
+from perfsage.startup_presentation import resolve_startup_presentation
+
+
+def test_aosp_window_desktop_fallback_requires_unique_owned_launcher():
+    row=dict(platform='aosp',thread_id=42,render_thread_ids=[44],start_us=10,
+        response_us=None,response_anchor_us=20,first_frame_us=60,complete_us=100,
+        milestone_evidence=dict(start='external_Excel_interval_start',
+            response='desktop_presentation_not_observed',first_frame='application_QueuedBuffer_not_present_fence'))
+    data=dict(end_us=100,thread_names={20:'system_server',66:'com.android.launcher3',67:'RenderThread',42:'app',44:'RenderThread'},
+        thread_process_ids={20:20,66:66,67:66,42:42,44:42},slices=[
+            dict(id='input-swap',thread_id=20,start_us=11,end_us=12,name='eglSwapBuffers'),
+            dict(id='desktop-swap',thread_id=67,start_us=15,end_us=18,name='eglSwapBuffers'),
+            dict(id='app-swap',thread_id=44,start_us=50,end_us=60,name='eglSwapBuffers')])
+    result=resolve_startup_presentation(row,data)
+    assert result['response_us']==18 and result['first_frame_us']==60
+    assert result['response_evidence']['event_id']=='desktop-swap'
+    assert result['milestone_evidence']['response']=='desktop_owned_swapBuffers_fallback'
+    data['thread_names'][70]='com.other.launcher';data['thread_process_ids'][70]=70
+    assert resolve_startup_presentation(row,data)['response_us'] is None
+    data['thread_names'].pop(70);data['thread_process_ids'].pop(70)
+    data['slices']=[s for s in data['slices'] if s['id']!='desktop-swap']
+    assert resolve_startup_presentation(row,data)['response_us'] is None
 
 
 def facts():

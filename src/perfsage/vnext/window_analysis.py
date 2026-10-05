@@ -969,7 +969,7 @@ def _collect_window_interval(request: WindowRequest, facts_query: FactsQuery, se
                                        for tid in work_threads], backend) if work_threads else []
         for tid, fact in zip(work_threads, work_facts):
             interval_work.extend(interval_image_work_hypotheses(dict(thread_id=tid,
-                                                                     start_ns=work_start, end_ns=end_ns, result=fact)))
+                                                                     start_ns=work_start, end_ns=end_ns, result=fact),policy))
             from ..analysis.pipeline import investigate
             investigation = investigate(dict(thread_id=tid, start_ns=work_start, end_ns=end_ns,
                                              constraints=request.constraints,
@@ -1318,7 +1318,8 @@ def run_window_rows(input_rows, workspace, *, kind, download_workers=4,trace_wor
         from .startup_windows import run_startup_rows
         return run_startup_rows(rows, workspace,
             download_workers=download_workers, trace_workers=trace_workers,
-            config_path=config_path,analysis_config=analysis_config)
+            config_path=config_path,analysis_config=analysis_config,
+            cancelled=cancelled,publication_guard=publication_guard)
     workspace = Path(workspace).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
     config = dict(analysis_config) if analysis_config is not None else load_configuration(config_path)

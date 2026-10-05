@@ -23,7 +23,9 @@ from .fact_query import (QueryRuntime, ThreadMeasurements, QueryWindow, Evidence
                          HydrationPlan, FunctionWindowBatch, CompetitorWindows,
                          WakeupGraphRequest, WakeupGraphQuery)
 from typing import Tuple, Callable, Optional
-from .local_trace import build_trace_window, is_non_stack_marker
+from .local_trace import build_trace_window
+from .trace_markers import is_non_stack_marker
+from .trace_clock import realtime_sync_point, remember_clock_sync
 from .trace_events import relevant_marker_name
 from .platform_knowledge import frame_marker_meaning
 from .stage_cache_vnext import StageCache
@@ -31,7 +33,7 @@ from .analysis.network import network_function_kind, network_state_intervals
 from .analysis.explanations import needs_state_intervals, state_rows_in_window
 
 TRACE_FACT_VERSION='trace-facts/15-raw-inode-identity'
-TRACE_QUERY_VERSION='trace-query/14-deterministic-explanations'
+TRACE_QUERY_VERSION='trace-query/15-non-stack-marker-exclusion'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
               'render','draw','traversal','measure','layout','present','gpu','surface','compose',
@@ -413,13 +415,29 @@ def _rank_wakeup_blockers(graph,root_tid,thread_names):
 
 
 def _blocked_leaf(functions,start_ns,end_ns):
-    """Return the deepest observed leaf covering most of one Sleep episode."""
-    child_ids={row.get('parent_id') for row in functions if row.get('parent_id') is not None}
+    """Select the function active as a temporal leaf during this Sleep.
+
+    Children elsewhere in the frame must not disqualify their parent. A
+    function contributes only time not covered by its children in this episode.
+    """
     by_id={row.get('id'):row for row in functions}
+    children=defaultdict(list)
+    for row in functions:
+        if is_non_stack_marker(row):continue
+        parent=row.get('parent_id');seen=set()
+        while parent in by_id and is_non_stack_marker(by_id[parent]) and parent not in seen:
+            seen.add(parent);parent=by_id[parent].get('parent_id')
+        if parent is not None:
+            children[parent].append((int(row.get('start_ns',0)),int(row.get('end_ns',0))))
     candidates=[]
     for row in functions:
-        if row.get('id') in child_ids:continue
-        overlap=max(0,min(int(row.get('end_ns',0)),end_ns)-max(int(row.get('start_ns',0)),start_ns))
+        if not str(row.get('name') or '').strip():continue
+        if is_non_stack_marker(row):continue
+        left=max(int(row.get('start_ns',0)),start_ns)
+        right=min(int(row.get('end_ns',0)),end_ns)
+        if right<=left:continue
+        exclusive=_subtract_intervals([(left,right)],children.get(row.get('id'),[]))
+        overlap=sum(b-a for a,b in exclusive)
         if not overlap:continue
         depth=0;parent=row.get('parent_id');seen=set()
         while parent is not None and parent not in seen:
@@ -536,7 +554,8 @@ def _sleep_investigations(raw,tid,start_ns,end_ns,functions,backend,operators,qu
             item['delegated_ns']+=int(blocker.get('delegated_ns') or 0)
             item['intervals'].extend((row['start_ns'],row['end_ns']) for row in blocker.get('intervals',[]))
             item['segment_contributions'].append(dict(start_ns=segment['start_ns'],end_ns=segment['end_ns'],
-                contribution_ns=blocker['contribution_ns'],blocked_function=segment.get('blocked_function')))
+                contribution_ns=blocker['contribution_ns'],blocked_function=segment.get('blocked_function'),
+                blocked_function_id=segment.get('blocked_function_id')))
     ranking=[]
     for item in aggregate.values():
         merged_intervals=_merged_intervals(item.pop('intervals'))
@@ -674,6 +693,7 @@ def snapshot(path,expected_digest,limits=None):
         wakes={str(t):rows for t,rows in session.wakes.items()},event_count=session.event_count,
         quality=session.quality,quality_issue_count=session.quality_issue_count,
         open_markers=getattr(session,'open_marker_count',0),first_ns=session.first_ns,last_ns=session.last_ns,
+        clock_sync_points=session.clock_sync_points,
         source_format=session.source_format,archive_member=getattr(session,'archive_member',None),
         adapter_caveats=(['evidence_line_numbers_reference_extracted_trace_payload']
                          if session.source_format in ('html_systrace','zip_text_ftrace','zip_html_systrace') else []),
@@ -754,6 +774,7 @@ def compact_snapshot(index,source_format='text_ftrace',windows=None):
         if stamp<item['start_ns']:issue(line,'thread_lifecycle_clock_regression');return
         item.update(end_ns=stamp,end_line=line,end_authority=authority)
     first_ns=None;last_ns=None
+    clock_sync_points=[]
     def observe_time(stamp):
         nonlocal first_ns,last_ns
         first_ns=stamp if first_ns is None else min(first_ns,stamp)
@@ -764,6 +785,9 @@ def compact_snapshot(index,source_format='text_ftrace',windows=None):
         for row in rows:observe_time(row['start_ns']);observe_time(row['end_ns'])
     for event in index.iter_resource_events():
         stamp=int(event['timestamp_ns']);tid=int(event['emitter_tid']);cpu=int(event['cpu'])
+        if event['event']=='trace_event_clock_sync':
+            remember_clock_sync(clock_sync_points,realtime_sync_point(stamp,event['body']))
+            continue
         observe_thread(tid,stamp,event['source_line'])
         if not contains(stamp):continue
         observe_time(stamp)
@@ -911,7 +935,7 @@ def compact_snapshot(index,source_format='text_ftrace',windows=None):
         cpu_idle_intervals=sorted(cpu_idle_intervals,key=lambda row:row['start_ns']),
         thread_lifecycles={str(k):v for k,v in thread_lifecycles.items()},wakes=dict(wakes),
         event_count=index.parsed_events,quality=quality,quality_issue_count=quality_count,open_markers=0,
-        first_ns=first_ns,last_ns=last_ns,
+        first_ns=first_ns,last_ns=last_ns,clock_sync_points=clock_sync_points,
         source_format=source_format,archive_member=None,adapter_caveats=[],extractor_backend='cpp_compact_index',
         scheduler_backend='cpp_compact_index',marker_backend='cpp_compact_index',
         thread_process_ids=index.thread_process_ids())
@@ -946,6 +970,9 @@ def compact_discovery_snapshot(index,source_format='text_ftrace',fallback_functi
             process_id=thread_process_ids.get(str(row['owner_tid'])),
             async_marker=row['async_marker'],cookie=None,finish_tid=row['finish_tid']))
     aggregate_facts=index.global_summary()
+    clock_sync_points=[]
+    for event in index.iter_resource_events(kinds=['trace_event_clock_sync']):
+        remember_clock_sync(clock_sync_points,realtime_sync_point(event['timestamp_ns'],event['body']))
     return dict(states={},functions=dict(functions),thread_names=index.thread_names(),priorities={},
         thread_process_ids=thread_process_ids,
         cpu_frequencies={},cpu_frequency_limits={},blocked_reasons={},binder_events=[],
@@ -953,6 +980,7 @@ def compact_discovery_snapshot(index,source_format='text_ftrace',fallback_functi
         present_signals=[],present_fence_adapter=dict(enabled=False,event_names=[]),interrupt_intervals=[],
         cpu_idle_intervals=[],thread_lifecycles={},wakes={},event_count=index.parsed_events,
         quality=[],quality_issue_count=index.quality_issues,open_markers=0,first_ns=first_ns,last_ns=last_ns,
+        clock_sync_points=clock_sync_points,
         source_format=source_format,archive_member=None,adapter_caveats=['details_loaded_by_selected_window'],
         extractor_backend='cpp_compact_discovery',scheduler_backend='cpp_compact_windowed',
         marker_backend='cpp_compact_windowed',aggregate_facts=aggregate_facts,
@@ -1408,9 +1436,12 @@ def _collect_binder_evidence(window: QueryWindow, evidence: CollectedEvidence) -
     binder_pairs=(fact_index.span_rows('binder_pairs',raw.get('binder_pairs',{}).get('pairs',[]),
         int(tid),a,b,threads=lambda row:(row.get('sender_tid'),row.get('receiver_tid'),row.get('dest_thread')),
         bounds=lambda row:(row['start_ns'],row['end_ns']),include_end=True) if need_binder else [])
+    ambiguous=raw.get('binder_pairs',{}).get('ambiguous',[]) if need_binder else []
+    if not isinstance(ambiguous,(list,tuple)):
+        ambiguous=list(ambiguous)
     evidence.binder_context.update(
         events=binder,pairs=binder_pairs,
-        ambiguous=raw.get('binder_pairs',{}).get('ambiguous',[]) if need_binder else [],
+        ambiguous=ambiguous,
         pairing_claim=bool(binder_pairs),wait_owner_claim=False)
 
 

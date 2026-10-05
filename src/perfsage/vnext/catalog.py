@@ -3,7 +3,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from time import time
+from time import time,monotonic,sleep
 from . import problem_identity
 
 
@@ -26,7 +26,19 @@ class Catalog:
     def db(self):
         connection=sqlite3.connect(str(self.path),timeout=30)
         try:
-            connection.executescript(SCHEMA+problem_identity.SCHEMA)
+            # journal_mode initialization can fail immediately on concurrent
+            # first opens despite busy_timeout. Retry only idempotent schema
+            # setup, never a caller's transaction or analysis decisions.
+            deadline=monotonic()+30
+            while True:
+                try:
+                    connection.executescript(SCHEMA+problem_identity.SCHEMA)
+                    break
+                except sqlite3.OperationalError as exc:
+                    if not any(reason in str(exc).lower() for reason in ('locked','busy')) or monotonic()>=deadline:
+                        raise
+                    connection.rollback()
+                    sleep(.02)
             connection.execute('BEGIN IMMEDIATE')
             problem_identity.migrate(connection)
             yield connection;connection.commit()

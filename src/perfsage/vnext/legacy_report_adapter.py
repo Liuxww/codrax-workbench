@@ -777,7 +777,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                         else '观测区间')
         experience = normalize_experience(
             (finding.get('window_evidence') or {}).get('experience_impact') or {})
-        if experience.get('code') in ('first_frame_after_operation', 'initial_touch_moves', 'click_first_frame'):
+        if experience.get('code') in ('first_frame_after_event', 'initial_touch_moves', 'click_first_frame'):
             conclusion = experience.get('conclusion')
             if conclusion:
                 placeholders = {'原因未明确', '原因待确认', '长帧原因待确认', '帧间隔原因待确认', 'Fence关联帧原因待确认'}

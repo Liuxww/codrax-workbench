@@ -132,7 +132,7 @@ def test_short_frame_fence_cohort_without_buffers_reports_not_presented(tmp_path
 def test_fence_interval_finds_image_decode_between_earlier_frames(tmp_path,monkeypatch,submitted):
     path=tmp_path/'interframe-image.trace'
     events=[(123,'app-main',100.000,'encodeImage old.png',.010),
-            (123,'app-main',100.030,'decodeBitmap ddd.jpg',.009),
+            (123,'app-main',100.026,'decodeBitmap ddd.jpg',.012),
             (555,'surfaceflinger',100.065,'Waiting for PresentFence',.070)]
     for identity,stamp in [(1,100.020),(2,100.040),(3,100.060)]:
         events.extend([(123,'app-main',stamp,'Choreographer#doFrame %d' % identity,.004),
@@ -150,9 +150,9 @@ def test_fence_interval_finds_image_decode_between_earlier_frames(tmp_path,monke
     row,=_analyze_one_trace(path,[_row(path,100075,100120)],'fence-gap',config,'python')
     assert row['details']==[]
     assert [item['root_cause_id'] for item in row['interval_work']]==['image_decode']
-    assert row['conclusion']=='图片解码占用分析区间'
+    assert row['conclusion']=='图片解码'
     assert 'ddd.jpg' in row['interval_work'][0]['evidence']
-    assert row['interval_work'][0]['impact_duration_ms']==9
+    assert row['interval_work'][0]['impact_duration_ms']==12
     assert row['interval_work'][0]['start_ns']==100_075_000_000-3*row['frame_decision']['refresh_period_ns']
     chart=row['interval_trace_evidence']['target']
     names=[event['name'] for track in chart['tracks'] for event in track['events']]
@@ -170,17 +170,29 @@ def test_fence_interval_finds_image_decode_between_earlier_frames(tmp_path,monke
     assert not any(mark['id'] in codec_ids for mark in chart['evidence_events'])  # keep raw chart immutable
 
 
-def test_operation_first_frame_requires_marker_and_no_intervening_frame():
+def test_operation_first_frame_context_is_not_a_conclusion():
     first=dict(thread_id=1,start_ns=20_000_000,end_ns=25_000_000)
     raw=dict(functions={'1':[dict(name='ACTION_UP',start_ns=10_000_000,end_ns=11_000_000),
         dict(name='Choreographer#doFrame 1',start_ns=20_000_000,end_ns=25_000_000)]})
     note=classify_experience(raw,20_000_000,30_000_000,frames=[first],operation_name='点击播放')
-    assert note['code']=='first_frame_after_operation'
-    assert note['conclusion']=='点击播放后的第一帧'
+    assert note['code']!='first_frame_after_operation'
+    assert note['code']=='first_frame_after_event'
+    assert note['conclusion']=='ACTION_UP点击事件后的第一帧'
+    assert '点击播放' not in note['conclusion']
     raw['functions']['1'].insert(1,dict(name='Choreographer#doFrame 0',
         start_ns=15_000_000,end_ns=18_000_000))
     note=classify_experience(raw,20_000_000,30_000_000,frames=[first],operation_name='点击播放')
-    assert note['code']!='first_frame_after_operation'
+    assert note['code']!='first_frame_after_event'
+
+
+@pytest.mark.parametrize('event',['ActivityStart','ActivityResume','ActivityPause','ActivityStop'])
+def test_lifecycle_first_frame_uses_trace_event_without_operation(event):
+    first=dict(thread_id=1,start_ns=20_000_000,end_ns=25_000_000)
+    raw=dict(functions={'1':[dict(name=event,start_ns=10_000_000,end_ns=11_000_000)]})
+    note=classify_experience(raw,20_000_000,30_000_000,frames=[first],operation_name='136')
+    assert note['code']=='first_frame_after_event'
+    assert note['conclusion']==event+'生命周期后的第一帧'
+    assert '136' not in note['conclusion']
 
 
 @pytest.mark.parametrize('supported',[False,True])
@@ -862,11 +874,16 @@ def test_excel_scope_and_original_url_flow_to_report():
     assert payload['frame']['items'][0]['target']['vsync_id']=='17、18'
     target=payload['frame']['items'][0]['target']
     assert 'experience_note' not in target
-    assert any(result['root_cause']=='点击图标后的第一帧'
-               for result in target['analysis_results'])
+    assert not any(result['root_cause']=='点击图标后的第一帧'
+                   for result in target['analysis_results'])
     html=ReportRenderer().render(payload)
     assert url in html
-    assert json.dumps('点击图标后的第一帧',ensure_ascii=True)[1:-1] in html
+    assert json.dumps('点击图标后的第一帧',ensure_ascii=True)[1:-1] not in html
+    row['experience_impact']=dict(code='first_frame_after_event',status='contextual',
+        conclusion='ActivityResume生命周期后的第一帧',evidence='同线程 ActivityResume')
+    payload=build_fence_window_payload(dict(kind='fence-gap',trace_count=1,windows=[row]))
+    assert any(item['root_cause']=='ActivityResume生命周期后的第一帧'
+               for item in payload['frame']['items'][0]['target']['analysis_results'])
 
 
 @pytest.mark.parametrize('with_fallback',[False,True])

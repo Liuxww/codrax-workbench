@@ -237,6 +237,10 @@ def test_window_analyzes_network_between_short_frames(tmp_path,monkeypatch):
     row,=window_analysis._analyze_one_trace(path,[_row(path,100075,100120)],'fence-gap',config,'python')
     assert row['details']==[]
     assert row['conclusion']=='多帧已绘制，提交状态待确认'
+    assert row['explanations']==[]  # 9ms is below 10% of the investigation span.
+    assert any(item['reason']=='mechanism_impact_below_threshold' for item in row['explanation_diagnostics'])
+    config['analysis_policy']['mechanism_min_impact_ratio']=.05
+    row,=window_analysis._analyze_one_trace(path,[_row(path,100075,100120)],'fence-gap',config,'python')
     assert row['explanations'][0]['impact_duration_ms']==9
     frame=build_fence_window_payload(dict(trace_count=1,windows=[row]))['frame']['items'][0]
     baseline=deepcopy(row);baseline['explanations']=[];baseline['explanation_diagnostics']=[]

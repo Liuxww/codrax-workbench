@@ -13,20 +13,7 @@ from collections import defaultdict
 from pathlib import Path
 
 
-_COUNTER_NAME=re.compile(r'^\s*(?:H:\s*)?(?:print\s*:?\s*C\b|C\s*\|)')
-_ASYNC_NAME=re.compile(r'^\s*(?:H:\s*)?(?:print\s*:?\s*[SF]\b|[SF]\s*\|)')
-
-
-def is_counter_event(row):
-    return (row.get('kind')=='counter' or row.get('marker_type')=='C' or row.get('ph')=='C' or
-            bool(_COUNTER_NAME.match(str(row.get('name') or ''))))
-
-
-def is_non_stack_marker(row):
-    return (is_counter_event(row) or bool(row.get('async_marker')) or
-            row.get('kind')=='async' or row.get('marker_type') in ('S','F') or
-            row.get('ph') in ('S','F') or
-            bool(_ASYNC_NAME.match(str(row.get('name') or ''))))
+from .trace_markers import is_counter_event, is_non_stack_marker
 
 
 def build_trace_window(rows, *, start_us, end_us, title="局部Trace", max_events=3000,

@@ -3,6 +3,9 @@ from collections import defaultdict
 from pathlib import Path
 import json
 import re
+from contextlib import nullcontext
+from perfsage.startup_checkpoint import check_cancelled
+from perfsage.report_recovery import atomic_text
 
 from perfsage.startup_auto import scan_startups
 from perfsage.startup_pipeline import _parse_cached, run_startup_analysis
@@ -99,19 +102,11 @@ def _discover_in_window(window, facts, path, association_config=None):
               main_work[0]['start_us'] if main_work else None)
     if response is None or not start<=response<=(first or end):
         return None,'application main thread TID %s found, but response/startup-work marker is missing' % pid
-    boundaries=[('区间开始',start)]
-    boundaries.extend((item['name'],item['start_us']) for item in
-                      sorted(lifecycle,key=lambda item:item['start_us'])
-                      if start<item['start_us']<(first or end))
-    boundaries.append(('应用首个 Buffer 提交' if first else '观察区间结束',first or end))
-    flow=[]
-    for (left_name,left),(right_name,right) in zip(boundaries,boundaries[1:]):
-        if right>left:
-            flow.append(dict(group='启动过程',
-                             stage=right_name,start_us=left,end_us=right,
-                             duration_ms=round((right-left)/1000,3)))
+    # Input discovery supplies only ownership and milestones. Official flow
+    # stages and interactive charts are built by the common startup analyzer.
     harmony=Path(path).suffix.lower()=='.sys' and not focus and not any(
-        re.search(r'bindApplication|activityStart|activityResume',item['name']) for item in lifecycle)
+        re.search(r'bindApplication|activityStart|activityResume|Choreographer[#.]doFrame',item['name'],re.I)
+        for item in lifecycle+frames)
     return dict(side='target',platform='harmony' if harmony else 'aosp',trace_id=Path(path).stem,
         startup_id='Excel row %d' % window['row'],trace_path=str(path),
         thread_id=tid,application_process_id=pid,
@@ -127,7 +122,7 @@ def _discover_in_window(window, facts, path, association_config=None):
             response='desktop_presentation_not_observed',
             first_frame=('application_RS_transaction_not_present_fence' if harmony else
                          'application_QueuedBuffer_not_present_fence') if first else 'not_observed',
-            complete='external_Excel_interval_end'),android_flow=flow),None
+            complete='external_Excel_interval_end')),None
 
 
 def run_startup_workbook(workbook_path, workspace, *, download_workers=4,
@@ -137,13 +132,15 @@ def run_startup_workbook(workbook_path, workspace, *, download_workers=4,
         workspace,download_workers=download_workers,trace_workers=trace_workers,config_path=config_path)
 
 
-def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=2,config_path=None,analysis_config=None):
+def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=2,config_path=None,analysis_config=None,
+                     completed_records=None,on_record=None,cancelled=lambda:False,publication_guard=None):
     from .window_inputs import validate_window_rows
     workspace = Path(workspace).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
     from .configuration import load_configuration
     config = dict(analysis_config) if analysis_config is not None else load_configuration(config_path)
     association_config=load_association_config(config_path) if analysis_config is None else dict(config.get('startup_association') or {})
+    check_cancelled(cancelled)
     windows = acquire_traces(validate_window_rows(input_rows),
                              workspace / 'trace-downloads', workers=download_workers,
                              max_bytes=int(config['budgets']['max_trace_bytes']))
@@ -153,12 +150,14 @@ def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=
     records, errors = [], []
     window_results = {}
     for path, trace_windows in by_trace.items():
+        check_cancelled(cancelled)
         launches=[]
         if Path(path).suffix.lower() in ('.ftrace', '.systrace', '.trace'):
             try:launches=scan_startups(path,association_config=association_config)
             except (OSError,ValueError):pass  # unified Trace facts remain usable
         facts=None;parse_error=None
         for item in trace_windows:
+            check_cancelled(cancelled)
             found = _match_launch(item, launches)
             if found is None:
                 if facts is None and parse_error is None:
@@ -193,15 +192,21 @@ def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=
                                                startup_id=record['startup_id'],
                                                first_frame_observed=record.get('first_frame_us') is not None)
     outcome = run_startup_analysis(_WindowStartupProvider(records), workspace,
-                                    workers=trace_workers,analysis_config=config)
+        workers=trace_workers,analysis_config=config,completed_records=completed_records,
+        on_record=on_record,cancelled=cancelled,publication_guard=publication_guard)
     analysis_path = workspace / 'analysis.json'
     result = json.loads(analysis_path.read_text(encoding='utf-8'))
     result['windows'] = [window_results[item['row']] for item in windows]
     if errors:
         result['errors'].extend(errors)
         result['status'] = 'PARTIAL' if records else 'FAIL'
-        analysis_path.write_text(json.dumps(result, ensure_ascii=False, indent=2,allow_nan=False), encoding='utf-8')
         from perfsage.startup_report import render_startup_report
-        (workspace / 'report.html').write_text(render_startup_report(result), encoding='utf-8')
-    (workspace / 'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2,allow_nan=False), encoding='utf-8')
+        html=render_startup_report(result)
+    payload=json.dumps(result, ensure_ascii=False, indent=2,allow_nan=False)
+    check_cancelled(cancelled)
+    with (publication_guard or nullcontext)():
+        if errors:
+            atomic_text(analysis_path,payload)
+            atomic_text(workspace/'report.html',html)
+        atomic_text(workspace/'result.json',payload)
     return workspace / 'report.html'

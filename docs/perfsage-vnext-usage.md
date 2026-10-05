@@ -193,7 +193,20 @@ Provider 帧号优先由 vNext Trace 索引解析；缺号或平台身份未命�
 
 `trace_marker` 不预设平台或点位字段：默认精确匹配名称，出现一个完整点位区间就生成一条异常记录。取证窗口使用该点位自身的 Trace 起止时间，不猜测载荷中 start_ts/end_ts 的单位或含义。字段值仅作严重程度，每条匹配记录仍计 1 个影响帧；调用方需保证点位代表一条异常帧记录。重复／嵌套的不同点位不会自动猜测为同一帧。未闭合或零长度点位不生成记录，并写入 incomplete_markers；字段缺失或无效写入 invalid_fields，不能当作已确认正常。
 
-旧的 `--jank-mode jank_event_sync` 已移除；原点位可通过下面的通用配置迁移，不再内置专用字段或 doFrame 锚点。旧模式任务需要重新导入，原有报告文件不受影响。
+`--jank-mode jank_event_sync` 已恢复为显式选择的 AOSP 内置检测器，其他口径不变，默认模式仍为 `external`。默认严格筛选 `jank_frames > 6`（不包含 6）；先通过同线程调用栈关联所属完整 doFrame，没有栈关联时允许唯一同线程包含该打点的 doFrame。以该帧结束时间向前取 `jank_frames × 16ms`，固定 16ms，不使用刷新率替换。无法关联帧的打点保留 unassociated_markers 诊断，不用事件打印时间或 appid 猜测帧身份。每帧计 1 个影响帧，多个同帧重复打点不重复计数。现有取证链路按应用进程与 VSYNC 关联 RenderThread，不把附近其他应用的渲染工作算入。
+
+Linux/Bash 目录输入：
+
+```bash
+python scripts/run_trace_vnext.py run /data/traces \
+  --jank-mode jank_event_sync \
+  --backend cpp --workers 8 \
+  --workspace outputs/jank-event
+```
+
+可用 `--config config/vnext/jank-event.example.json`，其中 `jank_detection.jank_frames_gt` 配置严格大于的门槛，`jank_frame_period_ms` 配置每级窗口毫秒数。此模式只检测 AOSP doFrame，不需窗口入口的 `--frame-platform` 参数。C++ 库需事先编译至项目默认位置；workers 仍为固定并发上限，不会自动按 CPU/内存资源调节。旧任务需重新导入运行；不改已有报告或冻结输出基线。
+
+下面是保留的通用 `trace_marker` 配置，仅判断字段大于 0、使用打点自身的区间，不等同于上述内置模式：
 
 ```json
 {
@@ -212,7 +225,7 @@ Provider 帧号优先由 vNext Trace 索引解析；缺号或平台身份未命�
 `match` 可选 `exact`（默认）或 `prefix`，区分大小写；`rule` 可选 `occurrence`（默认）、`positive_field`、`duration`。字段规则读取点位名称中的 `字段=数值`，仅正有限数值触发；耗时规则要求提供正数 `threshold_ms`，严格大于阈值才触发。规则配置进入指标版本，不同规则不会被当成同一比较口径。更换点位只需修改配置，无需改解析代码。
 
 
-五种运行方式分别为：
+除上述 `jank_event_sync` 外，其余五种运行方式分别为：
 
 ```powershell
 # 1. 用户指定异常点位（默认出现即异常）

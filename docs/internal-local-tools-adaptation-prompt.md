@@ -12,17 +12,23 @@ PerfSage 当前 Python 解释器执行，接收 `--request-json PATH --result-js
 
 ## 1. `scope_catalog.py`
 
-每次请求的 `sources` 只有一份 Trace，含 `side`、`trace_path`、`trace_id`、
-`source_id`、`sha256`。根据这份 Trace 从内部操作列表提取记录，每条只输出：
+每个数据目录、目标／基线侧只调用一次；请求包含 `data_directory`、`side`，
+`sources` 可有多份 Trace，含 `side`、`trace_path`、`trace_id`、`source_id`、`sha256`。
+返回该目录该侧的完整操作执行序列，PerfSage 按各 Trace 的时间轴分别匹配，每条输出：
 
 ```json
 {"schema":"perfsage-local-tool/1","records":[
   {"test_case_name":"用例A","execution_id":"执行1",
-   "operation_name":"浏览内容","start_us":1000000,"end_us":2400000}
+   "operation_name":"浏览内容","time_domain":"unix",
+   "start_us":1759622401000000,"end_us":1759622404000000}
 ]}
 ```
 
-时间使用该 Trace 时间轴上的微秒，`end_us` 必须大于 `start_us`。跨段的同一
+北京时间按 UTC+8 转为 Unix 微秒，声明 `time_domain: "unix"`，不要将开机累计
+微秒当成 Unix 微秒。旧 Trace 时间序列仍可声明 `time_domain: "trace"`。
+文件名前 `@` 的日期是采集开始的北京时间，后面的数字不是时间，工具不从中
+推算开机时刻；PerfSage 负责验证时钟对齐，只有第一条事件时保存近似候选。
+`end_us` 必须大于 `start_us`。跨段的同一
 操作可返回多条原始区间；不要在脚本中推断操作序号、操作类型、应用名，
 也不要重复 `side` 或 Trace 路径。PerfSage 负责注入目标／基线身份、计算
 操作序号并将范围关联到帧。

@@ -13,6 +13,7 @@ from .startup_attribution import build_budget, compare_budgets
 from .startup_milestones import response_observed
 from .startup_identity import is_binder_worker
 from .startup_presentation import resolve_startup_presentation
+from .trace_markers import is_non_stack_marker
 
 PHASES = [('response', '响应', 'start_us', 'response_us'),
           ('present', '首帧', 'response_us', 'first_frame_us'),
@@ -113,7 +114,7 @@ def describe_startup(row, facts, post_first_frame_us=2000000):
     evidence_stop = stop if stop is not None else min(facts['end_us'], row['first_frame_us']+post_first_frame_us)
     render_ids=set(row.get('render_thread_ids') or [])
     all_slices = [dict(s) for s in facts['slices']
-                  if (s.get('thread_id') == row['thread_id'] or
+                  if not is_non_stack_marker(s) and (s.get('thread_id') == row['thread_id'] or
                       ((s.get('thread_name') == 'RenderThread' or
                         (row.get('platform')=='harmony' and s.get('thread_id') in render_ids)) and
                        (not render_ids or s.get('thread_id') in render_ids)))
@@ -207,6 +208,7 @@ def describe_startup(row, facts, post_first_frame_us=2000000):
     row['critical_dependencies'],row['dependency_audit']=dependencies,dependency_audit
     for dep in dependencies:
         for s in facts['slices']:
+            if is_non_stack_marker(s):continue
             if s['thread_id']!=dep['thread_id']:
                 continue
             for relation in dep['relations']:

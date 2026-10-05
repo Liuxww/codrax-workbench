@@ -35,6 +35,48 @@ def test_startup_excel_uses_existing_startup_report_not_frame_report(tmp_path):
     assert result['startups'][0]['application_name'] == '阅读器'
 
 
+def test_aosp_excel_uses_three_phases_official_flow_and_interactive_report(tmp_path):
+    trace=tmp_path/'three-phases.ftrace'
+    trace.write_text(''.join([
+        _line(20,20,1.,'B','publishMotionEvent(inputChannel=com.android.launcher3/Home, action=1)'),
+        _line(20,20,1.001,'E',''),
+        _line(30,30,1.030,'B','startActivityInner'),_line(30,30,1.031,'E',''),
+        _line(67,66,1.040,'B','eglSwapBuffers'),_line(67,66,1.050,'E',''),
+        _line(67,66,1.050,'C','QueuedBuffer - com.android.launcher3/Home#0|1'),
+        'idle-0 (0) [000] .... 1.100000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=42 next_prio=120\n',
+        _line(42,42,1.100,'B','bindApplication'),
+        _line(42,42,1.110,'B','postAndWait'),
+        'app-42 (42) [000] .... 1.110000: sched_switch: prev_comm=app prev_pid=42 prev_prio=120 prev_state=S ==> next_comm=worker next_pid=77 next_prio=120\n',
+        _line(77,77,1.110,'B','decodeImage'),_line(77,77,1.140,'E',''),
+        'worker-77 (77) [000] .... 1.140000: sched_waking: comm=app pid=42 prio=120 target_cpu=0\n',
+        'worker-77 (77) [000] .... 1.140000: sched_switch: prev_comm=worker prev_pid=77 prev_prio=120 prev_state=S ==> next_comm=app next_pid=42 next_prio=120\n',
+        _line(42,42,1.140,'E',''),_line(42,42,1.150,'E',''),
+        'app-42 (42) [000] .... 1.150000: sched_switch: prev_comm=app prev_pid=42 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n',
+        _line(42,42,1.200,'B','activityStart'),_line(42,42,1.230,'E',''),
+        _line(42,42,1.250,'B','activityResume'),_line(42,42,1.260,'E',''),
+        _line(42,42,1.300,'B','performTraversals'),_line(42,42,1.350,'E',''),
+        _line(44,42,1.390,'B','eglSwapBuffers'),_line(44,42,1.400,'E',''),
+        _line(44,42,1.400,'C','QueuedBuffer - com.example.app/Main#0|1'),
+        _line(42,42,1.450,'B','contentDone'),_line(42,42,1.600,'E',''),
+    ]),encoding='utf-8')
+    book=tmp_path/'launch.xlsx';_workbook(book,trace=trace.as_uri(),start=1000,end=1500)
+    report=run_startup_workbook(book,tmp_path/'out',trace_workers=1)
+    result=json.loads((report.parent/'result.json').read_text(encoding='utf-8'))
+    row=result['startups'][0]
+    assert [p['label'] for p in row['trace_view']['phase_status']]==['响应','首帧','完成']
+    assert [p['duration_ms'] for p in row['trace_view']['phase_status']]==[50,350,100]
+    assert row['response_evidence']['process_id']==66
+    assert row['response_evidence']['thread_id']==67
+    html=report.read_text(encoding='utf-8')
+    assert all(label in html for label in ('Application 初始化','Activity 创建与初始化','UI 初始化与首次绘制'))
+    assert 'data-startup-stage=' in html and 'data-startup-stage-picker' in html
+    assert 'data-startup-problem-start' in html and 'const selectStage=' in html
+    causes=row['startup_causes']
+    assert any(c['title']=='postAndWait被worker阻塞，decodeImage高负载' for c in causes)
+    assert 'postAndWait被worker阻塞，decodeImage高负载' in html
+    assert not any(c['title']=='postAndWait等待' for c in causes)
+
+
 def test_unmatched_startup_window_is_not_reinterpreted_as_a_frame(tmp_path):
     trace = tmp_path / 'empty.ftrace'
     trace.write_text(_line(42, 42, 1.000000, 'B', 'unrelated') +

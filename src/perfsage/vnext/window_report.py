@@ -32,6 +32,11 @@ def _window_finding(row):
     representative=selected_frame
     if detail and detail.get('evidence_status')=='supported':
         hypothesis=detail['hypothesis'];status='supported'
+    elif row.get('conclusion')=='未找到应用帧':
+        status='insufficient'
+        hypothesis=dict(source='window_observation',mechanism='window_presentation',
+            status=status,summary='未找到应用帧',
+            reason='在观测区间及前序搜索范围内未找到可关联的应用帧')
     elif row.get('interval_work'):
         work=row['interval_work'][0];status='supported'
         hypothesis=dict(source='window_observation',mechanism='window_investigation',status=status,
@@ -46,6 +51,9 @@ def _window_finding(row):
         status='insufficient'
         hypothesis=dict(source='window_observation',mechanism='window_presentation',
             status=status,summary=experience['conclusion'],reason=experience.get('evidence'))
+    elif detail and (detail.get('conclusion')=='D状态增加' or
+                    detail.get('conclusion','').endswith('阻塞线程根因待确认')):
+        hypothesis=detail['hypothesis'];status=detail['evidence_status']
     elif long_frame:
         status='insufficient'
         reasons=[item.get('reason') or (item.get('hypothesis') or {}).get('reason')

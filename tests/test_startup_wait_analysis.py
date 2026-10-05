@@ -98,3 +98,28 @@ def test_main_running_supply_insufficiency_precedes_high_load():
     assert resolved['title']=='供给不足'
     assert resolved['impact_ms']==10
     assert '供给 50.0%' in wait_evidence_text(resolved['wait_root_causes'][0])
+
+
+def test_startup_wait_inherits_frame_policy_with_explicit_threshold_override():
+    from perfsage.analysis.pipeline import analysis_policy
+    cfg=dict(analysis_policy=dict(sleep_supply_ratio_threshold=.4,priority_threshold=120,
+                                 supply_threshold_ms=100),
+             thresholds=dict(supply_threshold_ms=15,priority_threshold=None))
+    policy=analysis_policy(cfg,'startup_wait')
+    assert policy['sleep_supply_ratio_threshold']==.4
+    assert policy['priority_threshold']==120
+    assert policy['supply_threshold_ms']==15
+
+
+def test_startup_sleep_uses_shared_canonical_result_not_stale_cause_text(monkeypatch):
+    from perfsage.analysis import pipeline
+    row,facts=fixture()
+    original=pipeline.analyze_observation
+    def analyze(*args,**kwargs):
+        hypotheses,other,audit=original(*args,**kwargs)
+        hypotheses[0]['sleep_detail']['cause']='postAndWait等待'
+        return hypotheses,other,audit
+    monkeypatch.setattr(pipeline,'analyze_observation',analyze)
+    explain_startup_waits(row,facts)
+    cause=row['flow_analysis']['stages'][0]['causes'][0]
+    assert cause['title']=='postAndWait被RenderThread阻塞，decodeImage高负载'

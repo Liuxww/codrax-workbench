@@ -6,7 +6,8 @@ Cronet RequestFinishedInfo.Metrics. A request's lifetime alone is not a cause.
 import math
 import re
 from copy import deepcopy
-from ..local_trace import is_counter_event, is_non_stack_marker
+from .impact import mechanism_impact_threshold
+from ..trace_markers import is_counter_event, is_non_stack_marker
 
 HARMONY_SOURCE='https://github.com/openharmony/communication_netstack/blob/OpenHarmony-5.0.0-Release/frameworks/js/napi/http/http_exec/src/http_exec.cpp'
 CRONET_SOURCE='https://developer.android.com/develop/connectivity/cronet/reference/org/chromium/net/RequestFinishedInfo.Metrics'
@@ -241,7 +242,8 @@ def interval_network_hypotheses(finding,policy=None):
         evidence=h['reason'],impact_duration_ms=h['candidate_impact_ns']/1e6,
         source='trace_network',source_url=h['network_detail']['source_url'],
         thread_id=finding.get('thread_id'),start_ns=finding['start_ns'],end_ns=finding['end_ns'],
-        network_detail=h['network_detail'],trace_markers=h['network_detail'].get('trace_markers') or []) for h in causes]
+        network_detail=h['network_detail'],trace_markers=h['network_detail'].get('trace_markers') or []) for h in causes
+        if h['candidate_impact_ns']>=mechanism_impact_threshold(finding['start_ns'],finding['end_ns'],policy)]
 
 
 def add_network_tracks(chart,start_ns,end_ns,causes):

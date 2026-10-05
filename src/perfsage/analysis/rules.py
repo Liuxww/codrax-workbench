@@ -8,11 +8,13 @@ from ..vnext.anomaly import normalize_name
 from .priority import lower_priority as _priority_lower, runnable_dependency_cause
 from .labels import mechanism_label
 from .function_load import aggregate_exclusive_load
+from .frequency_effects import frequency_scale
+from ..trace_markers import is_non_stack_marker
 from .decision_models import (StateAnalyzer, StateEvidence, StateDecision, ObservationAnalyzer,
                               BlockerEvidence, BlockerClassification, IOAllocation, FunctionLoadCandidates)
 
 
-INVESTIGATION_VERSION='deterministic-investigation/31-primary-preserved'
+INVESTIGATION_VERSION='deterministic-investigation/32-non-stack-marker-exclusion'
 
 STATE_LABELS={'running':'执行负载','runnable':'CPU调度等待','sleep':'同步等待',
               'd':'不可中断等待','io':'IO等待'}
@@ -53,6 +55,7 @@ def _sleep_java_lock(functions,segments):
     """Attribute observed Sleep overlap to an explicit ART lock slice only."""
     ranked=[]
     for function in functions or []:
+        if is_non_stack_marker(function):continue
         name=str(function.get('name') or '')
         if not _JAVA_LOCK_RE.search(name):continue
         left=int(function.get('start_ns') or 0);right=int(function.get('end_ns') or 0)
@@ -131,7 +134,7 @@ def _running_supply(resource_context,observed_duration_ns,running_ns,threshold_m
             current=frequency.get('frequency')
             if not overlap or not full_frequency or current is None:continue
             covered+=overlap
-            optimized_running+=overlap*min(max(float(current)/float(full_frequency),0.0),1.0)
+            optimized_running+=overlap*frequency_scale(current,full_frequency)
     coverage=covered/total if total else 0.0
     # Uncovered Running is deliberately left unchanged. This makes the
     # counterfactual conservative and prevents missing frequency events from
@@ -163,7 +166,8 @@ def _merged_duration(intervals):
 
 def _exclusive_function_load(functions,running_intervals=None):
     """Compatibility facade for shared, pure exclusive function accounting."""
-    return aggregate_exclusive_load(functions,running_intervals,_merged_duration)
+    return aggregate_exclusive_load(functions,running_intervals,_merged_duration,
+                                    is_work=lambda row: not is_non_stack_marker(row))
 
 
 def _leaf_function_load(functions):
@@ -394,7 +398,10 @@ def _build_sleep_detail(top, blocker: BlockerEvidence,
     result, states = blocker.result, blocker.states
     cause = classification.cause
     representative = top.get('representative_segment') or {}
-    functions = result.get('functions') or []
+    functions = [row for row in (result.get('functions') or []) if not is_non_stack_marker(row)]
+    blocked_function = representative.get('blocked_function')
+    if is_non_stack_marker({'name':blocked_function}):
+        blocked_function = None
     diagnostic = dict(
         status=(cause or {}).get('status') or 'insufficient',
         scope='attributed_blocking_intervals',
@@ -409,7 +416,8 @@ def _build_sleep_detail(top, blocker: BlockerEvidence,
         function_load_min_duration_ms=float(policy.get('function_load_min_duration_ms', 1.0)),
         function_load_min_running_ratio=float(policy.get('function_load_min_running_ratio', 0.10)))
     return dict(
-        blocked_function=representative.get('blocked_function') or '主线程函数',
+        blocked_function=blocked_function or '主线程函数',
+        blocked_function_id=representative.get('blocked_function_id') if blocked_function else None,
         blocker_thread_id=top.get('thread_id'),
         blocker_thread_name=normalize_thread_name(top.get('thread_name')) or '线程%s' % top.get('thread_id'),
         contribution_ns=int(top.get('contribution_ns') or 0),

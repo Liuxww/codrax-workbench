@@ -14,6 +14,7 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 
 from .provider_jank import metrics as jank_metrics
+from ..trace_clock import UNIX_MIN_US, epoch_bounds
 
 
 LOG = logging.getLogger(__name__)
@@ -74,6 +75,10 @@ def _scope_rows(rows, source):
             test_case_name=str(values['test_case_name']).strip(),
             test_case_execution_id=str(values['execution_id']).strip(),
             operation_name=str(values['operation_name']).strip()))
+        domain=row.get('time_domain', 'unix' if start>=UNIX_MIN_US else 'trace')
+        if domain not in ('trace','unix'):
+            raise ValueError('scope_catalog.records[%d]: time_domain must be trace or unix' % index)
+        output[-1]['time_domain']=domain
     return output
 
 
@@ -208,9 +213,34 @@ def apply_scopes(observations, sources, records):
         timestamp_us = float(start) / 1000
         end_us=float(observation.get('end_ns',start))/1000
         candidates = []
+        absolute_bounds=None
+        alignment=source.get('clock_alignment') or {}
         for row in by_source.get(observation.get('source_id'), ()):
             try:
-                if float(row['start_us']) <= timestamp_us < float(row['end_us']) and end_us<=float(row['end_us']):
+                domain=row.get('time_domain','unix' if float(row['start_us'])>=UNIX_MIN_US else 'trace')
+                if domain not in ('unix','trace'):continue
+                left,right=timestamp_us,end_us
+                if domain=='unix':
+                    absolute_bounds=epoch_bounds(start,observation.get('end_ns',start),alignment)
+                    if absolute_bounds is None:
+                        observation['scope_alignment']=dict(status=alignment.get('status','wall_clock_anchor_missing'),
+                            origin=alignment.get('origin'),capture_start_delay_ns=alignment.get('capture_start_delay_ns'))
+                        estimated=epoch_bounds(start,observation.get('end_ns',start),alignment,allow_estimate=True)
+                        if estimated is not None:
+                            left_ns,right_ns=estimated
+                            observation['estimated_unix_start_us']=left_ns//1000
+                            observation['estimated_unix_end_us']=(right_ns+999)//1000
+                            if (float(row['start_us'])<=left_ns//1000<float(row['end_us']) and
+                                    (right_ns+999)//1000<=float(row['end_us'])):
+                                candidate={field:row[field] for field in fields if row.get(field) not in (None,'')}
+                                candidate['status']='estimated_first_event'
+                                if candidate not in observation.setdefault('scope_candidates',[]):
+                                    observation['scope_candidates'].append(candidate)
+                        continue
+                    left,right=absolute_bounds[0]//1000,(absolute_bounds[1]+999)//1000
+                    observation['scope_alignment']=dict(status='aligned',origin=alignment.get('origin'),
+                        uncertainty_us=alignment.get('uncertainty_ns',0)/1000)
+                if float(row['start_us']) <= left < float(row['end_us']) and right<=float(row['end_us']):
                     candidates.append(row)
             except (KeyError, TypeError, ValueError):
                 continue

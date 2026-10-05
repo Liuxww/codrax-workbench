@@ -12,11 +12,20 @@ def canonical_node_key(value):
     return value
 
 
-def index_call_children(functions):
-    """Index every direct child, including incomplete children of complete parents."""
+def index_call_children(functions, is_work=lambda row: True):
+    """Index eligible children, retaining incomplete calls and bypassing excluded wrappers."""
     children = {}
+    markers = {canonical_node_key(row.get('id')): row for row in functions
+               if row.get('id') is not None and not is_work(row)}
     for row in functions:
-        children.setdefault(canonical_node_key(row.get('parent_id')), []).append(row)
+        if not is_work(row):
+            continue
+        parent = canonical_node_key(row.get('parent_id'))
+        seen = set()
+        while parent in markers and parent not in seen:
+            seen.add(parent)
+            parent = canonical_node_key(markers[parent].get('parent_id'))
+        children.setdefault(parent, []).append(row)
     return children
 
 
@@ -50,12 +59,14 @@ def measure_exclusive_call(row, children, running_bounds, merge_intervals):
                 inclusive_running_ns=inclusive_running, inclusive_wall_ns=wall, leaf=not direct)
 
 
-def aggregate_exclusive_load(functions, running_intervals, merge_intervals):
+def aggregate_exclusive_load(functions, running_intervals, merge_intervals, *, is_work=lambda row: True):
     """Deduplicate call counts by identity and retain existing per-row duration accounting."""
-    children = index_call_children(functions)
+    children = index_call_children(functions, is_work)
     running_bounds = [(row['start_ns'], row['end_ns']) for row in (running_intervals or [])]
     grouped = {}
     for row in functions:
+        if not is_work(row):
+            continue
         if not row.get('complete') or not row.get('scheduler_coverage_complete', row.get('complete')):
             continue
         load = measure_exclusive_call(row, children, running_bounds, merge_intervals)

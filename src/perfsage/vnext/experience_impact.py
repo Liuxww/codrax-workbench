@@ -13,13 +13,15 @@ _TOUCH = re.compile(r'(?<![\w])ACTION_(?:DOWN|UP|MOVE)(?![\w])', re.I)
 _DOWN = re.compile(r'(?<![\w])ACTION_DOWN(?![\w])', re.I)
 _MOVE = re.compile(r'(?<![\w])ACTION_MOVE(?![\w])', re.I)
 _UP = re.compile(r'(?<![\w])ACTION_UP(?![\w])', re.I)
-_OPERATION_END = re.compile(r'(?<![\w])(?:ACTION_UP|Activity(?:Start|Resume|Pause|Stop))(?![\w])', re.I)
+_EVENT_END = re.compile(r'(?<![\w])(?:ACTION_UP|Activity(?:Start|Resume|Pause|Stop))(?![\w])', re.I)
 _FRAME_START = re.compile(r'^\s*(?:Choreographer[#.]doFrame\s+\d+|(?:H:)?OnVsyncEvent(?:\s|$))', re.I)
 CLICK_FIRST_FRAME_CONCLUSION='点击首帧（ACTION_DOWN 后初始滑动）'
 
 
 def normalize_experience(experience):
     """Unify the earlier cohort and selected-frame labels, including saved runs."""
+    if experience.get('code')=='first_frame_after_operation':
+        return {}  # Removed context rule must not return through saved results.
     if experience.get('code') in ('initial_touch_moves','click_first_frame'):
         return dict(experience,code='click_first_frame',status='contextual',
                     conclusion=CLICK_FIRST_FRAME_CONCLUSION,
@@ -39,22 +41,18 @@ def _markers(raw, start_ns, end_ns, pattern, thread_ids=None):
     return found
 
 
-def _first_frame_after_operation(raw, frames, operation_name):
-    """Require an observed operation marker and the next frame on that thread."""
-    if not operation_name or not frames:
-        return None
+def _first_frame_after_event(raw,frames):
+    """Identify a concrete same-thread Trace event, not a supplied operation."""
+    if not frames:return None
     frame=min(frames,key=lambda item:int(item['start_ns']))
-    tid=str(frame['thread_id'])
     start=int(frame['start_ns'])
-    spans=(raw.get('functions') or {}).get(tid,[])
-    markers=[item for item in spans if _OPERATION_END.search(item.get('name') or '')
-             and 0<=start-int(item['end_ns'])<=500_000_000]
-    if not markers:
-        return None
+    spans=(raw.get('functions') or {}).get(str(frame['thread_id']),[])
+    markers=[item for item in spans if _EVENT_END.search(item.get('name') or '') and
+             0<=start-int(item['end_ns'])<=500_000_000]
+    if not markers:return None
     marker=max(markers,key=lambda item:int(item['end_ns']))
-    marker_end=int(marker['end_ns'])
     if any(_FRAME_START.search(item.get('name') or '') and
-           marker_end<int(item['start_ns'])<start for item in spans):
+           int(marker['end_ns'])<int(item['start_ns'])<start for item in spans):
         return None
     return marker
 
@@ -90,12 +88,13 @@ def classify_experience(raw, start_ns, end_ns, *, frames, operation_name=None):
         return dict(status='likely_low', code='first_window_draw',
                     conclusion='窗口首绘帧延迟，通常不造成动画跳帧',
                     evidence='候选绘帧线程明确标记 FIRST_DRAW_FRAME；不能据此排除启动响应延迟')
-    operation_marker=_first_frame_after_operation(raw,frames,operation_name)
-    if operation_marker:
-        return dict(status='contextual',code='first_frame_after_operation',
-                    conclusion='%s后的第一帧' % operation_name,
-                    evidence='同一主线程在 %s 后的第一帧；没有前序动画帧，但不能排除响应延迟' %
-                             (operation_marker.get('name') or '操作事件'))
+    event=_first_frame_after_event(raw,frames)
+    if event:
+        name=_EVENT_END.search(event['name']).group(0)
+        kind='点击事件' if name.upper()=='ACTION_UP' else '生命周期'
+        return dict(status='contextual',code='first_frame_after_event',
+                    conclusion='%s%s后的第一帧' % (name,kind),
+                    evidence='同一主线程在 %s 后的第一帧；不能据此排除响应延迟' % event['name'])
     initial_moves=_initial_touch_moves(raw,start_ns,end_ns,frame_thread_ids)
     if initial_moves:
         return dict(status='contextual',code='click_first_frame',

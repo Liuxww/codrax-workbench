@@ -81,8 +81,8 @@ def test_harmony_app_frame_reuses_frame_detection_and_exact_rs_transaction_link(
     assert intervals[0]['scope']['vsync_id'] is None
 
 
-def test_only_five_modes_are_accepted():
-    for mode in ('trace_marker','frame_duration','frame_interval','present_fence','external'):
+def test_only_declared_modes_are_accepted():
+    for mode in ('jank_event_sync','trace_marker','frame_duration','frame_interval','present_fence','external'):
         assert validate_config({'mode':mode,'marker':{'name':'custom'}})['mode']==mode
     try:validate_config({'mode':'auto'})
     except ValueError as exc:assert 'jank_detection.mode' in str(exc)
@@ -229,7 +229,7 @@ def test_marker_rules_and_quality_are_explicit():
     assert len(rows)==1 and rows[0]['scope']['severity']==3 and rows[0]['count']==1
     assert diagnostics['invalid_fields']==2 and diagnostics['incomplete_markers']==1
     assert diagnostics['matched_markers']==5
-    for invalid in ({'mode':'jank_event_sync'},{'mode':'trace_marker'},
+    for invalid in ({'mode':'trace_marker'},
                     dict(mode='trace_marker',marker=dict(name='X',rule='positive_field'))):
         with pytest.raises(ValueError):validate_config(invalid)
     duration=dict(mode='trace_marker',marker=dict(name='Late:',match='prefix',rule='duration',threshold_ms=.0001))
@@ -252,11 +252,92 @@ def test_custom_marker_cli_runs_from_text_trace(tmp_path,capsys):
     assert any(row.get('metric_kind')=='jank' for row in data['findings'])
 
 
-def test_marker_cli_rejects_old_option_and_wrong_mode():
+def test_marker_cli_rejects_unknown_mode():
     import pytest
     from perfsage.vnext.cli import main
     with pytest.raises(SystemExit):
-        main(['import','unused','--jank-mode','jank_event_sync'])
+        main(['import','unused','--jank-mode','unknown_event_mode'])
+
+
+def test_restored_event_sync_uses_strict_threshold_and_fixed_16ms_window():
+    from copy import deepcopy
+    raw=_raw();diagnostics={}
+    row=detect(raw,_source(),dict(mode='jank_event_sync',refresh_hz=120),diagnostics)[0]
+    assert row['scope']['declared_jank_frames']==7
+    assert row['scope']['do_frame_vsync_id']==42
+    assert row['scope']['platform']=='aosp'
+    assert row['locations'][0]['start']==28_000_000
+    assert row['locations'][0]['end']==140_000_000
+    assert row['count']==1 and row['count_unit']=='affected_frames'
+    assert diagnostics['qualifying_markers']==1
+    # Payload endpoints and 120 Hz do not replace the explicit 16 ms formula.
+    assert row['scope']['severity_window_ns']==112_000_000
+    for count in (0,5,6):
+        changed=deepcopy(raw)
+        changed['functions']['10'][1]['name']=changed['functions']['10'][1]['name'].replace('jank_frames=7','jank_frames='+str(count))
+        assert detect(changed,_source(),{'mode':'jank_event_sync'})==[]
+    wider=detect(raw,_source(),dict(mode='jank_event_sync',jank_frame_period_ms=20))[0]
+    assert wider['locations'][0]['start']==0
+    assert wider['definition_revision']!=row['definition_revision']
+    assert detect(raw,_source(),dict(mode='jank_event_sync',jank_frames_gt=7))==[]
+
+
+def test_event_sync_missing_frame_invalid_fields_and_non_stack_markers_are_audited():
+    from copy import deepcopy
+    import pytest
+    raw=_raw();raw['functions']['10'][1]['parent_id']=None
+    assert detect(raw,_source(),{'mode':'jank_event_sync'})[0]['scope']['frame_association']=='unique_same_thread_containing_do_frame'
+    raw['functions']['10'][0]['marker_complete']=False
+    diagnostics={}
+    assert detect(raw,_source(),{'mode':'jank_event_sync'},diagnostics)==[]
+    assert diagnostics['unassociated_markers']==1
+    for count in ('nan','7.5','-1',''):
+        changed=_raw()
+        changed['functions']['10'][1]['name']='jank_event_sync: jank_frames='+count
+        audit={}
+        assert detect(changed,_source(),{'mode':'jank_event_sync'},audit)==[]
+        assert audit['invalid_fields']==1
+    for tag in ('C','S','F'):
+        changed=_raw();changed['functions']['10'][1]['marker_type']=tag
+        assert detect(changed,_source(),{'mode':'jank_event_sync'})==[]
+    changed=_raw();changed['thread_names']={'10':'android.anim'}
+    assert detect(changed,_source(),{'mode':'jank_event_sync'})==[]
+    for override in (dict(jank_frames_gt=True),dict(jank_frames_gt=-1),dict(jank_frames_gt=6.5),
+                     dict(jank_frame_period_ms=0),dict(jank_frame_period_ms=float('inf'))):
+        with pytest.raises(ValueError):validate_config(dict(mode='jank_event_sync',**override))
+
+
+def test_event_sync_directory_cli_preserves_window_and_links_owned_render_thread(tmp_path,capsys):
+    from perfsage.vnext.cli import main
+    inputs=tmp_path/'traces';inputs.mkdir()
+    trace=inputs/'app.ftrace'
+    trace.write_text('\n'.join([
+        'app-10 (10) [000] .... 99.900000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=10 next_prio=120',
+        'app-10 (10) [000] .... 100.000000: tracing_mark_write: B|10|Choreographer#doFrame 42',
+        'RenderThread-11 (10) [001] .... 100.100000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=RenderThread next_pid=11 next_prio=120',
+        'RenderThread-11 (10) [001] .... 100.100000: tracing_mark_write: B|10|DrawFrames 42',
+        'RenderThread-11 (10) [001] .... 100.110000: tracing_mark_write: B|10|glCompileShader',
+        'RenderThread-11 (10) [001] .... 100.125000: tracing_mark_write: E|10',
+        'RenderThread-11 (10) [001] .... 100.130000: tracing_mark_write: E|10',
+        'RenderThread-11 (10) [001] .... 100.131000: sched_switch: prev_comm=RenderThread prev_pid=11 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120',
+        'app-10 (10) [000] .... 100.139000: tracing_mark_write: B|10|jank_event_sync: start_ts=1, end_ts=2, jank_frames=7, appid=123',
+        'app-10 (10) [000] .... 100.139100: tracing_mark_write: E|10',
+        'app-10 (10) [000] .... 100.140000: tracing_mark_write: E|10',
+        'app-10 (10) [000] .... 100.150000: sched_switch: prev_comm=app prev_pid=10 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120',
+    ])+'\n',encoding='utf-8')
+    assert main(['run',str(inputs),'--jank-mode','jank_event_sync','--backend','python',
+                 '--workers','1','--workspace',str(tmp_path/'runs')])==0
+    output=json.loads(capsys.readouterr().out)
+    data=json.loads((Path(output['run_dir'])/'analysis.json').read_text(encoding='utf-8'))
+    janks=[m for m in data['metrics'] if m['metric_kind']=='jank']
+    assert len(janks)==1 and janks[0]['count']==1
+    assert janks[0]['locations'][0]['start']==100_028_000_000
+    assert janks[0]['locations'][0]['end']==100_140_000_000
+    findings=[f for f in data['findings'] if f.get('metric_kind')=='jank']
+    assert findings
+    assert any(any(r['thread_id']==11 and r['name']=='glCompileShader'
+                   for r in f['result'].get('associated_render_functions',[])) for f in findings)
+    assert (Path(output['run_dir'])/'report.html').is_file()
 
 
 def test_marker_import_registers_custom_name_for_compact_discovery(tmp_path):

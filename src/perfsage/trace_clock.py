@@ -1,0 +1,87 @@
+"""Small clock anchors; never rewrite the Trace's original timestamps."""
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import re
+
+_BEIJING = timezone(timedelta(hours=8))
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_CAPTURE = re.compile(r'(?<!\d)(\d{14})(?!\d)')
+_REALTIME = re.compile(r'\brealtime_ts\s*=\s*(\d+)(?=\s|$)')
+_MARKER_EVENTS = ('print', 'trace_marker', 'tracing_mark_write',
+                  'tracing_mark_write_xacct', 'xacct_tracing_mark_write')
+UNIX_MIN_US = 946684800000000
+
+
+def filename_capture_time(path):
+    """The pre-@ date is Beijing capture start; the suffix has no clock meaning."""
+    prefix, separator, _ = Path(path).name.partition('@')
+    matches = _CAPTURE.findall(prefix) if separator else []
+    if len(matches) != 1:
+        return None
+    try:
+        value = datetime.strptime(matches[0], '%Y%m%d%H%M%S').replace(tzinfo=_BEIJING)
+    except ValueError:
+        return None
+    delta = value - _EPOCH
+    return dict(capture_start_unix_us=(delta.days * 86400 + delta.seconds) * 1000000,
+                timezone='Asia/Shanghai', precision_us=1000000, origin='filename_before_at')
+
+
+def realtime_sync_point(timestamp_ns, body):
+    """HiTrace realtime_ts is Unix milliseconds, paired with this event's clock."""
+    values = _REALTIME.findall(body)
+    if len(values) != 1 or len(re.findall(r'\brealtime_ts\s*=',body)) != 1:
+        return None
+    return dict(trace_ns=int(timestamp_ns), unix_ns=int(values[0]) * 1000000,
+                uncertainty_ns=999999, origin='trace_event_clock_sync')
+
+
+def is_clock_sync_event(kind, body):
+    return kind=='trace_event_clock_sync' or (
+        kind in _MARKER_EVENTS and body.lstrip().startswith('trace_event_clock_sync:'))
+
+
+def remember_clock_sync(points, point):
+    """Retain offset extrema, sufficient for millisecond anchor consistency."""
+    if point is None:
+        return
+    points.append(point)
+    if len(points)>2:
+        points.sort(key=lambda item:item['unix_ns']-item['trace_ns'])
+        points[:] = [points[0], points[-1]]
+
+
+def source_clock_alignment(path, facts):
+    capture = filename_capture_time(path)
+    points = facts.get('clock_sync_points') or []
+    if points:
+        offsets = [point['unix_ns'] - point['trace_ns'] for point in points]
+        lower = max(offsets)
+        upper = min(offset + int(point.get('uncertainty_ns', 0))
+                    for offset, point in zip(offsets, points))
+        if upper < lower:
+            return dict(status='conflicting_sync_points', capture=capture)
+        return dict(status='aligned', origin='trace_event_clock_sync',
+                    offset_ns=lower, uncertainty_ns=upper-lower, capture=capture)
+    start = facts.get('capture_start_ns')
+    if capture is not None and isinstance(start, int) and not isinstance(start, bool) and start >= 0:
+        return dict(status='aligned', origin='filename_and_capture_start',
+                    offset_ns=capture['capture_start_unix_us']*1000-start,
+                    uncertainty_ns=999999999, capture_start_ns=start, capture=capture)
+    first = facts.get('first_ns')
+    if capture is not None and isinstance(first, int) and not isinstance(first, bool) and first >= 0:
+        return dict(status='estimated_first_event', origin='filename_and_first_observed_event',
+                    offset_ns=capture['capture_start_unix_us']*1000-first,
+                    uncertainty_ns=999999999, capture_start_delay_ns=None, capture=capture,
+                    first_observed_ns=first)
+    return dict(status='capture_start_clock_missing' if capture else 'wall_clock_anchor_missing',
+                capture=capture, first_observed_ns=facts.get('first_ns'))
+
+
+def epoch_bounds(start_ns, end_ns, alignment, *, allow_estimate=False):
+    """Return conservative wall-clock bounds, including source anchor resolution."""
+    if alignment.get('status') != 'aligned' and not (
+            allow_estimate and alignment.get('status')=='estimated_first_event'):
+        return None
+    offset = int(alignment['offset_ns'])
+    return (int(start_ns)+offset, int(end_ns)+offset+int(alignment.get('uncertainty_ns', 0)))

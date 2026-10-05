@@ -1,6 +1,6 @@
 """Explain startup waits using the SAME deterministic branches as frame analysis."""
 import math
-from .analysis.results import wait_evidence_text, wait_impact_ns
+from .analysis.results import _hypothesis_title, wait_evidence_text, wait_impact_ns
 
 WAIT_STATES={'Sleep':'sleep','Uninterruptible':'d','IO':'io','Runnable':'runnable'}
 
@@ -8,7 +8,6 @@ WAIT_STATES={'Sleep':'sleep','Uninterruptible':'d','IO':'io','Runnable':'runnabl
 def explain_startup_waits(row,facts):
     from .trace_pipeline_vnext import query_snapshot
     from .analysis.pipeline import analyze_observation, analysis_policy
-    from .analysis.rules import _root_cause_label
     raw=facts.get('_trace_snapshot')
     cfg=facts.get('_startup_wait_config')
     if cfg is None:
@@ -53,7 +52,7 @@ def explain_startup_waits(row,facts):
                     continue
             h=cache[key]
             if h['status']=='supported':
-                resolved.append(dict(start_us=lo,end_us=hi,title=_root_cause_label(h),hypothesis=h))
+                resolved.append(dict(start_us=lo,end_us=hi,title=_hypothesis_title(h),hypothesis=h))
             else:unresolved.append(dict(start_us=lo,end_us=hi,reason=h.get('reason'),mechanism=h.get('mechanism')))
         audit.append(dict(function_name=cost['function_name'],path=cost['path'],state=cost['state'],
                           supported=resolved,unresolved=unresolved))

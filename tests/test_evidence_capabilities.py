@@ -53,10 +53,14 @@ def test_raw_cpu_limit_reduction_requires_running_on_the_affected_cpu(tmp_path):
         result=query_snapshot(raw,[dict(thread_id=thread,start_time_us=1001000,end_time_us=1020000,
             include_frame_trace=True)],'python')[0]
         return investigate(dict(thread_id=thread,start_ns=1001000000,end_ns=1020000000,result=result))['causes']
-    root=next(c for c in causes(10) if c['root_cause_id']=='resource_frequency_cap')
-    assert root['root_cause']=='CPU频率上限下降' and root['impact_duration_ms']==8
-    assert root['investigation_detail']['limit_origin']=='unknown'
-    assert root['investigation_detail']['optimization_benefit_ms'] is None
+    assert not any(c['root_cause_id']=='resource_frequency_cap' for c in causes(10))
+    result=query_snapshot(raw,[dict(thread_id=10,start_time_us=1001000,end_time_us=1020000,
+        include_frame_trace=True)],'python')[0]
+    audit=investigate(dict(thread_id=10,start_ns=1001000000,end_ns=1020000000,result=result))['diagnostics']
+    item=next(c for c in audit if c.get('root_cause_id')=='resource_frequency_cap')
+    assert item['reason']=='mechanism_impact_below_threshold'
+    assert item['investigation_detail']['active_limit_overlap_ms']==8
+    assert item['investigation_detail']['optimization_benefit_ms'] is None
     assert not any(c['root_cause_id']=='resource_frequency_cap' for c in causes(20))
     # Low frequency with no recorded reduction must not become a limit cause.
     raw['cpu_frequency_limits']={}

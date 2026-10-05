@@ -85,6 +85,9 @@ class SourceQueryRuntime:
         records = raw.pop('_compact_query_records', None)
         if records is not None:
             raw['_compact_source_metadata'] = (records.identity, records.metadata)
+        release = getattr(raw, 'release_read_cache', None)
+        if release is not None:
+            release()
 
     def __exit__(self, *_):
         if self.pool is not None:
@@ -124,6 +127,9 @@ class SourceQueryRuntime:
                 self.active.add(key)
             try:
                 self.check()
+                acquire = getattr(raw, 'acquire_read_cache', None)
+                if acquire is not None:
+                    acquire(self.check)
                 if raw.get('_query_index_owned') and '_fact_query_index' not in raw:
                     raw['_fact_query_index']=FactQueryIndex()
                 return self.query_facts(raw, queries, backend)

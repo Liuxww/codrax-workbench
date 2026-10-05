@@ -15,6 +15,7 @@ from .stress import run_stress
 from .trace_benchmark import benchmark_traces
 from .commands import CommandContext, execute_command
 from .entry_support import effective_configuration, preflight, completion_summary, completion_message, latest_run
+from .jank_detection import JANK_MODES
 
 
 def _window_arguments(parser, advanced=False, group=None):
@@ -86,7 +87,7 @@ def _run_arguments(parser, advanced=False):
     option('--backend', '计算后端；配置 backend', choices=['python', 'numpy', 'cpp'])
     option('--refresh-hz', '刷新率；配置 jank_detection.refresh_hz', type=float)
     option('--jank-mode', '丢帧口径；配置 jank_detection.mode',
-           choices=['trace_marker', 'frame_duration', 'frame_interval', 'present_fence', 'external'])
+           choices=JANK_MODES)
     option('--jank-marker', '标记名；配置 jank_detection.marker.name')
     option('--tool-dir', '辅助工具目录；配置 input.tool_dir', type=Path)
     option('--source-index', '源码索引；配置 source_index')
@@ -153,8 +154,7 @@ def build_parser(advanced=False):
     imp.add_argument('--config')
     imp.add_argument('--source-index')
     imp.add_argument('--history-run', action='append', default=[])
-    imp.add_argument('--jank-mode', choices=[
-                     'trace_marker', 'frame_duration', 'frame_interval', 'present_fence', 'external'])
+    imp.add_argument('--jank-mode', choices=JANK_MODES)
     imp.add_argument(
         '--jank-marker', help='Trace marker name for trace_marker mode; advanced rules use --config')
     imp.add_argument('--tool-dir', type=Path,

@@ -91,6 +91,31 @@ class HarmonyPresentationIndex:
                    str(c['draw'].get('id')),c['node_id'])) if candidates else None
 
 
+def _aosp_desktop_swap(row,facts,upper):
+    """Owned launcher swap fallback, never the input dispatcher's swap.
+
+    Excel may not include an UP marker. In that case only a unique recorded
+    launcher process is accepted; a display application name proves nothing.
+    """
+    pids=facts.get('thread_process_ids') or {}
+    names=facts.get('thread_names') or {}
+    owner=row.get('desktop_application_process_id')
+    if owner is None:
+        owners={pid for tid,pid in pids.items() if re.search(r'(?:^|[.])launcher(?:\d|[._]|$)',
+            str(names.get(tid,names.get(str(tid),''))),re.I)}
+        if len(owners)!=1:return None
+        owner=next(iter(owners))
+    first=row.get('first_frame_us')
+    end=min(upper,first) if first is not None else upper
+    swaps=[s for s in facts.get('slices') or [] if
+        pids.get(s['thread_id'],pids.get(str(s['thread_id'])))==owner and
+        not s.get('incomplete') and not s.get('async_marker') and
+        row['start_us']<=s['start_us']<s['end_us']<=end and
+        re.search(r'\bswapBuffers\b|eglSwapBuffers',s['name'],re.I)]
+    if not swaps:return None
+    return dict(process_id=owner,swap=min(swaps,key=lambda s:(s['end_us'],s['start_us'],str(s.get('id')))))
+
+
 def resolve_startup_presentation(original, facts):
     """Use the same presentation resolver for automatic and Excel launches.
 
@@ -147,6 +172,15 @@ def resolve_startup_presentation(original, facts):
         row['response_us']=desktop['presentation_us']
         evidence['response']='desktop_correlated_present_fence_wait_end'
         links['desktop']=desktop
+    elif row.get('platform')=='aosp' and row.get('response_us') is None:
+        fallback=_aosp_desktop_swap(row,facts,upper)
+        if fallback:
+            swap=fallback['swap'];desktop_pid=fallback['process_id']
+            row['desktop_application_process_id']=desktop_pid
+            row['response_us']=swap['end_us']
+            evidence['response']='desktop_owned_swapBuffers_fallback'
+            row['response_evidence']=dict(event_id=swap.get('id'),thread_id=swap['thread_id'],
+                process_id=desktop_pid,timestamp_source='AOSP_launcher_swapBuffers_end_RS_link_unavailable')
     row['milestone_evidence']=evidence
     row['presentation_links']=links
     row['boundary_diagnostics']=dict(response=evidence.get('response'),
