@@ -28,6 +28,14 @@ const run=code=>vm.runInContext(code,context);
 const text=element=>[element.textContent||'',...element.children.map(text)].join(' ');
 async function main() {
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
+  const variants=[];
+  for(let number=1;number<=15;number++) {
+    context.iconSlot={id:`slot-${number}`,name:`Codrax ${String(number).padStart(2,'0')}`};
+    const variant=run('agentIconVariant(iconSlot)');variants.push(variant);
+    assert.equal(run('agentIconVariant({...iconSlot,status:"busy"})'),variant);
+    assert.equal(run('agentIconVariant({...iconSlot,status:"idle"})'),variant);
+  }
+  assert.equal(new Set(variants).size,15);
   get('register-open').listeners.click();assert.equal(get('register-form').hidden,false);assert.equal(get('login-form').hidden,true);
   get('register-username').value='new-user';get('register-password').value='synthetic-password';get('register-confirm').value='different';
   const submitRegistration=()=>get('register-form').listeners.submit({preventDefault(){},target:get('register-form')});

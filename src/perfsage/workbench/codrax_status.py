@@ -208,8 +208,10 @@ def snapshot(store, probe=observe_processes, discover=None, installed_probe=obse
                 if metric is not None:
                     result[-1]['performance']=dict(metric,source='last_run',job_id=job['id'],measured_at=job['updated'])
                     break
-    discovered=(discover or discover_endpoint)()
-    if discovered and not any(slot['path']==discovered for slot in slots.values()):
+    # Environment discovery is an onboarding fallback, not another configured
+    # executor. Explicit slots are authoritative even when disabled/unavailable.
+    discovered=(discover or discover_endpoint)() if not slots and configuration_complete else None
+    if discovered:
         result.append(dict(id=hashlib.sha256(('discovered:'+discovered).encode()).hexdigest()[:24],
                            name='Codrax',enabled=False,profile_ids=[],job_ids=[],status='discovered',
                            source='environment',runtime_status=installed_probe(discovered)))

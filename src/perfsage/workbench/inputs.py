@@ -107,6 +107,10 @@ class UploadSink:
             with self.store.db(write=True) as db:
                 disk = sum(path.stat().st_size for path in self.directory.iterdir() if path.is_file())
                 referenced = db.execute('SELECT COALESCE(SUM(size),0) FROM assets WHERE project_id=? AND root_id IS NOT NULL', (self.project_id,)).fetchone()[0]
+                # Expanded uploads are managed files below subdirectories; the
+                # direct upload directory scan above does not include them.
+                referenced += sum(row['size'] for row in db.execute('SELECT size,storage_path FROM assets WHERE project_id=? AND root_id IS NULL',(self.project_id,))
+                                  if Path(row['storage_path']).parent != self.directory)
                 if disk + referenced + len(block) > self.limits['max_project_bytes']:
                     raise WorkbenchError('capacity_exceeded', 507)
                 self.stream.write(block)
@@ -373,7 +377,9 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False):
         return manifest
     try:
         if manifest is None:
-            proposed = _discover(store, dataset, request, cancelled, limits)
+            from .zip_uploads import expand
+            sources=expand(store,dataset,request.get('sources',[]),limits,cancelled)
+            proposed = _discover(store, dataset, dict(request,sources=sources), cancelled, limits)
             with store.db(write=True) as db:
                 prior = db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset_id,)).fetchone()[0]
                 if prior:

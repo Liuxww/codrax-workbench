@@ -18,6 +18,66 @@ from perfsage.workbench.inputs import UploadSink, decode_windows, prepare_datase
 TRACE = b'     demo-10 (   10) [000] .... 1.000001: tracing_mark_write: B|10|doFrame\n     demo-10 (   10) [000] .... 1.020001: tracing_mark_write: E\n'
 
 
+def test_uploaded_zip_expands_multiple_traces_and_retries_without_duplicate_assets(environment,tmp_path):
+    store,_=environment
+    archive=tmp_path/'bundle.zip'
+    with ZipFile(archive,'w') as zipped:
+        zipped.writestr('capture/one.ftrace',TRACE);zipped.writestr('capture/two.ftrace',TRACE)
+        zipped.writestr('README.txt','not a trace')
+    sink=UploadSink(store,'project','user','bundle.zip');sink.write(archive.read_bytes())
+    uploaded=sink.finish()
+    manifest=prepare_dataset(store,uploaded['id'])
+    assert len(manifest['entries'])==2 and not manifest['errors']
+    assert {row['name'] for row in manifest['entries']}=={'capture/one.ftrace','capture/two.ftrace'}
+    assert all(row['format']=='text_ftrace' for row in manifest['entries'])
+    assert prepare_dataset(store,uploaded['id'])==manifest
+    with store.db() as db:assert db.execute('SELECT COUNT(*) FROM assets').fetchone()[0]==3
+
+
+@pytest.mark.parametrize('name',['../escape.ftrace','/escape.ftrace','C:/escape.ftrace','CON.ftrace'])
+def test_uploaded_zip_rejects_unsafe_members(environment,tmp_path,name):
+    store,_=environment;archive=tmp_path/'bad.zip'
+    with ZipFile(archive,'w') as zipped:zipped.writestr(name,TRACE)
+    sink=UploadSink(store,'project','user','bad.zip');sink.write(archive.read_bytes());uploaded=sink.finish()
+    with pytest.raises(WorkbenchError,match='invalid_archive_path'):prepare_dataset(store,uploaded['id'])
+    with store.db() as db:assert db.execute('SELECT COUNT(*) FROM assets').fetchone()[0]==1
+    assert not list((store.project_dir('project')/'uploads').glob('zip-*'))
+
+
+def test_uploaded_zip_enforces_expanded_budget_and_cancellation(environment,tmp_path):
+    store,_=environment;archive=tmp_path/'bundle.zip'
+    from zipfile import ZIP_DEFLATED
+    with ZipFile(archive,'w',compression=ZIP_DEFLATED) as zipped:zipped.writestr('one.ftrace',TRACE*100)
+    sink=UploadSink(store,'project','user','bundle.zip',limits={'max_project_bytes':2000});sink.write(archive.read_bytes());uploaded=sink.finish()
+    with pytest.raises(WorkbenchError,match='capacity_exceeded'):prepare_dataset(store,uploaded['id'])
+    with pytest.raises(WorkbenchError,match='cancelled'):prepare_dataset(store,uploaded['id'],cancelled=lambda:True)
+    with store.db() as db:assert db.execute('SELECT COUNT(*) FROM assets').fetchone()[0]==1
+
+
+def test_expanded_zip_bytes_count_against_next_upload(environment,tmp_path):
+    store,_=environment;archive=tmp_path/'bundle.zip'
+    from zipfile import ZIP_DEFLATED
+    with ZipFile(archive,'w',compression=ZIP_DEFLATED) as zipped:zipped.writestr('one.ftrace',TRACE*10)
+    sink=UploadSink(store,'project','user','bundle.zip',limits={'max_project_bytes':3000});sink.write(archive.read_bytes())
+    prepare_dataset(store,sink.finish()['id'])
+    next_upload=UploadSink(store,'project','user','next.ftrace',limits={'max_project_bytes':3000})
+    with pytest.raises(WorkbenchError,match='capacity_exceeded'):next_upload.write(b'x'*2000)
+    assert not next_upload.temporary.exists()
+
+
+def test_uploaded_zip_cancel_during_extraction_cleans_staging(environment,tmp_path):
+    store,_=environment;archive=tmp_path/'bundle.zip'
+    with ZipFile(archive,'w') as zipped:zipped.writestr('one.ftrace',TRACE)
+    sink=UploadSink(store,'project','user','bundle.zip');sink.write(archive.read_bytes());uploaded=sink.finish()
+    calls=[]
+    def cancelled():
+        calls.append(1)
+        return len(calls)>=6
+    with pytest.raises(WorkbenchError,match='cancelled'):prepare_dataset(store,uploaded['id'],cancelled=cancelled)
+    assert not list((store.project_dir('project')/'uploads').glob('zip-*'))
+    assert len(prepare_dataset(store,uploaded['id'])['entries'])==1
+
+
 @pytest.fixture
 def environment(tmp_path):
     store = Store(tmp_path / 'workspace').initialize()

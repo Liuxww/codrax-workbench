@@ -105,6 +105,19 @@ def test_discovered_registered_tool_is_not_duplicated(tmp_path):
     assert len(result['items'])==1 and result['items'][0]['name']=='existing-slot'
 
 
+def test_fifteen_explicit_slots_do_not_add_unnumbered_environment_tool(tmp_path):
+    store=Store(tmp_path).initialize();tool=tmp_path/'configured-codrax';tool.write_text('synthetic')
+    config=setup(store,{'id':'Codrax 01','path':str(tool),'args':[]},False)
+    config['codrax']['executables']=[{'id':'Codrax %02d'%index,'path':str(tool),'args':[]} for index in range(1,16)]
+    with store.db(write=True) as db:db.execute('UPDATE profiles SET config=?',(encode(config),))
+    result=snapshot(store,discover=lambda:pytest.fail('explicit slots must not discover another tool'),
+                    installed_probe=lambda _:pytest.fail('must not probe external processes'))
+    assert [item['name'] for item in result['items']]==['Codrax %02d'%index for index in range(1,16)]
+    assert all(item['source']=='configuration' for item in result['items'])
+    tool.unlink()
+    assert len(snapshot(store,discover=lambda:pytest.fail('missing configured executable is not a discovery fallback'))['items'])==15
+
+
 def test_installed_process_requires_exact_path_and_permission(monkeypatch,tmp_path):
     import psutil
     from perfsage.workbench.codrax_status import observe_installed,_path

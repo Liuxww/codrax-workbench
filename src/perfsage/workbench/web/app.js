@@ -13,6 +13,7 @@ const errors = {unauthenticated:'登录已失效，请重新登录。',invalid_c
 Object.assign(errors,{analysis_memory_exhausted:'解析内存分配失败；可能触及任务进程树内存上限。请检查解析后端与服务内存预算后重试，未完成的输入不视为正常。',analysis_budget_exhausted:'分析取证预算耗尽；未完成的输入不视为正常或已排除。',analysis_failed:'分析未完成，请查看任务详情与诊断。',resource_limit:'任务触及服务资源上限，停止请求已保存。'});
 function notice(message = '') {$('notice').textContent = message;}
 Object.assign(errors,{username_exists:'用户名已存在，请换一个用户名。',registration_rate_limited:'注册过于频繁，请稍后重试。'});
+Object.assign(errors,{invalid_archive:'压缩包损坏或格式不支持，请使用有效 ZIP 文件。',invalid_archive_path:'压缩包包含不合法的文件路径，请重新打包。',duplicate_archive_path:'压缩包中存在重复文件路径，请重新打包。',unsupported_archive_member:'压缩包包含加密文件或特殊文件，请使用普通文件重新打包。',archive_no_traces:'ZIP 中没有支持的 Trace 文件。'});
 function registrationForm(open) {
   $('login-title').textContent = open ? '注册 Codrax 账号' : '登录 Codrax';
   $('login-form').hidden = open; $('register-form').hidden = !open;
@@ -281,7 +282,8 @@ async function loadCodraxSlots(generation = state.generation) {
       const meter = node('span',undefined,'slot-meter'); meter.setAttribute('aria-hidden','true');
       meter.append(node('span',undefined,'slot-block'));
         row.append(node('strong',slot.name),meter);
-        const icon = node('span',undefined,'codrax-icon'); icon.setAttribute('aria-hidden','true');
+        const variant = agentIconVariant(slot);
+        const icon = node('span',undefined,`codrax-icon robot-expression-${variant % 5} robot-detail-${Math.floor(variant / 5)}`); icon.setAttribute('aria-hidden','true');
         const head = node('span',undefined,'robot-head'), face = node('span',undefined,'robot-face');
         face.append(node('span',undefined,'robot-smile')); head.append(face);
         const body = node('span',undefined,'robot-body'); body.append(node('span',undefined,'robot-core'));
@@ -300,6 +302,13 @@ async function loadCodraxSlots(generation = state.generation) {
       const meter = node('span',undefined,'slot-meter');meter.setAttribute('aria-hidden','true');meter.append(node('span',undefined,'slot-block'));row.append(meter);$('codrax-slots').replaceChildren(row);
       row.append(node('p','状态未知','slot-state'),node('p','分析速度 暂无数据','slot-speed'));
   }}
+}
+function agentIconVariant(slot) {
+  const number = String(slot.name || '').match(/(\d+)\s*$/);
+  if(number && Number.isSafeInteger(Number(number[1]))) return (Number(number[1]) % 15 + 14) % 15;
+  let hash = 0;
+  for(const character of String(slot.id || slot.name || 'Codrax')) hash = (Math.imul(hash,31) + character.charCodeAt(0)) >>> 0;
+  return hash % 15;
 }
 function speedLabel(rate) {
   return typeof rate === 'number' && Number.isFinite(rate) && rate >= 0
