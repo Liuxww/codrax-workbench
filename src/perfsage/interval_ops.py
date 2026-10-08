@@ -37,10 +37,23 @@ def interval_pairs(function_intervals,query_intervals,backend='numpy',max_cells=
     """Return deterministic ``(query_index,function_index)`` half-open overlaps."""
     functions=[(integer(a),integer(b)) for a,b in function_intervals]
     queries=[(integer(a),integer(b)) for a,b in query_intervals]
-    if any(b<=a for a,b in functions+queries):raise ValueError('intervals must have positive duration')
+    for label,rows in (('function',functions),('query',queries)):
+        for index,(a,b) in enumerate(rows):
+            if b<a:
+                raise ValueError('%s interval end precedes start at index %d: start=%d end=%d' % (label,index,a,b))
+    if backend not in ('python','numpy','cpp'):raise ValueError('unknown interval backend: '+backend)
+    # A point or a clipped span [t,t) has no half-open overlap. The native ABI
+    # remains positive-only; compact empty rows here and restore source indices.
+    # Never turn reversed spans into empty evidence or invent a positive length.
+    if any(b==a for a,b in functions) or any(b==a for a,b in queries):
+        function_ids=[index for index,(a,b) in enumerate(functions) if b>a]
+        query_ids=[index for index,(a,b) in enumerate(queries) if b>a]
+        if not function_ids or not query_ids:return []
+        pairs=interval_pairs([functions[index] for index in function_ids],
+                             [queries[index] for index in query_ids],backend,max_cells)
+        return [(query_ids[q],function_ids[f]) for q,f in pairs]
     if backend=='python':
         return [(q,f) for q,(a,b) in enumerate(queries) for f,(x,y) in enumerate(functions) if a<y and x<b]
-    if backend not in ('numpy','cpp'):raise ValueError('unknown interval backend: '+backend)
     import numpy as np
     f=np.ascontiguousarray(functions,dtype=np.int64).reshape(-1,2)
     q=np.ascontiguousarray(queries,dtype=np.int64).reshape(-1,2)
