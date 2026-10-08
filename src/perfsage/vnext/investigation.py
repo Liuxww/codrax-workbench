@@ -18,9 +18,9 @@ from ..analysis.rules import (
     _merged_duration,
     _exclusive_function_load,
     _leaf_function_load,
-    _root_cause_label,
-    analyze_observation
+    _root_cause_label
 )
+from ..analysis.pipeline import analyze_observation, plan_evidence_query
 
 
 def _group_features(finding,hypothesis=None):

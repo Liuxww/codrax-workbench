@@ -53,7 +53,7 @@ TRIGGERS=(
 
 def needs_state_intervals(name):
     name=str(name or '')
-    return needs_gc_intervals(name) or any(pattern.search(name) for _,_,pattern,_,_ in FUNCTION_RULES) or any(
+    return bool(re.search(r'\b(?:monitor|lock)\s+contention\b',name,re.I)) or needs_gc_intervals(name) or any(pattern.search(name) for _,_,pattern,_,_ in FUNCTION_RULES) or any(
         pattern.search(name) for _,pattern,_,_,_ in TRIGGERS)
 
 
@@ -524,12 +524,15 @@ def investigate(finding,policy=None, *, include_existing=True, depth=0):
 
 def append_explanations(existing,causes):
     """Preserve every existing entry, particularly rank one, and deduplicate."""
-    from .lock_owners import JAVA_LOCK_KINDS, classify_java_lock_cause
+    from .lock_owners import JAVA_LOCK_KINDS, classify_java_lock_cause, split_java_lock_cause, java_lock_events, lock_group_key
     output=list(existing);seen={item.get('root_cause_id') for item in output}
-    for cause in causes:
+    for cause in [group for cause in causes for group in split_java_lock_cause(cause)]:
         java_lock=next((item for item in output if item.get('root_cause_id')=='lock_contention'
                        and item.get('lock_kind') in JAVA_LOCK_KINDS),None)
-        if cause['root_cause_id']=='android_monitor_wait' and java_lock is not None:
+        selected_events=java_lock_events((java_lock or {}).get('trace_markers') or [])
+        same_lock=bool(selected_events and cause.get('lock_group') and
+                       list(lock_group_key(selected_events[0]))==cause['lock_group'])
+        if java_lock is not None and (same_lock or cause['root_cause_id']=='android_monitor_wait'):
             position=output.index(java_lock)
             java_lock=dict(java_lock)
             output[position]=java_lock
@@ -539,6 +542,18 @@ def append_explanations(existing,causes):
             java_lock['trace_markers']=list(java_lock.get('trace_markers') or [])+[
                 marker for marker in cause.get('trace_markers') or []
                 if marker not in (java_lock.get('trace_markers') or [])]
+            continue
+        same_group=next((item for item in output if cause.get('lock_group') and
+                         item.get('lock_group')==cause['lock_group']),None)
+        if same_group is not None:
+            position=output.index(same_group)
+            merged=dict(same_group)
+            if cause.get('lock_wait_event_count') is not None:
+                for field in ('evidence','impact_duration_ms','lock_wait_event_count','wait_intervals_ns','markers_truncated'):
+                    if field in cause:merged[field]=cause[field]
+            merged['trace_markers']=list(same_group.get('trace_markers') or [])+[
+                marker for marker in cause.get('trace_markers') or [] if marker not in (same_group.get('trace_markers') or [])]
+            output[position]=merged
             continue
         if cause['root_cause_id'] in seen:continue
         seen.add(cause['root_cause_id']);output.append(dict(cause,rank=len(output)+1))

@@ -93,7 +93,6 @@ def main(argv=None):
             cwd=Path(args.codrax_cwd).expanduser().resolve()
             if not cwd.is_dir():raise SystemExit('Codrax工作目录不存在。')
             args.codrax_cwd=str(cwd)
-        connect_defaults(store,executable=args.codrax_executable,cwd=args.codrax_cwd)
         from .scheduler import Scheduler
         from .app import create_app
         import uvicorn
@@ -102,6 +101,8 @@ def main(argv=None):
         if args.deployment:
             from .deployment import load_deployment
             settings=load_deployment(args.deployment,args.port)
+        connect_defaults(store,executable=args.codrax_executable,cwd=args.codrax_cwd,
+                         configuration=settings.pop('codrax',None))
         if args.listen_ip!='127.0.0.1' and not args.deployment:raise SystemExit('指定监听IP时须提供 --deployment 配置文件。')
         from .deployment import validate_listener
         validate_listener(settings,args.listen_ip,args.port)

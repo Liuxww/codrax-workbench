@@ -802,7 +802,7 @@ def _select_window_scope(request: WindowRequest, trace: WindowTrace) -> WindowSe
                     start_time_us=left // 1000,
                     end_time_us=max(left // 1000 + 1, (right + 999) // 1000),
                     analysis_depth='deep', max_wakeup_depth=8, max_wakeup_nodes=256,
-                    include_frame_trace=index < 8 and kind == 'fence-gap',
+                    include_scheduler_transitions=True,include_frame_trace=index < 8 and kind == 'fence-gap',
                     frame_start_ns=left, frame_end_ns=right,
                     frame_vsync_id=frame.get('do_frame_vsync_id'))
                for index, (frame, (left, right)) in enumerate(zip(candidates, bounds))]
@@ -965,17 +965,19 @@ def _collect_window_interval(request: WindowRequest, facts_query: FactsQuery, se
         work_threads = list(dict.fromkeys(frame['thread_id'] for frame in ownership_frames))
         work_threads.extend(tid for tid in swaps.get('thread_ids', []) if tid not in work_threads)
         work_facts = facts_query(raw, [dict(thread_id=tid, start_time_us=work_start//1000,
-                                            end_time_us=(end_ns+999)//1000, analysis_depth='shallow', investigation_profile='none')
+                                            end_time_us=(end_ns+999)//1000, analysis_depth='shallow', investigation_profile='none',include_scheduler_transitions=True)
                                        for tid in work_threads], backend) if work_threads else []
         for tid, fact in zip(work_threads, work_facts):
             interval_work.extend(interval_image_work_hypotheses(dict(thread_id=tid,
                                                                      start_ns=work_start, end_ns=end_ns, result=fact),policy))
-            from ..analysis.pipeline import investigate
+            from ..analysis.pipeline import investigate, scheduler_state_explanations
             investigation = investigate(dict(thread_id=tid, start_ns=work_start, end_ns=end_ns,
                                              constraints=request.constraints,
                                              scope=dict(platform=next((frame.get('platform') for frame in ownership_frames
                                                                        if frame['thread_id'] == tid), None)), result=fact), policy)
             explanations.extend(investigation['causes'])
+            explanations.extend(scheduler_state_explanations(dict(thread_id=tid,result=fact,constraints=request.constraints,
+                hypotheses=[dict(scheduler_transitions=fact.get('scheduler_transitions'))])))
             explanation_diagnostics.extend(investigation['diagnostics'])
         interval_work.sort(key=lambda item: -item['impact_duration_ms'])
     if kind == 'fence-gap' and frame_decision['kind'] == 'fence_frame':

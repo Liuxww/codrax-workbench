@@ -55,3 +55,66 @@ def test_removed_registered_tool_does_not_stop_service_initialization(tmp_path):
     assert connect_defaults(store,lambda name:None)==0
     with store.db() as db:
         with pytest.raises(WorkbenchError):require_default_tool(db,read(store))
+
+
+def test_central_config_replaces_default_endpoints_idempotently(tmp_path):
+    store=Store(tmp_path/'service').initialize();basic_profile(store)
+    first=tmp_path/'first';first.write_text('synthetic')
+    second=tmp_path/'second';second.write_text('synthetic second')
+    managed={'enabled':True,'executables':[{'id':'one','path':str(first)},{'id':'two','path':str(second)}]}
+    assert connect_defaults(store,configuration=managed)==1
+    row=read(store);config=json.loads(row['config'])
+    assert [item['id'] for item in config['codrax']['executables']]==['one','two']
+    assert config['codrax']['semantic_version'].startswith('codrax-auto-cli/1:')
+    assert connect_defaults(store,configuration=managed)==0
+    assert read(store)==row
+    managed['executables']=managed['executables'][:1]
+    assert connect_defaults(store,configuration=managed)==1
+    assert read(store)['revision']==row['revision']+1
+    with store.db() as db:assert db.execute('SELECT COUNT(*) FROM profiles').fetchone()[0]==1
+    assert config['codrax']['executables'][1]['id']=='two'  # Old frozen request data remains intact.
+
+
+def test_central_config_disabled_and_invalid_do_not_fall_back(tmp_path):
+    store=Store(tmp_path/'service').initialize();basic_profile(store)
+    tool=tmp_path/'tool';tool.write_text('synthetic')
+    connect_defaults(store,lambda name:str(tool))
+    row=read(store)
+    with pytest.raises(ValueError):
+        connect_defaults(store,configuration={'enabled':True,'executables':[{'path':str(tmp_path/'missing')}]})
+    assert read(store)==row
+    connect_defaults(store,lambda name:pytest.fail('disabled config fell back'),configuration={'enabled':False})
+    assert not json.loads(read(store)['config'])['codrax']['enabled']
+    with store.db() as db:
+        with pytest.raises(WorkbenchError):require_default_tool(db,read(store))
+
+
+def test_serve_reads_central_file_before_starting_scheduler(tmp_path,monkeypatch):
+    from perfsage.workbench.cli import main
+    from perfsage.workbench import app,scheduler
+    import uvicorn
+    store=Store(tmp_path/'service').initialize()
+    with store.db(write=True) as db:
+        db.execute("INSERT INTO users(id,username,password_hash) VALUES('u','test','unused')")
+    tool=tmp_path/'codrax';tool.write_text('synthetic')
+    path=tmp_path/'deployment.json'
+    path.write_text(json.dumps({'schema':'workbench-deployment/1','allowed_hosts':['127.0.0.1:8765'],
+        'allowed_origins':['http://127.0.0.1:8765'],'secure_cookies':False,
+        'codrax':{'enabled':True,'executables':[{'id':'central','path':str(tool)}]}}))
+    calls=[]
+    class Scheduler:
+        def __init__(self,*args,**kwargs):pass
+        def start(self):
+            assert json.loads(read(store)['config'])['codrax']['executables'][0]['id']=='central'
+            calls.append('start')
+        def stop(self):calls.append('stop')
+    def create_app(*args,**kwargs):
+        assert 'codrax' not in kwargs
+        return object()
+    monkeypatch.setattr(scheduler,'Scheduler',Scheduler)
+    monkeypatch.setattr(app,'create_app',create_app)
+    monkeypatch.setattr(uvicorn,'run',lambda *args,**kwargs:calls.append('serve'))
+    main(['--workspace',str(store.root),'serve','--deployment',str(path)])
+    first=read(store)
+    main(['--workspace',str(store.root),'serve','--deployment',str(path)])
+    assert read(store)==first and calls==['start','serve','stop']*2

@@ -16,6 +16,10 @@ def resolve_frame_trace_names(frames, findings, sources):
             if side == 'baseline':
                 finding = findings.get((finding.get('comparison') or {}).get('baseline_observation_id')) or {}
             path = paths.get(finding.get('source_id'))
+            for cause in (frame.get(side) or {}).get('analysis_results') or []:
+                for owner in cause.get('lock_owners') or []:
+                    if str(owner.get('thread_name') or '').strip() in ('','<...>'):
+                        pending[path].append((owner['thread_id'],owner))
             for track in window.get('tracks') or []:
                 if str(track.get('thread_name') or '').strip() in ('', '<...>'):
                     try:
@@ -36,6 +40,9 @@ def resolve_frame_trace_names(frames, findings, sources):
             names = {str(track.get('thread_key')): track.get('thread_name')
                      for track in window.get('tracks') or []}
             for cause in (frame.get(side) or {}).get('analysis_results') or []:
+                for owner in cause.get('lock_owners') or []:
+                    names.setdefault(str(owner['thread_id']),owner.get('thread_name') or display_thread_name(None,owner['thread_id']))
+            for cause in (frame.get(side) or {}).get('analysis_results') or []:
                 for event in cause.get('lock_events') or []:
                     if event.get('owner_tid') is not None:
                         tid=event['owner_tid']
@@ -50,7 +57,9 @@ def resolve_frame_trace_names(frames, findings, sources):
                             states.get('runnable',0)/1e6,states.get('running',0)/1e6)
                     else:
                         detail+='，锁等待期间的调度证据未取得'
-                    cause['evidence']=(cause.get('evidence') or '')+'；'+detail
+                    if (not str(cause.get('root_cause_id') or '').startswith('scheduler_repeated_') and
+                            detail not in (cause.get('evidence') or '')):
+                        cause['evidence']=(cause.get('evidence') or '')+'；'+detail
             for relation in window.get('relations') or []:
                 if relation.get('kind') == 'wakeup' and '<...>' in str(relation.get('label')):
                     relation['label'] = '%s 唤醒 %s' % (

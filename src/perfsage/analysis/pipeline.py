@@ -3,11 +3,58 @@
 Scope selection and budgets remain with input adapters. The established
 primary result is preserved; additional investigations append explanations.
 """
-from .rules import analyze_observation, plan_evidence_query
+from .rules import analyze_observation as _analyze_observation, plan_evidence_query as _plan_evidence_query
+from .rules import state_fact_families
+from .state_mix import select_scheduler_states
+from .scheduler_patterns import switching_wait_states
+from .scheduler_explanations import scheduler_state_explanations
 from .network import interval_network_hypotheses
 from .explanations import investigate, append_explanations
 from .mechanisms import (build_frame_mechanism_context, frame_mechanism_hypotheses,
                          interval_image_work_hypotheses)
+
+
+def plan_evidence_query(observation, constraints=None):
+    plan = _plan_evidence_query(observation, constraints)
+    if plan['profile']=='none':return plan
+    selection = select_scheduler_states(observation, observation.get('result') or observation)
+    profiles = selection['selected_states']+switching_wait_states(
+        (observation.get('result') or {}).get('scheduler_transitions'))
+    # Keep the established primary's differential branch available as well.
+    profiles = list(dict.fromkeys([plan['profile']]+profiles))
+    families=list(plan['fact_families'])
+    for state in profiles:
+        families.extend(family for family in state_fact_families(state) if family not in families)
+    return dict(plan, profile=profiles[0] if len(profiles)==1 else 'all',
+                profiles=profiles, state_selection=selection,fact_families=families)
+
+
+def analyze_observation(observation, facts, constraints=None, policy=None, selected_state=None):
+    hypotheses, records, optimization = _analyze_observation(
+        observation, facts, constraints, policy, selected_state)
+    if selected_state is not None:return hypotheses, records, optimization
+    result = facts.get('result') or facts
+    selection = select_scheduler_states(observation, result)
+    primary = hypotheses[0]
+    if primary.get('mechanism') in ('excluded_by_constraint',) or (
+            result.get('thread_identity') or {}).get('status')=='multiple_incarnations':
+        return hypotheses, records, optimization
+    branches=[]
+    switching_states=[state for state in switching_wait_states(result.get('scheduler_transitions'))
+                      if (result.get('states_ns') or {}).get(state,0)>0]
+    for state in dict.fromkeys(selection['selected_states']+switching_states):
+        if state==primary.get('state'):continue
+        branch=_analyze_observation(observation, facts, constraints, policy, state)[0][0]
+        comparison=observation.get('comparison') or {}
+        if comparison.get('status') in ('paired','cohort') and (
+                comparison.get('state_delta_ns') or {}).get(state,0)<=0:
+            branch=dict(branch,status='insufficient',reason='选中状态未观察到正向调度时长增量')
+        branches.append(dict(branch,investigation_trigger='frequent_wait_transition') if
+                        state in switching_states and state not in selection['selected_states'] else branch)
+    # New state investigations are explanations, not additional statistical roots.
+    hypotheses[0]=dict(primary, state_analysis=dict(selection, branches=branches,switching_states=switching_states),
+                       scheduler_transitions=result.get('scheduler_transitions'))
+    return hypotheses, records, optimization
 
 
 def analysis_policy(config, path='frame'):
@@ -44,6 +91,7 @@ def frame_mechanism_results(findings, *, eligible_ids=None, audit_out=None):
         if audit_out is not None and investigation['diagnostics']:
             audit_out[identity]=investigation['diagnostics']
         output[identity]=append_explanations(output[identity],investigation['causes'])
+        output[identity]=append_explanations(output[identity],scheduler_state_explanations(finding))
         # Supplementary entries follow the primary, even when no old mechanism exists.
         output[identity]=[dict(row,rank=index+2) for index,row in enumerate(output[identity])]
     return output

@@ -107,6 +107,24 @@ sudo journalctl -u perfsage.service -n 50 --no-pager
 
 ## 4. 升级与回退
 
+下载源码压缩包解压升级时，代码目录可替换，`/etc/perfsage/` 配置、`/var/lib/perfsage/` 工作区和 `/var/lib/perfsage-backups/` 备份必须保留在代码目录之外。无需 Git 或公钥。将实际机器配置集中放在 systemd 已读取的 `/etc/perfsage/deployment.json`，不要修改仓库 default_config.json，也不要用示例文件覆盖实际部署文件。
+
+在该文件保留原 Host/Origin、limits、assistant_model 等字段，追加 Codrax 实例字段：
+
+```json
+"codrax": {
+  "enabled": true,
+  "executables": [
+    {"id": "Codrax 01", "path": "/实际绝对路径/codrax"},
+    {"id": "Codrax 02", "path": "/实际绝对路径/codrax"}
+  ]
+}
+```
+
+程序每次启动校验并同步既有默认分析配置，重复启动不新增 profile；此显式字段优先于旧默认 profile 和 PATH 自动发现。省略该字段则兼容旧登记方式；enabled=false 不回退自动启用。改文件后等待任务完成并重启，或代码升级时执行下列 update.py。无须再 add-profile，前端新任务选择“默认分析”；旧自建 profile 保留并仍使用原配置，已有任务使用冻结快照。args 默认自动生成，cwd 由每个实际 Trace 决定。可执行文件必须能被服务账号 perfsage 访问；本配置不解决个人目录权限或重写 Codrax 私人凭据。自动版本身份覆盖可执行文件与参数，修改工具外部 provider 配置时须同步更新 codrax.semantic_version。
+
+Nginx监听和 systemd运行账号仍属于系统服务配置，修改访问IP/端口需同时核对代理配置；此 JSON 不自动改写它们。Trace、历史、来源登记和任务状态属于工作区数据，不随压缩包替换。真实模型密钥继续使用受控环境文件，不复制到代码或网页。
+
 已有 systemd 部署，手动更新仓库代码后，在仓库根目录一条命令升级：
 
 ```bash

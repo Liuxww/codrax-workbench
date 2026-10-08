@@ -31,9 +31,10 @@ from .platform_knowledge import frame_marker_meaning
 from .stage_cache_vnext import StageCache
 from .analysis.network import network_function_kind, network_state_intervals
 from .analysis.explanations import needs_state_intervals, state_rows_in_window
+from .analysis.scheduler_patterns import scheduler_transitions
 
 TRACE_FACT_VERSION='trace-facts/15-raw-inode-identity'
-TRACE_QUERY_VERSION='trace-query/15-non-stack-marker-exclusion'
+TRACE_QUERY_VERSION='trace-query/17-lock-wait-state-intervals'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
               'render','draw','traversal','measure','layout','present','gpu','surface','compose',
@@ -1704,6 +1705,9 @@ def _assemble_query_result(window: QueryWindow, evidence: CollectedEvidence):
                   wakeup_source_graph=evidence.wakeup_source_graph, sleep_investigation=evidence.sleep_analysis,
                   causal_claim=False)
     result.update(evidence.additional)
+    if window.query.get('include_scheduler_transitions'):
+        result['scheduler_transitions']=scheduler_transitions(
+            state_rows_in_window(raw,tid,window.start_ns,window.end_ns),window.start_ns,window.end_ns)
     return result
 
 

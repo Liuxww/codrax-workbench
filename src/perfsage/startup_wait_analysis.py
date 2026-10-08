@@ -34,14 +34,14 @@ def explain_startup_waits(row,facts):
             (t['thread_id'] for t in row['execution_tracks'] if t['thread_name']==cost['thread_name']),None)
         for lo,hi in sorted(cost['intervals_us'],key=lambda ab:ab[0]):
             profile='all'
-            key=(tid,lo,hi,'state-mix-60/1')
+            key=(tid,lo,hi,'state-mix-60-80-top3/2')
             if raw is None or tid is None:
                 unresolved.append(dict(start_us=lo,end_us=hi,reason='trace_facts_missing'));continue
             if key not in cache:
                 if used>=limit:
                     unresolved.append(dict(start_us=lo,end_us=hi,reason='startup_wait_query_budget'));continue
                 used+=1
-                query=dict(thread_id=tid,start_time_us=math.floor(lo),end_time_us=math.ceil(hi),analysis_depth='deep',
+                query=dict(thread_id=tid,start_time_us=math.floor(lo),end_time_us=math.ceil(hi),analysis_depth='deep',include_scheduler_transitions=True,
                     investigation_profile=profile,include_trace_window=False,
                     sleep_wakeup_min_duration_us=policy.get('sleep_wakeup_min_duration_us',100))
                 try:

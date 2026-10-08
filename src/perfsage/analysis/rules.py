@@ -14,7 +14,7 @@ from .decision_models import (StateAnalyzer, StateEvidence, StateDecision, Obser
                               BlockerEvidence, BlockerClassification, IOAllocation, FunctionLoadCandidates)
 
 
-INVESTIGATION_VERSION='deterministic-investigation/33-gc-critical-path-explanations'
+INVESTIGATION_VERSION='deterministic-investigation/35-switching-wait-causes'
 
 STATE_LABELS={'running':'执行负载','runnable':'CPU调度等待','sleep':'同步等待',
               'd':'不可中断等待','io':'IO等待'}
@@ -80,6 +80,16 @@ def _sleep_java_lock(functions,segments):
     return max(ranked,key=lambda item:(item['duration_ns'],item['caller'])) if ranked else None
 
 
+def state_fact_families(state):
+    return list({
+        'running':('functions','cpu_frequency','cpu_frequency_limits','interrupts'),
+        'runnable':('scheduler_priority','competing_threads','cpu_frequency','cpu_frequency_limits','cpu_idle'),
+        'sleep':('wakeup_sources','binder_endpoints'),
+        'd':('blocked_reason',),
+        'io':('block_io',),
+    }[state])
+
+
 def plan_evidence_query(observation,constraints=None):
     """Choose the next deterministic fact family from shallow evidence.
 
@@ -106,13 +116,7 @@ def plan_evidence_query(observation,constraints=None):
     else:
         return dict(profile='none',trigger_state=None,basis='missing',
                     reason='scheduler_evidence_missing',fact_families=[])
-    families={
-        'running':['functions','cpu_frequency','cpu_frequency_limits','interrupts'],
-        'runnable':['scheduler_priority','competing_threads','cpu_frequency','cpu_frequency_limits','cpu_idle'],
-        'sleep':['wakeup_sources','binder_endpoints'],
-        'd':['blocked_reason'],
-        'io':['block_io'],
-    }[state]
+    families=state_fact_families(state)
     return dict(profile=state,trigger_state=state,basis=basis,
                 reason='inspect_'+{'running':'cpu_supply_then_leaf_load','runnable':'cpu_supply',
                     'sleep':'synchronous_wait','d':'lock_contention','io':'io_blocking'}[state],

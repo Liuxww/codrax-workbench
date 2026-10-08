@@ -1,6 +1,6 @@
 """Supplement startup evidence without rewriting stages or statistical titles."""
 import math
-from .pipeline import investigate, analysis_policy
+from .pipeline import investigate, analysis_policy, scheduler_state_explanations
 
 
 def explain_startup(row,facts):
@@ -23,7 +23,7 @@ def explain_startup(row,facts):
             diagnostics.append(dict(thread_id=tid,reason='startup_explanation_query_budget'));break
         try:
             result=query_snapshot(raw,[dict(thread_id=tid,start_time_us=math.floor(start),end_time_us=math.ceil(end),
-                analysis_depth='shallow',investigation_profile='none',max_explanation_queries=max(0,limit-used-1))],
+                analysis_depth='shallow',investigation_profile='none',include_scheduler_transitions=True,max_explanation_queries=max(0,limit-used-1))],
                 cfg.get('backend','numpy'))[0]
             investigation=investigate(dict(thread_id=tid,start_ns=int(start*1000),end_ns=int(end*1000),
                 scope=dict(platform=row.get('platform')),constraints=cfg.get('constraints') or {},result=result),policy)
@@ -31,6 +31,8 @@ def explain_startup(row,facts):
             used+=1;diagnostics.append(dict(thread_id=tid,reason='startup_explanation_query_failed',
                 explanation='启动补充证据查询未完成',detail=str(exc)));continue
         used+=1+investigation['queries'];causes.extend(investigation['causes']);diagnostics.extend(investigation['diagnostics'])
+        causes.extend(scheduler_state_explanations(dict(thread_id=tid,result=result,constraints=cfg.get('constraints') or {},
+            hypotheses=[dict(scheduler_transitions=result.get('scheduler_transitions'))])))
     if not causes and not diagnostics:return
     from .explanations import append_explanations
     row['supplementary_explanations']=append_explanations([],causes)

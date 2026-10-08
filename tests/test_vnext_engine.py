@@ -1207,8 +1207,9 @@ def test_state_first_planner_uses_positive_delta_and_stops_when_pair_has_no_grow
                  'comparison':{'status':'paired','state_delta_ns':{
                      'running':-5,'runnable':15,'sleep':2,'d':0}}}
     plan=plan_evidence_query(observation)
-    assert plan['profile']=='runnable'
-    assert plan['fact_families']==['scheduler_priority','competing_threads','cpu_frequency','cpu_frequency_limits','cpu_idle']
+    assert plan['profile']=='all' and plan['trigger_state']=='runnable'
+    assert plan['profiles']==['runnable','sleep']
+    assert plan['fact_families']==['scheduler_priority','competing_threads','cpu_frequency','cpu_frequency_limits','cpu_idle','wakeup_sources','binder_endpoints']
     observation['comparison']['state_delta_ns']={'running':-1,'runnable':0,'sleep':-2,'d':0}
     assert plan_evidence_query(observation)['profile']=='none'
 

@@ -16,6 +16,13 @@ def test_explicit_https_boundary_does_not_configure_network(tmp_path):
     assert 'bind' not in settings
 
 
+def test_central_codrax_settings_are_optional_and_pass_to_startup(tmp_path):
+    assert 'codrax' not in load_deployment(config(tmp_path),8765)
+    endpoints={'enabled':True,'executables':[{'id':'one','path':'/opt/tools/codrax'}]}
+    assert load_deployment(config(tmp_path,codrax=endpoints),8765)['codrax']==endpoints
+    with pytest.raises(WorkbenchError):load_deployment(config(tmp_path,codrax=[]),8765)
+
+
 def test_assistant_file_settings_are_optional_and_explicit(tmp_path,monkeypatch):
     assert 'assistant_model' not in load_deployment(config(tmp_path),8765)
     assert load_deployment(config(tmp_path,assistant_model={'enabled':False}),8765)['assistant_model']=={'enabled':False}

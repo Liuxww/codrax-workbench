@@ -756,6 +756,10 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         interval = (finding.get('window_evidence') or {})
         if hypothesis.get('mechanism')=='lock_contention' and (hypothesis.get('wait_detail') or {}).get('lock_kind')=='java_monitor':
             target['analysis_results'][0]['lock_kind']='java_monitor'
+            selected_marker=(hypothesis.get('wait_detail') or {}).get('marker')
+            target['analysis_results'][0]['trace_markers']=[dict(name=selected_marker,thread_id=finding.get('thread_id'),
+                start_ns=max(finding['start_ns'],row['start_ns']),end_ns=min(finding['end_ns'],row['end_ns']))
+                for row in (finding.get('result') or {}).get('functions') or [] if row.get('name')==selected_marker]
         candidates=llm_candidates(finding)
         if candidates:target['llm_candidates']=candidates
         audit = list(explanation_audit.get(finding['observation_id']) or [
@@ -817,9 +821,10 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                                          list(mechanism_results.get(finding['observation_id'], []))+[
             cause for cause in interval.get('explanations') or [] if cause['root_cause_id'] not in interval_ids])
         primary=target['analysis_results'][0]
-        if primary.get('lock_kind') in JAVA_LOCK_KINDS:
-            markers=primary.get('trace_markers') or [dict(name=(hypothesis.get('wait_detail') or {}).get('marker') or '')]
-            primary['lock_owners']=java_lock_owners(finding,markers)
+        for lock_cause in target['analysis_results']:
+            if lock_cause.get('lock_kind') not in JAVA_LOCK_KINDS:continue
+            markers=lock_cause.get('trace_markers') or [dict(name=(hypothesis.get('wait_detail') or {}).get('marker') or '')]
+            lock_cause['lock_owners']=java_lock_owners(finding,markers)
         baseline_data = None
         if baseline:
             baseline_states = baseline.get('result', {}).get('states_ns', {})

@@ -6,25 +6,34 @@ from pathlib import Path
 from .storage import encode, audit
 
 
-def connect_defaults(store, discover=shutil.which, *, executable=None, cwd=None):
+def connect_defaults(store, discover=shutil.which, *, executable=None, cwd=None, configuration=None):
+    if configuration is not None:
+        from ..vnext.codrax_runner import validate_config
+        managed=dict(configuration)
+        managed.setdefault('semantic_version','unconfigured')
+        # Validate the complete operator section before changing any profile.
+        # Auto versioning below hashes the executable and invocation arguments.
+        if managed.get('enabled') and managed['semantic_version']=='unconfigured':
+            managed['semantic_version']='codrax-auto-cli/1:pending'
+        managed=validate_config(managed)
     with store.db() as db:
         profiles=[dict(row) for row in db.execute("SELECT * FROM profiles WHERE project_id IS NULL AND name IN ('默认分析','基础规则（无模型）')")]
     updates=[]
     for profile in profiles:
         try:
             config=json.loads(profile['config'])
-            codrax=dict(config.get('codrax') or {})
+            codrax=dict(managed if configuration is not None else config.get('codrax') or {})
             endpoints=codrax.get('executables') or []
-            if not endpoints:
+            if not endpoints and configuration is None:
                 path=executable or discover('codrax')
                 if path:
                     endpoints=[dict(id='Codrax 01',path=str(Path(path).resolve()),args=[
                         '--request','{request_prompt}','--htrace','{trace_path}','--root-causes-out','{output_json}'])]
                     if cwd:endpoints[0]['cwd']=cwd
-            if not endpoints:continue
-            codrax.update(enabled=True,executables=endpoints)
+            if not endpoints and configuration is None:continue
+            codrax.update(enabled=codrax['enabled'] if configuration is not None else True,executables=endpoints)
             semantic=codrax.get('semantic_version','unconfigured')
-            if semantic=='unconfigured' or semantic.startswith('codrax-auto-cli/1:'):
+            if codrax['enabled'] and (semantic=='unconfigured' or semantic.startswith('codrax-auto-cli/1:')):
                 digest=hashlib.sha256()
                 for endpoint in endpoints:
                     path=endpoint if isinstance(endpoint,str) else endpoint['path']
@@ -37,6 +46,7 @@ def connect_defaults(store, discover=shutil.which, *, executable=None, cwd=None)
             config['codrax']=codrax
             if encode(config)!=profile['config']:updates.append((profile,config))
         except (OSError,ValueError,TypeError,KeyError,AttributeError):
+            if configuration is not None:raise
             continue
     with store.db(write=True) as db:
         # Missing tools do not stop history/report access, but admission must not

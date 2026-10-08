@@ -22,7 +22,7 @@ def load_deployment(path,port):
     if len(data)>65536:raise WorkbenchError('deployment_too_large')
     try:value=json.loads(data)
     except ValueError:raise WorkbenchError('invalid_deployment') from None
-    fields(value,('schema','allowed_hosts','allowed_origins','secure_cookies','allow_intranet_http','allow_company_http','limits','assistant_model'),('schema','allowed_hosts','allowed_origins','secure_cookies'))
+    fields(value,('schema','allowed_hosts','allowed_origins','secure_cookies','allow_intranet_http','allow_company_http','limits','assistant_model','codrax'),('schema','allowed_hosts','allowed_origins','secure_cookies'))
     if value['schema']!='workbench-deployment/1' or type(value['secure_cookies']) is not bool:raise WorkbenchError('invalid_deployment')
     hosts=value['allowed_hosts'];origins=value['allowed_origins']
     intranet=value.get('allow_intranet_http',False)
@@ -60,4 +60,7 @@ def load_deployment(path,port):
     if 'assistant_model' in value:
         from .assistant import validate_model_settings
         settings['assistant_model']=validate_model_settings(value['assistant_model'])
+    if 'codrax' in value:
+        if not isinstance(value['codrax'],dict):raise WorkbenchError('invalid_deployment_codrax')
+        settings['codrax']=value['codrax']
     return settings

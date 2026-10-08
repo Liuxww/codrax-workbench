@@ -801,7 +801,7 @@ def derive_observations(source,raw,metrics,backend,max_threads=32,max_wakeup_nod
                            max_wakeup_nodes=max_wakeup_nodes,max_wakeup_depth=max_wakeup_depth,
                            analysis_depth=analysis_depth)
                 if record['metric_kind'] in ('jank','jank_reference'):
-                    query.update(include_frame_trace=True,frame_start_ns=window[0],frame_end_ns=window[1])
+                    query.update(include_scheduler_transitions=True,include_frame_trace=True,frame_start_ns=window[0],frame_end_ns=window[1])
                     query['frame_vsync_id']=(record.get('scope') or {}).get('do_frame_vsync_id')
                 scope=dict(record.get('scope',{}))
                 if record.get('startup_type') is not None:scope.setdefault('startup_type',record['startup_type'])
@@ -1667,13 +1667,14 @@ def _plan_deep_investigation(observations, population_discovery, constraints):
         plan=plan_evidence_query(observation,constraints);observation['investigation_plan']=plan
         profile=plan['profile'];comparison=observation.get('comparison',{})
         if profile=='none':continue
-        deep_plan.setdefault(observation['observation_id'],set()).add(profile)
+        profiles=plan.get('profiles') or [profile]
+        deep_plan.setdefault(observation['observation_id'],set()).update(profiles)
         baseline_ids=[]
         if comparison.get('baseline_observation_id'):baseline_ids.append(comparison['baseline_observation_id'])
         baseline_ids.extend(comparison.get('baseline_observation_ids',[]))
         reference_ids[observation['observation_id']]=set(baseline_ids)
         for identity in baseline_ids:
-            deep_plan.setdefault(identity,set()).add(profile)
+            deep_plan.setdefault(identity,set()).update(profiles)
             if identity in by_observation:
                 by_observation[identity].setdefault('investigation_plan',dict(plan,reason='baseline_reference_for_'+plan['reason']))
     return DeepQueryPlan(by_observation,deep_plan,reference_ids,investigation_population)
@@ -1694,7 +1695,7 @@ def _query_deep_source(rows, raw, source, deep_plan, budgets, policy, backend,
             sleep_wakeup_min_duration_us=float(
                 policy.get('sleep_wakeup_min_duration_us',100)))
         if observation.get('metric_kind') in ('jank','jank_reference'):
-            query.update(include_frame_trace=True,frame_start_ns=observation['start_ns'],
+            query.update(include_scheduler_transitions=True,include_frame_trace=True,frame_start_ns=observation['start_ns'],
                          frame_end_ns=observation['end_ns'])
             query['frame_vsync_id']=(observation.get('scope') or {}).get('do_frame_vsync_id')
         inputs=dict(sha256=source.get('sha256'),query=query,backend=backend)

@@ -1,8 +1,37 @@
 """Explicit ART owner TIDs and activity observed during the lock wait."""
 import re
+import hashlib
 
 
 JAVA_LOCK_KINDS = {'java_monitor', 'art_runtime_lock', 'mixed_java_locks'}
+
+
+def lock_group_key(event):
+    return (event['lock_kind'],event['lock_name'] if event['lock_kind']=='art_runtime_lock' else
+            event.get('wait_location') or event.get('blocking_from') or 'Monitor')
+
+
+def lock_group_id(key):
+    return hashlib.sha256(repr(key).encode('utf8')).hexdigest()[:12]
+
+
+def lock_group_title(key):
+    return 'ART %s锁竞争' % re.sub(r'\s+lock$','',key[1],flags=re.I) if key[0]=='art_runtime_lock' else 'Java Monitor锁竞争'
+
+
+def split_java_lock_cause(cause):
+    if cause.get('root_cause_id')!='android_monitor_wait':return [cause]
+    groups={}
+    for event in java_lock_events(cause.get('trace_markers') or []):
+        key=lock_group_key(event)
+        source=next(marker for marker in cause['trace_markers'] if marker.get('name')==event['marker'] and
+                    marker.get('start_ns')==event['start_ns'] and marker.get('end_ns')==event['end_ns'])
+        groups.setdefault(key,[]).append(dict(source))
+    if not groups:return [cause]
+    return [dict(cause,root_cause_id='java_lock_'+lock_group_id(key),root_cause=lock_group_title(key),
+                 lock_kind=key[0],lock_group=list(key),trace_markers=markers,impact_duration_ms=None,
+                 evidence='锁等待：%s；观测到 %s 个等待片段，位置及持锁线程见关键证据' % (key[1],len(markers)))
+            for key,markers in groups.items()]
 
 
 def java_lock_events(markers):
@@ -20,7 +49,10 @@ def java_lock_events(markers):
                      lock_name=internal.group(1) if internal else 'Java 对象 Monitor',
                      lock_object_id=None)
         owner = re.search(r'\bowner tid:\s*(\d+)\b', name, re.I)
-        if owner:event['owner_tid'] = int(owner.group(1))
+        if owner:
+            tid=int(owner.group(1))
+            if 0<tid<=2_147_483_647:event['owner_tid']=tid
+            else:event['owner_tid_raw']=owner.group(1)
         runtime_owner = re.search(r'\bwith owner (.*?) \((\d+)\)', name, re.I)
         if runtime_owner:
             event.update(owner_runtime_name=runtime_owner.group(1),
@@ -35,7 +67,8 @@ def java_lock_events(markers):
 
 def classify_java_lock_cause(cause):
     """Add detail without changing root identity, rank or impact accounting."""
-    if cause.get('root_cause_id') not in ('lock_contention', 'android_monitor_wait'):
+    if (cause.get('root_cause_id') not in ('lock_contention', 'android_monitor_wait') and
+            not str(cause.get('root_cause_id') or '').startswith(('scheduler_repeated_','java_lock_'))):
         return cause
     if (cause.get('root_cause_id') == 'lock_contention' and
             cause.get('lock_kind') not in JAVA_LOCK_KINDS):
@@ -55,6 +88,7 @@ def java_lock_owners(finding, markers):
         if not match:
             continue
         tid = int(match[1])
+        if not 0<tid<=2_147_483_647:continue
         record = dict(thread_id=tid, marker=marker['name'],
                       start_ns=marker.get('start_ns'), end_ns=marker.get('end_ns'),
                       activity_status='not_observed', states_ns={})

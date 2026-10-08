@@ -1,16 +1,24 @@
 """Compose shared deterministic branches for mixed-state observations."""
 
 
-def analyze_state_mix(observation, result, policy=None):
-    from .pipeline import analyze_observation
+def select_scheduler_states(observation, result):
     states = result.get('states_ns') or {}
     ordered = sorted((s for s in ('running', 'runnable', 'sleep', 'd', 'io')
                       if states.get(s, 0) > 0), key=lambda s: -states[s])
-    duration = max(observation['end_ns'] - observation['start_ns'],
+    duration = max(int(observation.get('end_ns') or 0) - int(observation.get('start_ns') or 0),
                    sum(states.values()) + result.get('unknown_ns', 0))
-    selected = ordered[:1] if ordered and states[ordered[0]] > duration * .60 else ordered
-    selection = dict(duration_ns=duration, states_ns=dict(states),
-                     selected_states=selected, exclusive_dominance_threshold=.60)
+    count = 1 if ordered and states[ordered[0]] * 100 > duration * 60 else (
+        2 if sum(states[s] for s in ordered[:2]) * 100 > duration * 80 else 3)
+    return dict(duration_ns=duration, states_ns=dict(states),
+                selected_states=ordered[:count], exclusive_dominance_threshold=.60,
+                cumulative_top_two_threshold=.80, max_states=3,
+                shares={s:states[s]/duration if duration else 0 for s in ordered})
+
+
+def analyze_state_mix(observation, result, policy=None):
+    from .pipeline import analyze_observation
+    selection = select_scheduler_states(observation, result)
+    selected = selection['selected_states']
     if not selected:
         return analyze_observation(observation, result, policy=policy)[0][:1], selection
     # Keep all original facts. A branch selector must not erase other states,

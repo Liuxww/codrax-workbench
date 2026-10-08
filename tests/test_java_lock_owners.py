@@ -66,8 +66,9 @@ def test_mixed_classification_preserves_primary_and_merge_idempotence():
         dict(name='monitor contention with owner Worker (318)')])
     before=deepcopy(primary)
     result=append_explanations([primary],[extra])
-    assert len(result)==1
-    assert result[0]['lock_kind']=='mixed_java_locks'
+    assert len(result)==2
+    assert result[0]['lock_kind']=='art_runtime_lock'
+    assert result[1]['lock_kind']=='java_monitor'
     assert result[0]['root_cause']=='Java锁竞争'
     assert result[0]['impact_duration_ms']==12 and result[0]['rank']==1
     assert primary==before
@@ -95,3 +96,25 @@ def test_startup_cached_explanation_uses_shared_lock_classification():
     html=supplementary_evidence(dict(supplementary_explanations=[cause]))
     assert 'ART 内部锁' in html and 'InternTable lock' in html and 'TID 42' in html
     assert 'lock_events' not in cause
+
+
+def test_art_unknown_owner_sentinel_is_not_a_linux_thread():
+    marker=dict(name='Lock contention on ClassLinker classes lock (owner tid: 18446744073709551615)')
+    assert java_lock_owners({},[marker])==[]
+    event=java_lock_events([marker])[0]
+    assert 'owner_tid' not in event and event['owner_tid_raw']=='18446744073709551615'
+
+
+def test_independent_locks_do_not_accumulate_in_primary_details():
+    intern=dict(name='Lock contention on InternTable lock (owner tid: 42)',start_ns=0,end_ns=10)
+    other=dict(name='Lock contention on thread list lock (owner tid: 43)',start_ns=10,end_ns=20)
+    monitor=dict(name='monitor contention with owner Worker (318)',start_ns=20,end_ns=30)
+    primary=dict(root_cause='Java锁竞争',root_cause_id='lock_contention',rank=1,
+                 lock_kind='java_monitor',trace_markers=[intern],impact_duration_ms=12)
+    extra=dict(root_cause_id='android_monitor_wait',trace_markers=[intern,other,monitor])
+    result=append_explanations([primary],[extra])
+    assert len(result)==3 and result[0]['root_cause']=='Java锁竞争'
+    assert result[0]['trace_markers']==[intern] and result[0]['impact_duration_ms']==12
+    assert result[1]['root_cause']=='ART thread list锁竞争'
+    assert result[2]['root_cause']=='Java Monitor锁竞争'
+    assert append_explanations(result,[extra])==result
