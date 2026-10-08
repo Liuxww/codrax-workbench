@@ -6,7 +6,7 @@ from pathlib import Path
 from .storage import encode, audit
 
 
-def connect_defaults(store, discover=shutil.which):
+def connect_defaults(store, discover=shutil.which, *, executable=None, cwd=None):
     with store.db() as db:
         profiles=[dict(row) for row in db.execute("SELECT * FROM profiles WHERE project_id IS NULL AND name IN ('默认分析','基础规则（无模型）')")]
     updates=[]
@@ -16,10 +16,11 @@ def connect_defaults(store, discover=shutil.which):
             codrax=dict(config.get('codrax') or {})
             endpoints=codrax.get('executables') or []
             if not endpoints:
-                path=discover('codrax')
+                path=executable or discover('codrax')
                 if path:
                     endpoints=[dict(id='Codrax 01',path=str(Path(path).resolve()),args=[
                         '--request','{request_prompt}','--htrace','{trace_path}','--root-causes-out','{output_json}'])]
+                    if cwd:endpoints[0]['cwd']=cwd
             if not endpoints:continue
             codrax.update(enabled=True,executables=endpoints)
             semantic=codrax.get('semantic_version','unconfigured')

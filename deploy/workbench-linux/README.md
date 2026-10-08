@@ -1,5 +1,30 @@
 # Linux 公司内网 HTTP 门户
 
+## 普通账号后台部署（个人 Codrax 使用此方式）
+
+在自己的 Linux 账号下执行，不加 sudo，不要求Nginx、系统账号或系统级systemd：
+
+```bash
+python3 deploy/workbench-linux/start_user.py \
+  --server-ip 7.12.34.56 --allow-company-ip \
+  --codrax /你的个人目录/codrax \
+  --data-dir /你有权限的大容量目录/codrax-workbench \
+  --background
+```
+
+需要Python3.10+（含venv/pip）及可用依赖源；离线可加 --wheelhouse。脚本自动创建用户目录内venv、构建安装wheel、交互初始化登录账号，再以当前UID和原HOME/环境调用Codrax，不复制其二进制、不读取私人配置。Codrax依赖相对工作目录时加 --codrax-cwd /实际目录。默认监听指定IP的8765端口（可用 --port 修改），浏览器访问 http://实际IP:8765；访问IP须已分配到服务器，网络入口由运维允许。仍有登录、CSRF及精确Host/Origin校验，不接受0.0.0.0通配监听，7.x需要显式公司地址选项。
+
+程序、service工作区、tmp、deployment-runs和配置均在 --data-dir 下；构建失败保留wheel和中间文件供排错，不使用系统/tmp。TMPDIR/TMP/TEMP传递给服务及其子进程，但不能保证外部工具遵守这些变量。重复启动不自动升级已装venv、不覆盖现有账号/配置/已登记槽位；更换IP须明确检查配置。--background在首次交互初始化完成后分离会话并重定向日志，关闭普通终端/SSH不会向该进程发送会话挂断信号。该方式不提供机器重启或崩溃自动拉起；服务器若配置了注销时清理所有用户进程，仍须运维允许后台进程或配置用户级systemd留驻。
+
+查看日志与请求停止：
+
+```bash
+tail -f /你的数据目录/codrax-workbench/service.log
+python3 deploy/workbench-linux/start_user.py --data-dir /你的数据目录/codrax-workbench --stop
+```
+
+停止先核对Linux进程启动身份与命令工作区，再发送SIGTERM让服务按原取消/关闭流程退出，不直接杀进程组；请求发出不等于已经退出，须检查日志。PID复用或工作区不匹配时拒绝发送信号。安装/后台编排仅经过模拟测试，真实Linux进程、SSH退出及公司Codrax配置需现场验收。需要同步新脚本和重建当前wheel；旧perfsage-workbench不识别--listen-ip/--codrax-executable参数。预构建ZIP解压时命令改为 python3 start_user.py，其余参数相同。
+
 ## 一条命令安装并启动
 
 在 Git 仓库根目录执行（IP 和 Codrax 路径换成实际值）：

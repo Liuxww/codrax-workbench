@@ -365,3 +365,11 @@ wheel 和 Linux HTTP ZIP 更新，含默认接入部署说明，SHA256=d7af7d185
 新增deploy/workbench-linux/start.py，复用render.py、install.sh、已安装Store/CLI和systemd，不复制模型配置或分析规则。Git首次部署自动构建唯一wheel；预构建ZIP直接使用已有wheel。支持显式公司IPv4、端口、Codrax路径、离线wheelhouse和Nginx包含目录。首次交互设置账号，不设默认密码；完整既有安装只启动，残缺安装、不同IP或不同Nginx配置拒绝覆盖，已有不同Codrax不自动替换，文件比较以流式SHA256完成。Codrax固定安装路径纳入新systemd单元PATH。此入口不自动升级、备份恢复或安装发行版系统依赖，不访问私人配置，也不改防火墙。
 
 `python -m pytest tests/test_workbench_linux_start.py tests/test_workbench_linux_deploy.py -q --junitxml=outputs/workbench-local/linux-one-command-followup.xml` 为25 passed。模拟完整首次构建/安装/初始化/Nginx/启动命令路径与重复运行不构建、不初始化、保持旧配置，验证IP变化及残缺状态、配置碰撞拒绝。首次24 passed/1 failed（Windows模拟测试未将Python3.8开发环境模拟为目标3.10），修正测试环境后通过，初始产物linux-one-command.xml保留，未改冻结分析基线。启动器--help已检查，Linux ZIP加入start.py。没有实际Linux服务器，真实sudo/systemd/Nginx/pip/Codrax及公司网络仍需现场验收；不能将模拟通过表述为一键部署已经成功。
+
+### 2026-10-08：个人账号部署与后台运行
+
+用户个人Codrax不能由root访问。新增start_user.py，以当前普通账号构建、安装、初始化和运行，保留UID、HOME及环境，不使用sudo/Nginx/系统级systemd，不复制私人二进制。程序、数据、TMPDIR及构建中间文件落在指定--data-dir的大容量目录；失败保留产物。CLI新增显式--listen-ip，必须有匹配的精确Host/Origin配置；默认仍回环。新增--codrax-executable/--codrax-cwd只用于尚未登记的默认槽位，不覆盖已有配置或历史请求。应用构建也纳入scheduler finally关闭边界。
+
+--background在交互初始化后以start_new_session、关闭标准输入、重定向service.log运行，保存进程启动身份；--stop核对/proc启动身份和命令工作区，再SIGTERM触发原关闭流程。复用PID或工作区不符拒绝信号，重复启动有同身份记录时拒绝。不提供崩溃或开机自动拉起，不承诺绕过公司注销清理策略；真实Linux/SSH退出需现场验收。
+
+初步相关41 passed（user-deployment.xml），追加后台/复用PID行为后43 passed（user-background.xml），命令为 `python -m pytest tests/test_workbench_user_deploy.py tests/test_workbench_cli.py tests/test_workbench_deployment.py tests/test_workbench_default_codrax.py -q`。验证实际编排命令、环境继承、持久产物、重复运行保留账户/配置、不调用sudo/Nginx/systemd、精确监听校验及后台分离参数。仅模拟Linux部署，未执行真实工具；安装态CLI/default_codrax/deployment、wheel与Linux包同步，构建日志user-background-build.log，--help检查完成，本机运行服务保持原回环配置。

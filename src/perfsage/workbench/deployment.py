@@ -5,6 +5,18 @@ from urllib.parse import urlsplit
 from .contracts import LIMITS,WorkbenchError,fields
 
 
+def validate_listener(settings,address,port):
+    """Direct serving needs an exact configured IPv4 and matching HTTP origin."""
+    if address=='127.0.0.1':return
+    try:ip=ipaddress.IPv4Address(address)
+    except ValueError:raise WorkbenchError('invalid_listener') from None
+    if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip in ipaddress.ip_network('0.0.0.0/8'):
+        raise WorkbenchError('invalid_listener')
+    host=str(ip)+(':'+str(port) if port!=80 else '')
+    if settings.get('secure') or tuple(settings.get('hosts',()))!=(host,) or tuple(settings.get('origins',()))!=('http://'+host,):
+        raise WorkbenchError('listener_origin_mismatch',message='直接监听地址和端口必须与部署文件中的 Host/Origin 完全一致。')
+
+
 def load_deployment(path,port):
     with open(path,'rb') as stream:data=stream.read(65537)
     if len(data)>65536:raise WorkbenchError('deployment_too_large')

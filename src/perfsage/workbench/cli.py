@@ -22,7 +22,10 @@ def main(argv=None):
     commands=parser.add_subparsers(dest='command',required=True)
     commands.add_parser('init');commands.add_parser('doctor')
     reset=commands.add_parser('reset-account', aliases=['reset-admin']);reset.add_argument('username')
-    serve=commands.add_parser('serve');serve.add_argument('--port',type=int,default=8765);serve.add_argument('--deployment',help='显式本机配置；仍仅监听回环')
+    serve=commands.add_parser('serve');serve.add_argument('--port',type=int,default=8765);serve.add_argument('--deployment',help='显式部署配置文件')
+    serve.add_argument('--listen-ip',default='127.0.0.1',help='默认回环；指定公司IPv4须提供匹配的部署配置')
+    serve.add_argument('--codrax-executable',help='为尚未登记的默认槽位指定当前账号可执行的Codrax路径')
+    serve.add_argument('--codrax-cwd',help='新登记Codrax的工作目录，不覆盖已有槽位配置')
     root=commands.add_parser('add-root');root.add_argument('project');root.add_argument('path');root.add_argument('--label',required=True)
     profile=commands.add_parser('add-profile');profile.add_argument('config');profile.add_argument('--name',required=True);profile.add_argument('--project')
     backup=commands.add_parser('backup');backup.add_argument('destination');backup.add_argument('--full',action='store_true')
@@ -81,7 +84,16 @@ def main(argv=None):
             if not db.execute('SELECT 1 FROM users WHERE enabled=1').fetchone():raise SystemExit('先执行 init 交互初始化登录账号。')
         basic_profile(store)
         from .default_codrax import connect_defaults
-        connect_defaults(store)
+        import os
+        if args.codrax_executable:
+            path=Path(args.codrax_executable).expanduser().resolve()
+            if not path.is_file() or not os.access(path,os.X_OK):raise SystemExit('Codrax路径不存在或当前账号不可执行。')
+            args.codrax_executable=str(path)
+        if args.codrax_cwd:
+            cwd=Path(args.codrax_cwd).expanduser().resolve()
+            if not cwd.is_dir():raise SystemExit('Codrax工作目录不存在。')
+            args.codrax_cwd=str(cwd)
+        connect_defaults(store,executable=args.codrax_executable,cwd=args.codrax_cwd)
         from .scheduler import Scheduler
         from .app import create_app
         import uvicorn
@@ -90,9 +102,13 @@ def main(argv=None):
         if args.deployment:
             from .deployment import load_deployment
             settings=load_deployment(args.deployment,args.port)
+        if args.listen_ip!='127.0.0.1' and not args.deployment:raise SystemExit('指定监听IP时须提供 --deployment 配置文件。')
+        from .deployment import validate_listener
+        validate_listener(settings,args.listen_ip,args.port)
         scheduler=Scheduler(store,limits=settings['limits']);scheduler.start()
-        app=create_app(store.root,scheduler=scheduler,**settings)
-        try:uvicorn.run(app,host='127.0.0.1',port=args.port,workers=1,proxy_headers=False,access_log=False)
+        try:
+            app=create_app(store.root,scheduler=scheduler,**settings)
+            uvicorn.run(app,host=args.listen_ip,port=args.port,workers=1,proxy_headers=False,access_log=False)
         finally:scheduler.stop()
 
 
