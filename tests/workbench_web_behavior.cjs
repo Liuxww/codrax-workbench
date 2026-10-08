@@ -10,8 +10,10 @@ class Element {
   addEventListener(type,fn) {this.listeners[type]=fn;}
   setAttribute(key,value) {this.attrs[key]=value;}
   removeAttribute(key) {delete this.attrs[key];}
-  querySelectorAll(selector) {return selector==='input:checked' ? this.children.filter(x=>x.checked) : this.children.filter(x=>x.tag==='button');}
+  querySelectorAll(selector) {return selector==='input:checked' ? this.children.filter(x=>x.checked) : selector==='input' ? this.children.filter(x=>x.tag==='input') : this.children.filter(x=>x.tag==='button');}
   close() {this.open=false;}
+  showModal() {this.open=true;}
+  dispatchEvent(event) {if(this.listeners[event.type]) this.listeners[event.type](event);}
   focus() {}
 }
 const nodes=new Map();
@@ -19,7 +21,7 @@ const get=id=>{if(!nodes.has(id)) nodes.set(id,new Element());return nodes.get(i
 const calls=[];
 let route=async path=>path==='/session' ? {status:401,body:{error_code:'unauthenticated'}} : {body:{items:[]}};
 let uuid=0;
-const context=vm.createContext({console,Blob,URLSearchParams,Date,Map,Set,JSON,Promise,Number,Error,
+const context=vm.createContext({console,Blob,URLSearchParams,Date,Map,Set,JSON,Promise,Number,Error,Event:class {constructor(type){this.type=type;}},
   crypto:{randomUUID:()=>`key-${++uuid}`},setTimeout:()=>{},clearTimeout:()=>{},
   document:{hidden:false,getElementById:get,createElement:tag=>new Element(tag),querySelectorAll:()=>[],addEventListener:()=>{}},
   window:{addEventListener:()=>{}},
@@ -80,6 +82,11 @@ async function main() {
   route=async path=>({body:path==='/assistant/plan'?{plan:{action:'jobs',status:'failed'}}:{items:[]}});
   await run("sendAssistant('show failed tasks')");assert.equal(get('job-status-filter').value,'failed');
   assert(calls.some(x=>x.path==='/jobs?limit=20&status=failed'));assert(calls.some(x=>x.path==='/assistant/plan' && x.headers['X-CSRF-Token']==='csrf'));
+  await run("applyAssistantPlan({action:'jobs',period:'today_morning',kind:'analysis',time_basis:'started'},state.generation)");
+  assert(calls.some(x=>x.path==='/jobs?limit=20&period=today_morning&kind=analysis&time_basis=started'));
+  assert.match(text(get('assistant-messages')),/北京时间 00:00–12:00/);
+  await run("applyAssistantPlan({action:'jobs'},state.generation)");
+  assert.equal(run('state.assistantJobScope'),null);
   const beforeMutation=calls.filter(x=>x.path.endsWith('/cancel')).length;
   route=async()=>({body:{id:'job',status:'running',allowed_actions:['cancel']}});
   await run("applyAssistantPlan({action:'cancel',job_id:'job'},state.generation)");
@@ -124,6 +131,56 @@ async function main() {
   assert.equal(tableRow.children[5].children.find(x=>x.tag==='a').href,'/api/workbench/v1/artifacts/report-table/download');
   assert.equal(tableRow.children[5].children.find(x=>x.tag==='details').children[1].children.length,1);
   get('job-detail-close').listeners.click();assert.equal(get('job-detail').hidden,true);assert.equal(run('state.selectedJob'),null);
-  console.log('UI behavior checks passed: live details, downloads, stopping, stale responses, rerun retry/double-click, submission idempotency');
+  // Assistant confirmations reuse the native submit path and never dispatch on planning.
+  run("state.user={id:'u'};state.csrf='csrf';state.project={id:'p',allowed_actions:['analyze']}");
+  checked.checked=true;get('dataset-selection').children=[checked];get('mode-select').value='frame_duration';get('profile-select').value='profile';
+  const beforeConfirmed=calls.filter(x=>x.path==='/projects/p/jobs').length;
+  route=async()=>({body:{items:[],id:'confirmed'}});
+  await run("applyAssistantPlan({action:'submit_analysis'},state.generation)");
+  assert.equal(calls.filter(x=>x.path==='/projects/p/jobs').length,beforeConfirmed);
+  const approval=get('assistant-messages').children.at(-1).children.find(x=>x.tag==='button');
+  await Promise.all([approval.listeners.click(),approval.listeners.click()]);
+  assert.equal(calls.filter(x=>x.path==='/projects/p/jobs').length,beforeConfirmed+1);assert.equal(approval.disabled,true);
+  checked.checked=true;get('dataset-selection').children=[checked];await run("applyAssistantPlan({action:'submit_analysis'},state.generation)");
+  const changedApproval=get('assistant-messages').children.at(-1).children.find(x=>x.tag==='button');get('mode-select').value='present_fence';await changedApproval.listeners.click();
+  assert.equal(calls.filter(x=>x.path==='/projects/p/jobs').length,beforeConfirmed+1);assert.match(text(get('assistant-messages')),/表单已改变/);
+  const stale=run("(() => {const answer=node('div');assistantConfirm(answer,'confirm',state.generation,()=>request('/logout',{method:'POST',body:{}}));return answer.children[0];})()");
+  run('state.generation+=1');const beforeLogout=calls.filter(x=>x.path==='/logout').length;await stale.listeners.click();assert.equal(calls.filter(x=>x.path==='/logout').length,beforeLogout);
+  // Published reports are links; planning never auto-opens the report.
+  route=async path=>({body:path==='/jobs/job'?{id:'job',project_id:'p',status:'completed',allowed_actions:[]}:path.endsWith('/artifacts')?{items:[{id:'published',name:'report.html',media_type:'text/html',allowed_actions:['download','online']}]}:{items:[]}});
+  await run("applyAssistantPlan({action:'download',job_id:'job'},state.generation)");
+  assert.equal(get('assistant-messages').children.at(-1).children[0].children.find(x=>x.tag==='a').href,'/api/workbench/v1/artifacts/published/download');
+  assert.equal(get('report-frame').src,undefined);
+  // Directory import requires a second click and is restricted to the selected root.
+  route=async path=>({body:path==='/roots'?{items:[{id:'root',project_id:'p',label:'shared'}]}:{items:[]}});
+  const beforeImports=calls.filter(x=>x.path==='/projects/p/datasets' && x.method==='POST').length;
+  await run("applyAssistantPlan({action:'import_directory',parameters:{root_id:'root',relative_path:'samples'}},state.generation)");
+  assert.equal(calls.filter(x=>x.path==='/projects/p/datasets' && x.method==='POST').length,beforeImports);
+  const importApproval=get('assistant-messages').children.at(-1).children.find(x=>x.tag==='button');await importApproval.listeners.click();await importApproval.listeners.click();
+  assert.equal(calls.filter(x=>x.path==='/projects/p/datasets' && x.method==='POST').length,beforeImports+1);
+  route=async path=>({body:path==='/admin/users'?{items:[{id:'usr-other',username:'other',enabled:true}]}:{}});
+  const beforeDisable=calls.filter(x=>x.path.endsWith('/disable')).length;
+  await run("applyAssistantPlan({action:'disable_account',parameters:{account_id:'usr-other'}},state.generation)");
+  assert.equal(calls.filter(x=>x.path.endsWith('/disable')).length,beforeDisable);
+  const disableApproval=get('assistant-messages').children.at(-1).children.find(x=>x.tag==='button');await disableApproval.listeners.click();
+  assert.equal(calls.filter(x=>x.path.endsWith('/disable')).length,beforeDisable+1);
+  await run("applyAssistantPlan({action:'reset_account',parameters:{account_id:'usr-other'}},state.generation)");
+  const resetAnswer=get('assistant-messages').children.at(-1), password=resetAnswer.children.find(x=>x.tag==='label').children[0];password.value='synthetic-new-password';
+  const modelRequests=calls.filter(x=>x.path==='/assistant/plan').length;
+  await resetAnswer.children.find(x=>x.tag==='button').listeners.click();
+  assert.equal(password.value,'');assert.equal(calls.filter(x=>x.path==='/assistant/plan').length,modelRequests);
+  assert.equal(JSON.parse(calls.findLast(x=>x.path.endsWith('/reset')).body).password,'synthetic-new-password');
+  // Mixed upload sends Excel as windows while preserving the Trace selection.
+  run("state.project={id:'p'};state.inputLimits={max_upload_bytes:10000}");
+  get('upload-kind').value='trace';get('upload-side').value='target';
+  get('upload-files').files=[new Blob(['trace']),new Blob(['sheet'])];
+  get('upload-files').files[0].name='sample.ftrace';get('upload-files').files[1].name='windows.XLSX';
+  route=async()=>({body:{items:[]}});
+  get('upload-form').listeners.submit({preventDefault(){},target:get('upload-form')});
+  for(let i=0;i<15;i++) await new Promise(resolve=>setImmediate(resolve));
+  const uploaded=calls.filter(x=>x.path.includes('/uploads?'));
+  assert.equal(uploaded.length,2);
+  assert.match(uploaded[0].path,/kind=trace/);assert.match(uploaded[1].path,/kind=windows/);
+  console.log('UI behavior checks passed: existing flows, assistant controls and mixed Excel/Trace upload');
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

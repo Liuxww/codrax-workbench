@@ -4,7 +4,8 @@ import hashlib
 import pytest
 from perfsage.workbench.contracts import WorkbenchError
 from perfsage.workbench.version_source_contract import (
-    SCHEMA, lookup_request, lookup_result, download_request, download_receipt)
+    SCHEMA, lookup_request, lookup_result, download_request, download_receipt,
+    options_request, options_result, selected_lookup_request, version_group_selection)
 
 
 def found():
@@ -35,6 +36,16 @@ def test_multiple_files_need_explicit_selection_and_preserve_input():
     assert result == original
     with pytest.raises(WorkbenchError, match='version_candidate_not_found'):
         download_request(result, 'first-or-latest')
+
+
+def test_test_case_is_preserved_as_metadata_without_claiming_scope():
+    value = found()
+    value['items'][0]['labels'] = {'test_case':'music-playback','application':'demo'}
+    result = lookup_result(value)
+    assert result['items'][0]['labels']['test_case']=='music-playback'
+    assert 'windows' not in result['items'][0] and 'coverage' not in result
+    value['items'][0]['labels']['test_case']=''
+    with pytest.raises(WorkbenchError):lookup_result(value)
 
 
 @pytest.mark.parametrize('status', ['not_found', 'ambiguous'])
@@ -89,3 +100,92 @@ def test_filters_and_version_are_bounded_data():
     assert lookup_request('$(not executed)')['version'] == '$(not executed)'
     for version, filters in [('', {}), ('x'*257, {}), ('v', []), ('v', {'command': 'run'})]:
         with pytest.raises(WorkbenchError): lookup_request(version, filters=filters)
+
+
+def choices(action, product_id=None):
+    value = dict(schema=SCHEMA, action=action, status='found', snapshot_id=action+'-snapshot',
+                 items=[dict(id='product-1' if action=='products' else 'build-1',
+                             name='显示名称', revision='rev-1')], next_cursor=None)
+    if product_id is not None: value['product_id'] = product_id
+    return value
+
+
+def test_product_then_version_then_file_selection_chain():
+    products = options_result(choices('products'), options_request('products'))
+    versions = options_result(choices('versions','product-1'), options_request('versions', product_id='product-1'))
+    request = selected_lookup_request(products, 'product-1', versions, 'build-1')
+    assert request['product_id']=='product-1' and request['version_id']=='build-1'
+    assert request['product_revision']=='rev-1' and request['versions_snapshot_id']=='versions-snapshot'
+    result = lookup_result(found(), expected_version_id=request['version_id'])
+    assert download_request(result, 'object-1')['version_id']=='build-1'
+    with pytest.raises(WorkbenchError, match='version_content_changed'):
+        lookup_result(found(), expected_version_id='build-2')
+    with pytest.raises(WorkbenchError, match='version_product_changed'):
+        selected_lookup_request(products, 'product-2', versions, 'build-1')
+    with pytest.raises(WorkbenchError, match='version_selection_unresolved'):
+        selected_lookup_request(products, 'product-1', versions, '显示名称')
+
+
+def test_option_pagination_keeps_snapshot_and_product():
+    request = options_request('versions', product_id='product-1', cursor='page-2', snapshot_id='versions-snapshot')
+    assert options_result(choices('versions','product-1'),request)['product_id']=='product-1'
+    changed = choices('versions','product-1');changed['snapshot_id']='different'
+    with pytest.raises(WorkbenchError, match='snapshot_expired'):options_result(changed,request)
+    with pytest.raises(WorkbenchError):options_request('versions')
+    with pytest.raises(WorkbenchError):options_request('products',cursor='page-2')
+
+
+@pytest.mark.parametrize('change', [
+    {'items':[{'id':'product-1','name':'name'}]},
+    {'items':[{'id':'product-1','name':'name','revision':'rev','command':'run'}]},
+    {'status':'provider_unavailable'}, {'items':[]},
+])
+def test_option_failures_are_not_usable_choices(change):
+    value=choices('products');value.update(change)
+    with pytest.raises(WorkbenchError):options_result(value,options_request('products'))
+
+
+def test_empty_and_same_name_options_do_not_auto_select():
+    value=choices('products');value['items'].append(dict(value['items'][0],id='product-2'))
+    assert len(options_result(value,options_request('products'))['items'])==2
+    value['items'].append(dict(value['items'][0]))
+    with pytest.raises(WorkbenchError):options_result(value,options_request('products'))
+    empty=dict(choices('versions','product-1'),status='not_found',items=[])
+    assert options_result(empty,options_request('versions',product_id='product-1'))['items']==[]
+    with pytest.raises(WorkbenchError,match='version_selection_unresolved'):
+        selected_lookup_request(choices('products'),'product-1',empty,'build-1')
+
+
+def selection(side, number):
+    return dict(selection_id=side+'-'+str(number), side=side, product_id='product-'+str(number),
+                version_id='build-'+str(number), query_id='query-'+str(number), candidate_ids=['object-1','object-2'])
+
+
+@pytest.mark.parametrize('targets,baselines', [(1,0),(2,0),(1,1),(1,2),(2,1),(2,2)])
+def test_version_groups_allow_two_per_side_and_preserve_scope(targets, baselines):
+    groups = [selection('target',n) for n in range(targets)] + [selection('baseline',n) for n in range(baselines)]
+    original = copy.deepcopy(groups)
+    result = version_group_selection(groups)
+    assert result == original and groups == original
+    result[0]['candidate_ids'].append('extra')
+    assert groups == original
+
+
+@pytest.mark.parametrize('side', ['target','baseline'])
+def test_third_version_group_is_rejected(side):
+    groups = [selection(side,n) for n in range(3)]
+    if side=='baseline':groups.insert(0,selection('target',9))
+    with pytest.raises(WorkbenchError,match='version_group_limit_exceeded'):version_group_selection(groups)
+
+
+def test_version_groups_require_target_unique_groups_and_unique_selection():
+    with pytest.raises(WorkbenchError,match='version_target_required'):version_group_selection([selection('baseline',1)])
+    with pytest.raises(WorkbenchError,match='duplicate_version_group'):version_group_selection([selection('target',1)]*2)
+    row=selection('target',1);row['candidate_ids']=['object-1','object-1']
+    with pytest.raises(WorkbenchError,match='duplicate_version_candidate'):version_group_selection([row])
+    row=selection('target',1);other=dict(row,selection_id='other')
+    with pytest.raises(WorkbenchError,match='duplicate_version_candidate'):version_group_selection([row,other])
+    row=selection('target',1);row['candidate_ids']=[]
+    with pytest.raises(WorkbenchError):version_group_selection([row])
+    row=selection('target',1);row['expected_sha256']='browser-value'
+    with pytest.raises(WorkbenchError):version_group_selection([row])

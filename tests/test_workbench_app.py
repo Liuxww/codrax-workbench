@@ -34,6 +34,21 @@ def test_security_and_resource_identity(service):
     assert 'HttpOnly' in client.post('/api/workbench/v1/login',json={'username':'analyst','password':'synthetic-password-1234'},headers={'Origin':'http://testserver'}).headers['set-cookie']
 
 
+def test_assistant_resource_context_does_not_include_private_configuration(service):
+    from perfsage.workbench.assistant_actions import resource_context
+    app,client,headers,project,_=service
+    with app.state.store.db(write=True) as db:
+        db.execute('UPDATE profiles SET config=?', (json.dumps({'api_key':'private-model-key'}),))
+        db.execute('INSERT INTO import_roots(id,project_id,path,label) VALUES(?,?,?,?)', ('root-synthetic',project['id'],'/private/source','shared'))
+    context=resource_context(app.state.store)
+    text=json.dumps(context)
+    assert 'private-model-key' not in text and '/private/source' not in text
+    assert context['roots']==[{'id':'root-synthetic','label':'shared'}]
+    profile=context['profiles'][0]['id']
+    response=client.post('/api/workbench/v1/assistant/plan',headers=headers,json={'message':'查看这个任务','profile_id':profile,'selected_job_id':'not-a-job'})
+    assert response.status_code==422 and response.json()['error_code']=='invalid_assistant_context'
+
+
 def test_assistant_plans_do_not_execute_tasks_and_require_session(service,monkeypatch):
     app,client,headers,project,_=service
     profile=client.get('/api/workbench/v1/profiles').json()['items'][0]['id']
@@ -42,7 +57,7 @@ def test_assistant_plans_do_not_execute_tasks_and_require_session(service,monkey
     result=client.post('/api/workbench/v1/assistant/plan',json=payload,headers=headers)
     assert result.json()['source']=='builtin'
     from perfsage.workbench import assistant
-    monkeypatch.setattr(assistant,'plan',lambda *args:{'source':'model','plan':{'action':'jobs','status':'running'}})
+    monkeypatch.setattr(assistant,'plan',lambda *args,**kwargs:{'source':'model','plan':{'action':'jobs','status':'running'}})
     assert client.post('/api/workbench/v1/assistant/plan',json=payload,headers=headers).json()['plan']['action']=='jobs'
     with app.state.store.db() as db:assert db.execute('SELECT count(*) FROM jobs').fetchone()[0]==0
 
@@ -55,8 +70,9 @@ def test_assistant_server_file_overrides_profile_without_database_mutation(tmp_p
     session=client.post('/api/workbench/v1/login',json={'username':'operator','password':'synthetic-password-1234'},headers={'Origin':'http://testserver'}).json()
     headers={'Origin':'http://testserver','X-CSRF-Token':session['csrf']}
     seen=[]
-    def planner(config,message):
+    def planner(config,message,context=None):
         seen.append(config)
+        assert context is not None and 'jobs' in context
         return {'source':'builtin','plan':{'action':'jobs'}}
     monkeypatch.setattr(assistant,'plan',planner)
     for payload in ({'message':'show tasks'},{'message':'show tasks','profile_id':'ignored-profile'}):

@@ -25,6 +25,12 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 .assistant-toggle{position:fixed;right:28px;bottom:24px;z-index:30;border:1px solid #cbc7ec;border-radius:24px;padding:12px 18px;background:#fff;color:#5043a5;box-shadow:0 4px 18px #17243818}.assistant-panel{position:fixed;right:28px;bottom:78px;z-index:31;width:380px;max-width:calc(100vw - 32px);height:480px;max-height:calc(100dvh - 108px);background:#fff;border:1px solid #dddde8;border-radius:16px;box-shadow:0 12px 48px #17243826;display:flex;flex-direction:column;overflow:hidden}.assistant-panel[hidden]{display:none}.assistant-heading{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid #ececf2}.assistant-heading strong{color:#5043a5}.assistant-heading button{border:0;background:transparent;padding:4px;color:#687082}.assistant-help{font-size:12px;color:#79808e;margin:12px 16px;line-height:1.6}.assistant-messages{flex:1;min-height:0;overflow:auto;padding:0 16px 12px;display:flex;flex-direction:column;gap:12px;align-items:flex-start}.assistant-answer,.assistant-question{font-size:13px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:10px;padding:10px 12px;max-width:100%;margin:0;background:#f3f4f7;color:#424a5a}.assistant-question{align-self:flex-end;background:#eeebfa;color:#5043a5}.assistant-answer .row{flex-wrap:wrap}.assistant-answer button{font-size:12px}.assistant-shortcuts{display:flex;gap:6px;padding:8px 12px;flex-wrap:wrap}.assistant-shortcuts button{font-size:11px;border-radius:14px;padding:5px 8px}#assistant-form{display:flex;gap:8px;padding:12px;border-top:1px solid #ececf2}#assistant-input{min-width:0;flex:1;margin:0}#assistant-form button{background:#5043a5;color:white}@media(max-width:600px){.assistant-toggle{right:16px;bottom:16px}.assistant-panel{right:16px;bottom:70px}}
 
 /* Stable instance details; border colors remain reserved for runtime status. */
+.codrax-icon{filter:hue-rotate(var(--robot-hue,0deg)) drop-shadow(0 8px 7px #32577b15)}
+.robot-color-0{--robot-hue:0deg}
+.robot-color-1{--robot-hue:55deg}
+.robot-color-2{--robot-hue:-55deg}
+.robot-color-3{--robot-hue:180deg}
+.robot-color-4{--robot-hue:110deg}
 .robot-expression-1 .robot-face:before,.robot-expression-1 .robot-face:after{top:12px;height:7px;border-radius:3px}
 .robot-expression-1 .robot-smile{width:16px;left:22px}
 .robot-expression-2 .robot-face:before,.robot-expression-2 .robot-face:after{width:10px;height:10px;border-radius:50%}

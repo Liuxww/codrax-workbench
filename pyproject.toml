@@ -31,7 +31,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-perfsage = ["knowledge/*.json", "vnext/default_config.json", "workbench/web/*.html", "workbench/web/*.css", "workbench/web/*.js"]
+perfsage = ["knowledge/*.json", "vnext/default_config.json", "workbench/web/*.html", "workbench/web/*.css", "workbench/web/*.js", "workbench/web/*.xlsx"]
 
 [tool.setuptools.data-files]
 templates = ["templates/report.html", "templates/active_diagnosis.html"]

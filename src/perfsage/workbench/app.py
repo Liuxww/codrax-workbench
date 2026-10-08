@@ -133,7 +133,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.post(API+'/assistant/plan')
     async def assistant_plan(request:Request):
         user(request,True)
-        value=await body(request,('message','profile_id'),('message',))
+        value=await body(request,('message','profile_id','selected_job_id'),('message',))
         if assistant_model is not None:
             model_config={'llm':assistant_model}
         else:
@@ -145,7 +145,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if not assistant_capacity.acquire(blocking=False):raise WorkbenchError('assistant_busy',429,message='助手正在处理其他请求，请稍后重试。')
         try:
             from .assistant import plan
-            return await run_in_threadpool(plan,model_config,value['message'])
+            from .assistant_actions import resource_context
+            context=resource_context(store,value.get('selected_job_id'))
+            return await run_in_threadpool(plan,model_config,value['message'],context=context)
         finally:assistant_capacity.release()
 
     @app.get(API+'/admin/resources')
@@ -238,6 +240,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if status and status not in ('accepted','queued','ready','preparing','running','stopping','completed','partial','failed','cancelled','recovery_required'):raise WorkbenchError('invalid_status_filter')
         if len(query)>128:raise WorkbenchError('invalid_search')
         where='(j.created<? OR (j.created=? AND j.id<?))';args=[cursor[0],cursor[0],cursor[1]]
+        from .job_filters import query_filter
+        extra, parameters=query_filter(request.query_params)
+        where+=extra;args.extend(parameters)
         if status:where+=' AND j.status=?';args.append(status)
         if query:
             match='%'+query.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
@@ -487,6 +492,12 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         return {'items':[dict(row) for row in rows],'next_cursor':None}
 
     web=Path(__file__).parent/'web'
+    @app.get(API+'/templates/windows.xlsx')
+    def windows_template(request:Request):
+        user(request)
+        return FileResponse(str(web/'codrax-windows-template.xlsx'),
+                            media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                            filename='Codrax-windows-template.xlsx')
     @app.get('/')
     def index():return FileResponse(str(web/'index.html'))
     @app.get('/web/{name}')

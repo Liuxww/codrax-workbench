@@ -213,7 +213,8 @@ def decode_windows(path, default_application=None, max_bytes=None):
                 # XML expansion has a separate bounded budget; no extraction.
                 if sum(item.file_size for item in archive.infolist()) > min(limit, 32 * 1024 * 1024) or len(archive.infolist()) > 1000:
                     raise WorkbenchError('window_container_too_large', 507)
-            rows = read_windows(path, default_application=default_application)
+            rows = read_windows(path, default_application=default_application,
+                                resolve_relative_paths=False)
         elif path.suffix.lower() == '.json':
             value = json.loads(path.read_text(encoding='utf-8'))
             rows = validate_window_rows(value.get('windows') if isinstance(value, dict) else value,

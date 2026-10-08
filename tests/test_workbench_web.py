@@ -12,6 +12,20 @@ import perfsage.workbench
 ROOT = Path(perfsage.workbench.__file__).parent / 'web'
 
 
+def test_product_version_choices_and_radar_label():
+    html = (ROOT / 'index.html').read_text(encoding='utf-8')
+    document = Document(html)
+    ids = {attrs.get('id'): (tag, attrs) for tag, attrs in document.tags if 'id' in attrs}
+    assert ids['version-product'][0] == 'select' and ids['version-number'][0] == 'select'
+    assert 'disabled' in ids['version-product'][1]  # Internal tool has not been implemented.
+    assert '<option value="jank_event_sync">雷达</option>' in html
+    assert '先下载' in html
+    for prefix in ('version-target-2', 'version-baseline-1', 'version-baseline-2'):
+        assert ids[prefix+'-product'][0] == 'select'
+        assert ids[prefix+'-number'][0] == 'select'
+    assert '目标和基线各最多选择 2 组' in html
+
+
 class Document(HTMLParser):
     def __init__(self, text):
         super().__init__()

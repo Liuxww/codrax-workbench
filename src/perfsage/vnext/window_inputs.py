@@ -116,7 +116,8 @@ def read_window_kind(workbook_path):
     return next(iter(kinds),None)
 
 
-def read_windows(workbook_path, default_application=None, trace_root=None):
+def read_windows(workbook_path, default_application=None, trace_root=None,
+                 resolve_relative_paths=True):
     """Read an .xlsx catalog; preserve row numbers for actionable failures."""
     workbook_path = Path(workbook_path).resolve()
     if workbook_path.suffix.lower() != '.xlsx':
@@ -146,11 +147,13 @@ def read_windows(workbook_path, default_application=None, trace_root=None):
                    for field in columns):
                 continue
             trace = str(cell('trace')['link'] or cell('trace')['value']).strip()
+            if not trace:
+                raise ValueError('Excel row %d: Trace path is required' % row_number)
             parsed_trace = urlsplit(trace)
             if parsed_trace.scheme == 'file':
                 trace = url2pathname(('//' + parsed_trace.netloc if parsed_trace.netloc else '') +
                                      unquote(parsed_trace.path))
-            elif not parsed_trace.scheme and not Path(trace).is_absolute():
+            elif resolve_relative_paths and not parsed_trace.scheme and not Path(trace).is_absolute():
                 trace = str(((Path(trace_root) if trace_root is not None else workbook_path.parent) / trace).resolve())
             application = str(cell('application')['value'] or default_application or '').strip()
             report_url = str(cell('url')['link'] or cell('url')['value'] or '').strip()

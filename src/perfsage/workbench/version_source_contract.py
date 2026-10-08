@@ -9,12 +9,120 @@ from .contracts import WorkbenchError, fields
 
 SCHEMA = 'perfsage-version-source/1'
 MAX_PAGE_ITEMS = 500
+MAX_GROUPS_PER_SIDE = 2
+
+
+def version_group_selection(groups):
+    """Validate a selection draft; query metadata must be resolved by the server.
+
+    A selection group is a source scope for this submission, not a persistent
+    issue identity. This function does not download or admit analysis inputs.
+    """
+    if not isinstance(groups, list) or not 1 <= len(groups) <= 2 * MAX_GROUPS_PER_SIDE:
+        raise WorkbenchError('invalid_version_groups')
+    counts = {'target': 0, 'baseline': 0}
+    selected = []
+    identities, objects = set(), set()
+    for group in groups:
+        fields(group, ('selection_id', 'side', 'product_id', 'version_id', 'query_id', 'candidate_ids'),
+               ('selection_id', 'side', 'product_id', 'version_id', 'query_id', 'candidate_ids'))
+        side = group['side']
+        if not isinstance(side, str) or side not in counts:
+            raise WorkbenchError('invalid_version_groups')
+        counts[side] += 1
+        if counts[side] > MAX_GROUPS_PER_SIDE:
+            raise WorkbenchError('version_group_limit_exceeded')
+        row = {key: _text(group[key]) for key in ('selection_id', 'product_id', 'version_id', 'query_id')}
+        if row['selection_id'] in identities:
+            raise WorkbenchError('duplicate_version_group')
+        identities.add(row['selection_id'])
+        candidates = group['candidate_ids']
+        if not isinstance(candidates, list) or not 1 <= len(candidates) <= MAX_PAGE_ITEMS:
+            raise WorkbenchError('invalid_version_groups')
+        candidate_ids = [_text(value) for value in candidates]
+        for candidate in candidate_ids:
+            identity = (side, row['query_id'], candidate)
+            if identity in objects:
+                raise WorkbenchError('duplicate_version_candidate')
+            objects.add(identity)
+        selected.append(dict(row, side=side, candidate_ids=candidate_ids))
+    if not counts['target']:
+        raise WorkbenchError('version_target_required')
+    return selected
 
 
 def _text(value, maximum=256):
     if not isinstance(value, str) or not value.strip() or len(value) > maximum or any(ord(c) < 32 for c in value):
         raise WorkbenchError('invalid_version_tool_message')
     return value
+
+
+def options_request(action, *, product_id=None, cursor=None, snapshot_id=None):
+    """Discover choices one step at a time; versions belong to one product."""
+    if action not in ('products', 'versions'):
+        raise WorkbenchError('invalid_version_tool_message')
+    result = dict(schema=SCHEMA, action=action, limit=MAX_PAGE_ITEMS)
+    if action == 'versions':
+        result['product_id'] = _text(product_id)
+    elif product_id is not None:
+        raise WorkbenchError('invalid_version_tool_message')
+    if (cursor is None) != (snapshot_id is None):
+        raise WorkbenchError('invalid_version_tool_message')
+    if cursor is not None:
+        result.update(cursor=_text(cursor, 1024), snapshot_id=_text(snapshot_id))
+    return result
+
+
+def options_result(value, request):
+    """Validate tool-provided options, keeping empty distinct from unavailable."""
+    action = request.get('action')
+    if action not in ('products', 'versions'):
+        raise WorkbenchError('invalid_version_tool_message')
+    fields(value, ('schema', 'action', 'status', 'product_id', 'snapshot_id', 'items', 'next_cursor'),
+           ('schema', 'action', 'status', 'snapshot_id', 'items'))
+    if value['schema'] != SCHEMA or value['action'] != action or value['status'] not in ('found', 'not_found'):
+        raise WorkbenchError('invalid_version_tool_message')
+    if action == 'versions':
+        if value.get('product_id') != request.get('product_id'):
+            raise WorkbenchError('version_product_changed', 409)
+    elif value.get('product_id') is not None:
+        raise WorkbenchError('invalid_version_tool_message')
+    snapshot = _text(value['snapshot_id'])
+    if request.get('snapshot_id') is not None and snapshot != request['snapshot_id']:
+        raise WorkbenchError('snapshot_expired', 409)
+    items = value['items']
+    if not isinstance(items, list) or len(items) > MAX_PAGE_ITEMS:
+        raise WorkbenchError('invalid_version_tool_message')
+    choices = []
+    for item in items:
+        fields(item, ('id', 'name', 'revision'), ('id', 'name', 'revision'))
+        choices.append({key: _text(item[key]) for key in ('id', 'name', 'revision')})
+    if len({item['id'] for item in choices}) != len(choices):
+        raise WorkbenchError('invalid_version_tool_message')
+    cursor = None if value.get('next_cursor') is None else _text(value['next_cursor'], 1024)
+    if (value['status'] == 'found' and not choices) or (value['status'] == 'not_found' and (choices or cursor)):
+        raise WorkbenchError('invalid_version_tool_message')
+    result = dict(schema=SCHEMA, action=action, status=value['status'], snapshot_id=snapshot,
+                  items=choices, next_cursor=cursor)
+    if action == 'versions':
+        result['product_id'] = request['product_id']
+    return result
+
+
+def selected_lookup_request(products, product_id, versions, version_id, *, filters=None):
+    """Query only explicit selections returned by the tool, never display names."""
+    products = options_result(products, options_request('products'))
+    versions = options_result(versions, options_request('versions', product_id=product_id))
+    selected_product = [item for item in products['items'] if item['id'] == product_id]
+    selected_version = [item for item in versions['items'] if item['id'] == version_id]
+    if len(selected_product) != 1 or len(selected_version) != 1:
+        raise WorkbenchError('version_selection_unresolved', 409)
+    allowed = fields({} if filters is None else filters, ('device', 'build_type'))
+    return dict(schema=SCHEMA, action='lookup', product_id=product_id,
+                product_revision=selected_product[0]['revision'], version_id=version_id,
+                version_revision=selected_version[0]['revision'],
+                products_snapshot_id=products['snapshot_id'], versions_snapshot_id=versions['snapshot_id'],
+                filters={key: _text(value) for key, value in allowed.items()}, limit=MAX_PAGE_ITEMS)
 
 
 def lookup_request(version, *, filters=None, cursor=None, snapshot_id=None):
@@ -41,13 +149,13 @@ def _candidate(value):
         raise WorkbenchError('invalid_version_tool_message')
     if value['kind'] not in ('trace', 'metrics', 'windows'):
         raise WorkbenchError('invalid_version_tool_message')
-    labels = fields(value.get('labels', {}), ('operation', 'application', 'device'))
+    labels = fields(value.get('labels', {}), ('operation', 'application', 'device', 'test_case'))
     return dict(id=_text(value['id']), name=name, size=value['size'], sha256=value['sha256'],
                 revision=_text(value['revision']), kind=value['kind'],
                 labels={key: _text(text) for key, text in labels.items()})
 
 
-def lookup_result(value):
+def lookup_result(value, *, expected_version_id=None):
     """Return a fresh, bounded projection; ambiguity is never resolved here."""
     fields(value, ('schema', 'status', 'snapshot_id', 'version_id', 'items', 'next_cursor'),
            ('schema', 'status', 'items'))
@@ -66,6 +174,8 @@ def lookup_result(value):
     if not items:
         raise WorkbenchError('invalid_version_tool_message')
     result.update(snapshot_id=_text(value.get('snapshot_id')), version_id=_text(value.get('version_id')))
+    if expected_version_id is not None and result['version_id'] != _text(expected_version_id):
+        raise WorkbenchError('version_content_changed', 409)
     result['next_cursor'] = None if value.get('next_cursor') is None else _text(value['next_cursor'], 1024)
     return result
 

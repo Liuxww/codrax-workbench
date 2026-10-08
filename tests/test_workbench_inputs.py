@@ -395,7 +395,8 @@ def test_window_decode_does_not_download_and_reuses_units(environment, monkeypat
     workbook(path)
     monkeypatch.setattr(windows, 'urlopen', lambda *args: pytest.fail('must never download'))
     result = decode_windows(path)
-    assert result[0]['trace'] == str(root / 'a.trace')
+    assert result[0]['trace'] == 'a.trace'
+    assert windows.read_windows(path)[0]['trace'] == str(root / 'a.trace')
     assert result[0]['start_ms'] == 1 and result[0]['end_ms'] == 20
     workbook(path, 'https://example.invalid/private.trace')
     with pytest.raises(WorkbenchError, match='window_remote_source_forbidden'):

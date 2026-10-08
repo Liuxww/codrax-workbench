@@ -1,0 +1,121 @@
+"""Exercise the distributed template and registered-asset Excel path end to end."""
+from pathlib import Path
+from zipfile import ZipFile
+from xml.etree import ElementTree as ET
+
+import pytest
+from fastapi.testclient import TestClient
+from perfsage.workbench.app import create_app
+from perfsage.workbench.inputs import decode_windows, prepare_dataset
+from perfsage.workbench import worker
+from perfsage.workbench.contracts import WorkbenchError
+
+
+TEMPLATE = Path(worker.__file__).parent / 'web' / 'codrax-windows-template.xlsx'
+MAIN = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+
+
+def filled_template(path, rows):
+    # Modify a disposable copy's first sheet XML as a user would edit cells.
+    # The actual delivered file is the artifact-tool-authored blank template.
+    with ZipFile(TEMPLATE) as source, ZipFile(path, 'w') as output:
+        for item in source.infolist():
+            data = source.read(item.filename)
+            if item.filename == 'xl/worksheets/sheet1.xml':
+                sheet = ET.fromstring(data)
+                body = sheet.find(MAIN + 'sheetData')
+                for row in list(body)[1:]:
+                    body.remove(row)
+                for number, values in enumerate(rows, 2):
+                    row = ET.SubElement(body, MAIN + 'row', r=str(number))
+                    for column, value in zip('ABCDEF', values):
+                        cell = ET.SubElement(row, MAIN + 'c', r=column + str(number))
+                        if isinstance(value, (float, int)):
+                            ET.SubElement(cell, MAIN + 'v').text = str(value)
+                        else:
+                            cell.set('t', 'inlineStr')
+                            ET.SubElement(ET.SubElement(cell, MAIN + 'is'), MAIN + 't').text = value
+                data = ET.tostring(sheet)
+            output.writestr(item, data)
+
+
+def test_download_template_is_packaged_and_requires_login(tmp_path):
+    app = create_app(tmp_path, hosts=('testserver',), origins=('http://testserver',))
+    client = TestClient(app)
+    url = '/api/workbench/v1/templates/windows.xlsx'
+    assert client.get(url).status_code == 401
+    actor = app.state.auth.create_user('reader', 'synthetic-password-1234')
+    session = client.post('/api/workbench/v1/login', headers={'Origin': 'http://testserver'},
+                          json={'username': 'reader', 'password': 'synthetic-password-1234'})
+    assert session.status_code == 200
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.content == TEMPLATE.read_bytes()
+    assert 'attachment' in response.headers['content-disposition']
+    assert response.headers['content-type'].startswith('application/vnd.openxmlformats')
+    assert url in client.get('/').text
+    project = app.state.auth.create_project(actor, 'Excel input', actor['id'])
+    filled = tmp_path / 'filled.xlsx'
+    filled_template(filled, [['one.ftrace', 'demo', 1.25, 20.5, '', 'play']])
+    admitted = client.post('/api/workbench/v1/projects/' + project['id'] + '/uploads?name=filled.xlsx&kind=windows',
+                           content=filled.read_bytes(), headers={'Origin': 'http://testserver', 'X-CSRF-Token': session.json()['csrf']})
+    assert admitted.status_code == 202
+    manifest = prepare_dataset(app.state.store, admitted.json()['id'])
+    assert manifest['complete'] and not manifest['errors']
+    assert manifest['entries'][0]['kind'] == 'windows'
+    assert decode_windows(manifest['entries'][0]['path'])[0]['trace'] == 'one.ftrace'
+
+
+def test_template_examples_are_not_silently_imported():
+    with pytest.raises(WorkbenchError, match='invalid_windows'):
+        decode_windows(TEMPLATE)
+
+
+@pytest.mark.parametrize('kind', ['fence-gap', 'startup'])
+def test_excel_rows_bind_selected_traces_and_preserve_windows(tmp_path, monkeypatch, kind):
+    path = tmp_path / 'uploaded.xlsx'
+    filled_template(path, [
+        ['one.ftrace', 'demo', 1234567.25, 1234667.25, 'music', 'play'],
+        ['one.ftrace', 'demo', 1234767, 1234867, 'music', 'pause'],
+        ['capture/two.ftrace', 'demo', 2234567, 2234767, '', 'next'],
+    ])
+    entries = [dict(asset_id='first', name='one.ftrace', path=str(tmp_path/'hash-one.ftrace'), kind='trace', side='target'),
+               dict(asset_id='second', name='capture/two.ftrace', path=str(tmp_path/'hash-two.ftrace'), kind='trace', side='target'),
+               dict(asset_id='sheet', path=str(path), kind='windows')]
+    monkeypatch.setattr(worker, 'execution_workspace', lambda *args: tmp_path)
+    monkeypatch.setattr(worker, 'frozen_inputs', lambda *args: entries)
+    monkeypatch.setattr(worker, 'save_projection', lambda *args, **kwargs: None)
+    monkeypatch.setattr(worker, 'cancellation_requested', lambda *args: False)
+    calls = []
+    monkeypatch.setattr(worker.tasks, 'submit_window_task', lambda *args, **kwargs: calls.append((args, kwargs)))
+    request = dict(configuration={}, kind=kind)
+    job = dict(id='synthetic', attempt=1, engine_request_id='request')
+    worker.submit_analysis(None, job, request)
+    args, kwargs = calls[0]
+    assert kwargs['kind'] == kind
+    assert [row['trace'] for row in args[2]] == [entries[0]['path'], entries[0]['path'], entries[1]['path']]
+    assert [row['row'] for row in args[2]] == [2, 3, 4]
+    assert args[2][0]['start_ms'] == 1234567.25
+    assert args[2][0]['operation_name'] == 'play'
+    # No matching observation, or multiple same-name observations: never guess.
+    entries.pop(1)
+    with pytest.raises(ValueError, match='ambiguous_or_unregistered'):
+        worker.submit_analysis(None, job, request)
+    entries.insert(0, dict(entries[0], asset_id='duplicate', path='other.ftrace'))
+    with pytest.raises(ValueError, match='ambiguous_or_unregistered'):
+        worker.submit_analysis(None, job, request)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('values', [
+    ['', 'demo', 1, 20, '', ''],
+    ['one.ftrace', '', 1, 20, '', ''],
+    ['one.ftrace', 'demo', 20, 20, '', ''],
+    ['one.ftrace', 'demo', -1, 20, '', ''],
+    ['one.ftrace', 'demo', '2026-10-08 09:00:00', 20, '', ''],
+])
+def test_invalid_excel_window_cannot_become_a_valid_range(tmp_path, values):
+    path = tmp_path / 'invalid.xlsx'
+    filled_template(path, [values])
+    with pytest.raises(WorkbenchError, match='invalid_windows'):
+        decode_windows(path)

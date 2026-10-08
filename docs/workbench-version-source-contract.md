@@ -2,7 +2,13 @@
 
 2026-10-08。状态：上传和已登记目录可运行；内部版本工具尚未实现。本文件固定接入契约，合成验证不代表内部系统已接通。
 
+内部开发与联调流程见 [Codrax 内部版本数据工具适配指南](workbench-internal-version-adapter-guide.md)。
+
 ## 用户流程
+
+按版本获取暂时支持目标、基线各最多 2 组独立产品/版本数据，至少 1 组目标，基线可为空；每组可选择多个文件。前端四个入口分别保存产品、构建和文件查询状态。组选择草稿使用 `version_group_selection` 校验，具体字段、下载血缘及部分失败处理见适配指南的“多组选择与下载”。内部工具仍逐组查询、逐文件下载，不把组号当持久问题身份，也不自动按组位置逐帧配对。
+
+同侧的两组共同作为一次完整测试集合，不拆成两次独立测试。接线时优先汇集用例范围再分析；文件清单允许 `labels.test_case`，多用例 Trace 应提供明确的时间窗或操作范围。缺用例、范围不完整及不可比成员必须保留，未完成组不能被另一组代替。详见适配指南“完整测试集合与用例分析”；当前用例调度尚未实现，标签接纳不等于范围已验证。
 
 新任务可以使用新上传的 Trace、共享目录中的文件或指定版本获取的数据，也可明确选择已有的准备完成数据。已有历史任务的报告可以直接下载，不要求重新分析。
 
@@ -10,7 +16,7 @@
 | --- | --- | --- | --- |
 | 上传文件 | 本机文件，多选；目标/基线；Trace、指标或窗口表 | 流式上传、后台准备、冻结清单 | 已有实现 |
 | 共享目录 | 登记来源根和根内相对路径，可选文件或目录 | 后台遍历、限额、格式及内容校验 | 已有实现 |
-| 按版本获取 | 版本号和必要业务筛选条件；明确选择文件及目标/基线 | 内部工具查询、后台下载、校验、准备 | 契约已定义，工具待接入 |
+| 按版本获取 | 先选择产品，再选择版本；明确选择文件及目标/基线 | 内部工具逐级返回选项、后台下载、校验、准备后分析 | 契约已定义，工具待接入 |
 
 共享目录必须在服务端可读。Linux 部署时由运维把 SMB/NFS 等共享挂载到本地受控目录，再用现有 `add-root` 登记；浏览器不能用用户电脑盘符、任意服务器路径或 URL 代替来源根。当前路径校验不直接支持 Windows UNC，Windows 开发环境需使用当前校验支持的本地目录；不得声称已支持原生 UNC。运行前保持挂载稳定，内容变更或失联必须报错。登录用户共享访问原有数据。
 
@@ -22,7 +28,48 @@
 
 Python 校验参考实现为 `src/perfsage/workbench/version_source_contract.py`。JSON 必须是 UTF-8，单条元数据不超过 1 MiB；下载字节走独立流，不嵌入 JSON/base64，不一次读入内存。仅接纳公开白名单字段。
 
-### 查找
+### 产品与版本选项
+
+浏览器不维护产品或版本的静态列表，也不要求用户凭空输入版本号。按以下顺序调用内部工具：
+
+1. `{"schema":"perfsage-version-source/1","action":"products","limit":500}` 返回产品选项。
+2. 用户选择一个产品后，`{"schema":"perfsage-version-source/1","action":"versions","product_id":"product-1","limit":500}` 返回该产品的版本选项。
+3. 用户选择版本后，查找该产品、版本的文件；用户明确选择文件和侧别后，下载并准备。准备成功才可提交分析，禁止直接使用远程引用开始分析。
+
+每一级选项结果示例：
+
+```json
+{
+  "schema": "perfsage-version-source/1",
+  "action": "versions",
+  "status": "found",
+  "product_id": "product-1",
+  "snapshot_id": "versions-snapshot-1",
+  "items": [{"id": "build-1", "name": "版本 123", "revision": "build-revision-1"}],
+  "next_cursor": null
+}
+```
+
+产品结果使用 `action: products` 并不含 product_id；其他字段一致。每个选项必须提供稳定 id、显示 name 和 revision。名称可以相同，选择和血缘以 ID 和修订为准。分页继续使用 cursor + snapshot_id，同一分页必须保持快照和产品不变；ID 跨页去重。空目录返回 not_found 和空 items，服务失败返回明确错误，不能假装空目录。切换产品必须立即清空旧版本、文件选项和下载草稿，迟到的旧查询结果不得覆盖新选择。选项状态和文件查询快照分别保存。
+
+Python `options_request` / `options_result` 校验列表，`selected_lookup_request` 校验用户明确选择的产品和版本，生成：
+
+```json
+{
+  "schema": "perfsage-version-source/1", "action": "lookup",
+  "product_id": "product-1", "product_revision": "product-revision-1",
+  "version_id": "build-1", "version_revision": "build-revision-1",
+  "products_snapshot_id": "products-snapshot-1",
+  "versions_snapshot_id": "versions-snapshot-1",
+  "filters": {}, "limit": 500
+}
+```
+
+文件结果的 version_id 必须与所选版本相同；翻页继续保留上述选择身份并增加 cursor + 文件 snapshot_id。不得自动降级成按版本显示名称查询，也不因列表变化改选最新版本。新入口使用此逐级协议。
+
+### 查找（原有消息兼容）
+
+以下按版本文本查询契约保留用于旧适配器兼容。新的前端入口使用上面的产品和版本 ID，不以此绕过产品选择。
 
 ```json
 {

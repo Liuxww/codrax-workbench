@@ -12,6 +12,7 @@ const labels = {accepted:'已接受',queued:'排队中',preparing:'准备中',re
 const errors = {unauthenticated:'登录已失效，请重新登录。',invalid_credentials:'用户名或密码不正确。',password_change_required:'请先修改一次性密码。',not_found:'资源不存在或当前账号无权访问。',revision_conflict:'成员修订已变化，请重新读取后修改。',last_project_admin:'项目须保留至少一位有效管理员。',last_platform_admin:'平台须保留至少一位有效管理员。',login_rate_limited:'登录尝试过于频繁，请稍后再试。',csrf_rejected:'会话校验失败，请刷新后重新登录。',capacity_exceeded:'工作区容量不足。',upload_too_large:'文件超出上传限制。',input_changed:'输入内容已变化，请重新导入。'};
 Object.assign(errors,{analysis_memory_exhausted:'解析内存分配失败；可能触及任务进程树内存上限。请检查解析后端与服务内存预算后重试，未完成的输入不视为正常。',analysis_budget_exhausted:'分析取证预算耗尽；未完成的输入不视为正常或已排除。',analysis_failed:'分析未完成，请查看任务详情与诊断。',resource_limit:'任务触及服务资源上限，停止请求已保存。'});
 function notice(message = '') {$('notice').textContent = message;}
+Object.assign(errors,{invalid_windows:'时间窗无效：请填写模板第一张表中的 Trace 文件、应用名和有效的开始/结束毫秒时间。空模板不能用于分析。',unsupported_window_format:'时间窗支持 .xlsx 或 JSON，请使用可下载的 Excel 模板。'});
 Object.assign(errors,{username_exists:'用户名已存在，请换一个用户名。',registration_rate_limited:'注册过于频繁，请稍后重试。'});
 Object.assign(errors,{invalid_archive:'压缩包损坏或格式不支持，请使用有效 ZIP 文件。',invalid_archive_path:'压缩包包含不合法的文件路径，请重新打包。',duplicate_archive_path:'压缩包中存在重复文件路径，请重新打包。',unsupported_archive_member:'压缩包包含加密文件或特殊文件，请使用普通文件重新打包。',archive_no_traces:'ZIP 中没有支持的 Trace 文件。'});
 function registrationForm(open) {
@@ -54,6 +55,7 @@ async function busy(form, action) {
   try {await action();} finally {delete form.dataset.busy; buttons.forEach(x => x.disabled = false);}
 }
 function signedOut() {
+  state.assistantJobScope = null;
   $('assistant-panel').hidden = true; $('assistant-toggle').setAttribute('aria-expanded','false');
   $('assistant-messages').replaceChildren(); $('assistant-input').value = '';
   state.user = null; state.csrf = ''; state.project = null; state.generation += 1;
@@ -156,7 +158,9 @@ async function loadJobs(more = false, generation = state.generation, poll = fals
   const suffix = more && state.jobCursor ? '&cursor=' + encodeURIComponent(state.jobCursor) : '';
   const queryRevision = state.jobQueryRevision || 0;
   const filters = ($('job-search').value.trim() ? '&q='+encodeURIComponent($('job-search').value.trim()) : '') + ($('job-status-filter').value ? '&status='+encodeURIComponent($('job-status-filter').value) : '');
-  const result = await request(`/jobs?limit=20${filters}${suffix}`);
+  const scope = state.assistantJobScope || {};
+  const scopedFilters = Object.entries(scope).map(([key,value]) => '&'+key+'='+encodeURIComponent(value)).join('');
+  const result = await request(`/jobs?limit=20${filters}${scopedFilters}${suffix}`);
   if(queryRevision !== (state.jobQueryRevision || 0)) return;
   if (generation !== state.generation) return;
   const items = rows(result,'jobs'); state.jobs = more ? merge(items,state.jobs) : poll ? merge(state.jobs,items) : items;
@@ -240,6 +244,7 @@ async function showJob(id) {
     $('artifact-list').append(row);
   }
   if (!rows(artifacts,'artifacts').length) $('artifact-list').append(node('p','暂无已发布产物；失败或取消的任务可能没有报告。证据不足的已完成分析仍可报告其缺口。'));
+  return job;
 }
 let reportBridge = null;
 function openReport(artifact, jobId, projectId) {
@@ -283,7 +288,7 @@ async function loadCodraxSlots(generation = state.generation) {
       meter.append(node('span',undefined,'slot-block'));
         row.append(node('strong',slot.name),meter);
         const variant = agentIconVariant(slot);
-        const icon = node('span',undefined,`codrax-icon robot-expression-${variant % 5} robot-detail-${Math.floor(variant / 5)}`); icon.setAttribute('aria-hidden','true');
+        const icon = node('span',undefined,`codrax-icon robot-color-${variant % 5} robot-expression-${variant % 5} robot-detail-${Math.floor(variant / 5)}`); icon.setAttribute('aria-hidden','true');
         const head = node('span',undefined,'robot-head'), face = node('span',undefined,'robot-face');
         face.append(node('span',undefined,'robot-smile')); head.append(face);
         const body = node('span',undefined,'robot-body'); body.append(node('span',undefined,'robot-core'));
@@ -327,6 +332,28 @@ function openAssistant(open) {
 async function applyAssistantPlan(plan, generation) {
   if(generation !== state.generation || !state.user) return;
   const {action,status = '',query = '',job_id = ''} = plan;
+  if(['reports','download','evidence'].includes(action)) {
+    tab('jobs');const job=await showJob(job_id);
+    if(generation !== state.generation) return;
+    if(action === 'evidence') {
+      const id = plan.parameters?.evidence_id;
+      if(!id) {assistantMessage('请提供该任务中已登记的证据 ID。');return;}
+      const evidence = await request(`/jobs/${encodeURIComponent(job_id)}/evidence/${encodeURIComponent(id)}`);
+      if(generation === state.generation) {
+        const answer=assistantMessage(JSON.stringify(evidence.summary || evidence,null,2));
+        if((evidence.allowed_actions || []).includes('download') && evidence.asset_id) {const link=node('a','下载该证据的原始 Trace');link.href=API+`/projects/${encodeURIComponent(job.project_id)}/assets/${encodeURIComponent(evidence.asset_id)}/download`;link.setAttribute('download','');answer.append(link);}
+      }return;
+    }
+    const artifacts = rows(await request(`/jobs/${encodeURIComponent(job_id)}/artifacts`),'artifacts');
+    if(generation !== state.generation) return;
+    const answer = assistantMessage(artifacts.length ? '该任务已发布的输出文件如下，请选择下载或在线阅读。' : '该任务暂无已发布报告或输出文件。');
+    for(const artifact of artifacts) {
+      const row = node('p',artifact.name+' ');
+      if((artifact.allowed_actions || []).includes('download')) {const link=node('a','下载');link.href=API+`/artifacts/${encodeURIComponent(artifact.id)}/download`;link.setAttribute('download','');row.append(link);}
+      if(action === 'reports' && artifact.media_type === 'text/html' && (artifact.allowed_actions || []).includes('online')) row.append(button('在线阅读',() => openReport(artifact,job_id,job.project_id)));
+      answer.append(row);
+    }return;
+  }
   if(['cancel','resume','rerun','job'].includes(action)) {
     const detail = await request(`/jobs/${encodeURIComponent(job_id)}`);
     if(generation !== state.generation) return;
@@ -338,17 +365,112 @@ async function applyAssistantPlan(plan, generation) {
     message.append(node('p','点击下方按钮执行；服务会再次检查任务状态。'),jobActions(job,action));return;
   }
   if(action === 'jobs') {
+    state.assistantJobScope = plan.period || plan.kind ? {period:plan.period || '',kind:plan.kind || '',time_basis:plan.time_basis || 'created'} : null;
     tab('jobs');$('job-search').value = query;$('job-status-filter').value = status;
     state.jobQueryRevision = (state.jobQueryRevision || 0)+1;state.jobCursor = null;await loadJobs();
-    if(generation === state.generation) assistantMessage(`已筛选任务，当前加载 ${state.jobs.length} 条匹配记录。可从列表直接下载已发布的报告。`);return;
+    if(generation === state.generation) {
+      const periods = {today:'今天',today_morning:'今天上午（北京时间 00:00–12:00）',yesterday:'昨天',yesterday_morning:'昨天上午（北京时间 00:00–12:00）'};
+      const scopeText = state.assistantJobScope ? `${periods[plan.period] || ''}${plan.time_basis === 'started' ? '开始执行的' : '提交的'}${plan.kind === 'analysis' ? '分析任务' : '任务'}：` : '';
+      const message = assistantMessage(`${scopeText}已筛选任务，当前加载 ${state.jobs.length} 条匹配记录。可从列表直接下载已发布的报告。`);
+      if(state.assistantJobScope) message.append(button('清除时间和类型筛选',async () => {state.assistantJobScope=null;state.jobQueryRevision=(state.jobQueryRevision || 0)+1;state.jobCursor=null;await loadJobs();}));
+    }return;
   }
   if(action === 'agents') {tab('codrax');await loadCodraxSlots();if(generation === state.generation) assistantMessage('已打开 Agent监控，状态与速度会自动更新。');return;}
-  if(action === 'analysis') {tab('analysis');assistantMessage('已打开新建分析。请选择数据并提交，助手不会替你猜测分析范围或历史记录。');return;}
+  if(action === 'analysis' || action === 'submit_analysis') {
+    tab('analysis');await fillAssistantAnalysis(plan.parameters || {});
+    if(generation !== state.generation) return;
+    if(action === 'submit_analysis') {
+      let draft;try {draft=analysisDraft();}catch(error) {assistantMessage(error.message);return;}
+      const answer=assistantMessage('请确认以下分析配置，点击按钮后才会提交后台任务。');answer.append(node('pre',JSON.stringify(draft,null,2)));
+      assistantConfirm(answer,'确认提交分析',generation,() => {if($('analysis-form').dataset.busy) throw new Error('分析表单正在提交，请等待结果。');if(JSON.stringify(analysisDraft()) !== JSON.stringify(draft)) throw new Error('分析表单已改变，请重新确认。');return submitAnalysis();});
+    } else assistantMessage('已打开分析表单。请确认数据、分析范围、故障识别方式和历史选择后提交。');return;
+  }
+  if(action === 'import_directory') {
+    await fillAssistantDirectory(plan.parameters || {});if(generation !== state.generation) return;
+    const draft=directoryDraft(), answer=assistantMessage('确认从登记目录导入以下数据：');answer.append(node('pre',JSON.stringify(draft,null,2)));
+    assistantConfirm(answer,'确认导入',generation,() => {if($('directory-form').dataset.busy) throw new Error('目录表单正在提交，请等待结果。');if(JSON.stringify(directoryDraft()) !== JSON.stringify(draft)) throw new Error('目录表单已改变，请重新确认。');return submitDirectory();});return;
+  }
   if(['upload','directory','version'].includes(action)) {
     tab('datasets');$('source-select').value = action;$('source-select').dispatchEvent(new Event('change'));
-    assistantMessage(action === 'version' ? '版本数据工具尚未接入，当前可上传文件或使用共享目录。' : '已打开数据接入，请选择文件或填写登记目录内的相对路径。');return;
+    if(action === 'directory') await fillAssistantDirectory(plan.parameters || {});
+    if(action === 'upload') {if(plan.parameters?.side) $('upload-side').value=plan.parameters.side;if(plan.parameters?.kind) $('upload-kind').value=plan.parameters.kind;}
+    assistantMessage(action === 'version' ? '版本数据工具尚未接入，当前可上传文件或使用共享目录。' : '已打开数据接入，请选择文件或确认登记目录内的相对路径。');return;
   }
-  assistantMessage('请一次描述一个操作。支持查询任务、查找报告、Agent 状态、上传、共享目录、新建分析。停止、恢复或重新分析请提供完整 job ID。');
+  if(action === 'datasets' || action === 'more_datasets') {tab('datasets');await loadDatasets(action === 'more_datasets');if(generation !== state.generation) return;const answer=assistantMessage(`当前加载 ${state.datasets.length} 个数据集。`);for(const data of state.datasets) answer.append(node('p',`${data.id} · ${labels[data.status] || data.status} · ${(data.assets || []).map(x=>x.name).join('、')}`));return;}
+  if(action === 'dataset_files') {
+    const ids=plan.parameters?.dataset_ids || [];
+    tab('datasets');await loadAssistantDatasets(ids);if(generation !== state.generation) return;
+    if(!ids.length) {assistantMessage('请提供数据集 ID，或先查询数据集。');return;}
+    const answer=assistantMessage('所选数据集的原始文件：');
+    for(const id of ids) {const data=state.datasets.find(x=>x.id===id);if(!data) {answer.append(node('p',`${id} 不在当前加载范围，请加载更多数据后选择。`));continue;}
+      for(const asset of data.assets || []) {const link=node('a',asset.name);link.href=API+`/projects/${encodeURIComponent(data.project_id)}/assets/${encodeURIComponent(asset.id)}/download`;link.setAttribute('download','');const row=node('p');row.append(link);answer.append(row);}
+    }return;
+  }
+  if(action === 'profiles' || action === 'roots') {
+    if(action === 'profiles') await loadProfiles(generation);else await loadRoots(generation);
+    if(generation !== state.generation) return;
+    const values=action === 'profiles' ? state.profiles : state.roots;
+    const answer=assistantMessage(action === 'profiles' ? '可用分析配置：' : '已登记数据来源：');
+    for(const value of values || []) answer.append(node('p',`${value.name || value.label || value.id} · ${value.id}`));
+    if(!values?.length) answer.append(node('p','当前没有可用项。'));return;
+  }
+  if(action === 'more_jobs') {tab('jobs');if(!state.jobCursor) {assistantMessage('当前筛选范围没有更多任务。');return;}await loadJobs(true);if(generation === state.generation) assistantMessage(`当前加载 ${state.jobs.length} 条任务。`);return;}
+  if(action === 'resources' || action === 'accounts') {await loadUsers();if(generation !== state.generation) return;$('users-dialog').showModal();await loadResources();if(generation !== state.generation) return;assistantMessage(action === 'resources' ? '已打开服务状态与活动任务。' : '已打开账号管理，请在表单中完成账号操作；不要在对话中发送密码。');if(action === 'resources') {const resources=await request('/admin/resources');if(generation === state.generation) assistantMessage(JSON.stringify({limits:resources.limits,jobs:resources.jobs},null,2));}return;}
+  if(action === 'audit') {const value=await request('/admin/audit?limit=20');if(generation !== state.generation) return;const answer=assistantMessage('最近 20 条操作记录：');for(const item of value.items || []) answer.append(node('p',`${new Date(item.created*1000).toLocaleString('zh-CN')} · ${item.actor || '系统'} · ${item.action} · ${item.object_id || ''}`));if(!value.items?.length) answer.append(node('p','暂无操作记录。'));return;}
+  if(action === 'password') {showPassword();assistantMessage('已打开修改密码表单，请在表单中输入密码。');return;}
+  if(action === 'reset_account' || action === 'disable_account') {
+    const id=plan.parameters?.account_id;
+    if(!id) {assistantMessage('请提供账号 ID 或明确用户名，先查询账号管理可查看可用账号。');return;}
+    const users=rows(await request('/admin/users'),'users');if(generation !== state.generation) return;
+    const account=users.find(x=>x.id===id);if(!account) throw new Error('指定账号不存在。');
+    const answer=assistantMessage(action === 'disable_account' ? `确认禁用 ${account.username}（${id}）？其会话将失效，后台任务会请求取消。` : `重置 ${account.username}（${id}）的密码。请在下方密码框填写，不会发送给对话模型。`);
+    if(action === 'disable_account') assistantConfirm(answer,'确认禁用账号',generation,async () => {await request(`/admin/users/${encodeURIComponent(id)}/disable`,{method:'POST',body:{}});if(id===state.user?.id) signedOut();});
+    else {
+      const label=node('label','新密码'), input=node('input');input.type='password';input.autocomplete='new-password';input.minLength=12;input.maxLength=1024;label.append(input);answer.append(label);
+      assistantConfirm(answer,'确认重置密码',generation,async () => {if(input.value.length<12) throw new Error('密码至少 12 个字符。');await request(`/admin/users/${encodeURIComponent(id)}/reset`,{method:'POST',body:{password:input.value}});input.value='';if(id===state.user?.id) signedOut();});
+    }return;
+  }
+  if(action === 'account') {assistantMessage(`当前登录账号：${state.user.username || state.user.id} · ${state.user.id}`);return;}
+  if(action === 'logout') {const answer=assistantMessage('退出后需要重新登录，后台任务继续执行。');assistantConfirm(answer,'确认退出登录',generation,async () => {await request('/logout',{method:'POST',body:{}});signedOut();});return;}
+  if(action === 'refresh') {await Promise.all([loadJobs(),loadDatasets(),loadCodraxSlots()]);if(generation === state.generation) assistantMessage('任务、数据和 Agent 状态已刷新。');return;}
+  if(action === 'model_info') return;
+  assistantMessage(plan.target_required ? '请提供任务 ID，或先打开任务详情后明确说“这个任务”。多个结果请先查询并选择。' : '支持任务查询、详情、报告与证据、终止/恢复/重跑、数据接入、分析表单填写与提交确认、Agent、服务状态、操作记录和账号入口。修改任务需先明确目标；历史只使用你显式选择的 ID。');
+}
+function assistantConfirm(answer,label,generation,action) {
+  const control=node('button',label);control.type='button';control.addEventListener('click',async () => {
+    if(control.disabled) return;control.disabled=true;
+    try {if(generation !== state.generation || !state.user) throw new Error('登录状态已改变，请重新发起操作。');await action();if(generation === state.generation) assistantMessage('操作已提交，实际结果请查看工作台状态。');}
+    catch(error) {if(generation === state.generation) {assistantMessage(error.message);control.disabled=false;}}
+  });answer.append(control);
+}
+async function fillAssistantAnalysis(parameters) {
+  const generation=state.generation;
+  if(parameters.dataset_ids) {
+    await loadAssistantDatasets(parameters.dataset_ids);const wanted=new Set(parameters.dataset_ids);
+    if(generation !== state.generation || !state.user) throw new Error('登录状态已改变。');
+    const inputs=[...$('dataset-selection').querySelectorAll('input')];
+    if([...wanted].some(id=>!inputs.some(input=>input.value===id))) throw new Error('指定数据未准备完成或不在当前加载范围，请先选择数据。');
+    for(const input of inputs) input.checked=wanted.has(input.value);updateProfiles();
+  }
+  if(parameters.profile_id) {if(![...$('profile-select').options].some(x=>x.value===parameters.profile_id)) throw new Error('分析配置不适用于所选数据。');$('profile-select').value=parameters.profile_id;}
+  if(parameters.analysis_kind) $('kind-select').value=parameters.analysis_kind;
+  if(parameters.mode) $('mode-select').value=parameters.mode;
+  if(parameters.history_ids) $('history-input').value=parameters.history_ids.join('\n');
+}
+async function loadAssistantDatasets(ids) {
+  const generation=state.generation;
+  if(!ids.length || ids.some(id=>!state.datasets.some(data=>data.id===id))) await loadDatasets();
+  if(generation !== state.generation || !state.user) return;
+  if(ids.some(id=>!state.datasets.some(data=>data.id===id)) && state.datasetCursor) await loadDatasets(true);
+}
+async function fillAssistantDirectory(parameters) {
+  const generation=state.generation;
+  tab('datasets');$('source-select').value='directory';$('source-select').dispatchEvent(new Event('change'));
+  await loadRoots(state.generation);
+  if(generation !== state.generation || !state.user) throw new Error('登录状态已改变。');
+  if(parameters.root_id) $('root-select').value=parameters.root_id;
+  if(parameters.relative_path) $('relative-path').value=parameters.relative_path;
+  if(parameters.side) $('directory-side').value=parameters.side;
 }
 async function sendAssistant(message, shortcut) {
   if(!state.user || $('assistant-form').dataset.busy) return;
@@ -357,7 +479,7 @@ async function sendAssistant(message, shortcut) {
   await busy($('assistant-form'),async () => {
     try {
       if(shortcut) {await applyAssistantPlan(shortcut,generation);return;}
-      const result = await request('/assistant/plan',{method:'POST',body:{message,profile_id:$('profile-select').value}});
+      const result = await request('/assistant/plan',{method:'POST',body:{message,profile_id:$('profile-select').value,...(state.selectedJob ? {selected_job_id:state.selectedJob} : {})}});
       if(generation !== state.generation) return;
       if(result.message) assistantMessage(result.message);
       if(result.plan) await applyAssistantPlan(result.plan,generation);
@@ -436,7 +558,8 @@ $('upload-form').addEventListener('submit',event => {event.preventDefault(); gua
   $('upload-progress').hidden = false; $('upload-progress').max = files.length; $('upload-progress').value = 0;
   try {for (const [index,file] of files.entries()) {if(generation !== state.generation) throw new Error('项目已切换，后续文件尚未上传。');
     $('upload-status').textContent = `正在上传 ${index+1}/${files.length}：${file.name}（进度按完成文件计）`;
-    await request(`/projects/${encodeURIComponent(projectId)}/uploads?` + new URLSearchParams({name:file.name,side,kind}),{method:'POST',body:file,headers:{'Content-Type':'application/octet-stream'}});
+    const fileKind = /\.xlsx$/i.test(file.name) ? 'windows' : kind;
+    await request(`/projects/${encodeURIComponent(projectId)}/uploads?` + new URLSearchParams({name:file.name,side,kind:fileKind}),{method:'POST',body:file,headers:{'Content-Type':'application/octet-stream'}});
     $('upload-progress').value = index+1; await loadDatasets();}
     $('upload-status').textContent = `${files.length} 个文件上传完成，准备状态请查看数据集和任务中心。`; $('upload-files').value = '';
   } finally {$('upload-progress').hidden = true;}
@@ -447,8 +570,16 @@ $('upload-form').addEventListener('submit',event => {event.preventDefault(); gua
     $('directory-form').hidden = source !== 'directory';
     $('version-source').hidden = source !== 'version';
   });
-  $('directory-form').addEventListener('submit',event => {event.preventDefault(); guarded(() => busy(event.target,async () => {await request(`/projects/${encodeURIComponent((state.roots || []).find(x => x.id === $('root-select').value)?.project_id || state.project.id)}/datasets`,{method:'POST',body:{sources:[{root_id:$('root-select').value,relative_path:$('relative-path').value,side:$('directory-side').value,kind:'trace'}]}}); await loadDatasets(); await loadJobs();}));});
-$('analysis-form').addEventListener('submit',event => {event.preventDefault(); guarded(() => busy(event.target,async () => {
+function directoryDraft() {
+  const root=(state.roots || []).find(x=>x.id === $('root-select').value);
+  if(!root || !$('relative-path').value.trim()) throw new Error('请选择已登记来源根并填写根内相对路径。');
+  return {projectId:root.project_id || state.project.id,sources:[{root_id:root.id,relative_path:$('relative-path').value,side:$('directory-side').value,kind:'trace'}]};
+}
+async function submitDirectory() {
+  return busy($('directory-form'),async () => {const draft=directoryDraft();await request(`/projects/${encodeURIComponent(draft.projectId)}/datasets`,{method:'POST',body:{sources:draft.sources}});await loadDatasets();await loadJobs();});
+}
+$('directory-form').addEventListener('submit',event => {event.preventDefault();guarded(submitDirectory);});
+function analysisDraft() {
   if (!capability('analyze')) throw new Error('请重新登录后提交分析。');
   const dataset_ids = [...$('dataset-selection').querySelectorAll('input:checked')].map(x => x.value);
   if(!dataset_ids.length) throw new Error('请选择至少一个准备完成的数据集。');
@@ -459,12 +590,18 @@ $('analysis-form').addEventListener('submit',event => {event.preventDefault(); g
   if(!payload.profile_id) throw new Error('尚无可用分析配置。');
   const uploadedWindows = state.datasets.some(data => dataset_ids.includes(data.id) && (data.assets || []).some(asset => asset.kind === 'windows'));
   if(payload.kind !== 'trace' && !windows.length && !uploadedWindows) throw new Error('该范围需要明确的窗口，或选择已准备的窗口表数据集。');
-  const projectId = submissionProject();
+  return {projectId:submissionProject(),...payload};
+}
+async function submitAnalysis() {
+  return busy($('analysis-form'),async () => {
+  const {projectId,...payload}=analysisDraft();
   const digest = JSON.stringify({projectId,...payload});
   if(state.pending?.digest !== digest) state.pending = {digest,key:randomId()};
   await request(`/projects/${encodeURIComponent(projectId)}/jobs`,{method:'POST',body:{...payload,request_key:state.pending.key}});
   await loadJobs(); tab('jobs'); notice('任务已接受；相同表单重复提交沿用同一请求。要独立重跑，请使用任务的“重新分析”。');
-}));});
+  });
+}
+$('analysis-form').addEventListener('submit',event => {event.preventDefault();guarded(submitAnalysis);});
 $('project-open').addEventListener('click',() => guarded(async () => {$('project-dialog').showModal();}));
 $('project-form').addEventListener('submit',event => {event.preventDefault(); guarded(() => busy(event.target,async () => {await request('/projects',{method:'POST',body:{name:$('project-name').value}}); $('project-dialog').close(); await enter({user:state.user,csrf:state.csrf});}));});
 $('users-open').addEventListener('click',() => guarded(async () => {await loadUsers(); $('users-dialog').showModal(); await loadResources();}));
