@@ -1,25 +1,30 @@
 [Unit]
-Description=PerfSage shared intranet workbench
+Description=Codrax shared intranet workbench
 After=network.target
 
 [Service]
 Type=simple
 User=perfsage
 Group=perfsage
-WorkingDirectory=/var/lib/perfsage
+WorkingDirectory="@RUNTIME@/data"
 Environment=PYTHONUTF8=1
 Environment=PYTHONUNBUFFERED=1
-Environment=PATH=/usr/local/bin:/usr/bin:/bin
-ExecStart=/opt/perfsage/venv/bin/perfsage-workbench --workspace /var/lib/perfsage serve --port 8765 --deployment /etc/perfsage/deployment.json
+EnvironmentFile=-@RUNTIME@/config/model.env
+Environment="HOME=@RUNTIME@/data"
+Environment="XDG_CACHE_HOME=@RUNTIME@/data/cache"
+Environment="TMPDIR=@RUNTIME@/data/tmp"
+Environment="TMP=@RUNTIME@/data/tmp"
+Environment="TEMP=@RUNTIME@/data/tmp"
+Environment="PATH=@RUNTIME@/tools:/usr/local/bin:/usr/bin:/bin"
+ExecStart="@RUNTIME@/venv/bin/perfsage-workbench" --workspace "@RUNTIME@/data" serve --port 8765 --deployment "@RUNTIME@/config/deployment.json"
 Restart=on-failure
 RestartSec=5s
 KillMode=mixed
 TimeoutStopSec=45s
 UMask=0077
 NoNewPrivileges=true
-PrivateTmp=true
-StandardOutput=journal
-StandardError=journal
+StandardOutput=append:@RUNTIME@/logs/service.log
+StandardError=append:@RUNTIME@/logs/service.log
 
 [Install]
 WantedBy=multi-user.target

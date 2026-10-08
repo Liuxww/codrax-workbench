@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 
 
-def render(server_ip, public_port, destination, *, allow_company_ip=False):
+def render(server_ip, public_port, destination, *, allow_company_ip=False, project_root=None):
     address = ipaddress.IPv4Address(server_ip)
     if type(allow_company_ip) is not bool:raise ValueError('allow_company_ip must be boolean')
     company_address=allow_company_ip and not (address.is_loopback or address.is_link_local or address.is_multicast or
@@ -19,6 +19,10 @@ def render(server_ip, public_port, destination, *, allow_company_ip=False):
         raise ValueError('public port must be between 1 and 65535')
     ip = str(address)
     host = ip if public_port == 80 else ip + ':' + str(public_port)
+    project=Path(project_root).resolve() if project_root else (ROOT.parents[1] if (ROOT.parents[1]/'pyproject.toml').is_file() else ROOT).resolve()
+    if any(char in str(project) for char in ('"',"'",'$', '%','\n','\r',';')):
+        raise ValueError('Project directory contains unsupported service configuration characters.')
+    runtime=project/'runtime'
     output = Path(destination)
     # Do not overwrite operator edits or an already deployed configuration.
     output.mkdir(parents=True, exist_ok=False)
@@ -28,9 +32,11 @@ def render(server_ip, public_port, destination, *, allow_company_ip=False):
                          max_project_bytes=2*1024**3,max_tasks=1,workers=2,stop_grace_seconds=15))
     if allow_company_ip:configuration['allow_company_http']=True
     (output/'deployment.json').write_text(json.dumps(configuration,indent=2)+'\n',encoding='utf-8')
+    (output/'layout.json').write_text(json.dumps({'schema':'workbench-project-layout/1','project_root':str(project)},indent=2)+'\n',encoding='utf-8')
     nginx = (ROOT/'nginx.conf.in').read_text(encoding='utf-8')
-    (output/'perfsage.conf').write_text(nginx.replace('@IP@',ip).replace('@PORT@',str(public_port)).replace('@HOST@',host),encoding='utf-8')
-    (output/'perfsage.service').write_bytes((ROOT/'perfsage.service').read_bytes())
+    (output/'perfsage.conf').write_text(nginx.replace('@IP@',ip).replace('@PORT@',str(public_port)).replace('@HOST@',host).replace('@RUNTIME@',runtime.as_posix()),encoding='utf-8')
+    service=(ROOT/'perfsage.service').read_text(encoding='utf-8')
+    (output/'perfsage.service').write_text(service.replace('@RUNTIME@',runtime.as_posix()),encoding='utf-8')
     return 'http://' + host
 
 
@@ -40,5 +46,6 @@ if __name__ == '__main__':
     parser.add_argument('--public-port',type=int,default=80)
     parser.add_argument('--output',required=True)
     parser.add_argument('--allow-company-ip',action='store_true',help='Explicitly allow the specified company IPv4 outside RFC1918')
+    parser.add_argument('--project-root',help='Project directory containing runtime/config, data, venv, logs and backups')
     args=parser.parse_args()
-    print(render(args.server_ip,args.public_port,args.output,allow_company_ip=args.allow_company_ip))
+    print(render(args.server_ip,args.public_port,args.output,allow_company_ip=args.allow_company_ip,project_root=args.project_root))

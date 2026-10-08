@@ -54,13 +54,24 @@ def focus_lock_owner_tracks(chart, causes):
     if not any(cause.get('lock_kind') in JAVA_LOCK_KINDS for cause in causes):
         return
     owners=[relation for relation in chart.get('relations') or [] if relation.get('kind')=='lock_owner']
-    if not owners:
-        return
     keep={str(chart.get('main_thread_key'))}
     keep.update(str(relation['target_thread']) for relation in owners)
     marked={str(row['id']) for row in chart.get('evidence_events') or []}
     keep.update(str(track['thread_key']) for track in chart.get('tracks') or []
                 if any(str(event.get('id')) in marked for event in track.get('events') or []))
+    # A missing owner lane must not expose unrelated context lanes. Preserve
+    # observed evidence paths as well, including intermediate wakeup threads.
+    evidence_relations={str(identity) for identity in chart.get('evidence_relations') or []}
+    paths=[relation for relation in chart.get('relations') or []
+           if str(relation.get('id')) in evidence_relations]
+    pending=True
+    while pending:
+        pending=False
+        for relation in paths:
+            endpoints={str(relation['source_thread']),str(relation['target_thread'])}
+            if endpoints & keep and not endpoints <= keep:
+                keep.update(endpoints)
+                pending=True
     chart['tracks']=[track for track in chart.get('tracks') or [] if str(track.get('thread_key')) in keep]
     chart['relations']=[relation for relation in chart.get('relations') or []
                         if str(relation['source_thread']) in keep and str(relation['target_thread']) in keep]

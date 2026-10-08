@@ -57,3 +57,51 @@ def test_other_analysis_charts_keep_existing_context():
     before=deepcopy(chart)
     focus_lock_owner_tracks(chart,[dict(root_cause='measure高负载')])
     assert chart==before
+
+
+def test_missing_owner_lane_still_hides_unrelated_context():
+    chart=dict(duration_ms=10,main_thread_key='1',tracks=[
+        dict(thread_key='1',kind='slice',events=[dict(
+            id='wait',name='lock',start_ms=0,end_ms=1)]),
+        dict(thread_key='99',kind='state',events=[dict(id='unrelated')])],
+        thread_order=['1','99'])
+    mark_lock_owner_relations(chart,0,[dict(lock_kind='art_runtime_lock',
+        lock_owners=[dict(thread_id=42,marker='lock',start_ns=0,end_ns=1_000_000)])])
+    assert [track['thread_key'] for track in chart['tracks']]==['1']
+    assert chart['relations']==[]
+    assert chart['thread_order']==['1']
+    assert chart['event_count']==1
+    before=deepcopy(chart)
+    mark_lock_owner_relations(chart,0,[dict(lock_kind='art_runtime_lock')])
+    assert chart==before
+
+
+def test_focus_keeps_connected_evidence_path_without_owner_arrow():
+    from perfsage.vnext.lock_owner_trace import focus_lock_owner_tracks
+    chart=dict(main_thread_key='1',tracks=[
+        dict(thread_key=str(tid),events=[]) for tid in (1,42,43,99,100)],
+        relations=[
+            dict(id='second',source_thread='42',target_thread='43'),
+            dict(id='first',source_thread='1',target_thread='42'),
+            dict(id='unrelated',source_thread='99',target_thread='100')],
+        evidence_relations=['second','first','unrelated'])
+    focus_lock_owner_tracks(chart,[dict(lock_kind='java_monitor')])
+    assert [track['thread_key'] for track in chart['tracks']]==['1','42','43']
+    assert chart['evidence_relations']==['second','first']
+
+
+def test_function_evidence_uses_main_lane_when_context_lane_is_first():
+    from perfsage.vnext.legacy_report_adapter import _marked_frame_trace_window
+    chart=dict(main_thread_key='1',tracks=[
+        dict(thread_key='42',kind='slice',events=[]),
+        dict(thread_key='1',kind='slice',events=[])])
+    finding=dict(thread_id=1,start_ns=0,end_ns=10_000_000,
+        result=dict(frame_trace_window=chart,functions=[dict(
+            id=7,thread_id=1,name='measure',start_ns=1,end_ns=5_000_000)]))
+    window=_marked_frame_trace_window(finding,dict(
+        status='supported',mechanism='function_load',function='measure'))
+    assert window['tracks'][0]['events']==[]
+    assert window['tracks'][1]['events'][0]['id']=='function:7'
+    from perfsage.vnext.lock_owner_trace import focus_lock_owner_tracks
+    focus_lock_owner_tracks(window,[dict(lock_kind='art_runtime_lock')])
+    assert [track['thread_key'] for track in window['tracks']]==['1']

@@ -91,6 +91,19 @@ class Auth:
         return {'project_id': project_id, 'user_id': user_id, 'role': 'shared', 'raw_read': True}
 
     def create_user(self, username, password, admin=False, must_change=False, actor=None):
+        return self._create_user(username,password,admin,must_change,actor)
+
+    def register(self,username,password,rate_key):
+        key='register:'+hashlib.sha256(str(rate_key).encode()).hexdigest()
+        now=time.time()
+        with self.store.db(write=True) as db:
+            row=db.execute('SELECT * FROM login_attempts WHERE key=?',(key,)).fetchone()
+            count=row['count'] if row and now-row['window_begin']<self.RATE_SECONDS else 0
+            if count>=self.RATE_ATTEMPTS:raise WorkbenchError('registration_rate_limited',429,retryable=True)
+            db.execute('INSERT OR REPLACE INTO login_attempts VALUES(?,?,?)',(key,count+1,row['window_begin'] if count else now))
+        return self._create_user(username,password,False,False,None,self_registration=True)
+
+    def _create_user(self, username, password, admin, must_change, actor, self_registration=False):
         if type(admin) is not bool or type(must_change) is not bool:
             raise WorkbenchError('invalid_fields')
         if not isinstance(username, str) or not username.strip() or len(username) > 128:
@@ -103,7 +116,9 @@ class Auth:
         hashed = self.hasher.hash(self._password(password))
         with self.store.db(write=True) as db:
             if db.execute('SELECT 1 FROM users LIMIT 1').fetchone():
-                self._actor(db, actor)
+                if not self_registration:self._actor(db, actor)
+            elif self_registration:
+                raise WorkbenchError('initial_account_required',409)
             elif actor is not None:
                 raise WorkbenchError('initial_account_required', 409)
             user_id = identity('usr')
@@ -112,7 +127,7 @@ class Auth:
                            (user_id, username, hashed, bool(admin), bool(must_change)))
             except sqlite3.IntegrityError:
                 raise WorkbenchError('username_exists', 409) from None
-            audit(db, (actor or {}).get('id'), 'user.create', user_id,
+            audit(db, user_id if self_registration else (actor or {}).get('id'), 'user.register' if self_registration else 'user.create', user_id,
                   details={'admin': bool(admin), 'must_change': bool(must_change)})
             return _public(db.execute('SELECT * FROM users WHERE id=?', (user_id,)).fetchone())
 

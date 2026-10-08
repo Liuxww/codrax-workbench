@@ -26,7 +26,7 @@ def perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelh
     if check(workspace/'service.sqlite'):raise ValueError('Active or queued tasks exist; wait for completion before updating.')
     stage.mkdir(parents=True,exist_ok=False,mode=0o700)
     temporary=stage/'tmp';temporary.mkdir(mode=0o700)
-    env=dict(os.environ,TMPDIR=str(temporary),TMP=str(temporary),TEMP=str(temporary),PYTHONUTF8='1')
+    env=dict(os.environ,TMPDIR=str(temporary),TMP=str(temporary),TEMP=str(temporary),PIP_CACHE_DIR=str(stage/'pip-cache'),PYTHONUTF8='1')
     options=['--no-index','--find-links',str(wheelhouse)] if wheelhouse else []
     build=stage/'build';wheels=stage/'wheels'
     runner([sys.executable,'-m','venv',build],env)
@@ -49,7 +49,7 @@ def perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelh
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--build-dir',help='Large disk directory for retained build files; default repository outputs/workbench-updates')
+    parser.add_argument('--build-dir',help='Directory inside project for retained builds; default runtime/build/updates')
     parser.add_argument('--wheelhouse',help='Offline dependencies including build requirements')
     args=parser.parse_args()
     if sys.platform!='linux' or os.geteuid()!=0:
@@ -59,16 +59,24 @@ def main():
     import pwd
     repo=HERE.parents[1]
     if not (repo/'pyproject.toml').is_file():parser.error('Run this script from a source checkout.')
-    root=Path(args.build_dir).expanduser().resolve() if args.build_dir else repo/'outputs/workbench-updates'
+    repo=repo.resolve();runtime=repo/'runtime'
+    root=Path(args.build_dir).expanduser().resolve() if args.build_dir else runtime/'build/updates'
+    try:root.resolve().relative_to(repo)
+    except ValueError:parser.error('Build directory must remain inside the project.')
     stage=root/('update-'+uuid.uuid4().hex)
-    backup_dir=Path('/var/lib/perfsage-backups')
+    backup_dir=runtime/'backups'
     try:
+        if not (runtime/'venv/bin/perfsage-workbench').is_file() or not (runtime/'data/service.sqlite').is_file():
+            raise ValueError('Project runtime installation required. Legacy /etc and /var deployment must be migrated explicitly; no old files were changed.')
+        unit=Path('/etc/systemd/system/perfsage.service')
+        if not unit.is_symlink() or unit.resolve()!=(runtime/'config/perfsage.service').resolve():
+            raise ValueError('systemd service is not registered to this project runtime; no service was stopped.')
         wheelhouse=Path(args.wheelhouse).resolve() if args.wheelhouse else None
         if wheelhouse and not wheelhouse.is_dir():raise ValueError('Offline wheelhouse does not exist.')
         if not backup_dir.exists():
             backup_dir.mkdir(mode=0o700)
             os.chown(backup_dir,pwd.getpwnam('perfsage').pw_uid,grp.getgrnam('perfsage').gr_gid)
-        service_tmp=Path('/var/lib/perfsage/tmp')
+        service_tmp=runtime/'data/tmp'
         if not service_tmp.exists():
             service_tmp.mkdir(mode=0o700)
             os.chown(service_tmp,pwd.getpwnam('perfsage').pw_uid,grp.getgrnam('perfsage').gr_gid)
@@ -80,7 +88,7 @@ def main():
                 for line in process.stdout:
                     print(line,end='',flush=True);log.write(line);log.flush()
                 if process.wait():raise subprocess.CalledProcessError(process.returncode,command)
-        perform(repo,stage,Path('/opt/perfsage/venv'),Path('/var/lib/perfsage'),backup_dir,run,wheelhouse=wheelhouse)
+        perform(repo,stage,runtime/'venv',runtime/'data',backup_dir,run,wheelhouse=wheelhouse)
     except (OSError,ValueError,KeyError,sqlite3.Error,subprocess.CalledProcessError) as error:
         print('Update stopped: '+str(error)+'\nBuild files: '+str(stage)+'\nAfter a stop-stage failure, service remains stopped; inspect the error before restarting.',file=sys.stderr)
         return 1

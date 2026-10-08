@@ -311,7 +311,9 @@ def _marked_frame_trace_window(finding,hypothesis):
         name=str(hypothesis.get('function') or (hypothesis.get('function_detail') or {}).get('name') or '')
         all_functions=(finding.get('result') or {}).get('functions') or []
         by_id={str(row.get('id')):row for row in all_functions if row.get('id') is not None}
-        slice_track=next((track for track in tracks if track.get('kind')=='slice'),None)
+        main_key=str(window.get('main_thread_key') or '')
+        slice_track=next((track for track in tracks if track.get('kind')=='slice'
+                          and str(track.get('thread_key'))==main_key),None)
         if slice_track and name:
             existing={str(event.get('id')) for event in slice_track.get('events') or []}
             matches=[row for row in all_functions if row.get('name')==name and

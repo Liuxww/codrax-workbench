@@ -12,7 +12,9 @@
   <div id="notice" role="status" aria-live="polite"></div>
   <main>
     <section id="login-panel" class="login panel">
-      <h1>登录 Codrax</h1><p>登录后可查看所有历史任务、提交分析和下载报告。</p>
+      <h1 id="login-title">登录 Codrax</h1><p>登录后可查看所有历史任务、提交分析和下载报告。</p>
+      <form id="register-form" hidden><label>用户名<input id="register-username" autocomplete="username" required maxlength="128"></label><label>密码<input id="register-password" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></label><label>确认密码<input id="register-confirm" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></label><button type="submit">注册账号</button></form>
+      <button id="register-open" type="button">注册账号</button><button id="login-open" type="button" hidden>返回登录</button>
       <form id="login-form"><label>用户名<input id="login-username" autocomplete="username" required maxlength="128"></label><label>密码<input id="login-password" type="password" autocomplete="current-password" required maxlength="1024"></label><button type="submit">登录</button></form>
     </section>
     <section id="password-panel" class="login panel" hidden><h1>修改密码</h1><p id="password-help">修改后请重新登录，后台任务继续执行。</p><form id="password-form"><label>当前密码<input id="password-current" type="password" autocomplete="current-password" required></label><label>新密码<input id="password-new" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></label><button type="submit">保存并重新登录</button></form><button id="password-back" type="button">返回工作台</button></section>
@@ -34,7 +36,7 @@
         </section>
         <section id="tab-analysis" class="panel form-panel" hidden><p>选择已准备的数据和分析配置。提交后在历史任务中查看进度。</p><button id="import-data" type="button">上传或导入新 Trace</button><form id="analysis-form">
           <fieldset><legend>选择已准备数据</legend><div id="dataset-selection"></div></fieldset>
-          <label>分析配置<select id="profile-select" required></select></label><div class="row"><label>分析范围<select id="kind-select"><option value="trace">普通 Trace</option><option value="fence-gap">指定 Fence 区间</option><option value="startup">启动窗口</option></select></label><label>检测口径<select id="mode-select"><option value="frame_duration">帧耗时</option><option value="present_fence">呈现 Fence</option><option value="trace_marker">指定点位</option><option value="jank_event_sync">同步卡顿事件</option><option value="external">外部指标</option><option value="frame_interval">帧间隔</option></select></label></div>
+          <label>分析配置<select id="profile-select" required></select></label><div class="row"><label>分析范围<select id="kind-select"><option value="trace">普通 Trace</option><option value="fence-gap">指定 Fence 区间</option><option value="startup">启动窗口</option></select></label><label>故障识别方式<select id="mode-select"><option value="frame_duration">帧耗时</option><option value="present_fence">呈现 Fence</option><option value="trace_marker">指定点位</option><option value="jank_event_sync">同步卡顿事件</option><option value="external">外部指标</option><option value="frame_interval">帧间隔</option></select></label></div>
           <details><summary>高级范围与历史选择</summary><p>窗口使用登记资产 ID，单位毫秒。已选择上传的窗口表时可保持 []，由后台解码，无需手写 JSON。历史只由你明确选择；没有选择时不使用历史。</p><label>窗口 JSON<textarea id="windows-input" rows="5" placeholder='[{"asset_id":"asset-…","start_ms":1000,"end_ms":2000,"application_name":"应用名"}]'>[]</textarea></label><label>历史运行 ID（每行一项）<textarea id="history-input" rows="3"></textarea></label></details>
           <button id="analysis-submit" type="submit">提交后台分析</button><p id="analysis-help"></p>
         </form></section>

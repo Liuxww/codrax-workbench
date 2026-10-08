@@ -12,7 +12,7 @@ ROOT=Path(__file__).resolve().parents[1]
 def build(wheel,output):
     wheel=Path(wheel)
     directory=ROOT/'deploy'/'workbench-linux'
-    filenames=('README.md','install.sh','start.py','start_user.py','update.py','render.py','verify.py','nginx.conf.in','perfsage.service','deployment-assistant.example.json')
+    filenames=('README.md','install.sh','start.py','start_user.py','update.py','migrate.py','render.py','verify.py','nginx.conf.in','perfsage.service','deployment-assistant.example.json')
     files={name:(directory/name).read_bytes() for name in filenames}
     for name in ('install.sh','nginx.conf.in','perfsage.service'):
         if b'\r' in files[name]:raise ValueError('Linux deployment file must use LF: '+name)

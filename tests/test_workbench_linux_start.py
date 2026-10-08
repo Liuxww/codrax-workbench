@@ -28,7 +28,8 @@ def test_partial_installation_is_not_overwritten(launcher,tmp_path):
     assert launcher.installed_state(*paths)
 
 
-def test_nginx_collision_preserves_operator_file(launcher,tmp_path):
+def test_nginx_collision_preserves_operator_file(launcher,tmp_path,monkeypatch):
+    monkeypatch.setattr(Path,'symlink_to',lambda self,source:self.write_bytes(Path(source).read_bytes()))
     source=tmp_path/'source';target=tmp_path/'target'
     source.write_text('new');target.write_text('operator')
     with pytest.raises(ValueError):launcher.write_nginx(source,target)
@@ -39,6 +40,7 @@ def test_nginx_collision_preserves_operator_file(launcher,tmp_path):
 
 def test_first_install_then_existing_start_do_not_rebuild_or_reinitialize(launcher,tmp_path,monkeypatch):
     root=tmp_path/'system';calls=[];accounts=[0]
+    project=tmp_path/'project';runtime=project/'runtime'
     def path(value):
         if isinstance(value,str) and value.startswith(('/opt/','/etc/','/usr/','/var/')):
             return root/value.lstrip('/')
@@ -48,6 +50,7 @@ def test_first_install_then_existing_start_do_not_rebuild_or_reinitialize(launch
     monkeypatch.setattr(launcher.sys,'version_info',(3,10,0))
     monkeypatch.setattr(launcher.os,'geteuid',lambda:0,raising=False)
     monkeypatch.setattr(launcher.shutil,'which',lambda name:'/usr/bin/'+name)
+    monkeypatch.setattr(Path,'symlink_to',lambda self,source:self.write_bytes(Path(source).read_bytes()))
     def command(values,**kwargs):
         command=[str(value) for value in values];calls.append(command)
         if 'wheel' in command:
@@ -55,27 +58,29 @@ def test_first_install_then_existing_start_do_not_rebuild_or_reinitialize(launch
             (destination/'perfsage-test.whl').write_bytes(b'synthetic')
         if command[0]=='bash':
             generated=Path(command[3])
-            path('/opt/perfsage/venv').mkdir(parents=True)
+            (runtime/'venv').mkdir(parents=True)
             path('/etc/systemd/system').mkdir(parents=True)
             path('/etc/systemd/system/perfsage.service').write_text('synthetic')
-            path('/etc/perfsage').mkdir(parents=True)
-            path('/etc/perfsage/deployment.json').write_bytes((generated/'deployment.json').read_bytes())
-            path('/etc/perfsage/perfsage.nginx.conf').write_bytes((generated/'perfsage.conf').read_bytes())
+            (runtime/'config').mkdir(parents=True)
+            (runtime/'config/deployment.json').write_bytes((generated/'deployment.json').read_bytes())
+            (runtime/'config/perfsage.nginx.conf').write_bytes((generated/'perfsage.conf').read_bytes())
         if '-c' in command:return SimpleNamespace(stdout=str(accounts[0]),stderr='')
         if command[-1]=='init':accounts[0]=1
         if command==['nginx','-T']:return SimpleNamespace(stdout=str(path('/etc/nginx/conf.d/perfsage.conf')),stderr='')
         return SimpleNamespace(stdout='',stderr='')
     monkeypatch.setattr(launcher,'run',command)
     binary=tmp_path/'codrax';binary.write_bytes(b'synthetic executable')
-    args=argparse.Namespace(server_ip='7.12.34.56',public_port=8080,allow_company_ip=True,codrax=str(binary),wheelhouse=None,nginx_conf_dir=str(path('/etc/nginx/conf.d')))
+    args=argparse.Namespace(project_root=str(project),server_ip='7.12.34.56',public_port=8080,allow_company_ip=True,codrax=str(binary),wheelhouse=None,nginx_conf_dir=str(path('/etc/nginx/conf.d')))
     launcher.start(args)
     assert sum('wheel' in item for item in calls)==1
     assert sum(item[-1]=='init' for item in calls)==1
     assert ['systemctl','enable','--now','perfsage'] in calls
-    saved=path('/etc/perfsage/deployment.json').read_bytes()
+    saved=(runtime/'config/deployment.json').read_bytes()
     calls.clear();launcher.start(args)
     assert not any('wheel' in item or item[-1]=='init' or item[0]=='bash' for item in calls)
-    assert path('/etc/perfsage/deployment.json').read_bytes()==saved
+    assert (runtime/'config/deployment.json').read_bytes()==saved
     args.server_ip='7.12.34.57'
     with pytest.raises(ValueError,match='address differs'):launcher.start(args)
-    assert path('/etc/perfsage/deployment.json').read_bytes()==saved
+    assert (runtime/'config/deployment.json').read_bytes()==saved
+    assert (runtime/'tools/codrax').is_file()
+    assert not path('/opt/perfsage/venv').exists()

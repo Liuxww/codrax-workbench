@@ -20,3 +20,4 @@ evaluation/*_result.json
 
 # codrax runtime artifacts (logs, memory, blob caches, worktrees, plans)
 .codrax/
+runtime/

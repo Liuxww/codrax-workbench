@@ -1,5 +1,11 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-08 帧缩略图线程筛选修正
+
+154049240 的持锁线程未进入现有图表时，旧投影跳过线程筛选，留下同区间活动的无关线程；另外主线程 measure 证据被添加到首个 slice 泳道 RenderThread。函数证据现按主线程 ID 定位，即使没有可绘制的持锁箭头也执行筛选，保留主线程、已标记根因证据及与之连接的已观测证据路径。未取得持锁泳道时不虚构调度状态或箭头。
+
+37 项 Python 相关回归及前端缩略图行为测试通过，覆盖缺失 owner 泳道、证据路径中间线程、无关独立路径和线程顺序。真实报告投影确认该帧从 8 个线程收敛为主线程，所有帧的分析结论列表及总览统计保持一致。仅调整报告投影，不改变取证范围、预算、缓存版本或冻结输出基线。
+
 ## 2026-10-08 启动未确认范围展示与阻塞函数核对
 
 最终验证：启动专项 70 passed，前端交互测试通过；4 份真实 Trace 各识别 1 次启动，分析均成功。新报告 outputs/startup-boundary-review-20261008/report.html 中两次 QQ 音乐响应分别为 65.101ms、55.999ms（桌面所属 swapBuffers 兜底），响应后到应用首帧分别为 610.038ms、467.104ms。相册与高德保持关联的 PresentFence 边界；draw 被 RenderThread 阻塞的真实结论已输出具体函数，本批无“主线程函数”结论。四份输入均没有完成点位或给定结束时间，仍保留未观测。额外修正已裁剪 Trace 图但执行流程仍带两秒旧尾段的展示漏裁剪：仅报告投影按同一 startup_display_end 截止，原始事实和根因取证范围不改。新报告内的流程终点均不超出图表终点，未覆盖旧报告。
@@ -1232,3 +1238,17 @@ repeated_lock_wait 使用完整同步锁事件的精确 Sleep 区间，并集计
 沿用 /etc/perfsage/deployment.json，新增可选 codrax 字段，serve 先读取部署配置再同步既有默认 profile，随后启动调度。显式文件配置优先于旧默认实例和 PATH 发现；省略保持旧行为，enabled=false 不自动启用，非法实例在启动调度前失败。重复启动不新增 profile，内容改变才增修订；不改已有自建 profile、冻结任务请求及历史。缺少 semantic_version 时沿用可执行文件和参数指纹，外部 provider 配置仍需运维显式升级语义版本。系统 Nginx/systemd 配置与业务工作区数据仍有独立职责，不由 JSON 自动覆盖。
 
 说明源码压缩包只替换代码，配置 /etc/perfsage、数据 /var/lib/perfsage 与备份 /var/lib/perfsage-backups 保留在代码目录之外，一键更新不拉取 Git。65 项回归通过（outputs/workbench-local/central-deployment-config.xml），覆盖文件读取至调度启动、双实例登记、重复同步、实例删除、非法配置不覆盖、显式关闭及旧接入兼容；wheel 和 Linux ZIP 重建。真实 Linux/systemd、服务账号权限和内网压缩包更新仍待现场验证。
+
+### 2026-10-08：运行文件统一在项目 runtime 内（取代前述分散路径）
+
+按用户后续指示改变部署布局，项目/runtime 下管理 config、data、venv、tools、logs、backups、build、临时文件；pip缓存、服务HOME/XDG缓存和代理临时目录显式指向项目内。render/start/install/update 统一生成或使用绝对项目路径，systemd及Nginx系统入口仅链接至项目内配置；项目目录固定、源码替换保留runtime，不改根因业务或缓存版本。runtime加入Git忽略，不提交用户运行数据。系统组件自身文件/日志及第三方私人provider配置不自动搬迁。
+
+新增migrate.py用于旧默认systemd布局：构建新环境，任务完成及停服后二次检查，既有备份/恢复接口迁入runtime/data，恢复成功后再切换服务登记；备份及登记的默认可执行文件、已知model.env复制至项目内，旧文件保留回退，不初始化或覆盖旧库。恢复在root拥有的runtime父目录进行，完成后仅将数据树所有权交给服务账号，不允许worker写运行环境父目录。迁移失效会话和目录来源登记，绝对路径检查点及自定义profile/provider/drop-in必须显式核对，8GiB/100000文件备份容量限制仍保留，不把部分失败当迁移成功。已有runtime及不同代理配置拒绝覆盖；启动或更新不会自动迁移旧路径。
+
+77项部署/默认工具/更新/迁移回归通过（outputs/workbench-local/project-layout.xml）；修正恢复目录权限后6项迁移回归再次通过（project-migration.xml）。覆盖含空格项目路径渲染、首次与重复启动、旧配置保留、备份/恢复失败不切换、共用二进制多实例搬迁和无Git/初始化。Bash -n与Python编译通过；Linux ZIP包含迁移脚本。实际Linux权限、systemd链接注册及Nginx生命周期待验，Windows测试的链接创建以模拟替代，不宣称真实部署已迁移；未重跑全仓或真实Trace。
+
+### 2026-10-08：登录页增加自助注册
+
+增加同源 POST /register 与前端用户名/密码/确认密码表单，成功返回登录并清空密码；防止重复点击提交。账号创建委托同一验证、Argon2哈希、唯一用户名和审计实现，自助入口固定普通账号且不接受admin/角色字段；权限仍为所有登录用户共享访问。保留初始账号离线初始化、原账号管理与登录流程。注册按服务实际peer独立限频，在昂贵哈希前检查；重复用户名、非法Origin和额外字段拒绝，不返回密码哈希、不自动建立会话。
+
+44项注册/原认证/工作台接口回归通过（outputs/workbench-local/registration.xml）；Node真实前端处理器测试通过，覆盖确认密码、连续点击、成功返回登录及密码清理。首次测试桩尝试替换Argon2只读方法导致失败，改用窄hash替代对象后回归通过，未修改业务规则或冻结基线。wheel与Linux ZIP更新；真实浏览器版式与目标Linux上线待验证，未连接目标服务器或重启其服务。

@@ -13,7 +13,8 @@ spec.loader.exec_module(renderer)
 @pytest.mark.parametrize('port',[80,8080])
 def test_render_ip_port_matches_backend_proxy_and_systemd(tmp_path,port):
     output=tmp_path/'rendered'
-    url=renderer.render('10.22.33.44',port,output)
+    project=tmp_path/'project with spaces'
+    url=renderer.render('10.22.33.44',port,output,project_root=project)
     settings=load_deployment(output/'deployment.json',8765)
     assert settings['origins']==(url,) and not settings['secure']
     nginx=(output/'perfsage.conf').read_text()
@@ -24,7 +25,11 @@ def test_render_ip_port_matches_backend_proxy_and_systemd(tmp_path,port):
     assert 'proxy_request_buffering off;' in nginx and 'client_max_body_size 1024m;' in nginx
     assert '@IP@' not in nginx and '@HOST@' not in nginx
     unit=(output/'perfsage.service').read_text()
-    assert '--port 8765 --deployment /etc/perfsage/deployment.json' in unit
+    assert '--port 8765 --deployment "'+(project/'runtime/config/deployment.json').as_posix()+'"' in unit
+    assert (project/'runtime/data').as_posix() in unit
+    assert (project/'runtime/logs/service.log').as_posix() in unit
+    assert '@RUNTIME@' not in unit+nginx
+    assert '/var/lib/perfsage' not in unit and '/opt/perfsage' not in unit
     assert 'User=perfsage' in unit and 'KillMode=mixed' in unit
     with pytest.raises(FileExistsError):renderer.render('10.22.33.44',port,output)
 

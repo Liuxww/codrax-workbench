@@ -92,6 +92,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         audit(db,actor['id'],'job.submit',job,project)
         return dict(db.execute('SELECT * FROM jobs WHERE id=?',(job,)).fetchone())
 
+    @app.post(API+'/register',status_code=201)
+    async def register(request:Request):
+        if request.headers.get('origin') not in origins:raise WorkbenchError('origin_rejected',403)
+        value=await body(request,('username','password'),('username','password'))
+        account=await run_in_threadpool(auth.register,value['username'],value['password'],request.client.host if request.client else 'local')
+        return {'user':account}
+
     @app.post(API+'/login')
     async def login(request:Request):
         if request.headers.get('origin') not in origins:raise WorkbenchError('origin_rejected',403)

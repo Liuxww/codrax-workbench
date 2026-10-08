@@ -12,6 +12,13 @@ const labels = {accepted:'已接受',queued:'排队中',preparing:'准备中',re
 const errors = {unauthenticated:'登录已失效，请重新登录。',invalid_credentials:'用户名或密码不正确。',password_change_required:'请先修改一次性密码。',not_found:'资源不存在或当前账号无权访问。',revision_conflict:'成员修订已变化，请重新读取后修改。',last_project_admin:'项目须保留至少一位有效管理员。',last_platform_admin:'平台须保留至少一位有效管理员。',login_rate_limited:'登录尝试过于频繁，请稍后再试。',csrf_rejected:'会话校验失败，请刷新后重新登录。',capacity_exceeded:'工作区容量不足。',upload_too_large:'文件超出上传限制。',input_changed:'输入内容已变化，请重新导入。'};
 Object.assign(errors,{analysis_memory_exhausted:'解析内存分配失败；可能触及任务进程树内存上限。请检查解析后端与服务内存预算后重试，未完成的输入不视为正常。',analysis_budget_exhausted:'分析取证预算耗尽；未完成的输入不视为正常或已排除。',analysis_failed:'分析未完成，请查看任务详情与诊断。',resource_limit:'任务触及服务资源上限，停止请求已保存。'});
 function notice(message = '') {$('notice').textContent = message;}
+Object.assign(errors,{username_exists:'用户名已存在，请换一个用户名。',registration_rate_limited:'注册过于频繁，请稍后重试。'});
+function registrationForm(open) {
+  $('login-title').textContent = open ? '注册 Codrax 账号' : '登录 Codrax';
+  $('login-form').hidden = open; $('register-form').hidden = !open;
+  $('register-open').hidden = open; $('login-open').hidden = !open;
+  $('login-password').value = ''; $('register-password').value = ''; $('register-confirm').value = '';
+}
 function rows(result, key) {return Array.isArray(result) ? result : result?.items || result?.[key] || [];}
 function node(tag, text, className) {const value = document.createElement(tag); if (text !== undefined) value.textContent = String(text); if (className) value.className = className; return value;}
 function button(text, action) {const result = node('button', text); result.type = 'button'; result.addEventListener('click', () => guarded(async () => {if(result.disabled) return; result.disabled = true; try {await action();} finally {result.disabled = false;}})); return result;}
@@ -387,6 +394,14 @@ async function loadResources() {
   }
 }
 $('login-form').addEventListener('submit',event => {event.preventDefault(); guarded(() => busy(event.target,async () => {const session = await request('/login',{method:'POST',body:{username:$('login-username').value,password:$('login-password').value}}); $('login-password').value = ''; await enter(session);}));});
+$('register-open').addEventListener('click',() => {notice();registrationForm(true);});
+$('login-open').addEventListener('click',() => {notice();registrationForm(false);});
+$('register-form').addEventListener('submit',event => {event.preventDefault();guarded(() => busy(event.target,async () => {
+  if($('register-password').value !== $('register-confirm').value) throw new Error('两次密码不一致。');
+  const username=$('register-username').value;
+  await request('/register',{method:'POST',body:{username,password:$('register-password').value}});
+  $('login-username').value=username;registrationForm(false);notice('注册成功，请登录。');$('login-password').focus();
+}));});
 $('logout').addEventListener('click',() => guarded(async () => {await request('/logout',{method:'POST',body:{}}); signedOut();}));
 $('account-id').addEventListener('click',() => notice(`你的公开账号 ID：${state.user.id}\n可以将此 ID 提供给项目管理员加入项目。`));
 $('password-open').addEventListener('click',showPassword);

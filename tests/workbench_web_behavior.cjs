@@ -28,6 +28,17 @@ const run=code=>vm.runInContext(code,context);
 const text=element=>[element.textContent||'',...element.children.map(text)].join(' ');
 async function main() {
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
+  get('register-open').listeners.click();assert.equal(get('register-form').hidden,false);assert.equal(get('login-form').hidden,true);
+  get('register-username').value='new-user';get('register-password').value='synthetic-password';get('register-confirm').value='different';
+  const submitRegistration=()=>get('register-form').listeners.submit({preventDefault(){},target:get('register-form')});
+  submitRegistration();await new Promise(resolve=>setImmediate(resolve));
+  assert(!calls.some(x=>x.path==='/register'));assert.match(get('notice').textContent,/两次密码不一致/);
+  get('register-confirm').value='synthetic-password';
+  route=async path=>({body:{user:{username:'new-user'}}});
+  submitRegistration();submitRegistration();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.filter(x=>x.path==='/register').length,1);
+  assert.equal(get('register-form').hidden,true);assert.equal(get('login-username').value,'new-user');assert.equal(get('register-password').value,'');
+  assert.match(get('notice').textContent,/注册成功/);
   // HTTP private-IP contexts lack randomUUID; run every UI handler below with
   // only the cryptographically strong getRandomValues API available.
   context.crypto={getRandomValues:require('node:crypto').webcrypto.getRandomValues.bind(require('node:crypto').webcrypto)};

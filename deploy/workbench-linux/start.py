@@ -36,10 +36,11 @@ def write_nginx(source, target):
     if target.exists():
         if target.read_bytes() != source.read_bytes():
             raise ValueError('Existing nginx configuration differs: ' + str(target) + '. Review it; no file was overwritten.')
+        if target.is_symlink() and target.resolve()==source.resolve():return
+        target.unlink();target.symlink_to(source.resolve())
     else:
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
-        target.chmod(0o644)
+        target.symlink_to(source.resolve())
 
 
 def start(args):
@@ -49,14 +50,17 @@ def start(args):
         raise ValueError('Python 3.10+ required.')
     for name in ('python3', 'nginx', 'systemctl', 'sudo', 'bash', 'useradd', 'getent', 'install', 'nologin', 'realpath'):
         if not shutil.which(name):raise ValueError('Install prerequisite first: ' + name)
-    venv = Path('/opt/perfsage/venv')
-    config = Path('/etc/perfsage/deployment.json')
+    project=Path(getattr(args,'project_root',None) or (HERE.parents[1] if (HERE.parents[1]/'pyproject.toml').is_file() else HERE)).resolve()
+    runtime=project/'runtime'
+    if runtime.is_symlink():raise ValueError('runtime must be a real directory inside the project.')
+    venv = runtime/'venv'
+    config = runtime/'config/deployment.json'
     unit = Path('/etc/systemd/system/perfsage.service')
     existing = installed_state(venv, config, unit)
     wheelhouse = Path(args.wheelhouse).resolve() if args.wheelhouse else None
     if wheelhouse and not wheelhouse.is_dir():raise ValueError('Offline wheelhouse directory does not exist.')
     pip_options = ['--no-index', '--find-links', str(wheelhouse)] if wheelhouse else []
-    binary = Path('/usr/local/bin/codrax')
+    binary = runtime/'tools/codrax'
     if args.codrax:
         source = Path(args.codrax).resolve()
         if not source.is_file():raise ValueError('Codrax executable does not exist: ' + str(source))
@@ -65,10 +69,13 @@ def start(args):
     else:
         source = binary if binary.is_file() else None
         if source is None:raise ValueError('Provide your Linux executable with --codrax /absolute/path/codrax.')
-    with tempfile.TemporaryDirectory(prefix='codrax-deploy-') as temporary:
+    build_root=runtime/'build';build_root.mkdir(parents=True,exist_ok=True)
+    build_tmp=build_root/'tmp';build_tmp.mkdir(exist_ok=True)
+    os.environ.update(TMPDIR=str(build_tmp),TMP=str(build_tmp),TEMP=str(build_tmp),PIP_CACHE_DIR=str(build_root/'pip-cache'))
+    with tempfile.TemporaryDirectory(prefix='codrax-deploy-',dir=str(build_root)) as temporary:
         temporary = Path(temporary)
         generated = temporary/'generated'
-        url = render(args.server_ip, args.public_port, generated, allow_company_ip=args.allow_company_ip)
+        url = render(args.server_ip, args.public_port, generated, allow_company_ip=args.allow_company_ip,project_root=project)
         expected = json.loads((generated/'deployment.json').read_text())
         if existing:
             actual = json.loads(config.read_text())
@@ -95,13 +102,13 @@ def start(args):
         binary.chmod(0o755)
         run(['sudo', '-u', 'perfsage', binary, '--help'])
         # Read through the installed storage interface; never initializes over users.
-        probe = "from perfsage.workbench.storage import Store; s=Store('/var/lib/perfsage').initialize();\nwith s.db() as db: print(db.execute('SELECT count(*) FROM users').fetchone()[0])"
-        result = run(['sudo', '-u', 'perfsage', venv/'bin/python', '-c', probe], capture_output=True, text=True)
+        probe = "import sys; from perfsage.workbench.storage import Store; s=Store(sys.argv[1]).initialize();\nwith s.db() as db: print(db.execute('SELECT count(*) FROM users').fetchone()[0])"
+        result = run(['sudo', '-u', 'perfsage', venv/'bin/python', '-c', probe,runtime/'data'], capture_output=True, text=True)
         if int(result.stdout.strip()) == 0:
             print('Set the initial website login account (password is not echoed).', flush=True)
-            run(['sudo', '-u', 'perfsage', venv/'bin/perfsage-workbench', '--workspace', '/var/lib/perfsage', 'init'])
+            run(['sudo', '-u', 'perfsage', venv/'bin/perfsage-workbench', '--workspace', runtime/'data', 'init'])
         target = Path(args.nginx_conf_dir)/'perfsage.conf'
-        write_nginx(Path('/etc/perfsage/perfsage.nginx.conf'), target)
+        write_nginx(runtime/'config/perfsage.nginx.conf', target)
         run(['nginx', '-t'])
         rendered = run(['nginx', '-T'], capture_output=True, text=True)
         if str(target) not in rendered.stdout + rendered.stderr:
@@ -112,7 +119,7 @@ def start(args):
         run(['systemctl', 'enable', '--now', 'perfsage'])
         run(['systemctl', 'is-active', 'perfsage'])
         print('Website: ' + url)
-        print('If startup fails: sudo journalctl -u perfsage -n 100 --no-pager')
+        print('Service log: '+str(runtime/'logs/service.log'))
 
 
 def main():
@@ -120,7 +127,8 @@ def main():
     parser.add_argument('--server-ip', required=True)
     parser.add_argument('--public-port', type=int, default=80)
     parser.add_argument('--allow-company-ip', action='store_true')
-    parser.add_argument('--codrax', help='Your Linux Codrax executable; omitted when already in /usr/local/bin/codrax')
+    parser.add_argument('--codrax', help='Your Linux Codrax executable; copied into project runtime/tools')
+    parser.add_argument('--project-root',help='Project root; runtime files stay under this directory')
     parser.add_argument('--wheelhouse', help='Offline Linux dependency and build-requirement wheels')
     parser.add_argument('--nginx-conf-dir', default='/etc/nginx/conf.d')
     args = parser.parse_args()
