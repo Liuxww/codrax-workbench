@@ -99,13 +99,8 @@ def validate_config(value):
         if not isinstance(row['args'],list) or any(not isinstance(arg,str) for arg in row['args']):
             raise ValueError('codrax.executables[%d].args: expected string array' % index)
         _validate_argument_template(row['args'],index)
-        if row.get('cwd') is not None and (not isinstance(row['cwd'],str) or not row['cwd'].strip()):
-            raise ValueError('codrax.executables[%d].cwd: expected non-empty string' % index)
-        if row.get('cwd'):
-            cwd=Path(os.path.expandvars(row['cwd'])).expanduser().resolve()
-            if output['enabled'] and not cwd.is_dir():
-                raise ValueError('codrax.executables[%d].cwd: directory not found: %s' % (index,cwd))
-            row['cwd']=str(cwd)
+        # Legacy fixed directories cannot describe per-Trace invocation scope.
+        row.pop('cwd',None)
         rows.append(row)
     output['executables']=rows
     if output['enabled'] and not rows:raise ValueError('codrax.executables: at least one executable is required')
@@ -421,11 +416,14 @@ def _prompt(request):
 def _execute(endpoint,task_dir,request,timeout,cancel_check=None):
     identity=request['observation_id'];directory=(task_dir/identity).resolve();directory.mkdir(parents=True,exist_ok=True)
     request_path=directory/'request.json';output_path=directory/'result.json'
-    scoped_path=_bounded_codrax_text(request['trace']['path'],directory,
+    source_path=str(Path(request['trace']['path']).resolve())
+    scoped_path=_bounded_codrax_text(source_path,directory,
         request['frame']['start_time_us'],request['frame']['end_time_us'])
-    if scoped_path!=request['trace']['path']:
+    if scoped_path!=source_path:
         request=dict(request,trace=dict(request['trace'],original_path=request['trace']['path'],
                                         path=scoped_path,context_scoped=True))
+    else:
+        request=dict(request,trace=dict(request['trace'],path=source_path))
     # A retry must never accept a result left by an earlier process.  Codrax
     # owns creation of this invocation's explicit artifact.
     if output_path.exists():output_path.unlink()
@@ -439,13 +437,6 @@ def _execute(endpoint,task_dir,request,timeout,cancel_check=None):
     except KeyError as exc:raise ValueError('unknown Codrax argument placeholder: '+str(exc)) from exc
     trace_path=Path(request['trace']['path']).resolve()
     working_dir=trace_path.parent
-    if endpoint.get('cwd'):
-        configured=Path(endpoint['cwd']).resolve()
-        try:trace_path.relative_to(configured)
-        except ValueError:
-            LOG.warning('stage=codrax_single_frame configured_cwd_outside_trace=%s using_trace_parent=%s',
-                        configured,working_dir)
-        else:working_dir=configured
     started=perf_counter();process=subprocess.Popen([endpoint['path']]+arguments,
         cwd=str(working_dir),stdout=subprocess.PIPE,stderr=subprocess.PIPE,shell=False)
     from ..codrax_runtime import running

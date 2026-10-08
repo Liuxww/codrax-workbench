@@ -205,7 +205,7 @@ def test_endpoint_speed_uses_completed_calls_in_window_and_owner_identity(tmp_pa
     monkeypatch.setattr(codrax_status.time,'time',lambda:100)
     probe=lambda job:([{'executable':str(tool),'arguments':[str(tool)],'cwd':str(tmp_path)}],True)
     metrics=snapshot(store,probe)['items'][0]['performance']
-    assert metrics==dict(successful=3,failed=2,sample_seconds=30,throughput_per_minute=6)
+    assert metrics==dict(successful=3,failed=2,sample_seconds=30,throughput_per_minute=6,source='live')
     other=dict(value,endpoint_id='other-slot',successful=1,failed=0,recent=[[90,1]])
     progress_path(directory,'other-slot').write_text(json.dumps(other))
     assert codrax_status.endpoint_progress(store,job,'other-slot',100)['throughput_per_minute']==2
@@ -214,7 +214,20 @@ def test_endpoint_speed_uses_completed_calls_in_window_and_owner_identity(tmp_pa
     assert snapshot(store,probe)['items'][0]['performance']['throughput_per_minute']==0
     value['owner']['start_identity']='stale';path.write_text(json.dumps(value))
     assert snapshot(store,probe)['items'][0]['performance'] is None
-    assert snapshot(store,lambda job:([],True))['items'][0]['performance'] is None
+    value['owner']['start_identity']='identity';path.write_text(json.dumps(value))
+    assert snapshot(store,lambda job:([],True))['items'][0]['performance']['throughput_per_minute']==0
+    monkeypatch.setattr(codrax_status.time,'time',lambda:100)
+    gap=snapshot(store,lambda job:([],True))['items'][0]
+    assert gap['status']=='idle' and gap['performance']['throughput_per_minute']==6
+    value.update(successful=0,failed=1,recent=[]);path.write_text(json.dumps(value))
+    assert snapshot(store,probe)['items'][0]['performance']['throughput_per_minute']==0
+    value.update(successful=3,failed=2,recent=[[80,1],[90,2]]);path.write_text(json.dumps(value))
+    with store.db(write=True) as db:db.execute("UPDATE jobs SET status='completed',updated=100")
+    monkeypatch.setattr(codrax_status.time,'time',lambda:1000)
+    last=snapshot(store,lambda job:pytest.fail('completed process probed'))['items'][0]
+    assert last['status']=='idle' and last['performance']['source']=='last_run'
+    assert last['performance']['throughput_per_minute']==6
+    assert last['performance']['measured_at']==100
 
 
 def test_progress_is_bounded_and_excludes_failure_cancel_and_cache(tmp_path,monkeypatch):

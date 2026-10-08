@@ -270,7 +270,8 @@ def test_codrax_binary_sys_requires_text_conversion(tmp_path):
     assert _codrax_text_path({'path':str(text_trace),'format':'openharmony_sys'})==str(text_trace)
 
 
-def test_codrax_runs_beneath_trace_directory_and_writes_absolute_artifact(tmp_path):
+@pytest.mark.parametrize('legacy_cwd',[False,True])
+def test_codrax_runs_beneath_trace_directory_and_writes_absolute_artifact(tmp_path,legacy_cwd):
     from perfsage.vnext.codrax_runner import _execute
     trace_dir=tmp_path/'capture';trace_dir.mkdir()
     trace=trace_dir/'frame.ftrace';trace.write_text('trace',encoding='utf-8')
@@ -278,14 +279,31 @@ def test_codrax_runs_beneath_trace_directory_and_writes_absolute_artifact(tmp_pa
     script.write_text(
         'import json,os,sys\n'
         'json.dump({"artifact_schema_version":1,"status":"unavailable",'
-        '"reason_code":os.getcwd()},open(sys.argv[1],"w",encoding="utf-8"))\n',encoding='utf-8')
+        '"reason_code":json.dumps({"cwd":os.getcwd(),"trace":sys.argv[2],"prompt":sys.argv[3]})},open(sys.argv[1],"w",encoding="utf-8"))\n',encoding='utf-8')
     request={'observation_id':'frame-1','trace':{'path':str(trace)},'frame':{
         'thread_id':10,'start_time_us':100,'end_time_us':200},'metric':{'kind':'jank'},
         'preliminary':{},'scope':{}}
-    result=_execute({'id':'probe','path':sys.executable,'args':[str(script),'{output_json}']},
-                    tmp_path/'perfsage-output'/'codrax',request,30)
-    assert Path(result['result']['reason_code'])==trace_dir
-    assert (tmp_path/'perfsage-output'/'codrax'/'frame-1'/'result.json').is_file()
+    endpoint={'id':'probe','path':sys.executable,'args':[str(script),'{output_json}','{trace_path}','{request_prompt}']}
+    if legacy_cwd:endpoint['cwd']=str(tmp_path)
+    for index in range(2):
+        folder=trace_dir if index==0 else tmp_path/'other-capture'
+        folder.mkdir(exist_ok=True);current=folder/'frame.ftrace';current.write_text('trace')
+        request['trace']['path']=str(current);request['observation_id']='frame-'+str(index+1)
+        result=_execute(endpoint,tmp_path/'perfsage-output'/'codrax',request,30)
+        received=json.loads(result['result']['reason_code'])
+        assert Path(received['cwd'])==folder and Path(received['trace'])==current
+        assert 'TID=10' in received['prompt'] and '100..200' in received['prompt']
+        assert (tmp_path/'perfsage-output'/'codrax'/request['observation_id']/'result.json').is_file()
+
+
+def test_codrax_defaults_generate_arguments_and_ignore_legacy_cwd(tmp_path):
+    from perfsage.vnext.codrax_runner import validate_config
+    result=validate_config({'enabled':True,'semantic_version':'test',
+        'executables':[{'id':'one','path':sys.executable,'cwd':str(tmp_path/'missing')}]})
+    endpoint=result['executables'][0]
+    assert 'cwd' not in endpoint
+    assert endpoint['args']==['--request','{request_prompt}','--htrace','{trace_path}',
+                              '--root-causes-out','{output_json}']
 
 
 def test_codrax_rejects_unknown_argument_placeholder_before_execution():

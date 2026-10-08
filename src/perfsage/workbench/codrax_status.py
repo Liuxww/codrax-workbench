@@ -40,7 +40,7 @@ def endpoint_progress(store, job, endpoint_id, now):
         if total>successful:return None
         duration=min(60,max(0,now-started))
         return dict(successful=successful,failed=failed,sample_seconds=round(duration,1),
-                    throughput_per_minute=round(count*60/duration,2) if successful and duration>0 else None)
+                    throughput_per_minute=round(count*60/duration,2) if duration>0 else 0.0)
     except (OSError,ValueError,TypeError,KeyError,AttributeError):return None
 
 
@@ -116,9 +116,10 @@ def snapshot(store, probe=observe_processes, discover=None, installed_probe=obse
     with store.db() as db:
         profiles=db.execute('SELECT id,config FROM profiles ORDER BY id').fetchall()
         jobs=[dict(row) for row in db.execute("SELECT id,project_id,engine_run_id,request,status,pid,start_identity,cancel_requested FROM jobs WHERE kind='analysis' AND status IN ('running','stopping','recovery_required') ORDER BY created,id")]
+        recent_jobs=[dict(row) for row in db.execute("SELECT id,project_id,engine_run_id,request,status,pid,start_identity,updated FROM jobs WHERE kind='analysis' AND status IN ('completed','partial','failed','cancelled') AND engine_run_id IS NOT NULL ORDER BY updated DESC,id LIMIT 100")]
     slots={};job_slots={};configuration_complete=True
 
-    def register(raw, source):
+    def register(raw, source, existing_only=False):
         nonlocal configuration_complete
         try:
             config=json.loads(raw)
@@ -129,7 +130,7 @@ def snapshot(store, probe=observe_processes, discover=None, installed_probe=obse
             keys=[]
             for index,item in enumerate(codrax.get('executables',[])):
                 item={'path':item} if isinstance(item,str) else item
-                path=_path(item['path']);cwd=_path(item['cwd']) if item.get('cwd') else None
+                path=_path(item['path']);cwd=None  # Runtime always uses the actual Trace parent.
                 name=item.get('id') or 'codrax-%d' % (index+1)
                 if not isinstance(name,str) or not isinstance(item.get('args',[]),list):raise ValueError('invalid endpoint')
                 prefix=[]
@@ -137,6 +138,9 @@ def snapshot(store, probe=observe_processes, discover=None, installed_probe=obse
                     if '{' in argument:break
                     prefix.append(argument)
                 key=hashlib.sha256(json.dumps([name,path,cwd,prefix]).encode()).hexdigest()[:24]
+                if existing_only:
+                    if enabled and key in slots:keys.append(key)
+                    continue
                 slot=slots.setdefault(key,dict(id=key,name=name,enabled=False,path=path,cwd=cwd,prefix=prefix,profile_ids=[],job_ids=[],uncertain=False))
                 slot['enabled'] |= enabled
                 if source is not None:slot['profile_ids'].append(source)
@@ -147,6 +151,7 @@ def snapshot(store, probe=observe_processes, discover=None, installed_probe=obse
 
     for profile in profiles:register(profile['config'],profile['id'])
     for job in jobs:job_slots[job['id']]=register(job['request'],None)
+    recent_slots={job['id']:register(job['request'],None,existing_only=True) for job in recent_jobs}
     for job in jobs:
         keys=job_slots[job['id']]
         if not keys:continue
@@ -187,13 +192,22 @@ def snapshot(store, probe=observe_processes, discover=None, installed_probe=obse
         result.append({key:slot[key] for key in ('id','name','enabled','profile_ids','job_ids')})
         result[-1]['status']=status
         result[-1]['source']='configuration'
-        metrics=[endpoint_progress(store,job,slot['name'],now) for job in jobs if job['id'] in slot['job_ids']]
+        # Ownership determines the border; telemetry survives gaps between calls.
+        metrics=[endpoint_progress(store,job,slot['name'],now) for job in jobs if slot['id'] in job_slots[job['id']]]
         result[-1]['performance']=None
         if metrics and all(item is not None for item in metrics):
             rates=[item['throughput_per_minute'] for item in metrics]
             result[-1]['performance']=dict(successful=sum(item['successful'] for item in metrics),
                 failed=sum(item['failed'] for item in metrics),sample_seconds=min(item['sample_seconds'] for item in metrics),
                 throughput_per_minute=round(sum(rates),2) if all(rate is not None for rate in rates) else None)
+            result[-1]['performance']['source']='live'
+        elif not metrics:
+            for job in recent_jobs:
+                if slot['id'] not in recent_slots[job['id']]:continue
+                metric=endpoint_progress(store,job,slot['name'],job['updated'])
+                if metric is not None:
+                    result[-1]['performance']=dict(metric,source='last_run',job_id=job['id'],measured_at=job['updated'])
+                    break
     discovered=(discover or discover_endpoint)()
     if discovered and not any(slot['path']==discovered for slot in slots.values()):
         result.append(dict(id=hashlib.sha256(('discovered:'+discovered).encode()).hexdigest()[:24],

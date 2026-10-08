@@ -8,6 +8,8 @@
 
 Codrax 只能读取文本 Trace。二进制 `.sys` 若需交给 Codrax，必须配置 `codrax.text_conversion` 使用官方转换器；未配置时记录跳过，不阻塞本地分析和报告。LLM、Codrax 默认均关闭，失败和超时同样不阻塞主流程。
 
+多个 Codrax 实例可仅登记 `id` 和绝对路径 `path`，省略 `args` 时自动使用 `--request {request_prompt} --htrace {trace_path} --root-causes-out {output_json}`。Trace 路径、当前目标帧提示词及结果路径均由运行逻辑生成，不需要手工填写；自定义 args 仍供不同 CLI 或 providers 参数兼容使用。执行目录始终为实际输入 Trace 的父目录，旧配置 cwd 忽略；大文件产生有界上下文时以该上下文文件的父目录执行。request.json 和 result.json 保存在项目执行工作区的 e/<run_id>/codrax/<observation_id>/ 下，与输入目录解耦，重复尝试会清理旧结果防止误读。
+
 示例：
 
 ```bash

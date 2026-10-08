@@ -282,7 +282,7 @@ async function loadCodraxSlots(generation = state.generation) {
         row.append(node('p',{busy:'正在运行',idle:'空闲',unknown:'状态未知',disabled:'未启用',unavailable:'不可用'}[visual],'slot-state'));
         const performance = slot.performance;
         const rate = performance?.throughput_per_minute;
-        row.append(node('p',speedLabel(rate),'slot-speed'));
+        row.append(node('p',speedLabel(rate)+(performance?.source === 'last_run' ? '（最近一次）' : ''),'slot-speed'));
         if(performance) row.append(node('p',`本轮完成 ${performance.successful} 次 · 失败 ${performance.failed} 次`,'slot-count'));
       for(const id of slot.job_ids || []) {const action = button('查看任务',async () => {tab('jobs');await showJob(id);});action.title = id;row.append(action);}
       $('codrax-slots').append(row);
