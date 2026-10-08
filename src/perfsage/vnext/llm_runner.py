@@ -6,6 +6,7 @@ candidate evidence, not deterministic proof.
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
 import json
 import logging
 import os
@@ -38,8 +39,14 @@ def validate_config(value):
             raise ValueError('llm endpoint requires id, url, model and api_key_env')
         if endpoint['id'] in seen:raise ValueError('llm endpoint ids must be unique')
         seen.add(endpoint['id'])
-        if not str(endpoint['url']).startswith('https://'):
-            raise ValueError('llm endpoint must use https')
+        try:
+            url=endpoint['url']
+            if not isinstance(url,str) or any(char.isspace() for char in url):raise ValueError()
+            parsed=urlsplit(url)
+            port=parsed.port
+            if parsed.scheme not in ('http','https') or not parsed.hostname or parsed.username is not None or parsed.password is not None or parsed.fragment or (port is not None and not 1<=port<=65535):raise ValueError()
+        except ValueError:
+            raise ValueError('llm endpoint requires a valid http or https URL') from None
         if not os.environ.get(endpoint['api_key_env']):
             raise ValueError('llm API key environment variable is missing: '+endpoint['api_key_env'])
     return output

@@ -181,14 +181,14 @@ sudo systemctl start perfsage.service
   "timeout_seconds": 20,
   "endpoints": [{
     "id": "internal-model",
-    "url": "https://MODEL-HOST/v1/chat/completions",
+    "url": "http://MODEL-HOST:8000/v1/chat/completions",
     "model": "MODEL-NAME",
     "api_key_env": "CODRAX_MODEL_KEY"
   }]
 }
 ```
 
-替换完整 HTTPS 接口地址和模型名，并给服务进程注入 CODRAX_MODEL_KEY。生成的服务已读取项目 runtime/config/model.env（绝对路径），密钥环境文件填写 `CODRAX_MODEL_KEY=实际密钥`，限制文件权限。修改后执行 `systemctl daemon-reload`、`systemctl restart perfsage`；重启前处理活动任务。enabled=false 明确关闭模型，不回退其他模型；没有该字段时保留旧 profile 模型接入兼容。模板 `deployment-assistant.example.json` 默认关闭且仅用于本机，内网只复制 assistant_model 字段，不替换实际 IP 访问配置。助手请求不改变 Trace 分析配置，也不计入 Agent 分析速度；真实对话模型行为需现场验收。
+替换完整 HTTP 或 HTTPS 接口地址和模型名（包括实际端口和接口路径），并给服务进程注入 CODRAX_MODEL_KEY。模型地址不限制为 RFC1918 网段，可填写公司的实际 IP 或主机名；不需要额外开启 HTTP 模型开关。生成的服务已读取项目 runtime/config/model.env（绝对路径），密钥环境文件填写 `CODRAX_MODEL_KEY=实际密钥`，限制文件权限。修改后执行 `systemctl daemon-reload`、`systemctl restart perfsage`；重启前处理活动任务。enabled=false 明确关闭模型，不回退其他模型；没有该字段时保留旧 profile 模型接入兼容。模板 `deployment-assistant.example.json` 默认关闭且仅用于本机，内网只复制 assistant_model 字段，不替换实际 IP 访问配置。助手请求不改变 Trace 分析配置，也不计入 Agent 分析速度；真实对话模型行为需现场验收。
 
 后续确认HTTPS时替换代理证书/监听，并修改allowed_hosts/allowed_origins、secure_cookies=true、移除allow_intranet_http；程序不用改成监听外网。当前包不安装证书、不自动改为HTTPS。
 

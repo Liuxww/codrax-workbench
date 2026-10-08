@@ -31,7 +31,7 @@ def validate_model_settings(value):
         result = validate_config(dict(value, timeout_seconds=timeout))
         return {'enabled': True, 'timeout_seconds': timeout, 'endpoints': [dict(result['endpoints'][0])]}
     except Exception:
-        raise WorkbenchError('invalid_assistant_config', message='assistant_model 需要一个 HTTPS 模型端点、模型名称、有效密钥环境变量及 0 至 20 秒的超时。') from None
+        raise WorkbenchError('invalid_assistant_config', message='assistant_model 需要一个 HTTP 或 HTTPS 模型端点、模型名称、有效密钥环境变量及 0 至 20 秒的超时。') from None
 
 
 def common_plan(message):

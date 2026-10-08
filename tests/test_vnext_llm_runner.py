@@ -4,6 +4,22 @@ from copy import deepcopy
 import json
 import pytest
 
+
+@pytest.mark.parametrize('url',['http://7.12.34.56:8000/v1/chat/completions','http://model.internal/v1/chat/completions','https://model.internal/v1/chat/completions'])
+def test_http_and_https_model_endpoints(url,monkeypatch):
+    from perfsage.vnext.llm_runner import validate_config
+    monkeypatch.setenv('SYNTHETIC_HTTP_MODEL_KEY','synthetic')
+    config={'enabled':True,'endpoints':[{'id':'model','url':url,'model':'test','api_key_env':'SYNTHETIC_HTTP_MODEL_KEY'}]}
+    assert validate_config(config)['endpoints'][0]['url']==url
+
+
+@pytest.mark.parametrize('url',['ftp://host/api','http:///api','http://host:bad/api','http://user:pass@host/api','http://host/api#fragment','http://host:70000/api','http://host/\napi'])
+def test_malformed_model_endpoints_rejected(url,monkeypatch):
+    from perfsage.vnext.llm_runner import validate_config
+    monkeypatch.setenv('SYNTHETIC_HTTP_MODEL_KEY','synthetic')
+    with pytest.raises(ValueError,match='valid http or https'):
+        validate_config({'enabled':True,'endpoints':[{'id':'model','url':url,'model':'test','api_key_env':'SYNTHETIC_HTTP_MODEL_KEY'}]})
+
 from perfsage.analysis.model_candidates import llm_candidates, separate_llm_candidates
 from perfsage.analysis.results import _display_hypothesis
 from perfsage.vnext.codrax_runner import _deterministic_impact_ns

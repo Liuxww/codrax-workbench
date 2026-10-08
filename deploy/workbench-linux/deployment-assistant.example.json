@@ -8,7 +8,7 @@
     "timeout_seconds": 20,
     "endpoints": [{
       "id": "internal-model",
-      "url": "https://MODEL-HOST/v1/chat/completions",
+      "url": "http://MODEL-HOST:8000/v1/chat/completions",
       "model": "MODEL-NAME",
       "api_key_env": "CODRAX_MODEL_KEY"
     }]
