@@ -1176,3 +1176,9 @@ UI/API 矩阵 31 passed、1 failed（新测试误预期无效状态为 400，现
 在共用Python/NumPy/C++边界明确半开语义：[t,t)无重叠，删除空行参与计算后恢复原始函数/查询索引；不填充时长，不把反向区间归零。反向区间仍报错并提供函数或查询、索引及起止ns。普通正区间热路径和原生ABI不变，无缓存版本或冻结基线变更。零时长输入的业务行为从整批报错变为不产生重叠证据，正常函数保持原取证范围与次序；这不证明缺失证据充分检查，也不自动修改历史失败任务。
 
 首次相关Python/NumPy回归40 passed（empty-interval-pairs.xml），补充RenderThread并显式使用本地已编译DLL后50 passed（empty-interval-native.xml），覆盖Python/NumPy/C++、半开边界、空行、索引和重复函数保留、非法后端、反向区间拒绝及两个真实调用方。构建日志empty-interval-build.log，安装态interval_ops.py与wheel已同步；Linux包更新。真实Linux原生库与现场Trace重跑待验证；不将WindowsDLL复制到Linux，不覆盖用户旧报告。
+
+### 2026-10-08：手动同步代码后的 systemd 一键更新
+
+新增 deploy/workbench-linux/update.py，明确不执行 Git 拉取。仅针对现有默认路径 systemd 安装，按当前源码构建、任务检查、停服复查、完整备份、安装和启动；不初始化数据库、不覆盖配置、不修改 Nginx、不调用私人 Codrax。构建与日志留在仓库 outputs/workbench-updates，备份留在 /var/lib/perfsage-backups，服务备份临时目录显式放在工作区 tmp，避免默认 /tmp 空间。停服后的失败保持停止状态，防止不完整包继续运行。
+
+6 项模拟测试通过（outputs/workbench-local/one-command-update.xml），覆盖成功顺序、备份/安装失败、既有活动任务、构建期间及停服前任务到达、无 Git/初始化命令及备份临时目录。部署 ZIP 已加入脚本。尚未在真实 Linux 执行 pip/systemd/备份生命周期；原生库升级后的重建仍按现有部署说明执行，不以模拟通过代替现场验收。

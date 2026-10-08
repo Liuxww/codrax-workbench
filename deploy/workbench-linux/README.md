@@ -107,6 +107,14 @@ sudo journalctl -u perfsage.service -n 50 --no-pager
 
 ## 4. 升级与回退
 
+已有 systemd 部署，手动更新仓库代码后，在仓库根目录一条命令升级：
+
+```bash
+sudo python3 deploy/workbench-linux/update.py
+```
+
+脚本不拉取 Git。使用当前本地代码构建 wheel，检查活动/排队任务，停服后再次检查，完整备份、重新安装并启动服务；不覆盖现有配置或历史数据，不修改 Nginx，不调用 Codrax。构建和日志保留在仓库 `outputs/workbench-updates/update-*/`，备份位于 `/var/lib/perfsage-backups/`，备份临时文件位于工作区 `tmp/`。空间不足时可加 `--build-dir /大磁盘/updates`；离线依赖加 `--wheelhouse /依赖目录`。停服后的失败保留服务停止状态，查看终端和 update.log 后处理，不自动启动可能安装不完整的包。该脚本适用于默认路径的完整 systemd 安装，首次部署仍用 start.py；原生后端升级后按上文重建。真实 Linux 生命周期仍需现场验证。
+
 等待任务完成并停止服务，先做完整备份。不要并发替换运行worker使用的包。保留旧wheel、配置和备份以便恢复，version=0.1.0时使用force-reinstall并记录包SHA-256区分构建：
 
 ```bash
