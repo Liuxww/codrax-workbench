@@ -4,7 +4,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
   const fmt=v=>Number(v).toFixed(2);let serial=0;
   const startupWindows=new Map();
   function cropStartup(w,region){
-    const pad=Math.max(2,(region.end_ms-region.start_ms)*.15);
+    const pad=region.phase_overview?0:Math.max(2,(region.end_ms-region.start_ms)*.15);
     const lo=Math.max(0,region.start_ms-pad),hi=Math.min(w.duration_ms,region.end_ms+pad);
     const tracks=(w.tracks||[]).map(t=>({...t,events:t.events.filter(e=>e.end_ms>lo&&e.start_ms<hi)
       .map(e=>({...e,start_ms:Math.max(e.start_ms,lo)-lo,end_ms:Math.min(e.end_ms,hi)-lo,
@@ -33,16 +33,31 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     }).join('');
     const statuses=w.phase_status||['响应','首帧','完成'].map(label=>({label,duration_ms:null}));
     const phases=`<div class="startup-phase-status">${statuses.map(p=>`<div title="${esc(p.definition||'')}"><strong>${esc(p.label)}</strong><span>${p.duration_ms==null?'未观测':fmt(p.duration_ms)+' ms'}</span></div>`).join('')}</div>`;
-    // Unknown milestones have no measurable width. Show their named status
-    // above, not an empty bar that resembles a measured startup phase.
+    // Missing milestones do not invent phase cuts. The shared model uses
+    // the measured continuous range instead of an unidentified phase.
     const observed=w.overview_phases||[];
     const phaseRow=observed.length?`<text x="5" y="35" font-size="13">启动阶段</text>${bands(observed,20,true)}`:
-      '<text x="180" y="35" font-size="12" fill="#65758b">响应、首帧、完成：送显及完成边界未确认</text>';
+      `<text x="180" y="35" font-size="12" fill="#65758b">0.00ms～${fmt(w.duration_ms)}ms</text>`;
     const overview=`<svg style="width:100%;min-width:650px" viewBox="0 0 1140 105" role="img" aria-label="启动全程概览">${phaseRow}<text x="5" y="68" font-size="13">执行流程</text>${bands(w.overview_stages||[],53)}<text x="180" y="98" font-size="11">0 ms</text><text x="1100" y="98" text-anchor="end" font-size="11">${fmt(w.duration_ms)} ms</text></svg>`;
-    const initial=regions[0]||{start_ms:0,end_ms:Math.min(150,w.duration_ms)};
-    const buttons=regions.map((r,i)=>`<button type="button" class="startup-focus-button" data-startup-focus="${key}" data-region="${i}" aria-pressed="${i===0}" title="${esc(r.label)}">${esc(r.label)} · ${fmt(r.duration_ms)} ms</button>`).join('');
+    const initial={start_ms:0,end_ms:w.duration_ms};
+    const buttons=regions.map((r,i)=>`<button type="button" class="startup-focus-button" data-startup-focus="${key}" data-region="${i}" aria-pressed="false" title="${esc(r.label)}">${esc(r.label)} · ${fmt(r.duration_ms)} ms</button>`).join('');
     const picker=observed.length||(w.overview_stages||[]).length?`<label class="startup-stage-picker">阶段／流程 <select data-startup-stage-picker="${key}" aria-label="选择启动阶段或执行流程"><option value="">查看全部</option>${observed.map((s,i)=>`<option value="phase:${i}">${esc(s.label)} · ${fmt(s.start_ms)}～${fmt(s.end_ms)} ms</option>`).join('')}${(w.overview_stages||[]).map((s,i)=>`<option value="${i}">${esc(s.label)} · ${fmt(s.start_ms)}～${fmt(s.end_ms)} ms</option>`).join('')}</select></label><div class="startup-stage-detail" aria-live="polite">点击阶段或流程块查看对应问题；过小的块可通过上方列表选择。</div>`:'';
-    return `<div data-startup-focus-panel="${key}">${phases}<div style="overflow:auto">${overview}</div>${picker}<div class="startup-focus-options">${buttons}</div><div class="startup-focus-local">${windowView(cropStartup(w,initial),'局部放大 · '+fmt(initial.start_ms)+' ～ '+fmt(initial.end_ms)+' ms',true)}</div>${windowView(w,'完整时序（按需展开）',false)}</div>`;
+    return `<div data-startup-focus-panel="${key}">${phases}<div style="overflow:auto">${overview}</div>${picker}<div class="startup-focus-options">${buttons}</div><div class="startup-focus-local">${windowView(startupPhaseView(w,initial,null),'完整启动过程 · 0.00 ～ '+fmt(w.duration_ms)+' ms',true)}</div>${windowView(w,'完整时序（按需展开）',false)}</div>`;
+  }
+  function startupPhaseView(w,stage,panel){
+    const article=panel?.closest('article');
+    const recorded=[...(article?.querySelectorAll('[data-startup-cause-title]')||[])].filter(node=>node.dataset.startupCauseTitle)
+      .map(node=>({label:node.dataset.startupCauseTitle,thread_name:node.dataset.startupCauseThread,
+        impact_ms:Number(node.dataset.startupCauseImpact||0),
+        start_ms:Number(node.dataset.startupProblemStart),end_ms:Number(node.dataset.startupProblemEnd),
+        evidence_events:(w.focus_regions||[]).filter(r=>r.label===node.dataset.startupCauseTitle).flatMap(r=>r.evidence_events||[])}));
+    const impact=r=>Number(r.impact_ms??r.duration_ms??0);
+    const causes=(recorded.length?recorded:w.focus_regions||[]).filter(r=>r.end_ms>stage.start_ms&&r.start_ms<stage.end_ms&&impact(r)>0)
+      .sort((a,b)=>impact(b)-impact(a)||a.start_ms-b.start_ms).slice(0,3);
+    const cropped=cropStartup(w,{...stage,phase_overview:true,evidence_events:[],label:''});
+    return {...cropped,selected_cause:'',evidence_events:[],evidence_relations:[],
+      phase_cause_regions:causes.map(r=>({...r,start_ms:Math.max(r.start_ms,stage.start_ms)-cropped.axis_origin_ms,
+        end_ms:Math.min(r.end_ms,stage.end_ms)-cropped.axis_origin_ms}))};
   }
   function sliceLanes(events){
     const lanes=new Map(),ends=[];
@@ -95,7 +110,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
   function windowView(w,label,open){
     if(!w)return '';
     const id='frame-evidence-'+(++serial),duration=Math.max(.01,w.duration_ms),x=t=>180+t/duration*920;
-    let y=35,pieces=[],anchors=new Map();
+    let y=35,pieces=[],anchors=new Map(),eventAnchors=new Map();
     if(w.source_kind==='startup_trace_facts'){
       pieces.push('<text x="5" y="49" font-size="13">启动阶段</text>');
       const phases=w.overview_phases||[];
@@ -106,6 +121,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       if(!phases.length)pieces.push('<text x="180" y="49" font-size="11">响应 / 首帧 / 完成：边界未观测</text>');
       y=75;
     }
+    const phaseBoxes=[];
     const evidence=new Map(),tone=rank=>rank===2?'#b66d00':rank===3?'#6951a5':'#c92539';
     for(const item of w.evidence_events||[]){const key=String(item.id),old=evidence.get(key);
       evidence.set(key,{label:old?old.label+'；'+item.label:item.label,
@@ -129,8 +145,10 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       (a[0]===String(w.main_thread_key)?-1:0)-(b[0]===String(w.main_thread_key)?-1:0)||
       threadRank(a[0])-threadRank(b[0]));
     orderedThreads.forEach(([key,tracks])=>{
+      const threadTop=y;
       anchors.set(key,y+10);
-      const fullName=tracks[0].thread_name;
+      const recordedName=String(tracks[0].thread_name||'');
+        const fullName=recordedName&&recordedName!=='<...>'?recordedName:'线程 '+key;
       const nameParts=fullName.split(' · TID ');
       const nameLines=w.source_kind==='startup_trace_facts'?
         [...(nameParts[0].match(/.{1,23}/gu)||['']),...(nameParts[1]?['TID '+nameParts[1]]:[])]:[fullName];
@@ -144,18 +162,34 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
           const outlineEvidence=key&&(!wakeupChain||(w.source_kind==='startup_trace_facts'&&w.selected_cause));
           const point=track.kind==='wakeup';
           const origin=w.axis_origin_ms||0;
-          const text=`${key?'关键证据 · '+key.label+'；':''}${tracks[0].thread_name} · ${e.name}：${point?fmt(e.start_ms+origin)+' ms':fmt(e.start_ms+origin)+' ～ '+fmt(e.end_ms+origin)+' ms；窗口内耗时 '+fmt(e.end_ms-e.start_ms)+' ms'}${e.open_end?'；事件结束未知':e.clipped?'；事件被窗口截断':''}`;
+          const text=`${key?'关键证据 · '+key.label+'；':''}${fullName} · ${e.name}：${point?fmt(e.start_ms+origin)+' ms':fmt(e.start_ms+origin)+' ～ '+fmt(e.end_ms+origin)+' ms；窗口内耗时 '+fmt(e.end_ms-e.start_ms)+' ms'}${e.open_end?'；事件结束未知':e.clipped?'；事件被窗口截断':''}`;
           const width=Math.max(.6,(e.end_ms-e.start_ms)/duration*920);
           if(point&&wakeupChain)return;
+          if(e.id!=null)eventAnchors.set(String(e.id),yy+9);
           pieces.push(`<g data-frame-trace-detail="${esc(text)}" tabindex="0" role="button" aria-label="${esc(text)}" opacity="${evidence.size && !key ? 0.48 : 1}">${point?`<circle cx="${x(e.start_ms)}" cy="${yy+9}" r="5" fill="${color}"/>`:`<rect x="${x(e.start_ms)}" y="${yy}" width="${width}" height="18" rx="2" fill="${color}" ${outlineEvidence?`stroke="${tone(key.rank)}" stroke-width="3"`:''}/>`}<title>${esc(text)}</title>${!wakeupChain&&!point&&key&&width>11?`<circle cx="${x(e.start_ms)+5}" cy="${yy+5}" r="3" fill="${tone(key.rank)}"/>`:''}${!point&&width>70?`<text x="${x(e.start_ms)+3}" y="${yy+13}" font-size="10" ${key&&wakeupChain&&!outlineEvidence?`font-weight="700" fill="${tone(key.rank)}"`:''} pointer-events="none">${esc(e.name.slice(0,Math.floor(width/7)-1))}</text>`:''}</g>`);
         });y+=height+4;
-      });y+=25;
+      });
+      let annotationCount=0;
+      for(const region of w.phase_cause_regions||[]){
+        const ids=new Set((region.evidence_events||[]).map(item=>String(item.id)));
+        const own=(region.thread_name&&region.thread_name!=='主线程')?
+          fullName.split(' · TID ')[0]===region.thread_name:String(key)===String(w.main_thread_key);
+        if(!own&&!tracks.some(track=>track.events.some(event=>ids.has(String(event.id)))))continue;
+        const start=region.start_ms+(w.axis_origin_ms||0),end=region.end_ms+(w.axis_origin_ms||0);
+        const detail=`${region.label} · ${fullName} · ${fmt(start)}～${fmt(end)} ms`;
+        let text='',textWidth=0;
+        for(const character of region.label){const width=character.charCodeAt(0)>255?11:6.2;if(textWidth+width>460){text+='…';textWidth+=11;break;}text+=character;textWidth+=width;}
+        const labelX=Math.min(x(region.start_ms)+4,1100-textWidth),labelY=y+14+annotationCount*18;
+        annotationCount++;
+        phaseBoxes.push(`<g data-startup-phase-cause="${esc(region.label)}" data-cause-start="${start}" data-cause-end="${end}" data-cause-thread="${esc(key)}" tabindex="0" role="button" aria-label="${esc(detail)}" style="cursor:pointer"><title>${esc(detail)}</title><rect x="${x(region.start_ms)}" y="${threadTop-2}" width="${Math.max(.6,x(region.end_ms)-x(region.start_ms))}" height="${y-threadTop+2}" fill="none" stroke="#c92539" stroke-width="1.5" stroke-dasharray="4 2"/><path d="M ${x(region.start_ms)} ${y} L ${labelX} ${labelY-8}" fill="none" stroke="#c92539" stroke-width="1"/><rect x="${labelX-2}" y="${labelY-12}" width="${textWidth+6}" height="16" rx="2" fill="white" opacity=".95"/><text x="${labelX}" y="${labelY}" font-size="11" fill="#a32435">${esc(text)}</text></g>`);
+      }
+      y+=Math.max(25,annotationCount*18+8);
     });
     const arrow=[];
     (w.relations||[]).forEach((r,j)=>{
       if(!anchors.has(r.source_thread)||!anchors.has(r.target_thread))return;
-      const a=x(r.source_ms),b=x(r.target_ms),sy=anchors.get(r.source_thread),ty=anchors.get(r.target_thread),bend=15+j*8;
-      const kind=r.kind==='wakeup'?'调度唤醒':'事件关联',detail=`${kind}：${r.label}；${fmt(r.source_ms+(w.axis_origin_ms||0))} → ${fmt(r.target_ms+(w.axis_origin_ms||0))} ms；依据 ${r.evidence_id}`;
+      const a=x(r.source_ms),b=x(r.target_ms),sy=eventAnchors.get(String(r.source_event_id))??anchors.get(r.source_thread),ty=eventAnchors.get(String(r.target_event_id))??anchors.get(r.target_thread),bend=15+j*8;
+      const kind=r.kind==='wakeup'?'调度唤醒':r.kind==='lock_owner'?'锁持有关系':'事件关联',detail=`${kind}：${r.label}；${fmt(r.source_ms+(w.axis_origin_ms||0))} → ${fmt(r.target_ms+(w.axis_origin_ms||0))} ms；依据 ${r.evidence_id}`;
       const key=evidenceRelations.has(String(r.id));
       arrow.push(`<path d="M ${a} ${sy} C ${a+bend} ${sy},${b+bend} ${ty},${b} ${ty}" fill="none" stroke="${key?'#c92539':r.kind==='wakeup'?'#744ca0':'#1d657d'}" stroke-width="${key?4:2}" ${r.kind==='flow'?'stroke-dasharray="5 3"':''} marker-end="url(#${id})" data-frame-trace-detail="${esc(detail)}" tabindex="0" role="button" aria-label="${esc(detail)}"><title>${esc(detail)}</title></path>`);
     });
@@ -168,41 +202,53 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const causes=w.evidence_causes||[];
     const legend=causes.length?causes.map(item=>`<span class="frame-trace-cause"><i style="border-color:${tone(Number(item.rank))}"></i><strong>${esc(item.rank)}. ${esc(item.title)}</strong></span>`).join('')
       :`<span class="frame-trace-cause"><i></i><strong>${esc(w.evidence_cause||'关键证据')}</strong></span>`;
-    return `<details class="frame-trace-side" ${open?'open':''}><summary>${label}${w.source_kind==='startup_trace_facts'&&label==='完整时序（按需展开）'?'':' · '+(wakeupChain?'唤醒链':w.source_kind==='fence_window_cohort'?'区间及前序关键线程时序':'关键线程时序')}${evidence.size?` <span class="frame-trace-key-count">${wakeupChain?evidenceRelations.size+' 条唤醒关系':evidence.size+' 处关键事件'}</span>`:''}</summary>${w.source_kind==='fence_window_cohort'?'<div class="frame-trace-key-label">前序区间　│　观测区间（浅黄）</div>':''}${evidence.size?`<div class="frame-trace-key-label">${legend}<span>${wakeupChain?'红线为逐级唤醒关系；彩色函数名对应补充根因':w.source_kind==='fence_window_cohort'?'红框标记绘帧、Buffer 提交及间隔超过2帧的 PresentFence':'彩色边框对应编号根因，其余为上下文'}</span></div>`:''}<div style="overflow:auto"><svg style="width:100%;min-width:800px" viewBox="0 0 1140 ${y}" role="img" aria-label="${label}线程等待与关联事件"><defs><marker id="${id}" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#475569"/></marker></defs>${axis}${focus}${intervalBoundary}${pieces.join('')}${arrow.join('')}</svg></div><p>${w.source_kind==='fence_window_cohort'?'同轴展示已观测的绘帧、Buffer 提交与 PresentFence 等待；无打点不等于线程未活动。':w.relations?.length?`已提取 ${w.relations.length} 条关联；点击连线看依据。`:'未取得可验证的线程关联事件，仅展示同期轨道，不绘制阻塞箭头。'}${unavailable?' 部分关联表不可用。':''}${w.truncated||w.relations_truncated?' 达到提取上限，图中证据不完整。':''}</p></details>`;
+    return `<details class="frame-trace-side" ${open?'open':''}><summary>${label}${w.source_kind==='startup_trace_facts'&&label==='完整时序（按需展开）'?'':' · '+(wakeupChain?'关键线程时序':w.source_kind==='fence_window_cohort'?'区间及前序关键线程时序':'关键线程时序')}${evidence.size?` <span class="frame-trace-key-count">${wakeupChain?evidenceRelations.size+' 条唤醒关系':evidence.size+' 处关键事件'}</span>`:''}</summary>${w.source_kind==='fence_window_cohort'?'<div class="frame-trace-key-label">前序区间　│　观测区间（浅黄）</div>':''}${evidence.size?`<div class="frame-trace-key-label">${legend}<span>${wakeupChain?'红线为逐级唤醒关系；彩色函数名对应补充根因':w.source_kind==='fence_window_cohort'?'红框标记绘帧、Buffer 提交及间隔超过2帧的 PresentFence':'彩色边框对应编号根因，其余为上下文'}</span></div>`:''}<div style="overflow:auto"><svg style="width:100%;min-width:800px" viewBox="0 0 1140 ${y}" role="img" aria-label="${label}线程等待与关联事件"><defs><marker id="${id}" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#475569"/></marker></defs>${axis}${focus}${intervalBoundary}${pieces.join('')}${arrow.join('')}${phaseBoxes.join('')}</svg></div><p>${w.source_kind==='fence_window_cohort'?'同轴展示已观测的绘帧、Buffer 提交与 PresentFence 等待；无打点不等于线程未活动。':w.relations?.length?`已提取 ${w.relations.length} 条关联；点击连线看依据。`:'未取得可验证的线程关联事件，仅展示同期轨道，不绘制阻塞箭头。'}${unavailable?' 部分关联表不可用。':''}${w.truncated||w.relations_truncated?' 达到提取上限，图中证据不完整。':''}</p></details>`;
   }
   function render(frame){const evidence=frame.trace_evidence;if(!evidence)return '';
     if(evidence.startup)return `<section class="frame-trace-evidence"><h4>${esc(evidence.title)}</h4><div class="startup-timeline-legend"><span style="--c:#64ac8c">Running</span><span style="--c:#e0aa56">Runnable</span><span style="--c:#b5bdc9">等待</span><span style="--c:#7cabc0">函数调用栈</span><span style="--c:#c92539">关键耗时与唤醒关系</span></div>${startupView(evidence.target,evidence.single_group?'启动过程':'启动记录')}<p class="frame-trace-detail">点击函数、状态或关联线查看证据。</p></section>`;
     const cohort=evidence.target?.source_kind==='fence_window_cohort';
-    return `<section class="frame-trace-evidence"><h4>${esc(evidence.title||'支撑本帧结论的 Trace 证据')}</h4><p>${esc(evidence.description||'根据本帧结论筛选的原始 Trace 片段')}</p><p>${cohort?'绿色 Running · 橙色 Runnable · 灰色等待 · 蓝色函数；虚线分隔前序与观测区间。':(evidence.target?.evidence_kind==='wakeup_chain'?'灰色为主线程等待 · 紫色为依赖线程等待 · 红线为逐级唤醒关系。连线证明观测到唤醒，不单独证明锁归属。':'绿色 Running · 橙色 Runnable · 灰色等待 · 蓝色函数；浅黄为关注区间。虚线为事件关联，实线为调度唤醒，均不单独证明锁归属。')+'两版本时间轴独立。'}</p>${windowView(evidence.target,cohort?'当前 Trace':'目标版本',true)}${windowView(evidence.baseline,'基线版本',false)}<p class="frame-trace-detail">点击函数、状态或关联线查看证据。</p></section>`;
+    return `<section class="frame-trace-evidence"><h4>${esc(evidence.title||'Trace缩略图')}</h4><p>${cohort?'绿色 Running · 橙色 Runnable · 灰色等待 · 蓝色函数；虚线分隔前序与观测区间。':(evidence.target?.evidence_kind==='wakeup_chain'?'灰色为主线程等待 · 紫色为依赖线程等待 · 红线为逐级唤醒关系。连线证明观测到唤醒，不单独证明锁归属。':'绿色 Running · 橙色 Runnable · 灰色等待 · 蓝色函数；浅黄为关注区间。事件关联和调度唤醒不单独证明锁归属；锁持有箭头依据明确的 owner tid。')+'两版本时间轴独立。'}</p>${windowView(evidence.target,cohort?'当前 Trace':'目标版本',true)}${windowView(evidence.baseline,'基线版本',false)}<p class="frame-trace-detail">点击函数、状态或关联线查看证据。</p></section>`;
   }
   if(typeof document!=='undefined'){
-    const filterStageProblems=(panel,stage)=>{
+    const filterStageProblems=(panel,stage,overview=false)=>{
       const article=panel.closest('article');if(!article)return;
-      let count=0;
       article.querySelectorAll('[data-startup-problem-start]').forEach(item=>{
         if(item.dataset.startupProblemStart==null)return;
         const visible=!stage||(Number(item.dataset.startupProblemEnd)>stage.start_ms&&Number(item.dataset.startupProblemStart)<stage.end_ms);
-        item.hidden=!visible;if(visible)count++;
+        item.hidden=!visible;
       });
       const status=article.querySelector('[data-startup-problem-status]');
-      if(status){status.hidden=!stage;status.textContent=stage?(count?'当前阶段／流程的问题':'该阶段／流程未提取到具体问题'):'';}
+      if(status){status.hidden=true;status.textContent='';}
+      if(typeof CustomEvent!=='undefined')article.dispatchEvent(new CustomEvent('startup-stage-selection',{bubbles:true,detail:{stage,overview}}));
     };
+    const showStartupOverview=(panel,w)=>{
+      filterStageProblems(panel,null,true);
+      panel.startupSelection=null;
+      panel.querySelectorAll('[data-startup-focus]').forEach(button=>{button.hidden=false;button.setAttribute('aria-pressed','false');});
+      panel.querySelector('.startup-focus-local').innerHTML=windowView(startupPhaseView(w,{start_ms:0,end_ms:w.duration_ms},panel),'完整启动过程 · 0.00 ～ '+fmt(w.duration_ms)+' ms',true);
+    };
+    document.addEventListener('startup-overview-request',e=>{
+      const panel=e.target.querySelector('[data-startup-focus-panel]');if(!panel)return;
+      const w=startupWindows.get(panel.dataset.startupFocusPanel);if(w)showStartupOverview(panel,w);
+    });
     const selectStage=(node,key,index)=>{
       const w=startupWindows.get(key),isPhase=String(index).startsWith('phase:');
       const stage=isPhase?w?.overview_phases?.[Number(String(index).slice(6))]:w?.overview_stages?.[Number(index)];if(!stage)return;
       const panel=node.closest('[data-startup-focus-panel]');
       panel.startupSelection=stage;
-      filterStageProblems(panel,stage);
+      filterStageProblems(panel,stage,isPhase);
       const candidates=(w.focus_regions||[]).map((r,i)=>({region:r,index:i,overlap:Math.min(r.end_ms,stage.end_ms)-Math.max(r.start_ms,stage.start_ms)}))
         .filter(r=>r.overlap>0).sort((a,b)=>b.overlap-a.overlap);
-      const selected=candidates[0];
+      const selected=isPhase?null:candidates[0];
       panel.querySelectorAll('[data-startup-focus]').forEach(button=>{
         const region=w.focus_regions?.[Number(button.dataset.region)];
         button.hidden=!region||region.end_ms<=stage.start_ms||region.start_ms>=stage.end_ms;
         button.setAttribute('aria-pressed',String(!!selected&&Number(button.dataset.region)===selected.index));
       });
       const region=selected?selected.region:stage;
-      panel.querySelector('.startup-focus-local').innerHTML=windowView(cropStartup(w,region),'局部放大 · '+fmt(region.start_ms)+' ～ '+fmt(region.end_ms)+' ms',true);
+      panel.querySelector('.startup-focus-local').innerHTML=isPhase?
+        windowView(startupPhaseView(w,stage,panel),'阶段全景 · '+stage.label+' · '+fmt(stage.start_ms)+' ～ '+fmt(stage.end_ms)+' ms',true):
+        windowView(cropStartup(w,region),'局部放大 · '+fmt(region.start_ms)+' ～ '+fmt(region.end_ms)+' ms',true);
       const phases=(w.overview_phases||[]).filter(p=>p.end_ms>stage.start_ms&&p.start_ms<stage.end_ms).map(p=>p.label);
       panel.querySelector('.startup-stage-detail').textContent=`${!isPhase&&phases.length?phases.join(' / ')+' · ':''}${stage.label} · 启动后 ${fmt(stage.start_ms)}～${fmt(stage.end_ms)} ms · 耗时 ${fmt(stage.end_ms-stage.start_ms)} ms`;
       panel.querySelector('[data-startup-stage-picker]').value=String(index);
@@ -212,6 +258,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
         g.querySelector('rect').setAttribute('stroke',selected?'#2f6fed':'none');
         g.querySelector('rect').setAttribute('stroke-width',selected?'2':'0');
       });
+      if(selected&&typeof CustomEvent!=='undefined')panel.dispatchEvent(new CustomEvent('startup-focus-selection',{bubbles:true,detail:selected.region}));
     };
     const inspectStage=e=>{
       const node=e.target.closest('[data-startup-stage]');if(!node)return;
@@ -219,15 +266,19 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       selectStage(node,node.dataset.startupStage,node.dataset.stageIndex);
     };
     document.addEventListener('click',inspectStage);document.addEventListener('keydown',inspectStage);
+    const inspectPhaseCause=e=>{
+      const node=e.target.closest('[data-startup-phase-cause]');if(!node)return;
+      if(e.type==='keydown'){if(!['Enter',' '].includes(e.key))return;e.preventDefault();}
+      node.closest('article').dispatchEvent(new CustomEvent('startup-root-selection',{bubbles:true,detail:{
+        label:node.dataset.startupPhaseCause,start_ms:Number(node.dataset.causeStart),end_ms:Number(node.dataset.causeEnd)}}));
+    };
+    document.addEventListener('click',inspectPhaseCause);document.addEventListener('keydown',inspectPhaseCause);
     document.addEventListener('change',e=>{
       const picker=e.target.closest('[data-startup-stage-picker]');
       if(picker&&picker.value!=='')selectStage(picker,picker.dataset.startupStagePicker,picker.value);
       else if(picker){
-        const panel=picker.closest('[data-startup-focus-panel]');filterStageProblems(panel,null);
-        panel.startupSelection=null;
-        panel.querySelectorAll('[data-startup-focus]').forEach(button=>{button.hidden=false;button.setAttribute('aria-pressed',String(Number(button.dataset.region)===0));});
-        const w=startupWindows.get(picker.dataset.startupStagePicker),region=w?.focus_regions?.[0]||{start_ms:0,end_ms:Math.min(150,w.duration_ms)};
-        panel.querySelector('.startup-focus-local').innerHTML=windowView(cropStartup(w,region),'局部放大 · '+fmt(region.start_ms)+' ～ '+fmt(region.end_ms)+' ms',true);
+        const panel=picker.closest('[data-startup-focus-panel]');
+        const w=startupWindows.get(picker.dataset.startupStagePicker);showStartupOverview(panel,w);
         panel.querySelectorAll('[data-startup-stage]').forEach(g=>{g.setAttribute('aria-pressed','false');g.querySelector('rect').setAttribute('stroke','none');});
         panel.querySelector('.startup-stage-detail').textContent='点击阶段或流程块查看对应问题；过小的块可通过上方列表选择。';
       }
@@ -240,6 +291,20 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       const visibleRegion=region;
       panel.querySelector('.startup-focus-local').innerHTML=windowView(cropStartup(w,visibleRegion),'局部放大 · '+fmt(visibleRegion.start_ms)+' ～ '+fmt(visibleRegion.end_ms)+' ms',true);
       panel.querySelectorAll('[data-startup-focus]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
+      if(typeof CustomEvent!=='undefined')panel.dispatchEvent(new CustomEvent('startup-focus-selection',{bubbles:true,detail:region}));
+    });
+    document.addEventListener('startup-root-selection',e=>{
+      const panel=e.target.querySelector('[data-startup-focus-panel]');if(!panel)return;
+      const w=startupWindows.get(panel.dataset.startupFocusPanel);if(!w)return;
+      const requested=e.detail;
+      const region=(w.focus_regions||[]).filter(r=>r.label===requested.label)
+        .sort((a,b)=>Math.abs(a.start_ms-requested.start_ms)-Math.abs(b.start_ms-requested.start_ms))[0]||requested;
+      panel.querySelector('.startup-focus-local').innerHTML=windowView(cropStartup(w,region),'局部放大 · '+fmt(region.start_ms)+' ～ '+fmt(region.end_ms)+' ms',true);
+      panel.querySelectorAll('[data-startup-focus]').forEach(button=>{
+        const r=w.focus_regions?.[Number(button.dataset.region)];
+        button.setAttribute('aria-pressed',String(r?.label===region.label));
+      });
+      if(typeof CustomEvent!=='undefined')panel.dispatchEvent(new CustomEvent('startup-focus-selection',{bubbles:true,detail:region}));
     });
     const inspect=e=>{if(e.type==='keydown'&&!['Enter',' '].includes(e.key))return;const node=e.target.closest('[data-frame-trace-detail]');if(!node)return;if(e.type==='keydown')e.preventDefault();node.closest('.frame-trace-evidence').querySelector('.frame-trace-detail').textContent=node.dataset.frameTraceDetail;};
     document.addEventListener('click',inspect);document.addEventListener('keydown',inspect);

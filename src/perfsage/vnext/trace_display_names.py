@@ -1,0 +1,72 @@
+"""Resolve chart labels without changing root names or statistical grouping."""
+from collections import defaultdict
+
+from ..trace_thread_names import display_thread_name, recover_thread_names
+from .lock_owner_trace import mark_lock_owner_relations
+
+
+def resolve_frame_trace_names(frames, findings, sources):
+    paths = {row['source_id']: row.get('path') for row in sources}
+    pending = defaultdict(list)
+    for frame in frames:
+        evidence = frame.get('trace_evidence') or {}
+        for side in ('target', 'baseline'):
+            window = evidence.get(side) or {}
+            finding = findings.get(frame.get('frame_key')) or {}
+            if side == 'baseline':
+                finding = findings.get((finding.get('comparison') or {}).get('baseline_observation_id')) or {}
+            path = paths.get(finding.get('source_id'))
+            for track in window.get('tracks') or []:
+                if str(track.get('thread_name') or '').strip() in ('', '<...>'):
+                    try:
+                        tid = int(track['thread_key'])
+                    except (ValueError, TypeError, KeyError):
+                        track['thread_name'] = display_thread_name(None, track.get('thread_key', '?'))
+                    else:
+                        pending[path].append((tid, track))
+    # One source scan for all missing labels, including repeated frame tracks.
+    for path, tracks in pending.items():
+        names = recover_thread_names(path, {tid for tid, _ in tracks}, {})
+        for tid, track in tracks:
+            track['thread_name'] = names[tid]
+    for frame in frames:
+        finding = findings.get(frame.get('frame_key')) or {}
+        for side in ('target', 'baseline'):
+            window = (frame.get('trace_evidence') or {}).get(side) or {}
+            names = {str(track.get('thread_key')): track.get('thread_name')
+                     for track in window.get('tracks') or []}
+            for cause in (frame.get(side) or {}).get('analysis_results') or []:
+                for event in cause.get('lock_events') or []:
+                    if event.get('owner_tid') is not None:
+                        tid=event['owner_tid']
+                        event['owner_thread_name']=names.get(str(tid)) or display_thread_name(None,tid)
+                for owner in cause.get('lock_owners') or []:
+                    tid=owner['thread_id']
+                    owner['thread_name']=names.get(str(tid)) or display_thread_name(None,tid)
+                    states=owner.get('states_ns') or {}
+                    detail='持锁线程 %s（TID %s）' % (owner['thread_name'],tid)
+                    if owner.get('activity_status')=='observed':
+                        detail+='，锁等待期间 Runnable %.3f ms、Running %.3f ms' % (
+                            states.get('runnable',0)/1e6,states.get('running',0)/1e6)
+                    else:
+                        detail+='，锁等待期间的调度证据未取得'
+                    cause['evidence']=(cause.get('evidence') or '')+'；'+detail
+            for relation in window.get('relations') or []:
+                if relation.get('kind') == 'wakeup' and '<...>' in str(relation.get('label')):
+                    relation['label'] = '%s 唤醒 %s' % (
+                        names.get(str(relation.get('source_thread')), relation.get('source_thread')),
+                        names.get(str(relation.get('target_thread')), relation.get('target_thread')))
+            own_finding = finding if side == 'target' else findings.get(
+                (finding.get('comparison') or {}).get('baseline_observation_id')) or {}
+            mark_lock_owner_relations(window,own_finding.get('start_ns',0),
+                                      (frame.get(side) or {}).get('analysis_results') or [])
+            for hypothesis in own_finding.get('hypotheses') or []:
+                detail = hypothesis.get('sleep_detail') or {}
+                if detail.get('blocker_thread_name') != '<...>':
+                    continue
+                name = names.get(str(detail.get('blocker_thread_id')))
+                if name:
+                    # Chart captions are display labels; statistical roots stay intact.
+                    window['evidence_cause'] = str(window.get('evidence_cause') or '').replace('<...>', name)
+                    for cause in window.get('evidence_causes') or []:
+                        cause['title'] = str(cause.get('title') or '').replace('<...>', name)

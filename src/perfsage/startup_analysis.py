@@ -236,6 +236,8 @@ def _feature(row, key):
 
 
 def analyze_startups(rows, min_delta_ms=2., min_ratio=.10):
+    from .startup_function_load import project_startup_function_loads
+    rows=[project_startup_function_loads(r) for r in rows]
     compare_budgets(rows)
     from .startup_summary import summarize_startups
     population=summarize_startups(rows,min_delta_ms,min_ratio)

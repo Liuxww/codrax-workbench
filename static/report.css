@@ -1164,7 +1164,8 @@ button,input,select{font:inherit}
 .op-evidence-buttons button:hover {background:#fff7ed;border-color:#d7a85e;}
 .op-evidence-why {font-weight:600;color:#334155;}
 .op-evidence-action {border-left:3px solid #5b8d7c;padding-left:10px;}
-.frame-trace-evidence {margin:16px 0;padding:14px;border:1px solid #d8e3ea;border-radius:8px;background:#fafcfd;}
+.frame-trace-evidence {margin:8px 0;padding:10px 14px;border:1px solid #d8e3ea;border-radius:8px;background:#fafcfd;}
+.frame-trace-evidence > h4 {margin:0 0 8px;}
 .frame-trace-evidence p {font-size:12px;color:#536477;line-height:1.6;}
 .frame-trace-evidence [data-frame-trace-detail] {cursor:pointer;}
 .frame-trace-evidence [data-frame-trace-detail]:focus {outline:2px solid #2563eb;}

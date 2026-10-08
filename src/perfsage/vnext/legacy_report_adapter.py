@@ -17,6 +17,8 @@ from ..analysis.pipeline import frame_mechanism_results
 from ..analysis.results import _hypothesis_title, _display_hypothesis
 from ..analysis.model_candidates import is_llm_candidate, llm_candidates, separate_llm_candidates
 from .experience_impact import normalize_experience
+from .trace_display_names import resolve_frame_trace_names
+from ..analysis.lock_owners import JAVA_LOCK_KINDS, java_lock_owners
 
 
 def _scope(finding):
@@ -241,10 +243,10 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
                         if str(event.get('name') or '').lower()=='sleep' and
                         min(right,float(event.get('end_ms') or 0))>max(left,float(event.get('start_ms') or 0))]
                 if actual:
-                    for event in actual:mark(event['id'],'唤醒链等待区间')
+                    for event in actual:mark(event['id'],'关联线程等待区间')
                 else:
                     add_event(wakee,'dependency',dict(id=wait_id,name='等待唤醒',
-                        start_ms=left,end_ms=right,depth=0), '唤醒链等待区间')
+                        start_ms=left,end_ms=right,depth=0), '关联线程等待区间')
             wake_id='sleep-wake:%d:%d' % (segment_index,edge_index)
             add_event(waker,'wakeup',dict(id=wake_id,name='发出唤醒',
                 start_ms=right,end_ms=right,depth=0), '唤醒事件')
@@ -461,7 +463,8 @@ def _mark_supplementary_frame_causes(window,finding,causes):
                 marked.append(dict(id=event['id'],rank=rank,label='%d. %s：%s' % (
                     rank,cause.get('root_cause') or '补充根因',name)))
                 matched=True
-        if matched:causes_with_marks.append(dict(rank=rank,title=cause.get('root_cause') or ''))
+        entry=dict(rank=rank,title=cause.get('root_cause') or '')
+        if matched and entry not in causes_with_marks:causes_with_marks.append(entry)
     if causes_with_marks:
         window['evidence_causes']=causes_with_marks
     return window
@@ -687,6 +690,8 @@ def _project_frame_trace(finding, hypothesis, target, baseline, interval):
         target_window = deepcopy(finding['result']['frame_trace_window'])
         target_window['main_thread_key'] = str(finding.get('thread_id') or '')
     target_window = _mark_supplementary_frame_causes(target_window, finding, extra_causes)
+    if target_window and target['analysis_results'][0].get('trace_markers'):
+        target_window = _mark_supplementary_frame_causes(target_window, finding, [target['analysis_results'][0]])
     if target_window and extra_causes:
         target_window = mark_explanations(target_window, int(
             finding['start_ns']), int(finding['end_ns']), extra_causes)
@@ -697,7 +702,7 @@ def _project_frame_trace(finding, hypothesis, target, baseline, interval):
         target_window = add_network_tracks(target_window, int(
             finding['start_ns']), int(finding['end_ns']), [hypothesis])
     baseline_window = (baseline.get('result', {}).get('frame_trace_window') if baseline else None)
-    trace_evidence = (dict(title='支撑本帧结论的 Trace 证据', target=target_window,
+    trace_evidence = (dict(title='Trace缩略图', target=target_window,
                            baseline=baseline_window) if target_window else None)
     interval_trace_evidence = interval.get('trace_evidence') if interval else None
     if interval_trace_evidence:
@@ -749,6 +754,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                    high_load_threads=high_load_threads,
                                    priority_competitors=[])])
         interval = (finding.get('window_evidence') or {})
+        if hypothesis.get('mechanism')=='lock_contention' and (hypothesis.get('wait_detail') or {}).get('lock_kind')=='java_monitor':
+            target['analysis_results'][0]['lock_kind']='java_monitor'
         candidates=llm_candidates(finding)
         if candidates:target['llm_candidates']=candidates
         audit = list(explanation_audit.get(finding['observation_id']) or [
@@ -809,6 +816,10 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         target['analysis_results'] = append_explanations(target['analysis_results'],
                                                          list(mechanism_results.get(finding['observation_id'], []))+[
             cause for cause in interval.get('explanations') or [] if cause['root_cause_id'] not in interval_ids])
+        primary=target['analysis_results'][0]
+        if primary.get('lock_kind') in JAVA_LOCK_KINDS:
+            markers=primary.get('trace_markers') or [dict(name=(hypothesis.get('wait_detail') or {}).get('marker') or '')]
+            primary['lock_owners']=java_lock_owners(finding,markers)
         baseline_data = None
         if baseline:
             baseline_states = baseline.get('result', {}).get('states_ns', {})
@@ -1216,6 +1227,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     mechanism_results = source(findings, eligible_ids=frame_members, audit_out=explanation_audit)
     frames = _project_frames(findings, by_id, frame_members, profile, unmatched_frame_reasons,
                              mechanism_results, explanation_audit)
+    resolve_frame_trace_names(frames, by_id, result.get('sources') or [])
     group_cases = _project_group_cases(
         groups, by_id, formal_ids, optimizations, result.get('ledgers', {}), impact_total, comparison_summary)
     roots = _aggregate_frame_causes(frames, by_id, target_total)

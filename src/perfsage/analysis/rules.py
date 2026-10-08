@@ -14,7 +14,7 @@ from .decision_models import (StateAnalyzer, StateEvidence, StateDecision, Obser
                               BlockerEvidence, BlockerClassification, IOAllocation, FunctionLoadCandidates)
 
 
-INVESTIGATION_VERSION='deterministic-investigation/32-non-stack-marker-exclusion'
+INVESTIGATION_VERSION='deterministic-investigation/33-gc-critical-path-explanations'
 
 STATE_LABELS={'running':'执行负载','runnable':'CPU调度等待','sleep':'同步等待',
               'd':'不可中断等待','io':'IO等待'}
@@ -789,11 +789,14 @@ def _build_decision_records(observation, constraints, decision, hypotheses):
     return records
 
 
-def analyze_observation(observation, facts, constraints=None, policy=None):
+def analyze_observation(observation, facts, constraints=None, policy=None, selected_state=None):
     constraints = constraints or {}
     policy = policy or {}
     result = facts.get('result') or facts
     states = result.get('states_ns') or {}
+    if selected_state is not None and (selected_state not in
+            ('running', 'runnable', 'sleep', 'd', 'io') or states.get(selected_state, 0) <= 0):
+        raise ValueError('selected state must have positive scheduler evidence')
     unknown = result.get('unknown_ns', 0)
     known = sum(states.values())
     comparison = observation.get('comparison', {})
@@ -839,6 +842,9 @@ def analyze_observation(observation, facts, constraints=None, policy=None):
             dominant = max(states, key=states.get)
             duration = states[dominant]
             delta_basis = False
+        if selected_state is not None:
+            dominant = selected_state
+            duration = max(0, state_deltas.get(dominant, 0)) if delta_basis else states[dominant]
         mechanism = {'running': 'function_load', 'runnable': 'cpu_supply', 'sleep': 'synchronous_wait',
                      'd': 'lock_contention', 'io': 'io_blocking'}[dominant]
         status = 'candidate'

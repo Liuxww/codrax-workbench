@@ -1,0 +1,45 @@
+"""Operator-owned HTTP boundary settings; bind remains loopback only."""
+import ipaddress
+import json
+from urllib.parse import urlsplit
+from .contracts import LIMITS,WorkbenchError,fields
+
+
+def load_deployment(path,port):
+    with open(path,'rb') as stream:data=stream.read(65537)
+    if len(data)>65536:raise WorkbenchError('deployment_too_large')
+    try:value=json.loads(data)
+    except ValueError:raise WorkbenchError('invalid_deployment') from None
+    fields(value,('schema','allowed_hosts','allowed_origins','secure_cookies','allow_intranet_http','limits','assistant_model'),('schema','allowed_hosts','allowed_origins','secure_cookies'))
+    if value['schema']!='workbench-deployment/1' or type(value['secure_cookies']) is not bool:raise WorkbenchError('invalid_deployment')
+    hosts=value['allowed_hosts'];origins=value['allowed_origins']
+    intranet=value.get('allow_intranet_http',False)
+    if type(intranet) is not bool or (intranet and value['secure_cookies']):raise WorkbenchError('invalid_deployment')
+    if not isinstance(hosts,list) or not 1<=len(hosts)<=16 or not isinstance(origins,list) or not 1<=len(origins)<=16:raise WorkbenchError('invalid_deployment')
+    for host in hosts:
+        if not isinstance(host,str) or any(c in host for c in ('*','/','@','\\',' ','\r','\n')) or not urlsplit('https://'+host).hostname:raise WorkbenchError('invalid_deployment_host')
+    for origin in origins:
+        if not isinstance(origin,str):raise WorkbenchError('invalid_deployment_origin')
+        try:
+            parsed=urlsplit(origin)
+            origin_port=parsed.port
+        except ValueError:raise WorkbenchError('invalid_deployment_origin') from None
+        if parsed.netloc not in hosts or parsed.path or parsed.query or parsed.fragment:raise WorkbenchError('invalid_deployment_origin')
+        if value['secure_cookies']:
+            if parsed.scheme!='https':raise WorkbenchError('https_required')
+        else:
+            local=parsed.hostname in ('127.0.0.1','localhost') and origin_port==port
+            try:
+                address=ipaddress.ip_address(parsed.hostname or '')
+                private=any(address in ipaddress.ip_network(network) for network in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16'))
+            except ValueError:private=False
+            if parsed.scheme!='http' or not (local or (intranet and private)):
+                raise WorkbenchError('insecure_origin_forbidden')
+    limits=value.get('limits',{})
+    fields(limits,LIMITS)
+    if any(type(number) is not int or number<=0 for number in limits.values()):raise WorkbenchError('invalid_deployment_limits')
+    settings=dict(hosts=tuple(hosts),origins=tuple(origins),secure=value['secure_cookies'],limits=limits)
+    if 'assistant_model' in value:
+        from .assistant import validate_model_settings
+        settings['assistant_model']=validate_model_settings(value['assistant_model'])
+    return settings

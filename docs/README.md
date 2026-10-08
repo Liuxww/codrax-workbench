@@ -20,6 +20,7 @@
 - [当前实现架构](architecture-implementation.md)、[开发上手](claudcode-project-handoff.md)。
 - [vnext 设计](perfsage-vnext-design.md)、[调查决策与历史证据](investigation-decision-upgrade-design.md)：设计背景不替代当前行为。
 - [专家分析能力设计](perfsage-agentic-analysis-design.md)、[Agent 执行任务](perfsage-agentic-analysis-tasks.md)：后续能力目标、优先级、依赖和独立验收。
+- [自建多用户工作台方案](perfsage-workbench-design.md)、[工作台实施任务](perfsage-workbench-tasks.md)：账号项目、数据与任务托管、证据访问、本机试部署及内网开放；当前为设计，尚未实施。
 - [公共分析维护](shared-analysis-maintenance.md)、[可维护性记录](code-maintainability-review.md)、[后续事项](roadmap-todo.md)。
 - [产品目标](architecture.md)、[项目首页](../README.md)：目标不代表全部能力已实现。
 
@@ -40,6 +41,10 @@
 
 ## 验证记录
 
+- [工作台使用与当前验收](workbench-acceptance.md)、[工作台契约](workbench-contracts.md)及[工作台回归失败核对](workbench-regression-audit.md)。
+- [工作台任务平台查缺补漏](workbench-platform-gap-audit.md)：提交、进度、取消/恢复、重跑、报告与成熟平台的差距。
+- [工作台当前共享访问合同](workbench-shared-access.md)：保留登录身份，移除角色和项目成员权限。
+- [Linux内网HTTP门户部署](../deploy/workbench-linux/README.md)：部署时填IP，安装脚本、systemd、Nginx及验收/备份。
 - [vnext 实现状态](perfsage-vnext-implementation-status.md)。
 - [vnext 验收对账](perfsage-vnext-acceptance-audit.md)。
 - [真实 Trace 验证](perfsage-vnext-real-trace-validation.md)。

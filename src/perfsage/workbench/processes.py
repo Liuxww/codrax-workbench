@@ -1,0 +1,160 @@
+"""Registered process trees, launch gates and workspace dispatcher locks."""
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+
+def process_identity(pid):
+    import psutil
+    try:return format(psutil.Process(pid).create_time(),'.6f')
+    except psutil.NoSuchProcess:return None
+
+
+def process_alive(pid,identity):
+    return bool(pid and identity and process_identity(pid)==identity)
+
+
+class DispatcherLock:
+    def __init__(self,path):self.path=Path(path);self.file=None
+    def acquire(self):
+        self.file=self.path.open('a+b')
+        if self.path.stat().st_size==0:self.file.write(b'0');self.file.flush()
+        self.file.seek(0)
+        try:
+            if os.name=='nt':
+                import msvcrt
+                msvcrt.locking(self.file.fileno(),msvcrt.LK_NBLCK,1)
+            else:
+                import fcntl
+                fcntl.flock(self.file,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except (OSError,IOError):
+            self.file.close();self.file=None
+            raise RuntimeError('workbench scheduler already owns this workspace')
+    def close(self):
+        if self.file is not None:
+            self.file.close();self.file=None
+
+
+class WindowsJob:
+    """Kernel job ownership includes grandchildren before the worker gate opens."""
+    def __init__(self,memory_bytes,process_limit=0):
+        import ctypes
+        from ctypes import wintypes as w
+        self.ctypes=ctypes
+        self.kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+        self.kernel.CreateJobObjectW.argtypes=[w.LPVOID,w.LPCWSTR]
+        self.kernel.CreateJobObjectW.restype=w.HANDLE
+        self.kernel.SetInformationJobObject.argtypes=[w.HANDLE,ctypes.c_int,w.LPVOID,w.DWORD]
+        self.kernel.AssignProcessToJobObject.argtypes=[w.HANDLE,w.HANDLE]
+        self.kernel.TerminateJobObject.argtypes=[w.HANDLE,w.UINT]
+        self.kernel.CloseHandle.argtypes=[w.HANDLE]
+        class Basic(ctypes.Structure):
+            _fields_=[('process_time',ctypes.c_int64),('job_time',ctypes.c_int64),('flags',w.DWORD),
+                      ('min_working',ctypes.c_size_t),('max_working',ctypes.c_size_t),
+                      ('active',w.DWORD),('affinity',ctypes.c_size_t),('priority',w.DWORD),('scheduling',w.DWORD)]
+        class IO(ctypes.Structure):
+            _fields_=[(name,ctypes.c_uint64) for name in ('read_ops','write_ops','other_ops','read','write','other')]
+        class Extended(ctypes.Structure):
+            _fields_=[('basic',Basic),('io',IO),('process_memory',ctypes.c_size_t),
+                      ('job_memory',ctypes.c_size_t),('peak_process',ctypes.c_size_t),('peak_job',ctypes.c_size_t)]
+        self.handle=self.kernel.CreateJobObjectW(None,None)
+        if not self.handle:raise ctypes.WinError(ctypes.get_last_error())
+        limits=Extended();limits.basic.flags=0x2000 # KILL_ON_JOB_CLOSE; no breakaway
+        if memory_bytes:limits.basic.flags|=0x200;limits.job_memory=memory_bytes
+        if process_limit:limits.basic.flags|=0x8;limits.basic.active=process_limit
+        if not self.kernel.SetInformationJobObject(self.handle,9,ctypes.byref(limits),ctypes.sizeof(limits)):
+            self.close();raise ctypes.WinError(ctypes.get_last_error())
+    def assign(self,process):
+        if not self.kernel.AssignProcessToJobObject(self.handle,int(process._handle)):
+            raise self.ctypes.WinError(self.ctypes.get_last_error())
+    def terminate(self):self.kernel.TerminateJobObject(self.handle,1)
+    def close(self):
+        if self.handle:self.kernel.CloseHandle(self.handle);self.handle=None
+
+
+def _resume_windows_process(pid):
+    """Resume the initial thread only after its suspended process owns a Job.
+
+    Popen closes the primary thread handle; Toolhelp locates that thread without
+    resuming a venv redirector early enough to create an unowned interpreter.
+    """
+    import ctypes
+    from ctypes import wintypes as w
+    kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+    class ThreadEntry(ctypes.Structure):
+        _fields_=[('size',w.DWORD),('usage',w.DWORD),('thread',w.DWORD),('process',w.DWORD),
+                  ('base_priority',w.LONG),('delta_priority',w.LONG),('flags',w.DWORD)]
+    kernel.CreateToolhelp32Snapshot.argtypes=[w.DWORD,w.DWORD]
+    kernel.CreateToolhelp32Snapshot.restype=w.HANDLE
+    kernel.Thread32First.argtypes=[w.HANDLE,ctypes.POINTER(ThreadEntry)]
+    kernel.Thread32Next.argtypes=[w.HANDLE,ctypes.POINTER(ThreadEntry)]
+    kernel.OpenThread.argtypes=[w.DWORD,w.BOOL,w.DWORD];kernel.OpenThread.restype=w.HANDLE
+    kernel.ResumeThread.argtypes=[w.HANDLE];kernel.ResumeThread.restype=w.DWORD
+    kernel.CloseHandle.argtypes=[w.HANDLE]
+    snapshot=kernel.CreateToolhelp32Snapshot(0x4,0) # TH32CS_SNAPTHREAD
+    if snapshot==w.HANDLE(-1).value:raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        entry=ThreadEntry();entry.size=ctypes.sizeof(entry)
+        found=kernel.Thread32First(snapshot,ctypes.byref(entry))
+        while found:
+            if entry.process==pid:
+                handle=kernel.OpenThread(0x2,False,entry.thread) # THREAD_SUSPEND_RESUME
+                if not handle:raise ctypes.WinError(ctypes.get_last_error())
+                try:
+                    if kernel.ResumeThread(handle)==0xffffffff:raise ctypes.WinError(ctypes.get_last_error())
+                finally:kernel.CloseHandle(handle)
+                return
+            found=kernel.Thread32Next(snapshot,ctypes.byref(entry))
+        raise RuntimeError('suspended worker primary thread is unavailable')
+    finally:kernel.CloseHandle(snapshot)
+
+
+class ProcessTree:
+    def __init__(self,command,*,log_path,memory_bytes=0,process_limit=0):
+        self.log=Path(log_path).open('ab');self.job=None;self.peak_rss=0;self.started=time.monotonic()
+        try:
+            if os.name=='nt':self.job=WindowsJob(memory_bytes,process_limit)
+            self.process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=self.log,stderr=self.log,
+                start_new_session=os.name!='nt',creationflags=(subprocess.CREATE_NO_WINDOW|0x4) if os.name=='nt' else 0)
+            self.identity=process_identity(self.process.pid)
+            if os.name=='nt':
+                self.job.assign(self.process)
+                _resume_windows_process(self.process.pid)
+        except BaseException:
+            if hasattr(self,'process'):self.process.kill();self.process.wait()
+            self.close();raise
+    @property
+    def pid(self):return self.process.pid
+    def release(self,token):
+        self.process.stdin.write((json.dumps({'gate':token})+'\n').encode());self.process.stdin.flush()
+        self.process.stdin.close()
+    def sample(self):
+        import psutil
+        rss=0;cpu=0;count=0
+        if process_alive(self.pid,self.identity):
+            root=psutil.Process(self.pid)
+            try:processes=[root]+root.children(recursive=True)
+            except psutil.NoSuchProcess:processes=[]
+            for process in processes:
+                try:
+                    rss+=process.memory_info().rss
+                    times=process.cpu_times();cpu+=times.user+times.system;count+=1
+                except (psutil.NoSuchProcess,psutil.AccessDenied):pass
+        self.peak_rss=max(self.peak_rss,rss)
+        return dict(rss_bytes=rss,peak_rss_bytes=self.peak_rss,cpu_seconds=cpu,
+                    process_count=count,elapsed_seconds=time.monotonic()-self.started)
+    def terminate(self):
+        if self.job:self.job.terminate()
+        elif process_alive(self.pid,self.identity):os.killpg(self.pid,signal.SIGKILL)
+        self.process.wait(timeout=10)
+    def close(self):
+        if self.job:self.job.close();self.job=None
+        if getattr(self,'log',None):self.log.close()
+
+
+def worker_command(store,job_id,attempt,token):
+    return [sys.executable,'-m','perfsage.workbench.worker',str(store.root),job_id,str(attempt),token]

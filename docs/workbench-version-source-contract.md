@@ -1,0 +1,100 @@
+# Trace 数据来源与版本工具契约
+
+2026-10-08。状态：上传和已登记目录可运行；内部版本工具尚未实现。本文件固定接入契约，合成验证不代表内部系统已接通。
+
+## 用户流程
+
+新任务可以使用新上传的 Trace、共享目录中的文件或指定版本获取的数据，也可明确选择已有的准备完成数据。已有历史任务的报告可以直接下载，不要求重新分析。
+
+| 来源 | 用户提供 | 平台处理 | 当前状态 |
+| --- | --- | --- | --- |
+| 上传文件 | 本机文件，多选；目标/基线；Trace、指标或窗口表 | 流式上传、后台准备、冻结清单 | 已有实现 |
+| 共享目录 | 登记来源根和根内相对路径，可选文件或目录 | 后台遍历、限额、格式及内容校验 | 已有实现 |
+| 按版本获取 | 版本号和必要业务筛选条件；明确选择文件及目标/基线 | 内部工具查询、后台下载、校验、准备 | 契约已定义，工具待接入 |
+
+共享目录必须在服务端可读。Linux 部署时由运维把 SMB/NFS 等共享挂载到本地受控目录，再用现有 `add-root` 登记；浏览器不能用用户电脑盘符、任意服务器路径或 URL 代替来源根。当前路径校验不直接支持 Windows UNC，Windows 开发环境需使用当前校验支持的本地目录；不得声称已支持原生 UNC。运行前保持挂载稳定，内容变更或失联必须报错。登录用户共享访问原有数据。
+
+版本号是业务标识，不是时间、路径、命令或问题身份。版本对应多个 Trace 是正常情况；同名版本对应多个构建且不能唯一确定时为 ambiguous，需增加产品、设备或构建类型条件，不自动选择最新或第一条。目标与基线由用户指定，不依据版本大小推断。业务标签不作为机制身份或逐帧配对依据。
+
+## 工具边界
+
+内部工具只负责查找和传输数据，不运行分析、不选历史、不写服务数据库，也不创建任务或返回待执行代码。服务组合入口登记工具及连接配置；浏览器只传版本和受控筛选条件，不能传程序、模块、命令、凭据、下载 URL 或输出路径。连接方式可以是内部 API 或 CLI，适配器必须实现下列同一消息协议；具体调用方式待工具实现后确定，当前没有可用的安装/注册命令。
+
+Python 校验参考实现为 `src/perfsage/workbench/version_source_contract.py`。JSON 必须是 UTF-8，单条元数据不超过 1 MiB；下载字节走独立流，不嵌入 JSON/base64，不一次读入内存。仅接纳公开白名单字段。
+
+### 查找
+
+```json
+{
+  "schema": "perfsage-version-source/1",
+  "action": "lookup",
+  "version": "产品版本-123",
+  "filters": {"product": "产品A", "device": "设备B", "build_type": "release"},
+  "limit": 500
+}
+```
+
+可选 filters 仅有 product、device、build_type，值为非空字符串。首轮不传 cursor/snapshot_id；下一页同时带上返回的 cursor 和 snapshot_id。服务适配器校验后传给内部工具；版本和标签最长 256 字符，cursor 最长 1024 字符。
+
+```json
+{
+  "schema": "perfsage-version-source/1",
+  "status": "found",
+  "snapshot_id": "snapshot-immutable-123",
+  "version_id": "build-immutable-123",
+  "items": [{
+    "id": "object-opaque-1",
+    "name": "example.ftrace",
+    "kind": "trace",
+    "size": 447222101,
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "revision": "object-revision-1",
+    "labels": {"application": "示例应用", "operation": "滑动"}
+  }],
+  "next_cursor": null
+}
+```
+
+每页最多 500 项，ID 页内及跨页唯一；所有页必须属于同一 immutable snapshot 和 version_id。next_cursor 非 null 表示还有结果，不能把第一页当完整目录。工具必须保证分页快照稳定，快照失效时返回 snapshot_expired，不偷偷重新查询并拼接不同版本。结果读取受总文件数及容量限额约束，不允许全量无限展开。
+
+not_found 和 ambiguous 均返回空 items，不返回 snapshot_id/version_id/cursor，不允许下载。服务错误不是 not_found。每个候选必须有稳定对象 ID、对象 revision、正整数 size 和 64 位小写十六进制 SHA-256；缺少内容身份时拒绝作为可下载候选，工具可以从存储元数据读取或自行计算。name 只是显示名称，不含路径。kind 为 trace、metrics 或 windows；labels 可含 operation、application、device。
+
+### 下载
+
+```json
+{
+  "schema": "perfsage-version-source/1",
+  "action": "download",
+  "snapshot_id": "snapshot-immutable-123",
+  "version_id": "build-immutable-123",
+  "candidate_id": "object-opaque-1",
+  "revision": "object-revision-1",
+  "expected_size": 447222101,
+  "expected_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "offset": 0
+}
+```
+
+工具返回该对象字节流以及最终元数据 receipt：schema、candidate_id、revision、offset、size、sha256。size/sha256 始终指完整对象；offset 指此次流开始位置，返回字节数应为 size-offset。不返回让平台自行访问的 URL 或路径。平台生成私有临时文件名，控制落盘位置，并在接收过程中核算大小和磁盘配额。
+
+offset=0 必须支持；断点续传能力须由适配器明确声明。支持时只恢复同对象 revision，保留且核验已有字节，最终重新计算全文件 SHA-256；不支持时明确从零重传。不能把半截文件当成新版本或 ready 数据。
+
+receipt 匹配只是协议校验，不证明内容正确。平台必须独立核对实际字节数和全文件 SHA-256，再调用原有格式检测/准备接口。任何不符均为 version_content_changed；不能自动接受新 digest 或转成正常分析。下载结束后仍须检查取消及 attempt 身份，迟到结果不能发布。
+
+### 错误与运行约定
+
+工具失败的公共投影为 error_code 和 retryable，不透出凭据、地址、命令或原始错误文本。稳定错误至少包括 provider_unavailable、authentication_failed、rate_limited、snapshot_expired、object_unavailable、version_content_changed、timeout、cancelled、capacity_exceeded。not_found/ambiguous 是查找结果，不是成功取证；下载失败不创建已准备数据。
+
+lookup 默认超时 30 秒，download 默认最长 3600 秒；适配器必须接受截止时间与取消信号，并能中断传输及清理子进程。平台已有任务预算可施加更短限制，不被工具覆盖。内部服务失败可重试原快照/对象；不得换成另一个构建。未声明能力不推断为支持恢复。
+
+## 后续接线要求
+
+这些是工具完成后的实现验收要求，当前未注册版本 provider，也未新增可执行的版本下载 HTTP 入口。
+
+1. 查找在后台受限执行，保存查询快照和工具修订；用户只看到名称、大小、标签和选择项。选择引用服务保存的快照，不信任浏览器回传的散列或对象元数据。
+2. 用户提交明确选择后创建现有 prepare 作业，下载发生在受控 worker；任务的冻结请求保存 provider ID/revision、版本 ID、snapshot、候选 ID/revision/size/hash、目标/基线和 request_key。只复用原队列、attempt、取消、恢复及资源监控，不另建下载任务状态机。
+3. 原有 datasets.request/manifest 和 audit 保存来源/版本血缘；文件以服务资产 ID 保存。幂等重试同 request_key 返回同作业；显式重新导入为新观测，不能按文件名或版本号覆盖旧数据。已冻结数据无需每次重新从内部服务下载，但使用前仍按现有契约校验内容。
+4. 下载完成且校验通过后转入共用 prepare_dataset，再使用原分析提交接口。部分下载保留明确错误及未完成成员，不能发布不完整文件、自动分析其余文件或扩大用户选择。
+5. 合成验收：单/多文件、同版本多构建、分页稳定与失效、空结果、缺散列、重复 ID、恶意文件名、下载内容变化、大小超限、断网、预算、取消/迟到、崩溃恢复、重复提交。真实内部服务鉴权、下载吞吐、大文件磁盘/内存与共享挂载环境分别验收。
+
+当前合成测试验证消息边界和查找→选择→下载元数据的契约，不代表后台下载/恢复/任务入队已实现。安装上传、共享目录及历史报告流程继续沿用原实现，旧数据不迁移。

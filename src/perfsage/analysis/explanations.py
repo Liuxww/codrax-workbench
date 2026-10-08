@@ -13,6 +13,7 @@ from .network import network_analysis, LABELS as NETWORK_LABELS, _union, _inters
 from ..trace_markers import is_non_stack_marker
 from .frequency_effects import estimate_savings,ramp_effect
 from .impact import mechanism_impact_threshold
+from .gc import needs_gc_intervals, gc_explanations, GC_COMPLETION_WAIT
 
 PERFETTO='https://perfetto.dev/docs/data-sources/cpu-scheduling'
 GPU_SOURCE='https://perfetto.dev/docs/data-sources/gpu'
@@ -52,7 +53,7 @@ TRIGGERS=(
 
 def needs_state_intervals(name):
     name=str(name or '')
-    return any(pattern.search(name) for _,_,pattern,_,_ in FUNCTION_RULES) or any(
+    return needs_gc_intervals(name) or any(pattern.search(name) for _,_,pattern,_,_ in FUNCTION_RULES) or any(
         pattern.search(name) for _,pattern,_,_,_ in TRIGGERS)
 
 
@@ -247,6 +248,15 @@ def investigate(finding,policy=None, *, include_existing=True, depth=0):
                 source='trace_mechanism',supplementary=True,source_url=row['source_url'],
                 evidence='%s：%.2f ms，%d 次；%s'%(row['marker'],row['impact_ns']/1e6,row['calls'],row['details']),
                 impact_duration_ms=row['impact_ns']/1e6,trace_markers=row['trace_markers']))
+    gc_causes,gc_diagnostics=gc_explanations(finding)
+    causes.extend(gc_causes);diagnostics.extend(gc_diagnostics)
+    for blocker in result.get('causal_dependency_functions') or []:
+        contribution=int(blocker.get('contribution_ns') or 0)
+        if contribution>=mechanism_impact_threshold(start,end,policy) and not blocker.get('functions'):
+            diagnostics.append(dict(reason='blocking_function_evidence_missing',
+                thread_id=blocker.get('thread_id'),contribution_ns=contribution,
+                explanation='关联线程 TID %s 的阻塞贡献 %.2f ms，但未取得该责任区间的有效调用栈，无法确定其执行内容' % (
+                    blocker.get('thread_id'),contribution/1e6)))
     functions=result.get('functions') or []
     for key,title,pattern,state,source in FUNCTION_RULES:
         spans=[];markers=[]
@@ -462,7 +472,20 @@ def investigate(finding,policy=None, *, include_existing=True, depth=0):
     if ids.intersection({'memory_page_fault','memory_direct_reclaim'}):superseded.add('memory_reclaim')
     constraints=finding.get('constraints') or {}
     allowed=constraints.get('allowed_thread_ids');excluded=set(constraints.get('exclude_mechanisms') or [])
-    selected=[cause for cause in unique.values() if cause['root_cause_id'] not in excluded|superseded]
+    gc_wait=next((cause for cause in unique.values() if cause['root_cause_id']=='gc_completion_wait'),None)
+    legacy_gc_wait=bool(gc_wait and 'runtime_pause' in ids and not any(
+        str(marker.get('name') or '').startswith('GC:') for marker in gc_wait.get('trace_markers') or []
+        if marker.get('thread_id')==tid))
+    gc_workers={worker['thread_id'] for worker in (gc_wait or {}).get('investigation_detail',{}).get('gc_workers',[])}
+    def duplicate_gc(cause):
+        if legacy_gc_wait:
+            return cause['root_cause_id']=='gc_completion_wait'
+        markers=cause.get('trace_markers') or []
+        if gc_wait and cause['root_cause_id'] in ('gc_pause','runtime_pause') and markers:
+            return all(GC_COMPLETION_WAIT.search(marker['name']) for marker in markers)
+        return (cause['root_cause_id']=='blocker_gc_execution' and
+                (cause.get('investigation_parent') or {}).get('worker_tid') in gc_workers)
+    selected=[cause for cause in unique.values() if cause['root_cause_id'] not in excluded|superseded and not duplicate_gc(cause)]
     threshold=mechanism_impact_threshold(start,end,policy)
     significant=[]
     for cause in selected:
@@ -493,17 +516,33 @@ def investigate(finding,policy=None, *, include_existing=True, depth=0):
     for diagnostic in diagnostics:
         diagnostic.setdefault('explanation',details.get(diagnostic.get('detail')) or
             messages.get(diagnostic['reason'],diagnostic['reason']))
-    return dict(causes=sorted(selected,key=lambda c:(-c['impact_duration_ms'],c['root_cause_id'])),
+    from .lock_owners import classify_java_lock_cause
+    return dict(causes=[classify_java_lock_cause(cause) for cause in
+        sorted(selected,key=lambda c:(-c['impact_duration_ms'],c['root_cause_id']))],
         diagnostics=diagnostics,queries=evidence.get('queries',0))
 
 
 def append_explanations(existing,causes):
     """Preserve every existing entry, particularly rank one, and deduplicate."""
+    from .lock_owners import JAVA_LOCK_KINDS, classify_java_lock_cause
     output=list(existing);seen={item.get('root_cause_id') for item in output}
     for cause in causes:
+        java_lock=next((item for item in output if item.get('root_cause_id')=='lock_contention'
+                       and item.get('lock_kind') in JAVA_LOCK_KINDS),None)
+        if cause['root_cause_id']=='android_monitor_wait' and java_lock is not None:
+            position=output.index(java_lock)
+            java_lock=dict(java_lock)
+            output[position]=java_lock
+            detail=cause.get('evidence') or ''
+            if detail and detail not in (java_lock.get('evidence') or ''):
+                java_lock['evidence']=(java_lock.get('evidence') or '')+'；补充锁事件：'+detail
+            java_lock['trace_markers']=list(java_lock.get('trace_markers') or [])+[
+                marker for marker in cause.get('trace_markers') or []
+                if marker not in (java_lock.get('trace_markers') or [])]
+            continue
         if cause['root_cause_id'] in seen:continue
         seen.add(cause['root_cause_id']);output.append(dict(cause,rank=len(output)+1))
-    return output
+    return [classify_java_lock_cause(item) for item in output]
 
 
 def merge_evidence(results):

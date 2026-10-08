@@ -1,0 +1,110 @@
+# Linux 公司内网 HTTP 门户
+
+这是可交给运维执行的部署包；没有连接服务器、开放网卡或配置防火墙。服务器 IP 在部署时填写，不需要域名或证书。首次部署使用固定目录：程序 `/opt/perfsage/venv`，数据 `/var/lib/perfsage`，配置 `/etc/perfsage`，服务账号 `perfsage`。不要把数据放在程序安装目录。
+
+浏览器 → `http://服务器IP[:端口]` 的 Nginx → 服务器 `127.0.0.1:8765` 的 PerfSage → 后台分析进程。所有登录用户共享项目、任务、报告和已登记原始 Trace；账号用于操作人审计。仅开放代理的入口端口，后台8765不需要开放。HTTP传输不加密，这是用户当前选择；后续HTTPS改造须另行确认。
+
+## 前提和部署文件
+
+运维在目标服务器准备 Python 3.10+（含venv/pip）、Nginx、systemd、可用磁盘和网络入口。当前开发验证是Windows，Linux发行版、现代Python/依赖、真实进程树与服务生命周期需在目标机器验收，不能把本包视为生产已验证。纯Python分析是默认路径；不包含Linux编译的原生库，不移植Windows DLL。不要复制Windows虚拟环境到Linux。
+
+目录中的 render.py 只生成文件；install.sh 为首次安装，不启动服务、不改防火墙，不覆盖已有安装。perfsage.service使用systemd混合停止：先让主进程完成任务取消/清理，45秒后才清理剩余进程。配置与Nginx均精确限定部署IP/端口和Origin，固定IP变化时重新生成并审查配置。HTTP只支持显式选择的RFC1918私网IPv4（10/8、172.16/12、192.168/16）；公网、域名、通配符不会被本HTTP模板放行。
+
+## 1. 传送并生成配置
+
+上传部署zip到Linux并解压。包中包括当前 `perfsage-0.1.0-py3-none-any.whl`，以及本目录文件。以下 `<服务器IP>` 必须替换为实际值，命令在解压目录执行：
+
+```bash
+sha256sum -c SHA256SUMS
+python3 render.py --server-ip <服务器IP> --output ./generated
+# 需要8080入口时加 --public-port 8080，浏览器地址将带 :8080。
+```
+
+generated 已存在会拒绝覆盖，以防丢失运维修改。确认 deployment.json、perfsage.conf、perfsage.service。代理和程序单文件上限均1GiB，项目输入总容量默认2GiB；按需要修改deployment.json.max_project_bytes，不修改根因规则、分析预算或缓存版本。
+
+## 2. 安装，初始化登录账号
+
+```bash
+sudo bash install.sh ./perfsage-0.1.0-py3-none-any.whl ./generated
+# 隔离网络时附加匹配Linux架构/Python版本的依赖wheel目录：
+# sudo bash install.sh ./perfsage-0.1.0-py3-none-any.whl ./generated /path/to/wheelhouse
+sudo -u perfsage /opt/perfsage/venv/bin/perfsage-workbench --workspace /var/lib/perfsage init
+```
+
+init在终端交互输入账号和两次密码，不回显，不设默认密码。公司私有pip镜像通过运维环境配置；本包仅包括PerfSage wheel，不包括所有Linux依赖。不直接运行旧setup_linux.sh替代本流程。安装中断可能留下venv，install.sh会明确拒绝重复覆盖；运维检查失败阶段后使用下面升级命令补齐依赖并按脚本的安装步骤继续，不能删除已有数据。
+
+大体积 text-ftrace 建议启用原生紧凑索引，避免完整 Python 事件对象展开。wheel 包含 C++ 源码，但不包含平台二进制；运维准备本机 C++17 编译器后，在服务停止时执行：
+
+```bash
+sudo /opt/perfsage/venv/bin/perfsage-vnext-build-native --compiler /usr/bin/g++
+sudo -u perfsage /opt/perfsage/venv/bin/python -c 'from perfsage.native_library import discover_native_library; print(discover_native_library())'
+```
+
+默认编译到安装包旁，第二条命令应返回库路径；没有原生库时会回退纯 Python，上传成功并不保证解析能在当前内存预算内完成。升级后应重建原生库，禁止复制 Windows DLL 到 Linux。实际 Linux 编译、数值对照与大 Trace 峰值仍须在目标环境验收。不要仅为避免失败而取消资源限制或把未完成分析视为正常。
+
+Nginx各发行版的http配置include位置不同。运维确认后把 `/etc/perfsage/perfsage.nginx.conf` 复制到该include目录（例如 `/etc/nginx/conf.d/perfsage.conf`）；检查端口占用及其他默认站点，不删除已有站点。root检查配置并启动：
+
+```bash
+sudo nginx -t
+sudo systemctl enable --now perfsage.service
+sudo systemctl reload nginx    # Nginx未运行时先由运维启动它
+sudo systemctl status perfsage.service --no-pager
+sudo journalctl -u perfsage.service -n 50 --no-pager
+```
+
+由公司网络运维允许用户网段访问代理入口80/选定端口，本包不执行防火墙命令。部署完成后从另一台电脑打开 `http://<服务器IP>`，不再使用用户电脑的127.0.0.1。后台仅允许代理转发实际Host/Origin，不信任客户端伪造Forwarded头。
+
+## 3. 验收
+
+从可达服务器的客户端运行 `python3 verify.py --url http://<服务器IP>`，交互登录，不输出密码或会话。此脚本只查健康、会话、共享项目和1GiB配置，不创建项目/任务，也不等于完整分析通过。
+
+必须人工完成：两个账号看到同一项目；上传约400MiB合成/批准Trace；普通/Fence/Startup各提交任务，实际完成后由另一账号下载报告及Trace；排队和执行中的取消、确认退出、原任务恢复；重跑保留旧结果；浏览器关闭后任务继续；重启服务失联任务显式恢复；Nginx大文件、端口、备份和磁盘容量。UI随机ID兼容普通HTTP上下文，不依赖仅安全上下文可用的randomUUID。未知/证据不足不等于正常或已排除。
+
+## 4. 升级与回退
+
+等待任务完成并停止服务，先做完整备份。不要并发替换运行worker使用的包。保留旧wheel、配置和备份以便恢复，version=0.1.0时使用force-reinstall并记录包SHA-256区分构建：
+
+```bash
+sudo systemctl stop perfsage.service
+sudo install -d -o perfsage -g perfsage -m 0700 /var/lib/perfsage-backups
+sudo -u perfsage /opt/perfsage/venv/bin/perfsage-workbench --workspace /var/lib/perfsage backup /var/lib/perfsage-backups/snapshot.zip --full
+sudo /opt/perfsage/venv/bin/python -m pip install --force-reinstall './perfsage-0.1.0-py3-none-any.whl[workbench]'
+sudo systemctl start perfsage.service
+```
+
+备份路径的父目录必须可由perfsage写入，重复备份请改用新的snapshot文件名。备份含密码摘要与数据，应由公司存储策略保护。依赖使用同一批准镜像或 --no-index --find-links。回退亦在停服后重装旧包，不自动覆盖数据；新版新项目不含旧角色成员，回退旧权限版本前需单独核对，不能宣称无损回退。
+
+完整恢复只支持不存在的新工作区，会清空会话、禁用旧目录来源登记；参考仓库docs/workbench-acceptance.md。跨位置检查点可能引用旧绝对路径，须显式核对恢复，不承诺自动续跑。
+
+## 5. 运行与后续HTTPS
+
+登录后门户自动使用共享工作区，可直接上传 Trace，无须创建项目。服务器目录导入需本机运维显式登记：`sudo -u perfsage /opt/perfsage/venv/bin/perfsage-workbench --workspace /var/lib/perfsage add-root <已有工作区项目ID> <受控来源目录> --label <显示名称>`。项目 ID 是既有存储归属字段，可从登录后的 `/api/workbench/v1/workspace` POST 响应读取（须携带 CSRF 与 Origin）。共享 SMB/NFS 先挂载到服务器本地目录并确保服务账号可读，浏览器只选择已登记根及相对路径，不提交任意绝对路径。按版本获取的内部工具尚未实现，当前入口禁用；消息与后续接线要求见仓库 docs/workbench-version-source-contract.md。
+
+门户默认接入 Codrax：启动时保留默认分析中已登记的执行器；没有登记时查找服务账号 PATH 中的 `codrax`，按 `--request`、`--htrace`、`--root-causes-out` 契约登记。服务器需安装兼容版本并由运维完成其凭据/模型服务配置，平台不读取或重写工具的私人配置。工具缺失时门户历史和报告仍可访问，但新建默认分析返回 `codrax_unavailable`，不默默退回纯规则分析。修改已登记的执行器及 provider 配置后应更新 profile 的 semantic_version；自动版本指纹只覆盖执行文件和参数，不代表外部模型配置身份。真实 Linux Codrax 接入及模型调查仍需验收。
+
+悬浮助手模型通过 `/etc/perfsage/deployment.json` 配置，不需要 add-profile 或数据库操作。在原有访问配置中添加 `assistant_model`，一个完整字段示例如下（其余配置保留）：
+
+```json
+"assistant_model": {
+  "enabled": true,
+  "timeout_seconds": 20,
+  "endpoints": [{
+    "id": "internal-model",
+    "url": "https://MODEL-HOST/v1/chat/completions",
+    "model": "MODEL-NAME",
+    "api_key_env": "CODRAX_MODEL_KEY"
+  }]
+}
+```
+
+替换完整 HTTPS 接口地址和模型名，并给服务进程注入 CODRAX_MODEL_KEY。可用 `systemctl edit perfsage` 添加 `[Service]` / `EnvironmentFile=/etc/perfsage/model.env`，密钥环境文件填写 `CODRAX_MODEL_KEY=实际密钥`，限制文件权限。修改后执行 `systemctl daemon-reload`、`systemctl restart perfsage`；重启前处理活动任务。enabled=false 明确关闭模型，不回退其他模型；没有该字段时保留旧 profile 模型接入兼容。模板 `deployment-assistant.example.json` 默认关闭且仅用于本机，内网只复制 assistant_model 字段，不替换实际 IP 访问配置。助手请求不改变 Trace 分析配置，也不计入 Agent 分析速度；真实对话模型行为需现场验收。
+
+后续确认HTTPS时替换代理证书/监听，并修改allowed_hosts/allowed_origins、secure_cookies=true、移除allow_intranet_http；程序不用改成监听外网。当前包不安装证书、不自动改为HTTPS。
+
+参考：[Nginx代理与请求缓冲](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)、[systemd停止语义](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html)、[HTTP可用的安全随机数](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/getRandomValues)。
+
+## 本次交付验证（2026-10-06）
+
+Windows源码工作台154 passed/1 skipped（146.55秒，唯一skip为symlink权限）；隔离安装wheel的HTTP边界/部署生成/UI/任务接口54 passed（39.59秒）。Git Bash执行install.sh语法检查通过；render/verify Python编译通过；包内文件和wheel对应源码检查通过。HTTP-IP登录会话、非Secure/HttpOnly/SameSite Cookie、正确Host/Origin成功及错误拒绝、RFC1918显式配置、无randomUUID的真实app.js行为均由合成测试覆盖。
+
+待验证：目标Linux安装/systemd生命周期、真实Nginx `-t`、现代Python及Linux依赖、跨机器浏览器/上传、真实Trace/模型/工具和深度检查点崩溃。当前无Linux服务器访问，不能把脚本静态检查或模拟HTTP当作部署已经运行。本次没有重跑全仓与规模测量，既有失败仍按仓库维护记录保留。

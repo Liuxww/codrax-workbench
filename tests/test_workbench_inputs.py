@@ -1,0 +1,379 @@
+"""Synthetic file admission tests; no developer inputs or external downloads."""
+import errno
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from zipfile import ZipFile
+
+import pytest
+
+from perfsage.workbench.contracts import WorkbenchError
+from perfsage.workbench.storage import Store, encode
+from perfsage.workbench.inputs import UploadSink, decode_windows, prepare_dataset, resolve_relative, validate_manifest_entry
+
+
+TRACE = b'     demo-10 (   10) [000] .... 1.000001: tracing_mark_write: B|10|doFrame\n     demo-10 (   10) [000] .... 1.020001: tracing_mark_write: E\n'
+
+
+@pytest.fixture
+def environment(tmp_path):
+    store = Store(tmp_path / 'workspace').initialize()
+    root = tmp_path / 'approved'
+    root.mkdir()
+    with store.db(write=True) as db:
+        db.execute("INSERT INTO users(id,username,password_hash) VALUES('user','user','not-a-password')")
+        db.execute("INSERT INTO projects(id,name,created) VALUES('project','Synthetic',0)")
+        db.execute("INSERT INTO projects(id,name,created) VALUES('other','Other',0)")
+        db.execute("INSERT INTO members(project_id,user_id,role,raw_read) VALUES('project','user','analyst',1)")
+        db.execute('INSERT INTO import_roots(id,project_id,path,label) VALUES(?,?,?,?)', ('root', 'project', str(root), 'Synthetic'))
+    return store, root
+
+
+def admit(store, sources, limits=None):
+    request = dict(sources=sources)
+    if limits:
+        request['limits'] = limits
+    with store.db(write=True) as db:
+        db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
+                   ('dataset', 'project', 'user', 'accepted', encode(request), 0))
+    return 'dataset'
+
+
+@pytest.mark.parametrize('relative', ['../escape', '/absolute', '\\absolute', 'C:\\file', 'C:relative', '\\\\server\\share', '\\\\?\\C:\\file', '\\\\.\\pipe\\name', 'a:stream', 'a/../b', 'a//b', 'CON', 'aux.txt', 'file.', 'file ', '\x00'])
+def test_path_escapes_rejected(environment, relative):
+    _, root = environment
+    with pytest.raises(WorkbenchError):
+        resolve_relative(root, relative)
+
+
+def test_relative_file_and_root(environment):
+    _, root = environment
+    (root / 'sub').mkdir()
+    file = root / 'sub' / 'one.trace'
+    file.write_bytes(TRACE)
+    assert resolve_relative(root, 'sub\\one.trace') == file
+    assert resolve_relative(root, '.') == root
+
+
+def test_symlink_rejected(environment, tmp_path):
+    _, root = environment
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    link = root / 'alias'
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip('Host account cannot create symbolic links')
+    with pytest.raises(WorkbenchError, match='path_alias_forbidden'):
+        resolve_relative(root, 'alias')
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows junction semantics')
+def test_windows_junction_rejected(environment, tmp_path):
+    _, root = environment
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    junction = root / 'junction'
+    result = subprocess.run(['cmd', '/c', 'mklink', '/J', str(junction), str(outside)], capture_output=True)
+    if result.returncode:
+        pytest.skip('Junction creation unavailable')
+    try:
+        with pytest.raises(WorkbenchError, match='path_alias_forbidden'):
+            resolve_relative(root, 'junction')
+    finally:
+        junction.rmdir()
+    assert outside.is_dir()
+
+
+def test_upload_stream_publishes_only_when_finished(environment):
+    store, _ = environment
+    sink = UploadSink(store, 'project', 'user', 'uploaded.trace')
+    sink.write(TRACE[:20])
+    with store.db() as db:
+        assert db.execute('SELECT COUNT(*) FROM datasets').fetchone()[0] == 0
+    sink.write(TRACE[20:])
+    result = sink.finish()
+    manifest = prepare_dataset(store, result['id'])
+    assert manifest['complete'] and len(manifest['entries']) == 1
+    entry = manifest['entries'][0]
+    assert entry['asset_id'] == result['asset_id']
+    assert entry['size'] == len(TRACE) and entry['side'] == 'target'
+    assert entry['name'] == 'uploaded.trace'
+    with store.db() as db:
+        assert db.execute('SELECT COUNT(*) FROM assets').fetchone()[0] == 1
+    assert validate_manifest_entry(store, 'project', entry).read_bytes() == TRACE
+    with pytest.raises(WorkbenchError, match='resource_not_found'):
+        validate_manifest_entry(store, 'other', entry)
+
+
+def test_upload_abort_and_empty_upload_have_no_records(environment):
+    store, _ = environment
+    sink = UploadSink(store, 'project', 'user', 'one.trace')
+    sink.write(TRACE)
+    sink.abort()
+    assert not sink.temporary.exists()
+    sink = UploadSink(store, 'project', 'user', 'two.trace')
+    with pytest.raises(WorkbenchError, match='empty_upload'):
+        sink.finish()
+    with store.db() as db:
+        assert db.execute('SELECT COUNT(*) FROM assets').fetchone()[0] == 0
+        assert db.execute('SELECT COUNT(*) FROM datasets').fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('revoke', ["UPDATE users SET enabled=0"])
+def test_upload_revocation_before_finish_cannot_register(environment, revoke):
+    store, _ = environment
+    sink = UploadSink(store, 'project', 'user', 'revoked.trace')
+    sink.write(TRACE)
+    with store.db(write=True) as db:
+        db.execute(revoke)
+    with pytest.raises(WorkbenchError, match='resource_not_found'):
+        sink.finish()
+    assert not sink.temporary.exists() and not sink.destination.exists()
+    with store.db() as db:
+        assert db.execute('SELECT COUNT(*) FROM datasets').fetchone()[0] == 0
+        assert db.execute('SELECT COUNT(*) FROM assets').fetchone()[0] == 0
+
+
+def test_upload_limit_aborts_and_capacity_is_shared(environment):
+    store, _ = environment
+    limits = dict(max_upload_bytes=10, max_project_bytes=10)
+    a = UploadSink(store, 'project', 'user', 'a.trace', limits=limits)
+    b = UploadSink(store, 'project', 'user', 'b.trace', limits=limits)
+    a.write(b'123456')
+    with pytest.raises(WorkbenchError, match='capacity_exceeded'):
+        b.write(b'12345')
+    assert not b.temporary.exists()
+    with pytest.raises(WorkbenchError, match='upload_too_large'):
+        a.write(b'12345')
+    assert not a.temporary.exists()
+
+
+def test_default_streaming_upload_accepts_over_400_mib(environment):
+    store,_=environment
+    sink=UploadSink(store,'project','user','synthetic-large.ftrace')
+    block=b'# synthetic upload capacity test\n' + b' '*(1024*1024-33)
+    # Real bounded chunks and disk writes; do not allocate the full input.
+    digest=hashlib.sha256()
+    try:
+        for _ in range(401):sink.write(block);digest.update(block)
+        accepted=sink.finish()
+        assert sink.size>400*1024*1024
+        with store.db() as db:
+            row=db.execute('SELECT size,sha256 FROM assets WHERE id=?',(accepted['asset_id'],)).fetchone()
+        assert row['size']==sink.size and row['sha256']==digest.hexdigest()
+    finally:
+        sink.abort()
+        sink.destination.unlink(missing_ok=True)
+
+
+def test_upload_disk_full_aborts(environment, monkeypatch):
+    store, _ = environment
+    sink = UploadSink(store, 'project', 'user', 'full.trace')
+    stream = sink.stream
+    class FullDisk:
+        def write(self, value):
+            raise OSError(errno.ENOSPC, 'synthetic disk full')
+        def close(self):
+            stream.close()
+    sink.stream = FullDisk()
+    with pytest.raises(WorkbenchError) as caught:
+        sink.write(TRACE)
+    assert caught.value.status == 507 and not sink.temporary.exists()
+
+
+def test_directory_partial_failure_sides_and_distinct_observations(environment):
+    store, root = environment
+    (root / 'target').mkdir()
+    (root / 'baseline').mkdir()
+    (root / 'target' / 'a.trace').write_bytes(TRACE)
+    (root / 'baseline' / 'a.trace').write_bytes(TRACE)
+    (root / 'target' / 'unknown.bin').write_bytes(b'unrecognized')
+    dataset = admit(store, [dict(root_id='root', relative_path='target', side='target'),
+                            dict(root_id='root', relative_path='baseline', side='baseline')])
+    manifest = prepare_dataset(store, dataset)
+    assert [entry['side'] for entry in manifest['entries']] == ['target', 'baseline']
+    assert len({entry['asset_id'] for entry in manifest['entries']}) == 2
+    assert len({entry['sha256'] for entry in manifest['entries']}) == 1
+    assert manifest['errors'][0]['error_code'] == 'unsupported_trace_format'
+    with store.db() as db:
+        row = db.execute('SELECT status,error_code FROM datasets WHERE id=?', (dataset,)).fetchone()
+        assert tuple(row) == ('ready', 'partial_inputs')
+
+
+def test_retry_never_enumerates_a_published_directory(environment):
+    store, root = environment
+    (root / 'a.trace').write_bytes(TRACE)
+    dataset = admit(store, [dict(root_id='root', relative_path='.')])
+    first = prepare_dataset(store, dataset)
+    (root / 'b.trace').write_bytes(TRACE + b'\n')
+    second = prepare_dataset(store, dataset)
+    assert second == first and len(second['entries']) == 1
+    (root / 'a.trace').write_bytes(TRACE + b'changed')
+    with pytest.raises(WorkbenchError, match='input_changed'):
+        prepare_dataset(store, dataset)
+
+
+def test_cancelled_hash_keeps_frozen_selection(environment):
+    store, root = environment
+    (root / 'a.trace').write_bytes(TRACE)
+    dataset = admit(store, [dict(root_id='root', relative_path='.')])
+    def cancelled():
+        with store.db() as db:
+            row = db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset,)).fetchone()
+        return row[0] is not None
+    with pytest.raises(WorkbenchError, match='cancelled'):
+        prepare_dataset(store, dataset, cancelled)
+    (root / 'b.trace').write_bytes(TRACE)
+    result = prepare_dataset(store, dataset)
+    assert len(result['entries']) == 1 and result['entries'][0]['name'] == 'a.trace'
+
+
+def test_cancel_during_enumeration_and_file_limit(environment):
+    store, root = environment
+    for index in range(6):
+        (root / ('%d.trace' % index)).write_bytes(TRACE)
+    dataset = admit(store, [dict(root_id='root', relative_path='.')], dict(max_files=3))
+    with pytest.raises(WorkbenchError, match='file_limit_exceeded'):
+        prepare_dataset(store, dataset)
+    with pytest.raises(WorkbenchError, match='cancelled'):
+        prepare_dataset(store, dataset, lambda: True)
+
+
+def test_hash_detects_change_during_read(environment, monkeypatch):
+    import perfsage.workbench.inputs as inputs
+    store, root = environment
+    path = root / 'a.trace'
+    path.write_bytes(TRACE + b' ' * (2 * 1024 * 1024))
+    dataset = admit(store, [dict(root_id='root', relative_path='a.trace')])
+    original = inputs._hash
+    def changing(path, expected, cancelled):
+        checks = 0
+        def during_read():
+            nonlocal checks
+            checks += 1
+            if checks == 3:
+                # The first 1 MiB chunk was already read from the open stream.
+                with path.open('ab') as stream:
+                    stream.write(b'changed')
+            return cancelled()
+        return original(path, expected, during_read)
+    monkeypatch.setattr(inputs, '_hash', changing)
+    with pytest.raises(WorkbenchError, match='input_changed'):
+        prepare_dataset(store, dataset)
+
+
+def test_directory_changes_during_discovery_are_not_published(environment, monkeypatch):
+    import perfsage.workbench.inputs as inputs
+    store, root = environment
+    (root / 'a.trace').write_bytes(TRACE)
+    dataset = admit(store, [dict(root_id='root', relative_path='.')])
+    original = inputs.os.scandir
+    class ChangingDirectory:
+        def __enter__(self):
+            self.directory = original(root)
+            return self
+        def __exit__(self, *args):
+            self.directory.close()
+        def __iter__(self):
+            yield from self.directory
+            (root / 'late.trace').write_bytes(TRACE)
+    monkeypatch.setattr(inputs.os, 'scandir', lambda path: ChangingDirectory())
+    with pytest.raises(WorkbenchError, match='input_changed'):
+        prepare_dataset(store, dataset)
+    with store.db() as db:
+        assert db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset,)).fetchone()[0] is None
+
+
+def test_uploaded_content_change_before_prepare_is_rejected(environment):
+    store, _ = environment
+    sink = UploadSink(store, 'project', 'user', 'uploaded.trace')
+    sink.write(TRACE)
+    upload = sink.finish()
+    sink.destination.write_bytes(TRACE.replace(b'demo', b'fake'))
+    with pytest.raises(WorkbenchError, match='input_changed'):
+        prepare_dataset(store, upload['id'])
+
+
+def test_revoked_root_and_cross_project_are_not_authorized(environment):
+    store, root = environment
+    (root / 'a.trace').write_bytes(TRACE)
+    dataset = admit(store, [dict(root_id='root', relative_path='a.trace')])
+    manifest = prepare_dataset(store, dataset)
+    with pytest.raises(WorkbenchError, match='resource_not_found'):
+        validate_manifest_entry(store, 'other', manifest['entries'][0])
+    with store.db(write=True) as db:
+        db.execute('UPDATE import_roots SET revision=revision+1 WHERE id=?', ('root',))
+    with pytest.raises(WorkbenchError, match='import_root_changed'):
+        validate_manifest_entry(store, 'project', manifest['entries'][0])
+    with store.db(write=True) as db:
+        db.execute("UPDATE import_roots SET path='' WHERE id=?", ('root',))
+    with pytest.raises(WorkbenchError, match='resource_not_found'):
+        validate_manifest_entry(store, 'project', manifest['entries'][0])
+
+
+def workbook(path, trace='a.trace'):
+    headers = ['trace_path', 'start_ms', 'end_ms', 'application_name']
+    values = [trace, '1', '20', 'demo']
+    rows = []
+    for number, values in enumerate((headers, values), 1):
+        cells = ''.join('<c r="%s%d" t="inlineStr"><is><t>%s</t></is></c>' % (column, number, value) for column, value in zip('ABCD', values))
+        rows.append('<row r="%d">%s</row>' % (number, cells))
+    with ZipFile(path, 'w') as archive:
+        archive.writestr('xl/workbook.xml', '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet r:id="one"/></sheets></workbook>')
+        archive.writestr('xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="one" Target="worksheets/sheet1.xml"/></Relationships>')
+        archive.writestr('xl/worksheets/sheet1.xml', '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>%s</sheetData></worksheet>' % ''.join(rows))
+
+
+def test_window_decode_does_not_download_and_reuses_units(environment, monkeypatch):
+    import perfsage.vnext.window_inputs as windows
+    _, root = environment
+    path = root / 'windows.xlsx'
+    workbook(path)
+    monkeypatch.setattr(windows, 'urlopen', lambda *args: pytest.fail('must never download'))
+    result = decode_windows(path)
+    assert result[0]['trace'] == str(root / 'a.trace')
+    assert result[0]['start_ms'] == 1 and result[0]['end_ms'] == 20
+    workbook(path, 'https://example.invalid/private.trace')
+    with pytest.raises(WorkbenchError, match='window_remote_source_forbidden'):
+        decode_windows(path)
+
+
+def test_metrics_and_structured_windows_are_explicit_kinds(environment):
+    store, root = environment
+    (root / 'metrics.json').write_text('[]', encoding='utf-8')
+    windows = [dict(trace='asset-example', application_name='demo', start_ms=1, end_ms=2)]
+    (root / 'windows.json').write_text(json.dumps(windows), encoding='utf-8')
+    dataset = admit(store, [dict(root_id='root', relative_path='metrics.json', kind='metrics'),
+                            dict(root_id='root', relative_path='windows.json', kind='windows')])
+    result = prepare_dataset(store, dataset)
+    assert [entry['kind'] for entry in result['entries']] == ['metrics', 'windows']
+    windows[0]['unit'] = 'us'
+    (root / 'invalid.json').write_text(json.dumps(windows), encoding='utf-8')
+    with pytest.raises(WorkbenchError, match='invalid_windows'):
+        decode_windows(root / 'invalid.json')
+
+
+def test_malformed_excel_has_a_stable_input_error(environment):
+    _, root = environment
+    path = root / 'bad.xlsx'
+    path.write_bytes(b'not an Excel file')
+    with pytest.raises(WorkbenchError, match='invalid_windows'):
+        decode_windows(path)
+
+
+def test_trace_zip_reuses_bounded_engine_container_rules(environment):
+    store, root = environment
+    with ZipFile(root / 'ok.zip', 'w') as archive:
+        archive.writestr('../one.trace', TRACE)
+    with ZipFile(root / 'ambiguous.zip', 'w') as archive:
+        archive.writestr('one.trace', TRACE)
+        archive.writestr('two.trace', TRACE)
+    dataset = admit(store, [dict(root_id='root', relative_path='.')])
+    result = prepare_dataset(store, dataset)
+    assert len(result['entries']) == 1 and result['entries'][0]['format'] == 'zip_text_ftrace'
+    assert result['errors'][0]['error_code'] == 'unsupported_trace_format'
+    assert not (root.parent / 'one.trace').exists()

@@ -1,0 +1,99 @@
+"""Explicit local administration and single-process loopback service."""
+import argparse
+import getpass
+import json
+import sys
+from pathlib import Path
+from .storage import Store,identity,encode,audit
+
+
+def basic_profile(store):
+    config=json.loads((Path(__file__).parents[1]/'vnext'/'default_config.json').read_text(encoding='utf-8'))
+    config['workers']=2;config['history_runs']=[];config['source_index']=None
+    for key in ('llm','codrax','trace_conversion','io_conversion'):config[key]['enabled']=False
+    with store.db(write=True) as db:
+        if not db.execute("SELECT 1 FROM profiles WHERE project_id IS NULL AND name IN ('默认分析','基础规则（无模型）')").fetchone():
+            db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',(identity('profile'),'默认分析',encode(config)))
+
+
+def main(argv=None):
+    parser=argparse.ArgumentParser(description='PerfSage 多用户本机工作台')
+    parser.add_argument('--workspace',default='outputs/workbench-local/service')
+    commands=parser.add_subparsers(dest='command',required=True)
+    commands.add_parser('init');commands.add_parser('doctor')
+    reset=commands.add_parser('reset-account', aliases=['reset-admin']);reset.add_argument('username')
+    serve=commands.add_parser('serve');serve.add_argument('--port',type=int,default=8765);serve.add_argument('--deployment',help='显式本机配置；仍仅监听回环')
+    root=commands.add_parser('add-root');root.add_argument('project');root.add_argument('path');root.add_argument('--label',required=True)
+    profile=commands.add_parser('add-profile');profile.add_argument('config');profile.add_argument('--name',required=True);profile.add_argument('--project')
+    backup=commands.add_parser('backup');backup.add_argument('destination');backup.add_argument('--full',action='store_true')
+    restore=commands.add_parser('restore');restore.add_argument('archive')
+    args=parser.parse_args(argv)
+    if args.command=='restore':
+        from .operations import restore
+        restore(args.archive,args.workspace);print('恢复完成；检查授权和待恢复任务后再启动。');return
+    store=Store(args.workspace).initialize()
+    if args.command=='init':
+        from .auth import Auth
+        with store.db() as db:
+            if db.execute('SELECT 1 FROM users LIMIT 1').fetchone():raise SystemExit('已有账号；不覆盖初始化。')
+        username=input('初始登录账号: ').strip()
+        password=getpass.getpass('密码（至少12字符，不回显）: ')
+        if password!=getpass.getpass('再次输入密码: '):raise SystemExit('两次密码不一致。')
+        Auth(store).create_user(username,password,admin=True)
+        basic_profile(store);print('初始化完成；账号和密码未写入日志。')
+    elif args.command in ('reset-account','reset-admin'):
+        from .auth import Auth
+        password=getpass.getpass('新的账号密码（服务须先停止）: ')
+        if password!=getpass.getpass('再次输入密码: '):raise SystemExit('两次密码不一致。')
+        Auth(store).recover_local_admin(args.username,password);print('离线恢复完成；请重新登录。')
+    elif args.command=='doctor':
+        import importlib.metadata
+        for name in ('fastapi','uvicorn','argon2-cffi','psutil','numpy'):
+            print(name,importlib.metadata.version(name))
+        from .processes import process_identity
+        import os
+        print('Python',sys.version.split()[0]);print('进程身份',process_identity(os.getpid()))
+        with store.db() as db:print('账号已初始化',bool(db.execute('SELECT 1 FROM users LIMIT 1').fetchone()))
+        print('监听策略: 仅 127.0.0.1；不会开放防火墙。')
+    elif args.command=='add-root':
+        # A local administrator grants an explicit directory, never an HTTP path.
+        from .inputs import resolve_relative
+        path=Path(args.path).absolute();resolve_relative(path,'.')
+        with store.db(write=True) as db:
+            if not db.execute('SELECT 1 FROM projects WHERE id=?',(args.project,)).fetchone():raise SystemExit('项目不存在。')
+            key=identity('root');db.execute('INSERT INTO import_roots(id,project_id,path,label) VALUES(?,?,?,?)',(key,args.project,str(path),args.label));audit(db,None,'root.grant',key,args.project)
+        print(key)
+    elif args.command=='backup':
+        from .operations import backup
+        backup(store,args.destination,full=args.full);print('备份完成。')
+    elif args.command=='add-profile':
+        data=Path(args.config).read_bytes()
+        if len(data)>1024*1024:raise SystemExit('配置文件超过1MiB。')
+        config=json.loads(data)
+        if not isinstance(config,dict) or config.get('schema')!='perfsage-vnext-config/1' or type(config.get('workers')) is not int or config['workers']<1:raise SystemExit('须提供完整、已批准的vNext配置。')
+        with store.db(write=True) as db:
+            if args.project and not db.execute('SELECT 1 FROM projects WHERE id=?',(args.project,)).fetchone():raise SystemExit('项目不存在。')
+            key=identity('profile');db.execute('INSERT INTO profiles(id,project_id,name,config) VALUES(?,?,?,?)',(key,args.project,args.name,encode(config)));audit(db,None,'profile.register',key,args.project)
+        print(key)
+    else:
+        if not 1024<=args.port<=65535:raise SystemExit('端口须为1024～65535。')
+        with store.db() as db:
+            if not db.execute('SELECT 1 FROM users WHERE enabled=1').fetchone():raise SystemExit('先执行 init 交互初始化登录账号。')
+        basic_profile(store)
+        from .default_codrax import connect_defaults
+        connect_defaults(store)
+        from .scheduler import Scheduler
+        from .app import create_app
+        import uvicorn
+        host='127.0.0.1:'+str(args.port)
+        settings=dict(hosts=(host,),origins=('http://'+host,),secure=False,limits=None)
+        if args.deployment:
+            from .deployment import load_deployment
+            settings=load_deployment(args.deployment,args.port)
+        scheduler=Scheduler(store,limits=settings['limits']);scheduler.start()
+        app=create_app(store.root,scheduler=scheduler,**settings)
+        try:uvicorn.run(app,host='127.0.0.1',port=args.port,workers=1,proxy_headers=False,access_log=False)
+        finally:scheduler.stop()
+
+
+if __name__=='__main__':main()

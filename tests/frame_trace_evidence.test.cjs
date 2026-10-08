@@ -19,10 +19,21 @@ const wakeup={...reversed,evidence_kind:'wakeup_chain',
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:wakeup}});
 assert(!html.includes('<circle'));
 assert(!html.includes('stroke-width="3"'));
+assert(!html.includes(' · 唤醒链'));
 assert(html.includes('stroke="#c92539"'));
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:{...w,relations:[]}}});
 assert(!html.includes('marker-end='));assert(html.includes('不绘制阻塞箭头'));
 assert.equal(globalThis.PerfSageFrameTraceEvidence.render({}), '');
+const ownerChart={duration_ms:10,main_thread_key:'0',evidence_relations:['owner'],tracks:[
+  {thread_key:'0',thread_name:'main',kind:'slice',events:[{id:'lock-wait',name:'Lock wait',start_ms:0,end_ms:8,depth:0}]},
+  {thread_key:'1',thread_name:'owner',kind:'state',events:[{id:'owner-state',name:'Runnable',start_ms:0,end_ms:8}]}],
+  relations:[{id:'owner',kind:'lock_owner',label:'owner tid: 42',source_thread:'0',target_thread:'1',
+    source_event_id:'lock-wait',target_event_id:'owner-state',source_ms:4,target_ms:4,evidence_id:'owner tid: 42'}]};
+const ownerHtml=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:ownerChart}});
+assert(ownerHtml.includes('锁持有关系'));
+const waitY=Number(ownerHtml.match(/data-frame-trace-detail="[^"]*Lock wait[^"]*"[^>]*><rect[^>]* y="([\d.]+)"/)[1]);
+const ownerPath=ownerHtml.match(/<path d="M ([\d.]+) ([\d.]+) C/);
+assert.equal(Number(ownerPath[2]),waitY+9);
 const overlapping={duration_ms:12,main_thread_key:'1',tracks:[{thread_key:'1',thread_name:'main',kind:'slice',events:[
   {id:'parent',name:'parent',start_ms:0,end_ms:10,depth:0},
   {id:'child',name:'child',start_ms:2,end_ms:8,depth:0},
@@ -88,15 +99,15 @@ assert(html.includes('normalWork'));
 for(const name of ['inputconsumer','phaseCounter','hmCounter','spaceCounter','asyncWork',
                   'startWork','finishWork','rawAsync','rawFinish','drawnCompleted'])assert(!html.includes(name));
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:{...startupMarkerWindow,
-  evidence_kind:'wakeup_chain',focus_regions:[{label:'normalWork高负载',start_ms:0,end_ms:10,
+  evidence_kind:'wakeup_chain',focus_regions:[{label:'normalWork高负载',start_ms:0,end_ms:10,duration_ms:10,
     evidence_events:[{id:'normal-name',rank:1,label:'normalWork高负载'}]}]}}});
-assert(html.includes('fill="#7cabc0" stroke="#c92539" stroke-width="3"'));
+assert(html.includes('data-startup-phase-cause="normalWork高负载"'));
 const startup={...w,source_kind:'startup_trace_facts',overview_phases:[{label:'响应',start_ms:0,end_ms:3}],
   overview_stages:[{label:'初始化',start_ms:3,end_ms:9}],focus_regions:[{label:'工作线程阻塞',start_ms:4,end_ms:6,duration_ms:2}]};
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:startup}});
 assert(html.includes('启动全程概览'));
 assert(html.includes('data-startup-focus='));
-assert(html.includes('局部放大'));
+assert(html.includes('完整启动过程 · 0.00 ～ 10.00 ms'));
 assert(html.includes('<details class="frame-trace-side" ><summary>完整时序（按需展开）'));
 assert(!html.includes('完整时序（按需展开） ·'));
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:{...startup,evidence_kind:'wakeup_chain'}}});
@@ -108,7 +119,8 @@ const narrowPhase={...startup,overview_phases:[{label:'响应',start_ms:0,end_ms
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:narrowPhase}});
 assert(html.includes('font-size="11">响应</text>'));
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:{...startup,overview_phases:[]}}});
-assert(html.includes('响应、首帧、完成：送显及完成边界未确认'));
+assert(html.includes('0.00ms～10.00ms'));
+assert(!html.includes('送显及完成边界未确认'));
 assert(!html.includes('fill="#eef1f4"'));
 console.log('startup overview/focus: 5 assertions passed');
 {
@@ -116,7 +128,7 @@ console.log('startup overview/focus: 5 assertions passed');
   const context={document:{addEventListener:(type,handler)=>{(listeners[type]??=[]).push(handler);}}};
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(require.resolve('../static/frame_trace_evidence.js'),'utf8'),context);
-  const view={...startup,focus_regions:[{label:'本阶段根因',start_ms:4,end_ms:4.01,duration_ms:.01},{label:'其他阶段根因',start_ms:5,end_ms:6,duration_ms:1}],overview_phases:[{label:'响应',start_ms:0,end_ms:3},{label:'首帧',start_ms:3,end_ms:10}],overview_stages:[{label:'极短的完整流程名称',start_ms:4,end_ms:4.01}]};
+  const view={...startup,main_thread_key:'0',focus_regions:[{label:'本阶段根因',start_ms:4,end_ms:4.01,duration_ms:.01},{label:'其他阶段根因',thread_name:'worker',start_ms:5,end_ms:6,duration_ms:1}],overview_phases:[{label:'响应',start_ms:0,end_ms:3},{label:'首帧',start_ms:3,end_ms:10}],overview_stages:[{label:'极短的完整流程名称',start_ms:4,end_ms:4.01}]};
   const markup=context.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:view}});
   const key=markup.match(/data-startup-focus-panel="([^"]+)"/)[1];
   assert(markup.includes('aria-label="极短的完整流程名称'));
@@ -137,7 +149,7 @@ console.log('startup overview/focus: 5 assertions passed');
   assert(info.textContent.includes('耗时 0.01 ms'));
   assert.equal(picker.value,'0');assert.equal(attrs['aria-pressed'],'true');
   assert.equal(problems[0].hidden,false);assert.equal(problems[1].hidden,true);
-  assert.equal(status.textContent,'当前阶段／流程的问题');
+  assert.equal(status.textContent,'');assert(status.hidden);
   assert.equal(focusButtons[0].hidden,false);assert.equal(focusButtons[1].hidden,true);
   assert(local.innerHTML.includes('局部放大 · 4.00 ～ 4.01 ms'));
   info.textContent='';let prevented=false;
@@ -151,11 +163,38 @@ console.log('startup overview/focus: 5 assertions passed');
   for(const handler of listeners.change)handler({target:{closest:()=>picker}});
   assert(info.textContent.startsWith('响应 ·'));
   assert(problems.every(p=>p.hidden));assert(focusButtons.every(b=>b.hidden));
-  assert(local.innerHTML.includes('局部放大 · 0.00 ～ 3.00 ms'));
+  assert(local.innerHTML.includes('阶段全景 · 响应 · 0.00 ～ 3.00 ms'));
+  assert(!local.innerHTML.includes('data-startup-phase-cause='));
+  picker.value='phase:1';
+  for(const handler of listeners.change)handler({target:{closest:()=>picker}});
+  assert(local.innerHTML.includes('阶段全景 · 首帧 · 3.00 ～ 10.00 ms'));
+  assert(!local.innerHTML.includes('根因分布'));
+  assert(local.innerHTML.includes('data-startup-phase-cause="本阶段根因"'));
+  assert(local.innerHTML.includes('data-startup-phase-cause="其他阶段根因"'));
+  assert(local.innerHTML.includes('data-cause-thread="0"'));
+  assert(local.innerHTML.includes('data-cause-thread="1"'));
+  assert(local.innerHTML.includes('y="73"'));
+  assert(local.innerHTML.includes('>3.00 ms</text>'));
+  assert(local.innerHTML.includes('>10.00 ms</text>'));
   picker.value='';
   for(const handler of listeners.change)handler({target:{closest:()=>picker}});
   assert(problems.every(p=>!p.hidden));assert(status.hidden);
   assert(focusButtons.every(b=>!b.hidden));
+  assert(local.innerHTML.includes('完整启动过程 · 0.00 ～ 10.00 ms'));
+  const limited={...view,focus_regions:[...view.focus_regions,
+    {label:'最大影响问题',start_ms:4,end_ms:7,impact_ms:5,duration_ms:3},
+    {label:'第二大影响问题',start_ms:3.5,end_ms:6,impact_ms:3,duration_ms:2.5},
+    {label:'极小影响问题',start_ms:6,end_ms:7,impact_ms:.001,duration_ms:1}]};
+  const limitedMarkup=context.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:limited}});
+  picker.dataset.startupStagePicker=limitedMarkup.match(/data-startup-focus-panel="([^"]+)"/)[1];
+  picker.value='phase:1';
+  for(const handler of listeners.change)handler({target:{closest:()=>picker}});
+  assert.equal((local.innerHTML.match(/data-startup-phase-cause=/g)||[]).length,3);
+  assert(local.innerHTML.includes('>最大影响问题</text>'));
+  assert(local.innerHTML.includes('>第二大影响问题</text>'));
+  assert(local.innerHTML.includes('>其他阶段根因</text>'));
+  assert(!local.innerHTML.includes('本阶段根因'));
+  assert(!local.innerHTML.includes('极小影响问题'));
   console.log('startup stage click / keyboard / picker: passed');
 }
 if(process.argv[2]){

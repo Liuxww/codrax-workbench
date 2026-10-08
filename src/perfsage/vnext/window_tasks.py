@@ -26,7 +26,7 @@ def _catalog(workspace):return Catalog(Path(workspace).resolve()/'catalog.sqlite
 def _engine_revision():
     root=Path(__file__).resolve().parents[1]
     return stable_id('window-engine',[(str(path.relative_to(root)),digest(path))
-        for path in sorted(root.rglob('*.py'))])
+        for path in sorted(root.rglob('*.py')) if path.relative_to(root).parts[0]!='workbench'])
 
 
 def _task(db,run_id):
@@ -100,7 +100,9 @@ def _submit(workspace,request_id,request):
 
 def window_task_status(workspace,run_id,*,artifact_base_url=None):
     catalog=_catalog(workspace)
-    with catalog.db() as db:request,status,cancelled,_=_task(db,run_id)
+    with catalog.db() as db:
+        request,status,cancelled,_=_task(db,run_id)
+        lease=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
     run=Path(workspace).resolve()/run_id
     execution=Path(workspace).resolve()/'e'/run_id if request['kind']=='trace' else run
     artifacts={name:str(execution/name)
@@ -110,7 +112,23 @@ def window_task_status(workspace,run_id,*,artifact_base_url=None):
         if urlsplit(artifact_base_url).scheme not in ('https','http'):raise ValueError('artifact base must be http(s)')
         artifacts={name:artifact_base_url.rstrip('/')+'/'+run_id+'/'+name for name in artifacts}
     return dict(schema=VERSION,run_id=run_id,run_dir=str(run),kind=request['kind'],status=status,
-        cancel_requested=cancelled,artifacts=artifacts)
+        cancel_requested=cancelled,lease_active=status=='running' and lease>time(),artifacts=artifacts)
+
+
+def lookup_window_task(workspace,request_id):
+    """Recover an acknowledged submission without touching engine-owned tables.
+
+    A missing workspace or task is a read-only miss; callers retry the same
+    frozen request ID rather than inventing a new run.
+    """
+    path=Path(workspace).resolve()/'catalog.sqlite'
+    if not path.is_file():return None
+    import sqlite3
+    with sqlite3.connect(path.as_uri()+'?mode=ro',uri=True) as db:
+        exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='window_task'").fetchone()
+        if not exists:return None
+        row=db.execute('SELECT run_id FROM window_task WHERE request_id=?',(request_id,)).fetchone()
+    return window_task_status(workspace,row[0]) if row else None
 
 
 def cancel_window_task(workspace,run_id):

@@ -1,0 +1,249 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def isolate_environment_discovery(monkeypatch):
+    monkeypatch.setattr("perfsage.workbench.codrax_status.discover_endpoint",lambda:None)
+
+from perfsage.workbench.storage import Store,encode
+from perfsage.workbench.codrax_status import snapshot,observe_processes
+from perfsage.workbench.processes import process_identity
+
+
+def setup(store, endpoint, active=True):
+    config={'codrax':{'enabled':True,'executables':[endpoint]}}
+    with store.db(write=True) as db:
+        db.execute("INSERT INTO profiles(id,name,config) VALUES('profile','default',?)",(encode(config),))
+        db.execute("INSERT INTO users(id,username,password_hash) VALUES('u','synthetic','unused')")
+        db.execute("INSERT INTO projects(id,name,created) VALUES('p','synthetic',1)")
+        if active:
+            db.execute("INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,pid,start_identity,created,updated) VALUES('job','p','u','analysis','key','digest',?,'running',123,'identity',1,1)",(encode({'configuration':config}),))
+    return config
+
+
+def test_no_configuration_and_idle(tmp_path):
+    store=Store(tmp_path).initialize()
+    assert snapshot(store)['items']==[]
+    path=tmp_path/'codrax';path.write_text('synthetic')
+    setup(store,{'id':'slot-1','path':str(path),'args':[]},False)
+    result=snapshot(store)
+    assert result['items'][0]['status']=='idle'
+    assert str(tmp_path) not in json.dumps(result)
+
+
+def test_actual_tool_required_and_stop_request_does_not_release(tmp_path):
+    store=Store(tmp_path).initialize();path=tmp_path/'codrax';path.write_text('synthetic')
+    setup(store,{'id':'slot-1','path':str(path),'args':[]})
+    assert snapshot(store,lambda job:([{ 'executable':sys.executable,'arguments':[sys.executable],'cwd':str(tmp_path)}],True))['items'][0]['status']=='idle'
+    probe=lambda job:([{'executable':str(path),'arguments':[str(path)],'cwd':str(tmp_path)}],True)
+    with store.db(write=True) as db:db.execute('UPDATE jobs SET cancel_requested=1')
+    slot=snapshot(store,probe)['items'][0]
+    assert slot['status']=='busy' and slot['job_ids']==['job']
+    with store.db(write=True) as db:db.execute("UPDATE jobs SET status='cancelled'")
+    assert snapshot(store,probe)['items'][0]['status']=='idle'
+
+
+def test_unknown_does_not_become_idle_and_aliases_are_ambiguous(tmp_path):
+    store=Store(tmp_path).initialize();path=tmp_path/'codrax';path.write_text('synthetic')
+    config=setup(store,{'id':'slot-1','path':str(path),'args':[]})
+    assert snapshot(store,lambda job:None)['items'][0]['status']=='unknown'
+    assert snapshot(store,lambda job:([],False))['items'][0]['status']=='unknown'
+    config['codrax']['executables'].append({'id':'slot-2','path':str(path),'args':[]})
+    with store.db(write=True) as db:
+        db.execute('UPDATE jobs SET request=?',(encode({'configuration':config}),))
+    result=snapshot(store,lambda job:([{'executable':str(path),'arguments':[str(path)],'cwd':str(tmp_path)}],True))
+    assert [row['status'] for row in result['items']]==['unknown','unknown']
+
+
+def test_missing_disabled_and_malformed_config(tmp_path):
+    store=Store(tmp_path).initialize();config=setup(store,{'id':'slot-1','path':str(tmp_path/'missing'),'args':[]},False)
+    assert snapshot(store)['items'][0]['status']=='unavailable'
+    config['codrax']['enabled']=False
+    with store.db(write=True) as db:db.execute('UPDATE profiles SET config=?',(encode(config),))
+    assert snapshot(store)['items'][0]['status']=='disabled'
+    with store.db(write=True) as db:db.execute("UPDATE profiles SET config='invalid'")
+    assert snapshot(store)['configuration_complete'] is False
+
+
+def test_real_process_identity_and_interpreter_prefix(tmp_path):
+    store=Store(tmp_path).initialize();script=tmp_path/'synthetic_slot.py';script.write_text('import time; time.sleep(30)')
+    setup(store,{'id':'slot-python','path':sys.executable,'args':['-u',str(script)]})
+    with store.db(write=True) as db:
+        db.execute('UPDATE jobs SET pid=?,start_identity=?',(os.getpid(),process_identity(os.getpid())))
+    assert snapshot(store)['items'][0]['status']=='idle'
+    child=subprocess.Popen([sys.executable,'-u',str(script)])
+    try:
+        assert snapshot(store)['items'][0]['status']=='busy'
+        assert observe_processes({'pid':os.getpid(),'start_identity':'wrong-identity'}) is None
+    finally:child.terminate();child.wait(timeout=5)
+    assert snapshot(store)['items'][0]['status']=='idle'
+
+
+@pytest.mark.parametrize('runtime',['idle','running','unknown'])
+def test_installed_unregistered_tool_is_visible_without_enabling(tmp_path,runtime):
+    store=Store(tmp_path).initialize();path=str(tmp_path/'codrax')
+    before=store.path.read_bytes()
+    result=snapshot(store,discover=lambda:path,installed_probe=lambda endpoint:runtime)
+    assert len(result['items'])==1
+    slot=result['items'][0]
+    assert slot['status']=='discovered' and slot['runtime_status']==runtime
+    assert not slot['enabled'] and not slot['job_ids']
+    assert str(tmp_path) not in json.dumps(result)
+    assert store.path.read_bytes()==before
+
+
+def test_discovered_registered_tool_is_not_duplicated(tmp_path):
+    from perfsage.workbench.codrax_status import _path
+    store=Store(tmp_path).initialize();path=tmp_path/'codrax';path.write_text('synthetic')
+    setup(store,{'id':'existing-slot','path':str(path),'args':[]},False)
+    result=snapshot(store,discover=lambda:_path(str(path)),installed_probe=lambda _:pytest.fail('registered slot is observed through its owner'))
+    assert len(result['items'])==1 and result['items'][0]['name']=='existing-slot'
+
+
+def test_installed_process_requires_exact_path_and_permission(monkeypatch,tmp_path):
+    import psutil
+    from perfsage.workbench.codrax_status import observe_installed,_path
+    path=_path(str(tmp_path/'codrax.exe'))
+    class Process:
+        info={'name':'codrax.exe'}
+        executable=str(tmp_path/'other'/'codrax.exe')
+        def exe(self):
+            if self.executable is None:raise psutil.AccessDenied(123)
+            return self.executable
+    process=Process()
+    monkeypatch.setattr(psutil,'process_iter',lambda attrs:iter([process]))
+    assert observe_installed(path)=='idle'
+    process.executable=path
+    assert observe_installed(path)=='running'
+    process.executable=None
+    assert observe_installed(path)=='unknown'
+
+
+def test_multiple_slots_follow_each_owned_tool_process(tmp_path):
+    store=Store(tmp_path).initialize()
+    scripts=[]
+    for name in ('first','second'):
+        script=tmp_path/(name+'.py');script.write_text('import time; time.sleep(30)');scripts.append(script)
+    config=setup(store,{'id':'first','path':sys.executable,'args':['-u',str(scripts[0])]})
+    config['codrax']['executables'].append({'id':'second','path':sys.executable,'args':['-u',str(scripts[1])]})
+    with store.db(write=True) as db:
+        db.execute('UPDATE profiles SET config=?',(encode(config),))
+        db.execute('UPDATE jobs SET request=?,pid=?,start_identity=?',(encode({'configuration':config}),os.getpid(),process_identity(os.getpid())))
+    initial=snapshot(store)['items']
+    assert len(initial)==2 and all(row['status']=='idle' for row in initial)
+    identities={row['name']:row['id'] for row in initial}
+    for index,name in enumerate(('first','second')):
+        child=subprocess.Popen([sys.executable,'-u',str(scripts[index])])
+        try:
+            slots={row['name']:row for row in snapshot(store)['items']}
+            assert slots[name]['status']=='busy' and slots[name]['job_ids']==['job']
+            other='second' if name=='first' else 'first'
+            assert slots[other]['status']=='idle' and not slots[other]['job_ids']
+            assert {label:row['id'] for label,row in slots.items()}==identities
+        finally:child.terminate();child.wait(timeout=5)
+    assert all(row['status']=='idle' for row in snapshot(store)['items'])
+
+
+def test_identical_executables_use_actual_invocation_binding(tmp_path):
+    from perfsage.codrax_runtime import running
+    from perfsage.workbench.worker import execution_workspace
+    store=Store(tmp_path).initialize();script=tmp_path/'tool.py';script.write_text('import time; time.sleep(30)')
+    first={'id':'first','path':sys.executable,'args':['-u',str(script)]}
+    second=dict(first,id='second')
+    config=setup(store,first);config['codrax']['executables'].append(second)
+    run='a'*32
+    with store.db(write=True) as db:
+        db.execute('UPDATE profiles SET config=?',(encode(config),))
+        db.execute('UPDATE jobs SET request=?,pid=?,start_identity=?,engine_run_id=?',(encode({'configuration':config}),os.getpid(),process_identity(os.getpid()),run))
+        job=dict(db.execute('SELECT * FROM jobs').fetchone())
+    directory=execution_workspace(store,job)/'e'/run/'codrax'/'observation'
+    directory.mkdir(parents=True)
+    child=subprocess.Popen([sys.executable,'-u',str(script)])
+    try:
+        with running(directory,second,child.pid):
+            slots={row['name']:row for row in snapshot(store)['items']}
+            assert slots['second']['status']=='busy' and slots['second']['job_ids']==['job']
+            assert slots['first']['status']=='idle'
+            child.terminate();child.wait(timeout=5)
+        assert not (directory/'codrax-runtime.json').exists()
+        assert all(row['status']=='idle' for row in snapshot(store)['items'])
+    finally:
+        if child.poll() is None:child.terminate();child.wait(timeout=5)
+
+
+def test_telemetry_is_cleaned_on_error_and_cannot_change_analysis(tmp_path,monkeypatch):
+    from perfsage.codrax_runtime import running
+    with pytest.raises(RuntimeError):
+        with running(tmp_path,{'id':'slot'},os.getpid()):
+            assert (tmp_path/'codrax-runtime.json').exists()
+            raise RuntimeError('synthetic error')
+    assert not (tmp_path/'codrax-runtime.json').exists()
+    def unavailable(*args,**kwargs):raise PermissionError('synthetic denied')
+    monkeypatch.setattr(Path,'write_text',unavailable)
+    with running(tmp_path,{'id':'slot'},os.getpid()):pass
+
+
+def test_endpoint_speed_uses_completed_calls_in_window_and_owner_identity(tmp_path,monkeypatch):
+    from perfsage.codrax_runtime import progress_path
+    from perfsage.workbench.worker import execution_workspace
+    from perfsage.workbench import codrax_status
+    store=Store(tmp_path).initialize();tool=tmp_path/'codrax';tool.write_text('synthetic')
+    setup(store,{'id':'slot','path':str(tool),'args':[]})
+    with store.db(write=True) as db:
+        db.execute('UPDATE jobs SET engine_run_id=?',('a'*32,))
+        job=dict(db.execute('SELECT * FROM jobs').fetchone())
+    directory=execution_workspace(store,job)/'e'/('a'*32)/'codrax';directory.mkdir(parents=True)
+    path=progress_path(directory,'slot')
+    value=dict(schema=1,endpoint_id='slot',owner={'pid':123,'start_identity':'identity'},
+               started_at=70,updated_at=95,successful=3,failed=2,recent=[[80,1],[90,2]])
+    path.write_text(json.dumps(value))
+    monkeypatch.setattr(codrax_status.time,'time',lambda:100)
+    probe=lambda job:([{'executable':str(tool),'arguments':[str(tool)],'cwd':str(tmp_path)}],True)
+    metrics=snapshot(store,probe)['items'][0]['performance']
+    assert metrics==dict(successful=3,failed=2,sample_seconds=30,throughput_per_minute=6)
+    other=dict(value,endpoint_id='other-slot',successful=1,failed=0,recent=[[90,1]])
+    progress_path(directory,'other-slot').write_text(json.dumps(other))
+    assert codrax_status.endpoint_progress(store,job,'other-slot',100)['throughput_per_minute']==2
+    assert codrax_status.endpoint_progress(store,job,'slot',100)['throughput_per_minute']==6
+    monkeypatch.setattr(codrax_status.time,'time',lambda:160)
+    assert snapshot(store,probe)['items'][0]['performance']['throughput_per_minute']==0
+    value['owner']['start_identity']='stale';path.write_text(json.dumps(value))
+    assert snapshot(store,probe)['items'][0]['performance'] is None
+    assert snapshot(store,lambda job:([],True))['items'][0]['performance'] is None
+
+
+def test_progress_is_bounded_and_excludes_failure_cancel_and_cache(tmp_path,monkeypatch):
+    from perfsage import codrax_runtime
+    clock=[100.0];monkeypatch.setattr(codrax_runtime.time,'time',lambda:clock[0])
+    progress=codrax_runtime.EndpointProgress(tmp_path,'slot')
+    for number in range(100):
+        clock[0]+=1;progress.finished('succeeded')
+    progress.finished('failed');progress.finished('cancelled')
+    value=json.loads(progress.path.read_text())
+    assert value['successful']==100 and value['failed']==1 and len(value['recent'])==61
+    assert value['owner']['pid']==os.getpid()
+    def denied(*args,**kwargs):raise PermissionError('synthetic')
+    monkeypatch.setattr(Path,'write_text',denied)
+    progress.finished('succeeded')  # Monitoring cannot fail an analysis call.
+
+
+@pytest.mark.parametrize('change',[{'successful':True},{'recent':[[90,10]]},
+    {'started_at':float('nan')},{'recent':[[90,1],[80,1]]}])
+def test_malformed_speed_record_stays_unknown(tmp_path,change):
+    from perfsage.codrax_runtime import progress_path
+    from perfsage.workbench.worker import execution_workspace
+    from perfsage.workbench.codrax_status import endpoint_progress
+    store=Store(tmp_path).initialize();setup(store,{'id':'slot','path':sys.executable,'args':[]})
+    with store.db(write=True) as db:
+        db.execute('UPDATE jobs SET engine_run_id=?',('a'*32,))
+        job=dict(db.execute('SELECT * FROM jobs').fetchone())
+    directory=execution_workspace(store,job)/'e'/('a'*32)/'codrax';directory.mkdir(parents=True)
+    value=dict(schema=1,endpoint_id='slot',owner={'pid':123,'start_identity':'identity'},
+               started_at=70,updated_at=95,successful=3,failed=0,recent=[[90,3]])
+    value.update(change);progress_path(directory,'slot').write_text(json.dumps(value))
+    assert endpoint_progress(store,job,'slot',100) is None

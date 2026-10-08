@@ -184,7 +184,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           <div class="analysis-result-index">${idx+1}</div>
           <div class="analysis-result-body">
             <div class="analysis-result-root">${esc(r.root_cause||"待确认")}</div>
-            ${r.evidence?`<div class="analysis-result-evidence">${esc(r.evidence)}</div>`:""}
+              ${r.evidence?`<div class="analysis-result-evidence">${esc(r.evidence)}</div>`:""}
+              ${Array.isArray(r.lock_events)&&r.lock_events.length?`<div class="table-wrap"><table><thead><tr><th>锁类型</th><th>锁名称／等待位置</th><th>持锁线程</th><th>等待片段时长</th></tr></thead><tbody>${r.lock_events.map(event=>`<tr><td>${event.lock_kind==='art_runtime_lock'?'ART 内部锁':'Java Monitor'}</td><td>${esc(event.lock_name)}${event.wait_location?`<br>${esc(event.wait_location)}`:''}${event.blocking_from?`<br>等待调用：${esc(event.blocking_from)}`:''}${event.lock_kind==='java_monitor'?'<br>锁对象标识未提供，不能确认是否为同一对象':''}</td><td>${event.owner_tid!=null?`${esc(event.owner_thread_name||'线程')}（TID ${esc(event.owner_tid)}）`:event.owner_runtime_name?`${esc(event.owner_runtime_name)}（ART 线程 ID ${esc(event.owner_runtime_id)}，Linux TID 未确认）`:'未提供'}</td><td>${event.start_ns!=null&&event.end_ns!=null?`${esc(displayNumber((event.end_ns-event.start_ns)/1e6))} ms（墙钟）`:'未提供'}</td></tr>`).join('')}</tbody></table></div>`:''}
             ${Array.isArray(r.priority_competitors)&&r.priority_competitors.length?`<div class="table-wrap"><table><thead><tr><th>Runnable 期间占用 CPU 的线程</th><th>线程 ID</th><th>占用时长</th></tr></thead><tbody>${r.priority_competitors.slice(0,5).map(row=>`<tr><td>${esc(row.thread_name||'未知线程')}</td><td>${esc(row.thread_id??'-')}</td><td>${esc(displayNumber(Number(row.running_ns||0)/1e6))} ms</td></tr>`).join('')}</tbody></table></div>`:""}
             ${compactCauseEvidence(fact,matched)}
           </div>
@@ -415,7 +416,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           ? analysisResultList(i.difference_results||[],"差异分析",i.key_evidence||[],true)
           : analysisResultList(i.target?.analysis_results||[],i.interval_label?"分析结论":"单帧分析",i.key_evidence||[],false)}
           ${i.target?.llm_candidates?.length?`<details class="analysis-result-group"><summary>模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${i.target.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:""}
-          ${i.target?.explanation_audit?.length?`<details class="analysis-result-group"><summary>进一步分析的证据缺口</summary>${i.target.explanation_audit.map(a=>`<p>${esc(a.explanation||a.detail||a.reason)}${a.query_plan?`；后续取证：${esc(a.query_plan.description||"关联记录与调度事实")}`:""}</p>`).join("")}</details>`:""}
           ${globalThis.PerfSageFrameTraceEvidence?.render(i)||""}
           ${i.processing_status?'':frameSolutionList(i)}
         ${crossFrameInsightList(i)}

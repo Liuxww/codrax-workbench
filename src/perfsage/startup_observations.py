@@ -56,6 +56,9 @@ def deduplicate_startup_causes(causes):
     """Nested observations explaining the same interval are not additive."""
     result=[]
     for cause in sorted(causes,key=lambda c:c['intervals_us'][0][0]):
+        if cause.get('wait_root_causes') and all(h.get('mechanism')=='function_load' for h in cause['wait_root_causes']):
+            # Shared load projection already deduplicated and summed executions.
+            result.append(dict(cause));continue
         lo,hi=cause['intervals_us'][0]
         match=next((p for p in result if p['title']==cause['title'] and p['thread_name']==cause['thread_name'] and
                     p['intervals_us'][0][0]<hi and lo<p['intervals_us'][0][1]),None)

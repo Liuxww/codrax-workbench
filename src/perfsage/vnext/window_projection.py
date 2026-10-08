@@ -29,7 +29,7 @@ def project_frame_detail(frame, fact, hypothesis, observation, mark_chart):
                            for key, value in (fact.get('states_ns') or {}).items()},
                 function=hypothesis.get('function'),
                 reason=hypothesis.get('reason'), trace_evidence=(
-                    dict(title='支撑本帧结论的 Trace 证据', target=chart)
+                    dict(title='Trace缩略图', target=chart)
                     if chart else None))
 
 

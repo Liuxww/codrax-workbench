@@ -1,0 +1,269 @@
+"""Synthetic dispatch, crash handoff, authorization and real tree ownership."""
+import json
+from pathlib import Path
+import sys
+import time
+import pytest
+from perfsage.workbench.storage import Store,encode
+from perfsage.workbench.scheduler import Scheduler
+from perfsage.workbench import worker
+from perfsage.vnext import tasks
+
+
+@pytest.fixture
+def store(tmp_path):
+    store=Store(tmp_path).initialize()
+    with store.db(write=True) as db:
+        for user in ('u1','u2'):
+            db.execute('INSERT INTO users(id,username,password_hash) VALUES(?,?,?)',(user,user,'unused'))
+        for project in ('p1','p2'):
+            db.execute('INSERT INTO projects(id,name,created) VALUES(?,?,?)',(project,project,time.time()))
+            for user in ('u1','u2'):
+                db.execute('INSERT INTO members VALUES(?,?,?,?,?)',(project,user,'analyst',0,1))
+            db.execute('INSERT INTO datasets(id,project_id,creator,status,request,manifest,created) VALUES(?,?,?,?,?,?,?)',
+                       ('fixture-'+project,project,'u1','ready','{}',encode({'complete':True,'entries':[]}),time.time()))
+    return store
+
+
+def job(store,name,project='p1',creator='u1',kind='analysis',status='queued',**fields):
+    request=dict(dataset_ids=['fixture-'+project],configuration={'workers':2},kind='trace')
+    row=dict(id=name,project_id=project,creator=creator,kind=kind,request_key=name,request_digest=name,
+             request=encode(request),status=status,engine_request_id='request-'+name,created=time.time(),updated=time.time())
+    row.update(fields)
+    with store.db(write=True) as db:
+        db.execute('INSERT INTO jobs('+','.join(row)+') VALUES('+','.join('?' for _ in row)+')',tuple(row.values()))
+    return name
+
+
+def get_job(store,name):
+    with store.db() as db:return dict(db.execute('SELECT * FROM jobs WHERE id=?',(name,)).fetchone())
+
+
+def test_single_dispatcher_lock(store):
+    first=Scheduler(store).start(background=False)
+    try:
+        with pytest.raises(RuntimeError,match='already owns'):Scheduler(store).start(background=False)
+    finally:first.stop()
+    Scheduler(store).start(background=False).stop()
+
+
+def test_project_and_user_round_robin_fifo(store):
+    for name,project,user in [('a','p1','u1'),('b','p1','u1'),('c','p1','u2'),('d','p2','u1')]:
+        job(store,name,project,user)
+    scheduler=Scheduler(store)
+    with store.db() as db:rows=list(db.execute('SELECT * FROM jobs ORDER BY created').fetchall())
+    chosen=[]
+    while rows:
+        row=scheduler._fair(rows);chosen.append(row['id']);rows=[item for item in rows if item['id']!=row['id']]
+    assert chosen==['a','d','c','b']
+
+
+def test_disabled_execution_account_never_launches(store,monkeypatch):
+    job(store,'a')
+    with store.db(write=True) as db:db.execute("UPDATE users SET enabled=0 WHERE id='u1'")
+    scheduler=Scheduler(store).start(background=False)
+    monkeypatch.setattr(scheduler,'_launch',lambda _:pytest.fail('revoked job launched'))
+    scheduler.tick();scheduler.stop()
+    assert get_job(store,'a')['status']=='cancelled'
+    assert get_job(store,'a')['cancel_requested']==1
+
+
+def test_worker_lost_requires_explicit_resume(store):
+    job(store,'a',status='running',pid=987654321,start_identity='0')
+    scheduler=Scheduler(store).start(background=False)
+    assert get_job(store,'a')['status']=='recovery_required'
+    assert not scheduler._queue('analysis')
+    scheduler.stop()
+
+
+def test_lease_blocks_resume_and_identity_blocks_reuse(store,monkeypatch):
+    job(store,'a',explicit_resume=1)
+    monkeypatch.setattr(tasks,'lookup_task',lambda *args:dict(run_id='r',status='running',lease_active=True,cancel_requested=False))
+    scheduler=Scheduler(store)
+    assert scheduler._queue('analysis')==[]
+    monkeypatch.setattr(tasks,'lookup_task',lambda *args:None)
+    with store.db(write=True) as db:db.execute("UPDATE jobs SET pid=123,start_identity='old' WHERE id='a'")
+    monkeypatch.setattr('perfsage.workbench.scheduler.process_alive',lambda pid,identity:identity=='old')
+    assert scheduler._queue('analysis')==[]
+
+
+def test_late_submission_mapping_is_cancelled(store,monkeypatch):
+    job(store,'a',status='cancelled',cancel_requested=1)
+    status=dict(run_id='late',status='queued',lease_active=False,cancel_requested=False)
+    monkeypatch.setattr(tasks,'lookup_task',lambda *args:dict(status))
+    called=[]
+    monkeypatch.setattr(tasks,'cancel_task',lambda path,run:called.append(run) or dict(status,cancel_requested=True))
+    scheduler=Scheduler(store).start(background=False);scheduler.tick();scheduler.stop()
+    assert called==['late']
+    assert get_job(store,'a')['engine_run_id']=='late'
+    assert get_job(store,'a')['status']=='cancelled'
+
+
+def test_mapping_recovery_reuses_existing_run(store,monkeypatch):
+    job(store,'a',attempt=1)
+    status=dict(run_id='existing',status='queued',lease_active=False,cancel_requested=False)
+    monkeypatch.setattr(tasks,'lookup_task',lambda *args:status)
+    monkeypatch.setattr(worker,'submit_analysis',lambda *args:pytest.fail('duplicate submit'))
+    monkeypatch.setattr(tasks,'execute_task',lambda path,run,**kwargs:dict(status,status='cancelled'))
+    worker.execute_job(store,'a',1)
+    assert get_job(store,'a')['engine_run_id']=='existing'
+    assert get_job(store,'a')['status']=='cancelled'
+
+
+def test_cancel_during_submit_never_executes(store,monkeypatch):
+    job(store,'a',attempt=1)
+    monkeypatch.setattr(tasks,'lookup_task',lambda *args:None)
+    def submit(*args):
+        with store.db(write=True) as db:db.execute("UPDATE jobs SET cancel_requested=1 WHERE id='a'")
+        return dict(run_id='late',status='queued')
+    monkeypatch.setattr(worker,'submit_analysis',submit)
+    called=[]
+    monkeypatch.setattr(tasks,'cancel_task',lambda path,run:called.append(run))
+    monkeypatch.setattr(tasks,'execute_task',lambda *args,**kwargs:pytest.fail('executed cancelled task'))
+    worker.execute_job(store,'a',1)
+    assert called==['late']
+    assert get_job(store,'a')['status']=='cancelled'
+
+
+def test_superseded_worker_cannot_finish(store):
+    job(store,'a',attempt=2)
+    worker.finish(store,'a',1,'completed')
+    assert get_job(store,'a')['status']=='queued'
+
+
+def test_admin_resume_does_not_restore_creator_authorization(store):
+    job(store,'a',projection=encode({'resume_actor':'u2'}),explicit_resume=1)
+    with store.db(write=True) as db:
+        db.execute("UPDATE members SET role='viewer' WHERE user_id='u1'")
+        row=db.execute("SELECT * FROM jobs WHERE id='a'").fetchone()
+        assert worker.authorized(db,row)
+        assert db.execute("SELECT role FROM members WHERE user_id='u1' LIMIT 1").fetchone()[0]=='viewer'
+
+
+def test_frozen_worker_capacity_rejects_without_silent_change(store):
+    request=dict(dataset_ids=['fixture-p1'],kind='trace',configuration={'workers':3})
+    job(store,'a',request=encode(request))
+    scheduler=Scheduler(store)
+    assert not scheduler._queue('analysis')
+    assert json.loads(get_job(store,'a')['request'])['configuration']['workers']==3
+    assert get_job(store,'a')['error_code']=='worker_capacity'
+
+
+def test_public_request_lookup_idempotence(tmp_path):
+    from perfsage.vnext.window_tasks import _submit
+    workspace=tmp_path/'engine'
+    assert tasks.lookup_task(workspace,'missing') is None
+    assert not workspace.exists()
+    request=dict(kind='startup',rows=[],configuration={},sources={})
+    first=_submit(workspace,'same',request);second=_submit(workspace,'same',request)
+    assert tasks.lookup_task(workspace,'same')['run_id']==first['run_id']==second['run_id']
+    assert not first['lease_active']
+    with pytest.raises(ValueError,match='conflict'):_submit(workspace,'same',dict(request,rows=[{}]))
+
+
+def test_engine_revision_ignores_hosting_files(monkeypatch):
+    from perfsage.vnext import window_tasks
+    calls=[]
+    monkeypatch.setattr(window_tasks,'digest',lambda path:calls.append(path) or 'hash')
+    window_tasks._engine_revision()
+    assert calls and any(path.name=='engine.py' for path in calls)
+    assert all('workbench' not in path.parts for path in calls)
+
+
+def test_resource_excess_requests_cancel_then_confirms_registered_tree_exit(store,monkeypatch):
+    job(store,'a',status='running',attempt=1,engine_run_id='r')
+    with store.db(write=True) as db:
+        db.execute('INSERT INTO attempts(id,job_id,number,status,started) VALUES(?,?,?,?,?)',
+                   ('attempt-a','a',1,'running',time.time()))
+    class Process:
+        code=None
+        def poll(self):return self.code
+    class Tree:
+        process=Process()
+        killed=False
+        closed=False
+        def sample(self):return dict(rss_bytes=100,peak_rss_bytes=100,cpu_seconds=1,process_count=2,elapsed_seconds=1)
+        def terminate(self):self.killed=True;self.process.code=1
+        def close(self):self.closed=True
+    tree=Tree();scheduler=Scheduler(store,dict(max_tree_rss_bytes=50,stop_grace_seconds=0))
+    scheduler.active['a']=dict(tree=tree,kind='analysis',project='p1',user='u1',workers=2)
+    called=[];monkeypatch.setattr(tasks,'cancel_task',lambda path,run:called.append(run))
+    scheduler._poll()
+    assert called==['r'] and tree.killed and tree.closed and scheduler.active=={}
+    row=get_job(store,'a')
+    assert row['cancel_requested']==1 and row['status']=='cancelled'
+    assert json.loads(row['projection'])['resources']['peak_rss_bytes']==100
+    with store.db() as db:assert db.execute("SELECT status FROM attempts WHERE id='attempt-a'").fetchone()[0]=='cancelled'
+
+
+def test_unconfirmed_written_report_is_not_published_on_recovery(store,monkeypatch):
+    job(store,'a',status='running')
+    monkeypatch.setattr(tasks,'lookup_task',lambda *args:dict(run_id='r',status='running',lease_active=False,cancel_requested=False,
+                                                            artifacts={'report.html':'already-written'}))
+    scheduler=Scheduler(store).start(background=False)
+    assert get_job(store,'a')['status']=='recovery_required'
+    with store.db() as db:assert db.execute('SELECT COUNT(*) FROM artifacts').fetchone()[0]==0
+    scheduler.stop()
+
+
+@pytest.mark.parametrize('kind',['trace','fence-gap','startup'])
+def test_registered_inputs_and_mode_reach_existing_facade(store,monkeypatch,kind):
+    job(store,'a',attempt=1)
+    entries=[dict(asset_id='asset',path='registered.ftrace',name='x',kind='trace',side='target')]
+    monkeypatch.setattr(worker,'frozen_inputs',lambda *args:entries)
+    calls=[]
+    monkeypatch.setattr(tasks,'submit_trace_task',lambda *args,**kwargs:calls.append((args,kwargs)) or {'run_id':'r'})
+    monkeypatch.setattr(tasks,'submit_window_task',lambda *args,**kwargs:calls.append((args,kwargs)) or {'run_id':'r'})
+    with store.db() as db:row=db.execute("SELECT * FROM jobs WHERE id='a'").fetchone()
+    request=dict(dataset_ids=[],configuration={'workers':2,'history_runs':['must-not-auto-select']},kind=kind,
+                 mode='present_fence',windows=[dict(asset_id='asset',application_name='app',start_ms=1,end_ms=2)])
+    worker.submit_analysis(store,row,request)
+    args,kwargs=calls[0]
+    assert kwargs['configuration']['history_runs']==[]
+    assert kwargs['configuration']['jank_detection']['mode']=='present_fence'
+    assert args[1]=='request-a'
+    if kind=='trace':assert args[2]==['registered.ftrace']
+    else:
+        assert kwargs['kind']==kind
+        assert args[2][0]['trace']=='registered.ftrace' and 'asset_id' not in args[2][0]
+
+
+def test_window_file_references_require_unique_frozen_observation(store,monkeypatch,tmp_path):
+    job(store,'a',attempt=1)
+    windows=tmp_path/'windows.json'
+    windows.write_text(json.dumps([dict(trace='sample.ftrace',application_name='app',start_ms=1,end_ms=2)]),encoding='utf-8')
+    entries=[dict(asset_id='one',path='registered.ftrace',name='sample.ftrace',kind='trace',side='target'),
+             dict(asset_id='windows',path=str(windows),kind='windows')]
+    monkeypatch.setattr(worker,'frozen_inputs',lambda *args:entries)
+    calls=[]
+    monkeypatch.setattr(tasks,'submit_window_task',lambda *args,**kwargs:calls.append(args) or {'run_id':'r'})
+    with store.db() as db:row=db.execute("SELECT * FROM jobs WHERE id='a'").fetchone()
+    request=dict(dataset_ids=[],configuration={},kind='fence-gap')
+    worker.submit_analysis(store,row,request)
+    assert calls[0][2][0]['trace']=='registered.ftrace'
+    entries.append(dict(entries[0],asset_id='two',path='another.ftrace'))
+    with pytest.raises(ValueError,match='ambiguous_or_unregistered'):worker.submit_analysis(store,row,request)
+    assert len(calls)==1
+
+
+def test_real_gated_tree_terminates_grandchild(tmp_path):
+    from perfsage.workbench.processes import ProcessTree,process_alive
+    import psutil
+    marker=tmp_path/'grandchild.pid'
+    program="import sys,json,subprocess,time,pathlib; json.loads(sys.stdin.readline()); p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']); pathlib.Path(sys.argv[1]).write_text(str(p.pid));time.sleep(60)"
+    tree=ProcessTree([sys.executable,'-c',program,str(marker)],log_path=tmp_path/'worker.log',memory_bytes=256*1024*1024)
+    try:
+        time.sleep(.15);assert not marker.exists()
+        tree.release('test')
+        deadline=time.monotonic()+10
+        while not marker.exists() and time.monotonic()<deadline:time.sleep(.05)
+        assert marker.exists()
+        grandchild=int(marker.read_text());assert psutil.pid_exists(grandchild)
+        sample=tree.sample();assert sample['process_count']>=2 and sample['peak_rss_bytes']>0
+        tree.terminate()
+        deadline=time.monotonic()+5
+        while psutil.pid_exists(grandchild) and time.monotonic()<deadline:time.sleep(.05)
+        assert not psutil.pid_exists(grandchild)
+    finally:
+        if tree.process.poll() is None:tree.terminate()
+        tree.close()

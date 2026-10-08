@@ -4,7 +4,6 @@ Wakeup sources select context threads, not owners of the entire wait. Explicit
 monitor owner names select threads only when the Trace name match is unique.
 """
 import re
-import mmap
 from pathlib import Path
 from collections import defaultdict
 from .local_trace import build_trace_window,is_non_stack_marker
@@ -124,19 +123,8 @@ def _context_threads(row,facts,start,end):
 
 
 def _thread_names(path,tids,names):
-    """Recover sched comm names when ftrace emitter headers contain <...>."""
-    result={tid:names.get(tid,names.get(str(tid),str(tid))) for tid in tids}
-    if Path(path).suffix.lower()=='.sys':return result
-    try:
-        with open(path,'rb') as stream:
-            with mmap.mmap(stream.fileno(),0,access=mmap.ACCESS_READ) as data:
-                for match in re.finditer(rb'(prev|next)_comm=(.*?) \1_pid=(\d+)',data):
-                    tid=int(match[3])
-                    if tid in tids:
-                        name=match[2].decode('utf-8','replace')
-                        if name and name!='<...>':result[tid]=name
-    except (OSError,ValueError):pass
-    return result
+    from .trace_thread_names import recover_thread_names
+    return recover_thread_names(path,tids,names)
 
 
 def startup_trace_view(row,facts):

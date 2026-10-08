@@ -85,14 +85,27 @@ class StageCache:
     def _load(self,key,cached):
         if not isinstance(cached,dict):return None
         if 'value' in cached:
-            return cached['value'] if cached.get('checksum')==fingerprint(cached['value']) else None
+            return cached['value'] if cached.get('checksum')==self._value_checksum(cached['value']) else None
         artifact=cached.get('artifact')
         if not artifact or cached.get('format')!='gzip-json/1':return None
         path=self._artifact_path(key)
         try:
             with gzip.open(str(path),'rt',encoding='utf-8') as stream:value=json.load(stream)
         except (OSError,EOFError,json.JSONDecodeError):return None
-        return value if cached.get('checksum')==fingerprint(value) else None
+        return value if cached.get('checksum')==self._value_checksum(value) else None
+
+    @staticmethod
+    def _canonical_fragments(value):
+        return json.JSONEncoder(ensure_ascii=False,sort_keys=True,allow_nan=False).iterencode(value)
+
+    @classmethod
+    def _value_checksum(cls,value):
+        digest=hashlib.sha256();buffer=bytearray()
+        for chunk in cls._canonical_fragments(value):
+            buffer.extend(chunk.encode('utf-8'))
+            if len(buffer)>=1024*1024:digest.update(buffer);buffer.clear()
+        digest.update(buffer)
+        return digest.hexdigest()
 
     def _lookup_key(self,key):
         try:cached=self.state.get(key)
@@ -122,17 +135,29 @@ class StageCache:
         return key, checksum
 
     def _prepare_store(self,key,value):
-        payload=encode(value).encode('utf-8')
-        # The semantic checksum is the SHA of these exact canonical bytes;
-        # fingerprint(value) would serialize the same large facts a second time.
-        checksum=hashlib.sha256(payload).hexdigest()
-        if len(payload)<=self.inline_bytes:return dict(value=value,checksum=checksum)
-        self.artifact_dir.mkdir(parents=True,exist_ok=True)
+        # Match analysis_state.encode byte for byte without retaining a full
+        # JSON string and a second UTF-8 copy alongside the Trace facts.
+        digest=hashlib.sha256();buffer=bytearray();size=0;stream=None
         path=self._artifact_path(key);temporary=path.with_suffix(path.suffix+'.tmp')
-        with gzip.open(str(temporary),'wb',compresslevel=1) as stream:stream.write(payload)
-        os.replace(str(temporary),str(path))
-        return dict(artifact=path.name,format='gzip-json/1',checksum=checksum,
-                    uncompressed_bytes=len(payload))
+        try:
+            for chunk in self._canonical_fragments(value):
+                data=chunk.encode('utf-8');size+=len(data)
+                buffer.extend(data)
+                if stream is None and size>self.inline_bytes:
+                    self.artifact_dir.mkdir(parents=True,exist_ok=True)
+                    stream=gzip.open(str(temporary),'wb',compresslevel=1)
+                if stream is not None and len(buffer)>=1024*1024:
+                    digest.update(buffer);stream.write(buffer);buffer.clear()
+            digest.update(buffer)
+            checksum=digest.hexdigest()
+            if stream is None:return dict(value=value,checksum=checksum)
+            stream.write(buffer);stream.close();stream=None
+            os.replace(str(temporary),str(path))
+            return dict(artifact=path.name,format='gzip-json/1',checksum=checksum,
+                        uncompressed_bytes=size)
+        finally:
+            if stream is not None:stream.close()
+            if temporary.exists():temporary.unlink()
 
     def lookup(self, stage, version, inputs, dependencies=()):
         """Return a verified hit without running compute, or None."""

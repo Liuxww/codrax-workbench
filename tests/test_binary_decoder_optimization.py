@@ -50,7 +50,9 @@ def test_canonical_payload_checksum_and_old_cache_identity(tmp_path,inline,monke
     monkeypatch.setattr(module,'encode',encode)
     cache=StageCache(tmp_path/'cache.sqlite',inline_bytes=inline)
     saved=cache._prepare_store('a'*64,value)
-    assert len(calls)==1 and saved['checksum']==expected
+    # Streaming replaces the full-string encoder; semantic bytes and the old
+    # cache checksum remain the contract, not a call to that implementation.
+    assert not calls and saved['checksum']==expected
     cache.state.put('a'*64,saved)
     assert cache._lookup_key('a'*64)[0]=={'unicode':'\u4e2d\u6587','nested':[[1,2],{'float':0.125,'null':None}]}
 

@@ -1,0 +1,258 @@
+"""Execute service-frozen requests through public input and task interfaces."""
+import json
+import hashlib
+from pathlib import Path
+import sys
+import time
+from .contracts import MODES,TASK_KINDS,WorkbenchError
+from .storage import Store,encode
+from ..vnext import tasks
+
+
+def authorized(db,job):
+    projection=json.loads(job['projection'] or '{}')
+    actor=projection.get('resume_actor',job['creator'])
+    row=db.execute('SELECT enabled FROM users WHERE id=?',(actor,)).fetchone()
+    return bool(row and row['enabled'] and db.execute('SELECT 1 FROM projects WHERE id=?',(job['project_id'],)).fetchone())
+
+
+def execution_workspace(store,job):
+    # Keep cache lease filenames within Win32 limits for the default service
+    # layout; full public project IDs remain authoritative in service metadata.
+    with store.db() as db:
+        if not db.execute('SELECT 1 FROM projects WHERE id=?',(job['project_id'],)).fetchone():
+            raise WorkbenchError('resource_not_found',404)
+    project=hashlib.sha256(job['project_id'].encode('utf-8')).hexdigest()[:16]
+    return store.root/'e'/project
+
+
+def validate_request(job):
+    """Diagnose persisted malformed requests before they reach any parser."""
+    try:request=json.loads(job['request'])
+    except (TypeError,ValueError):raise WorkbenchError('invalid_frozen_request')
+    if not isinstance(request,dict):raise WorkbenchError('invalid_frozen_request')
+    if job['kind']=='prepare':
+        if not isinstance(job['dataset_id'],str) or not job['dataset_id']:raise WorkbenchError('invalid_frozen_request')
+        return request
+    if job['kind']!='analysis' or request.get('kind','trace') not in TASK_KINDS:
+        raise WorkbenchError('invalid_frozen_request')
+    configuration=request.get('configuration');datasets=request.get('dataset_ids')
+    if not isinstance(configuration,dict) or not isinstance(datasets,list) or not datasets:
+        raise WorkbenchError('invalid_frozen_request')
+    if any(not isinstance(value,str) or not value for value in datasets) or len(set(datasets))!=len(datasets):
+        raise WorkbenchError('invalid_frozen_request')
+    workers=configuration.get('workers',2)
+    if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:raise WorkbenchError('invalid_frozen_request')
+    if request.get('mode') is not None and request['mode'] not in MODES:raise WorkbenchError('invalid_frozen_request')
+    windows=request.get('windows',[]);history=request.get('history_ids',[])
+    if not isinstance(windows,list) or any(not isinstance(row,dict) for row in windows):raise WorkbenchError('invalid_frozen_request')
+    if not isinstance(history,list) or any(not isinstance(value,str) or not value for value in history):
+        raise WorkbenchError('invalid_frozen_request')
+    return request
+
+
+def cancellation_requested(store,job_id,attempt):
+    with store.db() as db:
+        job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
+        return not job or job['attempt']!=attempt or bool(job['cancel_requested']) or not authorized(db,job)
+
+
+def save_projection(store,job_id,attempt,phase,**values):
+    with store.db(write=True) as db:
+        row=db.execute('SELECT projection FROM jobs WHERE id=? AND attempt=?',(job_id,attempt)).fetchone()
+        if not row:return
+        projection=json.loads(row[0] or '{}');projection.update(values)
+        if phase is not None:projection['phase']=phase
+        projection['checked_at']=time.time()
+        db.execute('UPDATE jobs SET projection=?,updated=? WHERE id=? AND attempt=?',
+                   (encode(projection),time.time(),job_id,attempt))
+        if phase is not None:db.execute('UPDATE attempts SET phase=? WHERE job_id=? AND number=?',(phase,job_id,attempt))
+
+
+def reconcile_mapping(store,job):
+    """The engine owns the request mapping; service stores only its projection."""
+    workspace=execution_workspace(store,job)
+    status=tasks.lookup_task(workspace,job['engine_request_id']) if job['engine_request_id'] else None
+    if status:
+        with store.db(write=True) as db:
+            db.execute('UPDATE jobs SET engine_run_id=?,updated=? WHERE id=?',
+                       (status['run_id'],time.time(),job['id']))
+        if cancellation_requested(store,job['id'],job['attempt']):
+            status=tasks.cancel_task(workspace,status['run_id'])
+    return status
+
+
+def frozen_inputs(store,job,request):
+    entries=[]
+    with store.db() as db:
+        for dataset_id in request['dataset_ids']:
+            row=db.execute('SELECT * FROM datasets WHERE id=? AND project_id=?',(dataset_id,job['project_id'])).fetchone()
+            if not row or row['status']!='ready' or not row['manifest']:raise ValueError('dataset_not_ready')
+            manifest=json.loads(row['manifest'])
+            if not manifest.get('complete') or not manifest.get('entries'):raise ValueError('dataset_not_ready')
+            entries.extend(manifest['entries'])
+    # Recheck content and authorization immediately before task submission.
+    from .inputs import validate_manifest_entry
+    for entry in entries:
+        verified=validate_manifest_entry(store,job['project_id'],entry,
+                                        lambda:cancellation_requested(store,job['id'],job['attempt']))
+        if Path(entry['path']).absolute()!=verified.absolute():raise ValueError('input_path_changed')
+        entry['path']=str(verified)
+    return entries
+
+
+def input_summary(store,request):
+    with store.db() as db:
+        rows=[db.execute('SELECT manifest FROM datasets WHERE id=?',(value,)).fetchone()
+              for value in request['dataset_ids']]
+    errors=[error for row in rows if row and row[0] for error in json.loads(row[0]).get('errors',[])]
+    return dict(input_error_count=len(errors),
+                input_errors=[dict(name=error.get('name'),error_code=error.get('error_code')) for error in errors])
+
+
+def analysis_failure_summary(workspace,result):
+    """Project stable failure classifications, never parser text or file paths."""
+    if result.get('status') not in ('failed','partial'):return {}
+    summary=dict(analysis_error_code='analysis_failed')
+    path=result.get('artifacts',{}).get('analysis.json')
+    expected=Path(workspace).resolve()/'e'/result['run_id']/'analysis.json'
+    if not path or Path(path).resolve()!=expected:return summary
+    try:payload=json.loads(expected.read_text(encoding='utf-8'))
+    except (OSError,ValueError):return summary
+    stages=payload.get('stage_metrics',[])
+    # MemoryError often has an empty message. Its type remains authoritative;
+    # sampled RSS need not reach the OS commit-memory cap before allocation fails.
+    if any(row.get('error_type')=='MemoryError' for row in stages):
+        summary['analysis_error_code']='analysis_memory_exhausted'
+    elif any(row.get('status')=='budget_exhausted' for row in stages):
+        summary['analysis_error_code']='analysis_budget_exhausted'
+    coverage=payload.get('coverage',{})
+    summary['analysis_coverage']={key:coverage[key] for key in
+        ('sources','analyzed','failed','unsupported','budget_exhausted','observations')
+        if type(coverage.get(key)) is int and coverage[key]>=0}
+    return summary
+
+
+def submit_analysis(store,job,request):
+    workspace=execution_workspace(store,job);entries=frozen_inputs(store,job,request)
+    config=dict(request['configuration'])
+    # The service profile cannot implicitly select historical runs.
+    config['history_runs']=[]
+    if request.get('mode'):
+        config['jank_detection']=dict(config.get('jank_detection',{}),mode=request['mode'])
+    if request.get('history_ids'):
+        history=[]
+        with store.db() as db:
+            for history_id in request['history_ids']:
+                prior=db.execute("SELECT engine_run_id,status FROM jobs WHERE id=? AND project_id=?",(history_id,job['project_id'])).fetchone()
+                if not prior or prior['status'] not in ('completed','partial') or not prior['engine_run_id']:
+                    raise ValueError('history_unavailable')
+                history.append(prior['engine_run_id'])
+        config['history_runs']=history
+    save_projection(store,job['id'],job['attempt'],'submit',frozen_entries=len(entries))
+    if cancellation_requested(store,job['id'],job['attempt']):return None
+    kind=request.get('kind','trace')
+    if kind=='trace':
+        trace=[entry for entry in entries if entry.get('kind','trace')=='trace']
+        metrics=[entry['path'] for entry in entries if entry.get('kind')=='metrics']
+        if len(metrics)>1:raise ValueError('multiple_metric_files')
+        return tasks.submit_trace_task(workspace,job['engine_request_id'],
+            [entry['path'] for entry in trace if entry['side']=='target'],configuration=config,
+            baseline=[entry['path'] for entry in trace if entry['side']=='baseline'] or None,
+            metrics=metrics[0] if metrics else None)
+    by_id={entry['asset_id']:entry for entry in entries}
+    rows=[]
+    declared=request.get('windows',[])
+    for window in declared:
+        row=dict(window);asset=row.pop('asset_id',None)
+        if asset not in by_id:raise ValueError('window_asset_unavailable')
+        row['trace']=by_id[asset]['path'];rows.append(row)
+    if not declared:
+        # Uploaded spreadsheets are decoded in this background process. Every
+        # reference must resolve to one frozen trace observation, never a URL.
+        from .inputs import decode_windows
+        traces=[entry for entry in entries if entry.get('kind')=='trace']
+        for entry in entries:
+            if entry.get('kind')!='windows':continue
+            for window in decode_windows(entry['path'],request.get('application_name')):
+                reference=str(window['trace']).replace('\\','/')
+                matches=[trace for trace in traces if reference in
+                         {str(trace.get(field,'')).replace('\\','/') for field in ('path','name','relative_path')}]
+                if len(matches)!=1:raise ValueError('window_reference_ambiguous_or_unregistered')
+                rows.append(dict(window,trace=matches[0]['path'],trace_url=''))
+    return tasks.submit_window_task(workspace,job['engine_request_id'],rows,kind=kind,configuration=config)
+
+
+def execute_job(store,job_id,attempt):
+    with store.db() as db:job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
+    if not job or job['attempt']!=attempt:return
+    try:
+        request=validate_request(job)
+        error_code=None
+        if cancellation_requested(store,job_id,attempt):finish(store,job_id,attempt,'cancelled');return
+        if job['kind']=='prepare':
+            from .inputs import prepare_dataset
+            save_projection(store,job_id,attempt,'prepare')
+            manifest=prepare_dataset(store,job['dataset_id'],lambda:cancellation_requested(store,job_id,attempt))
+            errors=manifest.get('errors',[])
+            save_projection(store,job_id,attempt,'prepare',input_error_count=len(errors),
+                            input_errors=[dict(name=error.get('name'),error_code=error.get('error_code')) for error in errors])
+            status=('cancelled' if cancellation_requested(store,job_id,attempt) else
+                    'failed' if not manifest.get('entries') else 'partial' if errors else 'completed')
+            if status=='failed':error_code='no_supported_inputs'
+        else:
+            status=reconcile_mapping(store,job)
+            if status is None:status=submit_analysis(store,job,request)
+            if status is None:finish(store,job_id,attempt,'cancelled');return
+            with store.db(write=True) as db:
+                db.execute('UPDATE jobs SET engine_run_id=? WHERE id=? AND attempt=?',(status['run_id'],job_id,attempt))
+            workspace=execution_workspace(store,job)
+            if cancellation_requested(store,job_id,attempt):
+                tasks.cancel_task(workspace,status['run_id']);finish(store,job_id,attempt,'cancelled');return
+            save_projection(store,job_id,attempt,'analysis')
+            result=tasks.execute_task(workspace,status['run_id'],resume=bool(job['explicit_resume']))
+            if result['status'] in ('completed','partial','failed'):
+                # The facade may return a minimal ack. Read its authoritative
+                # artifacts for failures as well as for successful publication.
+                result=tasks.task_status(workspace,result['run_id'])
+            status=result['status']
+            failure=analysis_failure_summary(workspace,result)
+            if failure:
+                save_projection(store,job_id,attempt,'analysis',**failure)
+                if status=='failed':error_code=failure['analysis_error_code']
+            if cancellation_requested(store,job_id,attempt):
+                tasks.cancel_task(workspace,result['run_id']);status='cancelled'
+            elif status in ('completed','partial'):
+                from .artifacts import publish_job
+                publish_job(store,job_id,result,attempt=attempt)
+                summary=input_summary(store,request)
+                save_projection(store,job_id,attempt,'analysis',**summary)
+                if summary['input_error_count']:status='partial'
+        finish(store,job_id,attempt,status,error_code)
+    except Exception as exc:
+        # Only a stable classification is public; diagnostic stack stays in registered log.
+        import traceback
+        traceback.print_exc()
+        finish(store,job_id,attempt,'cancelled' if cancellation_requested(store,job_id,attempt) else 'failed',
+               getattr(exc,'code','worker_failed'))
+
+
+def finish(store,job_id,attempt,status,error_code=None):
+    with store.db(write=True) as db:
+        row=db.execute('SELECT * FROM jobs WHERE id=? AND attempt=?',(job_id,attempt)).fetchone()
+        if not row:return
+        if row['cancel_requested']:status='cancelled'
+        db.execute('UPDATE jobs SET status=?,error_code=?,explicit_resume=0,updated=? WHERE id=? AND attempt=?',
+                   (status,error_code,time.time(),job_id,attempt))
+        db.execute('UPDATE attempts SET status=?,finished=?,reason=? WHERE job_id=? AND number=?',
+                   (status,time.time(),error_code,job_id,attempt))
+
+
+def main():
+    workspace,job_id,number,token=sys.argv[1:]
+    gate=json.loads(sys.stdin.readline())
+    if gate.get('gate')!=token:raise SystemExit('invalid worker launch gate')
+    execute_job(Store(workspace),job_id,int(number))
+
+
+if __name__=='__main__':main()

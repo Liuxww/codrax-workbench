@@ -1,0 +1,187 @@
+"""Local operator backup/restore; never exposed as arbitrary HTTP paths."""
+import hashlib
+from contextlib import closing
+import json
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import sqlite3
+import tempfile
+from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
+
+from .contracts import WorkbenchError
+from .inputs import _fingerprint, resolve_relative
+from .storage import Store, encode
+
+MAX_BACKUP_BYTES = 8 * 1024 * 1024 * 1024
+MAX_BACKUP_FILES = 100000
+
+
+def _sqlite_snapshot(source, destination):
+    with closing(sqlite3.connect(str(source))) as src, closing(sqlite3.connect(str(destination))) as dst:
+        src.backup(dst)
+
+
+def backup(store, destination, full=False):
+    """Snapshot metadata, optionally managed project files, while dispatch is stopped."""
+    from .processes import DispatcherLock
+    destination = Path(destination).absolute()
+    if destination.exists():
+        raise WorkbenchError('backup_destination_exists', 409)
+    try:
+        destination.relative_to(store.root)
+    except ValueError:
+        pass
+    else:
+        raise WorkbenchError('backup_destination_inside_workspace')
+    lock = DispatcherLock(store.root / 'scheduler.lock')
+    lock.acquire()
+    try:
+        with tempfile.TemporaryDirectory(prefix='perfsage-backup-') as temporary:
+            staging = Path(temporary)
+            database = staging / 'service.sqlite'
+            _sqlite_snapshot(store.path, database)
+            with closing(sqlite3.connect(str(database))) as db:
+                if full and db.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('running','preparing')").fetchone()[0]:
+                    raise WorkbenchError('backup_requires_stopped_jobs', 409)
+            paths = [('service.sqlite', database)]
+            if full:
+                # e is the bounded-path engine workspace; projects stores uploads.
+                # No external approved roots are traversed, even when referenced.
+                for managed_name in ('projects', 'e'):
+                    if not (store.root / managed_name).exists():
+                        continue
+                    resolve_relative(store.root, managed_name)
+                    for current, directories, files in os.walk(store.root / managed_name, followlinks=False):
+                        for name in directories + files:
+                            resolve_relative(store.root, str((Path(current) / name).relative_to(store.root)))
+                        for name in sorted(files):
+                            path = Path(current) / name
+                            if name.endswith(('-wal', '-shm', '.part')):
+                                continue
+                            relative = path.relative_to(store.root).as_posix()
+                            if path.suffix in ('.sqlite', '.db'):
+                                target = staging / relative
+                                target.parent.mkdir(parents=True, exist_ok=True)
+                                _sqlite_snapshot(path, target)
+                                path = target
+                            paths.append((relative, path))
+            if len(paths) > MAX_BACKUP_FILES or sum(path.stat().st_size for _, path in paths) > MAX_BACKUP_BYTES:
+                raise WorkbenchError('backup_capacity_exceeded', 507)
+            manifest = dict(schema=1, full=bool(full), original_workspace=str(store.root), files=[])
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with destination.open('xb') as output, ZipFile(output, 'w', ZIP_DEFLATED) as archive:
+                    for relative, path in paths:
+                        before = _fingerprint(path.stat())
+                        digest = hashlib.sha256()
+                        with path.open('rb') as source, archive.open(relative, 'w') as target:
+                            for block in iter(lambda: source.read(1024 * 1024), b''):
+                                digest.update(block)
+                                target.write(block)
+                        if _fingerprint(path.stat()) != before:
+                            raise WorkbenchError('backup_input_changed', 409)
+                        manifest['files'].append(dict(path=relative, size=before[2], sha256=digest.hexdigest()))
+                    archive.writestr('backup-manifest.json', encode(manifest))
+                return dict(path=str(destination), full=bool(full), files=len(paths), bytes=sum(row['size'] for row in manifest['files']))
+            except BaseException:
+                destination.unlink(missing_ok=True)
+                raise
+    finally:
+        lock.close()
+
+
+def _remap(path, original, destination):
+    try:
+        relative = Path(path).absolute().relative_to(Path(original).absolute())
+    except (ValueError, TypeError):
+        return None
+    if not relative.parts or relative.parts[0] not in ('projects', 'e'):
+        return None
+    return str(destination / relative)
+
+
+def restore(archive, destination):
+    """Restore only validated members into a new workspace; invalidate external refs."""
+    destination = Path(destination).absolute()
+    if destination.exists():
+        raise WorkbenchError('restore_destination_exists', 409)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix='perfsage-restore-', dir=destination.parent))
+    try:
+        with ZipFile(archive) as source:
+            infos = source.infolist()
+            names = [info.filename for info in infos]
+            if len(names) != len(set(names)) or len(infos) > MAX_BACKUP_FILES + 1 or sum(info.file_size for info in infos) > MAX_BACKUP_BYTES:
+                raise WorkbenchError('invalid_backup')
+            if 'service.sqlite' not in names or 'backup-manifest.json' not in names or source.getinfo('backup-manifest.json').file_size > 32 * 1024 * 1024:
+                raise WorkbenchError('invalid_backup')
+            manifest = json.loads(source.read('backup-manifest.json'))
+            if manifest.get('schema') != 1 or not isinstance(manifest.get('full'), bool):
+                raise WorkbenchError('unsupported_backup_schema')
+            files = manifest['files']
+            if set(names) != {row['path'] for row in files} | {'backup-manifest.json'} or len(files) != len(names) - 1:
+                raise WorkbenchError('invalid_backup')
+            for row in files:
+                relative = row['path']
+                parts = PurePosixPath(relative).parts
+                if not parts or relative.startswith('/') or any(part in ('..', '.') or ':' in part or '\\' in part for part in parts):
+                    raise WorkbenchError('invalid_backup_path')
+                reserved = {'CON', 'PRN', 'AUX', 'NUL'} | {'COM%d' % n for n in range(1, 10)} | {'LPT%d' % n for n in range(1, 10)}
+                if any(part.rstrip(' .') != part or part.split('.')[0].upper() in reserved for part in parts):
+                    raise WorkbenchError('invalid_backup_path')
+                if relative != 'service.sqlite' and (not manifest['full'] or parts[0] not in ('projects', 'e')):
+                    raise WorkbenchError('invalid_backup_path')
+                info = source.getinfo(relative)
+                if (info.external_attr >> 16) & 0o170000 == 0o120000 or info.file_size != row['size']:
+                    raise WorkbenchError('invalid_backup')
+                target = staging.joinpath(*parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                digest = hashlib.sha256()
+                with source.open(info) as member, target.open('xb') as output:
+                    for block in iter(lambda: member.read(1024 * 1024), b''):
+                        digest.update(block)
+                        output.write(block)
+                if digest.hexdigest() != row['sha256']:
+                    raise WorkbenchError('backup_checksum_mismatch')
+        store = Store(staging)
+        with store.db(write=True) as db:
+            if db.execute('PRAGMA user_version').fetchone()[0] != 1 or db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                raise WorkbenchError('invalid_backup_database')
+            db.execute('DELETE FROM sessions')
+            db.execute('DELETE FROM login_attempts')
+            db.execute("UPDATE jobs SET status='recovery_required',pid=NULL,start_identity=NULL,explicit_resume=0 WHERE status IN ('running','preparing','queued','accepted')")
+            # Removing the approval avoids treating an empty path as the cwd.
+            db.execute('DELETE FROM import_roots')
+            for asset in db.execute('SELECT * FROM assets').fetchall():
+                mapped = _remap(asset['storage_path'], manifest['original_workspace'], destination) if manifest['full'] and not asset['root_id'] else None
+                available = bool(mapped and (staging / Path(mapped).relative_to(destination)).is_file())
+                db.execute('UPDATE assets SET storage_path=?,available=? WHERE id=?', (mapped or '', int(available), asset['id']))
+            for artifact in db.execute('SELECT * FROM artifacts').fetchall():
+                mapped = _remap(artifact['path'], manifest['original_workspace'], destination) if manifest['full'] else None
+                available = bool(mapped and (staging / Path(mapped).relative_to(destination)).is_file())
+                db.execute('UPDATE artifacts SET path=?,state=? WHERE id=?', (mapped or '', 'published' if available else 'unavailable', artifact['id']))
+            for dataset in db.execute('SELECT * FROM datasets').fetchall():
+                if not dataset['manifest']:
+                    continue
+                frozen = json.loads(dataset['manifest'])
+                usable = []
+                for entry in frozen.get('entries', []):
+                    asset = db.execute('SELECT storage_path,available FROM assets WHERE id=?', (entry['asset_id'],)).fetchone()
+                    if not asset or not asset['available']:
+                        frozen.setdefault('errors', []).append(dict(asset_id=entry['asset_id'], name=entry['name'], error_code='restore_source_unavailable'))
+                        continue
+                    entry['path'] = asset['storage_path']
+                    entry['fingerprint'] = _fingerprint((staging / Path(entry['path']).relative_to(destination)).stat())
+                    usable.append(entry)
+                frozen['entries'] = usable
+                frozen['candidates'] = list(usable)
+                db.execute('UPDATE datasets SET manifest=?,status=?,error_code=? WHERE id=?',
+                           (encode(frozen), 'ready' if usable else 'failed', 'restore_source_unavailable' if len(usable) != len(json.loads(dataset['manifest']).get('entries', [])) else dataset['error_code'], dataset['id']))
+        os.rename(staging, destination)
+        return dict(workspace=str(destination), full=manifest['full'], external_sources_available=False)
+    except (BadZipFile, sqlite3.DatabaseError, ValueError, KeyError, TypeError) as exc:
+        raise WorkbenchError('invalid_backup') from exc
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)

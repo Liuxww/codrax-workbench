@@ -1,13 +1,16 @@
 """Explain startup waits using the SAME deterministic branches as frame analysis."""
 import math
 from .analysis.results import _hypothesis_title, wait_evidence_text, wait_impact_ns
+from .startup_function_load import project_function_load,merge_function_load_causes
 
 WAIT_STATES={'Sleep':'sleep','Uninterruptible':'d','IO':'io','Runnable':'runnable'}
+STATE_LABELS=dict(running='Running',runnable='Runnable',sleep='Sleep',d='Uninterruptible',io='IO')
 
 
 def explain_startup_waits(row,facts):
     from .trace_pipeline_vnext import query_snapshot
-    from .analysis.pipeline import analyze_observation, analysis_policy
+    from .analysis.pipeline import analysis_policy
+    from .analysis.state_mix import analyze_state_mix
     raw=facts.get('_trace_snapshot')
     cfg=facts.get('_startup_wait_config')
     if cfg is None:
@@ -26,12 +29,12 @@ def explain_startup_waits(row,facts):
                        if cost['state'] in WAIT_STATES or
                        (cost['state']=='Running' and (raw is not None or cost['thread_name']!='主线程'))],key=lambda p:-p[1]['duration_ms'])
     for part,cost in candidates:
-        resolved=[];unresolved=[]
+        resolved=[];unresolved=[];selections=[]
         tid=row['thread_id'] if cost['thread_name']=='主线程' else next(
             (t['thread_id'] for t in row['execution_tracks'] if t['thread_name']==cost['thread_name']),None)
         for lo,hi in sorted(cost['intervals_us'],key=lambda ab:ab[0]):
-            profile=WAIT_STATES.get(cost['state'],'running')
-            key=(tid,lo,hi,profile)
+            profile='all'
+            key=(tid,lo,hi,'state-mix-60/1')
             if raw is None or tid is None:
                 unresolved.append(dict(start_us=lo,end_us=hi,reason='trace_facts_missing'));continue
             if key not in cache:
@@ -45,38 +48,42 @@ def explain_startup_waits(row,facts):
                     result=query_snapshot(raw,[query],cfg.get('backend','numpy'))[0]
                     observation=dict(observation_id='startup-wait-%s-%s-%s'%(tid,lo,hi),thread_id=tid,
                         start_ns=int(lo*1000),end_ns=int(hi*1000),result=result)
-                    hypotheses,_,_=analyze_observation(observation,result,policy=policy)
-                    cache[key]=hypotheses[0]
+                    cache[key]=analyze_state_mix(observation,result,policy=policy)
                 except (ValueError,KeyError,TypeError) as exc:
                     unresolved.append(dict(start_us=lo,end_us=hi,reason='wait_analysis_failed',error=str(exc)))
                     continue
-            h=cache[key]
-            if h['status']=='supported':
-                resolved.append(dict(start_us=lo,end_us=hi,title=_hypothesis_title(h),hypothesis=h))
-            else:unresolved.append(dict(start_us=lo,end_us=hi,reason=h.get('reason'),mechanism=h.get('mechanism')))
+            hypotheses,selection=cache[key]
+            selections.append(dict(selection,start_us=lo,end_us=hi))
+            for h in hypotheses:
+                if h['status']=='supported':
+                    resolved.append(dict(start_us=lo,end_us=hi,title=_hypothesis_title(h),hypothesis=h))
+                else:unresolved.append(dict(start_us=lo,end_us=hi,state=h.get('state'),reason=h.get('reason'),mechanism=h.get('mechanism')))
         audit.append(dict(function_name=cost['function_name'],path=cost['path'],state=cost['state'],
-                          supported=resolved,unresolved=unresolved))
+                          supported=resolved,unresolved=unresolved,state_selections=selections))
         # Split different causes rather than labelling every wait with TOP1.
         part['causes'].remove(cost)
         groups={}
-        for item in resolved:groups.setdefault(item['title'],[]).append(item)
-        for title,items in groups.items():
+        for item in resolved:groups.setdefault((item['hypothesis']['state'],item['title']),[]).append(item)
+        for (state,title),items in groups.items():
             detail=dict(cost,title=title,conclusion_supported=True,
-                duration_ms=sum(i['end_us']-i['start_us'] for i in items)/1000,
+                state=STATE_LABELS[state],
+                duration_ms=sum(i['hypothesis']['observed_ns'] for i in items)/1e6,
                 intervals_us=[[i['start_us'],i['end_us']] for i in items],
                 wait_root_causes=[i['hypothesis'] for i in items],
                 impact_ms=sum(wait_impact_ns(i['hypothesis']) for i in items)/1e6)
-            part['causes'].append(detail)
-    for part in stages:part['causes'].sort(key=lambda c:-c['duration_ms'])
+            part['causes'].append(project_function_load(detail,row))
+    for part in stages:
+        part['causes']=merge_function_load_causes(part['causes'])
     if calls is not None:
         row['startup_causes']=deduplicate_startup_causes(stages[0]['causes'])
         assign_startup_causes(original_stages,row['startup_causes'])
     # Raw timings stay auditable. Shallow waits are not promoted to findings.
     for span in row.get('time_budget',[]):
         if span['state'] not in WAIT_STATES and not (span['state']=='Running' and (raw is not None or span.get('dependency'))):continue
-        matches=[item for item in audit if item['path']==span['path'] and item['state']==span['state']]
+        matches=[item for item in audit if item['path']==span['path']]
         supported=[r for item in matches for r in item['supported']
-                   if r['start_us']<=span['start_us'] and span['end_us']<=r['end_us']]
+                   if r['start_us']<=span['start_us'] and span['end_us']<=r['end_us']
+                   and STATE_LABELS.get(r['hypothesis'].get('state'))==span['state']]
         span['conclusion_supported']=bool(supported)
         if supported:
             span['resolved_title']=supported[0]['title']

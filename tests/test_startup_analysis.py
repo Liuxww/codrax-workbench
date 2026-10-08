@@ -34,6 +34,25 @@ def facts(duration=20000,name='work'):
         process_id=10,thread_role='main',name=name,path=[name],start_us=2000,end_us=2000+duration,depth=0)])
 
 
+@pytest.mark.parametrize('baseline',[False,True])
+def test_startup_details_statistics_precede_timeline_and_causes_are_selectable(baseline):
+    measured=facts(40000)
+    measured['states']=[dict(thread_id=10,start_us=0,end_us=150000,state='Running')]
+    rows=[describe_startup(row(sid=str(i)),measured) for i in range(2)]
+    if baseline:rows.append(describe_startup(row('baseline'),facts()))
+    result=analyze_startups(rows)
+    original=json.dumps(result,ensure_ascii=False,sort_keys=True)
+    html=render_startup_report(result)
+    body=html.split('<section id="details"',1)[1].split('</section>',1)[0]
+    assert body.count('data-startup-instance="app"')==2
+    assert 'data-startup-instance-nav' in body
+    for article in re.findall(r'<article id="startup-.*?</article>',body,re.S):
+        assert article.index('启动阶段统计') < article.index('data-startup-trace=')
+        assert 'data-startup-cause-title=' in article
+        assert '<details open data-startup-problem-start=' not in article
+    assert json.dumps(result,ensure_ascii=False,sort_keys=True)==original
+
+
 def test_local_increase_survives_faster_total_startup():
     t=describe_startup(row(first_frame_us=80000),facts(40000))
     b=describe_startup(row('baseline'),facts(20000))
@@ -95,6 +114,47 @@ def test_startup_flow_names_follow_trace_markers():
     assert lifecycle_label('bindApplication','aosp')=='bindApplication'
     assert flow_display_name('启动事务分发','harmony')=='未识别'
     assert flow_display_name('应用模块加载','harmony')=='JsAbilityStage::LoadModule'
+
+
+def test_adjacent_unknown_startup_flow_is_one_measured_range():
+    from perfsage.startup_flow import official_flow_stages,flow_range_label
+    parts=[dict(stage='未识别',group='启动过程',start_us=i*1000,end_us=(i+1)*1000,
+        duration_ms=1,causes=[{'cause_id':str(i),'title':'work'}],render_work=[]) for i in range(2)]
+    grouped=official_flow_stages(parts)
+    assert len(grouped)==1
+    assert grouped[0]['duration_ms']==2
+    assert len(grouped[0]['work_segments'])==2
+    assert len(grouped[0]['causes'])==2
+    assert flow_range_label(grouped[0],0)=='0.00ms～2.00ms'
+    assert parts[0]['end_us']==1000
+
+
+def test_report_flow_never_extends_beyond_the_last_startup_boundary():
+    described=describe_startup(row(complete_us=None),facts())
+    result=analyze_startups([described])
+    original_end=result['startups'][0]['flow_analysis']['stages'][-1]['end_us']
+    html=render_startup_report(result)
+    views,_=json.JSONDecoder().raw_decode(html.split('const startupViews=',1)[1])
+    view=next(iter(views.values()))['trace_evidence']['target']
+    assert view['duration_ms']==100
+    assert all(p['end_ms']<=100 for p in view['overview_stages'])
+    assert result['startups'][0]['flow_analysis']['stages'][-1]['end_us']==original_end
+
+
+def test_missing_response_and_completion_do_not_invent_phase_boundaries():
+    from perfsage.startup_milestones import startup_phase_data
+    row=dict(start_us=1000,first_frame_us=101000,response_us=None,complete_us=201000,
+        evidence_end_us=201000,milestone_evidence=dict(response='desktop_presentation_not_observed',
+            first_frame='application_swapBuffers_fallback',complete='external_Excel_interval_end'))
+    phases=startup_phase_data(row)['overview_phases']
+    assert [p['label'] for p in phases]==['0.00ms～100.00ms','完成']
+    assert phases[0]['status']=='boundary_not_observed'
+    row['first_frame_us']=None
+    phases=startup_phase_data(row)['overview_phases']
+    assert len(phases)==1 and phases[0]['label']=='0.00ms～200.00ms'
+    row.update(response_us=21000,first_frame_us=101000)
+    row['milestone_evidence']['response']='desktop_owned_swapBuffers_fallback'
+    assert [p['label'] for p in startup_phase_data(row)['overview_phases']]==['响应','首帧','完成']
 
 
 def test_official_startup_flow_groups_nested_work_and_gaps_without_changing_costs():

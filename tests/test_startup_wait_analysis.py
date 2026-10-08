@@ -34,6 +34,40 @@ def test_wait_uses_shared_frame_blocker_analysis_without_trace_chart():
     assert again['wait_analysis']['queries']==0  # identical facts/window reused
 
 
+def test_mixed_startup_states_produce_load_and_blocker_roots_in_one_query():
+    row,facts=fixture()
+    facts['_trace_snapshot']['states']['10']=[
+        [0,10_000_000,'running',1,2,0],
+        [10_000_000,20_000_000,'sleep',2,3,0]]
+    facts['_trace_snapshot']['wakes']['10'][0]['wait_start_ns']=10_000_000
+    explain_startup_waits(row,facts)
+    roots=row['flow_analysis']['stages'][0]['causes']
+    assert {r['title'] for r in roots}=={
+        'postAndWait高负载','postAndWait被RenderThread阻塞，decodeImage高负载'}
+    assert {r['state'] for r in roots}=={'Running','Sleep'}
+    assert row['wait_analysis']['queries']==1
+    assert row['wait_analysis']['branches'][0]['state_selections'][0]['selected_states']==['running','sleep']
+    assert row['time_budget'][0]['resolved_title']=='postAndWait被RenderThread阻塞，decodeImage高负载'
+
+
+def test_draw_with_children_outside_sleep_preserves_blocked_function_name():
+    row,facts=fixture()
+    raw=facts['_trace_snapshot']
+    raw['functions']['10']=[dict(id=0,parent_id=None,name='draw',start_ns=0,end_ns=20_000_000),
+        dict(id=1,parent_id=0,name='prepare',start_ns=0,end_ns=1_000_000),
+        dict(id=2,parent_id=0,name='cleanup',start_ns=19_000_000,end_ns=20_000_000)]
+    raw['states']['10']=[[0,1_000_000,'running',1,2,0],
+        [1_000_000,19_000_000,'sleep',2,3,0],[19_000_000,20_000_000,'running',3,4,0]]
+    raw['wakes']['10']=[dict(wait_start_ns=1_000_000,timestamp_ns=19_000_000,
+        waker_tid=20,exited_state='sleep')]
+    cost=row['flow_analysis']['stages'][0]['causes'][0]
+    cost.update(function_name='draw',path=['draw'])
+    explain_startup_waits(row,facts)
+    cause=row['flow_analysis']['stages'][0]['causes'][0]
+    assert cause['title']=='draw被RenderThread阻塞，decodeImage高负载'
+    assert cause['wait_root_causes'][0]['sleep_detail']['blocked_function']=='draw'
+
+
 def test_unresolved_wait_not_promoted_and_query_budget_is_bounded():
     row,facts=fixture()
     facts['_trace_snapshot']['wakes']={}

@@ -40,8 +40,21 @@ def startup_phase_data(row, end=None):
     phases=[('响应',start,response,'点击抬手至桌面首帧送显'),
             ('首帧',response,first,'桌面首帧送显至应用首帧送显'),
             ('完成',first,complete,'应用首帧送显至分析结束')]
+    overview=[dict(label=label,start_ms=(a-start)/1000,end_ms=((min(b,end) if end is not None else b)-start)/1000)
+        for label,a,b,_ in phases if a is not None and b is not None and (min(b,end) if end is not None else b)>a]
+    stop=startup_display_end(row) if end is None else end
+    # Missing milestones are one measured range, not invented phase boundaries.
+    cursor=0.;filled=[]
+    for item in overview:
+        if item['start_ms']>cursor:
+            filled.append(dict(label='%.2fms～%.2fms'%(cursor,item['start_ms']),
+                start_ms=cursor,end_ms=item['start_ms'],status='boundary_not_observed'))
+        filled.append(item);cursor=item['end_ms']
+    stop_ms=max(0.,(stop-start)/1000)
+    if stop_ms>cursor:
+        filled.append(dict(label='%.2fms～%.2fms'%(cursor,stop_ms),start_ms=cursor,
+            end_ms=stop_ms,status='boundary_not_observed'))
     return dict(phase_status=[dict(label=label,duration_ms=(b-a)/1000 if a is not None and b is not None else None,
         definition=definition,status='observed' if a is not None and b is not None else 'not_observed')
         for label,a,b,definition in phases],
-        overview_phases=[dict(label=label,start_ms=(a-start)/1000,end_ms=((min(b,end) if end is not None else b)-start)/1000)
-        for label,a,b,_ in phases if a is not None and b is not None and (min(b,end) if end is not None else b)>a])
+        overview_phases=filled)

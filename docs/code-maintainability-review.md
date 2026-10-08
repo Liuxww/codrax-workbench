@@ -1,5 +1,17 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-08 启动未确认范围展示与阻塞函数核对
+
+最终验证：启动专项 70 passed，前端交互测试通过；4 份真实 Trace 各识别 1 次启动，分析均成功。新报告 outputs/startup-boundary-review-20261008/report.html 中两次 QQ 音乐响应分别为 65.101ms、55.999ms（桌面所属 swapBuffers 兜底），响应后到应用首帧分别为 610.038ms、467.104ms。相册与高德保持关联的 PresentFence 边界；draw 被 RenderThread 阻塞的真实结论已输出具体函数，本批无“主线程函数”结论。四份输入均没有完成点位或给定结束时间，仍保留未观测。额外修正已裁剪 Trace 图但执行流程仍带两秒旧尾段的展示漏裁剪：仅报告投影按同一 startup_display_end 截止，原始事实和根因取证范围不改。新报告内的流程终点均不超出图表终点，未覆盖旧报告。
+
+额外兼容回归结果：34 passed、1 failed（鸿蒙旧中文标签断言），以及 21 passed、3 failed（summary 旧浅层等待样例）；对应 HEAD 模块复跑同样失败。上述失败不因本次展示调整而重新生成冻结基线，未修改旧断言。
+
+启动阶段仅以已关联的桌面送显、应用送显和外部/已观测完成边界命名；缺失相邻边界时，以启动后的实际相对范围 xxxms～xxxms 展示同一连续区间，不虚构阶段切点，不把应用首帧提交当作内容加载完成。共享 startup_milestones 为图表提供完整范围投影；执行流程合并相邻、同组的未确认块，保留 work_segments、根因及渲染证据，报告显示范围而非“阶段边界未确认”。普通帧模板与统计口径不变，交互继续按原时间交集关联问题。
+
+旧 rv1005 报告中的 draw 被 RenderThread 阻塞结论缺少 blocked_function；当前共享 Sleep 规则已修复子调用在 Sleep 外导致父调用被排除的问题，本批新增启动端 draw/prepare/cleanup 回归核对，不另写启动 Sleep 根因。真实 Trace 再分析使用新的输出目录，不覆盖旧结果；解析缓存只复用事实，不复用旧启动决策。完成时间没有可靠点位且未提供时间窗时仍保留未观测，不填造完成值。不自动打开报告，不重新生成冻结基线。
+
+本批启动分析、送显关联、共享等待及报告结果轻量回归 69 passed，前端 Trace 图与阶段交互测试通过；既有环境告警为 numexpr/pandas 版本问题。
+
 ## 2026-10-05 启动完整调用取证与阶段关联
 
 按本次业务要求，启动根因先按完整调用取证，再关联到相交的执行流程和启动阶段。新增 startup_observations 仅负责完整调用选择、调度贡献累计及阶段投影；根因仍委托 src/perfsage/analysis 共用规则，不复制确定性分支。调度切换及阶段边界不再切割查询，预算仍为每次启动最多 32 个查询，缓存身份及规则优先级不变。这是明确的业务取证范围调整，不是声称输出等价的结构重构。
@@ -929,3 +941,230 @@ Excel→Trace 解析→共享 Sleep 决策→三阶段与交互报告回归验�
 用已有无 launcher 标记的合成集成测试加只读调用观测，确认同一 Trace 依次在 window_application_location 和 startup_trace 调用了两次 _parse_cached，第一次 cache_hit=false，第二次 cache_hit=true；完整启动报告断言通过。证据在 outputs/startup-window-audit/<本次随机目录>/audit.json，不把小样例耗时当作真实五份 Trace 测量。未改生产代码、冻结基线或任何其他未提交修改，不打开报告。
 
 优先改造方向：在既有源调度组合点统一定位与分析的有界调度、复用已加载事实，缓存每源 guest 定位结果；再测冷/热解析、事实投影、等待根因和报告的完整阶段时间。是否采用进程或紧凑窗口事实应由 CPU/RAM 测量决定，不能直接增加线程或剪掉窗口外依赖、祖先调用与调度前序事件来提速。重构需要验证选择范围、缓存身份、返回顺序、预算、取消、恢复和报告等价。
+
+## 2026-10-06 自建多用户工作台设计
+
+按用户最终要求仅编写设计，将实现与本机试部署交给其他 Agent。新增 [工作台方案](perfsage-workbench-design.md)及 [W00—W07 实施任务](perfsage-workbench-tasks.md)，同步文档导航和旧 D02/D13 的托管边界。首版为回环地址的单机多用户服务，使用项目隔离、后台准备与分析、既有任务检查点以及授权报告/证据访问；通过本机验收后再开放内网。方案不声明现有服务已经具备这些能力。
+
+静态核对当前任务 facade、同步提交哈希、worker 租约、报告链接和旧 API；独立审阅补充取消/撤权与提交竞态、报告直接 URL 的沙箱、会话退出与后台执行分离、完整备份范围及共享文件所有权。只检查文档链接、任务覆盖与格式，不运行分析测试、不安装依赖、不启动服务、不建立账号，不读取真实 Trace 或私人配置，未修改生产代码或冻结基线。
+
+## 2026-10-06 工作台实施与合成验收
+
+用户随后要求按 W00—W07 任务落实。新增 `perfsage/workbench` 的服务库、认证/项目权限、流式接入与不可变清单、持久调度与 Windows 受管进程树、报告/证据授权投影、静态界面、交互管理 CLI 和 workbench 可选安装包。W07 仅运维配置校验与内网模板，未开放网卡或防火墙；正式用户工作区未代设密码。
+
+既有分析仅增加公开 request 查找/lease_active 协议字段及安装态 Startup 静态资产 fallback；独立托管模块不进入分析源码修订摘要。未创建新的根因规则，未修改首因、排序、分析范围、预算或缓存版本，未更新冻结输出。源代码 Startup 四种合成 HTML 逐字相同；三类实际安装 Web/direct 业务对照通过。下载访问投影移除本机路径导航和原 evidence_refs，保留分析业务值及覆盖缺口；这项访问变化单独记录。
+
+完整工作台回归 129 passed/1 skipped；末次静态反馈和规模工具修改另作有针对性的复验。全仓实测 2365 passed/38 failed/19 skipped，38项在改造前HEAD复现；显式原生对照129 passed/6 failed，6项也在HEAD复现。三类真实执行/杀树/调度器重启/取消恢复/部分失败、JSON/Excel和指标输入、真实预算省略、21产物完整备份恢复，以及两个浏览器会话及运维停止分别记录，不以HTTP 202或fixture代替后台执行。
+
+实施契约、完整可复现命令、运行环境、性能工况和产物位置见 [工作台使用与验收](workbench-acceptance.md)、[回归失败核对](workbench-regression-audit.md)及 [工作台接口契约](workbench-contracts.md)。真实商业Trace/模型/内部工具、深度取证中间检查点崩溃、浏览器文件选择器人工上传和实际内网部署仍待验证；未读取私人配置或真实Trace，临时浏览器服务已关闭。所有数据库、合成Trace、日志和安装验收产物保留在ignored outputs，未提交。
+
+## 2026-10-06 任务平台功能复查
+
+根据用户要求对照 GitLab/Kubernetes 公开任务合同审查工作台。修复 preparing 不在取消和运维停止允许状态的问题；取消意图不提前变为退出完成。前端接通已有 rerun，保留原结果另建任务；详情与产物自动轮询，有项目/选中任务/详情修订隔离；按钮防并发，同表单及重跑请求保留内存幂等键。增加服务库只读、最新20次attempt投影，不公开进程身份/日志路径。未改引擎分析、预算、缓存或冻结基线。
+
+全工作台复验136 passed/1 skipped（123.11秒），五种重跑终态另外针对性验证；新 wheel 隔离安装验证，不热替换用户正在运行的服务。成熟平台仍缺的上传续传、跨页面提交对账、脱敏诊断、产物整包/保留和真实环境恢复等见 [平台缺口核对](workbench-platform-gap-audit.md)，不把尚未实现的能力列为通过。
+
+## 2026-10-06 登录身份保留，去除角色与成员权限
+
+用户明确选择所有登录用户访问全部项目、任务、报告和原始Trace。移除成员/角色和任务创建者操作限制，工作台入口、上传落盘、后台执行和报告发布一致采用有效登录身份；旧users.admin/members元数据不参与判定，新项目无成员记录，成员/角色旧接口410。界面移除成员管理/管理员选择，账号和服务操作不再按角色区分。身份审计、账号禁用、CSRF/Origin/Host、文件来源/摘要、取消意图、当前attempt、累计预算和租约保持；恢复保留原creator、记录resume_actor。schema无需迁移，不删除旧判断或改分析首因/输出/缓存基线。
+
+这属于用户授权业务变化，旧隔离/撤成员角色测试改为共享与禁用账号的行为验收，初轮20项旧预期失败保留产物。最终完整工作台132 passed/1 skipped（117.32秒）、隔离wheel54 passed（83.47秒）。三类真实合成分析完成后由无成员账号HTTP下载报告及原始Trace，断言不重分析或新增任务；跨账号取消/恢复/重跑保存新操作身份。详见 [当前共享访问合同](workbench-shared-access.md)。未热替换正式运行服务，需停服更新；全仓/规模/真实团队UI未重测，已有失败仍保留。
+
+## 2026-10-06 400MB Trace 上传被拒绝
+
+旧默认单文件256MiB无法接纳用户约400MB ftrace。将默认提高至1GiB，项目总容量2GiB保持；反向代理模板同为1024m。登录后的capabilities公开实际部署input_limits，UI显示上限并在传输前拒绝超限文件。保留可覆盖部署配置、流式落盘/摘要/容量/中断清理，不改变分析资源、根因规则或预算。使用401MiB合成内容按1MiB块真实写盘并核对登记size/hash；未读取、上传或分析用户qqmusic真实Trace。相邻接入/HTTP/UI/部署验证产物为outputs/workbench-local/workbench-large-upload.xml，安装态单独记录。
+
+## 2026-10-06 Linux内网HTTP门户交付
+
+用户指定Linux内网、无域名、IP部署时提供、不能访问服务器，明确先HTTP后续再确认HTTPS。增加显式allow_intranet_http配置，仅固定RFC1918 IPv4与Host/Origin允许未加密入口；原HTTPS/默认回环行为保留，服务器后端仍仅回环监听。修复普通HTTP上下文没有crypto.randomUUID导致提交/重跑/报告装载失败，使用getRandomValues生成同强度随机UUID，不改幂等身份语义。
+
+deploy/workbench-linux提供配置生成器（拒绝非私网/注入/覆盖旧输出）、首次安装脚本（不启动服务/不改防火墙）、systemd、Nginx流式1GiB上传模板、交互只读验收、账号初始化/备份/升级说明。scripts/build_workbench_linux_bundle.py核对当前wheel工作台源码并打包明确文件及SHA256SUMS，不带真实Trace/配置/数据库。没有远程部署、变更本机服务或开放网络。
+
+完整工作台154 passed/1 skipped（146.55秒），隔离wheel54 passed（39.59秒）；Git Bash安装脚本语法和Python编译通过，zip逐文件/CRC校验。测试覆盖真实app.js无randomUUID上下文、HTTP-IPCookie/Host/Origin及Linux配置生成；Linux安装/systemd/真实Nginx/第二台机器仍待实际验收，未用模拟通过代替部署成功，未重跑整仓/规模或改冻结输出。详见 [Linux HTTP门户交付](../deploy/workbench-linux/README.md)。
+
+### 2026-10-07 工作台视觉层级
+
+仅调整工作台 HTML/CSS：品牌栏、项目选择、导航、输入卡片、列表、详情、对话框与窄屏布局。控件 ID 和 JavaScript 行为保持不变，分析入口、原始根因顺序、预算、缓存身份与统计均无变化。复用现有样式层，不引入第三方前端依赖。现有 web/app 回归 28 passed；合成工作区完成桌面及 390px 窄屏视觉核验。Linux 打包同时校验 CSS 与 wheel 一致。
+
+### 2026-10-07 缓存序列化与工作台内存失败诊断
+
+StageCache 将 canonical JSON 写入和 checksum 校验统一为流式片段，避免保留整个序列化字符串及 UTF-8 副本；缓存身份、字节、预算、分析规则和半开区间未改。补充 canonical 兼容、NaN 写入失败保持旧产物、临时内存上限测试。工作台在 worker/app 组合入口投影引擎的稳定错误分类及覆盖计数，旧失败记录只读补诊断；存储、根因判断和报告规则不混入 UI。源码相关 192 个不同测试通过（191+一个环境 skip 补测），真实同输入冷暖复查均在默认 2 GiB 上限完成，峰值约 701/684 MiB，较此前失败运行 1605 MiB 下降约 56/57%。安装态补建原生库，原来自动发现缺失会启用高内存 Python 路径；当前服务仍使用原启动命令。细节、取证限制、复现和产物见 workbench-acceptance.md 的同日内存修复记录。未改冻结基线、首因规则或已确认影响统计。
+
+### 2026-10-07 工程平台界面简化
+
+仅变更前端呈现：移除装饰与宣传标题、收紧间距、简化页签列表，前置产物下载，折叠资源 JSON。保留全部控件 ID、服务请求与分析统计语义。web 回归 8 passed，当前服务实际桌面及390px布局核验通过。静态资源更新未重启分析服务。详见 workbench-acceptance.md 的同日界面记录。
+
+
+### 2026-10-07：统一历史任务首页
+
+- 登录后默认显示全站历史任务，按创建时间和任务 ID 倒序分页；不再要求创建或选择项目。新建分析提供已有数据选择和新 Trace 导入入口。所有登录用户继续共享访问，操作人审计、CSRF、会话检查保持有效。
+- 新增经过认证的 `/jobs`、`/datasets`、`/profiles`、`/roots` 读取接口，以及需要 CSRF 的 `POST /workspace`。工作区 ID 保存在既有 settings 表；首次使用在 BEGIN IMMEDIATE 事务内复用最早的现有归档，空库只建立一次共享工作区。重复访问、多个账号并发访问不重复建立。没有移动资产、修改旧任务判断或改变历史运行选择。
+- 新上传使用固定工作区；选择旧数据时由数据的 project_id 自动路由到原归档范围，保留原分析配置与执行工作区约定。不同旧归档的数据联合提交仍须分别分析（前端明确报错，后端保留同范围验证），不通过迁移或复制大型 Trace 绕过此约束。模型、分析规则、缓存版本未修改。
+- 旧报告在线证据下载使用报告所属任务的 project_id，避免汇总页面误用当前上传工作区。历史分页去掉前端 200 条截断并保持倒序、去重；查看任务不会触发重新分析，报告不会自动打开。
+- 验证：`PYTHONPATH=src outputs/workbench-local/venv/Scripts/python.exe -m pytest tests/test_workbench_app.py tests/test_workbench_auth.py tests/test_workbench_web.py -q --junitxml=outputs/workbench-local/portal-home-regression.xml`：44 passed。
+- 下游：`PYTHONPATH=src outputs/workbench-local/venv/Scripts/python.exe -m pytest tests/test_workbench_web.py tests/test_workbench_execution.py tests/test_workbench_artifacts.py -q --junitxml=outputs/workbench-local/portal-downstream-regression.xml`：27 passed（与上一组重叠 8 项）。新增合成验证涵盖多归档分页、未登录拒绝、CSRF、空库并发建立、持久身份、旧数据自动路由、跨归档拒绝和 250 条前端历史保留。
+- 已确认本地无活动任务后，安装新 wheel 并重启 8765 服务。安装文件与源文件逐字节相同，health=ok，原有 5 条任务保留，原生 DLL 仍可发现。浏览器验证默认历史页、新建分析、既有报告下载链接；没有提交真实 Trace 新分析或自动打开报告。
+- 交付：outputs/workbench-local/dist/perfsage-0.1.0-py3-none-any.whl 与 outputs/workbench-local/perfsage-linux-http.zip；ZIP SHA256=3ed1b10aea6c06f28f94b123c64c8286df92040375d3f78adefda48eeb66864f。Linux 内网部署仍待真实环境验证；全仓既有失败未通过更新冻结基线消除。
+
+
+### 2026-10-07：分析配置的对外名称
+
+默认配置统一显示为“默认分析”，不在用户选项中区分有无模型。前端兼容旧名称“基础规则（无模型）”，仍提交原 profile_id；新初始化配置使用新名称，已有配置不重建、不修改 config/revision/历史任务。basic_profile 只将全局旧名称或新名称视作默认配置，避免同名项目配置阻止建立全局默认配置。
+
+验证命令：PYTHONPATH=src outputs/workbench-local/venv/Scripts/python.exe -m pytest tests/test_workbench_cli.py tests/test_workbench_web.py -q --junitxml=outputs/workbench-local/profile-label-regression.xml；11 passed。浏览器已确认显示“默认分析”，本地安装态静态文件同步，无需重启或重跑分析。wheel 与 Linux HTTP ZIP 已更新，ZIP SHA256=be1088d7a574c72b8ebd85ed365efd721e2d127db7c3803376edb7b183c284b6。
+
+这次只修改产品显示名称；默认后台配置仍未启用 LLM，未配置模型服务，也未将规则分析宣称为实际模型调用。真正启用模型须配置既有模型服务并单独验证调查行为。
+
+
+### 2026-10-07：Codrax 槽位与实际占用展示
+
+首页新增 Codrax 槽位面板，登录后通过 GET /api/workbench/v1/codrax/slots 读取，随现有前台 4 秒、后台 15 秒轮询刷新。槽位来自既有 profiles.config 中 codrax.executables，以及活动任务冻结 configuration 的执行器列表；没有读取私人外部配置、执行 Codrax 或改变模型启用状态。
+
+新模块 workbench/codrax_status.py 只负责配置与进程事实的只读投影，未改分析规则、缓存版本、委托准入、进程调度或槽位资源预留。先校验服务 worker 的 PID 与创建时间身份，再观察其子进程的注册执行器路径、cwd 和参数固定前缀；普通规则解析进程不算 Codrax 占用。解释器执行器须匹配固定调用前缀，以免共享 Python 被误判为工具执行。停止请求仍有工具进程时保持占用；恢复待确认、PID 复用、权限不足、同路径多槽位无法区分时显示未知。确认的占用返回关联任务 ID，可直接查看详情。
+
+状态包含 busy（分析运行占用）、idle（工作台空闲）、unknown（占用状态未知）、disabled（未启用）、unavailable（不可用）；无配置与配置读取不完整分别说明。API 不返回 executable/cwd/命令行/配置凭证，仅返回槽位名称、不可逆配置身份、状态、配置 ID、任务 ID 和采样时间。网络读取失败会清除旧槽位展示并明确无法确认占用，不沿用旧空闲状态。
+
+范围限制：这属于工作台持有的分析进程树采样，不宣称整台服务器或外部 Codrax 服务全局空闲；独立启动的 Codrax 不在此次关联范围，短暂调用可能落在采样间隔内，也不是排他槽位锁或排队预留证明。真实 Codrax 尚未在该服务注册，当前页面显示“当前未配置 Codrax 槽位”。没有将未配置假装为空闲或模型已启用。
+
+验证：PYTHONPATH=src outputs/workbench-local/venv/Scripts/python.exe -m pytest tests/test_workbench_codrax_status.py tests/test_workbench_app.py tests/test_workbench_web.py -q --junitxml=outputs/workbench-local/codrax-slot-regression.xml：36 passed。最后配置身份校正后，槽位与前端专项复跑 13 passed，产物 codrax-slot-final-regression.xml（与前组重叠，不累加）。合成矩阵覆盖无配置、空闲、普通分析不占用、实际工具运行、停止中未释放、终止后释放、未知与歧义、缺文件、禁用、坏配置、读取失败和认证保护；实际启动短时 Python 子进程验证同解释器参数区分及 PID 身份校验，没有调用真实模型。
+
+确认无活动任务后更新 wheel 并重启本地 8765 服务，安装文件与源文件一致，health=ok、原生后端可发现。浏览器确认槽位面板与原历史任务共存，截图 outputs/workbench-ui/codrax-slot-status.jpg。没有重跑真实 Trace、自动打开报告、修改历史结论。Linux HTTP ZIP 已更新，SHA256=0d7e29b2e851286c67b35b862c591accab1b307eb2f43f296397e792ea1a9541；真实 Codrax 接入及 Linux 进程权限/终止关联待真实环境验证。
+
+
+### 2026-10-07：补齐已安装 Codrax 的发现
+
+用户指出现有 Codrax 未展示。查明服务环境 PATH 中存在 Codrax，但默认 profile 的 codrax.enabled=false、executables=[]；上一版只投影已登记执行器，错误地将“未登记”展示成没有 Codrax。现补齐服务 PATH 的只读发现，使用 shutil.which('codrax') 与文件存在性检查，不执行工具、不读取 provider 私人配置、不自动启用或修改分析配置。与登记执行器按规范化可执行路径去重。
+
+发现项显示“已发现，未接入分析”，附独立运行/当前无运行进程/运行状态未知；只读进程名称与精确 exe 路径，不读取独立进程的命令行。权限不足保持未知，同名不同路径不误认。已登记槽位仍通过工作台进程身份与工具参数关联占用任务，独立进程不冒充分析任务占用。发现范围为运行服务自身的 PATH，其他机器或不在此环境的安装仍须登记。
+
+测试：codrax-discovery-regression.xml：17 passed（槽位与前端）；codrax-discovery-api-regression.xml：23 passed（API）；codrax-discovery-process-regression.xml：10 passed（与前组重叠 9 项）。覆盖未登记工具发现、空闲/独立运行/未知、配置不改写、重复发现去重、同名异路径与权限拒绝。未执行真实 Codrax 分析。空闲服务已更新安装并重启，安装文件与源码匹配，health=ok，当前实际发现 1 个环境槽位。
+
+wheel 和 Linux HTTP ZIP 已同步更新，ZIP SHA256=15d79527bc701eaf707e2a670e8bfa7e142facad0cf8bd35b51f04b02d80b38f。浏览器结果见 outputs/workbench-ui/codrax-discovered-status.jpg；Linux PATH/权限与真实工具接入仍待实际环境验证。
+
+
+### 2026-10-08：Codrax 槽位改为分段色块
+
+用户要求去掉常驻状态文字，使用类似繁忙程度的颜色条块。槽位保留名称，状态改为八段指示块：busy 橙色实块、idle 淡绿、环境发现但未接入为蓝色虚线、独立运行黄色、未知灰蓝斜纹、禁用灰色、不可用红色斜纹。状态详情进入 title/aria-label；配置数量和采样文字仅屏幕阅读器可读。占用时“查看任务”保留，任务 ID 放入提示。读取失败显示未知斜纹，避免以空白或旧空闲状态冒充可用。
+
+色块是离散状态指示，不表示实时利用率百分比或剩余容量；没有改变槽位发现、配置、进程事实查询或分析执行。前端 DOM 行为测试 8 passed，产物 outputs/workbench-local/codrax-color-block-regression.xml，实际浏览器截图 outputs/workbench-ui/codrax-color-blocks.jpg。安装态静态资源已同步，无需重启服务或重新分析。
+
+wheel 和 Linux HTTP ZIP 已更新，ZIP SHA256=46dd3175f9649ae353e3f16aa7bb718c7bf23c9f0aa37649a35480f5a571ca3e。当前实际槽位为已发现但未接入，使用蓝色虚线块显示，未伪造繁忙度。Linux 与真实模型调用验证范围维持此前说明。
+
+
+### 2026-10-08：槽位统一绿闲红忙
+
+按用户澄清，槽位空闲统一绿色，繁忙统一红色。PATH 发现的 Codrax 无进程时同样显示绿色，独立运行同样红色；是否接入分析仍在悬停与无障碍说明中保留，不再影响其运行状态颜色。未知继续灰色斜纹，不转为空闲。仅修改视觉映射，未启用模型或改变查询/统计口径。
+
+前端测试 8 passed（codrax-red-green-regression.xml），覆盖已登记占用及发现项空闲/独立运行映射。安装态静态资源已同步，浏览器核对实际当前 slot-idle 背景 rgb(53,165,104)，截图 outputs/workbench-ui/codrax-green-idle.jpg。wheel 与 Linux HTTP ZIP 已更新，ZIP SHA256=7df7d0f7beea13b54d3f1e587243e3972632e7824c97ad551bfb023ffb92d48f。
+
+
+### 2026-10-08：每个 Codrax 一个块并绑定实际执行槽位
+
+用户明确一个 Codrax 代表一个槽位，不使用模拟繁忙度的八段条。前端改为每个槽位一个色块：空闲绿色、实际执行红色；未知/禁用/不可用保持有区别的灰色/斜纹状态，避免未知变为空闲。槽位名称及悬停说明、占用任务详情入口保留。一个执行器仅生成一个块，不生成虚构利用率段。
+
+核对 runner 的 ThreadPoolExecutor，每个 endpoint 从共用 queue 领取单帧任务；先前仅按 exe/cwd/参数推断，在同 exe 多槽位或 runner 实际 cwd 回退到 Trace 目录时可能无法关联。现新增独立 codrax_runtime.py：Popen 创建后记录 endpoint_id、PID 与创建时间到该调用目录 codrax-runtime.json，communicate/取消/超时结束时清理。监控失败不影响执行、取证、结果准入或 cache 命中；未改既有分析/统计/委托预算和缓存语义版本。没有引入新的全局槽位锁、改变运行并发或将排队视为占用。
+
+工作台投影只读取对应 job 注册 engine_run_id 下的受限 telemetry 文件，再与该任务身份校验过的实际进程树核对。记录匹配时以 endpoint_id 确认具体槽位，共用同一个程序仍可一红一绿；进程已退出或 PID 身份不同不接受旧记录。旧执行器无 telemetry 时保留原进程探测兼容，歧义保持未知，不虚构具体槽位占用。PATH 发现但未登记项仍展示实际进程空闲/运行，未擅自启用其分析配置。
+
+验证：codrax-slot-binding-regression.xml：51 passed（槽位、UI、vnext Codrax、Codrax 执行），codrax-slot-scheduler-regression.xml：35 passed（工作台调度与执行）。新合成测试覆盖两个配置槽位、一红一绿切换、相同 exe 与参数通过执行记录区分、实际进程退出后释放、状态身份稳定、遥测失败不改变执行及异常清理。真实 Codrax/模型行为仍待接入后验收；没有提交真实 Trace 分析或修改冻结输出基线。
+
+确认本地无活动任务后更新 wheel、重启服务，安装文件逐字节匹配，health=ok。实际页面当前一个已发现 Codrax 对应一个绿色块，截图 outputs/workbench-ui/codrax-single-slot.jpg。原任务、报告及私人配置未改。核心 runner 增加监控代码，既有 engine revision 自动校验会识别代码变化；旧引擎任务续查仍遵循版本检查，不绕过身份契约，可明确重新分析。
+
+Linux HTTP ZIP 同步更新，SHA256=2a7f1ba8ddb7bc409d9749705a2c387ab69c1a0fbac2baaeb1c62a7e92a18291。Linux 多执行器真实调度、进程权限与崩溃记录状态待实际部署验证。
+
+### 2026-10-08：Dagster 风格运行工作台
+
+工作台首页改为全局任务表格、服务端搜索/状态筛选和独立详情抽屉；报告入口前置，提交/取消/恢复/重新分析沿用既有运行契约。列表仅新增提交人、Trace 名称、实测耗时和注册报告 ID 的显示投影，不改变分析事实、根因、统计、预算与缓存。搜索按字面匹配通配符，保留游标排序；迟到筛选响应和已关闭详情响应不覆盖当前页面。未知资源不填零，当前 Codrax 每槽位一个绿闲红忙块。
+
+UI/API 矩阵 31 passed、1 failed（新测试误预期无效状态为 400，现有契约为 422），修正测试后单项 1 passed；执行与报告链路 19 passed。未更新冻结基线。实际浏览器验证列表、筛选、详情、报告入口、操作菜单与 390px 窄屏，安装文件匹配源码且 health=ok。wheel 和 Linux HTTP ZIP 已更新，原数据保留。完整命令、首次失败与修正产物、截图及环境限制见 docs/workbench-acceptance.md 的本日 Dagster 改造记录。
+
+### 2026-10-08：Codrax 侧栏折叠与多执行器网格
+
+仅调整槽位展示组合：原生 details 负责展开/折叠，CSS 网格负责多个执行器排列，复用原有槽位事实投影与任务入口。每个执行器一个完整颜色方框，实际繁忙红色、空闲绿色、未知保留区别；未改变分析调度或配置。前端 8 项通过，新增三槽位一忙两闲及重复刷新验证；实际浏览器验证展开/折叠与窄屏，安装资源匹配、health=ok，wheel 和 Linux HTTP 包同步更新。详见 workbench-acceptance.md 本日侧栏记录。
+
+### 2026-10-08：数据接入方式与内部版本工具边界
+
+内部工具尚未实现，按用户回复先固定独立消息契约及校验模块，不引入动态服务定位器、第二套准备流程或分析规则。版本工具只查找/传输；服务后续负责用户选择、配额、内容验证、来源冻结及调度，receipt 不证明本地字节完整。界面统一上传/共享目录/按版本获取入口，版本入口标为待接入并禁用，现有上传与登记根流程保持行为。契约文档记录取消/恢复/幂等/血缘接线和真实环境待验，避免把合成协议校验当成功下载。
+
+相关矩阵 69 passed、1 skipped（Windows 符号链接创建权限）；安装态静态资源同步，浏览器验证入口，wheel/部署包更新。来源契约、复现命令和产物见 workbench-version-source-contract.md 与 workbench-acceptance.md。
+
+### 2026-10-08：Codrax 独立页签与执行吞吐监控
+
+按用户最新要求替换侧栏为第三页签，白底卡片绿/红边框及空闲/运行中文字。执行事实投影与 UI 分离：runner 的 endpoint worker 只写有界成功/失败计数，EndpointProgress 原子落盘、每秒聚合最多 61 桶；工作台按注册 engine_run_id 和 worker PID/创建时间读取，独立计算近 60 秒吞吐（次/分钟），缓存命中及失败不计入。旧/缺失/不明记录显示未知，不用任务总耗时推算模型速度。监控失败不改变结果、取消或缓存，不引入全局可变对象或新的调度策略。
+
+槽位/UI/vnext 54 项、Codrax 与工作台执行 18 项通过，补充隔离断言单项重跑通过。实际浏览器确认无侧栏、白底边框与窄屏；安装态一致，health=ok，wheel/部署包同步。没有更新冻结基线或调用真实模型。既有 engine revision 的续查版本边界保留。详细命令与产物、真实多执行器环境待验见 workbench-acceptance.md 同日记录。
+
+### 2026-10-08：对外 Codrax 品牌与执行器图标
+
+门户静态品牌统一 Codrax，每个槽位增加本地 CSS 芯片图标，保留原状态与速度投影。只改展示，不改内部协议/存储身份、规则或历史输出。前端 8 项通过，实际页面核对品牌/图标，安装资源与 wheel/部署包同步，截图和命令见 workbench-acceptance.md。
+
+### 2026-10-08：默认 profile 接入 Codrax
+
+用户授权默认接入后新增 default_codrax 窄模块，服务启动组合入口注册默认工具，HTTP 准入只依赖其就绪检查。保留已有 endpoints/参数/运维版本与其它预算，未配置时发现 PATH 工具；重复启动不重复修订。缺工具时默认分析明确拒绝，历史与报告可访问。旧冻结请求与缓存约定不改，未启用全量强制委托或读取工具私人配置。32 项不同的默认注册/CLI/API 测试通过；首轮一项新测试断言错误及修正重跑记录保留。实际默认 profile 已启用一个 Codrax 01，安装态一致且 health=ok，未执行真实模型调查。命令、安装记录、版本身份范围和部署待验见 workbench-acceptance.md。
+
+### 2026-10-08：Perfetto 图线程名称与标题
+
+按用户要求移除图标题的“·唤醒链”，等待证据标签改为“关联线程等待区间”。抽取启动图已有的 sched comm 名称恢复能力供帧图共用，每份源文件统一处理缺失线程名称；使用 mmap 定位目标 TID 的最新有效 prev/next comm，避免全文件正则遍历。原始 `<...>` 从调度事实恢复，无法恢复时明确显示“线程 TID”，前端标题与事件详情均有兜底。图中关系和图例同步名称，原始第一条根因、统计聚合、取证范围和缓存版本不变。
+
+相关 Python 回归 102 项通过，既有图渲染 Node 测试通过。真实 426.5 MiB QQ 音乐报告原地刷新，TID 28583 恢复为 Trace 记录的 NETWORK-INFO-WR；未自动打开页面，未修改已存在的启动概览改动。报告位于 outputs/jr1008/workspace/review/report.html。
+
+### 2026-10-08：Java 锁 owner 展示与重复结论合并
+
+用户指出 vsync 154050443 同时存在 Java锁竞争和 Java Monitor 锁等待。共用解释合并入口按明确 java_monitor 类型将补充锁事件合入原始第一条根因的详情，保留原名称、rank 和统计口径；其他类型锁不合并，重复合并保持幂等，未受影响的原对象身份保持不变。三个锁事件仍在图中标记为第一条根因，不重复图例。
+
+仅解析明确的 owner tid: 字段为 Linux TID，不将 ART 的 Thread-49 (318) 运行时编号当作 Linux TID。共用事实提取函数从同一锁等待片段取得对应 owner 的调度状态，缺失时明确标为未取得。真实 Trace 中 30427 是 TP-CPUBound-2，等待片段 Runnable 14.864 ms、Running 0.018 ms；30456 是 AMS-AdPreloader。这里只解释等待期间活动，现有片段未采集到持锁函数，不能声称查明了锁的获取位置。
+
+真实报告原地刷新并断言仅剩 Java锁竞争一条、owner 名称正确、图例一条。初次回归发现复制所有原对象违反既有身份契约，改为仅合并命中时复制，未修改旧测试或冻结基线；相关回归命令包含 test_java_lock_owners、test_vnext_frame_mechanisms、test_vnext_window_analysis、test_trace_display_names 和 test_deterministic_explanations。
+### 2026-10-08：Java 锁持有关系箭头
+
+按用户要求，Trace 图将明确 owner tid 的锁等待事件连接到对应持锁线程的调度事件。图投影与前端渲染分离：lock_owner_trace 仅复用已提取的 owner、锁等待区间和泳道，不新增分析根因、查询范围或缓存版本；无 owner 或泳道不画猜测关系，重复投影幂等。箭头从主线程锁等待红框指向 owner 状态，区别于调度唤醒，并按事件 ID 定位端点，持锁线程优先排在主线程之后。保留其他已有启动展示改动。
+
+真实 154050443 验证两条关系分别指向 30427/TP-CPUBound-2 和 30456/AMS-AdPreloader，锁根因仍为单条。Python 相关回归 104 passed，Node 验证箭头从事件条而非线程标题出发，真实图渲染验证两条箭头及 owner 标签。报告 outputs/jr1008/workspace/review/report.html 已刷新，未自动打开。
+
+### 2026-10-08：启动详情阅读顺序与根因选择
+
+启动大阶段与流程统计前置于时序，左侧按应用与启动次数导航，仅展示所选启动。单组和对比入口复用同一根因证据投影；根因选择器仅展开当前根因的详情，阶段与流程筛选、局部证据按钮和根因选择双向联动，已有证据框选继续复用。跨阶段根因保留完整区间，不切分或重新判断。分析输出、缓存、规则与取证范围不变，渲染不修改输入结果。
+
+轻量 Python 回归 72 passed，Node 图交互及新增启动导航／根因切换／无匹配阶段测试通过。使用已保存的四次真实启动结果刷新 outputs/startup-boundary-review-20261008/report-navigation.html，未重复解析 Trace，未自动打开报告。
+
+### 2026-10-08：启动高负载复用函数自身 Running 统计
+
+共用根因已按扣除子调用后的 Running 选函数，但启动统计仍沿用外层观察调用的名称、墙钟时长和次数。新增窄投影 startup_function_load，直接采用共享 function_detail 的函数名、Running 与调用次数，不重写负载规则；同一线程同名函数多次执行合并，嵌套查询选中同一函数时去重，证据区间取并集。Sleep、供给等其它根因不改。启动汇总和历史报告刷新均使用同一投影，保留原始保存结果、解析缓存和取证预算，重放保持幂等。
+
+相关 Python 回归 70 passed，既有 Node 交互测试通过。四份真实启动的既有支持证据刷新至 report-leaf-load.html；QQ 音乐 makeApplication 的统计从外层 bindApplication 328.491 ms 修正为自身 Running 66.181 ms，同线程 transact[android.app.IActivityManager:13] 的 5 次执行累计 Running 7.067 ms。这里只重放已有确定性证据，不声称重新分析过原始 Trace；HTTP 验证 200，未自动打开报告。
+
+### 2026-10-08：启动大阶段全景与根因区域
+
+后续按用户反馈降低密度：大阶段全景仅框选已有影响时长最大的三个根因，不按外层区间宽度排序；在相关线程框旁附问题名称并错行排布，长名称悬停可看全文，其余根因保留在原详情。Node 验证五个候选仅标记前三个、标签文字可见、微小影响不标记；统计与分析规则不变，两个已有报告已刷新。
+
+默认入口及“查看全部”进一步统一为完整启动过程的时序，标记全程影响最大的三个根因，不自动选中首个根因、不打开其详情。具体阶段仍展示阶段全景，只有具体根因选择才局部放大。初始投影与页面初始化共用全景裁剪及标记实现；Node 覆盖初始完整坐标、恢复查看全部与详情未默认选中，测试通过，报告原地刷新。
+
+点击响应／首帧／完成时，按该大阶段精确边界裁剪时序，不添加局部放大的上下文留白，也不默认选择第一个根因。按用户进一步要求，取消独立根因分布泳道，直接在图中相关线程的调度与调用栈范围上叠加透明虚线框，包含未进入前六个局部按钮的根因；它们是位置范围，不是影响时长估计。有现成证据事件时同步框选其关联线程，保留原图高度与布局。点击框线或已有根因按钮才进入局部证据与详情。执行流程原交互不变，不改事实、规则、统计或提取范围。Node 覆盖阶段完整坐标、主线程和工作线程框选、不增加独立泳道、阶段无根因和全景不默认展开详情，测试通过；单组与对比统计前置回归 2 passed，已有真实报告原地刷新，未自动打开。
+### 2026-10-08：Java 锁缩略图去除无关同期泳道
+
+按用户要求，Java monitor 结论已有明确 owner 关系时，图投影仅保留主线程、owner 箭头目标及其他已显示结论的标记证据线程，去除仅时间重叠的上下文泳道。不改变查询事实、分析窗口、第一条根因及统计；非 Java 锁图和 owner 关系缺失时保持原展示。筛选保持幂等，并同步关系、线程顺序和图事件数。
+
+相关 Python 回归 106 passed，前端渲染测试通过。真实 154050443 已验证仅三个线程（29115、30427、30456），两条 owner 箭头保留，mlog_thread、RenderThread 等无关泳道不再出现在该缩略图。当前报告原地刷新，未自动打开。
+### 2026-10-08：GC 完成等待与关键路径回收解释
+
+现有规则漏掉真实 ART 的 GC: Wait For Completion Alloc 和 Alloc young concurrent copying GC 打点。本轮作为业务增量在 analysis/gc.py 添加共用规则，按 Sleep/Running 区间并集取证；关联 GC 执行线程必须有已有阻塞贡献和完整回收区间。保留原始第一条根因、已有 runtime_pause 身份及统计，不叠加包含子调用的 GC 阶段时长，不把并发回收墙钟时长当作 STW。缺调度区间或关联阻塞线程调用栈时追加具体诊断。
+
+调查版本 32→33 以避免旧调查复用，解析版本和查询预算不变。相关回归 218 项通过，包含新增启动共用入口验证；真实 426.5 MiB Trace 重新分析和图渲染通过，四帧第一条根因保持原值，154050029 追加等待GC完成，图标记回收与关键阶段。当前报告原地刷新，未自动打开。完整取证、首次回归修复与仍缺失的 Ark GC / IPC / GPU / IO 证据链见 docs/analysis-evidence-gap-review.md。
+
+### 2026-10-08：移除报告内部调查诊断展示
+
+删除丢帧和启动报告的“进一步分析的证据缺口”区域；候选低于影响阈值、缺少调用栈等诊断保留在内部分析数据中，不再作为用户报告内容。已确认的补充解释、第一条根因及统计保持不变。JavaScript 语法检查、启动投影检查和当前真实报告重新渲染通过，报告未自动打开。
+
+### 2026-10-08：Java 与 ART 锁竞争分类详情
+
+在共用 analysis/lock_owners.py 按原始标记分类 Java Monitor 与 ART 运行时内部锁，保留每次等待的时间、具体锁名、等待方法及 owner 标识；同一方法或 owner 不作为锁对象身份，不把 ART 线程 ID 当作 Linux TID。混合事件标为 mixed_java_locks；既有第一根因名称、顺序和影响统计不变，补充事件继续归并，重复调用保持幂等，内核锁不参与 Java 事件归并。
+
+丢帧详情增加分类表，启动补充解释使用同一分类器并兼容已有缓存数据；持锁箭头和相关泳道筛选支持 ART 与混合锁。105 项相关 Python 回归通过，随后新增启动缓存投影验证通过（共 106 项）；前端 Trace 与启动交互测试通过，report.js 语法检查通过。真实 154050443 三次等待分别识别 InternTable、AssetManager Monitor、thread list；第一根因、总览和 owner 箭头数量与修改前一致，当前报告原地刷新，未自动打开。
+
+### 2026-10-08：启动混合调度状态根因分析
+
+按用户要求变更启动业务选择策略：某状态在完整观察区间内严格超过 60% 时只调查该状态，否则分别调查所有有时长证据的状态。未知时长保留在占比分母中，恰好 60% 不裁剪其他状态。新增共用 state_mix 组合点调用原确定性规则；普通帧的默认状态选择、根因模板和优先顺序不变。启动每个完整调用通过 all profile 一次获取事实，各状态共用完整调用边界，不切割跨阶段等待，不再只保留首条状态根因；未确认分支仅保留审计诊断。
+
+查询预算仍为原预算，解析缓存不变。启动决策身份增加 state-mix-60/1，以免旧单状态决策阻止新规则执行；查询缓存只保留紧凑根因和选择审计，不保存大型查询事实。新增严格阈值、未知时长、混合 Running/Sleep、单查询和状态标题映射回归；已有叶子 Running 合并规则继续复用。此项为有意的业务输出变化，不更新冻结输出基线，不自动打开报告。
+
+相关回归 49 项通过。扩大检查还发现现有 startup_wait 配置策略测试期待旧 thresholds-only 行为，以及冻结输出摘要的 blocker 优先级场景不匹配；本轮未改配置合并逻辑，也未更新冻结基线。当前旧报告未重新取证生成，不能仅刷新 HTML 得到缺失的其他状态根因。

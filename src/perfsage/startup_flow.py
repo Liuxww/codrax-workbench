@@ -84,8 +84,8 @@ def official_flow_stages(parts,platform='aosp'):
                          for p in parts[index+1:] if p['group']==part['group'])
         if rank<0 or (found is None and not later_marker):
             # Keep measured work available without pretending it is an official phase.
-            result.append(dict(part,stage='阶段边界未确认',work_segments=[part]));continue
-        label=labels[rank]
+            label='阶段边界未确认'
+        else:label=labels[rank]
         if result and result[-1]['stage']==label and result[-1]['group']==part['group'] and result[-1]['end_us']==part['start_us']:
             target=result[-1];target['end_us']=part['end_us']
             target['duration_ms']=(target['end_us']-target['start_us'])/1000
@@ -96,6 +96,13 @@ def official_flow_stages(parts,platform='aosp'):
         else:
             result.append(dict(part,stage=label,work_segments=[part]))
     return result
+
+
+def flow_range_label(part,start_us):
+    """Unknown flow extent stays measured and is not an official stage name."""
+    if part['stage']=='阶段边界未确认':
+        return '%.2fms～%.2fms'%((part['start_us']-start_us)/1000,(part['end_us']-start_us)/1000)
+    return part['stage']
 
 
 def analyze_flow(row):

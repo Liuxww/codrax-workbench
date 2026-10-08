@@ -1,0 +1,260 @@
+"""One persistent dispatcher, with engine-owned execution and service projections."""
+import json
+import shutil
+from threading import Event,Thread,RLock
+import time
+from .contracts import LIMITS,WorkbenchError
+from .storage import encode,identity
+from .processes import DispatcherLock,ProcessTree,worker_command,process_alive
+from .worker import authorized,execution_workspace,reconcile_mapping,save_projection,validate_request,input_summary
+from ..vnext import tasks
+
+
+TERMINAL={'completed','partial','failed','cancelled'}
+
+
+def _output_size(roots):
+    total=0
+    for root in roots:
+        if not root.exists():continue
+        for path in root.rglob('*'):
+            try:
+                if path.is_file():total+=path.stat().st_size
+            except FileNotFoundError:pass # atomic publication can rename a temp file
+    return total
+
+
+class Scheduler:
+    def __init__(self,store,limits=None):
+        self.store=store;self.limits=dict(LIMITS,**(limits or {}));self.active={}
+        self.lock=DispatcherLock(store.root/'scheduler.lock');self.stop_event=Event();self.thread=None
+        self.wake_event=Event()
+        self.guard=RLock();self.started=False;self.last_project=None;self.last_user={}
+    def start(self,background=True):
+        with self.guard:
+            if self.started:return self
+            self.stop_event.clear()
+            self.wake_event.clear()
+            self.lock.acquire()
+            try:self._recover()
+            except BaseException:self.lock.close();raise
+            self.started=True
+            if background:
+                self.thread=Thread(target=self._loop,name='workbench-dispatch',daemon=True);self.thread.start()
+        return self
+    def _loop(self):
+        while not self.stop_event.is_set():
+            try:self.tick()
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception('workbench dispatch tick failed')
+            self.wake_event.wait(.5);self.wake_event.clear()
+    def _recover(self):
+        with self.store.db() as db:
+            jobs=db.execute("SELECT * FROM jobs WHERE status IN ('running','preparing','stopping','queued','accepted')").fetchall()
+        for job in jobs:
+            status=reconcile_mapping(self.store,job) if job['kind']=='analysis' else None
+            alive=process_alive(job['pid'],job['start_identity']) if job['pid'] else False
+            if alive:
+                # Never adopt or kill an unowned process solely on its PID.
+                state='recovery_required'
+            elif status and status['status'] in ('completed','partial') and not job['cancel_requested']:
+                with self.store.db() as db:permitted=authorized(db,job)
+                if permitted:
+                    from .artifacts import publish_job
+                    # Recovery of a confirmed result is a dispatcher action,
+                    # fenced by the existing attempt and cancellation intent.
+                    with self.store.db(write=True) as db:
+                        db.execute("UPDATE jobs SET status='running' WHERE id=? AND attempt=? AND cancel_requested=0",
+                                   (job['id'],job['attempt']))
+                    publish_job(self.store,job['id'],status,attempt=job['attempt'])
+                    summary=input_summary(self.store,validate_request(job))
+                    save_projection(self.store,job['id'],job['attempt'],'analysis',**summary)
+                    state='partial' if summary['input_error_count'] else status['status']
+                else:state='cancelled'
+            elif job['cancel_requested']:state='cancelled'
+            elif job['status'] in ('running','preparing','stopping'):state='recovery_required'
+            else:continue
+            with self.store.db(write=True) as db:
+                db.execute('UPDATE jobs SET status=?,updated=? WHERE id=?',(state,time.time(),job['id']))
+                if not alive:
+                    db.execute("UPDATE attempts SET status='worker_lost',finished=?,reason='service_restart' "
+                               "WHERE job_id=? AND finished IS NULL",(time.time(),job['id']))
+    def notify_revocation(self,*args,**kwargs):
+        # Auth has already committed cancellation intent; next tick projects it.
+        self.wake_event.set()
+    def _cancel_engine(self,job):
+        try:
+            if job['engine_run_id']:
+                tasks.cancel_task(execution_workspace(self.store,job),job['engine_run_id'])
+            elif job['engine_request_id']:reconcile_mapping(self.store,job)
+        except Exception:
+            # Persisted intent is retried; a locked engine cannot block tree exit.
+            import logging
+            logging.getLogger(__name__).exception('engine cancellation deferred for job %s',job['id'])
+    def _poll(self):
+        samples={job_id:item['tree'].sample() for job_id,item in self.active.items()}
+        total_rss=sum(sample['rss_bytes'] for sample in samples.values())
+        for job_id,item in list(self.active.items()):
+            tree=item['tree']
+            with self.store.db() as db:job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
+            sample=samples[job_id];sample['global_tree_rss_bytes']=total_rss
+            sample['disk_free_bytes']=shutil.disk_usage(self.store.root).free
+            if time.monotonic()-item.get('last_output_check',0)>5:
+                workspace=execution_workspace(self.store,job)
+                run=job['engine_run_id']
+                roots=[workspace/run,workspace/'e'/run] if run else []
+                item['output_bytes']=_output_size(roots)
+                item['last_output_check']=time.monotonic()
+            sample['output_bytes']=item.get('output_bytes',0)
+            projection=json.loads(job['projection'] or '{}');phase=projection.get('phase',job['kind'])
+            stages=projection.get('stage_resources',{})
+            stage=stages.setdefault(phase,dict(peak_rss_bytes=0,sampled_seconds=0,cpu_seconds=0))
+            stage['peak_rss_bytes']=max(stage['peak_rss_bytes'],sample['rss_bytes'])
+            stage['sampled_seconds']+=max(0,sample['elapsed_seconds']-item.get('last_elapsed',0))
+            stage['cpu_seconds']+=max(0,sample['cpu_seconds']-item.get('last_cpu',0))
+            item['last_elapsed']=sample['elapsed_seconds'];item['last_cpu']=sample['cpu_seconds']
+            save_projection(self.store,job_id,job['attempt'],None,resources=sample,stage_resources=stages)
+            exceeded=(total_rss>self.limits['max_tree_rss_bytes'] or
+                      sample['elapsed_seconds']>self.limits['task_timeout_seconds'] or
+                      sample['cpu_seconds']>self.limits.get('task_cpu_seconds',float('inf')) or
+                      sample['disk_free_bytes']<self.limits.get('min_free_disk_bytes',0) or
+                      sample['output_bytes']>self.limits.get('max_output_bytes',self.limits['max_project_bytes']))
+            with self.store.db() as db:permitted=authorized(db,job)
+            if job['status'] not in TERMINAL and (exceeded or job['cancel_requested'] or not permitted):
+                with self.store.db(write=True) as db:
+                    db.execute("UPDATE jobs SET cancel_requested=1,status=CASE WHEN status IN ('running','preparing') "
+                               "THEN 'stopping' ELSE status END,error_code=COALESCE(error_code,?),updated=? WHERE id=?",
+                               ('resource_limit' if exceeded else None,time.time(),job_id))
+                if item.get('cancel_begin') is None:item['cancel_begin']=time.monotonic()
+                self._cancel_engine(job)
+                if tree.process.poll() is None and time.monotonic()-item['cancel_begin']>=self.limits['stop_grace_seconds']:
+                    tree.terminate()
+            code=tree.process.poll()
+            if code is not None:
+                with self.store.db(write=True) as db:
+                    current=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
+                    if current['status'] not in TERMINAL:
+                        state='cancelled' if current['cancel_requested'] else 'recovery_required'
+                        db.execute('UPDATE jobs SET status=?,updated=? WHERE id=?',(state,time.time(),job_id))
+                    state='cancelled' if current['cancel_requested'] else current['status'] if current['status'] in TERMINAL else 'worker_lost'
+                    db.execute('UPDATE attempts SET status=?,finished=COALESCE(finished,?),reason=COALESCE(reason,?) '
+                               'WHERE job_id=? AND number=?',(state,time.time(),'exit_'+str(code),job_id,job['attempt']))
+                tree.close();del self.active[job_id]
+    def _queue(self,kind):
+        with self.store.db() as db:
+            rows=db.execute("SELECT * FROM jobs WHERE kind=? AND status IN ('accepted','queued','ready') ORDER BY created,id",(kind,)).fetchall()
+            unresolved=db.execute("SELECT * FROM jobs WHERE status='recovery_required' AND pid IS NOT NULL").fetchall()
+        live=[row for row in unresolved if process_alive(row['pid'],row['start_identity'])]
+        capacity=1 if kind=='prepare' else self.limits['max_tasks']
+        if sum(row['kind']==kind for row in live)+sum(item['kind']==kind for item in self.active.values())>=capacity:return []
+        eligible=[]
+        for job in rows:
+            with self.store.db() as db:permitted=authorized(db,job)
+            if job['cancel_requested'] or not permitted:
+                with self.store.db(write=True) as db:
+                    db.execute("UPDATE jobs SET cancel_requested=1,status='cancelled',updated=? WHERE id=?",(time.time(),job['id']))
+                self._cancel_engine(job);continue
+            if job['pid'] and process_alive(job['pid'],job['start_identity']):continue
+            try:request=validate_request(job)
+            except WorkbenchError as exc:
+                with self.store.db(write=True) as db:
+                    db.execute("UPDATE jobs SET status='failed',error_code=?,updated=? WHERE id=?",(exc.code,time.time(),job['id']))
+                continue
+            if job['kind']=='analysis':
+                workers=int(request['configuration'].get('workers',2))
+                if workers>self.limits['workers']:
+                    with self.store.db(write=True) as db:db.execute("UPDATE jobs SET status='failed',error_code='worker_capacity' WHERE id=?",(job['id'],))
+                    continue
+                reserved=sum(int(json.loads(row['request']).get('configuration',{}).get('workers',2))
+                             for row in live if row['kind']=='analysis')
+                if workers+reserved+sum(item.get('workers',0) for item in self.active.values())>self.limits['workers']:continue
+                with self.store.db() as db:
+                    datasets=[db.execute('SELECT status FROM datasets WHERE id=? AND project_id=?',(value,job['project_id'])).fetchone()
+                              for value in request['dataset_ids']]
+                if any(not row or row[0] in ('failed','cancelled') for row in datasets):
+                    with self.store.db(write=True) as db:db.execute("UPDATE jobs SET status='failed',error_code='dataset_unavailable' WHERE id=?",(job['id'],))
+                    continue
+                if any(row[0]!='ready' for row in datasets):continue
+                status=reconcile_mapping(self.store,job)
+                if status and status.get('lease_active'):continue
+                if status and status['status'] not in ('queued','completed') and not job['explicit_resume']:
+                    with self.store.db(write=True) as db:db.execute("UPDATE jobs SET status='recovery_required' WHERE id=?",(job['id'],))
+                    continue
+            if any(item['project']==job['project_id'] or item['user']==job['creator'] for item in self.active.values()):continue
+            if any(row['project_id']==job['project_id'] or row['creator']==job['creator'] for row in live):continue
+            eligible.append(job)
+        return eligible
+    def _fair(self,rows):
+        projects=list(dict.fromkeys(row['project_id'] for row in rows))
+        if self.last_project in projects:
+            offset=projects.index(self.last_project)+1;projects=projects[offset:]+projects[:offset]
+        project=projects[0];members=[row for row in rows if row['project_id']==project]
+        users=list(dict.fromkeys(row['creator'] for row in members));last=self.last_user.get(project)
+        if last in users:
+            offset=users.index(last)+1;users=users[offset:]+users[:offset]
+        job=next(row for row in members if row['creator']==users[0])
+        self.last_project=project;self.last_user[project]=job['creator'];return job
+    def _launch(self,job):
+        attempt=job['attempt']+1;token=identity('gate');now=time.time()
+        with self.store.db(write=True) as db:
+            current=db.execute('SELECT * FROM jobs WHERE id=?',(job['id'],)).fetchone()
+            if current['cancel_requested'] or not authorized(db,current):return
+            if current['status'] not in ('accepted','queued','ready'):return
+            db.execute('UPDATE jobs SET status=?,attempt=?,updated=? WHERE id=?',
+                       ('preparing' if job['kind']=='prepare' else 'running',attempt,now,job['id']))
+            db.execute('INSERT INTO attempts(id,job_id,number,status,started,phase) VALUES(?,?,?,?,?,?)',
+                       (identity('attempt'),job['id'],attempt,'running',now,'launch'))
+        log=self.store.root/'logs';log.mkdir(exist_ok=True)
+        try:
+            tree=ProcessTree(worker_command(self.store,job['id'],attempt,token),
+                             log_path=log/(job['id']+'-'+str(attempt)+'.log'),memory_bytes=self.limits['max_tree_rss_bytes'],
+                             process_limit=self.limits.get('max_task_processes',self.limits['workers']+4))
+            with self.store.db(write=True) as db:
+                db.execute('UPDATE jobs SET pid=?,start_identity=? WHERE id=? AND attempt=?',
+                           (tree.pid,tree.identity,job['id'],attempt))
+                db.execute('UPDATE attempts SET pid=?,start_identity=? WHERE job_id=? AND number=?',
+                           (tree.pid,tree.identity,job['id'],attempt))
+            workers=int(json.loads(job['request']).get('configuration',{}).get('workers',2)) if job['kind']=='analysis' else 0
+            self.active[job['id']]=dict(tree=tree,project=job['project_id'],user=job['creator'],kind=job['kind'],workers=workers)
+            tree.release(token)
+        except Exception:
+            if 'tree' in locals():tree.terminate();tree.close();self.active.pop(job['id'],None)
+            with self.store.db(write=True) as db:
+                db.execute("UPDATE jobs SET status='recovery_required',error_code='worker_launch_failed' WHERE id=?",(job['id'],))
+                db.execute("UPDATE attempts SET status='failed',finished=?,reason='worker_launch_failed' WHERE job_id=? AND number=?",(time.time(),job['id'],attempt))
+            raise
+    def tick(self):
+        with self.guard:
+            if not self.started:return
+            self._poll()
+            with self.store.db() as db:
+                cancelled=db.execute("SELECT * FROM jobs WHERE cancel_requested=1 AND kind='analysis' AND engine_request_id IS NOT NULL").fetchall()
+            for job in cancelled:
+                status=tasks.lookup_task(execution_workspace(self.store,job),job['engine_request_id'])
+                if status and not status.get('cancel_requested'):
+                    reconcile_mapping(self.store,job)
+            if self.stop_event.is_set():return
+            for kind,capacity in (('prepare',1),('analysis',self.limits['max_tasks'])):
+                while sum(item['kind']==kind for item in self.active.values())<capacity:
+                    rows=self._queue(kind)
+                    if not rows:break
+                    self._launch(self._fair(rows))
+    def stop(self):
+        self.stop_event.set()
+        self.wake_event.set()
+        if self.thread and self.thread is not __import__('threading').current_thread():self.thread.join(timeout=5)
+        with self.guard:
+            # Shutdown is an interruption requiring explicit resume, not a rerun.
+            for job_id,item in self.active.items():
+                with self.store.db(write=True) as db:
+                    job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
+                    if job['status'] in TERMINAL:continue
+                    db.execute("UPDATE jobs SET cancel_requested=1,status='stopping',updated=? WHERE id=?",(time.time(),job_id))
+                self._cancel_engine(job)
+                item['cancel_begin']=time.monotonic()
+        deadline=time.monotonic()+self.limits['stop_grace_seconds']
+        while self.active and time.monotonic()<deadline:self.tick();time.sleep(.1)
+        with self.guard:
+            for item in self.active.values():item['tree'].terminate()
+            self._poll();self.lock.close();self.started=False

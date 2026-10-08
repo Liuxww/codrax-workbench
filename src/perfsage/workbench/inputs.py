@@ -1,0 +1,425 @@
+"""Bounded file admission and cancellable input preparation.
+
+The HTTP layer authorizes resources and writes upload chunks. This module never
+submits an engine task, downloads a URL, or selects a private configuration.
+"""
+import errno
+import hashlib
+import json
+import os
+from pathlib import Path, PureWindowsPath
+import stat
+import time
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile, LargeZipFile, ZipFile
+
+from .contracts import LIMITS, WorkbenchError
+from .storage import audit, encode, identity
+
+
+def _limits(overrides):
+    result = dict(LIMITS)
+    result.update(overrides or {})
+    return result
+
+
+def _linked(path):
+    info = path.lstat()
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & 0x400)
+
+
+def resolve_relative(root, relative):
+    """Reject aliases/reparse points as well as lexical Windows path escapes."""
+    if not isinstance(relative, str) or not relative or '\x00' in relative:
+        raise WorkbenchError('invalid_relative_path')
+    windows = PureWindowsPath(relative)
+    if windows.drive or windows.root or relative.startswith(('/', '\\')):
+        raise WorkbenchError('invalid_relative_path')
+    parts = relative.replace('\\', '/').split('/')
+    if any(part in ('', '..') or ':' in part or part.rstrip(' .') != part
+           for part in parts if part != '.'):
+        raise WorkbenchError('invalid_relative_path')
+    reserved = {'CON', 'PRN', 'AUX', 'NUL'} | {'COM%d' % n for n in range(1, 10)} | {'LPT%d' % n for n in range(1, 10)}
+    if any(part.split('.')[0].upper() in reserved for part in parts):
+        raise WorkbenchError('invalid_relative_path')
+    root_windows = PureWindowsPath(str(root))
+    if root_windows.drive.startswith('\\\\') or str(root).startswith(('\\\\', '//')):
+        raise WorkbenchError('invalid_import_root')
+    root = Path(root).absolute()
+    try:
+        for path in list(reversed(root.parents)) + [root]:
+            if _linked(path):
+                raise WorkbenchError('path_alias_forbidden')
+        current = root
+        for part in parts:
+            if part == '.':
+                continue
+            current = current / part
+            if _linked(current):
+                raise WorkbenchError('path_alias_forbidden')
+        current.resolve(strict=True).relative_to(root.resolve(strict=True))
+    except (OSError, ValueError) as exc:
+        raise WorkbenchError('input_unavailable') from exc
+    return current
+
+
+def _selection(side, kind):
+    if side not in ('target', 'baseline') or kind not in ('trace', 'metrics', 'windows'):
+        raise WorkbenchError('invalid_input_selection')
+
+
+def _disk_error(exc):
+    return WorkbenchError('capacity_exceeded', 507) if exc.errno in (errno.ENOSPC, errno.EDQUOT) else WorkbenchError('input_io_failed')
+
+
+class UploadSink:
+    """An unfinished upload has no dataset or asset record and cannot execute."""
+    def __init__(self, store, project_id, creator, name, side='target', kind='trace', limits=None):
+        _selection(side, kind)
+        if not isinstance(name, str) or not name or len(name) > 255 or any(c in name for c in '/\\:\x00'):
+            raise WorkbenchError('invalid_upload_name')
+        if name in ('.', '..') or name.rstrip(' .') != name:
+            raise WorkbenchError('invalid_upload_name')
+        self.store, self.project_id, self.creator = store, project_id, creator
+        self.name, self.side, self.kind = name, side, kind
+        self.limits = _limits(limits)
+        self.size, self.digest, self.closed = 0, hashlib.sha256(), False
+        self.dataset_id, self.asset_id = identity('dataset'), identity('asset')
+        self.directory = store.project_dir(project_id) / 'uploads'
+        self.directory.mkdir(parents=True, exist_ok=True)
+        # User names are metadata, never filesystem components.
+        self.temporary = self.directory / (self.asset_id + '.part')
+        self.destination = self.directory / (self.asset_id + Path(name).suffix.lower())
+        try:
+            self.stream = self.temporary.open('xb')
+        except OSError as exc:
+            raise _disk_error(exc) from exc
+
+    def write(self, block):
+        if self.closed:
+            raise WorkbenchError('upload_closed', 409)
+        if not isinstance(block, bytes):
+            raise WorkbenchError('invalid_upload_chunk')
+        try:
+            if self.size + len(block) > self.limits['max_upload_bytes']:
+                raise WorkbenchError('upload_too_large', 507)
+            # The service write transaction serializes concurrent capacity checks.
+            with self.store.db(write=True) as db:
+                disk = sum(path.stat().st_size for path in self.directory.iterdir() if path.is_file())
+                referenced = db.execute('SELECT COALESCE(SUM(size),0) FROM assets WHERE project_id=? AND root_id IS NOT NULL', (self.project_id,)).fetchone()[0]
+                if disk + referenced + len(block) > self.limits['max_project_bytes']:
+                    raise WorkbenchError('capacity_exceeded', 507)
+                self.stream.write(block)
+                self.stream.flush()
+            self.size += len(block)
+            self.digest.update(block)
+        except OSError as exc:
+            self.abort()
+            raise _disk_error(exc) from exc
+        except BaseException:
+            self.abort()
+            raise
+
+    def finish(self):
+        if self.closed:
+            raise WorkbenchError('upload_closed', 409)
+        if not self.size:
+            self.abort()
+            raise WorkbenchError('empty_upload')
+        try:
+            self.stream.flush()
+            os.fsync(self.stream.fileno())
+            self.stream.close()
+            with self.store.db(write=True) as db:
+                account = db.execute('SELECT enabled FROM users WHERE id=?', (self.creator,)).fetchone()
+                if not account or not account['enabled']:
+                    raise WorkbenchError('resource_not_found', 404)
+                count = db.execute('SELECT COUNT(*) FROM assets WHERE project_id=?', (self.project_id,)).fetchone()[0]
+                if count >= self.limits['max_files']:
+                    raise WorkbenchError('file_limit_exceeded', 507)
+                os.replace(self.temporary, self.destination)
+                request = dict(sources=[dict(asset_id=self.asset_id, side=self.side, kind=self.kind)], limits=self.limits)
+                db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
+                           (self.dataset_id, self.project_id, self.creator, 'accepted', encode(request), time.time()))
+                db.execute('INSERT INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind) VALUES(?,?,?,?,?,?,?,?,?)',
+                           (self.asset_id, self.dataset_id, self.project_id, self.name, str(self.destination), self.digest.hexdigest(), self.size, self.side, self.kind))
+                audit(db, self.creator, 'upload.completed', self.asset_id, self.project_id, dict(size=self.size))
+            self.closed = True
+            return dict(id=self.dataset_id, asset_id=self.asset_id, status='accepted')
+        except OSError as exc:
+            self.abort()
+            self.destination.unlink(missing_ok=True)
+            raise _disk_error(exc) from exc
+        except BaseException:
+            self.abort()
+            self.destination.unlink(missing_ok=True)
+            raise
+
+    def abort(self):
+        if not self.closed:
+            self.closed = True
+            self.stream.close()
+            self.temporary.unlink(missing_ok=True)
+
+
+def _fingerprint(info):
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def _check_cancel(cancelled):
+    if cancelled():
+        raise WorkbenchError('cancelled', 409, retryable=True)
+
+
+def _hash(path, expected, cancelled):
+    _check_cancel(cancelled)
+    if _linked(path) or _fingerprint(path.stat()) != expected:
+        raise WorkbenchError('input_changed', 409)
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        if _fingerprint(os.fstat(stream.fileno())) != expected:
+            raise WorkbenchError('input_changed', 409)
+        while True:
+            _check_cancel(cancelled)
+            block = stream.read(1024 * 1024)
+            if not block:
+                break
+            digest.update(block)
+        if _fingerprint(os.fstat(stream.fileno())) != expected:
+            raise WorkbenchError('input_changed', 409)
+    if _linked(path) or _fingerprint(path.stat()) != expected:
+        raise WorkbenchError('input_changed', 409)
+    return digest.hexdigest()
+
+
+def decode_windows(path, default_application=None, max_bytes=None):
+    """Decode existing Excel/JSON adapters only; never acquire referenced traces.
+
+    The caller must resolve every returned trace against registered project assets
+    before passing it to the engine. Absolute Excel references are not authority.
+    """
+    from perfsage.vnext.window_inputs import read_windows, validate_window_rows
+    path = Path(path)
+    limit = max_bytes or LIMITS['max_upload_bytes']
+    try:
+        if path.stat().st_size > limit:
+            raise WorkbenchError('window_input_too_large', 507)
+        if path.suffix.lower() == '.xlsx':
+            with ZipFile(path) as archive:
+                # XML expansion has a separate bounded budget; no extraction.
+                if sum(item.file_size for item in archive.infolist()) > min(limit, 32 * 1024 * 1024) or len(archive.infolist()) > 1000:
+                    raise WorkbenchError('window_container_too_large', 507)
+            rows = read_windows(path, default_application=default_application)
+        elif path.suffix.lower() == '.json':
+            value = json.loads(path.read_text(encoding='utf-8'))
+            rows = validate_window_rows(value.get('windows') if isinstance(value, dict) else value,
+                                        default_application=default_application)
+        else:
+            raise WorkbenchError('unsupported_window_format')
+        for row in rows:
+            trace = str(row['trace'])
+            # Drive-letter paths remain a caller-side registered asset lookup.
+            if '://' in trace or trace.startswith(('//', '\\\\')):
+                raise WorkbenchError('window_remote_source_forbidden')
+            row['trace_url'] = ''
+        return rows
+    except WorkbenchError:
+        raise
+    except (OSError, ValueError, KeyError, IndexError, UnicodeError, ParseError, BadZipFile, LargeZipFile, RuntimeError) as exc:
+        raise WorkbenchError('invalid_windows') from exc
+
+
+def _format(path, kind, limits):
+    if kind == 'windows':
+        decode_windows(path, max_bytes=limits['max_upload_bytes'])
+        return 'windows_' + path.suffix.lower().lstrip('.')
+    if kind == 'metrics':
+        if path.suffix.lower() not in ('.json', '.csv'):
+            raise WorkbenchError('unsupported_metrics_format')
+        if path.suffix.lower() == '.json':
+            try:
+                json.loads(path.read_text(encoding='utf-8'))
+            except (ValueError, UnicodeError) as exc:
+                raise WorkbenchError('invalid_metrics') from exc
+        return 'metrics_' + path.suffix.lower().lstrip('.')
+    from perfsage.vnext.importer import detect, TRACE_EXTENSIONS
+    if not path.name.lower().endswith(TRACE_EXTENSIONS):
+        raise WorkbenchError('unsupported_trace_format')
+    detected = detect(path, max_bytes=limits['max_upload_bytes'])
+    if detected not in ('openharmony_sys', 'text_ftrace', 'gzip_text_ftrace', 'html_systrace', 'zip_text_ftrace', 'zip_html_systrace', 'zip_gzip_text_ftrace'):
+        raise WorkbenchError('unsupported_trace_format')
+    return detected
+
+
+def _authorized_path(store, project_id, item):
+    if item.get('root_id'):
+        with store.db() as db:
+            root = db.execute('SELECT path,revision FROM import_roots WHERE id=? AND project_id=?', (item['root_id'], project_id)).fetchone()
+        if not root or not root['path']:
+            raise WorkbenchError('resource_not_found', 404)
+        if item.get('root_revision') is not None and root['revision'] != item['root_revision']:
+            raise WorkbenchError('import_root_changed', 409)
+        return resolve_relative(root['path'], item['relative_path']), root['revision']
+    with store.db() as db:
+        asset = db.execute('SELECT * FROM assets WHERE id=? AND project_id=? AND available=1', (item.get('asset_id'), project_id)).fetchone()
+    if not asset:
+        raise WorkbenchError('resource_not_found', 404)
+    managed = store.project_dir(project_id)
+    try:
+        relative = str(Path(asset['storage_path']).absolute().relative_to(managed.absolute()))
+    except ValueError as exc:
+        raise WorkbenchError('input_unavailable') from exc
+    return resolve_relative(managed, relative), None
+
+
+def _discover(store, dataset, request, cancelled, limits):
+    sources = request.get('sources')
+    if not isinstance(sources, list) or not sources:
+        raise WorkbenchError('invalid_input_sources')
+    candidates, errors, total = [], [], 0
+    for source in sources:
+        _check_cancel(cancelled)
+        if not isinstance(source, dict):
+            raise WorkbenchError('invalid_input_sources')
+        side, kind = source.get('side', 'target'), source.get('kind', 'trace')
+        _selection(side, kind)
+        try:
+            path, revision = _authorized_path(store, dataset['project_id'], source)
+            paths = [path]
+            # Iterative traversal avoids recursive stack overflow and follows no links.
+            while paths:
+                _check_cancel(cancelled)
+                current = paths.pop()
+                if _linked(current):
+                    errors.append(dict(name=current.name, error_code='path_alias_forbidden'))
+                    continue
+                if current.is_dir():
+                    before = _fingerprint(current.stat())
+                    with os.scandir(current) as directory:
+                        children = []
+                        for child in directory:
+                            _check_cancel(cancelled)
+                            children.append(Path(child.path))
+                            if len(children) + len(paths) + len(candidates) > limits['max_files']:
+                                raise WorkbenchError('file_limit_exceeded', 507)
+                    if _fingerprint(current.stat()) != before:
+                        raise WorkbenchError('input_changed', 409)
+                    paths.extend(sorted(children, key=lambda item: item.name, reverse=True))
+                    continue
+                if not current.is_file():
+                    errors.append(dict(name=current.name, error_code='input_not_regular'))
+                    continue
+                info = current.stat()
+                total += info.st_size
+                if len(candidates) >= limits['max_files'] or info.st_size > limits['max_upload_bytes'] or total > limits['max_project_bytes']:
+                    raise WorkbenchError('capacity_exceeded', 507)
+                upload = None
+                if source.get('asset_id'):
+                    with store.db() as db:
+                        upload = db.execute('SELECT name,sha256,size FROM assets WHERE id=? AND project_id=?',
+                                            (source['asset_id'], dataset['project_id'])).fetchone()
+                    if upload['size'] != info.st_size:
+                        raise WorkbenchError('input_changed', 409)
+                item = dict(asset_id=source.get('asset_id') or identity('asset'), path=str(current), name=upload['name'] if upload else current.name,
+                            size=info.st_size, side=side, kind=kind, root_id=source.get('root_id'),
+                            relative_path=source.get('relative_path'), root_revision=revision, fingerprint=_fingerprint(info))
+                if upload:
+                    item['expected_sha256'] = upload['sha256']
+                if item['root_id']:
+                    with store.db() as db:
+                        root = db.execute('SELECT path FROM import_roots WHERE id=?', (item['root_id'],)).fetchone()
+                    item['relative_path'] = str(current.relative_to(Path(root['path']).absolute()))
+                candidates.append(item)
+        except WorkbenchError as exc:
+            if exc.code in ('cancelled', 'capacity_exceeded', 'file_limit_exceeded', 'input_changed'):
+                raise
+            errors.append(dict(name=source.get('relative_path', 'upload'), error_code=exc.code))
+    return dict(schema=1, frozen=True, complete=False, entries=[], candidates=candidates, errors=errors)
+
+
+def validate_manifest_entry(store, project_id, entry, cancelled=lambda: False):
+    """Verify an exact registered observation before the task facade handoff."""
+    with store.db() as db:
+        registered = db.execute('SELECT * FROM assets WHERE id=? AND project_id=? AND available=1',
+                                (entry['asset_id'], project_id)).fetchone()
+    if not registered:
+        raise WorkbenchError('resource_not_found', 404)
+    if any(registered[key] != entry[key] for key in ('sha256', 'size', 'side', 'kind', 'root_id')):
+        raise WorkbenchError('input_changed', 409)
+    path, _ = _authorized_path(store, project_id, entry)
+    if Path(registered['storage_path']).absolute() != path.absolute():
+        raise WorkbenchError('input_changed', 409)
+    if path.stat().st_size != entry['size'] or _hash(path, entry['fingerprint'], cancelled) != entry['sha256']:
+        raise WorkbenchError('input_changed', 409)
+    return path
+
+
+def prepare_dataset(store, dataset_id, cancelled=lambda: False):
+    """Freeze a selection once, then hash/check its exact files on every retry."""
+    with store.db() as db:
+        dataset = db.execute('SELECT * FROM datasets WHERE id=?', (dataset_id,)).fetchone()
+    if not dataset:
+        raise WorkbenchError('resource_not_found', 404)
+    request = json.loads(dataset['request'])
+    limits = _limits(request.get('limits'))
+    manifest = json.loads(dataset['manifest']) if dataset['manifest'] else None
+    if manifest and manifest.get('complete'):
+        _check_cancel(cancelled)
+        # No re-enumeration or changed digest on retries after publication.
+        for entry in manifest['entries']:
+            path, _ = _authorized_path(store, dataset['project_id'], entry)
+            if _hash(path, entry['fingerprint'], cancelled) != entry['sha256']:
+                raise WorkbenchError('input_changed', 409)
+        return manifest
+    try:
+        if manifest is None:
+            proposed = _discover(store, dataset, request, cancelled, limits)
+            with store.db(write=True) as db:
+                prior = db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset_id,)).fetchone()[0]
+                if prior:
+                    manifest = json.loads(prior)
+                else:
+                    manifest = proposed
+                    db.execute('UPDATE datasets SET manifest=?,status=? WHERE id=?', (encode(manifest), 'preparing', dataset_id))
+        entries, errors = [], list(manifest['errors'])
+        for candidate in manifest['candidates']:
+            _check_cancel(cancelled)
+            try:
+                path, _ = _authorized_path(store, dataset['project_id'], candidate)
+                sha256 = _hash(path, candidate['fingerprint'], cancelled)
+                if candidate.get('expected_sha256') and sha256 != candidate['expected_sha256']:
+                    raise WorkbenchError('input_changed', 409)
+                detected = _format(path, candidate['kind'], limits)
+                if _fingerprint(path.stat()) != candidate['fingerprint']:
+                    raise WorkbenchError('input_changed', 409)
+                entries.append(dict(candidate, sha256=sha256, format=detected))
+            except WorkbenchError as exc:
+                if exc.code in ('cancelled', 'input_changed'):
+                    raise
+                errors.append(dict(asset_id=candidate['asset_id'], name=candidate['name'], error_code=exc.code))
+            except OSError:
+                errors.append(dict(asset_id=candidate['asset_id'], name=candidate['name'], error_code='input_unavailable'))
+        _check_cancel(cancelled)
+        manifest = dict(manifest, entries=entries, errors=errors, complete=True)
+        with store.db(write=True) as db:
+            # A concurrent retry cannot replace an already published manifest.
+            prior = json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset_id,)).fetchone()[0])
+            if prior.get('complete'):
+                return prior
+            registered = {row['id'] for row in db.execute('SELECT id FROM assets WHERE project_id=?', (dataset['project_id'],))}
+            new_entries = [entry for entry in entries if entry['asset_id'] not in registered]
+            used = db.execute('SELECT COALESCE(SUM(size),0) FROM assets WHERE project_id=?', (dataset['project_id'],)).fetchone()[0]
+            if len(registered) + len(new_entries) > limits['max_files'] or used + sum(entry['size'] for entry in new_entries) > limits['max_project_bytes']:
+                raise WorkbenchError('capacity_exceeded', 507)
+            for entry in entries:
+                db.execute('INSERT OR IGNORE INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind,root_id,relative_path) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                           (entry['asset_id'], dataset_id, dataset['project_id'], entry['name'], entry['path'], entry['sha256'], entry['size'], entry['side'], entry['kind'], entry['root_id'], entry['relative_path']))
+            status = 'ready' if entries else 'failed'
+            db.execute('UPDATE datasets SET manifest=?,status=?,error_code=? WHERE id=?',
+                       (encode(manifest), status, 'partial_inputs' if entries and errors else ('no_supported_inputs' if not entries else None), dataset_id))
+        return manifest
+    except WorkbenchError as exc:
+        with store.db(write=True) as db:
+            db.execute('UPDATE datasets SET status=?,error_code=? WHERE id=? AND status!=?',
+                       ('cancelled' if exc.code == 'cancelled' else 'failed', exc.code, dataset_id, 'ready'))
+        raise

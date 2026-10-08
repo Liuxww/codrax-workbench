@@ -448,19 +448,21 @@ def _execute(endpoint,task_dir,request,timeout,cancel_check=None):
         else:working_dir=configured
     started=perf_counter();process=subprocess.Popen([endpoint['path']]+arguments,
         cwd=str(working_dir),stdout=subprocess.PIPE,stderr=subprocess.PIPE,shell=False)
-    deadline=started+timeout
-    while True:
-        if cancel_check is not None and cancel_check():
-            process.kill();process.communicate()
-            raise CodraxCancelled('Codrax execution cancelled by PerfSage run request')
-        remaining=deadline-perf_counter()
-        if remaining<=0:
-            process.kill();process.communicate()
-            raise TimeoutError('Codrax execution exceeded %.1f seconds' % timeout)
-        try:
-            stdout,stderr=process.communicate(timeout=min(1.0,remaining));break
-        except subprocess.TimeoutExpired:
-            continue
+    from ..codrax_runtime import running
+    with running(directory,endpoint,getattr(process,'pid',None)):
+        deadline=started+timeout
+        while True:
+            if cancel_check is not None and cancel_check():
+                process.kill();process.communicate()
+                raise CodraxCancelled('Codrax execution cancelled by PerfSage run request')
+            remaining=deadline-perf_counter()
+            if remaining<=0:
+                process.kill();process.communicate()
+                raise TimeoutError('Codrax execution exceeded %.1f seconds' % timeout)
+            try:
+                stdout,stderr=process.communicate(timeout=min(1.0,remaining));break
+            except subprocess.TimeoutExpired:
+                continue
     elapsed=(perf_counter()-started)*1000
     if process.returncode:
         detail=stderr.decode('utf-8','replace')[-2000:]
@@ -533,6 +535,8 @@ def delegate(run_dir,findings,sources,config,cancel_check=None):
     task_dir=Path(run_dir)/'codrax';task_dir.mkdir(parents=True,exist_ok=True)
     progress_lock=Lock();progress={'finished':0,'active':{}}
     def worker(endpoint):
+        from ..codrax_runtime import EndpointProgress
+        telemetry=EndpointProgress(task_dir,endpoint['id'])
         rows=[]
         while True:
             if cancel_check is not None and cancel_check():
@@ -553,6 +557,7 @@ def delegate(run_dir,findings,sources,config,cancel_check=None):
                     endpoint_id=endpoint['id'],error_type=type(exc).__name__,error=str(exc))))
                 task_status='failed'
             finally:
+                telemetry.finished(task_status)
                 queue.task_done()
                 with progress_lock:
                     progress['finished']+=1;progress['active'].pop(endpoint['id'],None)

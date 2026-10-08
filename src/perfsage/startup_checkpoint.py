@@ -5,7 +5,8 @@ from .vnext.contracts import stable_id
 
 def startup_identity(record):
     # Old completed decisions may include counter/async markers as function work.
-    return stable_id('startup-decision', dict(marker_policy='non-stack-marker-exclusion/1', record=record))
+    return stable_id('startup-decision', dict(marker_policy='non-stack-marker-exclusion/1',
+                                             state_analysis_policy='state-mix-60/1', record=record))
 
 
 def check_cancelled(cancelled):
