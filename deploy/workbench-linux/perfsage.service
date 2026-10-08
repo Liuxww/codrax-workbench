@@ -9,6 +9,7 @@ Group=perfsage
 WorkingDirectory=/var/lib/perfsage
 Environment=PYTHONUTF8=1
 Environment=PYTHONUNBUFFERED=1
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
 ExecStart=/opt/perfsage/venv/bin/perfsage-workbench --workspace /var/lib/perfsage serve --port 8765 --deployment /etc/perfsage/deployment.json
 Restart=on-failure
 RestartSec=5s

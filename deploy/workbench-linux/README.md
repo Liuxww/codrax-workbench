@@ -1,5 +1,19 @@
 # Linux 公司内网 HTTP 门户
 
+## 一条命令安装并启动
+
+在 Git 仓库根目录执行（IP 和 Codrax 路径换成实际值）：
+
+```bash
+sudo python3 deploy/workbench-linux/start.py --server-ip 7.12.34.56 --allow-company-ip --codrax /你的路径/codrax
+```
+
+服务器需已有 Python 3.10+（含venv/pip）、Nginx、systemd和sudo。脚本自动构建wheel、生成IP配置、调用install.sh、登记Codrax、交互初始化登录账号、检查Nginx并启动服务；不要求手工输入wheel文件名，不需要模型API。首次仍会提示输入登录账号和两次密码。Codrax本身依赖及运行配置须已准备，--help成功不代表模型调查已经有效。
+
+已完整安装时使用同一命令直接启动，不重新构建/安装/初始化，不修改已保存IP配置。Codrax已在/usr/local/bin/codrax时可省略--codrax。安装残缺、IP不同或既有Nginx配置不同会停下，不能通过删除历史数据来处理。此入口不自动升级已安装服务；更新代码仍使用下文停服备份升级流程。端口可加 --public-port 8080；离线依赖可加 --wheelhouse /path/to/wheels（须包括构建依赖setuptools）；Nginx包含目录不同可加 --nginx-conf-dir /实际目录。Git拉取需要确认新增start.py已经提交并同步，现有服务不由脚本开放防火墙。仅预构建ZIP解压部署时，命令改为 sudo python3 start.py，其余参数相同。
+
+脚本运行时目录中的Codrax不能覆盖不同版本的/usr/local/bin/codrax；需要升级执行器时，先停分析再按运维流程明确更新。未实际连接公司Linux服务器，下面的模拟验证不能替代现场部署验收。
+
 这是可交给运维执行的部署包；没有连接服务器、开放网卡或配置防火墙。服务器 IP 在部署时填写，不需要域名或证书。首次部署使用固定目录：程序 `/opt/perfsage/venv`，数据 `/var/lib/perfsage`，配置 `/etc/perfsage`，服务账号 `perfsage`。不要把数据放在程序安装目录。
 
 浏览器 → `http://服务器IP[:端口]` 的 Nginx → 服务器 `127.0.0.1:8765` 的 PerfSage → 后台分析进程。所有登录用户共享项目、任务、报告和已登记原始 Trace；账号用于操作人审计。仅开放代理的入口端口，后台8765不需要开放。HTTP传输不加密，这是用户当前选择；后续HTTPS改造须另行确认。

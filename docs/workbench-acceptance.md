@@ -359,3 +359,9 @@ wheel 和 Linux HTTP ZIP 更新，含默认接入部署说明，SHA256=d7af7d185
 用户确认公司服务器使用7.x地址。render.py 新增显式 --allow-company-ip，生成 allow_company_http=true；后端 deployment.py 和 verify.py 同步接受运维指定的非RFC1918公司IPv4。默认RFC1918校验保持，准确Host/Origin与端口、登录/CSRF、回环监听和防火墙行为不变；回环、链路本地、多播、保留地址、0/8及IPv6仍拒绝。此选项不代表程序验证网络隔离或开启公网服务。
 
 `python -m pytest tests/test_workbench_deployment.py tests/test_workbench_linux_deploy.py -q --junitxml=outputs/workbench-local/company-ip-regression.xml` 为54 passed，覆盖7.x、100.64.x、80/8080端口、未显式启用拒绝、错误标记组合与非法地址、真实HTTP Host拒绝。仅用合成IP和TestClient，未访问实际公司服务器。安装态deployment.py与wheel已同步，构建日志company-ip-build.log，Linux包已重建；Git同步部署需同时重建安装wheel，不能只改render.py。现有本机配置不使用新选项，无需重启本机服务。
+
+### 2026-10-08：Linux 单命令安装启动入口
+
+新增deploy/workbench-linux/start.py，复用render.py、install.sh、已安装Store/CLI和systemd，不复制模型配置或分析规则。Git首次部署自动构建唯一wheel；预构建ZIP直接使用已有wheel。支持显式公司IPv4、端口、Codrax路径、离线wheelhouse和Nginx包含目录。首次交互设置账号，不设默认密码；完整既有安装只启动，残缺安装、不同IP或不同Nginx配置拒绝覆盖，已有不同Codrax不自动替换，文件比较以流式SHA256完成。Codrax固定安装路径纳入新systemd单元PATH。此入口不自动升级、备份恢复或安装发行版系统依赖，不访问私人配置，也不改防火墙。
+
+`python -m pytest tests/test_workbench_linux_start.py tests/test_workbench_linux_deploy.py -q --junitxml=outputs/workbench-local/linux-one-command-followup.xml` 为25 passed。模拟完整首次构建/安装/初始化/Nginx/启动命令路径与重复运行不构建、不初始化、保持旧配置，验证IP变化及残缺状态、配置碰撞拒绝。首次24 passed/1 failed（Windows模拟测试未将Python3.8开发环境模拟为目标3.10），修正测试环境后通过，初始产物linux-one-command.xml保留，未改冻结分析基线。启动器--help已检查，Linux ZIP加入start.py。没有实际Linux服务器，真实sudo/systemd/Nginx/pip/Codrax及公司网络仍需现场验收；不能将模拟通过表述为一键部署已经成功。
