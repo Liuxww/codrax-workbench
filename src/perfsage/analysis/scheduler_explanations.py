@@ -6,14 +6,16 @@ def scheduler_state_explanations(finding):
     if allowed is not None and finding.get('thread_id') not in {int(tid) for tid in allowed}:return []
     primary=(finding.get('hypotheses') or [{}])[0]
     analysis=primary.get('state_analysis') or {}
-    from .scheduler_patterns import switching_wait_states
+    from .state_mix import (select_scheduler_states, core_switching_wait_states,
+                            MIN_SUPPLEMENTARY_STATE_SHARE)
     from .repeated_lock_wait import repeated_lock_wait_causes
     result=finding.get('result') or {}
     switching=primary.get('scheduler_transitions') or result.get('scheduler_transitions') or {}
-    triggered=switching_wait_states(switching)
     minimum=int(float((finding.get('supplementary_policy') or {}).get('explanation_min_duration_ms',1))*1e6)
     observed=dict(finding,start_ns=finding.get('start_ns',int(float(result.get('start_time_us') or 0)*1000)),
                   end_ns=finding.get('end_ns',int(float(result.get('end_time_us') or 0)*1000)))
+    selection=select_scheduler_states(observed,result) if result.get('states_ns') else analysis
+    triggered=core_switching_wait_states(switching,selection)
     comparison=finding.get('comparison') or {}
     relative=comparison.get('status') in ('paired','cohort')
     deltas=comparison.get('state_delta_ns') or {}
@@ -34,6 +36,9 @@ def scheduler_state_explanations(finding):
         title=_hypothesis_title(branch)
         if title=='原因待确认' or title==_hypothesis_title(primary):continue
         state=branch['state']
+        share=(selection.get('shares') or {}).get(state)
+        if share is not None and share<MIN_SUPPLEMENTARY_STATE_SHARE:continue
+        if branch.get('investigation_trigger')=='frequent_wait_transition' and state not in triggered:continue
         if relative and deltas.get(state,0)<=0:continue
         impact=wait_impact_ns(branch)
         if state in triggered and impact<minimum:continue

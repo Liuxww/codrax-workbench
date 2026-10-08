@@ -105,10 +105,34 @@ def test_query_snapshot_adds_compact_switch_facts():
     assert len(result['scheduler_transitions']['pairs'])==2
 
 
+@pytest.mark.parametrize('runnable_ms',[2,9,10])
+def test_minor_frequent_runnable_does_not_become_a_core_conclusion(runnable_ms):
+    observation,facts=sample()
+    facts['states_ns']=dict(running=(100-runnable_ms)*MS,runnable=runnable_ms*MS)
+    facts['scheduler_transitions']=dict(frequent=True,pairs=[dict(
+        from_state='running',to_state='runnable',count=100)])
+    roots=analyze_observation(observation,facts)[0]
+    core=runnable_ms>=10
+    assert bool(roots[0]['state_analysis']['branches'])==core
+    assert ('runnable' in plan_evidence_query(observation)['profiles'])==core
+    causes=scheduler_state_explanations(dict(observation,hypotheses=roots))
+    assert any(cause.get('scheduler_state')=='runnable' for cause in causes)==core
+
+
+def test_cached_minor_switching_branch_is_not_projected_as_a_conclusion():
+    finding=dict(start_ns=0,end_ns=100*MS,result=dict(states_ns=dict(running=98*MS,runnable=2*MS)),
+        hypotheses=[dict(mechanism='function_load',function='draw',state_analysis=dict(
+            shares=dict(running=.98,runnable=.02),branches=[dict(
+                state='runnable',mechanism='cpu_scheduling_delay',status='supported',
+                reason='waiting',candidate_impact_ns=2*MS,
+                investigation_trigger='frequent_wait_transition')]))])
+    assert scheduler_state_explanations(finding)==[]
+
+
 def test_switch_explanation_requires_exact_sleep_on_lock_not_marker_or_foreign_thread():
     finding=dict(thread_id=10,start_ns=0,end_ns=3*MS,hypotheses=[dict(scheduler_transitions=dict(
         frequent=True,switch_count=40,short_span_ratio=1,pairs=[dict(from_state='running',to_state='sleep',count=20)]))],
-        result=dict(functions=[
+        result=dict(states_ns=dict(sleep=2*MS,running=MS),functions=[
             dict(name='monitor contention',thread_id=10,start_ns=0,end_ns=MS,state_intervals_ns=dict(sleep=[[0,MS]])),
             dict(name='monitor contention',thread_id=10,start_ns=MS,end_ns=2*MS,state_intervals_ns=dict(sleep=[[MS,2*MS]])),
             dict(name='monitor contention',marker_type='C',thread_id=10,start_ns=0,end_ns=MS,state_intervals_ns=dict(sleep=[[0,MS]])),

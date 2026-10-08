@@ -194,6 +194,16 @@ sudo systemctl start perfsage.service
 
 参考：[Nginx代理与请求缓冲](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)、[systemd停止语义](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html)、[HTTP可用的安全随机数](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/getRandomValues)。
 
+## 更新后页面恢复
+
+手工替换源码后，仍需运行本目录 `update.py` 更新已安装的服务包；仅刷新浏览器不会更新后台 Python 进程。更新前等待活动任务结束，更新成功后重新加载页面一次。
+
+工作台启动时固定同一份 HTML、JavaScript 和 CSS，并以内容版本标记关联资源及接口。旧页面检测到服务版本变化会暂停自动读取，提示刷新；旧版本页面的写请求会被拒绝，避免错误提交。尚未提交的表单请先保存，不自动刷新或重发任务。重启期间暂停列表读取，每 30 秒检查恢复；同版本恢复后继续刷新。登录页的正常未登录状态返回 200，不再制造预期的 401 错误。
+
+更新脚本在 `systemctl is-active` 后额外等待实际后台健康接口，最长 60 秒；失败会停止服务并报错，不会提示更新成功。配置、依赖等具体启动错误记录在 `runtime/logs/service.log`。
+
+停机期间 Nginx 仍可能返回 502，这表示后端尚不可用，浏览器可能记录一次请求错误；恢复处理不能消除实际停机。持续 502、500 或无效响应仍需检查 `runtime/logs/service.log`、`runtime/logs/nginx-error.log` 与 `journalctl -u perfsage`，不能当作空任务列表。
+
 ## 本次交付验证（2026-10-06）
 
 Windows源码工作台154 passed/1 skipped（146.55秒，唯一skip为symlink权限）；隔离安装wheel的HTTP边界/部署生成/UI/任务接口54 passed（39.59秒）。Git Bash执行install.sh语法检查通过；render/verify Python编译通过；包内文件和wheel对应源码检查通过。HTTP-IP登录会话、非Secure/HttpOnly/SameSite Cookie、正确Host/Origin成功及错误拒绝、RFC1918显式配置、无randomUUID的真实app.js行为均由合成测试覆盖。

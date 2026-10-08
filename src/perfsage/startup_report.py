@@ -5,7 +5,7 @@ from collections import defaultdict
 import json
 import hashlib
 from .startup_segments import execution_segments
-from .startup_milestones import response_observed,startup_phase_data,startup_display_end
+from .startup_milestones import response_observed,startup_phase_data,startup_display_end,first_frame_label
 from .startup_result import feature_path_keys,startup_report_view,startup_focus_evidence
 from .startup_flow import flow_display_name, official_flow_stages, flow_range_label
 from .analysis.lock_owners import classify_java_lock_cause
@@ -184,11 +184,10 @@ def timeline(row, scale, affected, side, single=False):
             point=x(relation['service_end_us'])
             pieces.append('<path class="dependency-link" d="M %.2f %d L %.2f %d" stroke="#9a6518" stroke-dasharray="3 3" fill="none"><title>%s → 主线程：同步Binder返回</title></path>' %
                           (point,dep_y,point,main_y+43,e(dep['thread_name'])))
-    automatic=(row.get('milestone_evidence') or {}).get('first_frame') in SUBMISSION_PROXIES
     response_evidence=(row.get('milestone_evidence') or {}).get('response')
     milestones=[('响应',row['response_us'])] if response_observed(row) else []
     if row.get('first_frame_us') is not None:
-        milestones.append(('首帧提交' if automatic else '首帧送显',row['first_frame_us']))
+        milestones.append((first_frame_label(row),row['first_frame_us']))
     if row.get('complete_us') is not None:
         milestones.append(('观察区间结束' if (row.get('milestone_evidence') or {}).get('complete')=='external_Excel_interval_end'
                            else '内容加载完成',row['complete_us']))
@@ -207,8 +206,10 @@ def timeline(row, scale, affected, side, single=False):
 def _stage_metrics(row):
     flow=row.get('flow_analysis',{})
     return [['响应',fmt(row['durations_ms'].get('response'),' ms') if response_observed(row) else '未观测'],
-            ['首帧','首帧未观测' if row.get('first_frame_us') is None else
-             fmt(row['durations_ms'].get('present'),' ms') if response_observed(row) else '未观测'],
+            [first_frame_label(row),'首帧未观测' if row.get('first_frame_us') is None else
+             fmt(row['durations_ms'].get('present'),' ms') if response_observed(row) else
+             fmt(row['durations_ms'].get('first_frame'),' ms')+'（自启动开始）'
+             if (row.get('milestone_evidence') or {}).get('first_frame')=='application_draw_completed_fallback' else '未观测'],
             ['完成',fmt(row['durations_ms'].get('content'),' ms') if flow.get('completion_observed') else '未观测']]
 
 
@@ -239,8 +240,7 @@ def _single_report(result):
         anchor='startup-%d'%index
         flow=row['flow_analysis']
         stages=[p for p in flow['stages'] if p['group']!='首帧后观察']
-        automatic=(row.get('milestone_evidence') or {}).get('first_frame') in SUBMISSION_PROXIES
-        first_label='首帧提交' if automatic else '首帧送显'
+        first_label=first_frame_label(row)
         metrics=_stage_metrics(row)
         if (row.get('milestone_evidence') or {}).get('start')=='application_lifecycle_start_not_input_up':
             metrics[0]=['响应','未观测']
@@ -308,8 +308,8 @@ def render_startup_report(result):
     baselines = [r for r in result['startups'] if r['side']=='baseline']
     if not baselines:
         return _single_report(result)
-    first_label=('首帧提交' if any((r.get('milestone_evidence') or {}).get('first_frame') in
-                    SUBMISSION_PROXIES for r in targets) else '首帧送显')
+    endpoint_labels={first_frame_label(r) for r in targets+baselines}
+    first_label=next(iter(endpoint_labels)) if len(endpoint_labels)==1 else '首帧（边界见详情）'
     anchors = {(r['trace_id'],r['startup_id']): 'startup-%d' % i for i,r in enumerate(targets)}
     labels=startup_labels(result['startups'])
     problems=population_problems(result)
@@ -375,8 +375,7 @@ def render_startup_report(result):
     def regression_delta(row):
         return next((c['delta_ms'] for c in row.get('latency_comparisons',[]) if c['endpoint']=='first_frame_us'),None)
     for row in sorted(targets,key=lambda r:regression_delta(r) or 0,reverse=True):
-        automatic=(row.get('milestone_evidence') or {}).get('first_frame') in SUBMISSION_PROXIES
-        first_label='首帧提交' if automatic else '首帧送显'
+        first_label=first_frame_label(row)
         flow=row.get('android_flow') or []
         flow_table=('<h3>启动阶段与关键流程</h3>'+table(
             ['一级阶段','关键流程','耗时'],[[e(item['group']),e(item['stage']),

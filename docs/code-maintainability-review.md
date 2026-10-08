@@ -1,5 +1,17 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-08 安卓启动首帧绘制完成兜底
+
+有意补齐业务边界：应用关联 PresentFence、应用所属 swapBuffers 优先；均缺失时，以同应用 RenderThread 的完整 DrawFrame/DrawFrames 结束为首帧绘制完成，缺少该证据再用主线程完整 draw/performDraw 结束。不把空 doFrame、measure/layout、计数器、异步/未闭合块或其他进程绘制当作首帧完成。边界保留原始事件、线程、起止时间和来源，报告注明“首帧绘制完成”，不声称送显。响应缺失时只展示自启动开始至绘制完成的实测耗时，不伪造响应阶段。
+
+直接 Trace 与 Excel 共用边界解析；自动入口缺少 QueuedBuffer 时复用已有事实启动定位器，解析事实传递给后续分析，不重复解析。补上绘制边界后清除此前仅用于调查的自动结束代理，Excel 用户指定结束不变。启动决策身份增加 owned-draw-completion/1，避免恢复旧的缺失首帧结果；原始 Trace 解析缓存、根因规则、冻结基线和预算不改。轻量验证直接/Excel 真实格式合成 Trace、线程归属、缺失/错误绘制证据、送显优先和恢复规则；未重新运行数百 MB 的真实数据全量分析。
+
+## 2026-10-08 核心调度状态补充分析
+
+有意收紧频繁切换的业务判定：只有状态时长占观察范围至少 10% 才触发额外等待状态调查，次数仍用于查找进入等待的原因，不单凭次数输出独立根因。报告补充状态结论也使用该占比下限，避免旧分析数据继续展示 2% 等次要等待。原始第一条根因和统计口径保持不变；已有 TOP1/TOP2/TOP3 选择规则不改。查询规划、分析及报告解释共用 state_mix 的判定，普通帧、窗口和启动使用同一规则。调查版本升级为 36，保留原解析缓存和查询缓存版本；未更新冻结基线。
+
+92 项相关回归通过，新增覆盖 2%、9%、10% 的频繁 Runnable、查询规划及旧调查结果投影；已有显著等待、重复锁和独立内核锁行为保持。
+
 ## 2026-10-08 帧缩略图线程筛选修正
 
 154049240 的持锁线程未进入现有图表时，旧投影跳过线程筛选，留下同区间活动的无关线程；另外主线程 measure 证据被添加到首个 slice 泳道 RenderThread。函数证据现按主线程 ID 定位，即使没有可绘制的持锁箭头也执行筛选，保留主线程、已标记根因证据及与之连接的已观测证据路径。未取得持锁泳道时不虚构调度状态或箭头。
@@ -1328,3 +1340,28 @@ assistant_model.endpoints 支持 api_key 字符串，部署示例和文档改为
 - 适配指南与契约同步明确组级查询状态、下载血缘、失败和恢复、不同查询重复对象的服务端核对、禁止按组位置逐帧配对；组号不作为持久问题身份。上传/目录输入、已有分析和统计不变。
 - 验证：版本协议与前端测试 50 通过，Node 原有交互回归通过；覆盖目标/基线 1–2 组组合、第三组拒绝、仅基线拒绝、重复组/候选、空选择、不可由浏览器注入散列和输入不变性。实际工具及完整下载调度验收仍待接线。
 - 同轮用户补充：同侧两组共同代表一次完整测试，优先按用例组织范围。已更新页面、契约和适配指南，并接纳文件清单 `labels.test_case`。明确多用例 Trace 必须提供可验证窗口/操作范围、同侧跨组用例共同调查、缺失/冲突保留未分类、目标/基线不按组序号配对、共享 Trace 复用解析和观测去重。标签不会自动证明覆盖或创建范围；实际用例调度仍待内部工具接线。更新后的协议/前端验证 51 通过。
+
+### 2026-10-08 接通产品/版本查询和版本数据下载
+
+- 产品下拉框按需请求工作台产品接口，选产品后版本下拉框查询该产品的版本，选版本加载文件清单；四组独立状态，切换产品清空下级选择，generation/组 revision 阻止迟到响应覆盖。用户明确勾选文件再下载，不自动分析。
+- 新增 `version_provider.py` 固定 HTTP 适配器与受限、持久查询记录，POST products/versions/files 及 version-import 接口。现有 settings 保存 15 分钟、最多 1000 条查询记录；单条 1MiB、查询最多 500 项/20 页/2 并发，分页校验与循环拒绝。冻结侧别、组、构建修订、文件快照及实际候选身份，浏览器不能注入 URL/hash。相同幂等键重放原准备任务。
+- `deployment.version_source` 接纳配置文件中的 metadata_url/download_url、id/revision、可选 api_key 和超时，不通过环境变量。HTTP 下载体为字节流、X-Codrax-Receipt 为 Base64 JSON 声明，实际 size/hash 独立核验，拒绝重定向并脱敏错误。
+- 下载复用 prepare worker 和 UploadSink 容量/受控存储，完成对象与父数据集检查点在同一事务登记。恢复重验完成对象，只下载缺失对象；取消/旧 attempt 在登记前检查。所有所选组成功准备才允许原分析入口提交；散列正确但格式无效仍拒绝完整测试发布。现有上传、目录、根因和统计规则不变。
+- 按用例自动拆分调查仍未实现；用例标签与来源保存在冻结请求，页面/指南不将标签视为范围证明或声称规模收益。CLI provider 与真实内网鉴权、吞吐、进程内存、长断网和真实崩溃恢复待验收。浏览器自动验收仍受既有 URL 策略阻断，本次使用实际 JS handlers 的 DOM/传输测试。
+- 验证：相关版本/输入/调度/API/前端/部署回归 184 通过、1 平台限定测试跳过（outputs/workbench-local/version-connected.xml）；最终 HTTP 错误映射/下载检查点调整后的版本流程、真实合成分析、CLI 和部署验证 59 通过（version-connected-followup.xml）。Node 交互验证产品→版本→文件、请求参数、文件选择和迟到清空及既有流程通过。合成 HTTP 实际测试四组下载、内容损坏、格式失败、分页、幂等、部分下载恢复、取消和旧 attempt。wheel 与 Linux HTTP bundle 已重建，本地空闲服务更新安装。
+- 使用和内部服务传输约定见 `docs/workbench-version-source-runtime.md`；适配指南和原协议同步更新。
+
+### 2026-10-08 更新时页面版本、断线恢复和后台就绪
+
+- 确认未登录刷新产生预期 401，旧轮询在重启时同时请求任务、数据和 Agent，且缺少版本检查；无效 JSON 曾被当作空对象。用户补充实际主要是 502，说明还须核对后台启动日志，不能认定 UI 修复解决现场后台故障。
+- 新增 ui_assets 窄组合函数，启动时冻结 HTML/JS/CSS，工作台代码和资源内容摘要关联资源 URL、页面 meta 与接口响应头；拒绝过期资源及旧页面写请求。保留原鉴权，匿名 bootstrap 返回正常未登录状态。
+- 轮询先探测后台，失败后每 30 秒检查恢复；同版本恢复后继续只读刷新，版本变化暂停并提示保存表单后刷新，不自动重发任务。并发读取等全部结束后释放标记，无效响应显式报错，GET 连接等待上限 15 秒。实际停机的 502 仍可能被浏览器记录，不能隐藏为正常。
+- Linux update.py 在 systemctl start/is-active 后检查实际后台健康接口，固定回环目标、配置 Host、禁用环境代理、最长 60 秒；失败后停止服务，不输出更新成功。未改配置或调用 Codrax，也不跳过活动任务检查。真实 Nginx/systemd 及公司部署仍待现场验收。
+- 验证：workbench app/web/deployment/version_flow 共 80 通过，产物 outputs/workbench-local/update-ui-recovery.xml；update 测试 9 通过，产物 outputs/workbench-local/update-readiness.xml。Node 真实处理器模拟覆盖 502 单探针、恢复只读、无效响应、版本切换和写请求拦截；合成 HTTP 覆盖匿名探测、原鉴权不变、冻结资源和过期写入无副作用。更新脚本测试覆盖延迟就绪、持续不可用及停止，不以 systemctl 活跃代替可用。已安装本地 wheel 并在无活动任务时重启，health、同版本页面、匿名 bootstrap 实测通过。未重跑全仓或改冻结基线。
+
+### 2026-10-08 内部 Agent 的 local_tools 版本数据适配指导
+
+- 新增 docs/internal-agent-version-local-tools-guide.md：脚本新建为项目 local_tools/version_source.py；长期配置修改现有 runtime/config/deployment.json；成品复用 workspace/projects/<project_id>/uploads；平台拟新增独立 query/job/attempt/call 临时目录在 workspace/tmp/version-source。核对当前 Linux workspace=runtime/data，不硬编码到其他安装态。
+- 明确本地传输、文件参数、local 配置字段仍待实现，当前只有 HTTP 传输可运行。规范 products/versions/lookup/download、request/result/config/download-file 通道、错误、分页、侧别与组血缘、原子登记、临时磁盘成本、取消进程树及旧 attempt 隔离；完整验收含真实合成子进程与安装态，不把调用成功当作实际数据可分析。
+- 同步现有 local-tools 契约和内部版本适配指南的导航，将旧待实施 stdin/stdout CLI 讨论收敛为文件式本地工具约定。核心适配依赖窄接口，纯协议迁入核心并保留工作台兼容转发，复用已有下载/prepare/恢复，不另起分析链路。
+- 本次只修改指导文档，不声称已接通工具或重启服务。12 个 JSON 示例可解析，产品→版本→文件选择→下载请求与回执、空结果/歧义均通过当前协议校验器；命令 outputs/workbench-local/venv/Scripts/python.exe outputs/workbench-local/check-local-version-guide.py；结果 outputs/workbench-local/local-version-guide-validation.json。文档列出的既有测试文件已核实存在，git diff --check 通过。真实内部工具、凭据和规模测试待实现与现场验收。

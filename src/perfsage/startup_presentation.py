@@ -129,7 +129,8 @@ def resolve_startup_presentation(original, facts):
     links=dict(row.get('presentation_links') or {})
     pids=facts.get('thread_process_ids') or {}
     main=row.get('thread_id',row.get('process_id'))
-    pid=row.get('application_process_id',pids.get(main))
+    pid=row.get('application_process_id')
+    if pid is None:pid=pids.get(main,pids.get(str(main)))
     upper=row.get('complete_us') or min(facts['end_us'],
         (row.get('first_frame_us') or row['start_us']+10_000_000)+2_000_000)
     anchor=max(row['start_us'],row.get('activation_us',row.get('response_anchor_us',row['start_us'])))
@@ -144,9 +145,11 @@ def resolve_startup_presentation(original, facts):
         evidence['first_frame']='application_correlated_present_fence_wait_end'
         links['application']=app
     elif row.get('platform')=='aosp':
-        owned={main,*row.get('render_thread_ids',[])}
+        from .startup_first_draw import first_completed_draw, owned_render_threads
+        row['render_thread_ids']=sorted(owned_render_threads(row,facts),key=str)
+        owned={main,*row['render_thread_ids']}
         swaps=[s for s in facts.get('slices',[]) if s['thread_id'] in owned
-               and anchor<=s['start_us']<s['end_us']<=upper and not s.get('incomplete')
+               and anchor<=s['start_us']<s['end_us']<=upper and not s.get('incomplete') and not s.get('async_marker')
                and re.search(r'\bswapBuffers\b|eglSwapBuffers',s['name'],re.I)]
         if swaps:
             swap=min(swaps,key=lambda s:s['end_us'])
@@ -154,6 +157,16 @@ def resolve_startup_presentation(original, facts):
             evidence['first_frame']='application_swapBuffers_fallback'
             row['first_frame_evidence']=dict(event_id=swap.get('id'),thread_id=swap['thread_id'],
                 timestamp_source='AOSP_swapBuffers_end_RS_link_unavailable')
+        elif (row.get('first_frame_us') is None or evidence.get('first_frame') in (
+                'not_observed', 'application_QueuedBuffer_not_present_fence', 'application_draw_completed_fallback')):
+            draw=first_completed_draw(row,facts,anchor,upper)
+            if draw:
+                row['first_frame_us']=draw['end_us']
+                row['first_frame_evidence']=draw
+                evidence['first_frame']='application_draw_completed_fallback'
+                if evidence.get('complete')=='startup_observation_end':
+                    row['complete_us']=None
+                    evidence['complete']='not_observed'
     desktop=links.get('desktop')
     click_tid=row.get('desktop_click_thread_id')
     if click_tid is None:

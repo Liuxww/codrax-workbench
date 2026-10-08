@@ -14,7 +14,7 @@ from .decision_models import (StateAnalyzer, StateEvidence, StateDecision, Obser
                               BlockerEvidence, BlockerClassification, IOAllocation, FunctionLoadCandidates)
 
 
-INVESTIGATION_VERSION='deterministic-investigation/35-switching-wait-causes'
+INVESTIGATION_VERSION='deterministic-investigation/36-core-scheduler-states'
 
 STATE_LABELS={'running':'执行负载','runnable':'CPU调度等待','sleep':'同步等待',
               'd':'不可中断等待','io':'IO等待'}

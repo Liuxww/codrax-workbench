@@ -2,6 +2,52 @@ from perfsage.startup_presentation import HarmonyPresentationIndex
 from perfsage.startup_presentation import resolve_startup_presentation
 
 
+def test_aosp_first_completed_owned_draw_without_presentation():
+    from perfsage.startup_milestones import startup_phase_data, first_frame_label
+    row=dict(platform='aosp',thread_id=42,application_process_id=42,start_us=0,
+             activation_us=20,response_us=10,first_frame_us=None,complete_us=100,
+             milestone_evidence=dict(first_frame='not_observed'))
+    data=dict(end_us=100,thread_process_ids={42:42,44:42,99:99},
+              thread_names={44:'RenderThread',99:'RenderThread'},slices=[
+        dict(id='other',thread_id=99,start_us=21,end_us=25,name='DrawFrame'),
+        dict(id='ui',thread_id=42,start_us=30,end_us=40,name='draw'),
+        dict(id='rt',thread_id=44,start_us=35,end_us=50,name='DrawFrame'),
+        dict(id='open',thread_id=44,start_us=22,end_us=28,name='DrawFrame',incomplete=True)])
+    result=resolve_startup_presentation(row,data)
+    assert result['first_frame_us']==50
+    assert result['first_frame_evidence']['event_id']=='rt'
+    assert result['render_thread_ids']==[44]
+    assert first_frame_label(result)=='首帧绘制完成'
+    phases=startup_phase_data(result)['phase_status']
+    assert phases[1]['duration_ms']==.04 and phases[1]['status']=='observed'
+    assert '绘制完成' in phases[1]['definition']
+    data['slices']=[s for s in data['slices'] if s['id']!='rt']
+    assert resolve_startup_presentation(row,data)['first_frame_us']==40
+    data['slices']=[dict(id='empty',thread_id=42,start_us=30,end_us=40,name='Choreographer#doFrame 1')]
+    assert resolve_startup_presentation(row,data)['first_frame_us'] is None
+
+
+def test_aosp_draw_fallback_preserves_presentation_and_rejects_invalid_draws():
+    row=dict(platform='aosp',thread_id=42,render_thread_ids=[44,99],application_process_id=42,
+             start_us=0,activation_us=20,response_us=10,first_frame_us=70,complete_us=100,
+             milestone_evidence=dict(first_frame='application_QueuedBuffer_not_present_fence'))
+    data=dict(end_us=100,thread_process_ids={42:42,44:42,99:99},slices=[
+        dict(id='async',thread_id=44,start_us=21,end_us=25,name='DrawFrame',async_marker=True),
+        dict(id='counter',thread_id=44,start_us=21,end_us=25,name='DrawFrame',marker_type='C'),
+        dict(id='other',thread_id=99,start_us=22,end_us=30,name='DrawFrame'),
+        dict(id='old',thread_id=44,start_us=10,end_us=19,name='DrawFrame'),
+        dict(id='late',thread_id=44,start_us=90,end_us=110,name='DrawFrame'),
+        dict(id='draw',thread_id=44,start_us=30,end_us=60,name='DrawFrame')])
+    assert resolve_startup_presentation(row,data)['first_frame_us']==60
+    data['slices'].append(dict(id='swap',thread_id=44,start_us=40,end_us=50,name='eglSwapBuffers'))
+    result=resolve_startup_presentation(row,data)
+    assert result['first_frame_us']==50
+    assert result['milestone_evidence']['first_frame']=='application_swapBuffers_fallback'
+    data['slices'].pop()
+    row['milestone_evidence']['first_frame']='externally_observed_presentation'
+    assert resolve_startup_presentation(row,data)['first_frame_us']==70
+
+
 def test_aosp_window_desktop_fallback_requires_unique_owned_launcher():
     row=dict(platform='aosp',thread_id=42,render_thread_ids=[44],start_us=10,
         response_us=None,response_anchor_us=20,first_frame_us=60,complete_us=100,

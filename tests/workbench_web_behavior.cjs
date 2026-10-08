@@ -10,7 +10,7 @@ class Element {
   addEventListener(type,fn) {this.listeners[type]=fn;}
   setAttribute(key,value) {this.attrs[key]=value;}
   removeAttribute(key) {delete this.attrs[key];}
-  querySelectorAll(selector) {return selector==='input:checked' ? this.children.filter(x=>x.checked) : selector==='input' ? this.children.filter(x=>x.tag==='input') : this.children.filter(x=>x.tag==='button');}
+  querySelectorAll(selector) {const inputs=this.children.flatMap(x=>[...(x.tag==='input'?[x]:[]),...x.querySelectorAll('input')]);return selector==='input:checked' ? inputs.filter(x=>x.checked) : selector==='input' ? inputs : this.children.filter(x=>x.tag==='button');}
   close() {this.open=false;}
   showModal() {this.open=true;}
   dispatchEvent(event) {if(this.listeners[event.type]) this.listeners[event.type](event);}
@@ -19,13 +19,14 @@ class Element {
 const nodes=new Map();
 const get=id=>{if(!nodes.has(id)) nodes.set(id,new Element());return nodes.get(id);};
 const calls=[];
-let route=async path=>path==='/session' ? {status:401,body:{error_code:'unauthenticated'}} : {body:{items:[]}};
+let route=async path=>path==='/bootstrap' ? {body:{user:null,csrf:''}} : {body:{items:[]}};
+let healthResult={body:{status:'ok'}}, serverRelease=null;
 let uuid=0;
 const context=vm.createContext({console,Blob,URLSearchParams,Date,Map,Set,JSON,Promise,Number,Error,Event:class {constructor(type){this.type=type;}},
   crypto:{randomUUID:()=>`key-${++uuid}`},setTimeout:()=>{},clearTimeout:()=>{},
-  document:{hidden:false,getElementById:get,createElement:tag=>new Element(tag),querySelectorAll:()=>[],addEventListener:()=>{}},
+  document:{hidden:false,querySelector:()=>({content:'old-release'}),getElementById:get,createElement:tag=>new Element(tag),querySelectorAll:()=>[],addEventListener:()=>{}},
   window:{addEventListener:()=>{}},
-  fetch:async(url,options)=>{const path=url.replace('/api/workbench/v1','');calls.push({path,...options});const result=await route(path,options);return {ok:(result.status||200)<400,status:result.status||200,json:async()=>result.body||{}};}});
+  fetch:async(url,options)=>{const path=url.replace('/api/workbench/v1','');calls.push({path,...options});const result=path==='/status'?healthResult:await route(path,options);return {ok:(result.status||200)<400,status:result.status||200,headers:{get:()=>serverRelease},json:async()=>{if(result.invalidJson)throw Error('invalid JSON');return result.body||{};}};}});
 const run=code=>vm.runInContext(code,context);
 const text=element=>[element.textContent||'',...element.children.map(text)].join(' ');
 async function main() {
@@ -181,6 +182,38 @@ async function main() {
   const uploaded=calls.filter(x=>x.path.includes('/uploads?'));
   assert.equal(uploaded.length,2);
   assert.match(uploaded[0].path,/kind=trace/);assert.match(uploaded[1].path,/kind=windows/);
-  console.log('UI behavior checks passed: existing flows, assistant controls and mixed Excel/Trace upload');
+  // Product click -> version click -> files -> explicit four-group draft.
+  route=async path=>({body:path.endsWith('/version/products')?{query_id:'products-q',items:[{id:'p1',name:'产品1'}]}:
+    path.endsWith('/version/versions')?{query_id:'versions-q',items:[{id:'b1',name:'版本1'}]}:
+    path.endsWith('/version/files')?{query_id:'files-q',items:[{id:'o1',name:'sample.ftrace',size:100,labels:{test_case:'music'}}]}:{items:[]}});
+  await get('version-product').listeners.focus();get('version-product').value='p1';get('version-product').listeners.change();
+  assert.equal(get('version-number').disabled,false);
+  await get('version-number').listeners.focus();get('version-number').value='b1';await get('version-number').listeners.change();
+  assert.equal(get('version-target-1-files').children.length,1);
+  get('version-target-1-files').children[0].children[0].checked=true;
+  const versionDraft=JSON.parse(run('JSON.stringify(versionSelectionDraft())'));
+  assert.deepEqual(versionDraft,[{selection_id:'target-1',side:'target',product_id:'p1',version_id:'b1',query_id:'files-q',candidate_ids:['o1']}]);
+  const postVersions=calls.findLast(x=>x.path.endsWith('/version/versions'));
+  assert.deepEqual(JSON.parse(postVersions.body),{parent_query_id:'products-q',selected_id:'p1'});
+  // A late file response cannot restore the old selection after product change.
+  let lateFiles;route=async()=>await new Promise(resolve=>{lateFiles=resolve;});
+  const loading=get('version-number').listeners.change();await new Promise(resolve=>setImmediate(resolve));
+  get('version-product').value='p2';get('version-product').listeners.change();
+  lateFiles({body:{query_id:'late',items:[{id:'old',name:'old.ftrace',size:1}]}});await loading;
+  assert.equal(get('version-target-1-files').children.length,0);assert.equal(get('version-number').value,'');
+  // Restart failures issue only a status probe, and do not replay mutations.
+  run("state.user={id:'u'};state.project={id:'p'};state.selectedJob=null");
+  healthResult={status:502,body:{}};let before=calls.length;
+  await run('poll()');assert.deepEqual(calls.slice(before).map(x=>x.path),['/status']);
+  assert.match(get('poll-status').textContent,/等待服务恢复/);
+  route=async()=>({body:{items:[]}});healthResult={body:{status:'ok'}};before=calls.length;
+  await run('poll()');assert(calls.slice(before).some(x=>x.path.startsWith('/jobs?')));
+  assert(calls.slice(before).every(x=>x.method==='GET'));assert.match(get('notice').textContent,/已恢复/);
+  route=async()=>({invalidJson:true});await assert.rejects(run("request('/jobs')"),error=>error.code==='invalid_response');
+  serverRelease='new-release';before=calls.length;await run('poll()');
+  assert.deepEqual(calls.slice(before).map(x=>x.path),['/status']);assert.match(get('notice').textContent,/服务已更新/);
+  before=calls.length;await run('poll()');assert.equal(calls.length,before);
+  await assert.rejects(run("request('/projects/p/jobs',{method:'POST',body:{}})"),error=>error.code==='release_changed');assert.equal(calls.length,before);
+  console.log('UI behavior checks passed: restart recovery, release fencing and existing flows');
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

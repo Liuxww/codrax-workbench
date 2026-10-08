@@ -9,6 +9,14 @@ RESPONSE_PROXIES={
 }
 
 
+def first_frame_label(row):
+    source=(row.get('milestone_evidence') or {}).get('first_frame')
+    if source=='application_draw_completed_fallback':return '首帧绘制完成'
+    if source in ('application_QueuedBuffer_not_present_fence','application_RS_transaction_not_present_fence'):
+        return '首帧提交'
+    return '首帧送显'
+
+
 def response_observed(row):
     evidence=row.get('milestone_evidence') or {}
     return (row.get('response_us') is not None and
@@ -37,9 +45,10 @@ def startup_phase_data(row, end=None):
     first=row.get('first_frame_us') if evidence.get('first_frame') not in (
         'application_QueuedBuffer_not_present_fence','application_RS_transaction_not_present_fence','not_observed') else None
     complete=row.get('complete_us') if evidence.get('complete') not in ('not_observed','startup_observation_end') else None
+    endpoint='应用'+first_frame_label(row)
     phases=[('响应',start,response,'点击抬手至桌面首帧送显'),
-            ('首帧',response,first,'桌面首帧送显至应用首帧送显'),
-            ('完成',first,complete,'应用首帧送显至分析结束')]
+            ('首帧',response,first,'桌面首帧送显至'+endpoint),
+            ('完成',first,complete,endpoint+'至分析结束')]
     overview=[dict(label=label,start_ms=(a-start)/1000,end_ms=((min(b,end) if end is not None else b)-start)/1000)
         for label,a,b,_ in phases if a is not None and b is not None and (min(b,end) if end is not None else b)>a]
     stop=startup_display_end(row) if end is None else end

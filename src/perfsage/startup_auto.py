@@ -166,7 +166,16 @@ def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,
                 records.extend(locate_startups(facts,key,side,application))
                 from .startup_guest import locate_guest_startups
                 records.extend(locate_guest_startups(facts,key,side,application,association_config))
-            else:records.extend(scan_startups(path,side,application,association_config))
+            else:
+                located=scan_startups(path,side,application,association_config)
+                if not located:
+                    # No QueuedBuffer is not proof of no startup. Reuse the
+                    # shared fact locator and retain parsed facts for analysis.
+                    from .startup_guest import locate_guest_startups
+                    key=str(Path(path).resolve())
+                    if key not in preloaded:preloaded[key]=_parse_cached(key,cache)
+                    located=locate_guest_startups(preloaded[key][0],key,side,application,association_config)
+                records.extend(located)
     if not any(row['side']=='target' for row in records):
         raise ValueError('No application startup lifecycle and owning main thread were located; ordinary frame traffic is not a startup')
     return run_startup_analysis(_AutoProvider(records),output,workers=workers,preloaded_facts=preloaded,synthetic=synthetic,

@@ -1,4 +1,6 @@
 const API = '/api/workbench/v1';
+const pageRelease = document.querySelector?.('meta[name="workbench-release"]')?.content;
+let releaseChanged = false, bootstrapPending = true, disconnected = false;
 const $ = id => document.getElementById(id);
 function randomId() {
   if(typeof crypto.randomUUID === 'function') return crypto.randomUUID();
@@ -8,8 +10,88 @@ function randomId() {
   return `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
 }
 const state = {user: null, csrf: '', project: null, projects: [], datasets: [], jobs: [], profiles: [], generation: 0, jobCursor: null, datasetCursor: null, selectedJob: null, detailRevision: 0, pending: null, reruns: new Map(), polling: false, inputLimits: {}};
+const versionGroups = [
+  {id:'target-1',side:'target',product:'version-product',version:'version-number'},
+  {id:'target-2',side:'target',product:'version-target-2-product',version:'version-target-2-number'},
+  {id:'baseline-1',side:'baseline',product:'version-baseline-1-product',version:'version-baseline-1-number'},
+  {id:'baseline-2',side:'baseline',product:'version-baseline-2-product',version:'version-baseline-2-number'}
+];
+let versionImportPending = null;
+function clearVersionGroup(group, resetProduct=false) {
+  group.revision=(group.revision || 0)+1;group.files=null;group.versionsQuery=null;group.versionsProduct=null;
+  if(resetProduct) {group.productsQuery=null;options($(group.product),[{id:'',name:'点击加载产品'}],x=>x.name);$(group.product).value='';}
+  options($(group.version),[{id:'',name:'请先选择产品'}],x=>x.name);
+  $(group.version).value='';$(group.version).disabled=!$(group.product).value;
+  $('version-'+group.id+'-files').replaceChildren();
+}
+function versionQueryPath() {if(!state.project) throw new Error('请先登录。');return `/projects/${encodeURIComponent(state.project.id)}/version/`;}
+async function loadVersionChoices(group,action) {
+  if(group.loading) return;
+  if(action==='versions' && !$(group.product).value) return;
+  group.loading=true;const generation=state.generation,revision=group.revision || 0;
+  const product=$(group.product).value;
+  try {
+    const body=action==='products'?{}:{parent_query_id:group.productsQuery,selected_id:product};
+    const result=await request(versionQueryPath()+action,{method:'POST',body});
+    if(generation!==state.generation || revision!==(group.revision || 0)) return;
+    const select=$(action==='products'?group.product:group.version),old=select.value;
+    options(select,[{id:'',name:result.items.length?'请选择':'暂无选项'},...result.items],x=>x.name,old);
+    if(!result.items.some(x=>x.id===old)) select.value='';
+    if(action==='products') {group.productsQuery=result.query_id;if(old && !select.value) clearVersionGroup(group);}
+    else {group.versionsQuery=result.query_id;group.versionsProduct=product;}
+    $('version-status').textContent=result.items.length?'请选择版本和需要的文件。':'内部工具未返回可选数据。';
+  } finally {group.loading=false;}
+}
+async function loadVersionFiles(group) {
+  group.revision=(group.revision || 0)+1;group.files=null;
+  const generation=state.generation,revision=group.revision;
+  const container=$('version-'+group.id+'-files');container.replaceChildren();
+  if(!$(group.version).value) return;
+  if(group.versionsProduct!==$(group.product).value) throw new Error('产品已改变，请重新加载版本。');
+  const result=await request(versionQueryPath()+'files',{method:'POST',body:{parent_query_id:group.versionsQuery,selected_id:$(group.version).value}});
+  if(generation!==state.generation || revision!==group.revision) return;
+  group.files=result;
+  if(!result.items.length) {container.append(node('p',result.status==='ambiguous'?'版本数据存在歧义，请重新选择。':'该版本没有文件。'));return;}
+  for(const item of result.items) {
+    const label=node('label'),input=node('input');input.type='checkbox';input.value=item.id;
+    label.append(input,node('span',`${item.name} · ${(item.size/1048576).toFixed(1)} MiB · ${item.labels?.test_case || '未分类用例'}`));container.append(label);
+  }
+}
+function versionSelectionDraft() {
+  const groups=[];
+  for(const group of versionGroups) {
+    const product=$(group.product).value,version=$(group.version).value;
+    if(!product && !version) continue;
+    const candidate_ids=[...$('version-'+group.id+'-files').querySelectorAll('input:checked')].map(x=>x.value);
+    if(!product || !version || !group.files || !candidate_ids.length) throw new Error(`${group.id} 的产品、版本和文件选择尚未完成；请补齐或清空产品。`);
+    groups.push({selection_id:group.id,side:group.side,product_id:product,version_id:version,query_id:group.files.query_id,candidate_ids});
+  }
+  if(!groups.some(x=>x.side==='target')) throw new Error('至少选择一组目标数据。');
+  return groups;
+}
+for(const group of versionGroups) {
+  for(const event of ['focus','pointerdown']) {
+    $(group.product).addEventListener(event,()=>guarded(()=>loadVersionChoices(group,'products')));
+    $(group.version).addEventListener(event,()=>guarded(()=>loadVersionChoices(group,'versions')));
+  }
+  $(group.product).addEventListener('change',()=>clearVersionGroup(group));
+  $(group.version).addEventListener('change',()=>guarded(()=>loadVersionFiles(group)));
+}
+$('version-download').addEventListener('click',()=>guarded(async()=>{
+  if($('version-download').disabled) return;
+  const groups=versionSelectionDraft(),digest=JSON.stringify(groups),generation=state.generation;
+  if(!versionImportPending || versionImportPending.digest!==digest) versionImportPending={digest,key:randomId()};
+  $('version-download').disabled=true;
+  try {
+    const result=await request(`/projects/${encodeURIComponent(state.project.id)}/version-import`,{method:'POST',body:{groups,request_key:versionImportPending.key}});
+    if(generation!==state.generation) return;
+    $('version-status').textContent=`下载准备任务已提交：${result.job_id}。全部所选数据准备成功后再提交分析。`;
+    await Promise.all([loadDatasets(),loadJobs()]);
+  } finally {$('version-download').disabled=false;}
+}));
 const labels = {accepted:'已接受',queued:'排队中',preparing:'准备中',ready:'已准备',running:'执行中',submitting:'交接中',stopping:'正在停止',cancel_requested:'正在停止',cancelled:'已取消',completed:'已完成',partial:'部分完成',failed:'失败',recovery_required:'待恢复',interrupted:'已中断',pending:'待准备'};
 const errors = {unauthenticated:'登录已失效，请重新登录。',invalid_credentials:'用户名或密码不正确。',password_change_required:'请先修改一次性密码。',not_found:'资源不存在或当前账号无权访问。',revision_conflict:'成员修订已变化，请重新读取后修改。',last_project_admin:'项目须保留至少一位有效管理员。',last_platform_admin:'平台须保留至少一位有效管理员。',login_rate_limited:'登录尝试过于频繁，请稍后再试。',csrf_rejected:'会话校验失败，请刷新后重新登录。',capacity_exceeded:'工作区容量不足。',upload_too_large:'文件超出上传限制。',input_changed:'输入内容已变化，请重新导入。'};
+Object.assign(errors,{provider_unavailable:'内部数据工具不可用，请检查 version_source 配置与服务连接。',snapshot_expired:'查询快照已变化，请重新选择产品和版本。',version_query_expired:'查询已过期，请重新加载产品和版本。',version_data_not_ready:'版本数据尚未全部准备成功，请查看下载准备任务。',version_content_changed:'下载内容与选择时的文件身份不符，已停止准备。',version_preparation_failed:'所选版本数据包含不能准备的文件，未作为完整测试发布。'});
 Object.assign(errors,{analysis_memory_exhausted:'解析内存分配失败；可能触及任务进程树内存上限。请检查解析后端与服务内存预算后重试，未完成的输入不视为正常。',analysis_budget_exhausted:'分析取证预算耗尽；未完成的输入不视为正常或已排除。',analysis_failed:'分析未完成，请查看任务详情与诊断。',resource_limit:'任务触及服务资源上限，停止请求已保存。'});
 function notice(message = '') {$('notice').textContent = message;}
 Object.assign(errors,{invalid_windows:'时间窗无效：请填写模板第一张表中的 Trace 文件、应用名和有效的开始/结束毫秒时间。空模板不能用于分析。',unsupported_window_format:'时间窗支持 .xlsx 或 JSON，请使用可下载的 Excel 模板。'});
@@ -30,15 +112,29 @@ function capability(action) {
   return actions.includes(action) || ({analyze:['task.submit','dataset.write'],read:['report.read']}[action] || []).some(x => actions.includes(x));
 }
 async function request(path, options = {}) {
+  if(releaseChanged) throw serviceError('release_changed','服务已更新，请刷新页面以载入新版本。未提交的表单请先保存。');
   const method = options.method || 'GET';
   const headers = {...options.headers};
+  if(pageRelease) headers['X-Workbench-Release']=pageRelease;
   if (method !== 'GET' && method !== 'HEAD') headers['X-CSRF-Token'] = state.csrf;
   let body = options.body;
   if (body !== undefined && !(body instanceof Blob)) {headers['Content-Type'] = 'application/json'; body = JSON.stringify(body);}
   let response;
-  try {response = await fetch(API + path, {method, headers, body, credentials:'same-origin', cache:'no-store'});}
-  catch (error) {throw new Error('无法连接工作台服务，请检查服务状态后重试。分析提交将保留同一请求身份，避免重复建立任务。');}
-  const content = response.status === 204 ? {} : await response.json().catch(() => ({}));
+  const controller=method==='GET' && typeof AbortController!=='undefined'?new AbortController():null;
+  const timeout=controller?setTimeout(()=>controller.abort(),15000):null;
+  try {response = await fetch(API + path, {method, headers, body, signal:controller?.signal, credentials:'same-origin', cache:'no-store'});}
+  catch (error) {throw serviceError('service_unavailable','服务暂时无法连接，正在等待恢复。提交操作不会自动重发，请恢复后重试。');}
+  finally {if(timeout!==null) clearTimeout(timeout);}
+  const serverRelease=response.headers?.get('X-Workbench-Release');
+  if(pageRelease && serverRelease && pageRelease!==serverRelease) {
+    releaseChanged=true;
+    throw serviceError('release_changed','服务已更新，请刷新页面以载入新版本。未提交的表单请先保存。');
+  }
+  if([502,503,504].includes(response.status)) throw serviceError('service_unavailable','服务正在重启或暂时不可用，正在等待恢复。');
+  let content;
+  try {content=response.status===204?{}:await response.json();}
+  catch(error) {throw serviceError('invalid_response','服务返回了无效响应，请检查服务日志。');}
+  if(!content || typeof content!=='object' || Array.isArray(content)) throw serviceError('invalid_response','服务返回了无效响应，请检查服务日志。');
   if (!response.ok) {
     const code = content.error_code || content.code || 'request_failed';
     if (response.status === 401 && path !== '/login') signedOut();
@@ -46,6 +142,13 @@ async function request(path, options = {}) {
     error.code = code; throw error;
   }
   return content;
+}
+function serviceError(code,message) {const error=new Error(message);error.code=code;return error;}
+async function readBatch(tasks) {
+  const results=await Promise.allSettled(tasks);
+  const failed=results.find(x=>x.status==='rejected');
+  if(failed) throw failed.reason;
+  return results.map(x=>x.value);
 }
 async function guarded(action) {try {notice(); await action();} catch (error) {notice(error.message || '操作未完成，请稍后重试。');}}
 async function busy(form, action) {
@@ -55,6 +158,7 @@ async function busy(form, action) {
   try {await action();} finally {delete form.dataset.busy; buttons.forEach(x => x.disabled = false);}
 }
 function signedOut() {
+  versionImportPending=null;for(const group of versionGroups) clearVersionGroup(group,true);
   state.assistantJobScope = null;
   $('assistant-panel').hidden = true; $('assistant-toggle').setAttribute('aria-expanded','false');
   $('assistant-messages').replaceChildren(); $('assistant-input').value = '';
@@ -82,7 +186,7 @@ async function enter(session) {
   $('project-open').hidden = true;
   if (state.user.must_change) {showPassword(); $('password-back').hidden = true; return;}
   $('workspace').hidden = false; $('password-panel').hidden = true; $('password-back').hidden = false;
-  const [workspace,capabilities] = await Promise.all([request('/workspace',{method:'POST',body:{}}),request('/capabilities')]); state.projects = [workspace];
+  const [workspace,capabilities] = await readBatch([request('/workspace',{method:'POST',body:{}}),request('/capabilities')]); state.projects = [workspace];
   state.inputLimits = capabilities.input_limits || {};
   $('upload-limits').textContent = state.inputLimits.max_upload_bytes ? `单文件上限 ${(state.inputLimits.max_upload_bytes/1048576).toFixed(0)} MiB；归档输入总容量 ${(state.inputLimits.max_project_bytes/1073741824).toFixed(1)} GiB。` : '上传容量由服务器配置。';
   options($('project-select'), state.projects, x => x.name, state.project?.id);
@@ -91,13 +195,14 @@ async function enter(session) {
   tab('jobs'); await loadCodraxSlots();
 }
 async function selectProject(id) {
+  versionImportPending=null;for(const group of versionGroups) clearVersionGroup(group,true);
   const generation = ++state.generation;
   if(state.project?.id !== id) {state.pending = null; state.reruns.clear();}
   state.project = state.projects.find(x => x.id === id); state.datasets = []; state.jobs = []; state.selectedJob = null;
   $('job-detail').hidden = true; $('import-controls').hidden = !capability('analyze'); 
   $('analysis-submit').disabled = !capability('analyze'); $('analysis-help').textContent = capability('analyze') ? '' : '请重新登录后提交分析。';
   $('root-select').replaceChildren(); $('directory-submit').disabled = true;
-  await Promise.all([loadDatasets(false,generation),loadJobs(false,generation),loadProfiles(generation),loadRoots(generation)]);
+  await readBatch([loadDatasets(false,generation),loadJobs(false,generation),loadProfiles(generation),loadRoots(generation)]);
 }
 async function loadRoots(generation) {
   const id = state.project.id;
@@ -394,7 +499,7 @@ async function applyAssistantPlan(plan, generation) {
     tab('datasets');$('source-select').value = action;$('source-select').dispatchEvent(new Event('change'));
     if(action === 'directory') await fillAssistantDirectory(plan.parameters || {});
     if(action === 'upload') {if(plan.parameters?.side) $('upload-side').value=plan.parameters.side;if(plan.parameters?.kind) $('upload-kind').value=plan.parameters.kind;}
-    assistantMessage(action === 'version' ? '版本数据工具尚未接入，当前可上传文件或使用共享目录。' : '已打开数据接入，请选择文件或确认登记目录内的相对路径。');return;
+    assistantMessage(action === 'version' ? '已打开按版本获取。请逐组选择产品、版本和文件，下载并准备成功后提交分析。' : '已打开数据接入，请选择文件或确认登记目录内的相对路径。');return;
   }
   if(action === 'datasets' || action === 'more_datasets') {tab('datasets');await loadDatasets(action === 'more_datasets');if(generation !== state.generation) return;const answer=assistantMessage(`当前加载 ${state.datasets.length} 个数据集。`);for(const data of state.datasets) answer.append(node('p',`${data.id} · ${labels[data.status] || data.status} · ${(data.assets || []).map(x=>x.name).join('、')}`));return;}
   if(action === 'dataset_files') {
@@ -609,12 +714,28 @@ $('resources-refresh').addEventListener('click',() => guarded(loadResources));
 $('user-form').addEventListener('submit',event => {event.preventDefault(); guarded(() => busy(event.target,async () => {await request('/admin/users',{method:'POST',body:{username:$('user-name').value,password:$('user-password').value}}); $('user-password').value = ''; $('user-name').value = ''; await loadUsers();}));});
 async function poll() {
   let delay = document.hidden ? 15000 : 4000;
-  if(state.user && state.project && !state.user.must_change && !state.polling) {
+  if(releaseChanged) return;
+  if((bootstrapPending || state.user) && !state.polling) {
     state.polling = true;
-    try {await Promise.all([loadJobs(false,state.generation,true),loadDatasets(false,state.generation,true),loadCodraxSlots()]); if(state.selectedJob) await showJob(state.selectedJob); $('poll-status').textContent = `更新于 ${new Date().toLocaleTimeString('zh-CN')}`;}
-    catch(error) {delay = 30000; notice(error.message);}
+    try {
+      // Probe once before concurrent reads during deployment recovery.
+      const status=await request('/status');
+      if(status.status!=='ok') throw serviceError('invalid_response','服务状态响应无效，请检查服务日志。');
+      if(bootstrapPending) {
+        const session=await request('/bootstrap');
+        if(session.user) await enter(session);
+        bootstrapPending=false;
+      }
+      if(state.user && state.project && !state.user.must_change) {
+        await readBatch([loadJobs(false,state.generation,true),loadDatasets(false,state.generation,true),loadCodraxSlots()]);
+        if(state.selectedJob) await showJob(state.selectedJob);
+        $('poll-status').textContent = `更新于 ${new Date().toLocaleTimeString('zh-CN')}`;
+      }
+      if(disconnected) {notice('服务已恢复。');disconnected=false;}
+    }
+    catch(error) {delay = 30000; disconnected=true; $('poll-status').textContent=error.code==='release_changed'?'服务已更新，请刷新页面':'更新暂停，等待服务恢复'; notice(error.message);}
     finally {state.polling = false;}
   }
-  setTimeout(poll,delay);
+  if(!releaseChanged) setTimeout(poll,delay);
 }
-guarded(async () => {try {const session = await request('/session'); await enter(session);} catch(error) {if(error.code !== 'unauthenticated') throw error;} finally {setTimeout(poll,4000);}});
+poll();

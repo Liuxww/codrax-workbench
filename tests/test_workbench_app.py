@@ -22,6 +22,41 @@ def service(tmp_path):
     return app,client,headers,project,outsider
 
 
+def test_page_release_and_optional_session_probe(service):
+    app,client,headers,_,_=service
+    release=client.get('/health').json()['release']
+    assert client.get('/api/workbench/v1/status').json()['release']==release
+    page=client.get('/')
+    assert 'content="'+release+'"' in page.text
+    assert '/web/app.js?v='+release in page.text
+    assert '/web/style.css?v='+release in page.text
+    assert client.get('/web/app.js?v='+release).headers['x-workbench-release']==release
+    assert client.get('/web/app.js?v=obsolete').status_code==409
+    assert client.get('/api/workbench/v1/bootstrap').json()['user']['username']=='analyst'
+    before=client.get('/api/workbench/v1/projects').json()
+    response=client.post('/api/workbench/v1/projects',headers=dict(headers,**{'X-Workbench-Release':'obsolete'}),json={'name':'must not create'})
+    assert response.status_code==409 and response.json()['error_code']=='release_changed'
+    assert response.headers['x-workbench-release']==release
+    assert client.get('/api/workbench/v1/projects').json()==before
+    client.cookies.clear()
+    assert client.get('/api/workbench/v1/bootstrap').json()=={'user':None,'csrf':''}
+    assert client.get('/api/workbench/v1/session').status_code==401
+    assert client.get('/api/workbench/v1/jobs').status_code==401
+
+
+def test_ui_is_frozen_until_restart(tmp_path,monkeypatch):
+    from perfsage.workbench import ui_assets
+    root=tmp_path/'package';web=root/'web';web.mkdir(parents=True)
+    (root/'app.py').write_text('old backend')
+    (web/'index.html').write_text('<head></head><script src="/web/app.js"></script>')
+    (web/'app.js').write_text('old script');(web/'style.css').write_text('old css')
+    monkeypatch.setattr(ui_assets,'__file__',str(root/'ui_assets.py'))
+    release,html,assets=ui_assets.load_ui()
+    (web/'app.js').write_text('new script')
+    assert assets['app.js']==b'old script' and '?v='+release in html
+    assert ui_assets.load_ui()[0]!=release
+
+
 def test_security_and_resource_identity(service):
     app,client,headers,project,outsider=service
     assert client.get('/',headers={'Host':'evil.example'}).status_code==400

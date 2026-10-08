@@ -8,19 +8,28 @@ from threading import BoundedSemaphore
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, Response
 from starlette.concurrency import run_in_threadpool
 from .auth import Auth
 from .contracts import API_PREFIX as API, LIMITS, MODES, TASK_KINDS, WorkbenchError, fields, public_job, request_digest
 from .storage import Store, audit, encode, identity
 
 
-def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None):
+def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None):
     store=Store(workspace).initialize(); quota=dict(LIMITS,**(limits or {}))
     auth=Auth(store,on_revoke=scheduler.notify_revocation if scheduler else None)
     app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
+    from .ui_assets import load_ui
+    release, index_html, ui_assets = load_ui()
     app.state.store=store;app.state.auth=auth
     assistant_capacity=BoundedSemaphore(2)
+    from .version_provider import HttpVersionProvider,VersionCatalog
+    version_provider=HttpVersionProvider(version_source) if version_source else None
+    version_catalog=VersionCatalog(store,version_provider) if version_provider else None
+    version_capacity=BoundedSemaphore(2)
+    with store.db(write=True) as db:
+        if version_provider:db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('version-provider',?)",(encode(version_provider.settings),))
+        else:db.execute("DELETE FROM settings WHERE key='version-provider'")
     if assistant_model is not None:
         from .assistant import validate_model_settings
         assistant_model=validate_model_settings(assistant_model)
@@ -30,11 +39,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         rid=secrets.token_hex(12);request.state.request_id=rid
         if request.headers.get('host') not in hosts:
             return JSONResponse({'error_code':'host_rejected','message':'访问地址未授权','retryable':False,'request_id':rid},status_code=400)
-        response=await call_next(request)
+        if request.method not in ('GET','HEAD','OPTIONS') and request.headers.get('x-workbench-release') not in (None,release):
+            response=JSONResponse({'error_code':'release_changed','message':'服务已更新，请刷新页面','retryable':False,'request_id':rid},status_code=409)
+        else:response=await call_next(request)
         response.headers['Cache-Control']='private, no-store'
         response.headers['X-Content-Type-Options']='nosniff'
         response.headers['Referrer-Policy']='no-referrer'
         response.headers['X-Request-ID']=rid
+        response.headers['X-Workbench-Release']=release
         if 'Content-Security-Policy' not in response.headers:
             response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'"
         return response
@@ -92,6 +104,65 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         audit(db,actor['id'],'job.submit',job,project)
         return dict(db.execute('SELECT * FROM jobs WHERE id=?',(job,)).fetchone())
 
+    @app.post(API+'/projects/{project}/version/{action}')
+    async def version_query(project:str,action:str,request:Request):
+        actor=user(request,True);auth.authorize(actor,project,'dataset.write')
+        if not version_catalog:raise WorkbenchError('provider_unavailable',503)
+        if action not in ('products','versions','files'):raise WorkbenchError('not_found',404)
+        value=await body(request,('parent_query_id','selected_id'))
+        if not version_capacity.acquire(blocking=False):raise WorkbenchError('rate_limited',429,retryable=True)
+        try:
+            return await run_in_threadpool(version_catalog.query,project,'lookup' if action=='files' else action,
+                                         value.get('parent_query_id'),value.get('selected_id'))
+        finally:version_capacity.release()
+
+    @app.post(API+'/projects/{project}/version-import',status_code=202)
+    async def version_import(project:str,request:Request):
+        actor=user(request,True);auth.authorize(actor,project,'dataset.write')
+        if not version_catalog:raise WorkbenchError('provider_unavailable',503)
+        value=await body(request,('groups','request_key'),('groups','request_key'))
+        from .version_source_contract import version_group_selection
+        groups=version_group_selection(value['groups'])
+        key=value['request_key']
+        if not isinstance(key,str) or not 1<=len(key)<=128:raise WorkbenchError('invalid_request_key')
+        # Replay acknowledged submissions even after their catalog snapshots expire.
+        with store.db() as db:old=db.execute('SELECT * FROM jobs WHERE project_id=? AND creator=? AND request_key=?',(project,actor['id'],key)).fetchone()
+        if old:
+            if json.loads(old['request']).get('version_selection')!=groups:raise WorkbenchError('idempotency_conflict',409)
+            return dict(id=old['dataset_id'],job_id=old['id'],status=old['status'])
+        frozen=[];objects=set()
+        for group in groups:
+            record=version_catalog.load(group['query_id'],project,'lookup')
+            source=record['request']
+            if source['product_id']!=group['product_id'] or source['version_id']!=group['version_id']:
+                raise WorkbenchError('version_selection_unresolved',409)
+            by_id={item['id']:item for item in record['result']['items']}
+            items=[]
+            for candidate_id in group['candidate_ids']:
+                if candidate_id not in by_id:raise WorkbenchError('version_candidate_not_found',404)
+                item=by_id[candidate_id];identity_key=(group['side'],group['version_id'],item['id'],item['revision'])
+                if identity_key in objects:raise WorkbenchError('duplicate_version_candidate')
+                objects.add(identity_key);items.append(item)
+            frozen.append(dict(group,items=items,snapshot_id=record['result']['snapshot_id'],
+                               product_revision=source['product_revision'],version_revision=source['version_revision']))
+        if len(objects)>quota['max_files'] or sum(item['size'] for group in frozen for item in group['items'])>quota['max_project_bytes']:
+            raise WorkbenchError('capacity_exceeded',507)
+        if any(item['size']>quota['max_upload_bytes'] for group in frozen for item in group['items']):
+            raise WorkbenchError('upload_too_large',507)
+        frozen_request=dict(sources=[],limits=quota,version_groups=frozen,
+                            version_provider=[version_provider.settings['id'],version_provider.settings['revision']])
+        job_request=dict(version_selection=groups)
+        with store.db(write=True) as db:
+            old=db.execute('SELECT * FROM jobs WHERE project_id=? AND creator=? AND request_key=?',(project,actor['id'],key)).fetchone()
+            if old:
+                if json.loads(old['request']).get('version_selection')!=groups:raise WorkbenchError('idempotency_conflict',409)
+                return dict(id=old['dataset_id'],job_id=old['id'],status=old['status'])
+            dataset=identity('dataset')
+            db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
+                       (dataset,project,actor['id'],'accepted',encode(frozen_request),time.time()))
+            job=queued(db,actor,project,'prepare',job_request,key,dataset)
+        return dict(id=dataset,job_id=job['id'],status='accepted')
+
     @app.post(API+'/register',status_code=201)
     async def register(request:Request):
         if request.headers.get('origin') not in origins:raise WorkbenchError('origin_rejected',403)
@@ -115,6 +186,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         with store.db() as db:csrf=db.execute('SELECT csrf FROM sessions WHERE digest=?',(hashlib.sha256(request.cookies['perfsage_session'].encode()).hexdigest(),)).fetchone()[0]
         return {'user':actor,'csrf':csrf}
 
+    @app.get(API+'/bootstrap')
+    def bootstrap(request:Request):
+        # Being signed out is an expected page state, not a failed request.
+        try:return session(request)
+        except WorkbenchError as exc:
+            if exc.code!='unauthenticated':raise
+            return {'user':None,'csrf':''}
+
     @app.get(API+'/capabilities')
     def capabilities(request:Request):
         user(request)
@@ -122,7 +201,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 'input_limits':{key:quota[key] for key in ('max_upload_bytes','max_project_bytes','max_files')}}
 
     @app.get('/health')
-    def health():return {'status':'ok'}
+    @app.get(API+'/status')
+    def health():return {'status':'ok','release':release}
 
     @app.get(API+'/codrax/slots')
     def codrax_slots(request:Request):
@@ -364,6 +444,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             require_default_tool(db,profile)
             for dataset in value['dataset_ids']:
                 if not db.execute('SELECT 1 FROM datasets WHERE id=? AND project_id=?',(dataset,project)).fetchone():raise WorkbenchError('not_found',404)
+                data=db.execute('SELECT status,request,error_code FROM datasets WHERE id=?',(dataset,)).fetchone()
+                if json.loads(data['request']).get('version_groups') and (data['status']!='ready' or data['error_code']):
+                    raise WorkbenchError('version_data_not_ready',409)
+                if json.loads(data['request']).get('version_groups') and not db.execute("SELECT 1 FROM jobs WHERE dataset_id=? AND kind='prepare' AND status='completed' AND cancel_requested=0",(dataset,)).fetchone():
+                    raise WorkbenchError('version_data_not_ready',409)
             for prior in value.get('history_ids',[]):
                 if not db.execute("SELECT 1 FROM jobs WHERE id=? AND project_id=? AND status IN ('completed','partial')",(prior,project)).fetchone():raise WorkbenchError('not_found',404)
             frozen=dict(value);key=frozen.pop('request_key');frozen['configuration']=json.loads(profile['config']);frozen['profile_revision']=profile['revision']
@@ -499,9 +584,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                             media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                             filename='Codrax-windows-template.xlsx')
     @app.get('/')
-    def index():return FileResponse(str(web/'index.html'))
+    def index():return HTMLResponse(index_html)
     @app.get('/web/{name}')
-    def asset(name:str):
+    def asset(name:str,request:Request):
         if name not in ('app.js','style.css'):raise WorkbenchError('not_found',404)
-        return FileResponse(str(web/name))
+        if request.query_params.get('v') not in (None,release):raise WorkbenchError('release_changed',409)
+        return Response(ui_assets[name],media_type='text/javascript' if name=='app.js' else 'text/css')
     return app

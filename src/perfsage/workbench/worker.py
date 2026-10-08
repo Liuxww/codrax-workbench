@@ -193,7 +193,14 @@ def execute_job(store,job_id,attempt):
         if job['kind']=='prepare':
             from .inputs import prepare_dataset
             save_projection(store,job_id,attempt,'prepare')
-            manifest=prepare_dataset(store,job['dataset_id'],lambda:cancellation_requested(store,job_id,attempt))
+            with store.db() as db:dataset_request=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone()[0])
+            if dataset_request.get('version_groups'):
+                from .version_downloads import prepare_version_dataset
+                with store.db(write=True) as db:db.execute("UPDATE datasets SET status='preparing',error_code=NULL WHERE id=?",(job['dataset_id'],))
+                manifest=prepare_version_dataset(store,job,lambda:cancellation_requested(store,job_id,attempt),
+                    lambda phase,**values:save_projection(store,job_id,attempt,phase,**values))
+            else:
+                manifest=prepare_dataset(store,job['dataset_id'],lambda:cancellation_requested(store,job_id,attempt))
             errors=manifest.get('errors',[])
             save_projection(store,job_id,attempt,'prepare',input_error_count=len(errors),
                             input_errors=[dict(name=error.get('name'),error_code=error.get('error_code')) for error in errors])
@@ -233,6 +240,12 @@ def execute_job(store,job_id,attempt):
         # Only a stable classification is public; diagnostic stack stays in registered log.
         import traceback
         traceback.print_exc()
+        if job['kind']=='prepare':
+            with store.db(write=True) as db:
+                current=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job_id,)).fetchone()
+                if current and current['attempt']==attempt:
+                    db.execute("UPDATE datasets SET status=?,error_code=? WHERE id=? AND status!='ready'",
+                               ('cancelled' if current['cancel_requested'] else 'failed',getattr(exc,'code','worker_failed'),job['dataset_id']))
         finish(store,job_id,attempt,'cancelled' if cancellation_requested(store,job_id,attempt) else 'failed',
                getattr(exc,'code','worker_failed'))
 

@@ -1,5 +1,15 @@
 """Compose shared deterministic branches for mixed-state observations."""
 
+# Frequent entries alone do not make a waiting state a core frame problem.
+MIN_SUPPLEMENTARY_STATE_SHARE = .10
+
+
+def core_switching_wait_states(summary, selection):
+    from .scheduler_patterns import switching_wait_states
+    shares = selection.get('shares') or {}
+    return [state for state in switching_wait_states(summary)
+            if shares.get(state, 0) >= MIN_SUPPLEMENTARY_STATE_SHARE]
+
 
 def select_scheduler_states(observation, result):
     states = result.get('states_ns') or {}

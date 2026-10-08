@@ -124,7 +124,7 @@ class UploadSink:
             self.abort()
             raise
 
-    def finish(self):
+    def finish(self, version_context=None):
         if self.closed:
             raise WorkbenchError('upload_closed', 409)
         if not self.size:
@@ -141,10 +141,22 @@ class UploadSink:
                 count = db.execute('SELECT COUNT(*) FROM assets WHERE project_id=?', (self.project_id,)).fetchone()[0]
                 if count >= self.limits['max_files']:
                     raise WorkbenchError('file_limit_exceeded', 507)
+                if version_context:
+                    dataset_id,job_id,attempt,object_key=version_context
+                    job=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job_id,)).fetchone()
+                    dataset=db.execute('SELECT * FROM datasets WHERE id=? AND project_id=?',(dataset_id,self.project_id)).fetchone()
+                    if not job or job['attempt']!=attempt or job['cancel_requested'] or not dataset:
+                        raise WorkbenchError('cancelled',409)
+                    self.dataset_id=dataset_id
                 os.replace(self.temporary, self.destination)
                 request = dict(sources=[dict(asset_id=self.asset_id, side=self.side, kind=self.kind)], limits=self.limits)
-                db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
-                           (self.dataset_id, self.project_id, self.creator, 'accepted', encode(request), time.time()))
+                if version_context:
+                    prior=json.loads(dataset['request']);prior.setdefault('sources',[]).extend(request['sources'])
+                    prior.setdefault('version_completed',{})[object_key]=self.asset_id
+                    db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(prior),self.dataset_id))
+                else:
+                    db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
+                               (self.dataset_id, self.project_id, self.creator, 'accepted', encode(request), time.time()))
                 db.execute('INSERT INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind) VALUES(?,?,?,?,?,?,?,?,?)',
                            (self.asset_id, self.dataset_id, self.project_id, self.name, str(self.destination), self.digest.hexdigest(), self.size, self.side, self.kind))
                 audit(db, self.creator, 'upload.completed', self.asset_id, self.project_id, dict(size=self.size))

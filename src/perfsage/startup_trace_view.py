@@ -9,7 +9,7 @@ from collections import defaultdict
 from .local_trace import build_trace_window,is_non_stack_marker
 from .trace_pipeline_vnext import wakeup_graph
 from .startup_dependencies import _union
-from .startup_milestones import response_observed,startup_phase_data,startup_display_end
+from .startup_milestones import response_observed,startup_phase_data,startup_display_end,first_frame_label
 
 
 def _layout_slices(events):
@@ -283,7 +283,7 @@ def startup_trace_view(row,facts):
         ('launcher_DispatchTouchEvent_UP_bundle_link','harmony_desktop_UP_to_AOSP_launch','launcher_publishMotionEvent_ACTION_UP')]
     view['milestones'] += [dict(time_ms=(ts-start)/1000,label=label) for label,ts in
         [('应用启动工作开始' if (row.get('milestone_evidence') or {}).get('start')=='application_lifecycle_start_not_input_up' else '响应',row.get('response_us')),
-         ('首帧送显' if (row.get('milestone_evidence') or {}).get('first_frame') in ('application_correlated_present_fence_wait_end','application_swapBuffers_fallback') else '首帧提交',row.get('first_frame_us')),
+         (first_frame_label(row),row.get('first_frame_us')),
          ('观察结束' if (row.get('milestone_evidence') or {}).get('complete') in ('external_Excel_interval_end','startup_observation_end') else '完成',row.get('complete_us'))]
         if ts is not None and start<=ts<=end and not (label=='响应' and not response_observed(row))]
     view['relations']=[]

@@ -6,6 +6,9 @@ import sqlite3
 import subprocess
 import sys
 import uuid
+import json
+import time
+import urllib.request
 
 HERE=Path(__file__).resolve().parent
 ACTIVE=('accepted','queued','ready','preparing','running','stopping')
@@ -19,7 +22,25 @@ def active_jobs(database):
     finally:connection.close()
 
 
-def perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelhouse=None):
+def wait_ready(workspace,*,open_url=None,clock=time.monotonic,sleep=time.sleep,seconds=60):
+    config=json.loads((workspace.parent/'config/deployment.json').read_text(encoding='utf-8'))
+    hosts=config.get('allowed_hosts',[])
+    if not hosts:raise ValueError('Deployment allowed_hosts missing; cannot verify service health.')
+    request=urllib.request.Request('http://127.0.0.1:8765/health',headers={'Host':hosts[0]})
+    # Probe loopback directly, bypassing proxy environment settings.
+    opener=open_url or urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+    deadline=clock()+seconds
+    while clock()<deadline:
+        try:
+            with opener(request,timeout=min(3,max(0.1,deadline-clock()))) as response:
+                value=json.loads(response.read(1025))
+            if value.get('status')=='ok' and isinstance(value.get('release'),str) and value['release']:return
+        except (OSError,ValueError,AttributeError):pass
+        sleep(min(1,max(0,deadline-clock())))
+    raise ValueError('Backend did not become healthy; inspect runtime/logs/service.log (502 is not an update success).')
+
+
+def perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelhouse=None,ready=wait_ready):
     entry=venv/'bin/perfsage-workbench';python=venv/'bin/python'
     if not entry.is_file() or not (workspace/'service.sqlite').is_file():
         raise ValueError('Existing systemd installation required; this is not an initial installer.')
@@ -43,6 +64,10 @@ def perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelh
     runner([python,'-m','pip','install','--force-reinstall',str(packages[0])+'[workbench]',*options],env)
     runner(['systemctl','start','perfsage'],env)
     runner(['systemctl','is-active','perfsage'],env)
+    try:ready(workspace)
+    except (OSError,ValueError):
+        runner(['systemctl','stop','perfsage'],env)
+        raise
     print('Updated. Backup: '+str(backup_dir/(stage.name+'.zip')))
     print('Check logs: sudo journalctl -u perfsage -n 100 --no-pager')
 

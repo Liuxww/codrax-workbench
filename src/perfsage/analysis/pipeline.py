@@ -5,8 +5,7 @@ primary result is preserved; additional investigations append explanations.
 """
 from .rules import analyze_observation as _analyze_observation, plan_evidence_query as _plan_evidence_query
 from .rules import state_fact_families
-from .state_mix import select_scheduler_states
-from .scheduler_patterns import switching_wait_states
+from .state_mix import select_scheduler_states, core_switching_wait_states
 from .scheduler_explanations import scheduler_state_explanations
 from .network import interval_network_hypotheses
 from .explanations import investigate, append_explanations
@@ -18,8 +17,8 @@ def plan_evidence_query(observation, constraints=None):
     plan = _plan_evidence_query(observation, constraints)
     if plan['profile']=='none':return plan
     selection = select_scheduler_states(observation, observation.get('result') or observation)
-    profiles = selection['selected_states']+switching_wait_states(
-        (observation.get('result') or {}).get('scheduler_transitions'))
+    profiles = selection['selected_states']+core_switching_wait_states(
+        (observation.get('result') or {}).get('scheduler_transitions'), selection)
     # Keep the established primary's differential branch available as well.
     profiles = list(dict.fromkeys([plan['profile']]+profiles))
     families=list(plan['fact_families'])
@@ -40,8 +39,7 @@ def analyze_observation(observation, facts, constraints=None, policy=None, selec
             result.get('thread_identity') or {}).get('status')=='multiple_incarnations':
         return hypotheses, records, optimization
     branches=[]
-    switching_states=[state for state in switching_wait_states(result.get('scheduler_transitions'))
-                      if (result.get('states_ns') or {}).get(state,0)>0]
+    switching_states=core_switching_wait_states(result.get('scheduler_transitions'), selection)
     for state in dict.fromkeys(selection['selected_states']+switching_states):
         if state==primary.get('state'):continue
         branch=_analyze_observation(observation, facts, constraints, policy, state)[0][0]

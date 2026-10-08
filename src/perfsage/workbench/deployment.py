@@ -22,7 +22,7 @@ def load_deployment(path,port):
     if len(data)>65536:raise WorkbenchError('deployment_too_large')
     try:value=json.loads(data)
     except ValueError:raise WorkbenchError('invalid_deployment') from None
-    fields(value,('schema','allowed_hosts','allowed_origins','secure_cookies','allow_intranet_http','allow_company_http','limits','assistant_model','codrax'),('schema','allowed_hosts','allowed_origins','secure_cookies'))
+    fields(value,('schema','allowed_hosts','allowed_origins','secure_cookies','allow_intranet_http','allow_company_http','limits','assistant_model','codrax','version_source'),('schema','allowed_hosts','allowed_origins','secure_cookies'))
     if value['schema']!='workbench-deployment/1' or type(value['secure_cookies']) is not bool:raise WorkbenchError('invalid_deployment')
     hosts=value['allowed_hosts'];origins=value['allowed_origins']
     intranet=value.get('allow_intranet_http',False)
@@ -57,6 +57,9 @@ def load_deployment(path,port):
     fields(limits,LIMITS)
     if any(type(number) is not int or number<=0 for number in limits.values()):raise WorkbenchError('invalid_deployment_limits')
     settings=dict(hosts=tuple(hosts),origins=tuple(origins),secure=value['secure_cookies'],limits=limits)
+    if 'version_source' in value:
+        from .version_provider import validate_provider
+        settings['version_source']=validate_provider(value['version_source'])
     if 'assistant_model' in value:
         from .assistant import validate_model_settings
         settings['assistant_model']=validate_model_settings(value['assistant_model'])

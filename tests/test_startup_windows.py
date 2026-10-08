@@ -11,6 +11,30 @@ def _line(tid, process, second, tag, marker):
             (tid, process, second, tag, process, marker))
 
 
+def test_first_draw_fallback_is_shared_by_excel_and_automatic_startup(tmp_path):
+    from perfsage.startup_auto import run_startup_traces
+    trace=tmp_path/'draw-only.ftrace'
+    trace.write_text(''.join([
+        _line(20,20,1.,'B','publishMotionEvent(inputChannel=com.android.launcher3/Home, action=1)'),
+        _line(20,20,1.001,'E',''),
+        _line(42,42,1.1,'B','bindApplication'),_line(42,42,1.11,'E',''),
+        _line(42,42,1.2,'B','activityStart'),_line(42,42,1.21,'E',''),
+        _line(42,42,1.25,'B','activityResume'),_line(42,42,1.26,'E',''),
+        _line(42,42,1.3,'B','Choreographer#doFrame 123'),
+        _line(42,42,1.31,'B','draw'),_line(42,42,1.35,'E',''),_line(42,42,1.36,'E',''),
+        _line(42,42,1.5,'B','end'),_line(42,42,1.6,'E',''),
+    ]),encoding='utf-8')
+    book=tmp_path/'launch.xlsx';_workbook(book,trace=trace.as_uri(),start=1000,end=1500)
+    report=run_startup_workbook(book,tmp_path/'window',trace_workers=1)
+    auto=run_startup_traces([trace],tmp_path/'auto',workers=1)
+    for result_path in (report.parent/'result.json',tmp_path/'auto'/'analysis.json'):
+        row=json.loads(result_path.read_text(encoding='utf-8'))['startups'][0]
+        assert row['first_frame_us']==1350000
+        assert row['milestone_evidence']['first_frame']=='application_draw_completed_fallback'
+        assert row['first_frame_evidence']['name']=='draw'
+    assert '首帧绘制完成' in report.read_text(encoding='utf-8')
+
+
 def test_startup_excel_uses_existing_startup_report_not_frame_report(tmp_path):
     trace = tmp_path / 'startup.ftrace'
     trace.write_text(''.join([

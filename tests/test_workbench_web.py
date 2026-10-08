@@ -17,7 +17,7 @@ def test_product_version_choices_and_radar_label():
     document = Document(html)
     ids = {attrs.get('id'): (tag, attrs) for tag, attrs in document.tags if 'id' in attrs}
     assert ids['version-product'][0] == 'select' and ids['version-number'][0] == 'select'
-    assert 'disabled' in ids['version-product'][1]  # Internal tool has not been implemented.
+    assert 'disabled' not in ids['version-product'][1]  # Query on demand; missing provider reports unavailable.
     assert '<option value="jank_event_sync">雷达</option>' in html
     assert '先下载' in html
     for prefix in ('version-target-2', 'version-baseline-1', 'version-baseline-2'):

@@ -1,0 +1,184 @@
+"""Real HTTP tool, authenticated admission and prepare worker over synthetic traces."""
+import base64
+import hashlib
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from pathlib import Path
+import pytest
+from fastapi.testclient import TestClient
+from perfsage.workbench.app import create_app
+from perfsage.workbench import worker
+from perfsage.workbench.storage import encode
+from perfsage.workbench.contracts import WorkbenchError
+from perfsage.workbench.deployment import load_deployment
+
+TRACE=b'     demo-10 (   10) [000] .... 1.000001: tracing_mark_write: B|10|doFrame\n     demo-10 (   10) [000] .... 1.020001: tracing_mark_write: E\n'
+SCHEMA='perfsage-version-source/1'
+
+
+@pytest.fixture
+def internal_tool():
+    state={'calls':[],'corrupt':False,'invalid_format':False,'pages':False,'loop':False}
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,*args):pass
+        def do_POST(self):
+            value=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            state['calls'].append(value)
+            assert self.headers['Authorization']=='Bearer synthetic-key'
+            action=value['action'];receipt=None
+            if action in ('products','versions'):
+                items=[dict(id='p',name='产品',revision='r')] if action=='products' else [dict(id='b1',name='版本1',revision='r'),dict(id='b2',name='版本2',revision='r')]
+                result=dict(schema=SCHEMA,action=action,status='found',snapshot_id=action+'-s',items=items,next_cursor=None)
+                if action=='versions':result['product_id']=value['product_id']
+            elif action=='lookup':
+                payload=b'invalid-format' if state['invalid_format'] else TRACE
+                result=dict(schema=SCHEMA,status='found',snapshot_id='files-'+value['version_id'],version_id=value['version_id'],
+                            items=[dict(id='o1',name='sample.ftrace',revision='r',kind='trace',size=len(payload),sha256=hashlib.sha256(payload).hexdigest(),labels={'test_case':'music'})],next_cursor=None)
+                if state['pages']:
+                    if value.get('cursor'):result['items'][0]['id']='o2'
+                    else:result['next_cursor']='next'
+                    if state['loop']:result['next_cursor']='next'
+            else:
+                if state.get('on_download'):state['on_download']()
+                payload=b'invalid-format' if state['invalid_format'] else TRACE
+                receipt=dict(schema=SCHEMA,candidate_id=value['candidate_id'],revision=value['revision'],offset=0,size=len(payload),sha256=hashlib.sha256(payload).hexdigest())
+                if state['corrupt'] or state.get('fail_candidate')==value['candidate_id']:payload=payload[:-1]+b'X'
+            data=payload if receipt else json.dumps(result).encode()
+            self.send_response(200)
+            if receipt:self.send_header('X-Codrax-Receipt',base64.b64encode(json.dumps(receipt).encode()).decode())
+            self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+    server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+    thread=Thread(target=server.serve_forever,daemon=True);thread.start()
+    url='http://127.0.0.1:'+str(server.server_port)
+    try:yield state,dict(id='synthetic',revision='1',metadata_url=url+'/catalog',download_url=url+'/download',api_key='synthetic-key')
+    finally:server.shutdown();server.server_close();thread.join()
+
+
+def service(tmp_path,config):
+    app=create_app(tmp_path,hosts=('testserver',),origins=('http://testserver',),version_source=config)
+    actor=app.state.auth.create_user('reader','synthetic-password-1234')
+    project=app.state.auth.create_project(actor,'data',actor['id'])
+    client=TestClient(app)
+    session=client.post('/api/workbench/v1/login',json={'username':'reader','password':'synthetic-password-1234'},headers={'Origin':'http://testserver'}).json()
+    headers={'Origin':'http://testserver','X-CSRF-Token':session['csrf']}
+    return app,client,headers,'/api/workbench/v1/projects/'+project['id']
+
+
+def group(client,headers,base,side='target',number=1):
+    def query(action,body):
+        r=client.post(base+'/version/'+action,json=body,headers=headers)
+        assert r.status_code==200,r.text
+        return r.json()
+    products=query('products',{})
+    versions=query('versions',{'parent_query_id':products['query_id'],'selected_id':'p'})
+    files=query('files',{'parent_query_id':versions['query_id'],'selected_id':'b'+str(number)})
+    return dict(selection_id=side+'-'+str(number),side=side,product_id='p',version_id='b'+str(number),query_id=files['query_id'],candidate_ids=[x['id'] for x in files['items']])
+
+
+def run_prepare(app,job_id):
+    with app.state.store.db(write=True) as db:
+        db.execute("UPDATE jobs SET attempt=attempt+1,status='running',cancel_requested=0 WHERE id=?",(job_id,))
+        attempt=db.execute('SELECT attempt FROM jobs WHERE id=?',(job_id,)).fetchone()[0]
+    worker.execute_job(app.state.store,job_id,attempt)
+    with app.state.store.db() as db:return dict(db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone())
+
+
+def test_four_groups_real_http_download_prepare_and_idempotent_replay(tmp_path,internal_tool):
+    state,config=internal_tool;app,client,headers,base=service(tmp_path,config)
+    groups=[group(client,headers,base,side,n) for side in ('target','baseline') for n in (1,2)]
+    result=client.post(base+'/version-import',headers=headers,json={'groups':groups,'request_key':'stable'})
+    assert result.status_code==202,result.text
+    assert 'synthetic-key' not in result.text
+    ack=result.json();job=run_prepare(app,ack['job_id']);assert job['status']=='completed',job
+    with app.state.store.db() as db:
+        data=dict(db.execute('SELECT * FROM datasets WHERE id=?',(ack['id'],)).fetchone())
+        assets=db.execute('SELECT * FROM assets WHERE dataset_id=?',(ack['id'],)).fetchall()
+    assert data['status']=='ready' and len(assets)==4
+    assert sorted(x['side'] for x in assets)==['baseline','baseline','target','target']
+    assert all(Path(x['storage_path']).read_bytes()==TRACE for x in assets)
+    assert len(json.loads(data['request'])['version_groups'])==4
+    assert len([x for x in state['calls'] if x['action']=='download'])==4
+    replay=client.post(base+'/version-import',headers=headers,json={'groups':groups,'request_key':'stable'})
+    assert replay.json()['job_id']==ack['job_id']
+    run_prepare(app,ack['job_id'])
+    assert len([x for x in state['calls'] if x['action']=='download'])==4
+    bad=dict(groups[0],version_id='b2')
+    assert client.post(base+'/version-import',headers=headers,json={'groups':[bad],'request_key':'wrong'}).status_code==409
+
+
+def test_corrupt_download_is_not_published_and_resume_retries_same_object(tmp_path,internal_tool):
+    state,config=internal_tool;app,client,headers,base=service(tmp_path,config)
+    selected=group(client,headers,base)
+    ack=client.post(base+'/version-import',headers=headers,json={'groups':[selected],'request_key':'retry'}).json()
+    state['corrupt']=True
+    job=run_prepare(app,ack['job_id'])
+    assert job['status']=='failed' and job['error_code']=='version_content_changed'
+    with app.state.store.db() as db:assert db.execute('SELECT COUNT(*) FROM assets').fetchone()[0]==0
+    state['corrupt']=False
+    assert run_prepare(app,ack['job_id'])['status']=='completed'
+    assert not list(app.state.store.root.rglob('*.part'))
+
+
+def test_invalid_format_blocks_whole_selection_even_after_hash_validation(tmp_path,internal_tool):
+    state,config=internal_tool;state['invalid_format']=True
+    app,client,headers,base=service(tmp_path,config)
+    selected=group(client,headers,base)
+    ack=client.post(base+'/version-import',headers=headers,json={'groups':[selected],'request_key':'format'}).json()
+    job=run_prepare(app,ack['job_id']);assert job['error_code']=='version_preparation_failed'
+    with app.state.store.db() as db:assert db.execute('SELECT status FROM datasets WHERE id=?',(ack['id'],)).fetchone()[0]=='failed'
+
+
+def test_catalog_pages_are_combined_and_cursor_loops_rejected(tmp_path,internal_tool):
+    state,config=internal_tool;state['pages']=True
+    app,client,headers,base=service(tmp_path,config)
+    selected=group(client,headers,base)
+    assert selected['candidate_ids']==['o1','o2']
+    state['loop']=True
+    products=client.post(base+'/version/products',headers=headers,json={}).json()
+    versions=client.post(base+'/version/versions',headers=headers,json={'parent_query_id':products['query_id'],'selected_id':'p'}).json()
+    assert client.post(base+'/version/files',headers=headers,json={'parent_query_id':versions['query_id'],'selected_id':'b1'}).status_code==422
+
+
+def test_configuration_file_and_missing_provider(tmp_path,internal_tool):
+    _,config=internal_tool
+    settings=dict(schema='workbench-deployment/1',allowed_hosts=['127.0.0.1:8765'],allowed_origins=['http://127.0.0.1:8765'],secure_cookies=False,version_source=config)
+    path=tmp_path/'deployment.json';path.write_text(json.dumps(settings))
+    assert load_deployment(path,8765)['version_source']['id']=='synthetic'
+    app,client,headers,base=service(tmp_path/'missing',None)
+    assert client.post(base+'/version/products',headers=headers,json={}).status_code==503
+    assert client.post(base+'/version/products',json={}).status_code==403
+
+
+def test_partial_download_checkpoint_resumes_without_redownloading_finished_file(tmp_path,internal_tool):
+    state,config=internal_tool;state['pages']=True
+    app,client,headers,base=service(tmp_path,config)
+    selected=group(client,headers,base)
+    ack=client.post(base+'/version-import',headers=headers,json={'groups':[selected],'request_key':'partial'}).json()
+    state['fail_candidate']='o2'
+    assert run_prepare(app,ack['job_id'])['status']=='failed'
+    with app.state.store.db() as db:
+        data=db.execute('SELECT * FROM datasets WHERE id=?',(ack['id'],)).fetchone()
+        assert data['status']=='failed' and len(json.loads(data['request'])['version_completed'])==1
+    state['fail_candidate']=None
+    assert run_prepare(app,ack['job_id'])['status']=='completed'
+    downloads=[x['candidate_id'] for x in state['calls'] if x['action']=='download']
+    assert downloads==['o1','o2','o2']
+
+
+@pytest.mark.parametrize('late_attempt',[False,True])
+def test_cancel_or_late_attempt_never_publishes_download(tmp_path,internal_tool,late_attempt):
+    state,config=internal_tool;app,client,headers,base=service(tmp_path,config)
+    selected=group(client,headers,base)
+    ack=client.post(base+'/version-import',headers=headers,json={'groups':[selected],'request_key':'cancel'}).json()
+    def interrupt():
+        with app.state.store.db(write=True) as db:
+            db.execute('UPDATE jobs SET '+('attempt=attempt+1' if late_attempt else 'cancel_requested=1')+' WHERE id=?',(ack['job_id'],))
+    state['on_download']=interrupt
+    result=run_prepare(app,ack['job_id'])
+    if not late_attempt:assert result['status']=='cancelled'
+    with app.state.store.db() as db:
+        assert db.execute('SELECT COUNT(*) FROM assets WHERE dataset_id=?',(ack['id'],)).fetchone()[0]==0
+        assert db.execute('SELECT status FROM datasets WHERE id=?',(ack['id'],)).fetchone()[0]!='ready'
+    state['on_download']=None
+    assert run_prepare(app,ack['job_id'])['status']=='completed'
