@@ -1,6 +1,5 @@
 """Bounded model intent selection. No model output executes an operation."""
 import json
-import os
 import re
 from urllib.request import Request, urlopen
 from .contracts import WorkbenchError
@@ -20,10 +19,10 @@ def validate_model_settings(value):
         endpoints = value.get('endpoints')
         if not isinstance(endpoints, list) or len(endpoints) != 1:
             raise ValueError('one dialogue endpoint required')
-        if set(endpoints[0]) - {'id', 'url', 'model', 'api_key_env'}:
+        if set(endpoints[0]) - {'id', 'url', 'model', 'api_key', 'api_key_env'}:
             raise ValueError('unsupported endpoint fields')
         if any(not isinstance(endpoints[0].get(key), str) or not endpoints[0][key].strip()
-               for key in ('id', 'url', 'model', 'api_key_env')):
+               for key in ('id', 'url', 'model')):
             raise ValueError('invalid endpoint fields')
         timeout = value.get('timeout_seconds', 20)
         if type(timeout) not in (int, float) or not 0 < timeout <= 20:
@@ -31,7 +30,7 @@ def validate_model_settings(value):
         result = validate_config(dict(value, timeout_seconds=timeout))
         return {'enabled': True, 'timeout_seconds': timeout, 'endpoints': [dict(result['endpoints'][0])]}
     except Exception:
-        raise WorkbenchError('invalid_assistant_config', message='assistant_model 需要一个 HTTP 或 HTTPS 模型端点、模型名称、有效密钥环境变量及 0 至 20 秒的超时。') from None
+        raise WorkbenchError('invalid_assistant_config', message='assistant_model 需要一个 HTTP 或 HTTPS 模型端点、模型名称、api_key 字符串及 0 至 20 秒的超时。') from None
 
 
 def common_plan(message):
@@ -89,8 +88,9 @@ def ask_action(endpoint, message, timeout):
              'Ambiguous or multiple operations use help. New analysis means opening a form, not submission. '
              'Task mutations require an explicit full job ID in the message. Use help otherwise.'),
         dict(role='user', content=json.dumps(prompt, ensure_ascii=False))])).encode('utf-8')
-    request = Request(endpoint['url'], data=payload, headers={'Content-Type': 'application/json',
-                      'Authorization': 'Bearer ' + os.environ[endpoint['api_key_env']]}, method='POST')
+    from ..vnext.llm_runner import authorization_headers
+    request = Request(endpoint['url'], data=payload, headers=dict({'Content-Type': 'application/json'},
+                      **authorization_headers(endpoint)), method='POST')
     with urlopen(request, timeout=timeout) as response:
         raw = response.read(65537)
     if len(raw) > 65536:

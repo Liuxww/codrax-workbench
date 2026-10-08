@@ -1274,3 +1274,9 @@ repeated_lock_wait 使用完整同步锁事件的精确 Sleep 区间，并集计
 共用 LLM 配置校验允许 HTTP 与 HTTPS，悬浮助手沿用同一校验；不额外限制公司 IP 网段或增加协议开关。仍要求完整主机地址、合法端口、模型名与密钥环境变量，拒绝其他协议、空主机、嵌入凭据、片段及空白字符。仅改变接入协议边界，保留模型候选、调查动作校验、预算、超时和统计语义；部署文档和模板同步，实际配置仍在项目 runtime/config/deployment.json。外部 Codrax 可执行文件的 provider 配置由其自身管理。
 
 70 项 LLM、部署及助手回归通过（outputs/workbench-local/http-model-endpoints.xml），覆盖 HTTP 公司 IP/主机名、HTTPS 兼容、非法地址拒绝及配置文件加载。wheel 和 Linux ZIP 重建；真实内网模型接口及目标 Linux 服务待现场验收，未连接或重启目标服务。
+
+### 2026-10-08：助手密钥直接使用集中配置文件
+
+assistant_model.endpoints 支持 api_key 字符串，部署示例和文档改为 deployment.json 内配置，不要求 model.env。显式空字符串表示无鉴权并省略 Authorization，显式文件密钥优先于旧 api_key_env；旧环境变量配置兼容。共用服务端凭据解析用于助手、候选解释和调查请求，不修改模型因果、动作权限或统计。配置错误不输出密钥，助手响应只返回校验后的操作计划，不回传端点配置。
+
+75项 LLM/部署/助手回归通过（outputs/workbench-local/file-model-key.xml），覆盖无环境变量配置加载、真实请求构造、文件密钥优先、无鉴权和非法密钥错误脱敏。wheel与LinuxZIP重建；真实内网模型与目标服务待验证。

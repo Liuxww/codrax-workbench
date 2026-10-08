@@ -17,6 +17,12 @@ LOG=logging.getLogger('perfsage.vnext.llm')
 LLM_INTEGRATION_VERSION='llm-evidence-fallback/1'
 
 
+def authorization_headers(endpoint):
+    """Resolve credentials on the server; explicit file keys take precedence."""
+    key=endpoint['api_key'] if 'api_key' in endpoint else os.environ.get(endpoint.get('api_key_env',''),'')
+    return {'Authorization':'Bearer '+key} if key else {}
+
+
 def validate_config(value):
     value=value or {}
     if not isinstance(value,dict):raise ValueError('llm must be an object')
@@ -35,8 +41,8 @@ def validate_config(value):
         raise ValueError('llm.endpoints requires at least one API')
     seen=set()
     for endpoint in output['endpoints']:
-        if not isinstance(endpoint,dict) or not all(endpoint.get(key) for key in ('id','url','model','api_key_env')):
-            raise ValueError('llm endpoint requires id, url, model and api_key_env')
+        if not isinstance(endpoint,dict) or not all(endpoint.get(key) for key in ('id','url','model')):
+            raise ValueError('llm endpoint requires id, url and model')
         if endpoint['id'] in seen:raise ValueError('llm endpoint ids must be unique')
         seen.add(endpoint['id'])
         try:
@@ -47,8 +53,11 @@ def validate_config(value):
             if parsed.scheme not in ('http','https') or not parsed.hostname or parsed.username is not None or parsed.password is not None or parsed.fragment or (port is not None and not 1<=port<=65535):raise ValueError()
         except ValueError:
             raise ValueError('llm endpoint requires a valid http or https URL') from None
-        if not os.environ.get(endpoint['api_key_env']):
-            raise ValueError('llm API key environment variable is missing: '+endpoint['api_key_env'])
+        if 'api_key' in endpoint:
+            if not isinstance(endpoint['api_key'],str) or any(char in endpoint['api_key'] for char in ('\r','\n')):
+                raise ValueError('llm api_key must be a string without line breaks')
+        elif not isinstance(endpoint.get('api_key_env'),str) or not os.environ.get(endpoint['api_key_env']):
+            raise ValueError('llm requires api_key or an available api_key_env')
     return output
 
 
@@ -63,8 +72,8 @@ def ask(endpoint,subject,facts,timeout):
              'Never invent a thread, function, lock, file, duration, or display outcome. '
              'If concrete causality is not supported, return unresolved.'),
         dict(role='user',content=json.dumps(prompt,ensure_ascii=False))]),ensure_ascii=False).encode('utf-8')
-    request=Request(endpoint['url'],data=body,headers={'Content-Type':'application/json',
-        'Authorization':'Bearer '+os.environ[endpoint['api_key_env']]},method='POST')
+    request=Request(endpoint['url'],data=body,headers=dict({'Content-Type':'application/json'},
+        **authorization_headers(endpoint)),method='POST')
     with urlopen(request,timeout=float(endpoint.get('timeout_seconds') or timeout)) as response:
         reply=json.load(response)
     content=reply['choices'][0]['message']['content']
@@ -109,8 +118,8 @@ def propose_investigation(endpoint,context,timeout):
              'context_revision, action query|stop|request_input, tool_id, arguments, evidence_refs, reason. '
              'Do not return code, commands or causal conclusions.'),
         dict(role='user',content=json.dumps(context,ensure_ascii=False))])).encode('utf-8')
-    request=Request(endpoint['url'],data=body,headers={'Content-Type':'application/json',
-        'Authorization':'Bearer '+os.environ[endpoint['api_key_env']]},method='POST')
+    request=Request(endpoint['url'],data=body,headers=dict({'Content-Type':'application/json'},
+        **authorization_headers(endpoint)),method='POST')
     with urlopen(request,timeout=timeout) as response:reply=json.load(response)
     return json.loads(reply['choices'][0]['message']['content'])
 

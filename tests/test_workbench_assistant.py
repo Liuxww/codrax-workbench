@@ -59,6 +59,39 @@ def test_service_failure_is_sanitized(model):
     assert 'private-token' not in str(error.value)
 
 
+@pytest.mark.parametrize('key', ['synthetic-file-key', ''])
+def test_file_key_reaches_request_without_environment(monkeypatch, key):
+    import json
+    from perfsage.workbench import assistant
+    endpoint = {'id': 'file', 'url': 'http://model.invalid/chat', 'model': 'test', 'api_key': key,
+                'api_key_env': 'ABSENT_ASSISTANT_KEY'}
+    monkeypatch.delenv('ABSENT_ASSISTANT_KEY', raising=False)
+    settings = assistant.validate_model_settings({'enabled': True, 'endpoints': [endpoint]})
+    requests = []
+    class Response:
+        def __enter__(self):return self
+        def __exit__(self, *args):pass
+        def read(self, size):
+            return json.dumps({'choices': [{'message': {'content': '{"action":"jobs"}'}}]}).encode()
+    def open_request(request, timeout):
+        requests.append(request)
+        return Response()
+    monkeypatch.setattr(assistant, 'urlopen', open_request)
+    result = plan({'llm': settings}, '查看任务')
+    assert result['source'] == 'model'
+    assert requests[0].get_header('Authorization') == ('Bearer ' + key if key else None)
+    assert key == '' or key not in json.dumps(result)
+
+
+@pytest.mark.parametrize('key', [None, 123, 'secret\nheader'])
+def test_invalid_file_key_is_sanitized(key):
+    from perfsage.workbench.assistant import validate_model_settings
+    with pytest.raises(WorkbenchError) as error:
+        validate_model_settings({'enabled': True, 'endpoints': [
+            {'id': 'file', 'url': 'http://model.invalid/chat', 'model': 'test', 'api_key': key}]})
+    assert 'secret' not in str(error.value)
+
+
 @pytest.mark.parametrize('message', ['', 'x' * 257, 1])
 def test_message_budget(message):
     with pytest.raises(WorkbenchError):plan({}, message)

@@ -30,6 +30,9 @@ def test_assistant_file_settings_are_optional_and_explicit(tmp_path,monkeypatch)
     model={'enabled':True,'timeout_seconds':15,'endpoints':[{
         'id':'dialogue','url':'https://model.invalid/v1/chat/completions','model':'synthetic','api_key_env':'SYNTHETIC_ASSISTANT_KEY'}]}
     assert load_deployment(config(tmp_path,assistant_model=model),8765)['assistant_model']==model
+    model['endpoints'][0].pop('api_key_env')
+    model['endpoints'][0]['api_key']='synthetic-file-key'
+    assert load_deployment(config(tmp_path,assistant_model=model),8765)['assistant_model']==model
     model['endpoints'][0]['url']='http://7.12.34.56:8000/v1/chat/completions'
     assert load_deployment(config(tmp_path,assistant_model=model),8765)['assistant_model']==model
 
