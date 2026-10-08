@@ -8,7 +8,7 @@
 
 运维在目标服务器准备 Python 3.10+（含venv/pip）、Nginx、systemd、可用磁盘和网络入口。当前开发验证是Windows，Linux发行版、现代Python/依赖、真实进程树与服务生命周期需在目标机器验收，不能把本包视为生产已验证。纯Python分析是默认路径；不包含Linux编译的原生库，不移植Windows DLL。不要复制Windows虚拟环境到Linux。
 
-目录中的 render.py 只生成文件；install.sh 为首次安装，不启动服务、不改防火墙，不覆盖已有安装。perfsage.service使用systemd混合停止：先让主进程完成任务取消/清理，45秒后才清理剩余进程。配置与Nginx均精确限定部署IP/端口和Origin，固定IP变化时重新生成并审查配置。HTTP只支持显式选择的RFC1918私网IPv4（10/8、172.16/12、192.168/16）；公网、域名、通配符不会被本HTTP模板放行。
+目录中的 render.py 只生成文件；install.sh 为首次安装，不启动服务、不改防火墙，不覆盖已有安装。perfsage.service使用systemd混合停止：先让主进程完成任务取消/清理，45秒后才清理剩余进程。配置与Nginx均精确限定部署IP/端口和Origin，固定IP变化时重新生成并审查配置。默认HTTP仅接受RFC1918私网IPv4（10/8、172.16/12、192.168/16）；公司内部使用其他IPv4（例如7.x）时，运维显式使用 --allow-company-ip，服务仍只接受指定的准确Host/Origin，不接受域名或通配符，不更改后台监听和防火墙。
 
 ## 1. 传送并生成配置
 
@@ -18,9 +18,13 @@
 sha256sum -c SHA256SUMS
 python3 render.py --server-ip <服务器IP> --output ./generated
 # 需要8080入口时加 --public-port 8080，浏览器地址将带 :8080。
+# 公司内部使用7.x等非RFC1918地址时（替换示例为实际IP）：
+# python3 render.py --server-ip 7.12.34.56 --allow-company-ip --output ./generated-company
 ```
 
 generated 已存在会拒绝覆盖，以防丢失运维修改。确认 deployment.json、perfsage.conf、perfsage.service。代理和程序单文件上限均1GiB，项目输入总容量默认2GiB；按需要修改deployment.json.max_project_bytes，不修改根因规则、分析预算或缓存版本。
+
+--allow-company-ip 将 allow_company_http=true 写入配置，并保留 allow_intranet_http=true。后台和验收脚本同步支持这一显式选择；回环、链路本地、多播、保留地址、0/8、IPv6和无效IPv4仍拒绝。是否用于公司内部由运维确认，程序不依据7.x地址自行判断网络隔离。同步代码部署时必须重建并安装当前 wheel，不能只替换 render.py；旧后台不识别该配置字段。已有部署按升级流程更新，再合入实际地址配置，不覆盖旧配置或数据。
 
 ## 2. 安装，初始化登录账号
 
@@ -57,6 +61,8 @@ sudo journalctl -u perfsage.service -n 50 --no-pager
 ## 3. 验收
 
 从可达服务器的客户端运行 `python3 verify.py --url http://<服务器IP>`，交互登录，不输出密码或会话。此脚本只查健康、会话、共享项目和1GiB配置，不创建项目/任务，也不等于完整分析通过。
+
+非RFC1918公司地址验收命令追加 --allow-company-ip，例如 `python3 verify.py --url http://7.12.34.56 --allow-company-ip`。
 
 必须人工完成：两个账号看到同一项目；上传约400MiB合成/批准Trace；普通/Fence/Startup各提交任务，实际完成后由另一账号下载报告及Trace；排队和执行中的取消、确认退出、原任务恢复；重跑保留旧结果；浏览器关闭后任务继续；重启服务失联任务显式恢复；Nginx大文件、端口、备份和磁盘容量。UI随机ID兼容普通HTTP上下文，不依赖仅安全上下文可用的randomUUID。未知/证据不足不等于正常或已排除。
 

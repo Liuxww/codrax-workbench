@@ -10,11 +10,13 @@ def load_deployment(path,port):
     if len(data)>65536:raise WorkbenchError('deployment_too_large')
     try:value=json.loads(data)
     except ValueError:raise WorkbenchError('invalid_deployment') from None
-    fields(value,('schema','allowed_hosts','allowed_origins','secure_cookies','allow_intranet_http','limits','assistant_model'),('schema','allowed_hosts','allowed_origins','secure_cookies'))
+    fields(value,('schema','allowed_hosts','allowed_origins','secure_cookies','allow_intranet_http','allow_company_http','limits','assistant_model'),('schema','allowed_hosts','allowed_origins','secure_cookies'))
     if value['schema']!='workbench-deployment/1' or type(value['secure_cookies']) is not bool:raise WorkbenchError('invalid_deployment')
     hosts=value['allowed_hosts'];origins=value['allowed_origins']
     intranet=value.get('allow_intranet_http',False)
     if type(intranet) is not bool or (intranet and value['secure_cookies']):raise WorkbenchError('invalid_deployment')
+    company=value.get('allow_company_http',False)
+    if type(company) is not bool or (company and (not intranet or value['secure_cookies'])):raise WorkbenchError('invalid_deployment')
     if not isinstance(hosts,list) or not 1<=len(hosts)<=16 or not isinstance(origins,list) or not 1<=len(origins)<=16:raise WorkbenchError('invalid_deployment')
     for host in hosts:
         if not isinstance(host,str) or any(c in host for c in ('*','/','@','\\',' ','\r','\n')) or not urlsplit('https://'+host).hostname:raise WorkbenchError('invalid_deployment_host')
@@ -32,8 +34,12 @@ def load_deployment(path,port):
             try:
                 address=ipaddress.ip_address(parsed.hostname or '')
                 private=any(address in ipaddress.ip_network(network) for network in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16'))
-            except ValueError:private=False
-            if parsed.scheme!='http' or not (local or (intranet and private)):
+                explicit_company=company and address.version==4 and not (
+                    address.is_loopback or address.is_link_local or address.is_multicast or address.is_reserved or
+                    address in ipaddress.ip_network('0.0.0.0/8'))
+            except ValueError:private=False;explicit_company=False
+            if origin_port is not None and not 1<=origin_port<=65535:raise WorkbenchError('invalid_deployment_origin')
+            if parsed.scheme!='http' or not (local or (intranet and (private or explicit_company))):
                 raise WorkbenchError('insecure_origin_forbidden')
     limits=value.get('limits',{})
     fields(limits,LIMITS)

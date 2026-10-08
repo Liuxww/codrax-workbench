@@ -41,3 +41,23 @@ def test_installer_is_initial_only_and_does_not_start_network_services():
     assert 'systemctl start' not in script and 'systemctl enable' not in script
     assert 'firewall-cmd' not in script and 'ufw ' not in script
     assert '--no-index --find-links' in script and 'getpass' not in script
+
+
+@pytest.mark.parametrize('ip',['7.12.34.56','100.64.1.2'])
+@pytest.mark.parametrize('port',[80,8080])
+def test_explicit_company_address_passes_render_and_backend(tmp_path,ip,port):
+    output=tmp_path/'company'
+    url=renderer.render(ip,port,output,allow_company_ip=True)
+    settings=load_deployment(output/'deployment.json',8765)
+    assert settings['origins']==(url,)
+    assert settings['hosts']==(url[7:],)
+    from fastapi.testclient import TestClient
+    from perfsage.workbench.app import create_app
+    client=TestClient(create_app(tmp_path/'service',**settings),base_url=url)
+    assert client.get('/health').status_code==200
+    assert client.get('/health',headers={'Host':'7.99.99.99'}).status_code==400
+
+
+@pytest.mark.parametrize('ip',['0.1.2.3','127.0.0.1','169.254.1.2','224.0.0.1','255.255.255.255','240.1.2.3','company.internal','::1'])
+def test_company_override_still_rejects_non_server_addresses(tmp_path,ip):
+    with pytest.raises(ValueError):renderer.render(ip,80,tmp_path/'company',allow_company_ip=True)

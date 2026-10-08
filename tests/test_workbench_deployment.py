@@ -55,6 +55,22 @@ def test_intranet_http_flag_is_explicit_and_not_combined_with_secure_cookie(tmp_
     with pytest.raises(WorkbenchError):load_deployment(config(tmp_path,allow_intranet_http=True),8765)
 
 
+@pytest.mark.parametrize('host',['7.12.34.56','100.64.1.2:8080'])
+def test_non_rfc_company_requires_explicit_opt_in(tmp_path,host):
+    values=dict(allowed_hosts=[host],allowed_origins=['http://'+host],secure_cookies=False,allow_intranet_http=True)
+    with pytest.raises(WorkbenchError):load_deployment(config(tmp_path,**values),8765)
+    assert load_deployment(config(tmp_path,allow_company_http=True,**values),8765)['hosts']==(host,)
+    for flag in ('yes',1,None):
+        with pytest.raises(WorkbenchError):load_deployment(config(tmp_path,allow_company_http=flag,**values),8765)
+    values['allow_intranet_http']=False
+    with pytest.raises(WorkbenchError):load_deployment(config(tmp_path,allow_company_http=True,**values),8765)
+
+
+@pytest.mark.parametrize('host',['0.1.2.3','127.0.0.1','169.254.1.2','224.0.0.1','240.1.2.3','company.internal','7.1.2.3:0','[::1]'])
+def test_company_override_is_not_an_arbitrary_http_origin(tmp_path,host):
+    with pytest.raises(WorkbenchError):load_deployment(config(tmp_path,allowed_hosts=[host],allowed_origins=['http://'+host],secure_cookies=False,allow_intranet_http=True,allow_company_http=True),8765)
+
+
 def test_private_http_login_cookie_origin_and_host_are_consistent(tmp_path):
     from fastapi.testclient import TestClient
     from perfsage.workbench.app import create_app

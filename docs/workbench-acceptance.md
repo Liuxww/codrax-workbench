@@ -353,3 +353,9 @@ wheel 和 Linux HTTP ZIP 更新，含默认接入部署说明，SHA256=d7af7d185
 按用户要求，通过既有 --deployment 文件入口读取 assistant_model，无需 add-profile 或数据库写入。文件配置优先，明确 enabled=false 时不回退 profile；旧部署缺少该字段时兼容原 profile 接入。启动时校验唯一 HTTPS 端点、环境密钥名及最多 20 秒超时，错误拒绝启动。HTTP 路由仅使用加载后的窄模型配置，不改变 Trace 配置或历史任务。Linux render 默认生成关闭状态，包内新增 deployment-assistant.example.json 本机模板；内网只合入模型字段，保留实际 IP 的访问配置。密钥仍由服务环境注入，不出现在网页。
 
 回归 64 passed（assistant-file-config-followup.xml），Linux 配置生成 10 passed（assistant-file-linux-render.xml）。初次命令误写不存在的 test_workbench_linux_bundle.py，0 tests ran，产物 assistant-file-config.xml 保留；改用实际 test_workbench_linux_deploy.py 验证，未修改冻结基线。安装态文件与 wheel 同步，模板加载返回明确关闭状态；现有服务未配置真实模型，不启动模型调用。修改部署文件需重启以加载新设置。构建日志 assistant-file-build.log，Linux HTTP ZIP 共 10 文件，SHA256=460963639a7570f9b04304a6196132f87de620341393a1b30a83e7393e74fc77。真实模型、公司 Linux 部署仍待提供环境验收。
+
+### 2026-10-08：非 RFC1918 公司 IPv4 部署入口
+
+用户确认公司服务器使用7.x地址。render.py 新增显式 --allow-company-ip，生成 allow_company_http=true；后端 deployment.py 和 verify.py 同步接受运维指定的非RFC1918公司IPv4。默认RFC1918校验保持，准确Host/Origin与端口、登录/CSRF、回环监听和防火墙行为不变；回环、链路本地、多播、保留地址、0/8及IPv6仍拒绝。此选项不代表程序验证网络隔离或开启公网服务。
+
+`python -m pytest tests/test_workbench_deployment.py tests/test_workbench_linux_deploy.py -q --junitxml=outputs/workbench-local/company-ip-regression.xml` 为54 passed，覆盖7.x、100.64.x、80/8080端口、未显式启用拒绝、错误标记组合与非法地址、真实HTTP Host拒绝。仅用合成IP和TestClient，未访问实际公司服务器。安装态deployment.py与wheel已同步，构建日志company-ip-build.log，Linux包已重建；Git同步部署需同时重建安装wheel，不能只改render.py。现有本机配置不使用新选项，无需重启本机服务。
