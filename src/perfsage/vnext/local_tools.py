@@ -115,6 +115,7 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120):
         scope_request=output_dir/('scope-request-%d.json' % index)
         scope_request.write_text(json.dumps(dict(schema=SCHEMA,jank_mode=mode,
             data_directory=root,side=side,
+            **({'operation_files':list(dict.fromkeys(path for source in group for path in source.get('operation_files',[])))} if any(source.get('operation_files') for source in group) else {}),
             sources=[dict(source_id=source['source_id'],side=source['side'],
                           trace_path=source['path'],trace_id=Path(source['path']).name,
                           sha256=source.get('sha256')) for source in group]),ensure_ascii=False,indent=2),encoding='utf-8')

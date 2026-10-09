@@ -6,7 +6,49 @@
 
 将内部产品查询、版本查询、文件查询及下载能力统一接入 PerfSage 已有 `local_tools/` 使用约定。控制台负责交互和调度，PerfSage 负责工具调用与数据校验，内部工具负责访问真实数据系统。
 
-**当前已经运行的是 HTTP 适配器；本文的本地脚本适配、配置字段及调用参数是待实施契约，不是已经支持的功能。** 不要直接把下文 local 配置写入现有服务：当前配置白名单会拒绝这些字段。完成适配、测试及安装更新后才能启用。
+**本地脚本适配已接通，原 HTTP 配置仍兼容。** 推荐统一运行：只启动工作台，程序按需调用本地脚本，无需另外启动版本服务。内部团队负责提供真实数据访问脚本；更新安装和重启工作台后启用。
+
+**路径下载模式现已接通，优先使用本节配置。** 配置 version_source.download 后，内部工具只处理 products、versions、lookup；PerfSage 自己下载，下面旧 download action 示例仅用于未配置 download 的兼容模式。
+
+```json
+{
+  "version_source": {
+    "transport": "local",
+    "id": "internal-trace-data", "revision": "2",
+    "script": "local_tools/version_source.py",
+    "settings": {},
+    "download": {
+      "base_url": "http://DOWNLOAD-HOST/files",
+      "operations_suffix": "operations.zip",
+      "io_map_suffix": "io-map.json",
+      "api_key": ""
+    }
+  }
+}
+```
+
+这是合并进 runtime/config/deployment.json 的片段，不覆盖现场配置。base_url 是固定 HTTP/HTTPS 基地址；无需认证时 api_key 留空。普通下载 GET 不接受数据库返回的任意主机、重定向或路径逃逸，路径统一编码后拼接。operations_suffix 对应服务端将操作目录打包为 ZIP 的地址；当前实现不抓取目录 HTML，也不推测文件清单。若现有服务不能提供 ZIP，需要内部团队补充目录打包能力。
+
+lookup 返回示例（path_prefix 可放清单顶层，也可逐项指定）：
+
+```json
+{
+  "schema": "perfsage-version-source/1", "status": "found",
+  "snapshot_id": "capture-s1", "version_id": "build-1",
+  "path_prefix": "/tests/run-1/",
+  "items": [
+    {"file_path": "/tests/run-1/traces/a.ftrace"},
+    {"file_path": "/tests/run-1/traces/b.ftrace"}
+  ],
+  "next_cursor": null
+}
+```
+
+工具仍需提供真实稳定的版本身份和快照，不能在不同页混拼不同采集。仅路径的候选 ID 由规范化路径生成；可额外提供稳定 id、revision、name、labels，以及成对的 size/sha256。缺少预期 size/hash 时，平台记录实际下载字节和 SHA-256，标记 download_observed_only：它用于后续输入复验，不能证明下载内容符合数据库快照或证明完整测试覆盖。
+
+同一 selection 和前缀的操作 ZIP/IO 映射各下载一次；不同目标/基线/测试组分别保存，防止混用。操作 ZIP 安全解压为受管理资产，保留全部成员而非只筛选 Trace。scope_catalog.py 的请求新增 operation_files（本地文件列表）及对应 data_directory；io_file_map.py 的目录请求新增 io_map_file（本地文件路径），内部团队按这些路径读取实际文件。缺少/损坏辅助下载或非法 ZIP 阻止数据集 ready；读取工具未安装/解析失败仍保留原分析的未检查状态，不能声称已按用例覆盖。
+
+Trace 和辅助资产通过原 prepare 进入分析，分析成功并确认退出后按数据集清理，失败与待恢复保留。当前仍整组选定数据准备后分析；4000 份的按用例分批调度尚未实现，达到磁盘/文件数量上限会明确拒绝，不会自动突破配额。
 
 已有代码入口：
 
@@ -19,47 +61,55 @@
 
 复用这些行为；不新增第二套任务表、分析规则、取消恢复状态机或浏览器下载接口。现有 local_tools 的“缺少辅助工具不阻断原分析”策略不能照搬到必需的版本下载：失败必须阻止该版本数据集发布。
 
+## 实际业务链路：产品、版本、数据库与 Trace
+
+按当前业务要求，内部数据访问过程是：查询产品 → 选择产品 → 查询该产品版本 → 选择版本 → 查询数据库连接信息 → 连接数据库 → 查询 Trace 路径 → 下载 Trace → 分析。
+
+产品和版本下拉框在选择之前需要先加载选项。打开产品下拉框调用 products；选定产品后调用 versions，加载该产品的版本。选定版本后调用 lookup，内部工具完成数据库连接信息查询、数据库连接及 Trace 路径查询。用户确认目标/基线文件后由后台 prepare 调用 download，实际下载并校验全部选定文件，再进入既有分析流程。
+
+| 平台工具 action | 内部工具需要完成的工作 | 返回给平台的内容 |
+| --- | --- | --- |
+| products | 调用内部产品查询接口 | 稳定产品 ID、显示名、修订及快照 |
+| versions | 用所选 product_id 调用内部版本查询接口 | 该产品下的版本 ID、显示名、修订及快照 |
+| lookup | 用选定产品/版本查询数据库连接信息，连接对应数据库，查询该次测试的 Trace 路径 | 候选文件 ID、名称、大小、SHA-256、修订及业务标签；沿用下文协议 |
+| download（兼容模式） | 未配置 download 时由工具按原契约下载；路径模式由 PerfSage 执行 GET | 兼容模式为字节与回执；路径模式由平台记录实际文件身份 |
+
+数据库类型、连接信息接口、鉴权、表结构、路径映射以及文件访问方式由内部团队实现，当前未提供这些真实接口，平台不猜测 SQL、字段或连接参数。统一维护在 local_tools/version_source.py；配置集中放 deployment.json 的 version_source.settings。连接按单次工具调用创建和关闭，无需另外启动数据库查询服务，也不假定上一次脚本调用的连接仍然存在。
+
+数据库地址、密码、Trace 的内部绝对路径或下载凭据不能返回浏览器。内部路径与 candidate_id 的映射由工具维护；download 可通过稳定身份重新查询，但必须核对原快照/修订，不能把变化后的对象当作原对象下载。工作台 SQLite 只保存既有业务身份、快照和任务记录，不直接连接内部业务数据库。查询连接信息、连接数据库、查询路径任何一步失败都返回明确错误，不能伪装为空清单或继续分析。
+
+如果内部库不能直接提供 size/hash/revision，内部工具需要从可信文件元数据或受控预取中获得；不能使用占位值。若生成完整 hash 需要先下载，内部团队应明确这个成本并采用有归属、受容量限制的缓存方案，不能在查询阶段偷偷另存大量 Trace 或声称已经支持尚未接通的预取流程。
+
 ## 文件到底放在哪里
 
-以下树对应现有 Linux systemd 部署，项目根目录记为 PROJECT_ROOT。路径中的 query/call 临时目录是本次新增适配的建议，不是现有 HTTP 实现的固定目录。
+项目根目录为 PROJECT_ROOT，内部团队新建 `local_tools/version_source.py`，长期配置只修改 `runtime/config/deployment.json`。目录由平台管理：
 
 ```text
 PROJECT_ROOT/
-├── local_tools/
-│   ├── scope_catalog.py
-│   ├── external_jank.py
-│   ├── io_file_map.py
-│   └── version_source.py                 # 内部团队新建，四种 action 共用一个入口
-├── src/perfsage/vnext/
-│   └── version_tools.py                  # 建议新增平台适配模块；受 Git 管理
+├── local_tools/version_source.py
+├── src/perfsage/vnext/version_tools.py          # 已实现受控文件调用
+├── src/perfsage/workbench/version_local_provider.py  # 组合适配
 └── runtime/
-    ├── config/
-    │   └── deployment.json               # 修改现有配置；无需新建另一份长期配置
-    ├── data/
-    │   ├── service.sqlite                # 平台已有数据库；内部工具不得直接写
-    │   ├── projects/<project_id>/uploads/
-    │   │   ├── asset-<id>.part            # UploadSink 已有的未发布文件
-    │   │   └── asset-<id>.ftrace          # 已登记文件；后缀依候选文件类型
-    │   └── tmp/version-source/
-    │       ├── query-<id>/call-<id>/      # 产品/版本/文件查询临时目录，拟新增
-    │       └── <job_id>/attempt-<n>/call-<id>/
-    │           ├── request.json          # 平台生成
-    │           ├── config.json           # 平台生成的工具配置子集，私有权限
-    │           ├── result.json           # 工具新建；JSON 结果或下载回执
-    │           └── download.part         # 工具流式下载；未发布，拟新增
-    ├── logs/service.log                  # 已有后台运行日志
-    └── backups/                          # 已有备份
+    ├── config/deployment.json
+    ├── data/service.sqlite
+    ├── data/projects/<project_id>/uploads/
+    │   ├── version-<dataset摘要>-asset-<id>.part # 工具直接写，不复制第二份 Trace
+    │   └── asset-<id>.ftrace                   # 校验后原子登记
+    ├── data/tmp/version-source/call-<随机ID>/
+    │   ├── request.json
+    │   ├── config.json
+    │   └── result.json
+    ├── logs/service.log
+    └── backups/
 ```
 
-直接回答位置问题：**脚本新建为 `local_tools/version_source.py`；长期配置修改 `runtime/config/deployment.json`；Trace 成品复用 `runtime/data/projects/<project_id>/uploads/`，不另建一个独立下载仓库。** 请求、结果、下载临时文件由程序按调用创建，用户不必手工建这些文件。
+实际数据目录来自服务 `--workspace`，不硬编码 Linux 路径。平台为每次调用创建独立目录；正常完成、失败或取消后移除调用目录，突然进程崩溃可能留下小型 JSON 目录，不能自动认定这些目录已回收。原始下载暂存文件有数据集归属，沿用既有生命周期和恢复清理；内部工具不得自行另建下载仓库。
 
-实际通用路径是 `<服务 --workspace>/projects/<project_id>/uploads/`。Linux 默认 workspace 是 `runtime/data`；本机调试可能是 `outputs/workbench-local/service`，不能在代码中硬编码 Linux 路径。目标/基线身份保存在资产和数据集记录，不靠文件夹名或文件名推断。原始文件名同样作为元数据保存，不能直接用它拼接目录。
+`local_tools/` 和 `runtime/` 不提交真实工具、凭据或数据，压缩包更新应保留现场目录。服务账号需要读取脚本和配置、写入 workspace；不使用系统 /tmp、/etc、/var 存放数据。目标、基线、原始文件名和来源身份保存为元数据。
 
-`local_tools/` 和 `runtime/` 已被 Git 忽略。内部脚本和实际凭据由内部团队部署维护；公共协议、平台适配器、合成测试和说明文档提交代码仓库。代码压缩包更新不得覆盖这两个现场目录。服务账号必须能读取脚本、配置并写入 workspace，所有目录留在项目下，不默认使用系统 `/tmp`、`/etc` 或 `/var` 存放数据。
+## 单一配置入口
 
-## 单一配置入口：实施后才可启用
-
-平台应支持下面的 local 配置片段，合并进现有 deployment.json，保留 Host、Origin、Agent、助手和限额设置：
+平台支持下面的 local 配置片段，合并进现有 deployment.json，保留 Host、Origin、Agent、助手和限额设置：
 
 ```json
 {
@@ -80,7 +130,7 @@ PROJECT_ROOT/
 
 `settings` 是内部工具专属配置示例，由内部团队定义并校验；如果工具不需要 HTTP 或密钥，可以不提供这两个示例字段。不要让模型生成实际密钥，不通过环境变量设置 API。平台仅把这一子集写入单次调用的 config.json，不把完整 deployment.json、助手配置或 Codrax 凭据传给工具。请求及调用日志不打印 config 内容。
 
-脚本相对路径必须相对明确的 PROJECT_ROOT 解析，不能相对 systemd WorkingDirectory、Trace 目录或 site-packages。现有 Linux部署 PROJECT_ROOT 是 `runtime/config/deployment.json` 的上两级父目录；其他布局须在组合入口明确传入根目录，不猜测。相对工具路径应限制在该根目录的 local_tools 内，拒绝逃逸及失效路径。配置解析放在组合入口，核心适配器依赖窄设置对象。
+脚本相对路径必须相对明确的 PROJECT_ROOT 解析，不能相对 systemd WorkingDirectory、Trace 目录或 site-packages。现有 Linux部署 PROJECT_ROOT 是 `runtime/config/deployment.json` 的上两级父目录；其他布局须填写位于项目 local_tools 下的绝对脚本路径，不猜测。相对工具路径应限制在该根目录的 local_tools 内，拒绝逃逸及失效路径。配置解析放在组合入口，核心适配器依赖窄设置对象。
 
 用服务虚拟环境的 Python 启动固定脚本，配置不接纳任意 shell 命令或模型生成代码。`id/revision` 标识工具契约实现，不是产品版本号。工具语义或身份规则变化须升级 revision。旧下载任务不能悄悄换工具继续执行。
 
@@ -88,7 +138,7 @@ PROJECT_ROOT/
 
 ## 文件式调用契约
 
-沿用现有 local_tools 的 request/result 文件约定。平台使用参数列表和 `shell=False`，所有文件路径都由平台生成并转为绝对路径。下列参数及下载文件通道为新增适配约定：
+沿用现有 local_tools 的 request/result 文件约定。平台使用参数列表和 `shell=False`，所有文件路径都由平台生成并转为绝对路径。下列参数及下载文件通道已接通：
 
 ```text
 <服务虚拟环境Python> <PROJECT_ROOT>/local_tools/version_source.py
@@ -99,11 +149,11 @@ PROJECT_ROOT/
 ```
 
 - action=products/versions/lookup：不传 download-file，result.json 是对应元数据 JSON。
-- action=download：必须传 download-file，工具分块写字节到该指定文件，关闭并完成写入后再生成 result.json 回执；成功退出码为 0。
-- stdout 不是数据通道；stderr 只输出脱敏诊断。程序应持续读取并限制保留长度，不能 capture_output 无限积累日志。
+- action=download：必须传 download-file，工具分块写字节到该指定文件，关闭并完成写入后再生成 result.json 回执；只能打开平台已有文件写入，不允许替换 inode、创建链接或修改其他文件；成功退出码为 0。
+- stdout 和 stderr 不是数据通道；当前平台丢弃两者，不积累无限日志。工具应通过受限错误 JSON 给出白名单错误码；不要依赖 stdout/stderr 诊断。
 - JSON 文件 UTF-8，原子写临时结果文件后替换 result.json；禁止使用上一轮残留结果。每次调用拥有独立目录。
 - 可预期失败写错误 JSON 并返回非零退出码，例如 2。平台先读取受限结果识别白名单错误；非零退出码绝不按成功登记。没有结果、损坏 JSON、超时或未知错误统一为明确不可用，保留诊断类型。
-- 元数据结果不超过 1 MiB，单页最多 500 项；下载回执体小于 1 MiB。工具不输出本地路径、下载 URL、命令、Python 代码或密钥到业务结果。
+- 元数据结果及下载回执不超过 1 MiB，单页最多 500 项。工具不输出本地路径、下载 URL、命令、Python 代码或密钥到业务结果。
 - 取消及截止时间由平台控制。超时/取消要停止整个进程树，等待退出后再清理；工具自身也应对底层网络设置有限超时。查询服务失败不能导致无上限等待。
 
 不要直接用现有 local_tools 的 `_records` 解读结果：版本工具沿用调用方式，业务 schema 仍是 `perfsage-version-source/1`，不套 `perfsage-local-tool/1` 的 records 外层。
@@ -245,15 +295,13 @@ kind 只允许 trace、metrics、windows；文件名只含名称、不含目录�
 
 ## 下载落盘和恢复：必须复用原链路
 
-本地工具先写平台提供的独立 download.part；平台等进程正常结束、核对回执、确认文件为调用目录内普通文件，再分块送入既有 UploadSink。UploadSink 重新计算实际大小/hash，复用容量、用户、job attempt、取消检查和 version_completed 的原子登记。之后执行现有 prepare_dataset 格式检测。全部选定文件准备成功才能允许分析。
+平台当前版本数据流程新增全局单占用与分析后清理，见 `src/perfsage/workbench/version_lifecycle.py`。所有用户/项目共用一项版本数据容量，从接受下载到准备、等待分析、执行和清理完成一直占用；第二项不得先排队下载。内部 Agent 接本地工具时必须复用该占用和原清理流程，不能通过另一种 transport 绕过。
 
-不能同时让工具和 UploadSink 写同一个打开的 .part；不能直接把工具文件路径写进数据库绕过 finish。初版文件式适配有一次额外磁盘读取及临时文件容量成本，文档和规模验收必须如实测量；禁止整份 Trace read_bytes 或 JSON/base64 传输来省代码。没有验证原子移交与原容量语义前，不自建零拷贝登记逻辑。
+成功分析完成且进程退出后自动删除版本原始文件，保留报告和历史；失败、部分完成、待恢复保留数据，明确取消或放弃后才清理。清理失败继续占用，旧保留数据不默认批量删除。本地工具直接写 UploadSink 所有的、带数据集前缀的暂存文件；进程及其子进程退出后平台在原处计算大小和 SHA-256，并通过原 finish 流程发布，不产生第二份大型 Trace。
 
-工具临时下载也要纳入容量约束：固定平台配额、按预期 size 预检可用磁盘，运行时监测真实增长并停止超额进程；与正在写入的 UploadSink 一起计入并发临时占用。不要仅依靠 download 完成后的大小检查，避免坏工具先写满磁盘。
+平台每 50ms 检查取消、截止时间和文件增长，检查单文件、项目容量及文件身份；检查间隔内可能瞬时超额，不能当作操作系统硬磁盘配额。真实规模下的峰值磁盘和吞吐仍须验收。工具不得移动暂存文件、替换为其他文件或创建后台脱离进程组的下载服务。
 
-同一 job 的每个 attempt/call 都有独立目录。取消后先终止进程树，确认退出，再删除本调用未发布内容。不得删除其他任务或其他 attempt 的目录。崩溃恢复复用已经登记的完整资产并重验 hash，孤立 part 不当作成功；清理孤立调用前确认它没有活跃进程/租约，保留失败分类及必要脱敏诊断。迟到旧 attempt 不得登记、更改 manifest 或覆盖新结果。
-
-现有 prepare 数据集检查点继续使用 datasets.request/version_completed 和原 jobs/attempts，不新增另一个恢复数据库。provider ID/revision、产品/版本/对象身份、快照、侧别及幂等身份继续冻结；脚本身份/内容修订需要纳入工具兼容身份，更新脚本而 revision 不变也必须检测并拒绝悄悄续跑。持久选择不依赖临时 result.json 存活。
+恢复继续复验已完成对象，未完成对象从零下载；取消、旧 attempt、版本修订变化均不能发布。工具不写 SQLite，不直接创建分析任务；保留既有 prepare 和 vnext.tasks 分析链路。
 
 ## 两组目标、两组基线及用例边界
 
@@ -265,16 +313,11 @@ labels.test_case 使用稳定业务标识；多用例 Trace 用 scope_catalog �
 
 scope_catalog 的 Unix 微秒与 Excel 的 Trace 毫秒不是同一时间轴，沿用各自现有契约和时钟锚点核对，禁止未经转换混用。版本工具不负责修改原根因名称、顺序、机制判定或统计。
 
-## 平台侧实施步骤
+## 已接通的平台边界
 
-1. 阅读项目 AGENTS.md 和上述现有实现，记录未提交修改；不覆盖私人配置或冻结回归基线。
-2. 在核心层新增窄版本工具适配：catalog(message, deadline) 和 transfer(message, sink, cancelled) 的行为契约。建议 version_tools.py 只负责进程、请求结果及流，不依赖 HTTP 路由或数据库决定数据身份。不要把产品查询塞进原分析 collect 的启动流程。
-3. 在现有组合入口选择 HTTP/local 传输；把 provider 依赖注入 VersionCatalog 和下载准备流程，移除其硬编码 HTTP 构造，保留原请求验证、顺序、快照限制和错误映射。纯版本协议校验应移入核心层，原 workbench/version_source_contract 入口保留兼容转发，让核心适配器不反向依赖工作台。HTTP 实现可委托现有实现，不复制策略；结构调整不改变 schema、预算或缓存身份。
-4. 扩展 deployment 配置分支，解析绝对工具路径、配置子集、时间预算和实现身份。prepare 子进程使用冻结且核对过的同一 provider 设置，不另读默认目录猜测工具。
-5. 保留既有前端 products→versions→files→version-import 接口以及四组状态隔离，不让浏览器传脚本、路径、hash 或凭据。候选清单只由服务器保存的 query_id 授权。
-6. 接通文件式 download 到 UploadSink 和 prepare，不新增下载后的第二套分析入口。继续通过 vnext.tasks 提交、取消和恢复，历史选择仍由用户明确指定。
-7. 测试通过后更新实际安装包和服务，确认真实健康接口，而不是只看 systemctl active。不需要修改 Codrax 的执行目录或提示词规则。
-8. 同步契约、HTTP 兼容说明、安装态路径测试及维护记录。明确实际内部服务行为和真实规模仍待验收。
+核心 `vnext/version_tools.py` 仅负责固定脚本、请求/配置/结果文件、截止时间及取消检测，依赖注入的进程所有者，不依赖工作台路由或数据库。工作台在组合入口选择 HTTP/local，将同一 provider 注入 VersionCatalog 与下载准备；业务消息继续由原 version_source_contract 校验，不复制协议。原前端 products→versions→files→version-import 保持不变。
+
+已有部署启动命令不变。本地脚本无需 systemd 单独登记、无需额外端口；停止工作台时受控调用随其进程树停止。修改配置后使用既有更新/重启流程，不覆盖现场配置。工具缺失、配置错误、未知错误、非零退出或坏结果不能变为空成功。
 
 ## 内部团队需要交付什么
 
@@ -292,6 +335,7 @@ scope_catalog 的 Unix 微秒与 Excel 的 Trace 毫秒不是同一时间轴，�
 | 产品→版本→文件 | 真实子进程收到正确请求；选项来自结果，不是前端硬编码 |
 | 同名不同 ID、跨产品构建 | 保留不同选项，错误所属关系拒绝 |
 | 四组选择 | 每组独立快照，同侧整体保存；第三组拒绝 |
+| 全局单版本数据与成功后清理 | 跨账号/项目竞争只接受一项，等待分析仍占用；确认进程退出并清理全部原始文件后才接受下一项，报告和判断保留 |
 | 分页、重复 cursor、快照变化 | 查询全链路受限；循环/混拼拒绝 |
 | 工具缺失、非零退出、坏 JSON、坏回执 | 明确失败，不返回假空列表或发布资产 |
 | 实际下载、坏 hash、有效 hash 但坏 Trace | 独立内容与格式验证；不能只验证调用成功 |
@@ -303,12 +347,12 @@ scope_catalog 的 Unix 微秒与 Excel 的 Trace 毫秒不是同一时间轴，�
 | 安装态与 systemd 工作目录 | 相对路径仍解析到 PROJECT_ROOT/local_tools；无源码树隐式依赖 |
 | 旧 HTTP 与普通上传/共享目录 | 行为不变，原根因、覆盖和统计回归通过 |
 
-新增 tests/test_workbench_version_local_flow.py 与核心适配行为测试，使用真正的合成子进程而不是只 mock provider 返回成功；新文件测试应覆盖实际请求参数、写入位置、终止进程树和数据库副作用。
+`tests/test_workbench_version_local.py` 使用真实合成子进程，验证产品/版本/文件查询、实际下载与准备、错误和坏内容拒绝、超时、取消、子进程终止、路径与配置。真实内网工具仍须执行上述完整验收矩阵。
 
-已有回归命令，实施后追加新增测试：
+可复现回归命令：
 
 ```bash
-python -m pytest tests/test_workbench_version_source_contract.py tests/test_workbench_version_flow.py tests/test_vnext_local_tools.py tests/test_workbench_web.py tests/test_workbench_inputs.py tests/test_workbench_update.py -q
+python -m pytest tests/test_workbench_version_local.py tests/test_workbench_version_lifecycle.py tests/test_workbench_version_source_contract.py tests/test_workbench_version_flow.py tests/test_vnext_local_tools.py tests/test_workbench_web.py tests/test_workbench_inputs.py tests/test_workbench_update.py -q
 node tests/workbench_web_behavior.cjs src/perfsage/workbench/web/app.js
 ```
 
@@ -316,4 +360,25 @@ node tests/workbench_web_behavior.cjs src/perfsage/workbench/web/app.js
 
 ## 可直接给内部 Agent 的任务提示词
 
-请依据本指南实现 PerfSage 的 local_tools/version_source.py 接入能力。先核对现有 HTTP 实现与 local_tools 文件调用约定，新增核心层受控版本工具传输，并在组合入口注入到已有查询和下载准备流程。内部工具提供 products、versions、lookup、download，使用 request/result/config JSON 文件和平台指定的 download-file；平台复用快照校验、UploadSink、prepare、任务幂等、取消、attempt 和恢复检查点。脚本放项目 local_tools，配置集中在 runtime/config/deployment.json，下载成品复用 workspace/projects/<project_id>/uploads，临时调用放 workspace/tmp/version-source。不要引入任意命令、第二套分析规则或自动历史选择；不要覆盖现场配置、工具、真实数据或其他未提交修改。保留原 HTTP 配置、普通上传与目录接入行为。构造真实合成子进程和安装态测试，验证实际调用、字节内容、磁盘限制、失败/取消/恢复及旧 attempt 无副作用。明确声明本地传输实施后才可启用，真实内网功能需单独验收；交付实现、依赖、配置定义、合成样例、可复现命令与维护记录。
+### Trace 目录身份（2026-10-09）
+
+实际数据按“用例＋执行 ID”目录保存。`path_prefix` 必须是该测试组的采集根目录；
+实际路径为 `前缀/用例_用例id/xxx/xxxx.sys`。`file_path` 相对这个根目录的
+第一层目录是执行单元身份。例如目标 `target/A/music_01/device/a.sys`（前缀 `target/A`）
+与基线 `baseline/B/music_01/other/b.sys`（前缀 `baseline/B`）归属同一 `music_01` 单元。
+其余子目录只定位文件，不参与配对；完整保留 `用例_用例id`，不按下划线拆分或去掉 ID。
+同一单元收集目标 A/B 和基线 A/B 全部成员，不要求 Trace 文件名相同，也不逐帧配对。
+请勿把单个用例执行目录本身作为 `path_prefix`，否则相对父目录为空，无法确定目录身份。
+
+新提交的数据集在已有 request 中保存 `version_execution_units` 配对清单；
+第一层用例目录按大小写精确匹配，不删掉执行 ID，不使用文件名、列表位置或严重程度猜测。
+仅一侧存在的目录标为 `unmatched`，根目录散文件、缺少路径或路径在前缀外标为 `unknown`，
+仍保留每个成员的 selection_id、side 和 candidate_id。目录匹配标记为
+`directory_matched`，证据可比性始终初始为 `unchecked`，不能据此报告正常、改善或已排除。
+清单 schema 为 `perfsage-execution-units/2`。旧版 `/1` 使用完整父目录，新提交采用上述
+第一层目录规则；旧任务不静默重写。旧数据没有该清单仍可按原流程分析，不重写历史判断。
+
+该清单是分批调度的输入，当前下载执行仍是全部准备后分析；尚未接通逐单元下载、
+分析、回收及断点恢复，因此它本身不解决大批量磁盘容量问题。
+
+请依据本指南实现 local_tools/version_source.py 的内部数据查询：products 查询产品，versions 查询所选产品版本，lookup 按产品/版本查数据库连接信息、连接数据库并返回全部 file_path 与对应 path_prefix，以及稳定版本/快照。推荐路径下载模式只需要这三个 action，PerfSage 按集中 download 配置下载 Trace、操作 ZIP 和 IO 映射；工具不承担下载调度。为目录提供 ZIP 打包下载地址，固定后缀填 operations_suffix 与 io_map_suffix。另实现 scope_catalog.py 读取 operation_files 中各用例多次执行的操作序列，io_file_map.py 读取 io_map_file 返回 dev→ino→file。使用原文件式 request/result 契约，保持侧别、测试组、执行身份和时间域，不伪造覆盖或 hash。配置全部集中在项目 runtime/config/deployment.json，脚本放 local_tools，不另起服务、不写工作台 SQLite、不提交凭据或真实 Trace。旧未配置 download 的兼容模式才需要工具 download action。交付依赖、settings 字段、模拟样例及真实内网验证记录。

@@ -1,0 +1,30 @@
+"""Readable dataset metadata shared by ingestion lists and analysis selection."""
+import json
+
+
+def public_dataset(db, row):
+    value=dict(row)
+    request=json.loads(value.pop('request', None) or '{}')
+    sources=request.get('sources', [])
+    assets=[dict(asset) for asset in db.execute(
+        'SELECT id,name,side,kind,available FROM assets WHERE dataset_id=? ORDER BY id LIMIT 20', (row['id'],))]
+    names=[]
+    for source in sources[:3]:
+        if source.get('root_id'):
+            root=db.execute('SELECT label FROM import_roots WHERE id=?',(source['root_id'],)).fetchone()
+            names.append((root[0] if root else '共享目录')+' · '+source.get('relative_path','.'))
+        elif source.get('asset_id'):
+            asset=db.execute('SELECT name FROM assets WHERE id=?',(source['asset_id'],)).fetchone()
+            if asset:names.append(asset[0])
+    groups=request.get('version_groups', [])
+    if groups:
+        names=[group['product_id']+' / '+group['version_id'] for group in groups]
+    if not names:names=[asset['name'] for asset in assets[:3]]
+    sides={source.get('side','target') for source in (groups or sources)}
+    if not sides:sides={asset['side'] for asset in assets}
+    job=db.execute("SELECT id FROM jobs WHERE dataset_id=? AND kind='prepare' ORDER BY created DESC LIMIT 1",(row['id'],)).fetchone()
+    value.update(name='；'.join(names) or row['id'], sides=sorted(sides), assets=assets,
+                 has_excel_windows=bool(db.execute("SELECT 1 FROM assets WHERE dataset_id=? AND kind='windows' AND lower(name) LIKE '%.xlsx' LIMIT 1",(row['id'],)).fetchone()),
+                 asset_count=db.execute('SELECT COUNT(*) FROM assets WHERE dataset_id=?',(row['id'],)).fetchone()[0],
+                 prepare_job_id=job[0] if job else None)
+    return value

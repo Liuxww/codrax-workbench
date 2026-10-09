@@ -178,8 +178,8 @@ def test_third_version_group_is_rejected(side):
     with pytest.raises(WorkbenchError,match='version_group_limit_exceeded'):version_group_selection(groups)
 
 
-def test_version_groups_require_target_unique_groups_and_unique_selection():
-    with pytest.raises(WorkbenchError,match='version_target_required'):version_group_selection([selection('baseline',1)])
+def test_version_groups_allow_baseline_and_require_unique_groups_and_selection():
+    assert version_group_selection([selection('baseline',1)])[0]['side']=='baseline'
     with pytest.raises(WorkbenchError,match='duplicate_version_group'):version_group_selection([selection('target',1)]*2)
     row=selection('target',1);row['candidate_ids']=['object-1','object-1']
     with pytest.raises(WorkbenchError,match='duplicate_version_candidate'):version_group_selection([row])

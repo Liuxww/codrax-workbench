@@ -414,16 +414,30 @@ def test_metrics_and_structured_windows_are_explicit_kinds(environment):
     assert [entry['kind'] for entry in result['entries']] == ['metrics', 'windows']
     windows[0]['unit'] = 'us'
     (root / 'invalid.json').write_text(json.dumps(windows), encoding='utf-8')
-    with pytest.raises(WorkbenchError, match='invalid_windows'):
+    with pytest.raises(WorkbenchError) as error:
         decode_windows(root / 'invalid.json')
+    assert error.value.code=='invalid_windows'
 
 
 def test_malformed_excel_has_a_stable_input_error(environment):
     _, root = environment
     path = root / 'bad.xlsx'
     path.write_bytes(b'not an Excel file')
-    with pytest.raises(WorkbenchError, match='invalid_windows'):
+    with pytest.raises(WorkbenchError) as error:
         decode_windows(path)
+    assert error.value.code=='invalid_windows' and '时间窗' in error.value.message
+
+
+def test_excel_preparation_preserves_safe_row_diagnostic(environment,monkeypatch):
+    store,root=environment
+    path=root/'invalid.xlsx';path.write_bytes(b'synthetic workbook')
+    def invalid(*args,**kwargs):
+        raise WorkbenchError('invalid_windows',message='Excel row 2: end_ms must exceed start_ms')
+    from perfsage.workbench import inputs
+    monkeypatch.setattr(inputs,'decode_windows',invalid)
+    dataset=admit(store,[dict(root_id='root',relative_path='invalid.xlsx',kind='windows')])
+    result=prepare_dataset(store,dataset)
+    assert result['errors'][0]['message']=='Excel row 2: end_ms must exceed start_ms'
 
 
 def test_trace_zip_reuses_bounded_engine_container_rules(environment):

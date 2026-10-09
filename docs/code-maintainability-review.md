@@ -1365,3 +1365,118 @@ assistant_model.endpoints 支持 api_key 字符串，部署示例和文档改为
 - 明确本地传输、文件参数、local 配置字段仍待实现，当前只有 HTTP 传输可运行。规范 products/versions/lookup/download、request/result/config/download-file 通道、错误、分页、侧别与组血缘、原子登记、临时磁盘成本、取消进程树及旧 attempt 隔离；完整验收含真实合成子进程与安装态，不把调用成功当作实际数据可分析。
 - 同步现有 local-tools 契约和内部版本适配指南的导航，将旧待实施 stdin/stdout CLI 讨论收敛为文件式本地工具约定。核心适配依赖窄接口，纯协议迁入核心并保留工作台兼容转发，复用已有下载/prepare/恢复，不另起分析链路。
 - 本次只修改指导文档，不声称已接通工具或重启服务。12 个 JSON 示例可解析，产品→版本→文件选择→下载请求与回执、空结果/歧义均通过当前协议校验器；命令 outputs/workbench-local/venv/Scripts/python.exe outputs/workbench-local/check-local-version-guide.py；结果 outputs/workbench-local/local-version-guide-validation.json。文档列出的既有测试文件已核实存在，git diff --check 通过。真实内部工具、凭据和规模测试待实现与现场验收。
+
+### 2026-10-08 按版本数据全局单占用及完成后删除原始文件
+
+- 按用户磁盘约束，所有账号/项目共享一项版本数据流程。从接受下载、准备、等待分析到执行和清理完成持有持久 settings 占用；创建第二项返回 version_capacity_busy，不另排下载队列。目标/基线各两组仍属于同一流程。同幂等请求返回原作业；普通上传、目录接入、Agent 并发配置不变。
+- 新增 version_lifecycle 窄生命周期模块，版本分析确认 completed 且相关进程已退出后清理受控 uploads 下该数据集登记文件及可归属临时 part；资产不可用、数据集 cleaned，报告、判断、来源身份、历史及审计保留。清理前提交 tombstone，崩溃/部分删除不重新变成 ready；失败保持占用并重试，展开数据容量只在完整清理后释放。
+- 失败、partial、recovery_required 保留数据。显式取消/放弃才清理；服务停机和账号撤销不当作放弃，旧取消事件不能授权恢复后新一轮的清理，按审计 ID 顺序和 attempt 起点隔离。旧保留数据保守计入占用但不批量自动删除；解析缓存、既有备份与无法归属的旧临时文件不在本次清理范围。
+- 前端显示全局占用，阻止新的版本下载并提供确认后放弃入口；服务端原子准入同时覆盖创建、复跑和恢复，重启不丢占用。清理后的历史任务不提供直接复跑，重新分析须按版本重新获取；原任务已确认的同一分析提交继续幂等重放。用户明确选择历史的行为和分析根因规则没有变化。
+- 工作台回归（PowerShell 收集 tests/test_workbench*.py 后执行 pytest）385 passed/1 skipped，产物 outputs/workbench-local/version-capacity-workbench.xml；Windows symlink 权限跳过。之后的清理崩溃、容量及调度定向验证为 91 passed/1 skipped 和 61 passed/1 skipped，对应 version-cleanup-crash.xml、version-cleanup-quota.xml；最终取消/恢复顺序修正的生命周期 18 passed，version-lifecycle-final.xml。过程中发现并修正 semaphore 命名冲突、普通输入校验优先级及同时间戳旧取消判断；没有改冻结基线。Node 真实处理器模拟确认占用、禁用下载、取消确认不写请求、确认后放弃与原交互回归通过。
+- 最终 wheel 隔离安装到 outputs/workbench-local/installed-version-capacity，用合成独立 workspace 实测占用→清理→释放、原文件删除、报告保留、清理后无直接 rerun；验证 installed-version-capacity-validation.json。Linux HTTP 部署包已重建。未访问公司 Linux/Nginx、未重启实际生产服务、未删除真实 Trace；现场更新服务后生效。真实大数据磁盘/缓存/备份总量仍需部署验收，本次不声称全仓或规模基线已完成。配置和原始第一条根因/统计未修改。
+
+
+### 2026-10-08：版本工具与工作台统一运行
+
+- 新增核心 vnext/version_tools.py 文件调用，依赖窄进程所有者；workbench/version_local_provider.py 在组合入口提供 local provider，原 HTTP 配置兼容。前端、快照、数据集、prepare、分析任务及生命周期复用原实现，不新增查询下载服务或端口；不改变根因规则、第一条结论、覆盖和统计口径。
+- 内部脚本统一放项目 local_tools/version_source.py，配置只合并到 runtime/config/deployment.json.version_source。相对路径由部署文件的项目根解析，拒绝逃逸/链接/失效脚本；私有 settings 仅写到单次调用的 config.json，不通过环境变量或前端传凭据，不执行任意代码。
+- 下载直接写已有 UploadSink 暂存文件，监测文件身份、大小和容量，进程树退出后原处计算全文件 SHA-256，再按原 finish/prepare 发布；无第二份大型 Trace。正常失败、超时、取消、非零退出、无结果/坏 JSON/过大结果/坏内容不登记资产。stdout/stderr 丢弃，错误使用受限 JSON，真实诊断需工具按契约提供。
+- 新增真实合成子进程测试，覆盖查询到下载与 prepare、路径/配置、坏 hash、超额、非零退出、错误码、缺失/损坏/过大结果、超时、取消和子进程停止。版本/生命周期/输入/部署回归 113 passed/1 skipped，接口与消息边界回归 83 passed；跳过项为 Windows symlink 权限。产物 outputs/workbench-local/unified-version-tools.xml、unified-version-boundary.xml。修复测试对既有响应 id 字段的误读，没有修改冻结基线。
+- 使用本地 setuptools 构建 wheel；pip wheel 元数据阶段未完成，终止该构建进程，不把它记为通过。原根因、报告结构及普通上传保持原行为；未运行全仓回归、商用 Trace 或规模测量。Linux/systemd 内部权限、真实数据系统、强制崩溃及商业规模仍待验证。每 50ms 监测容量不等于 OS 硬配额；崩溃可能留下小型调用 JSON 目录，下载暂存由已有数据集生命周期处理。
+- 隔离 wheel 安装验证通过：确认导入安装态模块，真实脚本查询/下载/prepare、项目相对路径和集中配置成功，产物 outputs/workbench-local/installed-unified-validation.json。重建 outputs/workbench-local/perfsage-linux-http.zip，包内文件散列核对通过。未安装到正在运行的本地服务，未修改私人配置、未重启公司服务、未提交或推送。
+
+
+### 2026-10-08：平台按数据库路径下载 Trace 与辅助资料
+
+- 新增 version_path_downloads：固定配置基地址 + 数据库 file_path，路径规范化/编码，拒绝主机注入、路径逃逸和重定向；平台 GET 下载，不调用内部工具 download。lookup 支持逐项或清单顶层 path_prefix；缺少 size/hash 时保留 download_observed_only，下载后记录实际身份用于恢复复验，不宣称符合数据库快照或完整覆盖。浏览器返回投影不含内部路径。
+- 集中配置 version_source.download 的 base_url、operations_suffix、io_map_suffix、api_key；冻结配置指纹，提交后修改基地址/后缀不会悄悄改路。旧未配置 download 的 HTTP/本地工具下载保持兼容。文档新增可用配置和路径返回样例；目录下载明确要求服务端提供 ZIP，尚不支持目录 HTML/文件清单抓取。
+- 同一 selection/prefix 先下载一次操作 ZIP 和一份 IO 映射，Trace 复用辅助上下文；目标/基线与不同测试组分别保存。ZIP 复用原安全成员解压、容量与取消检查，全部操作成员登记为辅助资产，不当作 Trace 分析。缺失、断流、非法 ZIP 阻止 ready；失败文件保留供恢复，成功后仍由原数据集生命周期清理。
+- worker 通过窄 source_contexts 将实际 operation_files、io_map_file 与 data_directory 传入原 Trace 分析；现有 scope_catalog 和 io_file_map 实际子进程读取路径。task 冻结辅助文件和本地工具脚本内容身份，恢复前复验，防止覆盖旧有效证据。普通输入不添加辅助请求字段，不改变原第一条根因、规则优先级或统计口径。
+- 相关回归 148 passed/1 skipped（Windows symlink 权限）；接口边界与新增隔离测试 42 passed；最终路径测试 14 passed，真实 HTTP GET + 本地读取脚本验证实际操作文件/IO 映射、恢复不重下载、目标基线隔离、坏路径/非法ZIP/缺失辅助/断流/配置变更。产物 outputs/workbench-local/version-path-downloads.xml、version-path-boundaries.xml、version-path-final.xml。Node 前端行为通过；未知大小显示为待下载确认。早期测试误读 IO 转换字典索引已修正；误用不存在的 zip 测试文件名后换为真实 inputs 回归，不更改冻结基线。
+- 内部适配指南全部14段 JSON语法验证通过。旧 ignored 文档检查助手固定要求12段，因此失败属于过时检查预期，未据此修改冻结基线。当前仍整组准备后分析，4000份按用例分批下载/分析/清理尚未实现，配额仍严格执行。真实内部数据库、目录ZIP服务、业务字段/时间锚点、Linux权限、商业数据与规模待现场验收；未运行全仓与规模基线。
+- Trace 原始文件名作为 capture_name 随辅助上下文保留，防止资产重命名丢失文件名采集时间；没有该字段的原入口保持原时钟计算。时钟模块独立测试 21 passed/8 failed，使用只读 HEAD 导入钩子、保持相同导入顺序复核，原版本同样21/8且失败集合一致；先初始化 engine 的当前代码29 passed，说明存在模块初始化顺序相关的现有问题，未当作已修复或更新冻结基线。对照命令与 XML：outputs/workbench-local/check-clock-head-comparison.py、version-path-clock-head.xml、version-path-clock-initialized.xml；初始提前导入模块的 HEAD 比较改变了顺序，已纠正为导入钩子。
+- 最终14项路径测试复跑通过。隔离安装 wheel 验证实际平台 GET、操作ZIP、scope_catalog读取、io_file_map读取与恢复不重复下载通过，产物 outputs/workbench-local/installed-version-path-validation.json；Linux交付包已重建并核对文件散列。未更新正在运行的本地服务或公司服务，未修改私人配置、真实数据，未提交/推送。
+
+### 2026-10-09：冻结用例执行目录对应关系
+
+- 按用户确认的实际存储方式，用相对测试组根目录的完整 Trace 父目录作为本次提交的用例执行单元。version_units 只投影元数据身份，提交入口保存 version_execution_units；不解析 Trace、不按文件名或列表位置配对、不改变根因规则或已确认影响统计。
+- 四组同目录保留全部源身份；仅一侧存在为 unmatched，根目录散文件、缺字段或前缀外路径为 unknown；directory_matched 仍 evidence_comparability=unchecked。旧数据无清单仍可按旧流程执行，不改历史结果。内部工具指南明确 path_prefix 必须是测试组根目录。
+- 命令：outputs/workbench-local/venv/Scripts/python.exe -m pytest tests/test_workbench_version_units.py tests/test_workbench_version_paths.py -q（19 passed），另运行 tests/test_workbench_version_flow.py -q（11 passed）；git diff --check 通过，仅已有行尾提示。包含 4000 份元数据的稳定线性分组测试，此项不是 4000 份真实 Trace 的规模验收。
+- 当前只完成分批前的目录身份与清单；下载/分析仍整组执行，逐单元下载、运行、回收及断点恢复尚未接通。未更新安装包、运行服务、私人配置或冻结基线。
+- 用户随后明确实际布局为 `前缀/用例_用例id/xxx/xxxx.sys`，对应规则修正为前缀后第一层目录；下面的子目录不参与匹配。新清单 schema 升为 /2，既有 /1 不静默改写。合成样例改为不同深度子目录中的 .sys 文件、完整含下划线用例 ID 和 4000 份元数据；继续保留 unchecked、unknown 与 unmatched 边界。
+
+### 2026-10-09：配置指定共享挂载来源
+
+- 部署配置新增 shared_directories（id、label、path）。来源通过原 import_roots 和 settings 保存，配置列表控制门户列表、助手元数据、导入及后续实际读取；不执行挂载、远程登录或复制源文件。省略配置兼容旧 CLI roots，明确空列表关闭所有共享读取；新部署生成使用空列表。配置移除保留旧来源记录和报告，路径变更增加根修订防止旧任务悄悄改读。
+- 新增已登录目录浏览接口，只能在配置来源内操作，每页200项、堆选择限制列表内存，不显示未配置兄弟挂载路径。沿用 resolve_relative 的半径、路径别名/符号链接限制；挂载缺失不阻止门户启动，来源标记不可访问。前端提供浏览、选择文件/目录和根内相对路径，仍委托原准备及分析链路，不改根因/影响统计、不宣称已有分批调度。
+- 相关回归 tests/test_workbench_shared_directories.py、test_workbench_inputs.py、test_workbench_deployment.py、test_workbench_web.py、test_workbench_excel_windows.py：108 passed/1 skipped（账号不能创建符号链接，平台别名检测另有模拟测试），XML outputs/workbench-local/shared-directories.xml。助手过滤追加回归62 passed，选择挂载子目录及兄弟目录拒绝最终14 passed；Node web行为通过。一次测试命令误用了不存在的 assistant_actions 测试文件，改用实际 assistant 测试后通过，不修改冻结基线。
+- 用户明确仅允许显示配置的子目录，私有本地部署配置加入 F:/Pythonproject/mnt/1.0.0.1 和 1.0.0.2，不把整个 mnt 作为来源。等待无活动任务后停止明确识别的旧本地服务，重建并安装 wheel、重启8765；已验证HTTP可用、页面含目录浏览、两个根可访问与实际目录浏览。安装态产物 outputs/workbench-local/shared-directories-installed.json。未改共享数据、其他模型/Codrax配置或提交私人配置。
+- 真实 Linux/NFS/SMB 掉线、服务账号权限、系统自动挂载与性能待内网验收；根目录可读不能证明远端挂载在线。建议系统保证正确挂载并只读。未运行全仓、原生对照或大规模 Trace 分批验收。
+- 本地 data-92f6572e977f4ed888beefe012ceb91b 的逐项错误是 invalid_relative_path：用户填写了以反斜杠开头的路径，尚未解析 Trace。提取无 IO 的相对路径校验用于提交接口，前端同样明确拦截；准备阶段全部失败且仅一个错误类型时保留该错误码，空目录仍 no_supported_inputs，多类型失败仍保留 manifest.errors。不改变旧任务或绕过范围限制。相关回归67 passed/1 skipped，Node行为通过；本地无活动任务后安装并重启。Windows仅模拟，Linux仍需配置绝对来源根加根内相对路径；未在真实Linux挂载验收。
+
+### 2026-10-09：数据接入与分析选择的可识别关联
+
+- dataset_views 复用既有 request、assets、import_roots 和 prepare jobs 投影可读名称：上传显示原文件名，共享目录显示来源名称＋相对路径，版本数据保留产品/版本。数据列表与分析选择共用名称、目标/基线、接入时间及短 ID；准备前与失败数据也能辨认。旧记录按现有元数据投影，无迁移、无改写历史身份或分析结果；响应不暴露来源根的实际绝对路径或私有请求。
+- 数据卡片提供对应准备任务入口；仅准备完成的数据可用“使用此数据新建分析”，清除旧勾选并选中当前数据，允许再添加基线，跳转不自动提交任务。本轮上传/目录/版本导入用本次接入标记区分；后端文件展示限制前20项并返回总数，避免大批量记录全部展开。
+- 回归：test_workbench_shared_directories、test_workbench_excel_windows、test_workbench_web、test_workbench_version_flow 共43 passed；Node验证两处同名、侧别、本次接入、选择准确性及未准备数据拒绝通过。无活动任务后安装wheel并重启本地8765，网页内容和源码匹配。未改私人配置、Trace、根因规则或冻结输出；Linux真实挂载仍待验收。
+- 前端分析范围按所选 Excel 时间窗联动：普通数据仅 Trace，隐藏窗口输入，撤选 Excel 时清空窗口及旧区间；选择 Excel 后才提供 Fence 区间/启动窗口。后端列表提供完整资产集合的 has_excel_windows 标记，不受前20文件展示限制。助手设置范围同样检查所选数据，普通 Trace 提交强制 windows=[]；保留 CLI/API 原窗口能力与根因规则。32项相关测试及Node切换行为通过。初次更新遇活动任务，停止保护拒绝；安装因运行程序占用返回WinError5，未终止活动任务。确认任务结束后完成重新安装、启动及HTTP/UI核对。
+- 增加应用帧平台选择 all/aosp/harmony，提交接口校验并冻结 frame_platform，worker 将显式选择装配到既有任务配置，窗口任务使用原平台分支。普通 Trace 在共同 metric authority 组合点按明确平台限定 jank 观测：aosp/android 与 harmony/openharmony 分别映射，未知平台和其他类型事实保留，来源记录范围内/范围外/未知计数；关联审计与选中指标同步。不以容器扩展名强制判平台，不删除未分类呈现异常。未传或 all 保持旧指标列表与根因优先级，不改变检测阈值；显式限定平台导致对应影响范围变化属于用户选择的业务范围。
+- 平台验证：test_vnext_platform_scope、test_workbench_execution、test_vnext_jank_detection、test_workbench_web 共52 passed；test_workbench_app另33 passed，覆盖接口冻结/非法枚举、三种范围传参、真实AOSP检测记录、未知平台与Fence异常保留；Node提交鸿蒙字段通过。无活动任务时重新安装并启动本地8765，HTTP确认平台下拉与最新JS已生效。未执行真实混合商业Trace或Linux平台兼容验收。
+- 按用户选定文案将上传/共享目录的侧别标签改为数据用途，选项与数据卡片统一显示目标数据/基线数据；保留 target/baseline 字段值，不改分组或统计。JS语法检查通过，无活动任务后安装并重启本地服务，HTTP及静态文件散列核对通过。
+- 故障识别方式将呈现 Fence 改为 Fence，移除指定点位与外部指标的前端选项；普通提交和助手填表都限制为帧耗时、Fence、雷达、帧间隔，防止隐藏或残留选项再次提交。后端既有检测能力及历史请求枚举保持兼容，不改分析规则或统计。Node 工作台行为检查通过，wheel 构建和安装成功；无活动任务后重启本地8765，HTTP核对四个实际选项及静态文件散列通过。首次验证误用未安装项目的系统Python，改用服务虚拟环境后通过。
+- 按用户明确的数据驱动要求，移除门户分析范围及手写窗口 JSON 入口，分析类型显示丢帧分析/应用启动分析。选择 Excel 时丢帧自动提交 fence-gap、启动提交 startup，windows 固定为空，由既有后台解码器读取表内开始/结束时间并绑定登记 Trace；普通数据提交 trace，启动入口仅在有 Excel 时提供。助手填表使用相同派生逻辑，不能把 Excel 切回整份 Trace；历史区独立改名参考历史分析（可选）。CLI/API 与历史冻结请求保持兼容，未改时间换算、阈值、根因或统计规则。
+- 验证：test_workbench_web、test_workbench_excel_windows、test_workbench_execution 共39 passed，Node行为检查通过，覆盖完整资产标记但摘要无Excel、丢帧/启动分派、助手填表与切回普通Trace；后台已有两类Excel测试校验读取开始时间与Trace绑定。系统Python构建遇既有setuptools/backports导入问题，改用服务虚拟环境构建成功。无活动任务后安装并重启本地8765，HTTP核对手工窗口入口不存在、分析类型及最新JS生效；真实Linux/商业Excel数据仍待验收。
+
+### 2026-10-09：普通 Trace 自动启动与 Excel 启动边界
+
+- 用户进一步明确普通 Trace 也应可选应用启动分析。前端与助手均开放该类型，普通 Trace 的 worker 调用新增窄接口 submit_startup_task；与 Trace 提交共用输入展开、源散列、辅助文件冻结和幂等提交，执行复用既有 AOSP/鸿蒙启动定位器、事实解析、根因规则和报告。自动任务从观测到的启动起点分析到观测首帧，不带默认首帧后两秒；已有 CLI run_startup_traces 默认行为保留，仅门户自动任务显式启用此边界。没有启动证据或无法确定首帧时不判正常。取消、源变化、租约发布保护及逐启动检查点复用既有机制。
+- Excel 时间窗限定启动搜索范围，起点改为 Trace 中找到的启动起点（定位回退时为有证据的启动工作起点），终点仍为 Excel 结束时间。此前直接覆盖为 Excel 开始时间，可能包含启动前等待；此次有意修正会改变相应启动时长和取证范围。例如合成窗口1000–1500ms、启动证据1100ms，完成时长由500ms变为400ms。针对性业务断言同步修正，未重建冻结基线，旧已发布报告不改写。
+- 验证命令：服务虚拟环境 python -m pytest tests/test_workbench_automatic_startup.py tests/test_workbench_execution.py tests/test_startup_windows.py tests/test_startup_auto.py tests/test_startup_checkpoint.py tests/test_window_task_protocol.py tests/test_workbench_excel_windows.py tests/test_workbench_web.py -q，源码态67 passed；Node工作台行为通过。安装态新增自动启动合成测试3 passed，覆盖真实端到端首帧截止、重复提交/已完成恢复、普通绘帧不能冒充启动以及崩溃检查点恢复；首帧绘制回退另由既有真实合成Trace测试验证。XML 位于 outputs/workbench-local/automatic-startup-validation.xml 和 installed-automatic-startup-validation.xml。
+- 初次回归的一个时长断言属于本次明确业务边界变化；随后回归期间修改引擎文件触发两个 engine changed 保护失败，停止修改后完整重跑67项通过。wheel构建、安装、本地8765无活动任务重启及HTTP/静态文件一致性检查通过；公司Linux与真实商业数据未验收。
+
+### 2026-10-09：版本目标与基线分次接入
+
+- 门户版本接入改为数据用途加最多两组产品/版本，不要求一次填写两侧。基线单独的 groups 请求现在允许，与目标分两次下载准备；新建分析选择两个数据集。后端保守保留一套对比数据：同归档范围最多一份目标和一份基线，禁止重复用途或跨范围加入，旧混合或缺用途元数据占用两侧。原版本任务互斥、预算、原始输入清理与失败保留策略继续生效；双数据集共同提交使用原 Trace/启动任务的基线接口，不改根因和统计。
+- 生命周期允许互补两侧占用，逐数据集检查已使用任务并清理，保留尚未用于分析的数据；失败/部分结果仍保留，历史和报告不删。旧一次提交双侧的接口调用兼容，未迁移或覆盖历史判断。操作指南新增当前门户分次流程，内部查询/下载协议未变。
+- 上传说明分开为 Excel 接入与 Trace/ZIP 接入，去掉同时上传/同时选择与过时 Fence 区间指引。本轮仅改说明，没有接通仅上传Excel后自动获取它所引用Trace的工作台链路；目前 worker 仍要求表内引用能绑定登记Trace资产，这个功能缺口不能以文案调整当作已完成。
+- 回归 version_source_contract、version_lifecycle、version_flow 共71项通过；加入互补两侧端到端测试后扩展版本路径/用例/网页回归99项通过，1项旧四组布局断言失败，按明确UI变化修正后网页9项全部通过。Node验证单侧草稿、互补侧可获取、运行时禁用等行为通过；XML位于 outputs/workbench-local/separate-version-validation.xml（保留首次99/1结果）。无活动任务后安装并重启本地8765，HTTP确认单侧选择及上传说明已生效；真实公司版本工具、Linux与磁盘规模仍待验收。
+- 两组版本数据的产品/版本选择各新增关键词过滤框，匹配接口已返回列表的名称和ID，支持NFKC规范化、大小写忽略与空白分隔多词；输入只过滤本地选项，不触发每字网络请求。已选项在过滤不匹配时保留标注，不自动换产品/版本；更换产品清空版本筛选、选项及旧文件，延迟响应继续按原revision保护。内部查询协议与分页容量未扩展，此项不是未返回数据的服务端全文搜索。Node行为覆盖多词、无匹配、保留选择与旧响应拒绝通过，网页9项通过；无活动任务后安装重启本地8765，HTTP核对四个过滤框及JS一致性通过。
+- 用户确认简化上传类型为 Trace / ZIP、Excel 时间窗，前端移除外部指标及JSON文案，保留 trace/windows 字段值和xlsx自动识别。手工提交与助手填表拒绝隐藏的metrics选项，Excel类型仅接受xlsx；后台API兼容能力、旧数据、报告与分析规则不改。Node现有上传行为通过，网页9项通过；wheel安装、本地服务无活动任务重启和HTTP确认实际仅两个选项通过。Excel自动取得引用Trace的缺口仍未补齐。
+- 排查用户Excel任务短ID 2fa7e3b8：表可解码两行，但Trace引用为目录，冻结输入只有窗口表，worker在启动引擎前抛 window_reference_ambiguous_or_unregistered。明确属输入绑定失败及已知Excel独立获取链路缺口，未归因LLM或解析内存，也未声称自动下载已实现。后续同类ValueError按稳定错误码投影，前端说明具体文件引用/目录差异及当前缺口；保留旧失败任务和诊断，不改写历史或自动重试。错误投影与Excel测试10 passed、Node通过；本地安装重启和HTTP/JS核对通过。
+
+### 2026-10-09：Excel 直接委托原窗口取证能力
+
+- 用户明确Excel应复用原窗口分析入口，工作台不再要求表内所有引用必须绑定同次选择的已接入Trace。Excel准备允许原HTTP/HTTPS与本地路径语义，后台仍先验证所选窗口表身份，已接入文件按原精确匹配优先；未匹配绝对文件路径和链接交给共用 acquire_traces，获取后将本地Trace路径、原窗口字段提交既有 submit_window_task，冻结源散列并共用根因、报告、取消/恢复机制。相对文件名仍需唯一登记资产匹配，目录和缺失文件明确报错；本地路径是服务运行机器的路径，不是浏览器机器路径。未改目标/基线窗口比较的既有缺口。
+- 下载缓存位于项目工作台引擎工作区 excel-trace-downloads，同一链接只获取一次；任务有效载荷去除易变的download_cache_hit，避免缓存状态导致幂等冲突。取消在本地获取前、下载分块间检查；本地、缓存和下载文件均受单Trace字节上限，工作台补充来源文件数与总输入字节约束；缓存复用核对内容散列，不以同大小代替身份。默认共用接口的总字节限制仍可省略，其他入口保持原调用兼容。后端原字段解码与时间单位未另建规则。
+- 原先2个HTTP重复提交合成测试暴露缓存命中字段引起的真实幂等缺陷，修正后首次20项通过；扩展窗口、启动检查点、执行及网页回归61 passed。新增测试只上传Excel，分别以本地路径/HTTP运行丢帧和启动真实合成引擎，验证报告与重复提交；另验证本地预算/取消。XML：outputs/workbench-local/excel-original-window-validation.xml、installed-excel-original-window-validation.xml；安装态4组合通过。Node行为、wheel构建安装与本地无活动任务重启、HTTP/JS一致性核对通过。未自动重试用户真实Trace任务，旧失败记录保持原判断；Linux真实路径权限、公司下载服务与商业数据待现场验收。
+- 按用户要求精简任务详情：输出列表隐藏 result.json，移除执行资源明细原始JSON折叠区；报告下载、阶段、失败诊断和简要耗时/峰值保留。仅前端展示变化，后台产物、资源采样、预算、恢复与API不改。Node行为检查通过，wheel重新安装及本地无活动任务重启，HTTP/静态文件一致性核对通过。此前排查到的Windows长路径解析失败及全失败误标partial仍未在本项中修复。
+
+### 2026-10-09：区间长帧取证与失败报告修正
+
+- 用户报告每个区间原因未明确且候选绘帧、swapBuffers均为0。核对 job-c2a97e5633ec46e8873d24dae04edc8b，两个窗口实际解析失败，缓存临时产物绝对路径286字符；并非观测证明0帧。StageCache压缩产物读写及清理在Windows使用扩展路径，保留完整缓存键、布局与版本。全窗口失败改为failed，混合成功/失败仍partial；失败/取消窗口投影为unchecked，明确区间分析失败/取消及未取得有效数据，缺失frame_count为None，不再生成默认0帧证据。覆盖仅计analyzed窗口。
+- 用户进一步说明真实区间能看到长帧。保留256候选上限，在密集区间保留最长完整重叠帧；选中长帧早于前序搜索边界时，保留其完整取证区间，前序边界不截掉帧自身。仍委托共用analyze_observation，保留既有阈值、原始根因顺序；不将短帧间隔当作长帧。此项有意改变此前被截断的取证范围，原120Hz测试查询起点100045ms修正为帧实际起点100040ms。
+- 相关源码回归97 passed、1 deselected；此前完整运行冻结窗口输出校验仍失败，临时恢复本次修改前的范围逻辑所得各案例散列与当前相同，确认该冻结差异来自此前变更，未重新生成或修改冻结基线。复核脚本：outputs/workbench-local/check-window-characterization.py。安装态长帧、Windows长路径、失败报告及Excel直接引擎9 passed；wheel构建安装、本地无活动任务重启、HTTP和静态文件一致性通过。未改写旧任务和旧报告，未自动重试真实Trace；Linux和商业样例仍待验证。
+- 可复现源码命令：设置PYTHONPATH=src后运行venv Python -m pytest tests/test_window_long_frame_scope.py tests/test_window_failed_reporting.py tests/test_vnext_window_analysis.py tests/test_window_pipeline.py tests/test_window_unresolved_labels.py tests/test_stage_cache_streaming.py tests/test_window_task_protocol.py tests/test_workbench_window_failure.py tests/test_workbench_excel_direct.py -q -k "not complete_window_outputs_match_before_refactor"。去除-k可复现冻结失败。安装态不设置PYTHONPATH，运行前三项新增测试及test_workbench_excel_direct.py。构建日志：outputs/workbench-local/window-long-frame-build.log；服务日志：outputs/workbench-local/window-long-frame-service.log及window-long-frame-service-error.log。
+- 后续job-c36fd20680614e82a357fd9d4dcec899成功解析，但Excel区间13762951883～13762985143 ms超出Trace的13762791.708～13763024.896 ms；报告未投影outside_trace，错误地显示默认0帧说明。补充outside_trace为unchecked，报告明确范围外且列出Trace范围，缺失frame_count为None；覆盖记录outside_trace，全部失败/范围外为failed、混合则partial。不自动猜测或改写Excel单位。相关18项通过，构建安装及无活动任务重启、HTTP一致性通过；日志outputs/workbench-local/window-outside-trace-build.log、window-outside-trace-service.log及window-outside-trace-service-error.log。原任务和报告不改写。
+- 随后数据准备job-a546a06a9d0e4e8fb3eba31f2479de35失败，直接用原Excel解码器复核为第2行end_ms不大于start_ms：13762951.883与1376298.5143。提示用户按先前微秒值修正结束时间为13762985.143 ms；未编辑用户工作簿、未重写旧任务。工作台当前仍将该具体输入校验包装为invalid_windows，此诊断来自原解码器，不能将准备失败归为根因不明确。
+
+### 2026-10-09：门户上传类型双向校验
+
+- 用户要求Excel选Trace/ZIP或Trace/ZIP选Excel时立即拒绝并提示。前端整批预检双向类型不匹配，取消按扩展名自动改写用户选择的kind；后端上传路由在创建UploadSink、读取请求流之前调用窄接口validate_portal_upload_type，返回excel_selected_as_trace或non_excel_selected_as_windows（422），网页展示如何改选。内部UploadSink及原JSON窗口适配保持兼容，不影响内部版本下载。错误请求不保存上传文件、不创建资产/数据集/准备任务。
+- workbench app、inputs、Excel直接分析回归原81项通过、1跳过；新增4项首次误写HTTP400预期，按既有WorkbenchError协议修正为422后4项通过。Node行为验证混合整批拒绝、反向拒绝及正确Excel上传通过。安装态4项通过，wheel构建安装、本地无活动任务重启、HTTP及静态文件一致性通过。命令：PYTHONPATH=src的venv Python -m pytest tests/test_workbench_app.py tests/test_workbench_inputs.py tests/test_workbench_excel_direct.py -q；Node tests/workbench_web_behavior.cjs src/perfsage/workbench/web/app.js。日志：outputs/workbench-local/upload-type-build.log、upload-type-service.log及upload-type-service-error.log。不改写既有失败任务。
+
+### 2026-10-09：长帧之前的应用工作补充调查
+
+- 用户指出641501到641508之间有非绘制运行工作。现有窗口long_frame已支持搜索范围内前一帧，但三帧周期lookback排除了该真实前驱，取证仅覆盖当前doFrame。对已选定完整长帧，直接在同Trace、同线程的已解析帧标记中定位最近前驱，不扩大候选集合、不跨Trace配对；其结束早于原取证起点时，新增window_pre_frame窄接口委托共用facts_query及frame_analyzer调查前驱结束至当前帧开始，并取得前驱结束至当前帧结束的连续图。前驱不闭合、查询不完整分别保留unchecked/insufficient；已覆盖区间不重复调查。
+- 原第一条根因、帧计数与原分析区间保持不变；线程状态作为帧前观测追加，各共享规则支持的解释用独立pre_frame身份追加，明确线程活动不等同于绘制延迟因果已证明。报告复用现有explanations与Trace证据组合点，不复制根因规则，也不将两帧之间的空闲默认解释为故障。此项有意扩大补充取证范围与追加报告内容，不更新冻结输出基线。现有120Hz前序查询断言增补两项查询（帧前事实与连续图），保留原主查询。
+- 当前真实样例只经原解析和事实/规则入口复核，不调用LLM或改写旧任务：前驱641501结束13762813.789 ms至641508开始13762937.471 ms，123.682 ms内Running101.918、Runnable1.777、Sleep8.641、IO11.346 ms；原measure高负载保持。真实检查脚本与摘要仅留在outputs/workbench-local/check-pre-frame-real.py及pre-frame-real-check.json，不提交真实Trace。源码相关83项通过，安装态新增2项通过；wheel安装、本地无活动任务重启、HTTP及静态一致性通过。商业全量与Linux仍待验收。
+- 复现命令：PYTHONPATH=src的venv Python -m pytest tests/test_window_pre_frame.py tests/test_vnext_window_analysis.py tests/test_window_long_frame_scope.py tests/test_window_unresolved_labels.py tests/test_window_failed_reporting.py tests/test_workbench_excel_direct.py -q。构建及服务日志：outputs/workbench-local/pre-frame-build.log、pre-frame-service.log及pre-frame-service-error.log。旧报告不覆盖，重新提交任务才产生追加调查。
+
+### 2026-10-09：助手普通对话与控制台诊断核查
+
+- 核查实际部署文件，仅输出启用状态、模型名、密钥是否来自文件等非秘密元数据。受限进程请求模型报URLError/OSError 10013；相同配置在允许联网的执行环境中成功，确认该本地启动环境阻断访问，不能据此判配置或模型无效。安装更新后，本地服务以允许网络访问的进程重启。配置仍由原deployment文件加载，不改密钥、端点或用户的20秒超时值。
+- 原助手仅能选平台动作，没有普通对话输出通道。增加chat/reply窄契约（纯文本、4096字符、不能混入任务操作参数），前端仅textContent展示。成功对话最近6条在页面内存保留并传入有界上下文；登出清除，不写历史报告，不用历史文本授权任务变更。助手仍只返回建议，平台变更走既有状态、CSRF、审计、幂等及确认。超时允许配置至120秒，保持实际配置值与两个请求并发上限；错误区分鉴权、限流、端点拒绝、网络、超时、截断及格式错误，不暴露请求URL、密钥或上游正文。
+- 前端此前一律将503覆盖成服务重启，导致助手具体错误不可见。现在保留JSON业务错误，仅无结构化错误的502/503/504按服务不可用提示，状态轮询恢复仍不重放写操作。Excel准备错误在manifest、worker投影、任务详情保留安全的行号/字段校验文本，不透传OS路径或ZIP/XML异常；原错误码仍invalid_windows。既有测试改为检查稳定code而非异常显示文字。修正助手分析表单文案，并更新助手文档中的环境变量密钥、项目外配置路径、旧输出预算、通用对话和版本入口说明。
+- 真实配置的deepseek-flash分别验证普通问候（chat、66字符回复）和今天上午运行分析任务（jobs、today_morning）。真实模型语义与模拟测试分开记录，不以HTTP成功替代动作正确；未验证所有自然语言措辞。浏览器控制工具初始化失败（kernel assets路径不存在），未宣称完成真实浏览器点击验收；Node行为检查通过。安装态核心6项通过，HTTP/静态一致性通过。源码助手/输入/失败检查98 passed、1 skipped；部署/输入追加检查78 passed、1 skipped；工作台API/Excel/执行首次61 passed、1 failed（传入可选history=None破坏旧注入planner窄签名），修正为仅实际提供history时传参后助手API4 passed；网页9 passed。窗口根因和冻结输出基线未在本项修改。
+- 可复现：PYTHONPATH=src的venv Python -m pytest tests/test_workbench_assistant.py tests/test_workbench_inputs.py tests/test_workbench_window_failure.py -q；pytest tests/test_workbench_deployment.py tests/test_workbench_inputs.py -q；pytest tests/test_workbench_app.py -q -k assistant；pytest tests/test_workbench_web.py -q；Node tests/workbench_web_behavior.cjs src/perfsage/workbench/web/app.js。真实端点检查脚本outputs/workbench-local/check-assistant-connection.py只打印非秘密摘要；需运行环境允许模型网络访问。构建及服务日志：outputs/workbench-local/assistant-dialogue-build.log、assistant-dialogue-service.log、assistant-dialogue-service-error.log。
+- 控制台范围核查：登录/CSRF、共享访问、来源登记、文件类型、Excel独立取证、任务停止/恢复/重跑、报告下载、Agent实测/默认速度与服务更新恢复沿用现有接口并做针对性回归。仍需现场验证内网模型、公司版本适配器、真实15槽并发、Windows模拟目录对应Linux挂载、商业Trace及大批量分批下载/分析/清理；不宣称这些规模能力已因本项检查全部完成。旧任务错误与报告不覆盖。

@@ -30,7 +30,21 @@ def _window_finding(row):
     # older gap investigations or external fallback results.
     fallback=(row.get('fallback') or {}) if decision.get('kind') not in ('short_frames','fence_frame') else {}
     representative=selected_frame
-    if detail and detail.get('evidence_status')=='supported':
+    if row.get('status') in ('failed','cancelled'):
+        status='unchecked'
+        hypothesis=dict(source='window_execution',mechanism='window_investigation',status=status,
+            summary='区间分析失败' if row['status']=='failed' else '区间分析已取消',
+            reason='未取得有效帧和线程数据，不能把缺失计为0或判定应用未绘制。'+
+                ('错误类型：'+row['error_type'] if row.get('error_type') else ''))
+    elif row.get('status')=='outside_trace':
+        status='unchecked'
+        bounds=row.get('trace_bounds_ms')
+        reason='给定区间未与 Trace 时间范围重叠，未执行长帧取证；开始和结束时间须填写 Trace 内毫秒。'
+        if bounds:
+            reason+='Trace 范围：%s～%s ms。' % tuple(bounds)
+        hypothesis=dict(source='window_execution',mechanism='window_investigation',status=status,
+            summary='时间区间不在 Trace 内',reason=reason)
+    elif detail and detail.get('evidence_status')=='supported':
         hypothesis=detail['hypothesis'];status='supported'
     elif row.get('conclusion')=='未找到应用帧':
         status='insufficient'
@@ -122,7 +136,8 @@ def _window_finding(row):
         evidence_refs=[window.get('trace_url') or window.get('local_trace'),
                        window.get('local_trace')],
         analysis_depth='deep' if long_frame and selected_detail else 'window',
-        window_evidence=dict(status=row['status'],frame_count=row.get('frame_count',0),
+        window_evidence=dict(status=row['status'],frame_count=(None if row['status'] in ('failed','cancelled','outside_trace')
+                                                            else row.get('frame_count',0)),
             interval_label=_interval_label(window),frame_ids=row.get('frame_ids') or [],
             interval_measurement=(decision.get('basis') if decision.get('kind')=='long_frame'
                                   else 'observation_window'),
@@ -159,7 +174,10 @@ def build_fence_window_payload(result):
         findings=findings,groups=groups,metrics=metrics,
         sources=[dict(source_id=str(index),side='target',status='observed')
                  for index in range(result.get('trace_count',0))],
-        coverage=dict(sources=result.get('trace_count',0),analyzed=count),
+        coverage=dict(sources=result.get('trace_count',0),
+            analyzed=sum(row.get('status')=='analyzed' for row in result['windows']),
+            failed=sum(row.get('status')=='failed' for row in result['windows']),
+            outside_trace=sum(row.get('status')=='outside_trace' for row in result['windows'])),
         ledgers=dict(overall=dict(target=count,baseline=0),
             by_metric_kind=dict(jank=dict(target=count,baseline=0))),
         comparison_contract=dict(method='single_dataset',reasons=[]))

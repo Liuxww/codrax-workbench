@@ -44,6 +44,7 @@ def validate_request(job):
     workers=configuration.get('workers',2)
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:raise WorkbenchError('invalid_frozen_request')
     if request.get('mode') is not None and request['mode'] not in MODES:raise WorkbenchError('invalid_frozen_request')
+    if request.get('frame_platform','all') not in ('all','aosp','harmony'):raise WorkbenchError('invalid_frozen_request')
     windows=request.get('windows',[]);history=request.get('history_ids',[])
     if not isinstance(windows,list) or any(not isinstance(row,dict) for row in windows):raise WorkbenchError('invalid_frozen_request')
     if not isinstance(history,list) or any(not isinstance(value,str) or not value for value in history):
@@ -107,7 +108,7 @@ def input_summary(store,request):
               for value in request['dataset_ids']]
     errors=[error for row in rows if row and row[0] for error in json.loads(row[0]).get('errors',[])]
     return dict(input_error_count=len(errors),
-                input_errors=[dict(name=error.get('name'),error_code=error.get('error_code')) for error in errors])
+                input_errors=[dict(name=error.get('name'),error_code=error.get('error_code'),message=error.get('message')) for error in errors])
 
 
 def analysis_failure_summary(workspace,result):
@@ -136,6 +137,24 @@ def analysis_failure_summary(workspace,result):
 def submit_analysis(store,job,request):
     workspace=execution_workspace(store,job);entries=frozen_inputs(store,job,request)
     config=dict(request['configuration'])
+    if 'frame_platform' in request:config['frame_platform']=request['frame_platform']
+    auxiliary={}
+    for entry in entries:
+        if entry.get('context_key'):auxiliary.setdefault(entry['context_key'],[]).append(entry)
+    contexts={}
+    for rows in auxiliary.values():
+        operations=[row['path'] for row in rows if row['kind']=='operations']
+        maps=[row['path'] for row in rows if row['kind']=='io_map']
+        if not operations or len(maps)!=1:raise ValueError('version_auxiliary_incomplete')
+        import os
+        directory=os.path.commonpath([str(Path(path).parent) for path in operations])
+        for row in rows:
+            if row['kind']=='trace':contexts[row['path']]=dict(data_directory=directory,operation_files=operations,io_map_file=maps[0],capture_name=Path(row['name']).name)
+    if contexts:
+        config['source_contexts']=contexts
+        with store.db() as db:provider=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
+        settings=json.loads(provider[0]) if provider else {}
+        if settings.get('transport')=='local':config['local_tool_directory']=str(Path(settings['script']).parent)
     # The service profile cannot implicitly select historical runs.
     config['history_runs']=[]
     if request.get('mode'):
@@ -152,6 +171,11 @@ def submit_analysis(store,job,request):
     save_projection(store,job['id'],job['attempt'],'submit',frozen_entries=len(entries))
     if cancellation_requested(store,job['id'],job['attempt']):return None
     kind=request.get('kind','trace')
+    if kind=='startup' and not request.get('windows') and not any(entry.get('kind')=='windows' for entry in entries):
+        traces=[entry for entry in entries if entry.get('kind')=='trace']
+        return tasks.submit_startup_task(workspace,job['engine_request_id'],
+            [entry['path'] for entry in traces if entry['side']=='target'],configuration=config,
+            baseline=[entry['path'] for entry in traces if entry['side']=='baseline'] or None)
     if kind=='trace':
         trace=[entry for entry in entries if entry.get('kind','trace')=='trace']
         metrics=[entry['path'] for entry in entries if entry.get('kind')=='metrics']
@@ -161,7 +185,7 @@ def submit_analysis(store,job,request):
             baseline=[entry['path'] for entry in trace if entry['side']=='baseline'] or None,
             metrics=metrics[0] if metrics else None)
     by_id={entry['asset_id']:entry for entry in entries}
-    rows=[]
+    rows=[];unresolved=[]
     declared=request.get('windows',[])
     for window in declared:
         row=dict(window);asset=row.pop('asset_id',None)
@@ -174,12 +198,37 @@ def submit_analysis(store,job,request):
         traces=[entry for entry in entries if entry.get('kind')=='trace']
         for entry in entries:
             if entry.get('kind')!='windows':continue
-            for window in decode_windows(entry['path'],request.get('application_name')):
+            for window in decode_windows(entry['path'],request.get('application_name'),allow_trace_sources=True):
                 reference=str(window['trace']).replace('\\','/')
                 matches=[trace for trace in traces if reference in
                          {str(trace.get(field,'')).replace('\\','/') for field in ('path','name','relative_path')}]
-                if len(matches)!=1:raise ValueError('window_reference_ambiguous_or_unregistered')
-                rows.append(dict(window,trace=matches[0]['path'],trace_url=''))
+                if len(matches)>1:raise ValueError('window_reference_ambiguous_or_unregistered')
+                if matches:
+                    rows.append(dict(window,trace=matches[0]['path'],trace_url=''))
+                else:
+                    # The workbook is the window input catalog. Delegate local
+                    # paths and URL acquisition to the original window adapter.
+                    from urllib.parse import urlsplit
+                    location=window['trace']
+                    if not urlsplit(location).scheme and not Path(location).is_absolute():
+                        raise ValueError('window_reference_ambiguous_or_unregistered')
+                    unresolved.append(len(rows));rows.append(dict(window))
+        if unresolved:
+            from ..vnext.window_inputs import acquire_traces
+            from .contracts import LIMITS
+            with store.db() as db:
+                limits=[json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(value,)).fetchone()[0]).get('limits',{}) for value in request['dataset_ids']]
+            max_files=min(limit.get('max_files',LIMITS['max_files']) for limit in limits)
+            if len({rows[index]['trace'] for index in unresolved})>max_files:raise WorkbenchError('file_limit_exceeded')
+            try:
+                acquired=acquire_traces([rows[index] for index in unresolved],Path(workspace)/'excel-trace-downloads',
+                    workers=min(config.get('workers',2),16),max_bytes=config.get('budgets',{}).get('max_trace_bytes',1073741824),
+                    max_total_bytes=min(limit.get('max_project_bytes',LIMITS['max_project_bytes']) for limit in limits),
+                    cancelled=lambda:cancellation_requested(store,job['id'],job['attempt']))
+            except FileNotFoundError:
+                raise WorkbenchError('window_trace_not_found') from None
+            for index,row in zip(unresolved,acquired):
+                rows[index]=dict({key:value for key,value in row.items() if key not in ('download_cache_hit','local_trace')},trace=row['local_trace'])
     return tasks.submit_window_task(workspace,job['engine_request_id'],rows,kind=kind,configuration=config)
 
 
@@ -203,7 +252,7 @@ def execute_job(store,job_id,attempt):
                 manifest=prepare_dataset(store,job['dataset_id'],lambda:cancellation_requested(store,job_id,attempt))
             errors=manifest.get('errors',[])
             save_projection(store,job_id,attempt,'prepare',input_error_count=len(errors),
-                            input_errors=[dict(name=error.get('name'),error_code=error.get('error_code')) for error in errors])
+                            input_errors=[dict(name=error.get('name'),error_code=error.get('error_code'),message=error.get('message')) for error in errors])
             status=('cancelled' if cancellation_requested(store,job_id,attempt) else
                     'failed' if not manifest.get('entries') else 'partial' if errors else 'completed')
             if status=='failed':error_code='no_supported_inputs'
@@ -246,8 +295,10 @@ def execute_job(store,job_id,attempt):
                 if current and current['attempt']==attempt:
                     db.execute("UPDATE datasets SET status=?,error_code=? WHERE id=? AND status!='ready'",
                                ('cancelled' if current['cancel_requested'] else 'failed',getattr(exc,'code','worker_failed'),job['dataset_id']))
-        finish(store,job_id,attempt,'cancelled' if cancellation_requested(store,job_id,attempt) else 'failed',
-               getattr(exc,'code','worker_failed'))
+        error_code=getattr(exc,'code','worker_failed')
+        if isinstance(exc,ValueError) and str(exc)=='window_reference_ambiguous_or_unregistered':
+            error_code='window_reference_ambiguous_or_unregistered'
+        finish(store,job_id,attempt,'cancelled' if cancellation_requested(store,job_id,attempt) else 'failed',error_code)
 
 
 def finish(store,job_id,attempt,status,error_code=None):

@@ -161,6 +161,20 @@ class Scheduler:
                 with self.store.db(write=True) as db:
                     db.execute("UPDATE jobs SET status='failed',error_code=?,updated=? WHERE id=?",(exc.code,time.time(),job['id']))
                 continue
+            from .version_lifecycle import owner,version_datasets
+            with self.store.db() as db:
+                try:version_ids=version_datasets(db,job['kind'],request,job['dataset_id'])
+                except WorkbenchError as exc:
+                    version_ids=None
+                current_version=owner(db) if version_ids else None
+                occupied=False
+                if version_ids:
+                    for running in db.execute("SELECT * FROM jobs WHERE status IN ('running','preparing','stopping','recovery_required')"):
+                        if running['id']!=job['id'] and version_datasets(db,running['kind'],json.loads(running['request']),running['dataset_id']):occupied=True
+            if version_ids is None:
+                with self.store.db(write=True) as db:db.execute("UPDATE jobs SET status='failed',error_code='version_data_cleaned' WHERE id=?",(job['id'],))
+                continue
+            if version_ids and (version_ids!=[current_version] or occupied):continue
             if job['kind']=='analysis':
                 workers=int(request['configuration'].get('workers',2))
                 if workers>self.limits['workers']:
@@ -228,6 +242,8 @@ class Scheduler:
         with self.guard:
             if not self.started:return
             self._poll()
+            from .version_lifecycle import cleanup_finished
+            cleanup_finished(self.store)
             with self.store.db() as db:
                 cancelled=db.execute("SELECT * FROM jobs WHERE cancel_requested=1 AND kind='analysis' AND engine_request_id IS NOT NULL").fetchall()
             for job in cancelled:

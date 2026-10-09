@@ -15,19 +15,23 @@ from .contracts import API_PREFIX as API, LIMITS, MODES, TASK_KINDS, WorkbenchEr
 from .storage import Store, audit, encode, identity
 
 
-def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None):
+def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None, shared_directories=None):
     store=Store(workspace).initialize(); quota=dict(LIMITS,**(limits or {}))
     auth=Auth(store,on_revoke=scheduler.notify_revocation if scheduler else None)
+    from .shared_directories import configure,public_roots,browse,require_allowed
+    configure(store,shared_directories)
     app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
     from .ui_assets import load_ui
     release, index_html, ui_assets = load_ui()
     app.state.store=store;app.state.auth=auth
     assistant_capacity=BoundedSemaphore(2)
-    from .version_provider import HttpVersionProvider,VersionCatalog
-    version_provider=HttpVersionProvider(version_source) if version_source else None
+    from .version_provider import create_provider,VersionCatalog
+    version_provider=create_provider(version_source,store.root) if version_source else None
     version_catalog=VersionCatalog(store,version_provider) if version_provider else None
     version_capacity=BoundedSemaphore(2)
     with store.db(write=True) as db:
+        from .version_lifecycle import initialize
+        initialize(db)
         if version_provider:db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('version-provider',?)",(encode(version_provider.settings),))
         else:db.execute("DELETE FROM settings WHERE key='version-provider'")
     if assistant_model is not None:
@@ -98,6 +102,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if old:
             if old['request_digest']!=digest:raise WorkbenchError('idempotency_conflict',409)
             return dict(old)
+        from .version_lifecycle import check_job
+        check_job(db,kind,request,dataset)
         job=identity('job');now=time.time()
         db.execute('INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,dataset_id,engine_request_id,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                    (job,project,actor['id'],kind,key,digest,encode(request),'queued',dataset,identity('eng') if kind=='analysis' else None,now,now))
@@ -151,17 +157,47 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             raise WorkbenchError('upload_too_large',507)
         frozen_request=dict(sources=[],limits=quota,version_groups=frozen,
                             version_provider=[version_provider.settings['id'],version_provider.settings['revision']])
+        from .version_units import plan_execution_units
+        frozen_request['version_execution_units']=plan_execution_units(frozen)
+        if version_provider.settings.get('download'):
+            frozen_request['version_download_fingerprint']=request_digest(version_provider.settings['download'])
         job_request=dict(version_selection=groups)
         with store.db(write=True) as db:
             old=db.execute('SELECT * FROM jobs WHERE project_id=? AND creator=? AND request_key=?',(project,actor['id'],key)).fetchone()
             if old:
                 if json.loads(old['request']).get('version_selection')!=groups:raise WorkbenchError('idempotency_conflict',409)
                 return dict(id=old['dataset_id'],job_id=old['id'],status=old['status'])
+            from .version_lifecycle import require_import_capacity
+            require_import_capacity(db,project,groups)
             dataset=identity('dataset')
             db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
                        (dataset,project,actor['id'],'accepted',encode(frozen_request),time.time()))
             job=queued(db,actor,project,'prepare',job_request,key,dataset)
         return dict(id=dataset,job_id=job['id'],status='accepted')
+
+    @app.get(API+'/version-capacity')
+    def version_capacity_status(request:Request):
+        user(request)
+        from .version_lifecycle import snapshot
+        with store.db() as db:return snapshot(db)
+
+    @app.post(API+'/datasets/{dataset_id}/release-version',status_code=202)
+    async def release_version(dataset_id:str,request:Request):
+        actor,data=resource(request,'datasets',dataset_id,'dataset.write',True)
+        await body(request,())
+        with store.db(write=True) as db:
+            data=db.execute('SELECT * FROM datasets WHERE id=?',(dataset_id,)).fetchone()
+            frozen=json.loads(data['request'])
+            if not frozen.get('version_groups'):raise WorkbenchError('action_unavailable',409)
+            if frozen.get('version_cleanup',{}).get('status')=='released':return {'accepted':True}
+            for job in db.execute("SELECT * FROM jobs WHERE status NOT IN ('completed','partial','failed','cancelled')"):
+                if job['dataset_id']==dataset_id or dataset_id in json.loads(job['request']).get('dataset_ids',[]):
+                    raise WorkbenchError('version_capacity_busy',409)
+            frozen['version_abandoned']=True
+            db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(frozen),dataset_id))
+            audit(db,actor['id'],'version.inputs_release_requested',dataset_id,data['project_id'])
+        if scheduler:scheduler.notify_revocation()
+        return {'accepted':True}
 
     @app.post(API+'/register',status_code=201)
     async def register(request:Request):
@@ -213,7 +249,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.post(API+'/assistant/plan')
     async def assistant_plan(request:Request):
         user(request,True)
-        value=await body(request,('message','profile_id','selected_job_id'),('message',))
+        value=await body(request,('message','profile_id','selected_job_id','history'),('message',))
         if assistant_model is not None:
             model_config={'llm':assistant_model}
         else:
@@ -227,7 +263,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             from .assistant import plan
             from .assistant_actions import resource_context
             context=resource_context(store,value.get('selected_job_id'))
-            return await run_in_threadpool(plan,model_config,value['message'],context=context)
+            return await run_in_threadpool(plan,model_config,value['message'],context=context,
+                                          **({'history':value['history']} if 'history' in value else {}))
         finally:assistant_capacity.release()
 
     @app.get(API+'/admin/resources')
@@ -297,8 +334,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     def shared_datasets(request:Request):
         user(request);limit,cursor=page(request)
         with store.db() as db:
-            rows=db.execute('SELECT id,project_id,status,error_code,created,revision FROM datasets WHERE (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?', (cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
-            result=[dict(row,assets=[dict(asset) for asset in db.execute('SELECT id,name,side,kind,available FROM assets WHERE dataset_id=? ORDER BY id',(row['id'],))]) for row in rows[:limit]]
+            rows=db.execute('SELECT id,project_id,status,error_code,created,revision,request FROM datasets WHERE (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?', (cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
+            from .dataset_views import public_dataset
+            result=[public_dataset(db,row) for row in rows[:limit]]
         return {'items':result,'next_cursor':next_cursor(rows,limit)}
 
     @app.get(API+'/profiles')
@@ -310,8 +348,12 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.get(API+'/roots')
     def shared_roots(request:Request):
         user(request)
-        with store.db() as db:rows=db.execute('SELECT id,project_id,label,revision FROM import_roots ORDER BY label,id').fetchall()
-        return {'items':[dict(row) for row in rows]}
+        return {'items':public_roots(store)}
+
+    @app.get(API+'/roots/{root_id}/browse')
+    def browse_root(root_id:str,request:Request):
+        user(request)
+        return browse(store,root_id,request.query_params.get('relative_path','.'),request.query_params.get('cursor',''))
 
     @app.get(API+'/jobs')
     def shared_jobs(request:Request):
@@ -353,8 +395,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.get(API+'/projects/{project}/roots')
     def roots(project:str,request:Request):
         auth.authorize(user(request),project,'read')
-        with store.db() as db:rows=db.execute('SELECT id,label,revision FROM import_roots WHERE project_id=?',(project,)).fetchall()
-        return {'items':[dict(row) for row in rows],'next_cursor':None}
+        return {'items':public_roots(store,project),'next_cursor':None}
 
     @app.get(API+'/projects/{project}/profiles')
     def profiles(project:str,request:Request):
@@ -366,11 +407,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     def datasets(project:str,request:Request):
         auth.authorize(user(request),project,'read');limit,cursor=page(request)
         with store.db() as db:
-            rows=db.execute('SELECT id,status,error_code,created FROM datasets WHERE project_id=? AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?',(project,cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
-            result=[]
-            for row in rows[:limit]:
-                assets=db.execute('SELECT id,name,side,kind,available FROM assets WHERE dataset_id=?',(row['id'],)).fetchall()
-                result.append(dict(row,assets=[dict(asset) for asset in assets]))
+            rows=db.execute('SELECT id,project_id,status,error_code,created,revision,request FROM datasets WHERE project_id=? AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?',(project,cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
+            from .dataset_views import public_dataset
+            result=[public_dataset(db,row) for row in rows[:limit]]
         return {'items':result,'next_cursor':next_cursor(rows,limit)}
 
     @app.post(API+'/projects/{project}/datasets',status_code=202)
@@ -383,6 +422,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 fields(source,('root_id','relative_path','side','kind'),('root_id','relative_path'))
                 if not isinstance(source['root_id'],str) or not source['root_id']:raise WorkbenchError('invalid_source_id')
                 if not isinstance(source['relative_path'],str):raise WorkbenchError('invalid_path')
+                from .inputs import relative_parts
+                relative_parts(source['relative_path'])
+                require_allowed(db,source['root_id'])
                 if not db.execute('SELECT 1 FROM import_roots WHERE id=? AND project_id=?',(source['root_id'],project)).fetchone():raise WorkbenchError('not_found',404)
             dataset=identity('data');now=time.time()
             db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',(dataset,project,actor['id'],'accepted',encode(value),now))
@@ -392,8 +434,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.post(API+'/projects/{project}/uploads',status_code=202)
     async def upload(project:str,request:Request):
         actor=user(request,True);auth.authorize(actor,project,'dataset.write')
-        from .inputs import UploadSink
-        sink=UploadSink(store,project,actor['id'],request.query_params.get('name','upload'),request.query_params.get('side','target'),request.query_params.get('kind','trace'),quota)
+        from .inputs import UploadSink,validate_portal_upload_type
+        name=request.query_params.get('name','upload');kind=request.query_params.get('kind','trace')
+        validate_portal_upload_type(name,kind)
+        sink=UploadSink(store,project,actor['id'],name,request.query_params.get('side','target'),kind,quota)
         try:
             async for part in request.stream():
                 auth.authorize(user(request),project,'dataset.write');await run_in_threadpool(sink.write,part)
@@ -410,6 +454,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     def job_actions(row,allowed,actor):
         if 'analyze' not in allowed:return []
+        from .version_lifecycle import version_datasets
+        with store.db() as db:
+            try:version_datasets(db,row['kind'],json.loads(row['request']),row['dataset_id'])
+            except WorkbenchError:return []
         if row['status'] in ('accepted','queued','ready','preparing','running'):
             return [] if row['cancel_requested'] else ['cancel']
         if row['status'] in ('failed','cancelled','recovery_required'):return ['resume','rerun']
@@ -419,7 +467,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.post(API+'/projects/{project}/jobs',status_code=202)
     async def submit(project:str,request:Request):
         actor=user(request,True);auth.authorize(actor,project,'task.submit')
-        value=await body(request,('request_key','dataset_ids','profile_id','kind','mode','windows','history_ids','application_name'),('request_key','dataset_ids','profile_id','kind'))
+        value=await body(request,('request_key','dataset_ids','profile_id','kind','mode','windows','history_ids','application_name','frame_platform'),('request_key','dataset_ids','profile_id','kind'))
+        if value.get('frame_platform','all') not in ('all','aosp','harmony'):raise WorkbenchError('invalid_frame_platform')
         if value['kind'] not in TASK_KINDS or value.get('mode','frame_duration') not in MODES:raise WorkbenchError('invalid_analysis_kind')
         if not isinstance(value['request_key'],str) or not 1<=len(value['request_key'])<=128:raise WorkbenchError('invalid_request_key')
         if not isinstance(value['dataset_ids'],list) or not value['dataset_ids'] or len(value['dataset_ids'])>100:raise WorkbenchError('invalid_datasets')
@@ -442,6 +491,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if not profile:raise WorkbenchError('not_found',404)
             from .default_codrax import require_default_tool
             require_default_tool(db,profile)
+            frozen=dict(value);key=frozen.pop('request_key');frozen['configuration']=json.loads(profile['config']);frozen['profile_revision']=profile['revision']
+            old=db.execute('SELECT * FROM jobs WHERE project_id=? AND creator=? AND request_key=?',(project,actor['id'],key)).fetchone()
+            if old and old['request_digest']==request_digest(frozen):
+                return public_job(old,job_actions(old,actions(actor,project),actor))
             for dataset in value['dataset_ids']:
                 if not db.execute('SELECT 1 FROM datasets WHERE id=? AND project_id=?',(dataset,project)).fetchone():raise WorkbenchError('not_found',404)
                 data=db.execute('SELECT status,request,error_code FROM datasets WHERE id=?',(dataset,)).fetchone()
@@ -451,7 +504,6 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     raise WorkbenchError('version_data_not_ready',409)
             for prior in value.get('history_ids',[]):
                 if not db.execute("SELECT 1 FROM jobs WHERE id=? AND project_id=? AND status IN ('completed','partial')",(prior,project)).fetchone():raise WorkbenchError('not_found',404)
-            frozen=dict(value);key=frozen.pop('request_key');frozen['configuration']=json.loads(profile['config']);frozen['profile_revision']=profile['revision']
             job=queued(db,actor,project,'analysis',frozen,key)
         return public_job(job,job_actions(job,actions(actor,project),actor))
 
@@ -494,6 +546,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             elif action=='cancel':
                 db.execute('UPDATE jobs SET cancel_requested=1,updated=? WHERE id=?',(time.time(),job_id));result=dict(current)
             else:
+                from .version_lifecycle import check_job
+                check_job(db,row['kind'],json.loads(row['request']),row['dataset_id'],ignore_job=job_id)
                 projection=json.loads(row['projection'] or '{}');projection['resume_actor']=actor['id']
                 db.execute("UPDATE jobs SET status='queued',cancel_requested=0,explicit_resume=1,projection=?,updated=? WHERE id=?",(encode(projection),time.time(),job_id));result=dict(current)
             audit(db,actor['id'],'job.'+action,job_id,row['project_id'])

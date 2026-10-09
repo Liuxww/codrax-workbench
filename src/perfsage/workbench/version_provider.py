@@ -12,10 +12,17 @@ from .version_source_contract import (options_request, options_result,
     selected_lookup_request, lookup_result, download_receipt)
 
 
-def validate_provider(value):
-    fields(value, ('id','revision','metadata_url','download_url','api_key','timeout_seconds','download_seconds'),
+def validate_provider(value, project_root=None):
+    if isinstance(value,dict) and value.get('transport')=='local':
+        from .version_local_provider import validate_local_provider
+        return validate_local_provider(value,project_root)
+    fields(value, ('transport','id','revision','metadata_url','download_url','api_key','timeout_seconds','download_seconds','download'),
            ('id','revision','metadata_url','download_url'))
     result = dict(value)
+    if 'download' in result:
+        from .version_path_downloads import validate_download
+        result['download']=validate_download(result['download'])
+    if result.get('transport','http')!='http':raise WorkbenchError('invalid_version_provider')
     for key in ('id','revision'):
         if not isinstance(result[key],str) or not result[key].strip() or len(result[key])>256:
             raise WorkbenchError('invalid_version_provider')
@@ -31,6 +38,13 @@ def validate_provider(value):
         result.setdefault(name,default)
         if type(result[name]) is not int or not 1<=result[name]<=maximum:raise WorkbenchError('invalid_version_provider')
     return result
+
+
+def create_provider(settings, workspace):
+    if settings.get('transport')=='local':
+        from .version_local_provider import LocalVersionProvider
+        return LocalVersionProvider(settings,workspace)
+    return HttpVersionProvider(settings)
 
 
 class HttpVersionProvider:
@@ -144,4 +158,6 @@ class VersionCatalog:
             if db.execute("SELECT COUNT(*) FROM settings WHERE key LIKE 'version-query:%'").fetchone()[0]>=1000:
                 raise WorkbenchError('capacity_exceeded',507)
             db.execute('INSERT INTO settings(key,value) VALUES(?,?)',('version-query:'+query_id,encode(record)))
-        return dict(result,query_id=query_id)
+        public=dict(result,query_id=query_id)
+        if action=='lookup':public['items']=[{key:value for key,value in item.items() if key not in ('file_path','path_prefix')} for item in result['items']]
+        return public

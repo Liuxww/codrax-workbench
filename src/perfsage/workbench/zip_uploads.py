@@ -14,7 +14,7 @@ def expand(store,dataset,sources,limits,cancelled):
     from ..vnext.importer import TRACE_EXTENSIONS
     result=[]
     for source in sources:
-        if not isinstance(source,dict) or not source.get('asset_id') or source.get('kind','trace')!='trace':
+        if not isinstance(source,dict) or not source.get('asset_id') or source.get('kind','trace') not in ('trace','operations'):
             result.append(source);continue
         with store.db() as db:
             row=db.execute('SELECT * FROM assets WHERE id=? AND project_id=?',(source['asset_id'],dataset['project_id'])).fetchone()
@@ -45,7 +45,7 @@ def expand(store,dataset,sources,limits,cancelled):
                     mode=(item.external_attr>>16)&0o170000
                     if mode not in (0,stat.S_IFREG,stat.S_IFDIR) or item.flag_bits&1:raise WorkbenchError('unsupported_archive_member')
                     if item.is_dir():continue
-                    if not name.lower().endswith(tuple(ext for ext in TRACE_EXTENSIONS if ext!='.zip')):continue
+                    if source.get('kind','trace')=='trace' and not name.lower().endswith(tuple(ext for ext in TRACE_EXTENSIONS if ext!='.zip')):continue
                     if item.file_size>limits['max_upload_bytes']:raise WorkbenchError('upload_too_large',507)
                     destination=stage.joinpath(*parts);destination.parent.mkdir(parents=True,exist_ok=True)
                     digest=hashlib.sha256();size=0
@@ -59,7 +59,7 @@ def expand(store,dataset,sources,limits,cancelled):
                     if size!=item.file_size:raise WorkbenchError('invalid_archive')
                     asset='asset-'+hashlib.sha256((row['id']+'\0'+name).encode()).hexdigest()[:32]
                     members.append(dict(id=asset,name=name,path=destination,size=size,sha256=digest.hexdigest()))
-            if not members:raise WorkbenchError('archive_no_traces')
+            if not members:raise WorkbenchError('archive_no_operations' if source.get('kind')=='operations' else 'archive_no_traces')
             if _fingerprint(path.stat())!=before:raise WorkbenchError('input_changed',409)
             _check_cancel(cancelled)
             side=source.get('side','target')
@@ -74,9 +74,9 @@ def expand(store,dataset,sources,limits,cancelled):
                     if previous and (previous['sha256']!=member['sha256'] or previous['size']!=member['size']):raise WorkbenchError('input_changed',409)
                     if not previous:
                         db.execute('INSERT INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind) VALUES(?,?,?,?,?,?,?,?,?)',
-                            (member['id'],dataset['id'],dataset['project_id'],member['name'],str(member['path']),member['sha256'],member['size'],side,'trace'))
+                            (member['id'],dataset['id'],dataset['project_id'],member['name'],str(member['path']),member['sha256'],member['size'],side,source.get('kind','trace')))
                 published=bool(new)
-            result.extend(dict(asset_id=m['id'],side=side,kind='trace') for m in members)
+            result.extend(dict(asset_id=m['id'],side=side,kind=source.get('kind','trace'),**({'context_key':source['context_key']} if source.get('context_key') else {})) for m in members)
         except WorkbenchError:raise
         except (OSError,ValueError,RuntimeError,NotImplementedError,BadZipFile,LargeZipFile) as error:
             raise WorkbenchError('invalid_archive') from error

@@ -137,7 +137,11 @@ class _AutoProvider:
     def scan_startups(self):return self.records
 
 
-def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,synthetic=False,trace_cache=None,association_config=None):
+def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,synthetic=False,trace_cache=None,association_config=None,
+                       analysis_config=None,completed_records=None,on_record=None,cancelled=lambda:False,
+                       publication_guard=None,stop_at_first_frame=False):
+    from .startup_checkpoint import check_cancelled
+    check_cancelled(cancelled)
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
         raise ValueError('workers must be a positive integer')
     targets=list(targets);baselines=list(baselines)
@@ -150,15 +154,19 @@ def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,
     sys_paths=list(dict.fromkeys(str(Path(path).resolve()) for path in list(targets)+list(baselines)
                                 if Path(path).suffix.lower()=='.sys'))
     if workers==1 or len(sys_paths)<2:
-        for key in sys_paths:preloaded[key]=_parse_cached(key,cache)
+        for key in sys_paths:
+            check_cancelled(cancelled)
+            preloaded[key]=_parse_cached(key,cache)
     else:
         # Share in-process facts, not pickled multi-gigabyte worker results.
         with ThreadPoolExecutor(max_workers=min(workers,len(sys_paths))) as pool:
             def parse_source(key):return key,_parse_cached(key,cache)
             for key,value in bounded_results(pool,parse_source,sys_paths,workers):
+                check_cancelled(cancelled)
                 preloaded[key]=value
     for side,paths in (('target',targets),('baseline',baselines)):
         for path in paths:
+            check_cancelled(cancelled)
             if Path(path).suffix.lower()=='.sys':
                 from .startup_harmony import locate_startups
                 key=str(Path(path).resolve())
@@ -178,5 +186,19 @@ def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,
                 records.extend(located)
     if not any(row['side']=='target' for row in records):
         raise ValueError('No application startup lifecycle and owning main thread were located; ordinary frame traffic is not a startup')
+    if stop_at_first_frame:
+        from .startup_presentation import resolve_startup_presentation
+        for index,row in enumerate(records):
+            check_cancelled(cancelled)
+            key=str(Path(row['trace_path']).resolve())
+            if key not in preloaded:preloaded[key]=_parse_cached(key,cache)
+            row=resolve_startup_presentation(row,preloaded[key][0])
+            first=row.get('first_frame_us')
+            if first is None or first<=row['start_us']:
+                raise ValueError('Startup first frame is not observed; automatic analysis endpoint is unknown')
+            row['complete_us']=first
+            row['milestone_evidence']=dict(row.get('milestone_evidence') or {},complete='observed_first_frame')
+            records[index]=row
     return run_startup_analysis(_AutoProvider(records),output,workers=workers,preloaded_facts=preloaded,synthetic=synthetic,
-                                trace_cache=trace_cache)
+                                trace_cache=trace_cache,analysis_config=analysis_config,completed_records=completed_records,
+                                on_record=on_record,cancelled=cancelled,publication_guard=publication_guard)

@@ -28,7 +28,7 @@ def render(server_ip, public_port, destination, *, allow_company_ip=False, proje
     output.mkdir(parents=True, exist_ok=False)
     configuration = dict(schema='workbench-deployment/1', allowed_hosts=[host],
                          allowed_origins=['http://' + host], secure_cookies=False,
-                         allow_intranet_http=True, assistant_model=dict(enabled=False), limits=dict(max_upload_bytes=1024**3,
+                         allow_intranet_http=True, assistant_model=dict(enabled=False), shared_directories=[], limits=dict(max_upload_bytes=1024**3,
                          max_project_bytes=2*1024**3,max_tasks=1,workers=2,stop_grace_seconds=15))
     if allow_company_ip:configuration['allow_company_http']=True
     (output/'deployment.json').write_text(json.dumps(configuration,indent=2)+'\n',encoding='utf-8')

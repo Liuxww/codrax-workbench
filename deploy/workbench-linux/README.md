@@ -169,7 +169,7 @@ sudo systemctl start perfsage.service
 
 ## 5. 运行与后续HTTPS
 
-登录后门户自动使用共享工作区，可直接上传 Trace，无须创建项目。服务器目录导入需本机运维显式登记：`sudo -u perfsage ./runtime/venv/bin/perfsage-workbench --workspace ./runtime/data add-root <已有工作区项目ID> <受控来源目录> --label <显示名称>`。项目 ID 是既有存储归属字段，可从登录后的 `/api/workbench/v1/workspace` POST 响应读取（须携带 CSRF 与 Origin）。共享 SMB/NFS 先挂载到服务器本地目录并确保服务账号可读，浏览器只选择已登记根及相对路径，不提交任意绝对路径。按版本获取的内部工具尚未实现，当前入口禁用；消息与后续接线要求见仓库 docs/workbench-version-source-contract.md。
+登录后门户自动使用共享工作区，可直接上传 Trace，无须创建项目。服务器目录导入需本机运维显式登记：`sudo -u perfsage ./runtime/venv/bin/perfsage-workbench --workspace ./runtime/data add-root <已有工作区项目ID> <受控来源目录> --label <显示名称>`。项目 ID 是既有存储归属字段，可从登录后的 `/api/workbench/v1/workspace` POST 响应读取（须携带 CSRF 与 Origin）。共享 SMB/NFS 先挂载到服务器本地目录并确保服务账号可读，浏览器只选择已登记根及相对路径，不提交任意绝对路径。按版本获取支持本地工具与 HTTP 接入。推荐内部工具放项目 local_tools/version_source.py，在 runtime/config/deployment.json 配置 version_source.transport=local，只启动工作台，无需单独启动版本服务。完整文件调用协议与配置见仓库 docs/internal-agent-version-local-tools-guide.md；真实内部工具由内部团队提供。
 
 门户默认接入 Codrax：启动时保留默认分析中已登记的执行器；没有登记时查找服务账号 PATH 中的 `codrax`，按 `--request`、`--htrace`、`--root-causes-out` 契约登记。服务器需安装兼容版本并由运维完成其凭据/模型服务配置，平台不读取或重写工具的私人配置。工具缺失时门户历史和报告仍可访问，但新建默认分析返回 `codrax_unavailable`，不默默退回纯规则分析。修改已登记的执行器及 provider 配置后应更新 profile 的 semantic_version；自动版本指纹只覆盖执行文件和参数，不代表外部模型配置身份。真实 Linux Codrax 接入及模型调查仍需验收。
 
@@ -195,6 +195,37 @@ sudo systemctl start perfsage.service
 参考：[Nginx代理与请求缓冲](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)、[systemd停止语义](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html)、[HTTP可用的安全随机数](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/getRandomValues)。
 
 ## 更新后页面恢复
+
+### 共享挂载目录接入
+
+在项目 `runtime/config/deployment.json` 中配置 `shared_directories`，与助手和 Codrax 槽位配置放在同一文件。
+先由 Linux 将远端主机共享存储挂载到服务运行机器，再填写本机实际挂载路径，例如：
+
+```json
+"shared_directories": [
+  {"id": "lab01", "label": "测试主机 01", "path": "/mnt/lab01/traces"},
+  {"id": "lab02", "label": "测试主机 02", "path": "/mnt/lab02/traces"}
+]
+```
+
+该片段加入原部署 JSON 的顶层，保留其他配置。id 唯一且稳定，label 是前端显示名称，path 是服务机器上的绝对目录。
+`/mnt` 只是挂载容器，不能为了方便把整个 `/mnt` 配成来源根：逐项填写要展示的主机/数据子目录。
+例如只配置 `/mnt/lab01/traces` 就只展示这一项，不会自动发现 `/mnt/lab02` 或其他兄弟目录；
+前端只能浏览这一项内部的子目录。Windows 本地模拟也同理，可分别配置 `F:/Pythonproject/mnt/1.0.0.1` 等选定目录。
+平台不负责 SSH/SMB/NFS 连接或执行 mount 命令，也不要求上传该目录的数据。
+服务账号必须能遍历父目录并读取文件。仅检查目录可读不能证明远端挂载在线；挂载需由系统维护，
+避免掉线后把空的挂载点当作完整测试。生产环境建议挂载只读；分析产物继续保存在项目 runtime 内。
+
+更新安装包并重启后，在“数据接入→共享目录”选择名称，点击“浏览目录”，选择子目录或 Trace 文件后点击“后台准备”。
+填 `.` 选择整个配置来源根；也可手填根内相对路径。目标与基线分别接入，再在分析任务中一起选择。
+目录读取直接委托原数据准备和 Trace 分析流程，不复制到上传区，不改变根因与影响统计。
+当前共享目录仍整体准备/分析，尚不具备逐用例下载式分批执行。
+
+明确配置 `[]` 时所有共享来源隐藏并停止新读取。省略字段保持旧 CLI add-root 兼容；新生成部署默认使用 `[]`。
+配置移除某个目录时保留旧数据库记录和报告，但旧数据的原文件读取会被拒绝；修改同一 id 的路径会增加根修订，
+已有冻结数据不会悄悄改读新目录，须重新导入。修改配置需要重启服务。
+浏览接口要求登录，每页最多 200 项，只显示目录和支持的 Trace；拒绝绝对路径、越界、符号链接及 Windows 路径别名。
+目录未挂载、缺失或不可读时不阻止门户启动，来源显示不可访问，不能作为有效数据提交。
 
 手工替换源码后，仍需运行本目录 `update.py` 更新已安装的服务包；仅刷新浏览器不会更新后台 Python 进程。更新前等待活动任务结束，更新成功后重新加载页面一次。
 

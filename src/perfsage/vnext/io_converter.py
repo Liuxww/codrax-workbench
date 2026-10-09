@@ -94,6 +94,7 @@ def _request(observations,sources):
                 trace_path=str(trace_path) if trace_path else None,
                 trace_directory=str(trace_path.parent) if trace_path else None,
                 data_directory=source.get('data_directory') or (str(trace_path.parent) if trace_path else None),
+                **({'io_map_file':source['io_map_file']} if source.get('io_map_file') else {}),
                 source_sha256=source.get('sha256'),raw_identity=raw,occurrences=[]))
             occurrence=dict(observation_id=observation.get('observation_id'),
                 issuer_tid=row.get('issuer_tid'),timestamp_ns=row.get('timestamp_ns'))
@@ -191,6 +192,9 @@ def _directory_map_records(run_dir,request,config):
     for directory in directories:
         map_request=dict(schema=MAP_REQUEST_SCHEMA,data_directory=directory,
                          semantic_version=config['semantic_version'])
+        files={row['io_map_file'] for row in request['records'] if row.get('data_directory')==directory and row.get('io_map_file')}
+        if len(files)>1:raise ValueError('conflicting IO map files for data directory')
+        if files:map_request['io_map_file']=next(iter(files))
         map_run=Path(run_dir)/'io-maps'/stable_id('directory',directory)
         saved_request=map_run/'io-conversion'/'request.json'
         saved_result=map_run/'io-conversion'/'result.json'

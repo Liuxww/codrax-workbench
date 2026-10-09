@@ -1,6 +1,6 @@
 # PerfSage 本地辅助脚本契约
 
-版本查询与 Trace 下载的新增接入规划见 [内部 Agent 本地版本工具适配指南](internal-agent-version-local-tools-guide.md)。它复用下述 request/result 文件调用约定，但使用独立 `perfsage-version-source/1` 消息，不走 records 解析。当前现有调用名单仍只有本文列出的辅助脚本，`version_source.py` 本地传输尚未实现。
+版本查询与 Trace 下载已接通，见 [内部 Agent 本地版本工具适配指南](internal-agent-version-local-tools-guide.md)。它复用下述 request/result 文件调用约定，但使用独立 `perfsage-version-source/1` 消息，不走 records 解析。配置 version_source.transport=local 后，工作台按需调用 `local_tools/version_source.py`，无需另外启动服务；辅助脚本的分析调用名单仍按本文约定。
 
 正式 vNext 入口可不传 provider。内部把脚本放在项目根目录的 `local_tools/`
 （此目录不纳入 Git），或运行时用 `--tool-dir` 指定其他目录。PerfSage 用当前

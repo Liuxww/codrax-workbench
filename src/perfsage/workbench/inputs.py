@@ -28,8 +28,8 @@ def _linked(path):
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0) & 0x400)
 
 
-def resolve_relative(root, relative):
-    """Reject aliases/reparse points as well as lexical Windows path escapes."""
+def relative_parts(relative):
+    """Validate an unambiguous root-relative path without accessing storage."""
     if not isinstance(relative, str) or not relative or '\x00' in relative:
         raise WorkbenchError('invalid_relative_path')
     windows = PureWindowsPath(relative)
@@ -42,6 +42,12 @@ def resolve_relative(root, relative):
     reserved = {'CON', 'PRN', 'AUX', 'NUL'} | {'COM%d' % n for n in range(1, 10)} | {'LPT%d' % n for n in range(1, 10)}
     if any(part.split('.')[0].upper() in reserved for part in parts):
         raise WorkbenchError('invalid_relative_path')
+    return parts
+
+
+def resolve_relative(root, relative):
+    """Reject aliases/reparse points as well as lexical Windows path escapes."""
+    parts = relative_parts(relative)
     root_windows = PureWindowsPath(str(root))
     if root_windows.drive.startswith('\\\\') or str(root).startswith(('\\\\', '//')):
         raise WorkbenchError('invalid_import_root')
@@ -64,7 +70,7 @@ def resolve_relative(root, relative):
 
 
 def _selection(side, kind):
-    if side not in ('target', 'baseline') or kind not in ('trace', 'metrics', 'windows'):
+    if side not in ('target', 'baseline') or kind not in ('trace', 'metrics', 'windows','operations','io_map'):
         raise WorkbenchError('invalid_input_selection')
 
 
@@ -72,9 +78,18 @@ def _disk_error(exc):
     return WorkbenchError('capacity_exceeded', 507) if exc.errno in (errno.ENOSPC, errno.EDQUOT) else WorkbenchError('input_io_failed')
 
 
+def validate_portal_upload_type(name,kind):
+    """Reject mismatched portal selections before receiving upload bytes."""
+    suffix=Path(name).suffix.lower()
+    if kind=='trace' and suffix in ('.xlsx','.xls'):
+        raise WorkbenchError('excel_selected_as_trace')
+    if kind=='windows' and suffix!='.xlsx':
+        raise WorkbenchError('non_excel_selected_as_windows')
+
+
 class UploadSink:
     """An unfinished upload has no dataset or asset record and cannot execute."""
-    def __init__(self, store, project_id, creator, name, side='target', kind='trace', limits=None):
+    def __init__(self, store, project_id, creator, name, side='target', kind='trace', limits=None, temporary_prefix=''):
         _selection(side, kind)
         if not isinstance(name, str) or not name or len(name) > 255 or any(c in name for c in '/\\:\x00'):
             raise WorkbenchError('invalid_upload_name')
@@ -88,7 +103,9 @@ class UploadSink:
         self.directory = store.project_dir(project_id) / 'uploads'
         self.directory.mkdir(parents=True, exist_ok=True)
         # User names are metadata, never filesystem components.
-        self.temporary = self.directory / (self.asset_id + '.part')
+        if any(c in temporary_prefix for c in '/\\:\x00'):
+            raise WorkbenchError('invalid_upload_name')
+        self.temporary = self.directory / (temporary_prefix + self.asset_id + '.part')
         self.destination = self.directory / (self.asset_id + Path(name).suffix.lower())
         try:
             self.stream = self.temporary.open('xb')
@@ -105,14 +122,7 @@ class UploadSink:
                 raise WorkbenchError('upload_too_large', 507)
             # The service write transaction serializes concurrent capacity checks.
             with self.store.db(write=True) as db:
-                disk = sum(path.stat().st_size for path in self.directory.iterdir() if path.is_file())
-                referenced = db.execute('SELECT COALESCE(SUM(size),0) FROM assets WHERE project_id=? AND root_id IS NOT NULL', (self.project_id,)).fetchone()[0]
-                # Expanded uploads are managed files below subdirectories; the
-                # direct upload directory scan above does not include them.
-                referenced += sum(row['size'] for row in db.execute('SELECT size,storage_path FROM assets WHERE project_id=? AND root_id IS NULL',(self.project_id,))
-                                  if Path(row['storage_path']).parent != self.directory)
-                if disk + referenced + len(block) > self.limits['max_project_bytes']:
-                    raise WorkbenchError('capacity_exceeded', 507)
+                self._check_capacity(db,len(block))
                 self.stream.write(block)
                 self.stream.flush()
             self.size += len(block)
@@ -123,6 +133,37 @@ class UploadSink:
         except BaseException:
             self.abort()
             raise
+
+    def _check_capacity(self,db,extra=0):
+        disk=sum(path.stat().st_size for path in self.directory.iterdir() if path.is_file())
+        referenced=db.execute('SELECT COALESCE(SUM(size),0) FROM assets WHERE project_id=? AND root_id IS NOT NULL',(self.project_id,)).fetchone()[0]
+        referenced+=sum(row['size'] for row in db.execute("SELECT size,storage_path FROM assets WHERE project_id=? AND root_id IS NULL AND dataset_id IN (SELECT id FROM datasets WHERE status!='cleaned')",(self.project_id,))
+                        if Path(row['storage_path']).parent!=self.directory)
+        if disk+referenced+extra>self.limits['max_project_bytes']:
+            raise WorkbenchError('capacity_exceeded',507)
+
+    def check_external(self,expected_size):
+        """Monitor a trusted local downloader writing this owned, unpublished file."""
+        if self.closed:raise WorkbenchError('upload_closed',409)
+        info=self.temporary.lstat();opened=os.fstat(self.stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or (info.st_dev,info.st_ino)!=(opened.st_dev,opened.st_ino):
+            raise WorkbenchError('input_changed',409)
+        if info.st_size>expected_size:raise WorkbenchError('version_content_changed',409)
+        if expected_size>self.limits['max_upload_bytes']:raise WorkbenchError('upload_too_large',507)
+        with self.store.db(write=True) as db:self._check_capacity(db)
+
+    def accept_external(self,cancelled):
+        """Hash completed tool bytes in place; publication still goes through finish."""
+        info=self.temporary.stat();self.check_external(info.st_size)
+        expected=_fingerprint(info);digest=hashlib.sha256();size=0
+        with self.temporary.open('rb') as stream:
+            while True:
+                _check_cancel(cancelled)
+                block=stream.read(1024*1024)
+                if not block:break
+                digest.update(block);size+=len(block)
+        if _fingerprint(self.temporary.stat())!=expected:raise WorkbenchError('input_changed',409)
+        self.digest,self.size=digest,size
 
     def finish(self, version_context=None):
         if self.closed:
@@ -142,7 +183,7 @@ class UploadSink:
                 if count >= self.limits['max_files']:
                     raise WorkbenchError('file_limit_exceeded', 507)
                 if version_context:
-                    dataset_id,job_id,attempt,object_key=version_context
+                    dataset_id,job_id,attempt,object_key=version_context[:4]
                     job=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job_id,)).fetchone()
                     dataset=db.execute('SELECT * FROM datasets WHERE id=? AND project_id=?',(dataset_id,self.project_id)).fetchone()
                     if not job or job['attempt']!=attempt or job['cancel_requested'] or not dataset:
@@ -150,9 +191,13 @@ class UploadSink:
                     self.dataset_id=dataset_id
                 os.replace(self.temporary, self.destination)
                 request = dict(sources=[dict(asset_id=self.asset_id, side=self.side, kind=self.kind)], limits=self.limits)
+                if version_context and len(version_context)>4:
+                    request['sources'][0]['context_key']=version_context[4]
                 if version_context:
                     prior=json.loads(dataset['request']);prior.setdefault('sources',[]).extend(request['sources'])
                     prior.setdefault('version_completed',{})[object_key]=self.asset_id
+                    if len(version_context)>5:
+                        prior.setdefault('version_verification',{})[object_key]=version_context[5]
                     db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(prior),self.dataset_id))
                 else:
                     db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
@@ -208,11 +253,11 @@ def _hash(path, expected, cancelled):
     return digest.hexdigest()
 
 
-def decode_windows(path, default_application=None, max_bytes=None):
+def decode_windows(path, default_application=None, max_bytes=None, *, allow_trace_sources=False):
     """Decode existing Excel/JSON adapters only; never acquire referenced traces.
 
-    The caller must resolve every returned trace against registered project assets
-    before passing it to the engine. Absolute Excel references are not authority.
+    Registered-only callers retain the default boundary. Workbook analysis may
+    opt into the original local-path and HTTP acquisition contract.
     """
     from perfsage.vnext.window_inputs import read_windows, validate_window_rows
     path = Path(path)
@@ -236,19 +281,22 @@ def decode_windows(path, default_application=None, max_bytes=None):
         for row in rows:
             trace = str(row['trace'])
             # Drive-letter paths remain a caller-side registered asset lookup.
-            if '://' in trace or trace.startswith(('//', '\\\\')):
+            if not allow_trace_sources and ('://' in trace or trace.startswith(('//', '\\\\'))):
                 raise WorkbenchError('window_remote_source_forbidden')
             row['trace_url'] = ''
         return rows
     except WorkbenchError:
         raise
     except (OSError, ValueError, KeyError, IndexError, UnicodeError, ParseError, BadZipFile, LargeZipFile, RuntimeError) as exc:
-        raise WorkbenchError('invalid_windows') from exc
+        # Only expose adapter validation text, never OS paths or ZIP/XML errors.
+        detail=str(exc) if isinstance(exc,ValueError) and str(exc).startswith(('Excel row ','Excel missing columns:','Excel has no ','window ')) else ''
+        raise WorkbenchError('invalid_windows',message=detail or '时间窗文件格式无效，请使用模板并核对字段。') from exc
 
 
 def _format(path, kind, limits):
+    if kind in ('operations','io_map'):return 'auxiliary_'+kind
     if kind == 'windows':
-        decode_windows(path, max_bytes=limits['max_upload_bytes'])
+        decode_windows(path, max_bytes=limits['max_upload_bytes'],allow_trace_sources=True)
         return 'windows_' + path.suffix.lower().lstrip('.')
     if kind == 'metrics':
         if path.suffix.lower() not in ('.json', '.csv'):
@@ -271,6 +319,8 @@ def _format(path, kind, limits):
 def _authorized_path(store, project_id, item):
     if item.get('root_id'):
         with store.db() as db:
+            from .shared_directories import require_allowed
+            require_allowed(db,item['root_id'])
             root = db.execute('SELECT path,revision FROM import_roots WHERE id=? AND project_id=?', (item['root_id'], project_id)).fetchone()
         if not root or not root['path']:
             raise WorkbenchError('resource_not_found', 404)
@@ -340,6 +390,7 @@ def _discover(store, dataset, request, cancelled, limits):
                 item = dict(asset_id=source.get('asset_id') or identity('asset'), path=str(current), name=upload['name'] if upload else current.name,
                             size=info.st_size, side=side, kind=kind, root_id=source.get('root_id'),
                             relative_path=source.get('relative_path'), root_revision=revision, fingerprint=_fingerprint(info))
+                if source.get('context_key'):item['context_key']=source['context_key']
                 if upload:
                     item['expected_sha256'] = upload['sha256']
                 if item['root_id']:
@@ -415,7 +466,8 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False):
             except WorkbenchError as exc:
                 if exc.code in ('cancelled', 'input_changed'):
                     raise
-                errors.append(dict(asset_id=candidate['asset_id'], name=candidate['name'], error_code=exc.code))
+                errors.append(dict(asset_id=candidate['asset_id'], name=candidate['name'], error_code=exc.code,
+                                   message=exc.message if exc.code=='invalid_windows' else exc.code))
             except OSError:
                 errors.append(dict(asset_id=candidate['asset_id'], name=candidate['name'], error_code='input_unavailable'))
         _check_cancel(cancelled)
@@ -434,8 +486,10 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False):
                 db.execute('INSERT OR IGNORE INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind,root_id,relative_path) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                            (entry['asset_id'], dataset_id, dataset['project_id'], entry['name'], entry['path'], entry['sha256'], entry['size'], entry['side'], entry['kind'], entry['root_id'], entry['relative_path']))
             status = 'ready' if entries else 'failed'
+            codes={error['error_code'] for error in errors}
+            failure=next(iter(codes)) if len(codes)==1 else 'no_supported_inputs'
             db.execute('UPDATE datasets SET manifest=?,status=?,error_code=? WHERE id=?',
-                       (encode(manifest), status, 'partial_inputs' if entries and errors else ('no_supported_inputs' if not entries else None), dataset_id))
+                       (encode(manifest), status, 'partial_inputs' if entries and errors else (failure if not entries else None), dataset_id))
         return manifest
     except WorkbenchError as exc:
         with store.db(write=True) as db:

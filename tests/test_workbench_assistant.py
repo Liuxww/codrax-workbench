@@ -42,7 +42,7 @@ def test_model_plan_is_bounded_and_contains_no_execution(model):
         seen.append(timeout)
         return {'action': 'jobs', 'status': 'failed'}
     result = plan(model, 'show failures', call)
-    assert seen == [20]
+    assert seen == [60]
     assert result['plan']['status'] == 'failed'
     assert result['source'] == 'model'
 
@@ -57,6 +57,25 @@ def test_service_failure_is_sanitized(model):
     def fail(*args):raise RuntimeError('private-token')
     with pytest.raises(WorkbenchError) as error:plan(model, 'show tasks', fail)
     assert 'private-token' not in str(error.value)
+
+
+def test_dialogue_and_context_are_plain_data(model):
+    seen=[]
+    def call(endpoint,message,timeout,context):
+        seen.append(context);return {'action':'chat','reply':'可以从数据接入页上传 Excel。'}
+    result=plan(model,'如何上传？',call,history=[{'role':'user','content':'我准备了一份Excel'}])
+    assert result['plan']=={'action':'chat','reply':'可以从数据接入页上传 Excel。'}
+    assert seen[0]['conversation'][0]['content']=='我准备了一份Excel'
+    with pytest.raises(ValueError):validate_plan({'action':'chat','reply':'已停止','job_id':JOB},'你好')
+    with pytest.raises(WorkbenchError):plan(model,'你好',call,history=[{'role':'user','content':'api_key:private'}])
+
+
+@pytest.mark.parametrize('status,expected',[(401,'鉴权'),(429,'限流'),(404,'端点')])
+def test_http_diagnostics_are_specific_and_sanitized(model,status,expected):
+    from urllib.error import HTTPError
+    def call(*args):raise HTTPError('http://private-token',status,'private-token',{},None)
+    with pytest.raises(WorkbenchError) as error:plan(model,'你好',call)
+    assert expected in str(error.value) and 'private-token' not in str(error.value)
 
 
 @pytest.mark.parametrize('content', ['{"action":"jobs"}', '```json\n{"action":"jobs","query":null,"status":null}\n```', '```JSON{"action":"jobs"}```'])

@@ -115,10 +115,10 @@ def _discover_in_window(window, facts, path, association_config=None):
         render_thread_ids=sorted({item['thread_id'] for item in submits
                                                 if item['thread_id']!=tid and not is_binder_worker(names.get(item['thread_id'],''))}),
         application_name=window['application_name'],
-        start_us=start,response_us=None,response_anchor_us=response,first_frame_us=first,
+        start_us=response,response_us=None,response_anchor_us=response,first_frame_us=first,
         complete_us=end,test_case_name=window.get('test_case_name',''),
         operation_name=window.get('operation_name',''),trace_url=window.get('trace_url',''),
-        milestone_evidence=dict(start='external_Excel_interval_start',
+        milestone_evidence=dict(start='Trace_launch_work_in_Excel_interval',
             response='desktop_presentation_not_observed',
             first_frame=('application_RS_transaction_not_present_fence' if harmony else
                          'application_QueuedBuffer_not_present_fence') if first else 'not_observed',
@@ -178,14 +178,14 @@ def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=
                     window_results[item['row']]=dict(window=item,status='application_unresolved')
                     continue
             record = dict(found, startup_id='Excel row %d' % item['row'],
-                          start_us=item['start_ms'] * 1000,
+                          start_us=found['start_us'],
                           complete_us=item['end_ms'] * 1000,
                           application_name=item['application_name'],
                           test_case_name=item.get('test_case_name', ''),
                           operation_name=item.get('operation_name', ''),
                           trace_url=item.get('trace_url', ''),
                           milestone_evidence=dict(found['milestone_evidence'],
-                              start='external_Excel_interval_start',
+                              start=found['milestone_evidence'].get('start','Trace_launch_in_Excel_interval'),
                               complete='external_Excel_interval_end'))
             records.append(record)
             window_results[item['row']] = dict(window=item, status='matched',

@@ -20,10 +20,14 @@ def test_product_version_choices_and_radar_label():
     assert 'disabled' not in ids['version-product'][1]  # Query on demand; missing provider reports unavailable.
     assert '<option value="jank_event_sync">雷达</option>' in html
     assert '先下载' in html
-    for prefix in ('version-target-2', 'version-baseline-1', 'version-baseline-2'):
+    assert ids['platform-select'][0]=='select'
+    assert '<option value="aosp">AOSP</option>' in html and '<option value="harmony">鸿蒙</option>' in html
+    assert ids['version-side'][0]=='select'
+    assert 'version-baseline-1-product' not in ids
+    for prefix in ('version-target-2',):
         assert ids[prefix+'-product'][0] == 'select'
         assert ids[prefix+'-number'][0] == 'select'
-    assert '目标和基线各最多选择 2 组' in html
+    assert '每次获取一种用途的数据，最多选择 2 组' in html
 
 
 class Document(HTMLParser):
@@ -96,8 +100,9 @@ def test_actions_and_submission_remain_server_driven():
     assert 'document.hidden ? 15000 : 4000' in source
     assert '?limit=20' in source and 'encodeURIComponent(state.jobCursor)' in source
     assert 'engine_run_id' not in source
-    assert "asset.kind === 'windows'" in source
-    assert '!windows.length && !uploadedWindows' in source
+    assert "windows:[]" in source
+    assert "hasExcel ? 'fence-gap' : 'trace'" in source
+    assert 'windows-input' not in source
 
 
 def test_javascript_parses_when_node_is_available():

@@ -12,19 +12,51 @@ function randomId() {
 const state = {user: null, csrf: '', project: null, projects: [], datasets: [], jobs: [], profiles: [], generation: 0, jobCursor: null, datasetCursor: null, selectedJob: null, detailRevision: 0, pending: null, reruns: new Map(), polling: false, inputLimits: {}};
 const versionGroups = [
   {id:'target-1',side:'target',product:'version-product',version:'version-number'},
-  {id:'target-2',side:'target',product:'version-target-2-product',version:'version-target-2-number'},
-  {id:'baseline-1',side:'baseline',product:'version-baseline-1-product',version:'version-baseline-1-number'},
-  {id:'baseline-2',side:'baseline',product:'version-baseline-2-product',version:'version-baseline-2-number'}
+  {id:'target-2',side:'target',product:'version-target-2-product',version:'version-target-2-number'}
 ];
 let versionImportPending = null;
+async function loadVersionCapacity(generation=state.generation) {
+  const result=await request('/version-capacity');
+  if(generation!==state.generation) return;
+  state.versionCapacity=result;
+  $('version-download').disabled=versionSideBlocked(result);
+  $('version-release').hidden=!result.dataset_id;
+  $('version-release').disabled=!result.can_release;
+  $('version-capacity-status').textContent=result.dataset_id
+    ? `已有版本数据：${result.dataset_id}。可继续获取缺少的目标或基线；同一用途的数据清理后才能再次获取。`
+    : '每次获取目标或基线数据，各最多两组；新建分析时一起选中。工作台仅保留一套对比数据，分析完成后清理原始文件。';
+}
+function versionSideBlocked(capacity) {
+  return Boolean(capacity?.active || (capacity?.blocked_sides ? capacity.blocked_sides.includes($('version-side').value || 'target') : capacity?.dataset_id));
+}
+$('version-side').addEventListener('change',()=>{for(const group of versionGroups) clearVersionGroup(group,true);versionImportPending=null;$('version-download').disabled=versionSideBlocked(state.versionCapacity);});
+$('version-release').addEventListener('click',()=>guarded(async()=>{
+  const dataset=state.versionCapacity?.dataset_id;
+  if(!dataset || !state.versionCapacity.can_release) return;
+  if(!window.confirm('放弃这项版本数据并删除其下载的原始文件？报告和历史记录会保留；恢复分析需要重新获取数据。')) return;
+  await request(`/datasets/${encodeURIComponent(dataset)}/release-version`,{method:'POST',body:{}});
+  await loadVersionCapacity();
+}));
 function clearVersionGroup(group, resetProduct=false) {
   group.revision=(group.revision || 0)+1;group.files=null;group.versionsQuery=null;group.versionsProduct=null;
-  if(resetProduct) {group.productsQuery=null;options($(group.product),[{id:'',name:'点击加载产品'}],x=>x.name);$(group.product).value='';}
+  if(resetProduct) {group.productsQuery=null;group.productChoices=[];$(group.product+'-filter').value='';options($(group.product),[{id:'',name:'点击加载产品'}],x=>x.name);$(group.product).value='';}
+  group.versionChoices=[];$(group.version+'-filter').value='';$(group.version+'-filter').disabled=!$(group.product).value;
   options($(group.version),[{id:'',name:'请先选择产品'}],x=>x.name);
   $(group.version).value='';$(group.version).disabled=!$(group.product).value;
   $('version-'+group.id+'-files').replaceChildren();
 }
 function versionQueryPath() {if(!state.project) throw new Error('请先登录。');return `/projects/${encodeURIComponent(state.project.id)}/version/`;}
+function filterVersionChoices(group,action) {
+  const key=action==='products'?'product':'version',select=$(group[key]),old=select.value;
+  const items=group[key+'Choices'] || [];
+  const normalize=value=>String(value || '').normalize('NFKC').toLocaleLowerCase();
+  const terms=normalize($(group[key]+'-filter').value).trim().split(/\s+/).filter(Boolean);
+  const matching=items.filter(item=>terms.every(term=>normalize(item.name+' '+item.id).includes(term)));
+  const selected=items.find(item=>item.id===old);
+  const visible=selected && !matching.some(item=>item.id===old) ? [selected,...matching] : matching;
+  options(select,[{id:'',name:matching.length?'请选择':items.length?'没有匹配项':'暂无选项'},...visible],item=>item===selected && !matching.includes(item)?item.name+'（已选择）':item.name,old);
+  select.value=selected ? old : '';
+}
 async function loadVersionChoices(group,action) {
   if(group.loading) return;
   if(action==='versions' && !$(group.product).value) return;
@@ -35,8 +67,8 @@ async function loadVersionChoices(group,action) {
     const result=await request(versionQueryPath()+action,{method:'POST',body});
     if(generation!==state.generation || revision!==(group.revision || 0)) return;
     const select=$(action==='products'?group.product:group.version),old=select.value;
-    options(select,[{id:'',name:result.items.length?'请选择':'暂无选项'},...result.items],x=>x.name,old);
-    if(!result.items.some(x=>x.id===old)) select.value='';
+    group[action==='products'?'productChoices':'versionChoices']=result.items;
+    filterVersionChoices(group,action);
     if(action==='products') {group.productsQuery=result.query_id;if(old && !select.value) clearVersionGroup(group);}
     else {group.versionsQuery=result.query_id;group.versionsProduct=product;}
     $('version-status').textContent=result.items.length?'请选择版本和需要的文件。':'内部工具未返回可选数据。';
@@ -54,7 +86,7 @@ async function loadVersionFiles(group) {
   if(!result.items.length) {container.append(node('p',result.status==='ambiguous'?'版本数据存在歧义，请重新选择。':'该版本没有文件。'));return;}
   for(const item of result.items) {
     const label=node('label'),input=node('input');input.type='checkbox';input.value=item.id;
-    label.append(input,node('span',`${item.name} · ${(item.size/1048576).toFixed(1)} MiB · ${item.labels?.test_case || '未分类用例'}`));container.append(label);
+    label.append(input,node('span',`${item.name} · ${item.size > 0 ? (item.size/1048576).toFixed(1)+' MiB' : '大小待下载确认'} · ${item.labels?.test_case || '未分类用例'}`));container.append(label);
   }
 }
 function versionSelectionDraft() {
@@ -64,12 +96,17 @@ function versionSelectionDraft() {
     if(!product && !version) continue;
     const candidate_ids=[...$('version-'+group.id+'-files').querySelectorAll('input:checked')].map(x=>x.value);
     if(!product || !version || !group.files || !candidate_ids.length) throw new Error(`${group.id} 的产品、版本和文件选择尚未完成；请补齐或清空产品。`);
-    groups.push({selection_id:group.id,side:group.side,product_id:product,version_id:version,query_id:group.files.query_id,candidate_ids});
+    const side=$('version-side').value || 'target';
+    groups.push({selection_id:group.id.replace('target-',side+'-'),side,product_id:product,version_id:version,query_id:group.files.query_id,candidate_ids});
   }
-  if(!groups.some(x=>x.side==='target')) throw new Error('至少选择一组目标数据。');
+  if(!groups.length) throw new Error('至少选择一组数据。');
   return groups;
 }
 for(const group of versionGroups) {
+  $(group.product+'-filter').addEventListener('input',()=>filterVersionChoices(group,'products'));
+  $(group.version+'-filter').addEventListener('input',()=>filterVersionChoices(group,'versions'));
+  $(group.product+'-filter').addEventListener('focus',()=>guarded(()=>loadVersionChoices(group,'products')));
+  $(group.version+'-filter').addEventListener('focus',()=>guarded(()=>loadVersionChoices(group,'versions')));
   for(const event of ['focus','pointerdown']) {
     $(group.product).addEventListener(event,()=>guarded(()=>loadVersionChoices(group,'products')));
     $(group.version).addEventListener(event,()=>guarded(()=>loadVersionChoices(group,'versions')));
@@ -85,18 +122,23 @@ $('version-download').addEventListener('click',()=>guarded(async()=>{
   try {
     const result=await request(`/projects/${encodeURIComponent(state.project.id)}/version-import`,{method:'POST',body:{groups,request_key:versionImportPending.key}});
     if(generation!==state.generation) return;
+    if(!state.recentDatasetIds) state.recentDatasetIds=new Set();state.recentDatasetIds.add(result.id);
     $('version-status').textContent=`下载准备任务已提交：${result.job_id}。全部所选数据准备成功后再提交分析。`;
-    await Promise.all([loadDatasets(),loadJobs()]);
-  } finally {$('version-download').disabled=false;}
+    await Promise.all([loadDatasets(),loadJobs(),loadVersionCapacity()]);
+  } finally {$('version-download').disabled=versionSideBlocked(state.versionCapacity);}
 }));
 const labels = {accepted:'已接受',queued:'排队中',preparing:'准备中',ready:'已准备',running:'执行中',submitting:'交接中',stopping:'正在停止',cancel_requested:'正在停止',cancelled:'已取消',completed:'已完成',partial:'部分完成',failed:'失败',recovery_required:'待恢复',interrupted:'已中断',pending:'待准备'};
+Object.assign(labels,{cleaned:'原始数据已清理',cleanup_pending:'正在清理'});
 const errors = {unauthenticated:'登录已失效，请重新登录。',invalid_credentials:'用户名或密码不正确。',password_change_required:'请先修改一次性密码。',not_found:'资源不存在或当前账号无权访问。',revision_conflict:'成员修订已变化，请重新读取后修改。',last_project_admin:'项目须保留至少一位有效管理员。',last_platform_admin:'平台须保留至少一位有效管理员。',login_rate_limited:'登录尝试过于频繁，请稍后再试。',csrf_rejected:'会话校验失败，请刷新后重新登录。',capacity_exceeded:'工作区容量不足。',upload_too_large:'文件超出上传限制。',input_changed:'输入内容已变化，请重新导入。'};
 Object.assign(errors,{provider_unavailable:'内部数据工具不可用，请检查 version_source 配置与服务连接。',snapshot_expired:'查询快照已变化，请重新选择产品和版本。',version_query_expired:'查询已过期，请重新加载产品和版本。',version_data_not_ready:'版本数据尚未全部准备成功，请查看下载准备任务。',version_content_changed:'下载内容与选择时的文件身份不符，已停止准备。',version_preparation_failed:'所选版本数据包含不能准备的文件，未作为完整测试发布。'});
 Object.assign(errors,{analysis_memory_exhausted:'解析内存分配失败；可能触及任务进程树内存上限。请检查解析后端与服务内存预算后重试，未完成的输入不视为正常。',analysis_budget_exhausted:'分析取证预算耗尽；未完成的输入不视为正常或已排除。',analysis_failed:'分析未完成，请查看任务详情与诊断。',resource_limit:'任务触及服务资源上限，停止请求已保存。'});
 function notice(message = '') {$('notice').textContent = message;}
+Object.assign(errors,{window_reference_ambiguous_or_unregistered:'Excel 中的相对 Trace 引用没有唯一匹配。请填写服务器上的具体文件绝对路径或 HTTP/HTTPS 下载链接；不能填写目录。',window_trace_not_found:'Excel 引用的 Trace 文件不存在或引用了目录。路径必须能被服务运行机器访问。'});
+Object.assign(errors,{invalid_relative_path:'共享目录路径必须相对于所选来源根，开头不要加 / 或 \\，也不要填写盘符或 ..。',no_supported_inputs:'所选目录没有可准备的 Trace，请检查相对路径和文件格式。'});
 Object.assign(errors,{invalid_windows:'时间窗无效：请填写模板第一张表中的 Trace 文件、应用名和有效的开始/结束毫秒时间。空模板不能用于分析。',unsupported_window_format:'时间窗支持 .xlsx 或 JSON，请使用可下载的 Excel 模板。'});
 Object.assign(errors,{username_exists:'用户名已存在，请换一个用户名。',registration_rate_limited:'注册过于频繁，请稍后重试。'});
 Object.assign(errors,{invalid_archive:'压缩包损坏或格式不支持，请使用有效 ZIP 文件。',invalid_archive_path:'压缩包包含不合法的文件路径，请重新打包。',duplicate_archive_path:'压缩包中存在重复文件路径，请重新打包。',unsupported_archive_member:'压缩包包含加密文件或特殊文件，请使用普通文件重新打包。',archive_no_traces:'ZIP 中没有支持的 Trace 文件。'});
+Object.assign(errors,{version_capacity_busy:'已有一项版本任务占用数据空间，请等待其分析完成并清理原始数据。',version_data_cleaned:'原始数据已清理或已申请清理，请按版本重新获取数据后分析。'});
 function registrationForm(open) {
   $('login-title').textContent = open ? '注册 Codrax 账号' : '登录 Codrax';
   $('login-form').hidden = open; $('register-form').hidden = !open;
@@ -130,11 +172,12 @@ async function request(path, options = {}) {
     releaseChanged=true;
     throw serviceError('release_changed','服务已更新，请刷新页面以载入新版本。未提交的表单请先保存。');
   }
-  if([502,503,504].includes(response.status)) throw serviceError('service_unavailable','服务正在重启或暂时不可用，正在等待恢复。');
   let content;
   try {content=response.status===204?{}:await response.json();}
-  catch(error) {throw serviceError('invalid_response','服务返回了无效响应，请检查服务日志。');}
+  catch(error) {throw serviceError([502,503,504].includes(response.status)?'service_unavailable':'invalid_response',
+    [502,503,504].includes(response.status)?'服务正在重启或暂时不可用，正在等待恢复。':'服务返回了无效响应，请检查服务日志。');}
   if(!content || typeof content!=='object' || Array.isArray(content)) throw serviceError('invalid_response','服务返回了无效响应，请检查服务日志。');
+  if([502,503,504].includes(response.status) && !content.error_code) throw serviceError('service_unavailable','服务正在重启或暂时不可用，正在等待恢复。');
   if (!response.ok) {
     const code = content.error_code || content.code || 'request_failed';
     if (response.status === 401 && path !== '/login') signedOut();
@@ -158,10 +201,11 @@ async function busy(form, action) {
   try {await action();} finally {delete form.dataset.busy; buttons.forEach(x => x.disabled = false);}
 }
 function signedOut() {
+  state.versionCapacity=null;$('version-release').hidden=true;$('version-download').disabled=false;
   versionImportPending=null;for(const group of versionGroups) clearVersionGroup(group,true);
   state.assistantJobScope = null;
   $('assistant-panel').hidden = true; $('assistant-toggle').setAttribute('aria-expanded','false');
-  $('assistant-messages').replaceChildren(); $('assistant-input').value = '';
+  $('assistant-messages').replaceChildren(); $('assistant-input').value = ''; state.assistantHistory=[];
   state.user = null; state.csrf = ''; state.project = null; state.generation += 1;
   state.pending = null; state.reruns.clear(); state.selectedJob = null;
   $('workspace').hidden = true; $('account').hidden = true; $('password-panel').hidden = true; $('login-panel').hidden = false;
@@ -192,7 +236,7 @@ async function enter(session) {
   options($('project-select'), state.projects, x => x.name, state.project?.id);
   $('empty-project').hidden = state.projects.length > 0; $('project-content').hidden = !state.projects.length;
   if (state.projects.length) await selectProject(workspace.id);
-  tab('jobs'); await loadCodraxSlots();
+  tab('jobs'); await readBatch([loadCodraxSlots(),loadVersionCapacity()]);
 }
 async function selectProject(id) {
   versionImportPending=null;for(const group of versionGroups) clearVersionGroup(group,true);
@@ -209,9 +253,9 @@ async function loadRoots(generation) {
   try {
     const result = await request('/roots');
     if (generation !== state.generation) return;
-    const roots = rows(result,'roots'); state.roots = roots; options($('root-select'),roots,x => x.label || x.id);
+    const roots = rows(result,'roots'); state.roots = roots; options($('root-select'),roots,x => (x.label || x.id)+(x.available === false ? '（目录不可访问）' : ''));
     $('directory-submit').disabled = !roots.length || !capability('analyze');
-    $('roots-help').textContent = roots.length ? '只允许登记授权根内的相对路径。' : '没有授权根，可以上传文件；目录授权由服务管理员登记。';
+    $('roots-help').textContent = roots.length ? '选择已配置的挂载目录，可浏览子目录或填写根内相对路径。填写 . 可导入整个来源根。' : '尚未配置共享目录，请在部署配置的 shared_directories 中添加挂载路径。';
   } catch (error) {if (generation === state.generation) $('roots-help').textContent = '当前无可用授权根，可以通过上传接入文件。';}
 }
 async function loadProfiles(generation) {
@@ -227,9 +271,19 @@ function submissionProject() {
   return [...owners][0] || state.project.id;
 }
 function updateProfiles() {
+  updateAnalysisRanges();
   let owner; try {owner = submissionProject();} catch(error) {return;}
   options($('profile-select'),state.profiles.filter(x => !x.project_id || x.project_id === owner),x => x.name === '基础规则（无模型）' ? '默认分析' : x.name,$('profile-select').value);
 }
+function updateAnalysisRanges() {
+  const selected=new Set([...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value));
+  const hasExcel=state.datasets.some(data=>selected.has(data.id) && (data.has_excel_windows || (data.assets || []).some(asset=>asset.kind==='windows' && /\.xlsx$/i.test(asset.name || ''))));
+  const previous=$('kind-select').value;
+  options($('kind-select'),[{id:'trace',name:'丢帧分析'},{id:'startup',name:'应用启动分析'}],item=>item.name,previous);
+  $('analysis-input-help').textContent=hasExcel ? 'Excel 提供开始、结束时间；启动分析在窗内识别启动起点，分析到窗口结束。' : '丢帧分析使用整个 Trace；启动分析自动识别启动起点，分析到首帧。';
+  return hasExcel;
+}
+$('kind-select').addEventListener('change',updateAnalysisRanges);
 async function loadDatasets(more = false, generation = state.generation, poll = false) {
   const suffix = more && state.datasetCursor ? '&cursor=' + encodeURIComponent(state.datasetCursor) : '';
   const result = await request(`/datasets?limit=20${suffix}`);
@@ -238,14 +292,33 @@ async function loadDatasets(more = false, generation = state.generation, poll = 
   if (!poll) state.datasetCursor = result.next_cursor || null;
   $('datasets-more').hidden = !state.datasetCursor; renderDatasets();
 }
-function renderDatasets() {
+  function datasetName(data) {
+    return data.name || (data.assets || []).slice(0,3).map(asset=>asset.name).join('；') || data.id;
+  }
+  function datasetDescription(data) {
+    const sides=(data.sides || [...new Set((data.assets || []).map(asset=>asset.side || 'target'))]).map(side=>side==='baseline'?'基线数据':'目标数据').join('＋');
+    const created=data.created ? new Date(data.created*1000).toLocaleString('zh-CN') : '';
+    return [sides,created,data.id.slice(-8)].filter(Boolean).join(' · ');
+  }
+  function chooseDatasetForAnalysis(id) {
+    const data=state.datasets.find(item=>item.id===id);
+    if(!data || !['ready','completed'].includes(data.status)) throw new Error('数据尚未准备完成，请先查看准备任务。');
+    for(const input of $('dataset-selection').querySelectorAll('input')) input.checked=input.value===id;
+    submissionProject();updateProfiles();tab('analysis');notice('已选择：'+datasetName(data)+'。可再勾选需要对比的基线数据。');
+  }
+  function renderDatasets() {
   const list = $('datasets-list'); list.replaceChildren();
   if (!state.datasets.length) list.append(node('p','还没有数据。上传或选择授权目录后，准备状态会显示在这里。'));
   for (const data of state.datasets) {
-    const row = node('article'); row.append(node('h3',data.name || data.id));
+      const row = node('article'); row.append(node('h3',datasetName(data)));
+      row.append(node('p',datasetDescription(data)));
+      if(state.recentDatasetIds?.has(data.id)) row.append(node('p','本次接入'));
     row.append(node('p',`${labels[data.status] || data.status} · 修订 ${data.revision || 1}`));
     if (data.error_code) row.append(node('p',errors[data.error_code] || `准备未完成：${data.error_code}`));
-    for (const asset of data.assets || []) row.append(node('p',`${asset.name} · ${asset.side || 'target'} · ${asset.kind || 'trace'} · ${asset.id}`));
+      for (const asset of data.assets || []) row.append(node('p',`${asset.name} · ${asset.side==='baseline'?'基线数据':'目标数据'} · ${asset.kind || 'trace'} · ${asset.id}`));
+      if(data.asset_count>(data.assets || []).length) row.append(node('p',`共 ${data.asset_count} 个文件，当前展示前 ${(data.assets || []).length} 个。`));
+      if(data.prepare_job_id) row.append(button('查看准备任务',()=>showJob(data.prepare_job_id)));
+      if(['ready','completed'].includes(data.status) && capability('analyze')) row.append(button('使用此数据新建分析',async()=>chooseDatasetForAnalysis(data.id)));
     list.append(row);
   }
   const selected = new Set([...$('dataset-selection').querySelectorAll('input:checked')].map(x => x.value));
@@ -254,7 +327,7 @@ function renderDatasets() {
   for (const data of ready) {
     const label = node('label',undefined,'check'); const input = node('input'); input.type = 'checkbox'; input.value = data.id; input.checked = selected.has(data.id);
     input.addEventListener('change',() => guarded(async () => {submissionProject(); updateProfiles();}));
-    label.append(input,node('span',data.name || data.id)); $('dataset-selection').append(label);
+      label.append(input,node('span',datasetName(data)+' · '+datasetDescription(data)+(state.recentDatasetIds?.has(data.id)?' · 本次接入':''))); $('dataset-selection').append(label);
   }
   if (!ready.length) $('dataset-selection').append(node('p','尚无准备完成的数据，请先导入 Trace。'));
   updateProfiles();
@@ -322,6 +395,8 @@ async function showJob(id) {
     const progress = detail.progress, resources = progress.resources || {};
     $('job-detail-content').append(node('p',`当前阶段：${phases[progress.phase] || progress.phase || '尚未开始'}`));
     if(Number.isFinite(resources.elapsed_seconds)) $('job-detail-content').append(node('p',`本次执行已用 ${resources.elapsed_seconds.toFixed(1)} 秒 · 采样峰值内存 ${Number.isFinite(resources.peak_rss_bytes) ? (resources.peak_rss_bytes/1048576).toFixed(1) : '—'} MiB`));
+    for(const error of progress.input_errors || []) $('job-detail-content').append(node('p',
+      `${error.name || '输入文件'}：${error.message || errors[error.error_code] || error.error_code}`));
   }
   if(job.error_code) $('job-detail-content').append(node('p',errors[job.error_code] || `任务信息：${job.error_code}`));
   if(job.status === 'completed') $('job-detail-content').append(node('p','本轮执行结束；是否充分检查须看报告中的证据、覆盖与预算限制，未知不等于正常或已排除。'));
@@ -329,11 +404,6 @@ async function showJob(id) {
   if(detail.analysis_diagnostic?.analysis_error_code && !job.error_code) $('job-detail-content').append(node('p',errors[detail.analysis_diagnostic.analysis_error_code] || '部分分析未完成。'));
   if(detail.analysis_diagnostic?.analysis_coverage) $('job-detail-content').append(node('pre',JSON.stringify(detail.analysis_diagnostic.analysis_coverage,null,2)));
   if (detail.coverage) $('job-detail-content').append(node('pre',JSON.stringify(detail.coverage,null,2)));
-  if (detail.progress) {
-    const resources = node('details');
-    resources.append(node('summary','执行资源明细'),node('pre',JSON.stringify(detail.progress,null,2)));
-    $('job-detail-content').append(resources);
-  }
   if (job.status === 'partial') $('job-detail-content').append(node('p','部分来源未完成；已生成的结果不代表全部输入已检查。'));
   if (job.status === 'recovery_required') $('job-detail-content').append(node('p','任务失联，等待明确恢复。恢复沿用原任务和预算；重新分析会建立新任务。'));
   if((detail.attempts || []).length) {
@@ -343,6 +413,7 @@ async function showJob(id) {
   }
   $('artifact-list').replaceChildren();
   for (const artifact of rows(artifacts,'artifacts')) {
+    if(artifact.name==='result.json') continue;
     const row = node('p'); row.append(node('span',artifact.name + ' '));
     if (artifact.media_type === 'text/html' && (artifact.allowed_actions || []).includes('online')) row.append(button('在线阅读',() => openReport(artifact,id,job.project_id)));
     if ((artifact.allowed_actions || []).includes('download')) {const link = node('a','下载'); link.href = API + `/artifacts/${encodeURIComponent(artifact.id)}/download`; link.setAttribute('download',''); row.append(link);}
@@ -437,6 +508,7 @@ function openAssistant(open) {
 async function applyAssistantPlan(plan, generation) {
   if(generation !== state.generation || !state.user) return;
   const {action,status = '',query = '',job_id = ''} = plan;
+  if(action==='chat') {assistantMessage(plan.reply);return;}
   if(['reports','download','evidence'].includes(action)) {
     tab('jobs');const job=await showJob(job_id);
     if(generation !== state.generation) return;
@@ -488,7 +560,7 @@ async function applyAssistantPlan(plan, generation) {
       let draft;try {draft=analysisDraft();}catch(error) {assistantMessage(error.message);return;}
       const answer=assistantMessage('请确认以下分析配置，点击按钮后才会提交后台任务。');answer.append(node('pre',JSON.stringify(draft,null,2)));
       assistantConfirm(answer,'确认提交分析',generation,() => {if($('analysis-form').dataset.busy) throw new Error('分析表单正在提交，请等待结果。');if(JSON.stringify(analysisDraft()) !== JSON.stringify(draft)) throw new Error('分析表单已改变，请重新确认。');return submitAnalysis();});
-    } else assistantMessage('已打开分析表单。请确认数据、分析范围、故障识别方式和历史选择后提交。');return;
+    } else assistantMessage('已打开分析表单。请确认目标数据、基线数据、平台、分析类型和故障识别方式后提交。');return;
   }
   if(action === 'import_directory') {
     await fillAssistantDirectory(plan.parameters || {});if(generation !== state.generation) return;
@@ -498,7 +570,7 @@ async function applyAssistantPlan(plan, generation) {
   if(['upload','directory','version'].includes(action)) {
     tab('datasets');$('source-select').value = action;$('source-select').dispatchEvent(new Event('change'));
     if(action === 'directory') await fillAssistantDirectory(plan.parameters || {});
-    if(action === 'upload') {if(plan.parameters?.side) $('upload-side').value=plan.parameters.side;if(plan.parameters?.kind) $('upload-kind').value=plan.parameters.kind;}
+    if(action === 'upload') {if(plan.parameters?.side) $('upload-side').value=plan.parameters.side;if(plan.parameters?.kind) {if(!['trace','windows'].includes(plan.parameters.kind)) throw new Error('当前上传入口仅支持 Trace / ZIP 和 Excel 时间窗。');$('upload-kind').value=plan.parameters.kind;}}
     assistantMessage(action === 'version' ? '已打开按版本获取。请逐组选择产品、版本和文件，下载并准备成功后提交分析。' : '已打开数据接入，请选择文件或确认登记目录内的相对路径。');return;
   }
   if(action === 'datasets' || action === 'more_datasets') {tab('datasets');await loadDatasets(action === 'more_datasets');if(generation !== state.generation) return;const answer=assistantMessage(`当前加载 ${state.datasets.length} 个数据集。`);for(const data of state.datasets) answer.append(node('p',`${data.id} · ${labels[data.status] || data.status} · ${(data.assets || []).map(x=>x.name).join('、')}`));return;}
@@ -558,8 +630,8 @@ async function fillAssistantAnalysis(parameters) {
     for(const input of inputs) input.checked=wanted.has(input.value);updateProfiles();
   }
   if(parameters.profile_id) {if(![...$('profile-select').options].some(x=>x.value===parameters.profile_id)) throw new Error('分析配置不适用于所选数据。');$('profile-select').value=parameters.profile_id;}
-  if(parameters.analysis_kind) $('kind-select').value=parameters.analysis_kind;
-  if(parameters.mode) $('mode-select').value=parameters.mode;
+  if(parameters.analysis_kind) { const hasExcel=updateAnalysisRanges(); if(!['trace','fence-gap','startup'].includes(parameters.analysis_kind)) throw new Error('请选择丢帧分析或应用启动分析。'); if(parameters.analysis_kind==='fence-gap' && !hasExcel) throw new Error('时间窗分析需要先选择 Excel 数据。'); $('kind-select').value=parameters.analysis_kind==='startup' ? 'startup' : 'trace';updateAnalysisRanges(); }
+  if(parameters.mode) { if(!['frame_duration','present_fence','jank_event_sync','frame_interval'].includes(parameters.mode)) throw new Error('当前控制台不提供此故障识别方式，请选择帧耗时、Fence、雷达或帧间隔。'); $('mode-select').value=parameters.mode; }
   if(parameters.history_ids) $('history-input').value=parameters.history_ids.join('\n');
 }
 async function loadAssistantDatasets(ids) {
@@ -584,8 +656,10 @@ async function sendAssistant(message, shortcut) {
   await busy($('assistant-form'),async () => {
     try {
       if(shortcut) {await applyAssistantPlan(shortcut,generation);return;}
-      const result = await request('/assistant/plan',{method:'POST',body:{message,profile_id:$('profile-select').value,...(state.selectedJob ? {selected_job_id:state.selectedJob} : {})}});
+      const result = await request('/assistant/plan',{method:'POST',body:{message,history:state.assistantHistory || [],profile_id:$('profile-select').value,...(state.selectedJob ? {selected_job_id:state.selectedJob} : {})}});
       if(generation !== state.generation) return;
+      state.assistantHistory=[...(state.assistantHistory || []),{role:'user',content:message},
+        {role:'assistant',content:result.plan?.action==='chat'?result.plan.reply:`已返回操作建议：${result.plan?.action || 'help'}`}].slice(-6);
       if(result.message) assistantMessage(result.message);
       if(result.plan) await applyAssistantPlan(result.plan,generation);
     } catch(error) {if(generation === state.generation) assistantMessage(error.message);}
@@ -656,15 +730,22 @@ document.querySelectorAll('[data-close]').forEach(x => x.addEventListener('click
 $('report-dialog').addEventListener('close',() => {reportBridge = null; $('report-frame').removeAttribute('src');});
 $('datasets-more').addEventListener('click',() => guarded(() => loadDatasets(true)));
 $('jobs-more').addEventListener('click',() => guarded(() => loadJobs(true)));
+Object.assign(errors,{
+  excel_selected_as_trace:'Excel 文件不能按 Trace / ZIP 上传，请将类型改为“Excel 时间窗”。',
+  non_excel_selected_as_windows:'当前类型为“Excel 时间窗”，仅支持 .xlsx；Trace 或 ZIP 请将类型改为“Trace / ZIP”。'
+});
 $('upload-form').addEventListener('submit',event => {event.preventDefault(); guarded(() => busy(event.target,async () => {
   const files = [...$('upload-files').files]; const projectId = state.project.id; const generation = state.generation;
   for(const file of files) if(file.size > state.inputLimits.max_upload_bytes) throw new Error(`${file.name} 超出单文件上限 ${(state.inputLimits.max_upload_bytes/1048576).toFixed(0)} MiB，尚未上传。`);
   const side = $('upload-side').value, kind = $('upload-kind').value;
+  if(!['trace','windows'].includes(kind)) throw new Error('请选择 Trace / ZIP 或 Excel 时间窗。');
+  if(kind==='trace' && files.some(file=>/\.xlsx?$/i.test(file.name))) throw new Error('Excel 文件不能按 Trace / ZIP 上传，请将类型改为“Excel 时间窗”。');
+  if(kind==='windows' && files.some(file=>!/\.xlsx$/i.test(file.name))) throw new Error('当前类型为“Excel 时间窗”，仅支持 .xlsx；Trace 或 ZIP 请将类型改为“Trace / ZIP”。');
   $('upload-progress').hidden = false; $('upload-progress').max = files.length; $('upload-progress').value = 0;
   try {for (const [index,file] of files.entries()) {if(generation !== state.generation) throw new Error('项目已切换，后续文件尚未上传。');
     $('upload-status').textContent = `正在上传 ${index+1}/${files.length}：${file.name}（进度按完成文件计）`;
-    const fileKind = /\.xlsx$/i.test(file.name) ? 'windows' : kind;
-    await request(`/projects/${encodeURIComponent(projectId)}/uploads?` + new URLSearchParams({name:file.name,side,kind:fileKind}),{method:'POST',body:file,headers:{'Content-Type':'application/octet-stream'}});
+    const admitted=await request(`/projects/${encodeURIComponent(projectId)}/uploads?` + new URLSearchParams({name:file.name,side,kind}),{method:'POST',body:file,headers:{'Content-Type':'application/octet-stream'}});
+    if(!state.recentDatasetIds) state.recentDatasetIds=new Set();state.recentDatasetIds.add(admitted.id);
     $('upload-progress').value = index+1; await loadDatasets();}
     $('upload-status').textContent = `${files.length} 个文件上传完成，准备状态请查看数据集和任务中心。`; $('upload-files').value = '';
   } finally {$('upload-progress').hidden = true;}
@@ -675,26 +756,48 @@ $('upload-form').addEventListener('submit',event => {event.preventDefault(); gua
     $('directory-form').hidden = source !== 'directory';
     $('version-source').hidden = source !== 'version';
   });
+let directoryBrowseRevision=0;
+async function browseDirectory(relative='.',cursor='') {
+  const root=$('root-select').value,generation=state.generation,revision=++directoryBrowseRevision;
+  if(!root) throw new Error('请先选择共享目录。');
+  const result=await request(`/roots/${encodeURIComponent(root)}/browse?`+new URLSearchParams({relative_path:relative,cursor}));
+  if(generation!==state.generation || revision!==directoryBrowseRevision || root!==$('root-select').value) return;
+  const list=$('directory-browser');list.replaceChildren();
+  $('relative-path').value=result.relative_path;
+  if(relative!=='.') {const parts=relative.replace(/\\/g,'/').split('/').filter(x=>x!=='.');parts.pop();list.append(button('上一级',()=>browseDirectory(parts.join('/') || '.')));}
+  for(const item of result.items || []) {
+    const row=node('div');
+    if(item.kind==='directory') row.append(button('打开 '+item.name,()=>browseDirectory(item.relative_path)));
+    else row.append(node('span',item.name));
+    row.append(button('选择',async()=>{$('relative-path').value=item.relative_path;}));list.append(row);
+  }
+  if(!result.items?.length) list.append(node('p','此目录没有可显示的子目录或 Trace 文件。'));
+  if(result.next_cursor) list.append(button('下一页',()=>browseDirectory(relative,result.next_cursor)));
+}
+$('directory-browse').addEventListener('click',()=>guarded(()=>browseDirectory($('relative-path').value.trim() || '.')));
+$('root-select').addEventListener('change',()=>{directoryBrowseRevision++;$('relative-path').value='.';$('directory-browser').replaceChildren();});
 function directoryDraft() {
   const root=(state.roots || []).find(x=>x.id === $('root-select').value);
   if(!root || !$('relative-path').value.trim()) throw new Error('请选择已登记来源根并填写根内相对路径。');
+  const relative=$('relative-path').value.trim();
+  if(/^[\\/]/.test(relative) || /^[A-Za-z]:/.test(relative) || relative.replace(/\\/g,'/').split('/').includes('..')) throw new Error('请填写来源根内的相对路径，开头不要加 / 或 \\，也不要填写盘符或 ..。例如 global/trace/用例目录。');
+  if(root.available === false) throw new Error('共享目录不可访问，请检查服务器挂载和服务账号的读取权限。');
   return {projectId:root.project_id || state.project.id,sources:[{root_id:root.id,relative_path:$('relative-path').value,side:$('directory-side').value,kind:'trace'}]};
 }
 async function submitDirectory() {
-  return busy($('directory-form'),async () => {const draft=directoryDraft();await request(`/projects/${encodeURIComponent(draft.projectId)}/datasets`,{method:'POST',body:{sources:draft.sources}});await loadDatasets();await loadJobs();});
+  return busy($('directory-form'),async () => {const draft=directoryDraft();const admitted=await request(`/projects/${encodeURIComponent(draft.projectId)}/datasets`,{method:'POST',body:{sources:draft.sources}});if(!state.recentDatasetIds) state.recentDatasetIds=new Set();state.recentDatasetIds.add(admitted.id);await loadDatasets();await loadJobs();});
 }
 $('directory-form').addEventListener('submit',event => {event.preventDefault();guarded(submitDirectory);});
 function analysisDraft() {
+  const hasExcel=updateAnalysisRanges();
   if (!capability('analyze')) throw new Error('请重新登录后提交分析。');
   const dataset_ids = [...$('dataset-selection').querySelectorAll('input:checked')].map(x => x.value);
   if(!dataset_ids.length) throw new Error('请选择至少一个准备完成的数据集。');
-  let windows;
-  try {windows = JSON.parse($('windows-input').value || '[]');} catch(error) {throw new Error('窗口 JSON 格式错误，请检查引号、逗号和括号。');}
-  if(!Array.isArray(windows)) throw new Error('窗口必须为 JSON 数组。');
-  const payload = {dataset_ids,profile_id:$('profile-select').value,kind:$('kind-select').value,mode:$('mode-select').value,windows,history_ids:$('history-input').value.split('\n').map(x => x.trim()).filter(Boolean)};
+  const kind=$('kind-select').value==='startup' ? 'startup' : hasExcel ? 'fence-gap' : 'trace';
+  const payload = {dataset_ids,profile_id:$('profile-select').value,kind,mode:$('mode-select').value,windows:[],history_ids:$('history-input').value.split('\n').map(x => x.trim()).filter(Boolean)};
+  payload.frame_platform=$('platform-select').value || 'all';
   if(!payload.profile_id) throw new Error('尚无可用分析配置。');
-  const uploadedWindows = state.datasets.some(data => dataset_ids.includes(data.id) && (data.assets || []).some(asset => asset.kind === 'windows'));
-  if(payload.kind !== 'trace' && !windows.length && !uploadedWindows) throw new Error('该范围需要明确的窗口，或选择已准备的窗口表数据集。');
+  if(!['frame_duration','present_fence','jank_event_sync','frame_interval'].includes(payload.mode)) throw new Error('请选择帧耗时、Fence、雷达或帧间隔。');
   return {projectId:submissionProject(),...payload};
 }
 async function submitAnalysis() {
@@ -727,7 +830,7 @@ async function poll() {
         bootstrapPending=false;
       }
       if(state.user && state.project && !state.user.must_change) {
-        await readBatch([loadJobs(false,state.generation,true),loadDatasets(false,state.generation,true),loadCodraxSlots()]);
+        await readBatch([loadJobs(false,state.generation,true),loadDatasets(false,state.generation,true),loadCodraxSlots(),loadVersionCapacity()]);
         if(state.selectedJob) await showJob(state.selectedJob);
         $('poll-status').textContent = `更新于 ${new Date().toLocaleTimeString('zh-CN')}`;
       }

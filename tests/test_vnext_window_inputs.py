@@ -117,3 +117,15 @@ def test_rejects_nonpositive_interval(tmp_path):
     _workbook(path, end=100)
     with pytest.raises(ValueError, match='end_ms'):
         window_inputs.read_windows(path)
+
+
+def test_local_acquisition_obeys_byte_budget_and_cancellation(tmp_path):
+    from concurrent.futures import CancelledError
+    trace=tmp_path/'one.ftrace';trace.write_bytes(b'1234')
+    rows=[dict(trace=str(trace),row=1)]
+    with pytest.raises(ValueError,match='local Trace exceeds'):
+        window_inputs.acquire_traces(rows,tmp_path/'cache',max_bytes=3)
+    with pytest.raises(ValueError,match='max_total_bytes'):
+        window_inputs.acquire_traces(rows,tmp_path/'cache',max_total_bytes=3)
+    with pytest.raises(CancelledError):
+        window_inputs.acquire_traces(rows,tmp_path/'cache',cancelled=lambda:True)

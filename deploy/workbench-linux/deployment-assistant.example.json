@@ -3,6 +3,7 @@
   "allowed_hosts": ["127.0.0.1:8765"],
   "allowed_origins": ["http://127.0.0.1:8765"],
   "secure_cookies": false,
+  "shared_directories": [],
   "assistant_model": {
     "enabled": false,
     "timeout_seconds": 20,

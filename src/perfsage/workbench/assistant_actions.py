@@ -32,7 +32,13 @@ def resource_context(store, selected_job_id=None):
         for dataset in datasets:
             dataset['files'] = [row[0][:128] for row in db.execute('SELECT name FROM assets WHERE dataset_id=? ORDER BY id LIMIT 5', (dataset['id'],))]
         profiles = [dict(row) for row in db.execute('SELECT id,name FROM profiles ORDER BY id LIMIT 30')]
-        roots = [dict(row) for row in db.execute('SELECT id,label FROM import_roots ORDER BY id LIMIT 30')]
+        from .shared_directories import require_allowed
+        roots = []
+        for row in db.execute('SELECT id,label FROM import_roots ORDER BY id'):
+            try:require_allowed(db,row['id'])
+            except WorkbenchError:continue
+            roots.append(dict(row))
+            if len(roots)==30:break
         accounts = [dict(row) for row in db.execute('SELECT id,username,enabled FROM users ORDER BY username LIMIT 30')]
     return dict(jobs=jobs, datasets=datasets, profiles=profiles, roots=roots,
                 accounts=accounts,

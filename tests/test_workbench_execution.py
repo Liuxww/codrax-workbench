@@ -23,6 +23,19 @@ def explicit_configuration():
     return config
 
 
+@pytest.mark.parametrize('kind',['trace','fence-gap','startup'])
+@pytest.mark.parametrize('platform',['aosp','harmony'])
+def test_platform_selection_reaches_task_facade(service,monkeypatch,kind,platform):
+    request,_=prepared_request(service,kind);request['frame_platform']=platform
+    job=create_job(service,'platform-'+kind,request)
+    captured=[]
+    def submit(*args,**kwargs):
+        captured.append(kwargs['configuration']['frame_platform']);return dict(run_id='synthetic')
+    monkeypatch.setattr(tasks,'submit_trace_task' if kind=='trace' else 'submit_window_task',submit)
+    assert worker.submit_analysis(service,job,request)['run_id']=='synthetic'
+    assert captured==[platform]
+
+
 def synthetic_trace(kind='trace'):
     events=[]
     def marker(tid,pid,name,stamp,tag,payload):
@@ -189,7 +202,9 @@ def test_prepared_service_runs_real_engine_like_direct_facade(service,tmp_path,k
         assert actual['metrics'] and actual['findings']
         assert any(finding.get('causal_function')=='measure' for finding in actual['findings']),actual['findings']
     elif kind=='startup':
-        assert actual['startups'] and actual['startups'][0]['durations_ms']['complete']==500
+        assert actual['startups'] and actual['startups'][0]['durations_ms']['complete']==400
+        assert actual['startups'][0]['start_us']==1100000
+        assert actual['startups'][0]['complete_us']==1500000
     else:
         assert actual['windows'] and actual['windows'][0]['conclusion']
     assert semantic_projection(actual)==semantic_projection(expected)

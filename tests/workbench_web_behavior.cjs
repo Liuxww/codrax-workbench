@@ -66,6 +66,24 @@ async function main() {
     assert.equal(get('upload-form').hidden,source!=='upload');assert.equal(get('directory-form').hidden,source!=='directory');assert.equal(get('version-source').hidden,source!=='version');
   }
   assert(calls.some(x=>x.path==='/jobs?limit=20'));assert(calls.some(x=>x.path==='/datasets?limit=20'));
+  run("state.datasets=[{id:'data-new',name:'new-trace.sys',project_id:'p',status:'ready',created:1791500000,sides:['target'],assets:[]},{id:'data-old',name:'old-trace.sys',project_id:'p',status:'ready',sides:['baseline'],assets:[]},{id:'data-pending',name:'pending.sys',status:'preparing',assets:[]}];state.recentDatasetIds=new Set(['data-new']);renderDatasets()");
+  assert.match(text(get('datasets-list')),/new-trace.sys/);assert.match(text(get('dataset-selection')),/new-trace.sys/);
+  assert.match(text(get('dataset-selection')),/本次接入/);assert.match(text(get('dataset-selection')),/基线/);
+  run("chooseDatasetForAnalysis('data-new')");
+  assert.deepEqual(get('dataset-selection').querySelectorAll('input:checked').map(x=>x.value),['data-new']);
+  assert.equal(get('tab-analysis').hidden,false);assert.throws(()=>run("chooseDatasetForAnalysis('data-pending')"),/尚未准备/);
+  assert.equal(get('kind-select').children.length,2);
+  run("state.datasets.push({id:'data-excel',name:'windows.xlsx',project_id:'p',status:'ready',has_excel_windows:true,assets:[]});renderDatasets();chooseDatasetForAnalysis('data-excel')");
+  assert.equal(get('kind-select').children.length,2);
+  get('profile-select').value='profile';get('mode-select').value='frame_duration';
+  get('kind-select').value='trace';assert.equal(run('analysisDraft().kind'),'fence-gap');
+  assert.deepEqual(JSON.parse(run('JSON.stringify(analysisDraft().windows)')),[]);
+  get('kind-select').value='startup';assert.equal(run('analysisDraft().kind'),'startup');
+  await run("fillAssistantAnalysis({analysis_kind:'trace'})");assert.equal(run('analysisDraft().kind'),'fence-gap');
+  get('kind-select').value='startup';run("chooseDatasetForAnalysis('data-new')");assert.equal(get('kind-select').value,'startup');assert.equal(get('kind-select').children.length,2);
+  get('profile-select').value='profile';assert.equal(run('analysisDraft().kind'),'startup');
+  await run("fillAssistantAnalysis({analysis_kind:'startup'})");assert.equal(run('analysisDraft().kind'),'startup');
+  get('kind-select').value='trace';assert.equal(run('analysisDraft().kind'),'trace');
   run("state.datasets=[{id:'legacy-data',project_id:'legacy'}];state.profiles=[{id:'global',name:'global'},{id:'legacy-profile',project_id:'legacy',name:'legacy'}]");
   const legacyChecked=new Element('input');legacyChecked.checked=true;legacyChecked.value='legacy-data';get('dataset-selection').children=[legacyChecked];
   assert.equal(run('submissionProject()'),'legacy');await run('updateProfiles()');assert.equal(get('profile-select').children.length,2);
@@ -117,6 +135,7 @@ async function main() {
   // Unchanged form submission remains idempotent after success and UI refresh.
   const checked=new Element('input');checked.checked=true;checked.value='dataset';get('dataset-selection').children=[checked];
   get('profile-select').value='profile';get('kind-select').value='trace';get('mode-select').value='frame_duration';get('windows-input').value='[]';
+  get('platform-select').value='harmony';assert.equal(run('analysisDraft().frame_platform'),'harmony');
   route=async()=>({body:{items:[],id:'submitted'}});
   const form=get('analysis-form');const event={preventDefault(){},target:form};await form.listeners.submit(event);
   // The event wrapper doesn't return the guarded promise; drain microtasks.
@@ -159,6 +178,16 @@ async function main() {
   assert.equal(calls.filter(x=>x.path==='/projects/p/datasets' && x.method==='POST').length,beforeImports);
   const importApproval=get('assistant-messages').children.at(-1).children.find(x=>x.tag==='button');await importApproval.listeners.click();await importApproval.listeners.click();
   assert.equal(calls.filter(x=>x.path==='/projects/p/datasets' && x.method==='POST').length,beforeImports+1);
+  // Mounted directory browsing selects root-relative inputs without submitting.
+  route=async path=>({body:path.startsWith('/roots/root/browse?')?{relative_path:'.',items:[{name:'case_01',relative_path:'case_01',kind:'directory'}],next_cursor:null}:{items:[]}});
+  get('root-select').value='root';await run("browseDirectory('.')");
+  assert(calls.some(x=>x.path==='/roots/root/browse?relative_path=.&cursor='));
+  const directoryRow=get('directory-browser').children.find(x=>x.tag==='div');
+  await directoryRow.children[1].listeners.click();assert.equal(get('relative-path').value,'case_01');
+  get('relative-path').value='\\global\\trace';assert.throws(()=>run('directoryDraft()'),/相对路径/);get('relative-path').value='case_01';
+  assert.equal(calls.filter(x=>x.path==='/projects/p/datasets' && x.method==='POST').length,beforeImports+1);
+  run("state.roots=[{id:'root',project_id:'p',available:false}]");
+  assert.throws(()=>run('directoryDraft()'),/共享目录不可访问/);
   route=async path=>({body:path==='/admin/users'?{items:[{id:'usr-other',username:'other',enabled:true}]}:{}});
   const beforeDisable=calls.filter(x=>x.path.endsWith('/disable')).length;
   await run("applyAssistantPlan({action:'disable_account',parameters:{account_id:'usr-other'}},state.generation)");
@@ -171,7 +200,7 @@ async function main() {
   await resetAnswer.children.find(x=>x.tag==='button').listeners.click();
   assert.equal(password.value,'');assert.equal(calls.filter(x=>x.path==='/assistant/plan').length,modelRequests);
   assert.equal(JSON.parse(calls.findLast(x=>x.path.endsWith('/reset')).body).password,'synthetic-new-password');
-  // Mixed upload sends Excel as windows while preserving the Trace selection.
+  // Type mismatch rejects the entire batch before any upload.
   run("state.project={id:'p'};state.inputLimits={max_upload_bytes:10000}");
   get('upload-kind').value='trace';get('upload-side').value='target';
   get('upload-files').files=[new Blob(['trace']),new Blob(['sheet'])];
@@ -180,19 +209,40 @@ async function main() {
   get('upload-form').listeners.submit({preventDefault(){},target:get('upload-form')});
   for(let i=0;i<15;i++) await new Promise(resolve=>setImmediate(resolve));
   const uploaded=calls.filter(x=>x.path.includes('/uploads?'));
-  assert.equal(uploaded.length,2);
-  assert.match(uploaded[0].path,/kind=trace/);assert.match(uploaded[1].path,/kind=windows/);
+  assert.equal(uploaded.length,0);
+  get('upload-kind').value='windows';
+  get('upload-form').listeners.submit({preventDefault(){},target:get('upload-form')});
+  for(let i=0;i<15;i++) await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.filter(x=>x.path.includes('/uploads?')).length,0);
+  get('upload-files').files=[get('upload-files').files[1]];
+  get('upload-form').listeners.submit({preventDefault(){},target:get('upload-form')});
+  for(let i=0;i<15;i++) await new Promise(resolve=>setImmediate(resolve));
+  assert.match(calls.findLast(x=>x.path.includes('/uploads?')).path,/kind=windows/);
   // Product click -> version click -> files -> explicit four-group draft.
   route=async path=>({body:path.endsWith('/version/products')?{query_id:'products-q',items:[{id:'p1',name:'产品1'}]}:
     path.endsWith('/version/versions')?{query_id:'versions-q',items:[{id:'b1',name:'版本1'}]}:
     path.endsWith('/version/files')?{query_id:'files-q',items:[{id:'o1',name:'sample.ftrace',size:100,labels:{test_case:'music'}}]}:{items:[]}});
   await get('version-product').listeners.focus();get('version-product').value='p1';get('version-product').listeners.change();
+  // Partial names/IDs, case and whitespace-separated terms filter only choices.
+  run("versionGroups[0].productChoices=[{id:'p1',name:'产品1'},{id:'phone-2',name:'Alpha Phone'},{id:'p3',name:'Beta'}]");
+  get('version-product-filter').value='ALP pho';get('version-product-filter').listeners.input();
+  assert.deepEqual(get('version-product').children.map(item=>item.value),['','p1','phone-2']);
+  assert.equal(get('version-product').value,'p1');
+  get('version-product-filter').value='不存在';get('version-product-filter').listeners.input();
+  assert.equal(get('version-product').children[0].textContent,'没有匹配项');assert.equal(get('version-product').value,'p1');
+  get('version-product-filter').value='';get('version-product-filter').listeners.input();
   assert.equal(get('version-number').disabled,false);
   await get('version-number').listeners.focus();get('version-number').value='b1';await get('version-number').listeners.change();
+  get('version-number-filter').value='b1';get('version-number-filter').listeners.input();assert.equal(get('version-number').value,'b1');
   assert.equal(get('version-target-1-files').children.length,1);
   get('version-target-1-files').children[0].children[0].checked=true;
   const versionDraft=JSON.parse(run('JSON.stringify(versionSelectionDraft())'));
   assert.deepEqual(versionDraft,[{selection_id:'target-1',side:'target',product_id:'p1',version_id:'b1',query_id:'files-q',candidate_ids:['o1']}]);
+  get('version-side').value='baseline';
+  assert.equal(JSON.parse(run('JSON.stringify(versionSelectionDraft())'))[0].side,'baseline');
+  assert.equal(run("versionSideBlocked({dataset_id:'target-data',blocked_sides:['target'],active:false})"),false);
+  assert.equal(run("versionSideBlocked({dataset_id:'target-data',blocked_sides:['target'],active:true})"),true);
+  get('version-side').value='target';
   const postVersions=calls.findLast(x=>x.path.endsWith('/version/versions'));
   assert.deepEqual(JSON.parse(postVersions.body),{parent_query_id:'products-q',selected_id:'p1'});
   // A late file response cannot restore the old selection after product change.
@@ -201,6 +251,25 @@ async function main() {
   get('version-product').value='p2';get('version-product').listeners.change();
   lateFiles({body:{query_id:'late',items:[{id:'old',name:'old.ftrace',size:1}]}});await loading;
   assert.equal(get('version-target-1-files').children.length,0);assert.equal(get('version-number').value,'');
+  // Workspace-wide version occupancy and explicit release confirmation.
+  route=async()=>({body:{dataset_id:'version-data',status:'ready',can_release:true}});
+  await run('loadVersionCapacity()');assert.equal(get('version-download').disabled,true);
+  assert.equal(get('version-release').hidden,false);assert.match(get('version-capacity-status').textContent,/已有版本数据/);
+  context.window.confirm=()=>false;let beforeRelease=calls.length;
+  await get('version-release').listeners.click();assert.equal(calls.length,beforeRelease);
+  let released=false;context.window.confirm=()=>true;
+  route=async path=>{if(path.endsWith('/release-version')){released=true;return {body:{accepted:true}};}return {body:released?{dataset_id:null,status:'idle'}:{dataset_id:'version-data',status:'ready',can_release:true}};};
+  await get('version-release').listeners.click();assert(released);
+  assert(calls.some(x=>x.path==='/datasets/version-data/release-version' && x.method==='POST'));
+  assert.equal(get('version-download').disabled,false);assert.equal(get('version-release').hidden,true);
+  // Model 503 retains diagnostic text, and dialogue is rendered as text only.
+  route=async()=>({status:503,body:{error_code:'assistant_unavailable',message:'模型鉴权失败'}});
+  await assert.rejects(run("request('/assistant/plan',{method:'POST',body:{message:'你好'}})"),
+    error=>error.code==='assistant_unavailable' && /鉴权/.test(error.message));
+  run("state.user={id:'u'}");let beforeChat=calls.length;
+  await run("applyAssistantPlan({action:'chat',reply:'<script>plain text</script>'},state.generation)");
+  assert.equal(calls.length,beforeChat);
+  assert.match(text(get('assistant-messages')),/plain text/);
   // Restart failures issue only a status probe, and do not replay mutations.
   run("state.user={id:'u'};state.project={id:'p'};state.selectedJob=null");
   healthResult={status:502,body:{}};let before=calls.length;

@@ -474,7 +474,7 @@ def _mark_supplementary_frame_causes(window,finding,causes):
 
 def _hypothesis_detail(hypothesis):
     if hypothesis.get('network_detail'):return hypothesis.get('reason') or ''
-    if hypothesis.get('source')=='window_observation':
+    if hypothesis.get('source') in ('window_observation','window_execution'):
         return hypothesis.get('reason') or ''
     if hypothesis.get('source')=='llm':
         return '待核实线索：%s；%s' % (hypothesis.get('summary') or '未形成具体结论',

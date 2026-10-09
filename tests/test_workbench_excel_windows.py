@@ -60,6 +60,10 @@ def test_download_template_is_packaged_and_requires_login(tmp_path):
     admitted = client.post('/api/workbench/v1/projects/' + project['id'] + '/uploads?name=filled.xlsx&kind=windows',
                            content=filled.read_bytes(), headers={'Origin': 'http://testserver', 'X-CSRF-Token': session.json()['csrf']})
     assert admitted.status_code == 202
+    data=client.get('/api/workbench/v1/datasets').json()['items'][0]
+    assert data['id']==admitted.json()['id'] and data['name']=='filled.xlsx'
+    assert data['sides']==['target'] and data['asset_count']==1
+    assert data['has_excel_windows'] is True
     manifest = prepare_dataset(app.state.store, admitted.json()['id'])
     assert manifest['complete'] and not manifest['errors']
     assert manifest['entries'][0]['kind'] == 'windows'

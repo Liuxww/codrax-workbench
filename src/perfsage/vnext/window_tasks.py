@@ -52,6 +52,15 @@ def submit_window_task(workspace,request_id,rows,*,kind,configuration):
 
 
 def submit_trace_task(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None):
+    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,metrics=metrics,kind='trace')
+
+
+def submit_startup_task(workspace,request_id,inputs,*,configuration,baseline=None):
+    """Freeze whole Trace inputs for automatic launch discovery."""
+    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,kind='startup')
+
+
+def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,kind):
     """Freeze an explicit Trace file set, not a mutable directory glob."""
     from .importer import IGNORED,IGNORED_FILES,_trace_candidate
     if not isinstance(configuration,dict):raise ValueError('configuration must be an object')
@@ -70,11 +79,18 @@ def submit_trace_task(workspace,request_id,inputs,*,configuration,baseline=None,
     targets=expand(inputs);baselines=expand(baseline) if baseline else []
     if set(targets)&set(baselines):raise ValueError('same path cannot be both target and baseline')
     sources={path:digest(path) for path in targets+baselines}
+    for context in (configuration.get('source_contexts') or {}).values():
+        for path in list(context.get('operation_files',[]))+([context['io_map_file']] if context.get('io_map_file') else []):
+            sources[str(Path(path).resolve())]=digest(path)
+    if configuration.get('local_tool_directory'):
+        for name in ('scope_catalog.py','io_file_map.py'):
+            script=Path(configuration['local_tool_directory'])/name
+            if script.is_file():sources[str(script.resolve())]=digest(script)
     if metrics is not None:
         metrics=str(Path(metrics).resolve())
         if not Path(metrics).is_file():raise ValueError('metric file missing')
         sources[metrics]=digest(metrics)
-    request=dict(schema=VERSION,kind='trace',inputs=targets,baseline=baselines,metrics=metrics,
+    request=dict(schema=VERSION,kind=kind,inputs=targets,baseline=baselines,metrics=metrics,
         configuration=configuration,sources=sources,engine_revision=_engine_revision())
     return _submit(workspace,request_id,request)
 
@@ -202,7 +218,7 @@ def execute_window_task(workspace,run_id,*,resume=False):
                     execution.mkdir(parents=True)
                     atomic_text(marker,json.dumps(dict(identity=initialization)))
                 create_run(request['inputs'],Path(workspace).resolve()/'e',run_id=run_id,baseline=request['baseline'],
-                    metrics=request.get('metrics'),analysis_config=request['configuration'],tool_dir=run/'tools',resume_import=True)
+                    metrics=request.get('metrics'),analysis_config=request['configuration'],tool_dir=request['configuration'].get('local_tool_directory') or run/'tools',resume_import=True)
             if is_cancelled():
                 result={'status':'cancelled'}
             else:result=analyze_run(execution,resume=resume,publication_guard=publication_guard)
@@ -220,9 +236,17 @@ def execute_window_task(workspace,run_id,*,resume=False):
                     prior[startup_identity(record)]=value
                     atomic_text(checkpoint,json.dumps(prior,ensure_ascii=False,allow_nan=False))
             config=request['configuration']
-            run_startup_rows(request['rows'],run,analysis_config=config,
-                trace_workers=config.get('workers',2),completed_records=completed,
+            options=dict(analysis_config=config,completed_records=completed,
                 on_record=commit_startup,cancelled=is_cancelled,publication_guard=publication_guard)
+            if 'inputs' in request:
+                from ..startup_auto import run_startup_traces
+                run_startup_traces(request['inputs'],run,baselines=request.get('baseline',()),
+                    workers=config.get('workers',2),association_config=config.get('startup_association'),
+                    stop_at_first_frame=True,**options)
+                with publication_guard():
+                    atomic_text(run/'result.json',(run/'analysis.json').read_text(encoding='utf-8'))
+            else:
+                run_startup_rows(request['rows'],run,trace_workers=config.get('workers',2),**options)
             result=json.loads((run/'result.json').read_text(encoding='utf-8'))
         else:
             completed={path:json.loads((run/('checkpoint-'+stable_id('source',path)+'.json')).read_text(encoding='utf-8'))

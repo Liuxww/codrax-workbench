@@ -4,6 +4,8 @@ The internal tool is not implemented yet. Messages are intentionally independent
 of HTTP, credentials, storage paths and analysis configuration.
 """
 import re
+import hashlib
+from pathlib import PurePosixPath
 from .contracts import WorkbenchError, fields
 
 
@@ -46,8 +48,6 @@ def version_group_selection(groups):
                 raise WorkbenchError('duplicate_version_candidate')
             objects.add(identity)
         selected.append(dict(row, side=side, candidate_ids=candidate_ids))
-    if not counts['target']:
-        raise WorkbenchError('version_target_required')
     return selected
 
 
@@ -138,32 +138,49 @@ def lookup_request(version, *, filters=None, cursor=None, snapshot_id=None):
 
 
 def _candidate(value):
-    fields(value, ('id', 'name', 'size', 'sha256', 'revision', 'kind', 'labels'),
+    if isinstance(value,dict) and 'file_path' in value:
+        from .version_path_downloads import logical_path
+        value=dict(value)
+        path=logical_path(value['file_path']);prefix=logical_path(value.get('path_prefix',''))
+        value.setdefault('id',hashlib.sha256(path.encode()).hexdigest())
+        value.setdefault('name',PurePosixPath(path).name)
+        value.setdefault('kind','trace')
+        value.setdefault('revision','path-snapshot')
+        value.setdefault('size',0);value.setdefault('sha256',None)
+        value['file_path'],value['path_prefix']=path,prefix
+    fields(value, ('id', 'name', 'size', 'sha256', 'revision', 'kind', 'labels','file_path','path_prefix'),
            ('id', 'name', 'size', 'sha256', 'revision', 'kind'))
     name = _text(value['name'], 255)
     if name in ('.', '..') or name.rstrip(' .') != name or any(c in name for c in '/\\:\x00'):
         raise WorkbenchError('invalid_version_tool_message')
-    if type(value['size']) is not int or value['size'] <= 0:
+    path_only='file_path' in value and type(value['size']) is int and value['size']==0 and value['sha256'] is None
+    if not path_only and (type(value['size']) is not int or value['size'] <= 0):
         raise WorkbenchError('invalid_version_tool_message')
-    if not isinstance(value['sha256'], str) or not re.fullmatch('[a-f0-9]{64}', value['sha256']):
+    if not path_only and (not isinstance(value['sha256'], str) or not re.fullmatch('[a-f0-9]{64}', value['sha256'])):
         raise WorkbenchError('invalid_version_tool_message')
     if value['kind'] not in ('trace', 'metrics', 'windows'):
         raise WorkbenchError('invalid_version_tool_message')
     labels = fields(value.get('labels', {}), ('operation', 'application', 'device', 'test_case'))
-    return dict(id=_text(value['id']), name=name, size=value['size'], sha256=value['sha256'],
+    result=dict(id=_text(value['id']), name=name, size=value['size'], sha256=value['sha256'],
                 revision=_text(value['revision']), kind=value['kind'],
                 labels={key: _text(text) for key, text in labels.items()})
+    if 'file_path' in value:result.update(file_path=value['file_path'],path_prefix=value['path_prefix'])
+    return result
 
 
 def lookup_result(value, *, expected_version_id=None):
     """Return a fresh, bounded projection; ambiguity is never resolved here."""
-    fields(value, ('schema', 'status', 'snapshot_id', 'version_id', 'items', 'next_cursor'),
+    fields(value, ('schema', 'status', 'snapshot_id', 'version_id', 'items', 'next_cursor','path_prefix'),
            ('schema', 'status', 'items'))
     if value['schema'] != SCHEMA or value['status'] not in ('found', 'not_found', 'ambiguous'):
         raise WorkbenchError('invalid_version_tool_message')
     items = value['items']
     if not isinstance(items, list) or len(items) > MAX_PAGE_ITEMS:
         raise WorkbenchError('invalid_version_tool_message')
+    if 'path_prefix' in value:
+        from .version_path_downloads import logical_path
+        prefix=logical_path(value['path_prefix'])
+        items=[dict(item,path_prefix=item.get('path_prefix',prefix)) if isinstance(item,dict) and 'file_path' in item else item for item in items]
     result = dict(schema=SCHEMA, status=value['status'], items=[_candidate(item) for item in items])
     if len({item['id'] for item in result['items']}) != len(items):
         raise WorkbenchError('invalid_version_tool_message')

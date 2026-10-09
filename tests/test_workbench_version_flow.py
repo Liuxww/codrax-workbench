@@ -84,6 +84,104 @@ def run_prepare(app,job_id):
     with app.state.store.db() as db:return dict(db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone())
 
 
+def test_separate_baseline_then_target_form_one_comparison_set(tmp_path,internal_tool):
+    from perfsage.workbench.version_lifecycle import cleanup_finished,check_job
+    state,config=internal_tool;app,client,headers,base=service(tmp_path,config)
+    def acquire(side,key):
+        selected=group(client,headers,base,side)
+        response=client.post(base+'/version-import',headers=headers,json={'groups':[selected],'request_key':key})
+        assert response.status_code==202,response.text
+        ack=response.json();assert run_prepare(app,ack['job_id'])['status']=='completed'
+        return ack
+    baseline=acquire('baseline','baseline-only')
+    target=acquire('target','target-only')
+    with app.state.store.db(write=True) as db:
+        ids=[target['id'],baseline['id']]
+        check_job(db,'analysis',{'dataset_ids':ids})
+        db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('pair-profile','pair',json.dumps({'workers':1})))
+    pair=client.post(base+'/jobs',headers=headers,json={'request_key':'pair','dataset_ids':ids,'profile_id':'pair-profile','kind':'trace'})
+    assert pair.status_code==202,pair.text
+    with app.state.store.db(write=True) as db:
+        with pytest.raises(Exception,match='version_capacity_busy'):
+            check_job(db,'analysis',{'dataset_ids':ids})
+        paths=[Path(row[0]) for row in db.execute('SELECT storage_path FROM assets')]
+        db.execute("UPDATE jobs SET status='completed' WHERE id=?",(pair.json()['id'],))
+    cleanup_finished(app.state.store)
+    assert all(not path.exists() for path in paths)
+    assert client.get('/api/workbench/v1/version-capacity').json()['status']=='idle'
+
+
+def test_workspace_capacity_spans_download_ready_analysis_and_cleanup(tmp_path,internal_tool):
+    from perfsage.workbench.version_lifecycle import cleanup_finished
+    state,config=internal_tool;app,client,headers,base=service(tmp_path,config)
+    selected=group(client,headers,base)
+    body={'groups':[selected],'request_key':'first'}
+    ack=client.post(base+'/version-import',headers=headers,json=body).json()
+    replay=client.post(base+'/version-import',headers=headers,json=body).json()
+    assert replay['id']==ack['id'] and replay['job_id']==ack['job_id']
+    busy=client.post(base+'/version-import',headers=headers,json=dict(body,request_key='second'))
+    assert busy.status_code==409 and busy.json()['error_code']=='version_capacity_busy'
+    assert client.get('/api/workbench/v1/version-capacity').json()['dataset_id']==ack['id']
+    run_prepare(app,ack['job_id'])
+    assert client.post(base+'/version-import',headers=headers,json=dict(body,request_key='third')).status_code==409
+    project=base.rsplit('/',1)[-1]
+    with app.state.store.db(write=True) as db:
+        db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('profile-test','test',json.dumps({'workers':1})))
+        paths=[Path(row[0]) for row in db.execute('SELECT storage_path FROM assets')]
+    analysis={'request_key':'analysis','dataset_ids':[ack['id']],'profile_id':'profile-test','kind':'trace'}
+    response=client.post(base+'/jobs',headers=headers,json=analysis)
+    assert response.status_code==202,response.text
+    job_id=response.json()['id']
+    assert client.post(base+'/jobs',headers=headers,json=analysis).json()['id']==job_id
+    duplicate=client.post(base+'/jobs',headers=headers,json=dict(analysis,request_key='analysis-2'))
+    assert duplicate.status_code==409 and duplicate.json()['error_code']=='version_capacity_busy'
+    assert client.post('/api/workbench/v1/datasets/'+ack['id']+'/release-version',headers=headers,json={}).status_code==409
+    with app.state.store.db(write=True) as db:db.execute("UPDATE jobs SET status='completed' WHERE id=?",(job_id,))
+    cleanup_finished(app.state.store)
+    assert all(not path.exists() for path in paths)
+    assert client.get('/api/workbench/v1/version-capacity').json()['dataset_id'] is None
+    assert client.get('/api/workbench/v1/jobs/'+job_id).json()['allowed_actions']==[]
+    assert client.post(base+'/jobs',headers=headers,json=analysis).json()['id']==job_id
+    assert client.post(base+'/jobs',headers=headers,json=dict(analysis,request_key='new-analysis')).status_code==409
+    assert client.post(base+'/version-import',headers=headers,json=dict(body,request_key='next')).status_code==202
+
+
+def test_two_users_and_projects_cannot_admit_two_version_downloads(tmp_path,internal_tool):
+    from concurrent.futures import ThreadPoolExecutor
+    state,config=internal_tool;app,first,first_headers,first_base=service(tmp_path,config)
+    with app.state.store.db() as db:actor=dict(db.execute('SELECT * FROM users').fetchone())
+    second_actor=app.state.auth.create_user('second','synthetic-password-1234',actor=actor)
+    project=app.state.auth.create_project(actor,'other',second_actor['id'])
+    second=TestClient(app)
+    session=second.post('/api/workbench/v1/login',headers={'Origin':'http://testserver'},json={'username':'second','password':'synthetic-password-1234'}).json()
+    second_headers={'Origin':'http://testserver','X-CSRF-Token':session['csrf']}
+    second_base='/api/workbench/v1/projects/'+project['id']
+    choices=[group(first,first_headers,first_base),group(second,second_headers,second_base)]
+    def submit(index):
+        client,headers,base=(first,first_headers,first_base) if index==0 else (second,second_headers,second_base)
+        return client.post(base+'/version-import',headers=headers,json={'groups':[choices[index]],'request_key':'concurrent'})
+    with ThreadPoolExecutor(2) as pool:results=list(pool.map(submit,[0,1]))
+    assert sorted(result.status_code for result in results)==[202,409]
+    assert next(result for result in results if result.status_code==409).json()['error_code']=='version_capacity_busy'
+    assert not [value for value in state['calls'] if value['action']=='download']
+    with app.state.store.db() as db:assert db.execute('SELECT COUNT(*) FROM datasets').fetchone()[0]==1
+
+
+def test_explicit_release_of_ready_version_data_frees_capacity(tmp_path,internal_tool):
+    from perfsage.workbench.version_lifecycle import cleanup_finished
+    state,config=internal_tool;app,client,headers,base=service(tmp_path,config)
+    selected=group(client,headers,base)
+    ack=client.post(base+'/version-import',headers=headers,json={'groups':[selected],'request_key':'release'}).json()
+    run_prepare(app,ack['job_id'])
+    url='/api/workbench/v1/datasets/'+ack['id']+'/release-version'
+    assert client.post(url,json={}).status_code==403
+    assert client.post(url,headers=headers,json={}).status_code==202
+    assert client.get('/api/workbench/v1/version-capacity').json()['status']=='cleanup_pending'
+    cleanup_finished(app.state.store)
+    assert client.get('/api/workbench/v1/version-capacity').json()['dataset_id'] is None
+    assert client.post(url,headers=headers,json={}).status_code==202
+
+
 def test_four_groups_real_http_download_prepare_and_idempotent_replay(tmp_path,internal_tool):
     state,config=internal_tool;app,client,headers,base=service(tmp_path,config)
     groups=[group(client,headers,base,side,n) for side in ('target','baseline') for n in (1,2)]

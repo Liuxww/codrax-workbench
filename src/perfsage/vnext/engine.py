@@ -323,6 +323,9 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
         directories=[root for root in input_roots if root.is_dir() and root in trace_path.parents]
         source['data_directory']=str(max(directories,key=lambda root:len(root.parts))
                                      if directories else trace_path.parent)
+        context=(config.get('source_contexts') or {}).get(str(trace_path))
+        if context:
+            source.update({key:context[key] for key in ('data_directory','operation_files','io_map_file','capture_name') if key in context})
     if not sources:raise ValueError('no input files found after directory filtering')
     config.update(engine=ENGINE_VERSION,
         backend=backend or config.get('backend','numpy'),
@@ -1401,6 +1404,14 @@ def _resolve_run_metric_authority(manifest, config, parsed):
     # name, so apply the same exclusion once more before creating observations.
     metrics,late_exclusions=_without_excluded_jank_threads(metrics,parsed)
     excluded_jank.extend(late_exclusions)
+    from .platform_scope import select_platform_metrics
+    metrics,platform_scopes=select_platform_metrics(metrics,config.get('frame_platform','all'))
+    if config.get('frame_platform','all')!='all':
+        selected_ids={row.get('metric_id') for row in metrics}
+        external_frame_resolution=[row for row in external_frame_resolution if row.get('metric_id') in selected_ids]
+    for source,_,_ in parsed:
+        if source['source_id'] in platform_scopes:
+            source['analysis_platform_scope']=platform_scopes[source['source_id']]
     if excluded_jank:
         LOG.warning('run_id=%s stage=jank_detection status=excluded_thread thread=android.anim '
                     'records=%d',manifest['run_id'],len(excluded_jank))
@@ -1427,7 +1438,7 @@ def _prepare_source_fact_inventory(parsed, metrics, backend, max_threads_per_met
             if '_fact_query_index' not in raw:
                 raw['_fact_query_index']=FactQueryIndex()
             source['fact_capabilities']=fact_capabilities(raw)
-            source['clock_alignment']=source_clock_alignment(source['path'],raw)
+            source['clock_alignment']=source_clock_alignment(source.get('capture_name') or source['path'],raw)
             conversion=(raw.get('source_conversion') or {})
             if conversion.get('output_format')=='text_ftrace' and conversion.get('path'):
                 source['codrax_trace_path']=conversion['path']

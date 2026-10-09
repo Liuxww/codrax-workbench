@@ -1,0 +1,153 @@
+"""Database paths become bounded platform GET downloads and scoped tool inputs."""
+import io
+import json
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from threading import Thread
+from zipfile import ZipFile
+import pytest
+from test_workbench_version_flow import service,group,run_prepare,TRACE
+from test_workbench_version_local import local_tool
+from perfsage.workbench.contracts import WorkbenchError
+from perfsage.workbench.version_path_downloads import logical_path,validate_download
+from perfsage.workbench import worker
+
+
+@pytest.fixture
+def download_server():
+    zipped=io.BytesIO()
+    with ZipFile(zipped,'w') as archive:
+        for name in ('case1.json','case2.json'):
+            archive.writestr(name,json.dumps([dict(test_case_name=name,execution_id='once',operation_name='scroll',start_us=1000000,end_us=1020000)]))
+    state={'calls':[],'failure':None,'payload':zipped.getvalue()}
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,*args):pass
+        def do_GET(self):
+            state['calls'].append(self.path)
+            if state['failure'] and self.path.endswith(state['failure']):self.send_error(404);return
+            data=(state['payload'] if self.path.endswith('operations.zip') else
+                  json.dumps({'8:1':{'42':'/data/music'}}).encode() if self.path.endswith('io-map.json') else TRACE)
+            self.send_response(200);self.send_header('Content-Length',str(len(data)+(20 if state.get('truncated') else 0)));self.end_headers();self.wfile.write(data)
+    server=ThreadingHTTPServer(('127.0.0.1',0),Handler);thread=Thread(target=server.serve_forever,daemon=True);thread.start()
+    try:yield state,'http://127.0.0.1:'+str(server.server_port)+'/files'
+    finally:server.shutdown();server.server_close();thread.join()
+
+
+def configure_paths(local_tool,url):
+    script=Path(local_tool['script'])
+    text=script.read_text()
+    text=text.replace("if c.get('error'):r=", "if action=='lookup':r['items']=[dict(file_path='capture/a.ftrace',path_prefix='capture/'),dict(file_path='capture/b.ftrace',path_prefix='capture/')]\nif c.get('error'):r=")
+    script.write_text(text)
+    local_tool['download']=dict(base_url=url,operations_suffix='operations.zip',io_map_suffix='io-map.json')
+    script.parent.joinpath('scope_catalog.py').write_text("import sys,json\nfrom pathlib import Path\nr=json.loads(Path(sys.argv[2]).read_text());rows=[]\nfor p in r['operation_files']:rows.extend(json.loads(Path(p).read_text()))\nPath(sys.argv[4]).write_text(json.dumps(rows))\n")
+    script.parent.joinpath('io_file_map.py').write_text("import sys,json\nfrom pathlib import Path\nr=json.loads(Path(sys.argv[2]).read_text());Path(sys.argv[4]).write_text(Path(r['io_map_file']).read_text())\n")
+
+
+def test_platform_downloads_auxiliary_once_and_passes_actual_tools(tmp_path,local_tool,download_server,monkeypatch):
+    state,url=download_server;configure_paths(local_tool,url)
+    app,client,headers,base=service(tmp_path/'workspace',local_tool)
+    selected=group(client,headers,base)
+    with app.state.store.db() as db:
+        rows=db.execute("SELECT value FROM settings WHERE key LIKE 'version-query:%'").fetchall()
+    assert any('file_path' in row[0] for row in rows)
+    response=client.post(base+'/version-import',json={'groups':[selected],'request_key':'paths'},headers=headers).json()
+    with app.state.store.db() as db:
+        frozen=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(response['id'],)).fetchone()[0])
+    units=frozen['version_execution_units']['units']
+    assert len(units)==2 and all(unit['correspondence']=='unknown' for unit in units)
+    job=run_prepare(app,response['job_id']);assert job['status']=='completed'
+    assert state['calls']==['/files/capture/operations.zip','/files/capture/io-map.json','/files/capture/a.ftrace','/files/capture/b.ftrace']
+    captured={}
+    def submit(*args,**kwargs):captured.update(kwargs);return {'run_id':'synthetic'}
+    monkeypatch.setattr(worker.tasks,'submit_trace_task',submit)
+    worker.submit_analysis(app.state.store,job,{'configuration':{},'dataset_ids':[response['id']]})
+    contexts=captured['configuration']['source_contexts'];assert len(contexts)==2
+    assert {value['capture_name'] for value in contexts.values()}=={'a.ftrace','b.ftrace'}
+    assert len({value['data_directory'] for value in contexts.values()})==1
+    from perfsage.vnext.local_tools import collect
+    sources=[dict(source_id=str(i),path=path,side='target',**context) for i,(path,context) in enumerate(contexts.items())]
+    facts=collect(tmp_path/'analysis',sources,'frame_duration',Path(local_tool['script']).parent)
+    assert facts['status']['scope_catalog']['status']=='succeeded'
+    assert facts['status']['scope_catalog']['records']==2
+    with app.state.store.db() as db:
+        frozen=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(response['id'],)).fetchone()[0])
+    assert set(frozen['version_verification'].values())=={'download_observed_only'}
+    from perfsage.vnext.io_converter import _directory_map_records
+    from perfsage.vnext.local_tools import io_converter_config
+    context=next(iter(contexts.values()))
+    from perfsage.vnext.io_converter import _request
+    observations=[dict(source_id='0',observation_id='o',result={'kernel_wait_context':{'io_requests':[{'dev':'8:1','ino':42}]}})]
+    request=_request(observations,sources)
+    records,status=_directory_map_records(tmp_path/'analysis',request,io_converter_config(Path(local_tool['script']).parent))
+    assert next(iter(records.values()))['status']=='mapped'
+    # Repeating prepare validates completed files without downloading them again.
+    run_prepare(app,response['job_id']);assert len(state['calls'])==4
+
+
+@pytest.mark.parametrize('failure',('operations.zip','io-map.json'))
+def test_missing_auxiliary_blocks_ready(tmp_path,local_tool,download_server,failure):
+    state,url=download_server;state['failure']=failure;configure_paths(local_tool,url)
+    app,client,headers,base=service(tmp_path/'workspace',local_tool)
+    selected=group(client,headers,base)
+    ack=client.post(base+'/version-import',json={'groups':[selected],'request_key':'paths'},headers=headers).json()
+    assert run_prepare(app,ack['job_id'])['status']=='failed'
+    with app.state.store.db() as db:assert db.execute('SELECT status FROM datasets WHERE id=?',(ack['id'],)).fetchone()[0]!='ready'
+
+
+@pytest.mark.parametrize('path',('../a','a/../b','a/%252e%252e/b','http://evil/a','a\\b','a?x'))
+def test_bad_database_paths_rejected(path):
+    with pytest.raises(WorkbenchError):logical_path(path)
+
+
+def test_fixed_prefix_join_and_config():
+    assert logical_path('/capture/path/')=='capture/path'
+    assert validate_download(dict(base_url='http://10.1.2.3/files',operations_suffix='ops.zip',io_map_suffix='io.json'))['operations_suffix']=='ops.zip'
+
+
+def test_target_baseline_auxiliary_contexts_are_separate(tmp_path,local_tool,download_server,monkeypatch):
+    state,url=download_server;configure_paths(local_tool,url)
+    app,client,headers,base=service(tmp_path/'workspace',local_tool)
+    groups=[group(client,headers,base,'target'),group(client,headers,base,'baseline')]
+    ack=client.post(base+'/version-import',json={'groups':groups,'request_key':'both'},headers=headers).json()
+    job=run_prepare(app,ack['job_id']);assert job['status']=='completed'
+    captured={}
+    monkeypatch.setattr(worker.tasks,'submit_trace_task',lambda *a,**kw:captured.update(kw))
+    worker.submit_analysis(app.state.store,job,{'configuration':{},'dataset_ids':[ack['id']]})
+    contexts=captured['configuration']['source_contexts']
+    baseline_roots={contexts[path]['data_directory'] for path in captured.get('baseline',[]) or []}
+    assert len(contexts)==4 and len(baseline_roots)==1
+    assert len({row['data_directory'] for row in contexts.values()})==2
+    assert len(state['calls'])==8
+
+
+def test_unsafe_operations_zip_never_publishes_ready(tmp_path,local_tool,download_server):
+    state,url=download_server;bad=io.BytesIO()
+    with ZipFile(bad,'w') as archive:archive.writestr('../escape.json','[]')
+    state['payload']=bad.getvalue();configure_paths(local_tool,url)
+    app,client,headers,base=service(tmp_path/'workspace',local_tool)
+    selected=group(client,headers,base)
+    ack=client.post(base+'/version-import',json={'groups':[selected],'request_key':'bad-zip'},headers=headers).json()
+    assert run_prepare(app,ack['job_id'])['status']=='failed'
+    assert not list((tmp_path/'workspace').rglob('escape.json'))
+
+
+def test_truncated_download_blocks_ready(tmp_path,local_tool,download_server):
+    state,url=download_server;state['truncated']=True;configure_paths(local_tool,url)
+    app,client,headers,base=service(tmp_path/'workspace',local_tool)
+    selected=group(client,headers,base)
+    ack=client.post(base+'/version-import',json={'groups':[selected],'request_key':'truncated'},headers=headers).json()
+    assert run_prepare(app,ack['job_id'])['status']=='failed'
+
+
+def test_changed_download_settings_do_not_retarget_frozen_job(tmp_path,local_tool,download_server):
+    state,url=download_server;configure_paths(local_tool,url)
+    app,client,headers,base=service(tmp_path/'workspace',local_tool)
+    selected=group(client,headers,base)
+    ack=client.post(base+'/version-import',json={'groups':[selected],'request_key':'frozen'},headers=headers).json()
+    with app.state.store.db(write=True) as db:
+        settings=json.loads(db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()[0])
+        settings['download']['base_url']+='/other'
+        db.execute("UPDATE settings SET value=? WHERE key='version-provider'",(json.dumps(settings),))
+    job=run_prepare(app,ack['job_id'])
+    assert job['status']=='failed' and job['error_code']=='snapshot_expired'
+    assert state['calls']==[]

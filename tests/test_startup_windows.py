@@ -26,12 +26,14 @@ def test_first_draw_fallback_is_shared_by_excel_and_automatic_startup(tmp_path):
     ]),encoding='utf-8')
     book=tmp_path/'launch.xlsx';_workbook(book,trace=trace.as_uri(),start=1000,end=1500)
     report=run_startup_workbook(book,tmp_path/'window',trace_workers=1)
-    auto=run_startup_traces([trace],tmp_path/'auto',workers=1)
+    auto=run_startup_traces([trace],tmp_path/'auto',workers=1,stop_at_first_frame=True)
     for result_path in (report.parent/'result.json',tmp_path/'auto'/'analysis.json'):
         row=json.loads(result_path.read_text(encoding='utf-8'))['startups'][0]
         assert row['first_frame_us']==1350000
         assert row['milestone_evidence']['first_frame']=='application_draw_completed_fallback'
         assert row['first_frame_evidence']['name']=='draw'
+    automatic=json.loads((tmp_path/'auto'/'analysis.json').read_text(encoding='utf-8'))['startups'][0]
+    assert automatic['complete_us']==automatic['first_frame_us']
     assert '首帧绘制完成' in report.read_text(encoding='utf-8')
 
 

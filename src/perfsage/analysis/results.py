@@ -5,7 +5,7 @@ from .model_candidates import is_llm_candidate
 
 
 def _hypothesis_title(hypothesis):
-    if hypothesis.get('source')=='window_observation':
+    if hypothesis.get('source') in ('window_observation','window_execution'):
         return hypothesis.get('summary') or '原因待确认'
     if hypothesis.get('source')=='codrax':
         return hypothesis.get('summary') or hypothesis.get('cause') or '原因待确认'

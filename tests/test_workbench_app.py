@@ -22,6 +22,25 @@ def service(tmp_path):
     return app,client,headers,project,outsider
 
 
+@pytest.mark.parametrize('name,kind,code',[
+    ('windows.xlsx','trace','excel_selected_as_trace'),
+    ('WINDOWS.XLSX','trace','excel_selected_as_trace'),
+    ('capture.ftrace','windows','non_excel_selected_as_windows'),
+    ('capture.zip','windows','non_excel_selected_as_windows')])
+def test_upload_type_mismatch_rejected_without_creating_data_or_job(service,name,kind,code):
+    app,client,headers,project,_=service
+    with app.state.store.db() as db:
+        before=[db.execute('SELECT COUNT(*) FROM '+table).fetchone()[0]
+                for table in ('assets','datasets','jobs')]
+    response=client.post('/api/workbench/v1/projects/'+project['id']+'/uploads',
+        params={'name':name,'kind':kind},content=b'must not persist',headers=headers)
+    assert response.status_code==422 and response.json()['error_code']==code
+    with app.state.store.db() as db:
+        assert before==[db.execute('SELECT COUNT(*) FROM '+table).fetchone()[0]
+                        for table in ('assets','datasets','jobs')]
+    assert not list(app.state.store.project_dir(project['id']).glob('uploads/*'))
+
+
 def test_page_release_and_optional_session_probe(service):
     app,client,headers,_,_=service
     release=client.get('/health').json()['release']
@@ -42,6 +61,23 @@ def test_page_release_and_optional_session_probe(service):
     assert client.get('/api/workbench/v1/bootstrap').json()=={'user':None,'csrf':''}
     assert client.get('/api/workbench/v1/session').status_code==401
     assert client.get('/api/workbench/v1/jobs').status_code==401
+
+
+@pytest.mark.parametrize('platform',['all','aosp','harmony'])
+def test_analysis_platform_is_frozen_and_validated(service,platform):
+    app,client,headers,project,_=service
+    base='/api/workbench/v1/projects/'+project['id']
+    uploaded=client.post(base+'/uploads?name=sample.ftrace',content=b'synthetic',headers=headers).json()
+    profile=client.get(base+'/profiles').json()['items'][0]['id']
+    request=dict(request_key='platform',dataset_ids=[uploaded['id']],profile_id=profile,kind='trace',frame_platform=platform)
+    response=client.post(base+'/jobs',json=request,headers=headers)
+    assert response.status_code==202
+    with app.state.store.db() as db:
+        frozen=json.loads(db.execute('SELECT request FROM jobs WHERE id=?',(response.json()['id'],)).fetchone()[0])
+    assert frozen['frame_platform']==platform
+    request['frame_platform']='invalid'
+    rejected=client.post(base+'/jobs',json=request,headers=headers)
+    assert rejected.status_code==422 and rejected.json()['error_code']=='invalid_frame_platform'
 
 
 def test_ui_is_frozen_until_restart(tmp_path,monkeypatch):
@@ -82,6 +118,22 @@ def test_assistant_resource_context_does_not_include_private_configuration(servi
     profile=context['profiles'][0]['id']
     response=client.post('/api/workbench/v1/assistant/plan',headers=headers,json={'message':'查看这个任务','profile_id':profile,'selected_job_id':'not-a-job'})
     assert response.status_code==422 and response.json()['error_code']=='invalid_assistant_context'
+
+
+def test_assistant_chat_history_does_not_execute_tasks(service,monkeypatch):
+    app,client,headers,_,_=service
+    from perfsage.workbench import assistant
+    seen=[]
+    def planner(config,message,context=None,history=None):
+        seen.append(history);return {'source':'model','plan':{'action':'chat','reply':'你好'}}
+    monkeypatch.setattr(assistant,'plan',planner)
+    history=[{'role':'user','content':'我有Excel'}]
+    profile=client.get('/api/workbench/v1/profiles').json()['items'][0]['id']
+    response=client.post('/api/workbench/v1/assistant/plan',headers=headers,
+        json={'message':'怎么接入？','profile_id':profile,'history':history})
+    assert response.status_code==200 and response.json()['plan']['action']=='chat'
+    assert seen==[history]
+    with app.state.store.db() as db:assert db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0]==0
 
 
 def test_assistant_plans_do_not_execute_tasks_and_require_session(service,monkeypatch):

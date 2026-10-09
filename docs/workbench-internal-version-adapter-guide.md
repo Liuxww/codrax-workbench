@@ -2,7 +2,7 @@
 
 更新日期：2026-10-08。面向内部数据服务开发人员和工作台接入人员。
 
-如由内部 Agent 实现 PerfSage 的 `local_tools/version_source.py`，优先使用 [本地工具完整适配指南](internal-agent-version-local-tools-guide.md)。该指南明确脚本、集中配置、workspace 下成品/临时路径、文件式调用和实施验收。当前本地传输尚未接通；本指南已运行的传输仅为 HTTP。
+如由内部 Agent 实现 PerfSage 的 `local_tools/version_source.py`，优先使用 [本地工具完整适配指南](internal-agent-version-local-tools-guide.md)。该指南明确脚本、集中配置、workspace 下成品/临时路径、文件式调用和实施验收。本地文件传输现已接通，推荐只启动工作台；HTTP 传输保留兼容。
 
 目标流程是：**选择产品 → 选择版本 → 查询文件 → 用户选择文件 → 下载 → 校验并准备 → 提交分析**。
 
@@ -54,7 +54,7 @@
 
 分析入口分别汇总目标侧和基线侧的有效资产，保留各组来源，不根据目标 1/基线 1 的位置强行逐帧配对。目标/基线身份由用户指定，不按版本号大小推断。这项限制只针对按版本获取入口，不改变已有上传或目录接入的限制、根因和统计规则。
 
-当前已实现消息校验、前后端查询入口、HTTP 适配器和 prepare 下载队列接线。内部数据工具仍需内部团队提供，CLI 和按用例自动调度尚未实现。可用配置、工作台接口与 HTTP 下载传输方式见 [配置与运行](workbench-version-source-runtime.md)。
+当前已实现消息校验、前后端查询入口、HTTP 适配器和 prepare 下载队列接线。内部数据工具仍需内部团队提供；本地文件传输已实现，按用例自动调度尚未实现。可用配置、工作台接口与 HTTP 下载传输方式见 [配置与运行](workbench-version-source-runtime.md)。
 
 协议细则以 [版本数据契约](workbench-version-source-contract.md) 为准，校验实现见 [version_source_contract.py](../src/perfsage/workbench/version_source_contract.py)。协议名 `perfsage-version-source/1` 是内部兼容标识，前端产品名仍为 Codrax。
 
@@ -72,9 +72,9 @@
 
 可以用内部 HTTP 服务或可执行工具。两者必须转换为下文的相同 JSON 消息与字节流约定。
 
-当前 HTTP 适配器使用固定 metadata_url 和 download_url。元数据接口 POST JSON，下载响应体为字节流，X-Codrax-Receipt 响应头为标准 Base64 编码的 JSON 回执。具体配置与接口见配置与运行文档；浏览器只访问工作台。CLI 适配仍待实现。
+兼容的 HTTP 适配器使用固定 metadata_url 和 download_url。元数据接口 POST JSON，下载响应体为字节流，X-Codrax-Receipt 响应头为标准 Base64 编码的 JSON 回执。具体配置与接口见配置与运行文档；浏览器只访问工作台。推荐采用已接通的本地文件适配统一运行。
 
-本地脚本的拟实施契约现已收敛为已有 local_tools 的文件式调用：`--request-json`、`--result-json`，补充平台生成的 `--config-json` 和下载专用 `--download-file`。不采用原先讨论的 stdin/stdout 元数据方案。调用使用固定 Python 脚本、`shell=False`，stdout 不作为数据接口，下载字节和 JSON 回执写入各自指定文件。具体参数、临时容量、取消和恢复要求见本地工具完整适配指南；此段是实施目标，不表示已支持 CLI。
+本地脚本已采用 local_tools 的文件式调用：`--request-json`、`--result-json`，补充平台生成的 `--config-json` 和下载专用 `--download-file`。调用使用固定 Python 脚本、`shell=False`，stdout 不作为数据接口，下载字节和 JSON 回执写入各自指定文件。具体参数、临时容量、取消和恢复要求见本地工具完整适配指南。只启动原工作台服务即可；内部团队实现真实数据访问逻辑。
 
 元数据使用 UTF-8，单条不超过 1 MiB；每页最多 500 项。下载不放进 JSON/base64，也不整文件读入内存。列表和查询默认截止时间 30 秒，下载默认上限 3600 秒；平台预算可缩短。API 或 CLI 必须可以被取消，CLI 的子进程也要清理。
 

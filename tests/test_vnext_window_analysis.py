@@ -1004,7 +1004,9 @@ def test_fence_window_investigates_complete_frames_before_observed_gap(tmp_path,
     assert row['preceding_frame_count']==1
     assert [detail['frame']['relation'] for detail in row['details']]==['prior']
     assert [(query['start_time_us'],query['end_time_us']) for query in requested]==[
-        (100045000,100060000)]
+        (100040000,100060000), (100030000,100040000), (100030000,100060000)]
+    # Keep the frame cause, investigate its missing pre-frame gap separately,
+    # and obtain a continuous chart through the current frame's end.
     assert row['frame_decision']['basis']=='frame_duration'
     assert row['frame_decision']['interval']['interval_ns']==20_000_000
     assert any(item['title']=='应用未绘帧（待核实）' for item in row['observations'])

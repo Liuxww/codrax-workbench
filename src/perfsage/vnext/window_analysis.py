@@ -115,7 +115,15 @@ def _relevant_frames(raw, start_ns, end_ns, *, lookback_ns, limit=256,frame_plat
                    for row in frames if row['end_ns']>start_ns]
     # In-window frames remain first priority. Keep the full bounded preceding
     # window so its longest frame cannot disappear behind the latest 12.
+    # A dense interval must not lose its long frame behind the first 256
+    # short frames. Retain the longest complete overlapping frame while
+    # keeping the existing discovery budget and chronological order.
     selected = overlapping[:limit]
+    longest=max((row for row in overlapping if row.get('marker_complete',True)),
+                key=lambda row:row['end_ns']-row['start_ns'],default=None)
+    if limit and longest is not None and longest not in selected:
+        selected[-1]=longest
+        selected.sort(key=lambda row:(row['start_ns'],row['thread_id']))
     remaining = max(0, limit-len(selected))
     selected = prior[-remaining:]+selected
     return selected, truncated or len(overlapping)>limit or len(prior)>remaining
@@ -747,7 +755,10 @@ def _select_window_scope(request: WindowRequest, trace: WindowTrace) -> WindowSe
             raw, frames, start_ns, end_ns, lookback_ns, frame_decision)
         if frame_decision['kind'] == 'long_frame':
             analysis_interval = frame_decision['analysis_interval']
-            analysis_interval['start_ns'] = max(analysis_interval['start_ns'], start_ns-lookback_ns)
+            # Lookback bounds preceding context, never the selected frame's
+            # own facts: a long frame can begin before that context window.
+            context_start=min(start_ns-lookback_ns,frame_decision['representative']['start_ns'])
+            analysis_interval['start_ns'] = max(analysis_interval['start_ns'], context_start)
             analysis_interval['interval_ns'] = analysis_interval['end_ns'] - \
                 analysis_interval['start_ns']
     frame_ids = _window_frame_ids(frames, frame_decision) if kind == 'fence-gap' else []
@@ -1082,10 +1093,29 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all', 
         findings = _group_window_findings(ranked, selection, request)
         interval = _collect_window_interval(request, facts_query, selection, trace)
         experience_info = _classify_window_experience(request, selection, trace)
-        results.append(project_window_result(
+        result=project_window_result(
             selection=selection, ranked=ranked, experience_info=experience_info,
             request=request, interval=interval, findings=findings,
-            present_signal_capability=bool(trace.raw.get('present_signals')), analyzed=analyzed))
+            present_signal_capability=bool(trace.raw.get('present_signals')), analyzed=analyzed)
+        if kind=='fence-gap' and selection.frame_decision['kind']=='long_frame':
+            selected=selection.frame_decision['representative']
+            marker=_DOFRAME if selected.get('platform')=='android' else _HM_FRAME
+            # Locate only the nearest predecessor on this Trace's same thread;
+            # no enlarged candidate population or cross-Trace frame pairing.
+            preceding=max((span for span in (trace.raw.get('functions') or {}).get(str(selected['thread_id']),[])
+                if marker.search(span.get('name') or '') and span['end_ns']<=selected['start_ns']),
+                key=lambda span:span['start_ns'],default=None)
+            if preceding:
+                from .window_pre_frame import investigate_pre_frame
+                pre_frame=investigate_pre_frame(trace.raw,preceding,selected,selection.analysis_interval['start_ns'],
+                    facts_query=facts_query,frame_analyzer=frame_analyzer,chart_projector=chart_projector,
+                    policy=trace.policy,backend=backend)
+                if pre_frame:
+                    result['pre_frame_analysis']=pre_frame
+                    result['explanations'].extend(pre_frame['explanations'])
+                    result['observations'].append(dict(title='帧前工作取证',status=pre_frame['status'],evidence=pre_frame['reason']))
+                    if pre_frame.get('trace_evidence'):result['interval_trace_evidence']=pre_frame['trace_evidence']
+        results.append(result)
     return results
 
 
@@ -1360,7 +1390,8 @@ def run_window_rows(input_rows, workspace, *, kind, download_workers=4,trace_wor
             if not cancelled():apply_fallbacks(batch,config,workspace,kind=kind)
             results.extend(batch)
             if on_batch:on_batch(path,batch)
-            LOG.warning('stage=interval_trace status=completed trace=%s windows=%d',
+            LOG.warning('stage=interval_trace status=%s trace=%s windows=%d',
+                        'failed' if batch and all(row.get('status')=='failed' for row in batch) else 'completed',
                         Path(path).name, len(batch))
     results.sort(key=lambda row: row['window']['row'])
     if kind=='fence-gap':
@@ -1410,7 +1441,9 @@ def run_window_rows(input_rows, workspace, *, kind, download_workers=4,trace_wor
                     row.get('candidate_thread_count',0))
     report = dict(kind=kind, trace_count=len(by_trace), windows=results)
     if allow_partial or on_batch:
-        report['status']='cancelled' if cancelled() else 'partial' if any(r.get('status')=='failed' for r in results) else 'completed'
+        failed=sum(row.get('status') in ('failed','outside_trace') for row in results)
+        report['status']=('cancelled' if cancelled() else 'failed' if results and failed==len(results)
+                          else 'partial' if failed else 'completed')
     from contextlib import nullcontext
     from ..report_recovery import atomic_text
     with (publication_guard or nullcontext)():

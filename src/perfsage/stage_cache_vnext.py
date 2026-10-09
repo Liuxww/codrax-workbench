@@ -12,6 +12,13 @@ from time import perf_counter,time,sleep
 from .analysis_state import AnalysisState, fingerprint, encode
 
 
+def _native_path(path):
+    """Preserve full cache identities while allowing Windows long artifact paths."""
+    value=str(Path(path).absolute())
+    if os.name!='nt' or value.startswith('\\\\?\\'):return value
+    return '\\\\?\\UNC\\'+value[2:] if value.startswith('\\\\') else '\\\\?\\'+value
+
+
 @dataclass
 class StageResult:
     key: str
@@ -90,7 +97,7 @@ class StageCache:
         if not artifact or cached.get('format')!='gzip-json/1':return None
         path=self._artifact_path(key)
         try:
-            with gzip.open(str(path),'rt',encoding='utf-8') as stream:value=json.load(stream)
+            with gzip.open(_native_path(path),'rt',encoding='utf-8') as stream:value=json.load(stream)
         except (OSError,EOFError,json.JSONDecodeError):return None
         return value if cached.get('checksum')==self._value_checksum(value) else None
 
@@ -145,19 +152,20 @@ class StageCache:
                 buffer.extend(data)
                 if stream is None and size>self.inline_bytes:
                     self.artifact_dir.mkdir(parents=True,exist_ok=True)
-                    stream=gzip.open(str(temporary),'wb',compresslevel=1)
+                    stream=gzip.open(_native_path(temporary),'wb',compresslevel=1)
                 if stream is not None and len(buffer)>=1024*1024:
                     digest.update(buffer);stream.write(buffer);buffer.clear()
             digest.update(buffer)
             checksum=digest.hexdigest()
             if stream is None:return dict(value=value,checksum=checksum)
             stream.write(buffer);stream.close();stream=None
-            os.replace(str(temporary),str(path))
+            os.replace(_native_path(temporary),_native_path(path))
             return dict(artifact=path.name,format='gzip-json/1',checksum=checksum,
                         uncompressed_bytes=size)
         finally:
             if stream is not None:stream.close()
-            if temporary.exists():temporary.unlink()
+            native_temporary=Path(_native_path(temporary))
+            if native_temporary.exists():native_temporary.unlink()
 
     def lookup(self, stage, version, inputs, dependencies=()):
         """Return a verified hit without running compute, or None."""

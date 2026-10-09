@@ -214,17 +214,27 @@ def validate_window_rows(rows, *, default_application=None, trace_root=None):
 
 
 def acquire_traces(rows, cache_root, *, workers=4, timeout_seconds=120,
-                   max_bytes=2 * 1024 * 1024 * 1024):
+                   max_bytes=2 * 1024 * 1024 * 1024,cancelled=lambda:False,max_total_bytes=None):
     """Resolve local paths and bounded concurrent downloads, once per URL."""
     cache_root = Path(cache_root).resolve()
     cache_root.mkdir(parents=True, exist_ok=True)
     index_path = cache_root / 'download-index.json'
     index = json.loads(index_path.read_text(encoding='utf-8')) if index_path.is_file() else {}
     unique = list(dict.fromkeys(row['trace'] for row in rows))
+    from threading import Lock
+    budget_lock=Lock();total_bytes=0
+    def account(size):
+        nonlocal total_bytes
+        with budget_lock:
+            total_bytes+=size
+            if max_total_bytes is not None and total_bytes>max_total_bytes:
+                raise ValueError('Trace inputs exceed max_total_bytes')
     if not 1 <= int(workers) <= 16:
         raise ValueError('download workers must be between 1 and 16')
 
     def obtain(location):
+        from perfsage.startup_checkpoint import check_cancelled
+        check_cancelled(cancelled)
         parsed = urlsplit(location)
         if parsed.scheme not in ('http', 'https'):
             if parsed.scheme and not (len(parsed.scheme) == 1 and location[1:2] == ':'):
@@ -232,12 +242,21 @@ def acquire_traces(rows, cache_root, *, workers=4, timeout_seconds=120,
             path = Path(location).expanduser().resolve()
             if not path.is_file():
                 raise FileNotFoundError('Trace path not found: ' + str(path))
+            if path.stat().st_size>max_bytes:raise ValueError('local Trace exceeds max_bytes')
+            account(path.stat().st_size)
             return dict(path=str(path), downloaded=False, cache_hit=True,
                         size_bytes=path.stat().st_size)
         key = hashlib.sha256(location.encode('utf-8')).hexdigest()
         prior = index.get(key) or {}
         previous_path = cache_root / str(prior.get('filename', ''))
         if prior.get('filename') and previous_path.is_file() and previous_path.stat().st_size == prior.get('size_bytes'):
+            if previous_path.stat().st_size>max_bytes:raise ValueError('cached Trace exceeds max_bytes')
+            checksum=hashlib.sha256()
+            with previous_path.open('rb') as cached:
+                for block in iter(lambda:cached.read(1024*1024),b''):
+                    check_cancelled(cancelled);checksum.update(block)
+            if checksum.hexdigest()!=prior.get('sha256'):raise ValueError('cached Trace content changed')
+            account(previous_path.stat().st_size)
             return dict(path=str(previous_path), downloaded=True, cache_hit=True,
                         size_bytes=prior['size_bytes'], sha256=prior.get('sha256'), key=key,
                         filename=prior['filename'])
@@ -248,12 +267,14 @@ def acquire_traces(rows, cache_root, *, workers=4, timeout_seconds=120,
                 length = 0
                 digest = hashlib.sha256()
                 while True:
+                    check_cancelled(cancelled)
                     block = response.read(1024 * 1024)
                     if not block:
                         break
                     length += len(block)
                     if length > max_bytes:
                         raise ValueError('downloaded Trace exceeds max_bytes')
+                    account(len(block))
                     stream.write(block)
                     digest.update(block)
                 disposition = response.headers.get_filename() or ''

@@ -2,17 +2,17 @@
 
 右下角“Codrax 助手”支持展开、收起和 Escape。自然语言请求通过登录会话与 CSRF 校验后的 `POST /api/workbench/v1/assistant/plan` 提交，消息上限 256 字符。对话只在当前页面内存保存，退出登录清除；不保存私人对话到历史报告。
 
-助手优先使用服务启动配置文件 `deployment.json` 的 `assistant_model`；未设置该项时兼容旧版本当前分析 profile 的 `config.llm`。文件中显式设置 enabled=false 时只使用内置指令，不回退到 profile 模型。助手不运行 Codrax Trace CLI 来伪装通用对话。服务端使用已有 `vnext.llm_runner.validate_config` 验证登记端点及密钥环境变量；密钥、模型端点和配置不返回浏览器。不自动读取其他项目目录、Trace、报告内容或执行器私人配置。只发送用户输入和限定动作契约，最多两个并发模型请求，超时最多 20 秒，回复最多 64 KiB、300 个输出 token，不自动跨端点重试。
+助手优先使用服务启动配置文件 `deployment.json` 的 `assistant_model`；未设置该项时兼容旧版本当前分析 profile 的 `config.llm`。文件中显式设置 enabled=false 时只使用内置指令，不回退到 profile 模型。助手不运行 Codrax Trace CLI 来伪装通用对话。服务端复用已有模型配置校验；密钥直接写配置文件，不返回浏览器。不自动读取 Trace 正文或私人配置。模型接收当前输入、最多6条成功对话、限定的工作台公开元数据和动作契约，最多两个并发请求。timeout_seconds允许1至120秒，实际使用配置值；回复最多64 KiB、1024输出token，不自动跨端点重试。
 
 在已有部署文件中添加以下字段，保留其 allowed_hosts、allowed_origins 等访问设置：
 
 ```json
-{"assistant_model":{"enabled":true,"timeout_seconds":20,"endpoints":[{"id":"internal","url":"https://MODEL-HOST/v1/chat/completions","model":"MODEL-NAME","api_key_env":"CODRAX_MODEL_KEY"}]}}
+{"assistant_model":{"enabled":true,"timeout_seconds":60,"endpoints":[{"id":"internal","url":"http://MODEL-HOST/v1/chat/completions","model":"MODEL-NAME","api_key":"替换为实际密钥，无鉴权时留空字符串"}]}}
 ```
 
-沿用已有分析模型契约：HTTPS、OpenAI Chat Completions 兼容接口，以及服务进程环境中的密钥。当前 HTTP 门户访问方式与模型端点协议相互独立。当前本地默认 profile 仅登记 Codrax Trace 执行器，`llm.enabled=false`；真实模型自然语言理解尚未验收。未登记对话模型时，页面明确提示并使用有限的内置导航指令，不宣称模型已经理解。
+接口为 HTTP 或 HTTPS 的 OpenAI Chat Completions 兼容接口，密钥直接放在上述配置文件。助手模型与 Trace 执行器分别登记。未登记对话模型时，页面明确提示并使用有限的内置导航指令，不宣称模型已经理解。普通对话输出 `action=chat` 与纯文本 `reply`；操作输出既有结构化动作，不能用聊天回复替代执行结果。
 
-无需 add-profile，也不写数据库。Linux 服务已通过 --deployment /etc/perfsage/deployment.json 加载该文件；修改后重启服务。enabled=true 时只允许一个端点，校验端点字段、密钥环境变量和超时，不合法时启动失败而非静默回退。未配置 assistant_model 的旧部署文件继续可用。模板 deploy/workbench-linux/deployment-assistant.example.json 默认关闭，地址占位符及模型名需要替换；它的访问配置只适用于本机，内网部署应把 assistant_model 字段合入 render.py 生成的实际 IP 配置，不能覆盖原有访问设置。新生成配置默认包含 assistant_model.enabled=false。
+无需 add-profile，也不写数据库。Linux 服务通过 --deployment 指定项目内 runtime/config/deployment.json；修改后重启服务。enabled=true时只允许一个端点，校验字段与超时，不合法时启动失败。未配置assistant_model的旧部署文件继续可用。模板deploy/workbench-linux/deployment-assistant.example.json默认关闭，内网只合入assistant_model字段，保留实际IP访问配置。
 
 本机使用模板的启动示例：
 
@@ -20,7 +20,7 @@
 .\outputs\workbench-local\venv\Scripts\perfsage-workbench.exe --workspace outputs/workbench-local/service serve --port 8765 --deployment deploy/workbench-linux/deployment-assistant.example.json
 ```
 
-先停止已有服务，避免同一工作区调度锁冲突。密钥通过服务环境变量注入，systemd 可用 EnvironmentFile 保存密钥环境文件；不把密钥放入浏览器。部署配置不影响 Trace 分析的 profile、预算或已有任务请求。
+先处理活动任务并停止已有服务，避免同一工作区调度锁冲突。密钥只写部署配置文件，不需要环境变量；不把密钥放入浏览器。部署配置不影响 Trace 分析的 profile、预算或已有任务请求。Linux 配置位于项目 `runtime/config/deployment.json`；以启动参数指定的文件为准。
 
 动作限定为查询任务及状态筛选、查看指定完整 job ID、Agent 状态、上传/共享目录/版本入口、新建分析入口、取消/恢复/重新分析建议及帮助。模型不执行动作，只返回结构化意图。没有明确完整 job ID 不提供任务变更按钮；完整 ID 必须出现在用户输入中。程序拒绝未知动作、代码、URL、额外字段、无效状态与过长查询。任务操作读取真实任务的 `allowed_actions`，展示对应按钮；点击后仍走既有任务 API 的状态校验、审计和幂等键。新分析只打开表单，数据、范围、历史选择及提交由用户完成；报告只展示已有下载入口，不自动打开报告。内置指令不会提供任务变更按钮，服务失败不默默代替模型作决策。
 
