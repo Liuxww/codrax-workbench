@@ -241,7 +241,7 @@ def _configuration(path=None):
     return load_configuration(path, module_path=__file__)
 
 
-def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,provider=None,tool_dir=None,analysis_config=None,resume_import=False):
+def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,provider=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False):
     workspace=Path(workspace).resolve();workspace.mkdir(parents=True,exist_ok=True)
     if resume_import and (analysis_config is None or run_id is None):
         raise ValueError('import resume requires an explicit run and frozen configuration')
@@ -327,7 +327,7 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
         immutable_sources={path:context['file_identity'] for path,context in (config.get('source_contexts') or {}).items()
                            if context.get('file_identity')},
         prepared_formats={path:context.get('prepared_format') for path,context in (config.get('source_contexts') or {}).items()
-                          if context.get('file_identity')},defer_immutable=True)]
+                          if context.get('file_identity')},defer_immutable=True,immutable_local=immutable_local)]
     input_roots=[Path(path).resolve() for path in all_inputs]
     directory_roots=[root for root in input_roots if root.is_dir()]
     for source in sources:
@@ -1375,6 +1375,8 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
         if representative:
             original,raw,measurement=representative
             alias=dict(source)
+            if source.get('status')=='discovered':
+                alias.update(status=original['status'],format=original['format'],error=original.get('error'))
             if original.get('status')=='failed':alias.update(status='failed',error=original.get('error'))
             if original.get('conversion'):alias['conversion']=dict(original['conversion'],cache_hit=True)
             parsed.append((alias,raw,dict(measurement,cache_hit=True,shared_content=True,

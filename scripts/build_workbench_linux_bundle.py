@@ -12,14 +12,16 @@ ROOT=Path(__file__).resolve().parents[1]
 def build(wheel,output):
     wheel=Path(wheel) if wheel else None
     directory=ROOT/'deploy'/'workbench-linux'
-    filenames=('console_runtime.py','source_runtime.py','render.py','legacy_entry.py')
+    filenames=('install.sh','start.py','update.py','migrate.py','source_runtime.py','render.py','verify.py','nginx.conf.in','perfsage.service','deployment-assistant.example.json')
     files={'README.md':(directory/'README.md').read_bytes()}
-    # One deployment model. Old system installers and service templates are
-    # deliberately absent from new packages; root aliases use the same runtime.
+    # Exactly one deployment model: systemd supervises the loopback backend,
+    # nginx is the external HTTP entry. Root wrappers delegate to these scripts.
     for name in filenames:
         files['deploy/workbench-linux/'+name]=(directory/name).read_bytes()
-    for name in ('console.py','start.py','update.py','stop.py'):
+    for name in ('start.py','update.py'):
         files[name]=(ROOT/name).read_bytes()
+    for name in ('install.sh','nginx.conf.in','perfsage.service'):
+        if b'\r' in files['deploy/workbench-linux/'+name]:raise ValueError('Linux file must use LF: '+name)
     files['docs/workbench-common-commands.md']=(ROOT/'docs/workbench-common-commands.md').read_bytes()
     files['README.md']=files['README.md'].replace(b'../../docs/workbench-common-commands.md',b'docs/workbench-common-commands.md')
     files['docs/workbench-common-commands.md']=files['docs/workbench-common-commands.md'].replace(b'../deploy/workbench-linux/README.md',b'../README.md')

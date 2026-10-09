@@ -10,11 +10,13 @@ import tempfile
 
 from render import render
 from source_runtime import source_environment, command as source_command
+from update import wait_ready
 
 HERE = Path(__file__).resolve().parent
 
 
 def run(command, **kwargs):
+    print('Step: '+' '.join(map(str,command)),flush=True)
     return subprocess.run([str(item) for item in command], check=True, **kwargs)
 
 
@@ -41,6 +43,8 @@ def start(args):
         raise ValueError('Run this command with sudo on the target Linux server.')
     if sys.version_info < (3, 10):
         raise ValueError('Python 3.10+ required.')
+    if args.public_port==8765:
+        raise ValueError('Public nginx port cannot be 8765 (reserved for the loopback backend); use 80 or another port such as 8080.')
     for name in ('python3', 'nginx', 'systemctl', 'sudo', 'bash', 'useradd', 'getent', 'install', 'nologin', 'realpath'):
         if not shutil.which(name):raise ValueError('Install prerequisite first: ' + name)
     project=Path(getattr(args,'project_root',None) or (HERE.parents[1] if (HERE.parents[1]/'pyproject.toml').is_file() else HERE)).resolve()
@@ -86,6 +90,8 @@ def start(args):
         run(['systemctl', 'reload', 'nginx'])
         run(['systemctl', 'enable', '--now', 'perfsage'])
         run(['systemctl', 'is-active', 'perfsage'])
+        print('Checking loopback backend health…',flush=True)
+        wait_ready(runtime/'data')
         print('Website: ' + url)
         print('Service log: '+str(runtime/'logs/service.log'))
 
@@ -106,6 +112,4 @@ def main():
     return 0
 
 
-if __name__ == '__main__':
-    from legacy_entry import redirect
-    sys.exit(redirect('start'))
+if __name__ == '__main__':sys.exit(main())

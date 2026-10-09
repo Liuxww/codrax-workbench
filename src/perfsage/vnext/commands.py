@@ -92,7 +92,7 @@ def execute_import(args, context):
         context.check(args)
     provider = _load_provider(args, context.error)
     run = create_run(args.inputs, args.workspace, baseline=args.baseline, metrics=args.metrics, refresh_hz=args.refresh_hz, run_id=args.run_id, backend=args.backend, workers=args.workers,
-                     config_path=args.config, source_index=args.source_index, history_runs=args.history_run, jank_mode=args.jank_mode, jank_marker=args.jank_marker, provider=provider, tool_dir=args.tool_dir)
+                     config_path=args.config, source_index=args.source_index, history_runs=args.history_run, jank_mode=args.jank_mode, jank_marker=args.jank_marker, provider=provider, tool_dir=args.tool_dir,immutable_local=True)
     if args.command == 'import':
         result = dict(run_dir=str(run), next='analyze')
     else:

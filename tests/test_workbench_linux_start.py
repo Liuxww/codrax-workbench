@@ -17,7 +17,16 @@ def launcher(monkeypatch):
     monkeypatch.setitem(sys.modules,'render',renderer)
     spec=importlib.util.spec_from_file_location('linux_start',DIRECTORY/'start.py')
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    monkeypatch.setattr(module,'wait_ready',lambda workspace:None)
     return module
+
+
+def test_public_port_cannot_conflict_with_backend(launcher,monkeypatch):
+    monkeypatch.setattr(launcher.sys,'platform','linux')
+    monkeypatch.setattr(launcher.sys,'version_info',(3,10,0))
+    monkeypatch.setattr(launcher.os,'geteuid',lambda:0,raising=False)
+    with pytest.raises(ValueError,match='reserved for the loopback backend'):
+        launcher.start(argparse.Namespace(public_port=8765))
 
 
 def test_partial_installation_is_not_overwritten(launcher,tmp_path):

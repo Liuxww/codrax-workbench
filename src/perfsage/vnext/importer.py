@@ -3,6 +3,7 @@ import csv
 import hashlib
 import json
 import gzip
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from .contracts import (TraceSource, stable_id, validate_comparison_context,
@@ -34,6 +35,22 @@ def digest(path):
     with Path(path).open('rb') as stream:
         for chunk in iter(lambda:stream.read(1024*1024),b''):h.update(chunk)
     return h.hexdigest()
+
+
+def _directory_candidates(root,trace_conversion):
+    """Filter DirEntry names before file checks; prune ignored directories."""
+    pending=[root];found=[]
+    while pending:
+        directory=pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.name in IGNORED:continue
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(Path(entry.path));continue
+                if entry.name.lower() in IGNORED_FILES:continue
+                if _trace_candidate(entry.name,trace_conversion) and entry.is_file():
+                    found.append(Path(entry.path))
+    return sorted(found)
 
 
 def detect(path,event_names=(),max_bytes=256*1024*1024):
@@ -75,7 +92,8 @@ def detect(path,event_names=(),max_bytes=256*1024*1024):
 
 
 def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conversion=None,
-         workers=1, immutable_sources=None, prepared_formats=None, defer_immutable=False):
+         workers=1, immutable_sources=None, prepared_formats=None, defer_immutable=False,
+         immutable_local=False):
     paths=[]
     for item in inputs:
         # Registered immutable inputs already contain canonical absolute paths.
@@ -93,12 +111,8 @@ def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conv
             paths.append((root,(sides or {}).get(str(root),'target'),
                           None if _trace_candidate(root,trace_conversion) else 'unsupported trace extension'))
         else:
-            for path in sorted(root.rglob('*')):
-                relative=path.relative_to(root)
-                if (path.name.lower() not in IGNORED_FILES and
-                        not any(part in IGNORED for part in relative.parts) and
-                        _trace_candidate(path,trace_conversion) and path.is_file()):
-                    paths.append((path,(sides or {}).get(str(root),(sides or {}).get(str(path),'target')),None))
+            for path in _directory_candidates(root,trace_conversion):
+                paths.append((path,(sides or {}).get(str(root),(sides or {}).get(str(path),'target')),None))
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
         raise ValueError('scan workers must be a positive integer')
     def inspect(item):
@@ -109,7 +123,11 @@ def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conv
                                'unsupported_extension' if status=='unsupported' else 'missing',side,status,error)
         try:
             file_identity=(immutable_sources or {}).get(str(path))
-            if defer_immutable and file_identity and path.suffix.lower() in ('.sys','.ftrace','.systrace'):
+            local_raw=immutable_local and path.suffix.lower() in ('.sys','.ftrace','.systrace')
+            if local_raw and not file_identity:
+                from ..source_identity import immutable_identity,fingerprint,LOCAL_KIND
+                file_identity=immutable_identity(path,['cli-local',side],fingerprint(path.stat()),kind=LOCAL_KIND)
+            if (defer_immutable or local_raw) and file_identity and path.suffix.lower() in ('.sys','.ftrace','.systrace'):
                 sha=file_identity['key']
                 return TraceSource(stable_id('source',[sha,side,str(path)]),str(path),sha,
                     file_identity['fingerprint'][2],'unverified_trace',side,'discovered',file_identity=file_identity)
@@ -130,9 +148,12 @@ def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conv
         except (OSError,ValueError) as exc:
             return TraceSource(stable_id('source',str(path)),str(path),'',0,'unreadable',side,'failed',str(exc))
     from .scan_progress import ScanProgress
-    fast_count=sum(bool((immutable_sources or {}).get(str(path))) for path,_,error in paths if not error)
-    deferred_count=sum(bool((immutable_sources or {}).get(str(path))) and path.suffix.lower() in ('.sys','.ftrace','.systrace')
-                       for path,_,error in paths if not error) if defer_immutable else 0
+    fast_count=sum(bool((immutable_sources or {}).get(str(path))) or
+                   (immutable_local and path.suffix.lower() in ('.sys','.ftrace','.systrace'))
+                   for path,_,error in paths if not error)
+    deferred_count=sum((bool((immutable_sources or {}).get(str(path))) and defer_immutable or immutable_local)
+                       and path.suffix.lower() in ('.sys','.ftrace','.systrace')
+                       for path,_,error in paths if not error)
     with ScanProgress((side for _,side,_ in paths), identity_counts=(fast_count,len(paths)-fast_count),deferred_count=deferred_count) as progress:
         def inspect_with_progress(indexed):
             token,item=indexed

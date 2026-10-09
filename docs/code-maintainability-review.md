@@ -1,5 +1,13 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-09 按用户要求恢复 systemd 唯一部署
+
+最终相关轻量回归53 passed（11.82s），包含部署/更新/迁移及新包排除独立入口；git diff --check通过。新包 outputs/workbench-local/perfsage-linux-systemd-only.zip；真实Linux进程、权限、Nginx与网络仍待现场验证。
+
+- 用户撤回独立运行方案，要求只保留原systemd方式。恢复 deploy/workbench-linux 的systemd安装/更新和旧系统布局迁移CLI；根start.py/update.py仅委托这套脚本。删除console.py、stop.py、console_runtime.py、legacy_entry.py、start_user.py及独立部署专项测试，Git历史可恢复；没有删除runtime、账号、Trace、私人配置或服务登记，不自动操作远端服务器。
+- 恢复原项目内安装shell与专用perfsage服务账号、回环8765后端及Nginx外部端口。首次安装加入后端HTTP健康确认，避免is-active即打印成功；禁止Nginx外部端口8765与后端冲突。更新在健康成功后enable已归属当前项目的服务，补回此前独立模式可能取消的开机启动；保持任务保护、备份、未知服务不接管。已有独立runtime缺少服务登记或地址被改写时保守报错，不覆盖数据/私人配置假装恢复。
+- 新发布包仅包含systemd部署入口、安装shell和服务/代理模板；部署文档只保留这一方式。分析引擎、报告模板、事实/缓存与预算不改，其他聊天未提交修改保留。历史记录中的独立部署方案为已撤回方案，不是当前使用指导。
+
 ## 2026-10-09 部署方式收敛为唯一 console 入口
 
 最终轻量回归75 passed（13.20s），含发布包仅含统一部署入口的验证；git diff --check 通过。包 outputs/workbench-local/perfsage-linux-unified-console.zip。未声称完成真实Linux现场部署。
@@ -1611,3 +1619,11 @@ assistant_model.endpoints 支持 api_key 字符串，部署示例和文档改为
 - 配置共享目录在os.scandir的DirEntry阶段过滤既有Trace后缀，无关非目录项不再构建Path、调用Path.stat/lstat或进入准备队列；仍遍历子目录，保留候选路径安全、属性冻结、取消、数量与容量约定。文件数限额仅计算保留的待处理项及候选，附件不再触发限额。普通引擎目录扫描也先过滤名称/忽略路径/后缀，再检查is_file。
 - 实际合成4000份.sys/.ftrace/.SYSTRACE和6001份.txt，禁止发现阶段打开任何内容、禁止无关文件Path.stat/lstat，得到4000候选、0错误并保持排序。默认max_files=10000下不再因10001个混合文件失败。Windows本机发现阶段3.625s，不含生成、持久化或解析；Linux现场未测。结果outputs/mixed-scan-20261009/test_mixed_directory_skips_unr0/discovery-result.json，合成数据同目录mount/capture。
 - 复现：PYTHONPATH=src，outputs/workbench-local/venv/Scripts/python.exe -m pytest tests/test_shared_immutable_identity.py tests/test_workbench_shared_directories.py tests/test_workbench_inputs.py tests/test_vnext_scan_progress.py -q --basetemp outputs/mixed-scan-20261009：72 passed、1 skipped，91.87s（含10001文件创建及整组检查）；skip为环境链接权限。常见文件系统目录项已提供类型，DT_UNKNOWN时系统仍可能查询属性。git diff --check通过；未改变根因、缓存版本或冻结基线。
+
+# 2026-10-09：命令行 run_trace_vnext 本地不可变 Trace 快速导入
+
+- 前次快速路径仅由控制台传递file_identity启用，用户实际使用scripts/run_trace_vnext.py；本次修正CLI run/import组合入口，显式选择immutable_local。本地.sys/.ftrace/.systrace使用immutable_local/1身份（规范完整路径、目标/基线、文件属性），导入不打开内容、不计算内容SHA，discovered/unverified_trace在实际parse任务中验证属性/格式后才转为observed或unsupported/failed。ZIP/GZIP/HTML及其他转换输入维持原探测，显式probe和Python create_run默认行为不变。原始根因规则与名称顺序未改。
+- 共用目录发现改为os.scandir，DirEntry名称筛选先于文件属性检查，提前剪枝既有IGNORED目录，不跟随目录链接；保持排序、输入顺序及去重。run的preflight复用同一发现函数，保留路径存在、非空与配置检查。新身份首次切换导致缓存键变化但不覆盖旧记录；旧导入恢复继续原内容校验，后续新CLI重复运行可命中解析缓存。共享/本地kind明确区分，sha256兼容字段不再表示内容摘要。文件属性完全伪装不变的内容变更依赖不可变约定。
+- 真实cli.main测试：禁止import打开Trace与调用digest；同名目标/基线来源身份分开，导入待验证；实际解析/成功恢复/第二次缓存命中/属性变化恢复失败；实际run的伪sys明确unsupported、正常成员observed；忽略目录剪枝与混合文件检查通过。tests/test_vnext_cli_immutable_import.py、test_vnext_cli_usability.py、test_vnext_scan_progress.py、test_sys_trace.py、test_window_task_protocol.py、test_shared_immutable_identity.py合计36 passed；entry_support、entry_architecture、cli、local_tools、scheduler合计41 passed。首轮1项失败为新测试Windows默认GBK读取UTF-8报告，修正测试显式UTF-8后重验，未改冻结基线。
+- Windows10、Python3.8.3项目venv、8workers。实际CLI import合成4000份Trace加6001份无关文件耗时7.100s（包括扫描、来源归属、导入持久化；不含生成、run的preflight和解析），所有来源discovered，禁止输入内容读取。可复现：PYTHONPATH=src，outputs/workbench-local/venv/Scripts/python.exe outputs/cli-scan-20261009/benchmark.py；产物同目录result.json、settings.json、inputs及workspace。真实scripts/run_trace_vnext.py run单份合成ftrace亦完成，sources=1/analyzed=1、异常1/解释0，日志路径登记1/全量校验0；产物outputs/cli-scan-20261009/script-smoke/20261009-200905-68fb0de0。未打开报告或调用真实模型。
+- 运行源码脚本更新代码即生效，不需要重启控制台；安装包入口需更新安装后再运行。Linux现场与大体积真实Trace未验证，7.100s不代表现场吞吐；维护docs/perfsage-vnext-usage.md中的模式、兼容与迁移说明。git diff --check通过。

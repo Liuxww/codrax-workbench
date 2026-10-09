@@ -1,36 +1,30 @@
-# Codrax 控制台常用命令
+# Codrax 控制台常用命令：仅 systemd + Nginx
 
-唯一方式：项目内直接运行源码，无 systemd/Nginx 安装依赖。Linux、Python3.10+，在项目根目录执行。
-同一 runtime 始终使用同一 Linux 账号，保留既有账号、配置、数据及内部脚本。
+在Linux项目根目录由root执行。项目固定位置，更新必须保留整个runtime和私人配置。
 
 ```bash
-# 首次准备或明确需要安装依赖时执行；已有可用环境不需要重复准备
-python3 console.py setup
+# 首次全新安装（替换实际IP），外部默认80端口
+python3 start.py --server-ip 192.168.1.100
 
-# 后台启动，HTTP就绪成功后可关闭终端
-python3 console.py start
+# 已有systemd部署覆盖源码后的安全更新
+python3 update.py
 
-# 状态、离线诊断和日志
-python3 console.py status
-python3 console.py doctor
+# 状态、日常启停及日志
+systemctl status perfsage --no-pager
+systemctl status nginx --no-pager
+systemctl start perfsage
+systemctl stop perfsage
+journalctl -u perfsage -n 100 --no-pager
 tail -f runtime/logs/service.log
-
-# 现场排障：同一服务命令，日志直接显示；Ctrl+C停止
-python3 console.py start --foreground
-
-# 更新：等待任务结束、停止、覆盖源码但保留runtime，再更新启动
-python3 console.py stop
-python3 console.py update
 ```
 
-start/update 不安装依赖，不运行 pip。缺依赖先明确报错，显式 setup 才安装；离线可加 `--wheelhouse /path/to/wheels`。
-首次设置非私网公司 IP 用 `python3 console.py setup --allow-company-ip`。
-浏览器访问成功打印的 `http://服务器IP:端口`，默认8765，使用 http 而非 https。
-本方式没有自动开机启动，重启服务器后再次 start。
+浏览器访问 `http://服务器IP`；首次若指定 `--public-port 8080`，访问 `http://服务器IP:8080`。
+8765仅为回环后端端口，不能用作Nginx外部端口。关闭SSH后继续运行，已启用systemd的服务开机自启。
+update有活动任务时拒绝停服；手动systemctl stop/restart前自行确认任务结束。
+项目内runtime不迁走，/etc只登记系统服务与Nginx链接。
+缺少服务登记、配置与原项目不符或残留独立模式时，不删除runtime、不清空账号强行重新部署。
 
-配置：runtime/config/deployment.json；选择的路径/解释器：runtime/config/console.json。
-账号数据默认 runtime/data；旧 user-mode 布局自动复用；日志 runtime/logs/service.log。
-运行/排队任务存在时拒绝 stop/update。更新备份 runtime/backups，失败不自动恢复旧源码或强杀。
-start.py/update.py/stop.py 仅为统一命令的兼容别名；不要再调用旧系统安装/迁移脚本。
+console.py、stop.py、start_user.py及独立前后台启动器均已删除，请勿继续使用旧压缩包里的入口。
+root start.py/update.py只是同一systemd入口的薄包装，deploy/workbench-linux/migrate.py仅处理旧系统布局的数据迁移。
 
-完整说明见 [唯一部署方式](../deploy/workbench-linux/README.md)。
+完整说明见 [systemd唯一部署方式](../deploy/workbench-linux/README.md)。

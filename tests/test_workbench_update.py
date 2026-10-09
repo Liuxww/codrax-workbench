@@ -85,6 +85,7 @@ def test_update_order_and_failures_leave_stopped_service(tmp_path,failure):
         stop=calls.index(['systemctl','stop','perfsage']);start=calls.index(['systemctl','start','perfsage'])
         assert stop < next(index for index,row in enumerate(calls) if 'backup' in row) < next(index for index,row in enumerate(calls) if 'install' in row) < start
         assert not any('git' in row or 'init' in row or 'nginx' in row or 'codrax' in row for row in calls)
+        assert calls[-1]==['systemctl','enable','perfsage']
 
 
 @pytest.mark.parametrize('healthy',[True,False])

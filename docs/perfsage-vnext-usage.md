@@ -7,6 +7,10 @@
 并发、后端、刷新率和丢帧口径写入配置；旧参数继续兼容，完整列表
 通过 `python scripts/run_trace_vnext.py run --help-all` 查看。
 
+普通命令行 `run` / `import` 对本地 `.sys`、`.ftrace`、`.systrace` 使用不可变文件约定（名称和内容发布后不再改变）：目录用 `os.scandir()` 提前过滤文件名并剪枝既有忽略目录，不在导入阶段读取内容或计算内容 SHA-256。发现的来源标为 `discovered` / `unverified_trace`；实际解析该文件时验证属性与格式，损坏文件明确失败或不支持，其他文件继续分析。运行前检查仍检查输入存在、非空及配置。ZIP/GZIP/HTML、外部转换和显式 `probe` 保留原检查方式。
+
+本地身份用 `file_identity.kind=immutable_local/1` 区分原内容校验身份，包含规范完整路径、目标/基线和文件属性。旧接口的 `sha256` 字段在此模式保存元数据身份键，不是内容 SHA-256；首次切换会使用新缓存键，不覆盖旧缓存，旧导入的恢复仍按原校验流程。文件内容变化但受检属性完全未变时不可检测，依赖不可变文件约定。命令和配置无需新增参数；源码脚本更新即生效，已安装的包需更新安装后再运行。
+
 ```powershell
 python scripts/run_trace_vnext.py run D:\traces --config config\analysis.json
 python scripts/run_trace_vnext.py run D:\traces --baseline D:\baseline --config config\analysis.json

@@ -42,17 +42,13 @@ def preflight(args, window=False, config=None):
         if remote:
             messages.append('远程 Trace 的可下载性将在下载阶段检查')
         return dict(trace_files=len(paths), windows=len(rows), remote_files=remote, messages=messages)
-    from .importer import _trace_candidate, IGNORED, IGNORED_FILES
+    from .importer import _trace_candidate, _directory_candidates
     paths = []
     for value in args.inputs+args.baseline:
         root = Path(value)
         if not root.exists():
             raise ValueError('输入路径不存在：'+str(root))
-        candidates = [root] if root.is_file() else (p for p in root.rglob('*') if p.is_file()
-                                                    and not any(part in IGNORED for part in p.relative_to(root).parts)
-                                                    and p.name.lower() not in IGNORED_FILES)
-        found = [p for p in candidates if _trace_candidate(
-            p, config.get('trace_conversion'))]
+        found = ([root] if _trace_candidate(root,config.get('trace_conversion')) else []) if root.is_file() else _directory_candidates(root,config.get('trace_conversion'))
         if not found:
             raise ValueError('输入中没有可识别的 Trace 文件：'+str(root))
         if any(p.stat().st_size == 0 for p in found):

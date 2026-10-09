@@ -113,6 +113,9 @@ def perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelh
         runner(['systemctl','start','perfsage'],env)
         runner(['systemctl','is-active','perfsage'],env)
         ready(workspace)
+        # Earlier standalone transitions may have disabled the owned unit.
+        # Enable only after a successful health check, not merely Type=simple.
+        runner(['systemctl','enable','perfsage'],env)
     except (OSError,ValueError,subprocess.CalledProcessError):
         runner(['systemctl','stop','perfsage'],env)
         raise
@@ -172,6 +175,4 @@ def main():
     return 0
 
 
-if __name__=='__main__':
-    from legacy_entry import redirect
-    sys.exit(redirect('update'))
+if __name__=='__main__':sys.exit(main())
