@@ -1579,3 +1579,9 @@ assistant_model.endpoints 支持 api_key 字符串，部署示例和文档改为
 
 - 核对共享目录快速身份后的剩余扫描：不再全量计算内容 SHA，但仍遍历目录、校验来源与属性及识别格式，不是只读文件名。发现 importer.detect 对 .sys 先读 1MiB 文本前缀、再调用容器探测；调整为直接调用既有容器探测，只读文件头与首段头。保留损坏容器判定、其他格式探测、解析范围、输出及缓存版本。
 - 合成大载荷测试记录实际 read 请求，验证有效 .sys 仅读取两段头，非法 magic 仍返回 openharmony_sys_invalid；未以扩展名替代格式验证。PYTHONPATH=src，outputs/workbench-local/venv/Scripts/python.exe -m pytest tests/test_sys_trace.py tests/test_shared_immutable_identity.py tests/test_workbench_shared_directories.py -q：31 passed，14.36s；git diff --check 通过。Linux 挂载目录几千文件的现场扫描耗时未测，不能由此承诺秒级完成；旧安装态需更新并重启。
+# 2026-10-09：复用共享 Trace 已验证格式并区分扫描校验模式
+
+- 普通分析提交携带准备阶段的 prepared_format；importer 仅在对应 immutable_shared 身份与当前属性一致时复用 text_ftrace、gzip_text_ftrace、html_systrace、openharmony_sys，避免准备后再次读取文件头。压缩包、未准备格式、旧内容身份继续原探测，未按扩展名宣称有效；解析事实与缓存版本不变。
+- Trace导入扫描日志显示属性校验与全量校验份数，用于区分新共享数据与旧数据集/上传来源。旧数据没有自动变更身份；现场需更新安装并重启，新接入共享数据才带快速身份。窗口及启动仍使用自身格式探测路径，本项仅消除普通分析重复探测。
+- Windows 项目 venv，PYTHONPATH=src，pytest tests/test_shared_immutable_identity.py tests/test_vnext_scan_progress.py tests/test_workbench_shared_directories.py tests/test_sys_trace.py tests/test_workbench_scheduler.py -q：58 passed，19.68s。测试阻止普通任务准备完成后的 detect 调用，并验证属性变化失败、旧数据不接受格式捷径、日志校验模式。
+- 本机生成4000份不同小体积ftrace，以8线程调用scan(paths,workers=8,immutable_sources=identities,prepared_formats=formats)：4000 observed、0失败，端到端6.517s（含路径整理、属性校验、线程调度）。结果在outputs/scan-metadata-benchmark/result.json，合成文件同目录；不含数据准备、文件生成或事件解析，非Linux/NFS现场基准，不代表分析耗时。git diff --check通过。

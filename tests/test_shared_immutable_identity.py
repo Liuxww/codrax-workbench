@@ -33,6 +33,7 @@ def test_shared_preparation_submission_parse_and_resume_without_full_hash(tmp_pa
     assert entry['file_identity']['kind']=='immutable_shared/1'
     assert prepare_dataset(store,'data')==manifest
     assert validate_manifest_entry(store,mount['project_id'],entry)==trace
+    monkeypatch.setattr('perfsage.vnext.importer.detect',lambda *args:pytest.fail('prepared immutable format was read again'))
     config=load_configuration();config['workers']=1
     config['codrax']={'enabled':False};config['llm']={'enabled':False}
     config['jank_detection']['mode']='frame_duration'
@@ -53,6 +54,27 @@ def test_shared_preparation_submission_parse_and_resume_without_full_hash(tmp_pa
     trace.write_text(TRACE+'changed')
     from perfsage.workbench.contracts import WorkbenchError
     with pytest.raises(WorkbenchError,match='input_changed'):validate_manifest_entry(store,mount['project_id'],entry)
+
+
+def test_scan_reuses_format_only_for_unchanged_immutable_source(tmp_path,monkeypatch,capsys):
+    from perfsage.vnext import importer
+    trace=tmp_path/'a.ftrace';trace.write_text(TRACE)
+    key=str(trace.resolve())
+    identity=immutable_identity(trace,['mount',1,'target'],fingerprint(trace.stat()))
+    original=importer.detect;calls=[]
+    def detect(*args,**kwargs):
+        calls.append(args[0]);return original(*args,**kwargs)
+    monkeypatch.setattr(importer,'detect',detect)
+    rows=importer.scan([trace],immutable_sources={key:identity},prepared_formats={key:'text_ftrace'})
+    assert rows[0].status=='observed' and calls==[]
+    assert '属性校验 1份 | 全量校验 0份' in capsys.readouterr().err
+    # A declared prepared format cannot bypass content inspection on old inputs.
+    importer.scan([trace],prepared_formats={key:'text_ftrace'})
+    assert calls==[trace.resolve()]
+    assert '属性校验 0份 | 全量校验 1份' in capsys.readouterr().err
+    trace.write_text(TRACE+'changed')
+    rows=importer.scan([trace],immutable_sources={key:identity},prepared_formats={key:'text_ftrace'})
+    assert rows[0].status=='failed' and calls==[trace.resolve()]
 
 
 def test_identity_distinguishes_paths_sides_and_replacements(tmp_path):
