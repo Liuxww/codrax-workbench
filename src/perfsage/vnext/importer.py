@@ -70,7 +70,7 @@ def detect(path,event_names=(),max_bytes=256*1024*1024):
 
 
 def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conversion=None,
-         workers=1):
+         workers=1, immutable_sources=None):
     paths=[]
     for item in inputs:
         root=Path(item).resolve()
@@ -95,15 +95,20 @@ def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conv
             return TraceSource(stable_id('source',str(path)),str(path),'',0,
                                'unsupported_extension' if status=='unsupported' else 'missing',side,status,error)
         try:
-            sha=digest(path); fmt=detect(path,event_names,max_bytes)
+            file_identity=(immutable_sources or {}).get(str(path.resolve()))
+            if file_identity:
+                from ..source_identity import validate_identity
+                sha=validate_identity(path,file_identity)
+            else:sha=digest(path)
+            fmt=detect(path,event_names,max_bytes)
             if fmt in ('binary_unsupported','unknown_text','gzip_unsupported_payload',
                        'zip_unsupported_payload') and supports_external_conversion(path,trace_conversion):
                 fmt='external_binary'
             return TraceSource(stable_id('source',[sha,side,str(path)]),str(path),sha,path.stat().st_size,fmt,side,
                                'observed' if fmt in ('text_ftrace','gzip_text_ftrace','html_systrace',
                                                      'zip_text_ftrace','zip_html_systrace','external_binary',
-                                                     'openharmony_sys') else 'unsupported')
-        except OSError as exc:
+                                                     'openharmony_sys') else 'unsupported',file_identity=file_identity)
+        except (OSError,ValueError) as exc:
             return TraceSource(stable_id('source',str(path)),str(path),'',0,'unreadable',side,'failed',str(exc))
     from .scan_progress import ScanProgress
     with ScanProgress(side for _,side,_ in paths) as progress:

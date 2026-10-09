@@ -162,8 +162,12 @@ class TraceSource:
     side: str = 'target'
     status: str = 'observed'
     error: str = None
+    file_identity: dict = None
 
-    def to_dict(self): return asdict(self)
+    def to_dict(self):
+        result=asdict(self)
+        if self.file_identity is None:result.pop('file_identity')
+        return result
 
 
 def validate_metric(record, index=0):

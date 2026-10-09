@@ -104,6 +104,13 @@ def _source_snapshot_error(source):
     if source.get('status')!='observed':return None
     path=Path(source.get('path',''))
     if not path.is_file():return 'imported source is no longer available: '+str(path)
+    if source.get('file_identity'):
+        from ..source_identity import validate_identity
+        try:
+            if validate_identity(path,source['file_identity'])!=source.get('sha256'):
+                return 'imported immutable source identity key mismatch'
+        except (ValueError,OSError):return 'imported immutable source attributes changed: '+str(path)
+        return None
     actual=file_digest(path)
     expected=source.get('sha256')
     if expected and actual!=expected:
@@ -316,7 +323,9 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
     for path in baseline or []:sides[str(Path(path).resolve())]='baseline';all_inputs.append(path)
     sources=[s.to_dict() for s in scan(all_inputs,sides,
         event_names=fence_config['adapter'].get('event_names',[]),max_bytes=max_trace_bytes,
-        trace_conversion=config['trace_conversion'],workers=min(int(config.get('workers',8)),8))]
+        trace_conversion=config['trace_conversion'],workers=min(int(config.get('workers',8)),8),
+        immutable_sources={path:context['file_identity'] for path,context in (config.get('source_contexts') or {}).items()
+                           if context.get('file_identity')})]
     input_roots=[Path(path).resolve() for path in all_inputs]
     for source in sources:
         trace_path=Path(source['path']).resolve()
@@ -588,6 +597,10 @@ def _parse_version(limits=None):
 
 def _snapshot_source(source,cache,limits):
     """Resolve an optional converted artifact and parse it with one fact model."""
+    if source.get('file_identity'):
+        from ..source_identity import validate_identity
+        if validate_identity(source['path'],source['file_identity'])!=source['sha256']:
+            raise ValueError('immutable identity key mismatch')
     parse_limits=dict(limits or {});conversion=parse_limits.pop('trace_conversion',None)
     compact_index_enabled=parse_limits.pop('compact_index',True)
     compact_direct_max_bytes=parse_limits.pop('compact_direct_max_bytes',64*1024*1024)
@@ -632,11 +645,14 @@ def _snapshot_source(source,cache,limits):
             compact_metadata=None
             if compact is not None:
                 compact_metadata=dict(path=str(compact.path),**compact.metadata);compact.close()
-            raw=snapshot(path,digest,parse_limits)
+            if source.get('file_identity') and metadata is None:
+                raw=snapshot(path,digest,parse_limits,immutable_identity=source['file_identity'])
+            else:raw=snapshot(path,digest,parse_limits)
             if compact_metadata is not None:raw['compact_index']=compact_metadata
     if metadata:
         raw['source_conversion']=dict(metadata,original_path=source['path'],
             original_sha256=source['sha256'],adapter=TRACE_CONVERTER_VERSION)
+    if source.get('file_identity'):validate_identity(source['path'],source['file_identity'])
     return raw
 
 

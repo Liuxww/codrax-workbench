@@ -251,6 +251,18 @@ def _hash(path, expected, cancelled):
     return digest.hexdigest()
 
 
+def _entry_identity(path,entry,cancelled):
+    _check_cancel(cancelled)
+    identity=entry.get('file_identity')
+    if identity:
+        from ..source_identity import validate_identity
+        if not entry.get('root_id') or entry.get('kind')!='trace' or _linked(path):
+            raise WorkbenchError('input_changed',409)
+        try:return validate_identity(path,identity)
+        except (ValueError,OSError):raise WorkbenchError('input_changed',409) from None
+    return _hash(path,entry['fingerprint'],cancelled)
+
+
 def decode_windows(path, default_application=None, max_bytes=None, *, allow_trace_sources=False):
     """Decode existing Excel/JSON adapters only; never acquire referenced traces.
 
@@ -342,6 +354,9 @@ def _discover(store, dataset, request, cancelled, limits):
     if not isinstance(sources, list) or not sources:
         raise WorkbenchError('invalid_input_sources')
     candidates, errors, total = [], [], 0
+    with store.db() as db:
+        setting=db.execute("SELECT value FROM settings WHERE key='shared-directory-allowlist'").fetchone()
+    immutable_roots=set(json.loads(setting[0])) if setting else set()
     for source in sources:
         _check_cancel(cancelled)
         if not isinstance(source, dict):
@@ -395,6 +410,7 @@ def _discover(store, dataset, request, cancelled, limits):
                     with store.db() as db:
                         root = db.execute('SELECT path FROM import_roots WHERE id=?', (item['root_id'],)).fetchone()
                     item['relative_path'] = str(current.relative_to(Path(root['path']).absolute()))
+                    if item['root_id'] in immutable_roots and kind=='trace':item['immutable_source']=True
                 candidates.append(item)
         except WorkbenchError as exc:
             if exc.code in ('cancelled', 'capacity_exceeded', 'file_limit_exceeded', 'input_changed'):
@@ -415,7 +431,7 @@ def validate_manifest_entry(store, project_id, entry, cancelled=lambda: False):
     path, _ = _authorized_path(store, project_id, entry)
     if Path(registered['storage_path']).absolute() != path.absolute():
         raise WorkbenchError('input_changed', 409)
-    if path.stat().st_size != entry['size'] or _hash(path, entry['fingerprint'], cancelled) != entry['sha256']:
+    if path.stat().st_size != entry['size'] or _entry_identity(path, entry, cancelled) != entry['sha256']:
         raise WorkbenchError('input_changed', 409)
     return path
 
@@ -434,7 +450,7 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False):
         # No re-enumeration or changed digest on retries after publication.
         for entry in manifest['entries']:
             path, _ = _authorized_path(store, dataset['project_id'], entry)
-            if _hash(path, entry['fingerprint'], cancelled) != entry['sha256']:
+            if _entry_identity(path, entry, cancelled) != entry['sha256']:
                 raise WorkbenchError('input_changed', 409)
         return manifest
     try:
@@ -454,7 +470,11 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False):
             _check_cancel(cancelled)
             try:
                 path, _ = _authorized_path(store, dataset['project_id'], candidate)
-                sha256 = _hash(path, candidate['fingerprint'], cancelled)
+                if candidate.get('immutable_source'):
+                    from ..source_identity import immutable_identity
+                    candidate=dict(candidate,file_identity=immutable_identity(path,
+                        [candidate['root_id'],candidate.get('root_revision'),candidate['side']],candidate['fingerprint']))
+                sha256 = _entry_identity(path, candidate, cancelled)
                 if candidate.get('expected_sha256') and sha256 != candidate['expected_sha256']:
                     raise WorkbenchError('input_changed', 409)
                 detected = _format(path, candidate['kind'], limits)

@@ -155,6 +155,10 @@ def submit_analysis(store,job,request):
         with store.db() as db:provider=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
         settings=json.loads(provider[0]) if provider else {}
         if settings.get('transport')=='local':config['local_tool_directory']=str(Path(settings['script']).parent)
+    for entry in entries:
+        if entry.get('file_identity'):
+            contexts.setdefault(str(Path(entry['path']).resolve()),{})['file_identity']=entry['file_identity']
+    if contexts:config['source_contexts']=contexts
     # The service profile cannot implicitly select historical runs.
     config['history_runs']=[]
     if request.get('mode'):

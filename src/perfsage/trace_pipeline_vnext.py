@@ -649,7 +649,11 @@ def file_digest(path):
     return digest.hexdigest()
 
 
-def snapshot(path,expected_digest,limits=None):
+def snapshot(path,expected_digest,limits=None,*,immutable_identity=None):
+    if immutable_identity is not None:
+        from .source_identity import validate_identity
+        if validate_identity(path,immutable_identity)!=expected_digest:
+            raise ValueError('immutable identity key mismatch')
     session=native_trace.TextTraceSession(path,**(limits or {}))
     # The serialized stage cache needs raw interval rows, not the secondary
     # bisect/prefix indices held by StateIndex. Transfer ownership of the row
@@ -675,7 +679,9 @@ def snapshot(path,expected_digest,limits=None):
         functions[str(tid)]=rows
         session.span_ends.pop(tid,None)
     roots=None
-    observed_digest=getattr(session,'source_sha256',None) or file_digest(path)
+    if immutable_identity is not None:
+        observed_digest=validate_identity(path,immutable_identity)
+    else:observed_digest=getattr(session,'source_sha256',None) or file_digest(path)
     if observed_digest!=expected_digest:
         raise ValueError('source changed while parsing; refusing to cache')
     binder=pair_binder_events(session.binder_events)

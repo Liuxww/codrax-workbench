@@ -35,6 +35,14 @@ def _task(db,run_id):
     return json.loads(row[0]),row[1],bool(row[2]),row[3]
 
 
+def _input_identity(path,configuration):
+    identity=((configuration.get('source_contexts') or {}).get(str(Path(path).resolve())) or {}).get('file_identity')
+    if identity:
+        from ..source_identity import validate_identity
+        return validate_identity(path,identity)
+    return digest(path)
+
+
 def submit_window_task(workspace,request_id,rows,*,kind,configuration):
     if not isinstance(request_id,str) or not request_id.strip():raise ValueError('request_id must be nonempty')
     if kind not in ('fence-gap','startup'):raise ValueError('unsupported window kind')
@@ -45,7 +53,7 @@ def submit_window_task(workspace,request_id,rows,*,kind,configuration):
         path=Path(row['trace']).resolve()
         if not path.is_file():raise ValueError('platform must acquire local Trace before submission')
         row['trace']=str(path)
-        if str(path) not in sources:sources[str(path)]=digest(path)
+        if str(path) not in sources:sources[str(path)]=_input_identity(path,configuration)
     request=dict(schema=VERSION,kind=kind,rows=rows,configuration=configuration,sources=sources,
         engine_revision=_engine_revision())
     return _submit(workspace,request_id,request)
@@ -78,7 +86,7 @@ def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=No
         return list(dict.fromkeys(found))
     targets=expand(inputs);baselines=expand(baseline) if baseline else []
     if set(targets)&set(baselines):raise ValueError('same path cannot be both target and baseline')
-    sources={path:digest(path) for path in targets+baselines}
+    sources={path:_input_identity(path,configuration) for path in targets+baselines}
     for context in (configuration.get('source_contexts') or {}).values():
         for path in list(context.get('operation_files',[]))+([context['io_map_file']] if context.get('io_map_file') else []):
             sources[str(Path(path).resolve())]=digest(path)
@@ -204,7 +212,7 @@ def execute_window_task(workspace,run_id,*,resume=False):
         revision=_engine_revision()
         if revision!=request['engine_revision']:raise ValueError('engine changed; submit a new task')
         for path,identity in request['sources'].items():
-            if digest(path)!=identity:raise ValueError('task input content changed')
+            if _input_identity(path,request['configuration'])!=identity:raise ValueError('task input content changed')
         if request['kind']=='trace':
             from .engine import create_run,analyze_run
             execution=Path(workspace).resolve()/'e'/run_id

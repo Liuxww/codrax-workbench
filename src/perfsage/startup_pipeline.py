@@ -24,9 +24,10 @@ from .diagnostics import PipelineDiagnostics
 LOG = logging.getLogger('perfsage.pipeline')
 
 
-def _parse_cached(path, cache, windows_us=None):
+def _parse_cached(path, cache, windows_us=None, *, immutable_identity=None):
     source = Path(path).resolve()
-    source_row=scan([source],max_bytes=1024*1024*1024,workers=1)[0].to_dict()
+    source_row=scan([source],max_bytes=1024*1024*1024,workers=1,
+                    immutable_sources={str(source):immutable_identity} if immutable_identity else None)[0].to_dict()
     if source_row.get('status')!='observed':
         if source_row.get('format')=='missing':
             raise FileNotFoundError("No such file or directory: '%s'" % source)
@@ -169,11 +170,15 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
         if path in (preloaded_facts or {}):
             collect(path,*preloaded_facts[path])
     paths=[path for path in paths if path not in facts_by_path]
+    def parse_pending(path):
+        identity=(((analysis_config or {}).get('source_contexts') or {}).get(path) or {}).get('file_identity')
+        if identity:return _parse_cached(path,cache,windows_by_path[path],immutable_identity=identity)
+        return _parse_cached(path,cache,windows_by_path[path])
     if workers==1 or len(paths)<2:
         for path in paths:
             check_cancelled(cancelled)
             try:
-                collect(path,*_parse_cached(path,cache,windows_by_path[path]))
+                collect(path,*parse_pending(path))
             except Exception as exc:
                 errors.append(dict(trace_path=path,error=str(exc)))
                 LOG.exception('stage=startup_trace path=%s status=failed',path)
@@ -184,7 +189,7 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
         with ThreadPoolExecutor(max_workers=min(workers,len(paths))) as pool:
             def parse_path(path):
                 check_cancelled(cancelled)
-                try:return path,_parse_cached(path,str(cache),windows_by_path[path]),None
+                try:return path,parse_pending(path),None
                 except Exception as exc:return path,None,str(exc)
             for path,value,error in bounded_results(pool,parse_path,paths,workers):
                 if error is None:collect(path,*value)

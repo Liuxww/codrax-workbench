@@ -680,7 +680,8 @@ def _fallback_threads(raw, start_ns, end_ns, limit=4):
 
 def _load_window_trace(path, config) -> WindowTrace:
     sources = scan([path], workers=1, max_bytes=int(config['budgets']['max_trace_bytes']),
-                   trace_conversion=validate_conversion(config.get('trace_conversion')))
+                   trace_conversion=validate_conversion(config.get('trace_conversion')),
+                   immutable_sources={key:row['file_identity'] for key,row in (config.get('source_contexts') or {}).items() if row.get('file_identity')})
     source = sources[0].to_dict()
     if source['status'] != 'observed':
         raise ValueError('Trace is not readable: %s (%s)' % (path, source['format']))

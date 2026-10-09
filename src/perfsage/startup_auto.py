@@ -151,16 +151,20 @@ def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,
     association_config=association_config or load_association_config()
     records=[];preloaded={}
     cache=Path(trace_cache) if trace_cache else Path(output)/'trace_cache'
+    def parse_cached(key):
+        identity=(((analysis_config or {}).get('source_contexts') or {}).get(key) or {}).get('file_identity')
+        if identity:return _parse_cached(key,cache,immutable_identity=identity)
+        return _parse_cached(key,cache)
     sys_paths=list(dict.fromkeys(str(Path(path).resolve()) for path in list(targets)+list(baselines)
                                 if Path(path).suffix.lower()=='.sys'))
     if workers==1 or len(sys_paths)<2:
         for key in sys_paths:
             check_cancelled(cancelled)
-            preloaded[key]=_parse_cached(key,cache)
+            preloaded[key]=parse_cached(key)
     else:
         # Share in-process facts, not pickled multi-gigabyte worker results.
         with ThreadPoolExecutor(max_workers=min(workers,len(sys_paths))) as pool:
-            def parse_source(key):return key,_parse_cached(key,cache)
+            def parse_source(key):return key,parse_cached(key)
             for key,value in bounded_results(pool,parse_source,sys_paths,workers):
                 check_cancelled(cancelled)
                 preloaded[key]=value
@@ -181,7 +185,7 @@ def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,
                     # shared fact locator and retain parsed facts for analysis.
                     from .startup_guest import locate_guest_startups
                     key=str(Path(path).resolve())
-                    if key not in preloaded:preloaded[key]=_parse_cached(key,cache)
+                    if key not in preloaded:preloaded[key]=parse_cached(key)
                     located=locate_guest_startups(preloaded[key][0],key,side,application,association_config)
                 records.extend(located)
     if not any(row['side']=='target' for row in records):
@@ -191,7 +195,7 @@ def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,
         for index,row in enumerate(records):
             check_cancelled(cancelled)
             key=str(Path(row['trace_path']).resolve())
-            if key not in preloaded:preloaded[key]=_parse_cached(key,cache)
+            if key not in preloaded:preloaded[key]=parse_cached(key)
             row=resolve_startup_presentation(row,preloaded[key][0])
             first=row.get('first_frame_us')
             if first is None or first<=row['start_us']:
