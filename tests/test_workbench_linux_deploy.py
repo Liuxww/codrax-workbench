@@ -41,11 +41,11 @@ def test_render_rejects_non_private_or_injected_address(tmp_path,ip):
 
 
 def test_installer_is_initial_only_and_does_not_start_network_services():
-    script=(ROOT/'install.sh').read_text()
-    assert 'set -euo pipefail' in script and 'Existing installation found' in script
+    script=(ROOT/'install.sh').read_text(encoding='utf8')
+    assert 'set -euo pipefail' in script and 'console.py setup' in script and 'exit 2' in script
     assert 'systemctl start' not in script and 'systemctl enable' not in script
     assert 'firewall-cmd' not in script and 'ufw ' not in script
-    assert '--no-index --find-links' in script and 'getpass' not in script
+    assert '-m pip' not in script and 'pip install' not in script and 'getpass' not in script
 
 
 @pytest.mark.parametrize('ip',['7.12.34.56','100.64.1.2'])

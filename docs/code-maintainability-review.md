@@ -1,5 +1,14 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-09 部署方式收敛为唯一 console 入口
+
+最终轻量回归75 passed（13.20s），含发布包仅含统一部署入口的验证；git diff --check 通过。包 outputs/workbench-local/perfsage-linux-unified-console.zip。未声称完成真实Linux现场部署。
+
+- 用户要求重新设计实现，不再保留多套可运行部署流程。唯一推荐入口 console.py setup/start/stop/status/update/doctor，根 start/update/stop 仅委托共用实现；旧 Python CLI 转交或明确退役，install.sh 明确退出不安装系统服务；新源码包不包含旧系统安装器、迁移器、Nginx/systemd模板。未删除既有数据、服务登记或私人配置，未修改分析规则/报告/缓存身份。
+- 有意改变部署行为：setup 才创建venv并安装第三方依赖，每个准备子进程限600秒；start/update 离线探测依赖导入限30秒，缺依赖/超时明确退出，在停止既有服务前检查。启动不会因pip解析或网络无输出等待。解释器选择持久化，前台与后台复用同一服务argv；start --foreground 直接exec并显示日志，默认后台仍分离会话、记录PID启动身份和HTTP就绪检查，等待定期提示、失败显示有界日志末尾。status/doctor不需要获取生命周期写锁，权限错误明确说明须统一账号。
+- 保留原账号、活动任务保护、完整备份及旧项目内路径复用；旧服务仅按实际进程归属安全过渡。停用系统自动开机启动，不伪称关终端存活等同开机自启。外部旧/opt /var数据不自动迁移。
+- 本地模拟回归覆盖不自动安装、缺依赖不先停服、超时、前后台命令相同、账号复用、路径/PID保护和新包不含旧安装器。文档只保留一种部署方式，业务变化的部署测试明确更新，没有重生成分析冻结基线。Windows环境不能代替Linux现场依赖安装、真实进程/权限/防火墙验证；未启动真实分析、未打开报告。其他聊天已有未提交修改保留。
+
 ## 2026-10-09 项目内独立控制台生命周期
 
 - 用户明确要求所有运行文件留在当前项目、简化 root 部署。新增根目录 start.py / update.py / stop.py，委托 deploy/workbench-linux/console_runtime.py；不安装新 systemd/Nginx，不创建 /etc runtime。源环境装配继续复用 source_runtime；地址生成提取 render.deployment_config，旧渲染器保持相同配置。不触碰分析策略、报告或缓存版本。
@@ -1596,3 +1605,9 @@ assistant_model.endpoints 支持 api_key 字符串，部署示例和文档改为
 - 按用户确认的不可变文件约定，新配置共享目录的.sys/.ftrace/.systrace准备阶段只冻结路径和属性、按后缀筛选，其他非Trace附件忽略。普通分析导入仅登记discovered/unverified_trace，不打开文件、不提前验证格式；实际parse任务验证身份和格式后使用既有缓存键与解析器。未配置旧根、旧数据集、上传及其他容器保持原内容校验策略，未自动迁移已有身份。
 - 错误从准备/导入格式拒绝移到单文件解析，坏后缀文件仍明确unsupported/failed、不计已分析、不吞掉正常成员。恢复仍验证不可变身份，取消由原任务边界控制；大SYS批次仍启用原fact-record存储路径。scope_catalog对discovered来源仅获取操作元数据，不代表Trace事实已验证。目录根查询从每文件改为每选择一次。
 - 扫描日志显示“路径登记（待格式验证）”，区别属性校验/全量校验。新增实际prepare和create_run测试阻止Trace内容打开，解析正常+伪sys验证coverage analyzed=1/unsupported=1，普通任务执行和恢复继续通过。PYTHONPATH=src，venv Python -m pytest tests/test_shared_immutable_identity.py tests/test_workbench_shared_directories.py tests/test_workbench_inputs.py tests/test_workbench_scheduler.py tests/test_vnext_scan_progress.py tests/test_sys_trace.py tests/test_window_task_protocol.py tests/test_startup_execution_reuse.py -q：113 passed/1 skipped，41.40s；local_tools与扫描日志10 passed，8.98s。Linux实际200份耗时及安装态未验证；未改根因规则、缓存版本或冻结基线，旧数据需重新接入才能使用新流程。
+
+# 2026-10-09：混合目录提前过滤无关文件
+
+- 配置共享目录在os.scandir的DirEntry阶段过滤既有Trace后缀，无关非目录项不再构建Path、调用Path.stat/lstat或进入准备队列；仍遍历子目录，保留候选路径安全、属性冻结、取消、数量与容量约定。文件数限额仅计算保留的待处理项及候选，附件不再触发限额。普通引擎目录扫描也先过滤名称/忽略路径/后缀，再检查is_file。
+- 实际合成4000份.sys/.ftrace/.SYSTRACE和6001份.txt，禁止发现阶段打开任何内容、禁止无关文件Path.stat/lstat，得到4000候选、0错误并保持排序。默认max_files=10000下不再因10001个混合文件失败。Windows本机发现阶段3.625s，不含生成、持久化或解析；Linux现场未测。结果outputs/mixed-scan-20261009/test_mixed_directory_skips_unr0/discovery-result.json，合成数据同目录mount/capture。
+- 复现：PYTHONPATH=src，outputs/workbench-local/venv/Scripts/python.exe -m pytest tests/test_shared_immutable_identity.py tests/test_workbench_shared_directories.py tests/test_workbench_inputs.py tests/test_vnext_scan_progress.py -q --basetemp outputs/mixed-scan-20261009：72 passed、1 skipped，91.87s（含10001文件创建及整组检查）；skip为环境链接权限。常见文件系统目录项已提供类型，DT_UNKNOWN时系统仍可能查询属性。git diff --check通过；未改变根因、缓存版本或冻结基线。

@@ -17,6 +17,9 @@ def console(monkeypatch):
     monkeypatch.syspath_prepend(str(directory))
     spec=importlib.util.spec_from_file_location('console_test_runtime',directory/'console_runtime.py')
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    module.real_check_environment=module.check_environment
+    monkeypatch.setattr(module,'check_environment',lambda *_:None)
+    monkeypatch.setattr(module,'source_environment',lambda _: {})
     return module
 
 
@@ -98,14 +101,15 @@ def test_root_start_reuses_account_and_launches_without_system_install(console,t
     calls=[]
     monkeypatch.setattr(console,'source_environment',lambda _: {})
     monkeypatch.setattr(console,'detach_legacy',lambda _:None)
-    monkeypatch.setattr(console,'ensure_dependencies',lambda *values:calls.append('dependencies'))
+    monkeypatch.setattr(console,'ensure_dependencies',lambda *values:pytest.fail('start must never install dependencies'))
     monkeypatch.setattr(console,'launch',lambda *values:calls.append('launch'))
     monkeypatch.setattr(console.subprocess,'run',lambda *_args,**_kwargs:pytest.fail('must not init or install services'))
     console.execute('start',tmp_path,args())
-    assert calls==['dependencies','launch']
+    assert calls==['launch']
 
 
 def test_already_running_start_does_not_launch_twice(console,tmp_path,monkeypatch):
+    database(tmp_path/'runtime/data/service.sqlite')
     calls=[]
     monkeypatch.setattr(console,'recorded_process',lambda *_:(123,'start'))
     monkeypatch.setattr(console,'health',lambda *values,**kwargs:calls.append('health'))
@@ -136,17 +140,17 @@ def test_owned_legacy_service_stops_without_rewriting_system_files(console,tmp_p
     assert calls[1:]==[['systemctl','stop','perfsage.service'],['systemctl','disable','perfsage.service']]
 
 
-def test_update_order_backup_before_dependencies_and_launch(console,tmp_path,monkeypatch):
+def test_update_order_backup_and_launch_without_installing(console,tmp_path,monkeypatch):
     paths=console.layout(tmp_path);database(paths['workspace']/'service.sqlite')
     events=[]
     monkeypatch.setattr(console,'source_environment',lambda _: {})
     monkeypatch.setattr(console,'detach_legacy',lambda _:events.append('legacy'))
     monkeypatch.setattr(console,'stop_recorded',lambda *_:events.append('stop'))
     monkeypatch.setattr(console.subprocess,'run',lambda argv,**kwargs:events.append('backup' if 'backup' in argv else 'other'))
-    monkeypatch.setattr(console,'ensure_dependencies',lambda *_:events.append('dependencies'))
+    monkeypatch.setattr(console,'ensure_dependencies',lambda *_:pytest.fail('update must not install'))
     monkeypatch.setattr(console,'launch',lambda *_:events.append('launch'))
     console.execute('update',tmp_path,args())
-    assert events==['legacy','stop','backup','dependencies','launch']
+    assert events==['legacy','stop','backup','launch']
     assert len(list((tmp_path/'runtime/backups').glob('*.deployment.json')))==1
 
 
@@ -196,3 +200,53 @@ def test_old_user_process_record_is_used_before_launch(console,tmp_path,monkeypa
     monkeypatch.setattr(console,'launch',lambda *_:pytest.fail('duplicate launch'))
     console.execute('start',tmp_path,args(server_ip=None,port=None))
     assert records==[old_record]
+
+
+def test_missing_dependencies_fail_before_stopping_existing_server(console,tmp_path,monkeypatch):
+    database(tmp_path/'runtime/data/service.sqlite')
+    def fail(*_):raise ValueError('missing dependency')
+    monkeypatch.setattr(console,'check_environment',fail)
+    monkeypatch.setattr(console,'stop_recorded',lambda *_:pytest.fail('must not stop'))
+    monkeypatch.setattr(console,'detach_legacy',lambda *_:pytest.fail('must not stop'))
+    with pytest.raises(ValueError,match='missing dependency'):console.execute('update',tmp_path,args())
+
+
+def test_offline_probe_has_timeout_and_never_calls_pip(console,tmp_path,monkeypatch):
+    calls=[]
+    monkeypatch.setattr(console.subprocess,'run',lambda argv,**kwargs:(calls.append((argv,kwargs)) or SimpleNamespace(returncode=1,stdout='fastapi missing',stderr='')))
+    with pytest.raises(ValueError,match='fastapi missing'):console.real_check_environment(console.layout(tmp_path),{})
+    assert len(calls)==1 and calls[0][1]['timeout']==30
+    assert '-c' in calls[0][0] and 'pip' not in calls[0][0]
+
+
+def test_probe_timeout_is_actionable_and_does_not_install(console,tmp_path,monkeypatch):
+    def timeout(argv,**kwargs):raise console.subprocess.TimeoutExpired(argv,kwargs['timeout'])
+    monkeypatch.setattr(console.subprocess,'run',timeout)
+    monkeypatch.setattr(console,'ensure_dependencies',lambda *_:pytest.fail('must not install'))
+    with pytest.raises(ValueError,match='exceeded 30s'):console.real_check_environment(console.layout(tmp_path),{})
+
+
+def test_foreground_and_background_use_same_command(console,tmp_path,monkeypatch):
+    paths=console.layout(tmp_path);database(paths['workspace']/'service.sqlite')
+    expected=console.service_command(paths,'--workspace',paths['workspace'],'serve','--listen-ip','192.168.1.5','--port',8765,'--deployment',paths['deployment'])
+    monkeypatch.setattr(console,'detach_legacy',lambda _:None)
+    monkeypatch.setattr(console,'process_info',lambda _:('token',[]))
+    executed=[]
+    monkeypatch.setattr(console.os,'execve',lambda python,argv,env:executed.append(argv))
+    # Real exec replaces the process. A sentinel models its no-return behavior.
+    def replace(python,argv,env):executed.append(argv);raise SystemExit(0)
+    monkeypatch.setattr(console.os,'execve',replace)
+    with pytest.raises(SystemExit):console.execute('start',tmp_path,args(foreground=True))
+    assert executed==[expected]
+
+
+def test_setup_is_only_install_path_and_preserves_existing_account(console,tmp_path,monkeypatch):
+    paths=console.layout(tmp_path);database(paths['workspace']/'service.sqlite')
+    calls=[]
+    monkeypatch.setattr(console,'detach_legacy',lambda _:None)
+    monkeypatch.setattr(console,'ensure_dependencies',lambda *_:calls.append('install'))
+    monkeypatch.setattr(console.subprocess,'run',lambda *_args,**_kwargs:pytest.fail('existing account must not be initialized'))
+    console.execute('setup',tmp_path,args())
+    assert calls==['install']
+    selected=json.loads((tmp_path/'runtime/config/console.json').read_text())
+    assert selected['python']==str(paths['venv']/'bin/python')

@@ -357,12 +357,14 @@ def _discover(store, dataset, request, cancelled, limits):
     with store.db() as db:
         setting=db.execute("SELECT value FROM settings WHERE key='shared-directory-allowlist'").fetchone()
     immutable_roots=set(json.loads(setting[0])) if setting else set()
+    from perfsage.vnext.importer import TRACE_EXTENSIONS
     for source in sources:
         _check_cancel(cancelled)
         if not isinstance(source, dict):
             raise WorkbenchError('invalid_input_sources')
         side, kind = source.get('side', 'target'), source.get('kind', 'trace')
         _selection(side, kind)
+        filter_trace_entries=source.get('root_id') in immutable_roots and kind=='trace'
         try:
             path, revision = _authorized_path(store, dataset['project_id'], source)
             root_path=None
@@ -383,6 +385,12 @@ def _discover(store, dataset, request, cancelled, limits):
                         children = []
                         for child in directory:
                             _check_cancel(cancelled)
+                            # DirEntry normally has the entry type from readdir.
+                            # Reject unrelated filenames before building Paths,
+                            # checking attributes or admitting preparation work.
+                            if (filter_trace_entries and not child.name.lower().endswith(TRACE_EXTENSIONS)
+                                    and not child.is_dir(follow_symlinks=False)):
+                                continue
                             children.append(Path(child.path))
                             if len(children) + len(paths) + len(candidates) > limits['max_files']:
                                 raise WorkbenchError('file_limit_exceeded', 507)
@@ -390,8 +398,7 @@ def _discover(store, dataset, request, cancelled, limits):
                         raise WorkbenchError('input_changed', 409)
                     paths.extend(sorted(children, key=lambda item: item.name, reverse=True))
                     continue
-                if source.get('root_id') in immutable_roots and kind=='trace':
-                    from perfsage.vnext.importer import TRACE_EXTENSIONS
+                if filter_trace_entries:
                     if not current.name.lower().endswith(TRACE_EXTENSIONS):continue
                 if not current.is_file():
                     errors.append(dict(name=current.name, error_code='input_not_regular'))

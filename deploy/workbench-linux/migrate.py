@@ -152,4 +152,5 @@ def main():
     return 0
 
 
-if __name__=='__main__':sys.exit(main())
+if __name__=='__main__':
+    raise SystemExit('旧系统部署迁移入口已停用。统一使用项目根目录 console.py；旧项目内 runtime 自动复用，项目外数据不得未经确认迁移或重新初始化。')

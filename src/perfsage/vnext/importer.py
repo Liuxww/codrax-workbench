@@ -95,9 +95,9 @@ def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conv
         else:
             for path in sorted(root.rglob('*')):
                 relative=path.relative_to(root)
-                if (path.is_file() and path.name.lower() not in IGNORED_FILES and
+                if (path.name.lower() not in IGNORED_FILES and
                         not any(part in IGNORED for part in relative.parts) and
-                        _trace_candidate(path,trace_conversion)):
+                        _trace_candidate(path,trace_conversion) and path.is_file()):
                     paths.append((path,(sides or {}).get(str(root),(sides or {}).get(str(path),'target')),None))
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
         raise ValueError('scan workers must be a positive integer')

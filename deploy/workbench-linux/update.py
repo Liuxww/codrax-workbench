@@ -172,4 +172,6 @@ def main():
     return 0
 
 
-if __name__=='__main__':sys.exit(main())
+if __name__=='__main__':
+    from legacy_entry import redirect
+    sys.exit(redirect('update'))

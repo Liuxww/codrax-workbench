@@ -156,6 +156,36 @@ def test_deferred_discovery_does_not_turn_invalid_file_into_analyzed_source(tmp_
     assert result['coverage']['analyzed']==1 and result['coverage']['unsupported']==1
 
 
+def test_mixed_directory_skips_unrelated_files_before_path_checks(tmp_path,monkeypatch):
+    from time import perf_counter
+    from perfsage.workbench.inputs import _discover,_limits
+    root=tmp_path/'mount';folder=root/'capture';folder.mkdir(parents=True)
+    for index in range(4000):
+        suffix=('.sys','.ftrace','.SYSTRACE')[index%3]
+        (folder/('%05d'%index+suffix)).write_bytes(b'synthetic discovery input')
+    for index in range(6001):(folder/('unrelated-%05d.txt'%index)).write_bytes(b'')
+    store=Store(tmp_path/'service').initialize()
+    configure(store,[dict(id='lab',label='lab',path=str(root))]);mount=public_roots(store)[0]
+    original_stat=Path.stat;original_lstat=Path.lstat;original_open=Path.open
+    def stat(path,*args,**kwargs):
+        if path.name.startswith('unrelated-'):pytest.fail('unrelated file reached Path.stat')
+        return original_stat(path,*args,**kwargs)
+    def lstat(path,*args,**kwargs):
+        if path.name.startswith('unrelated-'):pytest.fail('unrelated file reached Path.lstat')
+        return original_lstat(path,*args,**kwargs)
+    def opened(path,*args,**kwargs):
+        if folder in path.parents:pytest.fail('discovery read file content')
+        return original_open(path,*args,**kwargs)
+    monkeypatch.setattr(Path,'stat',stat);monkeypatch.setattr(Path,'lstat',lstat)
+    monkeypatch.setattr(Path,'open',opened)
+    started=perf_counter()
+    result=_discover(store,dict(project_id=mount['project_id']),dict(sources=[dict(root_id=mount['id'],relative_path='capture',kind='trace')]),lambda:False,_limits(None))
+    elapsed=perf_counter()-started
+    assert not result['errors'] and len(result['candidates'])==4000
+    assert [row['name'] for row in result['candidates']]==sorted(row['name'] for row in result['candidates'])
+    (tmp_path/'discovery-result.json').write_text(json.dumps(dict(trace_files=4000,unrelated_files=6001,elapsed_seconds=elapsed)),encoding='utf-8')
+
+
 def test_window_and_startup_parsing_use_fast_identity(tmp_path,monkeypatch):
     trace=tmp_path/'a.ftrace';trace.write_text(TRACE)
     identity=immutable_identity(trace,['mount',1,'target'],fingerprint(trace.stat()))
