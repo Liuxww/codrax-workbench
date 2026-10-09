@@ -27,7 +27,7 @@ def version_group_selection(groups):
     identities, objects = set(), set()
     for group in groups:
         fields(group, ('selection_id', 'side', 'product_id', 'version_id', 'query_id', 'candidate_ids'),
-               ('selection_id', 'side', 'product_id', 'version_id', 'query_id', 'candidate_ids'))
+               ('selection_id', 'side', 'product_id', 'version_id', 'query_id'))
         side = group['side']
         if not isinstance(side, str) or side not in counts:
             raise WorkbenchError('invalid_version_groups')
@@ -38,6 +38,9 @@ def version_group_selection(groups):
         if row['selection_id'] in identities:
             raise WorkbenchError('duplicate_version_group')
         identities.add(row['selection_id'])
+        if 'candidate_ids' not in group:
+            selected.append(dict(row, side=side))
+            continue
         candidates = group['candidate_ids']
         if not isinstance(candidates, list) or not 1 <= len(candidates) <= MAX_PAGE_ITEMS:
             raise WorkbenchError('invalid_version_groups')

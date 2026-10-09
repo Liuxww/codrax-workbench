@@ -114,12 +114,18 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     async def version_query(project:str,action:str,request:Request):
         actor=user(request,True);auth.authorize(actor,project,'dataset.write')
         if not version_catalog:raise WorkbenchError('provider_unavailable',503)
-        if action not in ('products','versions','files'):raise WorkbenchError('not_found',404)
+        if action not in ('products','versions','files','summary'):raise WorkbenchError('not_found',404)
         value=await body(request,('parent_query_id','selected_id'))
         if not version_capacity.acquire(blocking=False):raise WorkbenchError('rate_limited',429,retryable=True)
         try:
-            return await run_in_threadpool(version_catalog.query,project,'lookup' if action=='files' else action,
-                                         value.get('parent_query_id'),value.get('selected_id'))
+            result=await run_in_threadpool(version_catalog.query,project,'lookup' if action in ('files','summary') else action,
+                                          value.get('parent_query_id'),value.get('selected_id'))
+            if action=='summary':
+                items=result.pop('items')
+                result.update(file_count=len(items),trace_count=sum(item['kind']=='trace' for item in items),
+                              test_case_count=len({item.get('labels',{}).get('test_case') for item in items
+                                                   if item.get('labels',{}).get('test_case')}))
+            return result
         finally:version_capacity.release()
 
     @app.post(API+'/projects/{project}/version-import',status_code=202)
@@ -143,11 +149,12 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 raise WorkbenchError('version_selection_unresolved',409)
             by_id={item['id']:item for item in record['result']['items']}
             items=[]
-            for candidate_id in group['candidate_ids']:
+            for candidate_id in group.get('candidate_ids',by_id):
                 if candidate_id not in by_id:raise WorkbenchError('version_candidate_not_found',404)
                 item=by_id[candidate_id];identity_key=(group['side'],group['version_id'],item['id'],item['revision'])
                 if identity_key in objects:raise WorkbenchError('duplicate_version_candidate')
                 objects.add(identity_key);items.append(item)
+            if not items:raise WorkbenchError('version_selection_unresolved',409)
             frozen.append(dict(group,items=items,snapshot_id=record['result']['snapshot_id'],
                                product_revision=source['product_revision'],version_revision=source['version_revision']))
         if len(objects)>quota['max_files'] or sum(item['size'] for group in frozen for item in group['items'])>quota['max_project_bytes']:

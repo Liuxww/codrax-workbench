@@ -261,7 +261,9 @@ kind 只允许 trace、metrics、windows；文件名只含名称、不含目录�
 
 ## 分页、空结果、歧义和错误
 
-下一页在原请求上同时增加 cursor 与对应 snapshot_id，保留原产品/构建/筛选字段。工具必须返回同一快照，平台复用现有最多 20 页、累计 500 项的聚合限制、重复 ID/cursor 检测；不能把第一页当全量结果。
+下一页在原请求上同时增加 cursor 与对应 snapshot_id，保留原产品/构建/筛选字段。工具必须返回同一快照，每页最多 500 项；Trace 清单由后端持续翻页，直到 next_cursor=null，不再将 500 当作一个版本的总量上限。仍检查重复 ID/cursor、查询超时和工作区文件/容量配额（默认最多 10000 个文件）。不能把第一页当全量结果。
+
+浏览器的版本入口只显示文件数、Trace 数和用例数，不接收文件路径或候选文件列表。提交产品与版本标识、侧别及查询凭证；后端使用已按产品/版本查询的完整清单登记数据，分析运行时再下载。内部工具的 products/versions/lookup 输入输出协议不变，无需新增统计接口；数量由后端聚合计算。
 
 产品/版本空结果保持 schema/action/snapshot_id，status=not_found、items=[]、next_cursor=null；versions 仍含正确 product_id。lookup 空结果或歧义分别如下，不附 snapshot/version 字段：
 

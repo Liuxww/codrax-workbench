@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-from .contracts import WorkbenchError, fields
+from .contracts import LIMITS, WorkbenchError, fields
 from .storage import encode, identity
 from .version_source_contract import (options_request, options_result,
     selected_lookup_request, lookup_result, download_receipt)
@@ -131,7 +131,8 @@ class VersionCatalog:
             message=selected_lookup_request(products['result'],parent['request']['product_id'],parent['result'],selected_id)
         else:raise WorkbenchError('invalid_version_query')
         result=None;seen=set();cursors=set();deadline=time.monotonic()+self.provider.settings['timeout_seconds']
-        for page in range(20):
+        maximum=LIMITS['max_files'] if action=='lookup' else 500
+        while True:
             if time.monotonic()>deadline:raise WorkbenchError('timeout',504)
             raw=self.provider.catalog(message,timeout=max(0.1,deadline-time.monotonic()))
             current=(lookup_result(raw,expected_version_id=selected_id) if action=='lookup' else options_result(raw,message))
@@ -141,12 +142,11 @@ class VersionCatalog:
             for item in current['items']:
                 if item['id'] in seen:raise WorkbenchError('invalid_version_tool_message')
                 seen.add(item['id']);result['items'].append(item)
-                if len(result['items'])>500:raise WorkbenchError('version_catalog_limit_exceeded',507)
+                if len(result['items'])>maximum:raise WorkbenchError('version_catalog_limit_exceeded',507)
             cursor=current.get('next_cursor')
             if cursor is None:result['next_cursor']=None;break
             if cursor in cursors:raise WorkbenchError('invalid_version_tool_message')
             cursors.add(cursor);message=dict(message,cursor=cursor,snapshot_id=current['snapshot_id'])
-        else:raise WorkbenchError('version_catalog_limit_exceeded',507)
         # Full selection catalogs can contain several pages; individual wire pages remain bounded.
         query_id=identity('query')
         record=dict(project=project,action=action,parent_id=parent_id,request=message,result=result,

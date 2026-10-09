@@ -80,23 +80,20 @@ async function loadVersionFiles(group) {
   const container=$('version-'+group.id+'-files');container.replaceChildren();
   if(!$(group.version).value) return;
   if(group.versionsProduct!==$(group.product).value) throw new Error('产品已改变，请重新加载版本。');
-  const result=await request(versionQueryPath()+'files',{method:'POST',body:{parent_query_id:group.versionsQuery,selected_id:$(group.version).value}});
+  const result=await request(versionQueryPath()+'summary',{method:'POST',body:{parent_query_id:group.versionsQuery,selected_id:$(group.version).value}});
   if(generation!==state.generation || revision!==group.revision) return;
   group.files=result;
-  if(!result.items.length) {container.append(node('p',result.status==='ambiguous'?'版本数据存在歧义，请重新选择。':'该版本没有文件。'));return;}
-  const traces=result.items.filter(item=>item.kind==='trace');
-  const cases=new Set(result.items.map(item=>item.labels?.test_case).filter(Boolean));
-  container.append(node('p',`已纳入该版本全部 ${result.items.length} 个文件（${traces.length} 份 Trace${cases.size ? `，${cases.size} 个用例` : ''}），无需选择文件；运行分析时自动下载。`));
+  if(!result.file_count) {container.append(node('p',result.status==='ambiguous'?'版本数据存在歧义，请重新选择。':'该版本没有文件。'));return;}
+  container.append(node('p',`已纳入该版本全部 ${result.file_count} 个文件（${result.trace_count} 份 Trace${result.test_case_count ? `，${result.test_case_count} 个用例` : ''}），无需选择文件；运行分析时自动下载。`));
 }
 function versionSelectionDraft() {
   const groups=[];
   for(const group of versionGroups) {
     const product=$(group.product).value,version=$(group.version).value;
     if(!product && !version) continue;
-    const candidate_ids=(group.files?.items || []).map(item=>item.id);
-    if(!product || !version || !group.files || !candidate_ids.length) throw new Error(`${group.id} 的产品、版本尚未完成或没有文件；请等待版本加载、补齐或清空产品。`);
+    if(!product || !version || !group.files?.file_count) throw new Error(`${group.id} 的产品、版本尚未完成或没有文件；请等待版本加载、补齐或清空产品。`);
     const side=$('version-side').value || 'target';
-    groups.push({selection_id:group.id.replace('target-',side+'-'),side,product_id:product,version_id:version,query_id:group.files.query_id,candidate_ids});
+    groups.push({selection_id:group.id.replace('target-',side+'-'),side,product_id:product,version_id:version,query_id:group.files.query_id});
   }
   if(!groups.length) throw new Error('至少选择一组数据。');
   return groups;

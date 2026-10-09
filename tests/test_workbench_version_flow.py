@@ -35,7 +35,13 @@ def internal_tool():
                 payload=b'invalid-format' if state['invalid_format'] else TRACE
                 result=dict(schema=SCHEMA,status='found',snapshot_id='files-'+value['version_id'],version_id=value['version_id'],
                             items=[dict(id='o1',name='sample.ftrace',revision='r',kind='trace',size=len(payload),sha256=hashlib.sha256(payload).hexdigest(),labels={'test_case':'music'})],next_cursor=None)
-                if state['pages']:
+                if state.get('inventory_count'):
+                    offset=int(value.get('cursor','0'));count=state['inventory_count']
+                    prototype=result['items'][0]
+                    result['items']=[dict(prototype,id='object-'+str(i),name='sample-'+str(i)+'.ftrace')
+                                     for i in range(offset,min(offset+value['limit'],count))]
+                    result['next_cursor']=str(offset+value['limit']) if offset+value['limit']<count else None
+                elif state['pages']:
                     if value.get('cursor'):result['items'][0]['id']='o2'
                     else:result['next_cursor']='next'
                     if state['loop']:result['next_cursor']='next'
@@ -92,6 +98,36 @@ def run_prepare(app,job_id):
         attempt=db.execute('SELECT attempt FROM jobs WHERE id=?',(job_id,)).fetchone()[0]
     worker.execute_job(app.state.store,job_id,attempt)
     with app.state.store.db() as db:return dict(db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone())
+
+
+def test_version_summary_and_server_owned_inventory_over_500(tmp_path,internal_tool):
+    state,config=internal_tool;state['inventory_count']=1201
+    app,client,headers,base=service(tmp_path,config)
+    def query(action,value):
+        response=client.post(base+'/version/'+action,json=value,headers=headers)
+        assert response.status_code==200,response.text
+        return response.json()
+    products=query('products',{})
+    versions=query('versions',{'parent_query_id':products['query_id'],'selected_id':'p'})
+    summary=query('summary',{'parent_query_id':versions['query_id'],'selected_id':'b1'})
+    assert summary['file_count']==summary['trace_count']==1201
+    assert summary['test_case_count']==1 and 'items' not in summary
+    selection=dict(selection_id='target-1',side='target',product_id='p',version_id='b1',query_id=summary['query_id'])
+    response=client.post(base+'/version-import',headers=headers,json={'groups':[selection],'request_key':'all-version'})
+    assert response.status_code==202,response.text
+    with app.state.store.db() as db:
+        request=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(response.json()['id'],)).fetchone()[0])
+    assert len(request['version_groups'][0]['items'])==1201
+    assert request['version_groups'][0]['items'][-1]['id']=='object-1200'
+    assert 'candidate_ids' not in request['version_selection'][0]
+    assert [call.get('cursor') for call in state['calls'] if call['action']=='lookup']==[None,'500','1000']
+    assert not any(call['action']=='download' for call in state['calls'])
+    replay=client.post(base+'/version-import',headers=headers,json={'groups':[selection],'request_key':'all-version'})
+    assert replay.json()==response.json()
+    # A count-only draft still cannot reuse another version's query.
+    selection['version_id']='b2'
+    bad=client.post(base+'/version-import',headers=headers,json={'groups':[selection],'request_key':'wrong-version'})
+    assert bad.status_code==409
 
 
 def test_separate_baseline_then_target_form_one_comparison_set(tmp_path,internal_tool):

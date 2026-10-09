@@ -21,19 +21,20 @@ const $=id=>{if(!elements.has(id)) elements.set(id,{value:'',children:[],replace
 const groups=[{id:'target-1',product:'p1',version:'v1',versionsProduct:'product1',versionsQuery:'versions1'},
  {id:'target-2',product:'p2',version:'v2'}];
 $('p1').value='product1';$('v1').value='version1';$('version-side').value='target';
-let result={query_id:'files1',status:'found',items:[{id:'trace1',kind:'trace',labels:{test_case:'case'}},{id:'trace2',kind:'trace',labels:{test_case:'case'}},{id:'scopes',kind:'operations',labels:{}}]};
+let result={query_id:'files1',status:'found',file_count:1202,trace_count:1201,test_case_count:1};
 const context={state:{generation:1},versionGroups:groups,$,node:(tag,text)=>({tag,text}),
- versionQueryPath:()=>'/version/',request:async()=>result};
+ versionQueryPath:()=>'/version/',request:async(path)=>{assert.strictEqual(path,'/version/summary');return result}};
 vm.createContext(context);vm.runInContext(source.slice(start,end),context);
 (async()=>{
  await context.loadVersionFiles(groups[0]);
  const summary=$('version-target-1-files').children;
- assert.strictEqual(summary.length,1);assert.strictEqual(summary[0].tag,'p');assert(summary[0].text.includes('全部 3 个文件'));
+ assert.strictEqual(summary.length,1);assert.strictEqual(summary[0].tag,'p');assert(summary[0].text.includes('全部 1202 个文件'));
  let draft=JSON.parse(JSON.stringify(context.versionSelectionDraft()));
- assert.deepStrictEqual(draft[0].candidate_ids,['trace1','trace2','scopes']);
+ assert.strictEqual(draft[0].candidate_ids,undefined);
+ assert.strictEqual(draft[0].version_id,'version1');
  assert.strictEqual(draft[0].query_id,'files1');assert.strictEqual(draft[0].side,'target');
  $('version-side').value='baseline';draft=context.versionSelectionDraft();assert.strictEqual(draft[0].side,'baseline');
- result={query_id:'empty',status:'found',items:[]};await context.loadVersionFiles(groups[0]);
+ result={query_id:'empty',status:'not_found',file_count:0};await context.loadVersionFiles(groups[0]);
  assert.throws(()=>context.versionSelectionDraft(),/没有文件/);
  context.request=async()=>{context.state.generation++;return {query_id:'stale',items:[{id:'wrong'}]}};
  await context.loadVersionFiles(groups[0]);assert.strictEqual(groups[0].files,null);
