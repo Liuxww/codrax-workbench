@@ -71,7 +71,7 @@ async function loadVersionChoices(group,action) {
     filterVersionChoices(group,action);
     if(action==='products') {group.productsQuery=result.query_id;if(old && !select.value) clearVersionGroup(group);}
     else {group.versionsQuery=result.query_id;group.versionsProduct=product;}
-    $('version-status').textContent=result.items.length?'请选择版本和需要的文件。':'内部工具未返回可选数据。';
+    $('version-status').textContent=result.items.length?'请选择产品和版本，将自动纳入该版本的全部文件。':'内部工具未返回可选数据。';
   } finally {group.loading=false;}
 }
 async function loadVersionFiles(group) {
@@ -84,18 +84,17 @@ async function loadVersionFiles(group) {
   if(generation!==state.generation || revision!==group.revision) return;
   group.files=result;
   if(!result.items.length) {container.append(node('p',result.status==='ambiguous'?'版本数据存在歧义，请重新选择。':'该版本没有文件。'));return;}
-  for(const item of result.items) {
-    const label=node('label'),input=node('input');input.type='checkbox';input.value=item.id;
-    label.append(input,node('span',`${item.name} · ${item.size > 0 ? (item.size/1048576).toFixed(1)+' MiB' : '大小待下载确认'} · ${item.labels?.test_case || '未分类用例'}`));container.append(label);
-  }
+  const traces=result.items.filter(item=>item.kind==='trace');
+  const cases=new Set(result.items.map(item=>item.labels?.test_case).filter(Boolean));
+  container.append(node('p',`已纳入该版本全部 ${result.items.length} 个文件（${traces.length} 份 Trace${cases.size ? `，${cases.size} 个用例` : ''}），无需选择文件；运行分析时自动下载。`));
 }
 function versionSelectionDraft() {
   const groups=[];
   for(const group of versionGroups) {
     const product=$(group.product).value,version=$(group.version).value;
     if(!product && !version) continue;
-    const candidate_ids=[...$('version-'+group.id+'-files').querySelectorAll('input:checked')].map(x=>x.value);
-    if(!product || !version || !group.files || !candidate_ids.length) throw new Error(`${group.id} 的产品、版本和文件选择尚未完成；请补齐或清空产品。`);
+    const candidate_ids=(group.files?.items || []).map(item=>item.id);
+    if(!product || !version || !group.files || !candidate_ids.length) throw new Error(`${group.id} 的产品、版本尚未完成或没有文件；请等待版本加载、补齐或清空产品。`);
     const side=$('version-side').value || 'target';
     groups.push({selection_id:group.id.replace('target-',side+'-'),side,product_id:product,version_id:version,query_id:group.files.query_id,candidate_ids});
   }
