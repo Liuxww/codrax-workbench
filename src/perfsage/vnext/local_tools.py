@@ -104,7 +104,7 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120):
                       trace_id=Path(row['path']).name, sha256=row.get('sha256'))
                  for row in sources]), ensure_ascii=False, indent=2), encoding='utf-8')
     facts = dict(scopes=[], jank=[], status={})
-    scope_sources=[source for source in sources if source.get('status','observed')=='observed']
+    scope_sources=[source for source in sources if source.get('status','observed') in ('observed','discovered')]
     scope_groups={}
     for source in scope_sources:
         root=str(Path(source.get('data_directory') or Path(source['path']).parent).resolve())

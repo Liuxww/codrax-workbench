@@ -11,14 +11,25 @@ def fingerprint(info):
 
 
 def immutable_identity(path,namespace,expected):
-    payload=dict(kind=KIND,path=str(Path(path).resolve()),namespace=namespace,fingerprint=list(expected))
+    return _identity(str(Path(path).resolve()),namespace,expected)
+
+
+def _identity(resolved_path,namespace,expected):
+    payload=dict(kind=KIND,path=resolved_path,namespace=namespace,fingerprint=list(expected))
     payload['key']=hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(',',':')).encode()).hexdigest()
     return payload
 
 
 def validate_identity(path,identity):
+    return validate_identity_with_stat(path,identity)[0]
+
+
+def validate_identity_with_stat(path,identity):
+    """Validate once and return the same stat used by the identity check."""
     if not isinstance(identity,dict) or identity.get('kind')!=KIND:
         raise ValueError('invalid immutable source identity')
-    actual=immutable_identity(path,identity.get('namespace'),fingerprint(Path(path).stat()))
+    resolved=Path(path).resolve()
+    info=resolved.stat()
+    actual=_identity(str(resolved),identity.get('namespace'),fingerprint(info))
     if actual!=identity:raise ValueError('immutable source attributes changed')
-    return identity['key']
+    return identity['key'],info

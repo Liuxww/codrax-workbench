@@ -365,6 +365,10 @@ def _discover(store, dataset, request, cancelled, limits):
         _selection(side, kind)
         try:
             path, revision = _authorized_path(store, dataset['project_id'], source)
+            root_path=None
+            if source.get('root_id'):
+                with store.db() as db:
+                    root_path=Path(db.execute('SELECT path FROM import_roots WHERE id=?',(source['root_id'],)).fetchone()['path']).absolute()
             paths = [path]
             # Iterative traversal avoids recursive stack overflow and follows no links.
             while paths:
@@ -386,6 +390,9 @@ def _discover(store, dataset, request, cancelled, limits):
                         raise WorkbenchError('input_changed', 409)
                     paths.extend(sorted(children, key=lambda item: item.name, reverse=True))
                     continue
+                if source.get('root_id') in immutable_roots and kind=='trace':
+                    from perfsage.vnext.importer import TRACE_EXTENSIONS
+                    if not current.name.lower().endswith(TRACE_EXTENSIONS):continue
                 if not current.is_file():
                     errors.append(dict(name=current.name, error_code='input_not_regular'))
                     continue
@@ -407,9 +414,7 @@ def _discover(store, dataset, request, cancelled, limits):
                 if upload:
                     item['expected_sha256'] = upload['sha256']
                 if item['root_id']:
-                    with store.db() as db:
-                        root = db.execute('SELECT path FROM import_roots WHERE id=?', (item['root_id'],)).fetchone()
-                    item['relative_path'] = str(current.relative_to(Path(root['path']).absolute()))
+                    item['relative_path'] = str(current.relative_to(root_path))
                     if item['root_id'] in immutable_roots and kind=='trace':item['immutable_source']=True
                 candidates.append(item)
         except WorkbenchError as exc:
@@ -477,7 +482,11 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False):
                 sha256 = _entry_identity(path, candidate, cancelled)
                 if candidate.get('expected_sha256') and sha256 != candidate['expected_sha256']:
                     raise WorkbenchError('input_changed', 409)
-                detected = _format(path, candidate['kind'], limits)
+                # Immutable raw Trace discovery is metadata-only. The parser
+                # validates the container/text format when this file is used.
+                if candidate.get('immutable_source') and path.suffix.lower() in ('.sys','.ftrace','.systrace'):
+                    detected='unverified_trace'
+                else:detected = _format(path, candidate['kind'], limits)
                 if _fingerprint(path.stat()) != candidate['fingerprint']:
                     raise WorkbenchError('input_changed', 409)
                 entries.append(dict(candidate, sha256=sha256, format=detected))

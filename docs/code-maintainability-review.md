@@ -1585,3 +1585,14 @@ assistant_model.endpoints 支持 api_key 字符串，部署示例和文档改为
 - Trace导入扫描日志显示属性校验与全量校验份数，用于区分新共享数据与旧数据集/上传来源。旧数据没有自动变更身份；现场需更新安装并重启，新接入共享数据才带快速身份。窗口及启动仍使用自身格式探测路径，本项仅消除普通分析重复探测。
 - Windows 项目 venv，PYTHONPATH=src，pytest tests/test_shared_immutable_identity.py tests/test_vnext_scan_progress.py tests/test_workbench_shared_directories.py tests/test_sys_trace.py tests/test_workbench_scheduler.py -q：58 passed，19.68s。测试阻止普通任务准备完成后的 detect 调用，并验证属性变化失败、旧数据不接受格式捷径、日志校验模式。
 - 本机生成4000份不同小体积ftrace，以8线程调用scan(paths,workers=8,immutable_sources=identities,prepared_formats=formats)：4000 observed、0失败，端到端6.517s（含路径整理、属性校验、线程调度）。结果在outputs/scan-metadata-benchmark/result.json，合成文件同目录；不含数据准备、文件生成或事件解析，非Linux/NFS现场基准，不代表分析耗时。git diff --check通过。
+# 2026-10-09：导入来源归属消除重复文件系统查询
+
+- 用户反馈Linux200份Trace导入约100秒，现场日志尚未提供，未把本机性能当作现场验证。检查发现create_run为每份source遍历全部input_roots并调用is_dir，N份单文件输入产生N²目录属性查询。改为循环外筛选目录一次，保留最深输入目录优先、逐来源上下文覆盖、返回顺序和身份规则。
+- 已登记不可变文件的scan不再在串行枚举阶段重复resolve/exists/is_file；在工作线程中做规范路径和属性验证，复用该次stat的size。validate_identity委托窄接口validate_identity_with_stat，仍比较规范路径、完整指纹和身份key，变化/路径替换继续失败。减少快速模式计数与格式查询重复resolve；普通未登记输入走原枚举/校验路径。
+- 新测试实际create_run处理200份不同路径，禁止内容hash及格式再读，计数选中文件is_dir查询为200次，验证200 observed、顺序、父目录归属；目录输入验证最深输入根优先。PYTHONPATH=src，outputs/workbench-local/venv/Scripts/python.exe -m pytest tests/test_shared_immutable_identity.py tests/test_vnext_scan_progress.py tests/test_sys_trace.py tests/test_workbench_shared_directories.py tests/test_window_task_protocol.py tests/test_startup_execution_reuse.py -q：45 passed，18.52s。
+- 本机Windows合成200份，8workers，计时create_run（包括扫描、来源目录归属、导入保存，不包括文件生成和事件解析）1.275s，结果outputs/scan-metadata-benchmark/engine-result.json及其run目录。小文件快速模式不依赖内容体积，但此结果仍不代表Linux/NFS实际延迟；需更新安装、重启后核对属性/全量校验计数。未改变根因、统计、缓存版本或冻结输出基线。
+# 2026-10-09：共享原始 Trace 路径发现与格式验证分离
+
+- 按用户确认的不可变文件约定，新配置共享目录的.sys/.ftrace/.systrace准备阶段只冻结路径和属性、按后缀筛选，其他非Trace附件忽略。普通分析导入仅登记discovered/unverified_trace，不打开文件、不提前验证格式；实际parse任务验证身份和格式后使用既有缓存键与解析器。未配置旧根、旧数据集、上传及其他容器保持原内容校验策略，未自动迁移已有身份。
+- 错误从准备/导入格式拒绝移到单文件解析，坏后缀文件仍明确unsupported/failed、不计已分析、不吞掉正常成员。恢复仍验证不可变身份，取消由原任务边界控制；大SYS批次仍启用原fact-record存储路径。scope_catalog对discovered来源仅获取操作元数据，不代表Trace事实已验证。目录根查询从每文件改为每选择一次。
+- 扫描日志显示“路径登记（待格式验证）”，区别属性校验/全量校验。新增实际prepare和create_run测试阻止Trace内容打开，解析正常+伪sys验证coverage analyzed=1/unsupported=1，普通任务执行和恢复继续通过。PYTHONPATH=src，venv Python -m pytest tests/test_shared_immutable_identity.py tests/test_workbench_shared_directories.py tests/test_workbench_inputs.py tests/test_workbench_scheduler.py tests/test_vnext_scan_progress.py tests/test_sys_trace.py tests/test_window_task_protocol.py tests/test_startup_execution_reuse.py -q：113 passed/1 skipped，41.40s；local_tools与扫描日志10 passed，8.98s。Linux实际200份耗时及安装态未验证；未改根因规则、缓存版本或冻结基线，旧数据需重新接入才能使用新流程。

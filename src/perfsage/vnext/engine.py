@@ -101,7 +101,7 @@ def read_json(path):return json.loads(Path(path).read_text(encoding='utf-8'))
 
 def _source_snapshot_error(source):
     """Verify that a mutable external path still matches its imported snapshot."""
-    if source.get('status')!='observed':return None
+    if source.get('status') not in ('observed','discovered'):return None
     path=Path(source.get('path',''))
     if not path.is_file():return 'imported source is no longer available: '+str(path)
     if source.get('file_identity'):
@@ -327,11 +327,12 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
         immutable_sources={path:context['file_identity'] for path,context in (config.get('source_contexts') or {}).items()
                            if context.get('file_identity')},
         prepared_formats={path:context.get('prepared_format') for path,context in (config.get('source_contexts') or {}).items()
-                          if context.get('file_identity')})]
+                          if context.get('file_identity')},defer_immutable=True)]
     input_roots=[Path(path).resolve() for path in all_inputs]
+    directory_roots=[root for root in input_roots if root.is_dir()]
     for source in sources:
         trace_path=Path(source['path']).resolve()
-        directories=[root for root in input_roots if root.is_dir() and root in trace_path.parents]
+        directories=[root for root in directory_roots if root in trace_path.parents]
         source['data_directory']=str(max(directories,key=lambda root:len(root.parts))
                                      if directories else trace_path.parent)
         context=(config.get('source_contexts') or {}).get(str(trace_path))
@@ -515,8 +516,21 @@ def probe_inputs(inputs, output=None, config_path=None, metrics=None):
 def _parse_source(args):
     source,cache,limits=args
     started=perf_counter()
-    if source['status']!='observed':return source,None,dict(stage='parse',status=source['status'],elapsed_ms=0)
+    if source['status'] not in ('observed','discovered'):return source,None,dict(stage='parse',status=source['status'],elapsed_ms=0)
     try:
+        if source['status']=='discovered':
+            from ..source_identity import validate_identity
+            from .importer import detect,SUPPORTED_FORMATS
+            if validate_identity(source['path'],source['file_identity'])!=source['sha256']:
+                raise ValueError('immutable identity key mismatch')
+            fmt=detect(source['path'],(limits.get('present_fence_adapter') or {}).get('event_names',[]),limits['max_bytes'])
+            if fmt in ('binary_unsupported','unknown_text','gzip_unsupported_payload','zip_unsupported_payload'):
+                from .trace_converter import supports
+                if supports(source['path'],limits.get('trace_conversion')):fmt='external_binary'
+            source=dict(source,format=fmt,status='observed')
+            if fmt not in SUPPORTED_FORMATS:
+                source.update(status='unsupported',error='unsupported trace format: '+fmt)
+                return source,None,dict(stage='parse',status='unsupported',elapsed_ms=round((perf_counter()-started)*1000,3))
         path=Path(source['path']);stage=StageCache(cache)
         version=_parse_version(limits)
         fact=stage.run('parse',version,dict(sha256=source['sha256'],format=source['format'],limits=limits),
@@ -532,6 +546,7 @@ def _parse_source(args):
 
 def _parse_cache_hit(args):
     source,cache,limits=args
+    if source['status']=='discovered':return None
     if source['status']!='observed':return source,None,dict(stage='parse',status=source['status'],elapsed_ms=0)
     version=_parse_version(limits)
     hit=StageCache(cache).lookup('parse',version,dict(sha256=source['sha256'],format=source['format'],limits=limits))
@@ -1287,7 +1302,8 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
     # Warm cache hits can create separate mappings for content aliases, so
     # count source entries rather than only distinct content digests.
     record_sources=[s for s in analysis_sources
-                    if s.get('format')=='openharmony_sys' and s.get('status')=='observed']
+                    if (s.get('format')=='openharmony_sys' and s.get('status')=='observed') or
+                       (s.get('status')=='discovered' and Path(s['path']).suffix.lower()=='.sys')]
     # Small batches already retain no more complete SYS facts than the query
     # residency bound. Avoid derived-store writes and reloading for those runs.
     use_records=len(record_sources)>workers

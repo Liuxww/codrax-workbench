@@ -17,6 +17,8 @@ IGNORED={'.git','.pytest_cache','.codrax','__pycache__','node_modules','outputs'
 IGNORED_FILES={'manifest.json','metadata.json'}
 TRACE_EXTENSIONS=('.ftrace','.systrace','.trace','.sys','.html','.gz','.zip',
                   '.perfetto-trace','.pftrace','.htrace')
+SUPPORTED_FORMATS=('text_ftrace','gzip_text_ftrace','html_systrace','zip_text_ftrace',
+                   'zip_html_systrace','external_binary','openharmony_sys')
 
 
 def _trace_candidate(path,trace_conversion):
@@ -73,9 +75,17 @@ def detect(path,event_names=(),max_bytes=256*1024*1024):
 
 
 def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conversion=None,
-         workers=1, immutable_sources=None, prepared_formats=None):
+         workers=1, immutable_sources=None, prepared_formats=None, defer_immutable=False):
     paths=[]
     for item in inputs:
+        # Registered immutable inputs already contain canonical absolute paths.
+        # Validate their paths/attributes in the worker rather than serially
+        # resolving and stat-ing them again before workers can start.
+        registered=Path(item).absolute()
+        if (immutable_sources or {}).get(str(registered)):
+            paths.append((registered,(sides or {}).get(str(registered),'target'),
+                          None if _trace_candidate(registered,trace_conversion) else 'unsupported trace extension'))
+            continue
         root=Path(item).resolve()
         if not root.exists():
             paths.append((root,'target','missing input'))
@@ -98,27 +108,32 @@ def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conv
             return TraceSource(stable_id('source',str(path)),str(path),'',0,
                                'unsupported_extension' if status=='unsupported' else 'missing',side,status,error)
         try:
-            file_identity=(immutable_sources or {}).get(str(path.resolve()))
+            file_identity=(immutable_sources or {}).get(str(path))
+            if defer_immutable and file_identity and path.suffix.lower() in ('.sys','.ftrace','.systrace'):
+                sha=file_identity['key']
+                return TraceSource(stable_id('source',[sha,side,str(path)]),str(path),sha,
+                    file_identity['fingerprint'][2],'unverified_trace',side,'discovered',file_identity=file_identity)
             if file_identity:
-                from ..source_identity import validate_identity
-                sha=validate_identity(path,file_identity)
+                from ..source_identity import validate_identity_with_stat
+                sha,info=validate_identity_with_stat(path,file_identity)
             else:sha=digest(path)
             # Only reuse a successful bounded format check after validating the
             # exact immutable observation. Archive extraction/budgets still run.
-            prepared=(prepared_formats or {}).get(str(path.resolve())) if file_identity else None
+            prepared=(prepared_formats or {}).get(str(path)) if file_identity else None
             fmt=prepared if prepared in ('openharmony_sys','text_ftrace','gzip_text_ftrace','html_systrace') else detect(path,event_names,max_bytes)
             if fmt in ('binary_unsupported','unknown_text','gzip_unsupported_payload',
                        'zip_unsupported_payload') and supports_external_conversion(path,trace_conversion):
                 fmt='external_binary'
-            return TraceSource(stable_id('source',[sha,side,str(path)]),str(path),sha,path.stat().st_size,fmt,side,
-                               'observed' if fmt in ('text_ftrace','gzip_text_ftrace','html_systrace',
-                                                     'zip_text_ftrace','zip_html_systrace','external_binary',
-                                                     'openharmony_sys') else 'unsupported',file_identity=file_identity)
+            return TraceSource(stable_id('source',[sha,side,str(path)]),str(path),sha,
+                               info.st_size if file_identity else path.stat().st_size,fmt,side,
+                               'observed' if fmt in SUPPORTED_FORMATS else 'unsupported',file_identity=file_identity)
         except (OSError,ValueError) as exc:
             return TraceSource(stable_id('source',str(path)),str(path),'',0,'unreadable',side,'failed',str(exc))
     from .scan_progress import ScanProgress
-    fast_count=sum(bool((immutable_sources or {}).get(str(path.resolve()))) for path,_,error in paths if not error)
-    with ScanProgress((side for _,side,_ in paths), identity_counts=(fast_count,len(paths)-fast_count)) as progress:
+    fast_count=sum(bool((immutable_sources or {}).get(str(path))) for path,_,error in paths if not error)
+    deferred_count=sum(bool((immutable_sources or {}).get(str(path))) and path.suffix.lower() in ('.sys','.ftrace','.systrace')
+                       for path,_,error in paths if not error) if defer_immutable else 0
+    with ScanProgress((side for _,side,_ in paths), identity_counts=(fast_count,len(paths)-fast_count),deferred_count=deferred_count) as progress:
         def inspect_with_progress(indexed):
             token,item=indexed
             path,side,_=item
@@ -126,7 +141,7 @@ def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conv
             failed=True
             try:
                 source=inspect(item)
-                failed=source.status!='observed'
+                failed=source.status not in ('observed','discovered')
                 return source
             finally:progress.finish(token,side,failed)
         if workers==1 or len(paths)<2:

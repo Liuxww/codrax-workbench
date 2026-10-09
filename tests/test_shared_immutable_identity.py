@@ -15,6 +15,11 @@ TRACE=('main-10 ( 100) [000] .... 1.000000: sched_switch: prev_pid=20 prev_state
 
 def test_shared_preparation_submission_parse_and_resume_without_full_hash(tmp_path,monkeypatch):
     root=tmp_path/'mount';root.mkdir();trace=root/'a.ftrace';trace.write_text(TRACE)
+    original_open=Path.open
+    def no_trace_read(path,*args,**kwargs):
+        if path==trace:pytest.fail('preparation opened Trace content')
+        return original_open(path,*args,**kwargs)
+    monkeypatch.setattr(Path,'open',no_trace_read)
     store=Store(tmp_path/'service').initialize()
     configure(store,[dict(id='lab',label='lab',path=str(root))]);mount=public_roots(store)[0]
     with store.db(write=True) as db:
@@ -33,7 +38,12 @@ def test_shared_preparation_submission_parse_and_resume_without_full_hash(tmp_pa
     assert entry['file_identity']['kind']=='immutable_shared/1'
     assert prepare_dataset(store,'data')==manifest
     assert validate_manifest_entry(store,mount['project_id'],entry)==trace
-    monkeypatch.setattr('perfsage.vnext.importer.detect',lambda *args:pytest.fail('prepared immutable format was read again'))
+    monkeypatch.setattr(Path,'open',original_open)
+    from perfsage.vnext.importer import detect as original_detect
+    detected=[]
+    def record_detect(*args,**kwargs):
+        detected.append(args[0]);return original_detect(*args,**kwargs)
+    monkeypatch.setattr('perfsage.vnext.importer.detect',record_detect)
     config=load_configuration();config['workers']=1
     config['codrax']={'enabled':False};config['llm']={'enabled':False}
     config['jank_detection']['mode']='frame_duration'
@@ -44,6 +54,7 @@ def test_shared_preparation_submission_parse_and_resume_without_full_hash(tmp_pa
     monkeypatch.setattr('perfsage.workbench.worker.frozen_inputs',lambda *args:[entry])
     monkeypatch.setattr('perfsage.workbench.worker.cancellation_requested',lambda *args:False)
     submitted=submit_analysis(store,job,dict(configuration=config,kind='trace'))
+    assert detected==[]
     from perfsage.workbench.worker import execution_workspace
     workspace=execution_workspace(store,job)
     result=tasks.execute_task(workspace,submitted['run_id'])
@@ -51,6 +62,8 @@ def test_shared_preparation_submission_parse_and_resume_without_full_hash(tmp_pa
     assert tasks.execute_task(workspace,submitted['run_id'],resume=True)['status'] in ('completed','partial')
     imported=json.loads((workspace/'e'/submitted['run_id']/'import.json').read_text())
     assert imported['sources'][0]['file_identity']==entry['file_identity']
+    assert imported['sources'][0]['status']=='discovered'
+    assert detected
     trace.write_text(TRACE+'changed')
     from perfsage.workbench.contracts import WorkbenchError
     with pytest.raises(WorkbenchError,match='input_changed'):validate_manifest_entry(store,mount['project_id'],entry)
@@ -85,6 +98,62 @@ def test_identity_distinguishes_paths_sides_and_replacements(tmp_path):
     assert immutable_identity(one,['root',1,'baseline'],fingerprint(one.stat()))['key']!=identity['key']
     one.write_text('new content')
     with pytest.raises(ValueError,match='changed'):validate_identity(one,identity)
+
+
+def test_two_hundred_registered_inputs_do_not_repeat_directory_queries(tmp_path,monkeypatch):
+    from perfsage.vnext.engine import create_run
+    mount=tmp_path/'mount';mount.mkdir()
+    paths=[];contexts={}
+    for index in range(200):
+        path=mount/('%03d.ftrace'%index);path.write_text(TRACE)
+        path=path.resolve();paths.append(path)
+        contexts[str(path)]=dict(file_identity=immutable_identity(path,['mount',1,'target'],fingerprint(path.stat())),
+                                 prepared_format='text_ftrace')
+    selected=set(paths);queries=[];original=Path.is_dir
+    def is_dir(path):
+        if path in selected:queries.append(path)
+        return original(path)
+    monkeypatch.setattr(Path,'is_dir',is_dir)
+    monkeypatch.setattr('perfsage.vnext.importer.digest',lambda *args:pytest.fail('content hash'))
+    monkeypatch.setattr('perfsage.vnext.importer.detect',lambda *args:pytest.fail('format reread'))
+    config=load_configuration();config['source_contexts']=contexts
+    run=create_run(paths,tmp_path/'workspace',backend='python',workers=8,analysis_config=config)
+    sources=json.loads((run/'import.json').read_text(encoding='utf-8'))['sources']
+    assert len(sources)==200 and all(row['status']=='discovered' for row in sources)
+    assert len(queries)==200
+    assert [row['path'] for row in sources]==list(map(str,paths))
+    assert all(row['data_directory']==str(mount) for row in sources)
+
+
+def test_directory_import_preserves_deepest_selected_root(tmp_path):
+    from perfsage.vnext.engine import create_run
+    root=tmp_path/'mount';nested=root/'case';nested.mkdir(parents=True)
+    trace=nested/'capture.ftrace';trace.write_text(TRACE)
+    run=create_run([root,nested],tmp_path/'workspace',backend='python',workers=1)
+    sources=json.loads((run/'import.json').read_text(encoding='utf-8'))['sources']
+    assert len(sources)==1 and sources[0]['data_directory']==str(nested)
+
+
+def test_deferred_discovery_does_not_turn_invalid_file_into_analyzed_source(tmp_path,monkeypatch):
+    from perfsage.vnext.engine import create_run,analyze_run
+    good=tmp_path/'good.ftrace';good.write_text(TRACE)
+    bad=tmp_path/'bad.sys';bad.write_bytes(b'not a HiTrace container')
+    paths=[good.resolve(),bad.resolve()]
+    config=load_configuration();config['workers']=1
+    config['codrax']={'enabled':False};config['llm']={'enabled':False}
+    config['source_contexts']={str(p):dict(file_identity=immutable_identity(p,['mount',1,'target'],fingerprint(p.stat()))) for p in paths}
+    original_open=Path.open
+    def forbidden(path,*args,**kwargs):
+        if path in paths:pytest.fail('discovery opened Trace content')
+        return original_open(path,*args,**kwargs)
+    monkeypatch.setattr(Path,'open',forbidden)
+    run=create_run(paths,tmp_path/'workspace',backend='python',workers=1,analysis_config=config)
+    imported=json.loads((run/'import.json').read_text(encoding='utf-8'))
+    assert [s['status'] for s in imported['sources']]==['discovered','discovered']
+    monkeypatch.setattr(Path,'open',original_open)
+    result=analyze_run(run,workers=1)
+    assert [s['status'] for s in result['sources']]==['observed','unsupported']
+    assert result['coverage']['analyzed']==1 and result['coverage']['unsupported']==1
 
 
 def test_window_and_startup_parsing_use_fast_identity(tmp_path,monkeypatch):
