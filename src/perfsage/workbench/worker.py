@@ -157,7 +157,9 @@ def submit_analysis(store,job,request):
         if settings.get('transport')=='local':config['local_tool_directory']=str(Path(settings['script']).parent)
     for entry in entries:
         if entry.get('file_identity'):
-            contexts.setdefault(str(Path(entry['path']).resolve()),{})['file_identity']=entry['file_identity']
+            context=contexts.setdefault(str(Path(entry['path']).resolve()),{})
+            context['file_identity']=entry['file_identity']
+            context['prepared_format']=entry.get('format')
     if contexts:config['source_contexts']=contexts
     # The service profile cannot implicitly select historical runs.
     config['history_runs']=[]

@@ -73,7 +73,7 @@ def detect(path,event_names=(),max_bytes=256*1024*1024):
 
 
 def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conversion=None,
-         workers=1, immutable_sources=None):
+         workers=1, immutable_sources=None, prepared_formats=None):
     paths=[]
     for item in inputs:
         root=Path(item).resolve()
@@ -103,7 +103,10 @@ def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conv
                 from ..source_identity import validate_identity
                 sha=validate_identity(path,file_identity)
             else:sha=digest(path)
-            fmt=detect(path,event_names,max_bytes)
+            # Only reuse a successful bounded format check after validating the
+            # exact immutable observation. Archive extraction/budgets still run.
+            prepared=(prepared_formats or {}).get(str(path.resolve())) if file_identity else None
+            fmt=prepared if prepared in ('openharmony_sys','text_ftrace','gzip_text_ftrace','html_systrace') else detect(path,event_names,max_bytes)
             if fmt in ('binary_unsupported','unknown_text','gzip_unsupported_payload',
                        'zip_unsupported_payload') and supports_external_conversion(path,trace_conversion):
                 fmt='external_binary'
@@ -114,7 +117,8 @@ def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conv
         except (OSError,ValueError) as exc:
             return TraceSource(stable_id('source',str(path)),str(path),'',0,'unreadable',side,'failed',str(exc))
     from .scan_progress import ScanProgress
-    with ScanProgress(side for _,side,_ in paths) as progress:
+    fast_count=sum(bool((immutable_sources or {}).get(str(path.resolve()))) for path,_,error in paths if not error)
+    with ScanProgress((side for _,side,_ in paths), identity_counts=(fast_count,len(paths)-fast_count)) as progress:
         def inspect_with_progress(indexed):
             token,item=indexed
             path,side,_=item

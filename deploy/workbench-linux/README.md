@@ -1,5 +1,37 @@
 # Linux 公司内网 HTTP 门户
 
+## 推荐：项目内独立控制台（root / 普通账号均可）
+
+在完整源码项目根目录执行；不安装 Nginx/systemd，不创建 `/etc` 下的应用 runtime。
+
+```bash
+python3 start.py
+python3 update.py
+python3 stop.py
+```
+
+首次 `start.py` 提示服务器 IPv4、端口（默认8765）和初始账号，之后无需重复填写。
+公司 IP 不属于私网段时首次执行 `python3 start.py --allow-company-ip`。
+浏览器输入启动成功后打印的 `http://服务器IP:端口`；不会自动打开防火墙。
+需要 Linux、Python3.10+及 venv 支持；首次安装第三方依赖需要网络或 `--wheelhouse` 离线轮子目录。
+
+`runtime/config/deployment.json` 保存部署及工具配置，`runtime/config/console.json` 保存所用项目内路径；
+`runtime/data` 为账号、任务与数据，`runtime/venv` 为依赖，`runtime/logs/service.log` 为日志，
+`runtime/service-process.json` 为进程身份，`runtime/backups` 为更新备份。
+已存在 `runtime/user-mode/service` 时自动复用原数据和对应环境、配置；同时有两份数据库时不猜测。
+
+替换源码压缩包时保留整个 `runtime`，不清空项目目录；之后执行 `python3 update.py`。
+更新有运行/排队任务就拒绝停服；正常更新先停止、完整备份数据和部署配置，再检查依赖、启动及健康检查。
+失败保留数据、备份和日志，不自动恢复旧源码或强杀进程。首次从旧 systemd 切换建议直接执行 `python3 update.py`，
+它仅在实际进程命令证明属于当前项目环境和工作区时停止并 disable 原服务；不删除原 unit、不重写 `/etc`。
+旧代理地址80自动备份配置并切换直接端口8765；私人配置及 Codrax 字段不改动。
+旧服务不属于当前项目则保持不动；端口占用时明确报错，不按服务名称猜测接管。
+启动后保持使用同一 Linux 账号；root 启动的后台分析与 Codrax 也以 root 身份运行，不迁移其他账号的私人配置。
+本模式不承诺机器重启后自动启动；重启后执行 `python3 start.py`。
+
+以下为保留的旧部署/迁移文档，只有继续维护旧部署时使用 `deploy/workbench-linux/` 内的脚本，
+不要与项目根目录的新入口混用。
+
 日常更新、启动、停止及日志命令见 [控制台常用命令](../../docs/workbench-common-commands.md)，可直接复制执行。
 
 ## 当前入口：直接源码运行（2026-10-09）

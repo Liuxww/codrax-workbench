@@ -1,5 +1,25 @@
 # Codrax 控制台常用命令
 
+## 推荐入口：所有运行文件留在项目内
+
+Linux、Python3.10+，在完整源码项目根目录运行，root 和普通账号均支持：
+
+```bash
+python3 start.py   # 首次填写IP、端口、登录账号；以后自动读取
+python3 update.py  # 已有部署替换源码后：停服、备份、检查依赖、启动、健康检查
+python3 stop.py    # 仅停止本项目进程；运行/排队任务存在时拒绝停服
+tail -f runtime/logs/service.log
+```
+
+首次公司 IP 不在私网段时给 start.py 加 `--allow-company-ip`。
+浏览器访问启动成功打印的 `http://服务器IP:8765`（或首次选择的端口）。
+配置在 `runtime/config/deployment.json`，数据在 `runtime/data`，更新时必须保留整个 runtime。
+首次从旧项目内 systemd 转独立模式执行 `python3 update.py`；自动核验实际进程归属后停止旧服务并取消其自动启动。
+旧80端口代理地址备份后调整为直接8765端口；不创建新 systemd/Nginx 配置。
+root 执行时 Codrax 也以 root 运行，不自动迁移其他账号的私人配置。机器重启后再次执行 start.py。
+
+以下仅为旧部署的维护命令；新根目录入口不再使用它们。
+
 以下命令在 Linux 的 **PerfSage 源码项目根目录**执行，可整块复制。控制台直接运行当前项目 `src`，虚拟环境只提供解释器和第三方依赖，不安装 PerfSage 包。普通账号部署和 systemd 部署选择原来使用的一种，不混用。更新源码时保留整个 `runtime`，不要重新初始化已有账号或删除工作区。
 
 root/systemd 已有部署更新：在原项目目录直接执行 `python3 deploy/workbench-linux/update.py`，部署ZIP顶层执行 `python3 update.py`。服务登记为相同项目配置的普通副本时会自动备份并修复为链接，无需手工重建登记。任务仍在运行、服务归属不同或配置不同则停止，不强制接管。升级不能删除 runtime 或换一个空目录重新初始化。

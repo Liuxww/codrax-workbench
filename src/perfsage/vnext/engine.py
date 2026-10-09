@@ -325,7 +325,9 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
         event_names=fence_config['adapter'].get('event_names',[]),max_bytes=max_trace_bytes,
         trace_conversion=config['trace_conversion'],workers=min(int(config.get('workers',8)),8),
         immutable_sources={path:context['file_identity'] for path,context in (config.get('source_contexts') or {}).items()
-                           if context.get('file_identity')})]
+                           if context.get('file_identity')},
+        prepared_formats={path:context.get('prepared_format') for path,context in (config.get('source_contexts') or {}).items()
+                          if context.get('file_identity')})]
     input_roots=[Path(path).resolve() for path in all_inputs]
     for source in sources:
         trace_path=Path(source['path']).resolve()

@@ -1,5 +1,12 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-09 项目内独立控制台生命周期
+
+- 用户明确要求所有运行文件留在当前项目、简化 root 部署。新增根目录 start.py / update.py / stop.py，委托 deploy/workbench-linux/console_runtime.py；不安装新 systemd/Nginx，不创建 /etc runtime。源环境装配继续复用 source_runtime；地址生成提取 render.deployment_config，旧渲染器保持相同配置。不触碰分析策略、报告或缓存版本。
+- 项目 runtime 保存地址/路径、依赖环境、日志、PID身份和备份；已有 data 或 user-mode/service 复用，不清空账号。多库或路径越界不猜测；操作锁防并发启动，/proc 启动身份及实际 argv 防误停/PID复用，更新先检查任务、正常停服、完整备份再重启，HTTP健康检查失败终止本次新进程。不自动恢复旧源码，也不强杀。旧80代理地址备份后切直接8765；原私有字段保留。
+- 旧 systemd 仅在运行中的实际进程可证明属于当前项目 venv/workspace 时 stop/disable，不修改原 unit 文件。未知服务不操作；root与普通账号均支持，但执行账号必须保持一致，Codrax私人配置不迁移。机器重启需手动 start.py，不宣称无系统服务模式具备自动开机启动。
+- Windows 模拟 Linux 进程、信号和 systemctl 的生命周期回归43 passed，加部署渲染/地址校验合计65 passed，涵盖重复启动、旧用户记录、越界、活动任务、备份失败、健康失败清理与旧服务归属；未在真实 Linux 上执行服务切换或验证防火墙/依赖安装，不以模拟测试代替现场验收。新增完整源码包包含根入口和保留的旧部署脚本，真实Trace与私人runtime不入包；不自动打开报告。
+
 ## 2026-10-09 不可变共享 Trace 快速身份
 
 补充窗口/启动解析及解析中属性变化专项后，最终共享目录/输入组为 63 passed、1 skipped；与扩展组 43 passed 合计 106 项通过。`git diff --check` 通过。

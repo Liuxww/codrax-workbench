@@ -14,6 +14,12 @@ def build(wheel,output):
     directory=ROOT/'deploy'/'workbench-linux'
     filenames=('README.md','install.sh','start.py','start_user.py','update.py','migrate.py','source_runtime.py','render.py','verify.py','nginx.conf.in','perfsage.service','deployment-assistant.example.json')
     files={name:(directory/name).read_bytes() for name in filenames}
+    # Root commands are now standalone. Keep legacy deployment commands under
+    # their original explicit paths, so upgrades do not erase recovery tools.
+    for name in (*filenames,'console_runtime.py'):
+        files['deploy/workbench-linux/'+name]=(directory/name).read_bytes()
+    for name in ('start.py','update.py','stop.py'):
+        files[name]=(ROOT/name).read_bytes()
     files['docs/workbench-common-commands.md']=(ROOT/'docs/workbench-common-commands.md').read_bytes()
     files['README.md']=files['README.md'].replace(b'../../docs/workbench-common-commands.md',b'docs/workbench-common-commands.md')
     files['docs/workbench-common-commands.md']=files['docs/workbench-common-commands.md'].replace(b'../deploy/workbench-linux/README.md',b'../README.md')

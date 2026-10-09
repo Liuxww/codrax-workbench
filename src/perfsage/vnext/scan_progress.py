@@ -7,7 +7,7 @@ from time import monotonic
 
 
 class ScanProgress:
-    def __init__(self, sides, *, stream=None, heartbeat_seconds=10):
+    def __init__(self, sides, *, stream=None, heartbeat_seconds=10, identity_counts=None):
         self.total = Counter(sides)
         self.done = Counter()
         self.failed = Counter()
@@ -19,6 +19,7 @@ class ScanProgress:
         self.stop = Event()
         self.heartbeat_seconds = heartbeat_seconds
         self.thread = None
+        self.identity_counts=identity_counts
 
     def __enter__(self):
         with self.lock:self._emit('开始')
@@ -46,6 +47,8 @@ class ScanProgress:
     def _emit(self, event):
         self.last_emit = monotonic()
         parts = ['[Trace导入扫描] '+event]
+        if self.identity_counts is not None:
+            parts.append('属性校验 %d份 | 全量校验 %d份' % self.identity_counts)
         for side, label in (('target', '目标'), ('baseline', '基线')):
             files = [path for path, role in self.active.values() if role == side]
             current = json.dumps(files[:3], ensure_ascii=False) if files else (
