@@ -4,6 +4,8 @@
 
 ## 当前入口：直接源码运行（2026-10-09）
 
+root/systemd 日常更新只需在原项目根目录执行 `python3 deploy/workbench-linux/update.py`（部署ZIP顶层为 `python3 update.py`）。当前服务若是项目 runtime 配置的相同副本而非链接，脚本自动核对 ExecStart、workspace、deployment 与活动任务，保留原服务文件到 runtime/build/registration-backups 后修复登记，再走原备份/更新/健康检查流程；已经登记的服务不重复修复。配置不同、其他项目或旧 /opt /var 布局不自动接管，需保留原项目路径或明确迁移。不要把 start_user 与 root/systemd 更新混用。
+
 控制台和后台分析使用固定虚拟环境的 Python，通过项目绝对 `src` 路径运行源码。不再构建或安装 PerfSage wheel；虚拟环境只安装 `pyproject.toml` 声明的基础和 workbench 第三方依赖，首次切换或依赖列表变化时安装，其他代码更新不调用 pip。保留账号、配置、历史数据、任务检查、备份及 systemd 健康检查。
 
 普通账号首次或手动停止后，使用 `start_user.py --server-ip ... --data-dir ... --background`；已有后台服务的一键升级使用相同参数加 `--update`。Codrax 路径由普通账号数据目录的 deployment.json 或 systemd 的 runtime/config/deployment.json 中 codrax 字段提供，不传 --codrax 或固定 cwd。systemd 初次使用 `start.py`，已有项目部署使用 `update.py`，它会保留服务参数并将 ExecStart 切换到源码入口。旧 `/etc`、`/opt`、`/var` 布局仍需显式执行 migrate.py；无法确认属于当前项目的服务不自动改链接。

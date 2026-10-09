@@ -9,6 +9,52 @@ spec=importlib.util.spec_from_file_location('workbench_update',SCRIPT)
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 
+def _registration_unit(tmp_path):
+    expected=tmp_path/'runtime/config/perfsage.service'
+    expected.parent.mkdir(parents=True)
+    expected.write_text('[Service]\nExecStart="%s/runtime/venv/bin/python" -m perfsage.workbench.cli --workspace "%s/runtime/data" serve --port 8765 --deployment "%s/runtime/config/deployment.json"\n' %
+                        (tmp_path.as_posix(),tmp_path.as_posix(),tmp_path.as_posix()),encoding='utf-8')
+    registered=tmp_path/'system/perfsage.service';registered.parent.mkdir()
+    registered.write_text(expected.read_text(encoding='utf-8'),encoding='utf-8')
+    return expected,registered
+
+
+def test_update_repairs_identical_project_service_copy(tmp_path,monkeypatch):
+    expected,registered=_registration_unit(tmp_path)
+    original=registered.read_text(encoding='utf-8')
+    calls=[]
+    monkeypatch.setattr(module,'replace_registration',lambda unit,target:calls.append((unit,target)))
+    backup=module.ensure_project_registration(tmp_path,registered,check=lambda _:[])
+    assert calls==[(registered,expected)]
+    assert backup.read_text(encoding='utf-8')==original
+
+
+def test_update_registered_link_needs_no_repair(tmp_path,monkeypatch):
+    expected,registered=_registration_unit(tmp_path)
+    original_resolve=Path.resolve
+    monkeypatch.setattr(Path,'is_symlink',lambda path:path==registered)
+    monkeypatch.setattr(Path,'resolve',lambda path,*a,**kw:original_resolve(expected if path==registered else path,*a,**kw))
+    monkeypatch.setattr(module,'replace_registration',lambda *args:pytest.fail('already registered'))
+    assert module.ensure_project_registration(tmp_path,registered) is None
+
+
+@pytest.mark.parametrize('reason',['different','wrong_workspace','active','missing'])
+def test_update_registration_never_adopts_unknown_or_active_service(tmp_path,reason):
+    expected,registered=_registration_unit(tmp_path)
+    check=lambda _:[]
+    if reason=='different':registered.write_text('[Service]\nExecStart=/other/server\n')
+    elif reason=='wrong_workspace':
+        text=expected.read_text().replace((tmp_path/'runtime/data').as_posix(),(tmp_path/'other-data').as_posix())
+        expected.write_text(text);registered.write_text(text)
+    elif reason=='active':check=lambda _:[('job','running')]
+    else:registered.unlink()
+    original=registered.read_bytes() if registered.exists() else None
+    with pytest.raises(ValueError):module.ensure_project_registration(tmp_path,registered,check=check)
+    assert not registered.is_symlink()
+    assert (registered.read_bytes() if registered.exists() else None)==original
+    assert not (tmp_path/'runtime/build/registration-backups').exists()
+
+
 @pytest.mark.parametrize('failure',[None,'backup','install','health'])
 def test_update_order_and_failures_leave_stopped_service(tmp_path,failure):
     venv=tmp_path/'venv';(venv/'bin').mkdir(parents=True)

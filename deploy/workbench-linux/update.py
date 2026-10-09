@@ -9,10 +9,55 @@ import uuid
 import json
 import time
 import urllib.request
+import shlex
+import re
 from source_runtime import source_root, source_environment, source_unit, ensure_dependencies, command
 
 HERE=Path(__file__).resolve().parent
 ACTIVE=('accepted','queued','ready','preparing','running','stopping')
+
+
+def replace_registration(unit, expected):
+    temporary=unit.with_name(unit.name+'.'+uuid.uuid4().hex+'.part')
+    try:
+        temporary.symlink_to(expected.resolve())
+        os.replace(temporary,unit)
+    finally:
+        if temporary.is_symlink():temporary.unlink()
+
+
+def ensure_project_registration(repo, unit=Path('/etc/systemd/system/perfsage.service'), check=None):
+    """Repair an identical, project-owned unit copy; never adopt another install."""
+    expected=repo/'runtime/config/perfsage.service'
+    if unit.is_symlink() and unit.resolve()==expected.resolve():return None
+    if not unit.is_file() or not expected.is_file():
+        raise ValueError('Cannot identify this project service registration. Keep runtime in the original project directory; no service was stopped.')
+    text=unit.read_text(encoding='utf-8')
+    if text!=expected.read_text(encoding='utf-8'):
+        raise ValueError('Registered service differs from this project runtime: '+str(unit.resolve())+
+                         '. Preserve the original project location/configuration; legacy deployment requires migrate.py. No service was stopped.')
+    commands=re.findall(r'^ExecStart=(.*)$',text,re.M)
+    if len(commands)!=1:raise ValueError('Cannot verify service command; no registration changed.')
+    args=shlex.split(commands[0])
+    venv=repo/'runtime/venv';workspace=repo/'runtime/data'
+    source_unit(text,repo,venv,workspace)
+    def option(name):
+        if args.count(name)!=1:raise ValueError('Cannot verify '+name+'; no registration changed.')
+        index=args.index(name)
+        if index+1>=len(args):raise ValueError('Missing '+name+' value.')
+        return Path(args[index+1]).resolve()
+    if (option('--workspace')!=workspace.resolve() or
+            option('--deployment')!=(repo/'runtime/config/deployment.json').resolve() or 'serve' not in args):
+        raise ValueError('Service does not use this project workspace/configuration; no registration changed.')
+    if (check or active_jobs)(workspace/'service.sqlite'):
+        raise ValueError('Active or queued tasks exist; wait for completion before updating.')
+    # Keep an exact recoverable copy before replacing only the registration.
+    backup=repo/'runtime/build/registration-backups'/('service-registration-'+uuid.uuid4().hex+'.service')
+    backup.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+    backup.write_text(text,encoding='utf-8');backup.chmod(0o600)
+    replace_registration(unit,expected)
+    print('Repaired project service registration. Original unit backup: '+str(backup),flush=True)
+    return backup
 
 
 def active_jobs(database):
@@ -97,8 +142,7 @@ def main():
         if not (runtime/'venv/bin/python').is_file() or not (runtime/'data/service.sqlite').is_file():
             raise ValueError('Project runtime installation required. Legacy /etc and /var deployment must be migrated explicitly; no old files were changed.')
         unit=Path('/etc/systemd/system/perfsage.service')
-        if not unit.is_symlink() or unit.resolve()!=(runtime/'config/perfsage.service').resolve():
-            raise ValueError('systemd service is not registered to this project runtime; no service was stopped.')
+        ensure_project_registration(repo,unit)
         wheelhouse=Path(args.wheelhouse).resolve() if args.wheelhouse else None
         if wheelhouse and not wheelhouse.is_dir():raise ValueError('Offline wheelhouse does not exist.')
         if not backup_dir.exists():
