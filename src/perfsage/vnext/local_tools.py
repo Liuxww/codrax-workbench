@@ -191,7 +191,7 @@ def _source_matches(record, source):
                        Path(source.get('path', '')).name)
 
 
-def apply_scopes(observations, sources, records):
+def apply_scopes(observations, sources, records, *, include_bounds=False):
     """Attach the narrowest covering operation/case interval to observations."""
     by_id = {row['source_id']: row for row in sources}
     by_source = {identity: [] for identity in by_id}
@@ -253,6 +253,12 @@ def apply_scopes(observations, sources, records):
         ties=[row for row in candidates if (row['start_us'],row['end_us'])==(best['start_us'],best['end_us'])]
         if len({tuple(row.get(field) for field in fields) for row in ties})>1:continue
         scope = observation.setdefault('scope', {})
+        if include_bounds:
+            # Keep the chart in Trace coordinates even for wall-clock catalogs.
+            domain=best.get('time_domain','unix' if float(best['start_us'])>=UNIX_MIN_US else 'trace')
+            offset=timestamp_us-absolute_bounds[0]/1000 if domain=='unix' and absolute_bounds else 0
+            scope['operation_start_us']=float(best['start_us'])+offset
+            scope['operation_end_us']=float(best['end_us'])+offset
         for field in fields:
             value = candidates[0].get(field)
             if value not in (None, ''):

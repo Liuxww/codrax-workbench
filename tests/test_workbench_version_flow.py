@@ -77,7 +77,17 @@ def group(client,headers,base,side='target',number=1):
 
 
 def run_prepare(app,job_id):
+    # Explicit legacy preparation fixture for transfer integrity tests. New
+    # version registration itself creates no job; analysis tests use real jobs.
     with app.state.store.db(write=True) as db:
+        if not db.execute('SELECT 1 FROM jobs WHERE id=?',(job_id,)).fetchone():
+            import time
+            from perfsage.workbench.version_lifecycle import claim
+            data=db.execute('SELECT * FROM datasets WHERE id=?',(job_id,)).fetchone()
+            assert data is not None
+            claim(db,job_id)
+            db.execute('INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,dataset_id,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                (job_id,data['project_id'],data['creator'],'prepare','legacy-test-'+job_id,'test','{}','queued',job_id,time.time(),time.time()))
         db.execute("UPDATE jobs SET attempt=attempt+1,status='running',cancel_requested=0 WHERE id=?",(job_id,))
         attempt=db.execute('SELECT attempt FROM jobs WHERE id=?',(job_id,)).fetchone()[0]
     worker.execute_job(app.state.store,job_id,attempt)
@@ -91,7 +101,7 @@ def test_separate_baseline_then_target_form_one_comparison_set(tmp_path,internal
         selected=group(client,headers,base,side)
         response=client.post(base+'/version-import',headers=headers,json={'groups':[selected],'request_key':key})
         assert response.status_code==202,response.text
-        ack=response.json();assert run_prepare(app,ack['job_id'])['status']=='completed'
+        ack=response.json();assert run_prepare(app,ack['id'])['status']=='completed'
         return ack
     baseline=acquire('baseline','baseline-only')
     target=acquire('target','target-only')
@@ -118,11 +128,11 @@ def test_workspace_capacity_spans_download_ready_analysis_and_cleanup(tmp_path,i
     body={'groups':[selected],'request_key':'first'}
     ack=client.post(base+'/version-import',headers=headers,json=body).json()
     replay=client.post(base+'/version-import',headers=headers,json=body).json()
-    assert replay['id']==ack['id'] and replay['job_id']==ack['job_id']
+    assert replay['id']==ack['id'] and replay['job_id'] is None
     busy=client.post(base+'/version-import',headers=headers,json=dict(body,request_key='second'))
     assert busy.status_code==409 and busy.json()['error_code']=='version_capacity_busy'
     assert client.get('/api/workbench/v1/version-capacity').json()['dataset_id']==ack['id']
-    run_prepare(app,ack['job_id'])
+    run_prepare(app,ack['id'])
     assert client.post(base+'/version-import',headers=headers,json=dict(body,request_key='third')).status_code==409
     project=base.rsplit('/',1)[-1]
     with app.state.store.db(write=True) as db:
@@ -142,7 +152,8 @@ def test_workspace_capacity_spans_download_ready_analysis_and_cleanup(tmp_path,i
     assert client.get('/api/workbench/v1/version-capacity').json()['dataset_id'] is None
     assert client.get('/api/workbench/v1/jobs/'+job_id).json()['allowed_actions']==[]
     assert client.post(base+'/jobs',headers=headers,json=analysis).json()['id']==job_id
-    assert client.post(base+'/jobs',headers=headers,json=dict(analysis,request_key='new-analysis')).status_code==409
+    cleaned=client.post(base+'/jobs',headers=headers,json=dict(analysis,request_key='new-analysis'))
+    assert cleaned.status_code==410 and cleaned.json()['error_code']=='version_data_cleaned'
     assert client.post(base+'/version-import',headers=headers,json=dict(body,request_key='next')).status_code==202
 
 
@@ -172,7 +183,7 @@ def test_explicit_release_of_ready_version_data_frees_capacity(tmp_path,internal
     state,config=internal_tool;app,client,headers,base=service(tmp_path,config)
     selected=group(client,headers,base)
     ack=client.post(base+'/version-import',headers=headers,json={'groups':[selected],'request_key':'release'}).json()
-    run_prepare(app,ack['job_id'])
+    run_prepare(app,ack['id'])
     url='/api/workbench/v1/datasets/'+ack['id']+'/release-version'
     assert client.post(url,json={}).status_code==403
     assert client.post(url,headers=headers,json={}).status_code==202
@@ -188,7 +199,7 @@ def test_four_groups_real_http_download_prepare_and_idempotent_replay(tmp_path,i
     result=client.post(base+'/version-import',headers=headers,json={'groups':groups,'request_key':'stable'})
     assert result.status_code==202,result.text
     assert 'synthetic-key' not in result.text
-    ack=result.json();job=run_prepare(app,ack['job_id']);assert job['status']=='completed',job
+    ack=result.json();job=run_prepare(app,ack['id']);assert job['status']=='completed',job
     with app.state.store.db() as db:
         data=dict(db.execute('SELECT * FROM datasets WHERE id=?',(ack['id'],)).fetchone())
         assets=db.execute('SELECT * FROM assets WHERE dataset_id=?',(ack['id'],)).fetchall()
@@ -198,8 +209,8 @@ def test_four_groups_real_http_download_prepare_and_idempotent_replay(tmp_path,i
     assert len(json.loads(data['request'])['version_groups'])==4
     assert len([x for x in state['calls'] if x['action']=='download'])==4
     replay=client.post(base+'/version-import',headers=headers,json={'groups':groups,'request_key':'stable'})
-    assert replay.json()['job_id']==ack['job_id']
-    run_prepare(app,ack['job_id'])
+    assert replay.json()['id']==ack['id'] and replay.json()['job_id'] is None
+    run_prepare(app,ack['id'])
     assert len([x for x in state['calls'] if x['action']=='download'])==4
     bad=dict(groups[0],version_id='b2')
     assert client.post(base+'/version-import',headers=headers,json={'groups':[bad],'request_key':'wrong'}).status_code==409
@@ -210,11 +221,11 @@ def test_corrupt_download_is_not_published_and_resume_retries_same_object(tmp_pa
     selected=group(client,headers,base)
     ack=client.post(base+'/version-import',headers=headers,json={'groups':[selected],'request_key':'retry'}).json()
     state['corrupt']=True
-    job=run_prepare(app,ack['job_id'])
+    job=run_prepare(app,ack['id'])
     assert job['status']=='failed' and job['error_code']=='version_content_changed'
     with app.state.store.db() as db:assert db.execute('SELECT COUNT(*) FROM assets').fetchone()[0]==0
     state['corrupt']=False
-    assert run_prepare(app,ack['job_id'])['status']=='completed'
+    assert run_prepare(app,ack['id'])['status']=='completed'
     assert not list(app.state.store.root.rglob('*.part'))
 
 
@@ -223,7 +234,7 @@ def test_invalid_format_blocks_whole_selection_even_after_hash_validation(tmp_pa
     app,client,headers,base=service(tmp_path,config)
     selected=group(client,headers,base)
     ack=client.post(base+'/version-import',headers=headers,json={'groups':[selected],'request_key':'format'}).json()
-    job=run_prepare(app,ack['job_id']);assert job['error_code']=='version_preparation_failed'
+    job=run_prepare(app,ack['id']);assert job['error_code']=='version_preparation_failed'
     with app.state.store.db() as db:assert db.execute('SELECT status FROM datasets WHERE id=?',(ack['id'],)).fetchone()[0]=='failed'
 
 
@@ -254,12 +265,12 @@ def test_partial_download_checkpoint_resumes_without_redownloading_finished_file
     selected=group(client,headers,base)
     ack=client.post(base+'/version-import',headers=headers,json={'groups':[selected],'request_key':'partial'}).json()
     state['fail_candidate']='o2'
-    assert run_prepare(app,ack['job_id'])['status']=='failed'
+    assert run_prepare(app,ack['id'])['status']=='failed'
     with app.state.store.db() as db:
         data=db.execute('SELECT * FROM datasets WHERE id=?',(ack['id'],)).fetchone()
         assert data['status']=='failed' and len(json.loads(data['request'])['version_completed'])==1
     state['fail_candidate']=None
-    assert run_prepare(app,ack['job_id'])['status']=='completed'
+    assert run_prepare(app,ack['id'])['status']=='completed'
     downloads=[x['candidate_id'] for x in state['calls'] if x['action']=='download']
     assert downloads==['o1','o2','o2']
 
@@ -271,12 +282,12 @@ def test_cancel_or_late_attempt_never_publishes_download(tmp_path,internal_tool,
     ack=client.post(base+'/version-import',headers=headers,json={'groups':[selected],'request_key':'cancel'}).json()
     def interrupt():
         with app.state.store.db(write=True) as db:
-            db.execute('UPDATE jobs SET '+('attempt=attempt+1' if late_attempt else 'cancel_requested=1')+' WHERE id=?',(ack['job_id'],))
+            db.execute('UPDATE jobs SET '+('attempt=attempt+1' if late_attempt else 'cancel_requested=1')+' WHERE id=?',(ack['id'],))
     state['on_download']=interrupt
-    result=run_prepare(app,ack['job_id'])
+    result=run_prepare(app,ack['id'])
     if not late_attempt:assert result['status']=='cancelled'
     with app.state.store.db() as db:
         assert db.execute('SELECT COUNT(*) FROM assets WHERE dataset_id=?',(ack['id'],)).fetchone()[0]==0
         assert db.execute('SELECT status FROM datasets WHERE id=?',(ack['id'],)).fetchone()[0]!='ready'
     state['on_download']=None
-    assert run_prepare(app,ack['job_id'])['status']=='completed'
+    assert run_prepare(app,ack['id'])['status']=='completed'

@@ -2,6 +2,7 @@ import importlib.util
 from pathlib import Path
 import subprocess
 import pytest
+from source_deployment_fixture import source_project, service_unit
 
 SCRIPT=Path(__file__).resolve().parents[1]/'deploy/workbench-linux/update.py'
 spec=importlib.util.spec_from_file_location('workbench_update',SCRIPT)
@@ -11,8 +12,9 @@ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 @pytest.mark.parametrize('failure',[None,'backup','install','health'])
 def test_update_order_and_failures_leave_stopped_service(tmp_path,failure):
     venv=tmp_path/'venv';(venv/'bin').mkdir(parents=True)
-    (venv/'bin/perfsage-workbench').write_text('synthetic')
+    (venv/'bin/python').write_text('synthetic')
     workspace=tmp_path/'service';workspace.mkdir();(workspace/'service.sqlite').write_text('synthetic')
+    source_project(tmp_path);service_unit(tmp_path,venv,workspace)
     calls=[];stage=tmp_path/'update';backup=tmp_path/'backups';backup.mkdir()
     def run(command,env):
         values=[str(value) for value in command];calls.append(values)
@@ -58,17 +60,34 @@ def test_health_probe_waits_for_actual_backend(tmp_path,healthy):
 
 
 def test_active_tasks_prevent_even_build(tmp_path):
-    venv=tmp_path/'venv';(venv/'bin').mkdir(parents=True);(venv/'bin/perfsage-workbench').touch()
+    venv=tmp_path/'venv';(venv/'bin').mkdir(parents=True);(venv/'bin/python').touch()
     workspace=tmp_path/'service';workspace.mkdir();(workspace/'service.sqlite').touch()
     with pytest.raises(ValueError,match='tasks exist'):
         module.perform(tmp_path,tmp_path/'stage',venv,workspace,tmp_path/'backups',lambda *args:pytest.fail('command executed'),check=lambda db:[('job','running')])
 
 
+def test_unchanged_dependencies_skip_pip_and_keep_operator_unit_options(tmp_path):
+    from source_runtime import ensure_dependencies,source_environment
+    source_project(tmp_path)
+    venv=tmp_path/'venv';(venv/'bin').mkdir(parents=True);(venv/'bin/python').touch()
+    workspace=tmp_path/'service';workspace.mkdir();(workspace/'service.sqlite').touch()
+    unit=service_unit(tmp_path,venv,workspace)
+    unit.write_text(unit.read_text()+'TimeoutStopSec=120s\n')
+    ensure_dependencies(tmp_path,venv,source_environment(tmp_path),lambda *args:None)
+    calls=[];backup=tmp_path/'backups';backup.mkdir()
+    module.perform(tmp_path,tmp_path/'stage',venv,workspace,backup,
+                   lambda args,env:calls.append(list(map(str,args))),check=lambda db:[],ready=lambda path:None)
+    assert not any('install' in row or 'wheel' in row for row in calls)
+    assert 'TimeoutStopSec=120s' in unit.read_text()
+    assert ' -m perfsage.workbench.cli ' in unit.read_text()
+
+
 @pytest.mark.parametrize('arrival',[2,3])
 def test_tasks_arriving_during_update_prevent_install(tmp_path,arrival):
-    venv=tmp_path/'venv';(venv/'bin').mkdir(parents=True);(venv/'bin/perfsage-workbench').touch()
+    venv=tmp_path/'venv';(venv/'bin').mkdir(parents=True);(venv/'bin/python').touch()
     workspace=tmp_path/'service';workspace.mkdir();(workspace/'service.sqlite').touch()
     stage=tmp_path/'stage';calls=[];checks=[]
+    source_project(tmp_path);service_unit(tmp_path,venv,workspace)
     def check(database):
         checks.append(database)
         return [('job','queued')] if len(checks)==arrival else []

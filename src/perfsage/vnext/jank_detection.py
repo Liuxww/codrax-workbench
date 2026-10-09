@@ -286,6 +286,16 @@ def _trace_marker(raw,source,config,diagnostics=None):
     return output
 
 
+def frame_markers(raw):
+    """Observed application frame attempts for display, including normal frames."""
+    for tid,rows in (raw.get('functions') or {}).items():
+        for row in rows:
+            if DO_FRAME.match(row.get('name','')) and not is_non_stack_marker(row) and row.get('marker_complete',True):
+                yield int(tid),row
+    for frame in _harmony_frames(raw):
+        yield int(frame['tid']),frame['row']
+
+
 def _duration(raw,source,config):
     refresh=config['refresh_hz'];period_ns=1_000_000_000/refresh
     threshold_ms=config.get('frame_duration_ms') or 1000/refresh

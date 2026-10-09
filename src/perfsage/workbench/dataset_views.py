@@ -1,5 +1,6 @@
 """Readable dataset metadata shared by ingestion lists and analysis selection."""
 import json
+from .version_registration import is_deferred_version
 
 
 def public_dataset(db, row):
@@ -24,6 +25,9 @@ def public_dataset(db, row):
     if not sides:sides={asset['side'] for asset in assets}
     job=db.execute("SELECT id FROM jobs WHERE dataset_id=? AND kind='prepare' ORDER BY created DESC LIMIT 1",(row['id'],)).fetchone()
     value.update(name='；'.join(names) or row['id'], sides=sorted(sides), assets=assets,
+                 download_on_analysis=is_deferred_version(request) and
+                     not request.get('version_abandoned') and
+                     request.get('version_cleanup',{}).get('status') not in ('cleaning','failed','released'),
                  has_excel_windows=bool(db.execute("SELECT 1 FROM assets WHERE dataset_id=? AND kind='windows' AND lower(name) LIKE '%.xlsx' LIMIT 1",(row['id'],)).fetchone()),
                  asset_count=db.execute('SELECT COUNT(*) FROM assets WHERE dataset_id=?',(row['id'],)).fetchone()[0],
                  prepare_job_id=job[0] if job else None)

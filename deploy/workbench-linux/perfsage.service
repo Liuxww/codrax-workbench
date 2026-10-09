@@ -9,6 +9,7 @@ Group=perfsage
 WorkingDirectory="@RUNTIME@/data"
 Environment=PYTHONUTF8=1
 Environment=PYTHONUNBUFFERED=1
+Environment="PYTHONPATH=@PROJECT@/src"
 EnvironmentFile=-@RUNTIME@/config/model.env
 Environment="HOME=@RUNTIME@/data"
 Environment="XDG_CACHE_HOME=@RUNTIME@/data/cache"
@@ -16,7 +17,7 @@ Environment="TMPDIR=@RUNTIME@/data/tmp"
 Environment="TMP=@RUNTIME@/data/tmp"
 Environment="TEMP=@RUNTIME@/data/tmp"
 Environment="PATH=@RUNTIME@/tools:/usr/local/bin:/usr/bin:/bin"
-ExecStart="@RUNTIME@/venv/bin/perfsage-workbench" --workspace "@RUNTIME@/data" serve --port 8765 --deployment "@RUNTIME@/config/deployment.json"
+ExecStart="@RUNTIME@/venv/bin/python" -m perfsage.workbench.cli --workspace "@RUNTIME@/data" serve --port 8765 --deployment "@RUNTIME@/config/deployment.json"
 Restart=on-failure
 RestartSec=5s
 KillMode=mixed

@@ -1,5 +1,15 @@
 # Linux 公司内网 HTTP 门户
 
+日常更新、启动、停止及日志命令见 [控制台常用命令](../../docs/workbench-common-commands.md)，可直接复制执行。
+
+## 当前入口：直接源码运行（2026-10-09）
+
+控制台和后台分析使用固定虚拟环境的 Python，通过项目绝对 `src` 路径运行源码。不再构建或安装 PerfSage wheel；虚拟环境只安装 `pyproject.toml` 声明的基础和 workbench 第三方依赖，首次切换或依赖列表变化时安装，其他代码更新不调用 pip。保留账号、配置、历史数据、任务检查、备份及 systemd 健康检查。
+
+普通账号首次或手动停止后，使用 `start_user.py --server-ip ... --data-dir ... --background`；已有后台服务的一键升级使用相同参数加 `--update`。Codrax 路径由普通账号数据目录的 deployment.json 或 systemd 的 runtime/config/deployment.json 中 codrax 字段提供，不传 --codrax 或固定 cwd。systemd 初次使用 `start.py`，已有项目部署使用 `update.py`，它会保留服务参数并将 ExecStart 切换到源码入口。旧 `/etc`、`/opt`、`/var` 布局仍需显式执行 migrate.py；无法确认属于当前项目的服务不自动改链接。
+
+源码目录必须保留 `pyproject.toml`、`src`、`templates`、`static`。新部署 ZIP 包含这些文件，顶层部署脚本无需嵌套目录。日常命令以链接文档为准；不要用安装包命令更新源码部署。
+
 登录页提供“注册账号”入口，用户填写用户名、密码和确认密码，注册成功后登录即可共享访问任务、数据与报告，不增加角色或成员授权。首次服务部署仍需 init 创建初始操作账号；注册接口不替代首次初始化。重复用户名拒绝，注册使用精确 Origin 检查和独立于登录的频率限制，密码沿用 Argon2 哈希，不写入审计或返回值。
 
 数据接入推荐 ZIP 上传，可包含一个或多个 Trace（支持子目录），选择“Trace”类型后后台流式提取支持的文件并保留原文件名，再走既有输入准备与分析流程。原ZIP保留供下载，原包和提取文件均计容量；上传单文件、包内单文件及项目总容量限制继续生效，压缩不能绕过限制。目标和基线分别选择侧别上传，窗口表和指标单独按其类型上传；其他非Trace附件忽略，嵌套ZIP不展开，RAR/7z/加密及特殊文件不支持。路径逃逸、重复路径、CRC损坏、文件数量/解压容量超限拒绝，取消清理未发布的提取目录；重试不会重复登记同一包成员。共享目录ZIP仍沿用单Trace容器规则，不改变普通引擎或冻结分析基线。
@@ -27,14 +37,13 @@ sudo python3 deploy/workbench-linux/migrate.py
 ```bash
 python3 deploy/workbench-linux/start_user.py \
   --server-ip 7.12.34.56 --allow-company-ip \
-  --codrax /你的个人目录/codrax \
   --data-dir ./runtime/user-mode \
   --background
 ```
 
-需要Python3.10+（含venv/pip）及可用依赖源；离线可加 --wheelhouse。脚本自动创建用户目录内venv、构建安装wheel、交互初始化登录账号，再以当前UID和原HOME/环境调用Codrax，不复制其二进制、不读取私人配置。执行工作目录由实际 Trace 决定，不配置固定 cwd。默认监听指定IP的8765端口（可用 --port 修改），浏览器访问 http://实际IP:8765；访问IP须已分配到服务器，网络入口由运维允许。仍有登录、CSRF及精确Host/Origin校验，不接受0.0.0.0通配监听，7.x需要显式公司地址选项。
+需要Python3.10+（含venv/pip）及可用依赖源；离线可加 --wheelhouse。脚本创建用户目录内venv、安装第三方依赖并直接运行源码，首次交互初始化登录账号；以当前UID和原HOME/环境调用Codrax，不复制其二进制、不读取私人配置。执行工作目录由实际 Trace 决定，不配置固定 cwd。默认监听指定IP的8765端口（可用 --port 修改），浏览器访问 http://实际IP:8765；访问IP须已分配到服务器，网络入口由运维允许。仍有登录、CSRF及精确Host/Origin校验，不接受0.0.0.0通配监听，7.x需要显式公司地址选项。
 
-程序、service工作区、tmp、deployment-runs和配置均在 --data-dir 下；构建失败保留wheel和中间文件供排错，不使用系统/tmp。TMPDIR/TMP/TEMP传递给服务及其子进程，但不能保证外部工具遵守这些变量。重复启动不自动升级已装venv、不覆盖现有账号/配置/已登记槽位；更换IP须明确检查配置。--background在首次交互初始化完成后分离会话并重定向日志，关闭普通终端/SSH不会向该进程发送会话挂断信号。该方式不提供机器重启或崩溃自动拉起；服务器若配置了注销时清理所有用户进程，仍须运维允许后台进程或配置用户级systemd留驻。
+service工作区、venv、tmp、deployment-runs和配置均在 --data-dir 下，源码始终来自项目src。TMPDIR/TMP/TEMP传递给服务及其子进程，但不能保证外部工具遵守这些变量。启动按依赖指纹更新第三方依赖，不覆盖现有账号/配置/已登记槽位；更换IP须明确检查配置。--background在首次交互初始化完成后分离会话并重定向日志，关闭普通终端/SSH不会向该进程发送会话挂断信号。该方式不提供机器重启或崩溃自动拉起；服务器若配置了注销时清理所有用户进程，仍须运维允许后台进程或配置用户级systemd留驻。
 
 查看日志与请求停止：
 
@@ -43,21 +52,21 @@ tail -f ./runtime/user-mode/service.log
 python3 deploy/workbench-linux/start_user.py --data-dir ./runtime/user-mode --stop
 ```
 
-停止先核对Linux进程启动身份与命令工作区，再发送SIGTERM让服务按原取消/关闭流程退出，不直接杀进程组；请求发出不等于已经退出，须检查日志。PID复用或工作区不匹配时拒绝发送信号。安装/后台编排仅经过模拟测试，真实Linux进程、SSH退出及公司Codrax配置需现场验收。需要同步新脚本和重建当前wheel；旧perfsage-workbench不识别--listen-ip/--codrax-executable参数。预构建ZIP解压时命令改为 python3 start_user.py，其余参数相同。
+停止先核对Linux进程启动身份与命令工作区，再发送SIGTERM让服务按原取消/关闭流程退出，不直接杀进程组；请求发出不等于已经退出，须检查日志。PID复用或工作区不匹配时拒绝发送信号。真实Linux进程、SSH退出及公司Codrax配置需现场验收。同步包含源码的新部署包后使用模块入口，无需重装PerfSage wheel。部署ZIP顶层命令改为 python3 start_user.py，其余参数相同。
 
 ## 一条命令安装并启动
 
-在 Git 仓库根目录执行（IP 和 Codrax 路径换成实际值）：
+在 Git 仓库根目录执行（IP 换成实际值，Codrax 在部署配置中填写）：
 
 ```bash
-sudo python3 deploy/workbench-linux/start.py --server-ip 7.12.34.56 --allow-company-ip --codrax /你的路径/codrax
+sudo python3 deploy/workbench-linux/start.py --server-ip 7.12.34.56 --allow-company-ip
 ```
 
-服务器需已有 Python 3.10+（含venv/pip）、Nginx、systemd和sudo。脚本自动构建wheel、生成IP配置、调用install.sh、登记Codrax、交互初始化登录账号、检查Nginx并启动服务；不要求手工输入wheel文件名，不需要模型API。首次仍会提示输入登录账号和两次密码。Codrax本身依赖及运行配置须已准备，--help成功不代表模型调查已经有效。
+服务器需已有 Python 3.10+（含venv/pip）、Nginx、systemd和sudo。脚本生成IP配置、调用源码install.sh安装第三方依赖、登记Codrax、交互初始化登录账号、检查Nginx并启动服务；不构建或安装PerfSage wheel，不需要模型API。首次仍会提示输入登录账号和两次密码。Codrax本身依赖及运行配置须已准备，--help成功不代表模型调查已经有效。
 
-已完整安装时使用同一命令直接启动，不重新构建/安装/初始化，不修改已保存IP配置。Codrax已在 runtime/tools/codrax 时可省略--codrax。安装残缺、IP不同或既有Nginx配置不同会停下，不能通过删除历史数据来处理。此入口不自动升级已安装服务；更新代码仍使用下文停服备份升级流程。端口可加 --public-port 8080；离线依赖可加 --wheelhouse /path/to/wheels（须包括构建依赖setuptools）；Nginx包含目录不同可加 --nginx-conf-dir /实际目录。下载源码压缩包时须包含新增脚本，现有服务不由脚本开放防火墙。仅预构建ZIP解压部署时，命令改为 sudo python3 start.py，其余参数相同。
+已完整安装时使用同一命令直接启动，不重新初始化，不修改已保存IP或Codrax配置。安装残缺、IP不同或既有Nginx配置不同会停下，不能通过删除历史数据来处理。首次切换旧运行入口时执行 update.py；端口可加 --public-port 8080，离线依赖可加 --wheelhouse /path/to/wheels。Nginx包含目录不同可加 --nginx-conf-dir /实际目录。部署ZIP顶层命令改为 sudo python3 start.py，其余参数相同。
 
-脚本不会覆盖 runtime/tools/codrax 中的不同版本；需要升级执行器时，先停分析再按运维流程明确更新。未实际连接公司Linux服务器，下面的模拟验证不能替代现场部署验收。
+启动脚本不复制或执行Codrax二进制，服务按现有部署配置登记实例；需要升级执行器时，先停分析再按运维流程明确更新。未实际连接公司Linux服务器，下面的模拟验证不能替代现场部署验收。
 
 这是可交给运维执行的部署包；没有连接服务器、开放网卡或配置防火墙。服务器 IP 在部署时填写，不需要域名或证书。首次部署使用固定目录：程序 `./runtime/venv`，数据 `./runtime/data`，配置 `./runtime/config`，服务账号 `perfsage`。全部运行文件位于项目 runtime 下，虚拟环境与数据仍分开目录。
 
@@ -88,19 +97,19 @@ generated 已存在会拒绝覆盖，以防丢失运维修改。确认 deploymen
 ## 2. 安装，初始化登录账号
 
 ```bash
-sudo bash install.sh ./perfsage-0.1.0-py3-none-any.whl ./generated
+sudo bash install.sh "$PWD" ./generated
 # 隔离网络时附加匹配Linux架构/Python版本的依赖wheel目录：
-# sudo bash install.sh ./perfsage-0.1.0-py3-none-any.whl ./generated /path/to/wheelhouse
-sudo -u perfsage ./runtime/venv/bin/perfsage-workbench --workspace ./runtime/data init
+# sudo bash install.sh "$PWD" ./generated /path/to/wheelhouse
+sudo -u perfsage env PYTHONPATH="$PWD/src" ./runtime/venv/bin/python -m perfsage.workbench.cli --workspace ./runtime/data init
 ```
 
-init在终端交互输入账号和两次密码，不回显，不设默认密码。公司私有pip镜像通过运维环境配置；本包仅包括PerfSage wheel，不包括所有Linux依赖。不直接运行旧setup_linux.sh替代本流程。安装中断可能留下venv，install.sh会明确拒绝重复覆盖；运维检查失败阶段后使用下面升级命令补齐依赖并按脚本的安装步骤继续，不能删除已有数据。
+init在终端交互输入账号和两次密码，不回显，不设默认密码。公司私有pip镜像通过运维环境配置；本包包含PerfSage源码，不包括所有Linux第三方依赖。不直接运行旧setup_linux.sh替代本流程。安装中断可能留下venv，install.sh会明确拒绝重复覆盖；运维检查失败阶段并按安装步骤修复，不能删除已有数据。
 
-大体积 text-ftrace 建议启用原生紧凑索引，避免完整 Python 事件对象展开。wheel 包含 C++ 源码，但不包含平台二进制；运维准备本机 C++17 编译器后，在服务停止时执行：
+大体积 text-ftrace 建议启用原生紧凑索引，避免完整 Python 事件对象展开。源码包包含 native 目录的 C++ 源码，但不包含平台二进制；运维准备本机 C++17 编译器后，在服务停止时执行：
 
 ```bash
-sudo ./runtime/venv/bin/perfsage-vnext-build-native --compiler /usr/bin/g++
-sudo -u perfsage ./runtime/venv/bin/python -c 'from perfsage.native_library import discover_native_library; print(discover_native_library())'
+sudo env PYTHONPATH="$PWD/src" ./runtime/venv/bin/python -m perfsage.vnext.build_native --compiler /usr/bin/g++
+sudo -u perfsage env PYTHONPATH="$PWD/src" ./runtime/venv/bin/python -c 'from perfsage.native_library import discover_native_library; print(discover_native_library())'
 ```
 
 默认编译到安装包旁，第二条命令应返回库路径；没有原生库时会回退纯 Python，上传成功并不保证解析能在当前内存预算内完成。升级后应重建原生库，禁止复制 Windows DLL 到 Linux。实际 Linux 编译、数值对照与大 Trace 峰值仍须在目标环境验收。不要仅为避免失败而取消资源限制或把未完成分析视为正常。
@@ -151,16 +160,15 @@ Nginx监听和 systemd运行账号仍属于系统服务配置，修改访问IP/�
 sudo python3 deploy/workbench-linux/update.py
 ```
 
-脚本不拉取 Git。使用当前本地代码构建 wheel，检查活动/排队任务，停服后再次检查，完整备份、重新安装并启动服务；不覆盖现有配置或历史数据，不修改 Nginx，不调用 Codrax。构建和日志保留在仓库 `runtime/build/updates/update-*/`，备份位于 `./runtime/backups/`，备份临时文件位于工作区 `tmp/`。空间不足时可加 `--build-dir ./runtime/build/updates`；离线依赖加 `--wheelhouse /依赖目录`。停服后的失败保留服务停止状态，查看终端和 update.log 后处理，不自动启动可能安装不完整的包。该脚本适用于默认路径的完整 systemd 安装，首次部署仍用 start.py；原生后端升级后按上文重建。真实 Linux 生命周期仍需现场验证。
+脚本不拉取 Git。检查活动/排队任务，停服后再次检查，完整备份、按需更新第三方依赖、切换源码入口并启动服务，最后检查健康状态。不构建或安装PerfSage包，不覆盖现有配置或历史数据，不修改 Nginx，不调用 Codrax。日志及原服务配置保留在仓库 `runtime/build/updates/update-*/`，备份位于 `./runtime/backups/`，备份临时文件位于工作区 `tmp/`。可加 `--build-dir ./runtime/build/updates`；离线依赖加 `--wheelhouse /依赖目录`。停服后的失败保留服务停止状态，查看终端和 update.log 后处理。该脚本适用于当前项目的完整 systemd 安装，首次部署仍用 start.py；原生后端升级后按上文重建。真实 Linux 生命周期仍需现场验证。
 
-等待任务完成并停止服务，先做完整备份。不要并发替换运行worker使用的包。保留旧wheel、配置和备份以便恢复，version=0.1.0时使用force-reinstall并记录包SHA-256区分构建：
+等待任务完成并停止服务，先做完整备份。不要在分析过程中替换运行worker使用的源码。保留旧源码、配置和备份以便恢复；以下示例在部署ZIP顶层执行，源码仓库将 update.py 改为 deploy/workbench-linux/update.py：
 
 ```bash
 sudo systemctl stop perfsage.service
 sudo install -d -o perfsage -g perfsage -m 0700 ./runtime/backups
-sudo -u perfsage ./runtime/venv/bin/perfsage-workbench --workspace ./runtime/data backup ./runtime/backups/snapshot.zip --full
-sudo ./runtime/venv/bin/python -m pip install --force-reinstall './perfsage-0.1.0-py3-none-any.whl[workbench]'
-sudo systemctl start perfsage.service
+sudo -u perfsage env PYTHONPATH="$PWD/src" ./runtime/venv/bin/python -m perfsage.workbench.cli --workspace ./runtime/data backup ./runtime/backups/snapshot.zip --full
+sudo python3 update.py
 ```
 
 备份路径的父目录必须可由perfsage写入，重复备份请改用新的snapshot文件名。备份含密码摘要与数据，应由公司存储策略保护。依赖使用同一批准镜像或 --no-index --find-links。回退亦在停服后重装旧包，不自动覆盖数据；新版新项目不含旧角色成员，回退旧权限版本前需单独核对，不能宣称无损回退。
@@ -169,7 +177,7 @@ sudo systemctl start perfsage.service
 
 ## 5. 运行与后续HTTPS
 
-登录后门户自动使用共享工作区，可直接上传 Trace，无须创建项目。服务器目录导入需本机运维显式登记：`sudo -u perfsage ./runtime/venv/bin/perfsage-workbench --workspace ./runtime/data add-root <已有工作区项目ID> <受控来源目录> --label <显示名称>`。项目 ID 是既有存储归属字段，可从登录后的 `/api/workbench/v1/workspace` POST 响应读取（须携带 CSRF 与 Origin）。共享 SMB/NFS 先挂载到服务器本地目录并确保服务账号可读，浏览器只选择已登记根及相对路径，不提交任意绝对路径。按版本获取支持本地工具与 HTTP 接入。推荐内部工具放项目 local_tools/version_source.py，在 runtime/config/deployment.json 配置 version_source.transport=local，只启动工作台，无需单独启动版本服务。完整文件调用协议与配置见仓库 docs/internal-agent-version-local-tools-guide.md；真实内部工具由内部团队提供。
+登录后门户自动使用共享工作区，可直接上传 Trace，无须创建项目。服务器目录导入需本机运维显式登记：`sudo -u perfsage env PYTHONPATH="$PWD/src" ./runtime/venv/bin/python -m perfsage.workbench.cli --workspace ./runtime/data add-root <已有工作区项目ID> <受控来源目录> --label <显示名称>`。项目 ID 是既有存储归属字段，可从登录后的 `/api/workbench/v1/workspace` POST 响应读取（须携带 CSRF 与 Origin）。共享 SMB/NFS 先挂载到服务器本地目录并确保服务账号可读，浏览器只选择已登记根及相对路径，不提交任意绝对路径。按版本获取支持本地工具与 HTTP 接入。推荐内部工具放项目 local_tools/version_source.py，在 runtime/config/deployment.json 配置 version_source.transport=local，只启动工作台，无需单独启动版本服务。完整文件调用协议与配置见仓库 docs/internal-agent-version-local-tools-guide.md；真实内部工具由内部团队提供。
 
 门户默认接入 Codrax：启动时保留默认分析中已登记的执行器；没有登记时查找服务账号 PATH 中的 `codrax`，按 `--request`、`--htrace`、`--root-causes-out` 契约登记。服务器需安装兼容版本并由运维完成其凭据/模型服务配置，平台不读取或重写工具的私人配置。工具缺失时门户历史和报告仍可访问，但新建默认分析返回 `codrax_unavailable`，不默默退回纯规则分析。修改已登记的执行器及 provider 配置后应更新 profile 的 semantic_version；自动版本指纹只覆盖执行文件和参数，不代表外部模型配置身份。真实 Linux Codrax 接入及模型调查仍需验收。
 
@@ -195,6 +203,16 @@ sudo systemctl start perfsage.service
 参考：[Nginx代理与请求缓冲](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)、[systemd停止语义](https://www.freedesktop.org/software/systemd/man/latest/systemd.kill.html)、[HTTP可用的安全随机数](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/getRandomValues)。
 
 ## 更新后页面恢复
+
+### 分析内存预算
+
+未配置 `limits.max_tree_rss_bytes` 时，服务启动时按可用内存的 70% 计算所有活动分析进程树的合计 RSS 预算，不再固定为 2 GiB。Linux 标准 cgroup v1/v2 挂载下同时检查当前组及父组的内存剩余额度，取主机与 cgroup 可用空间的较小值；计算结果在本次服务运行中保持固定，预留 30% 给系统及其他进程。它不是每个 Agent 独占的额度，也不保证任意数量或规模的 Trace 都能完成。
+
+若旧配置已显式填写 `max_tree_rss_bytes: 2147483648`，删除这一项启用自动预算，或修改为明确的字节上限。例如 `68719476736` 为 64 GiB；已有显式配置不会被自动覆盖。更新安装代码并重启服务后生效。systemd / 容器本身的内存限制仍生效；本次未在目标 Linux 实机验收。任务详情在调度器检测到内存超限时展示合计内存与实际预算，保留原 `resource_limit` 错误码兼容旧客户端。
+
+### 大批量任务运行时长
+
+省略 `limits.task_timeout_seconds` 时不限制工作台任务整体运行时长，不因跨小时的批量 Trace / 两组目标两组基线比较而默认取消。旧配置若明确填写 `3600`，删除此项才启用新默认；也可填写正整数秒数设置明确的整体期限。不要填 `0` 或 `null`（部署配置仍只接受正整数覆盖）。更新安装并重启服务后生效。单次模型、工具及下载请求的超时和分析取证预算保持原有约定；内存与磁盘/输出保护、用户取消、服务恢复约定不变。显式整体超时触发时，任务详情显示运行秒数与配置期限。
 
 ### 共享挂载目录接入
 

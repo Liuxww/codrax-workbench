@@ -54,6 +54,36 @@ def test_direct_listener_requires_exact_configured_address():
     with pytest.raises(WorkbenchError):validate_listener(settings,'7.12.34.56',8080)
 
 
+@pytest.mark.parametrize('failure',[None,'backup','active','missing-record'])
+def test_user_update_preserves_shutdown_backup_order(launcher,tmp_path,monkeypatch,failure):
+    from types import SimpleNamespace
+    from subprocess import CalledProcessError
+    workspace=tmp_path/'service';workspace.mkdir();(workspace/'service.sqlite').touch()
+    if failure!='missing-record':
+        (tmp_path/'service-process.json').write_text(json.dumps(dict(pid=123,start='original')))
+    monkeypatch.setattr(launcher.sys,'platform','linux')
+    monkeypatch.setattr(launcher.os,'geteuid',lambda:1000,raising=False)
+    monkeypatch.setitem(sys.modules,'update',SimpleNamespace(active_jobs=lambda db:[('job','running')] if failure=='active' else []))
+    token=['original'];calls=[]
+    monkeypatch.setattr(launcher,'process_token',lambda pid:token[0])
+    def stop(directory):calls.append('stop');token[0]=None
+    monkeypatch.setattr(launcher,'stop_background',stop)
+    def run(command,env):
+        assert 'backup' in command and env['PYTHONPATH'].endswith('src')
+        calls.append('backup')
+        if failure=='backup':raise CalledProcessError(1,command)
+    monkeypatch.setattr(launcher,'run',run)
+    monkeypatch.setattr(launcher,'start',lambda args:calls.append('start'))
+    args=argparse.Namespace(data_dir=str(tmp_path),background=False)
+    if failure:
+        with pytest.raises((ValueError,CalledProcessError)):launcher.update(args)
+        assert 'start' not in calls
+        if failure in ('active','missing-record'):assert calls==[]
+    else:
+        launcher.update(args)
+        assert calls==['stop','backup','start'] and args.background
+
+
 def test_user_launcher_preserves_identity_data_and_build_files(tmp_path,monkeypatch):
     spec=importlib.util.spec_from_file_location('render',DIRECTORY/'render.py')
     renderer=importlib.util.module_from_spec(spec);spec.loader.exec_module(renderer)
@@ -85,12 +115,20 @@ def test_user_launcher_preserves_identity_data_and_build_files(tmp_path,monkeypa
             connection.commit();connection.close()
     monkeypatch.setattr(launcher,'run',run)
     monkeypatch.setattr(launcher.os,'execve',lambda executable,command,env:launches.append((command,env)))
-    args=argparse.Namespace(server_ip='7.12.34.56',port=8765,allow_company_ip=True,codrax=str(binary),codrax_cwd=None,data_dir=str(data),wheelhouse=None,background=False)
+    data.mkdir()
+    renderer.render('7.12.34.56',8765,tmp_path/'generated',allow_company_ip=True)
+    settings=json.loads((tmp_path/'generated/deployment.json').read_text())
+    settings['codrax']={'enabled':True,'executables':[{'id':'configured','path':str(binary)}]}
+    (data/'deployment.json').write_text(json.dumps(settings))
+    args=argparse.Namespace(server_ip='7.12.34.56',port=8765,allow_company_ip=True,data_dir=str(data),wheelhouse=None,background=False)
     launcher.start(args)
-    assert any('wheel' in command for command in calls)
-    assert list((data/'deployment-runs').glob('*/wheels/*.whl'))
+    assert any('install' in command for command in calls)
+    assert not any('wheel' in command for command in calls)
     command,env=launches[-1]
-    assert command[command.index('--codrax-executable')+1]==str(binary.resolve())
+    assert command[:3]==[str(data/'venv/bin/python'),'-m','perfsage.workbench.cli']
+    assert env['PYTHONPATH']==str(DIRECTORY.parents[1]/'src')
+    assert '--codrax-executable' not in command and '--codrax-cwd' not in command
+    assert json.loads((data/'deployment.json').read_text())['codrax']==settings['codrax']
     assert command[command.index('--listen-ip')+1]=='7.12.34.56'
     assert not any('sudo' in item or 'systemctl' in item or 'nginx' in item for command in calls for item in command)
     original=(data/'deployment.json').read_bytes()

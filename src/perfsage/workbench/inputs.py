@@ -13,14 +13,12 @@ import time
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, LargeZipFile, ZipFile
 
-from .contracts import LIMITS, WorkbenchError
+from .contracts import LIMITS, WorkbenchError, runtime_limits
 from .storage import audit, encode, identity
 
 
 def _limits(overrides):
-    result = dict(LIMITS)
-    result.update(overrides or {})
-    return result
+    return runtime_limits(overrides)
 
 
 def _linked(path):

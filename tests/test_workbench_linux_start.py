@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import pytest
+from source_deployment_fixture import source_project
 
 DIRECTORY = Path(__file__).resolve().parents[1]/'deploy/workbench-linux'
 
@@ -40,7 +41,7 @@ def test_nginx_collision_preserves_operator_file(launcher,tmp_path,monkeypatch):
 
 def test_first_install_then_existing_start_do_not_rebuild_or_reinitialize(launcher,tmp_path,monkeypatch):
     root=tmp_path/'system';calls=[];accounts=[0]
-    project=tmp_path/'project';runtime=project/'runtime'
+    project=source_project(tmp_path/'project');runtime=project/'runtime'
     def path(value):
         if isinstance(value,str) and value.startswith(('/opt/','/etc/','/usr/','/var/')):
             return root/value.lstrip('/')
@@ -69,10 +70,9 @@ def test_first_install_then_existing_start_do_not_rebuild_or_reinitialize(launch
         if command==['nginx','-T']:return SimpleNamespace(stdout=str(path('/etc/nginx/conf.d/perfsage.conf')),stderr='')
         return SimpleNamespace(stdout='',stderr='')
     monkeypatch.setattr(launcher,'run',command)
-    binary=tmp_path/'codrax';binary.write_bytes(b'synthetic executable')
-    args=argparse.Namespace(project_root=str(project),server_ip='7.12.34.56',public_port=8080,allow_company_ip=True,codrax=str(binary),wheelhouse=None,nginx_conf_dir=str(path('/etc/nginx/conf.d')))
+    args=argparse.Namespace(project_root=str(project),server_ip='7.12.34.56',public_port=8080,allow_company_ip=True,wheelhouse=None,nginx_conf_dir=str(path('/etc/nginx/conf.d')))
     launcher.start(args)
-    assert sum('wheel' in item for item in calls)==1
+    assert not any('wheel' in item for item in calls)
     assert sum(item[-1]=='init' for item in calls)==1
     assert ['systemctl','enable','--now','perfsage'] in calls
     saved=(runtime/'config/deployment.json').read_bytes()
@@ -82,5 +82,6 @@ def test_first_install_then_existing_start_do_not_rebuild_or_reinitialize(launch
     args.server_ip='7.12.34.57'
     with pytest.raises(ValueError,match='address differs'):launcher.start(args)
     assert (runtime/'config/deployment.json').read_bytes()==saved
-    assert (runtime/'tools/codrax').is_file()
+    assert not (runtime/'tools/codrax').exists()
+    assert not any(row[-1]=='--help' for row in calls)
     assert not path('/opt/perfsage/venv').exists()

@@ -525,16 +525,18 @@ def delegate(run_dir,findings,sources,config,cancel_check=None):
     for item in pending:queue.put(item)
     task_dir=Path(run_dir)/'codrax';task_dir.mkdir(parents=True,exist_ok=True)
     progress_lock=Lock();progress={'finished':0,'active':{}}
+    from ..codrax_runtime import EndpointProgress,ENDPOINT_CONCURRENCY
+    telemetry_by_endpoint={endpoint['id']:EndpointProgress(task_dir,endpoint['id'])
+                           for endpoint in config['executables']}
     def worker(endpoint):
-        from ..codrax_runtime import EndpointProgress
-        telemetry=EndpointProgress(task_dir,endpoint['id'])
+        telemetry=telemetry_by_endpoint[endpoint['id']]
         rows=[]
         while True:
             if cancel_check is not None and cancel_check():
                 raise CodraxCancelled('Codrax delegation cancelled by PerfSage run request')
             try:finding,request=queue.get_nowait()
             except Empty:break
-            with progress_lock:progress['active'][endpoint['id']]=finding['observation_id']
+            with progress_lock:progress['active'][finding['observation_id']]=endpoint['id']
             task_status='running'
             try:
                 value=_execute(endpoint,task_dir,request,float(config['timeout_seconds']),cancel_check)
@@ -551,15 +553,16 @@ def delegate(run_dir,findings,sources,config,cancel_check=None):
                 telemetry.finished(task_status)
                 queue.task_done()
                 with progress_lock:
-                    progress['finished']+=1;progress['active'].pop(endpoint['id'],None)
+                    progress['finished']+=1;progress['active'].pop(finding['observation_id'],None)
                     finished=progress['finished']
                 LOG.warning('run_id=%s stage=codrax_single_frame progress=%d/%d endpoint=%s observation_id=%s status=%s',
                     Path(run_dir).name,finished,len(pending),endpoint['id'],finding['observation_id'],task_status)
         return rows
     executed=[]
     cancelled=None
-    with ThreadPoolExecutor(max_workers=len(config['executables'])) as pool:
-        remaining={pool.submit(worker,endpoint) for endpoint in config['executables']}
+    with ThreadPoolExecutor(max_workers=len(config['executables'])*ENDPOINT_CONCURRENCY) as pool:
+        remaining={pool.submit(worker,endpoint) for endpoint in config['executables']
+                   for _ in range(ENDPOINT_CONCURRENCY)}
         while remaining:
             done,remaining=wait(remaining,timeout=30,return_when=FIRST_COMPLETED)
             if not done:

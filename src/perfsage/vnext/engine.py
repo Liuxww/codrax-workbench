@@ -2186,6 +2186,10 @@ def _assemble_run_analysis(context, facts, evidence, investigation, population, 
         stage_metrics=stage_metrics+fact_query_cache.metrics+investigation_cache.metrics,present_fence_quality=fence_quality,
         grouping_coverage=grouping_coverage,
         elapsed_ms=round((perf_counter()-started)*1000,3),limitations=limitations)
+    from .operation_report import project_frames
+    operation_frames=project_frames(facts.raw_by_source,sources,manifest.get('local_scopes') or [],metrics,
+                                   jank_config.get('mode'))
+    if operation_frames is not None:result['operation_frame_observations']=operation_frames
     return ValidatedAnalysis(result=result,groups=groups)
 
 

@@ -1,0 +1,110 @@
+"""Compact operation frame facts and isolated-capture report timelines."""
+from collections import defaultdict
+from html import escape
+
+from .jank_detection import frame_markers
+from .local_tools import apply_scopes
+
+
+def project_frames(raw_by_source, sources, scopes, metrics, mode, limit=20000):
+    """Reuse parsed facts; never query, investigate, or infer cross-Trace pairing."""
+    if not scopes:return None
+    marked={(row['source_id'],int(loc['thread_id']),int(loc['start']))
+            for row in metrics if row.get('metric_kind')=='jank'
+            for loc in row.get('locations',[]) if loc.get('thread_id') is not None and loc.get('start') is not None}
+    rows=[];omitted=0
+    for source in sources:
+        raw=raw_by_source.get(source['source_id']) or {}
+        for tid,frame in frame_markers(raw):
+            start,end=int(frame['start_ns']),int(frame['end_ns'])
+            if end<=start:continue
+            if len(rows)>=limit:omitted+=1;continue
+            marked_jank=(source['source_id'],int(tid),start) in marked
+            rows.append(dict(source_id=source['source_id'],side=source['side'],thread_id=int(tid),start_ns=start,end_ns=end,
+                name=frame['name'],is_jank=True if marked_jank else False if mode=='frame_duration' else None))
+    apply_scopes(rows,sources,scopes,include_bounds=True)
+    scoped=[row for row in rows if row.get('scope',{}).get('operation_name')]
+    return dict(rows=scoped,omitted=omitted,unscoped=len(rows)-len(scoped),basis='observed_frame_markers',mode=mode)
+
+
+def _focus(frames,findings):
+    """Summarize displayed frame conclusions using local observation identities."""
+    buckets={}
+    for frame in frames:
+        identity=frame['frame_key'];finding=findings.get(identity,{})
+        supported={row.get('mechanism') for row in finding.get('hypotheses',[])
+                   if row.get('status')=='supported' and row.get('source') not in ('llm','codrax')}
+        for conclusion in frame.get('target',{}).get('analysis_results',[]):
+            title=conclusion.get('root_cause') or '原因未明确'
+            confirmed=conclusion.get('root_cause_id') in supported
+            key=(conclusion.get('root_cause_id'),title,confirmed)
+            bucket=buckets.setdefault(key,dict(ids=set(),executions=set(),evidence=[]))
+            bucket['ids'].add(identity)
+            execution=finding.get('scope',{}).get('test_case_execution_id')
+            if execution is not None:bucket['executions'].add(str(execution))
+            evidence=conclusion.get('evidence')
+            if evidence and evidence not in bucket['evidence']:bucket['evidence'].append(evidence)
+    html='<section class="operation-focus"><h3>重点发现</h3>'
+    if not buckets:return html+'<p>当前没有已输出的目标帧结论；不能据此判断该操作正常。</p></section>'
+    for (_,title,confirmed),bucket in buckets.items():
+        label='已取证问题' if confirmed else '待确认结论 / 候选'
+        html+='<div class="operation-finding" data-problem-title="%s"><h4>%s <small>%s</small></h4><p>%d 个目标帧观测 · %d 次执行</p>'%(escape(title,quote=True),escape(title),label,len(bucket['ids']),len(bucket['executions']))
+        html+='<details><summary>查看证据摘要与执行记录</summary><p>执行 ID：%s</p>'%escape('、'.join(sorted(bucket['executions'])) or '未提供')
+        html+=''.join('<p>%s</p>'%escape(str(evidence)) for evidence in bucket['evidence'][:3])
+        html+='</details></div>'
+    return html+'</section>'
+
+
+def previews(result, *, frame_items=()):
+    """Reuse existing SVG overview; each capture keeps its own time origin."""
+    from ..operation_timeline import STYLE,build_trial,_overview,_detail
+    payload=result.get('operation_frame_observations')
+    if not payload:return None
+    sources={row['source_id']:row for row in result.get('sources',[])}
+    applications={(row.get('source_id'),row.get('thread_id')):row.get('scope',{}).get('application')
+                  for row in result.get('findings',[]) if row.get('scope',{}).get('application')}
+    groups=defaultdict(list)
+    findings={row['observation_id']:row for row in result.get('findings',[]) if row.get('observation_id')}
+    frame_groups=defaultdict(dict)
+    for frame in frame_items:
+        key=(frame.get('app_name') or '应用未确认',frame.get('test_scene_name'),frame.get('operation_ordinal'),frame.get('atom_scene_operation'))
+        frame_groups[key][frame['frame_key']]=frame
+    for row in payload['rows']:
+        scope=row['scope'];key=(scope.get('application_name') or scope.get('application') or applications.get((row['source_id'],row['thread_id'])) or '应用未确认',scope['test_case_name'],
+                               scope.get('operation_index'),scope['operation_name'])
+        groups[key].append(row)
+    text=lambda value:escape(str(value),quote=True)
+    apps=sorted({key[0] for key in groups})
+    body='<div class="scope-filters"><label>应用 <select id="application-filter">'
+    body+=''.join('<option value="%s">%s</option>'%(text(app),text(app)) for app in apps)
+    body+='</select></label><label>用例 <select id="case-filter"></select></label><span id="filter-status"></span></div>'
+    body+='<div class="frame-timeline">'
+    body+='<section class="overview"><h2>操作帧耗时时序</h2><p>按执行及采集分别展示；不同 Trace 不拼接、不逐帧配对。图中故障标记沿用当前故障识别方式；非帧耗时模式未关联故障的帧为未确认，不能判为正常。红色为已关联故障，蓝灰为帧耗时规则下非故障帧，黄色为未确认。</p>'
+    body+='<p>未关联帧 %d；超过展示上限省略 %d。无数据不能解释为正常。</p></section>'%(payload['unscoped'],payload['omitted'])
+    for (app,case,ordinal,operation),members in sorted(groups.items(),key=lambda pair:str(pair[0])):
+        body+='<article data-app="%s" data-case="%s" data-toc-tail="%s"><h2>%s / %s / 第%s步 %s</h2>'%tuple(text(x) for x in (app,case,operation,app,case,ordinal,operation))
+        body+=_focus(frame_groups.get((app,case,ordinal,operation),{}).values(),findings)
+        captures=defaultdict(list)
+        for row in members:captures[(row['scope']['test_case_execution_id'],row['source_id'])].append(row)
+        current_execution=None
+        for (execution,sid),frames in sorted(captures.items()):
+            if execution!=current_execution:
+                if current_execution is not None:body+='</div>'
+                body+='<div class="operation-execution"><h3>执行 %s</h3>'%text(execution)
+                current_execution=execution
+            side=frames[0]['side'];label='目标' if side=='target' else '基线'
+            mapped=[dict(frame_id=index,frame_start_time_us=frame['start_ns']/1000,
+                frame_duration_ms=(frame['end_ns']-frame['start_ns'])/1e6,
+                _operation_start=frame['scope']['operation_start_us'],_operation_end=frame['scope']['operation_end_us'],
+                _jank=frame['is_jank'],function_name=frame['name']) for index,frame in enumerate(frames)]
+            model=build_trial(mapped if side=='target' else [],mapped if side=='baseline' else [])
+            body+='<section class="timeline-trial" data-operation-capture="%s"><h4>%s · %s · %d帧</h4>'%(text(execution),label,text(sources.get(sid,{}).get('capture_name') or sid),len(frames))
+            body+=_overview(model,execution)
+            if model['windows']:
+                body+='<details class="timeline-optional-detail"><summary>放大异常区间</summary><select data-timeline-window aria-label="选择异常区间">'
+                body+=''.join('<option value="%d">区间 %d</option>'%(index,index+1) for index in range(len(model['windows'])))+'</select>'
+                body+=''.join(_detail(window,index) for index,window in enumerate(model['windows']))+'</details>'
+            body+='</section>'
+        body+='</div></article>'
+    focus_style='.operation-focus{padding:14px;background:#f8fafc;border:1px solid #dbe3ec;border-radius:8px}.operation-finding{padding:8px 0;border-top:1px solid #e2e8f0}.operation-finding small{font-weight:400;color:#64748b;margin-left:12px}'
+    return dict(styles=STYLE+focus_style,pages={'operation':body+'</div>'})

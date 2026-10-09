@@ -1,5 +1,51 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-09 导入扫描分侧进度
+
+新增窄职责 ScanProgress：目标/基线分别展示已扫描/总数、失败或不支持数、活动文件和耗时。输出到 stderr 并刷新，不依赖 --verbose；扫描未完成时每 10 秒发送心跳，完成事件按约 2 秒节流且每侧完成必报。计数在实际工作线程检查结束时更新，不受 pool.map 的输入顺序等待影响；活动文件最多展示每侧 3 个。正常/异常退出均停止心跳线程。文件摘要、格式检测、扫描并发、返回顺序、去重身份、解析缓存及分析规则不改。
+
+轻量回归覆盖目标/基线独立计数、失败计数、无完成文件时心跳、异常退出释放、并发后返回顺序和摘要保持；不重跑真实 4000 份 Trace。本修改不会注入已启动的旧进程，更新后新任务生效。
+
+## 2026-10-09 大批量任务整体时限
+
+针对数千 Trace 的两组目标/两组基线比较，工作台默认整体 wall-time 从 3600 秒改为无整体截止；显式正整数 task_timeout_seconds 仍优先，不覆盖部署文件已有设置。省略该项启用新默认，部署配置继续拒绝 0/null 覆盖。单次模型/工具/下载请求超时、分析取证预算、内存与磁盘/输出上限、取消和恢复流程不变。整体超时触发时沿用 resource_limit 错误码，附加 wall_time 分类及观测秒数/配置期限，前端展示原因。
+
+内存、调度和部署回归 59 passed，包含模拟运行 100000 秒无默认取消、显式 3600 秒取消及诊断、既有资源超限与恢复测试；不以模拟时间代替 4000 份 Trace 真实吞吐验收。未访问目标 Linux，仍需更新安装并重启，若旧配置写入一小时须由用户移除或调整。未变更根因规则、输出基线和缓存版本。
+
+## 2026-10-09 工作台内存预算适配主机规模
+
+移除未配置时固定 2 GiB 的分析进程树合计 RSS 上限。运行组合入口共用 runtime_limits，在服务启动时取主机 available 与 Linux 标准 cgroup v1/v2 当前及父组剩余额度的较小值，再取 70% 作为本次运行固定预算；已有显式正整数 max_tree_rss_bytes 优先，配置未被改写。输入接入、HTTP 配额和调度装配使用同一默认解析函数，不改变根因、取证预算、缓存版本和冻结基线。调度仍对所有活动进程树合计检查；Windows 内核 Job 的单树上限复用同一预算。
+
+调度触发内存超限时保留 resource_limit 兼容错误码，额外保存触发时的合计 RSS、预算与 memory 分类，任务详情展示该诊断。时间与磁盘/输出限制保持独立，不能把内存默认修正解释为大目录接入或所有大 Trace 分析已验证。24 项内存与调度回归通过，覆盖大内存主机、v1/v2、父组限制、无限额度、缺失 cgroup、显式配置、取消及进程树退出；前端 JS 语法检查通过。未访问 Linux 部署机器，真实 systemd/容器限制与几百 GiB 主机实测仍待验证。旧配置若显式写入 2147483648，须由用户移除或修改并重启，不能静默覆盖用户预算。
+
+扩展接入、HTTP、部署、共享目录及页面回归：138 passed、1 skipped、1 failed（test_product_version_choices_and_radar_label 的版本接入旧文案断言；本次未修改 index.html，也未修改该断言）。合计本次相关检查 162 passed，保留这项失败与跳过，不声称全仓回归通过。
+
+## 2026-10-09 Codrax 启动参数收敛
+
+按用户既有配置接入方式，删除普通账号和 systemd 启动脚本的 --codrax 参数及普通账号固定 cwd 参数。启动不要求或复制工具二进制、不执行工具 --help；仅传部署配置给源码服务，沿用已有 codrax.executables 配置登记与校验。配置、账号和历史保留，首次未配置工具仍可访问控制台，分析是否可执行由现有服务契约判断。53 项部署相关回归通过，覆盖不带工具参数启动、已有配置原样保留及重复启动；命令文档与源码 ZIP 同步更新。
+
+## 2026-10-09 控制台直接源码运行
+
+按用户要求，有意改变部署运行方式：普通账号、systemd、旧布局迁移共用 source_runtime 的窄装配函数，以固定虚拟环境 Python、绝对 PYTHONPATH 和模块入口运行项目源码。基础及 workbench 第三方依赖从 pyproject.toml 提取并记录指纹，首次切换或依赖变化时安装；日常源码更新不构建或安装 PerfSage 包。保留原服务启动参数、数据、账号和工具配置；systemd 更新检查任务、正常停服、完整备份、保存旧 unit、按需更新依赖、重载并健康检查。停服前错误不再附带误导性的“服务保持停止”提示。
+
+普通账号新增 --update，核对已记录进程身份、等待正常退出、备份并重新后台启动；缺少记录时拒绝猜测进程，要求先明确停止原前台/systemd 实例。启动前已记录服务仍活动时不修改依赖。发布 ZIP 直接携带源码、模板、静态资源和原生源码，不包含 runtime、真实 Trace 或私人配置；wheel 为可选发行附件，不是运行前提。常用命令文档同步更新。
+
+53 项部署相关回归通过，覆盖实际父子 Python 进程源码导入、依赖指纹未变跳过安装、失败不写成功指纹、服务参数保留、活动任务与备份失败拦截、旧数据迁移顺序和健康检查失败停服。Windows 本机验证，不代表真实 Linux/systemd 生命周期已现场验收；未重跑真实 Trace、未修改分析规则、预算、缓存版本或冻结基线。
+
+## 2026-10-09 操作分析时序图接通
+
+重点发现补齐：统一操作图页面接管后原 progressiveOperationPanel 会被跳过，首版未在操作卡片补回发现内容。现将已有 frame.items 的显示结论按应用、用例、操作序号及名称精确归属，在该操作所有执行图上方汇总；沿用原始结论名称和顺序，按 observation_id 去重，显示目标观测数、涉及执行数及代表证据。仅对已有确定性 supported 机制标注已取证问题，其他结论及模型候选保留待确认，不混入确认统计。没有帧结论的操作明确说明不能判断正常。19 项相关回归通过，覆盖跨操作隔离、重复观测、多个执行、候选和文本转义；当前合成报告重渲染，原分析 JSON 和统计不变。
+
+用户确认操作页应统一查看多次执行：取消执行下拉切换，同一操作卡片下按执行 ID 纵向展示全部采集时序图，所有概览默认可见。应用、用例筛选继续保留；异常区间细节可单独展开，各 Trace 时间轴独立，不改变根因或影响统计。回归断言同一操作只有一个卡片、多执行图均无 hidden，并保留各执行目录标题。
+
+展示复核修正：首版把所有采集时序图放进默认关闭的 details，导致页面初始只有文字，同时缺少 frame-timeline 样式容器且重复创建目录布局。现恢复既有容器样式，默认直接展示选中执行的全部采集图，使用执行下拉框切换其他记录；应用、用例筛选复用现有报告前端，目录只由外层工作台创建。18 项 Python 图表回归及 Node 交互验证通过，覆盖默认可见、执行切换、鼠标/键盘异常区间选择和重复挂载。当前合成报告已直接重新渲染，分析数据不变；尚未完成真实浏览器视觉验收。
+
+vnext 分析已有操作范围，但报告字段投影缺少 test_case_name / operation_index 别名，并且未接通既有 operation_timeline 图表。新增 operation_report 只从已解析事实提取紧凑帧记录，复用 local_tools 的范围关联和既有时序图渲染，不追加事实查询、不复制根因规则。报告按用例、操作、执行及 source_id 分开展示采集，重复文件名不合并；不同 Trace 不强行逐帧配对。包含完整正常帧及已关联故障帧，非帧耗时模式缺少故障关联时保留未确认；缺少操作范围、来源关联、时间锚点或超出 20,000 条展示上限时不声称完整覆盖。图表提供操作目录、帧耗时概览和目标异常区间放大。
+
+这是报告展示补齐：原始第一条根因、名称、顺序、影响统计、取证预算和缓存版本不变。旧 analysis.json 不含新增展示字段时，单独重渲染无法还原未输出的正常帧；应复用解析事实补齐展示字段或重新分析。本次 100 目标 / 100 基线合成样例复用保留的输入事实，核对内容 SHA 后补齐 600 条帧记录（目标、基线各 300 条；各 50 条关联故障），没有重做根因分析；原 analysis.json 保留，原 HTML 留存 report-before-operation-timeline.html。新增报告位于 outputs/v100sim-20261009/v100/operation-report.html，原正在查看的报告 HTML 同步更新展示。
+
+验证命令：`PYTHONPATH=src python -m pytest tests/test_vnext_operation_report.py tests/test_operation_timeline.py tests/test_vnext_local_tools.py tests/test_vnext_jank_detection.py -q`，41 passed。覆盖实际 create_run / analyze_run / render 链路、正常与异常帧、多采集隔离、未知状态、展示上限和字段别名。扩展回归出现报告问题：冻结报告摘要不一致（恢复本次修改前的 _scope 后仍失败，未更新冻结基线），以及截断函数证据、Java 锁证据重复、旧报告文案断言等 5 项失败；这 5 项未全部逐项完成变更前对照，不以本次小范围通过代替全仓通过。浏览器交互验收尚未完成；合成输入缺少部分 wakeup 事件，图表存在不代表调度取证完整。
+
 ## 2026-10-08 安卓启动首帧绘制完成兜底
 
 有意补齐业务边界：应用关联 PresentFence、应用所属 swapBuffers 优先；均缺失时，以同应用 RenderThread 的完整 DrawFrame/DrawFrames 结束为首帧绘制完成，缺少该证据再用主线程完整 draw/performDraw 结束。不把空 doFrame、measure/layout、计数器、异步/未闭合块或其他进程绘制当作首帧完成。边界保留原始事件、线程、起止时间和来源，报告注明“首帧绘制完成”，不声称送显。响应缺失时只展示自启动开始至绘制完成的实测耗时，不伪造响应阶段。
@@ -1480,3 +1526,29 @@ assistant_model.endpoints 支持 api_key 字符串，部署示例和文档改为
 - 真实配置的deepseek-flash分别验证普通问候（chat、66字符回复）和今天上午运行分析任务（jobs、today_morning）。真实模型语义与模拟测试分开记录，不以HTTP成功替代动作正确；未验证所有自然语言措辞。浏览器控制工具初始化失败（kernel assets路径不存在），未宣称完成真实浏览器点击验收；Node行为检查通过。安装态核心6项通过，HTTP/静态一致性通过。源码助手/输入/失败检查98 passed、1 skipped；部署/输入追加检查78 passed、1 skipped；工作台API/Excel/执行首次61 passed、1 failed（传入可选history=None破坏旧注入planner窄签名），修正为仅实际提供history时传参后助手API4 passed；网页9 passed。窗口根因和冻结输出基线未在本项修改。
 - 可复现：PYTHONPATH=src的venv Python -m pytest tests/test_workbench_assistant.py tests/test_workbench_inputs.py tests/test_workbench_window_failure.py -q；pytest tests/test_workbench_deployment.py tests/test_workbench_inputs.py -q；pytest tests/test_workbench_app.py -q -k assistant；pytest tests/test_workbench_web.py -q；Node tests/workbench_web_behavior.cjs src/perfsage/workbench/web/app.js。真实端点检查脚本outputs/workbench-local/check-assistant-connection.py只打印非秘密摘要；需运行环境允许模型网络访问。构建及服务日志：outputs/workbench-local/assistant-dialogue-build.log、assistant-dialogue-service.log、assistant-dialogue-service-error.log。
 - 控制台范围核查：登录/CSRF、共享访问、来源登记、文件类型、Excel独立取证、任务停止/恢复/重跑、报告下载、Agent实测/默认速度与服务更新恢复沿用现有接口并做针对性回归。仍需现场验证内网模型、公司版本适配器、真实15槽并发、Windows模拟目录对应Linux挂载、商业Trace及大批量分批下载/分析/清理；不宣称这些规模能力已因本项检查全部完成。旧任务错误与报告不覆盖。
+# 2026-10-09：Codrax 固定双调用并发
+
+- 根据用户确认，同一 CLI 可并行提交任务；单次分析内每个端点从一个调用线程改为两个，常量 ENDPOINT_CONCURRENCY=2，不增加配置。请求、输出和进程身份仍按 observation 隔离。共享 EndpointProgress 加锁，防止计数丢失和临时文件写入竞争；活动集合按 observation 保存，避免同端点第二调用覆盖第一调用。
+- Agent 监控增加 running_calls 与 concurrency_per_run，按实际匹配到的命令进程计数；不确定观察仍返回未知。单次分析并发不等于跨任务全局限额，工作台任务数、workers、内存与版本数据互斥保持原约定。本项不改变命令模板、根因优先级、输出和缓存版本。
+- 验证：PYTHONPATH=src，outputs/workbench-local/venv/Scripts/python.exe -m pytest tests/test_vnext_codrax.py tests/test_workbench_codrax_status.py tests/test_codrax_execution.py tests/test_workbench_web.py -q：64 passed。新测试使用同步屏障验证四项调查最大两个调用，另以真实合成 CLI 子进程互等启动记录验证两个命令确实同时启动、输出分目录；原取消和路径测试通过。Node tests/workbench_web_behavior.cjs src/perfsage/workbench/web/app.js、Node --check、git diff --check 通过。真实内网 Codrax 会话隔离、服务承载和并发吞吐仍待现场验收；本项尚未更新已安装服务。
+# 2026-10-09：两组目标、两组基线版本接入模拟
+
+- 新增 tests/test_workbench_version_comparison_simulation.py，真实本地脚本处理 products/versions/lookup；合成 HTTP 文件服务提供 GET，四个不同采集分别有 Trace、操作 ZIP 和 IO 映射。目标 A/B 帧长 90/110ms；分别验收基线 A/B 为 10/12ms、30/40ms 两种情况。用例执行目录均为 music_01，保留不同文件名、组身份和采集身份，不强行逐帧配对。
+- 经登录 API 分两次接入，每侧两组；prepare 实际下载及登记，分析任务实际执行 Python 后端，无模型调用、无分析执行 mock、无手动完成标记。每场景处理四个 Trace、十二次下载；校验四份字节内容不同、组及目标/基线归属、目录清单初始 unchecked、引擎 analyzed=4/failed=0、目标异常帧长正确、基线异常指标数正确。验证报告 API 下载、幂等提交不重下载、完成后清理版本原始数据且保留报告。
+- 正常基线场景：基线 Trace 已分析但无丢帧指标，当前 comparison_contract.method=not_comparable、reason=baseline_missing、delta=null；此 reason 实际表示指标记录缺少，不能据此说没有接入基线。这是目前报告语义的欠缺，本次记录而未改变根因或统计规则。长帧基线场景：目标/基线异常计数各2、raw_counts_only、delta=0、trusted_pairing_unavailable；计数相等不代表帧耗时没有退化，也不证明可比条件齐全。用例目录清单尚未接入可信比较契约或逐用例下载/分析/回收流水线。
+- 运行环境 Windows、项目 venv Python3.8、Python 分析后端、合成回环 HTTP/本地脚本。首次长工作区路径造成 input_io_failed，缩短合成工作区后重跑，未通过修改基线掩盖失败。最终 PYTHONPATH=src，venv Python -m pytest tests/test_workbench_version_comparison_simulation.py tests/test_workbench_version_units.py -q --basetemp outputs/v4sim-20261009-final：7 passed，76.31s；版本流/路径回归26 passed，65.69s。此耗时含脚本启动、测试与报告，不是商用吞吐基准。
+- 产物：outputs/v4sim-20261009-final/v4n 与 v4j，各有 catalog.json、download-files、local_tools/version_source.py、workspace/service.sqlite、analysis-summary.json；summary 指向实际引擎 analysis.json/report.html。测试工作区已验证完成清理，download-files 为模拟外部源仍保留。没有修改现场配置、没有向当前8765服务插入任务、没有自动打开报告。真实数据库查询、下载服务鉴权、scope_catalog/io_file_map 解析、真实模型、Linux安装态及商用规模仍待单独验收。
+# 2026-10-09：目标100份、基线100份合成版本数据
+
+- 扩展版本模拟验收，目标A/B、基线A/B各50份，共200个不同Trace；10个用例，每个5次执行，每次打开/滑动/返回三项操作。同名用例执行目录跨四组保留，A/B属于同侧完整测试集合。每组10份操作JSON（每份含同用例五次执行、顺序及Trace内微秒时间）、一个操作ZIP和一份IO映射；共600条操作记录。场景覆盖变慢、变快、长帧不变、双侧正常；这些是合成真值标签，不充当分析证据。
+- 实际运行本地products/versions/lookup子进程、HTTP GET、两次各两组版本导入、原prepare、原Python分析引擎和报告下载；200份Trace加8份辅助资源共208次GET，重复请求不重下载。scope_catalog四次真实脚本调用各150条，共600条。IO映射文件生成及结构核对通过；Trace没有IO阻塞事件，本项不宣称完成IO因果分析。
+- PYTHONPATH=src，outputs/workbench-local/venv/Scripts/python.exe -m pytest tests/test_workbench_version_comparison_simulation.py -q -k 100-target --basetemp outputs/v100sim-20261009：1 passed、2 deselected，356.36s。运行时另补充ZIP打包与scope输出断言，使用outputs/v100sim-20261009/package_and_check.py对已落盘结果补验，避免为打包重复整个下载/分析。脚本读取analysis.json必须明确UTF-8；首次补验使用Windows默认GBK失败，修正后重验。没有改冻结基线、原分析规则或现场配置。
+- 引擎coverage：sources=200、analyzed=200、failed=0、unsupported=0、budget_exhausted=0；异常指标目标50、基线50，deep_observations=98、shallow_only_observations=329；全部源处理完成不代表所有观测均深查。比较method=raw_counts_only、trusted_pairing_unavailable，不能据计数相等宣称无退化，也不凭目录或合成类别强行逐帧配对。完成后验证版本数据清理及报告保留。
+- 产物统一在outputs/v100sim-20261009/v100：target-100-traces.zip、baseline-100-traces.zip（分别100份Trace，辅助文件单独保留）、test-cases.json、operations.json、trace-inventory.json、catalog.json、download-files/captures（四组原始模拟源、操作ZIP和IO映射）、local_tools（合成查询及读取脚本）、analysis-summary.json、workspace中的实际报告及数据库。两组用例信息仍保存在来源清单。没有向正在运行的8765控制台插入任务，也未自动打开报告。
+- 数据是小体积功能样例，不是200MB×200份的压力测试；356.36s含生成、查询、下载登记、分析、报告及验收，不能作为真实分析吞吐。真实内网数据库/下载鉴权、真实Codrax、商业Trace、Linux安装态、逐用例流水线与可信比较条件仍需独立验收。
+# 2026-10-09：版本创建延迟到分析任务下载
+
+- 按用户要求有意调整接入时机：version-import 只冻结版本选择、来源身份和下载配置指纹，登记 registered 数据并占用对应侧容量，不创建 prepare 任务、不下载 Trace、操作或 IO 文件。页面可直接勾选登记数据；analysis worker 在实际执行且尚无引擎映射时准备输入，完整校验成功后才提交引擎。旧准备任务继续兼容，根因规则、统计输出和分析缓存版本未改变。
+- 注册幂等重放独立于下载；分析输入准备复用现有下载器、检查点、attempt 和取消约定，不复制下载规则。失败重试复验已完成文件后补齐缺失项；主动放弃尚未运行的数据也能清理并释放容量。调度允许目标/基线成对执行，普通上传仍等待准备成功。
+- 验证包括创建及排队零下载、真实 worker 下载双侧、失败后复用已完成文件、取消与临时文件清理、注册重放及无任务释放；真实本地脚本/回环 HTTP/分析引擎模拟测试含目标100份与基线100份，共7 passed（440.19s，含小规模与200份合成场景，不是商用吞吐基准）。Node 网页行为检查通过，验收未下载数据可选及释放后不可选。源码包已重新构建；未升级运行中的服务，未自动打开报告。
+- 最终版本登记/下载/调度检查36 passed；生命周期和分析执行检查通过，网页文案与已清理数据410语义按本次业务变化更新后10 passed。首轮发现登记容量未同步、旧测试仍期待“先下载”和409，分别修复登记占用与更新新契约断言；未重生成冻结输出基线。

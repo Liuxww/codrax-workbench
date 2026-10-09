@@ -10,17 +10,28 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 def build(wheel,output):
-    wheel=Path(wheel)
+    wheel=Path(wheel) if wheel else None
     directory=ROOT/'deploy'/'workbench-linux'
-    filenames=('README.md','install.sh','start.py','start_user.py','update.py','migrate.py','render.py','verify.py','nginx.conf.in','perfsage.service','deployment-assistant.example.json')
+    filenames=('README.md','install.sh','start.py','start_user.py','update.py','migrate.py','source_runtime.py','render.py','verify.py','nginx.conf.in','perfsage.service','deployment-assistant.example.json')
     files={name:(directory/name).read_bytes() for name in filenames}
+    files['docs/workbench-common-commands.md']=(ROOT/'docs/workbench-common-commands.md').read_bytes()
+    files['README.md']=files['README.md'].replace(b'../../docs/workbench-common-commands.md',b'docs/workbench-common-commands.md')
+    files['docs/workbench-common-commands.md']=files['docs/workbench-common-commands.md'].replace(b'../deploy/workbench-linux/README.md',b'../README.md')
     for name in ('install.sh','nginx.conf.in','perfsage.service'):
         if b'\r' in files[name]:raise ValueError('Linux deployment file must use LF: '+name)
-    with zipfile.ZipFile(wheel) as package:
-        for name in ('deployment.py','contracts.py','web/app.js','web/index.html','web/style.css'):
-            if package.read('perfsage/workbench/'+name)!=(ROOT/'src'/'perfsage'/'workbench'/name).read_bytes():
-                raise ValueError('Rebuild wheel to match current workbench source: '+name)
-    files[wheel.name]=wheel.read_bytes()
+    if wheel:
+        with zipfile.ZipFile(wheel) as package:
+            for name in ('deployment.py','contracts.py','web/app.js','web/index.html','web/style.css'):
+                if package.read('perfsage/workbench/'+name)!=(ROOT/'src'/'perfsage'/'workbench'/name).read_bytes():
+                    raise ValueError('Rebuild optional wheel to match current workbench source: '+name)
+        files[wheel.name]=wheel.read_bytes()
+    # Ship a complete source tree for direct execution; never include runtime,
+    # private config, real traces or compiled/temporary files.
+    files['pyproject.toml']=(ROOT/'pyproject.toml').read_bytes()
+    for directory_name in ('src','templates','static','native'):
+        for path in (ROOT/directory_name).rglob('*'):
+            if path.is_file() and '__pycache__' not in path.parts and path.suffix in ('.py','.json','.html','.css','.js','.xlsx','.svg','.png','.woff2','.cpp','.h'):
+                files[path.relative_to(ROOT).as_posix()]=path.read_bytes()
     hashes={name:hashlib.sha256(data).hexdigest() for name,data in files.items()}
     files['release.json']=(json.dumps(dict(schema='perfsage-linux-http-bundle/1',
         protocol='http',ip_selection='deployment-time RFC1918 IPv4',
@@ -38,7 +49,7 @@ def build(wheel,output):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--wheel',default=str(ROOT/'outputs/workbench-local/dist/perfsage-0.1.0-py3-none-any.whl'))
+    parser.add_argument('--wheel',help='Optional verified distribution wheel; not used by source deployment')
     parser.add_argument('--output',default=str(ROOT/'outputs/workbench-local/perfsage-linux-http.zip'))
     args=parser.parse_args()
     print(json.dumps(build(args.wheel,args.output),indent=2))

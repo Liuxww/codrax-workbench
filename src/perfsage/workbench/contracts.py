@@ -7,7 +7,15 @@ TASK_KINDS=('trace','fence-gap','startup')
 MODES=('frame_duration','present_fence','trace_marker','jank_event_sync','external','frame_interval')
 LIMITS=dict(max_upload_bytes=1024*1024*1024,max_project_bytes=2*1024*1024*1024,
             max_files=10000,max_http_bytes=1024*1024,max_tasks=1,workers=2,stop_grace_seconds=15,
-            max_tree_rss_bytes=2*1024*1024*1024,task_timeout_seconds=3600)
+            max_tree_rss_bytes=None,task_timeout_seconds=None)
+
+
+def runtime_limits(overrides=None):
+    result=dict(LIMITS,**(overrides or {}))
+    if result['max_tree_rss_bytes'] is None:
+        from .memory_budget import default_memory_budget
+        result['max_tree_rss_bytes']=default_memory_budget()
+    return result
 
 
 class WorkbenchError(Exception):

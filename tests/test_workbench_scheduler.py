@@ -193,7 +193,35 @@ def test_resource_excess_requests_cancel_then_confirms_registered_tree_exit(stor
     row=get_job(store,'a')
     assert row['cancel_requested']==1 and row['status']=='cancelled'
     assert json.loads(row['projection'])['resources']['peak_rss_bytes']==100
+    diagnostic=json.loads(row['projection'])
+    assert diagnostic['resource_limit_kind']=='memory'
+    assert diagnostic['memory_budget_bytes']==50 and diagnostic['memory_observed_bytes']==100
     with store.db() as db:assert db.execute("SELECT status FROM attempts WHERE id='attempt-a'").fetchone()[0]=='cancelled'
+
+
+@pytest.mark.parametrize('timeout,cancelled',[(None,False),(3600,True)])
+def test_large_comparison_only_times_out_when_explicitly_configured(store,monkeypatch,timeout,cancelled):
+    job(store,'long',status='running',attempt=1,engine_run_id='r')
+    class Process:
+        def poll(self):return None
+    class Tree:
+        process=Process()
+        def sample(self):return dict(rss_bytes=100,peak_rss_bytes=100,cpu_seconds=1,process_count=2,elapsed_seconds=100000)
+        def terminate(self):pytest.fail('must allow cancellation grace')
+    limits=dict(max_tree_rss_bytes=1000)
+    if timeout is not None:limits['task_timeout_seconds']=timeout
+    scheduler=Scheduler(store,limits)
+    scheduler.active['long']=dict(tree=Tree(),kind='analysis',project='p1',user='u1',workers=2)
+    called=[];monkeypatch.setattr(tasks,'cancel_task',lambda path,run:called.append(run))
+    scheduler._poll()
+    row=get_job(store,'long')
+    assert bool(row['cancel_requested'])==cancelled
+    assert called==(['r'] if cancelled else [])
+    if cancelled:
+        diagnostic=json.loads(row['projection'])
+        assert diagnostic['resource_limit_kind']=='wall_time'
+        assert diagnostic['time_budget_seconds']==3600 and diagnostic['time_observed_seconds']==100000
+    else:assert row['status']=='running'
 
 
 def test_unconfirmed_written_report_is_not_published_on_recovery(store,monkeypatch):

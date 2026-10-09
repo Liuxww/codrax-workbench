@@ -19,7 +19,7 @@ def test_product_version_choices_and_radar_label():
     assert ids['version-product'][0] == 'select' and ids['version-number'][0] == 'select'
     assert 'disabled' not in ids['version-product'][1]  # Query on demand; missing provider reports unavailable.
     assert '<option value="jank_event_sync">雷达</option>' in html
-    assert '先下载' in html
+    assert '创建数据，运行分析时再下载' in html
     assert ids['platform-select'][0]=='select'
     assert '<option value="aosp">AOSP</option>' in html and '<option value="harmony">鸿蒙</option>' in html
     assert ids['version-side'][0]=='select'

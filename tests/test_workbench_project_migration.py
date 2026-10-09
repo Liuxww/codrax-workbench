@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import pytest
+from source_deployment_fixture import source_project
 
 DIRECTORY=Path(__file__).resolve().parents[1]/'deploy/workbench-linux'
 
@@ -18,7 +19,7 @@ def test_migration_preserves_legacy_and_switches_only_after_restore(tmp_path,mon
     monkeypatch.setitem(sys.modules,'render',renderer)
     spec=importlib.util.spec_from_file_location('migration',DIRECTORY/'migrate.py')
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-    system=tmp_path/'system';project=tmp_path/'project';project.mkdir()
+    system=tmp_path/'system';project=source_project(tmp_path/'project')
     def path(value):
         if isinstance(value,str) and value.startswith(('/var/','/opt/','/etc/')):return system/value.lstrip('/')
         return Path(value)
@@ -41,6 +42,8 @@ def test_migration_preserves_legacy_and_switches_only_after_restore(tmp_path,mon
     def run(command,env):
         values=list(map(str,command));calls.append(values)
         assert str(project/'runtime') in env['TMPDIR']
+        if 'venv' in values:
+            venv=Path(values[-1]);(venv/'bin').mkdir(parents=True);(venv/'bin/python').touch()
         if 'wheel' in values:
             wheels=Path(values[values.index('--wheel-dir')+1]);wheels.mkdir();(wheels/'perfsage-test.whl').touch()
         if failure and failure in values:raise subprocess.CalledProcessError(2,values)

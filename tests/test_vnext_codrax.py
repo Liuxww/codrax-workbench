@@ -67,6 +67,54 @@ def eligibility_finding(impact_ns=0,depth='deep',unknown_ns=0):
         'result':{'unknown_ns':unknown_ns},'hypotheses':[hypothesis],'evidence_refs':[]}
 
 
+def test_one_endpoint_runs_two_calls_and_keeps_outputs_separate(tmp_path,monkeypatch):
+    from threading import Barrier,Lock
+    from perfsage.vnext import codrax_runner
+    from perfsage.codrax_runtime import progress_path
+    gate=Barrier(2);lock=Lock();active=0;peak=0;seen=[]
+    trace=tmp_path/'capture.ftrace';trace.write_text('synthetic')
+    run=tmp_path/'run';run.mkdir()
+    findings=[dict(eligibility_finding(),observation_id='frame-'+str(i)) for i in range(4)]
+    def execute(endpoint,directory,request,timeout,cancel_check):
+        nonlocal active,peak
+        with lock:
+            active+=1;peak=max(peak,active);seen.append(request['observation_id'])
+        gate.wait(timeout=5)
+        with lock:active-=1
+        return dict(result={'status':'unknown','conclusions':[]},endpoint_id=endpoint['id'],elapsed_ms=1)
+    monkeypatch.setattr(codrax_runner,'_execute',execute)
+    config={'enabled':True,'semantic_version':'synthetic','executables':[{'id':'one','path':sys.executable}]}
+    summary,_=delegate(run,findings,[{'source_id':'s1','path':str(trace),'format':'text_ftrace','sha256':'a'*64}],config)
+    assert peak==2 and sorted(seen)==['frame-'+str(i) for i in range(4)]
+    assert summary['submitted']==4 and summary['unknown']==4
+    assert len({row['observation_id'] for row in summary['results']})==4
+    progress=json.loads(progress_path(run/'codrax','one').read_text())
+    assert progress['successful']==4 and progress['failed']==0
+
+
+def test_one_endpoint_starts_two_real_cli_processes(tmp_path):
+    script=tmp_path/'synthetic_agent.py'
+    script.write_text('import json,sys,time\nfrom pathlib import Path\n'
+        'output=Path(sys.argv[1]);root=Path(sys.argv[2])\n'
+        '(root/(output.parent.name+".started")).write_text("ready")\n'
+        'deadline=time.monotonic()+5\n'
+        'while len(list(root.glob("*.started")))<2:\n'
+        '    if time.monotonic()>deadline: raise RuntimeError("second call never started")\n'
+        '    time.sleep(.02)\n'
+        'output.write_text(json.dumps({"artifact_schema_version":1,"status":"unavailable",'
+        '"reason_code":"synthetic_parallel"}))\n',encoding='utf-8')
+    trace=tmp_path/'capture.ftrace';trace.write_text('synthetic')
+    run=tmp_path/'run';run.mkdir()
+    findings=[dict(eligibility_finding(),observation_id='process-'+str(i)) for i in range(2)]
+    config={'enabled':True,'semantic_version':'synthetic','executables':[{
+        'id':'one','path':sys.executable,'args':[str(script),'{output_json}',str(tmp_path)]}]}
+    summary,_=delegate(run,findings,[{'source_id':'s1','path':str(trace),'format':'text_ftrace','sha256':'b'*64}],config)
+    assert summary['failed']==0 and summary['unknown']==2
+    assert len(list(tmp_path.glob('*.started')))==2
+    for finding in findings:
+        assert (run/'codrax'/finding['observation_id']/'result.json').is_file()
+
+
 def test_codrax_only_accepts_large_low_explanation_residual_after_complete_deep_analysis():
     config=validate_config({'enabled':False,'max_deterministic_explained_ratio':0.3,
                             'min_residual_duration_ms':5})

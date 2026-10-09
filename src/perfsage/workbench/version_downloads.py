@@ -6,6 +6,36 @@ from .inputs import UploadSink, prepare_dataset, _hash, _fingerprint
 from .version_provider import create_provider
 from .version_source_contract import download_request
 from .storage import encode
+from .version_registration import is_deferred_version
+
+
+def acquire_analysis_inputs(store,job,request,cancelled,progress):
+    """Materialize registered versions within their owning analysis attempt."""
+    for dataset_id in request['dataset_ids']:
+        if cancelled():raise WorkbenchError('cancelled',409)
+        with store.db() as db:
+            data=db.execute('SELECT * FROM datasets WHERE id=? AND project_id=?',
+                            (dataset_id,job['project_id'])).fetchone()
+        if not data:raise WorkbenchError('resource_not_found',404)
+        frozen=json.loads(data['request'])
+        if not is_deferred_version(frozen):continue
+        if frozen.get('version_abandoned') or frozen.get('version_cleanup',{}).get('status') in ('cleaning','failed','released'):
+            raise WorkbenchError('version_data_cleaned',410)
+        if data['status']=='ready' and data['manifest'] and json.loads(data['manifest']).get('complete'):continue
+        with store.db(write=True) as db:
+            current=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job['id'],)).fetchone()
+            if not current or current['attempt']!=job['attempt'] or current['cancel_requested']:
+                raise WorkbenchError('cancelled',409)
+            db.execute("UPDATE datasets SET status='preparing',error_code=NULL WHERE id=?",(dataset_id,))
+        context=dict(job);context['dataset_id']=dataset_id
+        try:prepare_version_dataset(store,context,cancelled,progress)
+        except Exception as error:
+            with store.db(write=True) as db:
+                current=db.execute('SELECT attempt FROM jobs WHERE id=?',(job['id'],)).fetchone()
+                if current and current['attempt']==job['attempt']:
+                    db.execute("UPDATE datasets SET status=?,error_code=? WHERE id=? AND status='preparing'",
+                               ('cancelled' if cancelled() else 'failed',getattr(error,'code','worker_failed'),dataset_id))
+            raise
 
 
 def prepare_version_dataset(store,job,cancelled,progress):

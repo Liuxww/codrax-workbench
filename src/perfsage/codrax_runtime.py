@@ -5,6 +5,11 @@ import os
 import hashlib
 import time
 from collections import deque
+from threading import Lock
+
+
+# Two independent CLI calls per endpoint within one analysis run.
+ENDPOINT_CONCURRENCY = 2
 
 
 def progress_path(directory, endpoint_id):
@@ -21,6 +26,7 @@ class EndpointProgress:
         self.successful = self.failed = 0
         self.recent = deque(maxlen=61)
         self.owner = None
+        self.lock = Lock()
         try:
             import psutil
             self.owner = dict(pid=os.getpid(), start_identity=format(psutil.Process(os.getpid()).create_time(), '.6f'))
@@ -29,6 +35,10 @@ class EndpointProgress:
         self._save()
 
     def finished(self, status):
+        with self.lock:
+            self._finished(status)
+
+    def _finished(self, status):
         try:
             if status == 'succeeded':
                 self.successful += 1

@@ -11,8 +11,38 @@ import signal
 import time
 import uuid
 from render import render
+from source_runtime import source_root, source_environment, ensure_dependencies, command as source_command
 
 HERE=Path(__file__).resolve().parent
+
+
+def update(args):
+    """Upgrade a recorded user service without installing the project package."""
+    from update import active_jobs
+    if sys.platform!='linux' or os.geteuid()==0:
+        raise ValueError('Run with your ordinary Linux account, without sudo/root.')
+    project=source_root(HERE)
+    env=source_environment(project)
+    directory=Path(args.data_dir).expanduser().resolve()
+    workspace=directory/'service'
+    if not (workspace/'service.sqlite').is_file():raise ValueError('Existing user workspace required.')
+    if active_jobs(workspace/'service.sqlite'):raise ValueError('Active or queued tasks exist; wait for completion.')
+    record=directory/'service-process.json'
+    if not record.is_file():
+        raise ValueError('No background record; stop the old foreground/systemd service explicitly, then use start without --update.')
+    value=json.loads(record.read_text())
+    if value.get('start') and process_token(value['pid'])==value['start']:
+        stop_background(directory)
+        deadline=time.monotonic()+45
+        while process_token(value['pid'])==value['start']:
+            if time.monotonic()>=deadline:raise ValueError('Shutdown timed out; no dependencies or data were changed.')
+            time.sleep(.25)
+    if active_jobs(workspace/'service.sqlite'):raise ValueError('Unfinished tasks remain after shutdown; preserve workspace.')
+    backups=directory/'backups';backups.mkdir(exist_ok=True,mode=0o700)
+    run(source_command(directory/'venv','--workspace',workspace,'backup',
+                       backups/('update-'+uuid.uuid4().hex+'.zip'),'--full'),env)
+    args.background=True
+    start(args)
 
 
 def run(command,env):
@@ -84,52 +114,38 @@ def start(args):
         raise ValueError('Run with your ordinary Linux account, without sudo/root.')
     if sys.version_info<(3,10):raise ValueError('Python 3.10+ with venv/pip required.')
     if not 1024<=args.port<=65535:raise ValueError('Use an unprivileged port between 1024 and 65535.')
-    executable=Path(args.codrax).expanduser().resolve()
-    if not executable.is_file() or not os.access(executable,os.X_OK):
-        raise ValueError('Codrax is missing or not executable by your account.')
-    cwd=Path(args.codrax_cwd).expanduser().resolve() if args.codrax_cwd else None
-    if cwd and not cwd.is_dir():raise ValueError('Codrax working directory does not exist.')
     directory=Path(args.data_dir).expanduser().resolve()
+    record=directory/'service-process.json'
+    if record.is_file():
+        previous=json.loads(record.read_text())
+        if previous.get('start') and process_token(previous['pid'])==previous['start']:
+            raise ValueError('Background service already running; use --update or --stop before restarting.')
     directory.mkdir(parents=True,exist_ok=True,mode=0o700)
     temporary=directory/'tmp';temporary.mkdir(exist_ok=True,mode=0o700)
     stage=directory/'deployment-runs'/uuid.uuid4().hex
     stage.mkdir(parents=True,mode=0o700)
-    env=dict(os.environ,TMPDIR=str(temporary),TMP=str(temporary),TEMP=str(temporary),PYTHONUTF8='1')
+    project=source_root(HERE)
+    env=source_environment(project,dict(os.environ,TMPDIR=str(temporary),TMP=str(temporary),TEMP=str(temporary),
+                                      PIP_CACHE_DIR=str(directory/'pip-cache')))
     url=render(args.server_ip,args.port,stage/'generated',allow_company_ip=args.allow_company_ip)
     generated=stage/'generated/deployment.json';config=directory/'deployment.json'
     if config.exists():same_address(json.loads(config.read_text()),json.loads(generated.read_text()))
     else:shutil.copyfile(generated,config);config.chmod(0o600)
-    venv=directory/'venv';python=venv/'bin/python';entry=venv/'bin/perfsage-workbench'
-    if not entry.exists():
-        if not python.exists():run([sys.executable,'-m','venv',venv],env)
-        pip_options=[]
-        if args.wheelhouse:
-            wheelhouse=Path(args.wheelhouse).expanduser().resolve()
-            if not wheelhouse.is_dir():raise ValueError('Offline wheelhouse directory does not exist.')
-            pip_options=['--no-index','--find-links',str(wheelhouse)]
-        wheels=list(HERE.glob('perfsage-*.whl'))
-        if not wheels:
-            repo=HERE.parents[1]
-            if not (repo/'pyproject.toml').is_file():raise ValueError('No source checkout or prebuilt wheel found.')
-            wheels_dir=stage/'wheels'
-            run([python,'-m','pip','wheel',repo,'--no-deps','--wheel-dir',wheels_dir,*pip_options],env)
-            wheels=list(wheels_dir.glob('perfsage-*.whl'))
-        if len(wheels)!=1:raise ValueError('Exactly one PerfSage wheel required.')
-        run([python,'-m','pip','install',str(wheels[0])+'[workbench]',*pip_options],env)
+    venv=directory/'venv';python=venv/'bin/python'
+    ensure_dependencies(project,venv,env,run,args.wheelhouse)
     workspace=directory/'service'
     if not account_exists(workspace):
         print('Set your website login account; password is not echoed.',flush=True)
-        run([entry,'--workspace',workspace,'init'],env)
-    command=[str(entry),'--workspace',str(workspace),'serve','--port',str(args.port),
-             '--listen-ip',args.server_ip,'--deployment',str(config),'--codrax-executable',str(executable)]
-    if cwd:command+=['--codrax-cwd',str(cwd)]
+        run(source_command(venv,'--workspace',workspace,'init'),env)
+    command=source_command(venv,'--workspace',workspace,'serve','--port',args.port,
+             '--listen-ip',args.server_ip,'--deployment',config)
     print('Website: '+url+'\nData and temporary files: '+str(directory),flush=True)
     if args.background:
         launch_background(command,env,directory)
         return
     print('Foreground service; Ctrl+C stops it.',flush=True)
     # Keep the caller's UID, HOME, credentials and environment. No binary copying.
-    os.execve(str(entry),command,env)
+    os.execve(str(python),command,env)
 
 
 def main():
@@ -137,18 +153,19 @@ def main():
     parser.add_argument('--server-ip')
     parser.add_argument('--port',type=int,default=8765)
     parser.add_argument('--allow-company-ip',action='store_true')
-    parser.add_argument('--codrax')
-    parser.add_argument('--codrax-cwd')
     parser.add_argument('--data-dir',required=True,help='Persistent directory on a disk accessible to your user')
     parser.add_argument('--wheelhouse')
     parser.add_argument('--background',action='store_true',help='Detach after interactive setup; logs remain in the data directory')
     parser.add_argument('--stop',action='store_true',help='Request graceful stop of the recorded background service')
+    parser.add_argument('--update',action='store_true',help='Stop, back up, refresh changed dependencies and restart the recorded user service')
     args=parser.parse_args()
     try:
+        if args.stop and args.update:parser.error('--stop and --update cannot be combined')
         if args.stop:stop_background(args.data_dir)
         else:
-            if not args.server_ip or not args.codrax:parser.error('--server-ip and --codrax are required for startup')
-            start(args)
+            if not args.server_ip:parser.error('--server-ip is required for startup')
+            if args.update:update(args)
+            else:start(args)
     except (OSError,ValueError,sqlite3.Error,subprocess.CalledProcessError) as error:
         print('Start stopped: '+str(error)+'\nBuild artifacts remain under the selected data directory.',file=sys.stderr)
         return 1

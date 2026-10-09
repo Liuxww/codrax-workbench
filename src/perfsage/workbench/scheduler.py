@@ -3,7 +3,7 @@ import json
 import shutil
 from threading import Event,Thread,RLock
 import time
-from .contracts import LIMITS,WorkbenchError
+from .contracts import runtime_limits,WorkbenchError
 from .storage import encode,identity
 from .processes import DispatcherLock,ProcessTree,worker_command,process_alive
 from .worker import authorized,execution_workspace,reconcile_mapping,save_projection,validate_request,input_summary
@@ -26,7 +26,7 @@ def _output_size(roots):
 
 class Scheduler:
     def __init__(self,store,limits=None):
-        self.store=store;self.limits=dict(LIMITS,**(limits or {}));self.active={}
+        self.store=store;self.limits=runtime_limits(limits);self.active={}
         self.lock=DispatcherLock(store.root/'scheduler.lock');self.stop_event=Event();self.thread=None
         self.wake_event=Event()
         self.guard=RLock();self.started=False;self.last_project=None;self.last_user={}
@@ -99,6 +99,7 @@ class Scheduler:
             tree=item['tree']
             with self.store.db() as db:job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
             sample=samples[job_id];sample['global_tree_rss_bytes']=total_rss
+            sample['memory_budget_bytes']=self.limits['max_tree_rss_bytes']
             sample['disk_free_bytes']=shutil.disk_usage(self.store.root).free
             if time.monotonic()-item.get('last_output_check',0)>5:
                 workspace=execution_workspace(self.store,job)
@@ -116,10 +117,17 @@ class Scheduler:
             item['last_elapsed']=sample['elapsed_seconds'];item['last_cpu']=sample['cpu_seconds']
             save_projection(self.store,job_id,job['attempt'],None,resources=sample,stage_resources=stages)
             exceeded=(total_rss>self.limits['max_tree_rss_bytes'] or
-                      sample['elapsed_seconds']>self.limits['task_timeout_seconds'] or
+                      (self.limits['task_timeout_seconds'] is not None and
+                       sample['elapsed_seconds']>self.limits['task_timeout_seconds']) or
                       sample['cpu_seconds']>self.limits.get('task_cpu_seconds',float('inf')) or
                       sample['disk_free_bytes']<self.limits.get('min_free_disk_bytes',0) or
                       sample['output_bytes']>self.limits.get('max_output_bytes',self.limits['max_project_bytes']))
+            if total_rss>self.limits['max_tree_rss_bytes']:
+                save_projection(self.store,job_id,job['attempt'],None,resource_limit_kind='memory',
+                                memory_budget_bytes=self.limits['max_tree_rss_bytes'],memory_observed_bytes=total_rss)
+            elif self.limits['task_timeout_seconds'] is not None and sample['elapsed_seconds']>self.limits['task_timeout_seconds']:
+                save_projection(self.store,job_id,job['attempt'],None,resource_limit_kind='wall_time',
+                                time_budget_seconds=self.limits['task_timeout_seconds'],time_observed_seconds=sample['elapsed_seconds'])
             with self.store.db() as db:permitted=authorized(db,job)
             if job['status'] not in TERMINAL and (exceeded or job['cancel_requested'] or not permitted):
                 with self.store.db(write=True) as db:
@@ -174,7 +182,7 @@ class Scheduler:
             if version_ids is None:
                 with self.store.db(write=True) as db:db.execute("UPDATE jobs SET status='failed',error_code='version_data_cleaned' WHERE id=?",(job['id'],))
                 continue
-            if version_ids and (version_ids!=[current_version] or occupied):continue
+            if version_ids and (not current_version or occupied):continue
             if job['kind']=='analysis':
                 workers=int(request['configuration'].get('workers',2))
                 if workers>self.limits['workers']:
@@ -184,12 +192,14 @@ class Scheduler:
                              for row in live if row['kind']=='analysis')
                 if workers+reserved+sum(item.get('workers',0) for item in self.active.values())>self.limits['workers']:continue
                 with self.store.db() as db:
-                    datasets=[db.execute('SELECT status FROM datasets WHERE id=? AND project_id=?',(value,job['project_id'])).fetchone()
+                    datasets=[db.execute('SELECT status,request FROM datasets WHERE id=? AND project_id=?',(value,job['project_id'])).fetchone()
                               for value in request['dataset_ids']]
-                if any(not row or row[0] in ('failed','cancelled') for row in datasets):
+                from .version_registration import is_deferred_version
+                eager=[row for row in datasets if row and not is_deferred_version(json.loads(row['request']))]
+                if any(not row for row in datasets) or any(row['status'] in ('failed','cancelled') for row in eager):
                     with self.store.db(write=True) as db:db.execute("UPDATE jobs SET status='failed',error_code='dataset_unavailable' WHERE id=?",(job['id'],))
                     continue
-                if any(row[0]!='ready' for row in datasets):continue
+                if any(row['status']!='ready' for row in eager):continue
                 status=reconcile_mapping(self.store,job)
                 if status and status.get('lease_active'):continue
                 if status and status['status'] not in ('queued','completed') and not job['explicit_resume']:

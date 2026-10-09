@@ -258,7 +258,12 @@ def execute_job(store,job_id,attempt):
             if status=='failed':error_code='no_supported_inputs'
         else:
             status=reconcile_mapping(store,job)
-            if status is None:status=submit_analysis(store,job,request)
+            if status is None:
+                from .version_downloads import acquire_analysis_inputs
+                acquire_analysis_inputs(store,job,request,
+                    lambda:cancellation_requested(store,job_id,attempt),
+                    lambda phase,**values:save_projection(store,job_id,attempt,phase,**values))
+                status=submit_analysis(store,job,request)
             if status is None:finish(store,job_id,attempt,'cancelled');return
             with store.db(write=True) as db:
                 db.execute('UPDATE jobs SET engine_run_id=? WHERE id=? AND attempt=?',(status['run_id'],job_id,attempt))

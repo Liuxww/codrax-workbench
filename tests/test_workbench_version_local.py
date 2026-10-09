@@ -55,7 +55,7 @@ def test_unified_catalog_download_prepare_and_capacity(tmp_path,local_tool):
     selection=group(client,headers,base)
     response=client.post(base+'/version-import',json={'groups':[selection],'request_key':'local'},headers=headers)
     assert response.status_code==202,response.text
-    job=response.json()['job_id'];run_prepare(app,job)
+    job=response.json()['id'];run_prepare(app,job)
     with app.state.store.db() as db:
         dataset=db.execute('SELECT * FROM datasets WHERE id=?',(response.json()['id'],)).fetchone()
         asset=db.execute('SELECT * FROM assets WHERE dataset_id=?',(dataset['id'],)).fetchone()
@@ -74,7 +74,7 @@ def test_failed_tool_never_publishes(tmp_path,local_tool,changes):
     response=client.post(base+'/version-import',json={'groups':[selection],'request_key':'local'},headers=headers).json()
     local_tool['settings'].update(changes)
     with app.state.store.db(write=True) as db:db.execute("UPDATE settings SET value=? WHERE key='version-provider'",(json.dumps(validate_provider(local_tool)),))
-    run_prepare(app,response['job_id'])
+    run_prepare(app,response['id'])
     with app.state.store.db() as db:
         assert db.execute('SELECT COUNT(*) FROM assets WHERE dataset_id=?',(response['id'],)).fetchone()[0]==0
         assert db.execute('SELECT status FROM datasets WHERE id=?',(response['id'],)).fetchone()[0]!='ready'

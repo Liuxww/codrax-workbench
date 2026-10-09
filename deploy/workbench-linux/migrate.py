@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from render import render
+from source_runtime import source_root, source_environment, ensure_dependencies, command
 
 HERE=Path(__file__).resolve().parent
 
@@ -62,16 +63,9 @@ def migrate(project,runner,owner,nginx_target,wheelhouse=None):
         raise ValueError('Custom nginx temp/log policy requires manual migration.')
     proxy=proxy.replace(marker,marker+'\n    error_log "'+(runtime/'logs/nginx-error.log').as_posix()+'";\n    client_body_temp_path "'+(runtime/'nginx-tmp').as_posix()+'";')
     temporary=stage/'tmp';temporary.mkdir(mode=0o700)
-    env=dict(os.environ,TMPDIR=str(temporary),TMP=str(temporary),TEMP=str(temporary),PIP_CACHE_DIR=str(stage/'pip-cache'),PYTHONUTF8='1')
-    options=['--no-index','--find-links',str(wheelhouse)] if wheelhouse else []
-    build=stage/'build';wheels=stage/'wheels'
-    runner([sys.executable,'-m','venv',build],env)
-    runner([build/'bin/python','-m','pip','wheel',project,'--no-deps','--wheel-dir',wheels,*options],env)
-    packages=list(wheels.glob('perfsage-*.whl'))
-    if len(packages)!=1:raise ValueError('Exactly one wheel required.')
+    env=source_environment(project,dict(os.environ,TMPDIR=str(temporary),TMP=str(temporary),TEMP=str(temporary),PIP_CACHE_DIR=str(stage/'pip-cache')))
     venv=runtime/'venv'
-    runner([sys.executable,'-m','venv',venv],env)
-    runner([venv/'bin/python','-m','pip','install',str(packages[0])+'[workbench]',*options],env)
+    ensure_dependencies(project,venv,env,runner,wheelhouse)
     for name,mode in (('config',0o750),('logs',0o755),('backups',0o700),('tmp',0o700),('nginx-tmp',0o1777),('tools',0o755)):
         directory=runtime/name;directory.mkdir(exist_ok=True,mode=mode)
         if name in ('backups','tmp'):owner(directory)
@@ -103,7 +97,7 @@ def migrate(project,runner,owner,nginx_target,wheelhouse=None):
     runner(['sudo','-u','perfsage',*service_env,entry,'--workspace',old,'backup',archive,'--full'],env)
     # Restore needs to create a sibling staging directory under root-owned
     # runtime. Keep runtime root-owned; only restored data belongs to the worker.
-    runner([venv/'bin/perfsage-workbench','--workspace',runtime/'data','restore',archive],env)
+    runner(command(venv,'--workspace',runtime/'data','restore',archive),env)
     data=runtime/'data'
     for current,directories,files in os.walk(data,followlinks=False):
         for name in directories+files:owner(Path(current)/name)
@@ -142,8 +136,8 @@ def main():
     if sys.platform!='linux' or os.geteuid()!=0 or sys.version_info<(3,10):parser.error('Run with sudo and Python 3.10+ on the Linux server.')
     import pwd
     import grp
-    project=HERE.parents[1]
-    if not (project/'pyproject.toml').is_file():parser.error('Source checkout required.')
+    try:project=source_root(HERE)
+    except ValueError as error:parser.error(str(error))
     def owner(path,group_only=False):os.chown(path,-1 if group_only else pwd.getpwnam('perfsage').pw_uid,grp.getgrnam('perfsage').gr_gid,follow_symlinks=False)
     def runner(command,env):
         print('Step: '+' '.join(map(str,command)),flush=True)

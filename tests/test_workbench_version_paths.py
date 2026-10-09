@@ -55,7 +55,7 @@ def test_platform_downloads_auxiliary_once_and_passes_actual_tools(tmp_path,loca
         frozen=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(response['id'],)).fetchone()[0])
     units=frozen['version_execution_units']['units']
     assert len(units)==2 and all(unit['correspondence']=='unknown' for unit in units)
-    job=run_prepare(app,response['job_id']);assert job['status']=='completed'
+    job=run_prepare(app,response['id']);assert job['status']=='completed'
     assert state['calls']==['/files/capture/operations.zip','/files/capture/io-map.json','/files/capture/a.ftrace','/files/capture/b.ftrace']
     captured={}
     def submit(*args,**kwargs):captured.update(kwargs);return {'run_id':'synthetic'}
@@ -81,7 +81,7 @@ def test_platform_downloads_auxiliary_once_and_passes_actual_tools(tmp_path,loca
     records,status=_directory_map_records(tmp_path/'analysis',request,io_converter_config(Path(local_tool['script']).parent))
     assert next(iter(records.values()))['status']=='mapped'
     # Repeating prepare validates completed files without downloading them again.
-    run_prepare(app,response['job_id']);assert len(state['calls'])==4
+    run_prepare(app,response['id']);assert len(state['calls'])==4
 
 
 @pytest.mark.parametrize('failure',('operations.zip','io-map.json'))
@@ -90,7 +90,7 @@ def test_missing_auxiliary_blocks_ready(tmp_path,local_tool,download_server,fail
     app,client,headers,base=service(tmp_path/'workspace',local_tool)
     selected=group(client,headers,base)
     ack=client.post(base+'/version-import',json={'groups':[selected],'request_key':'paths'},headers=headers).json()
-    assert run_prepare(app,ack['job_id'])['status']=='failed'
+    assert run_prepare(app,ack['id'])['status']=='failed'
     with app.state.store.db() as db:assert db.execute('SELECT status FROM datasets WHERE id=?',(ack['id'],)).fetchone()[0]!='ready'
 
 
@@ -109,7 +109,7 @@ def test_target_baseline_auxiliary_contexts_are_separate(tmp_path,local_tool,dow
     app,client,headers,base=service(tmp_path/'workspace',local_tool)
     groups=[group(client,headers,base,'target'),group(client,headers,base,'baseline')]
     ack=client.post(base+'/version-import',json={'groups':groups,'request_key':'both'},headers=headers).json()
-    job=run_prepare(app,ack['job_id']);assert job['status']=='completed'
+    job=run_prepare(app,ack['id']);assert job['status']=='completed'
     captured={}
     monkeypatch.setattr(worker.tasks,'submit_trace_task',lambda *a,**kw:captured.update(kw))
     worker.submit_analysis(app.state.store,job,{'configuration':{},'dataset_ids':[ack['id']]})
@@ -127,7 +127,7 @@ def test_unsafe_operations_zip_never_publishes_ready(tmp_path,local_tool,downloa
     app,client,headers,base=service(tmp_path/'workspace',local_tool)
     selected=group(client,headers,base)
     ack=client.post(base+'/version-import',json={'groups':[selected],'request_key':'bad-zip'},headers=headers).json()
-    assert run_prepare(app,ack['job_id'])['status']=='failed'
+    assert run_prepare(app,ack['id'])['status']=='failed'
     assert not list((tmp_path/'workspace').rglob('escape.json'))
 
 
@@ -136,7 +136,7 @@ def test_truncated_download_blocks_ready(tmp_path,local_tool,download_server):
     app,client,headers,base=service(tmp_path/'workspace',local_tool)
     selected=group(client,headers,base)
     ack=client.post(base+'/version-import',json={'groups':[selected],'request_key':'truncated'},headers=headers).json()
-    assert run_prepare(app,ack['job_id'])['status']=='failed'
+    assert run_prepare(app,ack['id'])['status']=='failed'
 
 
 def test_changed_download_settings_do_not_retarget_frozen_job(tmp_path,local_tool,download_server):
@@ -148,6 +148,6 @@ def test_changed_download_settings_do_not_retarget_frozen_job(tmp_path,local_too
         settings=json.loads(db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()[0])
         settings['download']['base_url']+='/other'
         db.execute("UPDATE settings SET value=? WHERE key='version-provider'",(json.dumps(settings),))
-    job=run_prepare(app,ack['job_id'])
+    job=run_prepare(app,ack['id'])
     assert job['status']=='failed' and job['error_code']=='snapshot_expired'
     assert state['calls']==[]

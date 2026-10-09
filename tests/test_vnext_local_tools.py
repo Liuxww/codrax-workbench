@@ -132,3 +132,10 @@ def test_external_jank_and_scope_tools_enter_run_without_provider(tmp_path):
     assert result['findings'][0]['scope']['test_case_execution_id'] == 'trial1'
     assert result['findings'][0]['scope']['operation_name'] == 'open'
     assert result['findings'][0]['scope']['operation_index'] == 1
+    frames = result['operation_frame_observations']
+    assert len(frames['rows']) == 1
+    # A provider location without a matched source is not a verified frame fault.
+    assert frames['rows'][0]['is_jank'] is None
+    assert frames['rows'][0]['scope']['operation_start_us'] == 1000000
+    from perfsage.vnext.report import render
+    assert 'timeline-overview' in render(result)

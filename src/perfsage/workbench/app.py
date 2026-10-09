@@ -11,12 +11,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, Response
 from starlette.concurrency import run_in_threadpool
 from .auth import Auth
-from .contracts import API_PREFIX as API, LIMITS, MODES, TASK_KINDS, WorkbenchError, fields, public_job, request_digest
+from .contracts import API_PREFIX as API, LIMITS, MODES, TASK_KINDS, WorkbenchError, fields, public_job, request_digest, runtime_limits
 from .storage import Store, audit, encode, identity
 
 
 def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None, shared_directories=None):
-    store=Store(workspace).initialize(); quota=dict(LIMITS,**(limits or {}))
+    store=Store(workspace).initialize(); quota=runtime_limits(limits)
     auth=Auth(store,on_revoke=scheduler.notify_revocation if scheduler else None)
     from .shared_directories import configure,public_roots,browse,require_allowed
     configure(store,shared_directories)
@@ -132,10 +132,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         key=value['request_key']
         if not isinstance(key,str) or not 1<=len(key)<=128:raise WorkbenchError('invalid_request_key')
         # Replay acknowledged submissions even after their catalog snapshots expire.
-        with store.db() as db:old=db.execute('SELECT * FROM jobs WHERE project_id=? AND creator=? AND request_key=?',(project,actor['id'],key)).fetchone()
-        if old:
-            if json.loads(old['request']).get('version_selection')!=groups:raise WorkbenchError('idempotency_conflict',409)
-            return dict(id=old['dataset_id'],job_id=old['id'],status=old['status'])
+        from .version_registration import replay_registration
+        with store.db() as db:old=replay_registration(db,project,actor['id'],key,groups)
+        if old:return old
         frozen=[];objects=set()
         for group in groups:
             record=version_catalog.load(group['query_id'],project,'lookup')
@@ -156,24 +155,24 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if any(item['size']>quota['max_upload_bytes'] for group in frozen for item in group['items']):
             raise WorkbenchError('upload_too_large',507)
         frozen_request=dict(sources=[],limits=quota,version_groups=frozen,
-                            version_provider=[version_provider.settings['id'],version_provider.settings['revision']])
+                            version_provider=[version_provider.settings['id'],version_provider.settings['revision']],
+                            version_download_mode='on_analysis',version_import_key=key,version_selection=groups)
         from .version_units import plan_execution_units
         frozen_request['version_execution_units']=plan_execution_units(frozen)
         if version_provider.settings.get('download'):
             frozen_request['version_download_fingerprint']=request_digest(version_provider.settings['download'])
-        job_request=dict(version_selection=groups)
         with store.db(write=True) as db:
-            old=db.execute('SELECT * FROM jobs WHERE project_id=? AND creator=? AND request_key=?',(project,actor['id'],key)).fetchone()
-            if old:
-                if json.loads(old['request']).get('version_selection')!=groups:raise WorkbenchError('idempotency_conflict',409)
-                return dict(id=old['dataset_id'],job_id=old['id'],status=old['status'])
+            old=replay_registration(db,project,actor['id'],key,groups)
+            if old:return old
             from .version_lifecycle import require_import_capacity
             require_import_capacity(db,project,groups)
             dataset=identity('dataset')
             db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
-                       (dataset,project,actor['id'],'accepted',encode(frozen_request),time.time()))
-            job=queued(db,actor,project,'prepare',job_request,key,dataset)
-        return dict(id=dataset,job_id=job['id'],status='accepted')
+                       (dataset,project,actor['id'],'registered',encode(frozen_request),time.time()))
+            from .version_lifecycle import claim
+            claim(db,dataset)
+            audit(db,actor['id'],'version.selection_registered',dataset,project)
+        return dict(id=dataset,job_id=None,status='registered')
 
     @app.get(API+'/version-capacity')
     def version_capacity_status(request:Request):
@@ -498,9 +497,12 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             for dataset in value['dataset_ids']:
                 if not db.execute('SELECT 1 FROM datasets WHERE id=? AND project_id=?',(dataset,project)).fetchone():raise WorkbenchError('not_found',404)
                 data=db.execute('SELECT status,request,error_code FROM datasets WHERE id=?',(dataset,)).fetchone()
-                if json.loads(data['request']).get('version_groups') and (data['status']!='ready' or data['error_code']):
+                dataset_request=json.loads(data['request'])
+                from .version_registration import is_deferred_version
+                deferred=is_deferred_version(dataset_request)
+                if dataset_request.get('version_groups') and not deferred and (data['status']!='ready' or data['error_code']):
                     raise WorkbenchError('version_data_not_ready',409)
-                if json.loads(data['request']).get('version_groups') and not db.execute("SELECT 1 FROM jobs WHERE dataset_id=? AND kind='prepare' AND status='completed' AND cancel_requested=0",(dataset,)).fetchone():
+                if dataset_request.get('version_groups') and not deferred and not db.execute("SELECT 1 FROM jobs WHERE dataset_id=? AND kind='prepare' AND status='completed' AND cancel_requested=0",(dataset,)).fetchone():
                     raise WorkbenchError('version_data_not_ready',409)
             for prior in value.get('history_ids',[]):
                 if not db.execute("SELECT 1 FROM jobs WHERE id=? AND project_id=? AND status IN ('completed','partial')",(prior,project)).fetchone():raise WorkbenchError('not_found',404)
@@ -521,11 +523,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             engine_status=tasks.lookup_task(workspace,row['engine_request_id']) if row['engine_request_id'] else None
             if engine_status:projection.update(analysis_failure_summary(workspace,engine_status))
         result['progress']={k:v for k,v in projection.items() if k in ('phase','checked_at','frozen_entries','input_error_count')}
-        numeric=('rss_bytes','peak_rss_bytes','cpu_seconds','output_bytes','elapsed_seconds','global_tree_rss_bytes','disk_free_bytes')
+        numeric=('rss_bytes','peak_rss_bytes','cpu_seconds','output_bytes','elapsed_seconds','global_tree_rss_bytes','disk_free_bytes','memory_budget_bytes')
         result['progress']['resources']={key:value for key,value in projection.get('resources',{}).items() if key in numeric}
         result['progress']['stage_resources']={phase:{key:value for key,value in values.items() if key in ('peak_rss_bytes','sampled_seconds','cpu_seconds')} for phase,values in projection.get('stage_resources',{}).items()}
         result['analysis_diagnostic']={key:value for key,value in projection.items()
-                                      if key in ('analysis_error_code','analysis_coverage')}
+                                      if key in ('analysis_error_code','analysis_coverage','resource_limit_kind','memory_budget_bytes','memory_observed_bytes','time_budget_seconds','time_observed_seconds')}
         # Bounded service history: no worker paths, command lines or engine owners.
         with store.db() as db:
             attempts=db.execute('SELECT number,phase,status,started,finished,reason FROM attempts WHERE job_id=? ORDER BY number DESC LIMIT 21',(job_id,)).fetchall()

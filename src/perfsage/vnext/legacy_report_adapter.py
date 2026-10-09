@@ -26,9 +26,9 @@ def _scope(finding):
     def take(*names):
         return next((str(raw[name]) for name in names if raw.get(name) not in (None,'')), '')
     return dict(app_name=take('application','app','app_name'),
-                test_scene_name=take('test_case','case','test_scene_name','case_name'),
+                test_scene_name=take('test_case','case','test_scene_name','case_name','test_case_name'),
                 atom_scene_operation=take('operation','operation_name','atom_scene_operation'),
-                operation_ordinal=raw.get('operation_ordinal'))
+                operation_ordinal=raw.get('operation_ordinal',raw.get('operation_index')))
 
 
 def _number(value,default=0):

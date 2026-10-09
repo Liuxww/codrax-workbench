@@ -36,6 +36,15 @@ def test_no_configuration_and_idle(tmp_path):
     assert str(tmp_path) not in json.dumps(result)
 
 
+def test_monitor_counts_multiple_calls_for_one_job(tmp_path):
+    store=Store(tmp_path).initialize();path=tmp_path/'codrax';path.write_text('synthetic')
+    setup(store,{'id':'slot-1','path':str(path),'args':[]})
+    processes=[{'pid':i,'executable':str(path),'arguments':[str(path)],'cwd':str(tmp_path)} for i in (1,2)]
+    slot=snapshot(store,lambda job:(processes,True))['items'][0]
+    assert slot['job_ids']==['job'] and slot['running_calls']==2
+    assert slot['status']=='busy' and slot['concurrency_per_run']==2
+
+
 def test_actual_tool_required_and_stop_request_does_not_release(tmp_path):
     store=Store(tmp_path).initialize();path=tmp_path/'codrax';path.write_text('synthetic')
     setup(store,{'id':'slot-1','path':str(path),'args':[]})

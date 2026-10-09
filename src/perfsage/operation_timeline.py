@@ -260,7 +260,8 @@ def _overview(model, trial):
             end=max(row['_t']+row['_d'] for row in rows)
             x = axis.x(start)
             count = sum(bool(row['_jank']) for row in rows)
-            color='#c65d51' if count else '#477ac0' if side=='target' else '#a4b1c2'
+            unknown=any(row.get('_jank') is None for row in rows)
+            color='#c65d51' if count else '#d6a545' if unknown else '#477ac0' if side=='target' else '#a4b1c2'
             html += '<rect class="timeline-frame" x="%.2f" y="%d" width="%.2f" height="16" rx="2" fill="%s"><title>%s</title></rect>' % (x,y,max(1,axis.x(end)-axis.x(start)),color,text(_hint(rows)))
         html += _event_marks(lane['events'], 0, 0, span, y+23, axis)
     for index, window in enumerate(model['windows']):

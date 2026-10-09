@@ -105,11 +105,23 @@ def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conv
                                                      'openharmony_sys') else 'unsupported')
         except OSError as exc:
             return TraceSource(stable_id('source',str(path)),str(path),'',0,'unreadable',side,'failed',str(exc))
-    if workers==1 or len(paths)<2:
-        inspected=list(map(inspect,paths))
-    else:
-        with ThreadPoolExecutor(max_workers=min(workers,len(paths))) as pool:
-            inspected=list(pool.map(inspect,paths))
+    from .scan_progress import ScanProgress
+    with ScanProgress(side for _,side,_ in paths) as progress:
+        def inspect_with_progress(indexed):
+            token,item=indexed
+            path,side,_=item
+            progress.begin(token,path,side)
+            failed=True
+            try:
+                source=inspect(item)
+                failed=source.status!='observed'
+                return source
+            finally:progress.finish(token,side,failed)
+        if workers==1 or len(paths)<2:
+            inspected=list(map(inspect_with_progress,enumerate(paths)))
+        else:
+            with ThreadPoolExecutor(max_workers=min(workers,len(paths))) as pool:
+                inspected=list(pool.map(inspect_with_progress,enumerate(paths)))
     result=[];seen=set()
     for source in inspected:
         identity=(source.sha256,source.side,source.path)

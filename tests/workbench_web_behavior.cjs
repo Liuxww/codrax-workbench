@@ -57,6 +57,12 @@ async function main() {
   assert.notEqual(generated,run('randomId()'));
   route=async path=>({body:path==='/workspace'?{id:'p',allowed_actions:['analyze']}:path==='/capabilities'?{}:{items:[]}});
   await run("enter({user:{id:'u',username:'synthetic'},csrf:'csrf'})");
+  run("state.datasets=[{id:'registered-version',project_id:'p',status:'registered',download_on_analysis:true,sides:['target'],name:'Version'}];renderDatasets()");
+  assert.equal(get('dataset-selection').children.length,1);
+  await run("chooseDatasetForAnalysis('registered-version')");
+  assert.equal(get('dataset-selection').querySelectorAll('input:checked')[0].value,'registered-version');
+  run("state.datasets[0].download_on_analysis=false;renderDatasets();tab('jobs')");
+  assert.equal(get('dataset-selection').querySelectorAll('input').length,0);
   run("state.profiles=[{id:'original-profile',name:'基础规则（无模型）'}];updateProfiles()");
   assert.equal(get('profile-select').children[0].textContent,'默认分析');assert.equal(get('profile-select').children[0].value,'original-profile');
   assert.equal(get('tab-jobs').hidden,false);assert.equal(get('tab-datasets').hidden,true);

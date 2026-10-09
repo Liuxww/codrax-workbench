@@ -16,7 +16,7 @@ function trial() {
     querySelectorAll(selector) {return selector==='[data-timeline-panel]' ? panels : marks;}};
 }
 const first=trial(), second=trial();
-const root={querySelectorAll:()=>[first,second]};
+const root={querySelectorAll:selector=>selector==='.timeline-trial'?[first,second]:[]};
 const visible=t=>t.panels.filter(panel=>!panel.hidden).map(panel=>panel.dataset.timelinePanel);
 PerfSageFrameTimeline.mount(root);
 assert.equal(first.detail.open,false);

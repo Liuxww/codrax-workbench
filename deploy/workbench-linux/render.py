@@ -36,7 +36,7 @@ def render(server_ip, public_port, destination, *, allow_company_ip=False, proje
     nginx = (ROOT/'nginx.conf.in').read_text(encoding='utf-8')
     (output/'perfsage.conf').write_text(nginx.replace('@IP@',ip).replace('@PORT@',str(public_port)).replace('@HOST@',host).replace('@RUNTIME@',runtime.as_posix()),encoding='utf-8')
     service=(ROOT/'perfsage.service').read_text(encoding='utf-8')
-    (output/'perfsage.service').write_text(service.replace('@RUNTIME@',runtime.as_posix()),encoding='utf-8')
+    (output/'perfsage.service').write_text(service.replace('@RUNTIME@',runtime.as_posix()).replace('@PROJECT@',project.as_posix()),encoding='utf-8')
     return 'http://' + host
 
 

@@ -139,19 +139,19 @@ def _cleanup_finished_dataset(store,dataset_id):
     from .processes import process_alive
     with store.db(write=True) as db:
         data = db.execute('SELECT * FROM datasets WHERE id=?', (dataset_id,)).fetchone()
+        request = json.loads(data['request'])
+        abandoned = request.get('version_abandoned') is True
         related = []
         for job in db.execute("SELECT * FROM jobs WHERE dataset_id=? OR (kind='analysis' AND request LIKE ?) ORDER BY created,id",
                               (dataset_id, '%' + encode(dataset_id) + '%')):
-            request = json.loads(job['request'])
-            if job['dataset_id'] == dataset_id or dataset_id in request.get('dataset_ids', []):
+            job_request = json.loads(job['request'])
+            if job['dataset_id'] == dataset_id or dataset_id in job_request.get('dataset_ids', []):
                 related.append(job)
-        if not related or any(job['status'] not in TERMINAL or
+        if (not related and not abandoned) or any(job['status'] not in TERMINAL or
                               (job['pid'] and (not job['start_identity'] or process_alive(job['pid'], job['start_identity']))) for job in related):
             return
         analyses = [job for job in related if job['kind'] == 'analysis']
-        last = analyses[-1] if analyses else related[-1]
-        request = json.loads(data['request'])
-        abandoned = request.get('version_abandoned') is True
+        last = analyses[-1] if analyses else related[-1] if related else dict(id=None,status='cancelled',kind='prepare')
         if request.get('version_cleanup_policy') != 'after_completed_analysis' and not abandoned:
             return  # Legacy retained inputs require an explicit release request.
         if last['status'] == 'cancelled' and not abandoned:

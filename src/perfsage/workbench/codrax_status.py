@@ -141,7 +141,7 @@ def snapshot(store, probe=observe_processes, discover=None, installed_probe=obse
                 if existing_only:
                     if enabled and key in slots:keys.append(key)
                     continue
-                slot=slots.setdefault(key,dict(id=key,name=name,enabled=False,path=path,cwd=cwd,prefix=prefix,profile_ids=[],job_ids=[],uncertain=False))
+                slot=slots.setdefault(key,dict(id=key,name=name,enabled=False,path=path,cwd=cwd,prefix=prefix,profile_ids=[],job_ids=[],running_calls=0,uncertain=False))
                 slot['enabled'] |= enabled
                 if source is not None:slot['profile_ids'].append(source)
                 if enabled:keys.append(key)
@@ -168,6 +168,7 @@ def snapshot(store, probe=observe_processes, discover=None, installed_probe=obse
             bound=[key for key in keys if slots[key]['name']==endpoint] if endpoint else []
             if len(bound)==1:
                 slot=slots[bound[0]]
+                slot['running_calls']+=1
                 if job['id'] not in slot['job_ids']:slot['job_ids'].append(job['id'])
                 continue
             candidates=[]
@@ -183,6 +184,7 @@ def snapshot(store, probe=observe_processes, discover=None, installed_probe=obse
                 candidates.append(key)
             if len(candidates)==1:
                 slot=slots[candidates[0]]
+                slot['running_calls']+=1
                 if job['id'] not in slot['job_ids']:slot['job_ids'].append(job['id'])
             elif candidates:
                 for key in candidates:slots[key]['uncertain']=True
@@ -191,6 +193,9 @@ def snapshot(store, probe=observe_processes, discover=None, installed_probe=obse
         status='busy' if slot['job_ids'] else 'unknown' if slot['uncertain'] else 'disabled' if not slot['enabled'] else 'unavailable' if not Path(slot['path']).is_file() else 'idle'
         result.append({key:slot[key] for key in ('id','name','enabled','profile_ids','job_ids')})
         result[-1]['status']=status
+        from ..codrax_runtime import ENDPOINT_CONCURRENCY
+        result[-1]['running_calls']=slot['running_calls'] if not slot['uncertain'] else None
+        result[-1]['concurrency_per_run']=ENDPOINT_CONCURRENCY
         result[-1]['source']='configuration'
         # Ownership determines the border; telemetry survives gaps between calls.
         metrics=[endpoint_progress(store,job,slot['name'],now) for job in jobs if slot['id'] in job_slots[job['id']]]
