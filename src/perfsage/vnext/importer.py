@@ -37,13 +37,16 @@ def digest(path):
 def detect(path,event_names=(),max_bytes=256*1024*1024):
     path=Path(path)
     declared=tuple((str(name).strip()+':').encode('utf-8') for name in event_names if str(name).strip())
+    # HiTrace has its own bounded container-header validation. Do not read a
+    # text-format prefix first: shared-directory scans may contain thousands
+    # of large .sys files.
+    if path.suffix.lower()=='.sys':
+        try:probe_sys_trace(path);return 'openharmony_sys'
+        except (OSError,SysTraceError):return 'openharmony_sys_invalid'
     # Real atrace files may contain long option/category headers before their
     # first physical event.  Probe a bounded 1 MiB prefix instead of assuming
     # an event appears in the first 4 KiB; this remains O(1) with file size.
     with path.open('rb') as stream:head=stream.read(1024*1024)
-    if path.suffix.lower()=='.sys':
-        try:probe_sys_trace(path);return 'openharmony_sys'
-        except (OSError,SysTraceError):return 'openharmony_sys_invalid'
     if head.startswith(b'\x1f\x8b'):
         try:
             with gzip.open(str(path),'rb') as stream:decoded=stream.read(1024*1024)

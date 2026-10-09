@@ -65,6 +65,29 @@ def test_sys_is_detected_and_streamed_directly(tmp_path):
     assert session.states[2].rows==[(1_000_000_010,1_000_000_030,'running',1,2,0)]
 
 
+@pytest.mark.parametrize('valid',[True,False])
+def test_sys_detection_reads_only_container_headers(tmp_path,monkeypatch,valid):
+    import io
+    from pathlib import Path
+    from perfsage.vnext.importer import detect
+    payload=FILE_HEADER.pack(0x1234 if valid else 0,1,1,2)
+    payload+=SEGMENT_HEADER.pack(1,2*1024*1024)+b'x'*(2*1024*1024)
+    path=tmp_path/'capture.sys'
+    path.write_bytes(payload)
+    reads=[]
+    original=Path.open
+    class RecordedStream(io.BytesIO):
+        def read(self,size=-1):
+            reads.append(size)
+            return super().read(size)
+    def opened(self,*args,**kwargs):
+        if self==path:return RecordedStream(payload)
+        return original(self,*args,**kwargs)
+    monkeypatch.setattr(Path,'open',opened)
+    assert detect(path)==('openharmony_sys' if valid else 'openharmony_sys_invalid')
+    assert reads==([FILE_HEADER.size,SEGMENT_HEADER.size] if valid else [FILE_HEADER.size])
+
+
 def test_sys_reader_receives_configured_event_and_segment_budgets(tmp_path,monkeypatch):
     path=write_sys(tmp_path/'capture.sys')
     original=native_trace.iter_sys_event_records
