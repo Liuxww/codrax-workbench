@@ -53,7 +53,7 @@ def test_scope_attaches_only_within_trace_interval(tmp_path):
     assert observations[1]['scope'] == {}
 
 
-def test_scope_script_runs_once_per_directory_and_side_is_injected(tmp_path):
+def test_scope_script_runs_once_per_directory_and_side_is_injected(tmp_path,caplog):
     directory=tmp_path/'tools';directory.mkdir()
     (directory/'scope_catalog.py').write_text(
         'import argparse,json\n'
@@ -73,6 +73,10 @@ def test_scope_script_runs_once_per_directory_and_side_is_injected(tmp_path):
     assert {row['side'] for row in result['scopes']}=={'target','baseline'}
     assert len(result['scopes'])==2
     assert len(result['status']['scope_catalog']['sources'])==2
+    logs=[record.getMessage() for record in caplog.records if 'stage=operation_sequence' in record.getMessage()]
+    assert len(logs)==2 and 'jobs=2' in logs[0]
+    assert 'operations=2 target_operations=1 baseline_operations=1' in logs[1]
+    assert all('test_case_name=' not in line and 'test_case_execution_id=' not in line for line in logs)
     observations=[dict(source_id=source['source_id'],start_ns=12_000,end_ns=15_000,scope={})
                   for source in (target,second,baseline)]
     apply_scopes(observations,[target,second,baseline],result['scopes'])
@@ -149,12 +153,14 @@ def test_external_jank_and_scope_tools_enter_run_without_provider(tmp_path,caplo
     assert 'timeline-overview' in render(result)
 
 
-def test_stepinfo_logs_current_directory_identity_and_validated_failure(tmp_path,monkeypatch,caplog):
+def test_stepinfo_logs_only_summary_and_validated_failure(tmp_path,monkeypatch,caplog):
     from perfsage.vnext import local_tools
     source=dict(_source(tmp_path),path=str(tmp_path/'点击_滑动_101'/'hitrace'/'a.ftrace'))
     monkeypatch.setattr(local_tools,'_run_one',lambda *a,**k:([{'bad':'row'}],dict(status='succeeded',records=1)))
     result=collect(tmp_path/'run',[source],'frame_duration',tmp_path/'tools')
     assert result['scopes']==[] and result['status']['scope_catalog']['status']=='failed'
     logs=[r.getMessage() for r in caplog.records if 'stage=operation_sequence' in r.getMessage()]
-    assert 'side=target test_case_name="点击_滑动" test_case_execution_id="101"' in logs[0]
+    assert len(logs)==2 and all('点击_滑动' not in line for line in logs)
+    assert 'jobs=1' in logs[0]
     assert 'status=failed' in logs[1] and 'operations=0' in logs[1]
+    assert 'failed=1' in logs[1]

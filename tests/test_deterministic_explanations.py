@@ -212,15 +212,16 @@ def test_new_explanations_do_not_rewrite_primary_or_startup_statistics():
     assert row['supplementary_explanations'][0]['root_cause']=='JSON解析耗时'
 
 
-def test_unknown_primary_is_not_promoted_by_a_supported_explanation():
+def test_unknown_placeholder_is_removed_when_supported_explanation_exists():
     _,_,raw=fixture('JSON.parse','running');f=finding(raw)
     first=dict(mechanism='unknown',status='insufficient',reason='legacy')
     f['hypotheses']=[first]
     wrapper=runpy.run_path(str(Path(__file__).with_name('test_vnext_frame_mechanisms.py')))['_result']
     frame=adapt(wrapper(f))['frame']['items'][0]
-    assert frame['target']['root_cause']=='原因待确认'
-    assert frame['target']['analysis_results'][0]['root_cause']=='原因待确认'
-    assert frame['target']['analysis_results'][1]['root_cause']=='JSON解析耗时'
+    assert frame['target']['root_cause']=='JSON解析耗时'
+    assert frame['target']['analysis_results'][0]['root_cause']=='JSON解析耗时'
+    assert frame['target']['analysis_results'][0]['rank']==1
+    assert all(item['root_cause']!='原因待确认' for item in frame['target']['analysis_results'])
 
 
 def test_append_is_idempotent_and_preserves_original_object():
@@ -229,6 +230,24 @@ def test_append_is_idempotent_and_preserves_original_object():
     result=append_explanations([first],[new,new])
     assert result[0] is first and result[0]==first and result[1]['rank']==2
     assert append_explanations(result,[new])==result
+
+
+def test_unknown_placeholder_retained_without_valid_supplement():
+    first=dict(root_cause='原因未明确',root_cause_id='unknown',rank=1)
+    assert append_explanations([first],[])==[first]
+    candidate=dict(root_cause='候选机制',root_cause_id='candidate',status='insufficient')
+    assert append_explanations([first],[candidate])[0] is first
+
+
+def test_supplements_replace_only_unknown_placeholder_without_mutation():
+    first=dict(root_cause='原因未明确',root_cause_id='unknown',rank=1)
+    causes=[dict(root_cause='图片解码',root_cause_id='decode'),
+            dict(root_cause='shader编译',root_cause_id='shader')]
+    result=append_explanations([first],causes)
+    assert [item['root_cause'] for item in result]==['图片解码','shader编译']
+    assert [item['rank'] for item in result]==[1,2]
+    assert first['rank']==1 and all('rank' not in item for item in causes)
+    assert append_explanations(result,causes)==result
 
 
 def test_constraints_exclude_additional_investigations():

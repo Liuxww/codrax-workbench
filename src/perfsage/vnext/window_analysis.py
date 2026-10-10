@@ -739,7 +739,13 @@ def _outside_window_result(trace: WindowTrace, request: WindowRequest,
     return None
 
 
-def _select_window_scope(request: WindowRequest, trace: WindowTrace) -> WindowSelection:
+def _discover_window_frames(request,raw,lookback_ns):
+    return (_relevant_frames(raw,request.start_ns,request.end_ns,lookback_ns=lookback_ns,
+                            frame_platform=request.frame_platform) if request.kind=='fence-gap' else
+            _candidate_frames(raw,request.start_ns,request.end_ns,frame_platform=request.frame_platform))
+
+
+def _select_window_scope(request: WindowRequest, trace: WindowTrace, application_scope=None) -> WindowSelection:
     end_ns = request.end_ns
     frame_platform = request.frame_platform
     kind = request.kind
@@ -747,9 +753,10 @@ def _select_window_scope(request: WindowRequest, trace: WindowTrace) -> WindowSe
     start_ns = request.start_ns
     lookback_ns = (3*int(round(1e9/float(request.refresh_hz)))
                    if kind == 'fence-gap' else min(1_000_000_000, max(200_000_000, 2*(end_ns-start_ns))))
-    frames, truncated = (_relevant_frames(raw, start_ns, end_ns, lookback_ns=lookback_ns,
-                                          frame_platform=frame_platform) if kind == 'fence-gap' else
-                         _candidate_frames(raw, start_ns, end_ns, frame_platform=frame_platform))
+    if application_scope is None:
+        frames,truncated=_discover_window_frames(request,raw,lookback_ns)
+        application_selection=None
+    else:frames,truncated,application_selection=application_scope
     fence_markers = _fence_markers(raw, start_ns, end_ns)
     present_signals = [signal for signal in raw.get('present_signals') or []
                        if start_ns <= int(signal['signal_ns']) < end_ns]
@@ -837,6 +844,7 @@ def _select_window_scope(request: WindowRequest, trace: WindowTrace) -> WindowSe
         submission_sequence=submission_sequence,
         swaps=swaps,
         truncated=truncated,
+        application_selection=application_selection,
     )
 
 
@@ -1090,7 +1098,14 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all', 
         if outside is not None:
             results.append(outside)
             continue
-        selection = _select_window_scope(request, trace)
+        application_scope=None
+        if kind=='fence-gap':
+            from .window_application import select_application_frames
+            discovered,truncated=_discover_window_frames(request,trace.raw,3*int(round(1e9/float(request.refresh_hz))))
+            selected,attribution=select_application_frames(trace.raw,discovered,request.start_ns,request.end_ns,
+                backend,facts_query)
+            application_scope=(selected,truncated,attribution)
+        selection = _select_window_scope(request, trace, application_scope)
         analyzed = _analyze_window_candidates(
             request, selection, facts_query, frame_analyzer, trace, chart_projector)
         ranked = _rank_window_candidates(selection, analyzed, request)

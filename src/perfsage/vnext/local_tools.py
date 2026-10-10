@@ -94,11 +94,7 @@ def _ordered_scopes(rows):
 
 
 def _collect_scope_job(context,directory,request,output_dir,timeout_seconds,stem):
-    """Report the optional stepinfo adapter invocation and validated result."""
-    started=perf_counter()
-    LOG.warning('stage=operation_sequence tool=scope_catalog status=running side=%s test_case_name=%s test_case_execution_id=%s sources=%d message=从stepinfo生成操作序列',
-        context['side'],json.dumps(context.get('test_case_name',''),ensure_ascii=False),
-        json.dumps(context.get('test_case_execution_id',''),ensure_ascii=False),context['sources'])
+    """Validate one optional stepinfo adapter result; progress is aggregate."""
     rows,status=_run_one('scope_catalog',directory,request,output_dir,timeout_seconds,stem)
     if rows:
         try:rows=_scope_rows(rows,context)
@@ -107,9 +103,6 @@ def _collect_scope_job(context,directory,request,output_dir,timeout_seconds,stem
                         context['data_directory'],exc)
             rows=[]
             status=dict(status='failed',records=0,error_type=type(exc).__name__,error=str(exc))
-    LOG.warning('stage=operation_sequence tool=scope_catalog status=%s side=%s test_case_name=%s test_case_execution_id=%s operations=%d elapsed_ms=%.3f',
-        status['status'],context['side'],json.dumps(context.get('test_case_name',''),ensure_ascii=False),
-        json.dumps(context.get('test_case_execution_id',''),ensure_ascii=False),len(rows),(perf_counter()-started)*1000)
     return rows,status
 
 
@@ -132,12 +125,7 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120):
         scope_groups.setdefault((source['side'],root),[]).append(source)
     scope_jobs=[]
     for index,((side,root),group) in enumerate(scope_groups.items()):
-        from .case_identity import from_trace_path
-        identities=[from_trace_path(source['path']) for source in group]
-        unique={(item['test_case_name'],item['test_case_execution_id']) for item in identities if item}
-        current=(dict(test_case_name=next(iter(unique))[0],test_case_execution_id=next(iter(unique))[1])
-                 if len(unique)==1 and all(identities) else {})
-        context=dict(side=side,data_directory=root,sources=len(group),**current)
+        context=dict(side=side,data_directory=root)
         scope_request=output_dir/('scope-request-%d.json' % index)
         scope_request.write_text(json.dumps(dict(schema=SCHEMA,jank_mode=mode,
             data_directory=root,side=side,
@@ -146,6 +134,9 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120):
                           trace_path=source['path'],trace_id=Path(source['path']).name,
                           sha256=source.get('sha256')) for source in group]),ensure_ascii=False,indent=2),encoding='utf-8')
         scope_jobs.append((context,scope_request,'scope_catalog-%d' % index))
+    sequence_started=perf_counter()
+    LOG.warning('stage=operation_sequence tool=scope_catalog status=running jobs=%d sources=%d message=从stepinfo生成操作序列',
+                len(scope_jobs),len(scope_sources))
     with ThreadPoolExecutor(max_workers=min(8,max(1,len(scope_jobs)+(mode=='external')))) as pool:
         scope_futures=[pool.submit(_collect_scope_job,context,directory,scope_request,
             output_dir,timeout_seconds,stem) for context,scope_request,stem in scope_jobs]
@@ -164,6 +155,13 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120):
     facts['scopes']=_ordered_scopes(facts['scopes'])
     facts['status']['scope_catalog']=dict(status=aggregate,records=len(facts['scopes']),
                                           sources=per_source)
+    LOG.warning('stage=operation_sequence tool=scope_catalog status=%s jobs=%d succeeded=%d failed=%d not_installed=%d operations=%d target_operations=%d baseline_operations=%d elapsed_ms=%.3f',
+                aggregate,len(scope_jobs),sum(item['status']=='succeeded' for item in per_source),
+                sum(item['status']=='failed' for item in per_source),
+                sum(item['status']=='not_installed' for item in per_source),len(facts['scopes']),
+                sum(row['side']=='target' for row in facts['scopes']),
+                sum(row['side']=='baseline' for row in facts['scopes']),
+                (perf_counter()-sequence_started)*1000)
     if jank_result is None:
         facts['status']['external_jank']=dict(status='not_applicable',records=0)
     else:

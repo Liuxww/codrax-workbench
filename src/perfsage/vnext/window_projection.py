@@ -247,6 +247,11 @@ def project_window_result(selection: WindowSelection, ranked: RankedCandidates, 
                 fence_markers=fence_markers)
     if service_details:
         projected['presentation_service_details'] = service_details
+    if selection.application_selection is not None:
+        projected['application_selection']=selection.application_selection
+        if selection.application_selection['status']=='unresolved':
+            projected['conclusion']='目标应用待确认'
+            projected['findings']=[]
     return projected
 
 

@@ -90,6 +90,7 @@ class WindowSelection:
     submission_sequence: Optional[Dict[str, Any]]
     swaps: Optional[Dict[str, Any]]
     truncated: bool
+    application_selection: Optional[Dict[str, Any]] = None
 
 
 @dataclass(frozen=True)

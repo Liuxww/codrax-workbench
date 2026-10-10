@@ -522,8 +522,13 @@ def investigate(finding,policy=None, *, include_existing=True, depth=0):
         diagnostics=diagnostics,queries=evidence.get('queries',0))
 
 
+def is_unresolved_placeholder(title):
+    return title in {'原因未明确','原因未明','根因未明确','原因待确认',
+                    '长帧原因待确认','帧间隔原因待确认','Fence关联帧原因待确认'}
+
+
 def append_explanations(existing,causes):
-    """Preserve every existing entry, particularly rank one, and deduplicate."""
+    """Preserve concrete primary causes; omit unknown placeholders when explained."""
     from .lock_owners import JAVA_LOCK_KINDS, classify_java_lock_cause, split_java_lock_cause, java_lock_events, lock_group_key
     output=list(existing);seen={item.get('root_cause_id') for item in output}
     for cause in [group for cause in causes for group in split_java_lock_cause(cause)]:
@@ -557,7 +562,14 @@ def append_explanations(existing,causes):
             continue
         if cause['root_cause_id'] in seen:continue
         seen.add(cause['root_cause_id']);output.append(dict(cause,rank=len(output)+1))
-    return [classify_java_lock_cause(item) for item in output]
+    output=[classify_java_lock_cause(item) for item in output]
+    concrete=[item for item in output if item.get('root_cause') and
+              not is_unresolved_placeholder(item['root_cause']) and
+              item.get('status') not in ('insufficient','candidate','unavailable')]
+    if concrete and any(is_unresolved_placeholder(item.get('root_cause')) for item in output):
+        output=[item for item in output if not is_unresolved_placeholder(item.get('root_cause'))]
+        output=[dict(item,rank=index+1) for index,item in enumerate(output)]
+    return output
 
 
 def merge_evidence(results):

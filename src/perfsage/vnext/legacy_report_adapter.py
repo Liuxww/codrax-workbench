@@ -828,6 +828,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                                          list(mechanism_results.get(finding['observation_id'], []))+[
             cause for cause in interval.get('explanations') or [] if cause['root_cause_id'] not in interval_ids])
         primary=target['analysis_results'][0]
+        from ..analysis.explanations import is_unresolved_placeholder
+        if is_unresolved_placeholder(target.get('root_cause')):
+            target['root_cause']=primary['root_cause']
         for lock_cause in target['analysis_results']:
             if lock_cause.get('lock_kind') not in JAVA_LOCK_KINDS:continue
             markers=lock_cause.get('trace_markers') or [dict(name=(hypothesis.get('wait_detail') or {}).get('marker') or '')]
