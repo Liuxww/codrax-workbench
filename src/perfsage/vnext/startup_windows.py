@@ -115,10 +115,14 @@ def _discover_in_window(window, facts, path, association_config=None):
         render_thread_ids=sorted({item['thread_id'] for item in submits
                                                 if item['thread_id']!=tid and not is_binder_worker(names.get(item['thread_id'],''))}),
         application_name=window['application_name'],
-        start_us=response,response_us=None,response_anchor_us=response,first_frame_us=first,
+        # Excel defines the observation start. Moving it to lifecycle/focus
+        # work hides the earlier desktop frame from the shared resolver.
+        start_us=start,response_us=None,response_anchor_us=response,
+        activation_us=min((item['start_us'] for item in lifecycle),default=start),
+        first_frame_us=first,
         complete_us=end,test_case_name=window.get('test_case_name',''),
         operation_name=window.get('operation_name',''),trace_url=window.get('trace_url',''),
-        milestone_evidence=dict(start='Trace_launch_work_in_Excel_interval',
+        milestone_evidence=dict(start='external_Excel_interval_start',
             response='desktop_presentation_not_observed',
             first_frame=('application_RS_transaction_not_present_fence' if harmony else
                          'application_QueuedBuffer_not_present_fence') if first else 'not_observed',
@@ -187,6 +191,14 @@ def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=
                           milestone_evidence=dict(found['milestone_evidence'],
                               start=found['milestone_evidence'].get('start','Trace_launch_in_Excel_interval'),
                               complete='external_Excel_interval_end'))
+            # Automatic discovery can identify an application without finding
+            # its input-UP. Keep its ownership/flow anchors, but use the supplied
+            # window start so desktop response evidence remains queryable.
+            if record['milestone_evidence'].get('start') in (
+                    'application_lifecycle_start_not_input_up',
+                    'Trace_launch_work_in_Excel_interval'):
+                record['start_us']=item['start_ms']*1000
+                record['milestone_evidence']['start']='external_Excel_interval_start'
             records.append(record)
             window_results[item['row']] = dict(window=item, status='matched',
                                                startup_id=record['startup_id'],

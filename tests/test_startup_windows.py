@@ -37,6 +37,45 @@ def test_first_draw_fallback_is_shared_by_excel_and_automatic_startup(tmp_path):
     assert '首帧绘制完成' in report.read_text(encoding='utf-8')
 
 
+def test_excel_fallback_retains_desktop_response_before_application_work(tmp_path):
+    trace=tmp_path/'window-only.ftrace'
+    trace.write_text(''.join([
+        'com.android.launcher3-20 (20) [000] .... 1.000000: tracing_mark_write: B|20|launcherWork\n',
+        'com.android.launcher3-20 (20) [000] .... 1.010000: tracing_mark_write: E|20|\n',
+        _line(21,20,1.040,'B','eglSwapBuffers'),_line(21,20,1.050,'E',''),
+        _line(42,42,1.100,'B','bindApplication'),_line(42,42,1.150,'E',''),
+        _line(42,42,1.200,'B','activityResume'),_line(42,42,1.210,'E',''),
+        _line(42,42,1.300,'B','Choreographer#doFrame 123'),
+        _line(42,42,1.310,'B','draw'),_line(42,42,1.350,'E',''),_line(42,42,1.360,'E',''),
+        _line(42,42,3.100,'B','tail'),_line(42,42,3.110,'E',''),
+    ]),encoding='utf-8')
+    book=tmp_path/'launch.xlsx';_workbook(book,trace=trace.as_uri(),start=1000,end=3100)
+    report=run_startup_workbook(book,tmp_path/'out',trace_workers=1)
+    row=json.loads((report.parent/'result.json').read_text(encoding='utf-8'))['startups'][0]
+    assert row['start_us']==1000000
+    assert row['response_us']==1050000
+    assert row['first_frame_us']==1350000
+    assert row['milestone_evidence']['first_frame']=='application_draw_completed_fallback'
+    assert [p['duration_ms'] for p in row['trace_view']['phase_status']]==[50,300,1750]
+    assert [p['label'] for p in row['trace_view']['overview_phases']]==['响应','首帧','完成']
+
+
+def test_excel_focus_does_not_hide_first_draw_before_focus():
+    from perfsage.startup_presentation import resolve_startup_presentation
+    window=dict(row=2,start_ms=1000,end_ms=3100,application_name='音乐')
+    facts=dict(end_us=3100000,thread_names={42:'app',44:'RenderThread'},
+        thread_process_ids={42:40,44:40},slices=[
+            dict(id='frame',thread_id=42,name='Choreographer#doFrame 123',start_us=1100000,end_us=1200000),
+            dict(id='draw',thread_id=44,name='DrawFrame',start_us=1120000,end_us=1250000),
+            dict(id='focus',thread_id=42,name='MSG_WINDOW_FOCUS_CHANGED',start_us=1300000,end_us=1310000)])
+    row,error=_discover_in_window(window,facts,'capture.sys')
+    assert error is None
+    resolved=resolve_startup_presentation(row,facts)
+    assert resolved['first_frame_us']==1250000
+    assert resolved['first_frame_evidence']['event_id']=='draw'
+    assert resolved['response_us'] is None  # Never fabricate a desktop frame.
+
+
 def test_startup_excel_uses_existing_startup_report_not_frame_report(tmp_path):
     trace = tmp_path / 'startup.ftrace'
     trace.write_text(''.join([
