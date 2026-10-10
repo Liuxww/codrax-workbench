@@ -252,7 +252,8 @@ def execute_window_task(workspace,run_id,*,resume=False):
                     prior=json.loads(checkpoint.read_text(encoding='utf-8')) if checkpoint.is_file() else {}
                     prior[startup_identity(record)]=value
                     atomic_text(checkpoint,json.dumps(prior,ensure_ascii=False,allow_nan=False))
-                    append_event(run,stage='startup',finished=len(prior),unit='startups')
+                    if 'inputs' in request:
+                        append_event(run,stage='startup',finished=len(prior),unit='startups')
             config=request['configuration']
             options=dict(analysis_config=config,completed_records=completed,
                 on_record=commit_startup,cancelled=is_cancelled,publication_guard=publication_guard)
@@ -264,7 +265,11 @@ def execute_window_task(workspace,run_id,*,resume=False):
                 with publication_guard():
                     atomic_text(run/'result.json',(run/'analysis.json').read_text(encoding='utf-8'))
             else:
-                run_startup_rows(request['rows'],run,trace_workers=config.get('workers',2),**options)
+                def publish_startup_progress(progress):
+                    with publication_guard():
+                        append_event(run,**progress)
+                run_startup_rows(request['rows'],run,trace_workers=config.get('workers',2),
+                    on_progress=publish_startup_progress,**options)
             result=json.loads((run/'result.json').read_text(encoding='utf-8'))
         else:
             append_event(run,stage='windows',finished=0,total=len(request['sources']),unit='traces')

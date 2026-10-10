@@ -26,8 +26,8 @@ class CommandContext:
             self.error(str(exc))
         settings = self.operations['effective_configuration'](
             args, window=window, config=self.configuration)
-        print('生效配置：' + json.dumps(settings, ensure_ascii=False), file=sys.stderr)
-        print('运行前检查：' + json.dumps(checks, ensure_ascii=False), file=sys.stderr)
+        print('生效配置：' + json.dumps(settings, ensure_ascii=False), file=sys.stderr,flush=True)
+        print('运行前检查：' + json.dumps(checks, ensure_ascii=False), file=sys.stderr,flush=True)
 
 
 def execute_doctor(args, context):
@@ -90,7 +90,9 @@ def execute_import(args, context):
         context.error(str(exc))
     if args.command == 'run':
         context.check(args)
-    provider = _load_provider(args, context.error)
+    from .phase_progress import PhaseProgress
+    with PhaseProgress('provider_load',enabled=bool(args.provider or args.provider_module)):
+        provider = _load_provider(args, context.error)
     run = create_run(args.inputs, args.workspace, baseline=args.baseline, metrics=args.metrics, refresh_hz=args.refresh_hz, run_id=args.run_id, backend=args.backend, workers=args.workers,
                      config_path=args.config, source_index=args.source_index, history_runs=args.history_run, jank_mode=args.jank_mode, jank_marker=args.jank_marker, provider=provider, tool_dir=args.tool_dir,immutable_local=True)
     if args.command == 'import':

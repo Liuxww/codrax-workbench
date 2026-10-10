@@ -350,12 +350,11 @@ async function loadJobs(more = false, generation = state.generation, poll = fals
   $('jobs-more').hidden = !state.jobCursor; renderJobs();
 }
 function jobActions(job, only) {
-  const row = node('div',undefined,'row'); const actions = (job.allowed_actions || []).filter(action => job.error_code!=='analysis_engine_changed' || action!=='resume');
-  if(only) return jobActions({...job,allowed_actions:actions.filter(action => action === only)});
-  if(job.kind==='analysis' && (actions.includes('resume') || job.error_code==='analysis_engine_changed')) row.append(node('p',
-    job.error_code==='analysis_engine_changed' ? errors.analysis_engine_changed : '恢复原任务要求分析引擎与提交时一致。若分析引擎已更新，请选择“重新分析（新任务）”，不要恢复旧任务。'));
+  const row = node('div',undefined,'row'); const actions = job.allowed_actions || [];
+  if(only) return jobActions({...job,allowed_actions:actions.filter(action => action === only),error_code:only==='resume' ? job.error_code : null});
   if (actions.includes('cancel')) row.append(button('请求取消',async () => {await request(`/jobs/${encodeURIComponent(job.id)}/cancel`,{method:'POST',body:{}}); await loadJobs();}));
-  if (actions.includes('resume')) row.append(button('恢复原任务',async () => {await request(`/jobs/${encodeURIComponent(job.id)}/resume`,{method:'POST',body:{}}); await loadJobs();}));
+  if(job.kind==='analysis' && job.error_code==='analysis_engine_changed' && (actions.includes('rerun') || only==='resume')) row.append(button('恢复原任务',() => notice(errors.analysis_engine_changed)));
+  if (actions.includes('resume') && job.error_code!=='analysis_engine_changed') row.append(button('恢复原任务',async () => {await request(`/jobs/${encodeURIComponent(job.id)}/resume`,{method:'POST',body:{}}); await loadJobs();}));
   if (actions.includes('rerun')) row.append(button('重新分析（新任务）',async () => {
     if(!state.reruns.has(job.id)) state.reruns.set(job.id,randomId());
     const result = await request(`/jobs/${encodeURIComponent(job.id)}/rerun`,{method:'POST',body:{request_key:state.reruns.get(job.id)}});
@@ -371,13 +370,12 @@ function jobStatus(job) {
 function jobTitle(job) {return (job.trace_names || []).join('、') || (job.kind === 'prepare' ? '数据准备' : 'Trace 分析');}
 function progressNode(job) {
   const progress=job.progress || {}, execution=progress.execution_progress || {};
-  const phases={prepare:'校验输入',download:'下载输入',submit:'引擎交接',analysis:'分析',parse:'解析 Trace',investigate:'根因分析',deep_evidence:'提取证据',startup:'启动分析',windows:'区间分析',cross_frame_discovery:'跨帧分析',render:'生成报告'};
+  const phases={prepare:'校验输入',download:'下载输入',submit:'引擎交接',analysis:'分析',parse:'解析 Trace',investigate:'根因分析',deep_evidence:'提取证据',startup:'启动分析',startup_discovery:'识别启动窗口',windows:'区间分析',cross_frame_discovery:'跨帧分析',render:'生成报告'};
   const stage=execution.stage || progress.phase;
   const done=execution.finished ?? (progress.phase==='prepare' ? progress.prepared_files : progress.downloaded_files);
   const total=execution.total ?? (progress.phase==='prepare' ? progress.prepare_total : progress.total_files);
-  const unit=execution.unit==='startups' ? ' 次启动' : execution.unit==='traces' || stage==='parse' ? ' 份 Trace' : ['investigate','deep_evidence'].includes(stage) ? ' 帧' : '';
+  const unit=execution.unit==='startups' ? ' 次启动' : execution.unit==='windows' ? ' 个窗口' : execution.unit==='traces' || stage==='parse' ? ' 份 Trace' : ['investigate','deep_evidence'].includes(stage) ? ' 帧' : '';
   const box=node('div',undefined,'task-progress');
-  if(job.error_code==='analysis_engine_changed') box.append(node('p','引擎已变更，不能恢复；请重新分析（新任务）。'));
   const terminal=['completed','partial','failed','cancelled','recovery_required'].includes(job.status);
   box.append(node('span',`${phases[stage] || stage || '等待执行'}${Number.isFinite(done) ? ` · ${done}${Number.isFinite(total) ? '/'+total : ''}${unit}` : ''}`));
   if(!terminal && Number.isFinite(total) && total>0 && Number.isFinite(done)) {const bar=node('progress');bar.max=total;bar.value=Math.min(done,total);bar.setAttribute('aria-label','当前阶段进度');box.append(bar);}

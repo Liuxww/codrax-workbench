@@ -35,10 +35,15 @@ async function main() {
   assert.match(css,/\.runs-table th:nth-child\(1\)\{width:180px\}/);
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
   const changed=run("jobActions({id:'old',kind:'analysis',error_code:'analysis_engine_changed',allowed_actions:['resume','rerun']})");
-  assert.match(text(changed),/分析引擎已变更/);
-  assert(!text(changed).includes('恢复原任务'));
+  assert(!text(changed).includes('分析引擎已变更'));
+  const resumeChanged=changed.children.find(item=>item.tag==='button' && item.textContent==='恢复原任务');
+  assert(resumeChanged);
+  const beforeResume=calls.length;
+  resumeChanged.listeners.click();await new Promise(resolve=>setImmediate(resolve));
+  assert.match(get('notice').textContent,/分析引擎已变更.*重新提交分析任务/);
+  assert.equal(calls.length,beforeResume); // Message only; incompatible recovery is not submitted.
   assert(changed.children.some(item=>item.tag==='button' && item.textContent==='重新分析（新任务）'));
-  assert.match(text(run("progressNode({error_code:'analysis_engine_changed',status:'failed'})")),/不能恢复/);
+  assert(!text(run("progressNode({error_code:'analysis_engine_changed',status:'failed'})")).includes('不能恢复'));
   const variants=[];
   for(let number=1;number<=15;number++) {
     context.iconSlot={id:`slot-${number}`,name:`Codrax ${String(number).padStart(2,'0')}`};
@@ -101,7 +106,9 @@ async function main() {
   assert.match(get('analysis-input-help').textContent,/雷达启动分析/);
   context.progressJob={status:'running',progress:{execution_progress:{stage:'parse',finished:3,total:10}}};
   const taskProgress=run('progressNode(progressJob)');assert.match(text(taskProgress),/3\/10 份 Trace/);
-  assert.equal(taskProgress.children[1].tag,'progress');assert.equal(taskProgress.children[1].value,3);
+    assert.equal(taskProgress.children[1].tag,'progress');assert.equal(taskProgress.children[1].value,3);
+    assert.match(text(run("progressNode({status:'running',progress:{execution_progress:{stage:'startup_discovery',finished:2,total:5,unit:'windows'}}})")),/识别启动窗口.*2\/5 个窗口/);
+    assert.match(text(run("progressNode({status:'running',progress:{execution_progress:{stage:'startup',finished:0,total:5,unit:'startups'}}})")),/启动分析.*0\/5 次启动/);
   await run("fillAssistantAnalysis({analysis_kind:'startup'})");assert.equal(run('analysisDraft().kind'),'startup');
   get('kind-select').value='trace';assert.equal(run('analysisDraft().kind'),'trace');
   assert.equal(get('mode-field').hidden,false);assert.equal(get('mode-select').disabled,false);

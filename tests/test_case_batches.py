@@ -111,3 +111,31 @@ def test_directory_without_valid_separator_has_no_invented_case_identity(tmp_pat
     assert from_trace_path(tmp_path/'plain'/'hitrace'/'a.ftrace') is None
     assert from_trace_path(tmp_path/'case_'/'hitrace'/'a.ftrace') is None
     assert from_trace_path(tmp_path/'case_id'/'not-hitrace'/'a.ftrace') is None
+
+
+def test_batch_logs_current_identity_and_count_only_summary(tmp_path,monkeypatch,caplog):
+    rows=[source('a',tmp_path/'target'/'点击_滑动_101'/'hitrace'),
+          source('ref',tmp_path/'baseline'/'点击_滑动_101'/'hitrace','baseline'),
+          source('b',tmp_path/'target'/'其他_102'/'hitrace')]
+    scopes=[dict(test_case_name='catalog',side='target',source_id='a')]
+    context=AnalysisContext(tmp_path,dict(run_id='test',sources=rows,local_scopes=scopes),{},2,'python','fp',None,0)
+    monkeypatch.setattr(engine,'append_event',lambda *a,**k:None)
+    monkeypatch.setattr(engine,'_parse_source_batch',lambda ctx,**k:ParsedSources({},32,[(s,{}, {}) for s in ctx.manifest['sources']]))
+    engine._parse_run_sources(context)
+    messages=[r.getMessage() for r in caplog.records if 'stage=case_batch' in r.getMessage()]
+    summary=[m for m in messages if 'status=planned' in m]
+    assert len(summary)==1 and 'cases=2 executions=2' in summary[0]
+    assert '点击' not in summary[0] and '其他' not in summary[0]
+    current=[m for m in messages if 'status=running' in m]
+    assert len(current)==2
+    assert 'test_case_name="点击_滑动" test_case_execution_id="101"' in current[0]
+    assert '其他' not in current[0]
+    assert 'test_case_name="其他" test_case_execution_id="102"' in current[1]
+
+
+def test_shared_batch_log_does_not_dump_all_case_names(caplog):
+    engine._log_current_case_batch('run','running',dict(batch=1,batches=1,cases=50,
+        executions=50,ownership='shared_cases',sources=2))
+    message=caplog.records[-1].getMessage()
+    assert 'cases=50 executions=50' in message
+    assert 'test_case_name="" test_case_execution_id=""' in message

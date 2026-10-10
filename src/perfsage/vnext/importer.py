@@ -60,11 +60,12 @@ def directory_trace_candidate(path,trace_conversion=None):
     except (OSError,ValueError):return False
 
 
-def _directory_candidates(root,trace_conversion):
+def _directory_candidates(root,trace_conversion,on_directory=None):
     """Filter DirEntry names before file checks; prune ignored directories."""
     pending=[root];found=[]
     while pending:
         directory=pending.pop()
+        if on_directory:on_directory(directory,len(found))
         with os.scandir(directory) as entries:
             for entry in entries:
                 if entry.name.lower() in IGNORED:continue
@@ -117,8 +118,21 @@ def detect(path,event_names=(),max_bytes=256*1024*1024):
 def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conversion=None,
          workers=1, immutable_sources=None, prepared_formats=None, defer_immutable=False,
          immutable_local=False):
+    from .phase_progress import PhaseProgress
+    paths=[]
+    with PhaseProgress('input_enumeration',inputs=len(inputs)) as progress:
+        paths=_enumerate_inputs(inputs,sides,trace_conversion,immutable_sources,progress)
+    if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
+        raise ValueError('scan workers must be a positive integer')
+    return _inspect_paths(paths,sides,event_names,max_bytes,trace_conversion,workers,
+                          immutable_sources,prepared_formats,defer_immutable,immutable_local)
+
+
+def _enumerate_inputs(inputs,sides,trace_conversion,immutable_sources,progress):
     paths=[]
     for item in inputs:
+        side=(sides or {}).get(str(Path(item).absolute()),'target')
+        progress.update(side=side,current=str(item),discovered=len(paths))
         # Registered immutable inputs already contain canonical absolute paths.
         # Validate their paths/attributes in the worker rather than serially
         # resolving and stat-ing them again before workers can start.
@@ -134,8 +148,16 @@ def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conv
             paths.append((root,(sides or {}).get(str(root),'target'),
                           None if _trace_candidate(root,trace_conversion) else 'unsupported trace extension'))
         else:
-            for path in _directory_candidates(root,trace_conversion):
+            count=len(paths)
+            for path in _directory_candidates(root,trace_conversion,
+                    lambda directory,found:progress.update(current=str(directory),discovered=count+found)):
                 paths.append((path,(sides or {}).get(str(root),(sides or {}).get(str(path),'target')),None))
+    progress.update(discovered=len(paths))
+    return paths
+
+
+def _inspect_paths(paths,sides,event_names,max_bytes,trace_conversion,workers,
+                   immutable_sources,prepared_formats,defer_immutable,immutable_local):
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
         raise ValueError('scan workers must be a positive integer')
     def inspect(item):

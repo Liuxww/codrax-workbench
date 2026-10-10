@@ -45,6 +45,7 @@ from .jank_detection import (validate_config as validate_jank_detection, detect 
                              excluded_jank_thread,JANK_DETECTION_VERSION,frame_markers,DO_FRAME)
 from .importer import scan,read_metric_bundle
 from .case_identity import from_trace_path
+from .phase_progress import PhaseProgress
 from .investigation import (group_findings,attach_counterexamples,
                             invalidate_optimizations_from_group_validation)
 from ..analysis.pipeline import analyze_observation, plan_evidence_query, analysis_policy
@@ -244,6 +245,15 @@ def _configuration(path=None):
 
 
 def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,provider=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False):
+    with PhaseProgress('import_prepare',run_id=run_id or 'pending',message='初始化导入任务',
+                       target_inputs=len(inputs),baseline_inputs=len(baseline or [])):
+        return _create_run(inputs,workspace,baseline=baseline,metrics=metrics,refresh_hz=refresh_hz,
+            run_id=run_id,backend=backend,workers=workers,config_path=config_path,source_index=source_index,
+            history_runs=history_runs,jank_mode=jank_mode,jank_marker=jank_marker,provider=provider,
+            tool_dir=tool_dir,analysis_config=analysis_config,resume_import=resume_import,immutable_local=immutable_local)
+
+
+def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,provider=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False):
     workspace=Path(workspace).resolve();workspace.mkdir(parents=True,exist_ok=True)
     if resume_import and (analysis_config is None or run_id is None):
         raise ValueError('import resume requires an explicit run and frozen configuration')
@@ -371,7 +381,8 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
     LOG.warning('run_id=%s stage=scope_catalog status=running message=获取用例和操作 sources=%d',run_id,len(sources))
     append_event(run,run_id=run_id,stage='scope_catalog',status='running',sources=len(sources))
     scope_started=perf_counter()
-    local=collect_local_tools(run,sources,config['jank_detection']['mode'],tool_dir)
+    with PhaseProgress('scope_catalog',run_id=run_id,sources=len(sources),message='获取用例和操作'):
+        local=collect_local_tools(run,sources,config['jank_detection']['mode'],tool_dir)
     scope_status=(local['status'].get('scope_catalog') or {}).get('status','not_installed')
     case_count=len({row['test_case_name'] for row in local['scopes']})
     LOG.warning('run_id=%s stage=scope_catalog status=%s cases=%d operations=%d elapsed_ms=%.3f',
@@ -1270,8 +1281,12 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
     workers=config.get('workers',8) if workers is None else workers;backend=backend or config.get('backend','numpy')
     if workers<1 or workers>64:raise ValueError('workers must be between 1 and 64')
     analysis_fingerprint=_analysis_fingerprint(manifest,backend)
-    snapshot_errors={row['source_id']:_source_snapshot_error(row)
-                     for row in manifest.get('sources',[])}
+    snapshot_errors={}
+    with PhaseProgress('source_validation',run_id=manifest['run_id'],finished=0,total=len(manifest.get('sources',[]))) as progress:
+        for position,row in enumerate(manifest.get('sources',[]),1):
+            progress.update(side=row.get('side'),current=row.get('path'))
+            snapshot_errors[row['source_id']]=_source_snapshot_error(row)
+            progress.update(finished=position)
     snapshot_errors={key:value for key,value in snapshot_errors.items() if value}
     existing_path=run/'analysis.json'
     if resume and existing_path.is_file():
@@ -1339,6 +1354,9 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
         rows=result.parsed+[(s,None,dict(stage='import_filter',status=s['status'],elapsed_ms=0)) for s in excluded]
         return replace(result,parsed=sorted(rows,key=lambda row:order[row[0]['source_id']]))
     batches=source_batches(sources,manifest['local_scopes'])
+    LOG.warning('run_id=%s stage=case_batch status=planned cases=%d executions=%d batches=%d traces=%d',
+                manifest['run_id'],len({name for batch in batches for name in batch['cases']}),
+                sum(len(batch['case_identities']) for batch in batches),len(batches),len(sources))
     # Splitting admission must not accidentally switch a large SYS run back
     # to retaining every full snapshot merely because each case is small.
     force_records=sum(Path(row.get('path','')).suffix.lower()=='.sys' and
@@ -1347,15 +1365,17 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
     parsed=[];result=None
     for position,batch in enumerate(batches,1):
         _raise_if_cancelled(context.run,'case_batch')
-        payload=dict(batch=position,batches=len(batches),cases=batch['cases'],case_identities=batch['case_identities'],
-                     ownership=batch['ownership'],sources=len(batch['sources']))
-        LOG.warning('run_id=%s stage=case_batch status=running batch=%d/%d cases=%s ownership=%s sources=%d',
-                    manifest['run_id'],position,len(batches),batch['case_identities'],batch['ownership'],len(batch['sources']))
+        current=batch['case_identities'][0] if len(batch['case_identities'])==1 else {}
+        payload=dict(batch=position,batches=len(batches),cases=len(batch['cases']),
+                     executions=len(batch['case_identities']),ownership=batch['ownership'],
+                     sources=len(batch['sources']),**current)
+        _log_current_case_batch(manifest['run_id'],'running',payload)
         append_event(context.run,run_id=manifest['run_id'],stage='case_batch',status='running',**payload)
         result=_parse_source_batch(replace(context,manifest=dict(manifest,sources=batch['sources'])),
                                    force_records=force_records)
         parsed.extend(result.parsed)
         append_event(context.run,run_id=manifest['run_id'],stage='case_batch',status='completed',**payload)
+        _log_current_case_batch(manifest['run_id'],'completed',payload)
         LOG.warning('run_id=%s stage=parse progress=%d/%d status=%s',manifest['run_id'],
                     len(parsed),len(sources),'completed' if position==len(batches) else 'running')
         append_event(context.run,run_id=manifest['run_id'],stage='parse',
@@ -1365,6 +1385,15 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
     order={row['source_id']:index for index,row in enumerate(manifest['sources'])}
     parsed.sort(key=lambda row:order[row[0]['source_id']])
     return replace(result,parsed=parsed)
+
+
+def _log_current_case_batch(run_id,status,payload):
+    """Show the active identity, never expand a shared batch into a catalog."""
+    LOG.warning('run_id=%s stage=case_batch status=%s batch=%d/%d test_case_name=%s test_case_execution_id=%s cases=%d executions=%d ownership=%s sources=%d',
+                run_id,status,payload['batch'],payload['batches'],
+                json.dumps(payload.get('test_case_name',''),ensure_ascii=False),
+                json.dumps(payload.get('test_case_execution_id',''),ensure_ascii=False),
+                payload['cases'],payload['executions'],payload['ownership'],payload['sources'])
 
 
 def _parse_source_batch(context: AnalysisContext, *, force_records=False) -> ParsedSources:

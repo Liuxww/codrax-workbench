@@ -118,7 +118,7 @@ def _startup_facts(raw):
 
 
 def run_startup_analysis(provider, output, *, workers=4, synthetic=False, preloaded_facts=None, analysis_config=None, trace_cache=None,
-                         completed_records=None,on_record=None,cancelled=lambda:False,publication_guard=None):
+                         completed_records=None,on_record=None,cancelled=lambda:False,publication_guard=None,on_progress=None):
     """Analyze provider-located startup windows using PerfSage Trace facts.
 
     ``scan_startups()`` returns only startup milestone timestamps, the owning
@@ -129,11 +129,11 @@ def run_startup_analysis(provider, output, *, workers=4, synthetic=False, preloa
     diagnostics = PipelineDiagnostics()
     with diagnostics.monitor():
         return _run(provider, output, workers, synthetic, diagnostics,preloaded_facts,analysis_config,trace_cache,
-                    completed_records,on_record,cancelled,publication_guard)
+                    completed_records,on_record,cancelled,publication_guard,on_progress)
 
 
 def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,analysis_config=None,trace_cache=None,
-         completed_records=None,on_record=None,cancelled=lambda:False,publication_guard=None):
+         completed_records=None,on_record=None,cancelled=lambda:False,publication_guard=None,on_progress=None):
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
         raise ValueError('workers must be a positive integer')
     output = Path(output)
@@ -169,7 +169,7 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
         stop=row.get('complete_us') or row['first_frame_us']+2_000_000
         windows_by_path[path].append((row['start_us'],stop))
     diagnostics.event('startup_trace','running')
-    parse_progress = AnalysisProgress('startup_trace_progress',len(paths))
+    parse_progress = AnalysisProgress('startup_trace_progress',len(paths),on_progress=on_progress)
     facts_by_path, parsed, cache_hits = {},0,0
     def collect(path,facts,hit):
         nonlocal parsed,cache_hits
@@ -213,7 +213,7 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
                     parse_progress.advance(failed=True)
     described=[];errors_by_index={}
     diagnostics.event('startup_analysis','running')
-    analysis_progress = AnalysisProgress('startup_analysis_progress',len(valid))
+    analysis_progress = AnalysisProgress('startup_analysis_progress',len(valid),on_progress=on_progress)
     for index,item,error in _describe_records(valid,facts_by_path,workers,
             completed_records=completed_records,on_record=on_record,cancelled=cancelled):
         check_cancelled(cancelled)

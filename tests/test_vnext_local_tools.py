@@ -9,7 +9,7 @@ def _source(tmp_path):
     return dict(source_id='source-1', side='target', path=str(tmp_path / 'a.ftrace'), sha256='abc')
 
 
-def test_missing_local_tools_do_not_block(tmp_path):
+def test_missing_local_tools_do_not_block(tmp_path,caplog):
     result = collect(tmp_path / 'run', [_source(tmp_path)], 'frame_duration',
                      tmp_path / 'missing')
     assert result['scopes'] == []
@@ -17,6 +17,9 @@ def test_missing_local_tools_do_not_block(tmp_path):
     assert result['status']['scope_catalog']['status'] == 'not_installed'
     assert result['status']['external_jank']['status'] == 'not_applicable'
     assert io_converter_config(tmp_path / 'missing') is None
+    logs=[r.getMessage() for r in caplog.records if 'stage=operation_sequence' in r.getMessage()]
+    assert len(logs)==2 and 'status=running' in logs[0]
+    assert 'status=not_installed' in logs[1] and 'operations=0' in logs[1]
 
 
 def test_broken_tool_is_isolated_from_successful_tool(tmp_path):
@@ -98,7 +101,7 @@ def test_execution_sequence_matches_current_data_and_does_not_cross_directories(
     assert observations[2]['scope']=={} and observations[3]['scope']=={}
 
 
-def test_external_jank_and_scope_tools_enter_run_without_provider(tmp_path):
+def test_external_jank_and_scope_tools_enter_run_without_provider(tmp_path,caplog):
     trace = tmp_path / 'a.ftrace'
     trace.write_text(
         'main-10 ( 100) [000] .... 1.000000: sched_switch: prev_pid=20 prev_state=R ==> next_pid=10\n'
@@ -127,6 +130,11 @@ def test_external_jank_and_scope_tools_enter_run_without_provider(tmp_path):
     assert imported['local_tool_status']['external_jank']['status'] == 'succeeded'
     assert imported['metrics'][0]['metric_kind'] == 'jank'
     result = analyze_run(run, workers=1)
+    logs=[r.getMessage() for r in caplog.records]
+    completed=next(i for i,line in enumerate(logs) if 'stage=operation_sequence' in line and 'status=succeeded' in line)
+    parse=next(i for i,line in enumerate(logs) if 'stage=parse ' in line)
+    assert completed<parse
+    assert 'operations=1' in logs[completed]
     assert result['findings']
     assert result['findings'][0]['scope']['test_case_name'] == 'browse'
     assert result['findings'][0]['scope']['test_case_execution_id'] == 'trial1'
@@ -139,3 +147,14 @@ def test_external_jank_and_scope_tools_enter_run_without_provider(tmp_path):
     assert frames['rows'][0]['scope']['operation_start_us'] == 1000000
     from perfsage.vnext.report import render
     assert 'timeline-overview' in render(result)
+
+
+def test_stepinfo_logs_current_directory_identity_and_validated_failure(tmp_path,monkeypatch,caplog):
+    from perfsage.vnext import local_tools
+    source=dict(_source(tmp_path),path=str(tmp_path/'点击_滑动_101'/'hitrace'/'a.ftrace'))
+    monkeypatch.setattr(local_tools,'_run_one',lambda *a,**k:([{'bad':'row'}],dict(status='succeeded',records=1)))
+    result=collect(tmp_path/'run',[source],'frame_duration',tmp_path/'tools')
+    assert result['scopes']==[] and result['status']['scope_catalog']['status']=='failed'
+    logs=[r.getMessage() for r in caplog.records if 'stage=operation_sequence' in r.getMessage()]
+    assert 'side=target test_case_name="点击_滑动" test_case_execution_id="101"' in logs[0]
+    assert 'status=failed' in logs[1] and 'operations=0' in logs[1]

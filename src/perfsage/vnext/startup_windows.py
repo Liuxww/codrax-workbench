@@ -4,6 +4,9 @@ from pathlib import Path
 import json
 import re
 from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
+from perfsage.analysis_progress import AnalysisProgress
+from perfsage.query_runtime import bounded_completed_results
 from perfsage.startup_checkpoint import check_cancelled
 from perfsage.report_recovery import atomic_text
 
@@ -136,13 +139,61 @@ def run_startup_workbook(workbook_path, workspace, *, download_workers=4,
         workspace,download_workers=download_workers,trace_workers=trace_workers,config_path=config_path)
 
 
+def _prepare_source(path, windows, workspace, config, association_config, cancelled):
+    """Own one parser and locator per source; share facts with later analysis."""
+    check_cancelled(cancelled)
+    launches=[]
+    if Path(path).suffix.lower() in ('.ftrace','.systrace','.trace'):
+        try:launches=scan_startups(path,association_config=association_config)
+        except (OSError,ValueError):pass
+    identity=((config.get('source_contexts') or {}).get(str(Path(path).resolve())) or {}).get('file_identity')
+    options=dict(trace_streamer_config=config.get('trace_streamer'))
+    if identity:options['immutable_identity']=identity
+    try:
+        parsed=_parse_cached(path,workspace/'trace_cache',
+            [(row['start_ms']*1000,row['end_ms']*1000) for row in windows],**options)
+    except (OSError,ValueError) as exc:
+        return path,None,launches,[],str(exc)
+    check_cancelled(cancelled)
+    from perfsage.startup_guest import locate_guest_startups
+    guests=locate_guest_startups(parsed[0],path,association_config=association_config)
+    return path,parsed,launches,guests,None
+
+
+def _locate_window(item, path, facts, launches, guests, parse_error, association_config, cancelled):
+    check_cancelled(cancelled)
+    found=_match_launch(item,launches)
+    if found is None:
+        if parse_error is not None:reason='Trace parsing failed: '+parse_error
+        else:
+            found=_match_launch(item,guests)
+            if found is None:found,reason=_discover_in_window(item,facts,path,association_config)
+        if found is None:
+            error=dict(startup_id='Excel row %d' % item['row'],error='STARTUP_APPLICATION_UNRESOLVED: '+reason)
+            return None,error,dict(window=item,status='application_unresolved')
+    record=dict(found,startup_id='Excel row %d' % item['row'],start_us=found['start_us'],
+        complete_us=item['end_ms']*1000,application_name=item['application_name'],
+        test_case_name=item.get('test_case_name',''),operation_name=item.get('operation_name',''),
+        trace_url=item.get('trace_url',''),milestone_evidence=dict(found['milestone_evidence'],
+            start=found['milestone_evidence'].get('start','Trace_launch_in_Excel_interval'),
+            complete='external_Excel_interval_end'))
+    if record['milestone_evidence'].get('start') in (
+            'application_lifecycle_start_not_input_up','Trace_launch_work_in_Excel_interval'):
+        record['start_us']=item['start_ms']*1000
+        record['milestone_evidence']['start']='external_Excel_interval_start'
+    return record,None,dict(window=item,status='matched',startup_id=record['startup_id'],
+                           first_frame_observed=record.get('first_frame_us') is not None)
+
+
 def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=2,config_path=None,analysis_config=None,
-                     completed_records=None,on_record=None,cancelled=lambda:False,publication_guard=None):
+                     completed_records=None,on_record=None,cancelled=lambda:False,publication_guard=None,on_progress=None):
     from .window_inputs import validate_window_rows
     workspace = Path(workspace).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
     from .configuration import load_configuration
     config = dict(analysis_config) if analysis_config is not None else load_configuration(config_path)
+    if isinstance(trace_workers,bool) or not isinstance(trace_workers,int) or trace_workers<1:
+        raise ValueError('trace_workers must be a positive integer')
     association_config=load_association_config(config_path) if analysis_config is None else dict(config.get('startup_association') or {})
     check_cancelled(cancelled)
     windows = acquire_traces(validate_window_rows(input_rows),
@@ -153,59 +204,36 @@ def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=
         by_trace[window['local_trace']].append(window)
     records, errors = [], []
     window_results = {}
-    for path, trace_windows in by_trace.items():
-        check_cancelled(cancelled)
-        launches=[]
-        if Path(path).suffix.lower() in ('.ftrace', '.systrace', '.trace'):
-            try:launches=scan_startups(path,association_config=association_config)
-            except (OSError,ValueError):pass  # unified Trace facts remain usable
-        facts=None;parse_error=None
-        for item in trace_windows:
-            check_cancelled(cancelled)
-            found = _match_launch(item, launches)
-            if found is None:
-                if facts is None and parse_error is None:
-                    try:
-                        facts,_=_parse_cached(path,workspace/'trace_cache',
-                            [(row['start_ms']*1000,row['end_ms']*1000)
-                             for row in trace_windows],trace_streamer_config=config.get('trace_streamer'))
-                    except (OSError,ValueError) as exc:parse_error=str(exc)
-                if parse_error is None:
-                    from perfsage.startup_guest import locate_guest_startups
-                    guest_launches=locate_guest_startups(facts,path,association_config=association_config)
-                    found=_match_launch(item,guest_launches)
-                    if found is None:found,reason=_discover_in_window(item,facts,path,association_config)
-                else:reason='Trace parsing failed: '+parse_error
-                if found is None:
-                    errors.append(dict(startup_id='Excel row %d' % item['row'],
-                        error='STARTUP_APPLICATION_UNRESOLVED: '+reason))
-                    window_results[item['row']]=dict(window=item,status='application_unresolved')
-                    continue
-            record = dict(found, startup_id='Excel row %d' % item['row'],
-                          start_us=found['start_us'],
-                          complete_us=item['end_ms'] * 1000,
-                          application_name=item['application_name'],
-                          test_case_name=item.get('test_case_name', ''),
-                          operation_name=item.get('operation_name', ''),
-                          trace_url=item.get('trace_url', ''),
-                          milestone_evidence=dict(found['milestone_evidence'],
-                              start=found['milestone_evidence'].get('start','Trace_launch_in_Excel_interval'),
-                              complete='external_Excel_interval_end'))
-            # Automatic discovery can identify an application without finding
-            # its input-UP. Keep its ownership/flow anchors, but use the supplied
-            # window start so desktop response evidence remains queryable.
-            if record['milestone_evidence'].get('start') in (
-                    'application_lifecycle_start_not_input_up',
-                    'Trace_launch_work_in_Excel_interval'):
-                record['start_us']=item['start_ms']*1000
-                record['milestone_evidence']['start']='external_Excel_interval_start'
-            records.append(record)
-            window_results[item['row']] = dict(window=item, status='matched',
-                                               startup_id=record['startup_id'],
-                                               first_frame_observed=record.get('first_frame_us') is not None)
+    preloaded={};sources={}
+    parse_progress=AnalysisProgress('startup_trace_progress',len(by_trace),on_progress=on_progress)
+    with ThreadPoolExecutor(max_workers=trace_workers) as pool:
+        def prepare(pair):return _prepare_source(pair[0],pair[1],workspace,config,association_config,cancelled)
+        for path,parsed,launches,guests,error in bounded_completed_results(
+                pool,prepare,by_trace.items(),trace_workers,check=lambda:check_cancelled(cancelled)):
+            if parsed is not None:preloaded[str(Path(path).resolve())]=parsed
+            sources[path]=(parsed[0] if parsed else None,launches,guests,error)
+            parse_progress.advance(failed=parsed is None)
+    discovery_progress=AnalysisProgress('startup_discovery_progress',len(windows),on_progress=on_progress)
+    located={}
+    with ThreadPoolExecutor(max_workers=trace_workers) as pool:
+        def locate(item):
+            path=item['local_trace']
+            return item['row'],_locate_window(item,path,*sources[path],association_config,cancelled)
+        for row,value in bounded_completed_results(pool,locate,windows,trace_workers,
+                check=lambda:check_cancelled(cancelled)):
+            located[row]=value
+            discovery_progress.advance(failed=value[0] is None)
+    # Publication and checkpoint identities retain Excel input order, even
+    # when independent sources/windows finish in another order.
+    for item in windows:
+        record,error,projection=located[item['row']]
+        if record is not None:records.append(record)
+        if error is not None:errors.append(error)
+        window_results[item['row']]=projection
     outcome = run_startup_analysis(_WindowStartupProvider(records), workspace,
         workers=trace_workers,analysis_config=config,completed_records=completed_records,
-        on_record=on_record,cancelled=cancelled,publication_guard=publication_guard)
+        on_record=on_record,cancelled=cancelled,publication_guard=publication_guard,
+        preloaded_facts=preloaded,on_progress=on_progress)
     analysis_path = workspace / 'analysis.json'
     result = json.loads(analysis_path.read_text(encoding='utf-8'))
     result['windows'] = [window_results[item['row']] for item in windows]

@@ -25,6 +25,12 @@ def effective_configuration(args, window=False, config=None):
 
 
 def preflight(args, window=False, config=None):
+    from .phase_progress import PhaseProgress
+    with PhaseProgress('preflight',message='运行前检查',target_files=0,baseline_files=0,checked_files=0) as progress:
+        return _preflight(args,window,config,progress)
+
+
+def _preflight(args,window,config,progress):
     """No parsing or tool invocation: do not pay the full extraction cost twice."""
     from .configuration import load_configuration
     config = load_configuration(args.config) if config is None else config
@@ -44,15 +50,23 @@ def preflight(args, window=False, config=None):
         return dict(trace_files=len(paths), windows=len(rows), remote_files=remote, messages=messages)
     from .importer import _trace_candidate, _directory_candidates
     paths = []
-    for value in args.inputs+args.baseline:
+    totals=dict(target=0,baseline=0);checked=0
+    for side,value in [('target',value) for value in args.inputs]+[('baseline',value) for value in args.baseline]:
+        progress.update(side=side,current=str(value))
         root = Path(value)
         if not root.exists():
             raise ValueError('输入路径不存在：'+str(root))
-        found = ([root] if _trace_candidate(root,config.get('trace_conversion')) else []) if root.is_file() else _directory_candidates(root,config.get('trace_conversion'))
+        found = ([root] if _trace_candidate(root,config.get('trace_conversion')) else []) if root.is_file() else _directory_candidates(root,config.get('trace_conversion'),
+            lambda directory,count:progress.update(current=str(directory),**{side+'_files':totals[side]+count}))
         if not found:
             raise ValueError('输入中没有可识别的 Trace 文件：'+str(root))
-        if any(p.stat().st_size == 0 for p in found):
-            raise ValueError('输入中存在空 Trace 文件：'+str(root))
+        totals[side]+=len(found)
+        progress.update(**{side+'_files':totals[side]})
+        for path in found:
+            progress.update(current=str(path),checked_files=checked)
+            if path.stat().st_size==0:raise ValueError('输入中存在空 Trace 文件：'+str(root))
+            checked+=1
+        progress.update(checked_files=checked)
         paths.extend(found)
     if args.metrics and not Path(args.metrics).is_file():
         raise ValueError('外部指标文件不存在：'+args.metrics)

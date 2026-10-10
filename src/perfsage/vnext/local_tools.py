@@ -11,6 +11,7 @@ import subprocess
 import sys
 import hashlib
 import math
+from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor
 
 from .provider_jank import metrics as jank_metrics
@@ -92,6 +93,26 @@ def _ordered_scopes(rows):
     return rows
 
 
+def _collect_scope_job(context,directory,request,output_dir,timeout_seconds,stem):
+    """Report the optional stepinfo adapter invocation and validated result."""
+    started=perf_counter()
+    LOG.warning('stage=operation_sequence tool=scope_catalog status=running side=%s test_case_name=%s test_case_execution_id=%s sources=%d message=从stepinfo生成操作序列',
+        context['side'],json.dumps(context.get('test_case_name',''),ensure_ascii=False),
+        json.dumps(context.get('test_case_execution_id',''),ensure_ascii=False),context['sources'])
+    rows,status=_run_one('scope_catalog',directory,request,output_dir,timeout_seconds,stem)
+    if rows:
+        try:rows=_scope_rows(rows,context)
+        except Exception as exc:
+            LOG.warning('stage=local_tool tool=scope_catalog status=failed data_directory=%s error=%s',
+                        context['data_directory'],exc)
+            rows=[]
+            status=dict(status='failed',records=0,error_type=type(exc).__name__,error=str(exc))
+    LOG.warning('stage=operation_sequence tool=scope_catalog status=%s side=%s test_case_name=%s test_case_execution_id=%s operations=%d elapsed_ms=%.3f',
+        status['status'],context['side'],json.dumps(context.get('test_case_name',''),ensure_ascii=False),
+        json.dumps(context.get('test_case_execution_id',''),ensure_ascii=False),len(rows),(perf_counter()-started)*1000)
+    return rows,status
+
+
 def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120):
     """Run installed import tools; return validated optional facts and status."""
     directory = (Path(tool_dir) if tool_dir else
@@ -111,7 +132,12 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120):
         scope_groups.setdefault((source['side'],root),[]).append(source)
     scope_jobs=[]
     for index,((side,root),group) in enumerate(scope_groups.items()):
-        context=dict(side=side,data_directory=root)
+        from .case_identity import from_trace_path
+        identities=[from_trace_path(source['path']) for source in group]
+        unique={(item['test_case_name'],item['test_case_execution_id']) for item in identities if item}
+        current=(dict(test_case_name=next(iter(unique))[0],test_case_execution_id=next(iter(unique))[1])
+                 if len(unique)==1 and all(identities) else {})
+        context=dict(side=side,data_directory=root,sources=len(group),**current)
         scope_request=output_dir/('scope-request-%d.json' % index)
         scope_request.write_text(json.dumps(dict(schema=SCHEMA,jank_mode=mode,
             data_directory=root,side=side,
@@ -121,22 +147,15 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120):
                           sha256=source.get('sha256')) for source in group]),ensure_ascii=False,indent=2),encoding='utf-8')
         scope_jobs.append((context,scope_request,'scope_catalog-%d' % index))
     with ThreadPoolExecutor(max_workers=min(8,max(1,len(scope_jobs)+(mode=='external')))) as pool:
-        scope_futures=[pool.submit(_run_one,'scope_catalog',directory,scope_request,
-            output_dir,timeout_seconds,stem) for _,scope_request,stem in scope_jobs]
+        scope_futures=[pool.submit(_collect_scope_job,context,directory,scope_request,
+            output_dir,timeout_seconds,stem) for context,scope_request,stem in scope_jobs]
         jank_future=(pool.submit(_run_one,'external_jank',directory,request_path,
             output_dir,timeout_seconds) if mode=='external' else None)
         scope_results=[future.result() for future in scope_futures]
         jank_result=jank_future.result() if jank_future else None
     per_source=[]
     for (source,_,_), (rows,status) in zip(scope_jobs,scope_results):
-        if rows:
-            try:
-                rows=_scope_rows(rows,source)
-                facts['scopes'].extend(rows)
-            except Exception as exc:
-                LOG.warning('stage=local_tool tool=scope_catalog status=failed data_directory=%s error=%s',
-                            source['data_directory'],exc)
-                status=dict(status='failed',records=0,error_type=type(exc).__name__,error=str(exc))
+        facts['scopes'].extend(rows)
         per_source.append(dict(data_directory=source['data_directory'],side=source['side'],**status))
     states={item['status'] for item in per_source}
     aggregate=('not_installed' if not per_source or states=={'not_installed'} else
