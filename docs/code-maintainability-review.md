@@ -1640,3 +1640,23 @@ assistant_model.endpoints 支持 api_key 字符串，部署示例和文档改为
 - 真实cli.main测试：禁止import打开Trace与调用digest；同名目标/基线来源身份分开，导入待验证；实际解析/成功恢复/第二次缓存命中/属性变化恢复失败；实际run的伪sys明确unsupported、正常成员observed；忽略目录剪枝与混合文件检查通过。tests/test_vnext_cli_immutable_import.py、test_vnext_cli_usability.py、test_vnext_scan_progress.py、test_sys_trace.py、test_window_task_protocol.py、test_shared_immutable_identity.py合计36 passed；entry_support、entry_architecture、cli、local_tools、scheduler合计41 passed。首轮1项失败为新测试Windows默认GBK读取UTF-8报告，修正测试显式UTF-8后重验，未改冻结基线。
 - Windows10、Python3.8.3项目venv、8workers。实际CLI import合成4000份Trace加6001份无关文件耗时7.100s（包括扫描、来源归属、导入持久化；不含生成、run的preflight和解析），所有来源discovered，禁止输入内容读取。可复现：PYTHONPATH=src，outputs/workbench-local/venv/Scripts/python.exe outputs/cli-scan-20261009/benchmark.py；产物同目录result.json、settings.json、inputs及workspace。真实scripts/run_trace_vnext.py run单份合成ftrace亦完成，sources=1/analyzed=1、异常1/解释0，日志路径登记1/全量校验0；产物outputs/cli-scan-20261009/script-smoke/20261009-200905-68fb0de0。未打开报告或调用真实模型。
 - 运行源码脚本更新代码即生效，不需要重启控制台；安装包入口需更新安装后再运行。Linux现场与大体积真实Trace未验证，7.100s不代表现场吞吐；维护docs/perfsage-vnext-usage.md中的模式、兼容与迁移说明。git diff --check通过。
+
+# 2026-10-10：HiTrace 二进制事件解码迁移至 C++
+
+- 新增 `native/sys_decoder.cpp` 与窄 ctypes 桥接 `native_sys.py`：直接映射原始 SYS，原始页排序/多 CPU 归并、字段解码和有界批量缓冲由 C++ 完成，每批 4096 条；元数据与调度/标记语义复用 SYS 模块，现有事实构建和分析决策保持不变。替换边界是事件迭代器，不是 CLI 或根因策略。没有大型 Trace 的文本转换、中间文本落盘或跨阶段复制；最终 Python 事实与 JSON 缓存仍存在，未承诺整体吞吐目标已达成。
+- 保留事件顺序、线程身份、已知事件计数、错误记录跳过、预算失败和生成器关闭行为。显式 SYS ABI=2 检查防止旧库被按新结构读取；首次本地热重编译产生的新旧 ABI 混用事件测试无效，原日志保留且不计入性能结论。随后独立构建目录验证成功，产物装到项目默认 build。缓存语义版本、根因模板、预算和冻结输出未修改；现有 C++ 缓存身份包含库内容摘要。新增源文件纳入 canonical build、CMake 和安装包。
+- 专项与既有 SYS、查询流水线、库定位回归：108 passed、1 skipped。扩展文本解析测试中 6 项已有 list/tuple 类型比较失败；用 `git show HEAD:src/perfsage/native_trace.py` 在隔离模块中复验同 6 项失败，未修改既有测试或生产输出规避失败。
+- 真实两份 SYS 对照产物在 `outputs/sys-native-comparison-20261010`，不提交真实 Trace。Windows 10、Python 3.8.3、4 物理核/8 逻辑核、约 16 GiB 内存；应用解析缓存未启用、操作系统文件缓存未清空，独立进程顺序执行。官方工具来自用户目录，`-v` 为 4.3.5，命令 `Trace -e SQLite`，数据库记录另行核验。官方导出工作量与 PerfSage 完整事实构建并不相同，不能等同端到端报告耗时。
+- 样本 A（151.16 MiB，2,840,204 事件）完整事实构建 Python 208.12s / C++ 解码路径 168.22s；完整事实 SHA-256 相同，额外结果校验分别 106.36s/124.77s，不算解析耗时。官方解析 27.26s、导出 19.97s，独立进程墙钟 49.43s；数据库包含调度片段 453,244、线程状态 924,156、调用栈 396,511，非空解析有效。当前原生解码路径仍未追平官方整体速度。
+- 样本 B（124.71 MiB，2,341,843 事件）事件读取含逐条全量摘要校验 Python 125.43s / C++ 83.33s，事件与身份摘要均相同；完整事实构建 Python 175.58s / C++ 125.75s，事实摘要相同，额外校验分别 112.48s/91.81s。官方解析 22.32s、导出 17.60s，墙钟 42.67s，调度片段 345,340、线程状态 720,756、调用栈 322,796，数据库解析有效。最终核验记录在 `validated-comparison.json`，失败试验单独保留，不列入有效样本。后续重点是事实构建与持久化，而不是继续增加根因规则。
+
+# 2026-10-10：改用官方 Trace Streamer 的 SYS SQLite 后端
+
+- 用户决定优先复用官方解析器，不继续扩展自研 SYS 解码器。新增 `trace_streamer.py` 中的执行适配与窄 SQL 索引契约，正式入口自动发现项目 `tools/trace_streamer/` 或配置路径。SYS 从官方数据库直接提取窗口事实，没有转文本或再次全量 Python 解码；文本 C++ 索引及全部既有分析规则、根因槽位和前端模板保持不变。
+- 帧、Fence 窗口、启动采用同一个事实索引组合点；SQL reader 不使用依赖 mmap 内部结构的 CompactWindowRecords。按窗口查询闭合状态和调用片段、保留半开语义及实际 TID/PID；线程身份不能将 ITID/IPID 当作系统 ID。频率与频率上限保留窗口之前最近的状态样本。Caller 从 thread_state 关联参数取证，D-IO 与 D-NIO 分开；唤醒以 instant 的明确内部线程关联映射。Binder 使用 destination slice 的明示链路，不能把 binder reply 的片段开始当作回复发送。异步结束线程无法确认则保留未知，不补造。
+- 官方导出缺失的 filemap dev/ino、IRQ 原始载荷及异步结束线程能力明确标识；SQLite 行号不是原始物理 Trace 行号，received 计数也不等于自研原始事件计数。这是采用另一解析实现的有意证据差异，不承诺逐字节事实等价。可明确关闭官方后端做参考验证。旧的合成 SYS 参考读取测试改为显式 `enabled:false`，不改预期输出或冻结基线。
+- 工具与配置摘要构成 SYS 后端缓存身份，工具摘要按文件属性有界复用，避免 4000 个任务重复读取工具二进制。StageCache 增加可选窄依赖验证回调，默认行为不变；解析定位器的数据库缺失/变更使缓存失效。导出独立依赖键与既有租约锁避免帧/启动不同预算同时重复调用工具，采用临时数据库、显式关闭连接、事务建立查询索引及原子重命名。工具失败明确报告日志，不静默执行耗时的 Python 后备解析。
+- 解析缓存仅保存发现事实和数据库定位器，官方 SYS 不再生成第二份全量 fact-records；数据库本身仍有容量成本，未宣称缓存归零。工具放项目忽略目录，不提交二进制、真实数据或私人配置。正文统计/报告保持共用实现，未自动打开报告。
+- 两份真实 SYS 正式 create/analyze/render 链路首次运行 117.948s；Windows 本机两个 Trace worker、每个官方进程一个解析线程、NumPy、100ms 帧长模式、不含 Codrax，应用缓存未命中，OS 文件缓存未清空。sources=2/analyzed=2/failed=0，25 帧深分析和32个正常对照，报告位于 `outputs/official-streamer-integration-20261010-v2/20261010-125903-701891ab/report.html`。首次失败试验为 Windows SQLite 写连接未关闭导致 rename 失败，已修复且加测试，不计入有效速度。该小批次不是 64 核/4000 份生产吞吐验收。
+- 实际 SQL 窗口复核得到 transaction 647892 的明确 15214→13216 端点（141171739040→141171840603ns）、12 个 CPU 频点上下文与有效调度；启动定位读取复核发现原始 photos 启动，未用启动结果声称帧报告耗时。专项覆盖身份、窗口、资源、缓存依赖、导出关闭/并发/失败及启动共用路径，仍须在 Linux 官方工具与真实大批量中验收。自研 SYS 参考能力保留但不作为装有官方工具时的默认生产路径。
+- 最终轻量回归：`test_trace_streamer`、`test_trace_pipeline_vnext`、`test_startup_execution_reuse`、`test_stage_cache_streaming`、`test_compact_windows`、`test_vnext_window_analysis`、`test_startup_windows` 合计 156 passed、1 skipped；无冻结输出更新。官方 Trace 全局范围用于时间窗边界验证，不因越界窗口再扫描原始 SYS。`git diff --check` 通过。

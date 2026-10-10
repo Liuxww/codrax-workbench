@@ -153,8 +153,10 @@ def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,
     cache=Path(trace_cache) if trace_cache else Path(output)/'trace_cache'
     def parse_cached(key):
         identity=(((analysis_config or {}).get('source_contexts') or {}).get(key) or {}).get('file_identity')
-        if identity:return _parse_cached(key,cache,immutable_identity=identity)
-        return _parse_cached(key,cache)
+        options=(dict(trace_streamer_config=analysis_config['trace_streamer'])
+                 if (analysis_config or {}).get('trace_streamer') is not None else {})
+        if identity:return _parse_cached(key,cache,immutable_identity=identity,**options)
+        return _parse_cached(key,cache,**options)
     sys_paths=list(dict.fromkeys(str(Path(path).resolve()) for path in list(targets)+list(baselines)
                                 if Path(path).suffix.lower()=='.sys'))
     if workers==1 or len(sys_paths)<2:

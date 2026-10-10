@@ -24,7 +24,7 @@ from .diagnostics import PipelineDiagnostics
 LOG = logging.getLogger('perfsage.pipeline')
 
 
-def _parse_cached(path, cache, windows_us=None, *, immutable_identity=None):
+def _parse_cached(path, cache, windows_us=None, *, immutable_identity=None, trace_streamer_config=None):
     source = Path(path).resolve()
     source_row=scan([source],max_bytes=1024*1024*1024,workers=1,
                     immutable_sources={str(source):immutable_identity} if immutable_identity else None)[0].to_dict()
@@ -37,16 +37,27 @@ def _parse_cached(path, cache, windows_us=None, *, immutable_identity=None):
     limits=dict(max_bytes=1024*1024*1024,max_events=20_000_000,max_line_bytes=65536,
                 lexer_backend='auto',compact_index=True,compact_direct_max_bytes=64*1024*1024,
                 compact_windowed_large=True,function_candidate_policy=None)
+    if trace_streamer_config is not None and source_row['format']=='openharmony_sys':
+        limits['trace_streamer']=trace_streamer_config
     cache=Path(cache);cache.mkdir(parents=True,exist_ok=True)
-    stage=StageCache(cache/(digest+'.sqlite3'))
-    result=stage.run('parse',trace_snapshot_cache_version(limits),
+    from .trace_streamer import cached_snapshot_valid
+    validation=dict(value_validator=cached_snapshot_valid) if source_row['format']=='openharmony_sys' else {}
+    stage=StageCache(cache/(digest+'.sqlite3'),**validation)
+    result=stage.run('parse',trace_snapshot_cache_version(limits,source_row['format']),
         dict(sha256=digest,format=source_row['format'],limits=limits),
         lambda:load_trace_snapshot(source_row,cache/(digest+'.sqlite3'),limits))
     raw=result.value
     if raw.get('_compact_index_path') and not raw.get('_compact_hydrated'):
         windows=[(int(start*1000),int(end*1000)) for start,end in (windows_us or ()) if end>start]
-        with CompactTraceIndex(raw['_compact_index_path']) as index:
+        from .trace_streamer import open_fact_index
+        with open_fact_index(raw, windows or None) as index:
+            metadata=raw
             raw=compact_snapshot(index,raw.get('source_format','text_ftrace'),windows=windows or None)
+            if metadata.get('_fact_index_kind')=='trace_streamer':
+                raw.update(extractor_backend='official_trace_streamer',scheduler_backend='official_sqlite_windowed',
+                           marker_backend='official_sqlite_windowed',adapter_caveats=metadata['adapter_caveats'],
+                           fact_capabilities=metadata['fact_capabilities'])
+                raw['cpu_frequencies'],raw['cpu_frequency_limits']=index.supply_context()
         raw['_compact_hydrated']=True
     # This materialization belongs to the startup runtime. Retain query indexes
     # across calls; mutable, externally supplied query inputs remain unchanged.
@@ -172,8 +183,10 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
     paths=[path for path in paths if path not in facts_by_path]
     def parse_pending(path):
         identity=(((analysis_config or {}).get('source_contexts') or {}).get(path) or {}).get('file_identity')
-        if identity:return _parse_cached(path,cache,windows_by_path[path],immutable_identity=identity)
-        return _parse_cached(path,cache,windows_by_path[path])
+        options=(dict(trace_streamer_config=analysis_config['trace_streamer'])
+                 if (analysis_config or {}).get('trace_streamer') is not None else {})
+        if identity:return _parse_cached(path,cache,windows_by_path[path],immutable_identity=identity,**options)
+        return _parse_cached(path,cache,windows_by_path[path],**options)
     if workers==1 or len(paths)<2:
         for path in paths:
             check_cancelled(cancelled)

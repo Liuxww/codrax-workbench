@@ -1,5 +1,18 @@
 # PerfSage vNext 使用说明
 
+## 二进制 `.sys` 的原生解码加速
+
+更新代码后重新构建一次，产物自动放在项目 `build` 下；正常运行不需要设置库路径环境变量：
+
+```bash
+python3 scripts/build_vnext_native.py
+python3 scripts/run_trace_vnext.py run /data/traces --workspace outputs/sys-analysis --backend numpy
+```
+
+当前 C++ 路径直接映射 `.sys` 二进制，完成原始页时间排序、事件字段解码和批量传递，不转换或落盘为文本。元数据、调度/标记语义与事实构建仍复用现有实现，根因规则不变。`--backend python` 可用于参考对照；`numpy` 在原生库存在时启用 C++ 解码，NumPy 本身不是二进制解析器。旧原生库没有 SYS ABI 时应重新构建，不能仅替换 Python 文件。
+
+这不是完整的 C++ 事实构建/缓存重构，不能据此承诺大批量两小时完成，也不会自动删除既有 `.sqlite.artifacts`。对照脚本 `scripts/benchmark_sys_decoders.py` 使用独立进程和首次应用处理，不读取解析缓存；完整事实结果用 SHA-256 验证，验证耗时单列。操作系统文件缓存未清空，官方 SQLite 导出的工作量不等同于 PerfSage 后续分析。
+
 ## 日常运行入口
 
 统一使用 `run`：普通分析提供 Trace 文件或目录，指定窗口分析追加 `--windows`。
@@ -602,5 +615,58 @@ python scripts/run_trace_vnext.py stress --workspace outputs\vnext-stress --trac
 传 `--source-index path/to/source-index.json` 可核验代码级候选。索引格式为 `{"symbols":{"doWork":[{"path":"src/A.java","line":42}]}}`。只有唯一精确映射会标记为 `verified_unique_symbol`；无匹配或多处同名不会随意选择文件和行号。
 
 ## 当前真实验收边界
+
+### SYS 使用官方 Trace Streamer
+
+将官方解压目录的可执行文件、`config/` 和 `lib/` 放到项目的
+`tools/trace_streamer/`。Windows 文件名为 `trace_streamer_windows.exe`，Linux 为
+`trace_streamer_linux`，Linux 首次执行 `chmod +x tools/trace_streamer/trace_streamer_linux`。
+工具不随 Git 源码提交；更新源码时保留这个目录即可。已在本机安装上述工具。
+
+正式 `run`、Excel 时间窗和启动入口会自动优先使用该工具，不需要每次设置环境变量。
+工具解析原始 SYS 并导出 SQLite，PerfSage 从 SQLite 按窗口查询，复用既有根因与报告；
+不再经过 SYS 转文本或第二次全量 Python SYS 解析。文本 Trace 的 C++ 索引路径不变。
+例如：
+
+```bash
+python scripts/run_trace_vnext.py run /data/traces --workspace outputs/analysis --config config/vnext/default.json
+```
+
+也可在配置文件中指定非默认位置（配置是本机路径，不提交私人配置）：
+
+```json
+{
+  "trace_streamer": {
+    "enabled": true,
+    "executable": "/opt/trace_streamer/trace_streamer_linux",
+    "parser_threads": 1,
+    "timeout_seconds": 1800
+  }
+}
+```
+
+`workers` 控制 Trace 级任务并发，`parser_threads` 控制每个官方进程的解析线程，
+默认 1，避免两层并发相乘挤占资源。未安装工具时保持既有 SYS 读取路径；
+明确配置了工具路径但文件不存在，或工具运行失败，则明确报错，不静默重跑 Python。
+`doctor` 的 `sys_parser` 项可以检查当前选择。`enabled:false` 仅用于参考路径对照。
+
+数据库按来源/工具身份保存到解析缓存同级的 `official-traces/`，解析缓存保存发现事实和
+数据库定位器，不再额外生成全量 `fact-records`。数据库仍需要磁盘空间，不能把这项改动
+理解为“没有缓存”。工具文件变更隔离 SYS 缓存身份，不改变文本解析版本；缓存依赖
+数据库缺失或文件属性变化会使解析缓存失效。
+
+适配已验证官方 4.3.5 导出结构：内部 ITID/IPID 映射为实际 TID/PID，时间采用纳秒、
+窗口为半开区间，查询只保留已闭合调度/函数片段。D-IO 和 D-NIO 分开，caller 读取
+thread_state 的关联参数，Binder 使用明确的 destination slice 关联，不把 reply 片段
+开始当成回复发送时刻。唤醒、频点和频率上下限可查询；异步结束线程、filemap 原始
+dev/ino、IRQ 原始载荷尚不可从当前导出恢复，能力缺口明确记录，不猜测或补造。
+证据引用是 SQLite 行号，不是原始 Trace 文本行号。事件预算使用官方 received 计数，
+与自研解码器原始计数不等价。这是解析后端的有意差异，根因决策规则未改。
+
+Windows 两份真实 SYS 首次端到端生成帧报告约 117.95 秒（两个 Trace worker、
+每进程一个官方解析线程、NumPy、100ms 帧长识别、不含 Codrax；应用解析缓存未命中，
+未清空操作系统文件缓存）。两份均 analyzed，25 帧深分析；产物在
+`outputs/official-streamer-integration-20261010-v2/20261010-125903-701891ab/`。
+这个小批次结果不代表 64 核服务器的生产吞吐承诺。
 
 合成闭环通过不等于生产验收。报告会持续显示格式、机制和质量缺口。Binder、锁、IO、FrameTimeline 与跨平台格式需按能力矩阵继续验收；无法证明时保持 candidate/insufficient。上屏信号输入和文本 Trace 显式事件适配已有公开契约，但从具体厂商 Trace 中确认哪一种事件才是 present，仍属于平台格式适配器职责。

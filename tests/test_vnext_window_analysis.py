@@ -1188,6 +1188,7 @@ def test_formal_window_entry_keeps_deterministic_submission_conclusion(tmp_path,
 def test_binary_sys_uses_native_trace_reader_without_converter(tmp_path):
     path = write_sys(tmp_path / 'capture.sys')
     config = _configuration(None)
+    config['trace_streamer']={'enabled':False}  # Explicit reference-reader fixture.
     config['_workspace'] = str(tmp_path)
     result = _analyze_one_trace(path, [_row(path, 1000, 1000.001)],
                                 'fence-gap', config, 'python')
@@ -1199,6 +1200,7 @@ def test_binary_sys_uses_native_trace_reader_without_converter(tmp_path):
 def test_binary_sys_window_uses_physical_event_bounds_when_decoded_bounds_are_narrow(tmp_path,monkeypatch):
     path=write_sys(tmp_path/'capture.sys')
     config=_configuration(None);config['_workspace']=str(tmp_path)
+    config['trace_streamer']={'enabled':False}
     original=window_analysis._parse_source
     def narrow_decoded_bounds(payload):
         source,raw,status=original(payload)
@@ -1213,6 +1215,7 @@ def test_binary_sys_window_uses_physical_event_bounds_when_decoded_bounds_are_na
 def test_outside_binary_sys_window_reports_both_clock_ranges(tmp_path,caplog):
     path=write_sys(tmp_path/'capture.sys')
     config=_configuration(None);config['_workspace']=str(tmp_path)
+    config['trace_streamer']={'enabled':False}
     result=_analyze_one_trace(path,[_row(path,2000,2000.001)],
                               'fence-gap',config,'python')
     assert result[0]['status']=='outside_trace'

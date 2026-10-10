@@ -1,0 +1,188 @@
+import sqlite3
+import pytest
+
+from perfsage.trace_streamer import TraceStreamerIndex, discovery, executable, prepare
+from perfsage.trace_pipeline_vnext import _read_compact_query_facts
+
+
+@pytest.fixture
+def database(tmp_path):
+    path=tmp_path/'official.db'
+    with sqlite3.connect(str(path)) as db:
+        db.executescript('''
+        CREATE TABLE thread(itid,tid,name,ipid);
+        CREATE TABLE process(ipid,pid);
+        CREATE TABLE trace_range(start_ts,end_ts);
+        CREATE TABLE stat(stat_type,count);
+        CREATE TABLE callstack(id,parent_id,name,ts,dur,callid,cookie,cat,argsetid);
+        CREATE TABLE thread_state(id,ts,dur,tid,cpu,state,arg_setid);
+        CREATE TABLE instant(ts,name,ref,wakeup_from,ref_type);
+        CREATE TABLE sched_slice(id,ts,dur,itid,cpu,priority);
+        CREATE TABLE args(argset,key,datatype,value);
+        CREATE TABLE data_dict(id,data);
+        INSERT INTO thread VALUES(1,500,'app',2),(3,600,'worker',2);
+        INSERT INTO process VALUES(2,400);
+        INSERT INTO trace_range VALUES(100,300);
+        INSERT INTO stat VALUES('received',10);
+        INSERT INTO callstack VALUES(11,4294967295,'Choreographer#doFrame 1',100,100,1,NULL,NULL,NULL);
+        INSERT INTO callstack VALUES(12,11,'draw',110,80,1,NULL,NULL,NULL);
+        INSERT INTO thread_state VALUES(1,100,20,500,NULL,'S',NULL),(2,120,30,500,0,'Running',NULL),
+          (3,150,20,500,NULL,'D-IO',9),(4,170,30,500,NULL,'D-NIO',10),
+          (5,100,-1,600,NULL,'S',NULL);
+        INSERT INTO instant VALUES(120,'sched_wakeup',1,3,'itid');
+        INSERT INTO sched_slice VALUES(1,120,30,1,0,120);
+        INSERT INTO data_dict VALUES(1,'caller'),(2,'lock_wait+0x1');
+        INSERT INTO args VALUES(10,1,1,2);
+        ''')
+    return path
+
+
+def test_thread_identity_and_half_open_query(database):
+    with TraceStreamerIndex(database,[(120,150)]) as index:
+        assert index.thread_process_ids()['500']==400
+        rows=list(index.iter_state_records())
+        assert [(r[0],r[1],r[2]) for r in rows]==[(120,150,500)]
+        assert list(index.iter_functions())[0]['owner_tid']==500
+        assert index.parsed_events==10
+        assert list(index.iter_wakes())[0]['wait_start_ns']==100
+
+
+def test_shared_fact_projection_and_lazy_locator(database):
+    raw=discovery(database)
+    assert raw['states']=={} and raw['_fact_index_kind']=='trace_streamer'
+    facts=_read_compact_query_facts(raw,[(100,200)])
+    assert [r[2] for r in facts['states']['500']]==['sleep','running','io','d']
+    assert facts['functions']['500'][1]['parent_id']==0
+    assert facts['wakes']['500'][0]['waker_tid']==600
+    assert facts['wakes']['500'][0]['wait_start_ns']==100
+    assert facts['blocked_reasons']['500'][0]['caller']=='lock_wait+0x1'
+    assert facts['filemap_events']==[]
+    assert facts['extractor_backend']=='official_trace_streamer'
+    assert 'evidence_references_are_sqlite_row_ids_not_source_lines' in facts['adapter_caveats']
+
+
+def test_many_windows_and_validation(database,tmp_path):
+    with TraceStreamerIndex(database,[(100+i*2,101+i*2) for i in range(100)]) as index:
+        assert list(index.iter_state_records())
+    with TraceStreamerIndex(database,[(200,100)]) as index:
+        with pytest.raises(ValueError):list(index.iter_state_records())
+    assert executable({'enabled':False}) is None
+    with pytest.raises(ValueError,match='does not exist'):
+        executable({'executable':str(tmp_path/'missing')})
+    with pytest.raises(ValueError,match='byte budget'):
+        prepare(database,'digest',tmp_path/'cache',max_bytes=1)
+
+
+def test_export_is_closed_atomic_and_reused(database,tmp_path,monkeypatch):
+    import shutil
+    import perfsage.trace_streamer as module
+    calls=[]
+    def export(command,**kwargs):
+        calls.append(command)
+        shutil.copyfile(database,command[command.index('-e')+1])
+    monkeypatch.setattr(module.subprocess,'run',export)
+    tool=tmp_path/'tool';tool.write_bytes(b'fixture')
+    config={'executable':str(tool)}
+    path=prepare(database,'digest',tmp_path/'cache',config)
+    assert path.is_file()
+    assert not list(path.parent.glob('*.tmp.db'))
+    assert prepare(database,'digest',path.parent,config)==path
+    assert len(calls)==1
+    with TraceStreamerIndex(path) as index:
+        assert index.parsed_events==10
+
+
+def test_missing_database_dependency_invalidates_only_its_cache(database,tmp_path):
+    from perfsage.stage_cache_vnext import StageCache
+    from perfsage.trace_streamer import cached_snapshot_valid
+    raw=discovery(database)
+    cache=StageCache(tmp_path/'stages.db',value_validator=cached_snapshot_valid)
+    cache.run('parse','fixture',{},lambda:raw)
+    assert cache.lookup('parse','fixture',{}) is not None
+    database.unlink()
+    assert cache.lookup('parse','fixture',{}) is None
+    replacement=cache.run('parse','fixture',{},lambda:{'replacement':True})
+    assert not replacement.cache_hit and replacement.value=={'replacement':True}
+
+
+def test_formal_engine_selects_sqlite_without_python_sys_reparse(database,tmp_path,monkeypatch):
+    import perfsage.trace_streamer as module
+    from perfsage.vnext import engine
+    monkeypatch.setattr(module,'executable',lambda config:tmp_path/'tool')
+    monkeypatch.setattr(module,'prepare',lambda *a,**k:database)
+    monkeypatch.setattr(engine,'snapshot',lambda *a,**k:pytest.fail('full SYS reparse'))
+    source={'format':'openharmony_sys','path':str(database),'sha256':'fixture'}
+    raw=engine.load_trace_snapshot(source,tmp_path/'cache.sqlite',{'max_events':100})
+    assert raw['_fact_index_kind']=='trace_streamer'
+    result=(source,raw,{'cache_hit':False})
+    monkeypatch.setattr(engine,'write_snapshot',lambda *a,**k:pytest.fail('duplicate full fact store'))
+    assert engine._reference_parse_result((source,tmp_path/'cache.sqlite',{}),result) is result
+
+
+def test_binder_endpoint_uses_destination_slice_not_reply_send(database):
+    with sqlite3.connect(str(database)) as db:
+        db.executescript('''
+        INSERT INTO data_dict VALUES(3,'transaction id'),(4,'destination slice id'),(5,'flags'),(6,'0x10 allow replies');
+        INSERT INTO callstack VALUES(20,4294967295,'binder transaction',110,50,1,NULL,'binder',12),
+          (21,4294967295,'binder reply',120,30,3,NULL,'binder',13);
+        INSERT INTO args VALUES(12,3,0,100),(12,4,0,21),(12,5,1,6);
+        ''')
+    raw=discovery(database);facts=_read_compact_query_facts(raw,[(100,200)])
+    assert len(facts['binder_events'])==2
+    pair=facts['binder_pairs']['pairs'][0]
+    assert (pair['sender_tid'],pair['receiver_tid'],pair['start_ns'],pair['end_ns'])==(500,600,110,120)
+
+
+def test_supply_sample_before_window_is_retained(database):
+    with sqlite3.connect(str(database)) as db:
+        db.executescript('''
+        CREATE TABLE measure(ts,dur,value,filter_id);
+        CREATE TABLE cpu_measure_filter(id,name,cpu);
+        INSERT INTO cpu_measure_filter VALUES(1,'cpu_frequency',0);
+        INSERT INTO measure VALUES(100,200,1000000,1);
+        ''')
+    raw=discovery(database);facts=_read_compact_query_facts(raw,[(120,150)])
+    assert facts['cpu_frequencies']['0'][0][0:2]==(100,1000000)
+
+
+def test_equal_concurrent_exports_share_one_official_process(database,tmp_path,monkeypatch):
+    import shutil
+    from concurrent.futures import ThreadPoolExecutor
+    import perfsage.trace_streamer as module
+    calls=[]
+    def export(command,**kwargs):
+        calls.append(command)
+        shutil.copyfile(database,command[command.index('-e')+1])
+    monkeypatch.setattr(module.subprocess,'run',export)
+    tool=tmp_path/'tool';tool.write_bytes(b'fixture')
+    config={'executable':str(tool)}
+    def invoke(_):return prepare(database,'digest',tmp_path/'cache',config)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        paths=list(pool.map(invoke,range(2)))
+    assert paths[0]==paths[1] and len(calls)==1
+
+
+def test_failed_official_export_is_explicit_and_leaves_no_database(database,tmp_path,monkeypatch):
+    import subprocess
+    import perfsage.trace_streamer as module
+    def fail(command,**kwargs):raise subprocess.CalledProcessError(7,command)
+    monkeypatch.setattr(module.subprocess,'run',fail)
+    tool=tmp_path/'tool';tool.write_bytes(b'fixture')
+    with pytest.raises(ValueError,match='exit 7'):
+        prepare(database,'digest',tmp_path/'cache',{'executable':str(tool)})
+    assert not list((tmp_path/'cache').glob('*.db'))
+
+
+def test_startup_projection_reports_official_backend(database,tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    from perfsage import startup_pipeline as pipeline
+    raw=discovery(database)
+    source=dict(status='observed',format='openharmony_sys',sha256='fixture')
+    monkeypatch.setattr(pipeline,'scan',lambda *a,**k:[SimpleNamespace(to_dict=lambda:source)])
+    class Cache:
+        def __init__(self,*a,**k):pass
+        def run(self,*a,**k):return SimpleNamespace(value=raw,cache_hit=False)
+    monkeypatch.setattr(pipeline,'StageCache',Cache)
+    facts,_=pipeline._parse_cached(database,tmp_path/'cache',[(.1,.2)])
+    assert facts['vnext_backends']['extractor']=='official_trace_streamer'
+    assert facts['thread_process_ids'][500]==400

@@ -1,0 +1,401 @@
+"""Official SYS parsing and a bounded SQLite fact-index adapter.
+
+No analysis decisions live here. SQLite row IDs are evidence references, not
+physical source-line numbers. Missing exported event payloads stay unavailable.
+"""
+import hashlib
+from functools import lru_cache
+from contextlib import closing
+from bisect import bisect_right
+import json
+import math
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import uuid
+
+
+VERSION = 'official-sqlite/1'
+
+
+def validate_config(config=None):
+    value=dict(config or {})
+    if not isinstance(value.get('enabled',True),bool):
+        raise ValueError('trace_streamer.enabled must be boolean')
+    threads=value.get('parser_threads',1);timeout=value.get('timeout_seconds',1800)
+    if isinstance(threads,bool) or not isinstance(threads,int) or not 1<=threads<=16:
+        raise ValueError('trace_streamer.parser_threads must be between 1 and 16')
+    if isinstance(timeout,bool) or not isinstance(timeout,(float,int)) or not math.isfinite(timeout) or timeout<=0:
+        raise ValueError('trace_streamer.timeout_seconds must be positive and finite')
+    executable(value)
+    return value
+
+
+def executable(config=None):
+    config = config or {}
+    if config.get('enabled') is False:
+        return None
+    configured = config.get('executable') or os.environ.get('PERFSAGE_TRACE_STREAMER')
+    if configured:
+        path = Path(configured).expanduser().resolve()
+        if not path.is_file():
+            raise ValueError('trace_streamer executable does not exist: '+str(path))
+        return path
+    name = ('trace_streamer_windows.exe' if sys.platform == 'win32' else
+            'trace_streamer_mac' if sys.platform == 'darwin' else 'trace_streamer_linux')
+    path = Path(__file__).resolve().parents[2]/'tools'/'trace_streamer'/name
+    return path if path.is_file() else None
+
+
+def identity(config=None):
+    tool = executable(config)
+    if tool is None:
+        return None
+    adjacent=tool.parent/'config'/'config.json'
+    stat=tool.stat(); config_stat=adjacent.stat() if adjacent.is_file() else None
+    return _tool_identity(str(tool),stat.st_size,stat.st_mtime_ns,
+                          (config_stat.st_size,config_stat.st_mtime_ns) if config_stat else None)
+
+
+@lru_cache(maxsize=8)
+def _tool_identity(path, size, modified, configuration_stat):
+    tool=Path(path);digest = hashlib.sha256()
+    with tool.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024*1024), b''):
+            digest.update(block)
+    # The official tool loads its adjacent parsing configuration.
+    adjacent = tool.parent/'config'/'config.json'
+    if adjacent.is_file():
+        digest.update(adjacent.read_bytes())
+    return [VERSION, str(tool), digest.hexdigest()]
+
+
+def prepare(source, digest, directory, config=None, max_bytes=None):
+    """Serialize equal exports even when frame/startup cache keys differ."""
+    from .stage_cache_vnext import StageCache
+    config=validate_config(config)
+    source=Path(source).resolve()
+    if max_bytes is not None and source.stat().st_size>max_bytes:
+        raise ValueError('trace byte budget exceeded')
+    directory=Path(directory).resolve();directory.mkdir(parents=True,exist_ok=True)
+    def valid(value):
+        try:
+            stat=Path(value['path']).stat()
+            return [stat.st_size,stat.st_mtime_ns]==value['identity']
+        except (OSError,KeyError,TypeError):return False
+    def export():
+        path=_export(source,digest,directory,config,max_bytes)
+        stat=path.stat()
+        return dict(path=str(path),identity=[stat.st_size,stat.st_mtime_ns])
+    timeout=float(config.get('timeout_seconds',1800))
+    cache=StageCache(directory/'exports.sqlite',value_validator=valid,
+                     lease_wait_seconds=timeout+120,lease_stale_seconds=timeout+120)
+    result=cache.run('official_export',VERSION,dict(source=digest,tool=identity(config)),export)
+    return Path(result.value['path'])
+
+
+def _export(source, digest, directory, config=None, max_bytes=None):
+    config = config or {}
+    tool = executable(config)
+    if tool is None:
+        raise ValueError('official Trace Streamer is not installed')
+    source = Path(source).resolve()
+    before = source.stat()
+    if max_bytes is not None and before.st_size > max_bytes:
+        raise ValueError('trace byte budget exceeded')
+    threads = int(config.get('parser_threads', 1))
+    timeout = float(config.get('timeout_seconds', 1800))
+    if not 1 <= threads <= 16 or timeout <= 0:
+        raise ValueError('invalid trace_streamer parser_threads or timeout_seconds')
+    key = hashlib.sha256(json.dumps([digest, identity(config)], sort_keys=True).encode()).hexdigest()
+    directory = Path(directory).resolve(); directory.mkdir(parents=True, exist_ok=True)
+    path = directory/(key+'.db')
+    temporary = directory/(key+'.'+uuid.uuid4().hex+'.tmp.db')
+    log = directory/(key+'.log')
+    try:
+        with log.open('wb') as output:
+            try:
+                subprocess.run([str(tool), str(source), '-e', str(temporary), '-tn', str(threads)],
+                               cwd=str(tool.parent), stdout=output, stderr=subprocess.STDOUT,
+                               timeout=timeout, check=True)
+            except subprocess.CalledProcessError as exc:
+                raise ValueError('Trace Streamer failed (exit %s); log: %s'%(exc.returncode,log)) from exc
+        after = source.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise ValueError('Trace changed during official parsing')
+        with TraceStreamerIndex(temporary):
+            pass
+        # Derived indexes only; official rows and identifiers remain untouched.
+        with closing(sqlite3.connect(str(temporary))) as database:
+            database.execute('BEGIN')
+            for statement in (
+                'CREATE INDEX ps_callstack_time ON callstack(ts)',
+                'CREATE INDEX ps_callstack_name ON callstack(name)',
+                'CREATE INDEX ps_callstack_id ON callstack(id)',
+                'CREATE INDEX ps_state_time ON thread_state(ts)',
+                'CREATE INDEX ps_args_set ON args(argset)',
+                'CREATE INDEX ps_instant_time ON instant(ts)',
+                'CREATE INDEX ps_thread_itid ON thread(itid)'):
+                database.execute(statement)
+            database.commit()
+        os.replace(str(temporary), str(path))
+        return path
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+        sidecar=Path(str(temporary)+'.ohos.ts')
+        if sidecar.exists():sidecar.unlink()
+
+
+def open_fact_index(raw, windows=None, *, text_index_factory=None):
+    if raw.get('_fact_index_kind') == 'trace_streamer':
+        if not cached_snapshot_valid(raw):
+            raise ValueError('official SQLite dependency is missing or changed')
+        return TraceStreamerIndex(raw['_compact_index_path'], windows)
+    from .native_trace import CompactTraceIndex
+    return (text_index_factory or CompactTraceIndex)(raw['_compact_index_path'])
+
+
+def cached_snapshot_valid(raw):
+    if not isinstance(raw,dict) or raw.get('_fact_index_kind')!='trace_streamer':
+        return True
+    try:
+        stat=Path(raw['_compact_index_path']).stat()
+        return [stat.st_size,stat.st_mtime_ns]==raw.get('_fact_index_identity')
+    except (OSError,KeyError):
+        return False
+
+
+class TraceStreamerIndex:
+    """Narrow index contract shared with the compact text reader."""
+    def __init__(self, path, windows=None):
+        self.path = Path(path).resolve()
+        self.windows = windows
+        self.db = sqlite3.connect(self.path.as_uri()+'?mode=ro', uri=True)
+        try:
+            tables = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {'thread', 'process', 'thread_state', 'callstack', 'trace_range'} <= tables:
+                raise ValueError('unsupported Trace Streamer database schema')
+            self.tables = tables
+            self._threads = list(self.db.execute('SELECT itid,tid,name,ipid FROM thread'))
+            self._processes = dict(self.db.execute('SELECT ipid,pid FROM process'))
+            self.parsed_events = (self.db.execute("SELECT coalesce(sum(count),0) FROM stat WHERE stat_type='received'").fetchone()[0]
+                                  if 'stat' in tables else 0)
+            self.parsed_lines = 0
+            self.quality_issues = (self.db.execute("SELECT coalesce(sum(count),0) FROM stat WHERE stat_type IN ('data_lost','invalid_data')").fetchone()[0]
+                                   if 'stat' in tables else 0)
+            self.bounds = self.db.execute('SELECT start_ts,end_ts FROM trace_range LIMIT 1').fetchone()
+            if not self.bounds or self.bounds[1] <= self.bounds[0]:
+                raise ValueError('invalid official Trace time range')
+        except Exception:
+            self.db.close(); raise
+
+    def __enter__(self): return self
+    def __exit__(self, *args): self.close()
+    def close(self): self.db.close()
+    def thread_names(self): return {str(tid): (name or '').strip() for _,tid,name,_ in self._threads}
+    def thread_process_ids(self):
+        return {str(tid): self._processes.get(ipid) for _,tid,_,ipid in self._threads}
+
+    def _range(self, ts='ts', dur='dur'):
+        if not self.windows: return '', []
+        conditions=[]; values=[]
+        for left,right in self.windows:
+            if right <= left: raise ValueError('query intervals must have positive duration')
+            conditions.append('('+ts+' < ? AND '+ts+' + '+dur+' > ?)')
+            values.extend((right,left))
+        # Avoid SQLite expression-depth limits for population query unions.
+        # The common semantic projector still filters the exact window union.
+        if len(conditions)>64:
+            return ' AND '+ts+' < ? AND '+ts+' + '+dur+' > ?', [max(b for a,b in self.windows),min(a for a,b in self.windows)]
+        return ' AND ('+' OR '.join(conditions)+')', values
+
+    def function_catalog(self):
+        return [dict(name_offset=name,name=name,count=count,total_duration_ns=total,
+                     max_duration_ns=maximum,first_start_ns=first,last_end_ns=last)
+                for name,count,total,maximum,first,last in self.db.execute(
+                    'SELECT name,count(*),sum(dur),max(dur),min(ts),max(ts+dur) FROM callstack '
+                    'WHERE dur>0 AND dur<9223372036854775807 GROUP BY name')]
+
+    def _functions(self, names=None, limit=None):
+        clause, values = self._range('c.ts','c.dur')
+        if names is not None:
+            if not names: return
+            clause += ' AND c.name IN ('+','.join('?' for _ in names)+')'; values.extend(names)
+        query = ('SELECT c.id,c.parent_id,c.name,c.ts,c.dur,t.tid,c.cookie FROM callstack c '
+                 'JOIN thread t ON t.itid=c.callid WHERE c.dur>0 AND c.dur<9223372036854775807'+
+                 clause+' ORDER BY c.ts,c.id')
+        if limit is not None: query += ' LIMIT '+str(int(limit))
+        from .sys_trace import _semantic_marker
+        for row_id,parent,name,start,duration,tid,cookie in self.db.execute(query,values):
+            marker = _semantic_marker('print','B|0|'+name)
+            yield dict(id=row_id,parent_id=None if cookie is not None or parent in (None,4294967295) else parent,
+                       function_name=marker['name'] if marker else name,start_ns=start,end_ns=start+duration,
+                       owner_tid=tid,finish_tid=None if cookie is not None else tid,
+                       begin_line=row_id,end_line=row_id,async_marker=cookie is not None)
+
+    def select_functions(self, names, fallback_limit=0):
+        names = sorted(names)
+        if not names: return list(self._functions(limit=fallback_limit)) if fallback_limit else []
+        rows=[]
+        for offset in range(0,len(names),400): rows.extend(self._functions(names[offset:offset+400]))
+        return sorted(rows,key=lambda row:(row['start_ns'],row['id']))
+    def iter_functions(self): return self._functions()
+
+    def iter_state_records(self):
+        clause,values=self._range()
+        codes={'Running':1,'R':2,'R+':2,'S':3,'D':4,'D-NIO':4,'D-IO':5}
+        for row_id,start,duration,tid,cpu,state in self.db.execute(
+                'SELECT id,ts,dur,tid,cpu,state FROM thread_state WHERE dur>0 AND dur<9223372036854775807'+clause+' ORDER BY ts,id',values):
+            yield start,start+duration,tid,-1 if cpu is None else cpu,codes.get(state,0),row_id,row_id
+
+    @staticmethod
+    def state_name(code):
+        return {1:'running',2:'runnable',3:'sleep',4:'d',5:'io'}.get(code,'unknown')
+
+    def iter_wakes(self):
+        if 'instant' not in self.tables: return
+        clause,values=self._range('i.ts','1')
+        lookup={itid:tid for itid,tid,_,_ in self._threads}
+        # A wake at the left boundary can close a preceding blocked episode.
+        original=self.windows
+        try:
+            self.windows=[(a-1,b) for a,b in original] if original else None
+            state_clause,state_values=self._range()
+        finally:
+            self.windows=original
+        prior_by_end={(tid,start+duration):(row_id,start,state)
+                      for row_id,start,duration,tid,state in self.db.execute(
+                          "SELECT id,ts,dur,tid,state FROM thread_state WHERE dur>0 AND state IN ('S','D','D-IO','D-NIO')"+state_clause,state_values)}
+        for stamp,wakee,waker in self.db.execute(
+                "SELECT i.ts,i.ref,i.wakeup_from FROM instant i WHERE i.name='sched_wakeup' AND i.ref_type='itid'"+clause+' ORDER BY i.ts',values):
+            tid=lookup.get(wakee); origin=lookup.get(waker)
+            if tid is None or origin is None: continue
+            prior=prior_by_end.get((tid,stamp))
+            yield dict(timestamp_ns=stamp,waker_tid=origin,wakee_tid=tid,
+                       wait_start_ns=prior[1] if prior else None,exited_state=('sleep' if prior and prior[2]=='S' else 'io' if prior and prior[2]=='D-IO' else 'd' if prior else 'unknown'),
+                       source_line=prior[0] if prior else 0,wait_start_line=prior[0] if prior else None,
+                       event_kind='sched_wakeup',emitter_context='task_or_interrupt_unresolved',causal_claim=False)
+
+    def iter_resource_events(self, kinds=None):
+        allowed=lambda kind: kinds is None or kind in kinds
+        def event(row_id,stamp,tid,cpu,kind,body):
+            return dict(source_line=row_id,timestamp_ns=stamp,emitter_tid=tid,cpu=cpu,event=kind,body=body)
+        if allowed('__sched_priority'):
+            clause,values=self._range('s.ts','s.dur')
+            for row_id,stamp,tid,cpu,priority in self.db.execute(
+                    'SELECT s.id,s.ts,t.tid,s.cpu,s.priority FROM sched_slice s JOIN thread t ON s.itid=t.itid WHERE s.dur>0'+clause+' ORDER BY s.ts',values):
+                yield event(row_id,stamp,tid,cpu,'__sched_priority','priority='+str(priority))
+        if allowed('sched_blocked_reason'):
+            clause,values=self._range('s.ts','s.dur')
+            for row_id,stamp,tid,state,caller in self.db.execute(
+                    "SELECT s.id,s.ts,s.tid,s.state,d.data FROM thread_state s JOIN args a ON a.argset=s.arg_setid "
+                    "JOIN data_dict k ON k.id=a.key JOIN data_dict d ON d.id=a.value "
+                    "WHERE k.data='caller' AND a.datatype=1 AND s.dur>0 AND s.state IN ('D','D-IO','D-NIO')"+clause+' ORDER BY s.ts',values):
+                yield event(row_id,stamp,tid,-1,'sched_blocked_reason','pid=%d iowait=%d caller=%s'%(tid,state=='D-IO',caller))
+        if 'measure' in self.tables and 'cpu_measure_filter' in self.tables:
+            for kind,label in [('cpu_frequency','cpu_frequency')]:
+                if not allowed(kind): continue
+                # Include the sample immediately preceding a selected window.
+                for row_id,stamp,cpu,value in self.db.execute(
+                        "SELECT m.rowid,m.ts,f.cpu,m.value FROM measure m JOIN cpu_measure_filter f ON f.id=m.filter_id WHERE f.name=? ORDER BY m.ts",(label,)):
+                    yield event(row_id,stamp,0,cpu,kind,'cpu_id=%d state=%d'%(cpu,value))
+            if allowed('cpu_frequency_limits'):
+                limits={}
+                for row_id,stamp,cpu,label,value in self.db.execute(
+                        "SELECT m.rowid,m.ts,f.cpu,f.name,m.value FROM measure m JOIN cpu_measure_filter f ON f.id=m.filter_id "
+                        "WHERE f.name IN ('cpu_frequency_limits_max','cpu_frequency_limits_min') ORDER BY m.ts,m.rowid"):
+                    current=limits.setdefault(cpu,{})
+                    current['max' if label.endswith('_max') else 'min']=int(value)
+                    if len(current)==2:
+                        yield event(row_id,stamp,0,cpu,'cpu_frequency_limits',
+                                    'cpu_id=%d min=%d max=%d'%(cpu,current['min'],current['max']))
+        if allowed('binder_transaction') or allowed('binder_transaction_received'):
+            clause,values=self._range('c.ts','CASE WHEN c.dur>0 THEN c.dur ELSE 1 END')
+            query=("SELECT c.id,c.ts,t.tid,c.name,k.data,a.datatype,a.value,d.data,receiver.id,receiver.ts,rt.tid FROM callstack c "
+                   "JOIN thread t ON t.itid=c.callid JOIN args a ON a.argset=c.argsetid "
+                   "JOIN data_dict k ON k.id=a.key LEFT JOIN data_dict d ON d.id=a.value AND a.datatype=1 "
+                   "LEFT JOIN args da ON da.argset=c.argsetid AND da.key=(SELECT id FROM data_dict WHERE data='destination slice id' LIMIT 1) "
+                   "LEFT JOIN callstack receiver ON receiver.id=da.value LEFT JOIN thread rt ON rt.itid=receiver.callid "
+                   "WHERE c.cat='binder' AND c.name IN ('binder transaction','binder transaction async')"+clause+' ORDER BY c.ts,c.id')
+            previous=None; attributes={}; current=None
+            def binder(row,attrs):
+                row_id,stamp,tid,name,receiver_id,received,receiver_tid=row
+                transaction=attrs.get('transaction id')
+                if transaction is None: return []
+                body='transaction=%d'%int(transaction)
+                for key,field in [('destination process','dest_proc'),('destination thread','dest_thread'),('reply transaction?','reply')]:
+                    if key in attrs: body+=' %s=%d'%(field,int(attrs[key]))
+                flags=attrs.get('flags')
+                if flags is not None:
+                    token=str(flags).split()[0]
+                    try:body+=' flags=%d'%int(token,0)
+                    except ValueError:pass
+                results=[]
+                if allowed('binder_transaction'):
+                    results.append(event(row_id,stamp,tid,-1,'binder_transaction',body))
+                # A destination slice is an explicit official endpoint link.
+                # A "binder reply" span begins at request receipt, not reply send.
+                if receiver_tid is not None and received is not None and received>=stamp and allowed('binder_transaction_received'):
+                    results.append(event(receiver_id,received,receiver_tid,-1,'binder_transaction_received','transaction=%d'%int(transaction)))
+                return results
+            for row_id,stamp,tid,name,key,datatype,value,string,receiver_id,received,receiver_tid in self.db.execute(query,values):
+                if previous is not None and row_id!=previous:
+                    yield from binder(current,attributes)
+                    attributes={}
+                previous=row_id;current=(row_id,stamp,tid,name,receiver_id,received,receiver_tid)
+                attributes[key]=string if datatype==1 else value
+            if current:
+                yield from binder(current,attributes)
+
+    def global_summary(self):
+        names=self.thread_names(); rows=[]
+        for tid,running,runnable,sleep,d,count in self.db.execute(
+                "SELECT tid,sum(CASE WHEN state='Running' THEN dur ELSE 0 END),"
+                "sum(CASE WHEN state IN ('R','R+') THEN dur ELSE 0 END),sum(CASE WHEN state='S' THEN dur ELSE 0 END),"
+                "sum(CASE WHEN state IN ('D','D-IO','D-NIO') THEN dur ELSE 0 END),count(*) "
+                "FROM thread_state WHERE dur>0 AND dur<9223372036854775807 GROUP BY tid"):
+            rows.append(dict(thread_id=tid,thread_name=names.get(str(tid),''),running_time_ms=running/1e6,
+                             runnable_time_ms=runnable/1e6,sleep_time_ms=sleep/1e6,
+                             uninterruptible_sleep_time_ms=d/1e6,interval_count=count))
+        return dict(thread_states=rows,resource_event_counts={})
+
+    def supply_context(self):
+        """Carry forward frequency state; point samples are not duration spans."""
+        from .native_trace import parsed_fields
+        frequency={}; limits={}
+        for event in self.iter_resource_events(kinds=['cpu_frequency','cpu_frequency_limits']):
+            fields=parsed_fields(event['body']);cpu=str(int(fields['cpu_id'][0]))
+            stamp=event['timestamp_ns'];reference=event['source_line']
+            if event['event']=='cpu_frequency':
+                frequency.setdefault(cpu,[]).append((stamp,int(fields['state'][0]),reference))
+            else:
+                limits.setdefault(cpu,[]).append((stamp,int(fields['min'][0]),int(fields['max'][0]),reference))
+        def retained(rows):
+            if not self.windows:return rows
+            stamps=[r[0] for r in rows];selected=set()
+            for a,b in self.windows:
+                first=max(0,bisect_right(stamps,a)-1);last=bisect_right(stamps,b-1)
+                selected.update(range(first,last))
+            return [rows[i] for i in sorted(selected)]
+        return {k:retained(v) for k,v in frequency.items()},{k:retained(v) for k,v in limits.items()}
+
+
+def discovery(path, candidate_policy=None):
+    from .trace_pipeline_vnext import compact_discovery_snapshot
+    with TraceStreamerIndex(path) as index:
+        raw=compact_discovery_snapshot(index,source_format='openharmony_sys',candidate_policy=candidate_policy)
+        raw.update(first_ns=index.bounds[0],last_ns=index.bounds[1])
+    raw.update(_fact_index_kind='trace_streamer',extractor_backend='official_trace_streamer',
+               scheduler_backend='official_sqlite_windowed',marker_backend='official_sqlite_windowed')
+    stat=Path(path).stat();raw['_fact_index_identity']=[stat.st_size,stat.st_mtime_ns]
+    raw['adapter_caveats'].extend(['evidence_references_are_sqlite_row_ids_not_source_lines',
+                                  'filemap_payload_unavailable_in_official_export',
+                                  'event_budget_uses_official_received_event_count'])
+    raw['fact_capabilities']=dict(scheduler='available',functions='available',wakeup='available',
+                                 blocked_caller='available_when_exported',binder='available_when_exported',
+                                 filemap='unavailable',interrupt_payload='unavailable',
+                                 async_finish_thread='unavailable')
+    return raw

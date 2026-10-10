@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.15)
 project(perfsage_intervals LANGUAGES CXX)
-add_library(perfsage_intervals SHARED interval_ops.cpp)
+add_library(perfsage_intervals SHARED interval_ops.cpp trace_lexer.cpp sys_decoder.cpp)
 target_compile_features(perfsage_intervals PRIVATE cxx_std_17)
 if(MSVC)
   target_compile_options(perfsage_intervals PRIVATE /W4 /WX)

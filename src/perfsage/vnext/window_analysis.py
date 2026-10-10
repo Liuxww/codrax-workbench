@@ -134,7 +134,8 @@ def _fence_markers(raw, start_ns, end_ns):
     if catalog is None:
         catalog=[]
         if raw.get('_compact_index_path') and not raw.get('_compact_hydrated'):
-            with CompactTraceIndex(raw['_compact_index_path']) as index:
+            from ..trace_streamer import open_fact_index
+            with open_fact_index(raw,text_index_factory=CompactTraceIndex) as index:
                 offsets={row['name_offset'] for row in index.function_catalog()
                          if _PRESENT.search(row['name'])}
                 selected=index.select_functions(offsets) if offsets else []
@@ -271,7 +272,8 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
     if catalog is None:
         all_rows=[];render_frames=[];marker_available=False
         if raw.get('_compact_index_path') and not raw.get('_compact_hydrated'):
-            with CompactTraceIndex(raw['_compact_index_path']) as index:
+            from ..trace_streamer import open_fact_index
+            with open_fact_index(raw,text_index_factory=CompactTraceIndex) as index:
                 functions=index.function_catalog()
                 offsets={row['name_offset'] for row in functions
                          if _SWAP.search(row['name']) or _RENDER_FRAME_ID.search(row['name'])}
@@ -690,6 +692,7 @@ def _load_window_trace(path, config) -> WindowTrace:
         max_events=int(config['budgets']['max_events_per_trace']),
         compact_direct_max_bytes=int(config['budgets'].get('compact_direct_max_bytes', 8388608)),
         trace_conversion=config['trace_conversion'],
+        trace_streamer=config.get('trace_streamer'),
         function_candidate_policy=config.get('function_candidate_policy'),
         present_fence_adapter=(config.get('present_fence') or {}).get('adapter') or {})
     cache_root = Path(config['_workspace']) / 'trace-parse-cache'
@@ -700,7 +703,8 @@ def _load_window_trace(path, config) -> WindowTrace:
         raise ValueError('Trace parse failed: %s' % parse_status.get('error', 'unknown error'))
     raw_policy = analysis_policy(config, 'window')
     return WindowTrace(path, source, raw, raw_policy,
-                       TraceBounds(raw.get('first_ns'), raw.get('last_ns')))
+                       TraceBounds(raw.get('first_ns'), raw.get('last_ns'),
+                                   physical_checked=raw.get('_fact_index_kind')=='trace_streamer'))
 
 
 def _outside_window_result(trace: WindowTrace, request: WindowRequest,

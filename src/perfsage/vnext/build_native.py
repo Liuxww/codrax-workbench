@@ -54,7 +54,7 @@ def _source_directory():
     repository=Path(__file__).resolve().parents[3]/'native'
     installed=Path(sys.prefix)/'share'/'perfsage'/'native'
     for candidate in (repository,installed):
-        if all((candidate/name).is_file() for name in ('interval_ops.cpp','trace_lexer.cpp')):
+        if all((candidate/name).is_file() for name in ('interval_ops.cpp','trace_lexer.cpp','sys_decoder.cpp')):
             return candidate
     raise FileNotFoundError('PerfSage native sources are not installed; reinstall the complete package')
 
@@ -73,7 +73,7 @@ def main(argv=None):
         if not args.compiler:parser.error('no C++ compiler found; install MSVC, Clang or GCC or pass --compiler')
     if args.output is None:
         args.output=default_output_path()
-    native=_source_directory();sources=[native/'interval_ops.cpp',native/'trace_lexer.cpp']
+    native=_source_directory();sources=[native/'interval_ops.cpp',native/'trace_lexer.cpp',native/'sys_decoder.cpp']
     args.output.parent.mkdir(parents=True,exist_ok=True)
     compiler=Path(args.compiler)
     compiler_name=compiler.name.lower()

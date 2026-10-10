@@ -30,7 +30,7 @@ class StageResult:
 
 class StageCache:
     def __init__(self, path, inline_bytes=1024*1024, lease_wait_seconds=300, lease_stale_seconds=900,
-                 *, compute_many=None):
+                 *, compute_many=None, value_validator=None):
         self.state=AnalysisState(path,'perfsage-vnext-stages/1')
         self.inline_bytes=int(inline_bytes)
         if self.inline_bytes<0:raise ValueError('inline_bytes must be nonnegative')
@@ -41,6 +41,7 @@ class StageCache:
             raise ValueError('lease timeouts must be positive')
         self.metrics=[]
         self.compute_many=compute_many
+        self.value_validator=value_validator
 
     def _artifact_path(self,key):return self.artifact_dir/(key+'.json.gz')
     # Keep the transient lease name short enough for legacy Windows MAX_PATH.
@@ -119,6 +120,8 @@ class StageCache:
         except json.JSONDecodeError:return None,'invalid_cache_metadata'
         if cached is None:return None,'cache_entry_absent'
         value=self._load(key,cached)
+        if value is not None and self.value_validator is not None and not self.value_validator(value):
+            return None,'invalid_cached_dependency'
         return ((value,'verified_cache_hit') if value is not None else
                 (None,'invalid_cached_artifact'))
 

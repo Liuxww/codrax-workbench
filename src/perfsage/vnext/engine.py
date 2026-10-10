@@ -264,6 +264,8 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
         if local_io is not None:config['io_conversion']=local_io
     config['io_conversion']=validate_io_conversion_config(config.get('io_conversion'))
     config['trace_conversion']=validate_trace_conversion_config(config.get('trace_conversion'))
+    from ..trace_streamer import validate_config as validate_streamer_config
+    config['trace_streamer']=validate_streamer_config(config.get('trace_streamer'))
     config['function_candidate_policy']=trace_pipeline_module.validate_function_candidate_policy(
         config.get('function_candidate_policy'))
     thresholds=dict(config.get('thresholds') or {})
@@ -428,12 +430,15 @@ def probe_inputs(inputs, output=None, config_path=None, metrics=None):
     probe_started=perf_counter()
     config=_configuration(config_path);fence_config=config.setdefault('present_fence',{})
     config['trace_conversion']=validate_trace_conversion_config(config.get('trace_conversion'))
+    from ..trace_streamer import validate_config as validate_streamer_config
+    config['trace_streamer']=validate_streamer_config(config.get('trace_streamer'))
     adapter=native_trace.validate_present_fence_adapter(fence_config.get('adapter'))
     budgets=config.get('budgets',{})
     limits=dict(max_bytes=int(budgets.get('max_trace_bytes',256*1024*1024)),
                 max_events=int(budgets.get('max_events_per_trace',1000000)),
                 compact_direct_max_bytes=int(budgets.get('compact_direct_max_bytes',8*1024*1024)),
                 present_fence_adapter=adapter,trace_conversion=config['trace_conversion'],
+                trace_streamer=config.get('trace_streamer'),
                 function_candidate_policy=config.get('function_candidate_policy'))
     scan_started=perf_counter()
     scanned=scan(inputs,event_names=adapter.get('event_names',[]),max_bytes=limits['max_bytes'],
@@ -531,8 +536,12 @@ def _parse_source(args):
             if fmt not in SUPPORTED_FORMATS:
                 source.update(status='unsupported',error='unsupported trace format: '+fmt)
                 return source,None,dict(stage='parse',status='unsupported',elapsed_ms=round((perf_counter()-started)*1000,3))
-        path=Path(source['path']);stage=StageCache(cache)
-        version=_parse_version(limits)
+        from ..trace_streamer import cached_snapshot_valid
+        if source.get('format')!='openharmony_sys':
+            limits=dict(limits);limits.pop('trace_streamer',None)
+        validation=dict(value_validator=cached_snapshot_valid) if source.get('format')=='openharmony_sys' else {}
+        path=Path(source['path']);stage=StageCache(cache,**validation)
+        version=_parse_version(limits,source.get('format'))
         fact=stage.run('parse',version,dict(sha256=source['sha256'],format=source['format'],limits=limits),
                        lambda:_snapshot_source(source,cache,limits))
         parsed_source=_source_with_conversion(source,fact.value)
@@ -548,8 +557,12 @@ def _parse_cache_hit(args):
     source,cache,limits=args
     if source['status']=='discovered':return None
     if source['status']!='observed':return source,None,dict(stage='parse',status=source['status'],elapsed_ms=0)
-    version=_parse_version(limits)
-    hit=StageCache(cache).lookup('parse',version,dict(sha256=source['sha256'],format=source['format'],limits=limits))
+    from ..trace_streamer import cached_snapshot_valid
+    if source.get('format')!='openharmony_sys':
+        limits=dict(limits);limits.pop('trace_streamer',None)
+    validation=dict(value_validator=cached_snapshot_valid) if source.get('format')=='openharmony_sys' else {}
+    version=_parse_version(limits,source.get('format'))
+    hit=StageCache(cache,**validation).lookup('parse',version,dict(sha256=source['sha256'],format=source['format'],limits=limits))
     if hit is None:return None
     result = (_source_with_conversion(source,hit.value,cache_hit=True),hit.value,
               dict(stage='parse',status='succeeded',cache_hit=True,
@@ -560,11 +573,11 @@ def _parse_cache_hit(args):
 def _reference_parse_result(args, result):
     """Compose a derived storage locator after the original cache verification."""
     source, raw, measurement = result
-    if raw is None or source.get('format') != 'openharmony_sys':
+    if raw is None or source.get('format') != 'openharmony_sys' or raw.get('_fact_index_kind')=='trace_streamer':
         return result
     _, cache, limits = args
     try:
-        identity = StageCache(cache).stored_identity('parse', _parse_version(limits),
+        identity = StageCache(cache).stored_identity('parse', _parse_version(limits,source.get('format')),
             dict(sha256=source['sha256'], format=source['format'], limits=limits))
         if identity is None:
             return result
@@ -598,7 +611,7 @@ def _open_parse_result(args, result):
         return recovered_source, recovered, measurement
 
 
-def _parse_version(limits=None):
+def _parse_version(limits=None,source_format=None):
     lexer_backend=(limits or {}).get('lexer_backend','python')
     native_identity=None
     if lexer_backend=='cpp':
@@ -607,9 +620,12 @@ def _parse_version(limits=None):
     conversion=(limits or {}).get('trace_conversion') or {}
     candidate_policy=trace_pipeline_module.validate_function_candidate_policy(
         (limits or {}).get('function_candidate_policy'))
-    return [trace_pipeline_module.TRACE_FACT_VERSION,native_trace.TRACE_PARSER_VERSION,
+    version=[trace_pipeline_module.TRACE_FACT_VERSION,native_trace.TRACE_PARSER_VERSION,
             trace_adapters_module.TRACE_ADAPTER_VERSION,lexer_backend,native_identity,
             TRACE_CONVERTER_VERSION,conversion.get('semantic_version','unconfigured'),candidate_policy]
+    from ..trace_streamer import identity
+    official=identity((limits or {}).get('trace_streamer')) if source_format=='openharmony_sys' else None
+    return version+[official] if official else version
 
 
 def _snapshot_source(source,cache,limits):
@@ -619,12 +635,23 @@ def _snapshot_source(source,cache,limits):
         if validate_identity(source['path'],source['file_identity'])!=source['sha256']:
             raise ValueError('immutable identity key mismatch')
     parse_limits=dict(limits or {});conversion=parse_limits.pop('trace_conversion',None)
+    official_config=parse_limits.pop('trace_streamer',None)
     compact_index_enabled=parse_limits.pop('compact_index',True)
     compact_direct_max_bytes=parse_limits.pop('compact_direct_max_bytes',64*1024*1024)
     compact_windowed_large=parse_limits.pop('compact_windowed_large',True)
     candidate_policy=trace_pipeline_module.validate_function_candidate_policy(
         parse_limits.pop('function_candidate_policy',None))
     path=Path(source['path']);digest=source['sha256'];metadata=None
+    if source.get('format')=='openharmony_sys':
+        from ..trace_streamer import executable,prepare,discovery
+        if executable(official_config) is not None:
+            database=prepare(path,digest,Path(cache).resolve().parent/'official-traces',
+                             official_config,parse_limits.get('max_bytes',256*1024*1024))
+            raw=discovery(database,candidate_policy)
+            if raw['event_count']>parse_limits.get('max_events',1000000):
+                raise ValueError('trace event budget exceeded (official received events)')
+            if source.get('file_identity'):validate_identity(source['path'],source['file_identity'])
+            return raw
     if source.get('format')=='external_binary':
         root=Path(cache).resolve().parent/'converted-traces'
         metadata=convert_trace(path,digest,conversion,root,parse_limits.get('max_bytes',256*1024*1024))
@@ -673,9 +700,9 @@ def _snapshot_source(source,cache,limits):
     return raw
 
 
-def trace_snapshot_cache_version(limits=None):
+def trace_snapshot_cache_version(limits=None,source_format=None):
     """Public cache identity for consumers sharing the vNext Trace engine."""
-    return _parse_version(limits)
+    return _parse_version(limits,source_format)
 
 
 def load_trace_snapshot(source,cache,limits):
@@ -1293,6 +1320,7 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
                 compact_direct_max_bytes=int(budgets.get('compact_direct_max_bytes',8*1024*1024)),
                 present_fence_adapter=config.get('present_fence',{}).get('adapter'),
                 trace_conversion=config.get('trace_conversion'),
+                trace_streamer=config.get('trace_streamer'),
                 function_candidate_policy=config.get('function_candidate_policy'))
     max_threads_per_metric=int(budgets.get('max_threads_per_metric',32))
     if max_threads_per_metric<1:raise ValueError('max_threads_per_metric must be positive')
@@ -2402,6 +2430,7 @@ def _resume_investigation_frontiers(run, manifest, result, candidates, additiona
         max_events=int(budgets.get('max_events_per_trace',1000000)),
         compact_direct_max_bytes=int(budgets.get('compact_direct_max_bytes',8*1024*1024)),
         trace_conversion=config.get('trace_conversion'),
+        trace_streamer=config.get('trace_streamer'),
         function_candidate_policy=config.get('function_candidate_policy'))
     cache_root=run.parent/'stage-cache';cache_root.mkdir(parents=True,exist_ok=True)
     source_by_id={row['source_id']:row for row in manifest.get('sources',[])};raw_by_source={}
@@ -2511,6 +2540,7 @@ def _recompute_continuation_findings(run, result, config):
             limits=dict(max_bytes=int(config.get('budgets',{}).get('max_trace_bytes',256*1024*1024)),
                         max_events=int(config.get('budgets',{}).get('max_events_per_trace',1000000)),
                         trace_conversion=config.get('trace_conversion'),
+                        trace_streamer=config.get('trace_streamer'),
                         function_candidate_policy=config.get('function_candidate_policy'))
             parsed=_parse_cache_hit((source,cache,limits)) or _parse_source((source,cache,limits))
             if parsed[1] is not None:raws[sid]=parsed[1]

@@ -3,6 +3,12 @@
   "engine": "vnext-r5/1",
   "backend": "numpy",
   "workers": 8,
+  "trace_streamer": {
+    "enabled": true,
+    "executable": null,
+    "parser_threads": 1,
+    "timeout_seconds": 1800
+  },
   "function_candidate_policy": {
     "semantic_version": "android-frame-names/1",
     "match": "contains_any",

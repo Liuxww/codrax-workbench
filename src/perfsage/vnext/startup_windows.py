@@ -164,7 +164,7 @@ def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=
                     try:
                         facts,_=_parse_cached(path,workspace/'trace_cache',
                             [(row['start_ms']*1000,row['end_ms']*1000)
-                             for row in trace_windows])
+                             for row in trace_windows],trace_streamer_config=config.get('trace_streamer'))
                     except (OSError,ValueError) as exc:parse_error=str(exc)
                 if parse_error is None:
                     from perfsage.startup_guest import locate_guest_startups

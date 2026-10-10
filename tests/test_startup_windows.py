@@ -257,7 +257,9 @@ print fmt: ignored
             (3,b'100 100\n101 100\n'),(4,bytes(page))]))
     book=tmp_path/'startup.xlsx'
     _workbook(book,trace=trace.as_uri(),start=1000,end=1500)
-    report=run_startup_workbook(book,tmp_path/'out',trace_workers=1)
+    config=tmp_path/'reference-reader.json'
+    config.write_text(json.dumps({'trace_streamer':{'enabled':False}}),encoding='utf-8')
+    report=run_startup_workbook(book,tmp_path/'out',trace_workers=1,config_path=config)
     result=json.loads((report.parent/'result.json').read_text(encoding='utf-8'))
     assert result['windows'][0]['status']=='matched'
     assert result['startups'][0]['thread_id']==100

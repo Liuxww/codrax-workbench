@@ -607,7 +607,8 @@ def trace_records(path,max_bytes,max_line_bytes,lexer_backend='auto',preloaded_d
             native_context['markers']={'status':'fallback','spans':{}}
         try:
             for line,event in iter_sys_event_records(path,max_events=max_events,
-                                                     max_segment_bytes=max_bytes,identity_context=native_context):
+                                                     max_segment_bytes=max_bytes,identity_context=native_context,
+                                                     **({'backend':lexer_backend} if lexer_backend!='python' else {})):
                 # Direct binary event tuple: no systrace line is materialized
                 # and the text header regex is never involved.
                 if len(event[5].encode('utf-8'))>max_line_bytes:

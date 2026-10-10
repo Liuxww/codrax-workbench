@@ -330,35 +330,43 @@ def event_time_bounds_ns(path):
     return (first,last)
 
 
-def iter_event_records(path,max_events=1_000_000,max_segment_bytes=256*1024*1024,identity_context=None):
+def _metadata(stream,max_segment_bytes):
+    """Shared bounded container metadata; decoders replace only the event hot path."""
+    formats={};cmdlines={};tgids={};raw_segments=[]
+    magic,file_type,version,reserved=FILE_HEADER.unpack(_read_exact(stream,FILE_HEADER.size,'HiTrace file header'))
+    cpu_count=(reserved>>1)&0x1f
+    if not magic or cpu_count<1:raise SysTraceError('invalid HiTrace file header')
+    size=stream.seek(0,2);stream.seek(FILE_HEADER.size)
+    while stream.tell()<size:
+        segment_type,segment_size=SEGMENT_HEADER.unpack(_read_exact(stream,SEGMENT_HEADER.size,'HiTrace segment header'))
+        if segment_size>max_segment_bytes or segment_size>size-stream.tell():raise SysTraceError('invalid HiTrace segment size')
+        offset=stream.tell()
+        if segment_type==SEGMENT_EVENT_FORMAT:formats.update(_parse_formats(_read_exact(stream,segment_size,'event format segment')))
+        elif segment_type==SEGMENT_CMDLINES:cmdlines.update(_parse_identity_table(_read_exact(stream,segment_size,'cmdlines segment')))
+        elif segment_type==SEGMENT_TGIDS:tgids.update(_parse_identity_table(_read_exact(stream,segment_size,'tgids segment'),True))
+        elif SEGMENT_RAW_TRACE<=segment_type<=SEGMENT_RAW_TRACE+cpu_count:
+            raw_segments.append((offset,segment_size));stream.seek(segment_size,1)
+        else:stream.seek(segment_size,1)
+    if not formats:raise SysTraceError('HiTrace contains no event format metadata')
+    return formats,cmdlines,tgids,raw_segments
+
+
+def iter_event_records(path,max_events=1_000_000,max_segment_bytes=256*1024*1024,identity_context=None,backend='python'):
     """Yield normalized event tuples directly from binary records.
 
     The tuple shape matches the native C++ lexer result consumed by the fact
     state machine; no systrace line is constructed or reparsed.
     """
-    path=Path(path);formats={};cmdlines={};tgids={};raw_segments=[]
+    if backend not in ('python','auto','cpp'):raise SysTraceError('invalid HiTrace decoder backend')
+    if backend!='python':
+        from .native_sys import decoder_library,iter_records
+        library=decoder_library(required=backend=='cpp')
+        if library is not None:
+            yield from iter_records(path,max_events,max_segment_bytes,identity_context,library)
+            return
+    path=Path(path)
     with path.open('rb') as stream:
-        magic,file_type,version,reserved=FILE_HEADER.unpack(
-            _read_exact(stream,FILE_HEADER.size,'HiTrace file header'))
-        cpu_count=(reserved>>1)&0x1f
-        if not magic or cpu_count<1:raise SysTraceError('invalid HiTrace file header')
-        size=path.stat().st_size
-        while stream.tell()<size:
-            segment_type,segment_size=SEGMENT_HEADER.unpack(
-                _read_exact(stream,SEGMENT_HEADER.size,'HiTrace segment header'))
-            if segment_size>max_segment_bytes or segment_size>size-stream.tell():
-                raise SysTraceError('invalid HiTrace segment size')
-            offset=stream.tell()
-            if segment_type==SEGMENT_EVENT_FORMAT:
-                formats.update(_parse_formats(_read_exact(stream,segment_size,'event format segment')))
-            elif segment_type==SEGMENT_CMDLINES:
-                cmdlines.update(_parse_identity_table(_read_exact(stream,segment_size,'cmdlines segment')))
-            elif segment_type==SEGMENT_TGIDS:
-                tgids.update(_parse_identity_table(_read_exact(stream,segment_size,'tgids segment'),True))
-            elif SEGMENT_RAW_TRACE<=segment_type<=SEGMENT_RAW_TRACE+cpu_count:
-                raw_segments.append((offset,segment_size));stream.seek(segment_size,1)
-            else:stream.seek(segment_size,1)
-        if not formats:raise SysTraceError('HiTrace contains no event format metadata')
+        formats,cmdlines,tgids,raw_segments=_metadata(stream,max_segment_bytes)
         if identity_context is not None:
             identity_context['thread_process_ids']=dict(tgids)
             identity_context['thread_names']=dict(cmdlines)

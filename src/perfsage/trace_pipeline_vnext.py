@@ -733,7 +733,9 @@ def compact_snapshot(index,source_format='text_ftrace',windows=None):
         left,right,tid,cpu,state,first,last=row
         observe_thread(tid,left,first)
         if not overlaps(left,right):continue
-        states[str(tid)].append([left,right,native_trace._COMPACT_STATES.get(state,'unknown'),
+        state_name=(index.state_name(state) if hasattr(index,'state_name') else
+                    native_trace._COMPACT_STATES.get(state,'unknown'))
+        states[str(tid)].append([left,right,state_name,
                                  first,last,None if cpu<0 else cpu])
     wakes=defaultdict(list)
     for row in index.iter_wakes():
@@ -1045,7 +1047,15 @@ def _plan_query_hydration(windows, cached) -> HydrationPlan:
 
 def _read_compact_query_facts(raw, coverage):
     """Default adapter owns the compact index lifetime, not the coverage policy."""
-    with native_trace.CompactTraceIndex(raw['_compact_index_path']) as index:
+    from .trace_streamer import open_fact_index
+    with open_fact_index(raw, coverage) as index:
+        if raw.get('_fact_index_kind') == 'trace_streamer':
+            result=compact_snapshot(index,raw.get('source_format','openharmony_sys'),windows=coverage)
+            result['adapter_caveats']=list(raw.get('adapter_caveats',[]))
+            result['fact_capabilities']=dict(raw.get('fact_capabilities',{}))
+            result['cpu_frequencies'],result['cpu_frequency_limits']=index.supply_context()
+            result['extractor_backend']='official_trace_streamer'
+            return result
         # Caller-provided test/read adapters retain their original narrow contract.
         if not coverage or not hasattr(index,'iter_state_records'):
             return compact_snapshot(index,raw.get('source_format','text_ftrace'),windows=coverage)

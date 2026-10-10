@@ -53,7 +53,7 @@ static = [
   "static/resource_tables.js",
   "static/startup_navigation.js",
 ]
-"share/perfsage/native" = ["native/interval_ops.cpp", "native/trace_lexer.cpp"]
+"share/perfsage/native" = ["native/interval_ops.cpp", "native/trace_lexer.cpp", "native/sys_decoder.cpp"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
