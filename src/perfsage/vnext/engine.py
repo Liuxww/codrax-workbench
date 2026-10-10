@@ -41,7 +41,7 @@ from .run_pipeline import (AnalysisContext, ParsedSources, PreparedFacts, DeepEv
 from typing import Any, Dict
 from .contracts import stable_id,validate_constraints
 from .jank_detection import (validate_config as validate_jank_detection, detect as detect_jank,
-                             excluded_jank_thread,JANK_DETECTION_VERSION)
+                             excluded_jank_thread,JANK_DETECTION_VERSION,frame_markers,DO_FRAME)
 from .importer import scan,read_metric_bundle
 from .investigation import (group_findings,attach_counterexamples,
                             invalidate_optimizations_from_group_validation)
@@ -1482,7 +1482,8 @@ def _resolve_run_metric_authority(manifest, config, parsed):
     return MetricAuthority(metrics, jank_config, external_frame_resolution)
 
 
-def _prepare_source_fact_inventory(parsed, metrics, backend, max_threads_per_metric):
+def _prepare_source_fact_inventory(parsed, metrics, backend, max_threads_per_metric,
+                                   allow_unlabelled=True):
     """Annotate source capabilities and collect only source-local cache dependencies."""
     sources=[];stage_metrics=[];raw_by_source={};source_by_id={}
     shallow_entries=[]
@@ -1521,6 +1522,7 @@ def _prepare_source_fact_inventory(parsed, metrics, backend, max_threads_per_met
             relevant = metric_locations.records_for(source)
             inputs=dict(source_id=source['source_id'],sha256=source.get('sha256'),side=source.get('side'),
                         metrics=relevant,backend=backend,max_threads=max_threads_per_metric)
+            if not allow_unlabelled:inputs['unlabelled_fallback']=False
             if any(row.get('metric_kind') in ('jank','jank_reference') for row in relevant):
                 inputs['frame_trace_schema']='whole-frame-evidence/1'
             shallow_entries.append((source,raw,relevant,inputs))
@@ -1533,8 +1535,8 @@ def _plan_run_fragments(shallow_entries, budgets):
     # spans.  Build a compact global inventory first, then expand only robust
     # anomalies and bounded normal/reference representatives into full facts.
     fragment_candidates=[]
-    for source,raw,relevant,_ in shallow_entries:
-        if relevant:continue
+    for source,raw,relevant,inputs in shallow_entries:
+        if relevant or inputs.get('unlabelled_fallback') is False:continue
         thread_signals=_aggregate_thread_signals(raw)
         for tid,row in _unlabelled_candidates(raw):
             fragment_candidates.append(dict(source_id=source['source_id'],side=source.get('side','target'),
@@ -1552,7 +1554,8 @@ def _plan_run_fragments(shallow_entries, budgets):
 
 
 def _plan_shallow_query_jobs(shallow_entries, fragment_plan, budgets, iterative_config,
-                             backend, max_threads_per_metric, query_facts=None):
+                             backend, max_threads_per_metric, query_facts=None,
+                             include_normal_controls=True):
     """Plan shallow observations and independent normal controls without querying."""
     planned_entries=[]
     for source,raw,relevant,inputs in shallow_entries:
@@ -1568,6 +1571,7 @@ def _plan_shallow_query_jobs(shallow_entries, fragment_plan, budgets, iterative_
     if max_controls<0:raise ValueError('max_normal_control_frames_per_source must be non-negative')
     control_jobs=[];control_entries=[]
     for source,raw,relevant,_ in shallow_entries:
+        if not include_normal_controls:continue
         if source.get('side')!='target' or not any(row.get('metric_kind')=='jank' for row in relevant):continue
         inputs=dict(source_id=source['source_id'],sha256=source.get('sha256'),backend=backend,
                     metric_ids=sorted(str(row.get('metric_id')) for row in relevant
@@ -1681,18 +1685,38 @@ def _prepare_run_facts(
     authority = _resolve_run_metric_authority(manifest, config, parsed_sources.parsed)
     metrics = authority.metrics
     jank_config = authority.jank_config
+    if jank_config['mode']!='external':
+        platform=config.get('frame_platform','all')
+        for source,raw,_ in parsed_sources.parsed:
+            if raw is None:continue
+            names=set()
+            for tid,frame in frame_markers(raw):
+                actual='aosp' if DO_FRAME.match(frame.get('name','')) else 'harmony'
+                name=(raw.get('thread_names') or {}).get(str(tid),'')
+                if platform in ('all',actual) and name and not excluded_jank_thread(name):names.add(name)
+            source['frame_applications']=sorted(names)
     external_frame_resolution = authority.external_frame_resolution
     fence_quality = []
     inventory = _prepare_source_fact_inventory(
-        parsed_sources.parsed, metrics, backend, max_threads_per_metric)
+        parsed_sources.parsed, metrics, backend, max_threads_per_metric,
+        allow_unlabelled=jank_config['mode']=='external')
     sources = inventory.sources
     stage_metrics = inventory.stage_metrics
     raw_by_source = inventory.raw_by_source
     source_by_id = inventory.source_by_id
     fragment_plan = _plan_run_fragments(inventory.shallow_entries, budgets)
     iterative_config = config.get('iterative_analysis') or {}
+    # Whole-Trace jank-only input has no business cohort to investigate.
+    # Do not hydrate/control-analyze ordinary target frames in that mode.
+    scope_rows=[row.get('scope') or {} for row in metrics]
+    scope_rows.extend(manifest.get('local_scopes') or [])
+    business_keys=('test_case','case','test_scene_name','case_name','test_case_name',
+                   'operation','operation_name','atom_scene_operation')
+    include_normal_controls=any(scope.get(key) not in (None,'')
+                                for scope in scope_rows for key in business_keys)
     plan = _plan_shallow_query_jobs(inventory.shallow_entries, fragment_plan, budgets,
-                                   iterative_config, backend, max_threads_per_metric,query_facts)
+                                   iterative_config, backend, max_threads_per_metric,query_facts,
+                                   include_normal_controls=include_normal_controls)
     _coalesce_compact_query_jobs(plan, fact_query_cache, fact_query_version, backend,
                                  budgets, max_threads_per_metric, query_facts)
     try:
@@ -1756,7 +1780,8 @@ def _plan_deep_investigation(observations, population_discovery, constraints):
 
 
 def _query_deep_source(rows, raw, source, deep_plan, budgets, policy, backend,
-                       fact_query_cache: BatchStageCache, fact_query_version, materialized_deep, query_facts):
+                       fact_query_cache: BatchStageCache, fact_query_version, materialized_deep, query_facts,
+                       progress=None):
     """Batch only cache misses, then attach continuation facts in observation order."""
     prepared=[]
     for observation in rows:
@@ -1775,14 +1800,26 @@ def _query_deep_source(rows, raw, source, deep_plan, budgets, policy, backend,
             query['frame_vsync_id']=(observation.get('scope') or {}).get('do_frame_vsync_id')
         inputs=dict(sha256=source.get('sha256'),query=query,backend=backend)
         prepared.append((observation,query,inputs))
+    started=perf_counter()
+    report=progress or (lambda **payload:None)
+    report(phase='cache_lookup',total=len(prepared),status='running')
     hits=fact_query_cache.lookup_many('deep_query',fact_query_version,[item[2] for item in prepared])
     misses=[query for (_,query,_),hit in zip(prepared,hits) if hit is None]
+    report(phase='fact_query',total=len(prepared),cache_hits=len(prepared)-len(misses),
+           query_count=len(misses),elapsed_ms=round((perf_counter()-started)*1000,3),status='running')
+    query_started=perf_counter()
     computed=iter(query_facts(raw,misses,backend) if misses else [])
+    report(phase='cache_publish',total=len(prepared),query_count=len(misses),
+           elapsed_ms=round((perf_counter()-query_started)*1000,3),status='running')
     jobs=[]
     for (_,_,inputs),hit in zip(prepared,hits):
-        value=hit.value if hit is not None else next(computed)
-        jobs.append((inputs,lambda value=value:value))
-    results=fact_query_cache.run_many('deep_query',fact_query_version,jobs)
+        if hit is None:
+            value=next(computed)
+            jobs.append((inputs,lambda value=value:value))
+    # Verified hits are already loaded/checksummed. Do not deserialize and
+    # checksum their potentially large wake graphs a second time.
+    published=iter(fact_query_cache.run_many('deep_query',fact_query_version,jobs))
+    results=[hit if hit is not None else next(published) for hit in hits]
     finished = 0
     for (observation,query,_),deep in zip(prepared,results):
         result=deep.value
@@ -1790,6 +1827,8 @@ def _query_deep_source(rows, raw, source, deep_plan, budgets, policy, backend,
         observation['result']=result;observation['analysis_depth']='deep'
         materialized_deep.add(observation['observation_id'])
         finished += 1
+    report(phase='source_complete',total=finished,elapsed_ms=round((perf_counter()-started)*1000,3),
+           status='completed')
     return finished
 
 
@@ -1899,9 +1938,15 @@ def _extract_run_evidence(
         def extract_source(source_id,rows):
             _raise_if_cancelled(run,stage)
             raw=raw_by_source[source_id];source=source_by_id[source_id];prepared=[]
+            def progress(**payload):
+                LOG.warning('run_id=%s stage=%s source_id=%s phase=%s count=%s cache_hits=%s query_count=%s elapsed_ms=%s status=%s',
+                    manifest['run_id'],stage,source_id,payload.get('phase'),payload.get('total'),
+                    payload.get('cache_hits'),payload.get('query_count'),payload.get('elapsed_ms'),payload.get('status'))
+                append_event(run,run_id=manifest['run_id'],stage=stage,source_id=source_id,
+                    source_progress=payload,status='running',finished=finished,total=len(pending))
             return _query_deep_source(
                 rows,raw,source,deep_plan,budgets,config.get('analysis_policy') or {},
-                backend,fact_query_cache,fact_query_version,materialized_deep,query_facts)
+                backend,fact_query_cache,fact_query_version,materialized_deep,query_facts,progress)
         jobs=[SourceQueryJob(id(raw_by_source[source_id]),
                             lambda source_id=source_id,rows=rows:extract_source(source_id,rows))
               for source_id,rows in sorted(by_source.items())]
@@ -2231,6 +2276,7 @@ def _assemble_run_analysis(context, facts, evidence, investigation, population, 
     result=dict(schema='perfsage-vnext-analysis/1',engine=ENGINE_VERSION,report_contract=REPORT_VERSION,
         run_id=manifest['run_id'],status=run_status,analysis_fingerprint=analysis_fingerprint,
         analysis_mode='comparison' if has_baseline else 'single_dataset',
+        jank_detection=dict(jank_config),
         acceptance_status=acceptance_status,
         constraint_revision=dict(id=stable_id('constraints',config.get('constraints',{})),
                                  values=config.get('constraints',{}),source='immutable_run_config'),

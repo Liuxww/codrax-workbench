@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import pytest
 
 from perfsage.vnext.jank_detection import detect,validate_config
 from perfsage.trace_pipeline_vnext import file_digest,snapshot
@@ -23,6 +24,53 @@ def _raw():
 
 
 def _source():return {'source_id':'trace-a','side':'target'}
+
+
+@pytest.mark.parametrize('with_event',[False,True])
+def test_event_sync_zero_does_not_fall_back_to_generic_fragments(tmp_path,with_event):
+    from perfsage.vnext.legacy_report_adapter import adapt
+    from perfsage.vnext.report import render
+    trace=tmp_path/'normal.ftrace'
+    lines=[
+        'reader-10 ( 10) [001] .... 100.000000: tracing_mark_write: B|10|Choreographer#doFrame 42',
+    ]
+    if with_event:lines.extend([
+        'reader-10 ( 10) [001] .... 100.001000: tracing_mark_write: B|10|jank_event_sync: jank_frames=6',
+        'reader-10 ( 10) [001] .... 100.002000: tracing_mark_write: E|10'])
+    lines.append('reader-10 ( 10) [001] .... 100.050000: tracing_mark_write: E|10')
+    trace.write_text('\n'.join(lines)+'\n',encoding='utf-8')
+    config=tmp_path/'config.json'
+    config.write_text(json.dumps({'frame_platform':'aosp'}),encoding='utf-8')
+    run=create_run([trace],tmp_path/'runs',jank_mode='jank_event_sync',config_path=config,workers=1)
+    result=analyze_run(run,workers=1)
+    assert result['metrics']==[] and result['findings']==[]
+    assert result['fragment_inventory']['candidate_fragments']==0
+    report=adapt(result)
+    assert 'frame' in report['report_layout']['pages']
+    assert 'application' in report['report_layout']['pages']
+    assert report['frame']['items']==[]
+    assert report['frame']['overview']['target_frame_count']==0
+    assert report['overview']['version_comparison']['target_frame_count']==0
+    assert all(row['target_count']==0 for row in report['overview']['application_distribution'])
+    html=render(result)
+    assert 'id="page-frame"' in html and '无丢帧' in html
+
+
+def test_unscoped_radar_run_does_not_materialize_normal_frame_controls(tmp_path):
+    trace=tmp_path/'mixed.ftrace'
+    trace.write_text('\n'.join([
+        'reader-10 ( 10) [001] .... 100.000000: tracing_mark_write: B|10|Choreographer#doFrame 42',
+        'reader-10 ( 10) [001] .... 100.148000: tracing_mark_write: B|10|jank_event_sync: jank_frames=7',
+        'reader-10 ( 10) [001] .... 100.149000: tracing_mark_write: E|10',
+        'reader-10 ( 10) [001] .... 100.150000: tracing_mark_write: E|10',
+        'reader-10 ( 10) [001] .... 100.200000: tracing_mark_write: B|10|Choreographer#doFrame 43',
+        'reader-10 ( 10) [001] .... 100.205000: tracing_mark_write: E|10',
+    ])+'\n',encoding='utf-8')
+    result=analyze_run(create_run([trace],tmp_path/'runs',jank_mode='jank_event_sync',workers=1),workers=1)
+    assert len(result['metrics'])==1
+    assert {row['metric_kind'] for row in result['findings']}=={'jank'}
+    assert not any(row.get('selection_hint',{}).get('kind')=='normal_frame_control'
+                   for row in result['findings'])
 
 
 def test_modes_are_mutually_exclusive_and_produce_different_authorities():

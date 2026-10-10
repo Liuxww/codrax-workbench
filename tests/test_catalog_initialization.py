@@ -1,4 +1,6 @@
 import sqlite3
+import threading
+import time
 import pytest
 from perfsage.vnext import catalog
 
@@ -32,3 +34,63 @@ def test_schema_errors_other_than_contention_are_not_retried(tmp_path,monkeypatc
     with pytest.raises(sqlite3.OperationalError,match='malformed'):
         with catalog.Catalog(tmp_path/'catalog.sqlite').db():pytest.fail('entered')
     assert len(attempts)==1
+
+
+def test_begin_immediate_failure_retries_without_replaying_body(tmp_path,monkeypatch):
+    connect=sqlite3.connect;attempts=[];bodies=[]
+    class Connection:
+        def __init__(self,*args,**kwargs):self.db=connect(*args,**kwargs)
+        def __getattr__(self,name):return getattr(self.db,name)
+        def execute(self,sql,*args):
+            if sql=='BEGIN IMMEDIATE':
+                attempts.append(sql)
+                if len(attempts)==1:raise sqlite3.OperationalError('database is locked')
+            return self.db.execute(sql,*args)
+    monkeypatch.setattr(catalog.sqlite3,'connect',Connection)
+    with catalog.Catalog(tmp_path/'catalog.sqlite').db() as db:
+        bodies.append('once')
+        assert db.in_transaction
+    assert len(attempts)==2 and bodies==['once']
+
+
+def test_actual_writer_lock_release_allows_catalog_transaction(tmp_path):
+    path=tmp_path/'catalog.sqlite';store=catalog.Catalog(path)
+    with store.db():pass
+    locked=threading.Event();release=threading.Event();errors=[]
+    def writer():
+        try:
+            with sqlite3.connect(str(path)) as db:
+                db.execute('BEGIN IMMEDIATE');locked.set()
+                release.wait(3)
+        except Exception as exc:errors.append(exc);locked.set()
+    worker=threading.Thread(target=writer);worker.start()
+    assert locked.wait(3)
+    timer=threading.Timer(.25,release.set);timer.start()
+    try:
+        start=time.monotonic()
+        store.create('after-lock',{},'manifest')
+        assert time.monotonic()-start>=.1
+    finally:
+        release.set();worker.join(3);timer.join(3)
+    assert not errors
+    with store.db() as db:
+        assert db.execute('SELECT run_id FROM run').fetchone()[0]=='after-lock'
+
+
+def test_lock_wait_is_bounded_and_body_not_entered(tmp_path,monkeypatch):
+    store=catalog.Catalog(tmp_path/'catalog.sqlite')
+    with store.db():pass
+    connect=sqlite3.connect;attempts=[]
+    class Connection:
+        def __init__(self,*args,**kwargs):self.db=connect(*args,**kwargs)
+        def __getattr__(self,name):return getattr(self.db,name)
+        def execute(self,sql,*args):
+            if sql=='BEGIN IMMEDIATE':
+                attempts.append(sql);raise sqlite3.OperationalError('database is locked')
+            return self.db.execute(sql,*args)
+    monkeypatch.setattr(catalog.sqlite3,'connect',Connection)
+    monkeypatch.setattr(catalog,'LOCK_WAIT_SECONDS',.2)
+    start=time.monotonic()
+    with pytest.raises(sqlite3.OperationalError,match='locked'):
+        with store.db():pytest.fail('entered')
+    assert len(attempts)>1 and time.monotonic()-start<1

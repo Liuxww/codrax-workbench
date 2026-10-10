@@ -30,6 +30,9 @@ const context=vm.createContext({console,Blob,URLSearchParams,Date,Map,Set,JSON,P
 const run=code=>vm.runInContext(code,context);
 const text=element=>[element.textContent||'',...element.children.map(text)].join(' ');
 async function main() {
+  const css=fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'style.css'),'utf8');
+  assert.match(css,/\.task-progress\{[^}]*min-width:0;[^}]*max-width:100%;[^}]*overflow-wrap:anywhere/);
+  assert.match(css,/\.runs-table th:nth-child\(1\)\{width:180px\}/);
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
   const changed=run("jobActions({id:'old',kind:'analysis',error_code:'analysis_engine_changed',allowed_actions:['resume','rerun']})");
   assert.match(text(changed),/分析引擎已变更/);

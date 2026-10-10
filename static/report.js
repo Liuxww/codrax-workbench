@@ -451,7 +451,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       return durationDiff(b)-durationDiff(a);
     });
     frcount.textContent=rows.length;
-    frlist.innerHTML=rows.length?rows.map(frameCard).join(""):'<div class="empty-state">当前筛选条件下暂无帧数据</div>';
+    frlist.innerHTML=rows.length?rows.map(frameCard).join(""):`<div class="empty-state">${items.length?'当前筛选条件下暂无帧数据':'无丢帧'}</div>`;
     bindTraceOpenButtons(document);
 
   }

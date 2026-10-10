@@ -30,6 +30,17 @@ def _result():
                                        'matrix':[]},impact_attribution={'target_jank_frames':2})
 
 
+def test_empty_jank_report_never_uses_generic_ledger_count():
+    report=adapt(dict(analysis_mode='single_dataset',jank_detection={'mode':'jank_event_sync'},
+        metrics=[],findings=[],groups=[],sources=[{'source_id':'trace','frame_applications':['reader']}],
+        ledgers={'overall':{'target':33,'baseline':0},'by_metric_kind':{}}))
+    assert report['report_layout']['metric_kind']=='jank'
+    assert report['frame']['overview']['target_frame_count']==0
+    assert report['overview']['version_comparison']['target_frame_count']==0
+    assert report['overview']['application_distribution']==[
+        {'app_name':'reader','target_count':0,'baseline_count':0}]
+
+
 def test_inferred_application_counts_and_single_dataset_wording():
     report=adapt(_result())
     assert report['overview']['application_distribution']==[

@@ -49,6 +49,7 @@ def _overall(result, metric_kind=None):
     if metric_kind in by_kind:
         row=by_kind[metric_kind]
         return _number(row.get('target')),_number(row.get('baseline'))
+    if metric_kind=='jank':return 0,0
     ledger=result.get('ledgers',{}).get('overall',{})
     if 'target' in ledger:return _number(ledger.get('target')),_number(ledger.get('baseline'))
     return 0,0
@@ -91,11 +92,15 @@ def _comparison_summary(result,metric_kind):
 def _report_profile(result, findings):
     """Describe report semantics without changing the established UI style."""
     kinds={str(row.get('metric_kind')) for row in result.get('metrics',[]) if row.get('metric_kind')}
+    detection=result.get('jank_detection') or {}
+    if detection.get('mode') and detection['mode']!='external':kinds.add('jank')
     # Page availability is an input-data property, not an anomaly-selection
     # property.  A supplied case/operation dimension must remain navigable even
     # when pruning selects no finding from that scope.
     scopes=[_scope(row) for row in findings]
     scopes.extend(_scope(dict(scope=row.get('scope') or {})) for row in result.get('metrics',[]))
+    scopes.extend(dict(app_name=name,test_scene_name='',atom_scene_operation='')
+                  for source in result.get('sources',[]) for name in source.get('frame_applications',[]))
     has_application=any(row['app_name'] for row in scopes)
     has_test_case=any(row['test_scene_name'] for row in scopes)
     has_operation=any(row['atom_scene_operation'] for row in scopes)
@@ -1250,6 +1255,11 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
         key=lambda row: (-_number(row.get('affected_frames')), row.get('root_cause', '')))
     application_distribution = _aggregate_applications(
         result.get('metrics', []), findings, profile['metric_kind'], group_cases.applications)
+    if profile['metric_kind']=='jank':
+        known={row['app_name'] for row in application_distribution}
+        for name in sorted({name for source in result.get('sources',[])
+                            for name in source.get('frame_applications',[])}-known):
+            application_distribution.append(dict(app_name=name,target_count=0,baseline_count=0))
     explained_jank = _count_explained_jank(groups, by_id)
     global_attribution = _project_global_attribution(result.get('impact_attribution') or {},
                                                      result.get('hypothesis_validation') or {}, target_total, profile['has_baseline'])

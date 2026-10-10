@@ -102,6 +102,17 @@ def test_shallow_planning_rejects_negative_controls_before_query(monkeypatch):
             {'max_normal_control_frames_per_source': -1}, 'numpy', 3)
 
 
+def test_jank_only_planning_never_queries_or_loads_normal_controls(monkeypatch):
+    source={'source_id':'s','side':'target'}
+    entries=[(source,{},[{'metric_kind':'jank','metric_id':'miss'}],{'source_id':'s'})]
+    monkeypatch.setattr(engine,'derive_observations',lambda *args,**kwargs:[{'observation_id':'miss'}])
+    monkeypatch.setattr(engine,'derive_normal_frame_controls',lambda *args,**kwargs:pytest.fail('normal frame queried'))
+    plan=engine._plan_shallow_query_jobs(entries,{'by_source':{}},{},{},'numpy',3,
+        include_normal_controls=False)
+    assert plan.control_entries==[] and plan.control_jobs==[]
+    assert engine._query_run_shallow_facts(plan,BatchCache(),[])==[{'observation_id':'miss'}]
+
+
 @pytest.mark.parametrize('empty_kind', ['shallow', 'control'])
 def test_missing_cohort_retains_independent_query_jobs(monkeypatch, empty_kind):
     plan = compact_plan({'_compact_index_path': 'index.sqlite'})

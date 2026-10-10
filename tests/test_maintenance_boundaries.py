@@ -24,6 +24,7 @@ def test_deep_source_queries_only_misses_and_preserves_result_order(monkeypatch)
             return [SimpleNamespace(value=cached), None]
 
         def run_many(self, stage, version, jobs):
+            assert len(jobs)==1  # Verified cache hits must not be reloaded.
             return [SimpleNamespace(value=job()) for _, job in jobs]
 
     raw = {}
@@ -46,6 +47,24 @@ def test_deep_source_queries_only_misses_and_preserves_result_order(monkeypatch)
     assert finished == 2 and materialized == {'cached', 'miss'}
     assert rows[0]['result'] is cached and rows[1]['result'] is fresh
     assert all(row['analysis_depth'] == 'deep' and row['result']['continuation'] == {'generation': 1} for row in rows)
+
+
+def test_deep_source_progress_separates_query_from_cache_publication(monkeypatch):
+    row=dict(observation_id='frame',thread_id=10,start_ns=1000,end_ns=2000,metric_kind='jank')
+    events=[]
+    class Cache:
+        def lookup_many(self,*args):return [None]
+        def run_many(self,stage,version,jobs):
+            assert events[-1]['phase']=='cache_publish'
+            return [SimpleNamespace(value=compute()) for _,compute in jobs]
+    def query(raw,windows,backend):
+        assert events[-1]['phase']=='fact_query' and events[-1]['query_count']==1
+        return [{}]
+    monkeypatch.setattr(engine,'_continuation_protocol',lambda *args,**kwargs:{})
+    engine._query_deep_source([row],{}, {'sha256':'test'}, {'frame':{'running'}}, {}, {},
+        'numpy',Cache(),[],set(),query,lambda **payload:events.append(payload))
+    assert [event['phase'] for event in events]==['cache_lookup','fact_query','cache_publish','source_complete']
+    assert events[-1]['total']==1 and events[-1]['status']=='completed'
 
 
 def test_deep_expansion_materializes_references_before_analyzer_and_reuses_observations():

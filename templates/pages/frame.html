@@ -48,5 +48,5 @@
     </label>
   </div>
 
-  <section id="frameList" class="frame-list"></section>
+  <section id="frameList" class="frame-list">{% if not report_data.frame.items %}<div class="empty-state">无丢帧</div>{% endif %}</section>
 </section>
