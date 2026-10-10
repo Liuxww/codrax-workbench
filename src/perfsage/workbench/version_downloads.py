@@ -71,6 +71,7 @@ def prepare_version_dataset(store,job,cancelled,progress):
             downloads.append((group,item,context))
     total=len(downloads)
     done=0
+    progress('download',downloaded_files=0,total_files=total)
     for group,item,context in downloads:
         if cancelled():raise WorkbenchError('cancelled',409)
         key=encode([group['selection_id'],item['id']])
@@ -97,7 +98,7 @@ def prepare_version_dataset(store,job,cancelled,progress):
                 sink.finish(version_context=(job['dataset_id'],job['id'],job['attempt'],key,context,verification))
             except BaseException:sink.abort();raise
         done+=1;progress('download',downloaded_files=done,total_files=total,selection_id=group['selection_id'])
-    manifest=prepare_dataset(store,job['dataset_id'],cancelled)
+    manifest=prepare_dataset(store,job['dataset_id'],cancelled,progress=progress)
     # A complete test selection cannot silently degrade to a partial selection.
     if manifest.get('errors'):
         with store.db(write=True) as db:

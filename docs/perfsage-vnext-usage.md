@@ -645,8 +645,8 @@ python scripts/run_trace_vnext.py run /data/traces --workspace outputs/analysis 
 }
 ```
 
-`workers` 控制 Trace 级任务并发，`parser_threads` 控制每个官方进程的解析线程，
-默认 1，避免两层并发相乘挤占资源。未安装工具时保持既有 SYS 读取路径；
+`workers` 控制 Trace 级任务并发。`parser_threads` 仅在 Windows 官方工具上通过 `-tn` 传递，默认 1；
+Linux 工具不支持 `-tn`，不传此参数，工具内部线程由其自身管理。未安装工具时保持既有 SYS 读取路径；
 明确配置了工具路径但文件不存在，或工具运行失败，则明确报错，不静默重跑 Python。
 `doctor` 的 `sys_parser` 项可以检查当前选择。`enabled:false` 仅用于参考路径对照。
 

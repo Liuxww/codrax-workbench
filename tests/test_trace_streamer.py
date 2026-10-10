@@ -61,6 +61,46 @@ def test_shared_fact_projection_and_lazy_locator(database):
     assert 'evidence_references_are_sqlite_row_ids_not_source_lines' in facts['adapter_caveats']
 
 
+def test_state_records_merge_clip_and_sort_per_thread(database):
+    with sqlite3.connect(str(database)) as db:
+        db.execute('DELETE FROM thread_state')
+        db.executemany('INSERT INTO thread_state VALUES(?,?,?,?,?,?,NULL)',[
+            (7,140,30,600,1,'Running'),(2,110,40,500,0,'Running'),
+            (1,100,30,500,0,'Running'),(3,120,10,500,0,'Running'),
+            (4,130,40,500,None,'R'),(5,135,5,500,None,'S'),
+            (6,170,10,500,None,'R+'),(8,180,20,500,1,'Running'),
+            (9,190,20,500,2,'Running'),(10,220,10,500,None,'D-IO'),
+            (11,230,0,500,None,'S'),(12,230,-1,500,None,'S')])
+    with TraceStreamerIndex(database) as index:rows=list(index.iter_state_records())
+    assert rows==[
+        (100,150,500,0,1,1,2),(150,170,500,-1,2,4,4),
+        (170,180,500,-1,2,6,6),(180,200,500,1,1,8,8),
+        (200,210,500,2,1,9,9),(220,230,500,-1,5,10,10),
+        (140,170,600,1,1,7,7)]
+    for tid in (500,600):
+        states=[row for row in rows if row[2]==tid]
+        assert all(left[1]<=right[0] for left,right in zip(states,states[1:]))
+    # The shared projection accepts the normalized intervals without inflated totals.
+    facts=_read_compact_query_facts(discovery(database),[(100,230)])
+    assert sum(row[1]-row[0] for row in facts['states']['500'])==120
+    from perfsage.native_trace import StateIndex
+    totals=StateIndex(facts['states']['500']).totals(100,230)
+    assert totals['running']==80 and totals['runnable']==30 and totals['io']==10
+
+
+def test_state_overlap_half_open_queries_and_equal_start_order(database):
+    with sqlite3.connect(str(database)) as db:
+        db.execute('DELETE FROM thread_state')
+        db.executemany('INSERT INTO thread_state VALUES(?,?,?,?,?,?,NULL)',[
+            (2,100,50,500,None,'S'),(1,100,20,500,0,'Running'),
+            (3,160,10,500,None,'D-NIO')])
+    with TraceStreamerIndex(database,[(120,140)]) as index:
+        assert [(row[0],row[1]) for row in index.iter_state_records()]==[(100,150)]
+    with TraceStreamerIndex(database) as index:
+        assert list(index.iter_state_records())==[
+            (100,120,500,0,1,1,1),(120,150,500,-1,3,2,2),(160,170,500,-1,4,3,3)]
+
+
 def test_many_windows_and_validation(database,tmp_path):
     with TraceStreamerIndex(database,[(100+i*2,101+i*2) for i in range(100)]) as index:
         assert list(index.iter_state_records())
@@ -73,7 +113,8 @@ def test_many_windows_and_validation(database,tmp_path):
         prepare(database,'digest',tmp_path/'cache',max_bytes=1)
 
 
-def test_export_is_closed_atomic_and_reused(database,tmp_path,monkeypatch):
+@pytest.mark.parametrize('platform',['linux','win32','darwin'])
+def test_export_is_closed_atomic_and_reused(database,tmp_path,monkeypatch,platform):
     import shutil
     import perfsage.trace_streamer as module
     calls=[]
@@ -81,6 +122,7 @@ def test_export_is_closed_atomic_and_reused(database,tmp_path,monkeypatch):
         calls.append(command)
         shutil.copyfile(database,command[command.index('-e')+1])
     monkeypatch.setattr(module.subprocess,'run',export)
+    monkeypatch.setattr(module.sys,'platform',platform)
     tool=tmp_path/'tool';tool.write_bytes(b'fixture')
     config={'executable':str(tool)}
     path=prepare(database,'digest',tmp_path/'cache',config)
@@ -88,6 +130,8 @@ def test_export_is_closed_atomic_and_reused(database,tmp_path,monkeypatch):
     assert not list(path.parent.glob('*.tmp.db'))
     assert prepare(database,'digest',path.parent,config)==path
     assert len(calls)==1
+    assert ('-tn' in calls[0])==(platform=='win32')
+    if platform=='win32':assert calls[0][-2:]==['-tn','1']
     with TraceStreamerIndex(path) as index:
         assert index.parsed_events==10
 

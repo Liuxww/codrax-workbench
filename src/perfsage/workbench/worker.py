@@ -163,7 +163,7 @@ def submit_analysis(store,job,request):
     if contexts:config['source_contexts']=contexts
     # The service profile cannot implicitly select historical runs.
     config['history_runs']=[]
-    if request.get('mode'):
+    if request.get('mode') and request.get('kind','trace')!='startup':
         config['jank_detection']=dict(config.get('jank_detection',{}),mode=request['mode'])
     if request.get('history_ids'):
         history=[]
@@ -255,7 +255,8 @@ def execute_job(store,job_id,attempt):
                 manifest=prepare_version_dataset(store,job,lambda:cancellation_requested(store,job_id,attempt),
                     lambda phase,**values:save_projection(store,job_id,attempt,phase,**values))
             else:
-                manifest=prepare_dataset(store,job['dataset_id'],lambda:cancellation_requested(store,job_id,attempt))
+                manifest=prepare_dataset(store,job['dataset_id'],lambda:cancellation_requested(store,job_id,attempt),
+                    progress=lambda phase,**values:save_projection(store,job_id,attempt,phase,**values))
             errors=manifest.get('errors',[])
             save_projection(store,job_id,attempt,'prepare',input_error_count=len(errors),
                             input_errors=[dict(name=error.get('name'),error_code=error.get('error_code'),message=error.get('message')) for error in errors])

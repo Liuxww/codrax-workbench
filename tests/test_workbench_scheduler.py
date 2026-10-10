@@ -248,7 +248,8 @@ def test_registered_inputs_and_mode_reach_existing_facade(store,monkeypatch,kind
     worker.submit_analysis(store,row,request)
     args,kwargs=calls[0]
     assert kwargs['configuration']['history_runs']==[]
-    assert kwargs['configuration']['jank_detection']['mode']=='present_fence'
+    if kind=='startup':assert 'jank_detection' not in kwargs['configuration']
+    else:assert kwargs['configuration']['jank_detection']['mode']=='present_fence'
     assert args[1]=='request-a'
     if kind=='trace':assert args[2]==['registered.ftrace']
     else:

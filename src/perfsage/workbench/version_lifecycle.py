@@ -108,7 +108,7 @@ def check_job(db, kind, request, dataset_id=None, ignore_job=None):
     for job in db.execute("SELECT * FROM jobs WHERE status NOT IN ('completed','partial','failed','cancelled')"):
         if job['id'] == ignore_job:
             continue
-        if version_datasets(db, job['kind'], json.loads(job['request']), job['dataset_id']):
+        if set(ids).intersection(version_datasets(db, job['kind'], json.loads(job['request']), job['dataset_id'])):
             raise WorkbenchError('version_capacity_busy', 409)
 
 

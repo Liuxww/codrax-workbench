@@ -35,7 +35,10 @@ def fields(body,allowed,required=()):
 
 
 def public_job(row,allowed_actions=()):
+    import json
+    projection=json.loads(row['projection'] or '{}')
+    progress={key:projection[key] for key in ('phase','execution_progress','downloaded_files','total_files','prepared_files','prepare_total') if key in projection}
     return dict(id=row['id'],project_id=row['project_id'],creator=row['creator'],kind=row['kind'],
                 status=row['status'],cancel_requested=bool(row['cancel_requested']),
                 error_code=row['error_code'],created=row['created'],updated=row['updated'],
-                allowed_actions=list(allowed_actions))
+                allowed_actions=list(allowed_actions),progress=progress)

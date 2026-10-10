@@ -34,7 +34,7 @@ from .analysis.explanations import needs_state_intervals, state_rows_in_window
 from .analysis.scheduler_patterns import scheduler_transitions
 
 TRACE_FACT_VERSION='trace-facts/15-raw-inode-identity'
-TRACE_QUERY_VERSION='trace-query/17-lock-wait-state-intervals'
+TRACE_QUERY_VERSION='trace-query/18-official-disjoint-thread-states'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
               'render','draw','traversal','measure','layout','present','gpu','surface','compose',

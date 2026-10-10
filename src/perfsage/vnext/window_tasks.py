@@ -20,6 +20,11 @@ SCHEMA='''CREATE TABLE IF NOT EXISTS window_task(
 VERSION='window-task/1'
 
 
+class EngineChangedError(ValueError):
+    """Stable classification for a frozen task that cannot reuse checkpoints."""
+    code='analysis_engine_changed'
+
+
 def _catalog(workspace):return Catalog(Path(workspace).resolve()/'catalog.sqlite')
 
 
@@ -183,6 +188,8 @@ def execute_window_task(workspace,run_id,*,resume=False):
         if status!='queued' and not resume:raise ValueError('task needs explicit resume')
         db.execute("UPDATE window_task SET status='running',owner=?,lease_until=?,cancel_requested=0 WHERE run_id=?",(owner,time()+120,run_id))
     stop=Event();run=Path(workspace).resolve()/run_id
+    from .engine import append_event
+    completed_sources=set()
     def heartbeat():
         while not stop.wait(20):
             with catalog.db() as db:db.execute('UPDATE window_task SET lease_until=? WHERE run_id=? AND owner=?',(time()+120,run_id,owner))
@@ -198,6 +205,8 @@ def execute_window_task(workspace,run_id,*,resume=False):
             by_row={row['window']['row']:row for row in old}
             by_row.update({row['window']['row']:row for row in batch if row.get('status') not in ('failed','cancelled')})
             atomic_text(checkpoint,json.dumps(list(by_row.values()),ensure_ascii=False,allow_nan=False))
+            completed_sources.add(path)
+            append_event(run,stage='windows',finished=len(completed_sources),total=len(request['sources']),unit='traces')
     @contextmanager
     def publication_guard():
         # Hold the owner check and commit under the same metadata transaction;
@@ -210,7 +219,7 @@ def execute_window_task(workspace,run_id,*,resume=False):
     thread=Thread(target=heartbeat,daemon=True);thread.start()
     try:
         revision=_engine_revision()
-        if revision!=request['engine_revision']:raise ValueError('engine changed; submit a new task')
+        if revision!=request['engine_revision']:raise EngineChangedError('engine changed; submit a new task')
         for path,identity in request['sources'].items():
             if _input_identity(path,request['configuration'])!=identity:raise ValueError('task input content changed')
         if request['kind']=='trace':
@@ -231,6 +240,7 @@ def execute_window_task(workspace,run_id,*,resume=False):
                 result={'status':'cancelled'}
             else:result=analyze_run(execution,resume=resume,publication_guard=publication_guard)
         elif request['kind']=='startup':
+            append_event(run,stage='startup',finished=0,unit='startups')
             from ..startup_checkpoint import startup_identity,encode_decision,decode_decision
             from .startup_windows import run_startup_rows
             checkpoint=run/'startup-checkpoints.json'
@@ -243,6 +253,7 @@ def execute_window_task(workspace,run_id,*,resume=False):
                     prior=json.loads(checkpoint.read_text(encoding='utf-8')) if checkpoint.is_file() else {}
                     prior[startup_identity(record)]=value
                     atomic_text(checkpoint,json.dumps(prior,ensure_ascii=False,allow_nan=False))
+                    append_event(run,stage='startup',finished=len(prior),unit='startups')
             config=request['configuration']
             options=dict(analysis_config=config,completed_records=completed,
                 on_record=commit_startup,cancelled=is_cancelled,publication_guard=publication_guard)
@@ -257,6 +268,7 @@ def execute_window_task(workspace,run_id,*,resume=False):
                 run_startup_rows(request['rows'],run,trace_workers=config.get('workers',2),**options)
             result=json.loads((run/'result.json').read_text(encoding='utf-8'))
         else:
+            append_event(run,stage='windows',finished=0,total=len(request['sources']),unit='traces')
             completed={path:json.loads((run/('checkpoint-'+stable_id('source',path)+'.json')).read_text(encoding='utf-8'))
             for path in request['sources'] if (run/('checkpoint-'+stable_id('source',path)+'.json')).is_file()}
             from .window_analysis import run_window_rows

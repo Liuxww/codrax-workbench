@@ -136,6 +136,7 @@ Object.assign(errors,{invalid_windows:'时间窗无效：请填写模板第一�
 Object.assign(errors,{username_exists:'用户名已存在，请换一个用户名。',registration_rate_limited:'注册过于频繁，请稍后重试。'});
 Object.assign(errors,{invalid_archive:'压缩包损坏或格式不支持，请使用有效 ZIP 文件。',invalid_archive_path:'压缩包包含不合法的文件路径，请重新打包。',duplicate_archive_path:'压缩包中存在重复文件路径，请重新打包。',unsupported_archive_member:'压缩包包含加密文件或特殊文件，请使用普通文件重新打包。',archive_no_traces:'ZIP 中没有支持的 Trace 文件。'});
 Object.assign(errors,{version_capacity_busy:'已有一项版本任务占用数据空间，请等待其分析完成并清理原始数据。',version_data_cleaned:'原始数据已清理或已申请清理，请按版本重新获取数据后分析。'});
+Object.assign(errors,{analysis_engine_changed:'分析引擎已变更，原任务不能恢复。请点击“重新分析（新任务）”，或重新提交分析任务；原任务和报告保留。'});
 function registrationForm(open) {
   $('login-title').textContent = open ? '注册 Codrax 账号' : '登录 Codrax';
   $('login-form').hidden = open; $('register-form').hidden = !open;
@@ -277,7 +278,9 @@ function updateAnalysisRanges() {
   const hasExcel=state.datasets.some(data=>selected.has(data.id) && (data.has_excel_windows || (data.assets || []).some(asset=>asset.kind==='windows' && /\.xlsx$/i.test(asset.name || ''))));
   const previous=$('kind-select').value;
   options($('kind-select'),[{id:'trace',name:'丢帧分析'},{id:'startup',name:'应用启动分析'}],item=>item.name,previous);
-  $('analysis-input-help').textContent=hasExcel ? 'Excel 提供开始、结束时间；启动分析在窗内识别启动起点，分析到窗口结束。' : '丢帧分析使用整个 Trace；启动分析自动识别启动起点，分析到首帧。';
+  const startup=$('kind-select').value==='startup';
+  $('mode-field').hidden=startup;$('mode-select').disabled=startup;
+  $('analysis-input-help').textContent=startup ? (hasExcel ? '时间窗启动分析：按 Excel 的开始、结束时间分析。' : '雷达启动分析：自动识别应用启动，分析到首帧。') : (hasExcel ? '按 Excel 时间窗分析丢帧。' : '使用整个 Trace，按所选方式识别丢帧。');
   return hasExcel;
 }
 $('kind-select').addEventListener('change',updateAnalysisRanges);
@@ -347,8 +350,10 @@ async function loadJobs(more = false, generation = state.generation, poll = fals
   $('jobs-more').hidden = !state.jobCursor; renderJobs();
 }
 function jobActions(job, only) {
-  const row = node('div',undefined,'row'); const actions = job.allowed_actions || [];
+  const row = node('div',undefined,'row'); const actions = (job.allowed_actions || []).filter(action => job.error_code!=='analysis_engine_changed' || action!=='resume');
   if(only) return jobActions({...job,allowed_actions:actions.filter(action => action === only)});
+  if(job.kind==='analysis' && (actions.includes('resume') || job.error_code==='analysis_engine_changed')) row.append(node('p',
+    job.error_code==='analysis_engine_changed' ? errors.analysis_engine_changed : '恢复原任务要求分析引擎与提交时一致。若分析引擎已更新，请选择“重新分析（新任务）”，不要恢复旧任务。'));
   if (actions.includes('cancel')) row.append(button('请求取消',async () => {await request(`/jobs/${encodeURIComponent(job.id)}/cancel`,{method:'POST',body:{}}); await loadJobs();}));
   if (actions.includes('resume')) row.append(button('恢复原任务',async () => {await request(`/jobs/${encodeURIComponent(job.id)}/resume`,{method:'POST',body:{}}); await loadJobs();}));
   if (actions.includes('rerun')) row.append(button('重新分析（新任务）',async () => {
@@ -364,13 +369,27 @@ function jobStatus(job) {
     ? '正在停止（尚未确认退出）' : labels[job.status] || job.status;
 }
 function jobTitle(job) {return (job.trace_names || []).join('、') || (job.kind === 'prepare' ? '数据准备' : 'Trace 分析');}
+function progressNode(job) {
+  const progress=job.progress || {}, execution=progress.execution_progress || {};
+  const phases={prepare:'校验输入',download:'下载输入',submit:'引擎交接',analysis:'分析',parse:'解析 Trace',investigate:'根因分析',deep_evidence:'提取证据',startup:'启动分析',windows:'区间分析',cross_frame_discovery:'跨帧分析',render:'生成报告'};
+  const stage=execution.stage || progress.phase;
+  const done=execution.finished ?? (progress.phase==='prepare' ? progress.prepared_files : progress.downloaded_files);
+  const total=execution.total ?? (progress.phase==='prepare' ? progress.prepare_total : progress.total_files);
+  const unit=execution.unit==='startups' ? ' 次启动' : execution.unit==='traces' || stage==='parse' ? ' 份 Trace' : ['investigate','deep_evidence'].includes(stage) ? ' 帧' : '';
+  const box=node('div',undefined,'task-progress');
+  if(job.error_code==='analysis_engine_changed') box.append(node('p','引擎已变更，不能恢复；请重新分析（新任务）。'));
+  const terminal=['completed','partial','failed','cancelled','recovery_required'].includes(job.status);
+  box.append(node('span',`${phases[stage] || stage || '等待执行'}${Number.isFinite(done) ? ` · ${done}${Number.isFinite(total) ? '/'+total : ''}${unit}` : ''}`));
+  if(!terminal && Number.isFinite(total) && total>0 && Number.isFinite(done)) {const bar=node('progress');bar.max=total;bar.value=Math.min(done,total);bar.setAttribute('aria-label','当前阶段进度');box.append(bar);}
+  return box;
+}
 function renderJobs() {
   const list = $('jobs-list'); list.replaceChildren();
   $('jobs-count').textContent = `已加载 ${state.jobs.length} 条记录`;
   if (!state.jobs.length) {const row = node('tr');const cell = node('td','没有匹配的任务记录。','empty-table');cell.setAttribute('colspan','6');row.append(cell);list.append(row);}
   for (const job of state.jobs) {
     const row = node('tr');row.dataset.jobId = job.id;
-    const status = node('td');status.append(node('span',jobStatus(job),`status status-${job.cancel_requested && !['cancelled','completed','partial','failed'].includes(job.status) ? 'stopping' : job.status}`));
+    const status = node('td');status.append(node('span',jobStatus(job),`status status-${job.cancel_requested && !['cancelled','completed','partial','failed'].includes(job.status) ? 'stopping' : job.status}`),progressNode(job));
     const title = node('td',undefined,'run-title');const link = button(jobTitle(job),() => showJob(job.id));link.className = 'run-link';link.title = jobTitle(job);title.append(link,node('span',`${job.kind === 'prepare' ? '数据准备' : '分析'} · ${job.id.slice(-8)}`,'run-id'));title.title = job.id;
     const actor = node('td',job.creator_name || job.creator || '—','run-actor');actor.title = job.creator_name || job.creator || '';
     const created = node('td',new Date(job.created*1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}),'run-time');created.title = new Date(job.created*1000).toLocaleString('zh-CN');
@@ -391,6 +410,7 @@ async function showJob(id) {
   if (generation !== state.generation || state.selectedJob !== id || revision !== state.detailRevision) return;
   $('job-detail').hidden = false; $('job-detail-content').replaceChildren();
   const job = detail.job || detail; $('job-detail-content').append(node('h3',jobTitle(state.jobs.find(item => item.id === id) || job)),node('p',`${job.id} · ${jobStatus(job)}`,'detail-identity'),jobActions(job));
+  $('job-detail-content').append(progressNode({...job,progress:detail.progress || job.progress}));
   const phases = {prepare:'输入准备',download:'下载输入数据',submit:'引擎交接',analysis:'分析执行',launch:'启动进程'};
   if(detail.progress) {
     const progress = detail.progress, resources = progress.resources || {};
@@ -422,7 +442,7 @@ async function showJob(id) {
   }
   $('artifact-list').replaceChildren();
   for (const artifact of rows(artifacts,'artifacts')) {
-    if(artifact.name==='result.json') continue;
+    if(artifact.name==='result.json' || (job.analysis_kind==='startup' && artifact.name==='analysis.json')) continue;
     const row = node('p'); row.append(node('span',artifact.name + ' '));
     if (artifact.media_type === 'text/html' && (artifact.allowed_actions || []).includes('online')) row.append(button('在线阅读',() => openReport(artifact,id,job.project_id)));
     if ((artifact.allowed_actions || []).includes('download')) {const link = node('a','下载'); link.href = API + `/artifacts/${encodeURIComponent(artifact.id)}/download`; link.setAttribute('download',''); row.append(link);}
@@ -804,10 +824,11 @@ function analysisDraft() {
   const dataset_ids = [...$('dataset-selection').querySelectorAll('input:checked')].map(x => x.value);
   if(!dataset_ids.length) throw new Error('请选择至少一个准备完成的数据集。');
   const kind=$('kind-select').value==='startup' ? 'startup' : hasExcel ? 'fence-gap' : 'trace';
-  const payload = {dataset_ids,profile_id:$('profile-select').value,kind,mode:$('mode-select').value,windows:[],history_ids:$('history-input').value.split('\n').map(x => x.trim()).filter(Boolean)};
+  const payload = {dataset_ids,profile_id:$('profile-select').value,kind,windows:[],history_ids:$('history-input').value.split('\n').map(x => x.trim()).filter(Boolean)};
+  if(kind!=='startup') payload.mode=$('mode-select').value;
   payload.frame_platform=$('platform-select').value || 'all';
   if(!payload.profile_id) throw new Error('尚无可用分析配置。');
-  if(!['frame_duration','present_fence','jank_event_sync','frame_interval'].includes(payload.mode)) throw new Error('请选择帧耗时、Fence、雷达或帧间隔。');
+  if(kind!=='startup' && !['frame_duration','present_fence','jank_event_sync','frame_interval'].includes(payload.mode)) throw new Error('请选择帧耗时、Fence、雷达或帧间隔。');
   return {projectId:submissionProject(),...payload};
 }
 async function submitAnalysis() {

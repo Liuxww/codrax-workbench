@@ -28,7 +28,7 @@ def filled_template(path, rows):
                     body.remove(row)
                 for number, values in enumerate(rows, 2):
                     row = ET.SubElement(body, MAIN + 'row', r=str(number))
-                    for column, value in zip('ABCDEF', values):
+                    for column, value in zip('ABCDEFG', values):
                         cell = ET.SubElement(row, MAIN + 'c', r=column + str(number))
                         if isinstance(value, (float, int)):
                             ET.SubElement(cell, MAIN + 'v').text = str(value)
@@ -73,6 +73,21 @@ def test_download_template_is_packaged_and_requires_login(tmp_path):
 def test_template_examples_are_not_silently_imported():
     with pytest.raises(WorkbenchError, match='invalid_windows'):
         decode_windows(TEMPLATE)
+
+
+def test_template_url_column_preserves_source_link(tmp_path):
+    from perfsage.vnext.window_inputs import read_windows, _sheet_rows
+    with ZipFile(TEMPLATE) as archive:
+        _, cells = next(_sheet_rows(archive))
+    assert [cell['value'] for cell in cells.values()] == [
+        'Trace文件', '应用名', '开始时间(ms)', '结束时间(ms)', '用例名', '操作名', 'url']
+    path = tmp_path / 'linked.xlsx'
+    filled_template(path, [['one.ftrace', 'demo', 1.25, 20.5, 'case', 'play',
+                            'https://example.invalid/view/one']])
+    row, = read_windows(path, resolve_relative_paths=False)
+    assert row['trace'] == 'one.ftrace'
+    assert row['trace_url'] == 'https://example.invalid/view/one'
+    assert (row['start_ms'], row['end_ms']) == (1.25, 20.5)
 
 
 @pytest.mark.parametrize('kind', ['fence-gap', 'startup'])

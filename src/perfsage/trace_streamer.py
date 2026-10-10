@@ -114,10 +114,14 @@ def _export(source, digest, directory, config=None, max_bytes=None):
     path = directory/(key+'.db')
     temporary = directory/(key+'.'+uuid.uuid4().hex+'.tmp.db')
     log = directory/(key+'.log')
+    command=[str(tool),str(source),'-e',str(temporary)]
+    # The distributed Linux tool does not accept the Windows -tn option.
+    # Batch concurrency is still controlled by PerfSage's Trace workers.
+    if sys.platform=='win32':command.extend(['-tn',str(threads)])
     try:
         with log.open('wb') as output:
             try:
-                subprocess.run([str(tool), str(source), '-e', str(temporary), '-tn', str(threads)],
+                subprocess.run(command,
                                cwd=str(tool.parent), stdout=output, stderr=subprocess.STDOUT,
                                timeout=timeout, check=True)
             except subprocess.CalledProcessError as exc:
@@ -245,11 +249,30 @@ class TraceStreamerIndex:
     def iter_functions(self): return self._functions()
 
     def iter_state_records(self):
+        """Stream ordered, disjoint states per TID without duplicating CPU time.
+
+        Equal state/CPU overlaps form a union. For conflicting overlaps the
+        earlier (ts, id) record owns the covered time; clip the later record.
+        Preserve adjacent records and gaps rather than inventing transitions.
+        """
         clause,values=self._range()
         codes={'Running':1,'R':2,'R+':2,'S':3,'D':4,'D-NIO':4,'D-IO':5}
+        pending=None
         for row_id,start,duration,tid,cpu,state in self.db.execute(
-                'SELECT id,ts,dur,tid,cpu,state FROM thread_state WHERE dur>0 AND dur<9223372036854775807'+clause+' ORDER BY ts,id',values):
-            yield start,start+duration,tid,-1 if cpu is None else cpu,codes.get(state,0),row_id,row_id
+                'SELECT id,ts,dur,tid,cpu,state FROM thread_state WHERE dur>0 AND dur<9223372036854775807'+clause+' ORDER BY tid,ts,id',values):
+            current=(start,start+duration,tid,-1 if cpu is None else cpu,codes.get(state,0),row_id,row_id)
+            if pending is not None:
+                if tid==pending[2] and start<pending[1]:
+                    if current[3:5]==pending[3:5]:
+                        if current[1]>pending[1]:
+                            pending=(pending[0],current[1],*pending[2:6],row_id)
+                        continue
+                    start=pending[1]
+                    if start>=current[1]:continue
+                    current=(start,*current[1:])
+                yield pending
+            pending=current
+        if pending is not None:yield pending
 
     @staticmethod
     def state_name(code):

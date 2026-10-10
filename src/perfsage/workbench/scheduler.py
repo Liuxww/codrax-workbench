@@ -109,13 +109,19 @@ class Scheduler:
                 item['last_output_check']=time.monotonic()
             sample['output_bytes']=item.get('output_bytes',0)
             projection=json.loads(job['projection'] or '{}');phase=projection.get('phase',job['kind'])
+            progress_values={}
+            if job['kind']=='analysis' and job['engine_run_id'] and job['status'] not in TERMINAL:
+                from ..vnext.tasks import task_progress
+                progress=task_progress(execution_workspace(self.store,job),job['engine_run_id'])
+                if progress:
+                    progress_values['execution_progress']=progress
             stages=projection.get('stage_resources',{})
             stage=stages.setdefault(phase,dict(peak_rss_bytes=0,sampled_seconds=0,cpu_seconds=0))
             stage['peak_rss_bytes']=max(stage['peak_rss_bytes'],sample['rss_bytes'])
             stage['sampled_seconds']+=max(0,sample['elapsed_seconds']-item.get('last_elapsed',0))
             stage['cpu_seconds']+=max(0,sample['cpu_seconds']-item.get('last_cpu',0))
             item['last_elapsed']=sample['elapsed_seconds'];item['last_cpu']=sample['cpu_seconds']
-            save_projection(self.store,job_id,job['attempt'],None,resources=sample,stage_resources=stages)
+            save_projection(self.store,job_id,job['attempt'],None,resources=sample,stage_resources=stages,**progress_values)
             exceeded=(total_rss>self.limits['max_tree_rss_bytes'] or
                       (self.limits['task_timeout_seconds'] is not None and
                        sample['elapsed_seconds']>self.limits['task_timeout_seconds']) or
@@ -178,7 +184,7 @@ class Scheduler:
                 occupied=False
                 if version_ids:
                     for running in db.execute("SELECT * FROM jobs WHERE status IN ('running','preparing','stopping','recovery_required')"):
-                        if running['id']!=job['id'] and version_datasets(db,running['kind'],json.loads(running['request']),running['dataset_id']):occupied=True
+                        if running['id']!=job['id'] and set(version_ids).intersection(version_datasets(db,running['kind'],json.loads(running['request']),running['dataset_id'])):occupied=True
             if version_ids is None:
                 with self.store.db(write=True) as db:db.execute("UPDATE jobs SET status='failed',error_code='version_data_cleaned' WHERE id=?",(job['id'],))
                 continue
@@ -205,8 +211,8 @@ class Scheduler:
                 if status and status['status'] not in ('queued','completed') and not job['explicit_resume']:
                     with self.store.db(write=True) as db:db.execute("UPDATE jobs SET status='recovery_required' WHERE id=?",(job['id'],))
                     continue
-            if any(item['project']==job['project_id'] or item['user']==job['creator'] for item in self.active.values()):continue
-            if any(row['project_id']==job['project_id'] or row['creator']==job['creator'] for row in live):continue
+            if any(item['kind']==kind and (item['project']==job['project_id'] or item['user']==job['creator']) for item in self.active.values()):continue
+            if any(row['kind']==kind and (row['project_id']==job['project_id'] or row['creator']==job['creator']) for row in live):continue
             eligible.append(job)
         return eligible
     def _fair(self,rows):
@@ -225,6 +231,10 @@ class Scheduler:
             current=db.execute('SELECT * FROM jobs WHERE id=?',(job['id'],)).fetchone()
             if current['cancel_requested'] or not authorized(db,current):return
             if current['status'] not in ('accepted','queued','ready'):return
+            projection=json.loads(current['projection'] or '{}')
+            for key in ('execution_progress','downloaded_files','total_files','prepared_files','prepare_total'):projection.pop(key,None)
+            projection['phase']='launch'
+            db.execute('UPDATE jobs SET projection=? WHERE id=?',(encode(projection),job['id']))
             db.execute('UPDATE jobs SET status=?,attempt=?,updated=? WHERE id=?',
                        ('preparing' if job['kind']=='prepare' else 'running',attempt,now,job['id']))
             db.execute('INSERT INTO attempts(id,job_id,number,status,started,phase) VALUES(?,?,?,?,?,?)',

@@ -58,6 +58,18 @@ def test_global_claim_is_atomic_across_projects_and_threads(store):
     with store.db() as db:assert db.execute('SELECT COUNT(*) FROM datasets').fetchone()[0]==1
 
 
+def test_complementary_version_ingestion_does_not_wait_for_analysis(store):
+    dataset(store,'v1');dataset(store,'v2')
+    with store.db(write=True) as db:
+        for name,side in [('v1','target'),('v2','baseline')]:
+            db.execute('UPDATE datasets SET request=? WHERE id=?',(encode({'version_groups':[{'side':side}]}),name))
+        claim(db,'v1')
+    job(store,'running',dataset_id='v1')
+    with store.db(write=True) as db:
+        check_job(db,'prepare',{},dataset_id='v2')
+        with pytest.raises(WorkbenchError,match='version_capacity_busy'):check_job(db,'prepare',{},dataset_id='v1')
+
+
 def test_completed_analysis_cleans_only_owned_inputs_and_retains_history(store):
     dataset(store);job(store,'completed');path=asset(store)
     report=store.root/'report.html';report.write_text('published result')

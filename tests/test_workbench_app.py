@@ -337,6 +337,23 @@ def test_all_logged_in_accounts_can_read_and_stop_shared_tasks(service):
         assert json.loads(db.execute("SELECT details FROM audit WHERE action='admin.task_stop'").fetchone()[0])['reason']=='synthetic capacity test'
 
 
+def test_engine_changed_job_requires_new_task(service):
+    app,client,headers,project,_=service
+    base='/api/workbench/v1/projects/'+project['id']
+    uploaded=client.post(base+'/uploads?name=input.ftrace',content=b'synthetic',headers=headers).json()
+    job_id=uploaded['job']['id']
+    with app.state.store.db(write=True) as db:
+        db.execute("UPDATE jobs SET kind='analysis',request=?,status='failed',error_code='analysis_engine_changed' WHERE id=?",
+                   (json.dumps({'dataset_ids':[uploaded['id']],'kind':'trace'}),job_id))
+    endpoint='/api/workbench/v1/jobs/'+job_id
+    detail=client.get(endpoint).json()
+    assert detail['error_code']=='analysis_engine_changed'
+    assert detail['allowed_actions']==['rerun']
+    assert client.post(endpoint+'/resume',headers=headers).status_code==409
+    result=client.post(endpoint+'/rerun',json={'request_key':'new-engine-run'},headers=headers)
+    assert result.status_code==202 and result.json()['id']!=job_id
+
+
 def test_non_creator_can_cancel_resume_and_rerun_with_own_audit_identity(service):
     app,client,headers,project,outsider=service
     base='/api/workbench/v1/projects/'+project['id']

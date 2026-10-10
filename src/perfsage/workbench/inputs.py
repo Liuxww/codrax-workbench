@@ -448,7 +448,7 @@ def validate_manifest_entry(store, project_id, entry, cancelled=lambda: False):
     return path
 
 
-def prepare_dataset(store, dataset_id, cancelled=lambda: False):
+def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None):
     """Freeze a selection once, then hash/check its exact files on every retry."""
     with store.db() as db:
         dataset = db.execute('SELECT * FROM datasets WHERE id=?', (dataset_id,)).fetchone()
@@ -478,7 +478,9 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False):
                     manifest = proposed
                     db.execute('UPDATE datasets SET manifest=?,status=? WHERE id=?', (encode(manifest), 'preparing', dataset_id))
         entries, errors = [], list(manifest['errors'])
-        for candidate in manifest['candidates']:
+        if progress:progress('prepare',prepared_files=0,prepare_total=len(manifest['candidates']))
+        last_progress=time.monotonic()
+        for position,candidate in enumerate(manifest['candidates'],1):
             _check_cancel(cancelled)
             try:
                 path, _ = _authorized_path(store, dataset['project_id'], candidate)
@@ -504,6 +506,9 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False):
                                    message=exc.message if exc.code=='invalid_windows' else exc.code))
             except OSError:
                 errors.append(dict(asset_id=candidate['asset_id'], name=candidate['name'], error_code='input_unavailable'))
+            if progress and (position==len(manifest['candidates']) or time.monotonic()-last_progress>=.5):
+                progress('prepare',prepared_files=position,prepare_total=len(manifest['candidates']))
+                last_progress=time.monotonic()
         _check_cancel(cancelled)
         manifest = dict(manifest, entries=entries, errors=errors, complete=True)
         with store.db(write=True) as db:

@@ -63,6 +63,27 @@ def test_saved_scope_requires_matching_registered_observation():
     assert list(_scopes(row,{'path':'two.ftrace'}))==[]
 
 
+def test_startup_json_is_internal_even_for_direct_download(service):
+    store,result=registered(service)
+    with store.db(write=True) as db:db.execute('UPDATE jobs SET request=? WHERE id=?',(encode({'kind':'startup'}),'job'))
+    publish_job(store,'job',result,attempt=1)
+    _,client,_,_,_=service
+    assert [row['name'] for row in client.get('/api/workbench/v1/jobs/job/artifacts').json()['items']]==['report.html']
+    with store.db() as db:internal=db.execute("SELECT id FROM artifacts WHERE name='analysis.json'").fetchone()[0]
+    assert client.get('/api/workbench/v1/artifacts/'+internal+'/download').status_code==404
+
+
+def test_job_progress_is_shared_by_list_and_detail(service):
+    store,_=registered(service)
+    progress=dict(stage='parse',finished=2,total=5,unit='traces')
+    with store.db(write=True) as db:
+        db.execute('UPDATE jobs SET projection=? WHERE id=?',(encode(dict(phase='analysis',execution_progress=progress)),'job'))
+    _,client,_,_,_=service
+    listed=client.get('/api/workbench/v1/jobs').json()['items'][0]
+    detail=client.get('/api/workbench/v1/jobs/job').json()
+    assert listed['progress']['execution_progress']==detail['progress']['execution_progress']==progress
+
+
 def test_json_download_preserves_path_like_root_labels_and_order(service):
     store,result=registered(service)
     from pathlib import Path

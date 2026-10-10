@@ -31,6 +31,11 @@ const run=code=>vm.runInContext(code,context);
 const text=element=>[element.textContent||'',...element.children.map(text)].join(' ');
 async function main() {
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
+  const changed=run("jobActions({id:'old',kind:'analysis',error_code:'analysis_engine_changed',allowed_actions:['resume','rerun']})");
+  assert.match(text(changed),/分析引擎已变更/);
+  assert(!text(changed).includes('恢复原任务'));
+  assert(changed.children.some(item=>item.tag==='button' && item.textContent==='重新分析（新任务）'));
+  assert.match(text(run("progressNode({error_code:'analysis_engine_changed',status:'failed'})")),/不能恢复/);
   const variants=[];
   for(let number=1;number<=15;number++) {
     context.iconSlot={id:`slot-${number}`,name:`Codrax ${String(number).padStart(2,'0')}`};
@@ -85,11 +90,18 @@ async function main() {
   get('kind-select').value='trace';assert.equal(run('analysisDraft().kind'),'fence-gap');
   assert.deepEqual(JSON.parse(run('JSON.stringify(analysisDraft().windows)')),[]);
   get('kind-select').value='startup';assert.equal(run('analysisDraft().kind'),'startup');
+  assert.equal(get('mode-field').hidden,true);assert.equal(get('mode-select').disabled,true);
+  assert.equal(run('analysisDraft().mode'),undefined);assert.match(get('analysis-input-help').textContent,/时间窗启动分析/);
   await run("fillAssistantAnalysis({analysis_kind:'trace'})");assert.equal(run('analysisDraft().kind'),'fence-gap');
   get('kind-select').value='startup';run("chooseDatasetForAnalysis('data-new')");assert.equal(get('kind-select').value,'startup');assert.equal(get('kind-select').children.length,2);
   get('profile-select').value='profile';assert.equal(run('analysisDraft().kind'),'startup');
+  assert.match(get('analysis-input-help').textContent,/雷达启动分析/);
+  context.progressJob={status:'running',progress:{execution_progress:{stage:'parse',finished:3,total:10}}};
+  const taskProgress=run('progressNode(progressJob)');assert.match(text(taskProgress),/3\/10 份 Trace/);
+  assert.equal(taskProgress.children[1].tag,'progress');assert.equal(taskProgress.children[1].value,3);
   await run("fillAssistantAnalysis({analysis_kind:'startup'})");assert.equal(run('analysisDraft().kind'),'startup');
   get('kind-select').value='trace';assert.equal(run('analysisDraft().kind'),'trace');
+  assert.equal(get('mode-field').hidden,false);assert.equal(get('mode-select').disabled,false);
   run("state.datasets=[{id:'legacy-data',project_id:'legacy'}];state.profiles=[{id:'global',name:'global'},{id:'legacy-profile',project_id:'legacy',name:'legacy'}]");
   const legacyChecked=new Element('input');legacyChecked.checked=true;legacyChecked.value='legacy-data';get('dataset-selection').children=[legacyChecked];
   assert.equal(run('submissionProject()'),'legacy');await run('updateProfiles()');assert.equal(get('profile-select').children.length,2);
@@ -227,7 +239,7 @@ async function main() {
   // Product click -> version click -> files -> explicit four-group draft.
   route=async path=>({body:path.endsWith('/version/products')?{query_id:'products-q',items:[{id:'p1',name:'产品1'}]}:
     path.endsWith('/version/versions')?{query_id:'versions-q',items:[{id:'b1',name:'版本1'}]}:
-    path.endsWith('/version/files')?{query_id:'files-q',items:[{id:'o1',name:'sample.ftrace',size:100,labels:{test_case:'music'}}]}:{items:[]}});
+    path.endsWith('/version/summary')?{query_id:'files-q',status:'found',file_count:1001,trace_count:1000,test_case_count:1}:{items:[]}});
   await get('version-product').listeners.focus();get('version-product').value='p1';get('version-product').listeners.change();
   // Partial names/IDs, case and whitespace-separated terms filter only choices.
   run("versionGroups[0].productChoices=[{id:'p1',name:'产品1'},{id:'phone-2',name:'Alpha Phone'},{id:'p3',name:'Beta'}]");
@@ -241,9 +253,9 @@ async function main() {
   await get('version-number').listeners.focus();get('version-number').value='b1';await get('version-number').listeners.change();
   get('version-number-filter').value='b1';get('version-number-filter').listeners.input();assert.equal(get('version-number').value,'b1');
   assert.equal(get('version-target-1-files').children.length,1);
-  get('version-target-1-files').children[0].children[0].checked=true;
+  assert.match(text(get('version-target-1-files')),/1001/);
   const versionDraft=JSON.parse(run('JSON.stringify(versionSelectionDraft())'));
-  assert.deepEqual(versionDraft,[{selection_id:'target-1',side:'target',product_id:'p1',version_id:'b1',query_id:'files-q',candidate_ids:['o1']}]);
+  assert.deepEqual(versionDraft,[{selection_id:'target-1',side:'target',product_id:'p1',version_id:'b1',query_id:'files-q'}]);
   get('version-side').value='baseline';
   assert.equal(JSON.parse(run('JSON.stringify(versionSelectionDraft())'))[0].side,'baseline');
   assert.equal(run("versionSideBlocked({dataset_id:'target-data',blocked_sides:['target'],active:false})"),false);
@@ -255,7 +267,7 @@ async function main() {
   let lateFiles;route=async()=>await new Promise(resolve=>{lateFiles=resolve;});
   const loading=get('version-number').listeners.change();await new Promise(resolve=>setImmediate(resolve));
   get('version-product').value='p2';get('version-product').listeners.change();
-  lateFiles({body:{query_id:'late',items:[{id:'old',name:'old.ftrace',size:1}]}});await loading;
+  lateFiles({body:{query_id:'late',status:'found',file_count:1,trace_count:1}});await loading;
   assert.equal(get('version-target-1-files').children.length,0);assert.equal(get('version-number').value,'');
   // Workspace-wide version occupancy and explicit release confirmation.
   route=async()=>({body:{dataset_id:'version-data',status:'ready',can_release:true}});

@@ -78,8 +78,15 @@ def _project(value,*,label=False):
     return value
 
 
+def public_artifact(job,row):
+    # Internal startup JSON remains available to the shared report renderer.
+    return not (json.loads(job['request']).get('kind')=='startup' and row['name'] in ('analysis.json','result.json'))
+
+
 def artifact_response(store,row,operation,load_id=None):
     if row['state']!='published' or operation not in ('online','download'):raise WorkbenchError('not_found',404)
+    with store.db() as db:job=db.execute('SELECT request FROM jobs WHERE id=?',(row['job_id'],)).fetchone()
+    if not job or not public_artifact(job,row):raise WorkbenchError('not_found',404)
     path=_controlled(store,row['project_id'],row['path'])
     if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=row['sha256']:
         raise WorkbenchError('artifact_changed',409)

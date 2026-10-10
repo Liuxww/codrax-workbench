@@ -222,7 +222,8 @@ def test_prepared_service_runs_real_engine_like_direct_facade(service,tmp_path,k
         assert db.execute('SELECT count(*) FROM members WHERE user_id=?',(account['id'],)).fetchone()[0]==0
     monkeypatch.setattr(tasks,'execute_task',lambda *a,**kw:pytest.fail('download must not execute analysis'))
     items=client.get('/api/workbench/v1/jobs/'+job['id']+'/artifacts').json()['items']
-    assert len(items)>=2
+    if kind=='startup':assert [item['name'] for item in items]==['report.html']
+    else:assert len(items)>=2
     for item in items:
         response=client.get('/api/workbench/v1/artifacts/'+item['id']+'/download')
         assert response.status_code==200 and 'attachment' in response.headers['content-disposition']

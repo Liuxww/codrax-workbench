@@ -466,7 +466,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             except WorkbenchError:return []
         if row['status'] in ('accepted','queued','ready','preparing','running'):
             return [] if row['cancel_requested'] else ['cancel']
-        if row['status'] in ('failed','cancelled','recovery_required'):return ['resume','rerun']
+        if row['status'] in ('failed','cancelled','recovery_required'):
+            return ['rerun'] if row['error_code']=='analysis_engine_changed' else ['resume','rerun']
         if row['status'] in ('completed','partial'):return ['rerun']
         return []
 
@@ -476,6 +477,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         value=await body(request,('request_key','dataset_ids','profile_id','kind','mode','windows','history_ids','application_name','frame_platform'),('request_key','dataset_ids','profile_id','kind'))
         if value.get('frame_platform','all') not in ('all','aosp','harmony'):raise WorkbenchError('invalid_frame_platform')
         if value['kind'] not in TASK_KINDS or value.get('mode','frame_duration') not in MODES:raise WorkbenchError('invalid_analysis_kind')
+        if value['kind']=='startup':value.pop('mode',None)
         if not isinstance(value['request_key'],str) or not 1<=len(value['request_key'])<=128:raise WorkbenchError('invalid_request_key')
         if not isinstance(value['dataset_ids'],list) or not value['dataset_ids'] or len(value['dataset_ids'])>100:raise WorkbenchError('invalid_datasets')
         if any(not isinstance(item,str) or not item for item in value['dataset_ids']):raise WorkbenchError('invalid_datasets')
@@ -529,7 +531,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             workspace=execution_workspace(store,row)
             engine_status=tasks.lookup_task(workspace,row['engine_request_id']) if row['engine_request_id'] else None
             if engine_status:projection.update(analysis_failure_summary(workspace,engine_status))
-        result['progress']={k:v for k,v in projection.items() if k in ('phase','checked_at','frozen_entries','input_error_count')}
+        result['progress'].update({k:v for k,v in projection.items() if k in ('checked_at','frozen_entries','input_error_count')})
         numeric=('rss_bytes','peak_rss_bytes','cpu_seconds','output_bytes','elapsed_seconds','global_tree_rss_bytes','disk_free_bytes','memory_budget_bytes')
         result['progress']['resources']={key:value for key,value in projection.get('resources',{}).items() if key in numeric}
         result['progress']['stage_resources']={phase:{key:value for key,value in values.items() if key in ('peak_rss_bytes','sampled_seconds','cpu_seconds')} for phase,values in projection.get('stage_resources',{}).items()}
@@ -568,7 +570,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         actor,row=resource(request,'jobs',job_id,'report.read')
         member=auth.authorize(actor,row['project_id'],'read')
         with store.db() as db:rows=db.execute("SELECT id,name,media_type,access FROM artifacts WHERE job_id=? AND state='published'",(job_id,)).fetchall()
-        return {'items':[dict(r,allowed_actions=['download']+(['online'] if r['media_type']=='text/html' else [])) for r in rows if r['access']!='raw' or member['raw_read']],'next_cursor':None}
+        from .artifacts import public_artifact
+        return {'items':[dict(r,allowed_actions=['download']+(['online'] if r['media_type']=='text/html' else [])) for r in rows if public_artifact(row,r) and (r['access']!='raw' or member['raw_read'])],'next_cursor':None}
 
     @app.get(API+'/artifacts/{artifact_id}/{operation}')
     def artifact_get(artifact_id:str,operation:str,request:Request):
