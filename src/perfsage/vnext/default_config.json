@@ -62,7 +62,9 @@
   },
   "analysis_policy": {},
   "startup_analysis": {
-    "max_wait_queries_per_startup": 32
+    "max_wait_queries_per_startup": 32,
+    "min_branch_impact_ms": 5,
+    "min_branch_impact_ratio": 0.001
   },
   "iterative_analysis": {
     "max_rounds": 3,

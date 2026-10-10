@@ -205,6 +205,9 @@ def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,
             row['complete_us']=first
             row['milestone_evidence']=dict(row.get('milestone_evidence') or {},complete='observed_first_frame')
             records[index]=row
-    return run_startup_analysis(_AutoProvider(records),output,workers=workers,preloaded_facts=preloaded,synthetic=synthetic,
+    outcome=run_startup_analysis(_AutoProvider(records),output,workers=workers,preloaded_facts=preloaded,synthetic=synthetic,
                                 trace_cache=trace_cache,analysis_config=analysis_config,completed_records=completed_records,
                                 on_record=on_record,cancelled=cancelled,publication_guard=publication_guard)
+    from .result_retention import clean_completed_run
+    clean_completed_run(output,outcome['status'])
+    return outcome

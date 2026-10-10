@@ -14,7 +14,9 @@ from .trace_converter import supports as supports_external_conversion
 from perfsage.sys_trace import probe as probe_sys_trace,SysTraceError
 
 
-IGNORED={'.git','.pytest_cache','.codrax','__pycache__','node_modules','outputs','cache'}
+IGNORED={'.git','.pytest_cache','.codrax','__pycache__','node_modules','outputs','cache',
+         'stage-cache','trace_cache','trace-parse-cache','codrax-workspaces',
+         'converted-traces','codrax-text-traces','.venv','venv'}
 IGNORED_FILES={'manifest.json','metadata.json'}
 TRACE_EXTENSIONS=('.ftrace','.systrace','.trace','.sys','.html','.gz','.zip',
                   '.perfetto-trace','.pftrace','.htrace')
@@ -30,11 +32,32 @@ def _trace_candidate(path,trace_conversion):
             supports_external_conversion(path,trace_conversion))
 
 
+def partition_parse_sources(sources,trace_conversion=None):
+    """Exclude diagnostic/auxiliary entries from parse work and its counters."""
+    accepted=[];excluded=[]
+    for source in sources:
+        if source.get('status') not in ('observed','discovered'):
+            excluded.append(source)
+        elif not _trace_candidate(source.get('path',''),trace_conversion):
+            excluded.append(dict(source,status='unsupported',format='unsupported_extension',
+                                 error='unsupported trace extension'))
+        else:accepted.append(source)
+    return accepted,excluded
+
+
 def digest(path):
     h=hashlib.sha256()
     with Path(path).open('rb') as stream:
         for chunk in iter(lambda:stream.read(1024*1024),b''):h.update(chunk)
     return h.hexdigest()
+
+
+def directory_trace_candidate(path,trace_conversion=None):
+    """Generic containers/HTML need content recognition, not suffix alone."""
+    if not _trace_candidate(path,trace_conversion):return False
+    if Path(path).suffix.lower() not in ('.html','.gz','.zip'):return True
+    try:return detect(path) in SUPPORTED_FORMATS+('zip_gzip_text_ftrace','zip_ambiguous')
+    except (OSError,ValueError):return False
 
 
 def _directory_candidates(root,trace_conversion):
@@ -44,11 +67,11 @@ def _directory_candidates(root,trace_conversion):
         directory=pending.pop()
         with os.scandir(directory) as entries:
             for entry in entries:
-                if entry.name in IGNORED:continue
+                if entry.name.lower() in IGNORED:continue
                 if entry.is_dir(follow_symlinks=False):
                     pending.append(Path(entry.path));continue
                 if entry.name.lower() in IGNORED_FILES:continue
-                if _trace_candidate(entry.name,trace_conversion) and entry.is_file():
+                if _trace_candidate(entry.name,trace_conversion) and entry.is_file() and directory_trace_candidate(entry.path,trace_conversion):
                     found.append(Path(entry.path))
     return sorted(found)
 
@@ -139,7 +162,7 @@ def scan(inputs, sides=None, event_names=(), max_bytes=256*1024*1024, trace_conv
             # exact immutable observation. Archive extraction/budgets still run.
             prepared=(prepared_formats or {}).get(str(path)) if file_identity else None
             fmt=prepared if prepared in ('openharmony_sys','text_ftrace','gzip_text_ftrace','html_systrace') else detect(path,event_names,max_bytes)
-            if fmt in ('binary_unsupported','unknown_text','gzip_unsupported_payload',
+            if fmt in ('binary_unsupported','openharmony_sys_invalid','unknown_text','gzip_unsupported_payload',
                        'zip_unsupported_payload') and supports_external_conversion(path,trace_conversion):
                 fmt='external_binary'
             return TraceSource(stable_id('source',[sha,side,str(path)]),str(path),sha,

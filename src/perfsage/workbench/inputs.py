@@ -357,16 +357,17 @@ def _discover(store, dataset, request, cancelled, limits):
     with store.db() as db:
         setting=db.execute("SELECT value FROM settings WHERE key='shared-directory-allowlist'").fetchone()
     immutable_roots=set(json.loads(setting[0])) if setting else set()
-    from perfsage.vnext.importer import TRACE_EXTENSIONS
+    from perfsage.vnext.importer import TRACE_EXTENSIONS, IGNORED, IGNORED_FILES, directory_trace_candidate
     for source in sources:
         _check_cancel(cancelled)
         if not isinstance(source, dict):
             raise WorkbenchError('invalid_input_sources')
         side, kind = source.get('side', 'target'), source.get('kind', 'trace')
         _selection(side, kind)
-        filter_trace_entries=source.get('root_id') in immutable_roots and kind=='trace'
+        filter_trace_entries=kind=='trace'
         try:
             path, revision = _authorized_path(store, dataset['project_id'], source)
+            directory_input=path.is_dir()
             root_path=None
             if source.get('root_id'):
                 with store.db() as db:
@@ -385,6 +386,8 @@ def _discover(store, dataset, request, cancelled, limits):
                         children = []
                         for child in directory:
                             _check_cancel(cancelled)
+                            if filter_trace_entries and (child.name.lower() in IGNORED or child.name.lower() in IGNORED_FILES):
+                                continue
                             # DirEntry normally has the entry type from readdir.
                             # Reject unrelated filenames before building Paths,
                             # checking attributes or admitting preparation work.
@@ -400,6 +403,7 @@ def _discover(store, dataset, request, cancelled, limits):
                     continue
                 if filter_trace_entries:
                     if not current.name.lower().endswith(TRACE_EXTENSIONS):continue
+                    if directory_input and not directory_trace_candidate(current):continue
                 if not current.is_file():
                     errors.append(dict(name=current.name, error_code='input_not_regular'))
                     continue

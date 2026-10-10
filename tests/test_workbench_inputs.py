@@ -102,6 +102,19 @@ def admit(store, sources, limits=None):
     return 'dataset'
 
 
+def test_regular_directory_filters_unrelated_files_before_admission(environment):
+    store,root=environment
+    (root/'real.ftrace').write_bytes(TRACE)
+    for name in ('notes.txt','operations.json','io_map.csv','analysis.sqlite'):
+        (root/name).write_text('not trace')
+    (root/'report.html').write_text('<!doctype html><title>Report</title>')
+    cached=root/'stage-cache';cached.mkdir();(cached/'copy.ftrace').write_bytes(TRACE)
+    task=admit(store,[dict(root_id='root',relative_path='.',kind='trace')])
+    manifest=prepare_dataset(store,task)
+    assert [row['name'] for row in manifest['entries']]==['real.ftrace']
+    assert not manifest['errors']
+
+
 @pytest.mark.parametrize('relative', ['../escape', '/absolute', '\\absolute', 'C:\\file', 'C:relative', '\\\\server\\share', '\\\\?\\C:\\file', '\\\\.\\pipe\\name', 'a:stream', 'a/../b', 'a//b', 'CON', 'aux.txt', 'file.', 'file ', '\x00'])
 def test_path_escapes_rejected(environment, relative):
     _, root = environment
@@ -258,10 +271,10 @@ def test_directory_partial_failure_sides_and_distinct_observations(environment):
     assert [entry['side'] for entry in manifest['entries']] == ['target', 'baseline']
     assert len({entry['asset_id'] for entry in manifest['entries']}) == 2
     assert len({entry['sha256'] for entry in manifest['entries']}) == 1
-    assert manifest['errors'][0]['error_code'] == 'unsupported_trace_format'
+    assert not manifest['errors']  # Unrelated directory members are not failed inputs.
     with store.db() as db:
         row = db.execute('SELECT status,error_code FROM datasets WHERE id=?', (dataset,)).fetchone()
-        assert tuple(row) == ('ready', 'partial_inputs')
+        assert row['status'] == 'ready' and not row['error_code']
 
 
 def test_retry_never_enumerates_a_published_directory(environment):

@@ -221,4 +221,6 @@ def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=
             atomic_text(analysis_path,payload)
             atomic_text(workspace/'report.html',html)
         atomic_text(workspace/'result.json',payload)
+    from ..result_retention import clean_completed_run
+    clean_completed_run(workspace,result['status'])
     return workspace / 'report.html'

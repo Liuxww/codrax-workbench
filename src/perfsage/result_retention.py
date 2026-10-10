@@ -1,0 +1,81 @@
+"""Release task-owned working data only after durable result publication."""
+import json
+import logging
+from pathlib import Path
+from .report_recovery import atomic_text
+
+LOG=logging.getLogger(__name__)
+WORK_DIRECTORIES=('c','stage-cache','trace_cache','trace-parse-cache','trace-downloads',
+                  'codrax-workspaces','converted-traces','codrax','codrax-text-traces')
+WORK_FILES=('fact-query-cache.sqlite','analysis-cache.sqlite','codrax-cache.sqlite','startup-checkpoints.json')
+
+
+def cache_home(run, manifest=None):
+    run=Path(run)
+    if manifest is None:
+        path=run/'import.json'
+        if not path.is_file():return run
+        manifest=json.loads(path.read_text(encoding='utf-8'))
+    # Previously submitted tasks keep their shared-cache layout on resume.
+    return run if manifest.get('cache_scope')=='run' else run.parent
+
+
+def source_cache_root(run, manifest):
+    return cache_home(run,manifest)/('c' if manifest.get('cache_scope')=='run' else 'stage-cache')
+
+
+def source_cache_path(run, source, manifest):
+    identity=source.get('sha256') or source['source_id']
+    # Stage inputs still carry the full digest. Short physical names avoid
+    # Win32 lease-path overflow after moving caches underneath the run.
+    owned=manifest.get('cache_scope')=='run'
+    return source_cache_root(run,manifest)/((identity[:20] if owned else identity)+'.sqlite')
+
+
+def _owned_files(root, target):
+    """Validate all descendants before deleting anything; never follow links."""
+    target.relative_to(root)
+    if target==root:raise ValueError('cannot remove result root')
+    paths=[target]
+    if target.is_dir():paths.extend(target.rglob('*'))
+    for path in paths:
+        if path.is_symlink() or path.resolve()!=path.absolute():
+            raise ValueError('working data contains an external link')
+        path.resolve().relative_to(root)
+    return paths
+
+
+def clean_completed_run(run, status):
+    """No external inputs, shared caches, reports or metadata are deleted."""
+    root=Path(run).resolve()
+    if str(status).lower() not in ('succeeded','completed','pass'):return None
+    if not (root/'report.html').is_file() or not any(
+            (root/name).is_file() for name in ('analysis.json','result.json')):
+        return None
+    targets=[root/name for name in WORK_DIRECTORIES+WORK_FILES]
+    targets.extend(root.glob('checkpoint-*.json'))
+    for name in WORK_FILES[:3]:
+        targets.extend(root.glob(name+'*'))
+    previous_path=root/'result-retention.json'
+    previous=json.loads(previous_path.read_text(encoding='utf-8')) if previous_path.is_file() else {}
+    removed_bytes=previous.get('removed_bytes',0);errors=[];removed=list(previous.get('removed',[]))
+    for target in dict.fromkeys(targets):
+        if not target.exists() and not target.is_symlink():continue
+        try:
+            paths=_owned_files(root,target)
+            for path in sorted(paths,key=lambda p:len(p.parts),reverse=True):
+                if path.is_dir():path.rmdir()
+                else:
+                    size=path.stat().st_size
+                    path.unlink();removed_bytes+=size
+            removed.append(target.name)
+        except (OSError,ValueError) as exc:
+            errors.append(dict(name=target.name,error_type=type(exc).__name__))
+            LOG.warning('stage=result_retention status=cleanup_pending path=%s error=%s',target,exc)
+    receipt=dict(policy='results_only',removed_bytes=removed_bytes,removed=removed,
+                 status='pending' if errors else 'completed',errors=errors,
+                 external_inputs_deleted=False)
+    try:atomic_text(root/'result-retention.json',json.dumps(receipt,ensure_ascii=False,indent=2))
+    except OSError:
+        LOG.exception('stage=result_retention status=receipt_failed root=%s',root)
+    return receipt

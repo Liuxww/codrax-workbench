@@ -4,6 +4,7 @@ from collections import defaultdict
 import json
 import logging
 from pathlib import Path
+from time import perf_counter
 from contextlib import nullcontext
 from .startup_checkpoint import startup_identity, check_cancelled
 
@@ -13,7 +14,7 @@ from .vnext.engine import load_trace_snapshot, trace_snapshot_cache_version
 from .trace_pipeline_vnext import compact_snapshot
 from .native_trace import CompactTraceIndex
 from .fact_query_index import FactQueryIndex
-from .query_runtime import bounded_results
+from .query_runtime import bounded_results,bounded_completed_results
 from .vnext.importer import scan
 from .startup_analysis import validate_startup, describe_startup, analyze_startups
 from .startup_report import render_startup_report
@@ -251,8 +252,9 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
 
 
 def _describe_records(records,facts_by_path,workers,*,completed_records=None,on_record=None,cancelled=lambda:False):
-    """Independent sources overlap; aliases of the same fact owner serialize."""
-    groups=defaultdict(list)
+    """Bound independent launches without copying or serializing Trace arrays."""
+    from .startup_fact_view import StartupFactView
+    pending=[];views={}
     for index,row in enumerate(records):
         check_cancelled(cancelled)
         prior=(completed_records or {}).get(startup_identity(row))
@@ -263,27 +265,42 @@ def _describe_records(records,facts_by_path,workers,*,completed_records=None,on_
         if facts is None:
             yield index,None,None
             continue
-        owner=facts.get('_trace_snapshot',facts)
-        groups[id(owner)].append((index,row,facts))
+        # Presentation identifiers are read-only after indexing. Build once per
+        # source before workers start; per-launch query caches remain private.
+        if facts.get('slices') and '_startup_presentation_index' not in facts:
+            from .startup_presentation import HarmonyPresentationIndex
+            facts['_startup_presentation_index']=HarmonyPresentationIndex(facts)
+        view=views.setdefault(id(facts),None)
+        if view is None:view=views[id(facts)]=StartupFactView(facts)
+        pending.append((index,row,view))
 
-    def describe_group(group):
-        results=[]
-        for index,row,facts in group:
-            check_cancelled(cancelled)
-            try:
-                item=describe_startup(row,facts)
-            except ValueError as exc:
-                results.append((index,None,str(exc)))
-                continue
-            check_cancelled(cancelled)
-            if on_record:on_record(row,item)
-            results.append((index,item,None))
-        return results
+    def describe_record(record):
+        index,row,view=record
+        original=view.facts
+        facts=view.for_startup(row)
+        facts.pop('_startup_wait_query_cache',None)
+        raw=original.get('_trace_snapshot')
+        if raw is not None:
+            private=dict(raw)
+            for key in ('_query_hydration','_compact_query_records','_explanation_state_index'):
+                private.pop(key,None)
+            private['_fact_query_index']=FactQueryIndex()
+            facts['_trace_snapshot']=private
+        started=perf_counter()
+        check_cancelled(cancelled)
+        try:item=describe_startup(row,facts)
+        except ValueError as exc:return index,None,str(exc)
+        check_cancelled(cancelled)
+        if on_record:on_record(row,item)
+        LOG.info('stage=startup_instance startup_id=%s elapsed_ms=%.1f queries=%s pruned=%s',
+            row.get('startup_id'),(perf_counter()-started)*1000,
+            item.get('wait_analysis',{}).get('queries'),
+            item.get('wait_analysis',{}).get('pruning',{}).get('skipped_branches'))
+        return index,item,None
 
-    if workers==1 or len(groups)<2:
-        for group in groups.values():
-            yield from describe_group(group)
+    if workers==1 or len(pending)<2:
+        for record in pending:yield describe_record(record)
     else:
-        with ThreadPoolExecutor(max_workers=min(workers,len(groups))) as pool:
-            for results in bounded_results(pool,describe_group,groups.values(),workers):
-                yield from results
+        with ThreadPoolExecutor(max_workers=min(workers,len(pending))) as pool:
+            yield from bounded_completed_results(pool,describe_record,pending,workers,
+                check=lambda:check_cancelled(cancelled))

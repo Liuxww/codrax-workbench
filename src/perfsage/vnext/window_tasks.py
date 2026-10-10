@@ -75,7 +75,7 @@ def submit_startup_task(workspace,request_id,inputs,*,configuration,baseline=Non
 
 def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,kind):
     """Freeze an explicit Trace file set, not a mutable directory glob."""
-    from .importer import IGNORED,IGNORED_FILES,_trace_candidate
+    from .importer import _directory_candidates,_trace_candidate
     if not isinstance(configuration,dict):raise ValueError('configuration must be an object')
     def expand(values):
         if not isinstance(values,list) or not values:raise ValueError('inputs must be a nonempty path list')
@@ -84,8 +84,7 @@ def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=No
             if not isinstance(value,str) or not value:raise ValueError('input path must be a string')
             root=Path(value).resolve()
             if not root.exists():raise ValueError('input path missing')
-            paths=[root] if root.is_file() else sorted(p for p in root.rglob('*') if p.is_file()
-                and not any(part in IGNORED for part in p.relative_to(root).parts) and p.name not in IGNORED_FILES)
+            paths=[root] if root.is_file() else _directory_candidates(root,configuration.get('trace_conversion'))
             found.extend(str(p) for p in paths if _trace_candidate(p,configuration.get('trace_conversion')))
         if not found:raise ValueError('input has no Trace files')
         return list(dict.fromkeys(found))
@@ -288,4 +287,7 @@ def execute_window_task(workspace,run_id,*,resume=False):
             raise
     finally:stop.set();thread.join(timeout=1)
     with catalog.db() as db:db.execute('UPDATE window_task SET status=?,lease_until=0 WHERE run_id=? AND owner=?',(final,run_id,owner))
+    if final=='completed':
+        from ..result_retention import clean_completed_run
+        clean_completed_run(run,final)
     return window_task_status(workspace,run_id)

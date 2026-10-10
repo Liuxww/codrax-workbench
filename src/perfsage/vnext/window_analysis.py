@@ -1459,4 +1459,6 @@ def run_window_rows(input_rows, workspace, *, kind, download_workers=4,trace_wor
         else:
             html=_html(report)
         atomic_text(workspace/'report.html',html)
+    from ..result_retention import clean_completed_run
+    clean_completed_run(workspace,report.get('status','completed'))
     return workspace / 'report.html'

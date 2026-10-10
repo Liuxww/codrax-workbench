@@ -34,6 +34,37 @@ def test_wait_uses_shared_frame_blocker_analysis_without_trace_chart():
     assert again['wait_analysis']['queries']==0  # identical facts/window reused
 
 
+def test_tiny_attributed_branch_is_pruned_before_deep_query(monkeypatch):
+    row,facts=fixture()
+    cost=row['flow_analysis']['stages'][0]['causes'][0]
+    cost['duration_ms']=1.  # Long containing call, only 1ms attributed work.
+    import perfsage.trace_pipeline_vnext as trace
+    monkeypatch.setattr(trace,'query_snapshot',lambda *a,**k:(_ for _ in ()).throw(AssertionError('deep query')))
+    explain_startup_waits(row,facts)
+    assert row['wait_analysis']['queries']==0
+    assert row['wait_analysis']['pruning']==dict(threshold_ms=5.,skipped_branches=1,skipped_contribution_ms=1.)
+    assert row['flow_analysis']['stages'][0]['causes']==[]
+
+
+def test_pruning_threshold_can_be_disabled_without_changing_root_rules():
+    row,facts=fixture()
+    facts['_startup_wait_config']['startup_analysis']=dict(min_branch_impact_ms=0,min_branch_impact_ratio=0)
+    explain_startup_waits(row,facts)
+    assert row['wait_analysis']['queries']==1
+    assert row['flow_analysis']['stages'][0]['causes'][0]['title']=='postAndWait被RenderThread阻塞，decodeImage高负载'
+
+
+def test_repeated_small_calls_are_not_pruned_when_total_contribution_is_large():
+    row,facts=fixture()
+    original=row['flow_analysis']['stages'][0]['causes'][0]
+    row['flow_analysis']['stages'][0]['causes']=[
+        dict(original,duration_ms=3,intervals_us=[[0,3000]]),
+        dict(original,duration_ms=3,intervals_us=[[10000,13000]])]
+    explain_startup_waits(row,facts)
+    assert row['wait_analysis']['pruning']['skipped_branches']==0
+    assert row['wait_analysis']['queries']==2
+
+
 def test_mixed_startup_states_produce_load_and_blocker_roots_in_one_query():
     row,facts=fixture()
     facts['_trace_snapshot']['states']['10']=[

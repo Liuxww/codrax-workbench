@@ -14,6 +14,7 @@ import shutil
 import subprocess
 
 from perfsage.stage_cache_vnext import StageCache
+from perfsage.result_retention import cache_home
 from .contracts import stable_id
 from .cross_frame import hypothesis_impact_ns,hypothesis_signature
 from .trace_converter import convert as convert_trace,validate_config as validate_trace_conversion
@@ -488,7 +489,7 @@ def delegate(run_dir,findings,sources,config,cancel_check=None):
                     try:
                         adapter=dict(validate_trace_conversion(adapter),extensions=['.sys'])
                         converted=convert_trace(source['path'],source['sha256'],adapter,
-                            Path(run_dir).parent/'codrax-text-traces',
+                            cache_home(run_dir)/'codrax-text-traces',
                             int(adapter.get('max_trace_bytes',2147483648)))
                         source['codrax_trace_path']=converted['path']
                     except Exception as exc:
@@ -510,7 +511,7 @@ def delegate(run_dir,findings,sources,config,cancel_check=None):
         -max(0,row.get('end_ns',0)-row.get('start_ns',0)),row['observation_id']))
     summary['eligible']=len(eligible);selected=eligible[:config['max_tasks_per_run']]
     summary['deferred']=len(eligible)-len(selected)
-    cache=StageCache(Path(run_dir).parent/'codrax-cache.sqlite')
+    cache=StageCache(cache_home(run_dir)/'codrax-cache.sqlite')
     version=['codrax-frame/7',config['semantic_version']]
     pending=[]
     for finding in selected:

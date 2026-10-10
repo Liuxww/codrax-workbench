@@ -58,6 +58,10 @@ def test_excel_fallback_retains_desktop_response_before_application_work(tmp_pat
     assert row['milestone_evidence']['first_frame']=='application_draw_completed_fallback'
     assert [p['duration_ms'] for p in row['trace_view']['phase_status']]==[50,300,1750]
     assert [p['label'] for p in row['trace_view']['overview_phases']]==['响应','首帧','完成']
+    assert trace.is_file()
+    assert not (report.parent/'trace_cache').exists()
+    assert not (report.parent/'trace-downloads').exists()
+    assert json.loads((report.parent/'result-retention.json').read_text())['status']=='completed'
 
 
 def test_excel_focus_does_not_hide_first_draw_before_focus():

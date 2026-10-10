@@ -28,6 +28,15 @@ def explain_startup_waits(row,facts):
     candidates=sorted([(part,cost) for part in stages for cost in part['causes']
                        if cost['state'] in WAIT_STATES or
                        (cost['state']=='Running' and (raw is not None or cost['thread_name']!='主线程'))],key=lambda p:-p[1]['duration_ms'])
+    from .startup_pruning import branch_threshold_ms
+    threshold=branch_threshold_ms(row,cfg)
+    totals={}
+    def branch_key(cost):return cost['thread_name'],tuple(cost['path']),cost['state']
+    for _,cost in candidates:
+        key=branch_key(cost);totals[key]=totals.get(key,0)+cost['duration_ms']
+    pruned=[(part,cost) for part,cost in candidates if totals[branch_key(cost)]<threshold]
+    for part,cost in pruned:part['causes'].remove(cost)
+    candidates=[(part,cost) for part,cost in candidates if totals[branch_key(cost)]>=threshold]
     for part,cost in candidates:
         resolved=[];unresolved=[];selections=[]
         tid=row['thread_id'] if cost['thread_name']=='主线程' else next(
@@ -87,7 +96,9 @@ def explain_startup_waits(row,facts):
         span['conclusion_supported']=bool(supported)
         if supported:
             span['resolved_title']=supported[0]['title']
-    row['wait_analysis']=dict(queries=used,max_queries=limit,branches=audit)
+    row['wait_analysis']=dict(queries=used,max_queries=limit,branches=audit,
+        pruning=dict(threshold_ms=threshold,skipped_branches=len(pruned),
+                     skipped_contribution_ms=sum(cost['duration_ms'] for _,cost in pruned)))
 
 
 def resolved_wait_title(row,path,state):

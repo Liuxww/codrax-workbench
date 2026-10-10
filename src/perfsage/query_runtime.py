@@ -1,6 +1,7 @@
 """Bounded scheduling and residency, separate from evidence and cache policy."""
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait,FIRST_COMPLETED
 from threading import Condition, Lock
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Protocol
@@ -47,6 +48,29 @@ def bounded_results(pool, function, items, limit, check=lambda: None, source_key
     finally:
         for future in pending:
             future.cancel()
+
+
+def bounded_completed_results(pool,function,items,limit,check=lambda:None):
+    """Refill on completion, without a slow first item idling other workers."""
+    iterator=iter(items);pending=set()
+    def submit():
+        check()
+        try:item=next(iterator)
+        except StopIteration:return False
+        pending.add(pool.submit(function,item));return True
+    try:
+        for _ in range(limit):
+            if not submit():break
+        while pending:
+            check()
+            done,_=wait(pending,timeout=.1,return_when=FIRST_COMPLETED)
+            for future in done:
+                pending.remove(future)
+                value=future.result()
+                submit()
+                yield value
+    finally:
+        for future in pending:future.cancel()
 
 
 @dataclass(frozen=True)

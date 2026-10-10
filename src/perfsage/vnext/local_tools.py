@@ -107,7 +107,7 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120):
     scope_sources=[source for source in sources if source.get('status','observed') in ('observed','discovered')]
     scope_groups={}
     for source in scope_sources:
-        root=str(Path(source.get('data_directory') or Path(source['path']).parent).resolve())
+        root=str(Path(source.get('case_directory') or source.get('data_directory') or Path(source['path']).parent).resolve())
         scope_groups.setdefault((source['side'],root),[]).append(source)
     scope_jobs=[]
     for index,((side,root),group) in enumerate(scope_groups.items()):
@@ -178,7 +178,7 @@ def io_converter_config(tool_dir=None):
 
 def _source_matches(record, source):
     if record.get('data_directory'):
-        root=Path(source.get('data_directory') or Path(source.get('path','')).parent).resolve()
+        root=Path(source.get('case_directory') or source.get('data_directory') or Path(source.get('path','')).parent).resolve()
         return record.get('side')==source.get('side') and Path(record['data_directory']).resolve()==root
     if record.get('_unresolved_source'):
         return False

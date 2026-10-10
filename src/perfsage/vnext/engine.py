@@ -15,6 +15,7 @@ import uuid
 import sqlite3
 
 from perfsage.stage_cache_vnext import StageCache
+from perfsage.result_retention import cache_home, source_cache_root, source_cache_path, clean_completed_run
 from perfsage.query_runtime import SourceQueryRuntime, SourceQueryJob
 from perfsage.fact_query_index import FactQueryIndex
 from perfsage.fact_record_store import SnapshotReference, write_snapshot
@@ -43,6 +44,7 @@ from .contracts import stable_id,validate_constraints
 from .jank_detection import (validate_config as validate_jank_detection, detect as detect_jank,
                              excluded_jank_thread,JANK_DETECTION_VERSION,frame_markers,DO_FRAME)
 from .importer import scan,read_metric_bundle
+from .case_identity import from_trace_path
 from .investigation import (group_findings,attach_counterexamples,
                             invalidate_optimizations_from_group_validation)
 from ..analysis.pipeline import analyze_observation, plan_evidence_query, analysis_policy
@@ -334,9 +336,13 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
     directory_roots=[root for root in input_roots if root.is_dir()]
     for source in sources:
         trace_path=Path(source['path']).resolve()
+        case_identity=from_trace_path(trace_path)
         directories=[root for root in directory_roots if root in trace_path.parents]
         source['data_directory']=str(max(directories,key=lambda root:len(root.parts))
                                      if directories else trace_path.parent)
+        if case_identity:
+            source.update(case_identity)
+            source['data_directory']=case_identity['case_directory']
         context=(config.get('source_contexts') or {}).get(str(trace_path))
         if context:
             source.update({key:context[key] for key in ('data_directory','operation_files','io_map_file','capture_name') if key in context})
@@ -362,7 +368,16 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
     selected_history=(config.get('history_runs') or []) if analysis_config is not None and history_runs is None else (history_runs or [])
     config['history_runs']=list(dict.fromkeys(str(value) for value in selected_history if str(value).strip()))
     metric_bundle=read_metric_bundle(metrics)
+    LOG.warning('run_id=%s stage=scope_catalog status=running message=获取用例和操作 sources=%d',run_id,len(sources))
+    append_event(run,run_id=run_id,stage='scope_catalog',status='running',sources=len(sources))
+    scope_started=perf_counter()
     local=collect_local_tools(run,sources,config['jank_detection']['mode'],tool_dir)
+    scope_status=(local['status'].get('scope_catalog') or {}).get('status','not_installed')
+    case_count=len({row['test_case_name'] for row in local['scopes']})
+    LOG.warning('run_id=%s stage=scope_catalog status=%s cases=%d operations=%d elapsed_ms=%.3f',
+                run_id,scope_status,case_count,len(local['scopes']),(perf_counter()-scope_started)*1000)
+    append_event(run,run_id=run_id,stage='scope_catalog',status=scope_status,
+                 cases=case_count,operations=len(local['scopes']))
     if local['jank']:
         if any(row.get('metric_kind')=='jank' for row in metric_bundle['records']):
             local['status']['external_jank']=dict(status='ignored_ambiguous',records=0)
@@ -380,7 +395,7 @@ def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run
             ('target','baseline') if baseline else ('target',))
         provider_jank=provider_jank_metrics(provider_rows)
         metric_bundle['records'].extend(provider_jank)
-    manifest=dict(schema='perfsage-vnext-import/1',run_id=run_id,created=time(),sources=sources,
+    manifest=dict(schema='perfsage-vnext-import/1',run_id=run_id,created=time(),sources=sources,cache_scope='run',
                    metrics=metric_bundle['records'],present_fences=metric_bundle['present_fences'],
                    comparison_context=metric_bundle['comparison_context'],
                    provider_events=provider_events,provider_jank_count=len(provider_jank),
@@ -529,7 +544,7 @@ def _parse_source(args):
             if validate_identity(source['path'],source['file_identity'])!=source['sha256']:
                 raise ValueError('immutable identity key mismatch')
             fmt=detect(source['path'],(limits.get('present_fence_adapter') or {}).get('event_names',[]),limits['max_bytes'])
-            if fmt in ('binary_unsupported','unknown_text','gzip_unsupported_payload','zip_unsupported_payload'):
+            if fmt in ('binary_unsupported','openharmony_sys_invalid','unknown_text','gzip_unsupported_payload','zip_unsupported_payload'):
                 from .trace_converter import supports
                 if supports(source['path'],limits.get('trace_conversion')):fmt='external_binary'
             source=dict(source,format=fmt,status='observed')
@@ -1291,6 +1306,9 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
         started=started,
         publication_guard=publication_guard,
     )
+    LOG.warning('run_id=%s stage=scope_catalog status=loaded cases=%d operations=%d origin=import_snapshot',
+                manifest['run_id'],len({row.get('test_case_name') for row in manifest.get('local_scopes') or []}),
+                len(manifest.get('local_scopes') or []))
     parsed_sources = _parse_run_sources(context)
     with SourceQueryRuntime(workers,query_snapshot,
                             lambda: _raise_if_cancelled(run,'fact_query')) as runtime:
@@ -1303,6 +1321,53 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
 
 
 def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
+    """Complete one business source batch before admitting the next."""
+    from .case_batches import source_batches
+    from .importer import partition_parse_sources
+    manifest=context.manifest
+    sources,excluded=partition_parse_sources(manifest['sources'],context.config.get('trace_conversion'))
+    if excluded:
+        LOG.warning('run_id=%s stage=parse_admission status=completed traces=%d excluded=%d',
+                    manifest['run_id'],len(sources),len(excluded))
+        append_event(context.run,run_id=manifest['run_id'],stage='parse_admission',status='completed',
+                     traces=len(sources),excluded=len(excluded))
+    parse_context=replace(context,manifest=dict(manifest,sources=sources)) if excluded else context
+    if not manifest.get('local_scopes') or not sources:
+        result=_parse_source_batch(parse_context)
+        if not excluded:return result
+        order={row['source_id']:index for index,row in enumerate(manifest['sources'])}
+        rows=result.parsed+[(s,None,dict(stage='import_filter',status=s['status'],elapsed_ms=0)) for s in excluded]
+        return replace(result,parsed=sorted(rows,key=lambda row:order[row[0]['source_id']]))
+    batches=source_batches(sources,manifest['local_scopes'])
+    # Splitting admission must not accidentally switch a large SYS run back
+    # to retaining every full snapshot merely because each case is small.
+    force_records=sum(Path(row.get('path','')).suffix.lower()=='.sys' and
+                      row.get('status') in ('observed','discovered')
+                      for row in sources)>context.workers
+    parsed=[];result=None
+    for position,batch in enumerate(batches,1):
+        _raise_if_cancelled(context.run,'case_batch')
+        payload=dict(batch=position,batches=len(batches),cases=batch['cases'],case_identities=batch['case_identities'],
+                     ownership=batch['ownership'],sources=len(batch['sources']))
+        LOG.warning('run_id=%s stage=case_batch status=running batch=%d/%d cases=%s ownership=%s sources=%d',
+                    manifest['run_id'],position,len(batches),batch['case_identities'],batch['ownership'],len(batch['sources']))
+        append_event(context.run,run_id=manifest['run_id'],stage='case_batch',status='running',**payload)
+        result=_parse_source_batch(replace(context,manifest=dict(manifest,sources=batch['sources'])),
+                                   force_records=force_records)
+        parsed.extend(result.parsed)
+        append_event(context.run,run_id=manifest['run_id'],stage='case_batch',status='completed',**payload)
+        LOG.warning('run_id=%s stage=parse progress=%d/%d status=%s',manifest['run_id'],
+                    len(parsed),len(sources),'completed' if position==len(batches) else 'running')
+        append_event(context.run,run_id=manifest['run_id'],stage='parse',
+                     status='completed' if position==len(batches) else 'running',
+                     finished=len(parsed),total=len(sources))
+    parsed.extend((s,None,dict(stage='import_filter',status=s['status'],elapsed_ms=0)) for s in excluded)
+    order={row['source_id']:index for index,row in enumerate(manifest['sources'])}
+    parsed.sort(key=lambda row:order[row[0]['source_id']])
+    return replace(result,parsed=parsed)
+
+
+def _parse_source_batch(context: AnalysisContext, *, force_records=False) -> ParsedSources:
     """Parse each content digest once; preserve ordered aliases and pool retry behavior."""
     backend = context.backend
     config = context.config
@@ -1310,8 +1375,9 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
     run = context.run
     workers = context.workers
     # One database per content digest avoids cross-process SQLite writer
-    # contention while still reusing parsing across runs and both sides.
-    cache_root=run.parent/'stage-cache';cache_root.mkdir(parents=True,exist_ok=True)
+    # contention while reusing parsing across both sides of this task.
+    cache_root=source_cache_root(run,manifest)
+    cache_root.mkdir(parents=True,exist_ok=True)
     budgets=config.get('budgets',{})
     native_path=discover_native_library()
     lexer_backend='cpp' if native_path and backend!='python' else 'python'
@@ -1325,8 +1391,10 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
     max_threads_per_metric=int(budgets.get('max_threads_per_metric',32))
     if max_threads_per_metric<1:raise ValueError('max_threads_per_metric must be positive')
     analysis_sources=[_validated_source(source) for source in manifest['sources']]
-    tasks=[(s,str(cache_root/((s.get('sha256') or s['source_id'])+'.sqlite')),limits)
-           for s in analysis_sources]
+    inactive=[(s,None,dict(stage='import_filter',status=s['status'],elapsed_ms=0))
+              for s in analysis_sources if s.get('status') not in ('observed','discovered')]
+    tasks=[(s,str(source_cache_path(run,s,manifest)),limits)
+           for s in analysis_sources if s.get('status') in ('observed','discovered')]
     # Warm cache hits can create separate mappings for content aliases, so
     # count source entries rather than only distinct content digests.
     record_sources=[s for s in analysis_sources
@@ -1334,7 +1402,7 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
                        (s.get('status')=='discovered' and Path(s['path']).suffix.lower()=='.sys')]
     # Small batches already retain no more complete SYS facts than the query
     # residency bound. Avoid derived-store writes and reloading for those runs.
-    use_records=len(record_sources)>workers
+    use_records=force_records or len(record_sources)>workers
     parse_source=_parse_source_for_worker if use_records else _parse_source
     parsed=[];pending=[];pending_hashes=set()
     for task in tasks:
@@ -1397,7 +1465,7 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
         parsed=completed
     parsed_ids={row[0]['source_id'] for row in parsed}
     by_hash={row[0].get('sha256'):row for row in parsed if row[0].get('sha256')}
-    for source in analysis_sources:
+    for source in (task[0] for task in tasks):
         if source['source_id'] in parsed_ids:continue
         representative=by_hash.get(source.get('sha256'))
         if representative:
@@ -1415,6 +1483,8 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
     if tasks:
         LOG.warning('run_id=%s stage=parse progress=%d/%d status=completed',manifest['run_id'],len(parsed),len(tasks))
         append_event(run,run_id=manifest['run_id'],stage='parse',status='completed',finished=len(parsed),total=len(tasks))
+    parsed.extend(inactive)
+    parsed.sort(key=lambda row:ordered[row[0]['source_id']])
     return ParsedSources(
         budgets=budgets,
         max_threads_per_metric=max_threads_per_metric,
@@ -1678,7 +1748,7 @@ def _prepare_run_facts(
     max_threads_per_metric = parsed_sources.max_threads_per_metric
     runtime=context.query_runtime
     query_facts=query_snapshot if runtime is None else runtime.query
-    fact_query_cache = StageCache(context.run.parent/'fact-query-cache.sqlite',
+    fact_query_cache = StageCache(cache_home(context.run,manifest)/'fact-query-cache.sqlite',
         **({'compute_many':runtime.compute_many} if runtime is not None else {}))
     fact_query_version = [trace_pipeline_module.TRACE_QUERY_VERSION,
                           trace_pipeline_module.TRACE_FACT_VERSION]
@@ -2007,7 +2077,7 @@ def _investigate_run_evidence(context: AnalysisContext, facts: PreparedFacts) ->
     run = context.run
     sources = facts.sources
     findings=[];decisions=[];optimizations=[]
-    investigation_cache=StageCache(run.parent/'analysis-cache.sqlite')
+    investigation_cache=StageCache(cache_home(run,manifest)/'analysis-cache.sqlite')
     investigation_version=[investigation_module.INVESTIGATION_VERSION,'absolute-validation-hypotheses/1']
     source_index=load_index(config.get('source_index'))
     # Matched baseline frames are comparison evidence, not independent issues.
@@ -2421,7 +2491,9 @@ def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gua
     catalog=Catalog(run.parent/'catalog.sqlite')
     if resume:_clear_cancellation(run,manifest['run_id'])
     try:
-        return _analyze_run(run,workers=workers,backend=backend,resume=resume,publication_guard=publication_guard)
+        result=_analyze_run(run,workers=workers,backend=backend,resume=resume,publication_guard=publication_guard)
+        clean_completed_run(run,result['status'])
+        return result
     except AnalysisCancelled as exc:
         with publication_guard():
             catalog.stage(manifest['run_id'],'analyze','cancelled',error=str(exc))
@@ -2478,9 +2550,9 @@ def _resume_investigation_frontiers(run, manifest, result, candidates, additiona
         trace_conversion=config.get('trace_conversion'),
         trace_streamer=config.get('trace_streamer'),
         function_candidate_policy=config.get('function_candidate_policy'))
-    cache_root=run.parent/'stage-cache';cache_root.mkdir(parents=True,exist_ok=True)
+    cache_root=source_cache_root(run,manifest);cache_root.mkdir(parents=True,exist_ok=True)
     source_by_id={row['source_id']:row for row in manifest.get('sources',[])};raw_by_source={}
-    fact_cache=StageCache(run.parent/'fact-query-cache.sqlite')
+    fact_cache=StageCache(cache_home(run,manifest)/'fact-query-cache.sqlite')
     fact_version=['continuation/2',trace_pipeline_module.TRACE_QUERY_VERSION,
                   trace_pipeline_module.TRACE_FACT_VERSION]
     started=perf_counter();continued=[]
@@ -2494,7 +2566,7 @@ def _resume_investigation_frontiers(run, manifest, result, candidates, additiona
         if snapshot_error:
             raise ValueError('continuation token rejected because source snapshot changed: '+snapshot_error)
         if source_id not in raw_by_source:
-            cache=str(cache_root/((source.get('sha256') or source_id)+'.sqlite'))
+            cache=str(source_cache_path(run,source,manifest))
             parsed=_parse_cache_hit((source,cache,limits)) or _parse_source((source,cache,limits))
             parsed_source,raw,_=parsed
             if raw is None:raise ValueError('source facts unavailable for continuation: '+str(parsed_source.get('error') or source_id))
@@ -2582,7 +2654,7 @@ def _recompute_continuation_findings(run, result, config):
             if sid in raws or sid not in sources:continue
             source=sources[sid]
             if _source_snapshot_error(source):raise ValueError('decision source snapshot changed')
-            cache=str(run.parent/'stage-cache'/((source.get('sha256') or sid)+'.sqlite'))
+            cache=str(source_cache_path(run,source,manifest))
             limits=dict(max_bytes=int(config.get('budgets',{}).get('max_trace_bytes',256*1024*1024)),
                         max_events=int(config.get('budgets',{}).get('max_events_per_trace',1000000)),
                         trace_conversion=config.get('trace_conversion'),
@@ -2591,7 +2663,7 @@ def _recompute_continuation_findings(run, result, config):
             parsed=_parse_cache_hit((source,cache,limits)) or _parse_source((source,cache,limits))
             if parsed[1] is not None:raws[sid]=parsed[1]
         _apply_investigation_decisions(run,findings,config,Catalog(run.parent/'catalog.sqlite'),raws,sources,
-            StageCache(run.parent/'fact-query-cache.sqlite'),analysis_policy(config),decisions,optimizations,source_index,
+            StageCache(cache_home(run,manifest)/'fact-query-cache.sqlite'),analysis_policy(config),decisions,optimizations,source_index,
             result.get('comparison_contract'))
     llm_summary=resolve_llm_frames(findings,config.get('llm'))
     result['llm']=llm_summary
@@ -2696,8 +2768,10 @@ def continue_investigation(run_dir,*,additional_nodes=256,observation_ids=None):
     _clear_cancellation(run,manifest['run_id'])
     catalog=Catalog(run.parent/'catalog.sqlite')
     try:
-        return _continue_investigation(run,additional_nodes=additional_nodes,
+        result=_continue_investigation(run,additional_nodes=additional_nodes,
                                        observation_ids=observation_ids)
+        clean_completed_run(run,result['status'])
+        return result
     except AnalysisCancelled as exc:
         catalog.stage(manifest['run_id'],'continue_investigation','cancelled',error=str(exc))
         append_event(run,run_id=manifest['run_id'],stage='continue_investigation',status='cancelled',

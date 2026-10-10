@@ -5,6 +5,7 @@ unique request receive, server reply and caller reply receive, plus measured
 caller Sleep/D intervals. Missing/ambiguous links remain unassigned.
 """
 from collections import defaultdict
+from bisect import bisect_left,bisect_right
 
 
 def _union(intervals):
@@ -32,7 +33,18 @@ def critical_dependencies(row,facts,max_threads=3,min_wait_ms=2,minimum_share=.1
     origin,end=row['start_us'],row.get('complete_us') or row['first_frame_us']
     sleeping=[s for s in facts['states'] if s['thread_id']==caller and s['state'] in ('Sleep','Uninterruptible')]
     claimed=set()
-    for request,receive in sorted(transactions,key=lambda p:p[0]['time_us']):
+    caller_requests=sorted((pair for pair in transactions if pair[0]['thread_id']==caller
+                            and pair[0].get('reply')==0),key=lambda p:p[0]['time_us'])
+    request_times=[pair[0]['time_us'] for pair in caller_requests]
+    server_replies=defaultdict(list)
+    for reply,done in transactions:
+        if reply.get('reply')==1 and reply.get('dest_thread')==caller and done['thread_id']==caller:
+            server_replies[reply['thread_id']].append((reply,done))
+    reply_times={}
+    for tid,pairs in server_replies.items():
+        pairs.sort(key=lambda p:p[0]['time_us'])
+        reply_times[tid]=[p[0]['time_us'] for p in pairs]
+    for request,receive in caller_requests[bisect_left(request_times,origin):bisect_left(request_times,end)]:
         if request['thread_id']!=caller or request.get('reply')!=0 or request.get('flags',1)&1:
             continue
         if not origin<=request['time_us']<end or receive['thread_id']==caller:
@@ -40,9 +52,11 @@ def critical_dependencies(row,facts,max_threads=3,min_wait_ms=2,minimum_share=.1
         server=receive['thread_id']
         if request.get('dest_thread',0) not in (0,server):
             continue
-        next_request=min([other['time_us'] for other,_ in transactions if other['thread_id']==caller
-                          and other.get('reply')==0 and other['time_us']>request['time_us']]+[end+1])
-        candidates=[(reply,done) for reply,done in transactions if reply.get('reply')==1
+        following=bisect_right(request_times,request['time_us'])
+        next_request=min(request_times[following],end+1) if following<len(request_times) else end+1
+        times=reply_times.get(server,[])
+        replies=server_replies.get(server,[])[bisect_left(times,receive['time_us']):bisect_right(times,end)]
+        candidates=[(reply,done) for reply,done in replies if reply.get('reply')==1
                     and reply['thread_id']==server and reply.get('dest_thread')==caller
                     and done['thread_id']==caller and receive['time_us']<=reply['time_us']<=done['time_us']<=end
                     and done['time_us']<next_request]
@@ -52,8 +66,7 @@ def critical_dependencies(row,facts,max_threads=3,min_wait_ms=2,minimum_share=.1
         if reply['transaction'] in claimed:
             continue
         # Overlapping caller requests would make reply attribution ambiguous.
-        if any(other is not request and other['thread_id']==caller and other.get('reply')==0
-               and request['time_us']<other['time_us']<done['time_us'] for other,_ in transactions):
+        if next_request<done['time_us']:
             continue
         intervals=_union([(max(s['start_us'],request['time_us']),min(s['end_us'],done['time_us']))
                           for s in sleeping if min(s['end_us'],done['time_us'])>max(s['start_us'],request['time_us'])])
