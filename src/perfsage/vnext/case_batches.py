@@ -1,16 +1,22 @@
 """Business scope scheduling only; no Trace parsing or root decisions."""
 from .local_tools import _source_matches
 from pathlib import Path
-from .case_identity import from_trace_path
+from .case_identity import from_source
+from .importer import partition_parse_sources
 
 
-def source_batches(sources, scopes):
+def source_batches(sources, scopes, trace_conversion=None):
     """Keep target/reference cases together; shared sources stay in one batch.
 
     A directory-only catalog cannot establish per-file ownership when several
     cases use it. Such cases form a connected batch instead of guessing from
     filenames, interpreting unaligned clocks, or reparsing the same source.
     """
+    sources,_=partition_parse_sources([dict(row,status=row.get('status','observed'))
+                                      for row in sources],trace_conversion)
+    exact=[from_source(source) for source in sources]
+    protected={(identity['test_case_name'],identity['test_case_execution_id'])
+               for identity in exact if identity}
     by_directory={};by_source={};other=[]
     for row in scopes:
         if not row.get('test_case_name') or row.get('_unresolved_source'):continue
@@ -22,8 +28,7 @@ def source_batches(sources, scopes):
             by_directory.setdefault(key,set()).add(identity)
         else:other.append(row)
     memberships=[]
-    for source in sources:
-        directory_identity=from_trace_path(source['path'])
+    for source,directory_identity in zip(sources,exact):
         if directory_identity:
             memberships.append({(directory_identity['test_case_name'],directory_identity['test_case_execution_id'])})
             continue
@@ -32,6 +37,9 @@ def source_batches(sources, scopes):
         names.update(by_source.get(source['source_id'],()))
         names.update((str(row['test_case_name']),str(row.get('test_case_execution_id') or row.get('execution_id') or ''))
                      for row in other if _source_matches(row,source))
+        # A broad catalog row is not evidence that precise case directories
+        # share a Trace. Keep ambiguous sources from bridging exact batches.
+        if len(names)>1:names.difference_update(protected)
         memberships.append(names)
     groups=[]
     for source,names in zip(sources,memberships):

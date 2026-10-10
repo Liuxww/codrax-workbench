@@ -1,4 +1,5 @@
 from copy import deepcopy
+import pytest
 
 from perfsage.startup_wait_analysis import explain_startup_waits,wait_evidence_text
 
@@ -188,3 +189,40 @@ def test_startup_sleep_uses_shared_canonical_result_not_stale_cause_text(monkeyp
     explain_startup_waits(row,facts)
     cause=row['flow_analysis']['stages'][0]['causes'][0]
     assert cause['title']=='postAndWait被RenderThread阻塞，decodeImage高负载'
+
+
+@pytest.mark.parametrize('state',['running','runnable','sleep','d','io','mixed'])
+def test_profile_selection_preserves_complete_evidence_root_output(state,monkeypatch):
+    import perfsage.startup_wait_analysis as waits
+    row,facts=fixture()
+    raw=facts['_trace_snapshot']
+    raw['states']['10']=([[0,10_000_000,'running',1,2,0],
+                         [10_000_000,20_000_000,'sleep',2,3,0]] if state=='mixed'
+                        else [[0,20_000_000,state,1,2,0]])
+    expected_row,expected_facts=deepcopy(row),deepcopy(facts)
+    explain_startup_waits(row,facts)
+    monkeypatch.setattr(waits,'_query_profiles',lambda *a,**k:{})
+    explain_startup_waits(expected_row,expected_facts)
+    assert row==expected_row
+
+
+def test_state_preselection_is_batched_and_cached_decisions_skip_it(monkeypatch):
+    import perfsage.trace_pipeline_vnext as trace
+    row,facts=fixture()
+    cost=row['flow_analysis']['stages'][0]['causes'][0]
+    cost['intervals_us']=[[0,10000],[10000,20000]]
+    calls=[]
+    original=trace.query_snapshot
+    def query(raw,queries,backend):
+        calls.append(queries)
+        return original(raw,queries,backend)
+    monkeypatch.setattr(trace,'query_snapshot',query)
+    explain_startup_waits(row,facts)
+    assert len(calls[0])==2
+    assert all(q['analysis_depth']=='shallow' and q['_skip_scenario_evidence'] for q in calls[0])
+    assert [batch[0]['investigation_profile'] for batch in calls[1:]
+            if batch[0]['thread_id']==10]==['sleep','sleep']
+    assert row['wait_analysis']['queries']==2
+    calls.clear()
+    explain_startup_waits(deepcopy(row),facts)
+    assert calls==[]

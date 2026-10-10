@@ -6,6 +6,8 @@ critical-path contributions, and nested durations are never summed as benefits.
 from collections import defaultdict
 from bisect import bisect_left, bisect_right
 import math
+import logging
+from time import perf_counter
 from statistics import median
 from .startup_segments import execution_segments
 from .startup_dependencies import critical_dependencies
@@ -88,6 +90,14 @@ def phase_at(row, ts):
 
 
 def describe_startup(row, facts, post_first_frame_us=2000000):
+    stage_started=perf_counter()
+    logger=logging.getLogger('perfsage.pipeline')
+    def stage_complete(stage):
+        nonlocal stage_started
+        now=perf_counter()
+        logger.warning('startup_detail startup_id=%s stage=%s elapsed_ms=%.1f',
+                       row.get('id',row.get('startup_id','unknown')),stage,(now-stage_started)*1000)
+        stage_started=now
     row=resolve_startup_presentation(row,facts)
     row = validate_startup(row)
     names=facts.get('thread_names') or {}
@@ -219,12 +229,16 @@ def describe_startup(row, facts, post_first_frame_us=2000000):
     row['time_budget'] = build_budget(row, facts)
     from .startup_flow import analyze_flow
     row['flow_analysis'] = analyze_flow(row)
+    stage_complete('flow')
     from .startup_wait_analysis import explain_startup_waits
     explain_startup_waits(row,facts)
+    stage_complete('root_evidence')
     from .analysis.startup_explanations import explain_startup
     explain_startup(row,facts)
+    stage_complete('supplementary_evidence')
     from .startup_trace_view import startup_trace_view
     row['trace_view'] = startup_trace_view(row,facts)
+    stage_complete('trace_chart')
     return row
 
 

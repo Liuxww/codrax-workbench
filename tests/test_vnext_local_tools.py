@@ -5,6 +5,32 @@ from perfsage.vnext.local_tools import collect, apply_scopes, io_converter_confi
 from perfsage.vnext.engine import create_run, analyze_run
 
 
+def test_exact_case_scope_identity_precedes_directory_and_source_id(tmp_path):
+    from perfsage.vnext.local_tools import _source_matches
+    root=tmp_path/'version'
+    source=dict(source_id='one',side='target',path=str(root/'browse_123'/'hitrace'/'a.sys'),
+                case_directory=str(root/'browse_123'),data_directory=str(root))
+    scope=dict(source_id='one',side='target',data_directory=str(root),
+               test_case_name='browse',test_case_execution_id='123',start_us=0,end_us=20)
+    assert _source_matches(scope,source)
+    for changed in (dict(test_case_name='other'),dict(test_case_execution_id='456'),
+                    dict(side='baseline'),dict(source_id='other')):
+        wrong=dict(scope,**changed)
+        assert not _source_matches(wrong,source)
+        observations=[dict(source_id='one',start_ns=1000,end_ns=2000,scope={})]
+        apply_scopes(observations,[source],[wrong])
+        assert observations[0]['scope']=={}
+
+
+def test_scope_rows_preserve_explicit_source_id(tmp_path):
+    from perfsage.vnext.local_tools import _scope_rows,_source_matches
+    context=dict(side='target',data_directory=str(tmp_path))
+    rows=_scope_rows([dict(source_id='two',test_case_name='case',execution_id='1',
+                          operation_name='open',start_us=0,end_us=10)],context)
+    assert rows[0]['source_id']=='two'
+    assert not _source_matches(rows[0],dict(source_id='one',side='target',data_directory=str(tmp_path)))
+
+
 def _source(tmp_path):
     return dict(source_id='source-1', side='target', path=str(tmp_path / 'a.ftrace'), sha256='abc')
 

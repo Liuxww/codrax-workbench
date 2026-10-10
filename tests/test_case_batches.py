@@ -139,3 +139,27 @@ def test_shared_batch_log_does_not_dump_all_case_names(caplog):
     message=caplog.records[-1].getMessage()
     assert 'cases=50 executions=50' in message
     assert 'test_case_name="" test_case_execution_id=""' in message
+
+
+def test_broad_source_does_not_bridge_precise_case_batches(tmp_path):
+    root=tmp_path/'version'
+    rows=[source(str(i),root/('case_%s'%i)/'hitrace') for i in range(137)]
+    for row in rows:row['data_directory']=str(root)
+    rows.append(source('loose',root))
+    scopes=[dict(test_case_name='case',execution_id=str(i),side='target',
+                 data_directory=str(root)) for i in range(137)]
+    batches=source_batches(rows,scopes)
+    assert len(batches)==138
+    assert all(b['ownership']=='case' and len(b['case_identities'])==1 for b in batches[:-1])
+    assert batches[-1]['ownership']=='unassigned'
+    assert sum(len(b['sources']) for b in batches)==138
+
+
+def test_non_trace_files_never_connect_batches(tmp_path):
+    rows=[source('a',tmp_path/'a'),source('b',tmp_path/'b'),
+          dict(source('bridge',tmp_path),path=str(tmp_path/'stepinfo.json'))]
+    scopes=[dict(test_case_name=name,side='target',source_id=identity)
+            for identity,name in [('a','A'),('b','B'),('bridge','A'),('bridge','B')]]
+    batches=source_batches(rows,scopes)
+    assert [b['cases'] for b in batches]==[['A'],['B']]
+    assert [s['source_id'] for b in batches for s in b['sources']]==['a','b']

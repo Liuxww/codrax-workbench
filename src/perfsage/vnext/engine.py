@@ -1353,7 +1353,7 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
         order={row['source_id']:index for index,row in enumerate(manifest['sources'])}
         rows=result.parsed+[(s,None,dict(stage='import_filter',status=s['status'],elapsed_ms=0)) for s in excluded]
         return replace(result,parsed=sorted(rows,key=lambda row:order[row[0]['source_id']]))
-    batches=source_batches(sources,manifest['local_scopes'])
+    batches=source_batches(sources,manifest['local_scopes'],context.config.get('trace_conversion'))
     LOG.warning('run_id=%s stage=case_batch status=planned cases=%d executions=%d batches=%d traces=%d',
                 manifest['run_id'],len({name for batch in batches for name in batch['cases']}),
                 sum(len(batch['case_identities']) for batch in batches),len(batches),len(sources))

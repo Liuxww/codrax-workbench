@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .provider_jank import metrics as jank_metrics
 from ..trace_clock import UNIX_MIN_US, epoch_bounds
+from .case_identity import from_source
 
 
 LOG = logging.getLogger(__name__)
@@ -76,6 +77,8 @@ def _scope_rows(rows, source):
             test_case_name=str(values['test_case_name']).strip(),
             test_case_execution_id=str(values['execution_id']).strip(),
             operation_name=str(values['operation_name']).strip()))
+        source_id=row.get('source_id') or source.get('source_id')
+        if source_id is not None:output[-1]['source_id']=source_id
         domain=row.get('time_domain', 'unix' if start>=UNIX_MIN_US else 'trace')
         if domain not in ('trace','unix'):
             raise ValueError('scope_catalog.records[%d]: time_domain must be trace or unix' % index)
@@ -194,13 +197,20 @@ def io_converter_config(tool_dir=None):
 
 
 def _source_matches(record, source):
+    if record.get('_unresolved_source'):
+        return False
+    identity=from_source(source)
+    if identity:
+        if record.get('side')!=source.get('side'):return False
+        if (str(record.get('test_case_name') or '').strip(),
+            str(record.get('test_case_execution_id') or record.get('execution_id') or '').strip()) != (
+                identity['test_case_name'],identity['test_case_execution_id']):return False
+        return record.get('source_id') is None or record['source_id']==source.get('source_id')
+    if record.get('source_id') is not None:
+        return record['source_id']==source.get('source_id')
     if record.get('data_directory'):
         root=Path(source.get('case_directory') or source.get('data_directory') or Path(source.get('path','')).parent).resolve()
         return record.get('side')==source.get('side') and Path(record['data_directory']).resolve()==root
-    if record.get('_unresolved_source'):
-        return False
-    if record.get('source_id') is not None:
-        return record['source_id'] == source.get('source_id')
     if record.get('side') != source.get('side'):
         return False
     locator = str(record.get('trace_path') or record.get('trace_id') or '')
@@ -214,7 +224,8 @@ def apply_scopes(observations, sources, records, *, include_bounds=False):
     by_source = {identity: [] for identity in by_id}
     for record in records:
         if record.get('source_id') in by_source:
-            by_source[record['source_id']].append(record)
+            source=by_id[record['source_id']]
+            if _source_matches(record,source):by_source[record['source_id']].append(record)
         elif not record.get('_unresolved_source'):
             for identity, source in by_id.items():
                 if _source_matches(record, source):

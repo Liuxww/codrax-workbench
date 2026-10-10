@@ -7,6 +7,39 @@ WAIT_STATES={'Sleep':'sleep','Uninterruptible':'d','IO':'io','Runnable':'runnabl
 STATE_LABELS=dict(running='Running',runnable='Runnable',sleep='Sleep',d='Uninterruptible',io='IO')
 
 
+def _query_profiles(row, candidates, raw, cache, limit, backend, query_snapshot):
+    """Batch state selection before requesting expensive evidence families.
+
+    Selection uses the same complete observation boundary and shared rule as
+    root decisions. Mixed states retain the full evidence contract.
+    """
+    from .analysis.state_mix import select_scheduler_states
+    pending={}
+    for _,cost in candidates:
+        tid=row['thread_id'] if cost['thread_name']=='主线程' else next(
+            (t['thread_id'] for t in row['execution_tracks'] if t['thread_name']==cost['thread_name']),None)
+        if tid is None or raw is None:continue
+        for lo,hi in sorted(cost['intervals_us'],key=lambda ab:ab[0]):
+            key=(tid,lo,hi,'state-mix-60-80-top3/2')
+            if key in cache or key in pending:continue
+            if len(pending)>=limit:break
+            pending[key]=dict(thread_id=tid,start_time_us=math.floor(lo),end_time_us=math.ceil(hi),
+                analysis_depth='shallow',include_scheduler_transitions=False,
+                include_trace_window=False,_skip_scenario_evidence=True)
+    if not pending:return {}
+    try:
+        results=query_snapshot(raw,list(pending.values()),backend)
+        profiles={}
+        for key,result in zip(pending,results):
+            _,lo,hi,_=key
+            selected=select_scheduler_states(dict(start_ns=int(lo*1000),end_ns=int(hi*1000)),result)['selected_states']
+            profiles[key]=selected[0] if len(selected)==1 else 'all'
+        return profiles
+    except (ValueError,KeyError,TypeError):
+        # Invalid intervals retain the existing per-observation error handling.
+        return {}
+
+
 def explain_startup_waits(row,facts):
     from .trace_pipeline_vnext import query_snapshot
     from .analysis.pipeline import analysis_policy
@@ -37,13 +70,14 @@ def explain_startup_waits(row,facts):
     pruned=[(part,cost) for part,cost in candidates if totals[branch_key(cost)]<threshold]
     for part,cost in pruned:part['causes'].remove(cost)
     candidates=[(part,cost) for part,cost in candidates if totals[branch_key(cost)]>=threshold]
+    profiles=_query_profiles(row,candidates,raw,cache,limit,cfg.get('backend','numpy'),query_snapshot)
     for part,cost in candidates:
         resolved=[];unresolved=[];selections=[]
         tid=row['thread_id'] if cost['thread_name']=='主线程' else next(
             (t['thread_id'] for t in row['execution_tracks'] if t['thread_name']==cost['thread_name']),None)
         for lo,hi in sorted(cost['intervals_us'],key=lambda ab:ab[0]):
-            profile='all'
             key=(tid,lo,hi,'state-mix-60-80-top3/2')
+            profile=profiles.get(key,'all')
             if raw is None or tid is None:
                 unresolved.append(dict(start_us=lo,end_us=hi,reason='trace_facts_missing'));continue
             if key not in cache:
