@@ -1,0 +1,117 @@
+"""Execution boundaries, publication-before-cleanup and external input safety."""
+from pathlib import Path
+import re
+import pytest
+
+from perfsage.synthetic_trace import write_trace
+from perfsage.vnext import engine
+from perfsage.vnext.case_working_set import stage_sources, release_batch
+
+
+def make_run(tmp_path):
+    traces=[]
+    for side in ('target','baseline'):
+        for execution in ('101','102'):
+            path=tmp_path/side/('启动_'+execution)/'hitrace'/'capture.ftrace'
+            path.parent.mkdir(parents=True)
+            write_trace(path,2,'running',side)
+            # Expand the existing fixture's 100us cycles to 100ms frames.
+            text=path.read_text(encoding='utf-8')
+            text=re.sub(r'1\.(\d{6}):',lambda match:'%d.%06d:' %
+                divmod(1000000+int(match.group(1))*1000,1000000),text)
+            text=text.replace('DrawFrame','Choreographer#doFrame 123')
+            path.write_text(text,encoding='utf-8')
+            traces.append(path)
+    run=engine.create_run([tmp_path/'target'],tmp_path/'workspace',baseline=[tmp_path/'baseline'],
+        workers=1,backend='python',jank_mode='frame_duration')
+    return run,traces
+
+
+def test_complete_execution_precedes_next_parse_and_preserves_external_inputs(tmp_path,monkeypatch):
+    run,traces=make_run(tmp_path)
+    originals={path:path.read_bytes() for path in traces}
+    calls=[]
+    for name in ('_parse_source_batch','_prepare_run_facts','_extract_run_evidence','_investigate_run_evidence'):
+        original=getattr(engine,name)
+        def record(context,*args,_name=name,_original=original,**kwargs):
+            calls.append((_name,[row['source_id'] for row in context.manifest['sources']]))
+            if _name=='_parse_source_batch':
+                assert all(Path(row['path']).relative_to(run/'case-inputs') for row in context.manifest['sources'])
+                # The prior execution's raw inputs and official/parse artifacts are gone.
+                assert len(list((run/'case-inputs').glob('*')))==1
+            return _original(context,*args,**kwargs)
+        monkeypatch.setattr(engine,name,record)
+    result=engine.analyze_run(run,workers=1,backend='python')
+    assert [name for name,_ in calls]==['_parse_source_batch','_prepare_run_facts',
+        '_extract_run_evidence','_investigate_run_evidence']*2
+    assert all(len(ids)==2 for _,ids in calls)
+    assert result['case_batch_execution']['completed']==2
+    assert len(result['sources'])==4
+    assert len(result['metrics'])==8 and len(result['findings'])>=8
+    assert result['coverage']['observations']>=8
+    assert all(Path(row['path']) in originals for row in result['sources'])
+    assert all(path.read_bytes()==data for path,data in originals.items())
+    assert (run/'report.html').is_file()
+    assert not (run/'case-checkpoints').exists()
+    assert not list((run/'case-inputs').glob('*'))
+
+
+def test_resume_reuses_completed_batch_without_parse_or_original_deletion(tmp_path,monkeypatch):
+    run,traces=make_run(tmp_path)
+    prepare=engine._prepare_run_facts
+    count=0
+    def fail_second(*args,**kwargs):
+        nonlocal count
+        count+=1
+        if count==2:raise RuntimeError('interrupt second execution')
+        return prepare(*args,**kwargs)
+    monkeypatch.setattr(engine,'_prepare_run_facts',fail_second)
+    with pytest.raises(RuntimeError,match='interrupt second'):
+        engine.analyze_run(run,workers=1,backend='python')
+    assert len(list((run/'case-checkpoints').glob('*.json')))==1
+    assert all(path.is_file() for path in traces)
+    monkeypatch.setattr(engine,'_prepare_run_facts',prepare)
+    parsed=[];parse=engine._parse_source_batch
+    def record(*args,**kwargs):
+        parsed.append(True);return parse(*args,**kwargs)
+    monkeypatch.setattr(engine,'_parse_source_batch',record)
+    result=engine.analyze_run(run,workers=1,backend='python',resume=True)
+    assert len(parsed)==1 and result['case_batch_execution']['completed']==2
+    assert all(path.is_file() for path in traces)
+
+
+def test_copy_preserves_import_identity_and_detects_local_mutation(tmp_path):
+    from perfsage.source_identity import immutable_identity,fingerprint
+    original=tmp_path/'external'/'case_123'/'hitrace'/'one.ftrace'
+    original.parent.mkdir(parents=True);original.write_bytes(b'original')
+    identity=immutable_identity(original,'version',fingerprint(original.stat()))
+    source=dict(path=str(original),source_id='one',sha256=identity['key'],file_identity=identity,
+        status='discovered',side='target')
+    run=tmp_path/'run';run.mkdir()
+    staged=stage_sources(run,'batch',[source],engine._source_snapshot_error,lambda:None)[0]
+    assert staged['sha256']==source['sha256'] and staged['case_directory']==str(original.parent.parent)
+    assert engine._source_snapshot_error(staged) is None
+    Path(staged['path']).write_bytes(b'mutated')
+    assert engine._source_snapshot_error(staged)
+    release_batch(run,'batch',[source],{'cache_scope':'run'})
+    assert original.read_bytes()==b'original'
+
+
+def test_diagnostic_merge_does_not_add_medians_or_budget_and_keeps_all_candidates():
+    from perfsage.vnext.case_checkpoint import merge_diagnostics
+    rows=[dict(target_population=4,investigation_frames=2,coverage_ratio=.5,
+               candidates=[dict(median=9)],budget=10,status='succeeded'),
+          dict(target_population=6,investigation_frames=3,coverage_ratio=.5,
+               candidates=[dict(median=11)],budget=10,status='failed')]
+    result=merge_diagnostics(rows)
+    assert result['target_population']==10 and result['investigation_frames']==5
+    assert result['coverage_ratio']==.5 and result['budget']==10 and result['status']=='partial'
+    assert result['candidates']==[dict(median=9),dict(median=11)]
+
+
+def test_same_basename_cannot_admit_other_execution_metrics(tmp_path):
+    from perfsage.vnext.case_batches import batch_metrics
+    source=dict(source_id='one',side='target',path=str(tmp_path/'case_1'/'hitrace'/'capture.ftrace'))
+    records=[dict(metric_id=str(i),side='target',scope=dict(test_case_name='case',test_case_execution_id=str(i)),
+                  locations=[dict(trace_id='capture.ftrace')]) for i in (1,2)]
+    assert batch_metrics(records,[source])==records[:1]

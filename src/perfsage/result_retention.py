@@ -6,7 +6,8 @@ from .report_recovery import atomic_text
 
 LOG=logging.getLogger(__name__)
 WORK_DIRECTORIES=('c','stage-cache','trace_cache','trace-parse-cache','trace-downloads',
-                  'codrax-workspaces','converted-traces','codrax','codrax-text-traces')
+                  'codrax-workspaces','converted-traces','codrax','codrax-text-traces',
+                  'case-inputs','case-checkpoints')
 WORK_FILES=('fact-query-cache.sqlite','analysis-cache.sqlite','codrax-cache.sqlite','startup-checkpoints.json')
 
 

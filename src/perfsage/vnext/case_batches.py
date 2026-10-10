@@ -5,6 +5,25 @@ from .case_identity import from_source
 from .importer import partition_parse_sources
 
 
+def batch_metrics(records, sources):
+    """Location aliases cannot bypass an explicitly supplied case/execution."""
+    from .metric_locations import MetricLocationIndex
+    index=MetricLocationIndex(records)
+    selected=set()
+    for source in sources:
+        identity=from_source(source)
+        for record in index.records_for(source):
+            scope=record.get('scope') or {}
+            case=scope.get('test_case_name') or scope.get('test_case') or scope.get('test_scene_name')
+            execution=(scope.get('test_case_execution_id') or scope.get('execution_id') or
+                       scope.get('execution') or scope.get('test_scene_trial_id'))
+            if identity and ((case is not None and str(case)!=identity['test_case_name']) or
+                             (execution is not None and str(execution)!=identity['test_case_execution_id'])):
+                continue
+            selected.add(id(record))
+    return [row for row in records if id(row) in selected]
+
+
 def source_batches(sources, scopes, trace_conversion=None):
     """Keep target/reference cases together; shared sources stay in one batch.
 

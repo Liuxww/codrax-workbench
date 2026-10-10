@@ -1,0 +1,99 @@
+"""Task-owned Trace copies; external inputs and their cache identities stay intact."""
+from pathlib import Path
+import os
+import hashlib
+
+from perfsage.source_identity import immutable_identity, fingerprint, LOCAL_KIND
+from perfsage.result_retention import _owned_files
+
+
+def stage_sources(run, batch_id, sources, validate, cancelled):
+    root = Path(run).resolve() / 'case-inputs' / batch_id
+    if (Path(run) / 'case-inputs').exists():
+        _owned_files(Path(run).resolve(), Path(run).resolve() / 'case-inputs')
+    staged = []
+    for source in sources:
+        cancelled()
+        error = validate(source) if source.get('file_identity') or not Path(source.get('path','')).is_file() else None
+        if error or source.get('status') not in ('observed', 'discovered'):
+            staged.append(dict(source, status='failed', error=error) if error else source)
+            continue
+        original = Path(source['path'])
+        original_attributes = fingerprint(original.stat())
+        # Keep the basename for existing metric locations and converter dispatch.
+        target = root / source['source_id'] / original.name
+        target.resolve().relative_to(Path(run).resolve())
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _owned_files(Path(run).resolve(), root)
+        temporary = target.with_suffix(target.suffix + '.copying')
+        try:
+            checksum = hashlib.sha256() if not source.get('file_identity') else None
+            with original.open('rb') as incoming, temporary.open('wb') as outgoing:
+                while True:
+                    cancelled()
+                    block = incoming.read(8 * 1024 * 1024)
+                    if not block:
+                        break
+                    outgoing.write(block)
+                    if checksum is not None:
+                        checksum.update(block)
+            error = validate(source) if source.get('file_identity') else None
+            if error:
+                raise ValueError(error)
+            if fingerprint(original.stat()) != original_attributes:
+                raise ValueError('external Trace changed during copy')
+            if checksum is not None and source.get('sha256') and checksum.hexdigest() != source['sha256']:
+                raise ValueError('external Trace content changed during copy')
+            if temporary.stat().st_size != original.stat().st_size:
+                raise ValueError('Trace copy size changed')
+            os.replace(temporary, target)
+            identity = immutable_identity(target, batch_id, fingerprint(target.stat()), kind=LOCAL_KIND)
+            row = dict(source, path=str(target), original_path=str(original),
+                       local_copy_identity=identity)
+            # Preserve directory identity after relocating outside hitrace.
+            from .case_identity import from_source
+            case = from_source(source)
+            if case:
+                row.update(case)
+            staged.append(row)
+        except (ValueError, OSError) as exc:
+            staged.append(dict(source, status='failed', error=str(exc),
+                               snapshot_validation='copy_failed_or_changed'))
+        finally:
+            if temporary.is_file():
+                temporary.unlink()
+    return staged
+
+
+def remove_owned(run, target):
+    """Validate the complete subtree before unlinking; never traverse symlinks."""
+    root = Path(run).resolve()
+    target = Path(target).absolute()
+    if not target.exists():
+        return
+    paths = _owned_files(root, target)
+    for path in sorted(paths, key=lambda item: len(item.parts), reverse=True):
+        if path.is_dir():
+            path.rmdir()
+        else:
+            path.unlink()
+
+
+def restore_sources(sources):
+    """Report links refer to external originals, never deleted working copies."""
+    for source in sources:
+        if source.get('original_path'):
+            source['path'] = source.pop('original_path')
+            source.pop('local_copy_identity', None)
+
+
+def release_batch(run, batch_id, sources, manifest):
+    remove_owned(run, Path(run) / 'case-inputs' / batch_id)
+    # Old manifests may use shared caches. Never remove those.
+    if manifest.get('cache_scope') != 'run':
+        return
+    from perfsage.result_retention import source_cache_root
+    remove_owned(run, source_cache_root(run, manifest))
+    for name in ('fact-query-cache.sqlite', 'analysis-cache.sqlite'):
+        for suffix in ('', '-wal', '-shm', '.artifacts', '.leases'):
+            remove_owned(run, Path(run) / (name + suffix))

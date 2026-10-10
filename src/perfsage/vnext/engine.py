@@ -107,6 +107,11 @@ def _source_snapshot_error(source):
     if source.get('status') not in ('observed','discovered'):return None
     path=Path(source.get('path',''))
     if not path.is_file():return 'imported source is no longer available: '+str(path)
+    if source.get('local_copy_identity'):
+        from ..source_identity import validate_identity
+        try:validate_identity(path,source['local_copy_identity'])
+        except (ValueError,OSError):return 'task-owned Trace copy changed: '+str(path)
+        return None
     if source.get('file_identity'):
         from ..source_identity import validate_identity
         try:
@@ -552,7 +557,9 @@ def _parse_source(args):
         if source['status']=='discovered':
             from ..source_identity import validate_identity
             from .importer import detect,SUPPORTED_FORMATS
-            if validate_identity(source['path'],source['file_identity'])!=source['sha256']:
+            identity=source.get('local_copy_identity') or source['file_identity']
+            expected=identity['key'] if source.get('local_copy_identity') else source['sha256']
+            if validate_identity(source['path'],identity)!=expected:
                 raise ValueError('immutable identity key mismatch')
             fmt=detect(source['path'],(limits.get('present_fence_adapter') or {}).get('event_names',[]),limits['max_bytes'])
             if fmt in ('binary_unsupported','openharmony_sys_invalid','unknown_text','gzip_unsupported_payload','zip_unsupported_payload'):
@@ -656,9 +663,10 @@ def _parse_version(limits=None,source_format=None):
 
 def _snapshot_source(source,cache,limits):
     """Resolve an optional converted artifact and parse it with one fact model."""
-    if source.get('file_identity'):
+    identity=source.get('local_copy_identity') or source.get('file_identity')
+    if identity:
         from ..source_identity import validate_identity
-        if validate_identity(source['path'],source['file_identity'])!=source['sha256']:
+        if validate_identity(source['path'],identity)!=(identity['key'] if source.get('local_copy_identity') else source['sha256']):
             raise ValueError('immutable identity key mismatch')
     parse_limits=dict(limits or {});conversion=parse_limits.pop('trace_conversion',None)
     official_config=parse_limits.pop('trace_streamer',None)
@@ -676,7 +684,7 @@ def _snapshot_source(source,cache,limits):
             raw=discovery(database,candidate_policy)
             if raw['event_count']>parse_limits.get('max_events',1000000):
                 raise ValueError('trace event budget exceeded (official received events)')
-            if source.get('file_identity'):validate_identity(source['path'],source['file_identity'])
+            if identity:validate_identity(source['path'],identity)
             return raw
     if source.get('format')=='external_binary':
         root=Path(cache).resolve().parent/'converted-traces'
@@ -715,14 +723,14 @@ def _snapshot_source(source,cache,limits):
             compact_metadata=None
             if compact is not None:
                 compact_metadata=dict(path=str(compact.path),**compact.metadata);compact.close()
-            if source.get('file_identity') and metadata is None:
-                raw=snapshot(path,digest,parse_limits,immutable_identity=source['file_identity'])
+            if identity and metadata is None:
+                raw=snapshot(path,identity['key'],parse_limits,immutable_identity=identity)
             else:raw=snapshot(path,digest,parse_limits)
             if compact_metadata is not None:raw['compact_index']=compact_metadata
     if metadata:
         raw['source_conversion']=dict(metadata,original_path=source['path'],
             original_sha256=source['sha256'],adapter=TRACE_CONVERTER_VERSION)
-    if source.get('file_identity'):validate_identity(source['path'],source['file_identity'])
+    if identity:validate_identity(source['path'],identity)
     return raw
 
 
@@ -753,6 +761,7 @@ def _analysis_fingerprint(manifest,backend):
         local_scopes=manifest.get('local_scopes',[]),
         comparison_context=manifest.get('comparison_context',{}),config=manifest.get('config',{}),
         implementation=dict(engine=ENGINE_VERSION,
+            case_execution_pipeline='local-working-set/1',
             trace_facts=trace_pipeline_module.TRACE_FACT_VERSION,
             trace_parser=native_trace.TRACE_PARSER_VERSION,
             trace_adapters=trace_adapters_module.TRACE_ADAPTER_VERSION,
@@ -904,7 +913,7 @@ def derive_observations(source,raw,metrics,backend,max_threads=32,max_wakeup_nod
                     startup_type=record.get('startup_type'),startup_phase=location.get('phase'),
                     measurement=record.get('measurement'),
                     analysis_depth=analysis_depth,
-                    start_ns=window[0],end_ns=window[1],evidence_refs=[source['path'],location],
+                    start_ns=window[0],end_ns=window[1],evidence_refs=[source.get('original_path',source['path']),location],
                     thread_selection=dict(total=thread_total,selected=len(tids),truncated=thread_total>len(tids),
                                           reason='location_thread' if location.get('thread_id') else 'top_observed_coverage'))))
     else:
@@ -921,7 +930,7 @@ def derive_observations(source,raw,metrics,backend,max_threads=32,max_wakeup_nod
                 source_id=source['source_id'],trace_id=Path(source['path']).stem,side=source['side'],thread_id=tid,
                 metric_id=None,metric_kind='basic_investigation',count=0,
                 scope={'frame_phase':phase,'frame_role':role},start_ns=row['start_ns'],end_ns=row['end_ns'],
-                evidence_refs=[source['path'],row['source_lines']],analysis_depth=analysis_depth,
+                evidence_refs=[source.get('original_path',source['path']),row['source_lines']],analysis_depth=analysis_depth,
                 selection_hint=(candidate_plan.get(plan_key) if candidate_plan is not None else None))))
     if defer_query:return pending
     return _materialize_observations(pending,(query_snapshot if query_facts is None else query_facts)(raw,[query for query,_ in pending],backend)
@@ -975,7 +984,7 @@ def derive_normal_frame_controls(source,raw,metrics,backend,max_controls=64,defe
             metric_kind='jank_control',count=0,scope={'frame_phase':phase,'frame_role':role},
             control_status=('normal_verified' if normal_threshold is not None and
                             row.get('marker_complete') is True and end-start<=normal_threshold else 'unlabelled'),
-            start_ns=start,end_ns=end,evidence_refs=[source['path'],row.get('source_lines')],
+            start_ns=start,end_ns=end,evidence_refs=[source.get('original_path',source['path']),row.get('source_lines')],
             analysis_depth='shallow',selection_hint={'selected':False,'kind':'normal_frame_control',
                 'reason':'bounded_same_trace_control; outcome_requires_proof'})))
     if defer_query:return pending
@@ -1324,6 +1333,19 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
     LOG.warning('run_id=%s stage=scope_catalog status=loaded cases=%d operations=%d origin=import_snapshot',
                 manifest['run_id'],len({row.get('test_case_name') for row in manifest.get('local_scopes') or []}),
                 len(manifest.get('local_scopes') or []))
+    from .case_batches import source_batches
+    from .importer import partition_parse_sources
+    admitted,excluded=partition_parse_sources(manifest['sources'],config.get('trace_conversion'))
+    batches=source_batches(admitted,manifest.get('local_scopes') or [],config.get('trace_conversion'))
+    if any(batch['case_identities'] for batch in batches):
+        return _analyze_case_batches(context,batches,excluded,resume=resume)
+    # Unidentified captures cannot be split by execution, but still must not
+    # be parsed in-place on a shared directory.
+    from .case_working_set import stage_sources,restore_sources
+    local_sources=stage_sources(run,'unassigned',admitted,_source_snapshot_error,
+        lambda:_raise_if_cancelled(run,'trace_copy'))
+    by_id={row['source_id']:row for row in local_sources+excluded}
+    context=replace(context,manifest=dict(manifest,sources=[by_id[row['source_id']] for row in manifest['sources']]))
     parsed_sources = _parse_run_sources(context)
     with SourceQueryRuntime(workers,query_snapshot,
                             lambda: _raise_if_cancelled(run,'fact_query')) as runtime:
@@ -1332,7 +1354,85 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
         evidence = _extract_run_evidence(context, parsed_sources, facts)
         investigation = _investigate_run_evidence(context, facts)
         validated = _validate_run_findings(context, parsed_sources, investigation, facts, evidence)
+        restore_sources(facts.sources)
         return _persist_run_analysis(context, validated)
+
+
+def _analyze_case_batches(context,batches,excluded,*,resume=False):
+    """Finish evidence in an execution before admitting the next working set."""
+    from .case_checkpoint import pack,combine,operation_frames
+    from .case_working_set import stage_sources,release_batch,restore_sources
+    from .case_batches import batch_metrics
+    receipts=[];manifest=context.manifest
+    LOG.warning('run_id=%s stage=case_batch status=planned cases=%d executions=%d batches=%d traces=%d',
+        manifest['run_id'],len({name for batch in batches for name in batch['cases']}),
+        sum(len(batch['case_identities']) for batch in batches),len(batches),
+        sum(len(batch['sources']) for batch in batches))
+    for position,batch in enumerate(batches,1):
+        _raise_if_cancelled(context.run,'case_batch')
+        batch_id=stable_id('case-batch',[context.analysis_fingerprint,
+            [row['source_id'] for row in batch['sources']]])
+        checkpoint=context.run/'case-checkpoints'/(batch_id+'.json')
+        payload=dict(batch=position,batches=len(batches),cases=len(batch['cases']),
+            executions=len(batch['case_identities']),ownership=batch['ownership'],sources=len(batch['sources']),
+            **(batch['case_identities'][0] if len(batch['case_identities'])==1 else {}))
+        _log_current_case_batch(manifest['run_id'],'running',payload)
+        append_event(context.run,run_id=manifest['run_id'],stage='case_batch',status='running',**payload)
+        saved=read_json(checkpoint) if resume and checkpoint.is_file() else None
+        if (saved and saved.get('fingerprint')==context.analysis_fingerprint and saved.get('batch_id')==batch_id
+                and saved.get('reusable') and not any(_source_snapshot_error(row) for row in batch['sources'])):
+            receipts.append(saved['receipt'])
+            release_batch(context.run,batch_id,batch['sources'],manifest)
+        else:
+            with PhaseProgress('trace_copy',run_id=manifest['run_id'],batch=position,
+                               sources=len(batch['sources']),**(batch['case_identities'][0]
+                               if len(batch['case_identities'])==1 else {})):
+                local_sources=stage_sources(context.run,batch_id,batch['sources'],_source_snapshot_error,
+                    lambda:_raise_if_cancelled(context.run,'trace_copy'))
+            metrics=batch_metrics(manifest.get('metrics',[]),batch['sources'])
+            comparison_context=dict(manifest.get('comparison_context') or {})
+            if comparison_context.get('matched_pairs'):
+                samples={side:{row.get('sample_id') for row in metrics if row.get('side')==side}
+                         for side in ('target','baseline')}
+                comparison_context['matched_pairs']=[row for row in comparison_context['matched_pairs']
+                    if row.get('target_sample_id') in samples['target'] and
+                       row.get('baseline_sample_id') in samples['baseline']]
+            batch_manifest=dict(manifest,sources=local_sources,metrics=metrics,
+                                comparison_context=comparison_context)
+            batch_context=replace(context,manifest=batch_manifest)
+            parsed=_parse_source_batch(batch_context)
+            # Runtime residency is batch-scoped: no open DB/query borrowers at cleanup.
+            with SourceQueryRuntime(context.workers,query_snapshot,
+                    lambda:_raise_if_cancelled(context.run,'fact_query')) as runtime:
+                batch_context=replace(batch_context,query_runtime=runtime)
+                facts=_prepare_run_facts(batch_context,parsed)
+                evidence=_extract_run_evidence(batch_context,parsed,facts)
+                investigation=_investigate_run_evidence(batch_context,facts)
+                validated=_validate_run_findings(batch_context,parsed,investigation,facts,evidence)
+                restore_sources(facts.sources)
+                receipt=pack(parsed,facts,evidence,investigation,validated.result)
+                with context.publication_guard():
+                    _raise_if_cancelled(context.run,'case_checkpoint')
+                    write_json(checkpoint,dict(schema='case-checkpoint/1',batch_id=batch_id,
+                        fingerprint=context.analysis_fingerprint,receipt=receipt,
+                        reusable=all(row.get('status')=='observed' for row in facts.sources)))
+            receipts.append(receipt)
+            del parsed,facts,evidence,investigation,validated,runtime,batch_context
+            release_batch(context.run,batch_id,batch['sources'],manifest)
+        _log_current_case_batch(manifest['run_id'],'completed',payload)
+        append_event(context.run,run_id=manifest['run_id'],stage='case_batch',status='completed',
+                     finished=position,total=len(batches),**payload)
+    # Global groups and ledgers are rebuilt from all findings/metrics, never TOP lists.
+    parsed,facts,evidence,investigation=combine(receipts,manifest,excluded)
+    validated=_validate_run_findings(context,parsed,investigation,facts,evidence,
+        cross_frame_patterns=[row for part in receipts for row in part['cross_frame_patterns']],
+        saved_history=[part['history_reviews'] for part in receipts if part.get('history_reviews')])
+    frames=operation_frames(receipts,sources=facts.sources)
+    if frames is not None:validated.result['operation_frame_observations']=frames
+    validated.result['case_batch_execution']=dict(batches=len(batches),completed=len(receipts),
+        boundary='test_case_name+test_case_execution_id',external_inputs_deleted=False)
+    validated.result['case_comparison_contracts']=[part['facts']['contract'] for part in receipts]
+    return _persist_run_analysis(context,validated)
 
 
 def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
@@ -2219,17 +2319,20 @@ def _project_formal_validation(findings, hypothesis_validation, complete_hypothe
     return formal_validation
 
 
-def _validate_population_findings(findings, representative_plan, iterative_config, has_baseline):
+def _validate_population_findings(findings, representative_plan, iterative_config, has_baseline,
+                                  cross_frame_patterns=None):
     """Validate hypotheses before deriving formal impact and cross-frame patterns."""
-    cross_frame_patterns=discover_cross_frame_patterns(findings,has_baseline)
+    discover_patterns=cross_frame_patterns is None
+    if discover_patterns:cross_frame_patterns=discover_cross_frame_patterns(findings,has_baseline)
     hypothesis_validation=validate_hypotheses(
         findings,representative_plan,int(iterative_config.get('max_rounds',3)),
         int(iterative_config.get('max_residual_representatives_per_branch',3)))
     complete_hypotheses,complete_hypothesis_ids,validated_signatures=_complete_validation_hypotheses(hypothesis_validation)
-    cross_frame_patterns=[row for row in cross_frame_patterns
-                          if (row.get('evidence') or {}).get('signature_key') in validated_signatures]
-    cross_frame_patterns.extend(discover_cross_frame_anomalies(
-        findings,has_baseline,(iterative_config.get('cross_frame_validation') or {})))
+    if discover_patterns:
+        cross_frame_patterns=[row for row in cross_frame_patterns
+                              if (row.get('evidence') or {}).get('signature_key') in validated_signatures]
+        cross_frame_patterns.extend(discover_cross_frame_anomalies(
+            findings,has_baseline,(iterative_config.get('cross_frame_validation') or {})))
     pattern_impact_attribution=build_pattern_attribution(cross_frame_patterns,findings)
     _sort_cross_frame_patterns(cross_frame_patterns)
     formal_validation=_project_formal_validation(
@@ -2406,7 +2509,7 @@ def _assemble_run_analysis(context, facts, evidence, investigation, population, 
 def _validate_run_findings(
         context: AnalysisContext, parsed_sources: ParsedSources,
         investigation: InvestigationResults, facts: PreparedFacts,
-        evidence: DeepEvidence) -> ValidatedAnalysis:
+        evidence: DeepEvidence, *, cross_frame_patterns=None, saved_history=None) -> ValidatedAnalysis:
     """Compose population validation, groups, status and the unchanged result schema."""
     budgets = parsed_sources.budgets
     catalog = context.catalog
@@ -2466,7 +2569,10 @@ def _validate_run_findings(
     from .behavior_patterns import retrieve as retrieve_behavior_patterns
     behavior=retrieve_behavior_patterns(findings,int(budgets.get('max_behavior_candidates',128)))
     if behavior['patterns']:validated.result['behavior_analysis']=behavior
-    if config.get('history_runs'):
+    if saved_history is not None:
+        from .case_checkpoint import merge_diagnostics
+        if saved_history:validated.result['history_reviews']=merge_diagnostics(saved_history)
+    elif config.get('history_runs'):
         from .history_review import review_selected
         def query_history(row):
             source=facts.source_by_id[row['source_id']];raw=facts.raw_by_source[row['source_id']]
@@ -2718,7 +2824,8 @@ def _rebuild_continuation_aggregates(run, result, config, selected):
     representative_plan=select_representatives(
         findings,int(iterative_config.get('max_representatives_per_group',3)))
     has_baseline=result.get('analysis_mode')!='single_dataset'
-    population=_validate_population_findings(findings,representative_plan,iterative_config,has_baseline)
+    population=_validate_population_findings(findings,representative_plan,iterative_config,has_baseline,
+        cross_frame_patterns)
     hypothesis_validation=population.hypothesis_validation
     impact_attribution=population.impact_attribution
     cross_frame_patterns=population.cross_frame_patterns
