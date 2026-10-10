@@ -81,12 +81,13 @@ class Store:
 
     @contextmanager
     def db(self,write=False):
-        db=sqlite3.connect(str(self.path),timeout=10)
+        db=(sqlite3.connect(str(self.path),timeout=10) if write else
+            sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro',uri=True,timeout=10))
         db.row_factory=sqlite3.Row
         try:
             db.execute('PRAGMA foreign_keys=ON')
             db.execute('PRAGMA busy_timeout=10000')
-            db.execute('PRAGMA journal_mode=WAL')
+            if write:db.execute('PRAGMA journal_mode=WAL')
             if write:db.execute('BEGIN IMMEDIATE')
             yield db
             if write:db.commit()

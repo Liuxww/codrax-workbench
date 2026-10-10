@@ -1,5 +1,6 @@
 """Small metadata catalog; bulk facts remain stage artifacts."""
 import json
+import hashlib
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -23,10 +24,9 @@ LOCK_WAIT_SECONDS=30
 
 
 def _acquire_transaction(connection):
-    """Retry setup/acquisition only; never replay a yielded transaction body."""
+    """Retry acquisition only; never replay a yielded transaction body."""
     deadline=monotonic()+LOCK_WAIT_SECONDS
-    for operation in (lambda:connection.executescript(SCHEMA+problem_identity.SCHEMA),
-                      lambda:connection.execute('BEGIN IMMEDIATE')):
+    for operation in (lambda:connection.execute('BEGIN IMMEDIATE'),):
         while True:
             remaining=max(0,deadline-monotonic())
             # A short SQLite wait keeps the application deadline bounded even
@@ -47,13 +47,43 @@ def _acquire_transaction(connection):
 
 class Catalog:
     def __init__(self,path):self.path=Path(path);self.path.parent.mkdir(parents=True,exist_ok=True)
-    @contextmanager
-    def db(self):
+    def initialize(self,extra_schema=''):
+        """Migrate once, outside ordinary metadata transactions and reads."""
+        required={'catalog/1'}
+        if extra_schema:required.add('extra/'+hashlib.sha256(extra_schema.encode('utf-8')).hexdigest())
+        if self.path.is_file():
+            with self.db(write=False) as db:
+                marker=db.execute("SELECT 1 FROM sqlite_master WHERE name='catalog_initialized'").fetchone()
+                ready={row[0] for row in db.execute('SELECT version FROM catalog_initialized')} if marker else set()
+            if required<=ready:return
         connection=sqlite3.connect(str(self.path),timeout=30)
         try:
+            deadline=monotonic()+LOCK_WAIT_SECONDS
+            while True:
+                connection.execute('PRAGMA busy_timeout='+str(int(min(.1,max(0,deadline-monotonic()))*1000)))
+                try:
+                    connection.executescript(SCHEMA+problem_identity.SCHEMA+extra_schema)
+                    break
+                except sqlite3.OperationalError as exc:
+                    if not any(s in str(exc).lower() for s in ('locked','busy')) or monotonic()>=deadline:raise
+                    connection.rollback();sleep(.02)
             _acquire_transaction(connection)
             problem_identity.migrate(connection)
-            yield connection;connection.commit()
+            connection.execute('CREATE TABLE IF NOT EXISTS catalog_initialized(version TEXT PRIMARY KEY)')
+            connection.executemany('INSERT OR IGNORE INTO catalog_initialized(version) VALUES(?)',[(version,) for version in required])
+            connection.commit()
+        except Exception:
+            connection.rollback();raise
+        finally:connection.close()
+    @contextmanager
+    def db(self,write=True):
+        if write:self.initialize()
+        connection=(sqlite3.connect(str(self.path),timeout=30) if write else
+                    sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro',uri=True,timeout=30))
+        try:
+            if write:_acquire_transaction(connection)
+            yield connection
+            if write:connection.commit()
         except Exception:
             connection.rollback();raise
         finally:connection.close()
@@ -68,12 +98,13 @@ class Catalog:
             run_status=(status if stage=='complete' or status in ('failed','cancelled') else 'running')
             db.execute('UPDATE run SET status=?,updated=? WHERE run_id=?',(run_status,now,run_id))
     def stages(self,run_id):
-        with self.db() as db:
+        with self.db(write=False) as db:
             return [dict(stage=r[0],status=r[1],artifact=r[2],error=r[3],elapsed_ms=r[4]) for r in db.execute('SELECT stage,status,artifact,error,elapsed_ms FROM stage WHERE run_id=? ORDER BY updated',(run_id,))]
 
     def annotate_history(self,run_id,groups,selected_run_ids=None,findings=None):
         selected=list(dict.fromkeys(str(value) for value in (selected_run_ids or []) if str(value).strip()))
-        with self.db() as db:
+        self._migrate_legacy_history()
+        with self.db(write=False) as db:
             for group in groups:
                 if findings is not None:
                     members=set(group.get('members') or [])
@@ -88,6 +119,15 @@ class Catalog:
                         object=group.get('function') or group.get('cause'),rule_version=group.get('revision'))
                 group['history']=problem_identity.match(db,group,selected)
         return groups
+
+    def _migrate_legacy_history(self):
+        # Late legacy imports remain weak identities. Check read-only first;
+        # ordinary history reads must not acquire a writer for an empty migration.
+        with self.db(write=False) as db:
+            pending=db.execute('SELECT 1 FROM finding_history h WHERE NOT EXISTS '
+                '(SELECT 1 FROM problem_revision r WHERE r.run_id=h.run_id AND r.group_id=h.group_id) LIMIT 1').fetchone()
+        if pending:
+            with self.db() as db:problem_identity.migrate(db)
 
     def save_groups(self,run_id,groups):
         now=time()
@@ -115,7 +155,8 @@ class Catalog:
         """No selection means no historical query, including absent current groups."""
         selected=list(dict.fromkeys(selected_run_ids or []))
         if not selected:return []
-        with self.db() as db:
+        self._migrate_legacy_history()
+        with self.db(write=False) as db:
             rows=db.execute('SELECT r.revision_id,r.problem_id,r.run_id,r.signature,r.payload '
                 'FROM problem_revision r WHERE r.run_id IN ('+','.join('?' for _ in selected)+') '
                 'AND NOT EXISTS (SELECT 1 FROM problem_revision n WHERE n.run_id=r.run_id AND n.group_id=r.group_id '
@@ -125,7 +166,7 @@ class Catalog:
                          group=json.loads(r[4])) for r in rows]
 
     def problem_review_receipt(self,request_id):
-        with self.db() as db:
+        with self.db(write=False) as db:
             row=db.execute('SELECT status,payload FROM problem_review WHERE request_id=?',(request_id,)).fetchone()
             return dict(status=row[0],payload=json.loads(row[1]),replayed=True) if row else None
 
@@ -134,7 +175,8 @@ class Catalog:
 
     def problem_snapshot(self,problem_id):
         """Replay merge aliases and explicit undo without rewriting old revisions."""
-        with self.db() as db:
+        self._migrate_legacy_history()
+        with self.db(write=False) as db:
             events=[dict(event_id=r[0],kind=r[1],parents=json.loads(r[2]),children=json.loads(r[3]),undo_of=r[4])
                     for r in db.execute('SELECT event_id,kind,parents,children,undo_of FROM problem_lineage ORDER BY created')]
             undone={event['undo_of'] for event in events if event['kind']=='undo_merge'}
@@ -153,7 +195,7 @@ class Catalog:
                         observation_ids=sorted(observations),lineage=[e for e in events if ids&set(e['parents']+e['children'])])
 
     def investigation_plan(self,key):
-        with self.db() as db:
+        with self.db(write=False) as db:
             row=db.execute('SELECT revision,payload FROM investigation_plan WHERE plan_key=? ORDER BY revision DESC LIMIT 1',(key,)).fetchone()
             return (row[0],json.loads(row[1])) if row else (0,{})
 
@@ -175,6 +217,6 @@ class Catalog:
                        (action_id,key,revision,json.dumps(payload,sort_keys=True),time()))
 
     def investigation_result(self,action_id):
-        with self.db() as db:
+        with self.db(write=False) as db:
             row=db.execute('SELECT payload FROM investigation_result WHERE action_id=?',(action_id,)).fetchone()
         return json.loads(row[0]) if row else None

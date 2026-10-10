@@ -13,6 +13,7 @@ from .contracts import stable_id
 from .importer import digest
 from .window_inputs import validate_window_rows
 from ..report_recovery import atomic_text
+from .task_publication import PublicationGate
 
 SCHEMA='''CREATE TABLE IF NOT EXISTS window_task(
  request_id TEXT PRIMARY KEY,run_id TEXT UNIQUE,payload TEXT,status TEXT,
@@ -111,9 +112,8 @@ def _submit(workspace,request_id,request):
     if not isinstance(request_id,str) or not request_id.strip():raise ValueError('request_id must be nonempty')
     encoded=json.dumps(request,sort_keys=True,ensure_ascii=False,allow_nan=False)
     catalog=_catalog(workspace)
+    catalog.initialize(SCHEMA)
     with catalog.db() as db:
-        db.executescript(SCHEMA)
-        db.execute('BEGIN IMMEDIATE')  # executescript commits the preceding transaction
         prior=db.execute('SELECT run_id,payload FROM window_task WHERE request_id=?',(request_id,)).fetchone()
         if prior:
             if prior[1]!=encoded:raise ValueError('submission idempotency conflict')
@@ -128,7 +128,7 @@ def _submit(workspace,request_id,request):
 
 def window_task_status(workspace,run_id,*,artifact_base_url=None):
     catalog=_catalog(workspace)
-    with catalog.db() as db:
+    with catalog.db(write=False) as db:
         request,status,cancelled,_=_task(db,run_id)
         lease=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
     run=Path(workspace).resolve()/run_id
@@ -161,13 +161,14 @@ def lookup_window_task(workspace,request_id):
 
 def cancel_window_task(workspace,run_id):
     catalog=_catalog(workspace)
-    with catalog.db() as db:
-        request,_,_,_=_task(db,run_id)
-        db.execute("UPDATE window_task SET cancel_requested=1,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END WHERE run_id=?",(run_id,))
-    execution=Path(workspace).resolve()/'e'/run_id
-    if request['kind']=='trace' and (execution/'import.json').is_file():
-        from .engine import request_cancel
-        request_cancel(execution)
+    with PublicationGate(workspace,run_id).hold():
+        with catalog.db(write=False) as db:request,_,_,_=_task(db,run_id)
+        with catalog.db() as db:
+            db.execute("UPDATE window_task SET cancel_requested=1,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END WHERE run_id=?",(run_id,))
+        execution=Path(workspace).resolve()/'e'/run_id
+        if request['kind']=='trace' and (execution/'import.json').is_file():
+            from .engine import request_cancel
+            request_cancel(execution)
     return window_task_status(workspace,run_id)
 
 
@@ -179,13 +180,16 @@ def execute_window_task(workspace,run_id,*,resume=False):
     Startup decisions are checkpointed individually; failed decisions retry.
     """
     catalog=_catalog(workspace);owner=uuid4().hex
-    with catalog.db() as db:
-        request,status,cancelled,_=_task(db,run_id)
-        lease=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
+    gate=PublicationGate(workspace,run_id)
+    with gate.hold():
+        with catalog.db(write=False) as db:
+            request,status,cancelled,_=_task(db,run_id)
+            lease=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
         if status=='completed' or (status=='running' and lease>time()):return dict(run_id=run_id,status=status)
         if cancelled and not resume:return dict(run_id=run_id,status='cancelled')
         if status!='queued' and not resume:raise ValueError('task needs explicit resume')
-        db.execute("UPDATE window_task SET status='running',owner=?,lease_until=?,cancel_requested=0 WHERE run_id=?",(owner,time()+120,run_id))
+        with catalog.db() as db:
+            db.execute("UPDATE window_task SET status='running',owner=?,lease_until=?,cancel_requested=0 WHERE run_id=?",(owner,time()+120,run_id))
     stop=Event();run=Path(workspace).resolve()/run_id
     from .engine import append_event
     completed_sources=set()
@@ -193,12 +197,11 @@ def execute_window_task(workspace,run_id,*,resume=False):
         while not stop.wait(20):
             with catalog.db() as db:db.execute('UPDATE window_task SET lease_until=? WHERE run_id=? AND owner=?',(time()+120,run_id,owner))
     def is_cancelled():
-        with catalog.db() as db:
+        with catalog.db(write=False) as db:
             _,_,cancelled,current=_task(db,run_id)
             return cancelled or current!=owner
     def commit(path,batch):
-        with catalog.db() as db:
-            if _task(db,run_id)[3]!=owner:return
+        with publication_guard():
             checkpoint=run/('checkpoint-'+stable_id('source',path)+'.json')
             old=json.loads(checkpoint.read_text(encoding='utf-8')) if checkpoint.is_file() else []
             by_row={row['window']['row']:row for row in old}
@@ -208,12 +211,19 @@ def execute_window_task(workspace,run_id,*,resume=False):
             append_event(run,stage='windows',finished=len(completed_sources),total=len(request['sources']),unit='traces')
     @contextmanager
     def publication_guard():
-        # Hold the owner check and commit under the same metadata transaction;
-        # a newer lease cannot interleave with this worker's final publication.
-        with catalog.db() as db:
-            _,_,cancelled,current=_task(db,run_id)
+        # Owner transitions share this per-task gate. Slow publication never
+        # holds the workspace-wide SQLite writer lock.
+        with gate.hold():
+            with catalog.db(write=False) as db:
+                state=db.execute('SELECT cancel_requested,owner FROM window_task WHERE run_id=?',(run_id,)).fetchone()
+            if not state:raise ValueError('unknown window task')
+            cancelled,current=state
             if current!=owner:raise RuntimeError('task lease superseded before publication')
             if cancelled:raise RuntimeError('task cancelled before publication')
+            with catalog.db() as db:
+                changed=db.execute('UPDATE window_task SET lease_until=? WHERE run_id=? AND owner=? AND cancel_requested=0',
+                                   (time()+120,run_id,owner)).rowcount
+                if changed!=1:raise RuntimeError('task lease superseded or cancelled before publication')
             yield
     thread=Thread(target=heartbeat,daemon=True);thread.start()
     try:
@@ -248,7 +258,7 @@ def execute_window_task(workspace,run_id,*,resume=False):
             def commit_startup(record,decision):
                 value=encode_decision(decision)
                 with publication_guard():
-                    # Read under the lease transaction to serialize worker commits.
+                    # Serialize checkpoint merges with the per-task gate only.
                     prior=json.loads(checkpoint.read_text(encoding='utf-8')) if checkpoint.is_file() else {}
                     prior[startup_identity(record)]=value
                     atomic_text(checkpoint,json.dumps(prior,ensure_ascii=False,allow_nan=False))
@@ -288,11 +298,15 @@ def execute_window_task(workspace,run_id,*,resume=False):
     except Exception:
         if is_cancelled():final='cancelled'
         else:
-            with catalog.db() as db:db.execute("UPDATE window_task SET status='failed',lease_until=0 WHERE run_id=? AND owner=?",(run_id,owner))
+            with gate.hold(),catalog.db() as db:db.execute("UPDATE window_task SET status='failed',lease_until=0 WHERE run_id=? AND owner=?",(run_id,owner))
             raise
     finally:stop.set();thread.join(timeout=1)
-    with catalog.db() as db:db.execute('UPDATE window_task SET status=?,lease_until=0 WHERE run_id=? AND owner=?',(final,run_id,owner))
-    if final=='completed':
-        from ..result_retention import clean_completed_run
-        clean_completed_run(run,final)
+    with gate.hold():
+        with catalog.db() as db:
+            state=db.execute('SELECT owner,cancel_requested FROM window_task WHERE run_id=?',(run_id,)).fetchone()
+            if state and state[1]:final='cancelled'
+            changed=db.execute('UPDATE window_task SET status=?,lease_until=0 WHERE run_id=? AND owner=?',(final,run_id,owner)).rowcount
+        if changed and final=='completed':
+            from ..result_retention import clean_completed_run
+            clean_completed_run(run,final)
     return window_task_status(workspace,run_id)

@@ -75,3 +75,73 @@ def test_partial_source_failure_and_resume_only_queries_missing_source(tmp_path,
         completed_batches=batches,on_batch=commit,allow_partial=True,trace_workers=1)
     assert calls.count(rows[0]['trace'])==1 and calls.count(str(second))==2
     assert len(fallback)==1
+
+
+def test_checkpoint_and_publication_do_not_hold_catalog_writer(tmp_path,monkeypatch):
+    import sqlite3
+    from pathlib import Path
+    workspace=tmp_path/'tasks'
+    task=tasks.submit_window_task(workspace,'request',request(tmp_path),kind='fence-gap',configuration={})
+    writes=[]
+    original=tasks.atomic_text
+    def independent_write():
+        with sqlite3.connect(str(workspace/'catalog.sqlite'),timeout=.1) as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute("UPDATE window_task SET lease_until=lease_until WHERE run_id=?",(task['run_id'],))
+        writes.append('ok')
+    def write(path,text):
+        independent_write()
+        return original(path,text)
+    monkeypatch.setattr(tasks,'atomic_text',write)
+    def execute(rows,run,**options):
+        options['on_batch'](rows[0]['trace'],[dict(window=rows[0],status='analyzed')])
+        with options['publication_guard']():
+            independent_write()
+            original(run/'result.json',json.dumps(dict(status='completed')))
+    monkeypatch.setattr(windows,'run_window_rows',execute)
+    assert tasks.execute_window_task(workspace,task['run_id'])['status']=='completed'
+    assert len(writes)>=2
+
+
+def test_publication_gate_serializes_same_task_not_other_tasks(tmp_path):
+    import threading
+    from perfsage.vnext.task_publication import PublicationGate
+    gate=PublicationGate(tmp_path,'one');entered=threading.Event();started=threading.Event()
+    def enter():
+        started.set()
+        with PublicationGate(tmp_path,'one').hold():entered.set()
+    with gate.hold():
+        with gate.hold():pass  # same caller can nest publication sections
+        thread=threading.Thread(target=enter);thread.start()
+        assert started.wait(1)
+        assert not entered.wait(.1)
+        with PublicationGate(tmp_path,'two').hold():pass
+    thread.join(2)
+    assert entered.is_set() and not thread.is_alive()
+
+
+def test_cancel_waits_for_same_task_publication_without_holding_sqlite(tmp_path,monkeypatch):
+    import sqlite3
+    import threading
+    workspace=tmp_path/'tasks'
+    task=tasks.submit_window_task(workspace,'request',request(tmp_path),kind='fence-gap',configuration={})
+    requested=threading.Event();cancelled=threading.Event();errors=[]
+    def cancel():
+        requested.set()
+        try:tasks.cancel_window_task(workspace,task['run_id'])
+        except Exception as exc:errors.append(exc)
+        finally:cancelled.set()
+    def execute(rows,run,**options):
+        with options['publication_guard']():
+            thread=threading.Thread(target=cancel);thread.start()
+            assert requested.wait(1) and not cancelled.wait(.1)
+            # Waiting for the per-task gate must not reserve the database writer.
+            with sqlite3.connect(str(workspace/'catalog.sqlite'),timeout=.1) as db:
+                db.execute('BEGIN IMMEDIATE')
+            (run/'result.json').write_text(json.dumps(dict(status='completed')),encoding='utf-8')
+        thread.join(2)
+        assert cancelled.is_set() and not errors
+        with pytest.raises(RuntimeError,match='cancelled'):
+            with options['publication_guard']():pytest.fail('published after cancellation')
+    monkeypatch.setattr(windows,'run_window_rows',execute)
+    assert tasks.execute_window_task(workspace,task['run_id'])['status']=='cancelled'

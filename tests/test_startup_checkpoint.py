@@ -83,6 +83,24 @@ def test_superseded_task_cannot_checkpoint_or_publish(tmp_path,monkeypatch):
     assert not (run/'report.html').exists()
 
 
+def test_concurrent_startup_checkpoint_merges_keep_every_record(tmp_path,monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from perfsage.vnext import window_tasks as tasks,startup_windows
+    from test_window_task_protocol import request
+    workspace=tmp_path/'tasks'
+    task=tasks.submit_window_task(workspace,'startup',request(tmp_path),kind='startup',configuration={})
+    records=[dict(side='target',startup_id=str(i),trace_id='a') for i in range(8)]
+    def execute(rows,run,**options):
+        def commit(record):options['on_record'](record,dict(record,features={}))
+        with ThreadPoolExecutor(8) as pool:list(pool.map(commit,records))
+        saved=json.loads((run/'startup-checkpoints.json').read_text(encoding='utf-8'))
+        assert set(saved)=={startup_identity(record) for record in records}
+        with options['publication_guard']():
+            (run/'result.json').write_text(json.dumps(dict(status='PASS')),encoding='utf-8')
+    monkeypatch.setattr(startup_windows,'run_startup_rows',execute)
+    assert tasks.execute_window_task(workspace,task['run_id'])['status']=='completed'
+
+
 def test_real_engine_resume_does_not_reparse_or_redescribe(tmp_path,monkeypatch):
     from perfsage.vnext import window_tasks as tasks
     from perfsage.vnext.engine import _configuration

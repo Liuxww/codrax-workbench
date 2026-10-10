@@ -37,6 +37,7 @@ def test_schema_errors_other_than_contention_are_not_retried(tmp_path,monkeypatc
 
 
 def test_begin_immediate_failure_retries_without_replaying_body(tmp_path,monkeypatch):
+    store=catalog.Catalog(tmp_path/'catalog.sqlite');store.initialize()
     connect=sqlite3.connect;attempts=[];bodies=[]
     class Connection:
         def __init__(self,*args,**kwargs):self.db=connect(*args,**kwargs)
@@ -47,7 +48,7 @@ def test_begin_immediate_failure_retries_without_replaying_body(tmp_path,monkeyp
                 if len(attempts)==1:raise sqlite3.OperationalError('database is locked')
             return self.db.execute(sql,*args)
     monkeypatch.setattr(catalog.sqlite3,'connect',Connection)
-    with catalog.Catalog(tmp_path/'catalog.sqlite').db() as db:
+    with store.db() as db:
         bodies.append('once')
         assert db.in_transaction
     assert len(attempts)==2 and bodies==['once']
@@ -94,3 +95,21 @@ def test_lock_wait_is_bounded_and_body_not_entered(tmp_path,monkeypatch):
     with pytest.raises(sqlite3.OperationalError,match='locked'):
         with store.db():pytest.fail('entered')
     assert len(attempts)>1 and time.monotonic()-start<1
+
+
+def test_read_only_catalog_does_not_wait_for_writer_or_allow_mutation(tmp_path):
+    store=catalog.Catalog(tmp_path/'catalog.sqlite');store.create('one',{},'manifest')
+    with sqlite3.connect(str(store.path)) as writer:
+        writer.execute('BEGIN IMMEDIATE')
+        with store.db(write=False) as reader:
+            assert not reader.in_transaction
+            assert reader.execute('SELECT run_id FROM run').fetchone()[0]=='one'
+            with pytest.raises(sqlite3.OperationalError,match='readonly'):
+                reader.execute("UPDATE run SET status='changed'")
+
+
+def test_schema_and_migration_are_not_repeated_by_normal_transactions(tmp_path,monkeypatch):
+    store=catalog.Catalog(tmp_path/'catalog.sqlite');store.initialize()
+    monkeypatch.setattr(catalog.problem_identity,'migrate',lambda db:pytest.fail('repeated migration'))
+    store.create('one',{},'manifest')
+    assert store.stages('one')==[]

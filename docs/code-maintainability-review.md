@@ -1807,3 +1807,10 @@ assistant_model.endpoints 支持 api_key 字符串，部署示例和文档改为
 - Trace 路径的 hitrace 上级目录身份优先于输入根目录；存在 case_directory 的源仅挂接同侧、同用例名、同执行 ID 的 scope。source_id 快速挂接也执行该检查；工具返回的 source_id 在规范化记录中保留，不把目录级记录绑定到任意一个 Trace。
 - source_batches 复用导入阶段的 Trace 接纳过滤（含自定义转换配置），非 Trace/不支持的源不参与连通分组。精确身份批次不再被模糊多用例源桥接，模糊源只保留未受精确目录保护的候选，无剩余归属时单独放入 unassigned；无精确身份的真正共享 Trace 仍沿用原共享分组。
 - 137 个精确目录加一份版本根目录宽泛源的回归用例验证 137 个独立用例批次和一份未归属源；覆盖辅助文件不能连接批次、同名不同执行 ID、scope source_id 绕过和字段保留。此次为明确的归属纠错，不改变 Trace 时间、根因规则和调查预算。
+# 2026-10-10：元数据短事务与任务发布隔离
+
+- Catalog 初始化/迁移按持久化 schema 标记执行，不再在每次查询及写事务前重跑建表和迁移。增加 db(write=False) 的 mode=ro 连接；任务状态、取消轮询、历史查询等不占用 SQLite 写锁。晚到的旧历史数据先只读检测，仅有待迁移记录时开启迁移事务，保持弱身份兼容行为。
+- 控制台 Store 只读连接同样使用 mode=ro，不执行 journal_mode 切换或 BEGIN IMMEDIATE。保留写事务有界重试，不重放已 yield 的事务正文；没有通过延长 timeout 掩盖长期持锁。
+- checkpoint 读取/合并/编码/原子落盘、append_event、报告发布及结果清理移出 Catalog 写事务。新增窄职责 PublicationGate，使用当前任务目录中的操作系统文件锁与实例内可重入线程锁协调同任务发布、owner 接管、取消和终态更新，不锁住其他任务的文件发布或工作区数据库。
+- publication_guard 先只读检查 owner/取消状态，再以条件 SQL 短事务重新检查并续租，事务提交后才 yield 文件操作。owner 接管和取消遵守相同任务 gate，避免先读后写的竞争窗口；终态更新检查 owner，失去 owner 的执行者不能清理新执行者数据。锁文件不删除，避免运行中更换锁 inode。
+- 增加独立 SQLite 写连接在 checkpoint/发布回调内仍能提交、只读查询与持有写锁并存、取消等待同任务发布时不占数据库写锁、8 个启动 checkpoint 并发合并无丢失等回归。未改变分析规则、取证范围、预算或报告模板；未在真实 Linux 环境重跑 45 秒持锁实验。
