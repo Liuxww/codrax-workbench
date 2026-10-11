@@ -6,7 +6,7 @@ import sqlite3
 import time
 import uuid
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 4
 TABLES = [
 '''CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,
  enabled INTEGER NOT NULL DEFAULT 1,admin INTEGER NOT NULL DEFAULT 0,must_change INTEGER NOT NULL DEFAULT 0,
@@ -77,6 +77,16 @@ class Store:
             if version==0:
                 for statement in TABLES:db.execute(statement)
                 db.execute('PRAGMA user_version=1')
+            if version<2:
+                db.execute('CREATE TABLE result_archives(job_id TEXT PRIMARY KEY REFERENCES jobs(id),state TEXT NOT NULL,object_key TEXT,manifest TEXT,finished_bytes INTEGER NOT NULL DEFAULT 0,total_bytes INTEGER NOT NULL DEFAULT 0,error_code TEXT,updated REAL NOT NULL)')
+                db.execute('PRAGMA user_version=2')
+            if version<3:
+                db.execute('CREATE TABLE IF NOT EXISTS assistant_conversations(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id),title TEXT NOT NULL,snapshot TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 1,pinned INTEGER NOT NULL DEFAULT 0,archived INTEGER NOT NULL DEFAULT 0,updated REAL NOT NULL)')
+                db.execute('CREATE INDEX IF NOT EXISTS assistant_conversations_owner ON assistant_conversations(owner,archived,pinned,updated)')
+                db.execute('PRAGMA user_version=3')
+            if version<4:
+                db.execute('ALTER TABLE jobs ADD COLUMN scheduled_at REAL')
+                db.execute('PRAGMA user_version=4')
         return self
 
     @contextmanager

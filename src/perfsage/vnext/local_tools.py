@@ -91,8 +91,11 @@ def _ordered_scopes(rows):
     for row in sorted(rows,key=lambda item:(item['side'],item['test_case_name'],
                                               item['test_case_execution_id'],item['start_us'])):
         group=(row['side'],row.get('data_directory'),row['test_case_name'],row['test_case_execution_id'])
-        names=ordinal.setdefault(group,{})
-        row['operation_index']=names.setdefault(row['operation_name'],len(names)+1)
+        occurrences=ordinal.setdefault(group,{})
+        # Repeated human actions (e.g. three scrolls) are distinct operations.
+        # Duplicate catalog rows for the same interval retain the same index.
+        identity=(row['start_us'],row['end_us'],row['operation_name'])
+        row['operation_index']=occurrences.setdefault(identity,len(occurrences)+1)
     return rows
 
 

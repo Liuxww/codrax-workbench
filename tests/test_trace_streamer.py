@@ -131,7 +131,12 @@ def test_export_is_closed_atomic_and_reused(database,tmp_path,monkeypatch,platfo
     assert prepare(database,'digest',path.parent,config)==path
     assert len(calls)==1
     assert ('-tn' in calls[0])==(platform=='win32')
-    if platform=='win32':assert calls[0][-2:]==['-tn','1']
+    if platform=='win32':assert calls[0][calls[0].index('-tn')+1]=='1'
+    assert calls[0][1]==(database.resolve().as_posix() if platform=='win32' else str(database.resolve()))
+    if platform=='win32':
+        assert '\\' not in calls[0][1]
+        assert '\\' not in calls[0][calls[0].index('-e')+1]
+    assert calls[0][-2:]==['-l','E']
     with TraceStreamerIndex(path) as index:
         assert index.parsed_events==10
 
@@ -206,15 +211,66 @@ def test_equal_concurrent_exports_share_one_official_process(database,tmp_path,m
     assert paths[0]==paths[1] and len(calls)==1
 
 
+@pytest.mark.parametrize('failure',['execution','discovery'])
+def test_shared_loader_falls_back_to_native_only_for_official_failure(database,tmp_path,monkeypatch,failure):
+    import perfsage.trace_streamer as module
+    from perfsage.vnext import engine
+    monkeypatch.setattr(module,'executable',lambda config:tmp_path/'tool')
+    def broken(*args,**kwargs):raise module.TraceStreamerError('official failed')
+    monkeypatch.setattr(module,'prepare',broken if failure=='execution' else lambda *a,**k:database)
+    if failure=='discovery':
+        def invalid(*args,**kwargs):raise ValueError('invalid schema')
+        monkeypatch.setattr(module,'discovery',invalid)
+    calls=[]
+    def native(path,digest,limits,**kwargs):
+        calls.append((path,digest,limits));return {'extractor_backend':'native','event_count':10}
+    monkeypatch.setattr(engine,'snapshot',native)
+    source={'format':'openharmony_sys','path':str(database),'sha256':'fixture'}
+    raw=engine.load_trace_snapshot(source,tmp_path/'cache.sqlite',{'max_events':100,'trace_streamer':{'enabled':True}})
+    assert raw['extractor_backend']=='native' and len(calls)==1
+    assert calls[0][1]=='fixture' and calls[0][2]['max_events']==100
+    assert 'trace_streamer' not in calls[0][2]
+
+
+def test_official_event_budget_is_not_bypassed_by_native(database,tmp_path,monkeypatch):
+    import perfsage.trace_streamer as module
+    from perfsage.vnext import engine
+    monkeypatch.setattr(module,'executable',lambda config:tmp_path/'tool')
+    monkeypatch.setattr(module,'prepare',lambda *a,**k:database)
+    monkeypatch.setattr(engine,'snapshot',lambda *a,**k:pytest.fail('budget bypass'))
+    with pytest.raises(ValueError,match='event budget'):
+        engine.load_trace_snapshot({'format':'openharmony_sys','path':str(database),'sha256':'fixture'},tmp_path/'cache.sqlite',{'max_events':1})
+
+
 def test_failed_official_export_is_explicit_and_leaves_no_database(database,tmp_path,monkeypatch):
     import subprocess
     import perfsage.trace_streamer as module
-    def fail(command,**kwargs):raise subprocess.CalledProcessError(7,command)
+    def fail(command,**kwargs):
+        kwargs['stdout'].write(b'LoadingFile: 1 MB\r\nERROR: failed to open export database\n')
+        raise subprocess.CalledProcessError(7,command)
     monkeypatch.setattr(module.subprocess,'run',fail)
     tool=tmp_path/'tool';tool.write_bytes(b'fixture')
-    with pytest.raises(ValueError,match='exit 7'):
+    with pytest.raises(module.TraceStreamerError,match='exit 7') as caught:
         prepare(database,'digest',tmp_path/'cache',{'executable':str(tool)})
-    assert not list((tmp_path/'cache').glob('*.db'))
+    assert caught.value.diagnostic['exit_code']==7
+    assert 'failed to open export database' in str(caught.value)
+    assert 'LoadingFile' not in caught.value.diagnostic['output_tail']
+    (tmp_path/'cache').rename(tmp_path/'removed-cache')
+    assert 'failed to open export database' in str(caught.value)
+    assert not list((tmp_path/'removed-cache').glob('*.db'))
+
+
+def test_official_failure_diagnostic_is_bounded_and_distinguishes_timeout(tmp_path):
+    import time
+    import subprocess
+    import perfsage.trace_streamer as module
+    log=tmp_path/'tool.log';log.write_bytes(b'x'*100000+b'\nERROR: cannot create SQLite output\n')
+    command=['tool','sample.sys','-e','sample.db']
+    error=module._execution_error('execution failed',log,command,time.monotonic(),'execute',subprocess.TimeoutExpired(command,3))
+    assert error.diagnostic['error_type']=='TimeoutExpired'
+    assert error.diagnostic['exit_code'] is None
+    assert len(error.diagnostic['output_tail'])<=4096
+    assert 'cannot create SQLite output' in str(error)
 
 
 def test_startup_projection_reports_official_backend(database,tmp_path,monkeypatch):

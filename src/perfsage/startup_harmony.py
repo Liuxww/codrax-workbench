@@ -71,7 +71,7 @@ def locate_startups(facts,path,side='target',application=None):
             first=submits[0]['end_us'] if submits else None
             app_presentation=presentation_index.first(tid, seed['start_us'], upper)
             if app_presentation:first=app_presentation['presentation_us']
-            desktop_presentation=(presentation_index.first(launcher_pid,start,
+            desktop_presentation=(presentation_index.desktop_first(launcher_pid,start,
                 min(upper,app_presentation['draw']['start_us'] if app_presentation else seed['start_us']))
                 if up and launcher_pid is not None else None)
             response=desktop_presentation['presentation_us'] if desktop_presentation else None

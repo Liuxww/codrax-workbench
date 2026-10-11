@@ -11,7 +11,7 @@ from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
 
 from .contracts import WorkbenchError
 from .inputs import _fingerprint, resolve_relative
-from .storage import Store, encode
+from .storage import Store, encode, SCHEMA_VERSION
 
 MAX_BACKUP_BYTES = 8 * 1024 * 1024 * 1024
 MAX_BACKUP_FILES = 100000
@@ -42,6 +42,8 @@ def backup(store, destination, full=False):
             database = staging / 'service.sqlite'
             _sqlite_snapshot(store.path, database)
             with closing(sqlite3.connect(str(database))) as db:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='result_archives'").fetchone() and db.execute("SELECT 1 FROM result_archives WHERE state IN ('archiving','restoring') LIMIT 1").fetchone():
+                    raise WorkbenchError('backup_requires_stopped_transfers',409)
                 if full and db.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('running','preparing')").fetchone()[0]:
                     raise WorkbenchError('backup_requires_stopped_jobs', 409)
             paths = [('service.sqlite', database)]
@@ -146,7 +148,7 @@ def restore(archive, destination):
                     raise WorkbenchError('backup_checksum_mismatch')
         store = Store(staging)
         with store.db(write=True) as db:
-            if db.execute('PRAGMA user_version').fetchone()[0] != 1 or db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+            if db.execute('PRAGMA user_version').fetchone()[0] not in (1,2,SCHEMA_VERSION) or db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                 raise WorkbenchError('invalid_backup_database')
             db.execute('DELETE FROM sessions')
             db.execute('DELETE FROM login_attempts')
@@ -158,6 +160,12 @@ def restore(archive, destination):
                 available = bool(mapped and (staging / Path(mapped).relative_to(destination)).is_file())
                 db.execute('UPDATE assets SET storage_path=?,available=? WHERE id=?', (mapped or '', int(available), asset['id']))
             for artifact in db.execute('SELECT * FROM artifacts').fetchall():
+                if artifact['state']=='archived':
+                    # Remote archive identity lives in result_archives and must
+                    # survive service metadata recovery even without local files.
+                    mapped=_remap(artifact['path'],manifest['original_workspace'],destination)
+                    db.execute('UPDATE artifacts SET path=? WHERE id=?',(mapped or '',artifact['id']))
+                    continue
                 mapped = _remap(artifact['path'], manifest['original_workspace'], destination) if manifest['full'] else None
                 available = bool(mapped and (staging / Path(mapped).relative_to(destination)).is_file())
                 db.execute('UPDATE artifacts SET path=?,state=? WHERE id=?', (mapped or '', 'published' if available else 'unavailable', artifact['id']))
@@ -178,6 +186,7 @@ def restore(archive, destination):
                 frozen['candidates'] = list(usable)
                 db.execute('UPDATE datasets SET manifest=?,status=?,error_code=? WHERE id=?',
                            (encode(frozen), 'ready' if usable else 'failed', 'restore_source_unavailable' if len(usable) != len(json.loads(dataset['manifest']).get('entries', [])) else dataset['error_code'], dataset['id']))
+        store.initialize()
         os.rename(staging, destination)
         return dict(workspace=str(destination), full=manifest['full'], external_sources_available=False)
     except (BadZipFile, sqlite3.DatabaseError, ValueError, KeyError, TypeError) as exc:

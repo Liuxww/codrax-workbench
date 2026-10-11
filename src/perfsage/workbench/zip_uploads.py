@@ -67,7 +67,8 @@ def expand(store,dataset,sources,limits,cancelled):
             with store.db(write=True) as db:
                 registered={r['id']:dict(r) for r in db.execute('SELECT * FROM assets WHERE project_id=?',(dataset['project_id'],))}
                 new=[m for m in members if m['id'] not in registered]
-                if len(registered)+len(new)>limits['max_files'] or sum(r['size'] for r in registered.values())+sum(m['size'] for m in new)>limits['max_project_bytes']:
+                active=[r for r in registered.values() if r['available']]
+                if len(active)+len(new)>limits['max_files'] or sum(r['size'] for r in active)+sum(m['size'] for m in new)>limits['max_project_bytes']:
                     raise WorkbenchError('capacity_exceeded',507)
                 for member in members:
                     previous=registered.get(member['id'])

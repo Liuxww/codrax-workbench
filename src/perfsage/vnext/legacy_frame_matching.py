@@ -15,11 +15,11 @@ from perfsage.interaction_alignment import InteractionFrameMatcher
 from perfsage.progressive_facts import canonicalize_dynamic_name
 from perfsage.trace_events import extract as extract_trace_events
 from perfsage.vnext.contracts import stable_id
+from perfsage.aosp_frame_identity import DO_FRAME
 
 
-DO_FRAME = re.compile(r"^Choreographer#doFrame\s+(\d+)\s*$")
 FTRACE_LINE_TIME = re.compile(rb"\s(\d+\.\d{3,9}):\s+[^\s:]+:")
-EVENT_KINDS = frozenset(("click", "swipe", "gesture", "bind", "start", "resume", "pause", "stop"))
+EVENT_KINDS = frozenset(("click", "swipe", "gesture", "bind", "start", "resume", "pause", "stop", "navigation", "window_focus"))
 LIFECYCLE_KINDS = frozenset(("bind", "start", "resume", "pause", "stop"))
 
 
@@ -77,14 +77,39 @@ def _semantic_scope_key(target, baseline):
 
 
 def _frame_rows(raw, source, thread_ids, matching_scope):
+    from perfsage.startup_identity import is_container_infrastructure
+    names=raw.get('thread_names') or {}
+    pids=raw.get('thread_process_ids') or {}
+    def excluded(tid):
+        pid=pids.get(str(tid),pids.get(int(tid)))
+        return any(is_container_infrastructure(name) for name in (
+            names.get(str(tid),names.get(int(tid),'')),
+            names.get(str(pid),names.get(pid,''))))
     candidates = []
     for tid, rows in (raw.get("functions") or {}).items():
         if thread_ids and int(tid) not in thread_ids:
             continue
+        if excluded(tid):continue
         for row in rows:
             match = DO_FRAME.match(str(row.get("name") or ""))
             if match:
                 candidates.append((int(tid), row, int(match.group(1))))
+    # ReceiveVsync is the application frame entry. OnVsyncEvent is only a
+    # fallback on threads without that entry, not another nested frame.
+    from perfsage.trace_markers import is_non_stack_marker
+    receive=re.compile(r'^\s*(?:H:)?ReceiveVsync\s+name:WM_.*?\bvsyncId:\s*(\d+)',re.I)
+    callback=re.compile(r'^\s*(?:H:)?OnVsyncEvent\b',re.I)
+    harmony_rows=[]
+    for tid, spans in (raw.get('functions') or {}).items():
+        if (thread_ids and int(tid) not in thread_ids) or excluded(tid):continue
+        receivers=[(row,receive.search(str(row.get('name') or ''))) for row in spans]
+        receivers=[(row,m) for row,m in receivers if m and not is_non_stack_marker(row)]
+        if receivers:
+            harmony_rows.extend((int(tid),row,int(m.group(1))) for row,m in receivers)
+        else:
+            harmony_rows.extend((int(tid),row,None) for row in spans
+                if callback.match(str(row.get('name') or '')) and not is_non_stack_marker(row))
+    candidates.extend(harmony_rows)
     # The frame matcher can also align non-AOSP frame markers. Restrict this
     # fallback to top-level frame-like spans so nested Measure/Draw stages do
     # not become independent frames.
@@ -93,6 +118,7 @@ def _frame_rows(raw, source, thread_ids, matching_scope):
         for tid, rows in (raw.get("functions") or {}).items():
             if thread_ids and int(tid) not in thread_ids:
                 continue
+            if excluded(tid):continue
             for row in rows:
                 if row.get("parent_id") is None and is_frame_like_span(row.get("name")):
                     candidates.append((int(tid), row, None))
@@ -119,6 +145,7 @@ def _frame_rows(raw, source, thread_ids, matching_scope):
         counts=Counter(leaves)
         return tuple(sorted(counts.items(),key=lambda item:(-item[1],item[0]))[:32])
     for tid, row, vsync in candidates:
+        if row.get('end_ns',0)<=row.get('start_ns',0):continue
         name = str(row.get("name") or "frame")
         # _frame_key historically uses trace_path_id + function_name.  Add a
         # locator only for genuinely duplicated marker names; dynamic-number
@@ -132,12 +159,20 @@ def _frame_rows(raw, source, thread_ids, matching_scope):
             _vnext_row_id=row.get("id"), _vnext_start_ns=int(row.get("start_ns") or 0),
             _vnext_end_ns=int(row.get("end_ns") or 0), _vnext_vsync_id=vsync,
             _vnext_source_id=source.get("source_id"),
+            _frame_platform='harmony' if receive.search(str(row.get('name') or '')) or callback.match(str(row.get('name') or '')) else 'aosp',
             _alignment_stack_profile=stack_profile(tid,row)))
+    from perfsage.frame_behavior_context import enrich_frames
+    enrich_frames(output, raw.get('functions') or {})
+    from perfsage.frame_render_context import attach_render_context
+    attach_render_context(output,raw)
+    from perfsage.frame_animation_context import attach_animation_context
+    attach_animation_context(output,raw)
     return sorted(output, key=lambda row:(row["kernel_time"], row["thread_id"], row["function_name"]))
 
 
 def _provider_events(rows, matching_scope):
     """Normalize observed interaction and lifecycle anchors for the matcher."""
+    from perfsage.startup_identity import is_container_infrastructure
     output = []
     for index, source in enumerate(rows or ()):
         row = dict(source)
@@ -155,12 +190,13 @@ def _provider_events(rows, matching_scope):
         thread_name = str(row.get("thread_name") or "").strip()
         if not thread_name:
             continue
+        if is_container_infrastructure(thread_name):continue
         output.append(dict(matching_scope, timestamp=timestamp,
             end_timestamp=row.get("event_end_time_us", row.get("end_timestamp")),
             thread_name=thread_name,
             thread_id=row.get("thread_id"),
             status="input" if kind in ("click", "swipe", "gesture") else kind,
-            type=kind, _provider_event_index=index))
+            type=kind, semantic_identity=row.get('semantic_identity') or row.get('activity_name') or row.get('component_name'), _provider_event_index=index))
     return sorted(output, key=lambda row:(row["timestamp"], row["status"],
                                           row["_provider_event_index"]))
 
@@ -173,6 +209,9 @@ def _trace_event_rows(raw, frame_thread_ids, matching_scope):
         tids.update(int(tid) for tid,name in (raw.get('thread_names') or {}).items()
                     if str(tid).isdigit() and (str(name)==app_name or
                     (len(str(name))>=8 and app_name.endswith(str(name)))))
+    from perfsage.startup_identity import is_container_infrastructure
+    names=raw.get('thread_names') or {}
+    tids={tid for tid in tids if not is_container_infrastructure(names.get(str(tid),names.get(tid,'')))}
     events=extract_trace_events(raw,tids,app_name=app_name or None)
     for row in events:
         # The matcher keys frames by app identity, not the kernel comm label.
@@ -257,6 +296,9 @@ def _annotate_provider_lifecycle(frames, events):
         anchor = locations.get(_frame_key(row), {}).get("lifecycle")
         if anchor:
             row["_lifecycle_anchor"] = (anchor["kind"], anchor["ordinal"])
+            row["_lifecycle_offset_us"] = row['kernel_time']-anchor['start_time_us']
+            identities={str(e['semantic_identity']) for e in lifecycle if e.get('semantic_identity') and e['timestamp']==anchor['start_time_us'] and e['status']==anchor['kind']}
+            if len(identities)==1:row['_lifecycle_semantic_identity']=next(iter(identities))
     return frames
 
 
@@ -406,10 +448,16 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
         observed_event_anchors+=len(target_events)+len(baseline_events)
         _annotate_provider_lifecycle(target_frames,target_events)
         _annotate_provider_lifecycle(baseline_frames,baseline_events)
-        bundles = matcher.align_operations(target_frames, baseline_frames,target_events,baseline_events)
+        selected_keys = {"%s::%s" % (f['trace_path_id'],f['function_name'])
+                         for observation in members['targets']
+                         for f in [_locate_observation(observation,target_frames)] if f is not None}
+        bundles = matcher.match_target_frames(target_frames, baseline_frames, selected_keys,
+                                              target_events, baseline_events)
         scored_groups += 1
         matches = {item["target_frame_key"]: item
                    for bundle in bundles for item in bundle["alignment"].get("matches", [])}
+        unmatched_evidence={item['target_frame_key']:item for bundle in bundles
+                            for item in bundle['alignment'].get('unmatched_evidence',[])}
         baseline_by_key = {"%s::%s" % (row["trace_path_id"], row["function_name"]): row
                            for row in baseline_frames}
         baseline_jank_frames = set()
@@ -433,14 +481,16 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
             baseline = baseline_by_key.get(match.get("baseline_frame_key")) if match else None
             if baseline is None:
                 rows.append(dict(target_observation_id=target["observation_id"], status="unmatched",
-                                 reason="frame_matcher_no_reliable_pair"))
+                                 reason="frame_matcher_no_reliable_pair",matching_evidence=unmatched_evidence.get(target_key)))
                 continue
             reference_id = stable_id("baseline-frame-reference", [baseline_source_id,
                 baseline["thread_id"], baseline["_vnext_row_id"], baseline["_vnext_start_ns"], baseline["_vnext_end_ns"]])
             status = "baseline_jank" if baseline["function_name"] in baseline_jank_frames else "baseline_normal"
             rows.append(dict(target_observation_id=target["observation_id"],
                 baseline_observation_id=reference_id, status=status, score=match.get("score"),
-                quality=match.get("quality"), reasons=list(match.get("reasons") or [])))
+                quality=match.get("quality"), reasons=list(match.get("reasons") or []),
+                pair_difference=match.get('pair_difference'),match_basis=match.get('match_basis'),
+                equivalent_baseline_frame_keys=list(match.get('equivalent_baseline_frame_keys') or [])))
             references.append(dict(observation_id=reference_id, source_id=baseline_source_id,
                 trace_id=Path(baseline_source.get("path", "trace")).stem, side="baseline",
                 thread_id=baseline["thread_id"], metric_id=stable_id("frame-reference-metric", reference_id),
@@ -463,7 +513,7 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
                                  else "baseline_frame_population_unavailable")))
     counts = Counter(row["status"] for row in rows)
     return dict(schema="perfsage-vnext-frame-matching/1",
-        algorithm="frame_level_matching/1",
+        algorithm="dual_route_frame_correspondence/1",
         rows=rows, baseline_references=list({row["observation_id"]: row for row in references}.values()),
         counts={name: counts[name] for name in ("baseline_jank", "baseline_normal", "unmatched")},
         target_jank_frames=len(rows), all_target_janks_attempted=True, aligned_groups=scored_groups,

@@ -22,11 +22,13 @@ const calls=[];
 let route=async path=>path==='/bootstrap' ? {body:{user:null,csrf:''}} : {body:{items:[]}};
 let healthResult={body:{status:'ok'}}, serverRelease=null;
 let uuid=0;
-const context=vm.createContext({console,Blob,URLSearchParams,Date,Map,Set,JSON,Promise,Number,Error,Event:class {constructor(type){this.type=type;}},
-  crypto:{randomUUID:()=>`key-${++uuid}`},setTimeout:()=>{},clearTimeout:()=>{},
-  document:{hidden:false,querySelector:()=>({content:'old-release'}),getElementById:get,createElement:tag=>new Element(tag),querySelectorAll:()=>[],addEventListener:()=>{}},
+const context=vm.createContext({console,Blob,URL,URLSearchParams,Date,Map,Set,JSON,Promise,Number,Error,Event:class {constructor(type){this.type=type;}},
+  location:{origin:'http://testserver',href:'http://testserver/'},
+  Worker:class {postMessage(){queueMicrotask(()=>this.onmessage({data:{sha256:'a'.repeat(64)}}));}terminate(){}},
+  crypto:{randomUUID:()=>`key-${++uuid}`},setTimeout:()=>{},clearTimeout:()=>{},setInterval:()=>{},clearInterval:()=>{},
+  document:{hidden:false,querySelector:()=>({content:'old-release'}),getElementById:get,createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),querySelectorAll:()=>[],addEventListener:()=>{}},
   window:{addEventListener:()=>{}},
-  fetch:async(url,options)=>{const path=url.replace('/api/workbench/v1','');calls.push({path,...options});const result=path==='/status'?healthResult:await route(path,options);return {ok:(result.status||200)<400,status:result.status||200,headers:{get:()=>serverRelease},json:async()=>{if(result.invalidJson)throw Error('invalid JSON');return result.body||{};}};}});
+  fetch:async(url,options)=>{const path=url.replace('/api/workbench/v1','');calls.push({path,...options});const result=path==='/status'?healthResult:await route(path,options);let chunk=0;return {ok:(result.status||200)<400,status:result.status||200,headers:{get:()=>serverRelease},...(result.stream?{body:{getReader:()=>({read:async()=>chunk<result.stream.length?{value:result.stream[chunk++],done:false}:{done:true},cancel:async()=>{}})}}:{}),json:async()=>{if(result.invalidJson)throw Error('invalid JSON');return result.body||{};}};}});
 const run=code=>vm.runInContext(code,context);
 const text=element=>[element.textContent||'',...element.children.map(text)].join(' ');
 async function main() {
@@ -34,6 +36,32 @@ async function main() {
   assert.match(css,/\.task-progress\{[^}]*min-width:0;[^}]*max-width:100%;[^}]*overflow-wrap:anywhere/);
   assert.match(css,/\.runs-table th:nth-child\(1\)\{width:180px\}/);
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
+  const messageLog=get('assistant-messages'),latestButton=get('assistant-scroll-latest');
+  messageLog.scrollHeight=1000;messageLog.clientHeight=300;messageLog.scrollTop=100;
+  run('updateAssistantScrollButton()');assert.equal(latestButton.hidden,false);
+  latestButton.dispatchEvent({type:'click'});assert.equal(messageLog.scrollTop,1000);assert.equal(latestButton.hidden,true);
+  messageLog.scrollTop=690;messageLog.dispatchEvent({type:'scroll'});assert.equal(latestButton.hidden,true);
+  messageLog.scrollTop=400;messageLog.dispatchEvent({type:'scroll'});assert.equal(latestButton.hidden,false);
+  messageLog.scrollHeight=300;messageLog.scrollTop=0;run('updateAssistantScrollButton()');assert.equal(latestButton.hidden,true);
+  context.TextDecoder=TextDecoder;
+  const wire=Buffer.from(JSON.stringify({type:'text',text:'中文回答'})+'\n'+JSON.stringify({type:'result',result:{plan:{action:'chat',reply:'中文回答'}}})+'\n');
+  route=async()=>({stream:[wire.subarray(0,29),wire.subarray(29,31),wire.subarray(31)]});
+  context.streamEvents=[];
+  const streamed=await run("request('/assistant/stream',{method:'POST',body:{message:'test'},onEvent:event=>streamEvents.push(event)})");
+  assert.equal(streamed.plan.reply,'中文回答');assert.equal(context.streamEvents[0].text,'中文回答');
+  route=async path=>path==='/bootstrap'?{body:{user:null,csrf:''}}:{body:{items:[]}};
+  context.statisticsData={job_id:'job-'+'a'.repeat(32),query:{group:'application',metric:'count',side:'target',chart:'bar'},group_label:'应用',metric_label:'记录数',unit:'条',observation_count:5,scope:'去重口径',accounting:'影响口径',rows:[
+    {name:'应用A',side:'target',count:3,duration_ms:90,impact_ms:20,impact_known_count:2},
+    {name:'应用B',side:'target',count:2,duration_ms:40,impact_ms:10,impact_known_count:1}]};
+  const statisticsAnswer=run("assistantMessage('统计')");context.statisticsAnswer=statisticsAnswer;run('renderStatistics(statisticsAnswer,statisticsData)');
+  const statisticsBox=statisticsAnswer.children[2],statisticsControls=statisticsBox.children[0],statisticsPlot=statisticsBox.children[2];
+  assert.equal(statisticsPlot.children[0].tag,'svg');
+  assert.equal(statisticsBox.children[3].children[0].children[1].children.length,2);
+  assert(!statisticsControls.children.some(item=>item.attrs['aria-label']==='图表类型'));
+  statisticsControls.children[1].value='应用A';statisticsControls.children[1].listeners.input();assert.equal(statisticsBox.children[3].children[0].children[1].children.length,1);
+  assert.equal(statisticsPlot.hidden,true);
+  assert.match(run("statisticsCsv([{name:'=bad',side:'target',count:1,duration_ms:2,impact_ms:0,impact_known_count:0}],'应用')"),/"'=bad"/);
+  assert.equal(statisticsAnswer.statisticsRef.job_id,context.statisticsData.job_id);
   const changed=run("jobActions({id:'old',kind:'analysis',error_code:'analysis_engine_changed',allowed_actions:['resume','rerun']})");
   assert(!text(changed).includes('分析引擎已变更'));
   const resumeChanged=changed.children.find(item=>item.tag==='button' && item.textContent==='恢复原任务');
@@ -78,7 +106,32 @@ async function main() {
   assert.equal(get('dataset-selection').querySelectorAll('input').length,0);
   run("state.profiles=[{id:'original-profile',name:'基础规则（无模型）'}];updateProfiles()");
   assert.equal(get('profile-select').children[0].textContent,'默认分析');assert.equal(get('profile-select').children[0].value,'original-profile');
+  assert(run("assistantAnalysisSummary({profile_id:'original-profile',dataset_ids:[],history_ids:[],windows:[],kind:'trace',mode:'frame_duration',frame_platform:'aosp'})").includes('分析配置：默认分析'));
+  assert(!run("assistantAnalysisSummary({profile_id:'original-profile',dataset_ids:[],history_ids:[],windows:[],kind:'trace',mode:'frame_duration',frame_platform:'aosp'})").includes('无模型'));
+  const runningTask=run("assistantJobProgress({id:'layout-job',status:'running',trace_names:['demo.ftrace'],progress:{phase:'parse',execution_progress:{finished:1,total:2,stage:'parse'}}})");
+  assert.match(text(runningTask),/查看任务/);assert(!text(runningTask).includes('查看报告'));
+  run("state.jobs=[{id:'layout-job',status:'completed',progress:{phase:'publication'}}];updateAssistantJobs()");
+  assert.match(text(runningTask),/查看报告/);
   assert.equal(get('tab-jobs').hidden,false);assert.equal(get('tab-datasets').hidden,true);
+  // Toolbar refresh updates this page, not the login/bootstrap navigation.
+  get('job-search').value='demo';get('job-status-filter').value='running';
+  const refreshGeneration=run('state.generation'),refreshStart=calls.length;
+  await get('refresh').listeners.click();
+  assert.deepEqual(calls.slice(refreshStart).map(x=>x.path),['/jobs?limit=20&q=demo&status=running']);
+  assert.equal(run('state.activeTab'),'jobs');assert.equal(run('state.generation'),refreshGeneration);
+  assert.equal(get('tab-jobs').hidden,false);assert.equal(get('tab-assistant').hidden,true);
+  assert.equal(get('job-search').value,'demo');assert.equal(get('job-status-filter').value,'running');
+  assert.equal(get('refresh').disabled,false);
+  run("state.selectedJob='open-detail';$('job-detail').hidden=false;$('job-detail-backdrop').hidden=false");
+  get('job-detail-backdrop').listeners.click();
+  assert.equal(get('job-detail').hidden,true);assert.equal(get('job-detail-backdrop').hidden,true);
+  assert.equal(run('state.selectedJob'),null);
+  run("notice('已提交')");get('notice').listeners.click();assert.equal(get('notice').textContent,'');
+  assert.match(css,/body>#notice[^}]*top:50%;left:50%/);
+  assert.match(css,/\.detail\{top:50%;left:50%[^}]*border-radius:24px/);
+  // The old side-drawer override must not move the centered panel above the viewport.
+  assert.doesNotMatch(css,/body:has\(#workspace:not\(\[hidden\]\)\)\s+\.detail\{top:0\}/);
+  get('job-search').value='';get('job-status-filter').value='';
   run("tab('codrax')");assert.equal(get('tab-codrax').hidden,false);assert.equal(get('tab-jobs').hidden,true);assert.equal(get('page-title').textContent,'Agent监控');run("tab('jobs')");assert.equal(get('tab-codrax').hidden,true);
   for(const source of ['directory','version','upload']) {
     get('source-select').value=source;get('source-select').listeners.change();
@@ -105,6 +158,10 @@ async function main() {
   get('profile-select').value='profile';assert.equal(run('analysisDraft().kind'),'startup');
   assert.match(get('analysis-input-help').textContent,/雷达启动分析/);
   context.progressJob={status:'running',progress:{execution_progress:{stage:'parse',finished:3,total:10}}};
+  assert.match(text(run("progressNode({status:'running',progress:{execution_progress:{stage:'deep_representatives',finished:1,total:3}}})")),/代表帧深度分析.*1\/3/);
+  assert.equal(run("stageLabel('deep_population_validation_round_2')"),'全量深度校验 · 第 2 轮');
+  assert.equal(run("stageLabel('future_internal_stage')"),'处理中');
+  assert.equal(run("jobStatus({status:'future_internal_status'})"),'状态待确认');
   const taskProgress=run('progressNode(progressJob)');assert.match(text(taskProgress),/3\/10 份 Trace/);
     assert.equal(taskProgress.children[1].tag,'progress');assert.equal(taskProgress.children[1].value,3);
     assert.match(text(run("progressNode({status:'running',progress:{execution_progress:{stage:'startup_discovery',finished:2,total:5,unit:'windows'}}})")),/识别启动窗口.*2\/5 个窗口/);
@@ -122,9 +179,9 @@ async function main() {
   await run('loadCodraxSlots()');assert.equal(get('codrax-slots').children[0].className,'slot-item slot-busy');assert.match(get('codrax-slots').children[0].attrs['aria-label'],/分析运行占用/);assert.equal(get('codrax-slots').children[1].className,'slot-item slot-unknown');assert.equal(get('codrax-slots').children.length,2);assert.equal(get('codrax-slots').children[0].children[1].children.length,1);
   route=async()=>({body:{configuration_complete:true,checked_at:1,items:[{name:'Codrax A',status:'busy',job_ids:['job'],performance:{successful:3,failed:1,throughput_per_minute:6}},{name:'Codrax B',status:'idle'},{name:'Codrax C',status:'idle'}]}});
   await run('loadCodraxSlots()');assert.deepEqual(Array.from(get('codrax-slots').children,x=>x.className),['slot-item slot-busy','slot-item slot-idle','slot-item slot-idle']);
-  assert.match(text(get('codrax-slots').children[0]),/正在运行/);assert.match(text(get('codrax-slots').children[0]),/6.0 次\/分钟/);assert.match(text(get('codrax-slots').children[1]),/空闲/);assert.match(text(get('codrax-slots').children[1]),/1.0 次\/分钟（默认参考）/);
+  assert.match(text(get('codrax-slots').children[0]),/正在运行/);assert.match(text(get('codrax-slots').children[0]),/6.0 次\/分钟/);assert.match(text(get('codrax-slots').children[1]),/空闲/);assert.match(text(get('codrax-slots').children[1]),/暂无实测/);
   assert.match(run('speedLabel(0)'),/0.0 次\/分钟/);assert.doesNotMatch(run('speedLabel(0)'),/默认参考/);
-  for(const rate of [null,undefined,-1,NaN,Infinity]) {context.testRate=rate;assert.match(run('speedLabel(testRate)'),/默认参考/);}
+  for(const rate of [null,undefined,-1,NaN,Infinity]) {context.testRate=rate;assert.match(run('speedLabel(testRate)'),/暂无实测/);}
   await run('loadCodraxSlots()');assert.equal(get('codrax-slots').children.length,3);for(const card of get('codrax-slots').children)assert.equal(card.children[1].children.length,1);
   route=async path=>({body:path==='/assistant/plan'?{plan:{action:'jobs',status:'failed'}}:{items:[]}});
   await run("sendAssistant('show failed tasks')");assert.equal(get('job-status-filter').value,'failed');
@@ -147,6 +204,19 @@ async function main() {
   let artifacts=[];
   route=async path=>({body:path==='/jobs/job' ? current : path.endsWith('/artifacts') ? {items:artifacts} : {items:[]}});
   await run("showJob('job')");assert.match(text(get('job-detail-content')),/3.0 秒/);
+  assert.doesNotMatch(text(get('job-detail-content')),/峰值内存|MiB|GiB|peak_rss/);
+  const chatJob=run("assistantJobProgress({id:'job',status:'running'});tab('assistant');state.assistantExecuting=true;assistantJobProgress({id:'job',status:'running'})");
+  chatJob.children.find(x=>x.tag==='button').listeners.click();
+  await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(run('state.activeTab'),'jobs');assert.equal(get('tab-jobs').hidden,false);
+  assert.equal(get('job-detail').hidden,false);assert.match(text(get('job-detail-content')),/job/);
+  run('state.assistantExecuting=false');
+  current={...current,status:'failed',error_code:'analysis_failed',analysis_diagnostic:{analysis_error_code:'analysis_failed',analysis_coverage:{analyzed:0,failed:1,sources:1}},coverage:{analyzed:0,failed:1}};
+  await run("showJob('job')");
+  assert.match(text(get('job-detail-content')),/失败/);
+  assert.doesNotMatch(text(get('job-detail-content')),/分析未完成，请查看任务详情与诊断|analyzed|budget_exhausted|"failed"|"sources"/);
+  current={...current,error_code:null};await run("showJob('job')");
+  assert.doesNotMatch(text(get('job-detail-content')),/分析未完成，请查看任务详情与诊断|analyzed/);
   current={...current,status:'completed',allowed_actions:['rerun']};artifacts=[{id:'art',name:'report.html',media_type:'text/html',allowed_actions:['download','online']}];
   await run('poll()');assert.match(text(get('job-detail-content')),/已完成/);assert.match(text(get('job-detail-content')),/未知不等于正常/);
   assert.equal(get('artifact-list').children[0].children.find(x=>x.tag==='a').href,'/api/workbench/v1/artifacts/art/download');
@@ -180,25 +250,63 @@ async function main() {
   assert.equal(tableRow.children[5].children.find(x=>x.tag==='details').children[1].children.length,1);
   get('job-detail-close').listeners.click();assert.equal(get('job-detail').hidden,true);assert.equal(run('state.selectedJob'),null);
   // Assistant confirmations reuse the native submit path and never dispatch on planning.
+  run("state.analysisTimeRange={start_ms:1200,end_ms:3400,dataset_ids:['dataset']};state.datasets=[{id:'dataset',assets:[{id:'asset-window',kind:'trace'}]}]");
+  const timedDraft=run('analysisDraft()');assert.equal(timedDraft.kind,'fence-gap');assert.equal(timedDraft.windows[0].asset_id,'asset-window');assert.equal(timedDraft.windows[0].start_ms,1200);
+  assert.match(run('assistantAnalysisSummary(analysisDraft())'),/1.2s～3.4s/);
+  const reservation=new Date(Date.now()+86400000);reservation.setSeconds(0,0);
+  await run(`fillAssistantAnalysis({scheduled_at:${JSON.stringify(reservation.toISOString())}})`);
+  assert.equal(new Date(run('analysisDraft().scheduled_at')).getTime(),reservation.getTime());
+  assert.match(run('assistantAnalysisSummary(analysisDraft())'),/预约执行/);
+  assert.match(run(`jobStatus({status:'queued',scheduled_at:${reservation.getTime()/1000}})`),/预约执行/);
+  get('analysis-scheduled-at').value='';
+  run('state.analysisTimeRange=null');
+  const summary=run("assistantAnalysisSummary({dataset_ids:['internal-data'],profile_id:'internal-profile',projectId:'internal-project',kind:'trace',mode:'frame_duration',frame_platform:'all',history_ids:[]})");
+  assert.match(summary,/丢帧分析/);assert.match(summary,/帧耗时/);assert.match(summary,/安卓和鸿蒙/);
+  assert.doesNotMatch(summary,/internal-|dataset_ids|profile_id|projectId|windows|\{/);
   run("state.user={id:'u'};state.csrf='csrf';state.project={id:'p',allowed_actions:['analyze']}");
   checked.checked=true;get('dataset-selection').children=[checked];get('mode-select').value='frame_duration';get('profile-select').value='profile';
   const beforeConfirmed=calls.filter(x=>x.path==='/projects/p/jobs').length;
   route=async()=>({body:{items:[],id:'confirmed'}});
-  await run("applyAssistantPlan({action:'submit_analysis'},state.generation)");
+  await run("applyAssistantPlan({action:'submit_analysis',parameters:{frame_platform:'aosp'}},state.generation)");
   assert.equal(calls.filter(x=>x.path==='/projects/p/jobs').length,beforeConfirmed);
-  const approval=get('assistant-messages').children.at(-1).children.find(x=>x.tag==='button');
-  await Promise.all([approval.listeners.click(),approval.listeners.click()]);
-  assert.equal(calls.filter(x=>x.path==='/projects/p/jobs').length,beforeConfirmed+1);assert.equal(approval.disabled,true);
+  assert.equal(get('analysis-dialog').open,true);assert.equal(get('platform-select').value,'aosp');
+  await run("fillAssistantAnalysis({frame_platform:'guest'})");
+  assert.equal(get('platform-select').value,'guest');
+  assert.match(run('assistantAnalysisSummary(analysisDraft())'),/卓易通应用/);
+  get('platform-select').value='aosp';
+  get('duration-threshold').value='50';get('duration-threshold').listeners.input();assert.equal(get('duration-threshold-number').value,'50');
+  get('duration-threshold-number').value='2500';get('duration-threshold-number').listeners.input();
+  assert.equal(get('duration-threshold').max,'2500');assert.equal(run('analysisDraft().duration_threshold_ms'),2500);
+  get('mode-select').value='jank_event_sync';get('mode-select').listeners.change();
+  assert.equal(get('duration-threshold-field').hidden,true);assert.equal(run('analysisDraft().duration_threshold_ms'),undefined);
+  get('mode-select').value='frame_duration';get('mode-select').listeners.change();
+  get('duration-threshold').value='50';get('duration-threshold').listeners.input();
+  const submitEvent={preventDefault(){}};
+  await Promise.all([get('analysis-form').listeners.submit(submitEvent),get('analysis-form').listeners.submit(submitEvent)]);
+  assert.equal(calls.filter(x=>x.path==='/projects/p/jobs').length,beforeConfirmed+1);
+  assert.equal(JSON.parse(calls.findLast(x=>x.path==='/projects/p/jobs').body).duration_threshold_ms,50);
+  assert.equal(get('analysis-dialog').open,false);
   checked.checked=true;get('dataset-selection').children=[checked];await run("applyAssistantPlan({action:'submit_analysis'},state.generation)");
-  const changedApproval=get('assistant-messages').children.at(-1).children.find(x=>x.tag==='button');get('mode-select').value='present_fence';await changedApproval.listeners.click();
-  assert.equal(calls.filter(x=>x.path==='/projects/p/jobs').length,beforeConfirmed+1);assert.match(text(get('assistant-messages')),/表单已改变/);
+  get('mode-select').value='present_fence';get('mode-select').listeners.change();assert.equal(get('duration-threshold-field').hidden,true);
+  assert.equal(run('analysisDraft().duration_threshold_ms'),undefined);
+  get('analysis-dialog-close').listeners.click();assert.equal(get('analysis-dialog').open,false);
+  assert.equal(calls.filter(x=>x.path==='/projects/p/jobs').length,beforeConfirmed+1);
   const stale=run("(() => {const answer=node('div');assistantConfirm(answer,'confirm',state.generation,()=>request('/logout',{method:'POST',body:{}}));return answer.children[0];})()");
   run('state.generation+=1');const beforeLogout=calls.filter(x=>x.path==='/logout').length;await stale.listeners.click();assert.equal(calls.filter(x=>x.path==='/logout').length,beforeLogout);
   // Published reports are links; planning never auto-opens the report.
   route=async path=>({body:path==='/jobs/job'?{id:'job',project_id:'p',status:'completed',allowed_actions:[]}:path.endsWith('/artifacts')?{items:[{id:'published',name:'report.html',media_type:'text/html',allowed_actions:['download','online']}]}:{items:[]}});
   await run("applyAssistantPlan({action:'download',job_id:'job'},state.generation)");
-  assert.equal(get('assistant-messages').children.at(-1).children[0].children.find(x=>x.tag==='a').href,'/api/workbench/v1/artifacts/published/download');
+  const descendants=item=>item.children.flatMap(child=>[child,...descendants(child)]);
+  assert.equal(descendants(get('assistant-messages').children.at(-1)).find(x=>x.tag==='a').href,'/api/workbench/v1/artifacts/published/download');
   assert.equal(get('report-frame').src,undefined);
+  // Report answers end with authorized links, without auto-opening or changing pages.
+  route=async path=>({body:path==='/jobs/report-job'?{id:'report-job',project_id:'p',status:'completed',allowed_actions:[]}:path.endsWith('/artifacts')?{items:[{id:'summary-report',name:'report.html',media_type:'text/html',allowed_actions:['download','online']},{id:'private',name:'analysis.json',allowed_actions:['download']}]}:{items:[]}});
+  await run("applyAssistantPlan({action:'chat',reply:'动画回调影响103帧，占92.8%。',report_job_id:'report-job'},state.generation)");
+  const reportAnswer=get('assistant-messages').children.at(-1),reportCard=reportAnswer.children.find(x=>x.className==='chat-report-card');
+  assert(reportCard);assert.equal(reportAnswer.reportRef,'report-job');
+  assert.equal(descendants(reportCard).find(x=>x.tag==='a').href,'/api/workbench/v1/artifacts/summary-report/download');
+  assert.equal(descendants(reportCard).find(x=>x.tag==='button').textContent,'在线阅读');
+  assert(!text(reportCard).includes('analysis.json'));assert.equal(get('report-frame').src,undefined);
   // Directory import requires a second click and is restricted to the selected root.
   route=async path=>({body:path==='/roots'?{items:[{id:'root',project_id:'p',label:'shared'}]}:{items:[]}});
   const beforeImports=calls.filter(x=>x.path==='/projects/p/datasets' && x.method==='POST').length;
@@ -206,6 +314,29 @@ async function main() {
   assert.equal(calls.filter(x=>x.path==='/projects/p/datasets' && x.method==='POST').length,beforeImports);
   const importApproval=get('assistant-messages').children.at(-1).children.find(x=>x.tag==='button');await importApproval.listeners.click();await importApproval.listeners.click();
   assert.equal(calls.filter(x=>x.path==='/projects/p/datasets' && x.method==='POST').length,beforeImports+1);
+  // Natural-language analysis imports immediately, waits visibly, and has only
+  // the final analysis dialog confirmation (standalone imports still confirm).
+  run(`var savedDirectoryFlow={submitDirectory,uploadAssistantAttachments,fillAssistantAnalysis,openAnalysisDialog};
+    var releaseDirectoryPreparation;var directoryGate=new Promise(resolve=>releaseDirectoryPreparation=resolve);
+    var directoryDialogOpened=false;var directoryAnalysisParameters;
+    submitDirectory=async()=>({id:'prepared-directory'});
+    uploadAssistantAttachments=async()=>directoryGate;
+    fillAssistantAnalysis=async parameters=>{directoryAnalysisParameters=parameters;};
+    openAnalysisDialog=()=>{directoryDialogOpened=true;};`);
+  const directoryPlan=run("applyAssistantPlan({action:'import_directory',parameters:{root_id:'root',relative_path:'samples',analysis_kind:'trace',frame_platform:'aosp'}},state.generation)");
+  await new Promise(resolve=>setImmediate(resolve));
+  const loadingAnswer=get('assistant-messages').children.at(-1);
+  assert.match(loadingAnswer.className,/chat-directory-loading/);
+  assert.equal(loadingAnswer.attrs['aria-busy'],'true');
+  assert(!text(loadingAnswer).includes('确认接入并分析'));
+  assert.equal(run('directoryDialogOpened'),false);
+  run('releaseDirectoryPreparation()');await directoryPlan;
+  assert.equal(run('directoryDialogOpened'),true);
+  assert.equal(run('directoryAnalysisParameters.frame_platform'),'aosp');
+  assert.equal(run('directoryAnalysisParameters.dataset_ids[0]'),'prepared-directory');
+  assert(!loadingAnswer.className.includes('chat-directory-loading'));
+  assert.equal(loadingAnswer.attrs['aria-busy'],undefined);
+  run('({submitDirectory,uploadAssistantAttachments,fillAssistantAnalysis,openAnalysisDialog}=savedDirectoryFlow)');
   // Mounted directory browsing selects root-relative inputs without submitting.
   route=async path=>({body:path.startsWith('/roots/root/browse?')?{relative_path:'.',items:[{name:'case_01',relative_path:'case_01',kind:'directory'}],next_cursor:null}:{items:[]}});
   get('root-select').value='root';await run("browseDirectory('.')");
@@ -298,6 +429,57 @@ async function main() {
   await run("applyAssistantPlan({action:'chat',reply:'<script>plain text</script>'},state.generation)");
   assert.equal(calls.length,beforeChat);
   assert.match(text(get('assistant-messages')),/plain text/);
+  // Standalone chat retains separate conversation state and selected attachment roles.
+  run("newAssistantConversation();state.assistantHistory=[{role:'user',content:'first'}]");
+  const firstConversation=run('state.assistantConversation');
+  run('newAssistantConversation()');assert.equal(run('state.assistantHistory.length'),0);
+  context.firstConversation=firstConversation;run('selectAssistantConversation(firstConversation)');
+  assert.equal(run('state.assistantHistory[0].content'),'first');assert.equal(get('tab-assistant').hidden,false);
+  get('assistant-files').files=[{name:'one.ftrace',size:50},{name:'two.sys',size:60}];get('assistant-files').listeners.change();
+  assert.deepEqual(Array.from(run('state.assistantAttachments.map(x=>x.side)')),['target','baseline']);
+  run("state.project={id:'p',allowed_actions:['analyze']};state.inputLimits={max_upload_bytes:1000}");
+  let admitted=0;
+  route=async(path)=>path.startsWith('/projects/p/uploads?') ? {body:{id:'attachment-'+(++admitted)}} : {body:{items:[{id:'attachment-1',project_id:'p',status:'ready',assets:[]},{id:'attachment-2',project_id:'p',status:'ready',assets:[]}]}};
+  await run('uploadAssistantAttachments(state.generation)');await run('uploadAssistantAttachments(state.generation)');
+  assert.equal(admitted,2); // Retry does not upload accepted files again.
+  const selectedUploads=calls.filter(x=>x.path.startsWith('/projects/p/uploads?'));
+  assert(selectedUploads.some(x=>x.path.includes('side=target')) && selectedUploads.some(x=>x.path.includes('side=baseline')));
+  run("state.assistantAttachments=[]");
+  // Requests do not lock navigation, new conversations or destroy the next draft.
+  let finishPlan;
+  route=async path=>path==='/assistant/plan' ? await new Promise(resolve=>{finishPlan=resolve;}) : {body:{items:[]}};
+  const slowRequest=run("sendAssistant('请检查服务状态')");await new Promise(resolve=>setImmediate(resolve));
+  const waitingConversation=run('state.assistantConversation');assert.equal(get('assistant-form').dataset.busy,'true');
+  get('assistant-input').value='还没发出的第二条消息';get('assistant-form').listeners.submit({preventDefault(){}});
+  assert.equal(get('assistant-input').value,'还没发出的第二条消息');
+  run("tab('jobs',true)");assert.equal(run('state.activeTab'),'jobs');
+  run('newAssistantConversation()');assert.notEqual(run('state.assistantConversation'),waitingConversation);
+  assert.equal(get('assistant-form').dataset.busy,undefined);
+  finishPlan({body:{plan:{action:'chat',reply:'原会话的回复'}}});await slowRequest;
+  assert(!text(get('assistant-messages')).includes('原会话的回复'));
+  context.waitingConversation=waitingConversation;run('selectAssistantConversation(waitingConversation)');await new Promise(resolve=>setImmediate(resolve));
+  assert.match(text(get('assistant-messages')),/原会话的回复/);
+  // Persisted chats restore only text/references, not executable confirmations.
+  const beforeHistory=calls.length;
+  route=async path=>path.startsWith('/conversations?') ? {body:{items:[{id:'restored-chat',title:'历史分析',revision:4}]}} : path==='/conversations/restored-chat' ? {body:{id:'restored-chat',revision:4,snapshot:{title:'历史分析',messages:[{role:'user',content:'分析 trace'},{role:'assistant',content:'请确认提交分析'}],history:[],attachments:[{dataset_id:'attachment-1',name:'one.ftrace',side:'target',kind:'trace'}],selected_job_id:'restored-job',draft:'继续追问'}}} : path==='/jobs/restored-job' ? {body:{id:'restored-job',status:'running',allowed_actions:[]}} : path.endsWith('/artifacts') ? {body:{items:[]}} : {body:{revision:5}};
+  await run('loadSavedConversations();');await run("openSavedConversation('restored-chat')");
+  assert.equal(get('assistant-input').value,'继续追问');assert.match(text(get('assistant-messages')),/请确认提交分析/);
+  assert(!descendants(get('assistant-messages')).some(x=>x.tag==='button' && x.textContent==='确认提交分析'));
+  assert.equal(calls.slice(beforeHistory).filter(x=>x.method!=='GET').length,0);
+  assert.equal(run('state.assistantAttachments[0].id'),'attachment-1');assert.match(text(get('assistant-attachments')),/已上传/);
+  const restoredTask=descendants(get('assistant-messages')).find(x=>x.tag==='button' && x.textContent==='查看任务');
+  run("tab('assistant');state.assistantExecuting=true");restoredTask.listeners.click();
+  await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(run('state.activeTab'),'jobs');assert.equal(get('job-detail').hidden,false);
+  assert.match(text(get('job-detail-content')),/restored-job/);
+  run("state.assistantExecuting=false;tab('assistant')");
+  const edit=descendants(get('assistant-messages')).find(x=>x.tag==='button' && x.attrs['aria-label']==='编辑后重发');await edit.listeners.click();
+  assert.equal(get('assistant-input').value,'分析 trace');
+  run('saveAssistantConversation(false)');await run("persistConversation(assistantConversations.find(x=>x.id==='restored-chat'))");
+  const stored=JSON.parse(calls.findLast(x=>x.path==='/conversations/restored-chat' && x.method==='PUT').body);
+  assert.equal(stored.revision,4);assert.equal(stored.snapshot.attachments[0].dataset_id,'attachment-1');assert(!JSON.stringify(stored).includes('listeners'));
+  const beforeOtherAccount=calls.length;run("state.user={id:'other-user'}");
+  await run("persistConversation(assistantConversations.find(x=>x.id==='restored-chat'))");assert.equal(calls.length,beforeOtherAccount);
   // Restart failures issue only a status probe, and do not replay mutations.
   run("state.user={id:'u'};state.project={id:'p'};state.selectedJob=null");
   healthResult={status:502,body:{}};let before=calls.length;

@@ -8,6 +8,7 @@ from .storage import encode,identity
 from .processes import DispatcherLock,ProcessTree,worker_command,process_alive
 from .worker import authorized,execution_workspace,reconcile_mapping,save_projection,validate_request,input_summary
 from ..vnext import tasks
+from .worker_capacity import allocated_workers,worker_demand
 
 
 TERMINAL={'completed','partial','failed','cancelled'}
@@ -30,6 +31,7 @@ class Scheduler:
         self.lock=DispatcherLock(store.root/'scheduler.lock');self.stop_event=Event();self.thread=None
         self.wake_event=Event()
         self.guard=RLock();self.started=False;self.last_project=None;self.last_user={}
+        self.observed_rss=0
     def start(self,background=True):
         with self.guard:
             if self.started:return self
@@ -95,13 +97,15 @@ class Scheduler:
     def _poll(self):
         samples={job_id:item['tree'].sample() for job_id,item in self.active.items()}
         total_rss=sum(sample['rss_bytes'] for sample in samples.values())
+        self.observed_rss=total_rss
         for job_id,item in list(self.active.items()):
             tree=item['tree']
             with self.store.db() as db:job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
             sample=samples[job_id];sample['global_tree_rss_bytes']=total_rss
             sample['memory_budget_bytes']=self.limits['max_tree_rss_bytes']
             sample['disk_free_bytes']=shutil.disk_usage(self.store.root).free
-            if time.monotonic()-item.get('last_output_check',0)>5:
+            output_limit=self.limits.get('max_output_bytes')
+            if output_limit is not None and time.monotonic()-item.get('last_output_check',0)>5:
                 workspace=execution_workspace(self.store,job)
                 run=job['engine_run_id']
                 roots=[workspace/run,workspace/'e'/run] if run else []
@@ -110,7 +114,7 @@ class Scheduler:
             sample['output_bytes']=item.get('output_bytes',0)
             projection=json.loads(job['projection'] or '{}');phase=projection.get('phase',job['kind'])
             progress_values={}
-            if job['kind']=='analysis' and job['engine_run_id'] and job['status'] not in TERMINAL:
+            if job['kind']=='analysis' and job['engine_run_id'] and job['status'] not in TERMINAL and phase!='publication':
                 from ..vnext.tasks import task_progress
                 progress=task_progress(execution_workspace(self.store,job),job['engine_run_id'])
                 if progress:
@@ -127,20 +131,32 @@ class Scheduler:
                        sample['elapsed_seconds']>self.limits['task_timeout_seconds']) or
                       sample['cpu_seconds']>self.limits.get('task_cpu_seconds',float('inf')) or
                       sample['disk_free_bytes']<self.limits.get('min_free_disk_bytes',0) or
-                      sample['output_bytes']>self.limits.get('max_output_bytes',self.limits['max_project_bytes']))
+                      (output_limit is not None and sample['output_bytes']>output_limit))
             if total_rss>self.limits['max_tree_rss_bytes']:
                 save_projection(self.store,job_id,job['attempt'],None,resource_limit_kind='memory',
                                 memory_budget_bytes=self.limits['max_tree_rss_bytes'],memory_observed_bytes=total_rss)
             elif self.limits['task_timeout_seconds'] is not None and sample['elapsed_seconds']>self.limits['task_timeout_seconds']:
                 save_projection(self.store,job_id,job['attempt'],None,resource_limit_kind='wall_time',
                                 time_budget_seconds=self.limits['task_timeout_seconds'],time_observed_seconds=sample['elapsed_seconds'])
+            elif sample['cpu_seconds']>self.limits.get('task_cpu_seconds',float('inf')):
+                save_projection(self.store,job_id,job['attempt'],None,resource_limit_kind='cpu_time',
+                                resource_limit_value=self.limits['task_cpu_seconds'],resource_observed_value=sample['cpu_seconds'])
+            elif sample['disk_free_bytes']<self.limits.get('min_free_disk_bytes',0):
+                save_projection(self.store,job_id,job['attempt'],None,resource_limit_kind='disk_free',
+                                resource_limit_value=self.limits['min_free_disk_bytes'],resource_observed_value=sample['disk_free_bytes'])
+            elif output_limit is not None and sample['output_bytes']>output_limit:
+                save_projection(self.store,job_id,job['attempt'],None,resource_limit_kind='output_size',
+                                resource_limit_value=output_limit,resource_observed_value=sample['output_bytes'])
             with self.store.db() as db:permitted=authorized(db,job)
             if job['status'] not in TERMINAL and (exceeded or job['cancel_requested'] or not permitted):
                 with self.store.db(write=True) as db:
                     db.execute("UPDATE jobs SET cancel_requested=1,status=CASE WHEN status IN ('running','preparing') "
                                "THEN 'stopping' ELSE status END,error_code=COALESCE(error_code,?),updated=? WHERE id=?",
                                ('resource_limit' if exceeded else None,time.time(),job_id))
-                if item.get('cancel_begin') is None:item['cancel_begin']=time.monotonic()
+                if item.get('cancel_begin') is None:
+                    item['cancel_begin']=time.monotonic()
+                    import logging
+                    logging.getLogger(__name__).warning('Task %s stopping: resource_limit=%s, cancel_requested=%s, authorized=%s; resources=%s',job_id,exceeded,bool(job['cancel_requested']),permitted,sample)
                 self._cancel_engine(job)
                 if tree.process.poll() is None and time.monotonic()-item['cancel_begin']>=self.limits['stop_grace_seconds']:
                     tree.terminate()
@@ -160,8 +176,11 @@ class Scheduler:
             rows=db.execute("SELECT * FROM jobs WHERE kind=? AND status IN ('accepted','queued','ready') ORDER BY created,id",(kind,)).fetchall()
             unresolved=db.execute("SELECT * FROM jobs WHERE status='recovery_required' AND pid IS NOT NULL").fetchall()
         live=[row for row in unresolved if process_alive(row['pid'],row['start_identity'])]
-        capacity=1 if kind=='prepare' else self.limits['max_tasks']
-        if sum(row['kind']==kind for row in live)+sum(item['kind']==kind for item in self.active.values())>=capacity:return []
+        if kind=='prepare' and sum(row['kind']==kind for row in live)+sum(item['kind']==kind for item in self.active.values())>=1:return []
+        reserved=sum(allocated_workers(row) for row in live if row['kind']=='analysis')
+        free=self.limits['workers']-reserved-sum(item.get('workers',0) for item in self.active.values())
+        if kind=='analysis' and free<=0:return []
+        if kind=='analysis' and self.observed_rss>=self.limits['max_tree_rss_bytes']:return []
         eligible=[]
         for job in rows:
             with self.store.db() as db:permitted=authorized(db,job)
@@ -169,6 +188,7 @@ class Scheduler:
                 with self.store.db(write=True) as db:
                     db.execute("UPDATE jobs SET cancel_requested=1,status='cancelled',updated=? WHERE id=?",(time.time(),job['id']))
                 self._cancel_engine(job);continue
+            if job['scheduled_at'] is not None and job['scheduled_at']>time.time():continue
             if job['pid'] and process_alive(job['pid'],job['start_identity']):continue
             try:request=validate_request(job)
             except WorkbenchError as exc:
@@ -190,13 +210,7 @@ class Scheduler:
                 continue
             if version_ids and (not current_version or occupied):continue
             if job['kind']=='analysis':
-                workers=int(request['configuration'].get('workers',2))
-                if workers>self.limits['workers']:
-                    with self.store.db(write=True) as db:db.execute("UPDATE jobs SET status='failed',error_code='worker_capacity' WHERE id=?",(job['id'],))
-                    continue
-                reserved=sum(int(json.loads(row['request']).get('configuration',{}).get('workers',2))
-                             for row in live if row['kind']=='analysis')
-                if workers+reserved+sum(item.get('workers',0) for item in self.active.values())>self.limits['workers']:continue
+                if job['engine_run_id'] and allocated_workers(job)>free:continue
                 with self.store.db() as db:
                     datasets=[db.execute('SELECT status,request FROM datasets WHERE id=? AND project_id=?',(value,job['project_id'])).fetchone()
                               for value in request['dataset_ids']]
@@ -211,8 +225,6 @@ class Scheduler:
                 if status and status['status'] not in ('queued','completed') and not job['explicit_resume']:
                     with self.store.db(write=True) as db:db.execute("UPDATE jobs SET status='recovery_required' WHERE id=?",(job['id'],))
                     continue
-            if any(item['kind']==kind and (item['project']==job['project_id'] or item['user']==job['creator']) for item in self.active.values()):continue
-            if any(row['kind']==kind and (row['project_id']==job['project_id'] or row['creator']==job['creator']) for row in live):continue
             eligible.append(job)
         return eligible
     def _fair(self,rows):
@@ -225,15 +237,17 @@ class Scheduler:
             offset=users.index(last)+1;users=users[offset:]+users[:offset]
         job=next(row for row in members if row['creator']==users[0])
         self.last_project=project;self.last_user[project]=job['creator'];return job
-    def _launch(self,job):
+    def _launch(self,job,workers=None):
         attempt=job['attempt']+1;token=identity('gate');now=time.time()
         with self.store.db(write=True) as db:
             current=db.execute('SELECT * FROM jobs WHERE id=?',(job['id'],)).fetchone()
             if current['cancel_requested'] or not authorized(db,current):return
             if current['status'] not in ('accepted','queued','ready'):return
+            if current['scheduled_at'] is not None and current['scheduled_at']>now:return
             projection=json.loads(current['projection'] or '{}')
             for key in ('execution_progress','downloaded_files','total_files','prepared_files','prepare_total'):projection.pop(key,None)
             projection['phase']='launch'
+            if workers is not None:projection['allocated_workers']=workers
             db.execute('UPDATE jobs SET projection=? WHERE id=?',(encode(projection),job['id']))
             db.execute('UPDATE jobs SET status=?,attempt=?,updated=? WHERE id=?',
                        ('preparing' if job['kind']=='prepare' else 'running',attempt,now,job['id']))
@@ -249,7 +263,7 @@ class Scheduler:
                            (tree.pid,tree.identity,job['id'],attempt))
                 db.execute('UPDATE attempts SET pid=?,start_identity=? WHERE job_id=? AND number=?',
                            (tree.pid,tree.identity,job['id'],attempt))
-            workers=int(json.loads(job['request']).get('configuration',{}).get('workers',2)) if job['kind']=='analysis' else 0
+            workers=(workers if workers is not None else allocated_workers(job)) if job['kind']=='analysis' else 0
             self.active[job['id']]=dict(tree=tree,project=job['project_id'],user=job['creator'],kind=job['kind'],workers=workers)
             tree.release(token)
         except Exception:
@@ -271,11 +285,23 @@ class Scheduler:
                 if status and not status.get('cancel_requested'):
                     reconcile_mapping(self.store,job)
             if self.stop_event.is_set():return
-            for kind,capacity in (('prepare',1),('analysis',self.limits['max_tasks'])):
+            for kind,capacity in (('prepare',1),('analysis',self.limits['workers'])):
                 while sum(item['kind']==kind for item in self.active.values())<capacity:
                     rows=self._queue(kind)
                     if not rows:break
-                    self._launch(self._fair(rows))
+                    chosen=self._fair(rows)
+                    if kind=='prepare':self._launch(chosen)
+                    else:
+                        with self.store.db() as db:
+                            recovery=db.execute("SELECT * FROM jobs WHERE status='recovery_required' AND pid IS NOT NULL").fetchall()
+                        reserved=sum(allocated_workers(row) for row in recovery if row['kind']=='analysis' and process_alive(row['pid'],row['start_identity']))
+                        free=self.limits['workers']-reserved-sum(item.get('workers',0) for item in self.active.values())
+                        demand=worker_demand(self.store,chosen,validate_request(chosen))
+                        # Give other ready jobs a first-wave share; retain the
+                        # existing project/user round-robin order.
+                        share=max(1,free//len(rows))
+                        allocation=demand if chosen['engine_run_id'] else min(demand,free,share)
+                        self._launch(chosen,allocation)
     def stop(self):
         self.stop_event.set()
         self.wake_event.set()

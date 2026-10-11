@@ -23,7 +23,7 @@ def load_deployment(path,port):
     if len(data)>65536:raise WorkbenchError('deployment_too_large')
     try:value=json.loads(data)
     except ValueError:raise WorkbenchError('invalid_deployment') from None
-    fields(value,('schema','allowed_hosts','allowed_origins','secure_cookies','allow_intranet_http','allow_company_http','limits','assistant_model','codrax','version_source','shared_directories'),('schema','allowed_hosts','allowed_origins','secure_cookies'))
+    fields(value,('schema','allowed_hosts','allowed_origins','secure_cookies','allow_intranet_http','allow_company_http','limits','assistant_model','codrax','version_source','shared_directories','result_archive_root'),('schema','allowed_hosts','allowed_origins','secure_cookies'))
     if value['schema']!='workbench-deployment/1' or type(value['secure_cookies']) is not bool:raise WorkbenchError('invalid_deployment')
     hosts=value['allowed_hosts'];origins=value['allowed_origins']
     intranet=value.get('allow_intranet_http',False)
@@ -58,6 +58,9 @@ def load_deployment(path,port):
     fields(limits,LIMITS)
     if any(type(number) is not int or number<=0 for number in limits.values()):raise WorkbenchError('invalid_deployment_limits')
     settings=dict(hosts=tuple(hosts),origins=tuple(origins),secure=value['secure_cookies'],limits=limits)
+    if 'result_archive_root' in value:
+        if not isinstance(value['result_archive_root'],str) or not Path(value['result_archive_root']).is_absolute():raise WorkbenchError('invalid_archive_root')
+        settings['result_archive_root']=value['result_archive_root']
     if 'shared_directories' in value:
         from .shared_directories import validate_directories
         validate_directories(value['shared_directories'])

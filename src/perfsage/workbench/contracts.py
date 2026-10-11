@@ -5,13 +5,23 @@ from .storage import encode
 API_PREFIX='/api/workbench/v1'
 TASK_KINDS=('trace','fence-gap','startup')
 MODES=('frame_duration','present_fence','trace_marker','jank_event_sync','external','frame_interval')
+
+def duration_threshold(value):
+    """Validate a narrow, frozen task override, not arbitrary configuration."""
+    import math
+    if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value<33.3:
+        raise WorkbenchError('invalid_duration_threshold',message='帧耗时阈值须至少为 33.3ms。')
+    return float(value)
 LIMITS=dict(max_upload_bytes=1024*1024*1024,max_project_bytes=2*1024*1024*1024,
-            max_files=10000,max_http_bytes=1024*1024,max_tasks=1,workers=2,stop_grace_seconds=15,
-            max_tree_rss_bytes=None,task_timeout_seconds=None)
+            max_files=10000,max_http_bytes=1024*1024,max_tasks=1,workers=None,stop_grace_seconds=15,
+            max_tree_rss_bytes=None,task_timeout_seconds=None,max_output_bytes=None)
 
 
 def runtime_limits(overrides=None):
     result=dict(LIMITS,**(overrides or {}))
+    if result['workers'] is None:
+        import os
+        result['workers']=min(16,max(1,(os.cpu_count() or 4)//4))
     if result['max_tree_rss_bytes'] is None:
         from .memory_budget import default_memory_budget
         result['max_tree_rss_bytes']=default_memory_budget()
@@ -37,8 +47,9 @@ def fields(body,allowed,required=()):
 def public_job(row,allowed_actions=()):
     import json
     projection=json.loads(row['projection'] or '{}')
-    progress={key:projection[key] for key in ('phase','execution_progress','downloaded_files','total_files','prepared_files','prepare_total') if key in projection}
+    progress={key:projection[key] for key in ('phase','execution_progress','downloaded_files','total_files','prepared_files','prepare_total','resource_limit_kind','resource_limit_value','resource_observed_value','memory_budget_bytes','memory_observed_bytes','time_budget_seconds','time_observed_seconds') if key in projection}
     return dict(id=row['id'],project_id=row['project_id'],creator=row['creator'],kind=row['kind'],
                 status=row['status'],cancel_requested=bool(row['cancel_requested']),
                 error_code=row['error_code'],created=row['created'],updated=row['updated'],
-                allowed_actions=list(allowed_actions),progress=progress)
+                allowed_actions=list(allowed_actions),progress=progress,
+                scheduled_at=row['scheduled_at'] if 'scheduled_at' in row.keys() else None)

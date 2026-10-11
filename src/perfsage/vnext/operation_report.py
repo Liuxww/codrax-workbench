@@ -2,7 +2,7 @@
 from collections import defaultdict
 from html import escape
 
-from .jank_detection import frame_markers
+from .jank_detection import frame_markers, excluded_jank_thread
 from .local_tools import apply_scopes
 
 
@@ -15,16 +15,38 @@ def project_frames(raw_by_source, sources, scopes, metrics, mode, limit=20000):
     rows=[];omitted=0
     for source in sources:
         raw=raw_by_source.get(source['source_id']) or {}
+        from ..frame_behavior_context import enrich_frames
+        prepared=[]
+        for tid, frame in frame_markers(raw):
+            prepared.append(dict(thread_id=int(tid),kernel_time=frame['start_ns']/1000,
+                function_name=frame['name'],function_cost=(frame['end_ns']-frame['start_ns'])/1e6,
+                _vnext_start_ns=frame['start_ns'],_vnext_end_ns=frame['end_ns'],_vnext_row_id=frame.get('id')))
+        enrich_frames(prepared,raw.get('functions') or {})
+        behaviors={(r['thread_id'],r['_vnext_start_ns']):r['_behavior_profile'] for r in prepared}
         for tid,frame in frame_markers(raw):
+            if excluded_jank_thread((raw.get('thread_names') or {}).get(str(tid))):continue
             start,end=int(frame['start_ns']),int(frame['end_ns'])
             if end<=start:continue
             if len(rows)>=limit:omitted+=1;continue
             marked_jank=(source['source_id'],int(tid),start) in marked
             rows.append(dict(source_id=source['source_id'],side=source['side'],thread_id=int(tid),start_ns=start,end_ns=end,
-                name=frame['name'],is_jank=True if marked_jank else False if mode=='frame_duration' else None))
+                name=frame['name'],behavior_profile=behaviors.get((int(tid),start),{}),
+                is_jank=True if marked_jank else False if mode=='frame_duration' else None))
     apply_scopes(rows,sources,scopes,include_bounds=True)
     scoped=[row for row in rows if row.get('scope',{}).get('operation_name')]
-    return dict(rows=scoped,omitted=omitted,unscoped=len(rows)-len(scoped),basis='observed_frame_markers',mode=mode)
+    from ..frame_behavior_context import compare_behavior
+    populations=defaultdict(lambda: {'target':[], 'baseline':[]})
+    scope_rows={}
+    for row in scoped:
+        s=row['scope']
+        key=tuple(s.get(k) for k in ('application_name','application','test_case_name','test_case_execution_id','operation_index','operation_name'))
+        scope_rows[key]=s
+        populations[key][row['side']].append(dict(function_name=row['name'],
+            function_cost=(row['end_ns']-row['start_ns'])/1e6,_behavior_profile=row.get('behavior_profile') or {}))
+    behavior_findings=[dict(f,scope=scope_rows[key]) for key,sides in populations.items()
+                      if sides['baseline'] for f in compare_behavior(sides['target'],sides['baseline'])]
+    return dict(rows=scoped,behavior_findings=behavior_findings,omitted=omitted,
+                unscoped=len(rows)-len(scoped),basis='observed_frame_markers',mode=mode)
 
 
 def _focus(frames,findings):
@@ -84,6 +106,12 @@ def previews(result, *, frame_items=()):
     for (app,case,ordinal,operation),members in sorted(groups.items(),key=lambda pair:str(pair[0])):
         body+='<article data-app="%s" data-case="%s" data-toc-tail="%s"><h2>%s / %s / 第%s步 %s</h2>'%tuple(text(x) for x in (app,case,operation,app,case,ordinal,operation))
         body+=_focus(frame_groups.get((app,case,ordinal,operation),{}).values(),findings)
+        for finding in payload.get('behavior_findings',[]):
+            s=finding['scope']
+            if s.get('test_case_name')==case and s.get('operation_index')==ordinal and s.get('operation_name')==operation and (s.get('application_name') or s.get('application') or '应用未确认')==app:
+                execution=s.get('test_case_execution_id')
+                body+='<section class="operation-finding"><h4>%s</h4><p>执行 %s：目标 %d 帧 / 基线 %d 帧；其中接近或超过 33.3 ms 的帧：目标 %d / 基线 %d。该行为在这些帧内占用至少 1 ms 且占帧耗时至少 10%%；这是新增绘制负担的线索，不等同于已确认触发原因。</p></section>'%(
+                    text(finding['title']),text(execution),finding['target_frame_count'],finding['baseline_frame_count'],finding['target_risk_count'],finding['baseline_risk_count'])
         captures=defaultdict(list)
         for row in members:captures[(row['scope']['test_case_execution_id'],row['source_id'])].append(row)
         current_execution=None

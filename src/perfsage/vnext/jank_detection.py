@@ -15,7 +15,7 @@ from ..trace_markers import is_non_stack_marker
 
 
 JANK_MODES=('jank_event_sync','trace_marker','frame_duration','frame_interval','present_fence','external')
-JANK_DETECTION_VERSION='jank-detection/5-restored-event-sync'
+JANK_DETECTION_VERSION='jank-detection/9-harmony-radar'
 EXCLUDED_JANK_THREAD_NAMES=frozenset({'android.anim'})
 DO_FRAME=re.compile(r'^Choreographer#doFrame\s+(\d+)\s*$')
 HM_APP_FRAME=re.compile(r'^(?:H:)?OnVsyncEvent\s+now:(\d+)\b',re.I)
@@ -28,6 +28,66 @@ PRESENT_WAIT=re.compile(r'^H:Waiting for PresentFence_(\d+)\s+(\d+)(?:\|.*)?$')
 FRAME_TIMELINE=re.compile(r'^frameTimelineInfo\(frameNumber=(\d+),\s*vsyncId=(\d+)',re.I)
 FIELD=re.compile(r'([A-Za-z_][A-Za-z0-9_]*)=([^,\s]+)')
 JANK_EVENT=re.compile(r'^jank_event_sync:\s*(.*)$',re.I)
+HM_JANK_EVENT=re.compile(r'^(?:H:)?JANK_FRAME_UNFILTERED:\s*(.*)$')
+HM_JANK_FIELD=re.compile(r'(skipppedFrameTime|filterType|windowName|vsyncTime|timestamp|pageName)\s*=\s*([^,]+)')
+
+
+def _harmony_radar(raw,source,diagnostics):
+    """Reported Harmony jank, associated only through observed ReceiveVsync ancestry."""
+    output=[];seen={};pages=defaultdict(int)
+    diagnostics.update(harmony_matched_markers=0,harmony_invalid_fields=0,
+        harmony_below_threshold=0,harmony_unassociated_markers=0,harmony_qualifying_frames=0)
+    for tid,rows in (raw.get('functions') or {}).items():
+        by_id={row['id']:row for row in rows if row.get('id') is not None}
+        for row in rows:
+            match=HM_JANK_EVENT.match(str(row.get('name') or ''))
+            if not match:continue
+            diagnostics['harmony_matched_markers']+=1
+            fields=dict(HM_JANK_FIELD.findall(match.group(1)))
+            duration=re.fullmatch(r'\s*(\d+(?:\.\d+)?)\s*\(ms\)\s*',fields.get('skipppedFrameTime',''))
+            filter_type=fields.get('filterType','').strip()
+            if duration is None or not re.fullmatch(r'\d+',filter_type):
+                diagnostics['harmony_invalid_fields']+=1;continue
+            skipped=float(duration.group(1))
+            if int(filter_type)!=0 or skipped<=100:
+                diagnostics['harmony_below_threshold']+=1;continue
+            parent=row;visited=set();frame=None
+            while parent.get('parent_id') is not None:
+                identity=parent['parent_id']
+                if identity in visited:break
+                visited.add(identity);parent=by_id.get(identity)
+                if parent is None:break
+                received=HM_RECEIVE_VSYNC.match(str(parent.get('name') or ''))
+                if received and parent.get('marker_complete',True) and parent['start_ns']<=row['start_ns']<parent['end_ns']:
+                    frame=parent;break
+            if frame is None:
+                diagnostics['harmony_unassociated_markers']+=1;continue
+            received=HM_RECEIVE_VSYNC.match(frame['name'])
+            page=fields.get('pageName','').strip() or None
+            identity=(int(tid),frame.get('id'),frame['start_ns'],frame['end_ns'])
+            event=dict(name=row['name'],start_ns=int(row['start_ns']),end_ns=int(row['end_ns']),
+                skipped_frame_time_ms=skipped,page_name=page,window_name=fields.get('windowName','').strip())
+            for key in ('vsyncTime','timestamp'):
+                value=re.fullmatch(r'\s*(\d+)\s*\(ns\)\s*',fields.get(key,''))
+                if value:event[key+'_ns']=int(value.group(1))
+            if identity in seen:
+                seen[identity]['scope']['radar_events'].append(event)
+                continue
+            scope=dict(detector='jank_event_sync',platform='openharmony',vsync_id=int(received.group(2)),
+                app_vsync_timestamp_ns=int(received.group(1)),page_name=page,
+                window_name=event['window_name'],skipped_frame_time_ms=skipped,filter_type=0,
+                frame_association='receive_vsync_ancestor',analysis_window_basis='receive_vsync_interval',
+                radar_events=[event])
+            record=_record(source,stable_id('harmony-radar',[source['source_id'],identity]),
+                'jank_event_sync',_location(source['source_id'],tid,frame['start_ns'],frame['end_ns'],
+                'application_frame_production'),scope,'one_reported_receive_vsync_frame; severity_is_not_frame_count',
+                authority='trace_marker',duration_ns=int(frame['end_ns'])-int(frame['start_ns']))
+            record['definition_revision']='harmony-radar/filter-zero-skipped-gt100/1'
+            seen[identity]=record;output.append(record)
+            pages[page or '页面未提供']+=1
+    diagnostics['harmony_qualifying_frames']=len(output)
+    diagnostics['harmony_page_counts']=dict(pages)
+    return output
 
 
 def excluded_jank_thread(name):
@@ -298,9 +358,11 @@ def frame_markers(raw):
 
 def _duration(raw,source,config):
     refresh=config['refresh_hz'];period_ns=1_000_000_000/refresh
-    threshold_ms=config.get('frame_duration_ms') or 1000/refresh
-    threshold_ns=threshold_ms*1_000_000;output=[]
+    threshold_ms=config.get('frame_duration_ms') or 33.3
+    threshold_ns=threshold_ms*1_000_000 if config.get('frame_duration_ms') else 33_300_000
+    output=[]
     for tid,rows in raw.get('functions',{}).items():
+        if excluded_jank_thread((raw.get('thread_names') or {}).get(str(tid))):continue
         for row in rows:
             match=DO_FRAME.match(row.get('name',''))
             if not match:continue
@@ -510,7 +572,9 @@ def detect(raw,source,config,diagnostics=None):
     """Return jank records from exactly one selected detector."""
     config=validate_config(config);mode=config['mode']
     if mode=='external':return []
-    if mode=='jank_event_sync':return _event_sync(raw,source,config,diagnostics)
+    if mode=='jank_event_sync':
+        details={} if diagnostics is None else diagnostics
+        return _event_sync(raw,source,config,details)+_harmony_radar(raw,source,details)
     if mode=='trace_marker':return _trace_marker(raw,source,config,diagnostics)
     if mode=='frame_duration':return _duration(raw,source,config)
     if mode=='frame_interval':return _interval(raw,source,config)

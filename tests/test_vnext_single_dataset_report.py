@@ -37,8 +37,8 @@ def test_empty_jank_report_never_uses_generic_ledger_count():
     assert report['report_layout']['metric_kind']=='jank'
     assert report['frame']['overview']['target_frame_count']==0
     assert report['overview']['version_comparison']['target_frame_count']==0
-    assert report['overview']['application_distribution']==[
-        {'app_name':'reader','target_count':0,'baseline_count':0}]
+    assert report['overview']['application_distribution']==[]
+    assert 'application' not in report['report_layout']['pages']
 
 
 def test_inferred_application_counts_and_single_dataset_wording():

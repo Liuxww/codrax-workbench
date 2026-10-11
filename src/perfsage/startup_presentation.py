@@ -16,8 +16,21 @@ class HarmonyPresentationIndex:
         self.commits = {}
         self.fences = {}
         self.waits = {}
+        self.receives = {}
+        self.transactions = {}
+        self.commands = {}
+        self.renders = {}
         for s in slices:
             name = s['name']
+            received=re.search(r'ReceiveVsync name:WM_.*?vsyncId:(\d+)',name)
+            if received:
+                self.receives.setdefault(s.get('process_id',s['thread_id']),[]).append(s)
+            transaction=re.search(r'MarshRSTransactionData\b.*?transactionFlag:\[(\d+),(\d+)\]',name)
+            if transaction:self.transactions.setdefault(tuple(transaction.groups()),[]).append(s)
+            if 'RSMainThread::ProcessCommand' in name:
+                for flag in re.findall(r'\[(\d+),(\d+)\]',name):self.commands.setdefault(flag,[]).append(s)
+            rendered=re.search(r'\bRender vsyncId:(\d+)',name)
+            if rendered:self.renders.setdefault(rendered[1],[]).append(s)
             owner = re.search(r'QuickPrepare:.*?nodeId\[(\d+)\].*?pid\[(\d+)\]', name)
             if owner:
                 self.nodes.setdefault(int(owner[2]), set()).add(owner[1])
@@ -90,6 +103,42 @@ class HarmonyPresentationIndex:
         return min(candidates, key=lambda c: (c['presentation_us'],c['draw']['start_us'],
                    str(c['draw'].get('id')),c['node_id'])) if candidates else None
 
+    def desktop_first(self, pid, start, end):
+        """Follow the first post-click desktop callback's exact transaction to RS."""
+        callbacks=sorted((s for s in self.receives.get(pid,[]) if
+            start<=s['start_us']<end and not s.get('incomplete')),key=lambda s:(s['start_us'],str(s['id'])))
+        if not callbacks:return None
+        callback=callbacks[0];candidates=[]
+        for flag,transactions in self.transactions.items():
+            if int(flag[0])!=pid:continue
+            for transaction in transactions:
+                if transaction.get('incomplete') or not any(str(p['id'])==str(callback['id']) for p in self.ancestors(transaction)):continue
+                for command in self.commands.get(flag,[]):
+                    if command.get('incomplete') or command['start_us']<transaction['end_us']:continue
+                    rs=next((p for p in self.ancestors(command) if re.search(r'ReceiveVsync name:rs\b.*?vsyncId:(\d+)',p['name'])),None)
+                    if rs is None:continue
+                    vsync=re.search(r'vsyncId:(\d+)',rs['name'])[1]
+                    for render in self.renders.get(vsync,[]):
+                        if render.get('incomplete') or render['start_us']<command['end_us']:continue
+                        draws=[d for node in self.nodes.get(pid,()) for d in self.draws.get(node,[]) if
+                            not d.get('incomplete') and any(str(p['id'])==str(render['id']) for p in self.ancestors(d))]
+                        if not draws:continue
+                        draw=min(draws,key=lambda d:(d['start_us'],str(d['id'])))
+                        for commit in self.commits.get(vsync,[]):
+                            if commit.get('incomplete') or not render['start_us']<=commit['start_us']<end:continue
+                            for key,fence in self.commit_fences.get(str(commit['id']),[]):
+                                if fence.get('incomplete'):continue
+                                waits=[w for w in self.waits.get(key,[]) if not w.get('incomplete') and
+                                    fence['start_us']<=w['start_us']<w['end_us']<=end]
+                                if not waits:continue
+                                wait=min(waits,key=lambda w:w['start_us'])
+                                candidates.append(dict(presentation_us=wait['end_us'],timestamp_source='present_fence_wait_end',
+                                    process_id=pid,node_id=re.search(r'\bid:(\d+)',draw['name'])[1],vsync_id=vsync,
+                                    application_vsync_id=re.search(r'vsyncId:(\d+)',callback['name'])[1],
+                                    fence_display=key[0],fence_serial=key[1],draw=draw,render=render,commit=commit,
+                                    fence=fence,wait=wait,application_frame=callback,transaction=transaction,rs_command=command))
+        return min(candidates,key=lambda c:(c['presentation_us'],c['draw']['start_us'],str(c['draw']['id']))) if candidates else None
+
 
 def _aosp_desktop_swap(row,facts,upper):
     """Owned launcher swap fallback, never the input dispatcher's swap.
@@ -145,12 +194,14 @@ def resolve_startup_presentation(original, facts):
         evidence['first_frame']='application_correlated_present_fence_wait_end'
         links['application']=app
     elif row.get('platform')=='aosp':
-        from .startup_first_draw import first_completed_draw, owned_render_threads
+        from .startup_first_draw import first_completed_draw, owned_render_threads, linked_render_draws
         row['render_thread_ids']=sorted(owned_render_threads(row,facts),key=str)
         owned={main,*row['render_thread_ids']}
+        linked_draws=linked_render_draws(row,facts,anchor,upper)
         swaps=[s for s in facts.get('slices',[]) if s['thread_id'] in owned
-               and anchor<=s['start_us']<s['end_us']<=upper and not s.get('incomplete') and not s.get('async_marker')
-               and re.search(r'\bswapBuffers\b|eglSwapBuffers',s['name'],re.I)]
+                 and anchor<=s['start_us']<s['end_us']<=upper and not s.get('incomplete') and not s.get('async_marker')
+                 and any(s['thread_id']==d['thread_id'] and d['start_us']<=s['start_us'] and s['end_us']<=d['end_us'] for d in linked_draws)
+                and re.search(r'\bswapBuffers\b|eglSwapBuffers',s['name'],re.I)]
         if swaps:
             swap=min(swaps,key=lambda s:s['end_us'])
             row['first_frame_us']=swap['end_us']
@@ -167,7 +218,11 @@ def resolve_startup_presentation(original, facts):
                 if evidence.get('complete')=='startup_observation_end':
                     row['complete_us']=None
                     evidence['complete']='not_observed'
-    desktop=links.get('desktop')
+    harmony_desktop=row.get('platform')=='harmony' or row.get('desktop_platform')=='harmony'
+    desktop=None if harmony_desktop else links.get('desktop')
+    if harmony_desktop:
+        links.pop('desktop',None);row['response_us']=None
+        evidence['response']='desktop_presentation_not_observed'
     click_tid=row.get('desktop_click_thread_id')
     if click_tid is None:
         clicks=[c for c in desktop_clicks(facts) if row['start_us']<=c['time_us']<=anchor]
@@ -180,12 +235,13 @@ def resolve_startup_presentation(original, facts):
     if desktop_pid is None and evidence.get('start')!='launcher_publishMotionEvent_ACTION_UP':
         desktop_pid=pids.get(click_tid) if click_tid is not None else None
     if desktop is None and desktop_pid is not None:
-        desktop=index.first(desktop_pid,row['start_us'],upper)
+        desktop=(index.desktop_first(desktop_pid,row['start_us'],upper) if harmony_desktop
+                 else index.first(desktop_pid,row['start_us'],upper))
     if desktop and (row.get('first_frame_us') is None or desktop['presentation_us']<=row['first_frame_us']):
         row['response_us']=desktop['presentation_us']
         evidence['response']='desktop_correlated_present_fence_wait_end'
         links['desktop']=desktop
-    elif row.get('platform')=='aosp' and row.get('response_us') is None:
+    elif row.get('platform')=='aosp' and not harmony_desktop and row.get('response_us') is None:
         fallback=_aosp_desktop_swap(row,facts,upper)
         if fallback:
             swap=fallback['swap'];desktop_pid=fallback['process_id']

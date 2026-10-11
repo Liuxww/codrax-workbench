@@ -68,7 +68,8 @@ class ReportRenderer:
             "frame_solution_count": len((report_data.get("solutions") or {}).get("frame", {})),
             "overview_solution_count": len((report_data.get("solutions") or {}).get("overview", [])),
         }, ensure_ascii=False, sort_keys=True))
-        return html
+        from .output_branding import watermark_html
+        return watermark_html(html)
 
     def render_file(
         self,

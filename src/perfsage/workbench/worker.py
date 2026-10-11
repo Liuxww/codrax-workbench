@@ -44,7 +44,11 @@ def validate_request(job):
     workers=configuration.get('workers',2)
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:raise WorkbenchError('invalid_frozen_request')
     if request.get('mode') is not None and request['mode'] not in MODES:raise WorkbenchError('invalid_frozen_request')
-    if request.get('frame_platform','all') not in ('all','aosp','harmony'):raise WorkbenchError('invalid_frozen_request')
+    if request.get('frame_platform','all') not in ('all','aosp','harmony','guest'):raise WorkbenchError('invalid_frozen_request')
+    if 'duration_threshold_ms' in request:
+        from .contracts import duration_threshold
+        if request.get('kind','trace')!='trace' or request.get('mode','frame_duration')!='frame_duration':raise WorkbenchError('invalid_frozen_request')
+        duration_threshold(request['duration_threshold_ms'])
     windows=request.get('windows',[]);history=request.get('history_ids',[])
     if not isinstance(windows,list) or any(not isinstance(row,dict) for row in windows):raise WorkbenchError('invalid_frozen_request')
     if not isinstance(history,list) or any(not isinstance(value,str) or not value for value in history):
@@ -137,6 +141,11 @@ def analysis_failure_summary(workspace,result):
 def submit_analysis(store,job,request):
     workspace=execution_workspace(store,job);entries=frozen_inputs(store,job,request)
     config=dict(request['configuration'])
+    allocation=json.loads(job['projection'] or '{}').get('allocated_workers')
+    if allocation is not None:
+        config['workers']=int(allocation)
+        print('分析并发：分配 %s 个 Trace workers（任务请求上限 %s）' %
+              (allocation,request['configuration'].get('workers',2)),flush=True)
     if 'frame_platform' in request:config['frame_platform']=request['frame_platform']
     auxiliary={}
     for entry in entries:
@@ -165,6 +174,9 @@ def submit_analysis(store,job,request):
     config['history_runs']=[]
     if request.get('mode') and request.get('kind','trace')!='startup':
         config['jank_detection']=dict(config.get('jank_detection',{}),mode=request['mode'])
+    if 'duration_threshold_ms' in request:
+        from .contracts import duration_threshold
+        config['jank_detection']=dict(config.get('jank_detection',{}),frame_duration_ms=duration_threshold(request['duration_threshold_ms']))
     if request.get('history_ids'):
         history=[]
         with store.db() as db:
@@ -172,6 +184,9 @@ def submit_analysis(store,job,request):
                 prior=db.execute("SELECT engine_run_id,status FROM jobs WHERE id=? AND project_id=?",(history_id,job['project_id'])).fetchone()
                 if not prior or prior['status'] not in ('completed','partial') or not prior['engine_run_id']:
                     raise ValueError('history_unavailable')
+                from .result_archives import summary as archive_summary
+                if archive_summary(db,history_id)['state'] not in ('local','archive_failed'):
+                    raise WorkbenchError('history_results_archived',409,message='引用的历史结果已归档，请先加载结果再提交分析。')
                 history.append(prior['engine_run_id'])
         config['history_runs']=history
     save_projection(store,job['id'],job['attempt'],'submit',frozen_entries=len(entries))
@@ -292,9 +307,11 @@ def execute_job(store,job_id,attempt):
                 tasks.cancel_task(workspace,result['run_id']);status='cancelled'
             elif status in ('completed','partial'):
                 from .artifacts import publish_job
+                print('报告发布：分析已完成，正在校验并登记报告',flush=True)
+                save_projection(store,job_id,attempt,'publication',execution_progress=dict(stage='publication',finished=0,total=1,unit='reports'))
                 publish_job(store,job_id,result,attempt=attempt)
                 summary=input_summary(store,request)
-                save_projection(store,job_id,attempt,'analysis',**summary)
+                save_projection(store,job_id,attempt,'publication',execution_progress=dict(stage='publication',finished=1,total=1,unit='reports'),**summary)
                 if summary['input_error_count']:status='partial'
         finish(store,job_id,attempt,status,error_code)
     except Exception as exc:
@@ -326,6 +343,10 @@ def finish(store,job_id,attempt,status,error_code=None):
 
 def main():
     workspace,job_id,number,token=sys.argv[1:]
+    # All independently launched jobs share endpoint capacity. Scope this to
+    # the owned worker process, not the HTTP process or callers of execute_job.
+    import os
+    os.environ['PERFSAGE_CODRAX_CAPACITY_DIR']=str(Path(workspace)/'codrax-capacity')
     gate=json.loads(sys.stdin.readline())
     if gate.get('gate')!=token:raise SystemExit('invalid worker launch gate')
     execute_job(Store(workspace),job_id,int(number))

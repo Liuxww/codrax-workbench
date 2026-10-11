@@ -76,6 +76,15 @@ def _disk_error(exc):
     return WorkbenchError('capacity_exceeded', 507) if exc.errno in (errno.ENOSPC, errno.EDQUOT) else WorkbenchError('input_io_failed')
 
 
+def _project_asset_sizes(db, project_id):
+    """Charge a live stored path once, not once per historical dataset reference."""
+    return {row['storage_path']: row['size'] for row in db.execute(
+        "SELECT a.storage_path,MAX(a.size) AS size FROM assets a "
+        "JOIN datasets d ON d.id=a.dataset_id "
+        "WHERE a.project_id=? AND a.available=1 AND d.status!='cleaned' "
+        "GROUP BY a.storage_path", (project_id,))}
+
+
 def validate_portal_upload_type(name,kind):
     """Reject mismatched portal selections before receiving upload bytes."""
     suffix=Path(name).suffix.lower()
@@ -83,6 +92,56 @@ def validate_portal_upload_type(name,kind):
         raise WorkbenchError('excel_selected_as_trace')
     if kind=='windows' and suffix!='.xlsx':
         raise WorkbenchError('non_excel_selected_as_windows')
+
+
+def reuse_upload(store,project_id,creator,name,sha256,size,side='target',kind='trace',limits=None):
+    """Reuse verified upload bytes, independently of parser/analysis outcomes."""
+    _selection(side,kind)
+    if not isinstance(name,str) or not name or len(name)>255 or any(c in name for c in '/\\:\x00') or name in ('.','..') or name.rstrip(' .')!=name:
+        raise WorkbenchError('invalid_upload_name')
+    validate_portal_upload_type(name,kind)
+    if not isinstance(sha256,str) or len(sha256)!=64 or any(c not in '0123456789abcdef' for c in sha256):
+        raise WorkbenchError('invalid_upload_identity')
+    if isinstance(size,bool) or not isinstance(size,int) or size<=0:
+        raise WorkbenchError('invalid_upload_identity')
+    quota=_limits(limits)
+    if size>quota['max_upload_bytes']:raise WorkbenchError('upload_too_large',507)
+    directory=store.project_dir(project_id)/'uploads'
+    with store.db() as db:
+        candidates=db.execute("SELECT a.*,d.request AS dataset_request FROM assets a JOIN datasets d ON d.id=a.dataset_id "
+            "WHERE a.project_id=? AND a.sha256=? AND a.size=? AND a.kind=? "
+            "AND a.root_id IS NULL AND a.available=1 AND d.status!='cleaned' ORDER BY a.id LIMIT 20",
+            (project_id,sha256,size,kind)).fetchall()
+    seen=set()
+    for candidate in candidates:
+        # Version downloads have an automatic deletion lease; they are not
+        # reusable uploaded attachments and must not gain hidden dependents.
+        if json.loads(candidate['dataset_request']).get('version_groups'):continue
+        path=Path(candidate['storage_path'])
+        if str(path) in seen or path.parent!=directory or Path(candidate['name']).suffix.lower()!=Path(name).suffix.lower():continue
+        seen.add(str(path))
+        try:
+            fingerprint=_fingerprint(path.stat())
+            if fingerprint[2]!=size or _hash(path,fingerprint,lambda:False)!=sha256:continue
+        except (OSError,WorkbenchError):continue
+        with store.db(write=True) as db:
+            if not db.execute("SELECT 1 FROM assets a JOIN datasets d ON d.id=a.dataset_id "
+                    "WHERE a.id=? AND a.available=1 AND d.status!='cleaned'",(candidate['id'],)).fetchone():continue
+            try:
+                if _linked(path) or _fingerprint(path.stat())!=fingerprint:continue
+            except OSError:continue
+            count=db.execute('SELECT COUNT(*) FROM assets WHERE project_id=? AND available=1',(project_id,)).fetchone()[0]
+            if count>=quota['max_files']:raise WorkbenchError('file_limit_exceeded',507)
+            if sum(_project_asset_sizes(db,project_id).values())>quota['max_project_bytes']:raise WorkbenchError('capacity_exceeded',507)
+            dataset_id,asset_id=identity('dataset'),identity('asset')
+            selection=dict(sources=[dict(asset_id=asset_id,side=side,kind=kind)],limits=quota)
+            db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
+                       (dataset_id,project_id,creator,'accepted',encode(selection),time.time()))
+            db.execute('INSERT INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind) VALUES(?,?,?,?,?,?,?,?,?)',
+                       (asset_id,dataset_id,project_id,name,str(path),sha256,size,side,kind))
+            audit(db,creator,'upload.reused',asset_id,project_id,dict(source_asset_id=candidate['id'],size=size))
+        return dict(id=dataset_id,asset_id=asset_id,status='accepted',reused=True)
+    return dict(reused=False)
 
 
 class UploadSink:
@@ -134,9 +193,8 @@ class UploadSink:
 
     def _check_capacity(self,db,extra=0):
         disk=sum(path.stat().st_size for path in self.directory.iterdir() if path.is_file())
-        referenced=db.execute('SELECT COALESCE(SUM(size),0) FROM assets WHERE project_id=? AND root_id IS NOT NULL',(self.project_id,)).fetchone()[0]
-        referenced+=sum(row['size'] for row in db.execute("SELECT size,storage_path FROM assets WHERE project_id=? AND root_id IS NULL AND dataset_id IN (SELECT id FROM datasets WHERE status!='cleaned')",(self.project_id,))
-                        if Path(row['storage_path']).parent!=self.directory)
+        referenced=sum(size for path,size in _project_asset_sizes(db,self.project_id).items()
+                       if Path(path).parent!=self.directory)
         if disk+referenced+extra>self.limits['max_project_bytes']:
             raise WorkbenchError('capacity_exceeded',507)
 
@@ -177,7 +235,7 @@ class UploadSink:
                 account = db.execute('SELECT enabled FROM users WHERE id=?', (self.creator,)).fetchone()
                 if not account or not account['enabled']:
                     raise WorkbenchError('resource_not_found', 404)
-                count = db.execute('SELECT COUNT(*) FROM assets WHERE project_id=?', (self.project_id,)).fetchone()[0]
+                count = db.execute('SELECT COUNT(*) FROM assets WHERE project_id=? AND available=1', (self.project_id,)).fetchone()[0]
                 if count >= self.limits['max_files']:
                     raise WorkbenchError('file_limit_exceeded', 507)
                 if version_context:
@@ -521,9 +579,12 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None):
             if prior.get('complete'):
                 return prior
             registered = {row['id'] for row in db.execute('SELECT id FROM assets WHERE project_id=?', (dataset['project_id'],))}
+            active_count = db.execute('SELECT COUNT(*) FROM assets WHERE project_id=? AND available=1', (dataset['project_id'],)).fetchone()[0]
             new_entries = [entry for entry in entries if entry['asset_id'] not in registered]
-            used = db.execute('SELECT COALESCE(SUM(size),0) FROM assets WHERE project_id=?', (dataset['project_id'],)).fetchone()[0]
-            if len(registered) + len(new_entries) > limits['max_files'] or used + sum(entry['size'] for entry in new_entries) > limits['max_project_bytes']:
+            sizes = _project_asset_sizes(db, dataset['project_id'])
+            for entry in new_entries:
+                sizes[entry['path']] = max(sizes.get(entry['path'], 0), entry['size'])
+            if active_count + len(new_entries) > limits['max_files'] or sum(sizes.values()) > limits['max_project_bytes']:
                 raise WorkbenchError('capacity_exceeded', 507)
             for entry in entries:
                 db.execute('INSERT OR IGNORE INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind,root_id,relative_path) VALUES(?,?,?,?,?,?,?,?,?,?,?)',

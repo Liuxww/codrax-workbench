@@ -12,6 +12,7 @@ def basic_profile(store):
     config['workers']=2;config['history_runs']=[];config['source_index']=None
     for key in ('llm','codrax','trace_conversion','io_conversion'):config[key]['enabled']=False
     with store.db(write=True) as db:
+        db.execute("UPDATE profiles SET name='默认分析' WHERE project_id IS NULL AND name='基础规则（无模型）'")
         if not db.execute("SELECT 1 FROM profiles WHERE project_id IS NULL AND name IN ('默认分析','基础规则（无模型）')").fetchone():
             db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',(identity('profile'),'默认分析',encode(config)))
 

@@ -30,7 +30,7 @@ def desktop_clicks(facts):
     for s in slices:
         tid=s['thread_id'];pid=pids.get(tid,tid)
         name=str(names.get(tid,names.get(str(tid),s.get('thread_name',''))))
-        if pid not in desktop_pids and not re.search(r'SceneBoard|launcher',name,re.I):continue
+        if pid not in desktop_pids and not re.search(r'SceneBoard',name,re.I):continue
         if 'DispatchTouchEvent' not in s['name'] or not re.search(r'\btype\s*[=:]\s*1\b',s['name']):continue
         contained=[i for i in icons if i['thread_id']==tid and
                    s['start_us']<=i['start_us'] and i['end_us']<=s['end_us']]
@@ -77,6 +77,11 @@ def associate_desktop_clicks(records,clicks,config=None):
             candidate_times_us=[selected[i]['time_us'] for i in choices])
         if accepted:
             click=selected[choices[0]]
+            row['application_start_us']=row['start_us']
+            if click.get('source')=='harmony_desktop_UP':
+                row['desktop_platform']='harmony'
+                row['application_environment']='guest'
+                row['desktop_application_process_id']=click.get('process_id')
             row['start_us']=click['time_us']
             row['desktop_click_thread_id']=click.get('thread_id')
             if click.get('desktop_package'):

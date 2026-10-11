@@ -2,9 +2,47 @@
 import hashlib
 import json
 import time
+import pytest
 from test_workbench_app import service
 from perfsage.workbench.storage import encode
 from perfsage.workbench.artifacts import publish_job,_scopes
+
+
+def test_scope_index_matches_per_trace_scan_at_4000_observations():
+    from perfsage.workbench.artifacts import _scope_index
+    paths={'trace-%s'%index for index in range(4000)}
+    payload=[dict(trace_path='trace-%s'%index,start_ms=index,end_ms=index+1,thread_id=index)
+             for index in range(4000)]
+    payload.append(dict(evidence_refs=['trace-0','trace-3999'],start_ns=1,end_ns=2))
+    indexed=_scope_index(payload,paths)
+    assert len(indexed)==4000
+    for path in ('trace-0','trace-2000','trace-3999'):
+        assert indexed[path]==list({encode(scope):scope for scope in _scopes(payload,{'path':path})}.values())
+
+
+def test_streamed_result_retains_format_and_atomic_failure(tmp_path):
+    from perfsage.report_recovery import atomic_json
+    path=tmp_path/'result.json'
+    payload={'status':'completed','windows':[{'name':'测试','value':1}]}
+    atomic_json(path,payload,ensure_ascii=False,indent=2)
+    expected=json.dumps(payload,ensure_ascii=False,indent=2)
+    assert path.read_text(encoding='utf-8')==expected
+    import pytest
+    with pytest.raises(TypeError):atomic_json(path,{'invalid':object()},ensure_ascii=False,indent=2)
+    assert path.read_text(encoding='utf-8')==expected
+    assert not list(tmp_path.glob('*.tmp'))
+
+
+def test_artifact_hashing_does_not_hold_writer_and_cancel_is_revalidated(service,monkeypatch):
+    from perfsage.workbench import artifacts
+    store,result=registered(service)
+    original=artifacts._digest
+    def digest(path):
+        with store.db(write=True) as db:db.execute('UPDATE jobs SET cancel_requested=1 WHERE id=?',('job',))
+        return original(path)
+    monkeypatch.setattr(artifacts,'_digest',digest)
+    publish_job(store,'job',result,attempt=1)
+    with store.db() as db:assert db.execute('SELECT COUNT(*) FROM artifacts').fetchone()[0]==0
 
 
 def registered(service):
@@ -40,12 +78,17 @@ def test_direct_online_sandbox_and_download_is_attachment(service):
     items=client.get('/api/workbench/v1/jobs/job/artifacts').json()['items']
     artifact=next(row for row in items if row['name']=='report.html')
     url='/api/workbench/v1/artifacts/'+artifact['id']
+    with store.db(write=True) as db:
+        db.execute('INSERT INTO evidence(id,job_id,project_id,scope,label) VALUES(?,?,?,?,?)',
+                   ('source-section-test','job',project['id'],encode({'side':'target'}),'Trace'))
     online=client.get(url+'/online?load_id=not-a-script')
     assert online.status_code==200
     assert 'sandbox allow-scripts' in online.headers['content-security-policy']
     assert 'allow-same-origin' not in online.headers['content-security-policy']
     assert 'no-store' in online.headers['cache-control']
     assert 'untrusted()' not in online.text and 'file://' not in online.text
+    assert '本任务 Trace 来源' not in online.text
+    assert 'data-workbench-evidence' not in online.text
     assert 'attachment' in client.get(url+'/download').headers['content-disposition']
     assert client.get(url+'/../../service.sqlite').status_code==404
     assert client.get('/api/workbench/v1/jobs/job/evidence/unregistered').status_code==404
@@ -63,14 +106,16 @@ def test_saved_scope_requires_matching_registered_observation():
     assert list(_scopes(row,{'path':'two.ftrace'}))==[]
 
 
-def test_startup_json_is_internal_even_for_direct_download(service):
+@pytest.mark.parametrize('kind',['trace','fence-gap','startup'])
+def test_analysis_json_is_internal_even_for_direct_download(service,kind):
     store,result=registered(service)
-    with store.db(write=True) as db:db.execute('UPDATE jobs SET request=? WHERE id=?',(encode({'kind':'startup'}),'job'))
+    with store.db(write=True) as db:db.execute('UPDATE jobs SET request=? WHERE id=?',(encode({'kind':kind}),'job'))
     publish_job(store,'job',result,attempt=1)
     _,client,_,_,_=service
     assert [row['name'] for row in client.get('/api/workbench/v1/jobs/job/artifacts').json()['items']]==['report.html']
     with store.db() as db:internal=db.execute("SELECT id FROM artifacts WHERE name='analysis.json'").fetchone()[0]
     assert client.get('/api/workbench/v1/artifacts/'+internal+'/download').status_code==404
+    assert client.get('/api/workbench/v1/artifacts/'+internal+'/online').status_code==404
 
 
 def test_job_progress_is_shared_by_list_and_detail(service):
@@ -84,7 +129,7 @@ def test_job_progress_is_shared_by_list_and_detail(service):
     assert listed['progress']['execution_progress']==detail['progress']['execution_progress']==progress
 
 
-def test_json_download_preserves_path_like_root_labels_and_order(service):
+def test_internal_report_projection_preserves_path_like_root_labels_and_order(service):
     store,result=registered(service)
     from pathlib import Path
     import json
@@ -94,12 +139,8 @@ def test_json_download_preserves_path_like_root_labels_and_order(service):
              'trace_path':'C:/controlled/private.trace','evidence_refs':['C:/controlled/private.trace']}
     Path(result['artifacts']['analysis.json']).write_text(json.dumps(payload),encoding='utf-8')
     publish_job(store,'job',result,attempt=1)
-    _,client,_,_,_=service
-    items=client.get('/api/workbench/v1/jobs/job/artifacts').json()['items']
-    asset=next(row for row in items if row['name']=='analysis.json')
-    response=client.get('/api/workbench/v1/artifacts/'+asset['id']+'/download')
-    assert response.status_code==200
-    projected=response.json()
+    from perfsage.workbench.artifacts import _project
+    projected=_project(payload)
     assert projected['root_causes']==roots and projected['root_cause_names']==payload['root_cause_names']
     assert projected['trace_path']=='' and projected['evidence_refs']==[]
     assert json.loads(Path(result['artifacts']['analysis.json']).read_text(encoding='utf-8'))==payload

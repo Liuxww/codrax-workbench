@@ -23,7 +23,7 @@ def _window_arguments(parser, advanced=False, group=None):
         '--kind', choices=['fence-gap', 'startup'], help='窗口类型；文件已声明时可省略')
     group = group or parser.add_argument_group('高级及兼容参数（建议写入配置）')
     for name, kwargs, text in (
-        ('--frame-platform', dict(choices=['all', 'aosp', 'harmony']),
+('--frame-platform', dict(choices=['all', 'aosp', 'harmony', 'guest']),
          '应用帧平台；配置 window_analysis.frame_platform'),
         ('--app-name', {}, '默认应用名；配置 window_analysis.app_name'),
             ('--download-workers', dict(type=int), '下载并发；配置 window_analysis.download_workers')):
@@ -60,8 +60,8 @@ def _resolve_window_arguments(args, parser, config=None):
                          (name, maximum))
     if args.backend not in ('python', 'numpy', 'cpp'):
         parser.error('backend must be python, numpy or cpp')
-    if args.frame_platform not in ('all', 'aosp', 'harmony'):
-        parser.error('frame_platform must be all, aosp or harmony')
+    if args.frame_platform not in ('all', 'aosp', 'harmony', 'guest'):
+        parser.error('frame_platform must be all, aosp, harmony or guest')
     if args.app_name is not None and (not isinstance(args.app_name, str) or not args.app_name.strip()):
         parser.error('window_analysis.app_name must be a non-empty string')
 

@@ -14,10 +14,34 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import time
 import uuid
 
 
 VERSION = 'official-sqlite/1'
+
+
+class TraceStreamerError(ValueError):
+    """Official execution/export failure eligible for the native reader."""
+
+
+def _execution_error(message,log,command,started,stage,exception):
+    """Carry bounded diagnostics into the retained task log before cache cleanup."""
+    try:
+        with log.open('rb') as stream:
+            stream.seek(max(0,log.stat().st_size-16384))
+            tail=stream.read(16384).decode('utf-8','replace').replace('\r','\n')
+        lines=[line.strip() for line in tail.splitlines() if line.strip() and not line.startswith('LoadingFile:')]
+        output='\n'.join(lines)[-4096:]
+    except OSError:output=''
+    diagnostic=dict(stage=stage,error_type=type(exception).__name__,
+        error_message=str(exception)[:1024],
+        exit_code=getattr(exception,'returncode',None),errno=getattr(exception,'errno',None),
+        elapsed_seconds=round(time.monotonic()-started,3),command=command,
+        cwd=str(Path(command[0]).parent),output_tail=output)
+    error=TraceStreamerError(message+'; diagnostics='+json.dumps(diagnostic,ensure_ascii=True)+'; log: '+str(log))
+    error.diagnostic=diagnostic
+    return error
 
 
 def validate_config(config=None):
@@ -114,10 +138,20 @@ def _export(source, digest, directory, config=None, max_bytes=None):
     path = directory/(key+'.db')
     temporary = directory/(key+'.'+uuid.uuid4().hex+'.tmp.db')
     log = directory/(key+'.log')
-    command=[str(tool),str(source),'-e',str(temporary)]
+    # Some Windows builds reject deep backslash-form task paths as missing
+    # while accepting the same file with forward slashes. Avoid the tool's
+    # path escaping/length limitation at the subprocess boundary. Keep POSIX paths
+    # unchanged (a backslash can be a literal filename character there).
+    source_argument=source.as_posix() if sys.platform=='win32' else str(source)
+    output_argument=temporary.as_posix() if sys.platform=='win32' else str(temporary)
+    command=[str(tool),source_argument,'-e',output_argument]
     # The distributed Linux tool does not accept the Windows -tn option.
     # Batch concurrency is still controlled by PerfSage's Trace workers.
     if sys.platform=='win32':command.extend(['-tn',str(threads)])
+    # The official executable disables diagnostic messages by default. This is
+    # logging only: parser options, budgets and facts remain unchanged.
+    command.extend(['-l','E'])
+    started=time.monotonic()
     try:
         with log.open('wb') as output:
             try:
@@ -125,12 +159,19 @@ def _export(source, digest, directory, config=None, max_bytes=None):
                                cwd=str(tool.parent), stdout=output, stderr=subprocess.STDOUT,
                                timeout=timeout, check=True)
             except subprocess.CalledProcessError as exc:
-                raise ValueError('Trace Streamer failed (exit %s); log: %s'%(exc.returncode,log)) from exc
+                output.flush()
+                raise _execution_error('Trace Streamer failed (exit %s)'%exc.returncode,log,command,started,'execute',exc) from exc
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                output.flush()
+                raise _execution_error('Trace Streamer execution failed',log,command,started,'execute',exc) from exc
         after = source.stat()
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise ValueError('Trace changed during official parsing')
-        with TraceStreamerIndex(temporary):
-            pass
+        try:
+            with TraceStreamerIndex(temporary):
+                pass
+        except (ValueError, sqlite3.Error) as exc:
+            raise _execution_error('Trace Streamer export is invalid',log,command,started,'validate_export',exc) from exc
         # Derived indexes only; official rows and identifiers remain untouched.
         with closing(sqlite3.connect(str(temporary))) as database:
             database.execute('BEGIN')

@@ -748,7 +748,9 @@ def trace_records(path,max_bytes,max_line_bytes,lexer_backend='auto',preloaded_d
                     # from native numeric columns below.  Decoding its body
                     # would allocate a Python string for the hottest event
                     # family only to discard it immediately.
-                    body='' if scheduler is not None or (native_markers_complete and
+                    keep_info=(scheduler is not None and row.semantic_kind==1 and
+                               data.find(b'next_info=',row.body_start,row.body_start+row.body_length)>=0)
+                    body='' if scheduler is not None and not keep_info or (native_markers_complete and
                         row.semantic_kind in (3,4,5,6)) else data[
                         row.body_start:row.body_start+row.body_length].decode('utf-8')
                     tid_value=int(row.tid)
@@ -880,7 +882,8 @@ class TextTraceSession:
         self.clock_sync_points=[]
         quality_log_counts=defaultdict(int);quality_logged=set()
         states=defaultdict(list); spans=defaultdict(list); wakes=defaultdict(list)
-        priorities=defaultdict(list); cpu_frequencies=defaultdict(list);cpu_frequency_limits=defaultdict(list)
+        priorities=defaultdict(list); next_info=defaultdict(list)
+        cpu_frequencies=defaultdict(list);cpu_frequency_limits=defaultdict(list)
         cpu_idle_active={};cpu_idle_intervals=[]
         blocked_reasons=defaultdict(list); binder_events=[]; io_intervals=[]; pending_io=defaultdict(list)
         filemap_events=[]
@@ -1058,6 +1061,11 @@ class TextTraceSession:
                         if nxt and nxt not in lifecycle_live:observe_lifecycle(nxt,stamp,line)
                         if prev_prio is not None:priorities[prev].append((stamp,prev_prio,line,'sched_switch'))
                         if next_prio is not None:priorities[nxt].append((stamp,next_prio,line,'sched_switch'))
+                        info_fields=parsed_fields(body) if native_scheduler and 'next_info=' in body else fields
+                        info=info_fields.get('next_info',[])
+                        if nxt and (info or next_info.get(nxt) and next_info[nxt][-1][1]):
+                            # Retain malformed snapshots as barriers, never fill zero.
+                            next_info[nxt].append((stamp,info[0] if len(info)==1 else '',line))
                         if len(flags)!=1 or flags[0] not in ('R','R+','S','D','I','X','Z','T','t','P'):
                             raise TraceExtractionError('unknown prev_state')
                         if native_schedule is not None:continue
@@ -1367,6 +1375,7 @@ class TextTraceSession:
         self.span_ends={tid:array('q',(n['end_ns'] for n in rows)) for tid,rows in self.spans.items()}
         self.wakes={tid:sorted(rows,key=lambda r:r['timestamp_ns']) for tid,rows in wakes.items()}
         self.priorities={tid:sorted(rows) for tid,rows in priorities.items()}
+        self.next_info={tid:sorted(rows) for tid,rows in next_info.items()}
         self.cpu_frequencies={cpu:sorted(rows) for cpu,rows in cpu_frequencies.items()}
         self.cpu_frequency_limits={cpu:sorted(rows) for cpu,rows in cpu_frequency_limits.items()}
         self.blocked_reasons={tid:sorted(rows,key=lambda r:r['timestamp_ns']) for tid,rows in blocked_reasons.items()}

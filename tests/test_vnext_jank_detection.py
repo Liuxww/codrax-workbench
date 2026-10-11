@@ -26,6 +26,55 @@ def _raw():
 def _source():return {'source_id':'trace-a','side':'target'}
 
 
+@pytest.mark.parametrize('name',['android.anim',' Android.Anim '])
+@pytest.mark.parametrize('mode',['frame_duration','frame_interval','jank_event_sync','trace_marker'])
+def test_aosp_detectors_exclude_animation_thread(name,mode):
+    raw=_raw();raw['thread_names']={'10':name}
+    config={'mode':mode,'refresh_hz':60}
+    if mode=='trace_marker':config['marker']={'name':'jank_event_sync:','match':'prefix','rule':'occurrence'}
+    assert detect(raw,_source(),config)==[]
+
+
+def test_window_candidates_exclude_animation_thread():
+    from perfsage.vnext.window_analysis import _candidate_frames
+    raw=_raw();raw['thread_names']={'10':' Android.Anim '}
+    assert _candidate_frames(raw,0,500_000_000,frame_platform='aosp')==([],False)
+
+
+def test_frame_names_recover_scheduler_names_before_animation_exclusion(tmp_path):
+    from perfsage.vnext.application_scope import recover_frame_thread_names,infer
+    trace=tmp_path/'names.ftrace'
+    trace.write_text('worker-1 ( 1) [000] .... 1.000000: sched_switch: '
+                     'prev_comm=android.anim prev_pid=10 prev_prio=120 prev_state=S ==> '
+                     'next_comm=tencent.qqmusic next_pid=20 next_prio=120\n',encoding='utf-8')
+    raw={'thread_names':{'10':'<...>','20':'<...>'},'functions':{
+        str(tid):[dict(name='Choreographer#doFrame 1',start_ns=0,end_ns=120_000_000)]
+        for tid in (10,20)}}
+    recover_frame_thread_names(raw,trace)
+    assert raw['thread_names']=={'10':'android.anim','20':'tencent.qqmusic'}
+    records=detect(raw,_source(),{'mode':'frame_duration','refresh_hz':60})
+    kept,excluded=_without_excluded_jank_threads(records,[(dict(_source(),path=str(trace)),raw,None)])
+    assert [r['locations'][0]['thread_id'] for r in kept]==[20]
+    assert excluded==[]  # Duration detector now excludes animation before emitting metrics.
+    unknown=[{'scope':{'application':'<...>'},'result':{'thread_name':'<...>'}}]
+    infer(unknown)
+    assert 'application' not in unknown[0]['scope']
+
+
+@pytest.mark.parametrize('refresh',[60,90,120])
+def test_default_duration_threshold_excludes_frames_up_to_33_3ms(refresh):
+    raw={'functions':{'10':[
+        dict(name='Choreographer#doFrame %s'%i,start_ns=i*100_000_000,
+             end_ns=i*100_000_000+duration)
+        for i,duration in enumerate([20_000_000,33_300_000,33_300_001],1)]}}
+    records=detect(raw,_source(),{'mode':'frame_duration','refresh_hz':refresh})
+    assert len(records)==1
+    assert records[0]['scope']['do_frame_vsync_id']==3
+    assert records[0]['scope']['threshold_ms']==33.3
+    explicit=detect(raw,_source(),{'mode':'frame_duration','refresh_hz':refresh,'frame_duration_ms':19})
+    assert len(explicit)==3
+
+
 @pytest.mark.parametrize('with_event',[False,True])
 def test_event_sync_zero_does_not_fall_back_to_generic_fragments(tmp_path,with_event):
     from perfsage.vnext.legacy_report_adapter import adapt

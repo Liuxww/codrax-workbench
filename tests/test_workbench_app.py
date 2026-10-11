@@ -6,6 +6,168 @@ from perfsage.workbench.cli import basic_profile
 from perfsage.workbench.storage import Store
 
 
+def test_brand_icon_is_public_svg_and_release_versioned(service):
+    app,client,_,_,_=service
+    response=client.get('/web/codrax.svg')
+    assert response.status_code==200
+    assert response.headers['content-type'].startswith('image/svg+xml')
+    from xml.etree import ElementTree
+    svg=ElementTree.fromstring(response.content)
+    assert svg.attrib['viewBox']=='0 0 64 64'
+    page=client.get('/').text
+    assert 'rel="icon" type="image/svg+xml"' in page
+    assert '/web/codrax.svg?v=' in page
+    assert client.get('/web/codrax.svg?v=old').status_code==409
+    assert client.get('/web/private.svg').status_code==404
+
+
+def test_upload_reuse_skips_bytes_across_users_and_preserves_new_side(service):
+    import hashlib
+    from pathlib import Path
+    from perfsage.workbench.inputs import prepare_dataset
+    app,client,headers,project,outsider=service
+    base='/api/workbench/v1/projects/'+project['id']
+    content=b'     demo-10 (   10) [000] .... 1.000001: tracing_mark_write: B|10|doFrame\n     demo-10 (   10) [000] .... 1.020001: tracing_mark_write: E\n'
+    original=client.post(base+'/uploads',params={'name':'one.ftrace'},content=content,headers=headers).json()
+    store=app.state.store
+    prepare_dataset(store,original['id'])
+    payload=dict(name='renamed.ftrace',sha256=hashlib.sha256(content).hexdigest(),size=len(content),side='baseline',kind='trace')
+    assert client.post(base+'/uploads/reuse',json=payload).status_code==403
+    reused=client.post(base+'/uploads/reuse',json=payload,headers=headers)
+    assert reused.status_code==200 and reused.json()['reused']
+    assert reused.json()['id']!=original['id']
+    manifest=prepare_dataset(store,reused.json()['id'])
+    assert manifest['entries'][0]['side']=='baseline'
+    assert manifest['entries'][0]['name']=='renamed.ftrace'
+    login=client.post('/api/workbench/v1/login',json={'username':'outsider','password':'synthetic-password-1234'},headers={'Origin':'http://testserver'}).json()
+    another_headers={'Origin':'http://testserver','X-CSRF-Token':login['csrf']}
+    payload['side']='target'
+    another=client.post(base+'/uploads/reuse',json=payload,headers=another_headers)
+    assert another.json()['reused']
+    with store.db() as db:
+        paths={row[0] for row in db.execute('SELECT storage_path FROM assets WHERE project_id=?',(project['id'],))}
+        assert db.execute('SELECT creator FROM datasets WHERE id=?',(another.json()['id'],)).fetchone()[0]==outsider['id']
+    assert len(paths)==1 and Path(next(iter(paths))).read_bytes()==content
+    with store.db(write=True) as db:
+        db.execute("INSERT INTO projects(id,name,created) VALUES('other-project','other',0)")
+    assert client.post('/api/workbench/v1/projects/other-project/uploads/reuse',json=payload,headers=another_headers).json()=={'reused':False}
+    # A stale registered digest is never enough to authorize reuse.
+    Path(next(iter(paths))).write_bytes(b'x'*len(content))
+    assert client.post(base+'/uploads/reuse',json=payload,headers=another_headers).json()=={'reused':False}
+    Path(next(iter(paths))).unlink()
+    assert client.post(base+'/uploads/reuse',json=payload,headers=another_headers).json()=={'reused':False}
+
+
+def test_analysis_reuses_completed_result_across_users_and_active_submission(service,tmp_path):
+    from perfsage.workbench.inputs import prepare_dataset
+    app,client,headers,project,_=service
+    base='/api/workbench/v1/projects/'+project['id']
+    content=b'     demo-10 (   10) [000] .... 1.000001: tracing_mark_write: B|10|doFrame\n     demo-10 (   10) [000] .... 1.020001: tracing_mark_write: E\n'
+    datasets=[]
+    for name in ('one.ftrace','two.ftrace'):
+        item=client.post(base+'/uploads',params={'name':name},content=content,headers=headers).json()
+        prepare_dataset(app.state.store,item['id']);datasets.append(item['id'])
+    profile=client.get(base+'/profiles').json()['items'][0]['id']
+    payload=dict(request_key='first',dataset_ids=[datasets[0]],profile_id=profile,kind='trace',frame_platform='aosp')
+    first=client.post(base+'/jobs',json=payload,headers=headers)
+    assert first.status_code==202,first.text
+    first=first.json();assert not first['reused']
+    payload.update(request_key='second',dataset_ids=[datasets[1]])
+    active=client.post(base+'/jobs',json=payload,headers=headers).json()
+    assert active['id']==first['id'] and active['reused']
+    report=tmp_path/'report.html';report.write_text('<html>synthetic</html>')
+    with app.state.store.db(write=True) as db:
+        db.execute("UPDATE jobs SET status='completed' WHERE id=?",(first['id'],))
+        db.execute("INSERT INTO artifacts(id,job_id,project_id,name,path,media_type,access) VALUES(?,?,?,?,?,?,?)",
+                   ('report',first['id'],project['id'],'report.html',str(report),'text/html','report'))
+        # Historical tasks predate the reuse index, but frozen engine identity
+        # still permits safe backfill without executing another analysis.
+        db.execute("DELETE FROM settings WHERE key LIKE 'analysis-reuse:%'")
+        db.execute("UPDATE jobs SET engine_run_id='historical-run' WHERE id=?",(first['id'],))
+        original=dict(db.execute('SELECT * FROM jobs WHERE id=?',(first['id'],)).fetchone())
+    import sqlite3
+    from perfsage.workbench.worker import execution_workspace
+    from perfsage.vnext.window_tasks import _engine_revision
+    workspace=execution_workspace(app.state.store,original);workspace.mkdir(parents=True,exist_ok=True)
+    with sqlite3.connect(str(workspace/'catalog.sqlite')) as db:
+        db.execute('CREATE TABLE window_task(run_id TEXT,payload TEXT)')
+        db.execute('INSERT INTO window_task VALUES(?,?)',('historical-run',json.dumps({'engine_revision':_engine_revision()})))
+    login=client.post('/api/workbench/v1/login',json={'username':'outsider','password':'synthetic-password-1234'},headers={'Origin':'http://testserver'}).json()
+    other={'Origin':'http://testserver','X-CSRF-Token':login['csrf']}
+    payload['request_key']='third'
+    completed=client.post(base+'/jobs',json=payload,headers=other).json()
+    assert completed['id']==first['id'] and completed['reused'] and completed['status']=='completed'
+    # Aliased request keys preserve the original idempotency conflict contract.
+    payload['frame_platform']='harmony'
+    assert client.post(base+'/jobs',json=payload,headers=other).status_code==409
+    payload.update(request_key='different',frame_platform='aosp',duration_threshold_ms=40)
+    different=client.post(base+'/jobs',json=payload,headers=other).json()
+    assert different['id']!=first['id'] and not different['reused']
+    report.unlink();payload.pop('duration_threshold_ms');payload['request_key']='missing'
+    missing=client.post(base+'/jobs',json=payload,headers=other).json()
+    assert missing['id']!=first['id'] and not missing['reused']
+    with app.state.store.db(write=True) as db:
+        db.execute("UPDATE jobs SET status='failed' WHERE id=?",(missing['id'],))
+    payload['request_key']='after-failure'
+    retry=client.post(base+'/jobs',json=payload,headers=other).json()
+    assert retry['id']!=missing['id'] and not retry['reused']
+    independent=client.post('/api/workbench/v1/jobs/'+first['id']+'/rerun',json={'request_key':'force'},headers=other)
+    assert independent.status_code==202 and independent.json()['id']!=retry['id']
+
+
+@pytest.mark.parametrize('change',[{'sha256':'invalid'},{'size':True},{'size':-1},{'name':'../one.ftrace'},{'side':'other'},{'kind':'other'}])
+def test_upload_reuse_validates_identity_before_admission(service,change):
+    _,client,headers,project,_=service
+    payload=dict(name='one.ftrace',sha256='a'*64,size=100,side='target',kind='trace');payload.update(change)
+    response=client.post('/api/workbench/v1/projects/'+project['id']+'/uploads/reuse',json=payload,headers=headers)
+    assert response.status_code==422
+
+
+@pytest.mark.parametrize('status',['accepted','preparing','failed','ready'])
+def test_upload_reuse_is_independent_of_engine_and_preparation_status(service,monkeypatch,status):
+    import hashlib
+    from pathlib import Path
+    from perfsage.vnext import window_tasks
+    app,client,headers,project,_=service
+    base='/api/workbench/v1/projects/'+project['id']
+    content=b'synthetic upload bytes'
+    original=client.post(base+'/uploads',params={'name':'one.ftrace'},content=content,headers=headers).json()
+    with app.state.store.db(write=True) as db:
+        db.execute('UPDATE datasets SET status=?,error_code=? WHERE id=?',
+                   (status,'analysis_engine_changed' if status=='failed' else None,original['id']))
+        before=db.execute('SELECT storage_path FROM assets WHERE dataset_id=?',(original['id'],)).fetchone()[0]
+    def no_engine_dependency():
+        raise AssertionError('Upload reuse must not query an analysis engine version')
+    monkeypatch.setattr(window_tasks,'_engine_revision',no_engine_dependency)
+    reused=client.post(base+'/uploads/reuse',json=dict(name='one.ftrace',sha256=hashlib.sha256(content).hexdigest(),size=len(content)),headers=headers)
+    assert reused.status_code==200 and reused.json()['reused']
+    with app.state.store.db() as db:
+        after=db.execute('SELECT storage_path FROM assets WHERE dataset_id=?',(reused.json()['id'],)).fetchone()[0]
+    assert before==after and Path(after).read_bytes()==content
+    assert len(list(Path(after).parent.iterdir()))==1
+
+
+def test_assistant_attachment_context_is_server_verified(service, monkeypatch):
+    from perfsage.workbench import assistant
+    app,client,headers,project,_=service
+    base='/api/workbench/v1/projects/'+project['id']
+    ids=[]
+    for name,side in [('target.ftrace','target'),('baseline.ftrace','baseline')]:
+        ids.append(client.post(base+'/uploads',params={'name':name,'side':side},content=b'synthetic',headers=headers).json()['id'])
+    profile=client.get(base+'/profiles').json()['items'][0]['id']
+    captured=[]
+    def mock_plan(config,message,context=None,**kwargs):
+        captured.append(context)
+        return {'plan':{'action':'help'}}
+    monkeypatch.setattr(assistant,'plan',mock_plan)
+    response=client.post('/api/workbench/v1/assistant/plan',json={'message':'对比这两份','profile_id':profile,'attachment_ids':ids},headers=headers)
+    assert response.status_code==200
+    assert [x['side'] for x in captured[0]['attachments']]==['target','baseline']
+    assert [x['files'] for x in captured[0]['attachments']]==[['target.ftrace'],['baseline.ftrace']]
+    response=client.post('/api/workbench/v1/assistant/plan',json={'message':'分析','profile_id':profile,'attachment_ids':['invented']},headers=headers)
+    assert response.status_code==422 and len(captured)==1
+
+
 @pytest.fixture
 def service(tmp_path):
     app=create_app(tmp_path,hosts=('testserver',),origins=('http://testserver',))
@@ -20,6 +182,69 @@ def service(tmp_path):
     assert response.status_code==200
     headers={'Origin':'http://testserver','X-CSRF-Token':response.json()['csrf']}
     return app,client,headers,project,outsider
+
+
+def test_conversation_http_privacy_csrf_and_reference_admission(service):
+    app,client,headers,project,outsider=service
+    route='/api/workbench/v1/conversations/private-chat'
+    payload={'revision':0,'snapshot':{'title':'分析会话','messages':[{'role':'user','content':'分析'}]}}
+    assert client.put(route,json=payload).status_code==403
+    assert client.put(route,json=payload,headers=headers).json()['revision']==1
+    assert client.get(route).json()['snapshot']['title']=='分析会话'
+    assert client.get('/api/workbench/v1/conversations',params={'query':'分析'}).json()['items'][0]['id']=='private-chat'
+    assert client.put(route,json=payload,headers=headers).status_code==409
+    assert client.patch(route,json={'revision':1,'archived':True},headers=headers).status_code==200
+    assert client.get('/api/workbench/v1/conversations').json()['items']==[]
+    response=client.post('/api/workbench/v1/login',json={'username':'outsider','password':'synthetic-password-1234'},headers={'Origin':'http://testserver'})
+    other={'Origin':'http://testserver','X-CSRF-Token':response.json()['csrf']}
+    assert client.get(route).status_code==404
+    assert client.request('DELETE',route,json={'revision':2},headers=other).status_code==404
+    assert client.put('/api/workbench/v1/conversations/invalid-reference',json={'revision':0,'snapshot':{'attachments':[{'dataset_id':'not-owned','name':'x','side':'target','kind':'trace'}]}},headers=other).status_code==404
+
+
+def test_performance_mechanism_and_followup_do_not_require_report(service,monkeypatch):
+    from perfsage.workbench import assistant
+    app,client,headers,project,_=service
+    profile=client.get('/api/workbench/v1/profiles').json()['items'][0]['id']
+    captured=[]
+    def reply(config,message,context=None,**kwargs):
+        captured.append(context)
+        return dict(plan=dict(action='chat',reply='机制解释，不代表实测结论。'))
+    monkeypatch.setattr(assistant,'plan',reply)
+    question='为什么 AOSP Runnable 很长，如何判断调度延迟？'
+    for payload in (dict(message=question,profile_id=profile),
+                    dict(message='如何优化？',profile_id=profile,history=[dict(role='user',content=question)])):
+        response=client.post('/api/workbench/v1/assistant/plan',json=payload,headers=headers)
+        assert response.status_code==200
+        assert response.json()['plan']['action']=='chat'
+        assert 'report' not in captured[-1]
+    with app.state.store.db() as db:assert db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0]==0
+
+
+def test_report_question_context_uses_selected_published_report(service,monkeypatch):
+    import hashlib
+    from perfsage.workbench import assistant
+    app,client,headers,project,_=service
+    base='/api/workbench/v1/projects/'+project['id']
+    data=client.post(base+'/uploads',params={'name':'sample.ftrace'},content=b'synthetic',headers=headers).json()
+    profile=client.get(base+'/profiles').json()['items'][0]['id']
+    job=client.post(base+'/jobs',json={'request_key':'report-question','dataset_ids':[data['id']],'profile_id':profile,'kind':'trace'},headers=headers).json()
+    root=app.state.store.project_dir(project['id'])
+    path=root/'report.html';path.write_text('<h2>根因</h2><p>measure高负载，Running 138ms。</p>',encoding='utf-8')
+    with app.state.store.db(write=True) as db:
+        db.execute("INSERT INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)",('art-question',job['id'],project['id'],'report.html',str(path),'text/html','report',hashlib.sha256(path.read_bytes()).hexdigest()))
+    captured=[]
+    def mock_plan(config,message,context=None,**kwargs):
+        captured.append(context);return {'plan':{'action':'chat','reply':'测试'}}
+    monkeypatch.setattr(assistant,'plan',mock_plan)
+    response=client.post('/api/workbench/v1/assistant/plan',json={'message':'为什么measure高负载','profile_id':profile,'selected_job_id':job['id']},headers=headers)
+    assert response.status_code==200
+    assert captured[-1]['report']['status']=='ready'
+    assert response.json()['plan']['report_job_id']==job['id']
+    assert any('138ms' in item['text'] for item in captured[-1]['report']['excerpts'])
+    path.write_text('changed',encoding='utf-8')
+    rejected=client.post('/api/workbench/v1/assistant/plan',json={'message':'为什么measure高负载','profile_id':profile,'selected_job_id':job['id']},headers=headers)
+    assert rejected.status_code==409 and len(captured)==1
 
 
 @pytest.mark.parametrize('name,kind,code',[
@@ -80,16 +305,39 @@ def test_analysis_platform_is_frozen_and_validated(service,platform):
     assert rejected.status_code==422 and rejected.json()['error_code']=='invalid_frame_platform'
 
 
+def test_duration_threshold_is_validated_and_frozen(service):
+    app,client,headers,project,_=service
+    base='/api/workbench/v1/projects/'+project['id']
+    uploaded=client.post(base+'/uploads?name=threshold.ftrace',content=b'synthetic',headers=headers).json()
+    profile=client.get(base+'/profiles').json()['items'][0]['id']
+    value=dict(request_key='duration',dataset_ids=[uploaded['id']],profile_id=profile,kind='trace',mode='frame_duration',duration_threshold_ms=50)
+    response=client.post(base+'/jobs',json=value,headers=headers)
+    assert response.status_code==202
+    with app.state.store.db() as db:
+        frozen=json.loads(db.execute('SELECT request FROM jobs WHERE id=?',(response.json()['id'],)).fetchone()[0])
+    assert frozen['duration_threshold_ms']==50
+    from perfsage.workbench.worker import validate_request
+    assert validate_request(dict(kind='analysis',request=json.dumps(frozen)))['duration_threshold_ms']==50
+    for threshold in (True,0,33.2,501,'50'):
+        rejected=client.post(base+'/jobs',json=dict(value,duration_threshold_ms=threshold),headers=headers)
+        assert rejected.status_code==422 and rejected.json()['error_code']=='invalid_duration_threshold'
+    for kind,mode in (('startup','frame_duration'),('fence-gap','frame_duration'),('trace','jank_event_sync')):
+        assert client.post(base+'/jobs',json=dict(value,kind=kind,mode=mode),headers=headers).status_code==422
+
+
 def test_ui_is_frozen_until_restart(tmp_path,monkeypatch):
     from perfsage.workbench import ui_assets
     root=tmp_path/'package';web=root/'web';web.mkdir(parents=True)
     (root/'app.py').write_text('old backend')
     (web/'index.html').write_text('<head></head><script src="/web/app.js"></script>')
     (web/'app.js').write_text('old script');(web/'style.css').write_text('old css')
+    (web/'codrax.svg').write_text('<svg/>');(web/'watermark.js').write_text('old watermark')
+    (web/'upload-hash.js').write_text('old hash worker')
     monkeypatch.setattr(ui_assets,'__file__',str(root/'ui_assets.py'))
     release,html,assets=ui_assets.load_ui()
     (web/'app.js').write_text('new script')
     assert assets['app.js']==b'old script' and '?v='+release in html
+    assert assets['upload-hash.js']==b'old hash worker'
     assert ui_assets.load_ui()[0]!=release
 
 
@@ -118,6 +366,28 @@ def test_assistant_resource_context_does_not_include_private_configuration(servi
     profile=context['profiles'][0]['id']
     response=client.post('/api/workbench/v1/assistant/plan',headers=headers,json={'message':'查看这个任务','profile_id':profile,'selected_job_id':'not-a-job'})
     assert response.status_code==422 and response.json()['error_code']=='invalid_assistant_context'
+
+
+def test_assistant_stream_reuses_permissions_and_never_executes_tasks(service,monkeypatch):
+    import json
+    app,client,headers,_,_=service
+    from perfsage.workbench import assistant
+    def planner(config,message,context=None,emit=None,**kwargs):
+        assert context is not None
+        emit(dict(type='text',text='hello',provisional=True))
+        return {'source':'model','plan':{'action':'chat','reply':'hello'}}
+    monkeypatch.setattr(assistant,'plan',planner)
+    profile=client.get('/api/workbench/v1/profiles').json()['items'][0]['id']
+    payload={'message':'你好','profile_id':profile}
+    assert client.post('/api/workbench/v1/assistant/stream',json=payload).status_code==403
+    response=client.post('/api/workbench/v1/assistant/stream',headers=headers,json=payload)
+    assert response.status_code==200 and response.headers['x-accel-buffering']=='no'
+    events=[json.loads(line) for line in response.text.splitlines()]
+    assert any(row['type']=='text' for row in events),events
+    assert events[-1]['type']=='result' and events[-1]['result']['plan']['reply']=='hello'
+    with app.state.store.db() as db:assert db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0]==0
+    # A second request verifies capacity was released after the first stream.
+    assert client.post('/api/workbench/v1/assistant/stream',headers=headers,json=payload).status_code==200
 
 
 def test_assistant_chat_history_does_not_execute_tasks(service,monkeypatch):

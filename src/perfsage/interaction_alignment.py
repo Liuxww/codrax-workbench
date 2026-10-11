@@ -5,7 +5,10 @@ import json
 import logging
 import math
 
-from .frame_alignment import MonotoneFrameAligner, _similarity
+from .frame_alignment import MonotoneFrameAligner, _similarity, _frame_key
+from .frame_marker_statistics import FrameMarkerStatistics
+from pathlib import Path
+import os
 
 SCOPE = ('app_name', 'test_scene_name', 'test_scene_trial_id', 'operation_ordinal')
 LOGGER = logging.getLogger('perfsage.pipeline')
@@ -37,12 +40,13 @@ def timestamp(row, field):
 
 
 class InteractionFrameMatcher:
-    def __init__(self, near_ms=200, expiry_ms=1000, kind_mapping=None):
+    def __init__(self, near_ms=200, expiry_ms=1000, kind_mapping=None, marker_statistics=None):
         self.near_us = float(near_ms) * 1000
         self.expiry_us = float(expiry_ms) * 1000
         if not 0 < self.near_us < self.expiry_us:
             raise ValueError('require 0 < near_ms < expiry_ms')
         self.kind_mapping = kind_mapping or {'click': 'click', 'swipe': 'swipe', 'gesture': 'gesture'}
+        self.marker_statistics = marker_statistics or FrameMarkerStatistics(os.environ.get('PERFSAGE_FRAME_MARKER_STATS', str(Path(__file__).resolve().parents[2] / 'runtime' / 'frame-marker-statistics.sqlite')))
 
     def annotate(self, frames, events):
         frames, events = records(frames), records(events)
@@ -102,6 +106,20 @@ class InteractionFrameMatcher:
 
     def score_only(self, target, baseline, duration_scale, state_scales):
         return self._score(target, baseline, duration_scale, state_scales, False)[0]
+
+    def match_target_frames(self, target_frames, baseline_frames, selected_keys,
+                            target_events=(), baseline_events=()):
+        from .frame_similarity_matching import match_population
+        targets, _ = self.annotate(target_frames, target_events)
+        baselines, _ = self.annotate(baseline_frames, baseline_events)
+        from .frame_semantic_events import attach_semantic_events
+        attach_semantic_events(targets,records(target_events))
+        attach_semantic_events(baselines,records(baseline_events))
+        history = self.marker_statistics.snapshot(targets + baselines)
+        result = match_population(targets, baselines, selected_keys, history)
+        self.marker_statistics.observe(targets)
+        self.marker_statistics.observe(baselines)
+        return result
 
     def _score(self, target, baseline, duration_scale, state_scales, explain):
         a, b = target.get('_interaction_v2'), baseline.get('_interaction_v2')

@@ -1,0 +1,129 @@
+"""Project-scoped reuse of frozen analytical inputs, independent of submitter."""
+import json
+import sqlite3
+from pathlib import Path
+
+from .contracts import request_digest
+from .storage import encode
+
+
+def submission_identity(store, project, value, engine_revision):
+    """Potentially slow file checks run without holding a catalog write lock."""
+    with store.db() as db:
+        profile = db.execute('SELECT config FROM profiles WHERE id=? AND (project_id=? OR project_id IS NULL)',
+                             (value['profile_id'], project)).fetchone()
+        if not profile:
+            return None, None, None
+        configuration = json.loads(profile['config'])
+        key = analysis_identity(db, project, dict(value, configuration=configuration), engine_revision)
+        historical = None
+        if key and reusable_job(db, key):
+            return configuration, key, None
+        if key:
+            from .worker import execution_workspace
+            for job in db.execute("SELECT * FROM jobs WHERE project_id=? AND kind='analysis' AND status='completed' AND cancel_requested=0 ORDER BY updated DESC", (project,)):
+                request = json.loads(job['request'])
+                if request.get('configuration') != configuration:
+                    continue
+                selectors=('kind','application_name','duration_threshold_ms')
+                if any(request.get(field)!=value.get(field) for field in selectors):
+                    continue
+                if (request.get('mode','frame_duration')!=value.get('mode','frame_duration') or
+                        request.get('frame_platform','all')!=value.get('frame_platform','all') or
+                        request.get('history_ids',[])!=value.get('history_ids',[])):
+                    continue
+                # Backfill only when the engine's frozen metadata proves compatibility.
+                catalog = execution_workspace(store, dict(job)) / 'catalog.sqlite'
+                if not catalog.is_file():
+                    continue
+                try:
+                    with sqlite3.connect(catalog.resolve().as_uri()+'?mode=ro', uri=True) as engine:
+                        record = engine.execute('SELECT payload FROM window_task WHERE run_id=?', (job['engine_run_id'],)).fetchone()
+                    if not record or json.loads(record[0]).get('engine_revision') != engine_revision:
+                        continue
+                except (sqlite3.Error, ValueError):
+                    continue
+                if analysis_identity(db, project, request, engine_revision) == key and reusable_job_id(db, job['id']):
+                    historical = job['id']
+                    break
+        return configuration, key, historical
+
+
+def analysis_identity(db, project, request, engine_revision):
+    assets = {}
+    inputs = []
+    for dataset_id in request['dataset_ids']:
+        row = db.execute('SELECT status,manifest FROM datasets WHERE id=? AND project_id=?',
+                         (dataset_id, project)).fetchone()
+        if not row or row['status'] != 'ready':
+            return None
+        manifest = json.loads(row['manifest'] or '{}')
+        entries = manifest.get('entries', [])
+        if not entries or not manifest.get('complete') or manifest.get('errors'):
+            return None
+        for entry in entries:
+            # A content identity is usable only while its frozen file still exists.
+            path = Path(entry['path'])
+            try:
+                stat = path.stat()
+            except OSError:
+                return None
+            fingerprint = entry.get('fingerprint')
+            if not entry.get('sha256') or stat.st_size != entry['size']:
+                return None
+            if not fingerprint or fingerprint != [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]:
+                return None
+            from ..vnext.case_identity import from_trace_path
+            case = from_trace_path(path)
+            if case:
+                case = {key: case[key] for key in ('test_case_name', 'test_case_execution_id')}
+            descriptor = {key: entry.get(key) for key in ('sha256', 'size', 'side', 'kind', 'context_key')}
+            descriptor.update(format=entry.get('format'), suffix=path.suffix.lower())
+            descriptor['case'] = case
+            # Auxiliary file names/context can alter operation or Excel resolution.
+            if entry.get('kind') != 'trace':
+                descriptor.update(name=entry.get('name'), context_key=entry.get('context_key'))
+            assets[entry['asset_id']] = descriptor
+            inputs.append(descriptor)
+    # An Excel URL can resolve to mutable remote data; do not claim a content hit.
+    if any(item.get('kind') == 'windows' for item in inputs):
+        return None
+    windows = []
+    for window in request.get('windows', []):
+        if window['asset_id'] not in assets:
+            return None
+        windows.append(dict(window, asset_id=assets[window['asset_id']]))
+    semantic = {key: request.get(key) for key in
+                ('kind', 'application_name', 'duration_threshold_ms', 'configuration')}
+    semantic.update(mode=request.get('mode', 'frame_duration'),
+                    frame_platform=request.get('frame_platform', 'all'),
+                    history_ids=request.get('history_ids', []), windows=windows,
+                    inputs=inputs, engine_revision=engine_revision)
+    return 'analysis-reuse:' + project + ':' + request_digest(semantic)
+
+
+def reusable_job(db, key):
+    if not key:
+        return None
+    index = db.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
+    if not index:
+        return None
+    return reusable_job_id(db, json.loads(index['value']))
+
+
+def reusable_job_id(db, job_id):
+    row = db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()
+    if not row or row['cancel_requested']:
+        return None
+    if row['status'] in ('queued', 'ready', 'preparing', 'running'):
+        return dict(row)
+    if row['status'] == 'completed':
+        reports = db.execute("SELECT path FROM artifacts WHERE job_id=? AND name='report.html' AND state='published'", (row['id'],))
+        if any(Path(report['path']).is_file() for report in reports):
+            return dict(row)
+    return None
+
+
+def remember_job(db, key, job):
+    if key:
+        db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)', (key, encode(job['id'])))

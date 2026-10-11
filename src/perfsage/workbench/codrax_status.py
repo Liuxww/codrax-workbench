@@ -13,16 +13,21 @@ def endpoint_progress(store, job, endpoint_id, now):
     run=job.get('engine_run_id')
     if not isinstance(run,str) or len(run)!=32 or any(c not in '0123456789abcdef' for c in run):return None
     from .worker import execution_workspace
-    from ..codrax_runtime import progress_path
+    from ..codrax_runtime import progress_path,retained_progress_path
     directory=execution_workspace(store,job)/'e'/run/'codrax'
     path=progress_path(directory,endpoint_id)
+    if not path.is_file():path=retained_progress_path(directory,endpoint_id)
     try:
-        path.resolve().relative_to(directory.resolve())
+        path.resolve().relative_to(directory.parent.resolve())
         with path.open('rb') as stream:raw=stream.read(8193)
         if len(raw)>8192:return None
         value=json.loads(raw)
         if value.get('schema')!=1 or value.get('endpoint_id')!=endpoint_id:return None
-        if value.get('owner')!={'pid':job['pid'],'start_identity':job['start_identity']}:return None
+        expected={'pid':job['pid'],'start_identity':job['start_identity']}
+        ancestors=value.get('ancestors',[])
+        if not isinstance(ancestors,list) or len(ancestors)>16:return None
+        if any(not isinstance(item,dict) or set(item)!={'pid','start_identity'} or type(item['pid']) is not int or not isinstance(item['start_identity'],str) for item in ancestors):return None
+        if value.get('owner')!=expected and expected not in ancestors:return None
         started,updated=value['started_at'],value['updated_at']
         if any(type(x) not in (int,float) or not math.isfinite(x) for x in (started,updated)):return None
         if not 0<started<=updated<=now+1:return None
@@ -38,9 +43,11 @@ def endpoint_progress(store, job, endpoint_id, now):
             previous=second;total+=number
             if now-60<second<=now:count+=number
         if total>successful:return None
-        duration=min(60,max(0,now-started))
+        historical=job.get('status') in ('completed','partial','failed','cancelled')
+        duration=max(0,updated-started) if historical else min(60,max(0,now-started))
+        if historical:count=successful
         return dict(successful=successful,failed=failed,sample_seconds=round(duration,1),
-                    throughput_per_minute=round(count*60/duration,2) if duration>0 else 0.0)
+                    throughput_per_minute=round(count*60/duration,2) if duration>0 and successful+failed>0 else None)
     except (OSError,ValueError,TypeError,KeyError,AttributeError):return None
 
 
@@ -210,7 +217,7 @@ def snapshot(store, probe=observe_processes, discover=None, installed_probe=obse
             for job in recent_jobs:
                 if slot['id'] not in recent_slots[job['id']]:continue
                 metric=endpoint_progress(store,job,slot['name'],job['updated'])
-                if metric is not None:
+                if metric is not None and metric['throughput_per_minute'] is not None:
                     result[-1]['performance']=dict(metric,source='last_run',job_id=job['id'],measured_at=job['updated'])
                     break
     # Environment discovery is an onboarding fallback, not another configured

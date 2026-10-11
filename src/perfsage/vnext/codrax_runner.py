@@ -415,6 +415,13 @@ def _prompt(request):
 
 
 def _execute(endpoint,task_dir,request,timeout,cancel_check=None):
+    from ..codrax_capacity import endpoint_slot
+    from ..codrax_runtime import ENDPOINT_CONCURRENCY
+    with endpoint_slot(endpoint,ENDPOINT_CONCURRENCY,cancel_check):
+        return _execute_owned(endpoint,task_dir,request,timeout,cancel_check)
+
+
+def _execute_owned(endpoint,task_dir,request,timeout,cancel_check=None):
     identity=request['observation_id'];directory=(task_dir/identity).resolve();directory.mkdir(parents=True,exist_ok=True)
     request_path=directory/'request.json';output_path=directory/'result.json'
     source_path=str(Path(request['trace']['path']).resolve())

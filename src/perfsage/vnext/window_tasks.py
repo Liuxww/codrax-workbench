@@ -287,11 +287,12 @@ def execute_window_task(workspace,run_id,*,resume=False):
             for path in request['sources'] if (run/('checkpoint-'+stable_id('source',path)+'.json')).is_file()}
             from .window_analysis import run_window_rows
             config=request['configuration']
+            receipt={}
             run_window_rows(request['rows'],run,kind=request['kind'],analysis_config=config,
                 trace_workers=config.get('workers',2),backend=config.get('backend','numpy'),
                 frame_platform=config.get('frame_platform','all'),completed_batches=completed,on_batch=commit,
-                cancelled=is_cancelled,allow_partial=True,publication_guard=publication_guard)
-            result=json.loads((run/'result.json').read_text(encoding='utf-8'))
+                cancelled=is_cancelled,allow_partial=True,publication_guard=publication_guard,on_result=receipt.update)
+            result=receipt or json.loads((run/'result.json').read_text(encoding='utf-8'))
         terminal=str(result.get('status','completed')).lower()
         final=('cancelled' if is_cancelled() or terminal=='cancelled' else
                'failed' if terminal in ('failed','fail') else 'partial' if terminal=='partial' else 'completed')

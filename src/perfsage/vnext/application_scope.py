@@ -3,6 +3,18 @@ from collections import Counter,defaultdict
 
 from .anomaly import normalize_name
 from .investigation import normalize_caller_symbol,normalize_thread_name
+from ..trace_thread_names import recover_thread_names
+
+
+def recover_frame_thread_names(raw, path):
+    """Recover only abbreviated frame emitters from recorded scheduler comms."""
+    from .jank_detection import frame_markers
+    names=raw.setdefault('thread_names',{})
+    missing={tid for tid,_ in frame_markers(raw)
+             if str(names.get(str(tid),names.get(tid,'')) or '').strip() in ('','<...>')}
+    if not missing:return
+    for tid,name in recover_thread_names(path,missing,names).items():
+        if name!='线程 %s'%tid:names[str(tid)]=name
 
 
 LENS_UNITS={'compute_supply':'jank frame with extracted supply',
@@ -15,9 +27,11 @@ def infer(observations):
     """Use the located frame thread name when no business application was supplied."""
     for row in observations:
         scope=row.setdefault('scope',{})
+        for key in ('application','app','app_name'):
+            if str(scope.get(key) or '').strip()=='<...>':scope.pop(key)
         if any(scope.get(key) not in (None,'') for key in ('application','app','app_name')):continue
         name=str((row.get('result') or {}).get('thread_name') or '').strip()
-        if not name:continue
+        if not name or name=='<...>':continue
         scope['application']=name;scope['application_identity_source']='trace_main_thread_name'
     return observations
 

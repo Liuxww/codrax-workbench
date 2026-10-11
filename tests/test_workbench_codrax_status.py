@@ -248,8 +248,52 @@ def test_endpoint_speed_uses_completed_calls_in_window_and_owner_identity(tmp_pa
     monkeypatch.setattr(codrax_status.time,'time',lambda:1000)
     last=snapshot(store,lambda job:pytest.fail('completed process probed'))['items'][0]
     assert last['status']=='idle' and last['performance']['source']=='last_run'
-    assert last['performance']['throughput_per_minute']==6
+    assert last['performance']['throughput_per_minute']==7.2
     assert last['performance']['measured_at']==100
+
+
+def test_child_identity_and_retained_metrics_survive_result_cleanup(tmp_path,monkeypatch):
+    from perfsage.codrax_runtime import EndpointProgress,retained_progress_path
+    from perfsage.workbench.worker import execution_workspace
+    from perfsage.workbench.codrax_status import endpoint_progress
+    from perfsage.result_retention import clean_completed_run
+    store=Store(tmp_path/'store').initialize();setup(store,{'id':'slot','path':sys.executable,'args':[]})
+    with store.db(write=True) as db:
+        db.execute('UPDATE jobs SET engine_run_id=?',('a'*32,))
+        job=dict(db.execute('SELECT * FROM jobs').fetchone())
+    run=execution_workspace(store,job)/'e'/('a'*32)
+    directory=run/'codrax';directory.mkdir(parents=True)
+    progress=EndpointProgress(directory,'slot')
+    progress.ancestors=[{'pid':job['pid'],'start_identity':job['start_identity']}]
+    assert progress.owner!=progress.ancestors[0]
+    progress.finished('succeeded')
+    path=retained_progress_path(directory,'slot')
+    assert path.stat().st_size<8192
+    metric=endpoint_progress(store,job,'slot',__import__('time').time())
+    assert metric['successful']==1
+    (run/'report.html').write_text('synthetic');(run/'analysis.json').write_text('{}')
+    receipt=clean_completed_run(run,'completed')
+    assert receipt['status']=='completed' and not directory.exists() and path.exists()
+    job['status']='completed'
+    assert endpoint_progress(store,job,'slot',__import__('time').time()+1000)['successful']==1
+    invalid=json.loads(path.read_text());invalid['ancestors'][0]['start_identity']='wrong'
+    path.write_text(json.dumps(invalid))
+    assert endpoint_progress(store,job,'slot',__import__('time').time()+1000) is None
+
+
+def test_no_completed_invocation_has_no_measured_speed(tmp_path):
+    from perfsage.codrax_runtime import progress_path
+    from perfsage.workbench.worker import execution_workspace
+    from perfsage.workbench.codrax_status import endpoint_progress
+    store=Store(tmp_path/'store').initialize();setup(store,{'id':'slot','path':sys.executable,'args':[]})
+    with store.db(write=True) as db:
+        db.execute('UPDATE jobs SET engine_run_id=?',('a'*32,))
+        job=dict(db.execute('SELECT * FROM jobs').fetchone())
+    directory=execution_workspace(store,job)/'e'/('a'*32)/'codrax';directory.mkdir(parents=True)
+    value=dict(schema=1,endpoint_id='slot',owner={'pid':123,'start_identity':'identity'},
+               started_at=70,updated_at=95,successful=0,failed=0,recent=[])
+    progress_path(directory,'slot').write_text(json.dumps(value))
+    assert endpoint_progress(store,job,'slot',100)['throughput_per_minute'] is None
 
 
 def test_progress_is_bounded_and_excludes_failure_cancel_and_cache(tmp_path,monkeypatch):

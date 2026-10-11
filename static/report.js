@@ -2,6 +2,7 @@
   // Keep evidence projection/data generation intact. Flip this single switch
   // when the frame-level key-evidence UI is ready to be re-enabled.
 const SHOW_FRAME_KEY_EVIDENCE = true;
+  const causeTitle=v=>globalThis.PerfSageFrameTraceEvidence.causeTitle(v);
   const displayNumber = v => v == null || v === '' ? '-' :
     Number.isFinite(Number(v)) ? String(Number(Number(v).toFixed(2))) : String(v);
   const esc = v => String(typeof v === 'number' ? displayNumber(v) : v ?? "")
@@ -108,7 +109,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
       </div>
       <div class="version-panel-content">
         <div class="kv-grid">
-          ${kv("帧 ID",data?.vsync_id)}
+          ${kv("帧 ID",frameIdentityLabel(data))}
           ${kv(data?.duration_label||"帧时长",data?.frame_duration_ms!=null?displayNumber(data.frame_duration_ms)+" ms":"")}
         </div>
 
@@ -186,7 +187,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         ${rows.map((r,idx)=>{const fact=facts.find(f=>f.root_cause_id&&f.root_cause_id===r.root_cause_id)||facts.find(f=>Number(f.rank)===Number(r.rank??idx+1));return `<article class="analysis-result-item">
           <div class="analysis-result-index">${idx+1}</div>
           <div class="analysis-result-body">
-            <div class="analysis-result-root">${esc(r.root_cause||"待确认")}</div>
+            <div class="analysis-result-root" title="${esc(r.root_cause||'')}">${esc(causeTitle(r.root_cause||"待确认"))}</div>
               ${r.evidence?`<div class="analysis-result-evidence">${esc(r.evidence)}</div>`:""}
             ${Array.isArray(r.priority_competitors)&&r.priority_competitors.length?`<div class="table-wrap"><table><thead><tr><th>Runnable 期间占用 CPU 的线程</th><th>线程 ID</th><th>占用时长</th></tr></thead><tbody>${r.priority_competitors.slice(0,5).map(row=>`<tr><td>${esc(row.thread_name||'未知线程')}</td><td>${esc(row.thread_id??'-')}</td><td>${esc(displayNumber(Number(row.running_ns||0)/1e6))} ms</td></tr>`).join('')}</tbody></table></div>`:""}
             ${compactCauseEvidence(fact,matched,r)}
@@ -336,9 +337,16 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     return separator>=0?value.slice(separator+2):value;
   }
 
+  function frameIdentityLabel(data){
+    if(data?.frame_display_name)return String(data.frame_display_name);
+    if(/^\s*(?:H:)?(?:OnVsyncEvent|ReceiveVsync)\b/i.test(data?.function_name||"")) {
+      const ids=String(data?.vsync_id??"").split('、').filter(Boolean);
+      return ids.length?ids.map(id=>/^\d+$/.test(id)?`ReceiveVsync ${id}`:`ReceiveVsync（帧号未关联，${id}）`).join('、'):'ReceiveVsync（帧号未关联）';
+    }
+    return String(data?.frame_display_name || data?.function_name || data?.vsync_id || "未提供");
+  }
   function frameDisplayName(item,index){
-    const vsync=item?.target?.vsync_id??item?.vsync_id;
-    return vsync===null||vsync===undefined||vsync===""?"未提供":String(vsync);
+    return frameIdentityLabel(item?.target || item);
   }
 
 
@@ -502,7 +510,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           <div class="issue-title-row">
             <div>
               <div class="issue-path">${esc(i.app_name)} / ${esc(i.test_scene_name)} / ${esc(i.atom_scene_operation)}</div>
-              <div class="issue-title">${esc(i.root_cause)}</div>
+              <div class="issue-title" title="${esc(i.root_cause)}">${esc(causeTitle(i.root_cause))}</div>
             </div>
             <span class="domain-badge">${esc(i.owner_domain||"待确认")}</span>
           </div>
@@ -751,7 +759,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         <div class="core-issue-content">
           <div class="core-issue-head">
             <div class="core-issue-title-block">
-              <h3>${esc(issue.root_cause || "-")}</h3>
+              <h3 title="${esc(issue.root_cause||'')}">${esc(causeTitle(issue.root_cause || "-"))}</h3>
               <div class="core-issue-actions">
                 <button type="button" class="core-action-btn core-copy-btn" data-core-index="${globalIndex}">
                   复制问题

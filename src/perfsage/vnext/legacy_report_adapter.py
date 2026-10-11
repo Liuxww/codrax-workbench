@@ -17,7 +17,7 @@ from ..analysis.pipeline import frame_mechanism_results
 from ..analysis.results import _hypothesis_title, _display_hypothesis
 from ..analysis.model_candidates import is_llm_candidate, llm_candidates, separate_llm_candidates
 from .experience_impact import normalize_experience
-from .trace_display_names import resolve_frame_trace_names
+from .trace_display_names import resolve_frame_trace_names,recover_application_labels
 from ..analysis.lock_owners import JAVA_LOCK_KINDS, java_lock_owners
 
 
@@ -99,8 +99,6 @@ def _report_profile(result, findings):
     # when pruning selects no finding from that scope.
     scopes=[_scope(row) for row in findings]
     scopes.extend(_scope(dict(scope=row.get('scope') or {})) for row in result.get('metrics',[]))
-    scopes.extend(dict(app_name=name,test_scene_name='',atom_scene_operation='')
-                  for source in result.get('sources',[]) for name in source.get('frame_applications',[]))
     has_application=any(row['app_name'] for row in scopes)
     has_test_case=any(row['test_scene_name'] for row in scopes)
     has_operation=any(row['atom_scene_operation'] for row in scopes)
@@ -549,6 +547,41 @@ def _frame_vsync(finding):
     return None
 
 
+def _frame_display_name(finding, identities=None):
+    """Presentation only: display ReceiveVsync identity, not the UI callback timestamp."""
+    name=finding.get('top_function') or ''
+    import re
+    platform=(finding.get('scope') or {}).get('platform')
+    harmony=platform in ('harmony','openharmony') or bool(re.match(r'\s*(?:H:)?(?:OnVsyncEvent|ReceiveVsync)\b',name,re.I))
+    if identities is None:
+        if not harmony:
+            # The expensive child is a cause, not the application frame identity.
+            vsync=_frame_vsync(finding)
+            if vsync not in (None,''):return 'doFrame '+str(vsync)
+            if re.search(r'\bdoFrame\b',name,re.I):return name
+            candidates=[]
+            for row in (finding.get('result') or {}).get('functions') or []:
+                if not re.search(r'\bdoFrame\b',str(row.get('name') or ''),re.I):continue
+                if row.get('thread_id') not in (None,finding.get('thread_id')):continue
+                if (row.get('start_ns',float('inf'))<=finding.get('start_ns',0) and
+                        row.get('end_ns',-1)>=finding.get('end_ns',0)):
+                    candidates.append(row)
+            if candidates:return min(candidates,key=lambda row:row['end_ns']-row['start_ns'])['name']
+            return 'doFrame（帧号未关联）'
+        vsync=_frame_vsync(finding)
+        return 'ReceiveVsync '+str(vsync) if vsync not in (None,'') else 'ReceiveVsync（帧号未关联）'
+    if not identities:return None
+    labels=[]
+    for value in identities:
+        value=str(value)
+        if re.fullmatch(r'\d+',value) and (re.search(r'\bdoFrame\b',name,re.I) or platform in ('aosp','android')):
+            value='doFrame '+value
+        elif harmony:
+            value='ReceiveVsync '+value if value.isdigit() else 'ReceiveVsync（帧号未关联，'+value+'）'
+        labels.append(value)
+    return '、'.join(labels)
+
+
 def _runnable_high_load_threads(hypothesis):
     """Expose Runnable CPU occupants through the existing thread table contract."""
     if hypothesis.get('mechanism')=='sleep_dependency':
@@ -760,6 +793,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                    rank=1, evidence=cause_detail,
                                    high_load_threads=high_load_threads,
                                    priority_competitors=[])])
+        target['frame_display_name']=_frame_display_name(finding)
         interval = (finding.get('window_evidence') or {})
         if hypothesis.get('mechanism')=='lock_contention' and (hypothesis.get('wait_detail') or {}).get('lock_kind')=='java_monitor':
             target['analysis_results'][0]['lock_kind']='java_monitor'
@@ -790,6 +824,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         if interval:
             frame_ids = interval.get('frame_ids') or []
             target['vsync_id'] = '、'.join(str(value) for value in frame_ids) if frame_ids else None
+            target['frame_display_name']=_frame_display_name(finding,frame_ids) or '未找到应用帧'
             target['duration_label'] = ('绘帧间隔' if interval.get('interval_measurement') == 'frame_interval'
                                         else '帧时长' if interval.get('interval_measurement') == 'frame_duration'
                                         else '观测区间')
@@ -841,6 +876,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             match_status = comparison.get('frame_match_status')
             match_reasons = comparison.get('frame_match_reasons') or []
             baseline_data = dict(vsync_id=_frame_vsync(baseline),
+                                 frame_display_name=_frame_display_name(baseline),
                                  function_name=baseline.get('top_function') or (
                                      'thread '+str(baseline.get('thread_id') or 'unknown')),
                                  frame_duration_ms=(baseline.get('end_ns', 0) -
@@ -1213,6 +1249,7 @@ def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotal
 def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None):
     """Compose report projections without changing the native analysis."""
     findings = result.get('findings', [])
+    findings = recover_application_labels(findings,result.get('sources') or [])
     if any(is_llm_candidate(h) for row in findings for key in ('hypotheses','validation_hypotheses')
            for h in row.get(key) or []):
         findings = [separate_llm_candidates(row) for row in findings]
@@ -1259,10 +1296,8 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     application_distribution = _aggregate_applications(
         result.get('metrics', []), findings, profile['metric_kind'], group_cases.applications)
     if profile['metric_kind']=='jank':
-        known={row['app_name'] for row in application_distribution}
-        for name in sorted({name for source in result.get('sources',[])
-                            for name in source.get('frame_applications',[])}-known):
-            application_distribution.append(dict(app_name=name,target_count=0,baseline_count=0))
+        application_distribution=[row for row in application_distribution
+                                  if row['target_count']>0 or row['baseline_count']>0]
     explained_jank = _count_explained_jank(groups, by_id)
     global_attribution = _project_global_attribution(result.get('impact_attribution') or {},
                                                      result.get('hypothesis_validation') or {}, target_total, profile['has_baseline'])

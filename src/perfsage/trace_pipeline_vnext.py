@@ -23,7 +23,7 @@ from .fact_query import (QueryRuntime, ThreadMeasurements, QueryWindow, Evidence
                          HydrationPlan, FunctionWindowBatch, CompetitorWindows,
                          WakeupGraphRequest, WakeupGraphQuery)
 from typing import Tuple, Callable, Optional
-from .local_trace import build_trace_window
+from .local_trace import build_trace_window, attach_relations
 from .trace_markers import is_non_stack_marker
 from .trace_clock import realtime_sync_point, remember_clock_sync
 from .trace_events import relevant_marker_name
@@ -33,7 +33,7 @@ from .analysis.network import network_function_kind, network_state_intervals
 from .analysis.explanations import needs_state_intervals, state_rows_in_window
 from .analysis.scheduler_patterns import scheduler_transitions
 
-TRACE_FACT_VERSION='trace-facts/15-raw-inode-identity'
+TRACE_FACT_VERSION='trace-facts/16-source-clock-bounds'
 TRACE_QUERY_VERSION='trace-query/18-official-disjoint-thread-states'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
@@ -255,6 +255,30 @@ def frame_trace_window(raw, thread_id, start_ns, end_ns, functions, *, max_state
         title=thread_name+'完整一帧',source_kind='vnext_frame_facts',
         max_events=max_states+max_functions+len(dependency_events))
     window['main_thread_key']=thread_key
+    # Preserve observed scheduler links even when the primary conclusion is
+    # Running/high load. The sleep-specific projector may later select a chain.
+    visible={track['thread_key'] for track in window['tracks']}
+    relations=[];seen_wakes=set()
+    fact_index=raw.get('_fact_query_index')
+    for wakee in sorted(visible):
+        rows=raw.get('wakes',{}).get(wakee,[])
+        if fact_index is not None:
+            rows=fact_index.span_rows(('chart_wakes',wakee),rows,int(wakee),start_ns,end_ns,
+                threads=lambda row:(int(wakee),),
+                bounds=lambda row:(row['timestamp_ns'],row['timestamp_ns']+1)
+                    if row.get('timestamp_ns') is not None else None)
+        for row in rows:
+            stamp=row.get('timestamp_ns');waker=str(row.get('waker_tid'))
+            if stamp is None or not start_ns<=stamp<end_ns or waker not in visible:continue
+            identity=(waker,wakee,stamp,row.get('source_line'))
+            if identity in seen_wakes:continue
+            seen_wakes.add(identity)
+            relations.append(dict(kind='wakeup',label='sched_wakeup：观测到的唤醒',
+                source_thread=waker,target_thread=wakee,source_us=stamp/1000,
+                target_us=stamp/1000,evidence_id='sched_wakeup:%s:%s:%s:%s' % identity))
+    relations.sort(key=lambda row:(row['source_us'],row['source_thread'],row['target_thread']))
+    attach_relations(window,relations,start_us=start_ns/1000,end_us=end_ns/1000,max_relations=64)
+    for row in window['relations']:row['id']=row['evidence_id']
     window['truncated']=state_count>len(states) or function_count>len(candidates) or dependency_truncated
     return window if window['tracks'] else None
 
@@ -689,6 +713,7 @@ def snapshot(path,expected_digest,limits=None,*,immutable_identity=None):
         thread_names={str(t):name for t,name in session.names.items()},
         thread_process_ids={str(t):pid for t,pid in session.thread_process_ids.items()},
         priorities={str(t):rows for t,rows in session.priorities.items()},
+        next_info={str(t):rows for t,rows in session.next_info.items()},
         cpu_frequencies={str(cpu):rows for cpu,rows in session.cpu_frequencies.items()},
         cpu_frequency_limits={str(cpu):rows for cpu,rows in session.cpu_frequency_limits.items()},
         blocked_reasons={str(t):rows for t,rows in session.blocked_reasons.items()},
@@ -759,7 +784,8 @@ def compact_snapshot(index,source_format='text_ftrace',windows=None):
             parent=row.get('parent_id');row['id']=position
             row['parent_id']=identities.get(parent) if parent is not None else None
     thread_names=index.thread_names();quality=[];quality_count=int(index.quality_issues)
-    priorities=defaultdict(list);cpu_frequencies=defaultdict(list);cpu_frequency_limits=defaultdict(list)
+    priorities=defaultdict(list);next_info=defaultdict(list)
+    cpu_frequencies=defaultdict(list);cpu_frequency_limits=defaultdict(list)
     blocked_reasons=defaultdict(list);binder_events=[];filemap_events=[];io_intervals=[]
     thread_lifecycles=defaultdict(list);lifecycle_live={};lifecycle_sequence=defaultdict(int)
     cpu_idle_active={};cpu_idle_intervals=[];pending_io=defaultdict(list)
@@ -798,6 +824,15 @@ def compact_snapshot(index,source_format='text_ftrace',windows=None):
             remember_clock_sync(clock_sync_points,realtime_sync_point(stamp,event['body']))
             continue
         observe_thread(tid,stamp,event['source_line'])
+        if event['event'] in ('sched_switch','__sched_next_info'):
+            policy_fields=native_trace.parsed_fields(event['body'])
+            owners=policy_fields.get('next_pid',[])
+            owner=tid if event['event']=='__sched_next_info' else (int(owners[0]) if len(owners)==1 and owners[0].isdigit() else 0)
+            info=policy_fields.get('next_info',[])
+            if owner:next_info[owner].append((stamp,info[0] if len(info)==1 else '',int(event['source_line'])))
+            # Both bracketing snapshots may be outside the selected window.
+            # Keep their identity, without widening scheduler/function scope.
+            continue
         if not contains(stamp):continue
         observe_time(stamp)
         kind=event['event'];body=event['body'];line=int(event['source_line'])
@@ -933,6 +968,7 @@ def compact_snapshot(index,source_format='text_ftrace',windows=None):
             if reason.get('io_wait')==1:row[2]='io'
     return dict(states=dict(states),functions=dict(functions),thread_names=thread_names,
         priorities={str(k):sorted(v) for k,v in priorities.items()},
+        next_info={str(k):sorted(v) for k,v in next_info.items()},
         cpu_frequencies={str(k):sorted(v) for k,v in cpu_frequencies.items()},
         cpu_frequency_limits={str(k):sorted(v) for k,v in cpu_frequency_limits.items()},
         blocked_reasons={str(k):sorted(v,key=lambda row:row['timestamp_ns']) for k,v in blocked_reasons.items()},
@@ -980,8 +1016,18 @@ def compact_discovery_snapshot(index,source_format='text_ftrace',fallback_functi
             async_marker=row['async_marker'],cookie=None,finish_tid=row['finish_tid']))
     aggregate_facts=index.global_summary()
     clock_sync_points=[]
-    for event in index.iter_resource_events(kinds=['trace_event_clock_sync']):
-        remember_clock_sync(clock_sync_points,realtime_sync_point(event['timestamp_ns'],event['body']))
+    # Discovery must retain the source clock, not the first selected function.
+    # Numeric state bounds and first-observed thread metadata are compact facts
+    # and do not materialize the whole Trace or selected analysis windows.
+    for state in index.iter_state_records():
+        first_ns=state[1] if first_ns is None else min(first_ns,state[1])
+        last_ns=state[2] if last_ns is None else max(last_ns,state[2])
+    for event in index.iter_resource_events(kinds=['trace_event_clock_sync','__thread_process']):
+        stamp=event['timestamp_ns']
+        first_ns=stamp if first_ns is None else min(first_ns,stamp)
+        last_ns=stamp if last_ns is None else max(last_ns,stamp)
+        if event['event']=='trace_event_clock_sync':
+            remember_clock_sync(clock_sync_points,realtime_sync_point(stamp,event['body']))
     return dict(states={},functions=dict(functions),thread_names=index.thread_names(),priorities={},
         thread_process_ids=thread_process_ids,
         cpu_frequencies={},cpu_frequency_limits={},blocked_reasons={},binder_events=[],
@@ -1517,6 +1563,12 @@ def _collect_thread_identity(window: QueryWindow, evidence: CollectedEvidence) -
     evidence.thread_identity.update(status=identity_status,incarnations=lifecycles)
 
 
+def _collect_scheduler_constraints(window: QueryWindow, evidence: CollectedEvidence) -> None:
+    from .next_info import constraint_context
+    evidence.resource_context.update(constraint_context(window.runtime.raw,window.thread.tid,
+                                                        window.start_ns,window.end_ns))
+
+
 def _collect_runnable_supply(window: QueryWindow, evidence: CollectedEvidence) -> None:
     frequency_intervals = evidence.resource_context['cpu_frequency_intervals']
     local = window.local
@@ -1618,22 +1670,22 @@ def _collect_causal_frame_functions(raw, sleep_analysis, backend,
 def _collect_linked_render_functions(raw, tid, frame_vsync, a, b, backend,
                                      state_operator: Callable[[str], IntervalQuery]):
     """Measure only an unambiguous matching RenderThread frame in the same process."""
+    from .aosp_frame_identity import frame_id
     # RenderThread belongs to the same application process, unlike
     # nearby RenderService work. Keep its evidence separate from
     # the selected thread's deterministic scheduler facts.
     process_id = raw.get('thread_process_ids', {}).get(tid)
     render_functions = []
     if process_id is not None:
-        for related_tid, related_name in raw.get('thread_names', {}).items():
+        for related_tid in raw.get('functions', {}):
+            related_name=raw.get('thread_names', {}).get(related_tid,'<...>')
             if (related_tid == tid or
-                    raw.get('thread_process_ids', {}).get(related_tid) != process_id or
-                    not str(related_name).lower().startswith('renderthread')):
+                    raw.get('thread_process_ids', {}).get(related_tid) != process_id):
                 continue
             related_rows = raw.get('functions', {}).get(related_tid, [])
             linked_frames = [item for item in related_rows
                              if frame_vsync is not None and
-                             str(item.get('name') or '').strip().lower() == (
-                                 'drawframes '+str(frame_vsync)).lower() and
+                             frame_id(item.get('name'),render=True) == int(frame_vsync) and
                              item.get('marker_complete', True) and
                              item['start_ns'] < b and item['end_ns'] > a]
             if len(linked_frames) != 1:
@@ -1721,6 +1773,8 @@ def _assemble_query_result(window: QueryWindow, evidence: CollectedEvidence):
                   wakeup_source_graph=evidence.wakeup_source_graph, sleep_investigation=evidence.sleep_analysis,
                   causal_claim=False)
     result.update(evidence.additional)
+    for key in ('next_info_epochs','constraint_cpu_running','constraint_runnable_intervals','constraint_cpu_idle'):
+        if key in evidence.resource_context:result['resource_context'][key]=evidence.resource_context[key]
     if window.query.get('include_scheduler_transitions'):
         result['scheduler_transitions']=scheduler_transitions(
             state_rows_in_window(raw,tid,window.start_ns,window.end_ns),window.start_ns,window.end_ns)
@@ -1735,6 +1789,7 @@ _WINDOW_EVIDENCE_COLLECTORS: Tuple[EvidenceCollector, ...] = (
     _collect_binder_evidence,
     _collect_cpu_activity_evidence,
     _collect_thread_identity,
+    _collect_scheduler_constraints,
     _collect_runnable_supply,
     _collect_network_evidence,
     _collect_scenario_evidence,

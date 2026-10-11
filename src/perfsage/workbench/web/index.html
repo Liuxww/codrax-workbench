@@ -4,11 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Codrax 工作台</title>
+  <link rel="icon" type="image/svg+xml" href="/web/codrax.svg">
   <link rel="stylesheet" href="/web/style.css">
   <script type="module" src="/web/app.js"></script>
+  <script defer src="/web/watermark.js"></script>
 </head>
 <body>
-  <header><div class="brand"><strong>Codrax</strong><span class="brand-caption">性能分析</span></div><details id="account" class="account-menu" hidden><summary><span id="username"></span><span aria-hidden="true">⌄</span></summary><div class="account-actions"><button id="account-id">账号 ID</button><button id="users-open" hidden>账号管理</button><button id="password-open">修改密码</button><button id="logout">退出登录</button></div></details></header>
+  <header><div class="brand"><img class="brand-logo" src="/web/codrax.svg" alt="" width="30" height="30"><strong>Codrax</strong><span class="brand-caption">性能分析</span></div></header>
+  <details id="account" class="account-menu" hidden><summary><span class="account-avatar" aria-hidden="true">C</span><span id="username"></span><span class="account-more" aria-hidden="true">⋯</span></summary><div class="account-actions"><button id="account-id">账号 ID</button><button id="users-open" hidden>账号管理</button><button id="password-open">修改密码</button><button id="logout">退出登录</button></div></details>
   <div id="notice" role="status" aria-live="polite"></div>
   <main>
     <section id="login-panel" class="login panel">
@@ -18,8 +21,19 @@
       <form id="login-form"><label>用户名<input id="login-username" autocomplete="username" required maxlength="128"></label><label>密码<input id="login-password" type="password" autocomplete="current-password" required maxlength="1024"></label><button type="submit">登录</button></form>
     </section>
     <section id="password-panel" class="login panel" hidden><h1>修改密码</h1><p id="password-help">修改后请重新登录，后台任务继续执行。</p><form id="password-form"><label>当前密码<input id="password-current" type="password" autocomplete="current-password" required></label><label>新密码<input id="password-new" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></label><button type="submit">保存并重新登录</button></form><button id="password-back" type="button">返回工作台</button></section>
-    <div id="workspace" hidden>
-      <div class="workbench-toolbar"><nav aria-label="工作区"><button data-tab="jobs" aria-selected="true">任务管理</button><button data-tab="datasets">数据接入</button><button data-tab="codrax">Agent监控</button></nav></div>
+    <div id="workspace" data-page="assistant" hidden>
+      <aside class="workspace-sidebar">
+        <strong class="sidebar-brand"><img class="brand-logo" src="/web/codrax.svg" alt="" width="28" height="28">Codrax</strong><button id="assistant-new" type="button">＋ 新对话</button>
+        <nav aria-label="工作区">
+          <button id="assistant-toggle" data-tab="assistant" aria-selected="true" aria-controls="assistant-panel"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-5 3V6a2 2 0 0 1 1-2Z"/><path d="M8 9h9M8 13h6"/></svg>对话</button>
+          <button data-tab="jobs"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 9 1 1 2-2M14 9h3M8 15h3M14 15h3"/></svg>任务管理</button>
+          <button data-tab="datasets"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 15V3m-4 4 4-4 4 4M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>数据接入</button>
+          <button data-tab="codrax"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>监控</button>
+        </nav>
+        <div class="sidebar-heading">最近会话</div><input id="conversation-search" type="search" maxlength="128" aria-label="搜索会话" placeholder="搜索会话…"><label class="conversation-archive-toggle"><input id="conversation-archived" type="checkbox">查看已归档</label><div id="assistant-conversations" aria-label="会话列表"></div>
+        <button id="assistant-close" type="button" hidden>返回任务管理</button>
+      </aside>
+      <div class="workspace-main">
       <div class="page-heading"><div><span class="eyebrow">Codrax / 工作台</span><h1 id="page-title">任务管理</h1></div><div class="row"><button id="refresh">刷新</button><button id="new-analysis" class="primary">新建分析</button></div></div>
       <div hidden><select id="project-select"></select><button id="project-open" hidden>建立项目</button><div id="empty-project" hidden></div></div>
       <div id="project-content">
@@ -36,22 +50,31 @@
         </section>
         <section id="tab-analysis" class="panel form-panel" hidden><p>选择已准备的数据和分析配置。提交后在历史任务中查看进度。</p><button id="import-data" type="button">上传或导入新 Trace</button><form id="analysis-form">
           <fieldset><legend>选择已准备数据</legend><div id="dataset-selection"></div></fieldset>
-          <label>分析配置<select id="profile-select" required></select></label><div class="row"><label>应用帧平台<select id="platform-select"><option value="all">全部平台（兼容）</option><option value="aosp">AOSP</option><option value="harmony">鸿蒙</option></select></label><label>分析类型<select id="kind-select"><option value="trace">丢帧分析</option><option value="startup">应用启动分析</option></select></label><label id="mode-field">故障识别方式<select id="mode-select"><option value="frame_duration">帧耗时</option><option value="present_fence">Fence</option><option value="jank_event_sync">雷达</option><option value="frame_interval">帧间隔</option></select></label></div>
+<label>分析配置<select id="profile-select" required></select></label><div class="row"><label>分析平台<select id="platform-select"><option value="aosp">安卓应用</option><option value="harmony">鸿蒙应用</option><option value="guest">卓易通应用</option><option value="all" hidden>全部平台（兼容）</option></select></label><label>分析类型<select id="kind-select"><option value="trace">丢帧分析</option><option value="startup">应用启动分析</option></select></label><label id="mode-field">故障识别方式<select id="mode-select"><option value="frame_duration">帧耗时</option><option value="present_fence">Fence</option><option value="jank_event_sync">雷达</option><option value="frame_interval">帧间隔</option></select></label></div>
+          <label id="duration-threshold-field">丢帧帧耗时阈值 <span><input id="duration-threshold-number" aria-label="丢帧帧耗时阈值（毫秒）" type="number" min="33.3" step="any" value="33.3"> ms</span><input id="duration-threshold" type="range" min="33.3" max="500" step="0.1" value="33.3"><span class="threshold-scale">拖动设置，或直接输入数值（至少 33.3 ms，无上限）</span></label>
           <p id="analysis-input-help"></p><details><summary>参考历史分析（可选）</summary><p>历史只由你明确选择；没有选择时不使用历史。</p><label>历史任务 ID（每行一项）<textarea id="history-input" rows="3"></textarea></label></details>
+          <label>预约执行（可选，按浏览器本地时间）<input id="analysis-scheduled-at" type="datetime-local"></label><p>留空立即排队。预约会保留所选输入；服务恢复时补执行已到期任务。</p>
           <button id="analysis-submit" type="submit">提交后台分析</button><p id="analysis-help"></p>
         </form></section>
         <section id="tab-jobs" class="panel runs-panel"><div class="runs-toolbar"><label class="search-label"><span class="sr-only">搜索任务</span><input id="job-search" type="search" maxlength="128" placeholder="搜索 Trace、任务 ID 或提交人"></label><label><span class="sr-only">任务状态</span><select id="job-status-filter"><option value="">全部状态</option><option value="running">执行中</option><option value="queued">排队中</option><option value="completed">已完成</option><option value="partial">部分完成</option><option value="failed">失败</option><option value="cancelled">已取消</option><option value="recovery_required">待恢复</option></select></label><span id="poll-status">状态自动更新</span></div><div class="table-scroll"><table class="runs-table"><caption class="sr-only">所有历史任务</caption><thead><tr><th scope="col">状态</th><th scope="col">任务 / Trace</th><th scope="col">提交人</th><th scope="col">提交时间</th><th scope="col">耗时</th><th scope="col">操作</th></tr></thead><tbody id="jobs-list" aria-live="polite"></tbody></table></div><div class="table-footer"><span id="jobs-count"></span><button id="jobs-more" hidden>加载更早记录</button></div><aside id="job-detail" class="detail" aria-label="任务详情" hidden><div class="detail-heading"><h2>任务详情</h2><button id="job-detail-close" type="button" aria-label="关闭任务详情">关闭</button></div><section class="detail-section"><h3>报告与输出文件</h3><div id="artifact-list"></div></section><section class="detail-section"><h3>执行信息</h3><div id="job-detail-content"></div></section></aside></section>
       </div>
-      <button id="assistant-toggle" class="assistant-toggle" type="button" aria-expanded="false" aria-controls="assistant-panel">✦ Codrax 助手</button>
-      <aside id="assistant-panel" class="assistant-panel" aria-label="Codrax 助手" hidden>
-        <div class="assistant-heading"><strong>✦ Codrax 助手</strong><button id="assistant-close" type="button" aria-label="收起助手">收起</button></div>
-        <p class="assistant-help">用自然语言查询任务、查找报告、查看 Agent 或打开分析入口。助手使用服务端配置的模型；任务变更需点击确认。</p>
-        <div id="assistant-messages" class="assistant-messages" role="log" aria-live="polite"><p class="assistant-answer">你想做什么？例如“查看失败的任务”“上传 Trace”“查看 Agent 状态”。</p></div>
-        <div class="assistant-shortcuts"><button type="button" data-assistant="查看正在运行的任务">运行中的任务</button><button type="button" data-assistant="查看 Agent 状态">Agent 状态</button><button type="button" data-assistant="新建分析">新建分析</button></div>
-        <form id="assistant-form"><label class="sr-only" for="assistant-input">发送给助手</label><input id="assistant-input" maxlength="256" placeholder="输入你想执行的操作" autocomplete="off" required><button type="submit">发送</button></form>
-      </aside>
+      <section id="tab-assistant">
+        <div id="assistant-panel" class="chat-workspace" data-empty="true" aria-label="Codrax 对话">
+          <div class="chat-main"><div class="assistant-heading"><strong id="assistant-title">对话</strong><span id="assistant-status" role="status">性能分析工作台</span></div>
+            <div id="assistant-messages" class="assistant-messages" role="log" aria-live="polite"><div class="chat-welcome"><h2>今天需要分析什么？</h2><p>上传 Trace，告诉我你想查找、分析或对比的问题。</p></div></div>
+            <div class="chat-composer"><button id="assistant-scroll-latest" class="chat-scroll-latest" type="button" aria-label="跳到最新消息" title="跳到最新消息" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></button><div class="assistant-shortcuts"><button type="button" data-assistant="查看正在运行的任务">运行中的任务</button><button type="button" data-assistant="查看 Agent 状态">Agent 状态</button><button type="button" data-assistant="新建分析">新建分析</button></div>
+              <div id="assistant-attachments" aria-live="polite"></div>
+              <form id="assistant-form"><label class="sr-only" for="assistant-input">发送消息</label><textarea id="assistant-input" rows="1" maxlength="256" placeholder="描述问题，或添加 Trace 开始分析" required></textarea><div class="chat-composer-actions"><button id="assistant-attach" type="button" aria-label="添加附件" title="添加附件"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 15 7-7a3 3 0 0 0-4-4L5 11a5 5 0 0 0 7 7l7-7"/></svg></button><input id="assistant-files" type="file" multiple accept=".sys,.ftrace,.systrace,.trace,.perfetto-trace,.zip,.xlsx" hidden aria-label="添加分析附件"><span>Enter 发送 · Shift+Enter 换行</span><button type="submit" aria-label="发送消息" title="发送消息"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></div></form>
+              <p class="assistant-help">原始 Trace 不发送给对话模型 · 提交分析前需确认</p>
+            </div>
+          </div>
+        </div>
+      </section>
+      </div>
     </div>
   </main>
+  <div id="job-detail-backdrop" class="detail-backdrop" hidden aria-hidden="true"></div>
+  <dialog id="analysis-dialog" class="analysis-dialog" aria-labelledby="analysis-dialog-title"><header><div><h2 id="analysis-dialog-title">创建分析任务</h2><p>已根据对话填写默认选项，你可以调整后提交。</p></div><button id="analysis-dialog-close" type="button" aria-label="关闭分析配置">关闭</button></header><div id="analysis-dialog-body"></div><p id="analysis-dialog-error" role="alert"></p></dialog>
   <dialog id="project-dialog"><h2>建立项目</h2><form id="project-form"><label>项目名称<input id="project-name" required maxlength="200"></label><button type="submit">建立</button></form><button data-close="project-dialog">关闭</button></dialog>
   <dialog id="users-dialog"><h2>账号与服务管理</h2><div id="users-list"></div><form id="user-form"><h3>建立账号</h3><label>用户名<input id="user-name" maxlength="128" autocomplete="off" required></label><label>一次性密码<input id="user-password" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></label><button type="submit">建立账号</button></form><p>新账号首次登录须修改密码。请通过受控渠道交付一次性凭证，不写入日志或报告。</p><section id="service-admin" hidden><h3>服务资源与运维停止</h3><p>所有登录用户均可查看和请求停止任务；停止请求不代表进程已经退出。</p><button id="resources-refresh" type="button">刷新服务状态</button><div id="service-health" role="status"></div><label>停止原因<textarea id="stop-reason" maxlength="256" rows="2" placeholder="请填写原因，再点击对应任务的请求停止"></textarea></label><div id="service-stop-status" role="status" aria-live="polite"></div><div id="service-jobs"></div></section><button data-close="users-dialog">关闭</button></dialog>
   <dialog id="report-dialog" class="report"><div class="row"><h2 id="report-title">报告</h2><button data-close="report-dialog">关闭</button></div><p>在线报告在独立沙箱内运行；下载文件脱离会话管理，退出登录不会删除已下载文件。</p><iframe id="report-frame" title="分析报告" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe><div id="evidence-status" role="status"></div></dialog>

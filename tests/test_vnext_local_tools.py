@@ -5,6 +5,16 @@ from perfsage.vnext.local_tools import collect, apply_scopes, io_converter_confi
 from perfsage.vnext.engine import create_run, analyze_run
 
 
+def test_repeated_operation_names_keep_execution_order_and_duplicate_identity():
+    from perfsage.vnext.local_tools import _ordered_scopes
+    def row(start,end,side='target'):
+        return dict(side=side,data_directory='/data',test_case_name='case',
+                    test_case_execution_id='1',operation_name='scroll',start_us=start,end_us=end)
+    rows=[row(20,30),row(0,10),row(10,20),row(10,20),row(0,10,'baseline')]
+    _ordered_scopes(rows)
+    assert [r['operation_index'] for r in rows]==[3,1,2,2,1]
+
+
 def test_exact_case_scope_identity_precedes_directory_and_source_id(tmp_path):
     from perfsage.vnext.local_tools import _source_matches
     root=tmp_path/'version'

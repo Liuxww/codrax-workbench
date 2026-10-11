@@ -5,6 +5,50 @@ from perfsage.workbench.contracts import WorkbenchError
 JOB = 'job-' + 'a' * 32
 
 
+def test_dialog_defaults_follow_explicit_platform_and_duration():
+    value=validate_plan({'action':'submit_analysis'},'分析AOSP丢帧，帧长阈值50ms',{})
+    assert value['parameters']['frame_platform']=='aosp'
+    assert value['parameters']['duration_threshold_ms']==50
+
+
+def test_explicit_single_trace_request_does_not_wait_for_model(model):
+    context={'datasets':[{'id':'input'}],'attachments':[{'id':'input'}]}
+    result=plan(model,'帮我分析这个trace的东湖丢帧问题',
+                lambda *args:pytest.fail('explicit draft must not call model'),context)
+    assert result['source']=='builtin'
+    assert result['plan']=={'action':'submit_analysis','status':'','query':'','job_id':'',
+                            'parameters':{'dataset_ids':['input'],'analysis_kind':'trace','frame_platform':'aosp'}}
+
+
+@pytest.mark.parametrize('message',['为什么这个 Trace 分析慢','不要分析这个trace','分析这个trace并取消任务','分析这个trace'])
+def test_ambiguous_or_non_action_attachment_request_still_uses_model(model,message):
+    context={'datasets':[{'id':'one'},{'id':'two'}],'attachments':[{'id':'one'},{'id':'two'}]}
+    seen=[]
+    def call(*args):seen.append(args);return {'action':'chat','reply':'请明确需要分析的附件。'}
+    assert plan(model,message,call,context)['source']=='model'
+    assert len(seen)==1
+
+
+def test_selected_attachments_can_form_a_comparison_but_not_invent_identities():
+    context = {'datasets':[{'id':'data-target'},{'id':'data-baseline'}],
+               'attachments':[{'id':'data-target'},{'id':'data-baseline'}]}
+    result = plan({'llm':{'enabled':False}}, '对比这两份 AOSP 启动附件', context=context)
+    assert result['plan']['action'] == 'submit_analysis'
+    assert result['plan']['parameters'] == {'dataset_ids':['data-target','data-baseline'],
+                                            'analysis_kind':'startup','frame_platform':'aosp'}
+    with pytest.raises(ValueError):
+        validate_plan({'action':'analysis','parameters':{'dataset_ids':['data-other']}}, '分析附件', context)
+    with pytest.raises(ValueError):
+        validate_plan({'action':'analysis','parameters':{'history_ids':['data-target']}}, '分析附件', context)
+    assert plan({'llm':{'enabled':False}}, '取消这两份对比', context=context)['plan']['action']=='help'
+
+
+@pytest.mark.parametrize('action',['archive','load-results'])
+def test_result_transfer_requires_explicit_job(action):
+    assert validate_plan({'action':action,'job_id':JOB}, action+' '+JOB)['job_id']==JOB
+    with pytest.raises(ValueError):validate_plan({'action':action,'job_id':JOB}, '归档所有结果')
+
+
 @pytest.mark.parametrize('value', [
     {'action': 'execute', 'code': 'print(1)'},
     {'action': 'jobs', 'query': 'x' * 129},
@@ -20,6 +64,18 @@ def test_untrusted_actions_rejected(value):
 def test_mutation_needs_explicit_job_and_no_inferred_target():
     assert validate_plan({'action': 'cancel'}, 'stop the current task')['action'] == 'help'
     assert validate_plan({'action': 'cancel', 'job_id': JOB}, 'stop ' + JOB)['job_id'] == JOB
+
+
+def test_named_shared_directory_analysis_is_grounded_and_never_calls_model():
+    context={'roots':[{'id':'root-safe','label':'1.0.0.1'}]}
+    message='分析1.0.0.1目录的global/trace/DH_ADB123/ABC123_20261009005342中的丢帧问题'
+    result=plan({},message,lambda *args:pytest.fail('explicit directory invoked model'),context)
+    assert result['plan']['action']=='import_directory'
+    assert result['plan']['parameters']==dict(root_id='root-safe',relative_path='global/trace/DH_ADB123/ABC123_20261009005342',side='target',analysis_kind='trace')
+    ambiguous={'roots':context['roots']+[{'id':'other','label':'1.0.0.1'}]}
+    assert plan({},message,context=ambiguous)['plan']['action']=='chat'
+    with pytest.raises(ValueError):
+        plan({},'分析1.0.0.1目录的../private中的丢帧问题',context=context)
 
 
 def test_disabled_model_is_explicit_and_never_called():
@@ -177,6 +233,37 @@ def test_optional_empty_parameters_preserve_current_form_and_history():
     result=validate_plan({'action':'submit_analysis','parameters':{'dataset_ids':[],'profile_id':None,'history_ids':[]}},'按当前表单提交分析')
     assert 'parameters' not in result
     assert validate_plan({'action':'analysis','parameters':{'history_ids':[]}},'不使用历史')['parameters']=={'history_ids':[]}
+
+
+@pytest.mark.parametrize('term',['东湖丢帧','aosp丢帧','AOSP 丢帧','双框架丢帧','安卓丢帧'])
+def test_business_frame_aliases_select_aosp_for_builtin_and_model(term,model):
+    context={'attachments':[{'id':'dataset-alias'}],'datasets':[{'id':'dataset-alias'}]}
+    result=plan(model,'帮我分析这个trace的'+term,lambda *args:pytest.fail('unambiguous attachment invoked model'),context)
+    assert result['plan']['parameters']['frame_platform']=='aosp'
+    assert result['plan']['parameters']['analysis_kind']=='trace'
+    assert 'mode' not in result['plan']['parameters']
+    assert validate_plan({'action':'analysis','parameters':{'frame_platform':'all'}},'分析'+term)['parameters']['frame_platform']=='aosp'
+
+
+def test_frame_alias_does_not_reinterpret_startup_or_ambiguous_platforms():
+    from perfsage.workbench.assistant import requested_frame_platform
+    assert requested_frame_platform('分析东湖应用启动') is None
+    assert requested_frame_platform('分析鸿蒙丢帧')=='harmony'
+    assert requested_frame_platform('分析东湖丢帧和鸿蒙丢帧') is None
+
+
+@pytest.mark.parametrize('text',['分析从1.2s到3.4s的东湖丢帧','分析1.2秒至3.4秒','分析 1.2s ~ 3.4s'])
+def test_explicit_seconds_select_window_analysis(text):
+    result=validate_plan({'action':'analysis'},text)['parameters']
+    assert result['time_range']=={'start_ms':1200.0,'end_ms':3400.0}
+    assert result['analysis_kind']=='fence-gap'
+
+
+def test_startup_seconds_preserve_startup_and_reject_invalid_ranges():
+    assert validate_plan({'action':'analysis'},'分析1s到8s的应用启动')['parameters']['analysis_kind']=='startup'
+    for text in ('分析2s到1s','分析1s到1s','分析1s到2s和3s到4s'):
+        with pytest.raises(ValueError):validate_plan({'action':'analysis'},text)
+    assert 'parameters' not in validate_plan({'action':'analysis'},'分析耗时2s的帧')
 
 
 def test_deepseek_operation_selection_disables_thinking_and_rejects_truncation(monkeypatch):

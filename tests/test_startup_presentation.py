@@ -2,6 +2,31 @@ from perfsage.startup_presentation import HarmonyPresentationIndex
 from perfsage.startup_presentation import resolve_startup_presentation
 
 
+def test_desktop_response_requires_post_click_transaction_not_earlier_surface():
+    data=facts()
+    # The existing surface/fence at 60 is earlier than the clicked desktop callback.
+    def span(id,tid,a,b,name,parent=None):
+        return dict(id=id,thread_id=tid,process_id=tid,start_us=a,end_us=b,name=name,parent_id=parent)
+    data['slices'] += [
+        span('callback',42,70,80,'H:ReceiveVsync name:WM_42 vsyncId:2629'),
+        span('tx',42,75,76,'H:MarshRSTransactionData transactionFlag:[42,951]','callback'),
+        span('rs-callback',1,81,90,'H:ReceiveVsync name:rs vsyncId:3711'),
+        span('cmd',1,82,83,'H:RSMainThread::ProcessCommandUni [42,951]','rs-callback'),
+        span('render-new',2,91,98,'H:Render vsyncId:3711'),
+        span('draw-new',2,92,95,'H:RSSurfaceRenderNodeDrawable::OnDraw[desktop], id:123','render-new'),
+        span('commit-new',3,99,105,'H:CommitLayers vsyncId:3711'),
+        span('fence-new',3,100,101,'H:PresentFence_0 1163','commit-new'),
+        span('wait-new',4,102,110,'H:Waiting for PresentFence_0 1163')]
+    index=HarmonyPresentationIndex(data)
+    assert index.first(42,0,120)['presentation_us']==60
+    response=index.desktop_first(42,0,120)
+    assert response['presentation_us']==110
+    assert response['application_vsync_id']=='2629' and response['vsync_id']=='3711'
+    assert response['fence_serial']=='1163'
+    data['slices']=[s for s in data['slices'] if s['id']!='cmd']
+    assert HarmonyPresentationIndex(data).desktop_first(42,0,120) is None
+
+
 def test_aosp_first_completed_owned_draw_without_presentation():
     from perfsage.startup_milestones import startup_phase_data, first_frame_label
     row=dict(platform='aosp',thread_id=42,application_process_id=42,start_us=0,
@@ -11,7 +36,8 @@ def test_aosp_first_completed_owned_draw_without_presentation():
               thread_names={44:'RenderThread',99:'RenderThread'},slices=[
         dict(id='other',thread_id=99,start_us=21,end_us=25,name='DrawFrame'),
         dict(id='ui',thread_id=42,start_us=30,end_us=40,name='draw'),
-        dict(id='rt',thread_id=44,start_us=35,end_us=50,name='DrawFrame'),
+        dict(id='main',thread_id=42,start_us=29,end_us=40,name='Choreographer#doFrame 7'),
+        dict(id='rt',thread_id=44,start_us=35,end_us=50,name='DrawFrame 7'),
         dict(id='open',thread_id=44,start_us=22,end_us=28,name='DrawFrame',incomplete=True)])
     result=resolve_startup_presentation(row,data)
     assert result['first_frame_us']==50
@@ -37,7 +63,8 @@ def test_aosp_draw_fallback_preserves_presentation_and_rejects_invalid_draws():
         dict(id='other',thread_id=99,start_us=22,end_us=30,name='DrawFrame'),
         dict(id='old',thread_id=44,start_us=10,end_us=19,name='DrawFrame'),
         dict(id='late',thread_id=44,start_us=90,end_us=110,name='DrawFrame'),
-        dict(id='draw',thread_id=44,start_us=30,end_us=60,name='DrawFrame')])
+        dict(id='main',thread_id=42,start_us=29,end_us=40,name='Choreographer#doFrame 7'),
+        dict(id='draw',thread_id=44,start_us=30,end_us=60,name='DrawFrame 7')])
     assert resolve_startup_presentation(row,data)['first_frame_us']==60
     data['slices'].append(dict(id='swap',thread_id=44,start_us=40,end_us=50,name='eglSwapBuffers'))
     result=resolve_startup_presentation(row,data)
@@ -158,7 +185,11 @@ def test_startup_locator_uses_both_fence_boundaries():
            ('seed',42,17,18,'JsUIAbility::OnStart',None),
            ('bundle',42,15,18,'HandleLaunchAbility ##org.example.app',None),
            ('up',7,1,5,'DispatchTouchEvent type=1',None),
-           ('icon',7,2,4,'startSceneFromIcon bundleName:org.example.app','up'),
+               ('icon',7,2,4,'startSceneFromIcon bundleName:org.example.app','up'),
+               ('desktop_callback',7,5,6,'H:ReceiveVsync name:WM_7 vsyncId:2629',None),
+               ('desktop_transaction',7,5.2,5.3,'H:MarshRSTransactionData transactionFlag:[7,951]','desktop_callback'),
+               ('desktop_rs_callback',1,5.4,6,'H:ReceiveVsync name:rs vsyncId:3749',None),
+               ('desktop_command',1,5.5,5.6,'H:RSMainThread::ProcessCommandUni [7,951]','desktop_rs_callback'),
            ('desktop_owner',1,5,6,'QuickPrepare:[desktop] nodeId[456] pid[7]',None),
            ('desktop_render',2,6,9,'H:Render vsyncId:3749',None),
            ('desktop_draw',2,7,8,'RSSurfaceRenderNodeDrawable::OnDraw[desktop](0,0), id:456','desktop_render'),
@@ -199,7 +230,10 @@ def test_shared_guest_and_excel_presentation_boundaries():
     # Without application RS ownership, do not borrow the desktop fence.
     data['slices']=[s for s in data['slices'] if s['id']!='owner']
     data.pop('_startup_presentation_index',None)
-    data['slices'].append(dict(id='swap',thread_id=42,start_us=26,end_us=35,name='eglSwapBuffers'))
+    data['thread_process_ids'][44]=42
+    data['slices'].extend([dict(id='main',thread_id=42,start_us=21,end_us=30,name='Choreographer#doFrame 7'),
+                          dict(id='rt',thread_id=44,start_us=25,end_us=36,name='DrawFrame 7'),
+                          dict(id='swap',thread_id=44,start_us=26,end_us=35,name='eglSwapBuffers')])
     resolved=resolve_startup_presentation(row,data)
     assert resolved['response_us']==12 and resolved['first_frame_us']==35
     assert resolved['milestone_evidence']['first_frame']=='application_swapBuffers_fallback'

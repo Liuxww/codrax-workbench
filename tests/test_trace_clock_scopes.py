@@ -45,14 +45,35 @@ def test_capture_start_pair_converts_whole_frame_without_mutating_trace_clock():
     assert row['scope_alignment']['uncertainty_us']==999999.999
 
 
-def test_first_event_only_yields_candidate_without_confirmed_operation():
+def test_filename_first_event_contract_confirms_operation_without_mutating_clock():
     alignment=source_clock_alignment(PATH,dict(first_ns=1_000_000_000_000))
     row=observation()
-    apply_scopes([row],[source(alignment)],[record()])
-    assert row['scope']=={}
-    assert row['scope_alignment']['status']=='estimated_first_event'
-    assert row['scope_candidates'][0]['operation_name']=='scroll'
-    assert row['estimated_unix_start_us']==WALL+1_200_000
+    before=deepcopy(row)
+    apply_scopes([row],[source(alignment)],[record()],include_bounds=True)
+    assert row['scope']['operation_name']=='scroll'
+    assert row['scope_alignment']['status']=='aligned'
+    assert row['scope_alignment']['uncertainty_us']==0
+    assert row['scope']['operation_start_us']==1_001_000_000
+    assert row['start_ns']==before['start_ns'] and row['end_ns']==before['end_ns']
+    assert 'scope_candidates' not in row
+
+
+def test_filename_first_event_assigns_adjacent_operations_at_half_open_boundary():
+    alignment=source_clock_alignment(PATH,dict(first_ns=1_000_000_000_000))
+    rows=[observation(1_000_999_000_000,1_001_000_000_000),
+          observation(1_001_000_000_000,1_001_010_000_000),
+          observation(1_000_999_000_000,1_001_010_000_000)]
+    scopes=[record(WALL,WALL+1_000_000,operation_index=1),
+            record(WALL+1_000_000,WALL+2_000_000,operation_index=2)]
+    apply_scopes(rows,[source(alignment)],scopes)
+    assert rows[0]['scope']['operation_index']==1
+    assert rows[1]['scope']['operation_index']==2
+    assert rows[2]['scope']=={}  # A crossing frame is not silently clipped.
+
+
+@pytest.mark.parametrize('first',[None,-1,True,1.5])
+def test_filename_does_not_invent_missing_or_invalid_first_event(first):
+    assert source_clock_alignment(PATH,dict(first_ns=first))['status']!='aligned'
 
 
 def test_filename_precision_or_frame_crossing_boundary_does_not_force_match():
@@ -117,7 +138,8 @@ def test_missing_wall_anchor_cannot_match_epoch_as_trace_time():
 
 @pytest.mark.parametrize('mode',['python','compact','windowed'])
 @pytest.mark.parametrize('envelope',['trace_event_clock_sync','print','tracing_mark_write','trace_marker'])
-def test_real_run_matches_each_trace_using_its_own_clock(tmp_path,monkeypatch,mode,envelope):
+@pytest.mark.parametrize('anchor',['sync','filename'])
+def test_real_run_matches_each_trace_using_its_own_clock(tmp_path,monkeypatch,mode,envelope,anchor):
     from perfsage.vnext.engine import create_run, analyze_run
     from perfsage.native_trace import discover_trace_lexer_library
     if mode=='python':
@@ -131,7 +153,7 @@ def test_real_run_matches_each_trace_using_its_own_clock(tmp_path,monkeypatch,mo
             return 'main-10 ( 100) [000] .... %.6f: %s: %s\n' % (boot+delta,kind,body)
         sync_body=('' if envelope=='trace_event_clock_sync' else 'trace_event_clock_sync: ')
         path.write_text(line(0,'sched_switch','prev_pid=0 prev_state=R ==> next_pid=10')+
-            line(.01,envelope,sync_body+'realtime_ts=%d' % (WALL//1000+10))+
+            (line(.01,envelope,sync_body+'realtime_ts=%d' % (WALL//1000+10)) if anchor=='sync' else '')+
             line(1.2,'print','B|10|Choreographer#doFrame 1')+
             line(1.32,'print','E')+
             line(5,'sched_switch','prev_pid=10 prev_state=S ==> next_pid=0'),encoding='utf-8')
@@ -151,6 +173,7 @@ def test_real_run_matches_each_trace_using_its_own_clock(tmp_path,monkeypatch,mo
     assert len(result['findings'])==2
     assert all(row['scope']['operation_name']=='scroll' for row in result['findings'])
     assert len({row['start_ns'] for row in result['findings']})==2
-    assert all(row['scope_alignment']['origin']=='trace_event_clock_sync' for row in result['findings'])
+    expected='trace_event_clock_sync' if anchor=='sync' else 'filename_and_first_observed_event'
+    assert all(row['scope_alignment']['origin']==expected for row in result['findings'])
     again=analyze_run(run,workers=1)
     assert [row['scope'] for row in again['findings']]==[row['scope'] for row in result['findings']]

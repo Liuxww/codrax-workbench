@@ -18,6 +18,51 @@ from perfsage.workbench.inputs import UploadSink, decode_windows, prepare_datase
 TRACE = b'     demo-10 (   10) [000] .... 1.000001: tracing_mark_write: B|10|doFrame\n     demo-10 (   10) [000] .... 1.020001: tracing_mark_write: E\n'
 
 
+def test_shared_path_references_charge_once_during_upload_and_preparation(environment,tmp_path):
+    store,_=environment
+    old=UploadSink(store,'project','user','shared.ftrace')
+    old.write(TRACE);previous=old.finish()
+    external=tmp_path/'shared.ftrace'
+    old.destination.replace(external)
+    with store.db(write=True) as db:
+        db.execute('UPDATE assets SET storage_path=?,root_id=? WHERE id=?',
+                   (str(external),'shared-root',previous['asset_id']))
+        for identity in ('repeat-one','repeat-two'):
+            db.execute('INSERT INTO assets(id,dataset_id,project_id,name,storage_path,size,side,kind,root_id) '
+                       'SELECT ?,dataset_id,project_id,name,storage_path,size,side,kind,root_id FROM assets WHERE id=?',
+                       (identity,previous['asset_id']))
+        db.execute('INSERT INTO assets(id,dataset_id,project_id,name,storage_path,size,side,root_id,available) '
+                   'VALUES(?,?,?,?,?,?,?,?,0)',
+                   ('unavailable',previous['id'],'project','gone.ftrace',str(tmp_path/'gone.ftrace'),100000,'target','shared-root'))
+    limits={'max_project_bytes':2*len(TRACE)+10}
+    incoming=UploadSink(store,'project','user','new.ftrace',limits=limits)
+    incoming.write(TRACE)
+    assert prepare_dataset(store,incoming.finish()['id'])['entries']
+    assert external.read_bytes()==TRACE
+    # Identical content at a different stored path consumes real space too.
+    another=UploadSink(store,'project','user','another.ftrace',limits=limits)
+    with pytest.raises(WorkbenchError,match='capacity_exceeded'):
+        another.write(TRACE)
+
+
+def test_cleaned_upload_metadata_does_not_consume_preparation_quota(environment):
+    store, _ = environment
+    limits = {'max_project_bytes': len(TRACE) + 10, 'max_files': 1}
+    old = UploadSink(store, 'project', 'user', 'old.ftrace', limits=limits)
+    old.write(TRACE)
+    previous = old.finish()
+    old.destination.unlink()
+    with store.db(write=True) as db:
+        db.execute("UPDATE datasets SET status='cleaned' WHERE id=?", (previous['id'],))
+        db.execute('UPDATE assets SET available=0 WHERE dataset_id=?', (previous['id'],))
+    new = UploadSink(store, 'project', 'user', 'new.ftrace', limits=limits)
+    new.write(TRACE)
+    manifest = prepare_dataset(store, new.finish()['id'])
+    assert len(manifest['entries']) == 1
+    with store.db() as db:
+        assert db.execute('SELECT COUNT(*) FROM assets').fetchone()[0] == 2
+
+
 def test_uploaded_zip_expands_multiple_traces_and_retries_without_duplicate_assets(environment,tmp_path):
     store,_=environment
     archive=tmp_path/'bundle.zip'

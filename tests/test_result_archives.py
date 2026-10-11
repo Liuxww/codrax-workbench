@@ -1,0 +1,189 @@
+"""Result archive transfers preserve registered artifacts and never touch inputs."""
+import json
+import time
+from pathlib import Path
+import pytest
+from test_workbench_app import service
+from test_workbench_artifacts import registered
+from perfsage.workbench.artifacts import publish_job
+from perfsage.workbench.result_archives import ResultArchives,summary,validate_root
+from perfsage.workbench.contracts import WorkbenchError
+
+
+def setup_archive(service,tmp_path):
+    store,result=registered(service)
+    publish_job(store,'job',result,attempt=1)
+    remote=tmp_path.parent/(tmp_path.name+'-capacity-server');remote.mkdir()
+    manager=ResultArchives(store,str(remote))
+    with store.db() as db:
+        job=dict(db.execute("SELECT * FROM jobs WHERE id='job'").fetchone())
+        actor=dict(db.execute('SELECT * FROM users WHERE id=?',(job['creator'],)).fetchone())
+    with store.db(write=True) as db:db.execute("UPDATE jobs SET status='completed' WHERE id='job'")
+    job['status']='completed'
+    return store,result,remote,manager,job,actor
+
+
+def wait(manager,store):
+    deadline=time.monotonic()+10
+    while True:
+        with store.db() as db:state=summary(db,'job')['state']
+        if state not in ('archiving','restoring'):
+            manager.pool.submit(lambda:None).result(timeout=10)
+            return state
+        if time.monotonic()>deadline:pytest.fail('transfer did not complete')
+        time.sleep(.02)
+
+
+def test_round_trip_reuses_archive_and_preserves_source(service,tmp_path):
+    store,result,remote,manager,job,actor=setup_archive(service,tmp_path)
+    original=Path(result['artifacts']['analysis.json']).read_bytes()
+    raw=store.project_dir(job['project_id'])/'shared.ftrace';raw.write_bytes(b'user input')
+    try:
+        manager.submit(job,'archive',actor)
+        assert wait(manager,store)=='archived'
+        assert raw.read_bytes()==b'user input'
+        assert all(not Path(path).exists() for path in result['artifacts'].values())
+        assert len(list(remote.rglob('*.zip')))==1
+        with store.db() as db:assert db.execute("SELECT COUNT(*) FROM artifacts WHERE state='published'").fetchone()[0]==0
+        manager.submit(job,'load-results',actor)
+        assert wait(manager,store)=='local'
+        with store.db() as db:loaded=db.execute("SELECT path FROM artifacts WHERE name='analysis.json'").fetchone()[0]
+        assert Path(loaded).read_bytes()==original
+        manager.submit(job,'archive',actor)
+        assert wait(manager,store)=='archived'
+        assert not Path(loaded).exists() and len(list(remote.rglob('*.zip')))==1
+    finally:manager.pool.shutdown(wait=True)
+
+
+def test_changed_local_result_never_deleted(service,tmp_path):
+    store,result,remote,manager,job,actor=setup_archive(service,tmp_path)
+    path=Path(result['artifacts']['analysis.json']);path.write_bytes(b'changed')
+    try:
+        manager.submit(job,'archive',actor)
+        assert wait(manager,store)=='archive_failed'
+        assert path.read_bytes()==b'changed'
+        assert all(Path(path).exists() for path in result['artifacts'].values())
+        assert not list(remote.rglob('*.zip')) and not list(remote.rglob('*.tmp'))
+    finally:manager.pool.shutdown(wait=True)
+
+
+def test_corrupt_archive_never_published_and_can_retry(service,tmp_path):
+    store,result,remote,manager,job,actor=setup_archive(service,tmp_path)
+    try:
+        manager.submit(job,'archive',actor);assert wait(manager,store)=='archived'
+        bundle=next(remote.rglob('*.zip'));valid=bundle.read_bytes();bundle.write_bytes(b'invalid')
+        manager.submit(job,'load-results',actor);assert wait(manager,store)=='restore_failed'
+        with store.db() as db:assert db.execute("SELECT COUNT(*) FROM artifacts WHERE state='published'").fetchone()[0]==0
+        bundle.write_bytes(valid)
+        manager.submit(job,'load-results',actor);assert wait(manager,store)=='local'
+    finally:manager.pool.shutdown(wait=True)
+
+
+def test_interrupted_load_reclaims_only_its_recorded_temporary_files(service,tmp_path):
+    store,result,remote,manager,job,actor=setup_archive(service,tmp_path)
+    token='a'*32
+    try:
+        manager.submit(job,'archive',actor);assert wait(manager,store)=='archived'
+        path=Path(result['artifacts']['analysis.json'])
+        stale=path.with_name(path.name+'.'+token+'.tmp');stale.write_bytes(b'partial load')
+        unrelated=path.with_name('other.tmp');unrelated.write_bytes(b'keep')
+        with store.db(write=True) as db:db.execute('INSERT INTO settings(key,value) VALUES(?,?)',('result-restore:job',token))
+        manager.submit(job,'load-results',actor);assert wait(manager,store)=='local'
+        assert not stale.exists() and unrelated.read_bytes()==b'keep'
+    finally:manager.pool.shutdown(wait=True)
+
+
+def test_archive_destination_must_not_be_local_workspace(tmp_path):
+    local=tmp_path/'local';local.mkdir()
+    for path in (local,local/'archives',tmp_path):
+        with pytest.raises(WorkbenchError):validate_root(str(path),local)
+
+
+def test_transfer_file_io_does_not_hold_catalog_writer(service,tmp_path,monkeypatch):
+    store,result,remote,manager,job,actor=setup_archive(service,tmp_path)
+    original=manager._verify
+    def verify(*args,**kwargs):
+        with store.db(write=True) as db:db.execute("UPDATE jobs SET updated=updated WHERE id='job'")
+        return original(*args,**kwargs)
+    monkeypatch.setattr(manager,'_verify',verify)
+    try:
+        manager.submit(job,'archive',actor);assert wait(manager,store)=='archived'
+        manager.submit(job,'load-results',actor);assert wait(manager,store)=='local'
+    finally:manager.pool.shutdown(wait=True)
+
+
+def test_cleanup_failure_can_retry_without_new_archive(service,tmp_path,monkeypatch):
+    store,result,remote,manager,job,actor=setup_archive(service,tmp_path)
+    original=manager._remove_local
+    monkeypatch.setattr(manager,'_remove_local',lambda *args:(_ for _ in ()).throw(PermissionError('synthetic')))
+    try:
+        manager.submit(job,'archive',actor);assert wait(manager,store)=='archived'
+        with store.db() as db:assert summary(db,'job')['error_code']=='archive_transfer_failed'
+        assert 'archive' in manager.actions(job)
+        monkeypatch.setattr(manager,'_remove_local',original)
+        manager.submit(job,'archive',actor);assert wait(manager,store)=='archived'
+        assert len(list(remote.rglob('*.zip')))==1
+        assert all(not Path(path).exists() for path in result['artifacts'].values())
+    finally:manager.pool.shutdown(wait=True)
+
+
+def test_old_schema_migrates_without_losing_artifacts_and_interruption_can_retry(service,tmp_path):
+    from perfsage.workbench.storage import Store
+    store,result,remote,manager,job,actor=setup_archive(service,tmp_path)
+    manager.pool.shutdown(wait=True)
+    with store.db(write=True) as db:
+        db.execute('DROP TABLE result_archives');db.execute('PRAGMA user_version=1')
+    Store(store.root).initialize()
+    with store.db(write=True) as db:
+        assert db.execute('SELECT COUNT(*) FROM artifacts').fetchone()[0]==2
+        from perfsage.workbench.storage import SCHEMA_VERSION
+        assert db.execute('PRAGMA user_version').fetchone()[0]==SCHEMA_VERSION
+        db.execute("INSERT INTO result_archives(job_id,state,updated) VALUES('job','archiving',0)")
+    restarted=ResultArchives(store,str(remote))
+    try:
+        with store.db() as db:assert summary(db,'job')['state']=='archive_failed'
+        restarted.submit(job,'archive',actor);assert wait(restarted,store)=='archived'
+    finally:restarted.pool.shutdown(wait=True)
+
+
+def test_archived_result_survives_metadata_backup_restore(service,tmp_path):
+    from perfsage.workbench.operations import backup,restore
+    from perfsage.workbench.storage import Store
+    store,result,remote,manager,job,actor=setup_archive(service,tmp_path)
+    try:
+        manager.submit(job,'archive',actor);assert wait(manager,store)=='archived'
+        saved=tmp_path.parent/(tmp_path.name+'-backup.zip')
+        clone=tmp_path.parent/(tmp_path.name+'-clone')
+        backup(store,saved,full=False);restore(saved,clone)
+        restored=Store(clone).initialize()
+        cloned_manager=ResultArchives(restored,str(remote))
+        try:
+            with restored.db() as db:
+                assert summary(db,'job')['state']=='archived'
+                assert db.execute("SELECT COUNT(*) FROM artifacts WHERE state='archived'").fetchone()[0]==2
+            cloned_manager.submit(job,'load-results',actor);assert wait(cloned_manager,restored)=='local'
+            with restored.db() as db:rows=db.execute("SELECT path FROM artifacts WHERE state='published'").fetchall()
+            assert all(Path(row['path']).is_file() and clone in Path(row['path']).parents for row in rows)
+        finally:cloned_manager.pool.shutdown(wait=True)
+    finally:manager.pool.shutdown(wait=True)
+
+
+def test_http_actions_and_archived_history(service,tmp_path):
+    store,result,remote,manager,job,actor=setup_archive(service,tmp_path)
+    app,client,headers,_,_=service
+    # Test the manager used by the HTTP composition without starting a new service.
+    app.state.result_archives.root=remote
+    try:
+        response=client.post('/api/workbench/v1/jobs/job/archive',json={},headers=headers)
+        assert response.status_code==202
+        assert wait(app.state.result_archives,store)=='archived'
+        detail=client.get('/api/workbench/v1/jobs/job').json()
+        assert detail['result_storage']['state']=='archived'
+        assert 'load-results' in detail['allowed_actions']
+        assert client.get('/api/workbench/v1/jobs/job/artifacts').json()['items']==[]
+        assert client.get('/api/workbench/v1/jobs').json()['items'][0]['result_storage']['state']=='archived'
+        assert client.post('/api/workbench/v1/jobs/job/load-results',json={},headers=headers).status_code==202
+        assert wait(app.state.result_archives,store)=='local'
+        assert len(client.get('/api/workbench/v1/jobs/job/artifacts').json()['items'])==2
+    finally:
+        app.state.result_archives.pool.shutdown(wait=True);manager.pool.shutdown(wait=True)

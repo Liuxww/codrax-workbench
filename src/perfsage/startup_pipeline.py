@@ -146,6 +146,8 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
         records = records.to_dict(orient='records')
     if not isinstance(records,list):
         raise ValueError('scan_startups: expected list of startup records or DataFrame')
+    from .startup_platform import select_startup_platform
+    records=select_startup_platform(records,(analysis_config or {}).get('frame_platform','all'))
     errors, valid, identities = [], [], set()
     for index,raw in enumerate(records):
         try:

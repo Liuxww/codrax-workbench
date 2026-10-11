@@ -12,6 +12,20 @@ import perfsage.workbench
 ROOT = Path(perfsage.workbench.__file__).parent / 'web'
 
 
+def test_conversation_home_and_persistent_sidebar():
+    html=(ROOT / 'index.html').read_text(encoding='utf-8')
+    document=Document(html)
+    ids={attrs.get('id'):attrs for _,attrs in document.tags if 'id' in attrs}
+    assert ids['workspace']['data-page']=='assistant'
+    assert 'hidden' not in ids['tab-assistant']
+    assert ids['assistant-toggle']['aria-selected']=='true'
+    assert 'Codrax 助手' not in html
+    source=(ROOT / 'app.js').read_text(encoding='utf-8')
+    enter=source.split('async function enter(session) {',1)[1].split('async function selectProject',1)[0]
+    assert "tab('assistant')" in enter and "tab('jobs')" not in enter
+    assert 'workspace-sidebar' in html
+
+
 def test_product_version_choices_and_radar_label():
     html = (ROOT / 'index.html').read_text(encoding='utf-8')
     document = Document(html)
@@ -43,9 +57,9 @@ class Document(HTMLParser):
 def test_static_assets_are_local_and_do_not_load_reports_automatically():
     document = Document((ROOT / 'index.html').read_text(encoding='utf-8'))
     scripts = [attrs for tag, attrs in document.tags if tag == 'script']
-    assert scripts == [{'type': 'module', 'src': '/web/app.js'}]
+    assert scripts == [{'type': 'module', 'src': '/web/app.js'}, {'defer': None, 'src': '/web/watermark.js'}]
     assert (ROOT / 'app.js').is_file() and (ROOT / 'style.css').is_file()
-    assert [attrs['href'] for tag, attrs in document.tags if tag == 'link'] == ['/web/style.css']
+    assert [attrs['href'] for tag, attrs in document.tags if tag == 'link'] == ['/web/codrax.svg','/web/style.css']
     for tag, attrs in document.tags:
         assert not any(key.lower().startswith('on') for key in attrs)
         assert not any(attrs.get(key, '').startswith(('https:', 'http:', '//', 'file:')) for key in ('src', 'href'))
@@ -101,7 +115,7 @@ def test_actions_and_submission_remain_server_driven():
     assert '?limit=20' in source and 'encodeURIComponent(state.jobCursor)' in source
     assert 'engine_run_id' not in source
     assert "windows:[]" in source
-    assert "hasExcel ? 'fence-gap' : 'trace'" in source
+    assert "hasExcel || range ? 'fence-gap' : 'trace'" in source
     assert 'windows-input' not in source
 
 
@@ -130,3 +144,22 @@ def test_service_stop_surface_does_not_grant_report_access():
     assert 'reason.length > 256' in body and 'body:{reason}' in body
     assert 'openReport' not in body and 'showJob' not in body
     assert 'project_id' not in body and 'engine_run_id' not in body
+
+
+def test_chat_focus_is_on_composer_not_overlapping_textarea_controls():
+    css = (ROOT / 'style.css').read_text(encoding='utf-8')
+    assert '.chat-main #assistant-input:focus-visible{outline:none}' in css
+    assert '.chat-main #assistant-form:focus-within{border-color:#aaa;box-shadow:0 0 0 1px #aaa}' in css
+    assert 'button:focus-visible' in css
+
+
+def test_chat_messages_scroll_without_shrinking_and_composer_has_separate_rows():
+    css = (ROOT / 'style.css').read_text(encoding='utf-8')
+    assert '.chat-main .assistant-messages>*{flex-shrink:0;min-width:0}' in css
+    assert '.chat-main .assistant-messages{flex:1 1 0;overflow-y:auto;overflow-x:hidden}' in css
+    assert '.chat-main #assistant-form{display:flex;flex-direction:column;gap:10px}' in css
+    assert '.chat-main #assistant-input{flex:none;min-height:48px;margin:0;outline:none;field-sizing:content}' in css
+    assert '#assistant-panel[data-empty=false] .assistant-shortcuts{display:none}' in css
+    assert '.chat-main .chat-activity{white-space:normal;min-height:0;border:0}' in css
+    assert 'body:has(#workspace:not([hidden]))>header{display:none}' in css
+    assert 'body:has(#workspace:not([hidden]))>.account-menu{position:fixed;top:auto' in css

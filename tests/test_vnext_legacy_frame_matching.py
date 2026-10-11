@@ -27,14 +27,14 @@ def test_multi_operation_reuses_preparation_but_isolates_mutable_matcher_inputs(
             return _original(*args)
         monkeypatch.setattr(matching, name, counted)
     operations = []
-    def align(self, target, baseline, target_events, baseline_events):
+    def align(self, target, baseline, selected_keys, target_events, baseline_events):
         operation = target[0]['operation_ordinal']
         assert operation == baseline[0]['operation_ordinal']
         assert not any('_test_mutation' in row for row in target + baseline)
         target[0]['_test_mutation'] = True
         operations.append(operation)
         return []
-    monkeypatch.setattr(matching.InteractionFrameMatcher, 'align_operations', align)
+    monkeypatch.setattr(matching.InteractionFrameMatcher, 'match_target_frames', align)
     result = matching.plan(observations, raw, sources,
                            {'method': 'paired', 'matched_pairs': pairs})
     assert operations == ['1', '2', '3']
@@ -67,7 +67,7 @@ def test_vnext_adapter_calls_established_matcher_and_keeps_three_state_contract(
     baseline = _observation('baseline-jank', 'baseline', 'bm', 'baseline-source', 3_000_000, 4_000_000)
     called = {'count': 0}
 
-    def existing(self, target_frames, baseline_frames, target_events=(), baseline_events=()):
+    def existing(self, target_frames, baseline_frames, selected_keys, target_events=(), baseline_events=()):
         called['count'] += 1
         assert len(target_frames) == len(baseline_frames) == 2
         return [{'operation_key': ['reader', 'browse', '1', '1'], 'alignment': {
@@ -75,7 +75,7 @@ def test_vnext_adapter_calls_established_matcher_and_keeps_three_state_contract(
                          'baseline_frame_key': 'baseline-source::Choreographer#doFrame 101',
                          'score': 3.0, 'quality': 'high', 'reasons': ['旧匹配器']}]}}]
 
-    monkeypatch.setattr('perfsage.vnext.legacy_frame_matching.InteractionFrameMatcher.align_operations', existing)
+    monkeypatch.setattr('perfsage.vnext.legacy_frame_matching.InteractionFrameMatcher.match_target_frames', existing)
     contract = {'method': 'paired', 'matched_pairs': [
         {'target_metric_id': 'tm', 'baseline_metric_id': 'bm'}]}
     sources = {
@@ -85,7 +85,7 @@ def test_vnext_adapter_calls_established_matcher_and_keeps_three_state_contract(
     result = plan([target, baseline], {'target-source': _raw('reader'),
         'baseline-source': _raw('reader')}, sources, contract)
     assert called['count'] == 1
-    assert result['algorithm'] == 'frame_level_matching/1'
+    assert result['algorithm'] == 'dual_route_frame_correspondence/1'
     assert result['counts'] == {'baseline_jank': 0, 'baseline_normal': 1, 'unmatched': 0}
     assert result['rows'][0]['reasons'] == ['旧匹配器']
     assert len(result['baseline_references']) == 1
@@ -211,13 +211,13 @@ def test_frame_stack_profile_is_derived_from_trace_leaf_functions(monkeypatch):
         ])
     observed = {}
 
-    def capture(self, target_frames, baseline_frames, target_events=(), baseline_events=()):
+    def capture(self, target_frames, baseline_frames, selected_keys, target_events=(), baseline_events=()):
         observed['target'] = target_frames[0]['_alignment_stack_profile']
         observed['baseline'] = baseline_frames[0]['_alignment_stack_profile']
         return []
 
     monkeypatch.setattr(
-        'perfsage.vnext.legacy_frame_matching.InteractionFrameMatcher.align_operations', capture)
+        'perfsage.vnext.legacy_frame_matching.InteractionFrameMatcher.match_target_frames', capture)
     contract={'method':'paired','matched_pairs':[{'target_metric_id':'tm','baseline_metric_id':'bm'}]}
     sources={'target-source':{'source_id':'target-source','path':'target.trace'},
              'baseline-source':{'source_id':'baseline-source','path':'baseline.trace'}}

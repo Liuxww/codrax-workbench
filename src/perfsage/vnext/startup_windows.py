@@ -46,7 +46,7 @@ _REQUEST = re.compile(r'startActivityInner|startActivity|StartAbility|AbilityMan
 _SYSTEM_THREAD = re.compile(r'^(?:system_server|surfaceflinger|launcher|render_service|rsmain)', re.I)
 
 
-def _discover_in_window(window, facts, path, association_config=None):
+def _discover_in_window(window, facts, path, association_config=None, frame_platform='all'):
     """Find the launching process from Trace work within this Excel interval.
 
     A display name is deliberately not equated with a package or thread name.
@@ -78,6 +78,9 @@ def _discover_in_window(window, facts, path, association_config=None):
                not re.search(r'(?:hasFocus|focused|focus)\s*[=:]\s*(?:false|0)\b',item['name'],re.I)]
         lifecycle=[item for item in own if _LIFECYCLE.search(item['name'])]
         frame=[item for item in own if _FRAME.search(item['name'])]
+        android=bool(focus or any(re.search(r'bindApplication|activityStart|activityResume|Choreographer[#.]doFrame',item['name'],re.I) for item in lifecycle+frame))
+        if frame_platform=='harmony' and android:continue
+        if frame_platform in ('aosp','guest') and not android:continue
         submit=[item for item in items if _SUBMIT.search(item['name']) and
                 (item['thread_id']!=tid or
                  'MarshRSTransactionData' in item['name'])]
@@ -160,14 +163,18 @@ def _prepare_source(path, windows, workspace, config, association_config, cancel
     return path,parsed,launches,guests,None
 
 
-def _locate_window(item, path, facts, launches, guests, parse_error, association_config, cancelled):
+def _locate_window(item, path, facts, launches, guests, parse_error, association_config, cancelled, frame_platform='all'):
     check_cancelled(cancelled)
+    from perfsage.startup_platform import select_startup_platform
+    launches=select_startup_platform(launches,frame_platform)
+    guests=select_startup_platform(guests,frame_platform)
     found=_match_launch(item,launches)
     if found is None:
         if parse_error is not None:reason='Trace parsing failed: '+parse_error
         else:
             found=_match_launch(item,guests)
-            if found is None:found,reason=_discover_in_window(item,facts,path,association_config)
+            if found is None:found,reason=_discover_in_window(item,facts,path,association_config,frame_platform)
+            if found is not None:found=select_startup_platform([found],frame_platform)[0]
         if found is None:
             error=dict(startup_id='Excel row %d' % item['row'],error='STARTUP_APPLICATION_UNRESOLVED: '+reason)
             return None,error,dict(window=item,status='application_unresolved')
@@ -218,7 +225,7 @@ def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=
     with ThreadPoolExecutor(max_workers=trace_workers) as pool:
         def locate(item):
             path=item['local_trace']
-            return item['row'],_locate_window(item,path,*sources[path],association_config,cancelled)
+            return item['row'],_locate_window(item,path,*sources[path],association_config,cancelled,config.get('frame_platform','all'))
         for row,value in bounded_completed_results(pool,locate,windows,trace_workers,
                 check=lambda:check_cancelled(cancelled)):
             located[row]=value

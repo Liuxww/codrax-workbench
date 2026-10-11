@@ -63,13 +63,13 @@ from .population_discovery import discover as discover_population_anomalies
 from .hypothesis_validation import validate as validate_hypotheses
 from .impact_attribution import build as build_impact_attribution,build_pattern_attribution
 from .external_frames import resolve as resolve_external_frames
-from .application_scope import infer as infer_application_scope,build_resource_lenses
+from .application_scope import infer as infer_application_scope,build_resource_lenses,recover_frame_thread_names
 from .codrax_runner import delegate as delegate_codrax,validate_config as validate_codrax_config
 from .llm_runner import resolve_frames as resolve_llm_frames,validate_config as validate_llm_config
 from .io_converter import enrich as enrich_io,validate_config as validate_io_conversion_config
 from .local_tools import (collect as collect_local_tools,apply_scopes as apply_local_scopes,
                           io_converter_config as local_io_converter_config)
-from ..trace_clock import source_clock_alignment
+from ..trace_clock import source_clock_alignment, CLOCK_ALIGNMENT_VERSION
 from .fact_model import load_facts
 from .trace_converter import (convert as convert_trace,validate_config as validate_trace_conversion_config,
                               TRACE_CONVERTER_VERSION)
@@ -658,7 +658,7 @@ def _parse_version(limits=None,source_format=None):
             TRACE_CONVERTER_VERSION,conversion.get('semantic_version','unconfigured'),candidate_policy]
     from ..trace_streamer import identity
     official=identity((limits or {}).get('trace_streamer')) if source_format=='openharmony_sys' else None
-    return version+[official] if official else version
+    return version+[official,'native-fallback/1'] if official else version
 
 
 def _snapshot_source(source,cache,limits):
@@ -677,15 +677,22 @@ def _snapshot_source(source,cache,limits):
         parse_limits.pop('function_candidate_policy',None))
     path=Path(source['path']);digest=source['sha256'];metadata=None
     if source.get('format')=='openharmony_sys':
-        from ..trace_streamer import executable,prepare,discovery
+        from ..trace_streamer import executable,prepare,discovery,TraceStreamerError
         if executable(official_config) is not None:
-            database=prepare(path,digest,Path(cache).resolve().parent/'official-traces',
-                             official_config,parse_limits.get('max_bytes',256*1024*1024))
-            raw=discovery(database,candidate_policy)
-            if raw['event_count']>parse_limits.get('max_events',1000000):
-                raise ValueError('trace event budget exceeded (official received events)')
-            if identity:validate_identity(source['path'],identity)
-            return raw
+            try:
+                database=prepare(path,digest,Path(cache).resolve().parent/'official-traces',
+                                 official_config,parse_limits.get('max_bytes',256*1024*1024))
+                try:
+                    raw=discovery(database,candidate_policy)
+                except (ValueError, sqlite3.Error) as exc:
+                    raise TraceStreamerError('Trace Streamer fact discovery failed') from exc
+            except TraceStreamerError as exc:
+                LOG.warning('stage=parse backend=trace_streamer status=fallback next_backend=perfsage_native reason=%s',exc)
+            else:
+                if raw['event_count']>parse_limits.get('max_events',1000000):
+                    raise ValueError('trace event budget exceeded (official received events)')
+                if identity:validate_identity(source['path'],identity)
+                return raw
     if source.get('format')=='external_binary':
         root=Path(cache).resolve().parent/'converted-traces'
         metadata=convert_trace(path,digest,conversion,root,parse_limits.get('max_bytes',256*1024*1024))
@@ -761,6 +768,7 @@ def _analysis_fingerprint(manifest,backend):
         local_scopes=manifest.get('local_scopes',[]),
         comparison_context=manifest.get('comparison_context',{}),config=manifest.get('config',{}),
         implementation=dict(engine=ENGINE_VERSION,
+            clock_alignment=CLOCK_ALIGNMENT_VERSION,
             case_execution_pipeline='local-working-set/1',
             trace_facts=trace_pipeline_module.TRACE_FACT_VERSION,
             trace_parser=native_trace.TRACE_PARSER_VERSION,
@@ -1186,7 +1194,8 @@ def attach_comparisons(observations,contract=None):
                 target['comparison'].update(frame_match_status=frame_match.get('status'),
                     frame_match_score=frame_match.get('score'),frame_match_quality=frame_match.get('quality'),
                     frame_match_reasons=list(frame_match.get('reasons') or []),
-                    frame_matching_algorithm='frame_level_matching/1')
+                    frame_match_alternatives=list(frame_match.get('equivalent_baseline_frame_keys') or []),
+                    frame_matching_algorithm='dual_route_frame_correspondence/1')
     # Startup samples are often repeated without a trustworthy one-to-one ID.
     # Compare cohort medians without inventing individual pairs or W/I/P moves.
     cohorts={}
@@ -1881,11 +1890,14 @@ def _prepare_run_facts(
         **({'compute_many':runtime.compute_many} if runtime is not None else {}))
     fact_query_version = [trace_pipeline_module.TRACE_QUERY_VERSION,
                           trace_pipeline_module.TRACE_FACT_VERSION]
+    for source,raw,_ in parsed_sources.parsed:
+        if raw is not None:recover_frame_thread_names(raw,source.get('path'))
     authority = _resolve_run_metric_authority(manifest, config, parsed_sources.parsed)
     metrics = authority.metrics
     jank_config = authority.jank_config
     if jank_config['mode']!='external':
         platform=config.get('frame_platform','all')
+        if platform=='guest':platform='aosp'
         for source,raw,_ in parsed_sources.parsed:
             if raw is None:continue
             names=set()
@@ -1923,6 +1935,12 @@ def _prepare_run_facts(
     finally:
         if runtime is not None:fact_query_cache.compute_many=None
     apply_local_scopes(observations, sources, manifest.get('local_scopes') or [])
+    for observation in observations:
+        result=observation.get('result') or {}
+        if str(result.get('thread_name') or '').strip() in ('','<...>'):
+            names=(raw_by_source.get(observation.get('source_id')) or {}).get('thread_names') or {}
+            name=names.get(str(observation.get('thread_id')))
+            if name and name!='<...>':result['thread_name']=name
     infer_application_scope(observations)
     has_baseline = any(row.get('side') == 'baseline' for row in manifest.get('sources', [])) or any(
         row.get('side') == 'baseline' for row in manifest.get('metrics', []))

@@ -491,6 +491,11 @@ def _population_html(group,anchors,problems=(),labels=None,synthetic=False):
 
 
 def _render_page(result,overview,findings,details,single=False):
+    from .output_branding import watermark_html
+    return watermark_html(_render_page_content(result,overview,findings,details,single))
+
+
+def _render_page_content(result,overview,findings,details,single=False):
     errors = result.get('errors',[])
     failures = '<article><h2>未完成分析</h2>'+table(['位置','错误'],[[e(x.get('startup_id',x.get('trace_path',''))),e(x['error'])] for x in errors])+'</article>' if errors else ''
     import sys
@@ -558,6 +563,8 @@ def _render_page(result,overview,findings,details,single=False):
 """
     platforms={r.get('platform','aosp') for r in result['startups']}
     sample = '模拟数据样例' if result.get('synthetic') else '鸿蒙应用启动分析' if platforms=={'harmony'} else 'Android / 鸿蒙应用启动分析' if 'harmony' in platforms else 'Android 启动分析'
+    if not result.get('synthetic') and result['startups'] and all(r.get('application_environment')=='guest' for r in result['startups']):
+        sample='卓易通应用启动分析'
     return ('<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>codrax分析报告</title><style>'+shared_css+startup_css+'</style></head>'

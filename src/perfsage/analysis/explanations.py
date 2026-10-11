@@ -225,6 +225,8 @@ def investigate(finding,policy=None, *, include_existing=True, depth=0):
             thread_id=tid,start_ns=start,end_ns=end,trace_markers=detail.get('trace_markers') or []))
     diagnostics.extend(network_diagnostics)
     context=result.get('resource_context') or {}
+    from .scheduler_constraints import scheduler_constraint_causes
+    causes.extend(scheduler_constraint_causes(finding,policy))
     reference=policy.get('big_core_max_frequency') or context.get('max_observed_cpu_frequency')
     reference_kind='configured_big_core_max' if policy.get('big_core_max_frequency') else 'trace_observed_max'
     ramp=ramp_effect(context,start,end,reference)
@@ -609,6 +611,16 @@ def mark_explanations(chart,start,end,causes):
             if b<=a:continue
             tid=str(marker.get('thread_id') or cause.get('thread_id') or '')
             if not tid:continue
+            if marker.get('marker_type')=='state':
+                # Mark real scheduler blocks, never invent a function slice.
+                for track in chart.get('tracks') or []:
+                    if track.get('kind')!='state' or str(track.get('thread_key'))!=tid:continue
+                    for event in track.get('events') or []:
+                        if str(event.get('name') or '').lower()!=marker['name'].lower():continue
+                        if min(start+float(event.get('end_ms') or 0)*1e6,b)<=max(start+float(event.get('start_ms') or 0)*1e6,a):continue
+                        if not any(mark['id']==event['id'] for mark in chart.get('evidence_events') or []):
+                            chart.setdefault('evidence_events',[]).append(dict(id=event['id'],rank=cause.get('rank'),label=cause['root_cause']))
+                continue
             track=next((r for r in chart.get('tracks') or [] if r.get('kind')=='slice' and r.get('thread_key')==tid),None)
             if track is None:
                 track=dict(thread_key=tid,thread_name=tid,kind='slice',events=[])

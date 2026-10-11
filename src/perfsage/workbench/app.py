@@ -1,30 +1,45 @@
 """HTTP composition: authorization and admission, never analysis in a request."""
 import json
+import re
 import base64
 import secrets
 import sqlite3
 import time
+import asyncio
+from threading import Event
 from threading import BoundedSemaphore
 from pathlib import Path
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from .auth import Auth
 from .contracts import API_PREFIX as API, LIMITS, MODES, TASK_KINDS, WorkbenchError, fields, public_job, request_digest, runtime_limits
 from .storage import Store, audit, encode, identity
 
 
-def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None, shared_directories=None):
+def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None, shared_directories=None, result_archive_root=None):
     store=Store(workspace).initialize(); quota=runtime_limits(limits)
     auth=Auth(store,on_revoke=scheduler.notify_revocation if scheduler else None)
     from .shared_directories import configure,public_roots,browse,require_allowed
     configure(store,shared_directories)
-    app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
+    from .result_archives import ResultArchives,summary as archive_summary
+    result_archives=ResultArchives(store,result_archive_root)
+    @asynccontextmanager
+    async def lifespan(app):
+        try:yield
+        finally:await run_in_threadpool(result_archives.pool.shutdown,wait=True)
+    app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
     from .ui_assets import load_ui
     release, index_html, ui_assets = load_ui()
+    from ..vnext.window_tasks import _engine_revision
+    analysis_revision = _engine_revision()
     app.state.store=store;app.state.auth=auth
+    app.state.result_archives=result_archives
     assistant_capacity=BoundedSemaphore(2)
+    from .conversations import Conversations, validate_snapshot
+    conversations=Conversations(store)
     from .version_provider import create_provider,VersionCatalog
     version_provider=create_provider(version_source,store.root) if version_source else None
     version_catalog=VersionCatalog(store,version_provider) if version_provider else None
@@ -96,8 +111,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         auth.authorize(actor,project,'read')
         return ['read','analyze']
 
-    def queued(db,actor,project,kind,request,key,dataset=None):
-        digest=request_digest(request)
+    def queued(db,actor,project,kind,request,key,dataset=None,scheduled_at=None):
+        digest=request_digest(dict(request,scheduled_at=scheduled_at) if scheduled_at is not None else request)
         old=db.execute('SELECT * FROM jobs WHERE project_id=? AND creator=? AND request_key=?',(project,actor['id'],key)).fetchone()
         if old:
             if old['request_digest']!=digest:raise WorkbenchError('idempotency_conflict',409)
@@ -105,9 +120,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         from .version_lifecycle import check_job
         check_job(db,kind,request,dataset)
         job=identity('job');now=time.time()
-        db.execute('INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,dataset_id,engine_request_id,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-                   (job,project,actor['id'],kind,key,digest,encode(request),'queued',dataset,identity('eng') if kind=='analysis' else None,now,now))
-        audit(db,actor['id'],'job.submit',job,project)
+        db.execute('INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,dataset_id,engine_request_id,created,updated,scheduled_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                   (job,project,actor['id'],kind,key,digest,encode(request),'queued',dataset,identity('eng') if kind=='analysis' else None,now,now,scheduled_at))
+        audit(db,actor['id'],'job.submit',job,project,dict(scheduled_at=scheduled_at) if scheduled_at is not None else None)
         return dict(db.execute('SELECT * FROM jobs WHERE id=?',(job,)).fetchone())
 
     @app.post(API+'/projects/{project}/version/{action}')
@@ -252,11 +267,47 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         from .codrax_status import snapshot
         return snapshot(store)
 
+    @app.get(API+'/conversations')
+    def conversation_list(request:Request, query:str='', archived:bool=False):
+        return {'items':conversations.list(user(request)['id'],query,archived)}
+
+    @app.get(API+'/conversations/{conversation_id}')
+    def conversation_get(conversation_id:str,request:Request):
+        return conversations.get(user(request)['id'],conversation_id)
+
+    @app.put(API+'/conversations/{conversation_id}')
+    async def conversation_save(conversation_id:str,request:Request):
+        actor=user(request,True)
+        value=await body(request,('revision','snapshot'),('revision','snapshot'))
+        snapshot,_=validate_snapshot(value['snapshot'])
+        if snapshot['selected_job_id']:resource(request,'jobs',snapshot['selected_job_id'],'report.read')
+        for attachment in snapshot['attachments']:resource(request,'datasets',attachment['dataset_id'])
+        return await run_in_threadpool(conversations.save,actor['id'],conversation_id,value['revision'],snapshot)
+
+    @app.patch(API+'/conversations/{conversation_id}')
+    async def conversation_update(conversation_id:str,request:Request):
+        actor=user(request,True)
+        value=await body(request,('revision','pinned','archived'),('revision',))
+        revision=value.pop('revision')
+        return await run_in_threadpool(conversations.update,actor['id'],conversation_id,revision,value)
+
+    @app.delete(API+'/conversations/{conversation_id}')
+    async def conversation_delete(conversation_id:str,request:Request):
+        actor=user(request,True)
+        value=await body(request,('revision',),('revision',))
+        await run_in_threadpool(conversations.delete,actor['id'],conversation_id,value['revision'])
+        return {'deleted':True}
+
     @app.post(API+'/assistant/plan')
     async def assistant_plan(request:Request):
         user(request,True)
-        value=await body(request,('message','profile_id','selected_job_id','history'),('message',))
-        if assistant_model is not None:
+        value=getattr(request.state,'assistant_value',None)
+        if value is None:value=await body(request,('message','profile_id','selected_job_id','history','attachment_ids'),('message',))
+        from .statistics import statistics_intent, published_statistics
+        statistics_query=statistics_intent(value['message'])
+        if statistics_query:
+            model_config={}
+        elif assistant_model is not None:
             model_config={'llm':assistant_model}
         else:
             if not isinstance(value.get('profile_id'),str):raise WorkbenchError('invalid_profile')
@@ -268,9 +319,101 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         try:
             from .assistant import plan
             from .assistant_actions import resource_context
-            context=resource_context(store,value.get('selected_job_id'))
-            return await run_in_threadpool(plan,model_config,value['message'],context=context,
-                                          **({'history':value['history']} if 'history' in value else {}))
+            context=resource_context(store,value.get('selected_job_id'),value.get('attachment_ids'),value['message'])
+            if statistics_query:
+                if statistics_query.get('unsupported'):
+                    return dict(source='builtin',plan=dict(action='chat',reply='当前图表统计支持丢帧／窗口结果，按应用、用例、操作、主要根因统计记录数量、区间总时长和主要根因影响时长。暂不支持启动、CPU／内存及时间序列统计，不会用其他指标代替。'))
+                from .assistant_actions import resolve_job
+                target=resolve_job('',value['message'],context)
+                explicit_jobs=set(re.findall(r'job-[a-f0-9]{32}(?![a-f0-9])',value['message']))
+                if len(explicit_jobs)==1:target=next(iter(explicit_jobs))
+                elif len(explicit_jobs)>1:target=None
+                if not target and not re.search(r'job-[a-f0-9]+|(?<![a-f0-9])[a-f0-9]{8}(?![a-f0-9])',value['message']):
+                    target=value.get('selected_job_id')
+                if not target:
+                    return dict(source='builtin',plan=dict(action='chat',reply='请先打开要统计的分析任务，或在消息中指定任务ID，再说明按应用、用例、操作或主要根因统计。'))
+                _,job=resource(request,'jobs',target,'report.read')
+                statistics_result=await run_in_threadpool(published_statistics,store,job,**statistics_query)
+                return dict(source='builtin',plan=dict(action='statistics',statistics=statistics_result))
+            from .report_answers import is_report_question, report_context
+            if is_report_question(value['message'],value.get('history') or (),value.get('selected_job_id')):
+                if getattr(request.state,'assistant_emit',None):request.state.assistant_emit(dict(type='status',message='正在读取已发布报告…'))
+                from .assistant_actions import resolve_job
+                target=resolve_job('',value['message'],context)
+                if not target and not re.search(r'job-[a-f0-9]+|(?<![a-f0-9])[a-f0-9]{8}(?![a-f0-9])',value['message']):target=value.get('selected_job_id')
+                if target:
+                    _,job=resource(request,'jobs',target,'report.read')
+                    context['report']=await run_in_threadpool(report_context,store,job,value['message'])
+                else:
+                    explicit=re.search(r'job-[a-f0-9]+|(?<![a-f0-9])[a-f0-9]{8}(?![a-f0-9])',value['message'])
+                    matches=[job for job in context['jobs'] if job['id'] in value['message'] or job['id'][-8:] in value['message']]
+                    context['report']=dict(status=('ambiguous' if len(matches)>1 else 'not_found') if explicit else 'select_task',excerpts=[])
+            emit=getattr(request.state,'assistant_emit',None)
+            if emit:emit(dict(type='status',message='正在生成回答…'))
+            result=await run_in_threadpool(plan,model_config,value['message'],context=context,
+                                          **({'history':value['history']} if 'history' in value else {}),
+                                          **({'emit':emit} if emit else {}))
+            if context.get('report',{}).get('status')=='ready' and result.get('plan',{}).get('action')=='chat':
+                result['plan']['report_job_id']=context['report']['job_id']
+            return result
+        finally:assistant_capacity.release()
+
+    @app.post(API+'/assistant/stream')
+    async def assistant_stream(request:Request):
+        user(request,True)
+        # Validate and cache the body before headers are sent; reuse the same admission path.
+        request.state.assistant_value=await body(request,('message','profile_id','selected_job_id','history','attachment_ids'),('message',))
+        loop=asyncio.get_running_loop();events=asyncio.Queue();stopped=Event()
+        def emit(event):
+            if stopped.is_set():raise asyncio.CancelledError()
+            loop.call_soon_threadsafe(events.put_nowait,event)
+        request.state.assistant_emit=emit
+        async def execute():
+            try:
+                result=await assistant_plan(request)
+                emit(dict(type='result',result=result))
+            except WorkbenchError as exc:
+                if not stopped.is_set():emit(dict(type='error',error_code=exc.code,message=exc.message))
+            except asyncio.CancelledError:pass
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception('assistant_stream_failed')
+                if not stopped.is_set():emit(dict(type='error',error_code='assistant_unavailable',message='回答暂未完成，请稍后重试。'))
+            finally:
+                if not stopped.is_set():emit(dict(type='end'))
+        async def stream():
+            task=asyncio.create_task(execute())
+            try:
+                yield json.dumps(dict(type='status',message='正在处理请求…'),ensure_ascii=False)+'\n'
+                while True:
+                    try:event=await asyncio.wait_for(events.get(),timeout=10)
+                    except asyncio.TimeoutError:
+                        yield '{"type":"heartbeat"}\n';continue
+                    if event['type']=='end':break
+                    yield json.dumps(event,ensure_ascii=False)+'\n'
+            finally:
+                # No task mutation: stopping text generation never cancels an analysis job.
+                stopped.set()
+                # Keep the waiter alive until its bounded model call exits; it owns the semaphore.
+                task.add_done_callback(lambda done:done.exception() if not done.cancelled() else None)
+        return StreamingResponse(stream(),media_type='application/x-ndjson',
+            headers={'Cache-Control':'no-store','X-Accel-Buffering':'no'})
+
+    @app.get(API+'/jobs/{job_id}/statistics')
+    async def job_statistics(job_id:str, request:Request):
+        _,job=resource(request,'jobs',job_id,'report.read')
+        from .statistics import published_statistics, excel_bytes
+        params=dict(request.query_params)
+        format=params.pop('format','json')
+        if set(params)-{'group','metric','side','chart'} or format not in ('json','xlsx'):
+            raise WorkbenchError('invalid_statistics')
+        if not assistant_capacity.acquire(blocking=False):raise WorkbenchError('assistant_busy',429)
+        try:
+            result=await run_in_threadpool(published_statistics,store,job,**params)
+            if format=='json':return result
+            content=await run_in_threadpool(excel_bytes,result)
+            return Response(content,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                            headers={'Content-Disposition':'attachment; filename="statistics.xlsx"'})
         finally:assistant_capacity.release()
 
     @app.get(API+'/admin/resources')
@@ -395,6 +538,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 item['elapsed_seconds']=elapsed if isinstance(elapsed,(int,float)) and not isinstance(elapsed,bool) and 0<=elapsed<1e12 else None
                 report=db.execute("SELECT id FROM artifacts WHERE job_id=? AND state='published' AND access!='raw' AND media_type='text/html' ORDER BY name,id LIMIT 1",(row['id'],)).fetchone()
                 item['report_artifact_id']=report['id'] if report else None
+                item['result_storage']=archive_summary(db,row['id'])
                 result.append(item)
         return {'items':result,'next_cursor':next_cursor(rows,limit)}
 
@@ -437,6 +581,18 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             job=queued(db,actor,project,'prepare',{},identity('request'),dataset)
         return {'id':dataset,'status':'accepted','job':public_job(job)}
 
+    @app.post(API+'/projects/{project}/uploads/reuse')
+    async def reuse_attachment(project:str,request:Request):
+        actor=user(request,True);auth.authorize(actor,project,'dataset.write')
+        value=await body(request,('name','sha256','size','side','kind'),('name','sha256','size'))
+        from .inputs import reuse_upload
+        result=await run_in_threadpool(reuse_upload,store,project,actor['id'],value['name'],value['sha256'],value['size'],
+                                      value.get('side','target'),value.get('kind','trace'),quota)
+        if result['reused']:
+            with store.db(write=True) as db:job=queued(db,actor,project,'prepare',{},identity('request'),result['id'])
+            result['job']=public_job(job)
+        return result
+
     @app.post(API+'/projects/{project}/uploads',status_code=202)
     async def upload(project:str,request:Request):
         actor=user(request,True);auth.authorize(actor,project,'dataset.write')
@@ -460,24 +616,31 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     def job_actions(row,allowed,actor):
         if 'analyze' not in allowed:return []
+        archive_actions=result_archives.actions(row)
         from .version_lifecycle import version_datasets
         with store.db() as db:
             try:version_datasets(db,row['kind'],json.loads(row['request']),row['dataset_id'])
-            except WorkbenchError:return []
+            except WorkbenchError:return archive_actions
         if row['status'] in ('accepted','queued','ready','preparing','running'):
             return [] if row['cancel_requested'] else ['cancel']
         if row['status'] in ('failed','cancelled','recovery_required'):
             return ['rerun'] if row['error_code']=='analysis_engine_changed' else ['resume','rerun']
-        if row['status'] in ('completed','partial'):return ['rerun']
+        if row['status'] in ('completed','partial'):return ['rerun']+archive_actions
         return []
 
     @app.post(API+'/projects/{project}/jobs',status_code=202)
     async def submit(project:str,request:Request):
         actor=user(request,True);auth.authorize(actor,project,'task.submit')
-        value=await body(request,('request_key','dataset_ids','profile_id','kind','mode','windows','history_ids','application_name','frame_platform'),('request_key','dataset_ids','profile_id','kind'))
-        if value.get('frame_platform','all') not in ('all','aosp','harmony'):raise WorkbenchError('invalid_frame_platform')
+        value=await body(request,('request_key','dataset_ids','profile_id','kind','mode','windows','history_ids','application_name','frame_platform','scheduled_at','duration_threshold_ms'),('request_key','dataset_ids','profile_id','kind'))
+        from .reservations import execution_time
+        schedule_value=value.pop('scheduled_at',None)
+        if value.get('frame_platform','all') not in ('all','aosp','harmony','guest'):raise WorkbenchError('invalid_frame_platform')
         if value['kind'] not in TASK_KINDS or value.get('mode','frame_duration') not in MODES:raise WorkbenchError('invalid_analysis_kind')
         if value['kind']=='startup':value.pop('mode',None)
+        if 'duration_threshold_ms' in value:
+            from .contracts import duration_threshold
+            if value['kind']!='trace' or value.get('mode','frame_duration')!='frame_duration':raise WorkbenchError('invalid_duration_threshold')
+            value['duration_threshold_ms']=duration_threshold(value['duration_threshold_ms'])
         if not isinstance(value['request_key'],str) or not 1<=len(value['request_key'])<=128:raise WorkbenchError('invalid_request_key')
         if not isinstance(value['dataset_ids'],list) or not value['dataset_ids'] or len(value['dataset_ids'])>100:raise WorkbenchError('invalid_datasets')
         if any(not isinstance(item,str) or not item for item in value['dataset_ids']):raise WorkbenchError('invalid_datasets')
@@ -494,6 +657,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             try:normalized=validate_window_rows([dict(window,trace=window['asset_id']) for window in value['windows']])
             except ValueError:raise WorkbenchError('invalid_windows') from None
             value['windows']=[dict(asset_id=original['asset_id'],**{key:item for key,item in row.items() if key not in ('trace','trace_url','asset_id')}) for original,row in zip(value['windows'],normalized)]
+        from .analysis_reuse import submission_identity,reusable_job,reusable_job_id,remember_job
+        reuse_config,reuse_key,historical_job=await run_in_threadpool(submission_identity,store,project,value,analysis_revision) if schedule_value is None else (None,None,None)
         with store.db(write=True) as db:
             profile=db.execute('SELECT * FROM profiles WHERE id=? AND (project_id=? OR project_id IS NULL)',(value['profile_id'],project)).fetchone()
             if not profile:raise WorkbenchError('not_found',404)
@@ -501,8 +666,18 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             require_default_tool(db,profile)
             frozen=dict(value);key=frozen.pop('request_key');frozen['configuration']=json.loads(profile['config']);frozen['profile_revision']=profile['revision']
             old=db.execute('SELECT * FROM jobs WHERE project_id=? AND creator=? AND request_key=?',(project,actor['id'],key)).fetchone()
-            if old and old['request_digest']==request_digest(frozen):
+            # Replays remain valid after the reservation time has passed.
+            scheduled_at=execution_time(schedule_value,replay=bool(old))
+            digest=request_digest(dict(frozen,scheduled_at=scheduled_at) if scheduled_at is not None else frozen)
+            if old and old['request_digest']==digest:
                 return public_job(old,job_actions(old,actions(actor,project),actor))
+            alias_key='analysis-request:'+request_digest([project,actor['id'],key])
+            alias=db.execute('SELECT value FROM settings WHERE key=?',(alias_key,)).fetchone()
+            if alias:
+                remembered=json.loads(alias['value'])
+                if remembered['digest']!=digest:raise WorkbenchError('idempotency_conflict',409)
+                previous=db.execute('SELECT * FROM jobs WHERE id=? AND project_id=?',(remembered['job'],project)).fetchone()
+                if previous:return dict(public_job(previous,job_actions(previous,actions(actor,project),actor)),reused=True)
             for dataset in value['dataset_ids']:
                 if not db.execute('SELECT 1 FROM datasets WHERE id=? AND project_id=?',(dataset,project)).fetchone():raise WorkbenchError('not_found',404)
                 data=db.execute('SELECT status,request,error_code FROM datasets WHERE id=?',(dataset,)).fetchone()
@@ -515,13 +690,25 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     raise WorkbenchError('version_data_not_ready',409)
             for prior in value.get('history_ids',[]):
                 if not db.execute("SELECT 1 FROM jobs WHERE id=? AND project_id=? AND status IN ('completed','partial')",(prior,project)).fetchone():raise WorkbenchError('not_found',404)
-            job=queued(db,actor,project,'analysis',frozen,key)
-        return public_job(job,job_actions(job,actions(actor,project),actor))
+                if archive_summary(db,prior)['state'] not in ('local','archive_failed'):raise WorkbenchError('history_results_archived',409)
+            if old and old['request_digest']!=digest:raise WorkbenchError('idempotency_conflict',409)
+            if reuse_config!=frozen['configuration']:reuse_key=None;historical_job=None
+            job=(reusable_job_id(db,historical_job) if historical_job else None) or reusable_job(db,reuse_key)
+            reused=job is not None
+            if not reused:
+                job=queued(db,actor,project,'analysis',frozen,key,scheduled_at=scheduled_at)
+                remember_job(db,reuse_key,job)
+            else:
+                remember_job(db,reuse_key,job)
+                audit(db,actor['id'],'job.reused',job['id'],project)
+                db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(alias_key,encode(dict(digest=digest,job=job['id']))))
+        return dict(public_job(job,job_actions(job,actions(actor,project),actor)),reused=reused)
 
     @app.get(API+'/jobs/{job_id}')
     def job_get(job_id:str,request:Request):
         actor,row=resource(request,'jobs',job_id)
         result=public_job(row,job_actions(row,actions(actor,row['project_id']),actor))
+        with store.db() as db:result['result_storage']=archive_summary(db,job_id)
         projection=json.loads(row['projection'] or '{}')
         if row['kind']=='analysis' and row['status'] in ('failed','partial') and not projection.get('analysis_error_code'):
             # Older jobs did not persist the engine's failure classification.
@@ -536,7 +723,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         result['progress']['resources']={key:value for key,value in projection.get('resources',{}).items() if key in numeric}
         result['progress']['stage_resources']={phase:{key:value for key,value in values.items() if key in ('peak_rss_bytes','sampled_seconds','cpu_seconds')} for phase,values in projection.get('stage_resources',{}).items()}
         result['analysis_diagnostic']={key:value for key,value in projection.items()
-                                      if key in ('analysis_error_code','analysis_coverage','resource_limit_kind','memory_budget_bytes','memory_observed_bytes','time_budget_seconds','time_observed_seconds')}
+                                      if key in ('analysis_error_code','analysis_coverage','resource_limit_kind','memory_budget_bytes','memory_observed_bytes','time_budget_seconds','time_observed_seconds','resource_limit_value','resource_observed_value')}
         # Bounded service history: no worker paths, command lines or engine owners.
         with store.db() as db:
             attempts=db.execute('SELECT number,phase,status,started,finished,reason FROM attempts WHERE job_id=? ORDER BY number DESC LIMIT 21',(job_id,)).fetchall()
@@ -548,6 +735,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     async def job_action(job_id:str,action:str,request:Request):
         actor,row=resource(request,'jobs',job_id,'task.submit',True)
         if action not in job_actions(row,actions(actor,row['project_id']),actor):raise WorkbenchError('action_unavailable',409)
+        if action in ('archive','load-results'):
+            await body(request,())
+            result_archives.submit(row,action,actor)
+            return {'id':job_id,'accepted':True}
         rerun=await body(request,('request_key',),('request_key',)) if action=='rerun' else None
         if rerun and (not isinstance(rerun['request_key'],str) or not 1<=len(rerun['request_key'])<=128):raise WorkbenchError('invalid_request_key')
         with store.db(write=True) as db:
@@ -653,7 +844,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     def index():return HTMLResponse(index_html)
     @app.get('/web/{name}')
     def asset(name:str,request:Request):
-        if name not in ('app.js','style.css'):raise WorkbenchError('not_found',404)
+        if name not in ui_assets:raise WorkbenchError('not_found',404)
         if request.query_params.get('v') not in (None,release):raise WorkbenchError('release_changed',409)
-        return Response(ui_assets[name],media_type='text/javascript' if name=='app.js' else 'text/css')
+        return Response(ui_assets[name],media_type={'app.js':'text/javascript','watermark.js':'text/javascript','upload-hash.js':'text/javascript','style.css':'text/css','codrax.svg':'image/svg+xml'}[name])
     return app

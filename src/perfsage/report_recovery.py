@@ -56,12 +56,21 @@ def identity(row):
 
 
 def atomic_text(path, text):
+    return _atomic_write(path,lambda stream:stream.write(text))
+
+
+def atomic_json(path, value, **options):
+    """Keep formatted output without materializing a second full result string."""
+    return _atomic_write(path,lambda stream:json.dump(value,stream,**options))
+
+
+def _atomic_write(path, write):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            stream.write(text)
+            write(stream)
             stream.flush()
             os.fsync(stream.fileno())
         # Windows readers/virus scanners can briefly hold the destination

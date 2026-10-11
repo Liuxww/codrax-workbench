@@ -30,7 +30,8 @@ from .importer import scan
 from ..analysis.pipeline import (analyze_observation, analysis_policy,
                                 interval_image_work_hypotheses, interval_network_hypotheses)
 from ..analysis.results import _hypothesis_title
-from .jank_detection import HM_RECEIVE_VSYNC, PRESENT_WAIT
+from .jank_detection import HM_RECEIVE_VSYNC, PRESENT_WAIT, excluded_jank_thread
+from .application_scope import recover_frame_thread_names
 from .legacy_report_adapter import _marked_frame_trace_window
 from .trace_converter import validate_config as validate_conversion
 from .window_inputs import acquire_traces, read_windows
@@ -39,15 +40,13 @@ from .window_inputs import acquire_traces, read_windows
 LOG = logging.getLogger('perfsage.vnext.windows')
 # The resync diagnostic ("Choreographer#doFrame - resynced ...") is not a
 # second frame. Require a numeric VSYNC immediately after the doFrame marker.
-_DOFRAME = re.compile(r'^\s*(?:Choreographer[#.]doFrame|doFrame)\s+(\d+)\b', re.I)
+from ..aosp_frame_identity import DO_FRAME as _DOFRAME, DRAW_FRAME as _RENDER_FRAME_ID
 _HM_FRAME = re.compile(r'^\s*(?:H:)?OnVsyncEvent(?:\s|$)', re.I)
 _HM_FRAME_TIME = re.compile(r'\bnow:(\d+)\b', re.I)
 _PRESENT = re.compile(r'Waiting for PresentFence', re.I)
 _SWAP = re.compile(r'(?:^|[#.: ])(?:egl)?swapBuffers(?:WithDamageKHR)?(?:$|[ (])', re.I)
 _POST_AND_WAIT = re.compile(r'postAndWait', re.I)
 _RENDER_DRAW = re.compile(r'(?:^|[#.: ])(?:syncAndDrawFrame|drawFrames?)(?:$|[ (])',re.I)
-_RENDER_FRAME_ID = re.compile(
-    r'(?:^|[#.: ])(?:syncAndDrawFrame|drawFrames?)\s+(\d+)\b',re.I)
 _FRAME_BOOKKEEPING = re.compile(
     r'^Choreographer#(?:setMetaDataFps|scheduleVsyncLocked)(?:\s|$)', re.I)
 _FRAME_DRAW_WORK = re.compile(
@@ -63,7 +62,7 @@ def _candidate_frames(raw, start_ns, end_ns, limit=256, frame_platform='all'):
     received=raw.get('_window_received_vsync') or {}
     for tid, spans in (raw.get('functions') or {}).items():
         name = (raw.get('thread_names') or {}).get(str(tid), '')
-        if name == 'android.anim':
+        if excluded_jank_thread(name):
             continue
         for span in spans:
             if collect_received:
@@ -247,13 +246,13 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
     """
     names=raw.get('thread_names') or {}
     render_ids={str(tid) for tid,name in names.items() if 'renderthread' in name.lower()}
-    if not render_ids:
-        return dict(status='no_render_thread',markers=[],thread_ids=[],
-                    attribution='no_same_process_render_thread',
-                    attribution_reason='no_render_thread_marker_in_trace')
     process_ids=raw.get('thread_process_ids') or {}
     owners={str(tid) for tid in application_thread_ids}
     frame_rows=list(application_frames)
+    from ..aosp_frame_identity import frame_id
+    frame_rows=[dict(frame,do_frame_vsync_id=identity) if identity is not None else frame
+                for frame in frame_rows
+                for identity in [frame_id(frame.get('name') or frame.get('function_name'))]]
     resolved=[(str(frame['thread_id']),frame.get('process_id') or
                process_ids.get(str(frame['thread_id']))) for frame in frame_rows]
     resolved.extend((tid,process_ids.get(tid)) for tid in owners
@@ -280,7 +279,7 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
                 marker_available=any(_SWAP.search(row['name']) for row in functions)
                 selected=index.select_functions(offsets) if offsets else []
             for span in selected:
-                if 'renderthread' in names.get(str(span['owner_tid']),'').lower():
+                if _RENDER_FRAME_ID.search(span['function_name']) or _SWAP.search(span['function_name']):
                     item=dict(thread_id=int(span['owner_tid']),name=span['function_name'],
                         start_ns=int(span['start_ns']),end_ns=int(span['end_ns']),
                         process_id=process_ids.get(str(span['owner_tid'])))
@@ -290,9 +289,8 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
         else:
             marker_available=any(_SWAP.search(span.get('name') or '') for spans in
                 (raw.get('functions') or {}).values() for span in spans)
-            for tid,name in names.items():
-                if 'renderthread' not in name.lower():continue
-                for span in (raw.get('functions') or {}).get(tid,[]):
+            for tid,spans in (raw.get('functions') or {}).items():
+                for span in spans:
                     match=_RENDER_FRAME_ID.search(span.get('name') or '')
                     if (match or _SWAP.search(span.get('name') or '')) and span.get('marker_complete',True):
                         item=dict(thread_id=int(tid),name=span['name'],
@@ -308,9 +306,14 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
     owned_rows=[row for row in catalog['markers'] if row.get('process_id') and
                 int(row['process_id'])==application_pid]
     owned_frames=[row for row in catalog['render_frames'] if row.get('process_id') and
-                  int(row['process_id'])==application_pid]
-    render_ids.update(str(row['thread_id']) for row in owned_rows)
+                  int(row['process_id'])==application_pid and str(row['thread_id']) not in owners]
+    # An unnumbered window may still observe an owned submission, but it
+    # cannot be advertised as a doFrame/DrawFrame pair.
+    render_ids.update(str(row['thread_id']) for row in owned_rows
+                      if 'renderthread' in names.get(str(row['thread_id']),'').lower()
+                      and str(row['thread_id']) not in owners)
     render_ids.update(str(row['thread_id']) for row in owned_frames)
+    owned_rows=[row for row in owned_rows if str(row['thread_id']) in render_ids]
     if not render_ids:
         return dict(status='no_matching_render_thread',markers=[],thread_ids=[],
                     application_pid=application_pid,attribution='no_same_process_render_thread',
@@ -668,7 +671,7 @@ def _fallback_threads(raw, start_ns, end_ns, limit=4):
     ranked = []
     for tid, intervals in (raw.get('states') or {}).items():
         thread_name = (raw.get('thread_names') or {}).get(str(tid), '')
-        if thread_name == 'android.anim':
+        if excluded_jank_thread(thread_name):
             continue
         activity = sum(_overlap(int(row[0]), int(row[1]), start_ns, end_ns)
                        for row in intervals if row[2] in ('running', 'runnable', 'd', 'io'))
@@ -701,6 +704,7 @@ def _load_window_trace(path, config) -> WindowTrace:
     _, raw, parse_status = _parse_source((source, cache_path, limits))
     if raw is None:
         raise ValueError('Trace parse failed: %s' % parse_status.get('error', 'unknown error'))
+    recover_frame_thread_names(raw,path)
     raw_policy = analysis_policy(config, 'window')
     return WindowTrace(path, source, raw, raw_policy,
                        TraceBounds(raw.get('first_ns'), raw.get('last_ns'),
@@ -1140,6 +1144,11 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all', 
 
 
 def _html(result):
+    from perfsage.output_branding import watermark_html
+    return watermark_html(_html_content(result))
+
+
+def _html_content(result):
     stylesheet = (Path(__file__).resolve().parents[3] / 'static' / 'report.css').read_text(encoding='utf-8')
     def h(value):
         return escape(str(value), quote=True)
@@ -1356,22 +1365,25 @@ def run_window_workbook(workbook_path, workspace, *, kind, download_workers=4,
 
 def run_window_rows(input_rows, workspace, *, kind, download_workers=4,trace_workers=2,
                     backend='numpy',config_path=None,frame_platform='all',analysis_config=None,
-                    completed_batches=None,on_batch=None,cancelled=lambda:False,allow_partial=False,publication_guard=None):
+                    completed_batches=None,on_batch=None,cancelled=lambda:False,allow_partial=False,publication_guard=None,on_result=None):
     """Structured windows delegate to the same facts, roots and report path."""
     from .window_inputs import validate_window_rows
     rows=validate_window_rows(input_rows)
     if kind not in ('fence-gap', 'startup'):
         raise ValueError('kind must be fence-gap or startup')
-    if frame_platform not in ('all','aosp','harmony'):
-        raise ValueError('frame_platform must be all, aosp or harmony')
+    if frame_platform not in ('all','aosp','harmony','guest'):
+        raise ValueError('frame_platform must be all, aosp, harmony or guest')
     if not 1 <= int(trace_workers) <= 32:
         raise ValueError('Trace workers must be between 1 and 32')
     if kind == 'startup':
         from .startup_windows import run_startup_rows
+        startup_config=dict(analysis_config) if analysis_config is not None else load_configuration(config_path)
+        startup_config['frame_platform']=frame_platform
         return run_startup_rows(rows, workspace,
             download_workers=download_workers, trace_workers=trace_workers,
-            config_path=config_path,analysis_config=analysis_config,
+            config_path=config_path,analysis_config=startup_config,
             cancelled=cancelled,publication_guard=publication_guard)
+    if frame_platform=='guest':frame_platform='aosp'
     workspace = Path(workspace).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
     config = dict(analysis_config) if analysis_config is not None else load_configuration(config_path)
@@ -1465,15 +1477,18 @@ def run_window_rows(input_rows, workspace, *, kind, download_workers=4,trace_wor
         report['status']=('cancelled' if cancelled() else 'failed' if results and failed==len(results)
                           else 'partial' if failed else 'completed')
     from contextlib import nullcontext
-    from ..report_recovery import atomic_text
+    from ..report_recovery import atomic_text,atomic_json
     with (publication_guard or nullcontext)():
-        atomic_text(workspace/'result.json',json.dumps(report,ensure_ascii=False,indent=2))
+        LOG.info('stage=report_serialization trace_count=%s windows=%s',len(by_trace),len(results))
+        atomic_json(workspace/'result.json',report,ensure_ascii=False,indent=2)
+        LOG.info('stage=report_render trace_count=%s windows=%s',len(by_trace),len(results))
         if kind=='fence-gap':
             from .window_report import render_fence_window_report
             html=render_fence_window_report(report)
         else:
             html=_html(report)
         atomic_text(workspace/'report.html',html)
+    if on_result is not None:on_result(dict(status=report.get('status','completed')))
     from ..result_retention import clean_completed_run
     clean_completed_run(workspace,report.get('status','completed'))
     return workspace / 'report.html'

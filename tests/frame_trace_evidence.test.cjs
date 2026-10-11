@@ -1,5 +1,11 @@
 const assert=require('node:assert/strict');
 require('../static/frame_trace_evidence.js');
+const fullCause='binder transaction被foundation阻塞，H:OHOS::ErrCode OHOS::AppExecFwk::OverlayManagerHost::HandleGetTargetOverlayModuleInfo(OHOS::MessageParcel &, OHOS::MessageParcel &)高负载';
+const shortCause=globalThis.PerfSageFrameTraceEvidence.causeTitle(fullCause);
+assert.equal(shortCause,'binder transaction被foundation阻塞，HandleGetTarge…高负载');
+assert.equal(Array.from(shortCause.split('，')[1].replace('高负载','')).length,15);
+assert.equal(globalThis.PerfSageFrameTraceEvidence.causeTitle('measure高负载'),'measure高负载');
+assert(fullCause.includes('OHOS::MessageParcel')); // source evidence stays intact
 const tracks=['main','worker'].map((name,i)=>({thread_key:String(i),thread_name:name,kind:'state',events:[{name:'S',start_ms:0,end_ms:8,duration_ms:8,depth:0}]}));
 const w={duration_ms:10,tracks,relations:[{kind:'wakeup',label:'唤醒',source_thread:'1',target_thread:'0',source_ms:8,target_ms:8,evidence_id:'event:1'}]};
 let html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:w,description:'合成Trace'}});
@@ -75,6 +81,26 @@ for(const evidence of [{baseline:counterWindow},{startup:true,target:counterWind
   assert(!counterHtml.includes('separateCounter'));
 }
 assert.equal(JSON.stringify(counterWindow),originalCounterWindow);
+const markedWindow={duration_ms:10,main_thread_key:'main',evidence_events:[{id:'work',rank:1,label:'work高负载'}],
+  evidence_relations:['wake'],tracks:[
+    {thread_key:'main',thread_name:'application',kind:'slice',events:[{id:'work',name:'work',start_ms:0,end_ms:8,depth:0}]},
+    {thread_key:'worker',thread_name:'blocking worker',kind:'state',events:[{id:'running',name:'Running',start_ms:0,end_ms:8}]},
+    {thread_key:'unused',thread_name:'unrelated service',kind:'state',events:[{id:'sleep',name:'Sleep',start_ms:0,end_ms:8}]}],
+  relations:[{id:'wake',kind:'wakeup',source_thread:'worker',target_thread:'main',source_ms:8,target_ms:8,evidence_id:'wake'}]};
+const beforeMarked=JSON.stringify(markedWindow);
+html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:markedWindow}});
+assert(html.includes('application')&&html.includes('blocking worker'));
+assert(html.includes('应用主线程')&&html.includes('blocking worker → application：唤醒'));
+assert(html.includes('unrelated service'));
+assert(html.includes('同期上下文'));
+assert.equal(JSON.stringify(markedWindow),beforeMarked);
+const crowded={...markedWindow,evidence_relations:[],tracks:markedWindow.tracks.map(t=>t.thread_key==='main'?{...t,kind:'state',events:[
+  {name:'Sleep',start_ms:0,end_ms:8},{name:'Sleep',start_ms:8.2,end_ms:8.3},{name:'Sleep',start_ms:8.5,end_ms:8.6}]}:t),relations:[8,8.3,8.6].map((time,i)=>({id:'crowd'+i,kind:'wakeup',source_thread:'worker',target_thread:'main',source_ms:time,target_ms:time,evidence_id:'wake'+i}))};
+const crowdedBefore=JSON.stringify(crowded);
+html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:crowded}});
+assert.equal((html.match(/marker-end=/g)||[]).length,1);
+assert(html.includes('展示 1 条主要关联（已提取 3 条）'));
+assert.equal(JSON.stringify(crowded),crowdedBefore);
 const bareCounterWindow={duration_ms:10,tracks:[{thread_key:'1',thread_name:'main',kind:'slice',events:[
   {id:'bare-name',name:'inputconsumer',marker_type:'C',start_ms:0,end_ms:10},
   {id:'phase-name',name:'phaseCounter',ph:'C',start_ms:0,end_ms:10},

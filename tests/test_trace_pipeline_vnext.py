@@ -147,6 +147,23 @@ def test_frame_trace_window_includes_real_dependency_thread_facts():
                for event in track['events'])
 
 
+def test_frame_trace_window_preserves_observed_multihop_wakeup_arrows():
+    raw=dict(thread_names={'7':'main','8':'worker','9':'service'},
+             states={str(tid):[(0,100_000_000,'sleep',1,2,0)] for tid in (7,8,9)},
+             wakes={'7':[dict(timestamp_ns=80_000_000,waker_tid=8,source_line=12),
+                         dict(timestamp_ns=100_000_000,waker_tid=8,source_line=13)],
+                    '8':[dict(timestamp_ns=40_000_000,waker_tid=9,source_line=11),
+                         dict(timestamp_ns=30_000_000,waker_tid=99,source_line=10)]})
+    window=frame_trace_window(raw,7,0,100_000_000,[],dependency_thread_ids=[8,9])
+    assert [(r['source_thread'],r['target_thread'],r['source_ms']) for r in window['relations']]==[
+        ('9','8',40),('8','7',80)]
+    assert all(r['id']==r['evidence_id'] for r in window['relations'])
+    assert not window['relations_truncated']
+    # A displayed thread alone never justifies an invented arrow.
+    raw['wakes']={}
+    assert frame_trace_window(raw,7,0,100_000_000,[],dependency_thread_ids=[8,9])['relations']==[]
+
+
 def test_frame_query_extracts_only_same_process_render_thread_markers():
     raw={'states':{'7':[(0,50_000_000,'running',1,2,0)],
                    '8':[(0,50_000_000,'running',3,4,0)],

@@ -17,19 +17,28 @@ def progress_path(directory, endpoint_id):
     return directory / ('codrax-progress-' + key + '.json')
 
 
+def retained_progress_path(directory, endpoint_id):
+    """Small monitoring results live outside the disposable invocation folder."""
+    return progress_path(directory.parent/'codrax-metrics',endpoint_id) if directory.name=='codrax' else progress_path(directory,endpoint_id)
+
+
 class EndpointProgress:
     """Bounded per-worker telemetry; failures never affect execution results."""
     def __init__(self, directory, endpoint_id):
         self.endpoint_id = endpoint_id
         self.path = progress_path(directory, endpoint_id)
+        self.retained_path = retained_progress_path(directory, endpoint_id)
         self.started = time.time()
         self.successful = self.failed = 0
         self.recent = deque(maxlen=61)
         self.owner = None
+        self.ancestors = []
         self.lock = Lock()
         try:
             import psutil
             self.owner = dict(pid=os.getpid(), start_identity=format(psutil.Process(os.getpid()).create_time(), '.6f'))
+            for parent in psutil.Process(os.getpid()).parents()[:16]:
+                self.ancestors.append(dict(pid=parent.pid,start_identity=format(parent.create_time(),'.6f')))
         except Exception:
             pass
         self._save()
@@ -60,12 +69,21 @@ class EndpointProgress:
         try:
             value = dict(schema=1, endpoint_id=self.endpoint_id, owner=self.owner,
                          started_at=self.started, updated_at=time.time(), successful=self.successful,
-                         failed=self.failed, recent=list(self.recent))
+                         failed=self.failed, recent=list(self.recent),ancestors=self.ancestors)
             temporary.write_text(json.dumps(value), encoding='utf-8')
             os.replace(str(temporary), str(self.path))
+            if self.retained_path!=self.path:
+                self.retained_path.resolve().relative_to(self.path.parent.parent.resolve())
+                self.retained_path.parent.mkdir(parents=True,exist_ok=True)
+                retained_temporary=self.retained_path.with_suffix('.tmp')
+                retained_temporary.write_text(json.dumps(value),encoding='utf-8')
+                os.replace(str(retained_temporary),str(self.retained_path))
         except Exception:
             try: temporary.unlink()
             except OSError: pass
+            if 'retained_temporary' in locals():
+                try:retained_temporary.unlink()
+                except OSError:pass
 
 
 @contextmanager

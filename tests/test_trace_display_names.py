@@ -4,6 +4,21 @@ from perfsage.trace_thread_names import recover_thread_names
 from perfsage.vnext.trace_display_names import resolve_frame_trace_names
 
 
+def test_application_label_recovers_main_thread_without_mutating_facts(tmp_path):
+    from perfsage.vnext.trace_display_names import recover_application_labels
+    path=tmp_path/'names.ftrace'
+    path.write_text('sched_switch: prev_comm=com.example.music prev_pid=7 next_comm=Binder next_pid=8\n',encoding='utf8')
+    rows=[dict(source_id='s',thread_id=7,scope=dict(application='<...>'),result={}),
+          dict(source_id='s',thread_id=9,scope=dict(application='用户应用'),result={}),
+          dict(source_id='s',thread_id=10,scope={},result={})]
+    before=deepcopy(rows)
+    projected=recover_application_labels(rows,[dict(source_id='s',path=str(path))])
+    assert projected[0]['scope']['application']=='com.example.music'
+    assert projected[1]['scope']['application']=='用户应用'
+    assert projected[2]['scope']['application']=='应用未识别（主线程 TID 10）'
+    assert rows==before and projected[0]['result'] is rows[0]['result']
+
+
 def test_scheduler_names_replace_abbreviated_headers_and_fallback_is_explicit(tmp_path):
     trace = tmp_path / 'trace.ftrace'
     trace.write_text('sched_switch: prev_comm=HeapTaskDaemon prev_pid=28583 '

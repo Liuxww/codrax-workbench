@@ -70,7 +70,7 @@ def test_excel_focus_does_not_hide_first_draw_before_focus():
     facts=dict(end_us=3100000,thread_names={42:'app',44:'RenderThread'},
         thread_process_ids={42:40,44:40},slices=[
             dict(id='frame',thread_id=42,name='Choreographer#doFrame 123',start_us=1100000,end_us=1200000),
-            dict(id='draw',thread_id=44,name='DrawFrame',start_us=1120000,end_us=1250000),
+            dict(id='draw',thread_id=44,name='DrawFrame 123',start_us=1120000,end_us=1250000),
             dict(id='focus',thread_id=42,name='MSG_WINDOW_FOCUS_CHANGED',start_us=1300000,end_us=1310000)])
     row,error=_discover_in_window(window,facts,'capture.sys')
     assert error is None
@@ -123,9 +123,13 @@ def test_aosp_excel_uses_three_phases_official_flow_and_interactive_report(tmp_p
         'app-42 (42) [000] .... 1.150000: sched_switch: prev_comm=app prev_pid=42 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n',
         _line(42,42,1.200,'B','activityStart'),_line(42,42,1.230,'E',''),
         _line(42,42,1.250,'B','activityResume'),_line(42,42,1.260,'E',''),
-        _line(42,42,1.300,'B','performTraversals'),_line(42,42,1.350,'E',''),
+        _line(42,42,1.300,'B','Choreographer#doFrame 1'),
+        _line(42,42,1.301,'B','performTraversals'),_line(42,42,1.350,'E',''),
+        _line(42,42,1.351,'E',''),
+        _line(44,42,1.380,'B','DrawFrames 1'),
         _line(44,42,1.390,'B','eglSwapBuffers'),_line(44,42,1.400,'E',''),
         _line(44,42,1.400,'C','QueuedBuffer - com.example.app/Main#0|1'),
+        _line(44,42,1.405,'E',''),
         _line(42,42,1.450,'B','contentDone'),_line(42,42,1.600,'E',''),
     ]),encoding='utf-8')
     book=tmp_path/'launch.xlsx';_workbook(book,trace=trace.as_uri(),start=1000,end=1500)

@@ -315,6 +315,11 @@ def case_section(case_id, result):
 
 
 def render_batch_report(index, cases, *, introduction=''):
+    from .output_branding import watermark_html
+    return watermark_html(_render_batch_report_content(index,cases,introduction=introduction))
+
+
+def _render_batch_report_content(index, cases, *, introduction=''):
     apps=defaultdict(list)
     for case_id,result in cases:
         apps[str(result.get('scope',{}).get('app_name') or '未标明应用')].append((case_id,result))

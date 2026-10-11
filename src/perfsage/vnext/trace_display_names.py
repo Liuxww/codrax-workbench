@@ -5,6 +5,41 @@ from ..trace_thread_names import display_thread_name, recover_thread_names
 from .lock_owner_trace import mark_lock_owner_relations
 
 
+def recover_application_labels(findings,sources):
+    """Recover missing display scopes without mutating analysis or copying Trace facts."""
+    paths={row['source_id']:row.get('path') for row in sources}
+    pending=defaultdict(set);resolved={}
+    def valid(value):return str(value or '').strip() not in ('','<...>')
+    for row in findings:
+        scope=row.get('scope') or {}
+        if any(valid(scope.get(key)) for key in ('application','app','app_name')):continue
+        facts=row.get('result') or {};tid=row.get('thread_id');source=row.get('source_id')
+        name=next((str(value) for value in (scope.get('application_name'),scope.get('process_name'),
+                                          facts.get('process_name'),facts.get('thread_name')) if valid(value)),None)
+        if not name:
+            window=facts.get('frame_trace_window') or {}
+            name=next((track.get('thread_name') for track in window.get('tracks') or []
+                       if str(track.get('thread_key'))==str(tid) and valid(track.get('thread_name'))),None)
+        if name:resolved[(source,tid)]=name
+        elif tid is not None:pending[source].add(tid)
+    for source,tids in pending.items():
+        for tid,name in recover_thread_names(paths.get(source),tids,{}).items():
+            if name!='线程 %s'%tid:resolved[(source,tid)]=name
+    output=[]
+    for row in findings:
+        scope=row.get('scope') or {}
+        if any(valid(scope.get(key)) for key in ('application','app','app_name')):
+            output.append(row);continue
+        name=resolved.get((row.get('source_id'),row.get('thread_id')))
+        if not name:name='应用未识别（主线程 TID %s）'%row.get('thread_id','未知')
+        scope=dict(scope)
+        for key in ('application','app','app_name'):
+            if not valid(scope.get(key)):scope.pop(key,None)
+        scope['application']=name
+        output.append(dict(row,scope=scope))
+    return output
+
+
 def resolve_frame_trace_names(frames, findings, sources):
     paths = {row['source_id']: row.get('path') for row in sources}
     pending = defaultdict(list)

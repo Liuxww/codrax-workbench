@@ -967,7 +967,8 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
         page=page.replace('</style>',TOC_STYLE+'</style>')
         page=page.replace('<main>','<aside class="report-sidebar"><strong>本页目录</strong><nav aria-label="卡片与问题目录"><ul id="report-directory"></ul></nav></aside><main>')
         page=page.replace('</html>',TOC_SCRIPT+'<script>'+resource_script+'\n'+timeline_script+'\nPerfSageResourceTables.mount(document);PerfSageFrameTimeline.mount(document);</script></html>')
-        path=root/(level+'.html'); atomic_text(path,page); paths[level]=str(path)
+        from .output_branding import watermark_html
+        path=root/(level+'.html'); atomic_text(path,watermark_html(page)); paths[level]=str(path)
     atomic_text(root/'scope_fragments.json',json.dumps({
         'schema_version':'unified_scope_previews/0.1',
         'styles':styles,

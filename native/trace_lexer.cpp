@@ -519,6 +519,7 @@ EXPORT int perfsage_build_trace_index(const char* input_utf8,const char* output_
     std::unordered_map<std::string,std::uint64_t> interned;
     std::unordered_map<std::int64_t,std::pair<std::uint64_t,std::uint32_t>> thread_names;
     std::unordered_map<std::int64_t,std::int64_t> thread_processes;
+    std::unordered_map<std::int64_t,bool> next_info_present;
     std::unordered_map<std::int64_t,ActiveState> active;
     std::unordered_map<std::int64_t,std::int64_t> running_cpu,last_cpu;
     std::unordered_map<std::int64_t,std::vector<std::size_t>> stacks;
@@ -599,6 +600,19 @@ EXPORT int perfsage_build_trace_index(const char* input_utf8,const char* output_
         if (row.semantic_kind==SCHED_SWITCH) {
             const auto prev=row.semantic_a,nxt=row.semantic_b;
             const auto priority_kind=intern("__sched_priority",16);
+            // Keep exact policy payloads, including unknown formats. A missing
+            // snapshot after a known one is a barrier, not a carried policy.
+            const auto info_offset=line.find("next_info=",row.body_start);
+            const bool has_info=info_offset!=std::string::npos && info_offset<row.body_start+row.body_length;
+            const auto previous_info=next_info_present.find(nxt);
+            if (nxt && (has_info || (previous_info!=next_info_present.end() && previous_info->second))) {
+                const auto policy_kind=intern("__sched_next_info",17);
+                const auto policy_body=has_info ? std::string(line.data()+row.body_start,row.body_length) : std::string();
+                const auto offset=intern(policy_body.data(),policy_body.size());
+                events.push_back({row.timestamp_ns,nxt,row.cpu,policy_kind,offset,17,
+                    static_cast<std::uint32_t>(policy_body.size()),line_number,0});
+                next_info_present[nxt]=has_info;
+            }
             if (prev && (row.semantic_flags&HAS_C)) {
                 const auto body=std::string("priority=")+std::to_string(row.semantic_c);
                 const auto body_offset=intern(body.data(),body.size());

@@ -10,6 +10,7 @@ _REALTIME = re.compile(r'\brealtime_ts\s*=\s*(\d+)(?=\s|$)')
 _MARKER_EVENTS = ('print', 'trace_marker', 'tracing_mark_write',
                   'tracing_mark_write_xacct', 'xacct_tracing_mark_write')
 UNIX_MIN_US = 946684800000000
+CLOCK_ALIGNMENT_VERSION = 'filename-first-event/2'
 
 
 def filename_capture_time(path):
@@ -70,9 +71,13 @@ def source_clock_alignment(path, facts):
                     uncertainty_ns=999999999, capture_start_ns=start, capture=capture)
     first = facts.get('first_ns')
     if capture is not None and isinstance(first, int) and not isinstance(first, bool) and first >= 0:
-        return dict(status='estimated_first_event', origin='filename_and_first_observed_event',
+        # Acquisition contract: the filename's Beijing second denotes the
+        # first recorded event, not an earlier unobserved capture start. Treat
+        # that specified instant as the anchor; do not add a one-second window
+        # which would wrongly reject frames near operation boundaries.
+        return dict(status='aligned', origin='filename_and_first_observed_event',
                     offset_ns=capture['capture_start_unix_us']*1000-first,
-                    uncertainty_ns=999999999, capture_start_delay_ns=None, capture=capture,
+                    uncertainty_ns=0, contract=CLOCK_ALIGNMENT_VERSION, capture=capture,
                     first_observed_ns=first)
     return dict(status='capture_start_clock_missing' if capture else 'wall_clock_anchor_missing',
                 capture=capture, first_observed_ns=facts.get('first_ns'))

@@ -18,6 +18,10 @@
   const controllers = new Map();
   instances.forEach(article => {
     const panels = [...article.querySelectorAll('[data-startup-cause-title]')];
+    panels.forEach(panel=>{
+      const summary=panel.querySelector('summary');
+      if(summary){summary.title=summary.textContent;summary.textContent=globalThis.PerfSageFrameTraceEvidence.causeTitle(summary.textContent);}
+    });
     if (!panels.length) return;
     let candidates = panels, selected = panels[0];
     function show(panel, zoom = false) {

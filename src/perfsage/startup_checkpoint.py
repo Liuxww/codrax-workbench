@@ -8,7 +8,8 @@ def startup_identity(record):
     return stable_id('startup-decision', dict(marker_policy='non-stack-marker-exclusion/1',
                                              state_analysis_policy='state-mix-60/1',
                                              investigation_pruning_policy='startup-contribution/1',
-                                             first_frame_policy='owned-draw-completion/1', record=record))
+                                             first_frame_policy='frame-id-linked-draw-completion/2',
+                                             desktop_response_policy='receive-transaction-rs-fence/1', record=record))
 
 
 def check_cancelled(cancelled):

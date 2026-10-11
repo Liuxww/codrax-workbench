@@ -76,6 +76,9 @@ def scan_startups(path, side='target', application=None,association_config=None)
                      if pid==tid and stamp>=resume]
         if not app_buffers:continue
         first_frame,package,_=app_buffers[0]
+        from .startup_identity import is_container_infrastructure
+        if is_container_infrastructure(package,association_config.get('guest_desktop_names',())):
+            continue
         render_threads=sorted({emitter for stamp,pkg,emitter in app_buffers
                                if pkg==package and emitter is not None and emitter!=tid})
         # Bind-to-first-buffer identifies the launch instance, not merely a
@@ -190,6 +193,8 @@ def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,
                     if key not in preloaded:preloaded[key]=parse_cached(key)
                     located=locate_guest_startups(preloaded[key][0],key,side,application,association_config)
                 records.extend(located)
+    from .startup_platform import select_startup_platform
+    records=select_startup_platform(records,(analysis_config or {}).get('frame_platform','all'))
     if not any(row['side']=='target' for row in records):
         raise ValueError('No application startup lifecycle and owning main thread were located; ordinary frame traffic is not a startup')
     if stop_at_first_frame:

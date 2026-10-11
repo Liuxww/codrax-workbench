@@ -89,8 +89,9 @@ class ReportingTest(unittest.TestCase):
 
     def test_frontend_displays_target_and_baseline_function_name_as_frame_id(self):
         script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
-        self.assertIn('${kv("帧 ID",data?.function_name)}', script)
-        self.assertIn('<h2>帧 ID：${esc(frameDisplayName(i,idx))}</h2>', script)
+        self.assertIn('${kv("帧 ID",frameIdentityLabel(data))}', script)
+        self.assertIn('data?.frame_display_name || data?.function_name', script)
+        self.assertIn('`帧 ID：${esc(frameDisplayName(i,idx))}`', script)
 
     def test_match_reason_is_shown_beside_frame_title_not_inside_detail_panel(self):
         script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")
