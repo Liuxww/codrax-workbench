@@ -84,7 +84,8 @@ def test_one_endpoint_runs_two_calls_and_keeps_outputs_separate(tmp_path,monkeyp
         return dict(result={'status':'unknown','conclusions':[]},endpoint_id=endpoint['id'],elapsed_ms=1)
     monkeypatch.setattr(codrax_runner,'_execute',execute)
     config={'enabled':True,'semantic_version':'synthetic','executables':[{'id':'one','path':sys.executable}]}
-    summary,_=delegate(run,findings,[{'source_id':'s1','path':str(trace),'format':'text_ftrace','sha256':'a'*64}],config)
+    summary,_=delegate(run,findings,[{'source_id':'s1','path':str(trace),'format':'text_ftrace','sha256':'a'*64}],config,
+                       total_target_jank=40)
     assert peak==2 and sorted(seen)==['frame-'+str(i) for i in range(4)]
     assert summary['submitted']==4 and summary['unknown']==4
     assert len({row['observation_id'] for row in summary['results']})==4
@@ -108,7 +109,8 @@ def test_one_endpoint_starts_two_real_cli_processes(tmp_path):
     findings=[dict(eligibility_finding(),observation_id='process-'+str(i)) for i in range(2)]
     config={'enabled':True,'semantic_version':'synthetic','executables':[{
         'id':'one','path':sys.executable,'args':[str(script),'{output_json}',str(tmp_path)]}]}
-    summary,_=delegate(run,findings,[{'source_id':'s1','path':str(trace),'format':'text_ftrace','sha256':'b'*64}],config)
+    summary,_=delegate(run,findings,[{'source_id':'s1','path':str(trace),'format':'text_ftrace','sha256':'b'*64}],config,
+                       total_target_jank=20)
     assert summary['failed']==0 and summary['unknown']==2
     assert len(list(tmp_path.glob('*.started')))==2
     for finding in findings:
@@ -310,7 +312,7 @@ def test_enabled_codrax_requires_explicit_disk_artifact_placeholder():
             {'path':sys.executable,'args':['--request','{request_prompt}']} ]})
 
 
-def test_codrax_binary_sys_requires_text_conversion(tmp_path):
+def test_codrax_text_probe_distinguishes_binary_sys(tmp_path):
     binary=tmp_path/'capture.sys';binary.write_bytes(b'\x00\x13\x01\x02binary')
     assert _codrax_text_path({'path':str(binary),'format':'openharmony_sys'}) is None
     text_trace=tmp_path/'capture-text.sys'

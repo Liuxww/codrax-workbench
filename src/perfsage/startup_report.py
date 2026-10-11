@@ -26,7 +26,9 @@ def fmt(value, unit=''):
 
 
 def supplementary_evidence(row):
-    causes=[classify_java_lock_cause(cause) for cause in row.get('supplementary_explanations') or []]
+    from .analysis.impact import prioritize_conclusions
+    causes=prioritize_conclusions([classify_java_lock_cause(cause)
+        for cause in row.get('supplementary_explanations') or []],preserve_primary=False)
     if not causes:return ''
     text = '<h3>进一步分析</h3>'+table(['解释','证据'],[
         [e(cause['root_cause']),e(cause['evidence'])] for cause in causes])
@@ -392,7 +394,10 @@ def render_startup_report(result):
                      '<b class="bad">'+fmt(item['delta_ms'],' ms')+'</b>' if item['delta_ms']>0 else fmt(item['delta_ms'],' ms')]
                     for item in entries]) if entries else '')
         fs = [f for f in result['findings'] if f['application_name']==row['application_name'] and any(a['startup_id']==row['startup_id'] and a['trace_id']==row['trace_id'] for a in f['affected'])]
-        ref = representative(row,baselines)
+        paired=row.get('startup_comparison')
+        ref = (next((b for b in baselines if b['trace_id']==paired.get('baseline_trace_id')
+                     and b['startup_id']==paired.get('baseline_startup_id')),None)
+               if paired is not None else representative(row,baselines))
         scale = max(row['evidence_end_us']-row['start_us'],ref['evidence_end_us']-ref['start_us'] if ref else 0)
         local_rows = []
         def local_delta(f):
@@ -437,7 +442,7 @@ def render_startup_report(result):
              else ' · 启动完成 '+fmt(row['durations_ms']['complete'],' ms') if 'complete' in row['durations_ms'] else ' · 完成时间未提供')+'</p>'+
             '<h3>'+first_label+('暂无可比基线统计' if delta is None else '比基线组均值'+('增加 '+fmt(delta,' ms') if delta>0 else '减少 '+fmt(-delta,' ms') if delta<0 else '持平'))+'</h3>'+
             '<h3>启动阶段统计</h3>'+table(['启动指标','耗时'],_stage_metrics(row))+
-            conclusions+flow_table+''.join(budgets)+'<h3>本次目标时序</h3>'+timeline(row,scale,fs,'target')+reference_html+(timeline(ref,scale,[],'baseline') if ref else '')+
+            _paired_startup_html(row)+conclusions+flow_table+''.join(budgets)+'<h3>本次目标时序</h3>'+timeline(row,scale,fs,'target')+reference_html+(timeline(ref,scale,[],'baseline') if ref else '')+
             '<div class="startup-timeline-legend"><span style="--c:#c63d35">差异片段</span><span style="--c:#2f6fed">目标执行阶段</span>'+
             '<span style="--c:#a9b4c2">基线执行阶段</span><span style="--c:#9a6518">关键依赖线程／同步等待</span><span style="--c:#e4e9f0">未定位片段</span>'+
             '<span class="milestone-key">响应／首帧／内容加载完成</span></div>'+
@@ -449,6 +454,31 @@ def render_startup_report(result):
         [e(r['application_name']),e(labels[(r['trace_id'],r['startup_id'])]),source_label(r,result.get('synthetic',False)),
          fmt(r['durations_ms'].get('first_frame'),' ms')] for r in baselines])+'</article>')
     return _render_page(result,overview,findings,details)
+
+
+def _paired_startup_html(row):
+    comparison=row.get('startup_comparison')
+    if not comparison:return ''
+    investigation=comparison.get('investigation') or {}
+    causes=investigation.get('causes') or []
+    if causes:
+        content=''.join('<details><summary>'+e(c['root_cause'])+' · '+fmt(c['impact_duration_ms'],' ms')+
+            '</summary><p>'+e(c['evidence'])+'</p><p class="sub">涉及阶段：'+
+            e('、'.join(LABELS.get(s,s) for s in c.get('stages') or []) or '完整启动区间')+'</p></details>' for c in causes)
+        if investigation.get('status')=='partial':
+            content+='<p class="sub">已解释增加 '+fmt(investigation.get('explained_ns',0)/1e6,' ms')+'；其余 '+fmt(investigation.get('unexplained_ns',0)/1e6,' ms')+' 尚未确认根因。</p>'
+    else:
+        reasons={'ambiguous_startup_identity':'存在多个同身份基线，保留组统计，不强行逐次配对。',
+                 'incompatible_startup_boundaries':'两侧启动边界口径不一致，不能进行确定性差异调查。',
+                 'raw_startup_facts_unavailable':'缺少双侧原始事实，不能进行确定性差异调查。',
+                 'startup_comparison_query_budget':'本次调查预算未覆盖启动差异取证。',
+                 'startup_comparison_query_failed':'双侧差异取证未完成，以下保留目标启动分析。'}
+        status=investigation.get('status')
+        text=('目标启动没有耗时增加，以下保留目标启动分析。' if status=='no_regression' else
+              '耗时增量不足以形成主要差异根因，以下保留目标启动分析。' if status=='no_material_regression' else
+              reasons.get(comparison.get('reason'),'当前证据不能解释启动耗时差异，以下保留目标启动分析。'))
+        content='<p class="sub">'+e(text)+'</p>'
+    return '<h3>启动差异调查</h3>'+content
 
 
 def _population_html(group,anchors,problems=(),labels=None,synthetic=False):

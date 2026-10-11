@@ -23,6 +23,17 @@ EVENT_KINDS = frozenset(("click", "swipe", "gesture", "bind", "start", "resume",
 LIFECYCLE_KINDS = frozenset(("bind", "start", "resume", "pause", "stop"))
 
 
+def _reference_scope(target, baseline):
+    """Keep business scope, but take frame identity only from the reference."""
+    scope = dict(target.get('scope') or {})
+    for key in ('do_frame_vsync_id', 'vsync_id', 'frame_vsync_id', 'frame_ids'):
+        scope.pop(key, None)
+    platform = baseline['_frame_platform']
+    scope['platform'] = platform
+    scope['do_frame_vsync_id' if platform == 'aosp' else 'vsync_id'] = baseline['_vnext_vsync_id']
+    return scope
+
+
 def _contract_pairs(contract):
     if not contract:
         return []
@@ -78,6 +89,7 @@ def _semantic_scope_key(target, baseline):
 
 def _frame_rows(raw, source, thread_ids, matching_scope):
     from perfsage.startup_identity import is_container_infrastructure
+    from perfsage.aosp_frame_identity import application_frame_thread
     names=raw.get('thread_names') or {}
     pids=raw.get('thread_process_ids') or {}
     def excluded(tid):
@@ -92,7 +104,7 @@ def _frame_rows(raw, source, thread_ids, matching_scope):
         if excluded(tid):continue
         for row in rows:
             match = DO_FRAME.match(str(row.get("name") or ""))
-            if match:
+            if match and application_frame_thread(raw,tid):
                 candidates.append((int(tid), row, int(match.group(1))))
     # ReceiveVsync is the application frame entry. OnVsyncEvent is only a
     # fallback on threads without that entry, not another nested frame.
@@ -392,6 +404,34 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
                 groups[key]["targets"].append(target)
                 groups[key]["baselines"].append(baseline)
 
+    # A user-selected two-Trace comparison does not require business metadata.
+    # Keep this identity separate from statistical execution pairing.
+    from .frame_comparison_scope import application_frame_threads
+    for pair in (contract or {}).get('frame_source_pairs', []):
+        target_id=pair['target_source_id'];baseline_id=pair['baseline_source_id']
+        baseline_raw=raw_by_source.get(baseline_id) or {}
+        for target in observations:
+            if (target.get('source_id')!=target_id or target.get('side')!='target'
+                    or target.get('metric_kind')!='jank' or target['observation_id'] in paired_target_ids):
+                continue
+            scope=target.get('scope') or {}
+            app=_scope_value(scope,('application','application_name','app_name'))
+            if not app:continue
+            threads=application_frame_threads(baseline_raw,app)
+            if not threads:continue
+            tid=threads[0]
+            baselines=[row for row in observations if row.get('source_id')==baseline_id
+                       and row.get('side')=='baseline' and row.get('metric_kind')=='jank'
+                       and row.get('thread_id')==tid]
+            if not baselines:
+                baselines=[dict(observation_id=stable_id('frame-population',[baseline_id,tid]),
+                    source_id=baseline_id,thread_id=tid,metric_kind='frame_population',
+                    scope=dict(application=app))]
+            key=(target_id,baseline_id,('frame_only',app))
+            group=groups.setdefault(key,dict(targets=[],baselines=[]))
+            group['targets'].append(target);group['baselines'].extend(baselines)
+            paired_target_ids.add(target['observation_id'])
+
     matcher = InteractionFrameMatcher()
     rows = []
     references = []
@@ -462,6 +502,7 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
                            for row in baseline_frames}
         baseline_jank_frames = set()
         for row in members["baselines"]:
+            if row.get('metric_kind')!='jank':continue
             located_baseline = _locate_observation(row, baseline_frames)
             if located_baseline is not None:
                 baseline_jank_frames.add(located_baseline["function_name"])
@@ -489,6 +530,7 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
             rows.append(dict(target_observation_id=target["observation_id"],
                 baseline_observation_id=reference_id, status=status, score=match.get("score"),
                 quality=match.get("quality"), reasons=list(match.get("reasons") or []),
+                reason_summary=match.get('reason_summary'),
                 pair_difference=match.get('pair_difference'),match_basis=match.get('match_basis'),
                 equivalent_baseline_frame_keys=list(match.get('equivalent_baseline_frame_keys') or [])))
             references.append(dict(observation_id=reference_id, source_id=baseline_source_id,
@@ -496,7 +538,8 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
                 thread_id=baseline["thread_id"], metric_id=stable_id("frame-reference-metric", reference_id),
                 metric_kind="jank_reference", count=(1 if status == "baseline_jank" else 0),
                 is_anomalous=(status == "baseline_jank"),
-                scope=dict(target.get("scope") or {}), sample_id=target.get("sample_id"),
+                scope=_reference_scope(target, baseline), top_function=baseline['function_name'],
+                sample_id=target.get("sample_id"),
                 metric_definition_id=target.get("metric_definition_id"),
                 start_ns=baseline["_vnext_start_ns"], end_ns=baseline["_vnext_end_ns"],
                 evidence_refs=[baseline_source.get("path"), baseline.get("_vnext_row_id")],

@@ -64,6 +64,8 @@ def common_plan(message, context=None):
         if '启动' in text:parameters['analysis_kind'] = 'startup'
         platform=requested_frame_platform(text)
         if platform:parameters['frame_platform']=platform
+        cross=requested_side_platforms(text)
+        if cross:parameters['frame_platform_by_side']=cross
         return validate_plan({'action':'submit_analysis', 'parameters':parameters}, message, context)
     matches = []
     for action, words in (
@@ -139,6 +141,15 @@ def requested_frame_platform(message):
     return 'aosp' if aosp else 'harmony' if harmony else None
 
 
+def requested_side_platforms(message):
+    text=message.lower()
+    if ('卓易通' not in text or not any(word in text for word in ('安卓','aosp'))
+            or not any(word in text for word in ('对比','比较'))):return None
+    # Order is a draft default, visibly editable in the confirmation dialog.
+    android=min((text.find(word) for word in ('安卓','aosp') if word in text))
+    return dict(target='guest',baseline='aosp') if text.find('卓易通')<android else dict(target='aosp',baseline='guest')
+
+
 def attachment_draft(message, context):
     """Only unambiguous selected-input requests bypass model intent routing."""
     text=message.lower()
@@ -155,6 +166,8 @@ def attachment_draft(message, context):
     if platform:parameters['frame_platform']=platform
     for word,mode in (('雷达','jank_event_sync'),('帧间隔','frame_interval'),('帧耗时','frame_duration')):
         if word in text:parameters['mode']=mode
+    cross=requested_side_platforms(text)
+    if cross:parameters['frame_platform_by_side']=cross
     return validate_plan({'action':'submit_analysis','parameters':parameters},message,context)
 
 
@@ -251,11 +264,14 @@ def ask_action(endpoint, message, timeout, context=None, emit=None):
              'do not put today, morning, analysis task or other filter words in query. '
              'Past running tasks do not imply status running. Optional fields use empty strings. '
              'parameters contains only explicitly requested form changes. If none, use {}. '
+             'For dialogue replies use restrained Markdown: emphasize the main takeaway with **bold**, '
+             'use short paragraphs and lists only when helpful; use headings only for longer answers. '
+             'Optional analysis_intensity accepts low/medium/high for explicitly requested analysis strength; medium is recommended and the UI default. Tell users only that higher intensity may take longer; never disclose delegation percentages. '
              'For current form submission do not set any default parameters or clear selections. '
              'Only use resources explicitly named by the user, or selected_job_id when the user explicitly references the open task. '
              'Missing or ambiguous targets use help. Dataset IDs must be explicitly written or present in context.attachments, which are user-selected uploads. History IDs must be explicit. '
              'When the user asks to compare or analyze attachments, use submit_analysis with their dataset_ids, preserving target/baseline roles. Never invent attachment IDs. '
-            'Support frame_platform all/aosp/harmony/guest when explicitly requested; 卓易通应用 means guest (Harmony desktop plus AOSP application). Do not confuse assistant dialogue with the Codrax analysis engine. '
+            'Support frame_platform all/aosp/harmony/guest when explicitly requested; 卓易通应用 means guest (Harmony desktop plus AOSP application). Cross-platform frame comparison supports frame_platform_by_side {target:guest,baseline:aosp} or the reverse; keep dataset target/baseline roles explicit. Do not confuse assistant dialogue with the Codrax analysis engine. '
              'For dropped-frame analysis, 东湖丢帧, AOSP丢帧 and 双框架丢帧 are business aliases for frame_platform aosp, not all. '
              'An explicit range such as 1.2s到3.4s selects window analysis. Do not invent time parameters; the server extracts bounds. '
              'No credentials, arbitrary files, URLs or code in parameters. Submit, import, logout and mutations require UI confirmation. '
@@ -271,6 +287,7 @@ def ask_action(endpoint, message, timeout, context=None, emit=None):
         request_data['messages']=[
             dict(role='system',content='Summarize the published performance report in Chinese. '
                  'Return JSON with only a reply string. Explain the main performance problems, '
+                 'Use restrained Markdown: bold the main cause and its key impact, not entire paragraphs. '
                  'their reported impact and concrete causes, using only the supplied excerpts. '
                  'Cite factual claims as [1], [2], etc. Do not add counts across excerpts or invent missing evidence. '
                  'For broad questions summarize actual overview conclusions: lead with the main cause, affected frames '

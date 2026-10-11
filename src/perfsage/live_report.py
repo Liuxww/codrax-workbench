@@ -59,5 +59,6 @@ def publish_six_page_report(output, input_paths):
         portfolio={'status': 'READY_FOR_REVIEW', 'summary': '', 'solutions': []},
         unified_case_analyses=analyses, unified_scope_previews=fragments)
     destination = output / 'report.html'
-    atomic_text(destination, ReportRenderer().render(data, report_title='codrax分析报告'))
+    from .output_branding import write_report
+    destination=write_report(destination, ReportRenderer().render(data, report_title='Codrax 分析报告'),atomic_text)
     return str(destination)

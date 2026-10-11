@@ -60,7 +60,7 @@ class Settings:
     history_database_path: str = ""
     history_selected_dataset_ids: tuple = ()
     history_minimum_comparable_datasets: int = 3
-    report_output_path: str = str(PROJECT_ROOT / "outputs" / "perfsage_report.html")
+    report_output_path: str = str(PROJECT_ROOT / "outputs" / "codrax-report.html")
     report_title: str = "codrax分析报告"
     report_context_validation_mode: str = "continue"
     report_state_path: str = ""
@@ -173,7 +173,7 @@ class Settings:
             history_minimum_comparable_datasets=max(
                 1, int(history.get("minimum_comparable_datasets", 3))
             ),
-            report_output_path=_project_path(report.get("output_path") or "outputs/perfsage_report.html"),
+            report_output_path=_project_path(report.get("output_path") or "outputs/codrax-report.html"),
             report_title=str(report.get("title") or "codrax分析报告"),
             report_context_validation_mode=str(report.get("context_validation_mode", "continue")),
             report_state_path=_project_path(report["state_path"]) if report.get("state_path") else "",

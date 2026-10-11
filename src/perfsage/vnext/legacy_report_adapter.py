@@ -726,7 +726,7 @@ def _project_frame_trace(finding, hypothesis, target, baseline, interval):
     from ..analysis.explanations import mark_explanations
     target_window = _marked_frame_trace_window(finding, hypothesis)
     extra_causes = target['analysis_results'][1:]
-    if target_window is None and extra_causes and (finding.get('result') or {}).get('frame_trace_window'):
+    if target_window is None and (extra_causes or baseline) and (finding.get('result') or {}).get('frame_trace_window'):
         target_window = deepcopy(finding['result']['frame_trace_window'])
         target_window['main_thread_key'] = str(finding.get('thread_id') or '')
     target_window = _mark_supplementary_frame_causes(target_window, finding, extra_causes)
@@ -743,10 +743,12 @@ def _project_frame_trace(finding, hypothesis, target, baseline, interval):
             finding['start_ns']), int(finding['end_ns']), [hypothesis])
     baseline_window = (baseline.get('result', {}).get('frame_trace_window') if baseline else None)
     trace_evidence = (dict(title='Trace缩略图', target=target_window,
-                           baseline=baseline_window) if target_window else None)
+                           baseline=deepcopy(baseline_window)) if target_window or baseline_window else None)
     interval_trace_evidence = interval.get('trace_evidence') if interval else None
     if interval_trace_evidence:
         trace_evidence = deepcopy(interval_trace_evidence)
+        if baseline_window:
+            trace_evidence['baseline'] = deepcopy(baseline_window)
         chart = trace_evidence.get('target')
         if chart and (interval.get('interval_work') or interval.get('explanations')):
             chart_start = chart.get('start_ns')
@@ -794,6 +796,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                    high_load_threads=high_load_threads,
                                    priority_competitors=[])])
         target['frame_display_name']=_frame_display_name(finding)
+        from ..analysis.evidence_dedup import primary_function_evidence
+        target['analysis_results'][0].update(primary_function_evidence(finding,hypothesis))
         interval = (finding.get('window_evidence') or {})
         if hypothesis.get('mechanism')=='lock_contention' and (hypothesis.get('wait_detail') or {}).get('lock_kind')=='java_monitor':
             target['analysis_results'][0]['lock_kind']='java_monitor'
@@ -875,6 +879,9 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             baseline_states = baseline.get('result', {}).get('states_ns', {})
             match_status = comparison.get('frame_match_status')
             match_reasons = comparison.get('frame_match_reasons') or []
+            from ..frame_match_reason import match_reason
+            short_reason = match_reason(dict(reason_summary=comparison.get('frame_match_reason_summary'),
+                                            reasons=match_reasons))
             baseline_data = dict(vsync_id=_frame_vsync(baseline),
                                  frame_display_name=_frame_display_name(baseline),
                                  function_name=baseline.get('top_function') or (
@@ -884,24 +891,29 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                  frame_status=('jank' if match_status == 'baseline_jank' else 'normal'
                                                if match_status == 'baseline_normal' else
                                                'jank' if _number(baseline.get('count')) > 0 else 'normal'),
-                                 match_reason='；'.join(str(value)
-                                                       for value in match_reasons) or '帧级匹配算法配对',
+                                 match_reason=short_reason,
                                  trace_url=_trace_url(baseline),
                                  metrics=[dict(name=name, value=value/1e6, unit=' ms')
                                           for name, value in baseline_states.items()],
                                  scheduler_states=[dict(name=name, duration_ms=value/1e6) for name, value in baseline_states.items()])
         trace_evidence = _project_frame_trace(finding, hypothesis, target, baseline, interval)
+        from .paired_frame_report import project_difference, project_causes, conclusion_mode
+        measurements = project_difference(finding, baseline, trace_evidence) if baseline else []
+        differences = project_causes(finding, trace_evidence) if baseline else []
+        mode = conclusion_mode(differences)
         frames.append(dict(frame_key=finding['observation_id'], **scope, target=target, baseline=baseline_data,
                            interval_label=interval.get('interval_label') if interval else None,
                            baseline_match=(dict(matched=bool(baseline),
-                                                reason=('；'.join(str(value) for value in comparison.get('frame_match_reasons', []))
-                                                        or '帧级匹配算法配对') if baseline else
+                                                reason=short_reason if baseline else
                                                 ('基线 Trace 采集未覆盖该时段'
                                                  if unmatched_frame_reasons.get(finding['observation_id']) == 'baseline_capture_not_covered'
                                                  else '无可信逐样本配对'),
                                                 score=comparison.get('frame_match_score'))
                                            if profile['has_baseline'] else dict(not_applicable=True)),
-                           difference_results=target['analysis_results'] if baseline else [],
+                           difference_results=differences if mode == 'difference' else [],
+                           comparison_measurements=measurements,
+                           difference_investigation=(comparison.get('investigation') or {}),
+                           conclusion_mode=mode,
                            key_evidence=([dict(rank=1, root_cause_id=hypothesis.get('mechanism', 'unknown'),
                                                high_load_threads=high_load_threads, io_file=io_other_files,
                                                other_functions=other_functions)]
@@ -1276,7 +1288,12 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
                                if row.get('status') == 'unmatched' and row.get('target_observation_id')}
     explanation_audit = {}
     source = frame_mechanism_results if explanation_source is None else explanation_source
-    mechanism_results = source(findings, eligible_ids=frame_members, audit_out=explanation_audit)
+    kwargs=dict(eligible_ids=frame_members,audit_out=explanation_audit)
+    if source is frame_mechanism_results:
+        from ..frame_marker_statistics import FrameMarkerStatistics, default_statistics_path
+        kwargs['marker_history']=FrameMarkerStatistics(default_statistics_path()).snapshot_applications(
+            str((row.get('scope') or {}).get('application') or (row.get('result') or {}).get('process_name') or '') for row in findings)
+    mechanism_results = source(findings, **kwargs)
     frames = _project_frames(findings, by_id, frame_members, profile, unmatched_frame_reasons,
                              mechanism_results, explanation_audit)
     resolve_frame_trace_names(frames, by_id, result.get('sources') or [])

@@ -55,6 +55,32 @@ def test_round_trip_reuses_archive_and_preserves_source(service,tmp_path):
     finally:manager.pool.shutdown(wait=True)
 
 
+def test_archive_removes_branded_compatibility_link(service,tmp_path):
+    from perfsage.output_branding import REPORT_NAME
+    import os
+    store,result,remote,manager,job,actor=setup_archive(service,tmp_path)
+    report=Path(result['artifacts']['report.html'])
+    branded=report.with_name(REPORT_NAME)
+    os.link(report,branded)
+    try:
+        manager.submit(job,'archive',actor)
+        assert wait(manager,store)=='archived'
+        assert not report.exists() and not branded.exists()
+    finally:manager.pool.shutdown(wait=True)
+
+
+def test_archive_preserves_non_equivalent_custom_report(service,tmp_path):
+    from perfsage.output_branding import REPORT_NAME
+    store,result,remote,manager,job,actor=setup_archive(service,tmp_path)
+    custom=Path(result['artifacts']['report.html']).with_name(REPORT_NAME)
+    custom.write_text('different user content',encoding='utf-8')
+    try:
+        manager.submit(job,'archive',actor)
+        assert wait(manager,store)=='archived'
+        assert custom.read_text(encoding='utf-8')=='different user content'
+    finally:manager.pool.shutdown(wait=True)
+
+
 def test_changed_local_result_never_deleted(service,tmp_path):
     store,result,remote,manager,job,actor=setup_archive(service,tmp_path)
     path=Path(result['artifacts']['analysis.json']);path.write_bytes(b'changed')

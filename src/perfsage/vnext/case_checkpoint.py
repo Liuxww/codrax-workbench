@@ -39,7 +39,7 @@ def unpack(receipt):
 
 # Only declared additive counters are reduced. Medians, thresholds, budgets,
 # ratios and severity scores are never added or averaged across executions.
-COUNTERS = frozenset('eligible submitted succeeded supported candidate unknown failed cache_hits deferred answered '
+COUNTERS = frozenset('eligible submitted succeeded supported candidate unknown failed cache_hits deferred answered admitted total_target_jank delegation_limit '
     'target_population investigation_frames deferred_frames selected_target_frames representative_frames '
     'candidate_fragments candidate_sources planned_fragments materialized_fragments summarized_only_fragments '
     'normal_fragments_not_planned omitted_planned_fragments selected_anomaly_fragments '

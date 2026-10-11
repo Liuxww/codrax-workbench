@@ -37,14 +37,23 @@ def validate_request(job):
     if job['kind']!='analysis' or request.get('kind','trace') not in TASK_KINDS:
         raise WorkbenchError('invalid_frozen_request')
     configuration=request.get('configuration');datasets=request.get('dataset_ids')
+    from ..analysis_intensity import validate_intensity
+    validate_intensity(request.get('analysis_intensity','medium'))
     if not isinstance(configuration,dict) or not isinstance(datasets,list) or not datasets:
         raise WorkbenchError('invalid_frozen_request')
     if any(not isinstance(value,str) or not value for value in datasets) or len(set(datasets))!=len(datasets):
         raise WorkbenchError('invalid_frozen_request')
+    if 'dataset_roles' in request:
+        from .dataset_roles import validate_roles
+        validate_roles(request['dataset_roles'],datasets)
     workers=configuration.get('workers',2)
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:raise WorkbenchError('invalid_frozen_request')
     if request.get('mode') is not None and request['mode'] not in MODES:raise WorkbenchError('invalid_frozen_request')
     if request.get('frame_platform','all') not in ('all','aosp','harmony','guest'):raise WorkbenchError('invalid_frozen_request')
+    if 'frame_platform_by_side' in request:
+        from ..vnext.platform_scope import validate_side_platforms
+        validate_side_platforms(request['frame_platform_by_side'])
+        if request.get('kind')!='trace':raise WorkbenchError('invalid_frozen_request')
     if 'duration_threshold_ms' in request:
         from .contracts import duration_threshold
         if request.get('kind','trace')!='trace' or request.get('mode','frame_duration')!='frame_duration':raise WorkbenchError('invalid_frozen_request')
@@ -88,21 +97,25 @@ def reconcile_mapping(store,job):
 
 
 def frozen_inputs(store,job,request):
-    entries=[]
+    entries=[];dataset_ids=[]
     with store.db() as db:
         for dataset_id in request['dataset_ids']:
             row=db.execute('SELECT * FROM datasets WHERE id=? AND project_id=?',(dataset_id,job['project_id'])).fetchone()
             if not row or row['status']!='ready' or not row['manifest']:raise ValueError('dataset_not_ready')
             manifest=json.loads(row['manifest'])
             if not manifest.get('complete') or not manifest.get('entries'):raise ValueError('dataset_not_ready')
-            entries.extend(manifest['entries'])
+            entries.extend(dict(entry) for entry in manifest['entries'])
+            dataset_ids.extend([dataset_id]*len(manifest['entries']))
     # Recheck content and authorization immediately before task submission.
     from .inputs import validate_manifest_entry
-    for entry in entries:
+    for index,entry in enumerate(entries):
         verified=validate_manifest_entry(store,job['project_id'],entry,
                                         lambda:cancellation_requested(store,job['id'],job['attempt']))
         if Path(entry['path']).absolute()!=verified.absolute():raise ValueError('input_path_changed')
         entry['path']=str(verified)
+        # Validate the stored asset contract first, then project its task-local role.
+        from .dataset_roles import apply_role
+        entries[index]=apply_role(entry,request,dataset_ids[index])
     return entries
 
 
@@ -140,13 +153,18 @@ def analysis_failure_summary(workspace,result):
 
 def submit_analysis(store,job,request):
     workspace=execution_workspace(store,job);entries=frozen_inputs(store,job,request)
-    config=dict(request['configuration'])
+    if request.get('frame_platform_by_side') and not {'target','baseline'}.issubset(
+            {entry.get('side') for entry in entries if entry.get('kind')=='trace'}):
+        raise ValueError('跨平台对比需要目标和基线 Trace')
+    from ..analysis_intensity import apply_intensity
+    config=apply_intensity(request['configuration'],request.get('analysis_intensity','medium'))
     allocation=json.loads(job['projection'] or '{}').get('allocated_workers')
     if allocation is not None:
         config['workers']=int(allocation)
         print('分析并发：分配 %s 个 Trace workers（任务请求上限 %s）' %
               (allocation,request['configuration'].get('workers',2)),flush=True)
     if 'frame_platform' in request:config['frame_platform']=request['frame_platform']
+    if 'frame_platform_by_side' in request:config['frame_platform_by_side']=request['frame_platform_by_side']
     auxiliary={}
     for entry in entries:
         if entry.get('context_key'):auxiliary.setdefault(entry['context_key'],[]).append(entry)
@@ -211,7 +229,7 @@ def submit_analysis(store,job,request):
     for window in declared:
         row=dict(window);asset=row.pop('asset_id',None)
         if asset not in by_id:raise ValueError('window_asset_unavailable')
-        row['trace']=by_id[asset]['path'];rows.append(row)
+        row['trace']=by_id[asset]['path'];row['side']=by_id[asset]['side'];rows.append(row)
     if not declared:
         # Uploaded spreadsheets are decoded in this background process. Every
         # reference must resolve to one frozen trace observation, never a URL.
@@ -225,7 +243,7 @@ def submit_analysis(store,job,request):
                          {str(trace.get(field,'')).replace('\\','/') for field in ('path','name','relative_path')}]
                 if len(matches)>1:raise ValueError('window_reference_ambiguous_or_unregistered')
                 if matches:
-                    rows.append(dict(window,trace=matches[0]['path'],trace_url=''))
+                    rows.append(dict(window,trace=matches[0]['path'],trace_url='',side=matches[0]['side']))
                 else:
                     # The workbook is the window input catalog. Delegate local
                     # paths and URL acquisition to the original window adapter.

@@ -8,8 +8,8 @@ EXTRA_ACTIONS = ('datasets', 'profiles', 'roots', 'reports', 'download', 'eviden
                  'reset_account', 'disable_account', 'archive', 'load-results')
 JOB_ACTIONS = ('job', 'cancel', 'resume', 'rerun', 'reports', 'download', 'evidence', 'archive', 'load-results')
 PARAMETERS = {
-    'analysis': ('dataset_ids', 'profile_id', 'analysis_kind', 'mode', 'history_ids', 'frame_platform'),
-    'submit_analysis': ('dataset_ids', 'profile_id', 'analysis_kind', 'mode', 'history_ids', 'frame_platform'),
+    'analysis': ('dataset_ids', 'profile_id', 'analysis_kind', 'mode', 'history_ids', 'frame_platform','frame_platform_by_side','analysis_intensity'),
+    'submit_analysis': ('dataset_ids', 'profile_id', 'analysis_kind', 'mode', 'history_ids', 'frame_platform','frame_platform_by_side','analysis_intensity'),
     'directory': ('root_id', 'relative_path', 'side'),
     'import_directory': ('root_id', 'relative_path', 'side', 'analysis_kind', 'mode', 'frame_platform'),
     'upload': ('side', 'kind'),
@@ -108,6 +108,13 @@ def validate_parameters(action, value, message, context):
             raise ValueError('resource must be explicitly and uniquely named')
     for key, allowed in (('analysis_kind', TASK_KINDS), ('mode', MODES), ('frame_platform', ('all', 'aosp', 'harmony', 'guest')), ('side', ('target', 'baseline')), ('kind', ('trace', 'metrics', 'windows'))):
         if key in value and value[key] not in allowed:raise ValueError('invalid form option')
+    from ..analysis_intensity import validate_intensity
+    validate_intensity(value.get('analysis_intensity','medium'))
+    if 'frame_platform_by_side' in value:
+        from ..vnext.platform_scope import validate_side_platforms
+        validate_side_platforms(value['frame_platform_by_side'])
+        if not ('卓易通' in message and any(word in message.lower() for word in ('安卓','aosp'))):
+            raise ValueError('cross-platform comparison must be explicitly requested')
     if 'relative_path' in value:
         path = value['relative_path']
         if not isinstance(path, str) or not path or len(path) > 1024 or path not in message:

@@ -159,6 +159,7 @@ def _prepare_source(path, windows, workspace, config, association_config, cancel
         return path,None,launches,[],str(exc)
     check_cancelled(cancelled)
     from perfsage.startup_guest import locate_guest_startups
+    parsed[0]['_analysis_platform']=config.get('frame_platform','all')
     guests=locate_guest_startups(parsed[0],path,association_config=association_config)
     return path,parsed,launches,guests,None
 
@@ -178,7 +179,10 @@ def _locate_window(item, path, facts, launches, guests, parse_error, association
         if found is None:
             error=dict(startup_id='Excel row %d' % item['row'],error='STARTUP_APPLICATION_UNRESOLVED: '+reason)
             return None,error,dict(window=item,status='application_unresolved')
-    record=dict(found,startup_id='Excel row %d' % item['row'],start_us=found['start_us'],
+    side=item.get('side','target')
+    if side not in ('target','baseline'):
+        raise ValueError('startup window side must be target or baseline')
+    record=dict(found,side=side,startup_id='Excel row %d' % item['row'],start_us=found['start_us'],
         complete_us=item['end_ms']*1000,application_name=item['application_name'],
         test_case_name=item.get('test_case_name',''),operation_name=item.get('operation_name',''),
         trace_url=item.get('trace_url',''),milestone_evidence=dict(found['milestone_evidence'],
@@ -254,8 +258,10 @@ def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=
     with (publication_guard or nullcontext)():
         if errors:
             atomic_text(analysis_path,payload)
-            atomic_text(workspace/'report.html',html)
+            from ..output_branding import write_report
+            write_report(workspace/'report.html',html,atomic_text)
         atomic_text(workspace/'result.json',payload)
     from ..result_retention import clean_completed_run
     clean_completed_run(workspace,result['status'])
-    return workspace / 'report.html'
+    from ..output_branding import report_path
+    return report_path(workspace)

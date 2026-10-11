@@ -34,6 +34,22 @@ def facts(duration=20000,name='work'):
         process_id=10,thread_role='main',name=name,path=[name],start_us=2000,end_us=2000+duration,depth=0)])
 
 
+@pytest.mark.parametrize('platform',['aosp','harmony','guest'])
+def test_explicit_startup_comparison_needs_no_case_or_operation(platform):
+    target=describe_startup(row(platform=platform,first_frame_us=140000),facts(40000))
+    baseline=describe_startup(row('baseline',platform=platform,first_frame_us=100000),facts(20000))
+    result=analyze_startups([target,baseline])
+    app=result['applications'][0]
+    assert app['target_count']==app['baseline_count']==1
+    assert app['metrics']['first_frame']['target']['median']==140
+    assert app['metrics']['first_frame']['baseline']['median']==100
+    assert any(f['delta_ms']==20 for f in result['findings'])
+    assert all(not s.get('test_case_name') and not s.get('operation_name') for s in result['startups'])
+    summary=result['population_summaries'][0]
+    assert summary['baseline_count']==1 and summary['platform']==platform
+    assert summary['test_case_name']==summary['operation_name']==''
+
+
 @pytest.mark.parametrize('baseline',[False,True])
 def test_startup_details_statistics_precede_timeline_and_causes_are_selectable(baseline):
     measured=facts(40000)

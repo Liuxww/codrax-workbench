@@ -1,0 +1,34 @@
+{
+  "objective": "非真实数据范围内全面审计并优先优化 PerfSage 的分析、前端和运行能力",
+  "started_at_utc": "2026-10-11T20:14:03Z",
+  "deadline_utc": "2026-10-12T00:14:03Z",
+  "max_elapsed_hours": 4,
+  "user_budget_revision": "用户将5小时缩短为4小时；沿用原开始时间，不重置计时；最后30分钟仅验证与交付",
+  "status": "active",
+  "constraints": ["不读取私人配置或真实 Trace", "保留已有未提交修改", "冻结回归基线不因失败重生成", "不自动打开报告或切换生产部署"],
+  "phases": [
+    {"name": "盘点与回归基线", "budget_minutes": 30, "status": "running"},
+    {"name": "高优先级可信分析、运行和交互修复", "budget_minutes": 135, "status": "pending"},
+    {"name": "跨入口、前端与合成规模验收", "budget_minutes": 45, "status": "pending"},
+    {"name": "交付和剩余边界整理", "budget_minutes": 30, "status": "pending"}
+  ],
+  "priorities": [
+    "P0: 确定性结论证据、比较身份与双侧差异、范围和统计一致性",
+    "P0: 数据保护、锁竞争、任务公平并发、取消恢复与产物发布",
+    "P1: 帧/窗口/启动/操作入口一致、预算剪枝和中间文件生命周期",
+    "P1: 对话与任务交互、进度、弹窗、图表、报告下钻和证据可读性",
+    "P2: 已有能力的接线缺口、部署诊断、可维护性和用户说明"
+  ],
+  "completion_policy": "按已验证收益推进，不把最优理解为无限功能扩张；截止时如仍有必要任务，记录剩余范围，不伪报目标全部达成。",
+  "findings": [
+    {"id":"A01","priority":"P0","scope":"任务继续分析","evidence":"engine._rebuild_continuation_aggregates 在赋值前把 cross_frame_patterns 作为参数传入，存在明确的 UnboundLocalError 路径","status":"confirmed_pending_fix"},
+    {"id":"A02","priority":"P1","scope":"启动比较开销与身份","evidence":"startup_comparison 在没有基线的单侧任务仍重复解析展示边界并遍历切片；重复启动样本在没有明确操作身份时保守拒绝配对","status":"audit_pending"},
+    {"id":"A03","priority":"P1","scope":"前端测试与增强脚本","evidence":"Node 测试发现建议卡片测试缺失真实依赖，启动导航测试 DOM 缺少 querySelector；需区分测试替身缺口和缺失图示脚本下的实际退化路径","status":"audit_pending"}
+  ],
+  "completed": [],
+  "validation": [
+    {"suite":"Python 非真实数据全量回归","status":"running","exec_session_id":70743,"command":"pytest tests -q --ignore=tests/test_sys_benchmark.py --ignore=tests/test_workbench_benchmark.py --durations=25 --tb=short"},
+    {"suite":"Node CJS 首轮盘点","status":"12passed_3failed","notes":"workbench_web_behavior 必须传入 app.js；正确调用后通过。其他两个失败待核查测试依赖。"},
+    {"suite":"工作台实际 UI 处理器合成行为","status":"passed","command":"node tests/workbench_web_behavior.cjs src/perfsage/workbench/web/app.js"}
+  ]
+}

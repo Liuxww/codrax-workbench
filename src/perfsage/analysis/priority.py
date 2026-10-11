@@ -2,6 +2,8 @@
 
 LINUX_PRIORITY='linux_sched_lower_number_is_higher'
 HIGHER_PRIORITY='higher_number_is_higher'
+AOSP_PRIORITY='aosp_sched_lower_number_is_higher'
+HARMONY_PRIORITY='harmony_sched_lower_number_is_higher'
 _SAME_SEMANTICS=object()
 
 
@@ -9,7 +11,7 @@ def lower_priority(blocker, waiting, semantics, blocker_semantics=_SAME_SEMANTIC
     if blocker_semantics is _SAME_SEMANTICS:blocker_semantics=semantics
     if semantics is None or semantics!=blocker_semantics:return False
     if blocker is None or waiting is None:return False
-    if semantics==LINUX_PRIORITY:return blocker>waiting
+    if semantics in (LINUX_PRIORITY,AOSP_PRIORITY,HARMONY_PRIORITY):return blocker>waiting
     if semantics==HIGHER_PRIORITY:return blocker<waiting
     return False
 
@@ -30,3 +32,22 @@ def legacy_priority_inputs(blocker, waiting):
     """
     if not 0<=blocker<=100 or not 0<=waiting<=100:return None,None
     return blocker,waiting
+
+
+def scheduler_semantics(raw):
+    """Kernel prio is not QoS or next_info's scheduler group.
+
+    Guest Android frames execute on the Harmony host. The kernels share the
+    numeric ordering of sched_switch prio, not the surrounding policy domain.
+    """
+    platform=raw.get('_analysis_platform')
+    if platform=='aosp':return AOSP_PRIORITY
+    if platform in ('guest','harmony') or raw.get('next_info'):return HARMONY_PRIORITY
+    return LINUX_PRIORITY
+
+
+def low_priority_threshold(policy, semantics):
+    # Do not apply an Android priority threshold to Harmony policy evidence.
+    key=('harmony_low_priority_threshold' if semantics==HARMONY_PRIORITY else
+         'aosp_low_priority_threshold' if semantics==AOSP_PRIORITY else 'low_priority_threshold')
+    return policy.get(key,policy.get('low_priority_threshold') if semantics!=HARMONY_PRIORITY else None)

@@ -149,12 +149,34 @@ function versionPanel(kind,data,title,showAnalysisFields){
 
   
   
+  function groupLockEvents(events){
+    const groups=new Map();
+    for(const event of events){
+      const key=JSON.stringify([event.lock_kind,event.lock_name,event.wait_location,event.blocking_from,
+        event.thread_id,event.owner_tid,event.owner_runtime_id,event.owner_runtime_name]);
+      if(!groups.has(key))groups.set(key,{...event,segments:[],count:0,wall_duration_ms:null});
+      const group=groups.get(key);
+      const identity=JSON.stringify([event.marker,event.start_ns,event.end_ns]);
+      if(group.segments.some(item=>item.identity===identity))continue;
+      group.segments.push({...event,identity});group.count++;
+      if(event.owner_thread_name)group.owner_thread_name=event.owner_thread_name;
+    }
+    for(const group of groups.values()){
+      const spans=group.segments.filter(e=>Number.isFinite(e.start_ns)&&Number.isFinite(e.end_ns)&&e.end_ns>=e.start_ns)
+        .map(e=>[e.start_ns,e.end_ns]).sort((a,b)=>a[0]-b[0]);
+      const merged=[];
+      for(const [a,b] of spans){const last=merged.at(-1);if(last&&a<=last[1])last[1]=Math.max(last[1],b);else merged.push([a,b]);}
+      if(spans.length===group.segments.length)group.wall_duration_ms=merged.reduce((sum,[a,b])=>sum+b-a,0)/1e6;
+    }
+    return [...groups.values()].sort((a,b)=>(b.wall_duration_ms??-1)-(a.wall_duration_ms??-1));
+  }
+
   function compactCauseEvidence(fact, matched, cause){
     if(!SHOW_FRAME_KEY_EVIDENCE)return "";
-    const locks=Array.isArray(cause?.lock_events)?cause.lock_events:[];
+    const locks=groupLockEvents(Array.isArray(cause?.lock_events)?cause.lock_events:[]);
     if(!fact&&!locks.length)return "";
     fact=fact||{};
-    const lockEvidence=locks.length?`<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">锁竞争</div><div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>锁类型</th><th>锁名称／等待位置</th><th>持锁线程</th><th>等待片段时长</th></tr></thead><tbody>${locks.map(event=>`<tr><td>${event.lock_kind==='art_runtime_lock'?'ART 内部锁':'Java Monitor'}</td><td>${esc(event.lock_name)}${event.wait_location?`<br>${esc(event.wait_location)}`:''}${event.blocking_from?`<br>等待调用：${esc(event.blocking_from)}`:''}${event.lock_kind==='java_monitor'?'<br>锁对象标识未提供，不能确认是否为同一对象':''}</td><td>${event.owner_tid!=null?`${esc(event.owner_thread_name||'线程')}（TID ${esc(event.owner_tid)}）`:event.owner_runtime_name?`${esc(event.owner_runtime_name)}（ART 线程 ID ${esc(event.owner_runtime_id)}，Linux TID 未确认）`:'未提供'}</td><td>${event.start_ns!=null&&event.end_ns!=null?`${esc(displayNumber((event.end_ns-event.start_ns)/1e6))} ms（墙钟）`:'未提供'}</td></tr>`).join('')}</tbody></table></div></div>`:''; 
+    const lockEvidence=locks.length?`<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">锁竞争</div><div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>锁类型</th><th>锁名称／等待位置</th><th>持锁线程</th><th>次数</th><th>累计等待时长</th></tr></thead><tbody>${locks.map(event=>`<tr><td>${event.lock_kind==='art_runtime_lock'?'ART 内部锁':'Java Monitor'}</td><td>${esc(event.lock_name)}${event.wait_location?`<br>${esc(event.wait_location)}`:''}${event.blocking_from?`<br>等待调用：${esc(event.blocking_from)}`:''}${event.lock_kind==='java_monitor'?'<br>锁对象标识未提供，不能确认是否为同一对象':''}</td><td>${event.owner_tid!=null?`${esc(event.owner_thread_name||'线程')}（TID ${esc(event.owner_tid)}）`:event.owner_runtime_name?`${esc(event.owner_runtime_name)}（ART 线程 ID ${esc(event.owner_runtime_id)}，Linux TID 未确认）`:'未提供'}</td><td>${event.count}</td><td>${event.wall_duration_ms!=null?`${esc(displayNumber(event.wall_duration_ms))} ms（墙钟并集）`:'未提供'}${event.count>1?`<details><summary>查看 ${event.count} 个片段</summary>${event.segments.map(segment=>`<div>${segment.start_ns!=null&&segment.end_ns!=null?`${esc(displayNumber(segment.start_ns/1e6))} ～ ${esc(displayNumber(segment.end_ns/1e6))} ms；${esc(displayNumber((segment.end_ns-segment.start_ns)/1e6))} ms（墙钟）`:'时间未提供'}</div>`).join('')}</details>`:''}</td></tr>`).join('')}</tbody></table></div></div>`:'';
     const num=v=>v==null?'未提供':displayNumber(v)+' ms';
     const labels={cnt:'调用次数',running_time:'Running',total_time:'总时长',cost:'阻塞时长',runnable_time:'Runnable',sleep_time:'Sleep',d_time:'D',io_time:'IO',caller:'caller',count:'次数',cpu_load:'等效大核运行时长'};
     const otherFunctions=matched?'':(Array.isArray(fact.other_functions)&&fact.other_functions.length?`<div class="table-wrap"><table><thead><tr><th>函数</th><th>Running</th><th>调用次数</th></tr></thead><tbody>${fact.other_functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(num(v.running_time))}</td><td>${esc(v.cnt??"未提供")}</td></tr>`).join('')}</tbody></table></div>`:'');
@@ -423,7 +445,15 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         </div>
 
           ${matched
-          ? analysisResultList(i.difference_results||[],"差异分析",i.key_evidence||[],true)
+          ? ((i.difference_results||[]).length
+            ? analysisResultList(i.difference_results,"差异分析",[],true)
+              +(i.difference_investigation?.status==='partial'?`<p class="muted">已解释两帧差异中的 ${(i.difference_investigation.explained_ns/1e6).toFixed(2)} ms；剩余 ${(i.difference_investigation.unexplained_ns/1e6).toFixed(2)} ms 尚未解释。</p>`:'')
+            : '<p class="muted">'+(i.difference_investigation?.status==='no_regression'
+                ? '目标帧时长不高于基线，未观察到帧时长退化；以下展示目标帧自身的丢帧原因。'
+                : i.difference_investigation?.status==='no_material_regression'
+                  ? '两帧时长增量很小，以下展示目标帧自身的丢帧原因。'
+                  : '当前证据尚不能解释两帧差异，以下按目标丢帧分析输出结论。')+'</p>'+analysisResultList(i.target?.analysis_results||[],"目标帧根因",i.key_evidence||[],false))
+            +((i.comparison_measurements||[]).length?'<details class="analysis-result-group"><summary>查看两帧观测差异（非根因结论）</summary>'+analysisResultList(i.comparison_measurements,"观测差异",[],false)+'</details>':'')
           : analysisResultList(i.target?.analysis_results||[],i.interval_label?"分析结论":"单帧分析",i.key_evidence||[],false)}
           ${i.target?.llm_candidates?.length?`<details class="analysis-result-group"><summary>模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${i.target.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:""}
           ${globalThis.PerfSageFrameTraceEvidence?.render(i)||""}

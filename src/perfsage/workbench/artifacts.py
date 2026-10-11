@@ -140,8 +140,9 @@ def artifact_response(store,row,operation,load_id=None):
     if not path.is_file() or _digest(path)!=row['sha256']:
         raise WorkbenchError('artifact_changed',409)
     if operation=='download':
+        from ..output_branding import public_output_name
         if row['media_type']=='application/json':return JSONResponse(_project(json.loads(path.read_text(encoding='utf-8'))),headers={'Content-Disposition':'attachment; filename="'+row['name']+'"'})
-        return FileResponse(str(path),media_type=row['media_type'],filename=row['name'],content_disposition_type='attachment')
+        return FileResponse(str(path),media_type=row['media_type'],filename=public_output_name(row['name']),content_disposition_type='attachment')
     if row['media_type']!='text/html':raise WorkbenchError('online_report_required')
     # Shared offline renderer remains the sole report projection. Online mode
     # deliberately removes raw-file links until a registered viewer is available.

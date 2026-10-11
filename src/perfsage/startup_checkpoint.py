@@ -4,6 +4,7 @@ from .vnext.contracts import stable_id
 
 
 def startup_identity(record):
+    record={key:value for key,value in record.items() if key!='_startup_pair_queries'}
     # Old completed decisions may include counter/async markers as function work.
     return stable_id('startup-decision', dict(marker_policy='non-stack-marker-exclusion/1',
                                              state_analysis_policy='state-mix-60/1',

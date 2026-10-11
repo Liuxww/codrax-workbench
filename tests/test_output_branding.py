@@ -14,6 +14,37 @@ def test_offline_report_watermark_is_idempotent_and_preserves_content():
     assert 'codrax-output-watermark' in marked and 'CodraxWatermark' in marked
     assert watermark_html(marked)==marked
     assert 'src="http' not in marked
+    assert '<title>Codrax · 报告</title>' in marked
+    assert '<meta name="generator" content="Codrax">' in marked
+    assert 'rel="icon"' in marked and 'data:image/svg+xml;base64,' in marked
+
+
+def test_branded_filename_republishes_legacy_alias_without_stale_content(tmp_path):
+    from perfsage.output_branding import write_report,report_path,public_output_name
+    from perfsage.report_recovery import atomic_text
+    legacy=tmp_path/'report.html'
+    output=write_report(legacy,'first',atomic_text)
+    assert output.name=='codrax-report.html' and output.read_text()=='first'
+    assert legacy.read_text()=='first' and legacy.samefile(output)
+    write_report(legacy,'second',atomic_text)
+    assert legacy.read_text()=='second' and legacy.samefile(output)
+    assert report_path(tmp_path)==output
+    assert public_output_name('report.html')=='codrax-report.html'
+    assert public_output_name('result.json')=='result.json'
+
+
+def test_custom_filename_and_unsupported_link_storage(tmp_path,monkeypatch):
+    import os
+    from perfsage.output_branding import write_report
+    from perfsage.report_recovery import atomic_text
+    def unsupported(*args):raise OSError('no hardlinks')
+    monkeypatch.setattr(os,'link',unsupported)
+    output=write_report(tmp_path/'report.html','content',atomic_text)
+    assert output.name=='codrax-report.html'
+    assert (tmp_path/'report.html').read_text()=='content'
+    assert not list(tmp_path.glob('.report-link-*'))
+    custom=tmp_path/'review.html'
+    assert write_report(custom,'custom',atomic_text)==custom
 
 
 def test_svg_watermark_has_its_own_space_and_skips_icons():

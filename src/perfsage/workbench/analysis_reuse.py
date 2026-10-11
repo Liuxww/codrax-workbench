@@ -25,7 +25,9 @@ def submission_identity(store, project, value, engine_revision):
                 request = json.loads(job['request'])
                 if request.get('configuration') != configuration:
                     continue
-                selectors=('kind','application_name','duration_threshold_ms')
+                selectors=('kind','application_name','duration_threshold_ms','frame_platform_by_side')
+                if request.get('analysis_intensity','medium')!=value.get('analysis_intensity','medium'):
+                    continue
                 if any(request.get(field)!=value.get(field) for field in selectors):
                     continue
                 if (request.get('mode','frame_duration')!=value.get('mode','frame_duration') or
@@ -62,6 +64,8 @@ def analysis_identity(db, project, request, engine_revision):
         if not entries or not manifest.get('complete') or manifest.get('errors'):
             return None
         for entry in entries:
+            from .dataset_roles import apply_role
+            entry = apply_role(entry, request, dataset_id)
             # A content identity is usable only while its frozen file still exists.
             path = Path(entry['path'])
             try:
@@ -94,8 +98,9 @@ def analysis_identity(db, project, request, engine_revision):
             return None
         windows.append(dict(window, asset_id=assets[window['asset_id']]))
     semantic = {key: request.get(key) for key in
-                ('kind', 'application_name', 'duration_threshold_ms', 'configuration')}
+                ('kind', 'application_name', 'duration_threshold_ms', 'configuration','frame_platform_by_side')}
     semantic.update(mode=request.get('mode', 'frame_duration'),
+                    analysis_intensity=request.get('analysis_intensity','medium'),
                     frame_platform=request.get('frame_platform', 'all'),
                     history_ids=request.get('history_ids', []), windows=windows,
                     inputs=inputs, engine_revision=engine_revision)

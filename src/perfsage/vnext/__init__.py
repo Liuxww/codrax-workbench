@@ -2,6 +2,7 @@
 
 ENGINE_VERSION = "vnext-r5/1"
 REPORT_VERSION = "vnext-report/1"
+from ..output_branding import report_path
 
 
 def run(inputs, workspace="outputs/vnext", **options):
@@ -9,7 +10,7 @@ def run(inputs, workspace="outputs/vnext", **options):
     from .engine import create_run, analyze_run
     run_dir=create_run(inputs,workspace,**options)
     result=analyze_run(run_dir)
-    return {"run_dir":str(run_dir),"status":result["status"],"report":str(run_dir/"report.html")}
+    return {"run_dir":str(run_dir),"status":result["status"],"report":str(report_path(run_dir))}
 
 
 def resume(run_dir, **options):
@@ -34,7 +35,7 @@ def revise(run_dir, constraints, **options):
     from .engine import revise_run, analyze_run
     revised=revise_run(run_dir,constraints,**options)
     result=analyze_run(revised)
-    return {"run_dir":str(revised),"status":result["status"],"report":str(revised/"report.html")}
+    return {"run_dir":str(revised),"status":result["status"],"report":str(report_path(revised))}
 
 
 def verify(workspace="outputs/vnext-verification", workers=2):

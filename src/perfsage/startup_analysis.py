@@ -17,6 +17,16 @@ from .startup_identity import is_binder_worker
 from .startup_presentation import resolve_startup_presentation
 from .trace_markers import is_non_stack_marker
 
+def classify_startup_markers(markers,platform):
+    if platform=='harmony':
+        return ('cold' if any('HandleLaunchApplication' in m for m in markers) else
+                'warm' if any('JsUIAbility::OnStart' in m for m in markers) else
+                'hot' if any('JsUIAbility::OnForeground' in m for m in markers) else 'unknown')
+    if {'bindApplication','activityStart','activityResume'}<=markers:return 'cold'
+    if {'activityStart','activityResume'}<=markers:return 'warm'
+    return 'hot' if 'activityResume' in markers else 'unknown'
+
+
 PHASES = [('response', '响应', 'start_us', 'response_us'),
           ('present', '首帧', 'response_us', 'first_frame_us'),
           ('content', '完成', 'first_frame_us', 'complete_us')]
@@ -136,18 +146,7 @@ def describe_startup(row, facts, post_first_frame_us=2000000):
     selected = [s for s in all_slices if s.get('thread_role') in ('main', 'render')]
     markers = {s['name'] for s in selected if s.get('thread_role') == 'main'
                and not s.get('incomplete') and row['start_us'] <= s['start_us'] < (row.get('first_frame_us') or evidence_stop)}
-    if row.get('platform')=='harmony':
-        kind=('cold' if any('HandleLaunchApplication' in m for m in markers) else
-              'warm' if any('JsUIAbility::OnStart' in m for m in markers) else
-              'hot' if any('JsUIAbility::OnForeground' in m for m in markers) else 'unknown')
-    elif {'bindApplication', 'activityStart', 'activityResume'} <= markers:
-        kind = 'cold'
-    elif {'activityStart', 'activityResume'} <= markers:
-        kind = 'warm'
-    elif 'activityResume' in markers:
-        kind = 'hot'
-    else:
-        kind = 'unknown'
+    kind=classify_startup_markers(markers,row.get('platform'))
     # Fallback marker classification is an observation, not proof of absence of
     # process creation. Provider labels never gate comparisons.
     row.update(startup_type=kind, classification_basis='observed_atrace_markers',

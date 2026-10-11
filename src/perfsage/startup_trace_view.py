@@ -276,7 +276,7 @@ def startup_trace_view(row,facts):
             track['thread_name']='drawnCompleted · '+display_names.get(tid,str(tid))+' · 独立轨道'
             continue
         tid=int(track['thread_key'])
-        track['thread_name']=display_names.get(tid,track['thread_name'])+' · TID '+track['thread_key']
+        track['thread_name']=display_names.get(tid,track['thread_name'])
     view['blocking_display_policy']=dict(min_own_contribution_ms=minimum/1000,max_significant_threads=3)
     view['milestones']=[dict(time_ms=(ts-start)/1000,label=label) for label,ts in
         [('点击抬手',start)] if (row.get('milestone_evidence') or {}).get('start') in
@@ -340,7 +340,8 @@ def startup_trace_view(row,facts):
         for cause in cost.get('wait_root_causes') or [] if cause.get('network_detail')]
     if network_causes:view=add_network_tracks(view,int(start*1000),int(end*1000),network_causes)
     from .analysis.explanations import mark_explanations
-    supplementary=row.get('supplementary_explanations') or []
+    from .analysis.impact import prioritize_conclusions
+    supplementary=prioritize_conclusions(row.get('supplementary_explanations') or [],preserve_primary=False)
     if supplementary:
         view=mark_explanations(view,int(start*1000),int(end*1000),supplementary)
     return view

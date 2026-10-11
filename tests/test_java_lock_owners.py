@@ -106,9 +106,9 @@ def test_art_unknown_owner_sentinel_is_not_a_linux_thread():
 
 
 def test_independent_locks_do_not_accumulate_in_primary_details():
-    intern=dict(name='Lock contention on InternTable lock (owner tid: 42)',start_ns=0,end_ns=10)
-    other=dict(name='Lock contention on thread list lock (owner tid: 43)',start_ns=10,end_ns=20)
-    monitor=dict(name='monitor contention with owner Worker (318)',start_ns=20,end_ns=30)
+    intern=dict(name='Lock contention on InternTable lock (owner tid: 42)',start_ns=0,end_ns=10_000_000)
+    other=dict(name='Lock contention on thread list lock (owner tid: 43)',start_ns=10_000_000,end_ns=20_000_000)
+    monitor=dict(name='monitor contention with owner Worker (318)',start_ns=20_000_000,end_ns=30_000_000)
     primary=dict(root_cause='Java锁竞争',root_cause_id='lock_contention',rank=1,
                  lock_kind='java_monitor',trace_markers=[intern],impact_duration_ms=12)
     extra=dict(root_cause_id='android_monitor_wait',trace_markers=[intern,other,monitor])

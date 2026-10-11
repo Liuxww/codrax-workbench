@@ -34,7 +34,7 @@ from .analysis.explanations import needs_state_intervals, state_rows_in_window
 from .analysis.scheduler_patterns import scheduler_transitions
 
 TRACE_FACT_VERSION='trace-facts/16-source-clock-bounds'
-TRACE_QUERY_VERSION='trace-query/18-official-disjoint-thread-states'
+TRACE_QUERY_VERSION='trace-query/19-platform-scheduler-domains'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
               'render','draw','traversal','measure','layout','present','gpu','surface','compose',
@@ -1129,9 +1129,11 @@ def _hydrate_query_facts(raw, queries, *, reader: Optional[CompactFactsReader] =
     windows=list(dict.fromkeys(windows))
     plan = _plan_query_hydration(windows, raw.get('_query_hydration'))
     if plan.reuse:
+        if raw.get('_analysis_platform'):plan.cached_facts['_analysis_platform']=raw['_analysis_platform']
         return plan.cached_facts
     read = _read_compact_query_facts if reader is None else reader
     selected = read(raw, plan.coverage)
+    if raw.get('_analysis_platform'):selected['_analysis_platform']=raw['_analysis_platform']
     selected['_compact_hydrated'] = True
     selected['_fact_query_index'] = FactQueryIndex()
     if raw.get('network_requests'):
@@ -1565,6 +1567,7 @@ def _collect_thread_identity(window: QueryWindow, evidence: CollectedEvidence) -
 
 def _collect_scheduler_constraints(window: QueryWindow, evidence: CollectedEvidence) -> None:
     from .next_info import constraint_context
+    if window.runtime.raw.get('_analysis_platform')=='aosp':return
     evidence.resource_context.update(constraint_context(window.runtime.raw,window.thread.tid,
                                                         window.start_ns,window.end_ns))
 
@@ -1826,9 +1829,10 @@ def query_snapshot(raw, queries, backend):
             window = QueryWindow(runtime, measured, local, position, a, b,
                                  EvidencePolicy.for_query(queries[position]))
             evidence = CollectedEvidence(_query_function_calls(window))
+            from .analysis.priority import scheduler_semantics
             evidence.resource_context.update(
                 top_running_threads=measured.competing_by_local.get(local, [])[:20],
-                priority_semantics='linux_sched_lower_number_is_higher')
+                priority_semantics=scheduler_semantics(raw))
             for collect in _WINDOW_EVIDENCE_COLLECTORS:
                 collect(window, evidence)
             results[position] = _assemble_query_result(window, evidence)

@@ -529,11 +529,16 @@ def is_unresolved_placeholder(title):
                     '长帧原因待确认','帧间隔原因待确认','Fence关联帧原因待确认'}
 
 
-def append_explanations(existing,causes):
+def append_explanations(existing,causes, *, preserve_primary=True):
     """Preserve concrete primary causes; omit unknown placeholders when explained."""
     from .lock_owners import JAVA_LOCK_KINDS, classify_java_lock_cause, split_java_lock_cause, java_lock_events, lock_group_key
+    from .impact import prioritize_conclusions
+    from .evidence_dedup import repeats_primary_evidence
     output=list(existing);seen={item.get('root_cause_id') for item in output}
-    for cause in [group for cause in causes for group in split_java_lock_cause(cause)]:
+    for cause in [group for cause in prioritize_conclusions(causes,preserve_primary=False)
+                  for group in split_java_lock_cause(cause)]:
+        if existing and preserve_primary and repeats_primary_evidence(existing[0],cause):
+            continue
         java_lock=next((item for item in output if item.get('root_cause_id')=='lock_contention'
                        and item.get('lock_kind') in JAVA_LOCK_KINDS),None)
         selected_events=java_lock_events((java_lock or {}).get('trace_markers') or [])
@@ -565,6 +570,7 @@ def append_explanations(existing,causes):
         if cause['root_cause_id'] in seen:continue
         seen.add(cause['root_cause_id']);output.append(dict(cause,rank=len(output)+1))
     output=[classify_java_lock_cause(item) for item in output]
+    output=prioritize_conclusions(output, preserve_primary=bool(existing) and preserve_primary)
     concrete=[item for item in output if item.get('root_cause') and
               not is_unresolved_placeholder(item['root_cause']) and
               item.get('status') not in ('insufficient','candidate','unavailable')]

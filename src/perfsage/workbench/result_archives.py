@@ -168,6 +168,12 @@ class ResultArchives:
             if not Path(row['path']).exists():continue
             path=_controlled(self.store,job['project_id'],row['path'])
             if _digest(path)!=row['sha256']:raise WorkbenchError('artifact_changed',409)
+            from ..output_branding import REPORT_NAME
+            if path.name in ('report.html',REPORT_NAME):
+                alias=path.with_name(REPORT_NAME if path.name=='report.html' else 'report.html')
+                if alias.exists():
+                    alias=_controlled(self.store,job['project_id'],alias)
+                    if alias.samefile(path) or _digest(alias)==row['sha256']:alias.unlink()
             path.unlink()
 
     def _verify(self,path,manifest,destinations=None,job_id=None):

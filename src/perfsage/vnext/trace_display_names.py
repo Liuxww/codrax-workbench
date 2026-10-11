@@ -1,5 +1,6 @@
 """Resolve chart labels without changing root names or statistical grouping."""
 from collections import defaultdict
+import re
 
 from ..trace_thread_names import display_thread_name, recover_thread_names
 from .lock_owner_trace import mark_lock_owner_relations
@@ -56,7 +57,9 @@ def resolve_frame_trace_names(frames, findings, sources):
                     if str(owner.get('thread_name') or '').strip() in ('','<...>'):
                         pending[path].append((owner['thread_id'],owner))
             for track in window.get('tracks') or []:
-                if str(track.get('thread_name') or '').strip() in ('', '<...>'):
+                name = str(track.get('thread_name') or '').strip()
+                if (name in ('', '<...>', str(track.get('thread_key'))) or
+                        re.fullmatch(r'线程\s*\d+', name)):
                     try:
                         tid = int(track['thread_key'])
                     except (ValueError, TypeError, KeyError):

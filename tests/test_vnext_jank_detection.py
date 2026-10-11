@@ -26,6 +26,34 @@ def _raw():
 def _source():return {'source_id':'trace-a','side':'target'}
 
 
+@pytest.mark.parametrize('name',['Lynx_TASM','Animator-Render','RenderThread','binder:123_1'])
+@pytest.mark.parametrize('mode',['frame_duration','frame_interval','jank_event_sync'])
+def test_non_package_workers_do_not_enter_application_frame_analysis(name,mode):
+    raw=_raw();raw['thread_names']={'10':name}
+    assert detect(raw,_source(),{'mode':mode})==[]
+    from perfsage.vnext.window_analysis import _candidate_frames
+    assert _candidate_frames(raw,0,500_000_000,frame_platform='aosp')==([],False)
+    from perfsage.vnext.jank_detection import frame_markers
+    assert list(frame_markers(raw))==[]
+    # Evidence stays intact for later investigations of actual app frames.
+    assert len(raw['functions']['10'])==4
+
+
+@pytest.mark.parametrize('name',['xxx.xxx','xxx.xxx.xxx','tencent.qqmusic','wei.hmos.photos'])
+def test_package_suffix_frame_threads_are_retained(name):
+    raw=_raw();raw['thread_names']={'10':name}
+    assert len(detect(raw,_source(),{'mode':'frame_duration'}))==1
+
+
+def test_external_worker_metric_is_filtered_before_investigation():
+    raw=_raw()
+    metric=detect(raw,_source(),{'mode':'frame_duration'})[0]
+    raw['thread_names']={'10':'Animator-Render'}
+    kept,excluded=_without_excluded_jank_threads([metric],[
+        (dict(_source(),path='test.ftrace'),raw,{})])
+    assert kept==[] and excluded==[metric]
+
+
 @pytest.mark.parametrize('name',['android.anim',' Android.Anim '])
 @pytest.mark.parametrize('mode',['frame_duration','frame_interval','jank_event_sync','trace_marker'])
 def test_aosp_detectors_exclude_animation_thread(name,mode):

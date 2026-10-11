@@ -110,6 +110,10 @@ def match_population(target,baseline,selected_keys,history):
                 target_truncated=at[i]['event_sequence_truncated'],baseline_truncated=bt[j]['event_sequence_truncated'],
                 target_coverage=at[i]['event_sequence_coverage'],baseline_coverage=bt[j]['event_sequence_coverage'])
             if len(alternatives)>1:match['equivalent_baseline_frame_keys']=alternatives
+            if segment:
+                match['event_anchor']=dict(segments['boundaries'][segment-1])
+            from .frame_match_reason import match_reason
+            match['reason_summary']=match_reason(match)
             matches.append(match)
         used={m['target_frame_key'] for m in matches}
         unmatched=[]

@@ -53,3 +53,12 @@ def test_missing_source_does_not_leave_placeholder():
         dict(thread_key='9', thread_name='<...>')])))]
     resolve_frame_trace_names(frames, {}, [])
     assert frames[0]['trace_evidence']['target']['tracks'][0]['thread_name'] == '线程 9'
+
+
+def test_chart_translated_tid_placeholder_recovers_recorded_name(tmp_path):
+    trace = tmp_path / 'names.ftrace'
+    trace.write_text('sched_switch: prev_comm=RenderThread prev_pid=4948 next_comm=Binder next_pid=7\n', encoding='utf8')
+    frames = [dict(frame_key='f', trace_evidence=dict(target=dict(tracks=[
+        dict(thread_key='4948', thread_name='线程 4948')])))]
+    resolve_frame_trace_names(frames, {'f': dict(source_id='s')}, [dict(source_id='s', path=str(trace))])
+    assert frames[0]['trace_evidence']['target']['tracks'][0]['thread_name'] == 'RenderThread'

@@ -5,6 +5,11 @@ import json
 import math
 import sqlite3
 from pathlib import Path
+import os
+
+
+def default_statistics_path():
+    return os.environ.get('PERFSAGE_FRAME_MARKER_STATS', str(Path(__file__).resolve().parents[2] / 'runtime' / 'frame-marker-statistics.sqlite'))
 
 
 def population(frames):
@@ -53,6 +58,19 @@ class FrameMarkerStatistics:
                     continue
                 con.executemany('INSERT INTO counts VALUES (?,?,?,?) ON CONFLICT(app,role,name) DO UPDATE SET n=n+excluded.n',
                                 [(app, role, name, n) for name, n in counts.items()])
+
+    def snapshot_applications(self, applications):
+        """Read learned counts without creating a database or taking a write lock."""
+        if not self.path.is_file():return {}
+        result={}
+        try:
+            with sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro',uri=True,timeout=5) as con:
+                for app in sorted(set(applications)):
+                    for role in ('main','render'):
+                        result[(app,role)]=dict(con.execute('SELECT name,n FROM counts WHERE app=? AND role=?',(app,role)))
+        except sqlite3.Error:
+            return {}
+        return result
 
 
 def rarity_weights(frames, history):

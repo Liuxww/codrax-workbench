@@ -285,4 +285,5 @@ class CaseAnalysisBatch:
                     last_report = time.monotonic()
             for future in futures:
                 future.result()
-        return dict(publish(), index_path=str(index_path), report_path=str(self.output_dir/'report.html'))
+        from .output_branding import report_path
+        return dict(publish(), index_path=str(index_path), report_path=str(report_path(self.output_dir)))

@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 import logging
 
 from .analysis_intervals import locate_frames
+from .frame_match_reason import match_reason
 from .diagnosis_orchestrator import _frame_key
 from .interaction_alignment import InteractionFrameMatcher, scope
 from .operation_investigation import representatives
@@ -148,7 +149,7 @@ def frame_match_fields(match, baseline):
     return dict(matched_status='基线丢帧' if match['status']=='baseline_jank' else '基线未丢帧',
         matched_trace_path_id=baseline['trace_path_id'], matched_function_name=baseline['function_name'],
         matched_function_cost=baseline.get('function_cost'),base_trace_url=baseline.get('trace_url',''),
-        match_reason='；'.join(str(reason) for reason in match.get('reasons',[])),
+        match_reason=match_reason(match),
         baseline_metrics={field:baseline[field] for field in ('running_time','runnable_time','sleep_time',
             'interrupt_sleep_time','io_cost','mean_supply') if baseline.get(field) is not None})
 

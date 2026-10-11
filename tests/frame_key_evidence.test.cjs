@@ -2,16 +2,22 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const source=fs.readFileSync('static/report.js','utf8');
-const functions=source.slice(source.indexOf('  function compactCauseEvidence('),source.indexOf('  function researchInspirationMarkup('));
+const functions=source.slice(source.indexOf('  function groupLockEvents('),source.indexOf('  function researchInspirationMarkup('));
 const fixture={rank:1,cause:'DO_NOT_REPEAT_CAUSE',evidence:'DO_NOT_REPEAT_EVIDENCE',functions:[{function_name:'measure',running_time:3.25,total_time:5.5}],blockers:[{thread_name:'worker',cost:8,running_time:2,runnable_time:6}],io_file:[{path:'/config.xml',count:3}],high_load_threads:[{thread_name:'reclaim',cpu_load:4.5}]};
 const hidden={esc:v=>String(v),displayNumber:v=>Number(v).toFixed(2),frameDisplayName:()=> 'frame-1'};
 vm.createContext(hidden);vm.runInContext('const SHOW_FRAME_KEY_EVIDENCE=false;'+functions,hidden);
 assert.equal(hidden.compactCauseEvidence(fixture,false),'');
 
 // The renderer is retained and can be restored by changing the one feature flag.
-const context={esc:v=>String(v),displayNumber:v=>Number(v).toFixed(2),frameDisplayName:()=> 'frame-1'};
+const context={esc:v=>String(v),causeTitle:v=>v,displayNumber:v=>Number(v).toFixed(2),frameDisplayName:()=> 'frame-1'};
 vm.createContext(context);vm.runInContext('const SHOW_FRAME_KEY_EVIDENCE=true;'+functions,context);
 const html=context.compactCauseEvidence(fixture,false);
+const lockHtml=context.compactCauseEvidence(null,false,{lock_events:[
+  {lock_kind:'art_runtime_lock',lock_name:'InternTable lock',owner_tid:28600,start_ns:0,end_ns:30000},
+  {lock_kind:'art_runtime_lock',lock_name:'InternTable lock',owner_tid:28600,start_ns:50000,end_ns:90000}]});
+assert(lockHtml.includes('累计等待时长')&&lockHtml.includes('查看 2 个片段'));
+assert(lockHtml.includes('0.07 ms（墙钟并集）'));
+assert.equal((lockHtml.match(/<tbody><tr>/g)||[]).length,1);
 assert(!html.includes('DO_NOT_REPEAT'));
 for(const value of ['measure','3.25 ms','5.50 ms','worker','8.00 ms','6.00 ms','/config.xml','reclaim','4.50 ms'])assert(html.includes(value));
 assert(html.includes('关键证据'));

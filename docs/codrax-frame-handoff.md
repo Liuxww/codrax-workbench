@@ -9,8 +9,7 @@ Perfsage 仅在目标丢帧已经完成深度取证、确定性原因覆盖很�
   "codrax": {
     "enabled": true,
     "semantic_version": "codrax-root-causes-v2",
-    "timeout_seconds": 900,
-    "max_tasks_per_run": 16,
+    "timeout_seconds": 1200,
     "executables": [
       {"id": "codrax-1", "path": "F:/codrax/codrax.exe"},
       {"id": "codrax-2", "path": "F:/codrax/codrax.exe"}
@@ -19,7 +18,9 @@ Perfsage 仅在目标丢帧已经完成深度取证、确定性原因覆盖很�
 }
 ```
 
-默认命令参数是 `--request {request_prompt} --htrace {trace_path} --root-causes-out {output_json}`。每个请求固定目标线程 TID、目标帧在 Trace 时间轴上的微秒区间和待解释的单帧延迟。二进制 Trace 若已由配置中的转换器转成文本，传给 Codrax 的是转换后的文本文件；文本 Trace 直接传原文件。
+默认命令参数是 `--request {request_prompt} --htrace {trace_path} --root-causes-out {output_json}`。每个请求固定目标线程 TID、目标帧在 Trace 时间轴上的微秒区间和待解释的单帧延迟。二进制 sys/htrace/pftrace/perfetto-trace 直接以原格式交给 Codrax 自动转换，不再由 PerfSage 预转换；文本 Trace 保持文本路径，大文本仍使用有界上下文。共享目录来源先复制到可写的运行工作区，不修改原文件。SQLite DB 不作为原始二进制采集文件推定支持。
+
+委托上限固定为目标侧总丢帧数的 10%，向上取整；使用完整指标数量而非深度取证代表帧数量。历史 max_tasks_per_run 不再生效。单次调用最多 1200 秒；当前任务累计至少 3 次超时且超时占已结束调用至少一半时停止派发，已在运行的调用仍按超时/取消契约收尾，未派发项保留本地结论并计入 deferred。缓存复用计入委托配额，但不计入超时比例。旧 900 秒默认及绝对配额配置迁移为 1200 秒。
 
 Codrax 子进程的工作目录默认设为**当前传入的文本 Trace 所在目录**，而不是 Perfsage 项目目录；若配置 `cwd`，只有该目录包含这份 Trace 时才采用它。Perfsage 的 `request.json` 和显式 `result.json` 始终使用绝对路径。Codrax 自身还可能在工作目录的 `.codrax` 下写日志、缓存和默认报告，因此该目录需要可写；若不能写，可把 Trace 硬链接或复制到一个可写的工作目录再分析。
 

@@ -213,14 +213,27 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
                     errors.append(dict(trace_path=path,error=error))
                     LOG.error('stage=startup_trace path=%s status=failed error=%s',path,error)
                     parse_progress.advance(failed=True)
+    from .startup_comparison import investigate_startup_pairs
+    LOG.info('stage=startup_comparison status=running startup_count=%s',len(valid))
+    pair_decisions=investigate_startup_pairs(valid,facts_by_path,cancelled=cancelled)
+    LOG.info('stage=startup_comparison status=completed paired=%s unpaired=%s',
+        sum(d['status']=='paired' for d in pair_decisions.values()),
+        sum(d['status']!='paired' for d in pair_decisions.values()))
     described=[];errors_by_index={}
+    def checkpoint_record(record,item):
+        comparison=pair_decisions.get(startup_identity(record))
+        if comparison is not None:item['startup_comparison']=comparison
+        if on_record:on_record(record,item)
     diagnostics.event('startup_analysis','running')
     analysis_progress = AnalysisProgress('startup_analysis_progress',len(valid),on_progress=on_progress)
     for index,item,error in _describe_records(valid,facts_by_path,workers,
-            completed_records=completed_records,on_record=on_record,cancelled=cancelled):
+            completed_records=completed_records,on_record=checkpoint_record,cancelled=cancelled):
         check_cancelled(cancelled)
         row=valid[index]
         if item is not None:
+            comparison=pair_decisions.get(startup_identity(row))
+            if comparison is not None:
+                item['startup_comparison']=comparison
             described.append((index,item))
             if not item['has_function_evidence']:
                 LOG.warning('stage=startup_analysis startup=%s reason=NO_FUNCTION_EVIDENCE pid=%s trace=%s; timing metrics retained, function differences unavailable',
@@ -246,9 +259,10 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
     check_cancelled(cancelled)
     with (publication_guard or nullcontext)():
         atomic_text(output/'analysis.json',payload)
-        atomic_text(output/'report.html',html)
+        from .output_branding import write_report
+        report=write_report(output/'report.html',html,atomic_text)
     diagnostics.event('startup_report','completed')
-    return dict(status=result['status'],report_path=str((output/'report.html').resolve()),
+    return dict(status=result['status'],report_path=str(report.resolve()),
                 result_path=str((output/'analysis.json').resolve()),startup_count=len(described),
                 finding_count=len(result['findings']),cache_hits=cache_hits,errors=errors)
 

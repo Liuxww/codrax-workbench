@@ -22,7 +22,7 @@ class ReportingTest(unittest.TestCase):
     def test_renders_self_contained_report(self):
         data = json.loads((ROOT / "sample_report_data.json").read_text(encoding="utf-8"))
         html = ReportRenderer(project_root=ROOT).render(data, report_title="PerfSage Test")
-        self.assertIn("<title>PerfSage Test</title>", html)
+        self.assertIn("<title>Codrax · PerfSage Test</title>", html)
         self.assertIn("const REPORT_DATA =", html)
         self.assertIn('globalThis.PerfSageResourceTables =', html)
         self.assertIn('globalThis.PerfSageResourceTables?.mount(root)', html)

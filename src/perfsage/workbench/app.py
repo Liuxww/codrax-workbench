@@ -608,6 +608,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         with store.db(write=True) as db:job=queued(db,actor,project,'prepare',{},identity('request'),result['id'])
         return dict(result,job=public_job(job))
 
+    @app.get(API+'/projects/{project}/history-choices')
+    def history_choices(project:str,request:Request):
+        auth.authorize(user(request),project,'read');limit,cursor=page(request)
+        from .history_choices import list_choices
+        with store.db() as db:items,rows=list_choices(db,project,limit,cursor,request.query_params.get('q','').strip())
+        return {'items':items,'next_cursor':next_cursor(rows,limit)}
+
     @app.get(API+'/projects/{project}/jobs')
     def jobs(project:str,request:Request):
         actor=user(request);allowed=actions(actor,project);limit,cursor=page(request)
@@ -631,10 +638,18 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.post(API+'/projects/{project}/jobs',status_code=202)
     async def submit(project:str,request:Request):
         actor=user(request,True);auth.authorize(actor,project,'task.submit')
-        value=await body(request,('request_key','dataset_ids','profile_id','kind','mode','windows','history_ids','application_name','frame_platform','scheduled_at','duration_threshold_ms'),('request_key','dataset_ids','profile_id','kind'))
+        value=await body(request,('request_key','dataset_ids','dataset_roles','profile_id','kind','mode','windows','history_ids','application_name','frame_platform','frame_platform_by_side','scheduled_at','duration_threshold_ms','analysis_intensity'),('request_key','dataset_ids','profile_id','kind'))
+        from ..analysis_intensity import validate_intensity
+        try:value['analysis_intensity']=validate_intensity(value.get('analysis_intensity','medium'))
+        except ValueError:raise WorkbenchError('invalid_analysis_intensity',400,'请选择低、中或高分析强度。')
         from .reservations import execution_time
         schedule_value=value.pop('scheduled_at',None)
         if value.get('frame_platform','all') not in ('all','aosp','harmony','guest'):raise WorkbenchError('invalid_frame_platform')
+        if 'frame_platform_by_side' in value:
+            from ..vnext.platform_scope import validate_side_platforms
+            try:validate_side_platforms(value['frame_platform_by_side'])
+            except ValueError:raise WorkbenchError('invalid_frame_platform')
+            if value['kind']!='trace':raise WorkbenchError('invalid_analysis_kind')
         if value['kind'] not in TASK_KINDS or value.get('mode','frame_duration') not in MODES:raise WorkbenchError('invalid_analysis_kind')
         if value['kind']=='startup':value.pop('mode',None)
         if 'duration_threshold_ms' in value:
@@ -645,6 +660,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if not isinstance(value['dataset_ids'],list) or not value['dataset_ids'] or len(value['dataset_ids'])>100:raise WorkbenchError('invalid_datasets')
         if any(not isinstance(item,str) or not item for item in value['dataset_ids']):raise WorkbenchError('invalid_datasets')
         if len(set(value['dataset_ids']))!=len(value['dataset_ids']):raise WorkbenchError('invalid_datasets')
+        if 'dataset_roles' in value:
+            from .dataset_roles import validate_roles
+            validate_roles(value['dataset_roles'],value['dataset_ids'])
         if not isinstance(value['profile_id'],str) or not value['profile_id']:raise WorkbenchError('invalid_profile')
         if not isinstance(value.get('history_ids',[]),list) or len(value.get('history_ids',[]))>100:raise WorkbenchError('invalid_history_selection')
         if any(not isinstance(item,str) or not item for item in value.get('history_ids',[])):raise WorkbenchError('invalid_history_selection')
@@ -663,7 +681,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             profile=db.execute('SELECT * FROM profiles WHERE id=? AND (project_id=? OR project_id IS NULL)',(value['profile_id'],project)).fetchone()
             if not profile:raise WorkbenchError('not_found',404)
             from .default_codrax import require_default_tool
-            require_default_tool(db,profile)
+            if value['analysis_intensity']!='low':require_default_tool(db,profile)
             frozen=dict(value);key=frozen.pop('request_key');frozen['configuration']=json.loads(profile['config']);frozen['profile_revision']=profile['revision']
             old=db.execute('SELECT * FROM jobs WHERE project_id=? AND creator=? AND request_key=?',(project,actor['id'],key)).fetchone()
             # Replays remain valid after the reservation time has passed.
@@ -762,7 +780,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         member=auth.authorize(actor,row['project_id'],'read')
         with store.db() as db:rows=db.execute("SELECT id,name,media_type,access FROM artifacts WHERE job_id=? AND state='published'",(job_id,)).fetchall()
         from .artifacts import public_artifact
-        return {'items':[dict(r,allowed_actions=['download']+(['online'] if r['media_type']=='text/html' else [])) for r in rows if public_artifact(row,r) and (r['access']!='raw' or member['raw_read'])],'next_cursor':None}
+        from ..output_branding import public_output_name
+        return {'items':[dict(r,name=public_output_name(r['name']),allowed_actions=['download']+(['online'] if r['media_type']=='text/html' else [])) for r in rows if public_artifact(row,r) and (r['access']!='raw' or member['raw_read'])],'next_cursor':None}
 
     @app.get(API+'/artifacts/{artifact_id}/{operation}')
     def artifact_get(artifact_id:str,operation:str,request:Request):

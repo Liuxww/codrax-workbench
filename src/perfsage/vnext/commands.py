@@ -7,6 +7,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, Mapping, NoReturn
 from zipfile import BadZipFile
 from .entry_support import completion_summary, window_command_result
+from ..output_branding import report_path
 from ..provider_loading import load_provider_file, import_provider_module, create_provider
 
 
@@ -100,7 +101,7 @@ def execute_import(args, context):
     else:
         data = analyze_run(run)
         result = dict(run_dir=str(run), status=data['status'], report=str(
-            run/'report.html'), summary=completion_summary(data))
+            report_path(run)), summary=completion_summary(data))
     return result
 
 
@@ -109,7 +110,7 @@ def execute_analyze(args, context):
     data = analyze_run(args.run_dir, workers=args.workers,
                        backend=args.backend, resume=args.command == 'resume')
     result = dict(status=data['status'], report=str(
-        Path(args.run_dir)/'report.html'), summary=completion_summary(data))
+        report_path(args.run_dir)), summary=completion_summary(data))
     return result
 
 
@@ -118,7 +119,7 @@ def execute_continue(args, context):
     data = continue_investigation(args.run_dir, additional_nodes=args.additional_nodes,
                                   observation_ids=args.observation_id or None)
     result = dict(status=data['status'], generation=data.get('analysis_generation', 1),
-                  continuation=data.get('continuations', [])[-1], report=str(Path(args.run_dir)/'report.html'))
+                  continuation=data.get('continuations', [])[-1], report=str(report_path(args.run_dir)))
     return result
 
 
@@ -137,7 +138,7 @@ def execute_revise(args, context):
     else:
         data = analyze_run(run)
         result = dict(run_dir=str(run), parent_run_dir=str(Path(args.run_dir).resolve()),
-                      status=data['status'], report=str(run/'report.html'))
+                      status=data['status'], report=str(report_path(run)))
     return result
 
 
@@ -153,7 +154,7 @@ def execute_status(args, context):
     if not (path/'import.json').is_file() and (path/'result.json').is_file():
         data = json.loads((path/'result.json').read_text(encoding='utf-8'))
         result = dict(run_dir=str(path.resolve()), status=data.get('status', 'completed'),
-                      report=str(path/'report.html'), summary=completion_summary(data, window=True))
+                      report=str(report_path(path)), summary=completion_summary(data, window=True))
     else:
         result = run_status(args.run_dir)
     return result

@@ -26,7 +26,7 @@ const context=vm.createContext({console,Blob,URL,URLSearchParams,Date,Map,Set,JS
   location:{origin:'http://testserver',href:'http://testserver/'},
   Worker:class {postMessage(){queueMicrotask(()=>this.onmessage({data:{sha256:'a'.repeat(64)}}));}terminate(){}},
   crypto:{randomUUID:()=>`key-${++uuid}`},setTimeout:()=>{},clearTimeout:()=>{},setInterval:()=>{},clearInterval:()=>{},
-  document:{hidden:false,querySelector:()=>({content:'old-release'}),getElementById:get,createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),querySelectorAll:()=>[],addEventListener:()=>{}},
+  document:{hidden:false,querySelector:()=>({content:'old-release'}),getElementById:get,createElement:tag=>new Element(tag),createTextNode:value=>Object.assign(new Element('#text'),{textContent:value}),createElementNS:(_,tag)=>new Element(tag),querySelectorAll:()=>[],addEventListener:()=>{}},
   window:{addEventListener:()=>{}},
   fetch:async(url,options)=>{const path=url.replace('/api/workbench/v1','');calls.push({path,...options});const result=path==='/status'?healthResult:await route(path,options);let chunk=0;return {ok:(result.status||200)<400,status:result.status||200,headers:{get:()=>serverRelease},...(result.stream?{body:{getReader:()=>({read:async()=>chunk<result.stream.length?{value:result.stream[chunk++],done:false}:{done:true},cancel:async()=>{}})}}:{}),json:async()=>{if(result.invalidJson)throw Error('invalid JSON');return result.body||{};}};}});
 const run=code=>vm.runInContext(code,context);
@@ -36,6 +36,22 @@ async function main() {
   assert.match(css,/\.task-progress\{[^}]*min-width:0;[^}]*max-width:100%;[^}]*overflow-wrap:anywhere/);
   assert.match(css,/\.runs-table th:nth-child\(1\)\{width:180px\}/);
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
+  const rich=run('conversationMessage("## 核心问题\\n\\n**布局高负载**影响 103 帧。\\n\\n- 检查 `RV OnLayout`\\n- 优先优化布局\\n\\n<script>alert(1)</script>").children[0]');
+  assert.equal(rich.children[0].tag,'h3');
+  assert.equal(rich.children[1].children[0].tag,'strong');
+  assert.equal(rich.children[2].tag,'ul');
+  assert.match(text(rich),/<script>alert\(1\)<\/script>/);
+  assert.equal(rich.children.some(x=>x.tag==='script'),false);
+  const links=run('conversationMessage("[危险](javascript:alert) [报告](https://example.com/report)").children[0]');
+  assert.equal(links.children[0].children.filter(x=>x.tag==='a').length,1);
+  const table=run('conversationMessage("| 根因 | 帧数 |\\n| --- | --- |\\n| **布局** | 103 |").children[0]');
+  assert.equal(table.children[0].className,'chat-table-wrap');
+  assert.equal(table.children[0].children[0].tag,'table');
+  const plain=run('conversationMessage("**用户原始输入**",true).children[0]');
+  assert.equal(plain.textContent,'**用户原始输入**');
+  const savedRich=JSON.parse(run('JSON.stringify(conversationSnapshot({transcript:[conversationMessage("**重点**\\n\\n下一段")]}))'));
+  assert.equal(savedRich.messages[0].content,'**重点**\n\n下一段');
+  run('renderChatText(conversationMessage("旧内容").children[0],"**流式更新**")');
   const messageLog=get('assistant-messages'),latestButton=get('assistant-scroll-latest');
   messageLog.scrollHeight=1000;messageLog.clientHeight=300;messageLog.scrollTop=100;
   run('updateAssistantScrollButton()');assert.equal(latestButton.hidden,false);
@@ -99,9 +115,17 @@ async function main() {
   route=async path=>({body:path==='/workspace'?{id:'p',allowed_actions:['analyze']}:path==='/capabilities'?{}:{items:[]}});
   await run("enter({user:{id:'u',username:'synthetic'},csrf:'csrf'})");
   run("state.datasets=[{id:'registered-version',project_id:'p',status:'registered',download_on_analysis:true,sides:['target'],name:'Version'}];renderDatasets()");
-  assert.equal(get('dataset-selection').children.length,1);
+  assert.equal(get('dataset-selection').children.filter(x=>x.className==='check').length,1);
+  assert.equal(get('dataset-selection').children.filter(x=>x.className==='row').length,1);
   await run("chooseDatasetForAnalysis('registered-version')");
   assert.equal(get('dataset-selection').querySelectorAll('input:checked')[0].value,'registered-version');
+  run("state.savedDatasetPageTest=state.datasets;state.datasets=Array.from({length:25},(_,i)=>({id:'page-'+i,status:'ready',name:'Trace '+i}));state.datasetPage=0;renderDatasets()");
+  assert.equal(get('dataset-selection').children.filter(x=>x.className==='check' && !x.hidden).length,10);
+  run("document.getElementById('dataset-selection').querySelectorAll('input')[0].checked=true;state.datasetRoles['page-0']='baseline';state.datasetPage=1;renderDatasets()");
+  assert.equal(get('dataset-selection').children.filter(x=>x.className==='check' && !x.hidden).length,10);
+  assert.equal(get('dataset-selection').querySelectorAll('input:checked')[0].value,'page-0');
+  assert.equal(run("state.datasetRoles['page-0']"),'baseline');
+  run("state.datasets=state.savedDatasetPageTest;state.datasetPage=0;renderDatasets()");
   run("state.datasets[0].download_on_analysis=false;renderDatasets();tab('jobs')");
   assert.equal(get('dataset-selection').querySelectorAll('input').length,0);
   run("state.profiles=[{id:'original-profile',name:'基础规则（无模型）'}];updateProfiles()");
@@ -110,8 +134,12 @@ async function main() {
   assert(!run("assistantAnalysisSummary({profile_id:'original-profile',dataset_ids:[],history_ids:[],windows:[],kind:'trace',mode:'frame_duration',frame_platform:'aosp'})").includes('无模型'));
   const runningTask=run("assistantJobProgress({id:'layout-job',status:'running',trace_names:['demo.ftrace'],progress:{phase:'parse',execution_progress:{finished:1,total:2,stage:'parse'}}})");
   assert.match(text(runningTask),/查看任务/);assert(!text(runningTask).includes('查看报告'));
+  assert.match(text(runningTask),/分析任务/);assert.equal(runningTask.dataset.status,'running');
+  assert.equal(runningTask.children.filter(x=>x.className==='chat-task-heading').length,1);
   run("state.jobs=[{id:'layout-job',status:'completed',progress:{phase:'publication'}}];updateAssistantJobs()");
   assert.match(text(runningTask),/查看报告/);
+  assert.equal(runningTask.dataset.status,'completed');
+  assert.equal(runningTask.children.filter(x=>x.className==='chat-task-heading').length,1);
   assert.equal(get('tab-jobs').hidden,false);assert.equal(get('tab-datasets').hidden,true);
   // Toolbar refresh updates this page, not the login/bootstrap navigation.
   get('job-search').value='demo';get('job-status-filter').value='running';
@@ -139,7 +167,7 @@ async function main() {
   }
   assert(calls.some(x=>x.path==='/jobs?limit=20'));assert(calls.some(x=>x.path==='/datasets?limit=20'));
   run("state.datasets=[{id:'data-new',name:'new-trace.sys',project_id:'p',status:'ready',created:1791500000,sides:['target'],assets:[]},{id:'data-old',name:'old-trace.sys',project_id:'p',status:'ready',sides:['baseline'],assets:[]},{id:'data-pending',name:'pending.sys',status:'preparing',assets:[]}];state.recentDatasetIds=new Set(['data-new']);renderDatasets()");
-  assert.match(text(get('datasets-list')),/new-trace.sys/);assert.match(text(get('dataset-selection')),/new-trace.sys/);
+  assert.match(text(get('dataset-selection')),/new-trace.sys/);
   assert.match(text(get('dataset-selection')),/本次接入/);assert.match(text(get('dataset-selection')),/基线/);
   run("chooseDatasetForAnalysis('data-new')");
   assert.deepEqual(get('dataset-selection').querySelectorAll('input:checked').map(x=>x.value),['data-new']);
@@ -149,6 +177,11 @@ async function main() {
   assert.equal(get('kind-select').children.length,2);
   get('profile-select').value='profile';get('mode-select').value='frame_duration';
   get('kind-select').value='trace';assert.equal(run('analysisDraft().kind'),'fence-gap');
+  assert.equal(run('analysisDraft().analysis_intensity'),'medium');
+  get('analysis-intensity').value='high';assert.equal(run('analysisDraft().analysis_intensity'),'high');
+  assert.match(run('assistantAnalysisSummary(analysisDraft())'),/分析强度：高/);
+  assert.doesNotMatch(run('assistantAnalysisSummary(analysisDraft())'),/10%|30%|参与度/);
+  get('analysis-intensity').value='medium';
   assert.deepEqual(JSON.parse(run('JSON.stringify(analysisDraft().windows)')),[]);
   get('kind-select').value='startup';assert.equal(run('analysisDraft().kind'),'startup');
   assert.equal(get('mode-field').hidden,true);assert.equal(get('mode-select').disabled,true);
@@ -234,6 +267,15 @@ async function main() {
   const checked=new Element('input');checked.checked=true;checked.value='dataset';get('dataset-selection').children=[checked];
   get('profile-select').value='profile';get('kind-select').value='trace';get('mode-select').value='frame_duration';get('windows-input').value='[]';
   get('platform-select').value='harmony';assert.equal(run('analysisDraft().frame_platform'),'harmony');
+  const baselineChecked=new Element('input');baselineChecked.checked=true;baselineChecked.value='baseline-dataset';
+  get('dataset-selection').children=[checked,baselineChecked];
+  run("state.datasetRoles={'dataset':'target','baseline-dataset':'baseline'}");
+  get('platform-select').value='guest_vs_aosp';
+  assert.deepEqual(JSON.parse(run('JSON.stringify(analysisDraft().frame_platform_by_side)')),{target:'guest',baseline:'aosp'});
+  assert.equal(run('analysisDraft().frame_platform'),'all');
+  get('platform-select').value='aosp_vs_guest';
+  assert.deepEqual(JSON.parse(run('JSON.stringify(analysisDraft().frame_platform_by_side)')),{target:'aosp',baseline:'guest'});
+  get('dataset-selection').children=[checked];get('platform-select').value='harmony';
   route=async()=>({body:{items:[],id:'submitted'}});
   const form=get('analysis-form');const event={preventDefault(){},target:form};await form.listeners.submit(event);
   // The event wrapper doesn't return the guarded promise; drain microtasks.
@@ -443,7 +485,7 @@ async function main() {
   await run('uploadAssistantAttachments(state.generation)');await run('uploadAssistantAttachments(state.generation)');
   assert.equal(admitted,2); // Retry does not upload accepted files again.
   const selectedUploads=calls.filter(x=>x.path.startsWith('/projects/p/uploads?'));
-  assert(selectedUploads.some(x=>x.path.includes('side=target')) && selectedUploads.some(x=>x.path.includes('side=baseline')));
+  assert(selectedUploads.every(x=>x.path.includes('side=target'))); // Roles are selected in the analysis dialog, not upload.
   run("state.assistantAttachments=[]");
   // Requests do not lock navigation, new conversations or destroy the next draft.
   let finishPlan;
@@ -488,6 +530,13 @@ async function main() {
   route=async()=>({body:{items:[]}});healthResult={body:{status:'ok'}};before=calls.length;
   await run('poll()');assert(calls.slice(before).some(x=>x.path.startsWith('/jobs?')));
   assert(calls.slice(before).every(x=>x.method==='GET'));assert.match(get('notice').textContent,/已恢复/);
+  route=async path=>({body:{items:[{id:'history-a',kind:'analysis',trace_names:['music.ftrace'],created:1,status:'completed',available:true},{id:'history-b',kind:'analysis',created:2,status:'partial',available:false,unavailable_reason:'历史分析结果不可用'}],next_cursor:'next'}});
+  await run('loadHistoryChoices()');
+  const historyInputs=get('history-choices').querySelectorAll('input');assert.equal(historyInputs.length,2);assert.equal(historyInputs[1].disabled,true);
+  historyInputs[0].checked=true;historyInputs[0].dispatchEvent({type:'change'});
+  assert.equal(run('state.historySelected.size'),1);assert.match(get('history-selected').textContent,/已选择 1/);
+  route=async()=>({body:{items:[],next_cursor:null}});await run('loadHistoryChoices(true)');assert.equal(run('state.historySelected.size'),1);
+  get('history-clear').dispatchEvent({type:'click'});assert.equal(run('state.historySelected.size'),0);
   route=async()=>({invalidJson:true});await assert.rejects(run("request('/jobs')"),error=>error.code==='invalid_response');
   serverRelease='new-release';before=calls.length;await run('poll()');
   assert.deepEqual(calls.slice(before).map(x=>x.path),['/status']);assert.match(get('notice').textContent,/服务已更新/);

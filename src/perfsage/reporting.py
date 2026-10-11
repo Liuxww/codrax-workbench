@@ -83,8 +83,9 @@ class ReportRenderer:
             raise ReportRenderError("cannot read report data: %s" % exc) from exc
         html = self.render(report_data, report_title=report_title)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(html, encoding="utf-8")
-        return output_path
+        from .output_branding import write_report
+        from .report_recovery import atomic_text
+        return write_report(output_path,html,atomic_text)
 
     @staticmethod
     def _validate_data(report_data: Dict[str, Any]) -> None:

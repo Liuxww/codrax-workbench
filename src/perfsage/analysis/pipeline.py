@@ -65,7 +65,7 @@ def analysis_policy(config, path='frame'):
     raise ValueError('Unknown analysis policy path: '+str(path))
 
 
-def frame_mechanism_results(findings, *, eligible_ids=None, audit_out=None):
+def frame_mechanism_results(findings, *, eligible_ids=None, audit_out=None, marker_history=None):
     """Analyze supplementary mechanisms once, before report projection.
 
     Recurrence uses the complete analyzed cohort as before; only requested
@@ -88,8 +88,14 @@ def frame_mechanism_results(findings, *, eligible_ids=None, audit_out=None):
         investigation=investigate(finding,policy,include_existing=False)
         if audit_out is not None and investigation['diagnostics']:
             audit_out[identity]=investigation['diagnostics']
-        output[identity]=append_explanations(output[identity],investigation['causes'])
-        output[identity]=append_explanations(output[identity],scheduler_state_explanations(finding))
+        output[identity]=append_explanations(output[identity],investigation['causes'],preserve_primary=False)
+        output[identity]=append_explanations(output[identity],scheduler_state_explanations(finding),preserve_primary=False)
+        from .rare_marker_work import rare_marker_work
+        output[identity]=append_explanations(output[identity],rare_marker_work(finding,marker_history or {},policy),preserve_primary=False)
+        from .evidence_dedup import primary_function_evidence, repeats_primary_evidence
+        from .results import _display_hypothesis
+        primary_evidence=primary_function_evidence(finding,_display_hypothesis(finding))
+        output[identity]=[cause for cause in output[identity] if not repeats_primary_evidence(primary_evidence,cause)]
         # Supplementary entries follow the primary, even when no old mechanism exists.
         output[identity]=[dict(row,rank=index+2) for index,row in enumerate(output[identity])]
     return output

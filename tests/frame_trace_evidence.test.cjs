@@ -13,9 +13,9 @@ assert(html.includes('marker-end='));assert(html.includes('调度唤醒'));asser
 assert(html.includes('main'));assert(html.includes('worker'));
 const reversed={...w,main_thread_key:'0',tracks:[tracks[1],tracks[0]]};
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:reversed}});
-assert(html.indexOf('>main</tspan>')<html.indexOf('>worker</tspan>'));
+assert(html.indexOf('>main(tid:0)</tspan>')<html.indexOf('>worker(tid:1)</tspan>'));
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:{...reversed,thread_order:['0']}}});
-assert(html.indexOf('>main</tspan>')<html.indexOf('>worker</tspan>'));
+assert(html.indexOf('>main(tid:0)</tspan>')<html.indexOf('>worker(tid:1)</tspan>'));
 const wakeup={...reversed,evidence_kind:'wakeup_chain',
   evidence_events:[{id:'wait',label:'等待'}],
   evidence_relations:['wake'],
@@ -30,6 +30,15 @@ assert(html.includes('stroke="#c92539"'));
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:{...w,relations:[]}}});
 assert(!html.includes('marker-end='));assert(html.includes('不绘制阻塞箭头'));
 assert.equal(globalThis.PerfSageFrameTraceEvidence.render({}), '');
+const pairedHtml=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:w,baseline:w}});
+assert(pairedHtml.includes('基线版本 · 对应帧'));
+assert.equal((pairedHtml.match(/<details[^>]* open/g)||[]).length,2);
+const rawNames=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:{duration_ms:10,tracks:[
+  {thread_key:'4948',thread_name:'RenderThread · TID 4948',kind:'state',events:[{name:'Running',start_ms:0,end_ms:8}]},
+  {thread_key:'99',thread_name:'线程 99',kind:'state',events:[{name:'Sleep',start_ms:0,end_ms:8}]}]}}});
+assert(rawNames.includes('RenderThread(tid:4948)'));
+assert(!rawNames.includes('线程 4948')&&!rawNames.includes('线程 99')&&!rawNames.includes(' · TID '));
+assert(rawNames.includes('&lt;...&gt;(tid:99)'));
 const ownerChart={duration_ms:10,main_thread_key:'0',evidence_relations:['owner'],tracks:[
   {thread_key:'0',thread_name:'main',kind:'slice',events:[{id:'lock-wait',name:'Lock wait',start_ms:0,end_ms:8,depth:0}]},
   {thread_key:'1',thread_name:'owner',kind:'state',events:[{id:'owner-state',name:'Runnable',start_ms:0,end_ms:8}]}],
@@ -100,7 +109,19 @@ const crowdedBefore=JSON.stringify(crowded);
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:crowded}});
 assert.equal((html.match(/marker-end=/g)||[]).length,1);
 assert(html.includes('展示 1 条主要关联（已提取 3 条）'));
+assert(html.includes('合并 3 条相邻关联'));
 assert.equal(JSON.stringify(crowded),crowdedBefore);
+const severalWorkers={duration_ms:20,main_thread_key:'0',tracks:['0','1','2','3'].map(key=>({
+  thread_key:key,thread_name:'raw'+key,kind:'state',events:[{name:'Sleep',start_ms:0,end_ms:19}]})),
+  relations:['1','2','3'].map((key,i)=>({id:'worker'+key,kind:'wakeup',source_thread:key,target_thread:'0',
+    source_ms:3+i*5,target_ms:3+i*5,evidence_id:'sched'+key}))};
+html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:severalWorkers}});
+assert.equal((html.match(/marker-end=/g)||[]).length,3); // all evidenced worker pairs, not only two roots
+const mixedDirections={...crowded,relations:[...crowded.relations,
+  {id:'reverse',kind:'wakeup',source_thread:'main',target_thread:'worker',source_ms:8.4,target_ms:8.4,evidence_id:'reverse'},
+  {id:'flow',kind:'flow',source_thread:'worker',target_thread:'main',source_ms:8.4,target_ms:8.4,evidence_id:'flow'}]};
+html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:mixedDirections}});
+assert.equal((html.match(/marker-end=/g)||[]).length,3); // never merge different directions or kinds
 const bareCounterWindow={duration_ms:10,tracks:[{thread_key:'1',thread_name:'main',kind:'slice',events:[
   {id:'bare-name',name:'inputconsumer',marker_type:'C',start_ms:0,end_ms:10},
   {id:'phase-name',name:'phaseCounter',ph:'C',start_ms:0,end_ms:10},

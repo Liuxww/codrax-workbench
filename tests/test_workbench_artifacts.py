@@ -76,7 +76,7 @@ def test_direct_online_sandbox_and_download_is_attachment(service):
     store,result=registered(service);publish_job(store,'job',result,attempt=1)
     app,client,headers,project,_=service
     items=client.get('/api/workbench/v1/jobs/job/artifacts').json()['items']
-    artifact=next(row for row in items if row['name']=='report.html')
+    artifact=next(row for row in items if row['name']=='codrax-report.html')
     url='/api/workbench/v1/artifacts/'+artifact['id']
     with store.db(write=True) as db:
         db.execute('INSERT INTO evidence(id,job_id,project_id,scope,label) VALUES(?,?,?,?,?)',
@@ -90,6 +90,7 @@ def test_direct_online_sandbox_and_download_is_attachment(service):
     assert '本任务 Trace 来源' not in online.text
     assert 'data-workbench-evidence' not in online.text
     assert 'attachment' in client.get(url+'/download').headers['content-disposition']
+    assert 'codrax-report.html' in client.get(url+'/download').headers['content-disposition']
     assert client.get(url+'/../../service.sqlite').status_code==404
     assert client.get('/api/workbench/v1/jobs/job/evidence/unregistered').status_code==404
     # Hash mutation never silently replaces a published revision.
@@ -112,7 +113,7 @@ def test_analysis_json_is_internal_even_for_direct_download(service,kind):
     with store.db(write=True) as db:db.execute('UPDATE jobs SET request=? WHERE id=?',(encode({'kind':kind}),'job'))
     publish_job(store,'job',result,attempt=1)
     _,client,_,_,_=service
-    assert [row['name'] for row in client.get('/api/workbench/v1/jobs/job/artifacts').json()['items']]==['report.html']
+    assert [row['name'] for row in client.get('/api/workbench/v1/jobs/job/artifacts').json()['items']]==['codrax-report.html']
     with store.db() as db:internal=db.execute("SELECT id FROM artifacts WHERE name='analysis.json'").fetchone()[0]
     assert client.get('/api/workbench/v1/artifacts/'+internal+'/download').status_code==404
     assert client.get('/api/workbench/v1/artifacts/'+internal+'/online').status_code==404

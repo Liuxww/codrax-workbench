@@ -6,7 +6,7 @@ import logging
 import math
 
 from .frame_alignment import MonotoneFrameAligner, _similarity, _frame_key
-from .frame_marker_statistics import FrameMarkerStatistics
+from .frame_marker_statistics import FrameMarkerStatistics, default_statistics_path
 from pathlib import Path
 import os
 
@@ -46,7 +46,7 @@ class InteractionFrameMatcher:
         if not 0 < self.near_us < self.expiry_us:
             raise ValueError('require 0 < near_ms < expiry_ms')
         self.kind_mapping = kind_mapping or {'click': 'click', 'swipe': 'swipe', 'gesture': 'gesture'}
-        self.marker_statistics = marker_statistics or FrameMarkerStatistics(os.environ.get('PERFSAGE_FRAME_MARKER_STATS', str(Path(__file__).resolve().parents[2] / 'runtime' / 'frame-marker-statistics.sqlite')))
+        self.marker_statistics = marker_statistics or FrameMarkerStatistics(default_statistics_path())
 
     def annotate(self, frames, events):
         frames, events = records(frames), records(events)

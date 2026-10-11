@@ -170,6 +170,11 @@ def _merged_duration(intervals):
 
 def _exclusive_function_load(functions,running_intervals=None):
     """Compatibility facade for shared, pure exclusive function accounting."""
+    return exclusive_function_load(functions,running_intervals)
+
+
+def exclusive_function_load(functions,running_intervals=None):
+    """Shared measured function accounting, independent of cause selection."""
     return aggregate_exclusive_load(functions,running_intervals,_merged_duration,
                                     is_work=lambda row: not is_non_stack_marker(row))
 
@@ -380,7 +385,8 @@ def _classify_blocker_priority(main_context, blocker_context, nested_states,
             priority_reason = '等待线程优先级未提取，无法比较优先级反转'
         elif blocker_priority is None:
             priority_reason = '阻塞线程优先级未提取，无法比较优先级反转'
-        elif not same_semantics or semantics not in ('linux_sched_lower_number_is_higher', 'higher_number_is_higher'):
+        elif not same_semantics or semantics not in ('linux_sched_lower_number_is_higher', 'higher_number_is_higher',
+                                                     'aosp_sched_lower_number_is_higher','harmony_sched_lower_number_is_higher'):
             priority_reason = '优先级数值方向缺失或不一致，无法比较优先级反转'
         else:
             priority_reason = '阻塞线程优先级 %s 不低于等待线程优先级 %s，未满足优先级反转条件' % (
@@ -520,7 +526,8 @@ def _analyze_runnable(evidence: StateEvidence, initial: StateDecision) -> StateD
     # analysis considers low; absence of a threshold forbids a firm
     # priority-insufficiency conclusion. Competitor priority is not a
     # gate because a scheduler/affinity bug may violate expectations.
-    priority_threshold = policy.get('low_priority_threshold')
+    from .priority import low_priority_threshold
+    priority_threshold = low_priority_threshold(policy,context.get('priority_semantics'))
     target_is_low_priority = (priority_threshold is not None and target_priority is not None and
                               target_priority > priority_threshold)
     priority_detail = dict(

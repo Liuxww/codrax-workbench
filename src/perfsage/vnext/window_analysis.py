@@ -31,6 +31,7 @@ from ..analysis.pipeline import (analyze_observation, analysis_policy,
                                 interval_image_work_hypotheses, interval_network_hypotheses)
 from ..analysis.results import _hypothesis_title
 from .jank_detection import HM_RECEIVE_VSYNC, PRESENT_WAIT, excluded_jank_thread
+from ..aosp_frame_identity import application_frame_thread
 from .application_scope import recover_frame_thread_names
 from .legacy_report_adapter import _marked_frame_trace_window
 from .trace_converter import validate_config as validate_conversion
@@ -73,6 +74,7 @@ def _candidate_frames(raw, start_ns, end_ns, limit=256, frame_platform='all'):
             # HM's application UI callback wraps the frame work. FlushTask is
             # nested work and UIVsyncTask is a timing summary, not another frame.
             is_aosp=bool(_DOFRAME.search(span.get('name') or ''))
+            if is_aosp and not application_frame_thread(raw,tid):continue
             is_harmony=bool(_HM_FRAME.search(span.get('name') or ''))
             if not ((is_aosp and frame_platform in ('all','aosp')) or
                     (is_harmony and frame_platform in ('all','harmony'))):
@@ -1091,6 +1093,7 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all', 
     chart_projector = _marked_frame_trace_window if chart_projector is None else chart_projector
     bounds_reader = event_time_bounds_ns if bounds_reader is None else bounds_reader
     trace = trace_loader(path, config)
+    trace.raw['_analysis_platform']=config.get('_scheduler_platform',frame_platform)
     results = []
     for window in rows:
         request = WindowRequest(window, kind, backend, frame_platform,
@@ -1383,10 +1386,12 @@ def run_window_rows(input_rows, workspace, *, kind, download_workers=4,trace_wor
             download_workers=download_workers, trace_workers=trace_workers,
             config_path=config_path,analysis_config=startup_config,
             cancelled=cancelled,publication_guard=publication_guard)
+    scheduler_platform=frame_platform
     if frame_platform=='guest':frame_platform='aosp'
     workspace = Path(workspace).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
     config = dict(analysis_config) if analysis_config is not None else load_configuration(config_path)
+    config['_scheduler_platform']=scheduler_platform
     config['_workspace'] = str(workspace)
     conversion = validate_conversion(config.get('trace_conversion'))
     config['trace_conversion'] = conversion
@@ -1487,8 +1492,9 @@ def run_window_rows(input_rows, workspace, *, kind, download_workers=4,trace_wor
             html=render_fence_window_report(report)
         else:
             html=_html(report)
-        atomic_text(workspace/'report.html',html)
+        from ..output_branding import write_report
+        report_path=write_report(workspace/'report.html',html,atomic_text)
     if on_result is not None:on_result(dict(status=report.get('status','completed')))
     from ..result_retention import clean_completed_run
     clean_completed_run(workspace,report.get('status','completed'))
-    return workspace / 'report.html'
+    return report_path

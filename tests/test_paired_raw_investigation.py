@@ -1,0 +1,148 @@
+from copy import deepcopy
+
+from perfsage.vnext.engine import _attach_pair_comparison as attach_measurements
+from perfsage.analysis.paired import investigate_pair, attach_pair_investigations
+from perfsage.vnext.paired_frame_report import project_causes, conclusion_mode
+
+
+def _attach_pair_comparison(target,baseline,**kwargs):
+    attach_measurements(target,baseline)
+    attach_pair_investigations([target,baseline],**kwargs)
+
+
+def finding(identity, duration, running, name='work'):
+    return dict(observation_id=identity, metric_kind='jank' if identity=='t' else 'jank_reference',
+        thread_id=7, start_ns=0, end_ns=duration, scope={'platform':'aosp'}, result=dict(
+            unknown_ns=0, states_ns=dict(running=running, sleep=duration-running),
+            functions=[dict(id=identity, parent_id=None, name=name, start_ns=0, end_ns=duration,
+                            complete=True, scheduler_coverage_complete=True,
+                            states_ns=dict(running=running, sleep=duration-running))],
+            resource_context=dict(target_running_intervals=[dict(start_ns=0,end_ns=running)])))
+
+
+def test_pair_investigates_raw_cpu_delta_without_consuming_existing_conclusions():
+    target=finding('t',100_000_000,100_000_000)
+    baseline=finding('b',5_000_000,5_000_000)
+    target['hypotheses']=[dict(mechanism='unknown')]
+    baseline['hypotheses']=[dict(mechanism='unknown')]
+    original=deepcopy(target['hypotheses'])
+    _attach_pair_comparison(target,baseline)
+    investigation=target['comparison']['investigation']
+    assert investigation['status']=='explained'
+    assert investigation['causes'][0]['impact_duration_ms']==95
+    assert investigation['causes'][0]['root_cause']=='work执行增加'
+    assert target['hypotheses']==original
+    assert conclusion_mode(project_causes(target,{}))=='difference'
+
+
+def test_gc_requires_scheduler_intersection_and_uses_baseline_upper_bound():
+    target=finding('t',200_000_000,10_000_000,'GC: Wait For Completion Alloc')
+    baseline=finding('b',5_000_000,3_000_000)
+    target['result']['functions'][0]['state_intervals_ns']={'sleep':[(10_000_000,200_000_000)]}
+    _attach_pair_comparison(target,baseline)
+    cause=target['comparison']['investigation']['causes'][0]
+    assert cause['root_cause']=='GC完成等待增加'
+    assert cause['impact_duration_ms']==188
+    assert target['comparison']['investigation']['status']=='partial'
+    assert target['comparison']['investigation']['unexplained_ns']==7_000_000
+    target['result']['functions'][0].pop('state_intervals_ns')
+    _attach_pair_comparison(target,baseline)
+    assert target['comparison']['investigation']['causes']==[]
+
+
+def test_missing_scheduler_cannot_promote_a_wall_time_difference():
+    target=finding('t',100_000_000,100_000_000)
+    baseline=finding('b',5_000_000,5_000_000)
+    baseline['result']['unknown_ns']=5_000_000
+    _attach_pair_comparison(target,baseline)
+    assert target['comparison']['investigation']['status']=='unexplained'
+
+
+def test_nested_calls_are_exclusive_and_cannot_double_count_regression():
+    target=finding('t',100_000_000,100_000_000,'wrapper')
+    baseline=finding('b',5_000_000,5_000_000,'wrapper')
+    for row in (target,baseline):
+        f=dict(row['result']['functions'][0],id='leaf',parent_id=row['observation_id'],name='leaf')
+        row['result']['functions'].append(f)
+    _attach_pair_comparison(target,baseline)
+    outcome=target['comparison']['investigation']
+    assert len(outcome['causes'])==1
+    assert outcome['causes'][0]['root_cause']=='leaf执行增加'
+    assert outcome['explained_ns']==95_000_000
+
+
+def test_small_or_non_regression_pair_falls_back():
+    for duration in (4_000_000,5_200_000):
+        target=finding('t',duration,duration)
+        baseline=finding('b',5_000_000,5_000_000)
+        _attach_pair_comparison(target,baseline)
+        assert conclusion_mode(target['comparison']['investigation']['causes'])=='target'
+
+
+def test_custom_policy_and_constraints_are_respected():
+    target=finding('t',100_000_000,100_000_000)
+    baseline=finding('b',5_000_000,5_000_000)
+    _attach_pair_comparison(target,baseline, constraints={'exclude_mechanisms':['function_load']})
+    assert target['comparison']['investigation']['causes']==[]
+    assert investigate_pair(target,baseline,policy={'mechanism_min_impact_ms':150})['causes']==[]
+
+
+def test_marker_projection_is_thread_and_interval_specific():
+    target=finding('t',100_000_000,100_000_000)
+    baseline=finding('b',5_000_000,5_000_000)
+    _attach_pair_comparison(target,baseline)
+    charts={'target':dict(start_ns=0,tracks=[
+        dict(kind='slice',thread_key='7',events=[dict(id='real',name='work',start_ms=0,end_ms=100)]),
+        dict(kind='slice',thread_key='8',events=[dict(id='unrelated',name='work',start_ms=0,end_ms=100)])])}
+    project_causes(target,charts)
+    assert [m['id'] for m in charts['target']['evidence_events']]==['real']
+
+
+def test_frame_root_alone_and_incomplete_markers_are_not_causes():
+    for name in ('Choreographer#doFrame 101','work'):
+        target=finding('t',100_000_000,100_000_000,name)
+        baseline=finding('b',5_000_000,5_000_000,name)
+        if name=='work':target['result']['functions'][0]['marker_complete']=False
+        _attach_pair_comparison(target,baseline)
+        assert target['comparison']['investigation']['causes']==[]
+
+
+def test_unselected_pair_is_not_promoted_and_cancellation_propagates():
+    import pytest
+    target=finding('t',100_000_000,100_000_000)
+    baseline=finding('b',5_000_000,5_000_000)
+    target['selection']={'selected':False}
+    _attach_pair_comparison(target,baseline)
+    assert target['comparison']['investigation']['status']=='not_investigated'
+    def cancel():raise RuntimeError('cancelled')
+    with pytest.raises(RuntimeError,match='cancelled'):
+        attach_pair_investigations([target,baseline],check_cancel=cancel)
+
+
+def test_production_engine_joint_investigation_reaches_report(tmp_path,monkeypatch):
+    from perfsage.vnext.engine import create_run,analyze_run
+    from perfsage.vnext.legacy_report_adapter import adapt
+    from perfsage.vnext import legacy_frame_matching
+    monkeypatch.setenv('PERFSAGE_DISABLE_NATIVE','1')
+    def match(self,target,baseline,selected,*events):
+        return [dict(alignment=dict(matches=[dict(
+            target_frame_key=target[0]['trace_path_id']+'::'+target[0]['function_name'],
+            baseline_frame_key=baseline[0]['trace_path_id']+'::'+baseline[0]['function_name'],score=.9,quality='high')]))]
+    monkeypatch.setattr(legacy_frame_matching.InteractionFrameMatcher,'match_target_frames',match)
+    def trace(path,duration,frame):
+        path.write_text('test.app-10 ( 10) [000] .... 1.000000: sched_switch: prev_pid=0 prev_state=R ==> next_pid=10\n'
+            'test.app-10 ( 10) [000] .... 1.010000: print: B|10|Choreographer#doFrame %d\n' % frame+
+            'test.app-10 ( 10) [000] .... 1.011000: print: B|10|RV OnLayout\n'+
+            'test.app-10 ( 10) [000] .... %.6f: print: E\n' % (1.01+duration-.001)+
+            'test.app-10 ( 10) [000] .... %.6f: print: E\n' % (1.01+duration)+
+            'test.app-10 ( 10) [000] .... %.6f: sched_switch: prev_pid=10 prev_state=S ==> next_pid=0\n' % (1.011+duration),encoding='utf-8')
+    target=tmp_path/'target.ftrace';baseline=tmp_path/'baseline.ftrace'
+    trace(target,.05,101);trace(baseline,.01,201)
+    run=create_run([target],tmp_path/'workspace',baseline=[baseline],jank_mode='frame_duration',
+                   workers=1,backend='python',tool_dir=tmp_path/'missing-tools')
+    result=analyze_run(run,workers=1)
+    frame=adapt(result)['frame']['items'][0]
+    assert frame['conclusion_mode']=='difference'
+    assert frame['difference_results'][0]['root_cause']=='RV OnLayout执行增加'
+    assert frame['difference_results'][0]['impact_duration_ms']==40
+    assert frame['baseline']['frame_display_name']=='doFrame 201'

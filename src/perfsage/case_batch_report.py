@@ -371,5 +371,6 @@ def publish_batch_report(index, output_dir):
         except Exception:
             LOGGER.exception('stage=batch_report case_id=%s artifact_read_failed',entry['case_id'])
     output=root/'report.html'
-    atomic_text(output,render_batch_report(index,cases))
+    from .output_branding import write_report
+    output=write_report(output,render_batch_report(index,cases),atomic_text)
     return str(output)

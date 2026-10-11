@@ -12,10 +12,11 @@ from statistics import median
 
 from .contracts import stable_id, validate_metric
 from ..trace_markers import is_non_stack_marker
+from ..aosp_frame_identity import application_frame_thread
 
 
 JANK_MODES=('jank_event_sync','trace_marker','frame_duration','frame_interval','present_fence','external')
-JANK_DETECTION_VERSION='jank-detection/9-harmony-radar'
+JANK_DETECTION_VERSION='jank-detection/10-package-frame-roots'
 EXCLUDED_JANK_THREAD_NAMES=frozenset({'android.anim'})
 DO_FRAME=re.compile(r'^Choreographer#doFrame\s+(\d+)\s*$')
 HM_APP_FRAME=re.compile(r'^(?:H:)?OnVsyncEvent\s+now:(\d+)\b',re.I)
@@ -260,7 +261,7 @@ def _event_sync(raw,source,config,diagnostics=None):
     output=[];seen=set();period=config['jank_frame_period_ms'];threshold=config['jank_frames_gt']
     revision=stable_id('event-sync-rule',dict(jank_frames_gt=threshold,jank_frame_period_ms=period))
     for tid,rows in raw.get('functions',{}).items():
-        if excluded_jank_thread((raw.get('thread_names') or {}).get(str(tid))):continue
+        if not application_frame_thread(raw,tid):continue
         by_id={item.get('id'):item for item in rows if item.get('id') is not None}
         frames=[item for item in rows if DO_FRAME.match(item.get('name','')) and not is_non_stack_marker(item) and
                 item.get('marker_complete',True) and item['end_ns']>item['start_ns']]
@@ -350,7 +351,7 @@ def frame_markers(raw):
     """Observed application frame attempts for display, including normal frames."""
     for tid,rows in (raw.get('functions') or {}).items():
         for row in rows:
-            if DO_FRAME.match(row.get('name','')) and not is_non_stack_marker(row) and row.get('marker_complete',True):
+            if application_frame_thread(raw,tid) and DO_FRAME.match(row.get('name','')) and not is_non_stack_marker(row) and row.get('marker_complete',True):
                 yield int(tid),row
     for frame in _harmony_frames(raw):
         yield int(frame['tid']),frame['row']
@@ -362,7 +363,7 @@ def _duration(raw,source,config):
     threshold_ns=threshold_ms*1_000_000 if config.get('frame_duration_ms') else 33_300_000
     output=[]
     for tid,rows in raw.get('functions',{}).items():
-        if excluded_jank_thread((raw.get('thread_names') or {}).get(str(tid))):continue
+        if not application_frame_thread(raw,tid):continue
         for row in rows:
             match=DO_FRAME.match(row.get('name',''))
             if not match:continue
@@ -414,7 +415,7 @@ def _interval(raw,source,config):
     threshold_ms=config.get('frame_interval_ms') or 1000/refresh
     threshold_ns=threshold_ms*1_000_000;frames_by_thread=defaultdict(list)
     for tid,rows in raw.get('functions',{}).items():
-        if excluded_jank_thread((raw.get('thread_names') or {}).get(str(tid))):continue
+        if not application_frame_thread(raw,tid):continue
         for row in rows:
             match=FRAME_TIMELINE.match(row.get('name',''))
             if match:
@@ -472,7 +473,7 @@ def _present_fence(raw,source,config,diagnostics=None):
                         thread_id=int(tid),timestamp_semantics='wait_return_upper_bound')))
                     diagnostics['signal_count']+=1
             match=DO_FRAME.match(name)
-            if (match and not excluded_jank_thread((raw.get('thread_names') or {}).get(str(tid)))
+            if (match and application_frame_thread(raw,tid)
                     and int(row['end_ns'])>int(row['start_ns'])):
                 frames.append((int(row['end_ns']),int(row['start_ns']),int(tid),int(match.group(1)),row))
     frames.sort()

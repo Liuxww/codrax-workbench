@@ -273,6 +273,8 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
         if not isinstance(analysis_config,dict):raise ValueError('analysis_config must be an object')
         config=json.loads(json.dumps(analysis_config,allow_nan=False))
     else:config=_configuration(config_path)
+    from ..analysis_intensity import apply_intensity
+    config=apply_intensity(config)
     config['constraints']=validate_constraints(config.get('constraints'))
     config['codrax']=validate_codrax_config(config.get('codrax'))
     config['llm']=validate_llm_config(config.get('llm'))
@@ -301,6 +303,14 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
         config['function_candidate_policy']=trace_pipeline_module.validate_function_candidate_policy(policy)
 
     policy=dict(config.get('analysis_policy') or {})
+    from .platform_scope import validate_side_platforms
+    if 'frame_platform_by_side' in config:validate_side_platforms(config['frame_platform_by_side'])
+    for name in ('aosp_low_priority_threshold','harmony_low_priority_threshold'):
+        value=thresholds.get(name,policy.get(name))
+        if value is not None:
+            if isinstance(value,bool) or not isinstance(value,int) or not 0<=value<=139:
+                raise ValueError(name+' must be an integer from 0 to 139')
+            policy[name]=value
     for name in ('supply_threshold_ms','low_priority_threshold','low_priority_min_duration_ms',
                  'low_priority_min_runnable_ratio','function_load_min_duration_ms',
                  'function_load_min_running_ratio','sleep_wakeup_min_duration_us'):
@@ -769,6 +779,7 @@ def _analysis_fingerprint(manifest,backend):
         comparison_context=manifest.get('comparison_context',{}),config=manifest.get('config',{}),
         implementation=dict(engine=ENGINE_VERSION,
             clock_alignment=CLOCK_ALIGNMENT_VERSION,
+            frame_comparison_scope='explicit-two-trace/1',
             case_execution_pipeline='local-working-set/1',
             trace_facts=trace_pipeline_module.TRACE_FACT_VERSION,
             trace_parser=native_trace.TRACE_PARSER_VERSION,
@@ -785,13 +796,19 @@ def _locations_for(metrics,source):
 
 
 def _without_excluded_jank_threads(metrics,parsed):
-    """Exclude animation-thread jank before counts, investigation and reports."""
+    """Exclude non-application AOSP frame roots before counts and investigation."""
+    from ..aosp_frame_identity import application_frame_thread_name, DO_FRAME as AOSP_FRAME
     by_trace={}
+    aosp_threads={}
     for source,raw,_ in parsed:
         if raw is None:continue
         path=Path(source['path'])
+        frame_threads={int(tid) for tid,spans in (raw.get('functions') or {}).items()
+                       if any(AOSP_FRAME.match(str(span.get('name') or '')) for span in spans)}
         for alias in (source['source_id'],str(path),str(path.resolve()),path.name,path.stem):
             by_trace.setdefault((source['side'],str(alias)),[]).append(raw.get('thread_names') or {})
+            aosp_threads.setdefault((source['side'],str(alias)),set()).update(
+                frame_threads)
     kept=[];excluded=[]
     for record in metrics:
         if record.get('metric_kind')!='jank':
@@ -806,6 +823,11 @@ def _without_excluded_jank_threads(metrics,parsed):
                         scope.get('provider_thread_id'))
             for names in by_trace.get((record.get('side'),str(location.get('trace_id'))),[]):
                 if any(tid is not None and excluded_jank_thread(names.get(str(tid))) for tid in identities):
+                    reject=True;break
+                candidates=aosp_threads.get((record.get('side'),str(location.get('trace_id'))),set())
+                if any(tid is not None and (int(tid) in candidates or scope.get('platform') in ('aosp','android'))
+                       and not application_frame_thread_name(names.get(str(tid),names.get(int(tid))))
+                       for tid in identities):
                     reject=True;break
             if reject:break
         (excluded if reject else kept).append(record)
@@ -1042,84 +1064,10 @@ def fact_capabilities(raw):
             for name,count in families.items()}
 
 
-def _function_summary(result):
-    summary={}
-    for row in result.get('functions',[]):
-        item=summary.setdefault(row['name'],dict(calls=0,wall_ns=0,running_ns=0))
-        item['calls']+=1;item['wall_ns']+=max(0,row['end_ns']-row['start_ns'])
-        item['running_ns']+=row.get('states_ns',{}).get('running',0)
-    exclusive=investigation_module._exclusive_function_load(
-        result.get('functions',[]),(result.get('resource_context') or {}).get('target_running_intervals'))
-    for row in exclusive:
-        item=summary.setdefault(row['name'],dict(calls=0,wall_ns=0,running_ns=0))
-        item['exclusive_running_ns']=row['running_ns'];item['exclusive_wall_ns']=row['wall_ns']
-    return summary
-
-
-def _resource_summary(result):
-    context=result.get('resource_context',{})
-    weighted=[]
-    for row in context.get('cpu_frequency_intervals',[]):
-        frequency=row.get('frequency');duration=max(0,int(row.get('end_ns',0))-int(row.get('start_ns',0)))
-        if isinstance(frequency,(int,float)) and duration:weighted.append((frequency,duration))
-    if weighted:
-        weighted.sort();half=sum(duration for _,duration in weighted)/2;acc=0;frequency_median=None
-        for frequency,duration in weighted:
-            acc+=duration
-            if acc>=half:frequency_median=frequency;break
-    else:
-        frequencies=[row.get('frequency') for row in context.get('cpu_frequency_points',[])
-                     if isinstance(row.get('frequency'),(int,float))]
-        frequency_median=median(frequencies) if frequencies else None
-    limit_weighted=[]
-    for row in context.get('cpu_frequency_limit_intervals',[]):
-        maximum=row.get('max_frequency');duration=max(0,int(row.get('end_ns',0))-int(row.get('start_ns',0)))
-        if isinstance(maximum,(int,float)) and maximum>0 and duration:limit_weighted.append((maximum,duration))
-    if limit_weighted:
-        limit_weighted.sort();half=sum(duration for _,duration in limit_weighted)/2;acc=0;max_limit_median=None
-        for maximum,duration in limit_weighted:
-            acc+=duration
-            if acc>=half:max_limit_median=maximum;break
-    else:max_limit_median=None
-    competitors={}
-    for row in context.get('top_running_threads',[]):
-        key=(row.get('thread_name') or ('tid:'+str(row.get('thread_id')))).strip()
-        competitors[key]=competitors.get(key,0)+int(row.get('running_ns') or 0)
-    interrupt={str(name):int(value) for name,value in context.get('interrupt_totals_ns',{}).items()}
-    cpu_idle={str(name):int(value) for name,value in context.get('cpu_idle_totals_ns',{}).items()}
-    waits=result.get('kernel_wait_context',{})
-    io_duration=sum(max(0,int(row.get('end_ns',0))-int(row.get('start_ns',0)))
-                    for row in waits.get('io_requests',[]))
-    callers={}
-    for row in waits.get('blocked_reasons',[]):
-        caller=str(row.get('caller') or '').strip()
-        if caller:callers[caller]=callers.get(caller,0)+1
-    return dict(median_cpu_frequency=frequency_median,median_cpu_max_limit=max_limit_median,
-                competing_running_ns=competitors,interrupt_ns=interrupt,cpu_idle_ns=cpu_idle,
-                io_duration_ns=io_duration,blocked_callers=callers,
-                binder_pair_count=len(result.get('binder_context',{}).get('pairs',[])))
-
-
-def _resource_delta(target,baseline):
-    return _resource_summary_delta(_resource_summary(target),_resource_summary(baseline))
-
-
-def _resource_summary_delta(target,baseline):
-    def mapping_delta(name):
-        left=target.get(name,{}) or {};right=baseline.get(name,{}) or {}
-        return {key:left.get(key,0)-right.get(key,0) for key in sorted(set(left)|set(right))}
-    tf,bf=target['median_cpu_frequency'],baseline['median_cpu_frequency']
-    tl,bl=target.get('median_cpu_max_limit'),baseline.get('median_cpu_max_limit')
-    return dict(target_median_cpu_frequency=tf,baseline_median_cpu_frequency=bf,
-                median_cpu_frequency_delta=(tf-bf if tf is not None and bf is not None else None),
-                target_median_cpu_max_limit=tl,baseline_median_cpu_max_limit=bl,
-                median_cpu_max_limit_delta=(tl-bl if tl is not None and bl is not None else None),
-                competing_running_delta_ns=mapping_delta('competing_running_ns'),
-                interrupt_delta_ns=mapping_delta('interrupt_ns'),
-                cpu_idle_delta_ns=mapping_delta('cpu_idle_ns'),
-                io_duration_delta_ns=target['io_duration_ns']-baseline['io_duration_ns'],
-                blocked_caller_delta=mapping_delta('blocked_callers'),
-                binder_pair_count_delta=target['binder_pair_count']-baseline['binder_pair_count'])
+from ..analysis.paired_facts import (
+    _function_summary, _resource_summary, _resource_delta, _resource_summary_delta,
+    _attach_pair_comparison,
+)
 
 
 def _comparison_pairs(contract):
@@ -1130,32 +1078,6 @@ def _comparison_pairs(contract):
     return list(contract.get('matched_pairs') or [])
 
 
-def _attach_pair_comparison(target,baseline):
-    target_states=target['result'].get('states_ns',{});base_states=baseline['result'].get('states_ns',{})
-    tf,bf=_function_summary(target['result']),_function_summary(baseline['result'])
-    names=sorted(set(tf)|set(bf));functions=[]
-    for name in names:
-        t=tf.get(name,{});b=bf.get(name,{})
-        functions.append(dict(function=name,target_calls=t.get('calls',0),baseline_calls=b.get('calls',0),
-            call_delta=t.get('calls',0)-b.get('calls',0),target_running_ns=t.get('running_ns',0),
-            baseline_running_ns=b.get('running_ns',0),running_delta_ns=t.get('running_ns',0)-b.get('running_ns',0),
-            target_wall_ns=t.get('wall_ns',0),baseline_wall_ns=b.get('wall_ns',0),
-            wall_delta_ns=t.get('wall_ns',0)-b.get('wall_ns',0),
-            target_exclusive_running_ns=t.get('exclusive_running_ns',0),
-            baseline_exclusive_running_ns=b.get('exclusive_running_ns',0),
-            exclusive_running_delta_ns=t.get('exclusive_running_ns',0)-b.get('exclusive_running_ns',0)))
-    comparison=dict(status='paired',baseline_observation_id=baseline['observation_id'],
-        duration_delta_ns=(target['end_ns']-target['start_ns'])-(baseline['end_ns']-baseline['start_ns']),
-        metric_delta=((target.get('measurement') or {}).get('value')-(baseline.get('measurement') or {}).get('value')
-                      if isinstance((target.get('measurement') or {}).get('value'),(int,float)) and
-                         isinstance((baseline.get('measurement') or {}).get('value'),(int,float))
-                      else target.get('count',0)-baseline.get('count',0)),
-        state_delta_ns={name:target_states.get(name,0)-base_states.get(name,0)
-                        for name in sorted(set(target_states)|set(base_states))},
-        function_deltas=sorted(functions,key=lambda x:(-max(x['running_delta_ns'],x['wall_delta_ns']),x['function'])),
-        resource_delta=_resource_delta(target['result'],baseline['result']))
-    target['comparison']=comparison
-    baseline['comparison']=dict(status='paired_reference',target_observation_id=target['observation_id'])
 
 
 def attach_comparisons(observations,contract=None):
@@ -1194,6 +1116,8 @@ def attach_comparisons(observations,contract=None):
                 target['comparison'].update(frame_match_status=frame_match.get('status'),
                     frame_match_score=frame_match.get('score'),frame_match_quality=frame_match.get('quality'),
                     frame_match_reasons=list(frame_match.get('reasons') or []),
+                    frame_match_reason_summary=frame_match.get('reason_summary'),
+                    pair_difference=frame_match.get('pair_difference'),
                     frame_match_alternatives=list(frame_match.get('equivalent_baseline_frame_keys') or []),
                     frame_matching_algorithm='dual_route_frame_correspondence/1')
     # Startup samples are often repeated without a trustworthy one-to-one ID.
@@ -1408,7 +1332,12 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
                        row.get('baseline_sample_id') in samples['baseline']]
             batch_manifest=dict(manifest,sources=local_sources,metrics=metrics,
                                 comparison_context=comparison_context)
-            batch_context=replace(context,manifest=batch_manifest)
+            # Task-wide budget survives execution boundaries and resume receipts.
+            prior=[row['investigation'].get('codrax_summary') or {} for row in receipts]
+            batch_config=dict(context.config,codrax=dict(context.config.get('codrax') or {},
+                _prior_delegation=dict(population=sum(row.get('total_target_jank',0) for row in prior),
+                    admitted=sum(row.get('admitted',row.get('submitted',0)+row.get('cache_hits',0)) for row in prior))))
+            batch_context=replace(context,manifest=batch_manifest,config=batch_config)
             parsed=_parse_source_batch(batch_context)
             # Runtime residency is batch-scoped: no open DB/query borrowers at cleanup.
             with SourceQueryRuntime(context.workers,query_snapshot,
@@ -1676,16 +1605,17 @@ def _resolve_run_metric_authority(manifest, config, parsed):
     # name, so apply the same exclusion once more before creating observations.
     metrics,late_exclusions=_without_excluded_jank_threads(metrics,parsed)
     excluded_jank.extend(late_exclusions)
-    from .platform_scope import select_platform_metrics
-    metrics,platform_scopes=select_platform_metrics(metrics,config.get('frame_platform','all'))
-    if config.get('frame_platform','all')!='all':
+    from .platform_scope import select_platform_metrics,source_platform
+    platforms={source['source_id']:source_platform(config,source) for source,_,_ in parsed}
+    metrics,platform_scopes=select_platform_metrics(metrics,config.get('frame_platform','all'),source_platforms=platforms)
+    if config.get('frame_platform','all')!='all' or config.get('frame_platform_by_side'):
         selected_ids={row.get('metric_id') for row in metrics}
         external_frame_resolution=[row for row in external_frame_resolution if row.get('metric_id') in selected_ids]
     for source,_,_ in parsed:
         if source['source_id'] in platform_scopes:
             source['analysis_platform_scope']=platform_scopes[source['source_id']]
     if excluded_jank:
-        LOG.warning('run_id=%s stage=jank_detection status=excluded_thread thread=android.anim '
+        LOG.warning('run_id=%s stage=jank_detection status=excluded_non_application_thread '
                     'records=%d',manifest['run_id'],len(excluded_jank))
     return MetricAuthority(metrics, jank_config, external_frame_resolution)
 
@@ -1729,7 +1659,8 @@ def _prepare_source_fact_inventory(parsed, metrics, backend, max_threads_per_met
             # invalidate the shallow cache for every Trace in a large batch.
             relevant = metric_locations.records_for(source)
             inputs=dict(source_id=source['source_id'],sha256=source.get('sha256'),side=source.get('side'),
-                        metrics=relevant,backend=backend,max_threads=max_threads_per_metric)
+                        metrics=relevant,backend=backend,max_threads=max_threads_per_metric,
+                        analysis_platform=source.get('analysis_platform','all'))
             if not allow_unlabelled:inputs['unlabelled_fallback']=False
             if any(row.get('metric_kind') in ('jank','jank_reference') for row in relevant):
                 inputs['frame_trace_schema']='whole-frame-evidence/1'
@@ -1883,6 +1814,9 @@ def _prepare_run_facts(
     budgets = parsed_sources.budgets
     config = context.config
     manifest = context.manifest
+    if config.get('frame_platform_by_side') and not {'target','baseline'}.issubset(
+            {source.get('side') for source,_,_ in parsed_sources.parsed}):
+        raise ValueError('cross-platform comparison requires target and baseline Trace sources')
     max_threads_per_metric = parsed_sources.max_threads_per_metric
     runtime=context.query_runtime
     query_facts=query_snapshot if runtime is None else runtime.query
@@ -1891,15 +1825,19 @@ def _prepare_run_facts(
     fact_query_version = [trace_pipeline_module.TRACE_QUERY_VERSION,
                           trace_pipeline_module.TRACE_FACT_VERSION]
     for source,raw,_ in parsed_sources.parsed:
-        if raw is not None:recover_frame_thread_names(raw,source.get('path'))
+        if raw is not None:
+            from .platform_scope import source_platform
+            raw['_analysis_platform']=source_platform(config,source)
+            source['analysis_platform']=raw['_analysis_platform']
+            recover_frame_thread_names(raw,source.get('path'))
     authority = _resolve_run_metric_authority(manifest, config, parsed_sources.parsed)
     metrics = authority.metrics
     jank_config = authority.jank_config
     if jank_config['mode']!='external':
-        platform=config.get('frame_platform','all')
-        if platform=='guest':platform='aosp'
         for source,raw,_ in parsed_sources.parsed:
             if raw is None:continue
+            platform=source_platform(config,source)
+            if platform=='guest':platform='aosp'
             names=set()
             for tid,frame in frame_markers(raw):
                 actual='aosp' if DO_FRAME.match(frame.get('name','')) else 'harmony'
@@ -1947,6 +1885,8 @@ def _prepare_run_facts(
     contract = (comparison_contract(metrics, manifest.get('comparison_context')) if has_baseline
                 else single_dataset_contract(metrics))
     if has_baseline:
+        from .frame_comparison_scope import explicit_source_pairs
+        contract['frame_source_pairs']=explicit_source_pairs(sources,scope_rows)
         _attach_baseline_frame_references(observations, raw_by_source, source_by_id,
             contract, manifest.get('provider_events'), backend, query_facts)
     # Cross-frame output is built only after concrete per-frame hypotheses are
@@ -2015,7 +1955,8 @@ def _query_deep_source(rows, raw, source, deep_plan, budgets, policy, backend,
             query.update(include_scheduler_transitions=True,include_frame_trace=True,frame_start_ns=observation['start_ns'],
                          frame_end_ns=observation['end_ns'])
             query['frame_vsync_id']=(observation.get('scope') or {}).get('do_frame_vsync_id')
-        inputs=dict(sha256=source.get('sha256'),query=query,backend=backend)
+        inputs=dict(sha256=source.get('sha256'),query=query,backend=backend,
+                    analysis_platform=source.get('analysis_platform','all'))
         prepared.append((observation,query,inputs))
     started=perf_counter()
     report=progress or (lambda **payload:None)
@@ -2235,6 +2176,9 @@ def _investigate_run_evidence(context: AnalysisContext, facts: PreparedFacts) ->
     LOG.warning('run_id=%s stage=investigate progress=0/%d status=running',manifest['run_id'],total_observations)
     append_event(run,run_id=manifest['run_id'],stage='investigate',status='running',finished=0,total=total_observations)
     constraints=config.get('constraints',{});resolved_policy=analysis_policy(config)
+    from ..analysis.paired import attach_pair_investigations
+    attach_pair_investigations(observations,constraints=constraints,policy=resolved_policy,
+        check_cancel=lambda:_raise_if_cancelled(run,'paired_investigation'))
     investigation_jobs=[]
     for observation in investigation_observations:
         inputs=dict(observation=observation,constraints=constraints,analysis_policy=resolved_policy)
@@ -2282,7 +2226,9 @@ def _investigate_run_evidence(context: AnalysisContext, facts: PreparedFacts) ->
     _raise_if_cancelled(run,'codrax_single_frame')
     try:
         codrax_summary,codrax_decisions=delegate_codrax(
-            run,findings,sources,config.get('codrax'),cancel_check=lambda:cancellation_requested(run))
+            run,findings,sources,config.get('codrax'),cancel_check=lambda:cancellation_requested(run),
+            total_target_jank=sum(float(row.get('count') or 0) for row in facts.metrics
+                                  if row.get('side')=='target' and row.get('metric_kind')=='jank'))
     except codrax_runner_module.CodraxCancelled as exc:
         raise AnalysisCancelled(str(exc)) from exc
     decisions.extend(codrax_decisions)
@@ -2762,7 +2708,11 @@ def _apply_investigation_decisions(run,findings,config,catalog,raw_by_source,sou
     changed=run_lane(run,findings,config,catalog,raw_by_source,source_by_id,fact_cache,
                      query_snapshot,_observation_hypotheses,policy,lambda:cancellation_requested(run),
                      query_identity=(trace_pipeline_module.TRACE_QUERY_VERSION,trace_pipeline_module.TRACE_FACT_VERSION))
-    if changed:attach_comparisons(findings,contract)
+    if changed:
+        attach_comparisons(findings,contract)
+        from ..analysis.paired import attach_pair_investigations
+        attach_pair_investigations(findings,constraints=config.get('constraints'),policy=policy,
+            check_cancel=lambda:_raise_if_cancelled(run,'paired_investigation'))
     for finding,payload in changed:
         payload=_observation_hypotheses(finding,config.get('constraints',{}),policy)
         finding['hypotheses']=payload['hypotheses'];finding['validation_hypotheses']=payload['validation_hypotheses']
@@ -2779,7 +2729,11 @@ def _apply_investigation_decisions(run,findings,config,catalog,raw_by_source,sou
 def _recompute_continuation_findings(run, result, config):
     """Apply the shared root rules and replace generation-dependent explanations."""
     findings=result.get('findings',[])
-    attach_comparisons(findings,result.get('comparison_contract'));select_anomalies(findings)
+    attach_comparisons(findings,result.get('comparison_contract'))
+    from ..analysis.paired import attach_pair_investigations
+    attach_pair_investigations(findings,constraints=config.get('constraints'),policy=analysis_policy(config),
+        check_cancel=lambda:_raise_if_cancelled(run,'paired_investigation'))
+    select_anomalies(findings)
     decisions=[];optimizations=[];source_index=load_index(config.get('source_index'))
     for finding in findings:
         _raise_if_cancelled(run,'continue_investigation_recompute')
@@ -2823,7 +2777,9 @@ def _recompute_continuation_findings(run, result, config):
     try:
         codrax_summary,codrax_decisions=delegate_codrax(
             run,findings,result.get('sources',[]),config.get('codrax'),
-            cancel_check=lambda:cancellation_requested(run))
+            cancel_check=lambda:cancellation_requested(run),
+            total_target_jank=sum(float(row.get('count') or 0) for row in result.get('metrics',[])
+                                  if row.get('side')=='target' and row.get('metric_kind')=='jank'))
     except codrax_runner_module.CodraxCancelled as exc:
         raise AnalysisCancelled(str(exc)) from exc
     decisions.extend(codrax_decisions);result['decisions']=decisions;result['codrax']=codrax_summary
@@ -2842,8 +2798,7 @@ def _rebuild_continuation_aggregates(run, result, config, selected):
     representative_plan=select_representatives(
         findings,int(iterative_config.get('max_representatives_per_group',3)))
     has_baseline=result.get('analysis_mode')!='single_dataset'
-    population=_validate_population_findings(findings,representative_plan,iterative_config,has_baseline,
-        cross_frame_patterns)
+    population=_validate_population_findings(findings,representative_plan,iterative_config,has_baseline)
     hypothesis_validation=population.hypothesis_validation
     impact_attribution=population.impact_attribution
     cross_frame_patterns=population.cross_frame_patterns
@@ -2938,7 +2893,8 @@ def render_run(run_dir):
     for node in result.get('task_graph',{}).get('nodes',[]):
         if node.get('kind')=='render':node['status']='succeeded'
     write_json(run/'analysis.json',result)
-    path=run/'report.html';write_text(path,render(result))
+    from ..output_branding import write_report
+    path=write_report(run/'report.html',render(result),write_text)
     Catalog(run.parent/'catalog.sqlite').stage(result['run_id'],'render','succeeded',str(path),elapsed_ms=round((perf_counter()-started)*1000,3))
     Catalog(run.parent/'catalog.sqlite').stage(result['run_id'],'complete',result['status'],str(path))
     append_event(run,run_id=result['run_id'],stage='render',status='succeeded',artifact=str(path))

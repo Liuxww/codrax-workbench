@@ -35,7 +35,8 @@ def stage_frame_rows(tables, analyses):
                 matched_function_cost=b['frame_duration_ms'],base_trace_url=b.get('trace_url',''),
                 matched_status='基线丢帧' if key(b) in base_janks else '基线未丢帧')
             if match:
-                row['match_reason']='；'.join(str(reason) for reason in match.get('reasons',[]))
+                from .frame_match_reason import match_reason
+                row['match_reason']=match_reason(match)
             # Optional context is consumed by the existing scheduler comparison.
             row['baseline_metrics']={dst:b[src] for src,dst in states.items() if src in b}
         output.append(row)
