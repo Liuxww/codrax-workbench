@@ -45,10 +45,8 @@ def detection_complete(source, raw, mode):
     if any(details.get(key, 0) for key in ('invalid_fields', 'incomplete_markers',
             'unassociated_markers', 'harmony_invalid_fields', 'harmony_unassociated_markers')):
         return False
-    if details.get('detected_frames',0)>0:
-        return True
     if mode == 'present_fence':
-        return details.get('continuous_pairs', 0) > 0
+        return details.get('detected_frames', 0) > 0 or details.get('continuous_pairs', 0) > 0
     platform=source.get('analysis_platform','all')
     if platform=='guest':platform='aosp'
     for spans in (raw.get('functions') or {}).values():
@@ -56,6 +54,8 @@ def detection_complete(source, raw, mode):
             name=str(row.get('name') or '')
             if row.get('marker_complete') is False and (DO_FRAME.match(name) or 'ReceiveVsync name:WM_' in name):
                 return False
+    if details.get('detected_frames', 0)>0:
+        return True
     for tid,frame in frame_markers(raw):
         name=(raw.get('thread_names') or {}).get(str(tid),'')
         actual='aosp' if DO_FRAME.match(frame.get('name','')) else 'harmony'

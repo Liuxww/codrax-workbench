@@ -129,6 +129,9 @@ def test_malformed_radar_and_platform_mismatch_are_not_proven_empty():
     assert not detection_complete(target,raw,'jank_event_sync')
     target['jank_detection']={};target['analysis_platform']='harmony'
     assert not detection_complete(target,raw,'frame_duration')
+    target['analysis_platform']='aosp';target['jank_detection']=dict(detected_frames=1)
+    raw['functions']['10'][0]['marker_complete']=False
+    assert not detection_complete(target,raw,'frame_duration')
 
 
 def test_problem_operation_can_match_normal_baseline_frames(tmp_path):
@@ -162,3 +165,19 @@ def test_operation_projection_discards_unrelated_operations_before_enrichment():
                              problem_operations={operation_key(scopes[0])})
     assert len(projected['rows'])==3
     assert all(r['scope']['operation_index']==1 for r in projected['rows'])
+
+
+def test_normal_baseline_operation_pair_requires_exact_clock_alignment():
+    from perfsage.vnext.frame_comparison_scope import operation_source_pairs
+    offset=1700000000000000
+    scope=dict(source_id='b',side='baseline',test_case_name='case',test_case_execution_id='1',
+        operation_index=1,operation_name='open',start_us=offset+10,end_us=offset+20,time_domain='unix')
+    target=dict(source_id='t',side='target',metric_kind='jank',scope=scope)
+    baseline=source('b','baseline')
+    baseline['clock_alignment']=dict(status='aligned',offset_ns=offset*1000,uncertainty_ns=0)
+    pairs=operation_source_pairs([baseline],[scope],[target])
+    assert len(pairs)==1
+    assert pairs[0]['baseline_scope']['operation_start_us']==10
+    assert pairs[0]['baseline_scope']['operation_end_us']==20
+    baseline['clock_alignment']['uncertainty_ns']=1000
+    assert not operation_source_pairs([baseline],[scope],[target])
