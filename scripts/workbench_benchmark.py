@@ -23,11 +23,11 @@ def synthetic_trace(frames,variant=0):
         begin=1+number*.12;duration=.055+((number+variant)%4)*.005
         lines.extend([
             'other-20 ( 20) [000] .... %.6f: sched_switch: prev_pid=20 prev_state=R ==> next_pid=42\n'%(begin-.001),
-            'app-42 ( 42) [000] .... %.6f: print: B|42|Choreographer#doFrame %d\n'%(begin,number+1),
-            'app-42 ( 42) [000] .... %.6f: print: B|42|measure_variant_%d\n'%(begin+.001,variant),
-            'app-42 ( 42) [000] .... %.6f: print: E|42\n'%(begin+duration),
-            'app-42 ( 42) [000] .... %.6f: print: E|42\n'%(begin+duration+.001),
-            'app-42 ( 42) [000] .... %.6f: sched_switch: prev_pid=42 prev_state=S ==> next_pid=20\n'%(begin+duration+.002),
+            'com.bench.app-42 ( 42) [000] .... %.6f: print: B|42|Choreographer#doFrame %d\n'%(begin,number+1),
+            'com.bench.app-42 ( 42) [000] .... %.6f: print: B|42|measure_variant_%d\n'%(begin+.001,variant),
+            'com.bench.app-42 ( 42) [000] .... %.6f: print: E|42\n'%(begin+duration),
+            'com.bench.app-42 ( 42) [000] .... %.6f: print: E|42\n'%(begin+duration+.001),
+            'com.bench.app-42 ( 42) [000] .... %.6f: sched_switch: prev_pid=42 prev_state=S ==> next_pid=20\n'%(begin+duration+.002),
         ])
     return ''.join(lines).encode('utf-8')
 
@@ -66,10 +66,10 @@ def run_benchmark(workspace,output,*,directory_files=1000,sizes=(10,100,1000),tr
     workspace=Path(workspace).resolve();output=Path(output).resolve()
     if (workspace/'service.sqlite').exists():raise ValueError('benchmark requires a new workspace; existing metadata is preserved')
     # Register expectations before fixture generation or optimization.
-    report=dict(schema='workbench-load/1',environment=_environment(),workspace=str(workspace),source_tree=source,
+    report=dict(schema='workbench-load/3',environment=_environment(),workspace=str(workspace),source_tree=source,
         thresholds=dict(directory_admission_seconds=admission_seconds,foreground_p95_seconds=response_seconds,
                         task_timeout_seconds=timeout_seconds,all_selected_traces_must_complete=True,
-                        warm_parse_cache_hits_required=True),
+                        results_only_retention_required=True),
         workload=dict(directory_files=directory_files,frame_sizes=list(sizes),distinct_traces_per_size=trace_files),
         measurements=[],status='registered')
     _write(output,report)
@@ -170,37 +170,50 @@ def run_benchmark(workspace,output,*,directory_files=1000,sizes=(10,100,1000),tr
                 for variant in range(trace_files):(traces/('capture-%d.ftrace'%variant)).write_bytes(synthetic_trace(size,variant))
                 dataset,preparation=admit(client,traces)
                 report['measurements'].append(dict(preparation,kind='trace_preparation',frames_per_trace=size))
-                for cache in ('cold','warm'):
+                previous_job=None
+                for cache in ('cold','repeat'):
                     response=client.post(API_PREFIX+'/projects/'+project+'/jobs',json=dict(request_key='load-%d-%s'%(size,cache),
                         dataset_ids=[dataset],profile_id=profile,kind='trace',mode='frame_duration'))
                     if response.status_code!=202:raise RuntimeError('analysis_admission_http_'+str(response.status_code))
                     job,elapsed=wait_job(client,response.json()['id'])
-                    payload={};manifest={}
+                    reused=job['id']==previous_job
+                    previous_job=job['id']
+                    payload={};manifest={};retention={};retained_work=[]
                     if job['engine_run_id']:
                         execution=execution_workspace(store,job)/'e'/job['engine_run_id']
                         if (execution/'analysis.json').exists():payload=json.loads((execution/'analysis.json').read_text(encoding='utf-8'))
                         if (execution/'import.json').exists():manifest=json.loads((execution/'import.json').read_text(encoding='utf-8'))
+                        from perfsage.result_retention import WORK_DIRECTORIES,WORK_FILES
+                        if (execution/'result-retention.json').is_file():
+                            retention=json.loads((execution/'result-retention.json').read_text(encoding='utf-8'))
+                        retained_work=[name for name in WORK_DIRECTORIES+WORK_FILES if (execution/name).exists()]
                     projection=json.loads(job['projection'] or '{}')
                     cache_hits=sum(bool(item.get('cache_hit')) for item in payload.get('stage_metrics',[]) if item.get('stage')=='parse')
                     parsed=len(payload.get('sources',[]));observed=len(payload.get('metrics',[]))
-                    measurement=dict(kind='trace_analysis',cache=cache,frames_per_trace=size,trace_count=trace_files,
+                    measurement=dict(kind='result_reuse' if reused else 'trace_analysis',cache=cache,
+                        reused_completed_result=reused,frames_per_trace=size,trace_count=trace_files,
                         input_bytes=sum(path.stat().st_size for path in traces.iterdir()),elapsed_seconds=elapsed,
-                        frames_per_second=size*trace_files/elapsed,bytes_per_second=sum(path.stat().st_size for path in traces.iterdir())/elapsed,
+                        frames_per_second=None if reused else size*trace_files/elapsed,
+                        bytes_per_second=None if reused else sum(path.stat().st_size for path in traces.iterdir())/elapsed,
                         status=job['status'],error_code=job['error_code'],parsed_sources=parsed,observed_metrics=observed,
-                        cache_hits=cache_hits,resources=projection.get('resources',{}),stages=projection.get('stage_resources',{}),
+                        cache_hits=cache_hits,resources={} if reused else projection.get('resources',{}),
+                        stages={} if reused else projection.get('stage_resources',{}),
+                        retention=retention,retained_work=retained_work,
                         coverage=payload.get('coverage',{}),grouping_coverage=payload.get('grouping_coverage',{}),
-                        process_peaks=peaks(job['id']))
+                        process_peaks=[] if reused else peaks(job['id']))
                     report['measurements'].append(measurement);_write(output,report)
             report['foreground_p95_seconds']=percentile(responses)
             report['foreground_sample_count']=len(responses)
-            analysis=[row for row in report['measurements'] if row['kind']=='trace_analysis']
+            analysis=[row for row in report['measurements'] if row['kind'] in ('trace_analysis','result_reuse')]
             report['checks']=dict(directory_deferred=report['measurements'][0]['enumeration_deferred'],
                 directory_count=report['measurements'][0]['accepted_files']==directory_files,
                 admission=report['measurements'][0]['http_admission_seconds']<=admission_seconds,
                 foreground=report['foreground_p95_seconds']<=response_seconds,
+                repeated_result_reuse=all(row['reused_completed_result'] for row in analysis if row['cache']=='repeat'),
                 selected_sources=all(row['status']=='completed' and row['parsed_sources']==trace_files and row['observed_metrics']==size*trace_files
                                      for row in analysis for size in [row['frames_per_trace']]),
-                warm_cache=all(row['cache_hits']>=trace_files for row in analysis if row['cache']=='warm'))
+                results_only=all(row['retention'].get('status')=='completed' and not row['retained_work']
+                                 for row in analysis))
             report['status']='passed' if all(report['checks'].values()) else 'failed'
     except Exception as exc:
         report['status']='failed';report['failure_type']=type(exc).__name__

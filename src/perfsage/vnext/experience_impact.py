@@ -43,6 +43,8 @@ def _markers(raw, start_ns, end_ns, pattern, thread_ids=None):
 
 def _first_frame_after_event(raw,frames):
     """Identify a concrete same-thread Trace event, not a supplied operation."""
+    frames=[frame for frame in frames or [] if frame.get('start_ns') is not None
+            and frame.get('thread_id') is not None]
     if not frames:return None
     frame=min(frames,key=lambda item:int(item['start_ns']))
     start=int(frame['start_ns'])

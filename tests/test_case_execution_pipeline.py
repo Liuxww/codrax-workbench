@@ -19,7 +19,9 @@ def make_run(tmp_path):
             text=path.read_text(encoding='utf-8')
             text=re.sub(r'1\.(\d{6}):',lambda match:'%d.%06d:' %
                 divmod(1000000+int(match.group(1))*1000,1000000),text)
-            text=text.replace('DrawFrame','Choreographer#doFrame 123')
+            text=text.replace('worker-10','com.example.app-10')
+            frame_ids=iter(range(123,125))
+            text=re.sub('DrawFrame',lambda _: 'Choreographer#doFrame '+str(next(frame_ids)),text)
             path.write_text(text,encoding='utf-8')
             traces.append(path)
     run=engine.create_run([tmp_path/'target'],tmp_path/'workspace',baseline=[tmp_path/'baseline'],

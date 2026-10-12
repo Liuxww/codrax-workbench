@@ -72,6 +72,26 @@ def feature_path_keys(row):
             for f in row.get('features', [])}
 
 
+def startup_pair_evidence(row, view, causes, *, baseline=False):
+    """Add comparison witnesses using each side's own clock and saved facts."""
+    from .trace_marker_projection import marker_events
+    field='baseline_trace_markers' if baseline else 'trace_markers'
+    origin_ns=row['start_us']*1000
+    regions=list(view.get('focus_regions') or [])
+    for cause in causes:
+        markers=cause.get(field) or []
+        evidence=marker_events(view,markers,origin_ns=origin_ns,
+                               label=cause['root_cause'],rank=cause['rank'])
+        if not evidence:
+            continue  # A missing baseline witness is not proof of absent work.
+        lo=max(0,min(m['start_ns'] for m in markers)-origin_ns)/1e6
+        hi=min(view['duration_ms'],(max(m['end_ns'] for m in markers)-origin_ns)/1e6)
+        if hi<=lo:continue
+        regions.append(dict(label=cause['root_cause'],start_ms=lo,end_ms=hi,
+            impact_ms=cause['impact_duration_ms'],rank=cause['rank'],evidence_events=evidence))
+    return dict(view,focus_regions=regions)
+
+
 def compact_startup_result(result, trace_cache=None):
     """Do not mutate the analysis model or discard report-selected evidence.
 

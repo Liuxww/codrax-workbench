@@ -7,6 +7,7 @@ import os
 import subprocess
 
 from perfsage.stage_cache_vnext import StageCache
+from perfsage.result_retention import cache_home
 from .contracts import stable_id
 
 
@@ -240,7 +241,7 @@ def enrich(run_dir,observations,sources,config):
             converted,map_summary=_directory_map_records(run_dir,request,config)
             summary.update(map_summary)
         elif config.get('cache',True):
-            cache=StageCache(Path(run_dir).parent/'io-conversion-cache.sqlite')
+            cache=StageCache(cache_home(run_dir)/'io-conversion-cache.sqlite')
             cached=cache.run('io_conversion',['io-conversion/2-dev-inode',config['semantic_version']],request,
                              lambda:_execute(run_dir,request,config))
             converted=cached.value['records'];summary['cache_hit']=cached.cache_hit

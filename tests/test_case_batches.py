@@ -163,3 +163,25 @@ def test_non_trace_files_never_connect_batches(tmp_path):
     batches=source_batches(rows,scopes)
     assert [b['cases'] for b in batches]==[['A'],['B']]
     assert [s['source_id'] for b in batches for s in b['sources']]==['a','b']
+
+
+def test_two_thousand_target_and_baseline_keep_twenty_trace_execution_batches(tmp_path):
+    rows=[]
+    for side in ('target','baseline'):
+        for execution in range(200):
+            root=tmp_path/side/('case_name_%03d'%execution)/'hitrace'
+            for operation in range(10):
+                rows.append(source('%s-%03d-%02d'%(side,execution,operation),root,side))
+        rows.append(dict(source(side+'-aux',tmp_path/side,side),path=str(tmp_path/side/'stepinfo.json')))
+    # A broad catalog must not merge precise directory identities together.
+    scopes=[dict(test_case_name='case_name',execution_id='%03d'%execution,
+                 side=side,data_directory=str(tmp_path/side))
+            for side in ('target','baseline') for execution in range(200)]
+    batches=source_batches(rows,scopes)
+    assert len(batches)==200
+    assert sum(len(batch['sources']) for batch in batches)==4000
+    assert len({row['source_id'] for batch in batches for row in batch['sources']})==4000
+    for execution,batch in enumerate(batches):
+        assert batch['ownership']=='case'
+        assert batch['case_identities']==[dict(test_case_name='case_name',test_case_execution_id='%03d'%execution)]
+        assert sorted(row['side'] for row in batch['sources'])==['baseline']*10+['target']*10

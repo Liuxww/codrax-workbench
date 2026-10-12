@@ -71,8 +71,10 @@ def test_download_template_is_packaged_and_requires_login(tmp_path):
 
 
 def test_template_examples_are_not_silently_imported():
-    with pytest.raises(WorkbenchError, match='invalid_windows'):
+    with pytest.raises(WorkbenchError) as error:
         decode_windows(TEMPLATE)
+    assert error.value.code=='invalid_windows'
+    assert 'no analysis intervals' in error.value.message
 
 
 def test_template_url_column_preserves_source_link(tmp_path):
@@ -108,7 +110,7 @@ def test_excel_rows_bind_selected_traces_and_preserve_windows(tmp_path, monkeypa
     calls = []
     monkeypatch.setattr(worker.tasks, 'submit_window_task', lambda *args, **kwargs: calls.append((args, kwargs)))
     request = dict(configuration={}, kind=kind)
-    job = dict(id='synthetic', attempt=1, engine_request_id='request')
+    job = dict(id='synthetic', attempt=1, engine_request_id='request', projection='{}')
     worker.submit_analysis(None, job, request)
     args, kwargs = calls[0]
     assert kwargs['kind'] == kind
@@ -136,5 +138,7 @@ def test_excel_rows_bind_selected_traces_and_preserve_windows(tmp_path, monkeypa
 def test_invalid_excel_window_cannot_become_a_valid_range(tmp_path, values):
     path = tmp_path / 'invalid.xlsx'
     filled_template(path, [values])
-    with pytest.raises(WorkbenchError, match='invalid_windows'):
+    with pytest.raises(WorkbenchError) as error:
         decode_windows(path)
+    assert error.value.code=='invalid_windows'
+    assert 'Excel row 2:' in error.value.message

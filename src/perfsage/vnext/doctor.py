@@ -2,6 +2,7 @@
 from pathlib import Path
 import ctypes
 import json
+from importlib import metadata
 import os
 import sys
 import tempfile
@@ -54,7 +55,10 @@ def diagnose(workspace='outputs/vnext',require_native=False,config_path=None):
     add('python','ok' if sys.version_info[:2]>=(3,8) else 'failed',version)
     for module in ('numpy','jinja2','jsonschema'):
         try:
-            imported=__import__(module);add(module,'ok',getattr(imported,'__version__','installed'))
+            __import__(module)  # Import still checks runtime/ABI readiness.
+            try:package_version=metadata.version(module)
+            except metadata.PackageNotFoundError:package_version='installed'
+            add(module,'ok',package_version)
         except Exception as exc:add(module,'failed',str(exc),error_type=type(exc).__name__)
     try:
         from perfsage.sys_trace import FILE_HEADER,SEGMENT_HEADER,PAGE_HEADER,EVENT_HEADER

@@ -160,3 +160,12 @@ label:has(>#upload-side),label:has(>#directory-side){display:none}
 .statistics-plot svg{display:block;width:100%;height:auto;max-height:720px}.statistics-plot text{font-size:12px;fill:#555}.statistics-plot [role=button]{cursor:pointer}.statistics-plot [role=button]:hover{opacity:.7}.statistics-plot [role=button]:focus{outline:2px solid #777}
 .statistics-table-scroll{overflow:auto;max-height:360px}.chat-statistics table{border-collapse:collapse;width:100%;font-size:12px;min-width:600px}.chat-statistics th,.chat-statistics td{padding:8px;text-align:left;border-bottom:1px solid #eee}.chat-statistics th{position:sticky;top:0;background:#fff}.chat-statistics th button{border:0;padding:0;background:transparent;font-size:12px}.chat-statistics td:not(:first-child){font-variant-numeric:tabular-nums;white-space:nowrap}.chat-statistics .statistics-accounting{font-size:11px;color:#888;line-height:1.7;margin-bottom:0}
 .chat-report-card{margin-top:18px;padding:16px 18px;border:1px solid #e6e6e6;border-radius:14px;max-width:520px;background:#fafafa}.chat-report-card strong{font-size:14px}.chat-report-card p{margin:6px 0 12px;color:#777;font-size:12px;overflow-wrap:anywhere}.chat-report-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.chat-report-actions a,.chat-report-actions button{padding:8px 12px;border:1px solid #ddd;border-radius:9px;background:white;color:#222;font-size:12px;text-decoration:none}
+/* Grid gaps own the spacing; legacy form margins must not double it. */
+.analysis-dialog header{height:auto;padding:0 0 18px;margin-bottom:18px;background:transparent}
+.analysis-dialog header p{margin:0;line-height:1.6}
+.analysis-dialog form{gap:18px}
+.analysis-dialog form label,.analysis-dialog form fieldset,.analysis-dialog form details{margin:0}
+.analysis-dialog form label{color:#444;font-weight:500}
+.analysis-dialog form fieldset,.analysis-dialog form details{border-radius:12px}
+.analysis-dialog form input:not([type=checkbox]),.analysis-dialog form select{border-radius:8px}
+.analysis-dialog header button{flex:none;border-radius:9px;min-width:40px;min-height:36px}

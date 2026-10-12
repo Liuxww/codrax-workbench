@@ -150,7 +150,7 @@ def test_real_run_matches_each_trace_using_its_own_clock(tmp_path,monkeypatch,mo
     for boot,suffix in [(1000,'123'),(5000,'999999')]:
         path=tmp_path/('trace_20251005080000@'+suffix+'.ftrace')
         def line(delta,kind,body):
-            return 'main-10 ( 100) [000] .... %.6f: %s: %s\n' % (boot+delta,kind,body)
+            return 'com.clock.app-10 ( 100) [000] .... %.6f: %s: %s\n' % (boot+delta,kind,body)
         sync_body=('' if envelope=='trace_event_clock_sync' else 'trace_event_clock_sync: ')
         path.write_text(line(0,'sched_switch','prev_pid=0 prev_state=R ==> next_pid=10')+
             (line(.01,envelope,sync_body+'realtime_ts=%d' % (WALL//1000+10)) if anchor=='sync' else '')+

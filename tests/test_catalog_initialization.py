@@ -113,3 +113,12 @@ def test_schema_and_migration_are_not_repeated_by_normal_transactions(tmp_path,m
     monkeypatch.setattr(catalog.problem_identity,'migrate',lambda db:pytest.fail('repeated migration'))
     store.create('one',{},'manifest')
     assert store.stages('one')==[]
+
+
+def test_first_catalog_operation_may_be_read_only(tmp_path):
+    store=catalog.Catalog(tmp_path/'fresh.sqlite')
+    assert store.investigation_plan('new')==(0,{})
+    with store.db(write=False) as db:
+        assert not db.in_transaction
+        with pytest.raises(sqlite3.OperationalError,match='readonly'):
+            db.execute("INSERT INTO event(run_id) VALUES('never')")

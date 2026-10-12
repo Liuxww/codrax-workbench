@@ -242,6 +242,30 @@ console.log('startup overview/focus: 5 assertions passed');
   assert(local.innerHTML.includes('>其他阶段根因</text>'));
   assert(!local.innerHTML.includes('本阶段根因'));
   assert(!local.innerHTML.includes('极小影响问题'));
+  const baselineView={...view,comparison_side:'baseline',duration_ms:30,
+    focus_regions:[{label:'两侧差异',start_ms:12,end_ms:18,impact_ms:6}],
+    overview_phases:[{label:'首帧',start_ms:0,end_ms:30}]};
+  const baselineMarkup=context.PerfSageFrameTraceEvidence.render({trace_evidence:{startup:true,target:baselineView}});
+  const baselineKey=baselineMarkup.match(/data-startup-focus-panel="([^"]+)"/)[1];
+  const baselineLocal={innerHTML:''};
+  const baselinePanel={...panel,dataset:{startupFocusPanel:baselineKey},
+    querySelector:selector=>selector==='.startup-focus-local'?baselineLocal:picker};
+  problems[0].dataset.startupCauseTitle='两侧差异';
+  problems[1].dataset.startupCauseTitle='本阶段根因';
+  picker.closest=()=>baselinePanel;
+  picker.dataset.startupStagePicker=baselineKey;picker.value='phase:0';
+  for(const handler of listeners.change)handler({target:{closest:()=>picker}});
+  assert.equal(problems[0].hidden,false);assert.equal(problems[1].hidden,true);
+  assert(baselineLocal.innerHTML.includes('阶段全景 · 首帧 · 0.00 ～ 30.00 ms'));
+  panel.dataset={startupFocusPanel:key};
+  const pairedArticle={querySelectorAll:()=>[panel,baselinePanel]};
+  for(const handler of listeners['startup-root-selection'])handler({target:pairedArticle,
+    detail:{label:'两侧差异',start_ms:4,end_ms:6}});
+  assert(baselineLocal.innerHTML.includes('局部放大 · 12.00 ～ 18.00 ms'));
+  for(const handler of listeners['startup-root-selection'])handler({target:pairedArticle,
+    detail:{label:'基线不存在',start_ms:4,end_ms:6}});
+  assert(baselineLocal.innerHTML.includes('本侧未定位对应证据 · 完整启动过程'));
+  assert(!baselineLocal.innerHTML.includes('局部放大 · 12.00 ～ 18.00 ms'));
   console.log('startup stage click / keyboard / picker: passed');
 }
 if(process.argv[2]){

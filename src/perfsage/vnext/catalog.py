@@ -46,7 +46,13 @@ def _acquire_transaction(connection):
 
 
 class Catalog:
-    def __init__(self,path):self.path=Path(path);self.path.parent.mkdir(parents=True,exist_ok=True)
+    def __init__(self,path):
+        self.path=Path(path)
+        self.path.parent.mkdir(parents=True,exist_ok=True)
+        # Public reads may be the first operation (for example a fresh
+        # investigation plan). Prepare the schema before opening read-only
+        # connections; initialized catalogs only check their version marker.
+        self.initialize()
     def initialize(self,extra_schema=''):
         """Migrate once, outside ordinary metadata transactions and reads."""
         required={'catalog/1'}

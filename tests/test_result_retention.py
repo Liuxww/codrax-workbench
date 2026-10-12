@@ -49,3 +49,35 @@ def test_new_cache_layout_is_run_owned_and_old_layout_is_preserved(tmp_path):
     assert cache_home(run,{'cache_scope':'run'})==run
     assert cache_home(run,{})==tmp_path
     assert cache_home(run)==run
+
+
+def test_completed_cleanup_releases_enrichment_artifacts_but_not_external_tools(tmp_path):
+    run=tmp_path/'run';published(run)
+    for name in ('io-conversion','local-tools','codrax-metrics'):
+        folder=run/name;folder.mkdir();(folder/'request.json').write_text('{}')
+    for name in ('io-conversion-cache.sqlite','io-conversion-cache.sqlite-wal'):
+        (run/name).write_bytes(b'cache')
+    tool=tmp_path/'local-tools';tool.mkdir();(tool/'scope_catalog.py').write_text('external')
+    receipt=clean_completed_run(run,'completed')
+    assert receipt['status']=='completed'
+    assert all(not (run/name).exists() for name in ('io-conversion','local-tools','codrax-metrics',
+               'io-conversion-cache.sqlite','io-conversion-cache.sqlite-wal'))
+    assert (tool/'scope_catalog.py').read_text()=='external'
+
+
+def test_branded_report_is_sufficient_for_completed_cleanup(tmp_path):
+    run=tmp_path/'run';published(run)
+    (run/'report.html').rename(run/'codrax-report.html')
+    cache=run/'trace_cache';cache.mkdir();(cache/'data.db').write_bytes(b'123')
+    assert clean_completed_run(run,'completed')['removed_bytes']==3
+    assert (run/'codrax-report.html').is_file() and not cache.exists()
+
+
+@pytest.mark.parametrize('receipt',['{', '[]', '{"removed_bytes":"invalid"}', '{"removed":false}'])
+def test_invalid_cleanup_receipt_does_not_fail_published_analysis(tmp_path,receipt):
+    run=tmp_path/'run';published(run)
+    (run/'result-retention.json').write_text(receipt)
+    cache=run/'trace_cache';cache.mkdir();(cache/'data.db').write_bytes(b'123')
+    result=clean_completed_run(run,'completed')
+    assert result['status']=='completed' and result['removed_bytes']==3
+    assert json.loads((run/'result-retention.json').read_text())==result

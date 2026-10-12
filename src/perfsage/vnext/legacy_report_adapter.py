@@ -1261,10 +1261,11 @@ def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotal
 def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None):
     """Compose report projections without changing the native analysis."""
     findings = result.get('findings', [])
-    findings = recover_application_labels(findings,result.get('sources') or [])
     if any(is_llm_candidate(h) for row in findings for key in ('hypotheses','validation_hypotheses')
            for h in row.get(key) or []):
         findings = [separate_llm_candidates(row) for row in findings]
+    analysis_findings=findings
+    findings = recover_application_labels(findings,result.get('sources') or [])
     by_id = {row['observation_id']: row for row in findings}
     profile = _report_profile(result, findings)
     formal_groups = result.get('formal_groups') or []
@@ -1293,7 +1294,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
         from ..frame_marker_statistics import FrameMarkerStatistics, default_statistics_path
         kwargs['marker_history']=FrameMarkerStatistics(default_statistics_path()).snapshot_applications(
             str((row.get('scope') or {}).get('application') or (row.get('result') or {}).get('process_name') or '') for row in findings)
-    mechanism_results = source(findings, **kwargs)
+    mechanism_results = source(analysis_findings, **kwargs)
     frames = _project_frames(findings, by_id, frame_members, profile, unmatched_frame_reasons,
                              mechanism_results, explanation_audit)
     resolve_frame_trace_names(frames, by_id, result.get('sources') or [])
@@ -1323,6 +1324,15 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     totals = ReportTotals(target_total, baseline_total, impact_total, len(groups))
     accounting = ReportAccounting(application_distribution, explained_jank,
                                   global_attribution, validation_by_application)
-    return _assemble_report(result=result, profile=profile, comparison_summary=comparison_summary,
+    report = _assemble_report(result=result, profile=profile, comparison_summary=comparison_summary,
                             totals=totals, frames=frames, group_cases=group_cases, roots=roots, pattern_cases=pattern_cases,
                             accounting=accounting, pending_compat=pending_compat)
+    if profile['metric_kind']=='jank':
+        from .page_distribution import page_distribution
+        pages=page_distribution(result.get('metrics') or [],findings)
+        if pages:
+            report['overview']['page_distribution']=pages
+            report['overview']['page_coverage']=dict(
+                target_count=sum(row['target_count'] for row in pages),
+                baseline_count=sum(row['baseline_count'] for row in pages))
+    return report

@@ -6,7 +6,7 @@ import json
 import hashlib
 from .startup_segments import execution_segments
 from .startup_milestones import response_observed,startup_phase_data,startup_display_end,first_frame_label
-from .startup_result import feature_path_keys,startup_report_view,startup_focus_evidence
+from .startup_result import feature_path_keys,startup_report_view,startup_focus_evidence,startup_pair_evidence
 from .startup_flow import flow_display_name, official_flow_stages, flow_range_label
 from .analysis.lock_owners import classify_java_lock_cause
 
@@ -462,9 +462,20 @@ def _paired_startup_html(row):
     investigation=comparison.get('investigation') or {}
     causes=investigation.get('causes') or []
     if causes:
-        content=''.join('<details><summary>'+e(c['root_cause'])+' · '+fmt(c['impact_duration_ms'],' ms')+
-            '</summary><p>'+e(c['evidence'])+'</p><p class="sub">涉及阶段：'+
-            e('、'.join(LABELS.get(s,s) for s in c.get('stages') or []) or '完整启动区间')+'</p></details>' for c in causes)
+        entries=[]
+        for cause in causes:
+            markers=cause.get('trace_markers') or []
+            attrs=''
+            if markers and row.get('start_us') is not None:
+                lo=(min(m['start_ns'] for m in markers)/1000-row['start_us'])/1000
+                hi=(max(m['end_ns'] for m in markers)/1000-row['start_us'])/1000
+                attrs=(' data-startup-cause-title="'+e(cause['root_cause'])+
+                       '" data-startup-cause-impact="'+str(cause['impact_duration_ms'])+
+                       '" data-startup-problem-start="'+str(lo)+'" data-startup-problem-end="'+str(hi)+'"')
+            entries.append('<details'+attrs+'><summary>'+e(cause['root_cause'])+' · '+fmt(cause['impact_duration_ms'],' ms')+
+                '</summary><p>'+e(cause['evidence'])+'</p><p class="sub">涉及阶段：'+
+                e('、'.join(LABELS.get(s,s) for s in cause.get('stages') or []) or '完整启动区间')+'</p></details>')
+        content=''.join(entries)
         if investigation.get('status')=='partial':
             content+='<p class="sub">已解释增加 '+fmt(investigation.get('explained_ns',0)/1e6,' ms')+'；其余 '+fmt(investigation.get('unexplained_ns',0)/1e6,' ms')+' 尚未确认根因。</p>'
     else:
@@ -534,12 +545,20 @@ def _render_page_content(result,overview,findings,details,single=False):
     shared_css = (assets/'report.css').read_text(encoding='utf-8')
     viewer=(assets/'frame_trace_evidence.js').read_text(encoding='utf-8')
     views={}
+    paired_baselines={}
+    for target in result['startups']:
+        comparison=target.get('startup_comparison') or {}
+        if comparison.get('status')=='paired':
+            paired_baselines[(comparison.get('baseline_trace_id'),comparison.get('baseline_startup_id'))]=comparison.get('causes') or []
     for row in result['startups']:
         if not row.get('trace_view'):continue
         view=startup_focus_evidence(row,startup_report_view(row))
+        causes=((row.get('startup_comparison') or {}).get('causes') or [] if row['side']=='target' else
+                paired_baselines.get((row['trace_id'],row['startup_id']),[]))
+        view=startup_pair_evidence(row,view,causes,baseline=row['side']=='baseline')
         views[str(row['trace_id'])+':'+str(row['startup_id'])]=dict(trace_evidence=dict(
             title='启动关键线程时序',description='',single_group=single,startup=True,
-            target=dict(view,**startup_phase_data(row,row['start_us']+view['duration_ms']*1000))))
+            target=dict(view,comparison_side=row['side'],**startup_phase_data(row,row['start_us']+view['duration_ms']*1000))))
     navigation=(assets/'startup_navigation.js').read_text(encoding='utf-8')
     trace_script='<script>'+viewer+'\nconst startupViews='+json.dumps(views,ensure_ascii=False).replace('<','\\u003c')+';document.querySelectorAll("[data-startup-trace]").forEach(node=>{node.innerHTML=PerfSageFrameTraceEvidence.render(startupViews[node.dataset.startupTrace]);});\n'+navigation+'</script>'
     startup_css = """

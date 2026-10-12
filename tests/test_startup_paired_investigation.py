@@ -50,6 +50,19 @@ def test_ambiguous_baselines_do_not_use_function_similarity():
     assert outcomes[startup_identity(rows[0])]['reason']=='ambiguous_startup_identity'
 
 
+def test_single_side_skips_comparison_indexing_and_queries(monkeypatch):
+    import perfsage.startup_comparison as comparison
+    rows,facts=setup()
+    monkeypatch.setattr(comparison,'resolve_startup_presentation',lambda *a:pytest.fail('single-side comparison indexing'))
+    assert investigate_startup_pairs(rows[:1],facts,query=lambda *a:pytest.fail('single-side query'))=={}
+
+
+def test_startup_execution_identity_is_not_merged():
+    rows,facts=setup()
+    rows[0]['test_case_execution_id']='run-1';rows[1]['test_case_execution_id']='run-2'
+    assert investigate_startup_pairs(rows,facts,query=lambda *a:pytest.fail('different executions'))=={}
+
+
 def test_boundary_semantics_and_operation_identity_must_agree():
     rows,facts=setup();rows[1]['milestone_evidence']=dict(first_frame='submission',complete='external_Excel_interval_end')
     outcome=investigate_startup_pairs(rows,facts,query=lambda *a:pytest.fail('should not query'))
@@ -65,6 +78,31 @@ def test_budget_and_cancellation_are_honored():
     assert outcome[startup_identity(rows[0])]['reason']=='startup_comparison_query_budget'
     with pytest.raises(CancelledError):
         investigate_startup_pairs(rows,facts,cancelled=lambda:True)
+
+
+def test_missing_milestones_preserve_unpaired_result_without_query():
+    rows,facts=setup()
+    for row in rows:
+        row.update(first_frame_us=None,complete_us=None)
+        facts[str(Path(row['trace_path']).resolve())]['slices']=[dict(
+            name='bindApplication',thread_id=7,start_us=1,end_us=2)]
+    outcome=investigate_startup_pairs(rows,facts,query=lambda *a:pytest.fail('missing boundaries'))
+    assert outcome[startup_identity(rows[0])]['reason']=='incompatible_startup_boundaries'
+
+
+@pytest.mark.parametrize('failure',[IndexError('empty query'),OSError('query unavailable'),RuntimeError('native query failed')])
+def test_comparison_query_failure_does_not_abort_target_analysis(failure):
+    rows,facts=setup()
+    def failed(*args):raise failure
+    outcome=investigate_startup_pairs(rows,facts,query=failed)[startup_identity(rows[0])]
+    assert outcome['status']=='unpaired' and outcome['reason']=='startup_comparison_query_failed'
+    assert outcome['causes']==[]
+
+
+def test_query_cancellation_is_not_converted_into_unpaired_result():
+    rows,facts=setup()
+    def cancelled(*args):raise CancelledError('cancel query')
+    with pytest.raises(CancelledError):investigate_startup_pairs(rows,facts,query=cancelled)
 
 
 def test_production_startup_pipeline_publishes_raw_difference(tmp_path):

@@ -56,7 +56,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
   }
   function startupPhaseView(w,stage,panel){
     const article=panel?.closest('article');
-    const recorded=[...(article?.querySelectorAll('[data-startup-cause-title]')||[])].filter(node=>node.dataset.startupCauseTitle)
+    const recorded=(w.comparison_side==='baseline'?[]:[...(article?.querySelectorAll('[data-startup-cause-title]')||[])]).filter(node=>node.dataset.startupCauseTitle)
       .map(node=>({label:node.dataset.startupCauseTitle,thread_name:node.dataset.startupCauseThread,
         impact_ms:Number(node.dataset.startupCauseImpact||0),
         start_ms:Number(node.dataset.startupProblemStart),end_ms:Number(node.dataset.startupProblemEnd),
@@ -291,14 +291,20 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
   if(typeof document!=='undefined'){
     const filterStageProblems=(panel,stage,overview=false)=>{
       const article=panel.closest('article');if(!article)return;
+      const w=startupWindows.get(panel.dataset?.startupFocusPanel);
+      // Baseline coordinates cannot filter target-side cause intervals.
+      // Link by the paired cause identity already projected on both charts.
+      const labels=stage&&w?.comparison_side==='baseline'?
+        (w.focus_regions||[]).filter(r=>r.end_ms>stage.start_ms&&r.start_ms<stage.end_ms).map(r=>r.label):null;
       article.querySelectorAll('[data-startup-problem-start]').forEach(item=>{
         if(item.dataset.startupProblemStart==null)return;
-        const visible=!stage||(Number(item.dataset.startupProblemEnd)>stage.start_ms&&Number(item.dataset.startupProblemStart)<stage.end_ms);
+        const visible=labels?labels.includes(item.dataset.startupCauseTitle):
+          !stage||(Number(item.dataset.startupProblemEnd)>stage.start_ms&&Number(item.dataset.startupProblemStart)<stage.end_ms);
         item.hidden=!visible;
       });
       const status=article.querySelector('[data-startup-problem-status]');
       if(status){status.hidden=true;status.textContent='';}
-      if(typeof CustomEvent!=='undefined')article.dispatchEvent(new CustomEvent('startup-stage-selection',{bubbles:true,detail:{stage,overview}}));
+      if(typeof CustomEvent!=='undefined')article.dispatchEvent(new CustomEvent('startup-stage-selection',{bubbles:true,detail:{stage,overview,labels}}));
     };
     const showStartupOverview=(panel,w)=>{
       filterStageProblems(panel,null,true);
@@ -373,17 +379,27 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       if(typeof CustomEvent!=='undefined')panel.dispatchEvent(new CustomEvent('startup-focus-selection',{bubbles:true,detail:region}));
     });
     document.addEventListener('startup-root-selection',e=>{
-      const panel=e.target.querySelector('[data-startup-focus-panel]');if(!panel)return;
+      e.target.querySelectorAll('[data-startup-focus-panel]').forEach(panel=>{
       const w=startupWindows.get(panel.dataset.startupFocusPanel);if(!w)return;
       const requested=e.detail;
       const region=(w.focus_regions||[]).filter(r=>r.label===requested.label)
-        .sort((a,b)=>Math.abs(a.start_ms-requested.start_ms)-Math.abs(b.start_ms-requested.start_ms))[0]||requested;
+        .sort((a,b)=>Math.abs(a.start_ms-requested.start_ms)-Math.abs(b.start_ms-requested.start_ms))[0];
+      if(!region){
+        // Clear stale evidence from an earlier selection, but never borrow
+        // another side's timestamps to manufacture a corresponding witness.
+        panel.querySelector('.startup-focus-local').innerHTML=windowView(cropStartup(w,{
+          start_ms:0,end_ms:w.duration_ms,phase_overview:true,evidence_events:[],label:''
+        }),'本侧未定位对应证据 · 完整启动过程',true);
+        panel.querySelectorAll('[data-startup-focus]').forEach(button=>button.setAttribute('aria-pressed','false'));
+        return;
+      }
       panel.querySelector('.startup-focus-local').innerHTML=windowView(cropStartup(w,region),'局部放大 · '+fmt(region.start_ms)+' ～ '+fmt(region.end_ms)+' ms',true);
       panel.querySelectorAll('[data-startup-focus]').forEach(button=>{
         const r=w.focus_regions?.[Number(button.dataset.region)];
         button.setAttribute('aria-pressed',String(r?.label===region.label));
       });
       if(typeof CustomEvent!=='undefined')panel.dispatchEvent(new CustomEvent('startup-focus-selection',{bubbles:true,detail:region}));
+      });
     });
     const inspect=e=>{if(e.type==='keydown'&&!['Enter',' '].includes(e.key))return;const node=e.target.closest('[data-frame-trace-detail]');if(!node)return;if(e.type==='keydown')e.preventDefault();node.closest('.frame-trace-evidence').querySelector('.frame-trace-detail').textContent=node.dataset.frameTraceDetail;};
     document.addEventListener('click',inspect);document.addEventListener('keydown',inspect);

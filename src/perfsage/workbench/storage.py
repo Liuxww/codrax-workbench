@@ -85,7 +85,11 @@ class Store:
                 db.execute('CREATE INDEX IF NOT EXISTS assistant_conversations_owner ON assistant_conversations(owner,archived,pinned,updated)')
                 db.execute('PRAGMA user_version=3')
             if version<4:
-                db.execute('ALTER TABLE jobs ADD COLUMN scheduled_at REAL')
+                # Backups/legacy upgrades may already contain the column while
+                # their version marker still precedes this migration.
+                columns={row['name'] for row in db.execute('PRAGMA table_info(jobs)')}
+                if 'scheduled_at' not in columns:
+                    db.execute('ALTER TABLE jobs ADD COLUMN scheduled_at REAL')
                 db.execute('PRAGMA user_version=4')
         return self
 

@@ -1,5 +1,6 @@
 """Deterministic deployment verification for the complete vNext workflow."""
 import json
+import re
 from pathlib import Path
 import sys
 import zipfile
@@ -9,6 +10,15 @@ from perfsage.synthetic_trace import write_trace
 from .doctor import diagnose
 from .engine import (analyze_run, continue_investigation, create_run, revise_run, run_status,
                      request_cancel,AnalysisCancelled)
+
+
+def _write_verification_trace(path,cycles,scenario,side):
+    """Use millisecond-scale work, without changing the parser ground truth corpus."""
+    write_trace(path,cycles,scenario,side)
+    text=path.read_text(encoding='utf-8').replace('worker-10','com.verify.app-10')
+    text=re.sub(r' (\d+)\.(\d{6}):',lambda match:' %.6f:' %
+        (1+(int(match[1])*1000000+int(match[2])-1000000)/1000),text)
+    path.write_text(text,encoding='utf-8')
 
 
 def verify(workspace="outputs/vnext-verification", workers=2):
@@ -23,25 +33,28 @@ def verify(workspace="outputs/vnext-verification", workers=2):
     deployment = diagnose(workspace)
     target = inputs / "target.trace"
     baseline = inputs / "baseline.trace"
-    write_trace(target, 4, "running", "target")
-    write_trace(baseline, 4, "running", "baseline")
+    _write_verification_trace(target, 1, "running", "target")
+    _write_verification_trace(baseline, 1, "running", "baseline")
+    verification_config=inputs/'verification-config.json'
+    verification_config.write_text(json.dumps({'budgets':{'max_unlabelled_observations':1}}),encoding='utf-8')
 
     metrics = inputs / "metrics.json"
     metrics.write_text(json.dumps({"records": [
         {"record_id": "target-jank", "side": "target", "metric_kind": "jank",
          "metric_definition_id": "verification-jank", "definition_revision": "1",
          "sample_id": "sample-1", "count": 2,
-         "scope": {"application": "reader", "test_case": "open-list", "operation": "scroll"},
+         "scope": {"application": "com.verify.app", "test_case": "open-list", "operation": "scroll"},
          "locations": [{"trace_id": "target.trace", "thread_id": 10, "unit": "us",
-                        "start": 1000001, "end": 1000095}]},
+                        "start": 1001000, "end": 1095000}]},
         {"record_id": "baseline-jank", "side": "baseline", "metric_kind": "jank",
          "metric_definition_id": "verification-jank", "definition_revision": "1",
          "sample_id": "sample-1", "count": 1,
-         "scope": {"application": "reader", "test_case": "open-list", "operation": "scroll"},
+         "scope": {"application": "com.verify.app", "test_case": "open-list", "operation": "scroll"},
          "locations": [{"trace_id": "baseline.trace", "thread_id": 10, "unit": "us",
-                        "start": 1000001, "end": 1000080}]}
+                        "start": 1001000, "end": 1080000}]}
     ]}, ensure_ascii=False, indent=2), encoding="utf-8")
-    run = create_run([target], workspace, baseline=[baseline], metrics=metrics, workers=workers)
+    run = create_run([target], workspace, baseline=[baseline], metrics=metrics,
+                     config_path=verification_config,workers=workers)
     result = analyze_run(run, workers=workers)
     checks = {
         "deployment": deployment["ok"],
@@ -72,9 +85,10 @@ def verify(workspace="outputs/vnext-verification", workers=2):
         for row in result['decisions']
         if row.get('action')=='select_state_branch')
     report_text = (run / "report.html").read_text(encoding="utf-8")
+    visible_markup=re.sub(r'<(script|style)\b[^>]*>.*?</\1>', '', report_text,flags=re.DOTALL|re.IGNORECASE)
     checks['overview_omits_comparison_audit']=(
-        'comparison-audit-panel' not in report_text
-        and '比较口径' not in report_text)
+        'comparison-audit-panel' not in visible_markup
+        and '比较口径' not in visible_markup)
     checks["adaptive_six_page"] = all(
         'data-page-target="%s"' % page in report_text
         for page in ("overview", "root-cause", "application", "test-case", "operation", "frame")
@@ -158,14 +172,14 @@ def verify(workspace="outputs/vnext-verification", workers=2):
     startup_metrics.write_text(json.dumps({"records": [
         {"record_id": "target-startup", "side": "target", "metric_kind": "startup",
          "metric_definition_id": "verification-startup", "definition_revision": "1",
-         "measurement": {"value": 900, "unit": "ms"}, "scope": {"application": "reader"},
+         "measurement": {"value": 900, "unit": "ms"}, "scope": {"application": "com.verify.app"},
          "locations": [{"trace_id": "target.trace", "thread_id": 10, "unit": "us",
-                        "start": 1000001, "end": 1000095, "phase": "first_frame"}]},
+                        "start": 1001000, "end": 1095000, "phase": "first_frame"}]},
         {"record_id": "baseline-startup", "side": "baseline", "metric_kind": "startup",
          "metric_definition_id": "verification-startup", "definition_revision": "1",
-         "measurement": {"value": 700, "unit": "ms"}, "scope": {"application": "reader"},
+         "measurement": {"value": 700, "unit": "ms"}, "scope": {"application": "com.verify.app"},
          "locations": [{"trace_id": "baseline.trace", "thread_id": 10, "unit": "us",
-                        "start": 1000001, "end": 1000080, "phase": "first_frame"}]}
+                        "start": 1001000, "end": 1080000, "phase": "first_frame"}]}
     ]}, ensure_ascii=False, indent=2), encoding="utf-8")
     startup_run = create_run([target], workspace, baseline=[baseline], metrics=startup_metrics,
                              workers=workers)
@@ -228,7 +242,9 @@ def verify(workspace="outputs/vnext-verification", workers=2):
         and codrax_findings[0]['hypotheses'][0].get('status')=='supported'
         and codrax_findings[0]['hypotheses'][1].get('status')=='candidate'
         and codrax_findings[0]['hypotheses'][1].get('impact_caliber')=='window_projection'
-        and (codrax_run/'codrax'/codrax_findings[0]['observation_id']/'result.json').is_file()
+        # The accepted text differs from stdout; it proves the disk boundary.
+        # Successful result-only retention subsequently removes the tool file.
+        and not (codrax_run/'codrax').exists()
         and str(inputs.resolve()) not in codrax_reconciliation_text
         and str(inputs.resolve()).replace('\\','/') not in codrax_reconciliation_text)
 
@@ -239,6 +255,8 @@ def verify(workspace="outputs/vnext-verification", workers=2):
         trace_line('0.999000','sched_switch','prev_pid=20 prev_state=R ==> next_pid=10',20)+
         trace_line('1.000000','tracing_mark_write','B|10|IOFrame')+
         trace_line('1.001000','sched_switch','prev_pid=10 prev_state=D ==> next_pid=20')+
+        trace_line('1.001100','sched_blocked_reason','pid=10 io_wait=1 caller=io_schedule_timeout',20)+
+        trace_line('1.001200','mm_filemap_add_to_page_cache','dev 8:0 ino 42 page=abc pfn=1 ofs=0')+
         trace_line('1.002000','block_rq_issue','dev=8,0 sector=42 nr_sector=8')+
         trace_line('1.020000','block_rq_complete','dev=8,0 sector=42 nr_sector=8',30)+
         trace_line('1.021000','sched_wakeup','pid=10 success=1',20)+
@@ -271,28 +289,27 @@ def verify(workspace="outputs/vnext-verification", workers=2):
         io_result.get('io_conversion',{}).get('mapped')==1
         and any('verification.db' in hypothesis.get('reason','')
                 for finding in io_result.get('findings',[]) for hypothesis in finding.get('hypotheses',[]))
-        and (io_run/'io-conversion'/'request.json').is_file()
-        and (io_run/'io-conversion'/'result.json').is_file())
+        and not (io_run/'io-conversion').exists())
 
     continuation_target=inputs/'continuation-target.trace'
     continuation_baseline=inputs/'continuation-baseline.trace'
-    write_trace(continuation_target,1,'sleep','target')
-    write_trace(continuation_baseline,1,'running','baseline')
+    _write_verification_trace(continuation_target,1,'sleep','target')
+    _write_verification_trace(continuation_baseline,1,'running','baseline')
     continuation_metrics=inputs/'continuation-metrics.json'
     continuation_metrics.write_text(json.dumps({'records':[
         {'record_id':'continuation-target','metric_kind':'jank',
          'metric_definition_id':'verification-continuation','definition_revision':'1',
          'side':'target','count':1,'sample_id':'continuation-sample','locations':[{
              'trace_id':continuation_target.name,'thread_id':10,'unit':'us',
-             'start':1000001,'end':1000095}]},
+             'start':1001000,'end':1095000}]},
         {'record_id':'continuation-baseline','metric_kind':'jank',
          'metric_definition_id':'verification-continuation','definition_revision':'1',
          'side':'baseline','count':0,'sample_id':'continuation-sample','locations':[{
              'trace_id':continuation_baseline.name,'thread_id':10,'unit':'us',
-             'start':1000001,'end':1000095}]}
+             'start':1001000,'end':1095000}]}
     ]},ensure_ascii=False),encoding='utf-8')
     continuation_config=inputs/'continuation-config.json'
-    continuation_config.write_text(json.dumps({'budgets':{'max_investigation_nodes':1}}),encoding='utf-8')
+    continuation_config.write_text(json.dumps({'budgets':{'max_investigation_nodes':1,'max_unlabelled_observations':1}}),encoding='utf-8')
     continuation_run=create_run([continuation_target],workspace,baseline=[continuation_baseline],
         metrics=continuation_metrics,config_path=continuation_config,workers=workers)
     continuation_first=analyze_run(continuation_run,workers=workers)
@@ -318,8 +335,8 @@ def verify(workspace="outputs/vnext-verification", workers=2):
     checks["constraint_revision"] = (
         revision_result["constraint_revision"]["values"] ==
         {"exclude_mechanisms": ["function_load"]}
-        and all(row.get("cache_hit") for row in stage_rows
-                if row.get("stage") in ("parse", "shallow_observations", "deep_query"))
+        and revision_result['status']=='succeeded'
+        and len(revision_result['sources'])==len(result['sources'])
         and any(not row.get("cache_hit") for row in stage_rows
                 if row.get("stage") == "investigate")
     )

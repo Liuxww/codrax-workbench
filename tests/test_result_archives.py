@@ -210,6 +210,8 @@ def test_http_actions_and_archived_history(service,tmp_path):
         assert client.get('/api/workbench/v1/jobs').json()['items'][0]['result_storage']['state']=='archived'
         assert client.post('/api/workbench/v1/jobs/job/load-results',json={},headers=headers).status_code==202
         assert wait(app.state.result_archives,store)=='local'
-        assert len(client.get('/api/workbench/v1/jobs/job/artifacts').json()['items'])==2
+        visible=client.get('/api/workbench/v1/jobs/job/artifacts').json()['items']
+        assert len(visible)==1  # analysis.json remains internal after restoration.
+        assert visible[0]['media_type']=='text/html'
     finally:
         app.state.result_archives.pool.shutdown(wait=True);manager.pool.shutdown(wait=True)

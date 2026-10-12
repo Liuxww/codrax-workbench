@@ -72,3 +72,29 @@ def test_startup_evidence_includes_concrete_sleep_blocker_function():
         dict(thread_key='10',thread_name='app',kind='slice',events=[dict(id='a',name='wait',start_ms=0,end_ms=2)]),
         dict(thread_key='20',thread_name='worker',kind='slice',events=[dict(id='b',name='decode',start_ms=0,end_ms=2)])])
     assert {e['id'] for e in startup_focus_evidence(row,view)['focus_regions'][0]['evidence_events']}=={'a','b'}
+
+
+def test_startup_pair_evidence_uses_each_side_clock_thread_and_saved_event():
+    from copy import deepcopy
+    from perfsage.startup_result import startup_pair_evidence
+    cause=dict(root_cause='inflate执行增加',rank=1,impact_duration_ms=80,
+        trace_markers=[dict(thread_id=7,name='inflate',start_ns=1010000000,end_ns=1100000000)],
+        baseline_trace_markers=[dict(thread_id=9,name='inflate',start_ns=5010000000,end_ns=5020000000)])
+    for baseline,tid,origin,end in [(False,7,1000000,100),(True,9,5000000,20)]:
+        view=dict(duration_ms=end,focus_regions=[],tracks=[dict(kind='slice',thread_key=str(tid),events=[
+            dict(id='own',name='inflate',start_ms=10,end_ms=end),
+            dict(id='edge',name='inflate',start_ms=end,end_ms=end+1)]),
+            dict(kind='slice',thread_key='33',events=[dict(id='other',name='inflate',start_ms=10,end_ms=end)])])
+        before=deepcopy(view)
+        output=startup_pair_evidence(dict(start_us=origin),view,[cause],baseline=baseline)
+        region=output['focus_regions'][0]
+        assert region['start_ms']==10 and region['end_ms']==end
+        assert [event['id'] for event in region['evidence_events']]==['own']
+        assert view==before and region['impact_ms']==80
+
+
+def test_startup_pair_missing_baseline_witness_does_not_invent_region():
+    from perfsage.startup_result import startup_pair_evidence
+    cause=dict(root_cause='GC等待增加',rank=1,impact_duration_ms=20,baseline_trace_markers=[])
+    view=dict(duration_ms=30,focus_regions=[],tracks=[])
+    assert startup_pair_evidence(dict(start_us=5000000),view,[cause],baseline=True)==view

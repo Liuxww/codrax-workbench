@@ -12,8 +12,12 @@ def primary_function_evidence(finding, hypothesis):
         return {}
     name = (hypothesis.get('function_detail') or {}).get('name') or hypothesis.get('function')
     markers = []
+    if not name or finding.get('start_ns') is None or finding.get('end_ns') is None:
+        return dict(primary_function=name, primary_function_markers=markers)
     for function in (finding.get('result') or {}).get('functions') or []:
         if function.get('name') != name or str(function.get('thread_id', tid)) != str(tid):
+            continue
+        if function.get('start_ns') is None or function.get('end_ns') is None:
             continue
         a = max(finding['start_ns'], function['start_ns'])
         b = min(finding['end_ns'], function['end_ns'])

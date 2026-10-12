@@ -35,7 +35,8 @@ def test_product_version_choices_and_radar_label():
     assert '<option value="jank_event_sync">雷达</option>' in html
     assert '创建数据，运行分析时再下载' in html
     assert ids['platform-select'][0]=='select'
-    assert '<option value="aosp">AOSP</option>' in html and '<option value="harmony">鸿蒙</option>' in html
+    assert '<option value="aosp">安卓应用</option>' in html and '<option value="harmony">鸿蒙应用</option>' in html
+    assert '<option value="guest">卓易通应用</option>' in html
     assert ids['version-side'][0]=='select'
     assert 'version-baseline-1-product' not in ids
     for prefix in ('version-target-2',):

@@ -20,7 +20,8 @@
     const panels = [...article.querySelectorAll('[data-startup-cause-title]')];
     panels.forEach(panel=>{
       const summary=panel.querySelector('summary');
-      if(summary){summary.title=summary.textContent;summary.textContent=globalThis.PerfSageFrameTraceEvidence.causeTitle(summary.textContent);}
+      const causeTitle=globalThis.PerfSageFrameTraceEvidence?.causeTitle;
+      if(summary&&typeof causeTitle==='function'){summary.title=summary.textContent;summary.textContent=causeTitle(summary.textContent);}
     });
     if (!panels.length) return;
     let candidates = panels, selected = panels[0];
@@ -33,8 +34,9 @@
       }}));
     }
     controllers.set(article, {
-      stage(stage, overview = false) {
-        candidates = panels.filter(panel => !stage || Number(panel.dataset.startupProblemEnd) > stage.start_ms && Number(panel.dataset.startupProblemStart) < stage.end_ms);
+      stage(stage, overview = false, labels = null) {
+        candidates = panels.filter(panel => labels ? labels.includes(panel.dataset.startupCauseTitle) :
+          !stage || Number(panel.dataset.startupProblemEnd) > stage.start_ms && Number(panel.dataset.startupProblemStart) < stage.end_ms);
         show(overview ? null : candidates.includes(selected) ? selected : candidates[0]);
       },
       focus(region) {
@@ -46,7 +48,7 @@
     show(null);
     article.dispatchEvent(new CustomEvent('startup-overview-request',{bubbles:true}));
   });
-  document.addEventListener('startup-stage-selection', event => controllers.get(event.target.closest('article'))?.stage(event.detail.stage,event.detail.overview));
+  document.addEventListener('startup-stage-selection', event => controllers.get(event.target.closest('article'))?.stage(event.detail.stage,event.detail.overview,event.detail.labels));
   document.addEventListener('startup-focus-selection', event => controllers.get(event.target.closest('article'))?.focus(event.detail));
   function navigate() {
     const hash = location.hash.slice(1) || 'overview';

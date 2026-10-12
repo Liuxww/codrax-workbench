@@ -3,12 +3,14 @@ import json
 import logging
 from pathlib import Path
 from .report_recovery import atomic_text
+from .output_branding import report_path
 
 LOG=logging.getLogger(__name__)
 WORK_DIRECTORIES=('c','stage-cache','trace_cache','trace-parse-cache','trace-downloads',
                   'codrax-workspaces','converted-traces','codrax','codrax-text-traces',
-                  'case-inputs','case-checkpoints')
-WORK_FILES=('fact-query-cache.sqlite','analysis-cache.sqlite','codrax-cache.sqlite','startup-checkpoints.json')
+                  'case-inputs','case-checkpoints','io-conversion','local-tools','codrax-metrics')
+WORK_FILES=('fact-query-cache.sqlite','analysis-cache.sqlite','codrax-cache.sqlite',
+            'io-conversion-cache.sqlite','startup-checkpoints.json')
 
 
 def cache_home(run, manifest=None):
@@ -50,15 +52,25 @@ def clean_completed_run(run, status):
     """No external inputs, shared caches, reports or metadata are deleted."""
     root=Path(run).resolve()
     if str(status).lower() not in ('succeeded','completed','pass'):return None
-    if not (root/'report.html').is_file() or not any(
+    if not report_path(root).is_file() or not any(
             (root/name).is_file() for name in ('analysis.json','result.json')):
         return None
     targets=[root/name for name in WORK_DIRECTORIES+WORK_FILES]
     targets.extend(root.glob('checkpoint-*.json'))
-    for name in WORK_FILES[:3]:
+    for name in (name for name in WORK_FILES if name.endswith('.sqlite')):
         targets.extend(root.glob(name+'*'))
     previous_path=root/'result-retention.json'
-    previous=json.loads(previous_path.read_text(encoding='utf-8')) if previous_path.is_file() else {}
+    previous={}
+    if previous_path.is_file():
+        try:
+            previous=json.loads(previous_path.read_text(encoding='utf-8'))
+            if (not isinstance(previous,dict) or
+                    not isinstance(previous.get('removed_bytes',0),int) or
+                    previous.get('removed_bytes',0)<0 or
+                    not isinstance(previous.get('removed',[]),list)):
+                previous={}
+        except (OSError,ValueError):
+            LOG.warning('stage=result_retention status=receipt_invalid root=%s',root)
     removed_bytes=previous.get('removed_bytes',0);errors=[];removed=list(previous.get('removed',[]))
     for target in dict.fromkeys(targets):
         if not target.exists() and not target.is_symlink():continue

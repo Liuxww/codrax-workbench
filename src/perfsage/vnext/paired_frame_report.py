@@ -1,4 +1,5 @@
 """Present measured pair differences without changing root-cause decisions."""
+from ..trace_marker_projection import marker_events
 
 
 def conclusion_mode(differences):
@@ -18,19 +19,11 @@ def project_causes(target, charts):
             if not window:
                 continue
             origin = window.get('start_ns', target['start_ns'])
-            for marker in cause.get(field) or []:
-                for track in window.get('tracks') or []:
-                    if track.get('kind') != 'slice' or str(track.get('thread_key')) != str(marker['thread_id']):
-                        continue
-                    for event in track.get('events') or []:
-                        start = origin + float(event.get('start_ms') or 0)*1e6
-                        end = origin + float(event.get('end_ms') or 0)*1e6
-                        if (event.get('id') is not None and event.get('name') == marker['name']
-                                and start < marker['end_ns'] and end > marker['start_ns']):
-                            mark = dict(id=event['id'], label=cause['root_cause'], rank=cause['rank'])
-                            marks = window.setdefault('evidence_events', [])
-                            if mark not in marks:
-                                marks.append(mark)
+            for mark in marker_events(window, cause.get(field) or [], origin_ns=origin,
+                                      label=cause['root_cause'], rank=cause['rank']):
+                marks = window.setdefault('evidence_events', [])
+                if mark not in marks:
+                    marks.append(mark)
     return causes
 
 

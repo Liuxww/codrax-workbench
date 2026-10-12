@@ -318,9 +318,16 @@ def test_duration_threshold_is_validated_and_frozen(service):
     assert frozen['duration_threshold_ms']==50
     from perfsage.workbench.worker import validate_request
     assert validate_request(dict(kind='analysis',request=json.dumps(frozen)))['duration_threshold_ms']==50
-    for threshold in (True,0,33.2,501,'50'):
+    for threshold in (True,0,33.2,'50'):
         rejected=client.post(base+'/jobs',json=dict(value,duration_threshold_ms=threshold),headers=headers)
         assert rejected.status_code==422 and rejected.json()['error_code']=='invalid_duration_threshold'
+    # User-provided thresholds have no upper bound; a new request identity is
+    # needed because reusing the previous key with changed settings conflicts.
+    large=client.post(base+'/jobs',json=dict(value,request_key='duration-large',duration_threshold_ms=501),headers=headers)
+    assert large.status_code==202
+    with app.state.store.db() as db:
+        frozen_large=json.loads(db.execute('SELECT request FROM jobs WHERE id=?',(large.json()['id'],)).fetchone()[0])
+    assert frozen_large['duration_threshold_ms']==501
     for kind,mode in (('startup','frame_duration'),('fence-gap','frame_duration'),('trace','jank_event_sync')):
         assert client.post(base+'/jobs',json=dict(value,kind=kind,mode=mode),headers=headers).status_code==422
 

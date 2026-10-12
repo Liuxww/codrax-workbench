@@ -37,11 +37,17 @@ def test_small_real_http_and_scheduler_benchmark(tmp_path):
     root=tmp_path.parent/'b'
     result=module.run_benchmark(root,root.parent/'benchmark.json',directory_files=3,sizes=(2,),trace_files=2,
                                 timeout_seconds=90,source=True)
-    assert result['status']=='passed',result
+    assert result['status']=='passed',[name for name,passed in result.get('checks',{}).items() if not passed]
     assert result['checks']['directory_count'] and result['checks']['directory_deferred']
     analyses=[item for item in result['measurements'] if item['kind']=='trace_analysis']
-    assert len(analyses)==2 and all(item['observed_metrics']==4 for item in analyses)
-    assert analyses[1]['cache_hits']==2
+    reuses=[item for item in result['measurements'] if item['kind']=='result_reuse']
+    assert len(analyses)==len(reuses)==1 and all(item['observed_metrics']==4 for item in analyses+reuses)
+    assert reuses[0]['cache']=='repeat' and reuses[0]['cache_hits']==0
+    assert reuses[0]['frames_per_second'] is None and reuses[0]['bytes_per_second'] is None
+    assert reuses[0]['resources']=={} and reuses[0]['process_peaks']==[]
+    assert result['checks']['repeated_result_reuse']
+    assert result['checks']['results_only']
+    assert all(not item['retained_work'] and item['retention']['status']=='completed' for item in analyses+reuses)
     assert all(item['resources']['peak_rss_bytes']>0 for item in analyses)
     assert all(item['process_peaks'] for item in analyses)
     import os

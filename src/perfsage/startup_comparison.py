@@ -8,6 +8,7 @@ from pathlib import Path
 from .startup_checkpoint import check_cancelled, startup_identity
 from .startup_presentation import resolve_startup_presentation
 from .startup_analysis import classify_startup_markers
+from .startup_fact_view import StartupFactView
 from .trace_markers import is_non_stack_marker
 from .analysis.paired_facts import _attach_pair_comparison
 from .analysis.paired import investigate_pair
@@ -16,7 +17,7 @@ from .analysis.pipeline import analysis_policy
 
 def _identity(row):
     return tuple(str(row.get(k) or '') for k in (
-        'application_name', 'test_case_name', 'execution_id', 'case_execution_id', 'operation_name',
+        'application_name', 'test_case_name', 'execution_id', 'case_execution_id', 'test_case_execution_id', 'operation_name',
         'operation_ordinal', 'sample_id', 'startup_type'))
 
 
@@ -42,18 +43,30 @@ def investigate_startup_pairs(records, facts_by_path, *, cancelled=lambda: False
 One query per paired side is charged to its existing explanation-query budget.
 Results never retain the queried functions or a copy of the Trace.
 """
+    check_cancelled(cancelled)
+    if not any(row.get('side')=='baseline' for row in records):
+        return {}
     if query is None:
         from .trace_pipeline_vnext import query_snapshot
         query = query_snapshot
-    groups = {}; decisions = {}
+    groups = {}; decisions = {}; views={}
     for original in records:
         check_cancelled(cancelled)
         facts = facts_by_path.get(str(Path(original['trace_path']).resolve()))
         if facts is None:
             continue
         row = resolve_startup_presentation(original, facts)
-        upper=row.get('first_frame_us') or row.get('complete_us')
-        markers={s['name'] for s in facts.get('slices') or [] if s['thread_id']==row['thread_id']
+        # Classification may use the observed capture bound when a milestone
+        # is missing, but _endpoint still rejects it as a comparison boundary.
+        upper=row.get('first_frame_us') or row.get('complete_us') or facts.get('end_us')
+        if upper is None:
+            decisions[startup_identity(original)]=dict(status='unpaired',
+                reason='incompatible_startup_boundaries',causes=[])
+            continue
+        view=views.get(id(facts))
+        if view is None:view=views[id(facts)]=StartupFactView(facts)
+        local=view.for_startup(row)
+        markers={s['name'] for s in local.get('slices') or [] if s['thread_id']==row['thread_id']
             and not s.get('incomplete') and not is_non_stack_marker(s)
             and row['start_us']<=s['start_us']<upper}
         row['startup_type']=classify_startup_markers(markers,row.get('platform'))
@@ -118,6 +131,6 @@ Results never retain the queried functions or a copy of the Trace.
                                 for m in cause.get('trace_markers') or [])]
                     if not cause['stages']:
                         cause['stages']=['startup_work']
-            except (ValueError, KeyError, TypeError, OverflowError) as exc:
+            except (ValueError, KeyError, TypeError, OverflowError, IndexError, OSError, RuntimeError) as exc:
                 decision.update(reason='startup_comparison_query_failed', diagnostic=str(exc))
     return decisions

@@ -34,7 +34,7 @@ def test_native_builder_falls_back_to_installed_share(tmp_path,monkeypatch):
     package=tmp_path/'lib'/'site-packages'/'perfsage'/'vnext'
     package.mkdir(parents=True)
     native=tmp_path/'share'/'perfsage'/'native';native.mkdir(parents=True)
-    for name in ('interval_ops.cpp','trace_lexer.cpp'):(native/name).write_text('// source',encoding='utf-8')
+    for name in ('interval_ops.cpp','trace_lexer.cpp','sys_decoder.cpp'):(native/name).write_text('// source',encoding='utf-8')
     monkeypatch.setattr(build_native,'__file__',str(package/'build_native.py'))
     monkeypatch.setattr(build_native.sys,'prefix',str(tmp_path))
     assert build_native._source_directory()==native
@@ -55,7 +55,7 @@ def test_doctor_accepts_core_runtime_without_optional_native(tmp_path,monkeypatc
     monkeypatch.delenv('PERFSAGE_INTERVAL_LIBRARY',raising=False)
     monkeypatch.setenv('PERFSAGE_DISABLE_NATIVE','1')
     result=diagnose(tmp_path)
-    assert result['ok'] is True
+    assert result['ok'] is True,result['checks']
     statuses={row['name']:row['status'] for row in result['checks']}
     assert statuses['workspace']=='ok'
     assert statuses['report_assets']=='ok'
@@ -94,7 +94,7 @@ def test_doctor_rejects_binary_converter_without_output_artifact_path(tmp_path):
 
 def test_installed_verification_runs_complete_workflow(tmp_path):
     result=verify(tmp_path/'verification',workers=1)
-    assert result['ok'] is True
+    assert result['ok'] is True,[key for key,value in result['checks'].items() if not value]
     assert all(result['checks'].values())
     assert Path(result['report']).is_file()
     assert Path(result['startup_report']).is_file()

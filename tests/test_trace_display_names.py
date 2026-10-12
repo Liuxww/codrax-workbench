@@ -19,12 +19,43 @@ def test_application_label_recovers_main_thread_without_mutating_facts(tmp_path)
     assert rows==before and projected[0]['result'] is rows[0]['result']
 
 
+def test_report_explanation_receives_original_analysis_not_recovered_display_scope(tmp_path):
+    from perfsage.vnext.legacy_report_adapter import adapt
+    trace=tmp_path/'names.ftrace'
+    trace.write_text('sched_switch: prev_comm=com.example.music prev_pid=7 next_comm=Binder next_pid=8\n',encoding='utf8')
+    findings=[dict(observation_id='f',source_id='s',thread_id=7,side='target',metric_kind='jank',
+        count=1,start_ns=0,end_ns=10000000,scope=dict(application='<...>'),result={},hypotheses=[])]
+    before=deepcopy(findings);seen=[]
+    def explanations(rows,**kwargs):
+        assert rows is findings
+        assert rows[0]['scope']['application']=='<...>'
+        seen.append(rows);return {}
+    adapt(dict(findings=findings,sources=[dict(source_id='s',path=str(trace))]),explanation_source=explanations)
+    assert len(seen)==1 and findings==before
+
+
 def test_scheduler_names_replace_abbreviated_headers_and_fallback_is_explicit(tmp_path):
     trace = tmp_path / 'trace.ftrace'
     trace.write_text('sched_switch: prev_comm=HeapTaskDaemon prev_pid=28583 '
                      'next_comm=RenderThread next_pid=7\n', encoding='utf8')
     names = recover_thread_names(trace, {28583, 7, 8}, {28583: '<...>', 8: '<...>'})
     assert names == {28583: 'HeapTaskDaemon', 7: 'RenderThread', 8: '线程 8'}
+
+
+def test_report_explanation_does_not_receive_prepended_model_root():
+    from perfsage.vnext.legacy_report_adapter import adapt
+    rows=[dict(observation_id='f',side='target',metric_kind='jank',count=1,
+        start_ns=0,end_ns=10000000,scope=dict(application='com.example.music'),result={},
+        hypotheses=[dict(source='llm',mechanism='llm_candidate',cause='模型候选',status='supported'),
+                    dict(mechanism='unknown',cause='待确认',status='insufficient')])]
+    before=deepcopy(rows)
+    def explanations(findings,**kwargs):
+        assert findings[0]['hypotheses'][0]['mechanism']=='unknown'
+        assert findings[0]['llm_candidates'][0]['status']=='candidate'
+        assert findings[0]['result'] is rows[0]['result']
+        return {}
+    adapt(dict(findings=rows),explanation_source=explanations)
+    assert rows==before
 
 
 def test_report_names_are_resolved_once_per_source_without_mutating_findings(tmp_path, monkeypatch):

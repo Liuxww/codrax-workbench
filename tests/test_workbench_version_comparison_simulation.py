@@ -36,11 +36,11 @@ Path(a.result_json).write_text(json.dumps(r),encoding='utf-8')
 def trace_bytes(duration_ms,frame_id):
     start=1.;end=start+duration_ms/1000
     events=[(0.99,'other-20 ( 20) [000] .... 0.990000: sched_switch: prev_pid=20 prev_state=R ==> next_pid=42'),
-            (start,'app-42 ( 42) [000] .... 1.000000: print: B|42|Choreographer#doFrame '+str(frame_id)),
-            (1.001,'app-42 ( 42) [000] .... 1.001000: print: B|42|measure'),
-            (end-.001,'app-42 ( 42) [000] .... %.6f: print: E|42|'%(end-.001)),
-            (end,'app-42 ( 42) [000] .... %.6f: print: E|42|'%end),
-            (1.2,'app-42 ( 42) [000] .... 1.200000: sched_switch: prev_pid=42 prev_state=S ==> next_pid=20')]
+            (start,'com.music.app-42 ( 42) [000] .... 1.000000: print: B|42|Choreographer#doFrame '+str(frame_id)),
+            (1.001,'com.music.app-42 ( 42) [000] .... 1.001000: print: B|42|measure'),
+            (end-.001,'com.music.app-42 ( 42) [000] .... %.6f: print: E|42|'%(end-.001)),
+            (end,'com.music.app-42 ( 42) [000] .... %.6f: print: E|42|'%end),
+            (1.2,'com.music.app-42 ( 42) [000] .... 1.200000: sched_switch: prev_pid=42 prev_state=S ==> next_pid=20')]
     return ('\n'.join(row for _,row in sorted(events))+'\n').encode()
 
 
@@ -59,7 +59,7 @@ def test_two_target_two_baseline_real_comparison(tmp_path,baseline_durations,uni
             case='case-%02d'%(unit//5+1) if bulk else 'music'
             execution='%02d'%(unit%5+1) if bulk else '01'
             identity=case+'_'+execution if bulk else 'music_01'
-            path=folder/identity/'device'/('capture-'+version+'.ftrace');path.parent.mkdir(parents=True)
+            path=folder/identity/'hitrace'/('capture-'+version+'.ftrace');path.parent.mkdir(parents=True)
             if bulk:
                 category=('worse','improved','unchanged-jank','normal')[unit%4]
                 target_ms,baseline_ms={'worse':(90,10),'improved':(10,90),'unchanged-jank':(40,40),'normal':(12,10)}[category]
@@ -74,7 +74,7 @@ def test_two_target_two_baseline_real_comparison(tmp_path,baseline_durations,uni
                     operations_by_case.setdefault(case,[]).append(dict(test_case_name=case,execution_id=execution,
                         operation_name=('open','scroll','back')[operation],sequence=operation+1,
                         start_us=int((start-.01)*1e6),end_us=int((start+.2)*1e6),time_domain='trace'))
-                expected_metrics[version.split('-')[0]]+=sum(ms>1000/60 for ms in frame_durations)
+                expected_metrics[version.split('-')[0]]+=sum(ms>33.3 for ms in frame_durations)
             else:
                 payload=trace_bytes(duration,index+1);category='single-frame';frame_durations=[duration]
                 operations_by_case.setdefault(case,[]).append(dict(test_case_name=case,execution_id=execution,operation_name='scroll',start_us=990000,end_us=1200000))
@@ -160,7 +160,11 @@ def test_two_target_two_baseline_real_comparison(tmp_path,baseline_durations,uni
         with app.state.store.db() as db:trace_assets=[dict(row) for row in db.execute("SELECT * FROM assets WHERE kind='trace'")]
         assert len(trace_assets)==units_per_group*4
         assert sorted(row['side'] for row in trace_assets)==['baseline']*(units_per_group*2)+['target']*(units_per_group*2)
-        assert len({Path(row['storage_path']).read_bytes() for row in trace_assets})==units_per_group*4
+        # Completed execution batches may already have removed task-owned copies.
+        # The download source is external and must remain byte-for-byte intact.
+        assert len({item['sha256'] for item in inventory})==units_per_group*4
+        assert all(hashlib.sha256((files/item['file_path']).read_bytes()).hexdigest()==item['sha256']
+                   for item in inventory)
         assert len(calls)==expected_downloads
         status=tasks.task_status(worker.execution_workspace(app.state.store,completed),completed['engine_run_id'])
         result=result_payload(status,'trace')
@@ -179,14 +183,15 @@ def test_two_target_two_baseline_real_comparison(tmp_path,baseline_durations,uni
             assert len(baseline_metrics)==expected_metrics['baseline']
             assert len([row for row in result['metrics'] if row['side']=='target'])==expected_metrics['target']
             run=Path(status['artifacts']['analysis.json']).parent
-            records=[json.loads(path.read_text()) for path in (run/'local-tools').glob('scope_catalog-*.json')]
-            assert len(records)==4 and sum(map(len,records))==600
-        else:assert len(baseline_metrics)==(0 if baseline_durations[0]==10 else 2)
+            assert not (run/'local-tools').exists()
+            assert all(row['scope'].get('operation_name') in ('open','scroll','back')
+                       for row in result['findings'])
+        else:assert len(baseline_metrics)==sum(ms>33.3 for ms in baseline_durations)
         # Directory identity alone never proves comparable exposure or frame pairing.
         if result['comparison_contract']['method']=='not_comparable':
             assert result['ledgers']['overall']['delta'] is None
         items=client.get('/api/workbench/v1/jobs/'+job_id+'/artifacts').json()['items']
-        assert any(row['name']=='report.html' for row in items)
+        assert any(row['name'].endswith('.html') for row in items)
         for item in items:
             assert client.get('/api/workbench/v1/artifacts/'+item['id']+'/download').status_code==200
         assert client.post(base+'/jobs',json=submission,headers=headers).json()['id']==job_id

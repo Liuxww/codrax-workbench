@@ -8,6 +8,7 @@ class Element {
   setAttribute(k,v) { this.attrs[k]=v; }
   removeAttribute(k) { delete this.attrs[k]; }
   addEventListener(k,fn) { (this.events ||= {})[k]=fn; }
+  querySelector(selector) { return selector==='summary'?(this.summary || null):null; }
   before(label) { this.label=label; }
   get options() { return this.children; }
   closest(selector) { return selector==='article'?(this.article || this):(this.page || this); }
@@ -49,9 +50,27 @@ listeners['startup-stage-selection']({target:article,detail:{stage:{start_ms:0,e
 assert.equal(panels[0].hidden,false);assert.equal(panels[1].hidden,true);
 listeners['startup-stage-selection']({target:article,detail:{stage:{start_ms:40,end_ms:50}}});
 assert.ok(panels.every(panel=>panel.hidden));
+// A baseline interval can lie outside the target interval. Use the paired
+// cause identity, not the baseline coordinates, to select target details.
+listeners['startup-stage-selection']({target:article,detail:{stage:{start_ms:100,end_ms:120},labels:['供给不足']}});
+assert.equal(panels[0].hidden,true);assert.equal(panels[1].hidden,false);
+listeners['startup-stage-selection']({target:article,detail:{stage:{start_ms:0,end_ms:30},labels:[]}});
+assert.ok(panels.every(panel=>panel.hidden));
 listeners['startup-stage-selection']({target:article,detail:{stage:null}});
 listeners['startup-stage-selection']({target:article,detail:{stage:{start_ms:0,end_ms:30},overview:true}});
 assert.ok(panels.every(panel=>panel.hidden));
 listeners['startup-focus-selection']({target:article,detail:{label:'供给不足',start_ms:20,end_ms:30}});
 assert.equal(panels[0].hidden,true);assert.equal(panels[1].hidden,false);
 console.log('startup sidebar / root evidence / stage and focus selection: passed');
+// The chart enhancer is optional; navigation above worked without that script.
+// When available, truncation changes display only, never the causal identity.
+instances.forEach(article=>article.panels.forEach(panel=>{
+  panel.summary=new Element();panel.summary.textContent=panel.dataset.startupCauseTitle;
+}));
+vm.runInNewContext(fs.readFileSync('static/startup_navigation.js','utf8'),{
+  document,location,window,PerfSageFrameTraceEvidence:{causeTitle:text=>text.slice(0,3)},
+  CustomEvent:class{constructor(type,options){this.type=type;Object.assign(this,options);}}
+});
+assert.equal(instances[0].panels[0].summary.textContent,'dra');
+assert.equal(instances[0].panels[0].summary.title,'draw高负载');
+assert.equal(instances[0].panels[0].dataset.startupCauseTitle,'draw高负载');
