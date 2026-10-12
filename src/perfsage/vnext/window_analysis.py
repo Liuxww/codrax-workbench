@@ -1471,9 +1471,14 @@ def run_window_rows(input_rows, workspace, *, kind, download_workers=4,trace_wor
             try:
                 batch = future.result()
             except Exception as exc:
-                LOG.exception('stage=interval_trace status=failed trace=%s', Path(path).name)
-                if not allow_partial:raise
-                batch=[dict(window=w,status='failed',error_type=type(exc).__name__) for w in pending[path]]
+                from ..trace_validity import InvalidTraceError
+                if isinstance(exc,InvalidTraceError):
+                    batch=[dict(window=w,status='skipped_invalid',skipped_invalid=True,
+                                conclusion='无效 Trace，已跳过') for w in pending[path]]
+                else:
+                    LOG.exception('stage=interval_trace status=failed trace=%s', Path(path).name)
+                    if not allow_partial:raise
+                    batch=[dict(window=w,status='failed',error_type=type(exc).__name__) for w in pending[path]]
             if not cancelled():apply_fallbacks(batch,config,workspace,kind=kind)
             results.extend(batch)
             if on_batch:on_batch(path,batch)
@@ -1527,6 +1532,10 @@ def run_window_rows(input_rows, workspace, *, kind, download_workers=4,trace_wor
                     row.get('diagnostic_detail') or '-',submission.get('missing_owner_tids') or [],
                     row.get('candidate_thread_count',0))
     report = dict(kind=kind, trace_count=len(by_trace), windows=results)
+    from ..trace_validity import annotate_report,save_notice
+    trace_by_row={window['row']:path for path,windows in by_trace.items() for window in windows}
+    invalid=len({trace_by_row[row['window']['row']] for row in results if row.get('skipped_invalid')})
+    report['invalid_traces']=invalid
     if allow_partial or on_batch:
         failed=sum(row.get('status') in ('failed','outside_trace') for row in results)
         report['status']=('cancelled' if cancelled() else 'failed' if results and failed==len(results)
@@ -1543,8 +1552,9 @@ def run_window_rows(input_rows, workspace, *, kind, download_workers=4,trace_wor
         else:
             html=_html(report)
         from ..output_branding import write_report
-        report_path=write_report(workspace/'report.html',html,atomic_text)
-    if on_result is not None:on_result(dict(status=report.get('status','completed')))
+        save_notice(workspace,invalid)
+        report_path=write_report(workspace/'report.html',annotate_report(html,invalid),atomic_text)
+    if on_result is not None:on_result(dict(status=report.get('status','completed'),invalid_traces=invalid))
     from ..result_retention import clean_completed_run
     clean_completed_run(workspace,report.get('status','completed'))
     return report_path

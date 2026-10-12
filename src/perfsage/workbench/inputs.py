@@ -340,6 +340,7 @@ def decode_windows(path, default_application=None, max_bytes=None, *, allow_trac
                     raise WorkbenchError('window_container_too_large', 507)
             rows = read_windows(path, default_application=default_application,
                                 resolve_relative_paths=False)
+            rows = validate_window_rows(rows, default_application=default_application)
         elif path.suffix.lower() == '.json':
             value = json.loads(path.read_text(encoding='utf-8'))
             rows = validate_window_rows(value.get('windows') if isinstance(value, dict) else value,
@@ -351,7 +352,6 @@ def decode_windows(path, default_application=None, max_bytes=None, *, allow_trac
             # Drive-letter paths remain a caller-side registered asset lookup.
             if not allow_trace_sources and ('://' in trace or trace.startswith(('//', '\\\\'))):
                 raise WorkbenchError('window_remote_source_forbidden')
-            row['trace_url'] = ''
         return rows
     except WorkbenchError:
         raise

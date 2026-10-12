@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from .contracts import WorkbenchError
 from .storage import identity, encode
@@ -115,12 +116,30 @@ def publish_job(store,job_id,engine_status,*,attempt):
                     db.execute('INSERT INTO evidence VALUES(?,?,?,?,?,?,?)',(identity('ev'),job_id,job['project_id'],entry['asset_id'],saved.get('source_id'),encode(scope),entry['name']))
 
 
+def _http_link(value):
+    """Keep user-supplied viewers, never server filesystem navigation."""
+    if not isinstance(value,str) or any(char.isspace() or ord(char)<32 for char in value):return ''
+    try:
+        url=urlsplit(value)
+        return value if url.scheme in ('http','https') and url.hostname else ''
+    except ValueError:return ''
+
+
 def _project(value,*,label=False):
-    """Remove file navigation structurally; analytical values/order are untouched."""
+    """Remove local navigation, preserving explicitly supplied HTTP viewers."""
     if isinstance(value,list):return [_project(item,label=label) for item in value]
     if isinstance(value,dict):
-        return {key:([] if key=='evidence_refs' else '' if key in ('local_trace','trace_url','baseline_trace_url','file_url','source_path','trace_path','path','run_dir','workspace') else _project(item,label=key in ('name','title','resolved_title') or key.endswith(('_name','_names'))))
-                for key,item in value.items()}
+        projected={}
+        for key,item in value.items():
+            if key=='evidence_refs':
+                projected[key]=[link for ref in item if (link:=_http_link(ref))] if isinstance(item,list) else []
+            elif key in ('trace_url','baseline_trace_url','base_trace_url'):
+                projected[key]=_http_link(item)
+            elif key in ('local_trace','file_url','source_path','trace_path','path','run_dir','workspace'):
+                projected[key]=''
+            else:
+                projected[key]=_project(item,label=key in ('name','title','resolved_title') or key.endswith(('_name','_names')))
+        return projected
     if not label and isinstance(value,str) and (value.startswith(('file:','/')) or re.match(r'^[A-Za-z]:[\\/]',value)):
         return value.replace('\\','/').rsplit('/',1)[-1]
     return value
@@ -145,7 +164,7 @@ def artifact_response(store,row,operation,load_id=None):
         return FileResponse(str(path),media_type=row['media_type'],filename=public_output_name(row['name']),content_disposition_type='attachment')
     if row['media_type']!='text/html':raise WorkbenchError('online_report_required')
     # Shared offline renderer remains the sole report projection. Online mode
-    # deliberately removes raw-file links until a registered viewer is available.
+    # removes local raw-file links while preserving supplied HTTP viewer URLs.
     with store.db() as db:
         job=db.execute('SELECT request FROM jobs WHERE id=?',(row['job_id'],)).fetchone()
         candidates=db.execute("SELECT * FROM artifacts WHERE job_id=? AND name IN ('analysis.json','result.json') ORDER BY name",(row['job_id'],)).fetchall()

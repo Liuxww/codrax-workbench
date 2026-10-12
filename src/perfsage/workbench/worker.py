@@ -246,7 +246,7 @@ def submit_analysis(store,job,request):
                          {str(trace.get(field,'')).replace('\\','/') for field in ('path','name','relative_path')}]
                 if len(matches)>1:raise ValueError('window_reference_ambiguous_or_unregistered')
                 if matches:
-                    rows.append(dict(window,trace=matches[0]['path'],trace_url='',side=matches[0]['side']))
+                    rows.append(dict(window,trace=matches[0]['path'],side=matches[0]['side']))
                 else:
                     # The workbook is the window input catalog. Delegate local
                     # paths and URL acquisition to the original window adapter.
@@ -321,6 +321,8 @@ def execute_job(store,job_id,attempt):
                 result=tasks.task_status(workspace,result['run_id'])
             status=result['status']
             failure=analysis_failure_summary(workspace,result)
+            if result.get('input_notice',{}).get('invalid_traces'):
+                save_projection(store,job_id,attempt,'analysis',input_notice=result['input_notice'])
             if failure:
                 save_projection(store,job_id,attempt,'analysis',**failure)
                 if status=='failed':error_code=failure['analysis_error_code']

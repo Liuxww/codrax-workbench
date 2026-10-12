@@ -139,7 +139,10 @@ def window_task_status(workspace,run_id,*,artifact_base_url=None):
         from urllib.parse import urlsplit
         if urlsplit(artifact_base_url).scheme not in ('https','http'):raise ValueError('artifact base must be http(s)')
         artifacts={name:artifact_base_url.rstrip('/')+'/'+run_id+'/'+name for name in artifacts}
-    return dict(schema=VERSION,run_id=run_id,run_dir=str(run),kind=request['kind'],status=status,
+    notice={}
+    try:notice=json.loads((execution/'input-notice.json').read_text(encoding='utf-8'))
+    except (OSError,ValueError):pass
+    return dict(schema=VERSION,run_id=run_id,run_dir=str(run),kind=request['kind'],status=status,input_notice=notice,
         cancel_requested=cancelled,lease_active=status=='running' and lease>time(),artifacts=artifacts)
 
 

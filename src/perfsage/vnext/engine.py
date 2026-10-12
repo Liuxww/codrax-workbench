@@ -591,8 +591,11 @@ def _parse_source(args):
         return parsed_source,fact.value,dict(stage='parse',status='succeeded',cache_hit=fact.cache_hit,
             cache_reason=fact.cache_reason,elapsed_ms=round((perf_counter()-started)*1000,3))
     except Exception as exc:
-        status='budget_exhausted' if 'budget exceeded' in str(exc).lower() else 'failed'
+        from ..trace_validity import InvalidTraceError
+        invalid=isinstance(exc,InvalidTraceError)
+        status='unsupported' if invalid else 'budget_exhausted' if 'budget exceeded' in str(exc).lower() else 'failed'
         failed=dict(source);failed.update(status=status,error=str(exc))
+        if invalid:failed['skipped_invalid']=True
         return failed,None,dict(stage='parse',status=status,error_type=type(exc).__name__,error=str(exc),elapsed_ms=round((perf_counter()-started)*1000,3))
 
 
@@ -668,7 +671,7 @@ def _parse_version(limits=None,source_format=None):
             TRACE_CONVERTER_VERSION,conversion.get('semantic_version','unconfigured'),candidate_policy]
     from ..trace_streamer import identity
     official=identity((limits or {}).get('trace_streamer')) if source_format=='openharmony_sys' else None
-    return version+[official,'native-fallback/1'] if official else version
+    return version+[official,'native-fallback/2-empty-export'] if official else version
 
 
 def _snapshot_source(source,cache,limits):
@@ -748,6 +751,8 @@ def _snapshot_source(source,cache,limits):
         raw['source_conversion']=dict(metadata,original_path=source['path'],
             original_sha256=source['sha256'],adapter=TRACE_CONVERTER_VERSION)
     if identity:validate_identity(source['path'],identity)
+    from ..trace_validity import require_native_events
+    require_native_events(raw)
     return raw
 
 
@@ -1579,6 +1584,7 @@ def _parse_staged_source_batch(context: AnalysisContext, *, force_records=False)
             if source.get('status')=='discovered':
                 alias.update(status=original['status'],format=original['format'],error=original.get('error'))
             if original.get('status')=='failed':alias.update(status='failed',error=original.get('error'))
+            if original.get('skipped_invalid'):alias.update(status=original['status'],skipped_invalid=True,error=original.get('error'))
             if original.get('conversion'):alias['conversion']=dict(original['conversion'],cache_hit=True)
             parsed.append((alias,raw,dict(measurement,cache_hit=True,shared_content=True,
                                           cache_reason='shared_content_identity')))
@@ -2381,8 +2387,9 @@ def _assess_run_status(sources, metrics, associations, contract, fence_quality, 
     unresolved_fences=sum(row.get('status')!='observed' for row in fence_quality)
     io_conversion_incomplete=(io_conversion.get('enabled') and io_conversion.get('requested',0)>0 and
                               io_conversion.get('status')!='succeeded')
-    run_status=('failed' if sources and observed_count==0 else 'partial'
-                if any(s['status']!='observed' for s in sources) or unresolved_metrics or
+    active_sources=[source for source in sources if not source.get('skipped_invalid')]
+    run_status=('failed' if active_sources and observed_count==0 else 'partial'
+                if any(s['status']!='observed' for s in active_sources) or unresolved_metrics or
                    unresolved_fences or io_conversion_incomplete else 'succeeded')
     contract_comparable=(contract['method'] in ('single_dataset','paired','stratified_normalized','raw_counts_only') and all(
         item.get('method')!='not_comparable' for item in contract.get('by_metric_kind',{}).values()))
@@ -2421,7 +2428,8 @@ def _project_run_coverage(sources, metrics, associations, observations, deep_ids
     unresolved_fences=status.unresolved_fences
     primary_observations=[row for row in observations if row.get('metric_kind')!='jank_reference']
     return dict(sources=len(sources),analyzed=observed_count,
-            failed=sum(s['status']=='failed' for s in sources),unsupported=sum(s['status']=='unsupported' for s in sources),
+            invalid_traces=sum(bool(s.get('skipped_invalid')) for s in sources),
+            failed=sum(s['status']=='failed' for s in sources),unsupported=sum(s['status']=='unsupported' and not s.get('skipped_invalid') for s in sources),
             budget_exhausted=sum(s['status']=='budget_exhausted' for s in sources),
             metrics=len(metrics),matched_metrics=sum(r['status']=='matched' for r in associations),unresolved_metrics=unresolved_metrics,
             unresolved_fence_groups=unresolved_fences,observations=len(primary_observations),
@@ -2931,7 +2939,10 @@ def render_run(run_dir):
         if node.get('kind')=='render':node['status']='succeeded'
     write_json(run/'analysis.json',result)
     from ..output_branding import write_report
-    path=write_report(run/'report.html',render(result),write_text)
+    from ..trace_validity import annotate_report,save_notice
+    invalid=result.get('coverage',{}).get('invalid_traces',0)
+    save_notice(run,invalid)
+    path=write_report(run/'report.html',annotate_report(render(result),invalid),write_text)
     Catalog(run.parent/'catalog.sqlite').stage(result['run_id'],'render','succeeded',str(path),elapsed_ms=round((perf_counter()-started)*1000,3))
     Catalog(run.parent/'catalog.sqlite').stage(result['run_id'],'complete',result['status'],str(path))
     append_event(run,run_id=result['run_id'],stage='render',status='succeeded',artifact=str(path))

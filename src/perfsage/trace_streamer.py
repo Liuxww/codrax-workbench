@@ -21,6 +21,13 @@ import uuid
 VERSION = 'official-sqlite/1'
 
 
+def _has_exported_events(database):
+    tables={row[0] for row in database.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table in ('thread_state','callstack','instant','sched_slice','measure'):
+        if table in tables and database.execute('SELECT 1 FROM '+table+' LIMIT 1').fetchone():return True
+    return False
+
+
 class TraceStreamerError(ValueError):
     """Official execution/export failure eligible for the native reader."""
 
@@ -107,8 +114,10 @@ def prepare(source, digest, directory, config=None, max_bytes=None):
     def valid(value):
         try:
             stat=Path(value['path']).stat()
-            return [stat.st_size,stat.st_mtime_ns]==value['identity']
-        except (OSError,KeyError,TypeError):return False
+            if [stat.st_size,stat.st_mtime_ns]!=value['identity']:return False
+            with closing(sqlite3.connect(Path(value['path']).as_uri()+'?mode=ro',uri=True)) as db:
+                return _has_exported_events(db)
+        except (OSError,KeyError,TypeError,sqlite3.Error):return False
     def export():
         path=_export(source,digest,directory,config,max_bytes)
         stat=path.stat()
@@ -208,9 +217,16 @@ def cached_snapshot_valid(raw):
         return True
     try:
         stat=Path(raw['_compact_index_path']).stat()
-        return [stat.st_size,stat.st_mtime_ns]==raw.get('_fact_index_identity')
-    except (OSError,KeyError):
+        if [stat.st_size,stat.st_mtime_ns]!=raw.get('_fact_index_identity'):return False
+        return _valid_export_cached(str(Path(raw['_compact_index_path']).resolve()),stat.st_size,stat.st_mtime_ns)
+    except (OSError,KeyError,sqlite3.Error):
         return False
+
+
+@lru_cache(maxsize=128)
+def _valid_export_cached(path,size,modified):
+    with closing(sqlite3.connect(Path(path).as_uri()+'?mode=ro',uri=True)) as db:
+        return _has_exported_events(db)
 
 
 class TraceStreamerIndex:
@@ -234,6 +250,8 @@ class TraceStreamerIndex:
             self.bounds = self.db.execute('SELECT start_ts,end_ts FROM trace_range LIMIT 1').fetchone()
             if not self.bounds or self.bounds[1] <= self.bounds[0]:
                 raise ValueError('invalid official Trace time range')
+            if not _has_exported_events(self.db):
+                raise TraceStreamerError('Trace Streamer exported no usable events')
         except Exception:
             self.db.close(); raise
 

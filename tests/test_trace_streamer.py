@@ -47,6 +47,67 @@ def test_thread_identity_and_half_open_query(database):
         assert list(index.iter_wakes())[0]['wait_start_ns']==100
 
 
+def test_empty_official_export_falls_back_and_empty_native_is_invalid(database,tmp_path,monkeypatch):
+    import perfsage.trace_streamer as module
+    from perfsage.vnext import engine
+    from perfsage.trace_validity import InvalidTraceError
+    with sqlite3.connect(str(database)) as db:
+        for table in ('thread_state','callstack','instant','sched_slice'):db.execute('DELETE FROM '+table)
+    monkeypatch.setattr(module,'executable',lambda config:tmp_path/'tool')
+    monkeypatch.setattr(module,'prepare',lambda *a,**k:database)
+    calls=[]
+    monkeypatch.setattr(module,'identity',lambda config:['fixture'])
+    def native(*args,**kwargs):
+        calls.append(1)
+        return dict(event_count=2,functions={},states={})
+    monkeypatch.setattr(engine,'snapshot',native)
+    source=dict(format='openharmony_sys',path=str(database),sha256='fixture',status='observed')
+    assert engine.load_trace_snapshot(source,tmp_path/'cache',{})['event_count']==2
+    assert calls==[1]
+    monkeypatch.setattr(engine,'snapshot',lambda *a,**k:dict(event_count=0,functions={},states={}))
+    with pytest.raises(InvalidTraceError):engine.load_trace_snapshot(source,tmp_path/'cache',{})
+    parsed,raw,measurement=engine._parse_source((source,tmp_path/'parse.sqlite',{}))
+    assert raw is None and parsed['skipped_invalid'] and measurement['status']=='unsupported'
+
+
+def test_empty_export_dependency_is_not_reused(database):
+    from perfsage.trace_streamer import cached_snapshot_valid
+    raw=discovery(database)
+    with sqlite3.connect(str(database)) as db:
+        for table in ('thread_state','callstack','instant','sched_slice'):db.execute('DELETE FROM '+table)
+    stat=database.stat();raw['_fact_index_identity']=[stat.st_size,stat.st_mtime_ns]
+    assert not cached_snapshot_valid(raw)
+
+
+def test_invalid_trace_is_successful_skip_not_execution_failure():
+    from perfsage.vnext.engine import _assess_run_status
+    def status(sources):return _assess_run_status(sources,[],[],dict(method='single_dataset'),[],dict(enabled=False))
+    skipped=dict(status='unsupported',skipped_invalid=True)
+    assert status([dict(status='observed'),skipped]).run_status=='succeeded'
+    assert status([skipped]).run_status=='succeeded'
+    assert status([dict(status='observed'),dict(status='failed')]).run_status=='partial'
+    assert status([dict(status='budget_exhausted')]).run_status=='failed'
+
+
+def test_all_invalid_trace_task_publishes_warning_and_succeeds(tmp_path,monkeypatch):
+    import json
+    from perfsage.vnext import engine
+    from perfsage.trace_validity import InvalidTraceError
+    trace=tmp_path/'input.ftrace'
+    trace.write_text('demo-10 (10) [000] .... 1.000001: tracing_mark_write: B|10|doFrame 1\n'
+                     'demo-10 (10) [000] .... 1.010001: tracing_mark_write: E\n')
+    def empty(*args,**kwargs):raise InvalidTraceError('no usable events')
+    monkeypatch.setattr(engine,'_snapshot_source',empty)
+    config=engine._configuration(None);config['workers']=1
+    created=engine.create_run([str(trace)],tmp_path/'workspace',analysis_config=config)
+    run=created
+    result=engine.analyze_run(run)
+    assert result['status']=='succeeded' and result['coverage']['invalid_traces']==1
+    assert result['coverage']['analyzed']==0 and result['coverage']['unsupported']==0
+    from pathlib import Path
+    assert '存在 1 份无效 Trace' in (Path(run)/'report.html').read_text(encoding='utf-8')
+
+
 def test_same_tid_multiple_ipids_preserve_callstack_process_identity(database):
     with sqlite3.connect(str(database)) as db:
         db.execute("INSERT INTO thread VALUES(7,500,'com.example.app',8)")

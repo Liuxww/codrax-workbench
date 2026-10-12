@@ -164,6 +164,7 @@ def build_fence_window_payload(result):
     """Project interval findings onto the established report data contract."""
     findings=[];groups=[];metrics=[]
     for row in result['windows']:
+        if row.get('skipped_invalid'):continue
         finding,status=_window_finding(row)
         identity=finding['observation_id'];findings.append(finding)
         groups.append(dict(id='group-'+identity,status=status,members=[identity],

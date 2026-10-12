@@ -413,6 +413,22 @@ def test_missing_trace_fails_without_using_provider_facts(tmp_path):
     assert 'No such file' in result['errors'][0]['error']
 
 
+@pytest.mark.parametrize('workers',[1,2])
+def test_invalid_startup_inputs_are_successfully_skipped(tmp_path,monkeypatch,workers):
+    from perfsage import startup_pipeline
+    from perfsage.trace_validity import InvalidTraceError
+    class Provider:
+        def scan_startups(self):return [row(trace_path=str(tmp_path/'a.sys')),
+                                       row(sid='2',trace_path=str(tmp_path/'b.sys'))]
+    def empty(*a,**kw):raise InvalidTraceError('empty input')
+    monkeypatch.setattr(startup_pipeline,'_parse_cached',empty)
+    result=run_startup_analysis(Provider(),tmp_path/'out',workers=workers)
+    assert result['status']=='PASS' and result['errors']==[] and result['startup_count']==0
+    data=json.loads(Path(result['result_path']).read_text(encoding='utf-8'))
+    assert data['invalid_traces']==2
+    assert '存在 2 份无效 Trace' in Path(result['report_path']).read_text(encoding='utf-8')
+
+
 def test_trace_is_parsed_once_for_multiple_startups_and_cache_is_reused(tmp_path):
     records=demo_provider(tmp_path).scan_startups()
     selected=records[:2]

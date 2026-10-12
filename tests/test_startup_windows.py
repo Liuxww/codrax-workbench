@@ -11,6 +11,21 @@ def _line(tid, process, second, tag, marker):
             (tid, process, second, tag, process, marker))
 
 
+def test_empty_startup_window_trace_is_successful_skip(tmp_path,monkeypatch):
+    from perfsage.vnext import startup_windows
+    from perfsage.vnext.engine import _configuration
+    from perfsage.trace_validity import InvalidTraceError
+    trace=tmp_path/'empty.sys';trace.write_bytes(b'placeholder')
+    monkeypatch.setattr(startup_windows,'_prepare_source',lambda path,*args:
+                        (path,None,[],[],InvalidTraceError('no events')))
+    output=tmp_path/'out'
+    startup_windows.run_startup_rows([dict(trace=str(trace),start_ms=1000,end_ms=2000,application_name='app')],
+                                    output,analysis_config=_configuration(None),trace_workers=1)
+    result=json.loads((output/'result.json').read_text(encoding='utf-8'))
+    assert result['status']=='PASS' and result['invalid_traces']==1 and result['errors']==[]
+    assert result['windows'][0]['status']=='skipped_invalid'
+
+
 def test_first_draw_fallback_is_shared_by_excel_and_automatic_startup(tmp_path):
     from perfsage.startup_auto import run_startup_traces
     trace=tmp_path/'draw-only.ftrace'

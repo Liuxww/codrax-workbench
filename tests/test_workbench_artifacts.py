@@ -145,3 +145,36 @@ def test_internal_report_projection_preserves_path_like_root_labels_and_order(se
     assert projected['root_causes']==roots and projected['root_cause_names']==payload['root_cause_names']
     assert projected['trace_path']=='' and projected['evidence_refs']==[]
     assert json.loads(Path(result['artifacts']['analysis.json']).read_text(encoding='utf-8'))==payload
+
+
+def test_report_projection_keeps_http_trace_viewers_only():
+    from perfsage.workbench.artifacts import _project
+    url='https://example.invalid/view/trace?one=1&two=2'
+    value=dict(trace_url=url,baseline_trace_url=url,base_trace_url='javascript:alert(1)',
+               trace_path='C:/private/file.sys',evidence_refs=[url,'C:/private/file.sys','file:///private','javascript:bad'])
+    projected=_project(value)
+    assert projected['trace_url']==projected['baseline_trace_url']==url
+    assert projected['base_trace_url']==projected['trace_path']==''
+    assert projected['evidence_refs']==[url]
+
+
+def test_online_window_report_retains_excel_viewer_url(service):
+    from pathlib import Path
+    import re
+    store,result=registered(service)
+    url='https://example.invalid/view/trace?one=1&two=2'
+    window=dict(row=2,local_trace='C:/private/file.sys',trace_url=url,application_name='com.example.demo',
+                start_ms=1,end_ms=30,test_case_name='',operation_name='')
+    payload=dict(kind='fence-gap',trace_count=1,windows=[dict(window=window,status='analyzed',
+        frame_count=2,frame_ids=['17','18'],frame_decision=dict(representative=None),details=[])])
+    Path(result['artifacts']['analysis.json']).write_text(json.dumps(payload),encoding='utf-8')
+    with store.db(write=True) as db:db.execute('UPDATE jobs SET request=? WHERE id=?',(encode({'kind':'fence-gap'}),'job'))
+    publish_job(store,'job',result,attempt=1)
+    _,client,_,_,_=service
+    item=client.get('/api/workbench/v1/jobs/job/artifacts').json()['items'][0]
+    response=client.get('/api/workbench/v1/artifacts/'+item['id']+'/online')
+    assert response.status_code==200
+    # Frame cards are rendered by the shared JS from REPORT_DATA, not static anchors.
+    data=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',response.text,re.S).group(1))
+    assert data['frame']['items'][0]['target']['trace_url']==url
+    assert 'C:/private/file.sys' not in response.text

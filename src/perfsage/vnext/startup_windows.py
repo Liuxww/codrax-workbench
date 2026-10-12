@@ -163,7 +163,8 @@ def _prepare_staged_source(path, windows, workspace, config, association_config,
         parsed=_parse_cached(path,workspace/'trace_cache',
             [(row['start_ms']*1000,row['end_ms']*1000) for row in windows],**options)
     except (OSError,ValueError) as exc:
-        return path,None,launches,[],str(exc)
+        from ..trace_validity import InvalidTraceError
+        return path,None,launches,[],exc if isinstance(exc,InvalidTraceError) else str(exc)
     check_cancelled(cancelled)
     from perfsage.startup_guest import locate_guest_startups
     parsed[0]['_analysis_platform']=config.get('frame_platform','all')
@@ -173,6 +174,9 @@ def _prepare_staged_source(path, windows, workspace, config, association_config,
 
 def _locate_window(item, path, facts, launches, guests, parse_error, association_config, cancelled, frame_platform='all'):
     check_cancelled(cancelled)
+    from ..trace_validity import InvalidTraceError
+    if isinstance(parse_error,InvalidTraceError):
+        return None,None,dict(window=item,status='skipped_invalid',skipped_invalid=True)
     from perfsage.startup_platform import select_startup_platform
     launches=select_startup_platform(launches,frame_platform)
     guests=select_startup_platform(guests,frame_platform)
@@ -206,6 +210,7 @@ def _locate_window(item, path, facts, launches, guests, parse_error, association
 def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=2,config_path=None,analysis_config=None,
                      completed_records=None,on_record=None,cancelled=lambda:False,publication_guard=None,on_progress=None):
     from .window_inputs import validate_window_rows
+    from ..trace_validity import InvalidTraceError
     workspace = Path(workspace).resolve()
     workspace.mkdir(parents=True, exist_ok=True)
     from .configuration import load_configuration
@@ -230,7 +235,7 @@ def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=
                 pool,prepare,by_trace.items(),trace_workers,check=lambda:check_cancelled(cancelled)):
             if parsed is not None:preloaded[str(Path(path).resolve())]=parsed
             sources[path]=(parsed[0] if parsed else None,launches,guests,error)
-            parse_progress.advance(failed=parsed is None)
+            parse_progress.advance(failed=parsed is None and not isinstance(error,InvalidTraceError))
     discovery_progress=AnalysisProgress('startup_discovery_progress',len(windows),on_progress=on_progress)
     located={}
     with ThreadPoolExecutor(max_workers=trace_workers) as pool:
@@ -251,7 +256,8 @@ def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=
     outcome = run_startup_analysis(_WindowStartupProvider(records), workspace,
         workers=trace_workers,analysis_config=config,completed_records=completed_records,
         on_record=on_record,cancelled=cancelled,publication_guard=publication_guard,
-        preloaded_facts=preloaded,on_progress=on_progress)
+        preloaded_facts=preloaded,on_progress=on_progress,
+        skipped_invalid_traces=sum(isinstance(value[-1],InvalidTraceError) for value in sources.values()))
     analysis_path = workspace / 'analysis.json'
     result = json.loads(analysis_path.read_text(encoding='utf-8'))
     result['windows'] = [window_results[item['row']] for item in windows]
@@ -259,7 +265,8 @@ def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=
         result['errors'].extend(errors)
         result['status'] = 'PARTIAL' if records else 'FAIL'
         from perfsage.startup_report import render_startup_report
-        html=render_startup_report(result)
+        from ..trace_validity import annotate_report
+        html=annotate_report(render_startup_report(result),result.get('invalid_traces',0))
     payload=json.dumps(result, ensure_ascii=False, indent=2,allow_nan=False)
     check_cancelled(cancelled)
     with (publication_guard or nullcontext)():

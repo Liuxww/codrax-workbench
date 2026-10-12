@@ -747,7 +747,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             workspace=execution_workspace(store,row)
             engine_status=tasks.lookup_task(workspace,row['engine_request_id']) if row['engine_request_id'] else None
             if engine_status:projection.update(analysis_failure_summary(workspace,engine_status))
-        result['progress'].update({k:v for k,v in projection.items() if k in ('checked_at','frozen_entries','input_error_count')})
+        result['progress'].update({k:v for k,v in projection.items() if k in ('checked_at','frozen_entries','input_error_count','input_notice')})
         numeric=('rss_bytes','peak_rss_bytes','cpu_seconds','output_bytes','elapsed_seconds','global_tree_rss_bytes','disk_free_bytes','memory_budget_bytes')
         result['progress']['resources']={key:value for key,value in projection.get('resources',{}).items() if key in numeric}
         result['progress']['stage_resources']={phase:{key:value for key,value in values.items() if key in ('peak_rss_bytes','sampled_seconds','cpu_seconds')} for phase,values in projection.get('stage_resources',{}).items()}

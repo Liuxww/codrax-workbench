@@ -89,14 +89,30 @@ def test_template_url_column_preserves_source_link(tmp_path):
     row, = read_windows(path, resolve_relative_paths=False)
     assert row['trace'] == 'one.ftrace'
     assert row['trace_url'] == 'https://example.invalid/view/one'
+    assert decode_windows(path)[0]['trace_url'] == row['trace_url']
     assert (row['start_ms'], row['end_ms']) == (1.25, 20.5)
+
+
+def test_template_cells_have_no_custom_formatting():
+    with ZipFile(TEMPLATE) as archive:
+        for name in ('xl/worksheets/sheet1.xml','xl/worksheets/sheet2.xml'):
+            sheet=ET.fromstring(archive.read(name))
+            assert all(cell.get('s') in (None,'0') for cell in sheet.iter(MAIN+'c'))
+            assert not sheet.findall(MAIN+'conditionalFormatting')
+
+
+def test_excel_rejects_non_http_viewer_url(tmp_path):
+    path=tmp_path/'unsafe.xlsx'
+    filled_template(path,[['one.ftrace','demo',1,20,'','','javascript:alert(1)']])
+    with pytest.raises(WorkbenchError,match='时间窗文件格式无效'):
+        decode_windows(path)
 
 
 @pytest.mark.parametrize('kind', ['fence-gap', 'startup'])
 def test_excel_rows_bind_selected_traces_and_preserve_windows(tmp_path, monkeypatch, kind):
     path = tmp_path / 'uploaded.xlsx'
     filled_template(path, [
-        ['one.ftrace', 'demo', 1234567.25, 1234667.25, 'music', 'play'],
+        ['one.ftrace', 'demo', 1234567.25, 1234667.25, 'music', 'play','https://example.invalid/view/one'],
         ['one.ftrace', 'demo', 1234767, 1234867, 'music', 'pause'],
         ['capture/two.ftrace', 'demo', 2234567, 2234767, '', 'next'],
     ])
@@ -118,6 +134,7 @@ def test_excel_rows_bind_selected_traces_and_preserve_windows(tmp_path, monkeypa
     assert [row['row'] for row in args[2]] == [2, 3, 4]
     assert args[2][0]['start_ms'] == 1234567.25
     assert args[2][0]['operation_name'] == 'play'
+    assert args[2][0]['trace_url'] == 'https://example.invalid/view/one'
     # No matching observation, or multiple same-name observations: never guess.
     entries.pop(1)
     with pytest.raises(ValueError, match='ambiguous_or_unregistered'):

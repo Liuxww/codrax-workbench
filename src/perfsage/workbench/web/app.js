@@ -552,6 +552,7 @@ async function showJob(id) {
     $('job-detail-content').append(node('p',`${reason}，请联系平台维护人员。`));
   }
   if(job.status === 'completed') $('job-detail-content').append(node('p','本轮执行结束；是否充分检查须看报告中的证据、覆盖与预算限制，未知不等于正常或已排除。'));
+  if(detail.progress?.input_notice?.message) $('job-detail-content').append(node('p',detail.progress.input_notice.message));
   if(job.cancel_requested && !['cancelled','completed','partial','failed'].includes(job.status)) $('job-detail-content').append(node('p','停止请求已保存，等待后台确认进程退出。'));
   // Internal coverage and failure diagnostics stay in the backend, not the user-facing reply.
   const analysisError = detail.analysis_diagnostic?.analysis_error_code;

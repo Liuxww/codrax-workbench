@@ -27,6 +27,21 @@ def test_failed_windows_are_not_zero_frame_observations(tmp_path,monkeypatch):
     assert '候选绘帧 0 帧；RenderThread swapBuffers 0 次' not in target['analysis_results'][0]['evidence']
 
 
+def test_invalid_trace_windows_are_successfully_skipped_once(tmp_path,monkeypatch):
+    from perfsage.trace_validity import InvalidTraceError
+    rows=request(tmp_path);rows.append(dict(rows[0],row=2))
+    def empty(*args):raise InvalidTraceError('no events')
+    monkeypatch.setattr(window_analysis,'_analyze_one_trace',empty)
+    output=tmp_path/'output'
+    window_analysis.run_window_rows(rows,output,kind='fence-gap',analysis_config=_configuration(None),allow_partial=True)
+    result=json.loads((output/'result.json').read_text(encoding='utf-8'))
+    assert result['status']=='completed' and result['invalid_traces']==1
+    assert all(row['status']=='skipped_invalid' for row in result['windows'])
+    payload=window_report.build_fence_window_payload(result)
+    assert payload['frame']['items']==[]
+    assert '存在 1 份无效 Trace' in (output/'report.html').read_text(encoding='utf-8')
+
+
 @pytest.mark.skipif(os.name!='nt',reason='Windows artifact path regression')
 def test_full_key_artifact_over_max_path_roundtrips(tmp_path):
     # SQLite and its directory stay under MAX_PATH; full artifact plus .tmp

@@ -118,7 +118,8 @@ def _startup_facts(raw):
 
 
 def run_startup_analysis(provider, output, *, workers=4, synthetic=False, preloaded_facts=None, analysis_config=None, trace_cache=None,
-                         completed_records=None,on_record=None,cancelled=lambda:False,publication_guard=None,on_progress=None):
+                           completed_records=None,on_record=None,cancelled=lambda:False,publication_guard=None,on_progress=None,
+                           skipped_invalid_traces=0):
     """Analyze provider-located startup windows using PerfSage Trace facts.
 
     ``scan_startups()`` returns only startup milestone timestamps, the owning
@@ -129,13 +130,16 @@ def run_startup_analysis(provider, output, *, workers=4, synthetic=False, preloa
     diagnostics = PipelineDiagnostics()
     with diagnostics.monitor():
         return _run(provider, output, workers, synthetic, diagnostics,preloaded_facts,analysis_config,trace_cache,
-                    completed_records,on_record,cancelled,publication_guard,on_progress)
+                    completed_records,on_record,cancelled,publication_guard,on_progress,skipped_invalid_traces)
 
 
 def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,analysis_config=None,trace_cache=None,
-         completed_records=None,on_record=None,cancelled=lambda:False,publication_guard=None,on_progress=None):
+         completed_records=None,on_record=None,cancelled=lambda:False,publication_guard=None,on_progress=None,
+         skipped_invalid_traces=0):
     if isinstance(workers,bool) or not isinstance(workers,int) or workers<1:
         raise ValueError('workers must be a positive integer')
+    if isinstance(skipped_invalid_traces,bool) or not isinstance(skipped_invalid_traces,int) or skipped_invalid_traces<0:
+        raise ValueError('skipped_invalid_traces must be a nonnegative integer')
     output = Path(output)
     output.mkdir(parents=True,exist_ok=True)
     cache=Path(trace_cache) if trace_cache is not None else output/'trace_cache'
@@ -191,28 +195,39 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
         if identity:return _parse_cached(path,cache,windows_by_path[path],immutable_identity=identity,**options)
         return _parse_cached(path,cache,windows_by_path[path],**options)
     if workers==1 or len(paths)<2:
+        invalid_paths=set()
         for path in paths:
             check_cancelled(cancelled)
             try:
                 collect(path,*parse_pending(path))
             except Exception as exc:
+                from .trace_validity import InvalidTraceError
+                if isinstance(exc,InvalidTraceError):
+                    invalid_paths.add(path);parse_progress.advance();continue
                 errors.append(dict(trace_path=path,error=str(exc)))
                 LOG.exception('stage=startup_trace path=%s status=failed',path)
                 parse_progress.advance(failed=True)
     else:
+        invalid_paths=set()
         # Facts stay in this process, rather than serializing a large Trace
         # back from each parser worker. Each task owns a separate source.
         with ThreadPoolExecutor(max_workers=min(workers,len(paths))) as pool:
             def parse_path(path):
                 check_cancelled(cancelled)
                 try:return path,parse_pending(path),None
-                except Exception as exc:return path,None,str(exc)
+                except Exception as exc:return path,None,exc
             for path,value,error in bounded_results(pool,parse_path,paths,workers):
                 if error is None:collect(path,*value)
                 else:
-                    errors.append(dict(trace_path=path,error=error))
+                    from .trace_validity import InvalidTraceError
+                    if isinstance(error,InvalidTraceError):
+                        invalid_paths.add(path);parse_progress.advance();continue
+                    errors.append(dict(trace_path=path,error=str(error)))
                     LOG.error('stage=startup_trace path=%s status=failed error=%s',path,error)
                     parse_progress.advance(failed=True)
+    target_rows=[row for row in valid if row['side']=='target']
+    all_targets_invalid=bool(target_rows) and all(str(Path(row['trace_path']).resolve()) in invalid_paths for row in target_rows)
+    valid=[row for row in valid if str(Path(row['trace_path']).resolve()) not in invalid_paths]
     from .startup_comparison import investigate_startup_pairs
     LOG.info('stage=startup_comparison status=running startup_count=%s',len(valid))
     pair_decisions=investigate_startup_pairs(valid,facts_by_path,cancelled=cancelled)
@@ -250,15 +265,21 @@ def _run(provider, output, workers, synthetic, diagnostics,preloaded_facts=None,
     result=analyze_startups(described)
     result.update(errors=errors,synthetic=synthetic,status='PARTIAL' if errors else 'PASS',
                   parsed_trace_count=parsed,cache_hits=cache_hits)
-    if not any(r['side']=='target' for r in described):
+    if not any(r['side']=='target' for r in described) and not (not errors and
+            (all_targets_invalid or (skipped_invalid_traces and not valid))):
         result['status']='FAIL'
         result['errors'].append(dict(startup_id='target',error='No target startup could be analyzed'))
     saved=compact_startup_result(result,None if preloaded_facts else cache.resolve())
+    invalid_count=len(invalid_paths)+skipped_invalid_traces
+    saved['invalid_traces']=invalid_count
     payload=json.dumps(saved,ensure_ascii=False,indent=2,allow_nan=False)
     html=render_startup_report(saved)
+    from .trace_validity import annotate_report,save_notice
+    html=annotate_report(html,invalid_count)
     check_cancelled(cancelled)
     with (publication_guard or nullcontext)():
         atomic_text(output/'analysis.json',payload)
+        save_notice(output,invalid_count)
         from .output_branding import write_report
         report=write_report(output/'report.html',html,atomic_text)
     diagnostics.event('startup_report','completed')
