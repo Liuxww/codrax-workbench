@@ -581,7 +581,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 require_allowed(db,source['root_id'])
                 if not db.execute('SELECT 1 FROM import_roots WHERE id=? AND project_id=?',(source['root_id'],project)).fetchone():raise WorkbenchError('not_found',404)
             dataset=identity('data');now=time.time()
-            db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',(dataset,project,actor['id'],'accepted',encode(value),now))
+            db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',(dataset,project,actor['id'],'accepted',encode(dict(value,limits=quota)),now))
             job=queued(db,actor,project,'prepare',{},identity('request'),dataset)
         return {'id':dataset,'status':'accepted','job':public_job(job)}
 

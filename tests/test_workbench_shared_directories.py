@@ -11,6 +11,41 @@ from perfsage.workbench.storage import Store
 from test_workbench_version_flow import TRACE
 
 
+@pytest.mark.parametrize('max_files',[1,10001])
+def test_shared_dataset_freezes_server_quota_for_background_prepare(tmp_path,max_files):
+    from perfsage.workbench.contracts import runtime_limits
+    mount=tmp_path/'mount';mount.mkdir()
+    for name in ('a.ftrace','b.ftrace'):(mount/name).write_bytes(TRACE)
+    limits=dict(max_files=max_files,max_upload_bytes=5*1024**3,max_project_bytes=1024**4,
+                workers=16,max_tree_rss_bytes=128*1024**3)
+    app=create_app(tmp_path/'workspace',hosts=('testserver',),origins=('http://testserver',),
+                   limits=limits,shared_directories=[dict(id='lab',label='Lab',path=str(mount))])
+    client=TestClient(app)
+    app.state.auth.create_user('tester','synthetic-password-1234')
+    session=client.post('/api/workbench/v1/login',headers={'Origin':'http://testserver'},
+        json=dict(username='tester',password='synthetic-password-1234')).json()
+    headers={'Origin':'http://testserver','X-CSRF-Token':session['csrf']}
+    root=client.get('/api/workbench/v1/roots').json()['items'][0]
+    endpoint='/api/workbench/v1/projects/'+root['project_id']+'/datasets'
+    value=dict(sources=[dict(root_id=root['id'],relative_path='.',kind='trace',side='target')])
+    # Quota is server-owned, not a client request option.
+    assert client.post(endpoint,headers=headers,json=dict(value,limits={'max_files':999999})).status_code==422
+    response=client.post(endpoint,headers=headers,json=value)
+    assert response.status_code==202,response.text
+    dataset=response.json()['id']
+    with app.state.store.db() as db:
+        frozen=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(dataset,)).fetchone()[0])
+    assert frozen==dict(value,limits=runtime_limits(limits))
+    # Same call as the prepare worker: no out-of-band limits argument.
+    if max_files==1:
+        with pytest.raises(WorkbenchError,match='file_limit_exceeded'):
+            prepare_dataset(app.state.store,dataset)
+    else:
+        manifest=prepare_dataset(app.state.store,dataset)
+        assert manifest['complete'] and len(manifest['entries'])==2 and not manifest['errors']
+    assert all((mount/name).read_bytes()==TRACE for name in ('a.ftrace','b.ftrace'))
+
+
 def test_configured_mount_catalog_browse_and_prepare(tmp_path):
     mount=tmp_path/'mount';folder=mount/'music_01'/'device';folder.mkdir(parents=True)
     (folder/'a.ftrace').write_bytes(TRACE);(mount/'ignored.txt').write_text('not trace')
