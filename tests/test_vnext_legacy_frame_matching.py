@@ -22,9 +22,9 @@ def test_multi_operation_reuses_preparation_but_isolates_mutable_matcher_inputs(
     for name, label in (('_frame_rows', 'frames'), ('_trace_event_rows', 'events'),
                         ('_capture_end_ns', 'capture')):
         original = getattr(matching, name)
-        def counted(*args, _original=original, _label=label):
+        def counted(*args, _original=original, _label=label, **kwargs):
             counts[_label] += 1
-            return _original(*args)
+            return _original(*args, **kwargs)
         monkeypatch.setattr(matching, name, counted)
     operations = []
     def align(self, target, baseline, selected_keys, target_events, baseline_events):

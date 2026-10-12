@@ -1,0 +1,102 @@
+"""Bounded pure root calculations; publication and budgets remain in the parent."""
+from collections import OrderedDict
+from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
+from dataclasses import dataclass
+from multiprocessing import get_context
+from pathlib import Path
+
+
+def window_input(observation):
+    """Exclude presentation/resume payloads, retain every analytical fact."""
+    result=observation.get('result') or {}
+    return dict(observation,result={key:value for key,value in result.items()
+                                   if key not in ('frame_trace','continuation')})
+
+
+def evaluate(kind,observation,baseline,constraints,policy):
+    if kind=='pair':
+        from ..analysis.paired import investigate_pair
+        return investigate_pair(observation,baseline,constraints=constraints,policy=policy)
+    from ..analysis.pipeline import observation_hypotheses
+    return observation_hypotheses(observation,constraints,policy)
+
+
+@dataclass
+class InvestigationJob:
+    observation: dict
+    constraints: dict
+    policy: dict
+    baseline: object = None
+    kind: str = 'root'
+    compute: object = None
+
+    def __call__(self):
+        return self.compute() if self.compute is not None else evaluate(
+            self.kind,self.observation,self.baseline,self.constraints,self.policy)
+
+    def payload(self):
+        return (self.kind,window_input(self.observation),
+                window_input(self.baseline) if self.baseline is not None else None,
+                self.constraints,self.policy)
+
+
+def evaluate_source(payloads,cancel_path):
+    results=[]
+    for payload in payloads:
+        if cancel_path and Path(cancel_path).exists():
+            raise RuntimeError('root investigation cancellation requested')
+        results.append(evaluate(*payload))
+    return results
+
+
+class InvestigationRuntime:
+    def __init__(self,workers,check=lambda:None,cancel_path=None):
+        self.workers=max(1,int(workers));self.check=check;self.cancel_path=cancel_path;self.pool=None
+
+    def __enter__(self):return self
+
+    def __exit__(self,*_):
+        if self.pool is not None:self.pool.shutdown(wait=True)
+
+    def compute_many(self,jobs):
+        jobs=list(jobs);groups=OrderedDict()
+        for position,job in enumerate(jobs):
+            groups.setdefault(job.observation['source_id'],[]).append((position,job))
+        if self.workers==1 or len(groups)<2:
+            for job in jobs:
+                self.check();yield job()
+            return
+        if self.pool is None:
+            self.pool=ProcessPoolExecutor(max_workers=self.workers,mp_context=get_context('spawn'))
+        pending=[];iterator=iter(groups.values());results=[None]*len(jobs)
+        def submit():
+            self.check()
+            try:members=next(iterator)
+            except StopIteration:return False
+            future=self.pool.submit(evaluate_source,[job.payload() for _,job in members],self.cancel_path)
+            pending.append((members,future));return True
+        try:
+            for _ in range(self.workers):
+                if not submit():break
+            while pending:
+                self.check()
+                done,_=wait([future for _,future in pending],timeout=.1,return_when=FIRST_COMPLETED)
+                if not done:continue
+                completed=[item for item in pending if item[1] in done]
+                pending=[item for item in pending if item[1] not in done]
+                for members,future in completed:
+                    try:values=future.result()
+                    except Exception:
+                        self.check()
+                        raise
+                    if len(values)!=len(members):raise ValueError('root calculation result count mismatch')
+                    for (position,_),value in zip(members,values):results[position]=value
+                    submit()
+            self.check()
+            yield from results
+        finally:
+            for _,future in pending:future.cancel()
+
+    def pairs(self,pairs,constraints,policy):
+        return self.compute_many(InvestigationJob(target,constraints,policy,baseline,'pair')
+                                 for target,baseline in pairs)

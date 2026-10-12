@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import uuid
+from itertools import islice
 from pathlib import Path
 from time import perf_counter,time,sleep
 
@@ -107,10 +108,19 @@ class StageCache:
         return json.JSONEncoder(ensure_ascii=False,sort_keys=True,allow_nan=False).iterencode(value)
 
     @classmethod
+    def _canonical_bytes(cls,value):
+        """Batch encoder tokens without changing canonical bytes or cache IDs."""
+        fragments=iter(cls._canonical_fragments(value))
+        while True:
+            chunks=tuple(islice(fragments,128))
+            if not chunks:return
+            yield ''.join(chunks).encode('utf-8')
+
+    @classmethod
     def _value_checksum(cls,value):
         digest=hashlib.sha256();buffer=bytearray()
-        for chunk in cls._canonical_fragments(value):
-            buffer.extend(chunk.encode('utf-8'))
+        for chunk in cls._canonical_bytes(value):
+            buffer.extend(chunk)
             if len(buffer)>=1024*1024:digest.update(buffer);buffer.clear()
         digest.update(buffer)
         return digest.hexdigest()
@@ -150,8 +160,8 @@ class StageCache:
         digest=hashlib.sha256();buffer=bytearray();size=0;stream=None
         path=self._artifact_path(key);temporary=path.with_suffix(path.suffix+'.tmp')
         try:
-            for chunk in self._canonical_fragments(value):
-                data=chunk.encode('utf-8');size+=len(data)
+            for data in self._canonical_bytes(value):
+                size+=len(data)
                 buffer.extend(data)
                 if stream is None and size>self.inline_bytes:
                     self.artifact_dir.mkdir(parents=True,exist_ok=True)

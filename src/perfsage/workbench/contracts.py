@@ -14,7 +14,7 @@ def duration_threshold(value):
     return float(value)
 LIMITS=dict(max_upload_bytes=1024*1024*1024,max_project_bytes=2*1024*1024*1024,
             max_files=10000,max_http_bytes=1024*1024,max_tasks=1,workers=None,stop_grace_seconds=15,
-            max_tree_rss_bytes=None,task_timeout_seconds=None,max_output_bytes=None)
+            max_tree_rss_bytes=None,max_parse_workers=None,task_timeout_seconds=None,max_output_bytes=None)
 
 
 def runtime_limits(overrides=None):
@@ -25,6 +25,12 @@ def runtime_limits(overrides=None):
     if result['max_tree_rss_bytes'] is None:
         from .memory_budget import default_memory_budget
         result['max_tree_rss_bytes']=default_memory_budget()
+    if result['max_parse_workers'] is None:
+        result['max_parse_workers']=min(8,result['workers'])
+    if (isinstance(result['max_parse_workers'],bool) or
+            not isinstance(result['max_parse_workers'],int) or result['max_parse_workers']<1):
+        raise ValueError('max_parse_workers must be positive')
+    result['max_parse_workers']=min(result['workers'],result['max_parse_workers'])
     return result
 
 

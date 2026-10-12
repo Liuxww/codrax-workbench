@@ -1,5 +1,6 @@
 """Iterative, auditable validation of concrete frame hypotheses."""
 from collections import defaultdict
+from dataclasses import dataclass
 
 from .contracts import stable_id
 from .cross_frame import hypothesis_signature,hypothesis_title,hypothesis_impact_ns
@@ -24,11 +25,12 @@ def _dominant_state(row):
 
 def _supported(row):
     if not application_association_complete(row):return []
-    output=[]
+    output=[];seen=set()
     hypotheses=list(row.get('validation_hypotheses') or [])+list(row.get('hypotheses') or [])
     for hypothesis in hypotheses:
         signature=hypothesis_signature(hypothesis)
-        if signature and signature not in {item[0] for item in output}:output.append((signature,hypothesis))
+        if signature and signature not in seen:
+            output.append((signature,hypothesis));seen.add(signature)
     return output
 
 
@@ -48,28 +50,49 @@ def evidence_coverage_gap(row):
     return None
 
 
-def _assessment(row,hypothesis,signature):
+@dataclass(frozen=True)
+class ValidationEvidence:
+    """One validation invocation owns these small indexes of unchanged facts."""
+    associated: bool
+    gap: object
+    states: dict
+    checks: dict
+    deep: bool
+    attempted_mechanisms: set
+    supported: dict
+
+    @classmethod
+    def for_row(cls,row):
+        checks=defaultdict(list)
+        for check in row.get('hypothesis_checks') or []:
+            checks[check.get('signature_key')].append(check)
+        hypotheses=list(row.get('hypotheses') or [])+list(row.get('validation_hypotheses') or [])
+        return cls(application_association_complete(row),evidence_coverage_gap(row),
+                   (row.get('result') or {}).get('states_ns') or {},checks,
+                   row.get('analysis_depth')=='deep',{item.get('mechanism') for item in hypotheses},
+                   dict(_supported(row)))
+
+
+def _assessment(row,hypothesis,signature,evidence=None):
     """Negative checks need an exact signature and an exhaustive check.
 
     Ranked root rules emit positives and candidates, not exhaustive negatives;
     their silence cannot refute a different cause, even within one mechanism.
     """
-    if not application_association_complete(row):return 'insufficient','application_frame_association_unproven'
-    gap=evidence_coverage_gap(row)
-    states=(row.get('result') or {}).get('states_ns') or {}
+    evidence=evidence or ValidationEvidence.for_row(row)
+    if not evidence.associated:return 'insufficient','application_frame_association_unproven'
+    gap=evidence.gap
+    states=evidence.states
     relevant=[state for state,mechanisms in _STATE_MECHANISMS.items()
               if hypothesis.get('mechanism') in mechanisms]
     if (not gap and relevant and
             all(state in states and states[state]==0 for state in relevant)):
         return 'not_applicable','required_state_absent'
-    checks=[check for check in row.get('hypothesis_checks') or []
-            if check.get('signature_key')==repr(signature)]
+    checks=evidence.checks.get(repr(signature),[])
     if (not gap and any(check.get('complete') is True and check.get('status')=='refuted'
                         for check in checks)):
         return 'refuted','complete_signature_check'
-    attempted=checks or row.get('analysis_depth')=='deep' or any(
-        item.get('mechanism')==hypothesis.get('mechanism')
-        for item in list(row.get('hypotheses') or [])+list(row.get('validation_hypotheses') or []))
+    attempted=checks or evidence.deep or hypothesis.get('mechanism') in evidence.attempted_mechanisms
     if attempted:return 'insufficient',gap or 'no_complete_signature_check'
     return 'unassessed','mechanism_not_checked'
 
@@ -88,6 +111,8 @@ def validate(findings,representative_plan,max_rounds=3,max_residual_representati
             max_residual_representatives_per_branch<1):
         raise ValueError('max_residual_representatives_per_branch must be a positive integer')
     by_id={row['observation_id']:row for row in findings}
+    evidence={id(row):ValidationEvidence.for_row(row) for row in findings}
+    assessments={}
     targets=[row for row in findings if row.get('side')=='target' and row.get('metric_kind')=='jank'
              and (row.get('selection') or {}).get('selected')]
     target_ids={row['observation_id'] for row in targets}
@@ -116,7 +141,7 @@ def validate(findings,representative_plan,max_rounds=3,max_residual_representati
         if not seeds:break
         attempted.update(seeds);new=[]
         for identity in seeds:
-            for signature,hypothesis in _supported(by_id[identity]):
+            for signature,hypothesis in evidence[id(by_id[identity])].supported.items():
                 key=repr(signature)
                 if key in known:continue
                 known[key]=dict(id=stable_id('hypothesis',[VERSION,signature]),signature=signature,
@@ -127,12 +152,15 @@ def validate(findings,representative_plan,max_rounds=3,max_residual_representati
         for key,catalog in known.items():
             signature=catalog['signature'];hypothesis=catalog['hypothesis']
             for row in findings:
-                supported=dict(_supported(row))
+                row_evidence=evidence[id(row)];supported=row_evidence.supported
                 if signature in supported:
                     status='supported';impact=hypothesis_impact_ns(supported[signature])
                     if row['observation_id'] in target_ids:newly_explained.add(row['observation_id'])
                 else:
-                    status,reason=_assessment(row,hypothesis,signature)
+                    assessment_key=(id(row),signature)
+                    if assessment_key not in assessments:
+                        assessments[assessment_key]=_assessment(row,hypothesis,signature,row_evidence)
+                    status,reason=assessments[assessment_key]
                     impact=0 if status in ('refuted','not_applicable') else None
                 matrix.append(dict(hypothesis_id=catalog['id'],observation_id=row['observation_id'],
                                    side=row.get('side'),status=status,impact_duration_ns=impact,

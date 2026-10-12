@@ -16,8 +16,9 @@ def project_frames(raw_by_source, sources, scopes, metrics, mode, limit=20000, *
     for source in sources:
         raw=raw_by_source.get(source['source_id']) or {}
         from ..frame_behavior_context import enrich_frames
+        markers=list(frame_markers(raw))
         prepared=[]
-        for tid, frame in frame_markers(raw):
+        for tid, frame in markers:
             prepared.append(dict(thread_id=int(tid),kernel_time=frame['start_ns']/1000,
                 function_name=frame['name'],function_cost=(frame['end_ns']-frame['start_ns'])/1e6,
                 source_id=source['source_id'],start_ns=frame['start_ns'],end_ns=frame['end_ns'],
@@ -28,7 +29,7 @@ def project_frames(raw_by_source, sources, scopes, metrics, mode, limit=20000, *
             prepared=[r for r in prepared if operation_key(r.get('scope') or {}) in problem_operations]
         enrich_frames(prepared,raw.get('functions') or {})
         behaviors={(r['thread_id'],r['_vnext_start_ns']):r['_behavior_profile'] for r in prepared}
-        for tid,frame in frame_markers(raw):
+        for tid,frame in markers:
             if excluded_jank_thread((raw.get('thread_names') or {}).get(str(tid))):continue
             start,end=int(frame['start_ns']),int(frame['end_ns'])
             if end<=start:continue

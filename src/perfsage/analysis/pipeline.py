@@ -21,6 +21,12 @@ def plan_evidence_query(observation, constraints=None):
         (observation.get('result') or {}).get('scheduler_transitions'), selection)
     # Keep the established primary's differential branch available as well.
     profiles = list(dict.fromkeys([plan['profile']]+profiles))
+    comparison=observation.get('comparison') or {}
+    if comparison.get('status') in ('paired','cohort'):
+        # Pair investigation compares every positive state delta, even when
+        # the absolute state mix is dominated by another scheduler state.
+        profiles.extend(state for state,delta in (comparison.get('state_delta_ns') or {}).items()
+                        if delta>0 and state in ('running','runnable','sleep','d','io') and state not in profiles)
     families=list(plan['fact_families'])
     for state in profiles:
         families.extend(family for family in state_fact_families(state) if family not in families)
@@ -63,6 +69,20 @@ def analysis_policy(config, path='frame'):
             key:value for key,value in (config.get('thresholds') or {}).items()
             if value is not None})
     raise ValueError('Unknown analysis policy path: '+str(path))
+
+
+def observation_hypotheses(observation, constraints, policy):
+    """Shared relative/absolute root computation; no IO or publication."""
+    hypotheses,records,candidate=analyze_observation(observation,observation,constraints,policy)
+    if observation.get('comparison'):
+        absolute=dict(observation,comparison={})
+        validation=analyze_observation(absolute,absolute,constraints,policy)[0]
+    else:
+        # Without a comparison the absolute investigation is identical. Keep
+        # independent decision payloads, not a second traversal of all facts.
+        from copy import deepcopy
+        validation=deepcopy(hypotheses)
+    return dict(hypotheses=hypotheses,records=records,candidate=candidate,validation_hypotheses=validation)
 
 
 def frame_mechanism_results(findings, *, eligible_ids=None, audit_out=None, marker_history=None):

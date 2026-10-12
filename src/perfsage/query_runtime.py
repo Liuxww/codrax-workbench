@@ -130,6 +130,19 @@ class SourceQueryRuntime:
                                        self.workers, self.check,
                                        lambda job: getattr(job,'source_identity',None))
 
+    def compute_completed(self,computes):
+        """Independent source side effects; only small counts cross this port.
+
+        Unlike cache-result batches, these completions have no positional
+        meaning. Source borrowing remains serialized by query(), and in-flight
+        work remains bounded by the same deployed worker allocation.
+        """
+        if self.pool is None:
+            yield from self.compute_many(computes)
+        else:
+            yield from bounded_completed_results(self.pool,lambda compute:compute(),
+                                                 computes,self.workers,self.check)
+
     def query(self, raw, queries, backend):
         compact=raw.get('_compact_index_path') and not raw.get('_compact_hydrated')
         if not compact and not raw.get('_query_index_owned'):

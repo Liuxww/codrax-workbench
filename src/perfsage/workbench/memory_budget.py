@@ -33,4 +33,4 @@ def available_memory(*, host_available=None, cgroup_root=Path('/sys/fs/cgroup'),
 
 
 def default_memory_budget():
-    return max(1,available_memory()*7//10)
+    return max(1,available_memory()*4//5)

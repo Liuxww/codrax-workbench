@@ -8,6 +8,31 @@ from perfsage.query_runtime import SourceQueryRuntime, SourceQueryJob, bounded_r
 from perfsage.stage_cache_vnext import StageCache
 
 
+def test_deep_source_completions_refill_before_slow_first_source():
+    from threading import Event
+    release=Event();third_started=Event()
+    def slow():
+        assert release.wait(3)
+        return 'slow'
+    def third():
+        third_started.set()
+        return 'third'
+    with SourceQueryRuntime(2,lambda *args:None) as runtime:
+        completed=runtime.compute_completed([slow,lambda:'fast',third])
+        try:
+            assert next(completed)=='fast'
+            assert third_started.wait(3)
+            assert next(completed)=='third'
+        finally:
+            release.set()
+        assert list(completed)==['slow']
+
+
+def test_serial_source_completions_keep_order():
+    with SourceQueryRuntime(1,lambda *args:None) as runtime:
+        assert list(runtime.compute_completed([lambda:1,lambda:2]))==[1,2]
+
+
 def test_bounded_queue_preserves_order_and_cancels_on_failure():
     class Pool:
         def __init__(self):

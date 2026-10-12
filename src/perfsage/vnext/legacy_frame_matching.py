@@ -87,7 +87,10 @@ def _semantic_scope_key(target, baseline):
                  for names in dimensions)
 
 
-def _frame_rows(raw, source, thread_ids, matching_scope):
+def _frame_rows(raw, source, thread_ids, matching_scope, *, function_index=None):
+    if function_index is None:
+        from perfsage.frame_function_index import FrameFunctionIndex
+        function_index=FrameFunctionIndex(raw.get('functions') or {})
     from perfsage.startup_identity import is_container_infrastructure
     from perfsage.aosp_frame_identity import application_frame_thread
     names=raw.get('thread_names') or {}
@@ -102,9 +105,10 @@ def _frame_rows(raw, source, thread_ids, matching_scope):
         if thread_ids and int(tid) not in thread_ids:
             continue
         if excluded(tid):continue
+        application_thread=application_frame_thread(raw,tid)
         for row in rows:
             match = DO_FRAME.match(str(row.get("name") or ""))
-            if match and application_frame_thread(raw,tid):
+            if match and application_thread:
                 candidates.append((int(tid), row, int(match.group(1))))
     # ReceiveVsync is the application frame entry. OnVsyncEvent is only a
     # fallback on threads without that entry, not another nested frame.
@@ -138,15 +142,8 @@ def _frame_rows(raw, source, thread_ids, matching_scope):
     process = str(matching_scope["app_name"])
     duplicates = Counter((tid, str(row.get("name") or "")) for tid, row, _ in candidates)
     output = []
-    rows_by_thread={int(tid):list(rows) for tid,rows in (raw.get("functions") or {}).items()}
-    children_by_thread={}
-    for tid,rows in rows_by_thread.items():
-        children=defaultdict(list)
-        for item in rows:
-            children[item.get("parent_id")].append(item)
-        children_by_thread[tid]=children
     def stack_profile(tid,root):
-        children=children_by_thread.get(tid,{})
+        children=function_index.thread(tid)[4]
         stack=list(children.get(root.get("id"),[]));leaves=[]
         while stack:
             item=stack.pop();nested=children.get(item.get("id"),[])
@@ -174,9 +171,9 @@ def _frame_rows(raw, source, thread_ids, matching_scope):
             _frame_platform='harmony' if receive.search(str(row.get('name') or '')) or callback.match(str(row.get('name') or '')) else 'aosp',
             _alignment_stack_profile=stack_profile(tid,row)))
     from perfsage.frame_behavior_context import enrich_frames
-    enrich_frames(output, raw.get('functions') or {})
+    enrich_frames(output, raw.get('functions') or {},function_index=function_index)
     from perfsage.frame_render_context import attach_render_context
-    attach_render_context(output,raw)
+    attach_render_context(output,raw,function_index=function_index)
     from perfsage.frame_animation_context import attach_animation_context
     attach_animation_context(output,raw)
     return sorted(output, key=lambda row:(row["kernel_time"], row["thread_id"], row["function_name"]))
@@ -444,13 +441,18 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
     # Cache only scope-independent preparation within this immutable batch.
     # Lifecycle annotation and matcher inputs remain owned by each group.
     frame_populations = {}
+    function_indexes = {}
     trace_events = {}
     capture_ends = {}
 
     def frames_for(raw, source, threads, matching_scope):
         key = (source['source_id'], tuple(sorted(threads)))
         if key not in frame_populations:
-            frame_populations[key] = _frame_rows(raw, source, threads, matching_scope)
+            from perfsage.frame_function_index import FrameFunctionIndex
+            if source['source_id'] not in function_indexes:
+                function_indexes[source['source_id']]=FrameFunctionIndex(raw.get('functions') or {})
+            frame_populations[key] = _frame_rows(raw, source, threads, matching_scope,
+                function_index=function_indexes[source['source_id']])
         return [dict(row, **matching_scope, process_name=str(matching_scope['app_name']))
                 for row in frame_populations[key]]
 

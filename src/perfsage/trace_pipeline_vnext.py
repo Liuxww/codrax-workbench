@@ -626,6 +626,8 @@ def _sleep_investigations(raw,tid,start_ns,end_ns,functions,backend,operators,qu
                     _attributed_interval_ns=(interval['start_ns'],interval['end_ns']),
                     sleep_wakeup_min_duration_us=query.get('sleep_wakeup_min_duration_us',100))
                 nested_query['start_time_us']=interval['start_ns']//1000
+                # The blocker has its own state mixture, not its waiter's plan.
+                nested_query.pop('investigation_profiles',None)
                 nested_queries.append(nested_query)
             nested=query_snapshot(raw,nested_queries,backend)
             top['result']=_merge_interval_results(nested)
@@ -1200,8 +1202,16 @@ def _plan_function_windows(functions, windows, backend) -> FunctionWindowBatch:
     function_intervals = [(row['start_ns'], row['end_ns'])
                           for row in functions if row['end_ns'] > row['start_ns']]
     function_ids = [index for index, row in enumerate(functions) if row['end_ns'] > row['start_ns']]
-    for q, compact_f in interval_pairs(function_intervals, windows, backend):
-        selected[q].append(function_ids[compact_f])
+    # Equal windows occur for references and overlapping metric identities.
+    # Enumerate their function intersections once, but retain every owner.
+    owners=defaultdict(list);unique=[]
+    for local,window in enumerate(windows):
+        key=tuple(window)
+        if key not in owners:unique.append(window)
+        owners[key].append(local)
+    for q, compact_f in interval_pairs(function_intervals, unique, backend):
+        for local in owners[tuple(unique[q])]:
+            selected[local].append(function_ids[compact_f])
     # A marker may span several frames.  Measure the intersection with
     # each requested window, never the marker's entire lifetime; otherwise
     # one frame can inherit hundreds of milliseconds from another frame.
@@ -1220,8 +1230,7 @@ def _plan_function_windows(functions, windows, backend) -> FunctionWindowBatch:
 def _plan_competitor_windows(queries, items, windows, target_state_rows) -> CompetitorWindows:
     """Select the original deep profiles and clip target Runnable responsibility windows."""
     deep_locals = [local for local, (position, _, _) in enumerate(items)
-                   if queries[position].get('analysis_depth', 'deep') == 'deep' and
-                   queries[position].get('investigation_profile', 'all') in ('all', 'runnable')]
+                   if EvidencePolicy.for_query(queries[position]).need_idle]
     if not deep_locals:
         return CompetitorWindows([], [], [], [])
     deep_windows = [windows[local] for local in deep_locals]
@@ -1810,6 +1819,8 @@ def _assemble_query_result(window: QueryWindow, evidence: CollectedEvidence):
                   wakeup_source_graph=evidence.wakeup_source_graph, sleep_investigation=evidence.sleep_analysis,
                   causal_claim=False)
     result.update(evidence.additional)
+    if 'investigation_profiles' in window.query:
+        result['investigation_profiles']=list(window.query['investigation_profiles'])
     for key in ('_sleep_investigation_path','_sleep_investigation_budget','_attributed_interval_ns',
                 '_skip_sleep_investigation','_sleep_scope_intervals'):
         result.pop(key,None)

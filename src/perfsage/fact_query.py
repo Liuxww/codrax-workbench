@@ -100,12 +100,16 @@ class EvidencePolicy:
     def for_query(cls, query):
         deep = query.get('analysis_depth', 'deep') == 'deep'
         profile = query.get('investigation_profile', 'all') if deep else 'shallow'
-        return cls(profile, profile in ('all', 'sleep'),
-                   profile in ('all', 'running', 'runnable'),
-                   profile in ('all', 'runnable', 'sleep'),
-                   profile in ('all', 'd', 'io'), profile in ('all', 'io'),
-                   profile in ('all', 'sleep'), profile in ('all', 'running'),
-                   profile in ('all', 'runnable'))
+        requested=query.get('investigation_profiles') if deep else None
+        if requested is not None:
+            if (not isinstance(requested,(list,tuple)) or not requested or
+                    any(item not in ('all','running','runnable','sleep','d','io') for item in requested)):
+                raise ValueError('invalid investigation profiles')
+        profiles=set(requested) if requested is not None else {profile}
+        def needs(*states):return bool(profiles.intersection(('all',)+states))
+        return cls(profile, needs('sleep'), needs('running','runnable'),
+                   needs('runnable','sleep'), needs('d','io'), needs('io'),
+                   needs('sleep'), needs('running'), needs('runnable'))
 
 
 @dataclass(frozen=True)

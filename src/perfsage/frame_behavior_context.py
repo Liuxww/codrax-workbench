@@ -14,17 +14,17 @@ def anchor_name(name):
     return canonicalize_dynamic_name(name)['template']
 
 
-def enrich_frames(frames, functions):
+def enrich_frames(frames, functions, *, function_index=None):
     """Attach bounded preceding and in-frame names, retaining observed durations."""
     by_thread = defaultdict(list)
+    if function_index is None:
+        from .frame_function_index import FrameFunctionIndex
+        function_index=FrameFunctionIndex(functions)
     for frame in frames:
         by_thread[int(frame['thread_id'])].append(frame)
     for tid, members in by_thread.items():
         members.sort(key=lambda f:f['_vnext_start_ns'])
-        rows = sorted(functions.get(str(tid), functions.get(tid, [])), key=lambda r:r['start_ns'])
-        starts = [r['start_ns'] for r in rows]
-        templates = [anchor_name(r.get('name') or '') for r in rows]
-        root_counts=Counter(name for row,name in zip(rows,templates) if row.get('parent_id') is None)
+        rows,starts,templates,root_counts,_=function_index.thread(tid)
         origin = min(f.get('operation_start_us',f.get('atom_scene_operate_begin_time',f['kernel_time'])) for f in members)
         frame_starts=sorted(f['_vnext_start_ns'] for f in members)
         for frame in members:

@@ -1,5 +1,6 @@
 """One persistent dispatcher, with engine-owned execution and service projections."""
 import json
+import os
 import shutil
 from threading import Event,Thread,RLock
 import time
@@ -248,6 +249,9 @@ class Scheduler:
             for key in ('execution_progress','downloaded_files','total_files','prepared_files','prepare_total'):projection.pop(key,None)
             projection['phase']='launch'
             if workers is not None:projection['allocated_workers']=workers
+            projection['parse_admission']=dict(directory=str(self.store.root/'parse-admission'),
+                slots=self.limits['max_parse_workers'],memory_bytes=self.limits['max_tree_rss_bytes'],
+                root_pid=os.getpid())
             db.execute('UPDATE jobs SET projection=? WHERE id=?',(encode(projection),job['id']))
             db.execute('UPDATE jobs SET status=?,attempt=?,updated=? WHERE id=?',
                        ('preparing' if job['kind']=='prepare' else 'running',attempt,now,job['id']))
@@ -257,7 +261,8 @@ class Scheduler:
         try:
             tree=ProcessTree(worker_command(self.store,job['id'],attempt,token),
                              log_path=log/(job['id']+'-'+str(attempt)+'.log'),memory_bytes=self.limits['max_tree_rss_bytes'],
-                             process_limit=self.limits.get('max_task_processes',self.limits['workers']+4))
+                             process_limit=self.limits.get('max_task_processes',
+                                 self.limits['workers']+self.limits['max_parse_workers']+6))
             with self.store.db(write=True) as db:
                 db.execute('UPDATE jobs SET pid=?,start_identity=? WHERE id=? AND attempt=?',
                            (tree.pid,tree.identity,job['id'],attempt))

@@ -8,14 +8,13 @@ from .aosp_frame_identity import DRAW_FRAME as DRAW
 
 
 
-def attach_render_context(frames, raw):
+def attach_render_context(frames, raw, *, function_index=None):
     functions=raw.get('functions') or {}
     pids=raw.get('thread_process_ids') or {}
-    draws=defaultdict(list)
-    for tid,rows in functions.items():
-        for row in rows:
-            match=DRAW.search(str(row.get('name') or ''))
-            if match: draws[int(match.group(1))].append((int(tid),row))
+    if function_index is None:
+        from .frame_function_index import FrameFunctionIndex
+        function_index=FrameFunctionIndex(functions)
+    draws=function_index.draws()
     associations=[];thread_votes=defaultdict(set)
     for f in frames:
         if f.get('_frame_platform')=='harmony':continue
@@ -39,7 +38,7 @@ def attach_render_context(frames, raw):
             function_cost=(r['end_ns']-r['start_ns'])/1e6,_vnext_start_ns=r['start_ns'],
             _vnext_end_ns=r['end_ns'],_vnext_row_id=r.get('id'))
         render_frames.append(rf);linked.append((f,rf,proven))
-    enrich_frames(render_frames,functions)
+    enrich_frames(render_frames,functions,function_index=function_index)
     for f,r,proven in linked:
         f['render_frame']=dict(thread_id=r['thread_id'],name=r['function_name'],
             start_ns=r['_vnext_start_ns'],end_ns=r['_vnext_end_ns'])

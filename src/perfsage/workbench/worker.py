@@ -371,7 +371,12 @@ def main():
     os.environ['PERFSAGE_CODRAX_CAPACITY_DIR']=str(Path(workspace)/'codrax-capacity')
     gate=json.loads(sys.stdin.readline())
     if gate.get('gate')!=token:raise SystemExit('invalid worker launch gate')
-    execute_job(Store(workspace),job_id,int(number))
+    store=Store(workspace)
+    with store.db() as db:
+        job=db.execute('SELECT projection FROM jobs WHERE id=?',(job_id,)).fetchone()
+    admission=(json.loads(job['projection'] or '{}') if job else {}).get('parse_admission')
+    if admission:os.environ['PERFSAGE_PARSE_ADMISSION']=json.dumps(admission)
+    execute_job(store,job_id,int(number))
 
 
 if __name__=='__main__':main()

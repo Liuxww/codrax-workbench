@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 import uuid
+from .parse_admission import admit as admit_parser, settings as parser_admission_settings
 
 
 VERSION = 'official-sqlite/1'
@@ -130,6 +131,13 @@ def prepare(source, digest, directory, config=None, max_bytes=None):
 
 
 def _export(source, digest, directory, config=None, max_bytes=None):
+    policy=parser_admission_settings(directory,config)
+    if policy.get('_held'):return _export_admitted(source,digest,directory,config,max_bytes)
+    with admit_parser(source,policy):
+        return _export_admitted(source,digest,directory,config,max_bytes)
+
+
+def _export_admitted(source, digest, directory, config=None, max_bytes=None):
     config = config or {}
     tool = executable(config)
     if tool is None:

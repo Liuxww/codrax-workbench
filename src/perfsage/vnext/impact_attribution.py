@@ -26,6 +26,9 @@ def build(findings,validation):
         if comparison.get('baseline_observation_id'):ids.append(comparison['baseline_observation_id'])
         ids.extend(comparison.get('baseline_observation_ids') or [])
         target_to_baselines[identity]=set(ids)
+    baseline_to_targets=defaultdict(set)
+    for identity,references in target_to_baselines.items():
+        for reference in references:baseline_to_targets[reference].add(identity)
     target_membership=defaultdict(set)
     for hid,sides in support.items():
         for identity in sides['target']:target_membership[identity].add(hid)
@@ -42,9 +45,6 @@ def build(findings,validation):
             elif references&baseline:persistent.add(identity)
             elif all(statuses.get((hid,ref)) in ('refuted','not_applicable') for ref in references):new.add(identity)
             else:unknown.add(identity)
-        baseline_to_targets=defaultdict(set)
-        for identity,references in target_to_baselines.items():
-            for reference in references:baseline_to_targets[reference].add(identity)
         improved={reference for reference in baseline if baseline_to_targets[reference] and
                   all(statuses.get((hid,identity)) in ('refuted','not_applicable')
                       for identity in baseline_to_targets[reference])}

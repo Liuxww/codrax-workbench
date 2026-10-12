@@ -1,7 +1,22 @@
 from copy import deepcopy
+import pytest
 
 from perfsage.trace_thread_names import recover_thread_names
 from perfsage.vnext.trace_display_names import resolve_frame_trace_names
+
+
+@pytest.mark.parametrize('block_bytes',[1,7,31,1024])
+def test_batch_name_recovery_preserves_latest_valid_side_and_line_boundaries(tmp_path,monkeypatch,block_bytes):
+    from perfsage import trace_thread_names as module
+    path=tmp_path/'names.ftrace'
+    path.write_bytes(('prev_comm=早先应用 prev_pid=7 next_comm=老线程 next_pid=17\n'
+                      'prev_pid=7 next_comm=数字相邻 next_pid=177\n'
+                      'prev_comm=最新应用 prev_pid=7 next_comm=最新线程 next_pid=17\n'
+                      'prev_comm=<...> prev_pid=7 next_comm=<...> next_pid=17\n'
+                      'next_comm=末尾没有换行 next_pid=8').encode('utf8'))
+    monkeypatch.setattr(module,'_NAME_SCAN_BYTES',block_bytes)
+    assert module.recover_thread_names(path,[7,17,8,9],{9:'原有线程'})=={
+        7:'最新应用',17:'最新线程',8:'末尾没有换行',9:'原有线程'}
 
 
 def test_application_label_recovers_main_thread_without_mutating_facts(tmp_path):

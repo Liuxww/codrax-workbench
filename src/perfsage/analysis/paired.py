@@ -15,9 +15,11 @@ VERSION = 'paired-raw-investigation/1'
 STATES = ('running', 'runnable', 'sleep', 'd', 'io')
 
 
-def attach_pair_investigations(observations, *, constraints=None, policy=None, check_cancel=None):
+def attach_pair_investigations(observations, *, constraints=None, policy=None, check_cancel=None,
+                               compute_pairs=None):
     """Join trusted references and attach decisions without copying Trace facts."""
     by_id = {row['observation_id']:row for row in observations}
+    pairs=[]
     for target in observations:
         if check_cancel is not None:
             check_cancel()
@@ -29,8 +31,18 @@ def attach_pair_investigations(observations, *, constraints=None, policy=None, c
                 comparison['investigation'] = dict(version=VERSION,status='not_investigated',causes=[],
                     diagnostics=[dict(reason='pair_outside_materialized_investigation_budget')])
                 continue
-            comparison['investigation'] = investigate_pair(target, baseline,
-                constraints=constraints, policy=policy)
+            pairs.append((target,baseline))
+    results=(compute_pairs(pairs,constraints,policy) if compute_pairs is not None else
+             (investigate_pair(target,baseline,constraints=constraints,policy=policy) for target,baseline in pairs))
+    results=iter(results)
+    for target,_ in pairs:
+        try:result=next(results)
+        except StopIteration:raise ValueError('paired investigation result count mismatch')
+        if check_cancel is not None:check_cancel()
+        target['comparison']['investigation']=result
+    try:next(results)
+    except StopIteration:return
+    raise ValueError('paired investigation result count mismatch')
 
 
 def _coverage(finding):

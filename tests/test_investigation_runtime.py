@@ -1,0 +1,94 @@
+from copy import deepcopy
+
+import pytest
+
+from perfsage.vnext.investigation_runtime import InvestigationJob, InvestigationRuntime, window_input
+from perfsage.vnext.engine import _attach_pair_comparison
+from test_paired_raw_investigation import finding
+
+
+def observations():
+    rows=[]
+    for source in ('second','first'):
+        target=finding('t',100_000_000,100_000_000)
+        baseline=finding('b',5_000_000,5_000_000)
+        target.update(source_id=source,observation_id=source+'-t',side='target')
+        baseline.update(source_id=source+'-base',observation_id=source+'-b',side='baseline')
+        _attach_pair_comparison(target,baseline)
+        rows.append((target,baseline))
+    return rows
+
+
+def test_spawn_root_and_pair_outputs_match_serial_in_input_order():
+    pairs=observations()
+    jobs=[InvestigationJob(target,{}, {}) for target,_ in pairs]
+    original=deepcopy(pairs)
+    with InvestigationRuntime(1) as serial:
+        expected=list(serial.compute_many(jobs))
+        expected_pairs=list(serial.pairs(pairs,{},{}))
+    # Presentation payload cannot be serialized and must never reach children.
+    for target,_ in pairs:
+        target['result']['frame_trace']=lambda:None
+        target['result']['continuation']=lambda:None
+    with InvestigationRuntime(2) as parallel:
+        assert list(parallel.pairs(pairs,{},{}))==expected_pairs
+        assert list(parallel.compute_many(jobs))==expected
+    for (target,_),(before,_) in zip(pairs,original):
+        assert window_input(target)==before
+
+
+def test_single_source_uses_parent_and_cancellation_is_checked():
+    pairs=observations()
+    calls=[]
+    jobs=[InvestigationJob(pairs[0][0],{}, {},compute=lambda:calls.append(1) or 'value')]
+    with InvestigationRuntime(16) as runtime:
+        assert list(runtime.compute_many(jobs))==['value']
+        assert runtime.pool is None
+    def cancel():raise RuntimeError('cancelled')
+    with InvestigationRuntime(2,check=cancel) as runtime:
+        with pytest.raises(RuntimeError,match='cancelled'):
+            list(runtime.compute_many(jobs))
+    assert calls==[1]
+
+
+def test_absolute_only_root_is_computed_once_with_independent_validation(monkeypatch):
+    from perfsage.analysis import pipeline
+    target=observations()[0][0]
+    target['comparison']={}
+    absolute=dict(target,comparison={})
+    expected=pipeline.analyze_observation(absolute,absolute,{}, {})[0]
+    calls=[];original=pipeline.analyze_observation
+    def record(*args,**kwargs):
+        calls.append(1)
+        return original(*args,**kwargs)
+    monkeypatch.setattr(pipeline,'analyze_observation',record)
+    result=pipeline.observation_hypotheses(target,{}, {})
+    assert calls==[1]
+    assert result['validation_hypotheses']==expected
+    result['validation_hypotheses'][0]['status']='changed'
+    assert result['hypotheses'][0]['status']!='changed'
+
+
+def test_cached_roots_are_published_by_parent_and_hits_do_not_spawn(tmp_path):
+    from perfsage.stage_cache_vnext import StageCache
+    jobs=[InvestigationJob(target,{}, {}) for target,_ in observations()]
+    cache_jobs=[({'observation':job.observation},job) for job in jobs]
+    with InvestigationRuntime(2) as runtime:
+        cache=StageCache(tmp_path/'roots.sqlite',compute_many=runtime.compute_many)
+        first=cache.run_many('roots','unchanged',cache_jobs)
+        assert runtime.pool is not None
+    with InvestigationRuntime(2) as runtime:
+        cache.compute_many=runtime.compute_many
+        second=cache.run_many('roots','unchanged',cache_jobs)
+        assert runtime.pool is None
+    assert [row.value for row in first]==[row.value for row in second]
+    assert all(row.cache_hit for row in second)
+
+
+@pytest.mark.parametrize('count',[0,3])
+def test_pair_adapter_rejects_wrong_cardinality(count):
+    from perfsage.analysis.paired import attach_pair_investigations
+    pairs=observations()
+    with pytest.raises(ValueError,match='result count mismatch'):
+        attach_pair_investigations([row for pair in pairs for row in pair],
+                                  compute_pairs=lambda *args:iter([{}]*count))

@@ -86,10 +86,8 @@ class AnalysisCancelled(RuntimeError):
 
 
 def write_json(path,value):
-    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
-    temporary=path.with_suffix(path.suffix+'.tmp')
-    temporary.write_text(json.dumps(value,ensure_ascii=False,indent=2),encoding='utf-8')
-    os.replace(str(temporary),str(path))
+    from .artifact_io import write_json as publish_json
+    publish_json(path,value)
 
 
 def write_text(path,value):
@@ -136,8 +134,10 @@ def _validated_source(source):
 def _continuation_protocol(observation,source,query,result,generation=1):
     """Describe exactly what a bounded deep query completed and can resume."""
     graph=result.get('wakeup_source_graph') or {}
-    query_id=stable_id('query',[observation.get('observation_id'),query.get('thread_id'),
-        query.get('start_time_us'),query.get('end_time_us'),query.get('investigation_profile')])
+    query_identity=[observation.get('observation_id'),query.get('thread_id'),
+        query.get('start_time_us'),query.get('end_time_us'),query.get('investigation_profile')]
+    if 'investigation_profiles' in query:query_identity.append(query['investigation_profiles'])
+    query_id=stable_id('query',query_identity)
     dependency_fingerprint=stable_id('query-dependencies',{
         'source_id':source.get('source_id'),'source_sha256':source.get('sha256'),
         'metric_id':observation.get('metric_id'),'sample_id':observation.get('sample_id'),
@@ -561,6 +561,7 @@ def probe_inputs(inputs, output=None, config_path=None, metrics=None):
 
 def _parse_source(args):
     source,cache,limits=args
+    limits=dict(limits);admission=limits.pop('_parse_admission',None)
     started=perf_counter()
     if source['status'] not in ('observed','discovered'):return source,None,dict(stage='parse',status=source['status'],elapsed_ms=0)
     try:
@@ -585,8 +586,16 @@ def _parse_source(args):
         validation=dict(value_validator=cached_snapshot_valid) if source.get('format')=='openharmony_sys' else {}
         path=Path(source['path']);stage=StageCache(cache,**validation)
         version=_parse_version(limits,source.get('format'))
-        fact=stage.run('parse',version,dict(sha256=source['sha256'],format=source['format'],limits=limits),
-                       lambda:_snapshot_source(source,cache,limits))
+        def snapshot():
+            options=limits
+            if admission and source.get('format')=='openharmony_sys':
+                from ..parse_admission import admit
+                options=dict(limits,trace_streamer=dict(limits.get('trace_streamer') or {},
+                                                       _parse_admission=dict(admission,_held=True)))
+                with admit(source['path'],admission):
+                    return _snapshot_source(source,cache,options)
+            return _snapshot_source(source,cache,options)
+        fact=stage.run('parse',version,dict(sha256=source['sha256'],format=source['format'],limits=limits),snapshot)
         parsed_source=_source_with_conversion(source,fact.value)
         return parsed_source,fact.value,dict(stage='parse',status='succeeded',cache_hit=fact.cache_hit,
             cache_reason=fact.cache_reason,elapsed_ms=round((perf_counter()-started)*1000,3))
@@ -601,6 +610,7 @@ def _parse_source(args):
 
 def _parse_cache_hit(args):
     source,cache,limits=args
+    limits=dict(limits);limits.pop('_parse_admission',None)
     if source['status']=='discovered':return None
     if source['status']!='observed':return source,None,dict(stage='parse',status=source['status'],elapsed_ms=0)
     from ..trace_streamer import cached_snapshot_valid
@@ -622,6 +632,7 @@ def _reference_parse_result(args, result):
     if raw is None or source.get('format') != 'openharmony_sys' or raw.get('_fact_index_kind')=='trace_streamer':
         return result
     _, cache, limits = args
+    limits=dict(limits);limits.pop('_parse_admission',None)
     try:
         identity = StageCache(cache).stored_identity('parse', _parse_version(limits,source.get('format')),
             dict(sha256=source['sha256'], format=source['format'], limits=limits))
@@ -1560,16 +1571,20 @@ def _parse_source_batch(context: AnalysisContext, *, force_records=False) -> Par
     """Bound raw local residency by worker slots, without splitting comparison scope."""
     from .case_working_set import stage_sources,remove_owned,restore_sources
     sources=context.manifest['sources'];results=[];last=None
+    from ..parse_admission import settings
+    chunk_size=context.workers
+    if any(Path(row.get('path','')).suffix.lower()=='.sys' for row in sources):
+        chunk_size=min(chunk_size,settings(context.run.parent).get('slots',8))
     force_records=force_records or sum(Path(row.get('path','')).suffix.lower()=='.sys'
-                                     for row in sources)>context.workers
-    for offset in range(0,len(sources),context.workers):
+                                     for row in sources)>chunk_size
+    for offset in range(0,len(sources),chunk_size):
         _raise_if_cancelled(context.run,'trace_copy')
         batch_id=stable_id('copy-batch',[context.analysis_fingerprint,
-            [row['source_id'] for row in sources[offset:offset+context.workers]]])
+            [row['source_id'] for row in sources[offset:offset+chunk_size]]])
         try:
             with PhaseProgress('trace_copy',run_id=context.manifest['run_id'],
-                               sources=len(sources[offset:offset+context.workers])):
-                staged=stage_sources(context.run,batch_id,sources[offset:offset+context.workers],
+                               sources=len(sources[offset:offset+chunk_size])):
+                staged=stage_sources(context.run,batch_id,sources[offset:offset+chunk_size],
                     _source_snapshot_error,lambda:_raise_if_cancelled(context.run,'trace_copy'))
             last=_parse_staged_source_batch(replace(context,
                 manifest=dict(context.manifest,sources=staged,_parse_progress_offset=offset,
@@ -1581,7 +1596,7 @@ def _parse_source_batch(context: AnalysisContext, *, force_records=False) -> Par
             # task-owned raw copies are released, never external originals.
             remove_owned(context.run,context.run/'case-inputs'/batch_id)
         append_event(context.run,run_id=context.manifest['run_id'],stage='parse',
-            status='completed' if offset+context.workers>=len(sources) else 'running',
+            status='completed' if offset+chunk_size>=len(sources) else 'running',
             finished=len(results),total=len(sources))
     if last is None:return _parse_staged_source_batch(context,force_records=force_records)
     return replace(last,parsed=results)
@@ -1608,6 +1623,9 @@ def _parse_staged_source_batch(context: AnalysisContext, *, force_records=False)
                 trace_conversion=config.get('trace_conversion'),
                 trace_streamer=config.get('trace_streamer'),
                 function_candidate_policy=config.get('function_candidate_policy'))
+    from ..parse_admission import settings
+    admission=settings(run.parent)
+    limits['_parse_admission']=dict(admission,cancel_path=str(run/CANCEL_FILE))
     max_threads_per_metric=int(budgets.get('max_threads_per_metric',32))
     if max_threads_per_metric<1:raise ValueError('max_threads_per_metric must be positive')
     analysis_sources=[_validated_source(source) for source in manifest['sources']]
@@ -1650,15 +1668,17 @@ def _parse_staged_source_batch(context: AnalysisContext, *, force_records=False)
     elif pending:
         completed=list(parsed)
         retry=[]
+        parse_workers=min(workers,len(pending))
+        if record_sources:parse_workers=min(parse_workers,admission.get('slots',8))
         try:
-            with ProcessPoolExecutor(max_workers=min(workers,len(pending) or 1)) as pool:
+            with ProcessPoolExecutor(max_workers=parse_workers) as pool:
                 queued=iter(pending)
                 futures={}
                 def submit_next():
                     _raise_if_cancelled(run,'parse')
                     task=next(queued,None)
                     if task is not None:futures[pool.submit(parse_source,task)]=task
-                for _ in range(min(workers,len(pending))):submit_next()
+                for _ in range(parse_workers):submit_next()
                 position=len(completed)
                 while futures:
                     future=next(as_completed(futures))
@@ -2111,6 +2131,8 @@ def _query_deep_source(rows, raw, source, deep_plan, budgets, policy, backend,
             max_wakeup_depth=int(budgets.get('max_wakeup_depth',8)),
             sleep_wakeup_min_duration_us=float(
                 policy.get('sleep_wakeup_min_duration_us',100)))
+        if len(profiles)>1 and 'all' not in profiles:
+            query['investigation_profiles']=sorted(profiles)
         if observation.get('metric_kind') in ('jank','jank_reference'):
             query.update(include_scheduler_transitions=True,include_frame_trace=True,frame_start_ns=observation['start_ns'],
                          frame_end_ns=observation['end_ns'])
@@ -2127,8 +2149,9 @@ def _query_deep_source(rows, raw, source, deep_plan, budgets, policy, backend,
            query_count=len(misses),elapsed_ms=round((perf_counter()-started)*1000,3),status='running')
     query_started=perf_counter()
     computed=iter(query_facts(raw,misses,backend) if misses else [])
+    query_elapsed_ms=round((perf_counter()-query_started)*1000,3)
     report(phase='cache_publish',total=len(prepared),query_count=len(misses),
-           elapsed_ms=round((perf_counter()-query_started)*1000,3),status='running')
+           elapsed_ms=query_elapsed_ms,query_elapsed_ms=query_elapsed_ms,status='running')
     jobs=[]
     for (_,_,inputs),hit in zip(prepared,hits):
         if hit is None:
@@ -2136,7 +2159,9 @@ def _query_deep_source(rows, raw, source, deep_plan, budgets, policy, backend,
             jobs.append((inputs,lambda value=value:value))
     # Verified hits are already loaded/checksummed. Do not deserialize and
     # checksum their potentially large wake graphs a second time.
+    publish_started=perf_counter()
     published=iter(fact_query_cache.run_many('deep_query',fact_query_version,jobs))
+    cache_publish_elapsed_ms=round((perf_counter()-publish_started)*1000,3)
     results=[hit if hit is not None else next(published) for hit in hits]
     finished = 0
     for (observation,query,_),deep in zip(prepared,results):
@@ -2146,6 +2171,7 @@ def _query_deep_source(rows, raw, source, deep_plan, budgets, policy, backend,
         materialized_deep.add(observation['observation_id'])
         finished += 1
     report(phase='source_complete',total=finished,elapsed_ms=round((perf_counter()-started)*1000,3),
+           query_elapsed_ms=query_elapsed_ms,cache_publish_elapsed_ms=cache_publish_elapsed_ms,
            status='completed')
     return finished
 
@@ -2257,9 +2283,10 @@ def _extract_run_evidence(
             _raise_if_cancelled(run,stage)
             raw=raw_by_source[source_id];source=source_by_id[source_id];prepared=[]
             def progress(**payload):
-                LOG.warning('run_id=%s stage=%s source_id=%s phase=%s count=%s cache_hits=%s query_count=%s elapsed_ms=%s status=%s',
+                LOG.warning('run_id=%s stage=%s source_id=%s phase=%s count=%s cache_hits=%s query_count=%s elapsed_ms=%s query_elapsed_ms=%s cache_publish_elapsed_ms=%s status=%s',
                     manifest['run_id'],stage,source_id,payload.get('phase'),payload.get('total'),
-                    payload.get('cache_hits'),payload.get('query_count'),payload.get('elapsed_ms'),payload.get('status'))
+                    payload.get('cache_hits'),payload.get('query_count'),payload.get('elapsed_ms'),
+                    payload.get('query_elapsed_ms'),payload.get('cache_publish_elapsed_ms'),payload.get('status'))
                 append_event(run,run_id=manifest['run_id'],stage=stage,source_id=source_id,
                     source_progress=payload,status='running',finished=finished,total=len(pending))
             return _query_deep_source(
@@ -2268,7 +2295,10 @@ def _extract_run_evidence(
         jobs=[SourceQueryJob(id(raw_by_source[source_id]),
                             lambda source_id=source_id,rows=rows:extract_source(source_id,rows))
               for source_id,rows in sorted(by_source.items())]
-        results=(runtime.compute_many(jobs) if runtime is not None else (job() for job in jobs))
+        # Source observations own their output; completion order only advances
+        # progress counts. Do not idle free workers behind a slow first source.
+        dispatch=getattr(runtime,'compute_completed',None) or getattr(runtime,'compute_many',None)
+        results=dispatch(jobs) if dispatch is not None else (job() for job in jobs)
         for count in results:
             finished += count
             LOG.warning('run_id=%s stage=%s progress=%d/%d status=running',
@@ -2308,12 +2338,8 @@ def _extract_run_evidence(
 
 def _observation_hypotheses(observation, constraints, policy):
     """Build relative and absolute hypotheses through the same root-rule entry."""
-    hypotheses, records, candidate = analyze_observation(
-        observation, observation, constraints, policy)
-    absolute = dict(observation, comparison={})
-    validation_hypotheses = analyze_observation(absolute, absolute, constraints, policy)[0]
-    return dict(hypotheses=hypotheses, records=records, candidate=candidate,
-                validation_hypotheses=validation_hypotheses)
+    from ..analysis.pipeline import observation_hypotheses
+    return observation_hypotheses(observation,constraints,policy)
 
 
 def _investigate_run_evidence(context: AnalysisContext, facts: PreparedFacts) -> InvestigationResults:
@@ -2339,15 +2365,25 @@ def _investigate_run_evidence(context: AnalysisContext, facts: PreparedFacts) ->
     append_event(run,run_id=manifest['run_id'],stage='investigate',status='running',finished=0,total=total_observations)
     constraints=config.get('constraints',{});resolved_policy=analysis_policy(config)
     from ..analysis.paired import attach_pair_investigations
-    attach_pair_investigations(observations,constraints=constraints,policy=resolved_policy,
-        check_cancel=lambda:_raise_if_cancelled(run,'paired_investigation'))
+    from .investigation_runtime import InvestigationJob, InvestigationRuntime
     investigation_jobs=[]
     for observation in investigation_observations:
         inputs=dict(observation=observation,constraints=constraints,analysis_policy=resolved_policy)
         def investigate_payload(observation=observation):
             return _observation_hypotheses(observation,constraints,resolved_policy)
-        investigation_jobs.append((inputs,investigate_payload))
-    investigation_results=investigation_cache.run_many('investigate',investigation_version,investigation_jobs)
+        investigation_jobs.append((inputs,InvestigationJob(observation,constraints,resolved_policy,
+                                                           compute=investigate_payload)))
+    with InvestigationRuntime(context.workers,lambda:_raise_if_cancelled(run,'investigate'),
+                              str(run/CANCEL_FILE)) as runtime:
+        with PhaseProgress('root_calculation',run_id=manifest['run_id'],workers=context.workers,
+                           sources=len({row['source_id'] for row in investigation_observations}),
+                           observations=total_observations):
+            attach_pair_investigations(observations,constraints=constraints,policy=resolved_policy,
+                check_cancel=lambda:_raise_if_cancelled(run,'paired_investigation'),compute_pairs=runtime.pairs)
+            investigation_cache.compute_many=runtime.compute_many
+            try:
+                investigation_results=investigation_cache.run_many('investigate',investigation_version,investigation_jobs)
+            finally:investigation_cache.compute_many=None
     for position,(observation,cached) in enumerate(zip(investigation_observations,investigation_results),1):
         _raise_if_cancelled(run,'investigate')
         hypotheses=cached.value['hypotheses'];records=cached.value['records'];candidate=cached.value['candidate']
@@ -2764,7 +2800,7 @@ def _persist_run_analysis(context: AnalysisContext, validated: ValidatedAnalysis
         write_json(run/'analysis.json',result);catalog.stage(manifest['run_id'],'analyze',result['status'],str(run/'analysis.json'),elapsed_ms=result['elapsed_ms'])
         append_event(run,run_id=manifest['run_id'],stage='analyze',status=result['status'],elapsed_ms=result['elapsed_ms'],groups=len(groups))
         _export_reconciliation(run,result)
-        render_run(run)
+        render_run(run,result)
     return result
 
 
@@ -2861,6 +2897,8 @@ def _resume_investigation_frontiers(run, manifest, result, candidates, additiona
             investigation_profile=(finding.get('investigation_plan') or {}).get('profile','sleep'),
             max_wakeup_nodes=total_nodes,max_wakeup_depth=int(budgets.get('max_wakeup_depth',8)),
             resume_wakeup_graph=prior)
+        if 'investigation_profiles' in finding['result']:
+            query['investigation_profiles']=list(finding['result']['investigation_profiles'])
         expected_protocol=_continuation_protocol(finding,source,query,finding['result'],
             generation=int(result.get('analysis_generation',1)))
         if (prior_protocol.get('continuation_token') and
@@ -3072,8 +3110,12 @@ def continue_investigation(run_dir,*,additional_nodes=256,observation_ids=None):
         raise
 
 
-def render_run(run_dir):
-    run=Path(run_dir).resolve();result=read_json(run/'analysis.json');started=perf_counter()
+def render_run(run_dir,analysis=None):
+    run=Path(run_dir).resolve();started=perf_counter()
+    result=read_json(run/'analysis.json') if analysis is None else dict(analysis)
+    if analysis is not None and 'task_graph' in analysis:
+        result['task_graph']=dict(analysis['task_graph'],nodes=[dict(node)
+            for node in analysis['task_graph'].get('nodes',[])])
     for node in result.get('task_graph',{}).get('nodes',[]):
         if node.get('kind')=='render':node['status']='succeeded'
     write_json(run/'analysis.json',result)
