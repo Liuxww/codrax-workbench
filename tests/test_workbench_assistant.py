@@ -78,6 +78,44 @@ def test_named_shared_directory_analysis_is_grounded_and_never_calls_model():
         plan({},'分析1.0.0.1目录的../private中的丢帧问题',context=context)
 
 
+@pytest.mark.parametrize('path',[r'1.0.0.1\global\trace\case_1',r'\\1.0.0.1\global\trace\case_1',
+                                '1.0.0.1/global/trace/case_1','//1.0.0.1/global/trace/case_1'])
+def test_direct_shared_path_opens_analysis_draft_without_model(model,path):
+    context={'roots':[{'id':'root-safe','label':'1.0.0.1'}]}
+    message='分析 '+path+' 中的东湖丢帧问题，雷达'
+    result=plan(model,message,lambda *args:pytest.fail('literal path must not invoke model'),context)
+    parameters=result['plan']['parameters']
+    assert result['source']=='builtin' and result['plan']['action']=='import_directory'
+    assert parameters['relative_path'].replace('\\','/')==path.lstrip('\\/').replace('\\','/').split('/',1)[1]
+    assert parameters['root_id']=='root-safe' and parameters['frame_platform']=='aosp'
+    assert parameters['mode']=='jank_event_sync'
+
+
+def test_bare_shared_path_and_unregistered_or_unsafe_sources():
+    context={'roots':[{'id':'root-safe','label':'1.0.0.1'}]}
+    assert plan({},r'1.0.0.1\global\trace\case_1',context=context)['plan']['action']=='import_directory'
+    assert plan({},r'分析 2.0.0.1\global\trace',context=context)['plan']['action']=='chat'
+    with pytest.raises(ValueError):plan({},r'分析 1.0.0.1\..\private',context=context)
+    assert plan({},r'不要分析 1.0.0.1\global\trace',context=context)['plan']['action']!='import_directory'
+
+
+@pytest.mark.parametrize('message',['分析 1.0.0.1 版本的鸿蒙丢帧，雷达','分析版本号：1.0.0.1 的鸿蒙丢帧，雷达'])
+def test_literal_version_enters_analysis_flow_without_model(model,message):
+    result=plan(model,message,lambda *args:pytest.fail('literal version must not invoke model'),{})
+    assert result['plan']['action']=='import_version' and result['source']=='builtin'
+    assert result['plan']['parameters']==dict(version_name='1.0.0.1',analysis_kind='trace',frame_platform='harmony',mode='jank_event_sync')
+
+
+def test_version_analysis_defaults_and_literal_selection_boundary():
+    result=plan({},'分析产品 QQ音乐 的版本 1.2.3 安卓启动 1s到2s')['plan']
+    assert result['action']=='import_version'
+    assert result['parameters']['product_name']=='QQ音乐'
+    assert result['parameters']['analysis_kind']=='startup'
+    assert result['parameters']['time_range']==dict(start_ms=1000,end_ms=2000)
+    assert plan({},'如何分析 1.2.3版本')['plan']['action']!='import_version'
+    with pytest.raises(ValueError):validate_plan({'action':'import_version','parameters':{'version_name':'invented'}},'分析1.2.3版本')
+
+
 def test_disabled_model_is_explicit_and_never_called():
     assert plan({}, 'show tasks', call=lambda *args: pytest.fail('model called'))['source'] == 'builtin'
     assert plan({}, '查看失败的任务')['plan']['status'] == 'failed'

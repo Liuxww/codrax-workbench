@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="guide-source-sha256" content="408960d3644332074c5e7ad27e9374d9768db8d437ac02488a8f127319ea40db">
+<title>Codrax 控制台用户使用手册</title>
+<link rel="icon" href="/web/codrax.svg" type="image/svg+xml">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#fafafa;color:#202020;font:16px/1.85 system-ui,"Microsoft YaHei",sans-serif}header{position:sticky;top:0;background:#ffffffed;border-bottom:1px solid #e8e8e8;padding:16px 24px;display:flex;justify-content:space-between;gap:20px}header a{color:#333;text-decoration:none}main{max-width:960px;margin:32px auto;padding:32px 44px;background:#fff;border:1px solid #eee;border-radius:20px}h1{font-size:30px;line-height:1.4}h2{font-size:23px;margin-top:48px}h3{font-size:19px;margin-top:30px}a{color:#333;text-underline-offset:4px}code{font-size:.9em;background:#f4f4f4;border-radius:4px;padding:2px 5px}pre{overflow:auto;padding:18px;background:#f6f6f6;border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere}pre code{padding:0;background:none}table{display:block;overflow-x:auto;border-collapse:collapse;width:100%;font-size:14px}th,td{padding:12px 14px;border:1px solid #e5e5e5;min-width:110px;vertical-align:top;text-align:left}th{background:#f7f7f7}li{margin:7px 0}.watermark{text-align:right;color:#999;margin-top:44px;font-size:13px}@media(max-width:640px){main{margin:0;border:0;border-radius:0;padding:20px}h1{font-size:25px}header{padding:12px 20px}}@media print{header{position:static}main{border:0;margin:0;max-width:none}table{display:table}body{background:white}}
+</style>
+</head>
+<body><header><strong>Codrax · 使用手册</strong><a href="/" target="_blank" rel="noopener">打开控制台 ↗</a></header>
+<main><h1 id="codrax">Codrax 控制台用户使用手册</h1>
+<p>本手册说明如何通过浏览器使用 Codrax：上传或选择数据、创建分析任务、查看进度和报告，以及管理历史结果。无需执行命令行或填写内部任务参数。</p>
+<h2 id="section">登录控制台</h2>
+<ol>
+<li>在浏览器中打开维护人员提供的控制台地址。</li>
+<li>输入用户名和密码，点击“登录”。</li>
+<li>首次登录要求修改密码时，按提示修改后重新登录。</li>
+</ol>
+<p>页面有“注册账号”入口时可以自行注册；密码至少 12 个字符。左下方的账号菜单提供修改密码和退出登录。</p>
+<p>登录后默认进入对话页。左侧提供以下入口：</p>
+<table>
+<thead>
+<tr>
+<th>入口</th>
+<th>在这里做什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>对话</td>
+<td>发送消息、添加附件、发起分析、追问报告</td>
+</tr>
+<tr>
+<td>任务管理</td>
+<td>查看所有任务、执行进度和报告</td>
+</tr>
+<tr>
+<td>数据接入</td>
+<td>上传文件、接入共享目录、按版本获取数据</td>
+</tr>
+<tr>
+<td>监控</td>
+<td>查看分析服务的忙碌情况</td>
+</tr>
+<tr>
+<td>使用手册</td>
+<td>在新页签打开本手册</td>
+</tr>
+</tbody>
+</table>
+<h2 id="section-1">从对话中创建一个分析任务</h2>
+<h3 id="trace">分析一份本地 Trace</h3>
+<ol>
+<li>点击对话输入框旁的附件按钮，选择 Trace 文件。</li>
+<li>等待附件准备完成。</li>
+<li>输入分析要求，例如“分析这个 Trace 的安卓丢帧问题”，按 Enter 或点击发送按钮。</li>
+<li>等待“创建分析任务”弹窗出现。</li>
+<li>检查弹窗中的数据、平台、分析类型和其他选项。</li>
+<li>点击“提交后台分析”。</li>
+</ol>
+<p>提交后对话中出现任务状态卡片。卡片显示执行状态和当前进度，报告发布后可点击“查看报告”。</p>
+<p><strong>发送消息不等于提交任务。</strong> 只有在配置弹窗中点击提交，才会创建后台分析任务。附件尚未准备完成时，应先处理页面提示。</p>
+<h3 id="trace-1">对比两份 Trace</h3>
+<ol>
+<li>添加两份 Trace 附件。</li>
+<li>输入“对比这两份 Trace 的安卓丢帧问题”。</li>
+<li>在配置弹窗中找到数据选择区。</li>
+<li>将待验证的数据设为“目标”，参考数据设为“基线”。</li>
+<li>检查两份数据的用途，不要只凭上传顺序判断。</li>
+<li>设置其他选项，点击“提交后台分析”。</li>
+</ol>
+<h3 id="section-2">分析共享目录</h3>
+<p>在对话中输入如下消息，将示例替换为自己的共享来源和目录：</p>
+<pre><code class="language-text">分析 1.0.0.1\global\trace\设备目录\测试目录 中的卓易通丢帧问题，使用雷达
+</code></pre>
+<p>等待数据准备及配置弹窗，核对选项后提交。系统不需要你逐个挑选目录中的 Trace。</p>
+<p>共享来源必须已经登记。提示“未匹配到已登记的数据来源”时，改用“数据接入 → 共享目录”选择已有来源，或联系维护人员登记。</p>
+<h3 id="section-3">分析指定版本</h3>
+<p>可以发送“分析 XXX 版本的鸿蒙丢帧问题”，将 XXX 替换为准确版本名。等待查询完成，在配置弹窗中检查后提交。</p>
+<p>提示多个产品存在同名版本时，补充产品名称，或使用“数据接入 → 按版本获取”选择。多组目标与基线对比建议使用页面选择，步骤见下文。</p>
+<h2 id="section-4">使用页面选择和接入数据</h2>
+<p>已经接入的数据不需要重复上传。点击“新建分析”，在“选择已准备数据”中勾选；数据较多时使用“上一页”“下一页”查找。勾选后为每项数据选择“目标”或“基线”。</p>
+<p>没有可用数据时，点击“上传或导入新 Trace”，或进入左侧“数据接入”。</p>
+<h3 id="section-5">上传文件</h3>
+<ol>
+<li>点击“数据接入”。</li>
+<li>将接入方式设为“上传文件”。</li>
+<li>点击文件选择框，选择 Trace、ZIP 或 Excel 文件。</li>
+<li>按页面要求完成上传。</li>
+<li>到“任务管理”查看数据准备进度。</li>
+<li>准备完成后点击“新建分析”，选择这份数据。</li>
+</ol>
+<p>多个 Trace 可以打包为 ZIP 上传。不要使用 RAR、7z、加密 ZIP 或嵌套 ZIP。Excel 时间窗表单独上传，不放入 Trace ZIP。文件数量和大小限制以页面提示为准。</p>
+<h3 id="section-6">接入共享目录</h3>
+<ol>
+<li>点击“数据接入”，将接入方式设为“共享目录”。</li>
+<li>选择已登记的数据来源。</li>
+<li>浏览或填写其中的目录，核对所选位置。</li>
+<li>提交接入。</li>
+<li>在任务管理中查看准备情况，随后新建分析并选择对应数据。</li>
+</ol>
+<p>分析过程不会删除共享目录中的原始文件。</p>
+<h3 id="section-7">接入版本数据</h3>
+<ol>
+<li>点击“数据接入”，将接入方式设为“按版本获取”。</li>
+<li>将“数据用途”设为“目标数据”。</li>
+<li>选择“数据组 1”的产品和版本。需要第二组时，再选择“数据组 2”。</li>
+<li>点击“创建所选版本数据”。</li>
+<li>将用途改为“基线数据”，选择基线的产品和版本，再创建一次。</li>
+<li>点击“新建分析”，勾选需要的两侧数据，检查用途后提交。</li>
+</ol>
+<p>选择产品或版本前，可以在对应搜索框中输入关键词缩小选项范围。选择版本后，系统纳入该版本的全部有效 Trace，无需逐文件选择。</p>
+<p>两组目标对两组基线时，每侧分别接入两组，在同一分析任务中选中所需数据。不要拆成四个独立分析任务。</p>
+<h2 id="section-8">在配置弹窗中选择分析选项</h2>
+<h3 id="section-9">选择平台和分析类型</h3>
+<table>
+<thead>
+<tr>
+<th>选项</th>
+<th>如何选择</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>安卓应用</td>
+<td>分析安卓或 AOSP 应用</td>
+</tr>
+<tr>
+<td>鸿蒙应用</td>
+<td>分析鸿蒙原生应用</td>
+</tr>
+<tr>
+<td>卓易通应用</td>
+<td>分析卓易通中运行的应用</td>
+</tr>
+<tr>
+<td>目标卓易通 · 基线安卓</td>
+<td>丢帧对比时，目标来自卓易通、基线来自安卓</td>
+</tr>
+<tr>
+<td>目标安卓 · 基线卓易通</td>
+<td>丢帧对比时，目标来自安卓、基线来自卓易通</td>
+</tr>
+<tr>
+<td>丢帧分析</td>
+<td>调查卡顿、丢帧问题</td>
+</tr>
+<tr>
+<td>应用启动分析</td>
+<td>调查应用启动的耗时和根因</td>
+</tr>
+</tbody>
+</table>
+<p>跨平台选项当前仅用于丢帧对比，需要同时选择目标和基线。普通应用启动对比也需要选择两侧数据，但不使用上述跨平台选项。</p>
+<p>对话会预填选项，但仍需在弹窗中核对，尤其是平台及目标、基线用途。</p>
+<h3 id="section-10">选择故障识别方式</h3>
+<p>没有提供时间窗的丢帧分析，可以选择：</p>
+<table>
+<thead>
+<tr>
+<th>方式</th>
+<th>适合怎样的请求</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>帧耗时</td>
+<td>找出耗时超过设置阈值的帧</td>
+</tr>
+<tr>
+<td>雷达</td>
+<td>按 Trace 已记录的丢帧事件分析</td>
+</tr>
+<tr>
+<td>Fence</td>
+<td>调查送显相关的丢帧问题</td>
+</tr>
+<tr>
+<td>帧间隔</td>
+<td>调查相邻绘帧之间的较大间隔</td>
+</tr>
+</tbody>
+</table>
+<p>选择帧耗时时，可拖动阈值滑条，或直接在数值框输入毫秒值。默认 33.3 ms，最小 33.3 ms；超过滑条范围时直接输入，数值输入没有上限。</p>
+<p>选择雷达时不需要设置帧耗时阈值。不同识别方式可能得到不同数量的丢帧，不要将它们的数量直接混用。</p>
+<p>应用启动分析不需要选择故障识别方式。有 Excel 时间窗时按表中的窗口分析，没有时间窗时自动识别启动。</p>
+<h3 id="section-11">选择强度和历史任务</h3>
+<p>分析强度默认“中（推荐）”。需要更深入调查时可选高，但速度可能更慢；希望减少深入调查时可选低。</p>
+<p>“复查历史任务的问题”是可选项。展开后搜索并选择已有任务，检查历史问题是否仍存在。不需要复查时保持不选。</p>
+<p><strong>历史参考不是基线数据。</strong> 做版本对比时仍需在数据选择区勾选实际基线。</p>
+<h2 id="excel">使用 Excel 分析指定时间窗</h2>
+<h3 id="section-12">下载和填写模板</h3>
+<ol>
+<li>进入“数据接入 → 上传文件”。</li>
+<li>点击“下载 Excel 时间窗模板”。</li>
+<li>在第一张工作表填写真实数据，每行一个窗口。</li>
+<li>保存为 xlsx 文件。第二张工作表仅用于查看说明。</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>列</th>
+<th>填什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Trace文件</td>
+<td>对应 Trace 的路径、下载链接，或可唯一匹配已选数据的文件名</td>
+</tr>
+<tr>
+<td>应用名</td>
+<td>被分析应用的名称，建议使用准确包名</td>
+</tr>
+<tr>
+<td>开始时间(ms)</td>
+<td>Trace 中的窗口开始时间，单位毫秒</td>
+</tr>
+<tr>
+<td>结束时间(ms)</td>
+<td>Trace 中的窗口结束时间，必须大于开始时间</td>
+</tr>
+<tr>
+<td>用例名</td>
+<td>可选，用于报告展示</td>
+</tr>
+<tr>
+<td>操作名</td>
+<td>可选，用于报告展示</td>
+</tr>
+<tr>
+<td>url</td>
+<td>可选，供报告“打开 Trace”使用的 HTTP 或 HTTPS 查看链接</td>
+</tr>
+</tbody>
+</table>
+<p><strong>开始和结束时间填写 Trace 内毫秒，不是北京时间。</strong> 例如 Trace 显示 157.5 秒，填写 157500。不要填写日期或 Unix 时间戳。</p>
+<p>“Trace文件”用于定位分析输入，“url”用于在报告中打开 Trace。填写服务器路径时，必须是分析服务能读取的路径，不能使用仅存在于个人电脑上的文件路径。</p>
+<h3 id="section-13">上传并提交</h3>
+<ol>
+<li>上传填写好的 Excel。</li>
+<li>点击“新建分析”，选择窗口表。</li>
+<li>表中引用已接入 Trace 时，同时勾选对应的 Trace 数据。</li>
+<li>选择平台，并选择“丢帧分析”或“应用启动分析”。</li>
+<li>核对配置后提交。</li>
+</ol>
+<p>同一 Trace 可以填写多行，不同 Trace 也可以放在一张表中。引用同名文件发生歧义时，改用明确路径。</p>
+<p>只有一份明确 Trace 时，也可直接在对话中说“分析这个 Trace 的 157.5s 到 159.2s 丢帧问题”。多份 Trace、多组时间窗建议使用 Excel。</p>
+<h2 id="section-14">预约执行</h2>
+<ol>
+<li>在创建分析任务窗口中找到“预约执行”。</li>
+<li>选择将来的日期和时间；留空表示立即排队。</li>
+<li>检查浏览器时区和时间，点击提交。</li>
+<li>到任务管理中查看预约任务。</li>
+</ol>
+<p>也可在对话中说“明天上午 9 点分析这份 Trace”，然后核对弹窗中的预约时间。对话中的自然语言预约按北京时间解释，表单按浏览器本地时间输入。</p>
+<p>预约是一次性任务。需要改时间时，取消原预约并重新创建。到期后仍需等待可用资源，不保证准点开始；服务停止时无法执行。</p>
+<h2 id="section-15">查看任务和报告</h2>
+<h3 id="section-16">找到任务</h3>
+<ol>
+<li>点击左侧“任务管理”。</li>
+<li>在搜索框中输入 Trace 名称、任务 ID 或提交人。</li>
+<li>用状态下拉框选择“执行中”“已完成”等状态。</li>
+<li>需要更早的记录时，点击“加载更早记录”。</li>
+</ol>
+<p>列表会自动更新。点击右上方“刷新”只刷新当前页面信息，不需要重新提交任务。</p>
+<h3 id="section-17">查看进度和创建配置</h3>
+<p>点击任务对应的“详情”，查看当前阶段、阶段进度、创建时的选项和执行记录。点击关闭按钮，或点击详情弹窗外的区域，可以关闭详情。</p>
+<p>阶段进度不是整个任务的完成百分比。例如“解析 Trace · 10/20”表示解析阶段已处理 10 份，并不表示报告已生成。</p>
+<table>
+<thead>
+<tr>
+<th>状态</th>
+<th>用户需要做什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>排队中</td>
+<td>等待，不必重复提交</td>
+</tr>
+<tr>
+<td>执行中</td>
+<td>查看当前阶段和进度</td>
+</tr>
+<tr>
+<td>已完成</td>
+<td>打开已发布报告</td>
+</tr>
+<tr>
+<td>部分完成</td>
+<td>查看详情和报告中的未完成范围</td>
+</tr>
+<tr>
+<td>失败或待恢复</td>
+<td>查看提示，处理原因后选择可用操作</td>
+</tr>
+<tr>
+<td>已取消</td>
+<td>如仍需分析，可按提示恢复或重新分析</td>
+</tr>
+</tbody>
+</table>
+<h3 id="section-18">查看和下载报告</h3>
+<p>任务发布报告后，在列表、详情或对话任务卡片中点击报告入口。可在线查看，也可下载保存。</p>
+<p>阅读时先看“总览”，再切换到“帧分析”“应用分析”等对应页面。启动报告中可点击阶段或根因查看相关时序与证据。</p>
+<p>报告的“打开 Trace”需要提供查看链接；未提供链接不影响报告阅读。内部分析 JSON 不提供用户下载。</p>
+<h3 id="section-19">在对话中追问</h3>
+<p>发送问题时说明是哪个任务，例如：</p>
+<pre><code class="language-text">任务 &lt;任务ID&gt; 的核心性能问题是什么？
+请总结这个任务的主要问题，只说影响最大的。
+请按应用统计这个任务的丢帧数量。
+</code></pre>
+<p>任务 ID 可以从任务详情中查看，优先使用完整 ID。已经归档的结果先加载再阅读；结果已清理时，按提示处理，不要把无报告误认为无问题。</p>
+<h2 id="section-20">取消 恢复和重新分析</h2>
+<p>在任务管理中打开“详情”或“更多”，使用该任务当前提供的操作。</p>
+<table>
+<thead>
+<tr>
+<th>操作</th>
+<th>什么时候使用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>请求取消</td>
+<td>不再需要当前分析，希望停止执行</td>
+</tr>
+<tr>
+<td>恢复</td>
+<td>原任务中断，页面允许继续原任务</td>
+</tr>
+<tr>
+<td>重新分析</td>
+<td>希望独立重跑，或提示更新后不能恢复</td>
+</tr>
+</tbody>
+</table>
+<p>取消请求提交后需等待任务停止。恢复继续原任务；重新分析创建新任务，保留原记录和报告。</p>
+<p>再次提交相同配置可能返回已有结果或关联正在运行的任务。明确想重跑时使用“重新分析”，不要连续重复提交。</p>
+<h2 id="section-21">使用统计图表</h2>
+<ol>
+<li>打开要统计的任务，或在对话消息中明确任务 ID。</li>
+<li>发送“按应用统计丢帧数量”或“按主要根因统计影响时长”。</li>
+<li>查看系统返回的图表和表格。</li>
+<li>点击图中的类别筛选表格，点击表头调整排序。</li>
+<li>需要保存时，使用“导出筛选 CSV”或“导出全量 Excel”。</li>
+</ol>
+<p>系统自动选择合适的图表，不需要自己选择柱状图或饼图。重新打开会话后，使用“加载图表与表格”恢复展示。</p>
+<p>统计针对已发布的分析记录，不代表 Trace 的全部帧。当前统计入口不用于启动统计或任意 CPU、内存曲线查询。</p>
+<h2 id="section-22">管理会话和历史结果</h2>
+<h3 id="section-23">管理会话</h3>
+<p>点击左侧“新对话”开始新的讨论。在最近会话列表中选择历史会话继续查看，使用搜索框查找会话，勾选“查看已归档”查看归档会话。</p>
+<p>输入消息时，Enter 发送，Shift+Enter 换行。向上浏览消息后，可点击出现的向下箭头跳到最新消息。</p>
+<p>关闭页面、新建对话或退出登录不会代替任务取消操作；停止分析应在任务管理中请求取消。</p>
+<h3 id="section-24">归档和加载报告</h3>
+<p>维护人员配置归档功能后，已完成任务的“更多”菜单中会出现相应操作。</p>
+<ol>
+<li>找到需要保留的历史任务。</li>
+<li>点击“更多 → 归档结果”，确认后等待完成。</li>
+<li>再次需要阅读时，点击“更多 → 加载结果”。</li>
+<li>加载完成后使用原任务的报告入口，不需要重新分析。</li>
+</ol>
+<p>归档会释放本机结果空间，同时保留任务记录。会话归档不会搬走报告，不要混淆这两项操作。</p>
+<p>删除任务会永久删除报告及相关数据，不可撤销，建议交由维护人员处理，不要用删除代替归档。</p>
+<h2 id="section-25">遇到提示时怎么办</h2>
+<table>
+<thead>
+<tr>
+<th>提示或现象</th>
+<th>操作建议</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>附件准备未完成或工作区容量不足</td>
+<td>停止重复上传，联系维护人员释放空间</td>
+</tr>
+<tr>
+<td>没有可分析数据</td>
+<td>到任务管理查看准备任务是否完成，或重新接入所需数据</td>
+</tr>
+<tr>
+<td>共享来源未登记</td>
+<td>到共享目录页面选择已有来源，或请维护人员登记</td>
+</tr>
+<tr>
+<td>版本不存在或同名版本重复</td>
+<td>核对版本名称、补充产品，或通过页面选择</td>
+</tr>
+<tr>
+<td>Excel 没有有效窗口</td>
+<td>核对第一张表是否填写、列名是否保留、时间是否为毫秒</td>
+</tr>
+<tr>
+<td>存在无效 Trace</td>
+<td>查看提示数量；这些输入未参与统计</td>
+</tr>
+<tr>
+<td>引擎变化后不能恢复</td>
+<td>点击重新分析，创建新任务</td>
+</tr>
+<tr>
+<td>报告已归档</td>
+<td>点击加载结果后再查看</td>
+</tr>
+<tr>
+<td>任务长时间不更新</td>
+<td>查看详情中的阶段，将任务 ID、阶段和持续时间告知维护人员</td>
+</tr>
+<tr>
+<td>浏览器无法访问控制台</td>
+<td>核对地址和端口，联系维护人员检查服务</td>
+</tr>
+</tbody>
+</table>
+<p>反馈问题时提供任务 ID、选择的分析配置和页面提示即可，不要发送密码、涉密 Trace 或含访问凭据的链接。</p>
+<h2 id="section-26">补充说明</h2>
+<p>日常操作以上述步骤为准。需要了解特定功能的限制时，可查看：</p>
+<ul>
+<li><a href="/help/reference/workbench-reservations.md">预约执行</a></li>
+<li><a href="/help/reference/workbench-statistics.md">统计图表口径</a></li>
+<li><a href="/help/reference/workbench-result-archives.md">历史结果归档与加载</a></li>
+<li><a href="/help/reference/perfsage-vnext-usage.md">命令行使用说明</a></li>
+</ul>
+<p>安装、更新、容量配置和服务重启由维护人员处理，普通用户无需执行部署命令。</p>
+<div class="watermark">Codrax</div></main>
+</body></html>

@@ -490,7 +490,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       if(fra.value&&i.app_name!==fra.value)return false;
       if(frc.value&&i.test_scene_name!==frc.value)return false;
       if(fro.value&&i.atom_scene_operation!==fro.value)return false;
-      if(frr.value&&getFrameRootCauses(i).join("、")!==frr.value)return false;
+      if(frr.value&&!getFrameRootCauses(i).some(root=>causeClusterKey(root)===causeClusterKey(frr.value)))return false;
       if(frm?.value==="matched"&&!i.baseline_match?.matched)return false;
       if(frm?.value==="unmatched"&&i.baseline_match?.matched)return false;
       if(frb?.value){
@@ -684,6 +684,10 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     document.addEventListener("DOMContentLoaded",()=>{initIssueList();renderSingleRootCauseChart();renderApplicationDonutChart();});
   }else{
     initIssueList();renderSingleRootCauseChart();renderApplicationDonutChart();
+  }
+
+  function causeClusterKey(title){
+    return String(title||'').replace(/(?<![A-Za-z0-9_])(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?)(?![A-Za-z0-9_])/g,'{n}');
   }
 
   function getFrameRootCauses(item){

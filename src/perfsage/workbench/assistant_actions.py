@@ -5,13 +5,14 @@ from .contracts import WorkbenchError, TASK_KINDS, MODES
 EXTRA_ACTIONS = ('datasets', 'profiles', 'roots', 'reports', 'download', 'evidence', 'resources',
                  'audit', 'accounts', 'password', 'account', 'logout', 'refresh', 'more_jobs',
                  'more_datasets', 'submit_analysis', 'import_directory', 'model_info', 'dataset_files',
-                 'reset_account', 'disable_account', 'archive', 'load-results')
+                 'reset_account', 'disable_account', 'archive', 'load-results','import_version')
 JOB_ACTIONS = ('job', 'cancel', 'resume', 'rerun', 'reports', 'download', 'evidence', 'archive', 'load-results')
 PARAMETERS = {
     'analysis': ('dataset_ids', 'profile_id', 'analysis_kind', 'mode', 'history_ids', 'frame_platform','frame_platform_by_side','analysis_intensity'),
     'submit_analysis': ('dataset_ids', 'profile_id', 'analysis_kind', 'mode', 'history_ids', 'frame_platform','frame_platform_by_side','analysis_intensity'),
     'directory': ('root_id', 'relative_path', 'side'),
     'import_directory': ('root_id', 'relative_path', 'side', 'analysis_kind', 'mode', 'frame_platform'),
+    'import_version': ('version_name','product_name','analysis_kind','mode','frame_platform'),
     'upload': ('side', 'kind'),
     'evidence': ('evidence_id',),
     'dataset_files': ('dataset_ids',),
@@ -87,6 +88,8 @@ def validate_parameters(action, value, message, context):
     value = {key: item for key, item in value.items() if item is not None and item != ''
              and (item != [] or key == 'history_ids' and any(word in message for word in ('清除历史', '不使用历史', '不用历史')))}
     output = dict(value)
+    if action=='import_version' and not value.get('version_name'):
+        raise ValueError('explicit version is required')
     for key, items in (('dataset_ids', 'datasets'), ('history_ids', None)):
         if key not in value:continue
         ids = value[key]
@@ -121,6 +124,9 @@ def validate_parameters(action, value, message, context):
             raise ValueError('path must be literal')
         if path.startswith(('/', '\\')) or ':' in path or '..' in path.replace('\\', '/').split('/'):
             raise ValueError('invalid relative path')
+    for key in ('version_name','product_name'):
+        if key in value and (not isinstance(value[key],str) or not value[key] or len(value[key])>128 or value[key] not in message):
+            raise ValueError('version selection must be literal')
     if 'evidence_id' in value and (not isinstance(value['evidence_id'], str) or not value['evidence_id'] or len(value['evidence_id']) > 128 or value['evidence_id'] not in message):
         raise ValueError('evidence must be explicitly named')
     return output

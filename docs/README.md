@@ -6,6 +6,7 @@
 
 | 文档 | 用途 |
 | --- | --- |
+| [Codrax 控制台用户使用手册](codrax-console-user-guide.md) | 浏览器操作、数据接入、分析配置、版本对比、报告、统计及常见提示 |
 | [vnext 使用说明](perfsage-vnext-usage.md) | 安装、文件与目录分析、窗口、恢复及排障 |
 | [配置说明](../config/README.md) | 用户覆盖项、默认值与加载顺序 |
 | [窗口输入](window-analysis-input.md) | Fence 和启动窗口 |

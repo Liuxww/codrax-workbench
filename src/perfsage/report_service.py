@@ -263,6 +263,7 @@ def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=No
                 result.append({"name": name, "value": value, "unit": " ms"})
         return result
     causes: Dict[str, list] = defaultdict(list)
+    from .report_cause_identity import cause_cluster_key
     apps: Dict[str, int] = defaultdict(int)
     baseline_jank_by_app: Dict[str, int] = defaultdict(int)
     frames = []
@@ -277,9 +278,10 @@ def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=No
         # to the same displayed cause.
         causes_in_frame = {}
         for candidate in frame.causes:
-            existing = causes_in_frame.get(candidate.name)
+            cluster_key = cause_cluster_key(candidate.name)
+            existing = causes_in_frame.get(cluster_key)
             if existing is None or candidate.rank < existing.rank:
-                causes_in_frame[candidate.name] = candidate
+                causes_in_frame[cluster_key] = candidate
         for cause_name, candidate in causes_in_frame.items():
             causes[cause_name].append((frame, candidate))
         apps[frame.app_name] += 1
@@ -369,7 +371,7 @@ def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=No
                 fact['comparison_tables'] = compare_fact_tables(target_context, effective_baseline)
     root_distribution = [
         {
-            "root_cause": name,
+            "root_cause": rows[0][1].name,
             "affected_frames": len(rows),
             "total_frame_ratio": round(
                 len(rows) / max(1, analysis.frame_count) * 100, 1
@@ -383,6 +385,7 @@ def build_frame_report_data(analysis: Any, frame_df=None, trace_fact_overlays=No
     for name, rows in sorted(
         causes.items(), key=lambda item: (-len(item[1]), item[0])
     ):
+        name = rows[0][1].name
         # Derive the locations from frame facts. The internal adapter must pass
         # the same top-three aggregation instead of a pre-rendered string.
         atom_counts: Dict[tuple, int] = defaultdict(int)

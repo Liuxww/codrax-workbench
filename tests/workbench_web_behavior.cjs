@@ -383,6 +383,36 @@ async function main() {
   assert(!loadingAnswer.className.includes('chat-directory-loading'));
   assert.equal(loadingAnswer.attrs['aria-busy'],undefined);
   run('({submitDirectory,uploadAssistantAttachments,fillAssistantAnalysis,openAnalysisDialog}=savedDirectoryFlow)');
+  // Literal version -> exact provider selection -> deferred registration -> one analysis dialog.
+  run(`var savedVersionFlow={uploadAssistantAttachments,fillAssistantAnalysis,openAnalysisDialog};
+    var versionDialogOpened=false,versionAnalysisParameters=null;
+    uploadAssistantAttachments=async()=>{};
+    fillAssistantAnalysis=async parameters=>{versionAnalysisParameters=parameters;};
+    openAnalysisDialog=()=>{versionDialogOpened=true;};`);
+  let duplicateVersion=false;
+  route=async(path,options)=>({body:
+    path==='/version-capacity'?{blocked_sides:[],active:false}:
+    path.endsWith('/version/products')?{query_id:'vp',items:[{id:'p1',name:'Music'},{id:'p2',name:'Other'}]}:
+    path.endsWith('/version/versions')?{query_id:'vv-'+JSON.parse(options.body).selected_id,items:[{id:'v1',name:JSON.parse(options.body).selected_id==='p1' || duplicateVersion?'1.2.3':'2.0'}]}:
+    path.endsWith('/version/summary')?{query_id:'vs',status:'found',file_count:1001,trace_count:1000}:
+    path.endsWith('/version-import')?{id:'registered-version',status:'registered'}:{items:[]}});
+  const importsBeforeVersion=calls.filter(x=>x.path.endsWith('/version-import')).length;
+  await run("applyAssistantPlan({action:'import_version',parameters:{version_name:'1.2.3',analysis_kind:'trace',frame_platform:'harmony',mode:'jank_event_sync'}},state.generation)");
+  assert.equal(run('versionDialogOpened'),true);
+  assert.equal(run('versionAnalysisParameters.dataset_ids[0]'),'registered-version');
+  assert.equal(run('versionAnalysisParameters.frame_platform'),'harmony');
+  assert.equal(run('versionAnalysisParameters.mode'),'jank_event_sync');
+  const admission=calls.findLast(x=>x.path.endsWith('/version-import'));
+  assert.deepEqual(JSON.parse(admission.body).groups,[{selection_id:'target-1',side:'target',product_id:'p1',version_id:'v1',query_id:'vs'}]);
+  assert.equal(calls.filter(x=>x.path.endsWith('/version-import')).length,importsBeforeVersion+1);
+  run('versionDialogOpened=false');duplicateVersion=true;
+  await assert.rejects(run("applyAssistantPlan({action:'import_version',parameters:{version_name:'1.2.3',analysis_kind:'trace'}},state.generation)"),/多个产品/);
+  assert.equal(run('versionDialogOpened'),false);
+  assert.equal(calls.filter(x=>x.path.endsWith('/version-import')).length,importsBeforeVersion+1);
+  await assert.rejects(run("resolveAssistantVersion({version_name:'missing'},()=>{})"),/未找到/);
+  const currentOnly=JSON.parse(await run("resolveAssistantVersion({version_name:'1.2.3',product_name:'Music'},()=>{}).then(JSON.stringify)"));
+  assert.equal(currentOnly[0].product_id,'p1');
+  run('({uploadAssistantAttachments,fillAssistantAnalysis,openAnalysisDialog}=savedVersionFlow)');
   // Mounted directory browsing selects root-relative inputs without submitting.
   route=async path=>({body:path.startsWith('/roots/root/browse?')?{relative_path:'.',items:[{name:'case_01',relative_path:'case_01',kind:'directory'}],next_cursor:null}:{items:[]}});
   get('root-select').value='root';await run("browseDirectory('.')");

@@ -49,6 +49,8 @@ def common_plan(message, context=None):
     text = message.lower()
     directory=directory_analysis_draft(message,context)
     if directory:return directory
+    version=version_analysis_draft(message,context)
+    if version:return version
     from .performance_knowledge import is_mechanism_question,knowledge_context
     if is_mechanism_question(message,(context or {}).get('conversation',())):
         knowledge=knowledge_context(message,(context or {}).get('conversation',()))
@@ -102,10 +104,25 @@ def common_plan(message, context=None):
 
 def directory_analysis_draft(message,context):
     """Literal named allowlisted root and relative path; no filesystem discovery."""
-    if not any(word in message for word in ('分析','丢帧','启动')):return None
+    if re.search(r'不要|取消|停止|为什么|如何|是否',message):return None
     match=re.search(r'(?:分析\s*)?([^\s/\\，,]+?)\s*目录(?:下|中|的)?\s*[`“"]?([^\s`”"，,]+)',message)
-    if not match:return None
-    label,path=match.groups()
+    if match:
+        label,path=match.groups()
+    else:
+        # Accept host\share\path, UNC and slash spellings, grounded in a
+        # registered root label/ID. Never create an arbitrary network mount.
+        candidates=[]
+        for root in (context or {}).get('roots',[]):
+            for label in {root['id'],root.get('label','')} - {''}:
+                found=re.search(r'(?<![A-Za-z0-9_.])(?:\\\\|//)?'+re.escape(label)+r'[/\\]([^\s`“”"，,。]+)',message)
+                if found:candidates.append((label,found.group(1)))
+        candidates=list(dict.fromkeys(candidates))
+        if len(candidates)>1:return dict(action='chat',reply='检测到多个共享路径，请一次指定一个来源目录。')
+        if not candidates:
+            if re.search(r'(?:\d{1,3}\.){3}\d{1,3}[/\\]\S+',message):
+                return dict(action='chat',reply='该共享路径未匹配到已登记的数据来源，请先在数据接入中登记或选择对应共享目录。')
+            return None
+        label,path=candidates[0]
     path=re.split(r'(?:中|里|内)(?:的)?(?:丢帧|启动|问题|Trace|trace)|的丢帧|的启动',path,maxsplit=1)[0]
     roots=[row for row in (context or {}).get('roots',[]) if row.get('label')==label or row['id']==label]
     if len(roots)!=1:
@@ -116,6 +133,23 @@ def directory_analysis_draft(message,context):
     if platform:parameters['frame_platform']=platform
     if '雷达' in message:parameters['mode']='jank_event_sync'
     return validate_plan(dict(action='import_directory',parameters=parameters),message,context)
+
+
+def version_analysis_draft(message,context):
+    """Resolve only literal version text; provider choices are verified by UI."""
+    if re.search(r'不要|取消|停止|为什么|如何|是否',message):return None
+    if not any(word in message for word in ('分析','丢帧','启动')):return None
+    matches=re.findall(r'版本(?:号)?\s*[:：]?\s*[`“"]?([A-Za-z0-9][A-Za-z0-9_.@+\-]*)|([A-Za-z0-9][A-Za-z0-9_.@+\-]*)\s*版本',message)
+    names=list(dict.fromkeys(left or right for left,right in matches))
+    if not names:return None
+    if len(names)!=1:return dict(action='chat',reply='检测到多个版本，请先明确本次分析的目标版本；版本对比可在数据接入中分别选择目标和基线。')
+    parameters=dict(version_name=names[0],analysis_kind='startup' if '启动' in message else 'trace')
+    product=re.search(r'产品\s*[:：]?\s*[`“"]?([^\s`”"，,]+?)(?:\s|的?版本)',message)
+    if product:parameters['product_name']=product.group(1)
+    platform=requested_frame_platform(message)
+    if platform:parameters['frame_platform']=platform
+    if '雷达' in message:parameters['mode']='jank_event_sync'
+    return validate_plan(dict(action='import_version',parameters=parameters),message,context)
 
 
 def requested_time_range(message):
@@ -195,7 +229,7 @@ def validate_plan(value, message, context=None):
         raise ValueError('filters only apply to jobs')
     result = dict(action=action, status=status, query=query, job_id=job_id)
     parameters = validate_parameters(action, value.get('parameters', {}), message, context)
-    if action in ('analysis','submit_analysis','import_directory'):
+    if action in ('analysis','submit_analysis','import_directory','import_version'):
         platform=requested_frame_platform(message)
         if platform:parameters=dict(parameters,frame_platform=platform)
         import re
@@ -235,6 +269,7 @@ def ask_action(endpoint, message, timeout, context=None, emit=None):
                   analysis_kinds=['trace', 'fence-gap', 'startup'], modes=['frame_duration', 'present_fence', 'trace_marker', 'jank_event_sync', 'external', 'frame_interval'],
                   action_help=dict(analysis='open or fill analysis form', submit_analysis='review current analysis form for confirmation',
                       directory='open or fill directory form', import_directory='review directory import for confirmation',
+                      import_version='resolve an explicitly named version, then open analysis confirmation; never guess a product',
                       reports='show published reports for a task', download='show download links for a task',
                       evidence='look up explicitly named evidence in a task', resources='service health, resource limits and active tasks',
                       audit='recent audit records', accounts='open account management', model_info='show configured assistant model name',
@@ -364,6 +399,8 @@ def plan(config, message, call=ask_action, context=None, history=None, emit=None
         return dict(source='builtin',plan=dict(action='chat',reply=reply))
     directory=None if report else directory_analysis_draft(message,context)
     if directory:return dict(source='builtin',plan=directory)
+    version=None if report else version_analysis_draft(message,context)
+    if version:return dict(source='builtin',plan=version)
     draft=None if report else attachment_draft(message,context)
     if draft:return dict(source='builtin',plan=draft,message='已根据附件生成分析草案，请确认后提交。')
     from ..vnext.llm_runner import validate_config

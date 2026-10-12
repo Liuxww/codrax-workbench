@@ -34,6 +34,7 @@ where = ["src"]
 perfsage = ["knowledge/*.json", "vnext/default_config.json", "workbench/web/*.html", "workbench/web/*.css", "workbench/web/*.js", "workbench/web/*.svg", "workbench/web/*.xlsx"]
 
 [tool.setuptools.data-files]
+"share/perfsage/docs" = ["docs/workbench-reservations.md", "docs/workbench-statistics.md", "docs/workbench-result-archives.md", "docs/perfsage-vnext-usage.md"]
 templates = ["templates/report.html", "templates/active_diagnosis.html"]
 "templates/pages" = [
   "templates/pages/application.html",

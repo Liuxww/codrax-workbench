@@ -987,12 +987,13 @@ def _project_group_cases(groups, by_id, formal_ids, optimizations, ledgers, impa
 
 
 def _aggregate_frame_causes(frames, by_id, target_total):
-    """Count the exact supported conclusions displayed on the frame page."""
+    """Count supported conclusions, ignoring volatile numbers in identity."""
+    from ..report_cause_identity import cause_cluster_key
     core = []
     root_distribution = []
-    # The overview is a roll-up of the exact frame conclusions shown on the
-    # frame page. Group-level extrapolation has a different denominator and
-    # must not change either the displayed name or the number of frames.
+    # Numeric instance values do not identify separate root mechanisms.
+    # Retain the first original title and count unique actual frame members;
+    # group-level extrapolation must not change the denominator.
     frame_causes = {}
     for frame in frames:
         finding = by_id.get(frame['frame_key'])
@@ -1002,7 +1003,7 @@ def _aggregate_frame_causes(frames, by_id, target_total):
         title = frame['target']['root_cause']
         if hypothesis.get('status') != 'supported' or title == '原因待确认':
             continue
-        bucket = frame_causes.setdefault(title, dict(frames=set(), locations=[], categories=set(),
+        bucket = frame_causes.setdefault(cause_cluster_key(title), dict(title=title, frames=set(), locations=[], categories=set(),
                                                      summary=_hypothesis_detail(hypothesis)))
         if frame['frame_key'] in bucket['frames']:
             continue
@@ -1012,7 +1013,8 @@ def _aggregate_frame_causes(frames, by_id, target_total):
                                         test_scene_name=scope['test_scene_name'] or '未提供用例',
                                         atom_scene_operation=scope['atom_scene_operation'] or '未提供操作', affected_frames=1))
         bucket['categories'].add(hypothesis.get('mechanism', 'unknown'))
-    for title, bucket in frame_causes.items():
+    for bucket in frame_causes.values():
+        title = bucket['title']
         affected = len(bucket['frames'])
         location = bucket['locations'][0]
         ratio = round(affected/max(1, _number(target_total))*100, 1)

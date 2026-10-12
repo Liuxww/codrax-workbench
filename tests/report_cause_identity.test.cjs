@@ -1,0 +1,11 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const source=fs.readFileSync('static/report.js','utf8');
+const helper=source.match(/function causeClusterKey\(title\)\{[\s\S]*?\n  \}/)[0];
+const key=vm.runInNewContext(`(${helper})`);
+assert.equal(key('task id[123]高负载'),key('task id[456]高负载'));
+assert.equal(key('DrawFrames 123高负载'),key('DrawFrames 456高负载'));
+assert.notEqual(key('GLES2高负载'),key('GLES3高负载'));
+assert(source.includes('getFrameRootCauses(i).some(root=>causeClusterKey(root)===causeClusterKey(frr.value))'));
+console.log('Root-cause drill-down normalization checks passed');

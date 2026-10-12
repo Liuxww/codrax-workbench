@@ -110,9 +110,8 @@ for(const group of versionGroups) {
   $(group.product).addEventListener('change',()=>clearVersionGroup(group));
   $(group.version).addEventListener('change',()=>guarded(()=>loadVersionFiles(group)));
 }
-$('version-download').addEventListener('click',()=>guarded(async()=>{
-  if($('version-download').disabled) return;
-  const groups=versionSelectionDraft(),digest=JSON.stringify(groups),generation=state.generation;
+async function submitVersionSelection(groups,generation=state.generation) {
+  const digest=JSON.stringify(groups);
   if(!versionImportPending || versionImportPending.digest!==digest) versionImportPending={digest,key:randomId()};
   $('version-download').disabled=true;
   try {
@@ -121,8 +120,60 @@ $('version-download').addEventListener('click',()=>guarded(async()=>{
     if(!state.recentDatasetIds) state.recentDatasetIds=new Set();state.recentDatasetIds.add(result.id);
     $('version-status').textContent='版本数据已创建，运行分析时自动下载。请在新建分析中选择目标和基线数据。';
     await Promise.all([loadDatasets(),loadJobs(),loadVersionCapacity()]);
+    return result;
   } finally {$('version-download').disabled=versionSideBlocked(state.versionCapacity);}
+}
+$('version-download').addEventListener('click',()=>guarded(async()=>{
+  if($('version-download').disabled) return;
+  await submitVersionSelection(versionSelectionDraft());
 }));
+
+async function resolveAssistantVersion(parameters,checkCurrent) {
+  checkCurrent();
+  const capacity=await request('/version-capacity');checkCurrent();
+  if(capacity.active || (capacity.blocked_sides ? capacity.blocked_sides.includes('target') : capacity.dataset_id))
+    throw new Error('已有目标版本数据占用工作区，请先在数据接入中清理或复用该数据。');
+  const products=await request(versionQueryPath()+'products',{method:'POST',body:{}});checkCurrent();
+  const choices=(products.items || []).filter(item=>!parameters.product_name || item.id===parameters.product_name || item.name===parameters.product_name);
+  const matches=[];let cursor=0;
+  // Provider metadata only; bounded requests, no Trace downloads or fuzzy guessing.
+  await Promise.all(Array.from({length:Math.min(4,choices.length)},async()=>{
+    while(cursor<choices.length) {
+      checkCurrent();const product=choices[cursor++];
+      const versions=await request(versionQueryPath()+'versions',{method:'POST',body:{parent_query_id:products.query_id,selected_id:product.id}});
+      checkCurrent();
+      for(const version of versions.items || []) if(version.id===parameters.version_name || version.name===parameters.version_name)
+        matches.push({product,version,query:versions.query_id});
+    }
+  }));
+  if(matches.length!==1) throw new Error(matches.length?'该版本对应多个产品，请在消息中补充产品名称，或在数据接入中选择。':'未找到该版本，请核对版本号和产品名称。');
+  const match=matches[0];checkCurrent();
+  const summary=await request(versionQueryPath()+'summary',{method:'POST',body:{parent_query_id:match.query,selected_id:match.version.id}});checkCurrent();
+  if(!summary.file_count || summary.status==='ambiguous') throw new Error('该版本没有可用数据，或数据存在歧义，请重新选择。');
+  return [{selection_id:'target-1',side:'target',product_id:match.product.id,version_id:match.version.id,query_id:summary.query_id}];
+}
+
+async function prepareAssistantSourceAnalysis(parameters,generation,initial,prepare) {
+  const conversation=state.assistantConversation;
+  const checkCurrent=()=>{if(generation!==state.generation || conversation!==state.assistantConversation) throw new Error('会话状态已改变，请重新提交分析。');};
+  if(state.assistantExecuting) tab('assistant');
+  const answer=assistantMessage(initial);
+  answer.dataset.task='analysis';answer.children[1].hidden=true;
+  answer.className+=' chat-directory-loading';answer.setAttribute('aria-busy','true');
+  try {
+    const admitted=await prepare(checkCurrent);checkCurrent();
+    await uploadAssistantAttachments(generation,[{id:admitted.id}],text=>renderChatText(answer.children[0],text),()=>conversation!==state.assistantConversation);
+    checkCurrent();
+    await fillAssistantAnalysis({...parameters,mode:parameters.mode || 'frame_duration',dataset_ids:[admitted.id]});checkCurrent();
+    if(state.assistantExecuting) tab('assistant');
+    renderChatText(answer.children[0],'数据已准备完成，请在弹窗中确认分析设置。');
+    openAnalysisDialog(generation);
+  } catch(error) {
+    renderChatText(answer.children[0],error.message || '数据准备未完成，请重试。');throw error;
+  } finally {
+    answer.className=answer.className.replace(' chat-directory-loading','');answer.removeAttribute('aria-busy');
+  }
+}
 const labels = {accepted:'已接受',queued:'排队中',preparing:'准备中',ready:'已准备',running:'执行中',submitting:'交接中',stopping:'正在停止',cancel_requested:'正在停止',cancelled:'已取消',completed:'已完成',partial:'部分完成',failed:'失败',recovery_required:'待恢复',interrupted:'已中断',pending:'待准备'};
   Object.assign(labels,{cleaned:'原始数据已清理',cleanup_pending:'正在清理'});
   labels.registered='已登记，分析时下载';
@@ -753,32 +804,21 @@ async function applyAssistantPlan(plan, generation) {
   if(action === 'import_directory') {
     await fillAssistantDirectory(plan.parameters || {});if(generation !== state.generation) return;
     if(plan.parameters?.analysis_kind) {
-      if(state.assistantExecuting) tab('assistant');
-      const draft=directoryDraft(),conversation=state.assistantConversation;
-      const parameters={...plan.parameters,mode:plan.parameters.mode || 'frame_duration'};
-      const answer=assistantMessage('正在加载目录并准备分析配置…');
-      answer.dataset.task='analysis';answer.children[1].hidden=true;
-      answer.className+=' chat-directory-loading';answer.setAttribute('aria-busy','true');
-      try {
+      const draft=directoryDraft();
+      await prepareAssistantSourceAnalysis(plan.parameters,generation,'正在加载目录并准备分析配置…',async()=>{
         if(JSON.stringify(directoryDraft())!==JSON.stringify(draft)) throw new Error('目录选择已改变，请重新确认。');
-        const admitted=await submitDirectory();
-        renderChatText(answer.children[0],'目录已接入，正在准备 Trace…');
-        await uploadAssistantAttachments(generation,[{id:admitted.id}],text=>{renderChatText(answer.children[0],text);},()=>conversation!==state.assistantConversation);
-        if(generation!==state.generation || conversation!==state.assistantConversation) throw new Error('会话状态已改变，请重新提交分析。');
-        await fillAssistantAnalysis({...parameters,dataset_ids:[admitted.id]});
-        if(generation!==state.generation || conversation!==state.assistantConversation) throw new Error('会话状态已改变，请重新提交分析。');
-        if(state.assistantExecuting) tab('assistant');
-        renderChatText(answer.children[0],'Trace 已准备完成，请在弹窗中确认分析设置。');
-        openAnalysisDialog(generation);
-      } catch(error) {
-        renderChatText(answer.children[0],'目录准备未完成，请重试。');throw error;
-      } finally {
-        answer.className=answer.className.replace(' chat-directory-loading','');answer.removeAttribute('aria-busy');
-      }
+        return submitDirectory();
+      });
       return;
     }
     const draft=directoryDraft(), answer=assistantMessage('确认从登记目录导入以下数据：');answer.append(node('pre',JSON.stringify(draft,null,2)));
     assistantConfirm(answer,'确认导入',generation,() => {if($('directory-form').dataset.busy) throw new Error('目录表单正在提交，请等待结果。');if(JSON.stringify(directoryDraft()) !== JSON.stringify(draft)) throw new Error('目录表单已改变，请重新确认。');return submitDirectory();});return;
+  }
+  if(action === 'import_version') {
+    await prepareAssistantSourceAnalysis(plan.parameters || {},generation,'正在查找版本并准备分析配置…',async checkCurrent=>{
+      const groups=await resolveAssistantVersion(plan.parameters || {},checkCurrent);checkCurrent();
+      return submitVersionSelection(groups,generation);
+    });return;
   }
   if(['upload','directory','version'].includes(action)) {
     tab('datasets');$('source-select').value = action;$('source-select').dispatchEvent(new Event('change'));

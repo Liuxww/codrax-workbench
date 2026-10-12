@@ -881,9 +881,18 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                             filename='Codrax-windows-template.xlsx')
     @app.get('/')
     def index():return HTMLResponse(index_html)
+    @app.get('/help/user-guide')
+    def user_guide(request:Request):
+        user(request)
+        return HTMLResponse(ui_assets['user-guide.html'])
+    @app.get('/help/reference/{name}')
+    def help_reference(name:str,request:Request):
+        user(request)
+        from .console_help import reference_document
+        return FileResponse(reference_document(name),media_type='text/markdown; charset=utf-8',filename=name)
     @app.get('/web/{name}')
     def asset(name:str,request:Request):
-        if name not in ui_assets:raise WorkbenchError('not_found',404)
+        if name not in ui_assets or name=='user-guide.html':raise WorkbenchError('not_found',404)
         if request.query_params.get('v') not in (None,release):raise WorkbenchError('release_changed',409)
         return Response(ui_assets[name],media_type={'app.js':'text/javascript','watermark.js':'text/javascript','upload-hash.js':'text/javascript','style.css':'text/css','codrax.svg':'image/svg+xml'}[name])
     return app

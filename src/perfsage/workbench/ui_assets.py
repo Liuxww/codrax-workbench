@@ -6,7 +6,7 @@ from pathlib import Path
 def load_ui():
     root = Path(__file__).parent
     web = root / 'web'
-    assets = {name: (web / name).read_bytes() for name in ('app.js', 'style.css', 'codrax.svg', 'watermark.js', 'upload-hash.js')}
+    assets = {name: (web / name).read_bytes() for name in ('app.js', 'style.css', 'codrax.svg', 'watermark.js', 'upload-hash.js', 'user-guide.html')}
     html = (web / 'index.html').read_text(encoding='utf-8')
     digest = hashlib.sha256()
     for path in sorted(root.glob('*.py')):
