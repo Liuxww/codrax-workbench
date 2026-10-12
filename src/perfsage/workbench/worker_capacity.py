@@ -1,19 +1,26 @@
 """Small admission projections; never parse a Trace to decide capacity."""
 import json
+from .contracts import runtime_limits
 
 
-def allocated_workers(job):
+def allocated_workers(job, deployment_workers=None):
     projection=json.loads(job['projection'] or '{}')
-    return int(projection.get('allocated_workers') or
-               json.loads(job['request']).get('configuration',{}).get('workers',2))
+    if projection.get('allocated_workers') is not None:
+        return max(1,int(projection['allocated_workers']))
+    # Legacy running engines must reserve their actual frozen process budget.
+    # A queued task's profile is not a capacity authority.
+    if job['engine_run_id']:
+        frozen=json.loads(job['request']).get('configuration',{}).get('workers')
+        if frozen is not None:return max(1,int(frozen))
+    return max(1,int(deployment_workers if deployment_workers is not None else runtime_limits()['workers']))
 
 
-def worker_demand(store,job,request):
+def worker_demand(store,job,request,deployment_workers=None):
     # A resumed engine already owns a frozen worker configuration. Do not
     # silently change that configuration or under-reserve its running tree.
     if job['engine_run_id']:
-        return allocated_workers(job)
-    requested=int(request['configuration'].get('workers',2))
+        return allocated_workers(job,deployment_workers)
+    requested=max(1,int(deployment_workers if deployment_workers is not None else runtime_limits()['workers']))
     windows=request.get('windows',[])
     if windows:
         return min(requested,max(1,len(windows)))

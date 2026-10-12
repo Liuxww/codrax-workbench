@@ -177,7 +177,7 @@ class Scheduler:
             unresolved=db.execute("SELECT * FROM jobs WHERE status='recovery_required' AND pid IS NOT NULL").fetchall()
         live=[row for row in unresolved if process_alive(row['pid'],row['start_identity'])]
         if kind=='prepare' and sum(row['kind']==kind for row in live)+sum(item['kind']==kind for item in self.active.values())>=1:return []
-        reserved=sum(allocated_workers(row) for row in live if row['kind']=='analysis')
+        reserved=sum(allocated_workers(row,self.limits['workers']) for row in live if row['kind']=='analysis')
         free=self.limits['workers']-reserved-sum(item.get('workers',0) for item in self.active.values())
         if kind=='analysis' and free<=0:return []
         if kind=='analysis' and self.observed_rss>=self.limits['max_tree_rss_bytes']:return []
@@ -210,7 +210,7 @@ class Scheduler:
                 continue
             if version_ids and (not current_version or occupied):continue
             if job['kind']=='analysis':
-                if job['engine_run_id'] and allocated_workers(job)>free:continue
+                if job['engine_run_id'] and allocated_workers(job,self.limits['workers'])>free:continue
                 with self.store.db() as db:
                     datasets=[db.execute('SELECT status,request FROM datasets WHERE id=? AND project_id=?',(value,job['project_id'])).fetchone()
                               for value in request['dataset_ids']]
@@ -263,7 +263,7 @@ class Scheduler:
                            (tree.pid,tree.identity,job['id'],attempt))
                 db.execute('UPDATE attempts SET pid=?,start_identity=? WHERE job_id=? AND number=?',
                            (tree.pid,tree.identity,job['id'],attempt))
-            workers=(workers if workers is not None else allocated_workers(job)) if job['kind']=='analysis' else 0
+            workers=(workers if workers is not None else allocated_workers(job,self.limits['workers'])) if job['kind']=='analysis' else 0
             self.active[job['id']]=dict(tree=tree,project=job['project_id'],user=job['creator'],kind=job['kind'],workers=workers)
             tree.release(token)
         except Exception:
@@ -294,9 +294,10 @@ class Scheduler:
                     else:
                         with self.store.db() as db:
                             recovery=db.execute("SELECT * FROM jobs WHERE status='recovery_required' AND pid IS NOT NULL").fetchall()
-                        reserved=sum(allocated_workers(row) for row in recovery if row['kind']=='analysis' and process_alive(row['pid'],row['start_identity']))
+                        reserved=sum(allocated_workers(row,self.limits['workers']) for row in recovery if row['kind']=='analysis' and process_alive(row['pid'],row['start_identity']))
                         free=self.limits['workers']-reserved-sum(item.get('workers',0) for item in self.active.values())
-                        demand=worker_demand(self.store,chosen,validate_request(chosen))
+                        if free<=0:break
+                        demand=worker_demand(self.store,chosen,validate_request(chosen),self.limits['workers'])
                         # Give other ready jobs a first-wave share; retain the
                         # existing project/user round-robin order.
                         share=max(1,free//len(rows))

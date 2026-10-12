@@ -159,13 +159,49 @@ def test_admin_resume_does_not_restore_creator_authorization(store):
         assert db.execute("SELECT role FROM members WHERE user_id='u1' LIMIT 1").fetchone()[0]=='viewer'
 
 
-def test_worker_request_is_an_upper_bound_without_changing_frozen_request(store):
+def test_old_worker_request_is_preserved_but_not_a_capacity_limit(store):
     request=dict(dataset_ids=['fixture-p1'],kind='trace',configuration={'workers':3})
     job(store,'a',request=encode(request))
     scheduler=Scheduler(store)
     assert scheduler._queue('analysis')
     assert json.loads(get_job(store,'a')['request'])['configuration']['workers']==3
     assert get_job(store,'a')['error_code'] is None
+
+
+@pytest.mark.parametrize('configured',[1,2,64,None])
+def test_worker_demand_uses_deployment_not_profile(store,configured):
+    from perfsage.workbench.worker_capacity import worker_demand,allocated_workers
+    configuration={} if configured is None else dict(workers=configured)
+    request=dict(dataset_ids=['fixture-p1'],kind='trace',configuration=configuration)
+    job(store,'a',request=encode(request))
+    with store.db(write=True) as db:
+        db.execute("UPDATE datasets SET manifest=? WHERE id='fixture-p1'",
+            (encode(dict(complete=True,entries=[dict(kind='trace',asset_id=str(i)) for i in range(32)])),))
+    row=get_job(store,'a')
+    assert worker_demand(store,row,request,16)==16
+    assert worker_demand(store,row,dict(request,windows=[{},{}]),16)==2
+    assert allocated_workers(row,16)==16
+
+
+def test_old_small_profile_can_fill_deployment_capacity(store,monkeypatch):
+    request=dict(dataset_ids=['fixture-p1'],kind='trace',configuration=dict(workers=1))
+    job(store,'a',request=encode(request))
+    with store.db(write=True) as db:
+        db.execute("UPDATE datasets SET manifest=? WHERE id='fixture-p1'",
+            (encode(dict(complete=True,entries=[dict(kind='trace',asset_id=str(i)) for i in range(32)])),))
+    scheduler=Scheduler(store,dict(workers=16));scheduler.started=True
+    monkeypatch.setattr(scheduler,'_poll',lambda:None)
+    allocations=[]
+    def launch(row,workers=None):
+        allocations.append(workers)
+        scheduler.active[row['id']]=dict(kind='analysis',workers=workers,project='p1',user='u1')
+        with store.db(write=True) as db:db.execute("UPDATE jobs SET status='running' WHERE id=?",(row['id'],))
+    monkeypatch.setattr(scheduler,'_launch',launch)
+    scheduler.tick()
+    assert allocations==[16]
+    job(store,'b',request=encode(request))
+    scheduler.tick()
+    assert allocations==[16]
 
 
 def test_shared_worker_budget_allows_same_user_and_project(store,monkeypatch):
@@ -208,6 +244,17 @@ def test_window_demand_and_resumed_demand(store):
     with store.db(write=True) as db:
         db.execute("UPDATE jobs SET engine_run_id='r',projection=? WHERE id='a'",(encode(dict(allocated_workers=4)),))
     assert worker_demand(store,get_job(store,'a'),request)==4
+
+
+def test_resume_reserves_frozen_allocation_even_after_limit_is_lowered(store):
+    from perfsage.workbench.worker_capacity import allocated_workers,worker_demand
+    request=dict(dataset_ids=['fixture-p1'],configuration=dict(workers=24))
+    job(store,'old',engine_run_id='r',request=encode(request))
+    row=get_job(store,'old')
+    assert allocated_workers(row,16)==24
+    assert worker_demand(store,row,request,16)==24
+    scheduler=Scheduler(store,dict(workers=16))
+    assert scheduler._queue('analysis')==[]
 
 
 def test_server_default_capacity_and_explicit_override(monkeypatch):
