@@ -33,8 +33,8 @@ from .analysis.network import network_function_kind, network_state_intervals
 from .analysis.explanations import needs_state_intervals, state_rows_in_window
 from .analysis.scheduler_patterns import scheduler_transitions
 
-TRACE_FACT_VERSION='trace-facts/16-source-clock-bounds'
-TRACE_QUERY_VERSION='trace-query/19-platform-scheduler-domains'
+TRACE_FACT_VERSION='trace-facts/17-thread-exit-state'
+TRACE_QUERY_VERSION='trace-query/20-thread-exit-state'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
               'render','draw','traversal','measure','layout','present','gpu','surface','compose',

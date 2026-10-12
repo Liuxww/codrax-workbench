@@ -814,6 +814,12 @@ def _without_excluded_jank_threads(metrics,parsed):
         if record.get('metric_kind')!='jank':
             kept.append(record);continue
         scope=record.get('scope') or {}
+        # A qualifying radar event and its observed frame identity are the
+        # authority; package-shaped comm names are only a heuristic for other
+        # detectors. Preserve explicit exclusions for radar as well.
+        radar=(record.get('snapshot_id')=='trace-derived' and
+               record.get('metric_definition_id')=='jank_event_sync' and
+               record.get('authority')=='trace_marker' and scope.get('detector')=='jank_event_sync')
         reject=excluded_jank_thread(record.get('thread_name')) or excluded_jank_thread(scope.get('thread_name'))
         for location in record.get('locations') or []:
             if reject:break
@@ -825,7 +831,7 @@ def _without_excluded_jank_threads(metrics,parsed):
                 if any(tid is not None and excluded_jank_thread(names.get(str(tid))) for tid in identities):
                     reject=True;break
                 candidates=aosp_threads.get((record.get('side'),str(location.get('trace_id'))),set())
-                if any(tid is not None and (int(tid) in candidates or scope.get('platform') in ('aosp','android'))
+                if not radar and any(tid is not None and (int(tid) in candidates or scope.get('platform') in ('aosp','android'))
                        and not application_frame_thread_name(names.get(str(tid),names.get(int(tid))))
                        for tid in identities):
                     reject=True;break

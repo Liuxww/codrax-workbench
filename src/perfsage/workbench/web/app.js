@@ -511,6 +511,12 @@ async function showJob(id) {
   if (generation !== state.generation || state.selectedJob !== id || revision !== state.detailRevision) return;
   $('job-detail').hidden = false; $('job-detail-backdrop').hidden = false; $('job-detail-content').replaceChildren();
   const job = detail.job || detail; $('job-detail-content').append(node('h3',jobTitle(state.jobs.find(item => item.id === id) || job)),node('p',`${job.id} · ${jobStatus(job)}`,'detail-identity'),jobActions(job));
+  if((detail.creation_choices || []).length) {
+    const card=node('section',null,'job-creation-choices');card.append(node('h4','创建时的选择'));
+    const list=node('dl');
+    for(const choice of detail.creation_choices) list.append(node('dt',choice.label),node('dd',choice.value));
+    card.append(list);$('job-detail-content').append(card);
+  }
   const storage=job.result_storage;
   if(storage && storage.state!=='local') {
     $('job-detail-content').append(node('p',storage.state==='archived' ? '结果保存在归档服务器；加载后可在线查看和下载，无需重新分析。' : `结果传输：${(storage.finished_bytes/1048576).toFixed(1)} / ${(storage.total_bytes/1048576).toFixed(1)} MiB`));

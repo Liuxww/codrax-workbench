@@ -233,10 +233,14 @@ async function main() {
   route=async()=>({body:{configuration_complete:true,checked_at:1,items:[{name:'Codrax',status:'discovered',runtime_status:'running'}]}});await run('loadCodraxSlots()');assert.equal(get('codrax-slots').children[0].className,'slot-item slot-busy');
   route=async()=>{throw Error('offline')};await run('loadCodraxSlots()');assert.match(get('codrax-summary').textContent,/无法确认/);assert.equal(get('codrax-slots').children.length,1);assert.equal(get('codrax-slots').children[0].className,'slot-item slot-unknown');
   run("state.user={id:'u'};state.csrf='csrf';state.project={id:'p',allowed_actions:['analyze']}");
-  let current={id:'job',status:'running',allowed_actions:['cancel'],created:1,progress:{phase:'analysis',resources:{elapsed_seconds:3,peak_rss_bytes:1048576}}};
+  let current={id:'job',status:'running',allowed_actions:['cancel'],created:1,creation_choices:[{label:'分析平台',value:'安卓应用'},{label:'分析数据',value:'<script>unsafe</script>.ftrace'}],progress:{phase:'analysis',resources:{elapsed_seconds:3,peak_rss_bytes:1048576}}};
   let artifacts=[];
   route=async path=>({body:path==='/jobs/job' ? current : path.endsWith('/artifacts') ? {items:artifacts} : {items:[]}});
   await run("showJob('job')");assert.match(text(get('job-detail-content')),/3.0 秒/);
+  assert.match(text(get('job-detail-content')),/创建时的选择/);
+  assert.match(text(get('job-detail-content')),/安卓应用/);
+  const choicesCard=get('job-detail-content').children.find(x=>x.className==='job-creation-choices');
+  assert.equal(choicesCard.children[1].children[3].textContent,'<script>unsafe</script>.ftrace');
   assert.doesNotMatch(text(get('job-detail-content')),/峰值内存|MiB|GiB|peak_rss/);
   const chatJob=run("assistantJobProgress({id:'job',status:'running'});tab('assistant');state.assistantExecuting=true;assistantJobProgress({id:'job',status:'running'})");
   chatJob.children.find(x=>x.tag==='button').listeners.click();

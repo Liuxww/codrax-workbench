@@ -844,8 +844,8 @@ class StateIndex:
             return totals
         totals={s:v[hi]-v[lo] for s,v in self.prefix.items()}
         first,last=self.rows[lo],self.rows[hi-1]
-        totals[first[2]]-=max(0,a-first[0])
-        totals[last[2]]-=max(0,last[1]-b)
+        if first[2] in totals:totals[first[2]]-=max(0,a-first[0])
+        if last[2] in totals:totals[last[2]]-=max(0,last[1]-b)
         return totals
 
     def slices(self,a,b):

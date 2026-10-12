@@ -61,6 +61,21 @@ const SHOW_FRAME_KEY_EVIDENCE = true;
     const t=Number(i.target?.frame_duration_ms),b=Number(i.baseline?.frame_duration_ms);
     return Number.isFinite(t)&&Number.isFinite(b)?t-b:-Infinity;
   }
+  function frameCauseUnresolved(item){
+    const placeholders=new Set(['原因未明确','原因未明','根因未明确','原因待确认','长帧原因待确认','帧间隔原因待确认','Fence关联帧原因待确认']);
+    const results=item.conclusion_mode==='difference' && item.difference_results?.length
+      ? item.difference_results : item.target?.analysis_results || [];
+    const titles=results.map(row=>row.root_cause).filter(Boolean);
+    if(!titles.length && item.target?.root_cause)titles.push(item.target.root_cause);
+    return !titles.length || titles.every(title=>placeholders.has(String(title).trim()));
+  }
+  function compareReportFrames(a,b,order){
+    const unresolved=Number(frameCauseUnresolved(a))-Number(frameCauseUnresolved(b));
+    if(unresolved)return unresolved;
+    if(order==='target_duration_desc')return Number(b.target?.frame_duration_ms||-Infinity)-Number(a.target?.frame_duration_ms||-Infinity);
+    if(order==='match_score_desc')return Number(b.baseline_match?.score||-Infinity)-Number(a.baseline_match?.score||-Infinity);
+    return durationDiff(b)-durationDiff(a);
+  }
   function kv(label,value){
     if(value===null||value===undefined||value==="")return"";
     return `<div><div class="kv-label">${esc(label)}</div><div class="kv-value">${esc(value)}</div></div>`;
@@ -483,11 +498,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         if(i.baseline.frame_status !== frb.value) return false;
       }
       return true;
-    }).sort((a,b)=>{
-      if(frsort.value==="target_duration_desc")return Number(b.target?.frame_duration_ms||-Infinity)-Number(a.target?.frame_duration_ms||-Infinity);
-      if(frsort.value==="match_score_desc")return Number(b.baseline_match?.score||-Infinity)-Number(a.baseline_match?.score||-Infinity);
-      return durationDiff(b)-durationDiff(a);
-    });
+    }).sort((a,b)=>compareReportFrames(a,b,frsort.value));
     frcount.textContent=rows.length;
     frlist.innerHTML=rows.length?rows.map(frameCard).join(""):`<div class="empty-state">${items.length?'当前筛选条件下暂无帧数据':'无丢帧'}</div>`;
     bindTraceOpenButtons(document);

@@ -27,7 +27,7 @@ def _source():return {'source_id':'trace-a','side':'target'}
 
 
 @pytest.mark.parametrize('name',['Lynx_TASM','Animator-Render','RenderThread','binder:123_1'])
-@pytest.mark.parametrize('mode',['frame_duration','frame_interval','jank_event_sync'])
+@pytest.mark.parametrize('mode',['frame_duration','frame_interval'])
 def test_non_package_workers_do_not_enter_application_frame_analysis(name,mode):
     raw=_raw();raw['thread_names']={'10':name}
     assert detect(raw,_source(),{'mode':mode})==[]
@@ -43,6 +43,35 @@ def test_non_package_workers_do_not_enter_application_frame_analysis(name,mode):
 def test_package_suffix_frame_threads_are_retained(name):
     raw=_raw();raw['thread_names']={'10':name}
     assert len(detect(raw,_source(),{'mode':'frame_duration'}))==1
+
+
+@pytest.mark.parametrize('name',['com.tencent.mm:appbrand0','Lynx_TASM','Animator-Render','binder:123_1'])
+@pytest.mark.parametrize('frame_name',['Choreographer#doFrame 42','doFrame 42'])
+def test_radar_validated_frames_do_not_require_package_thread_names(name,frame_name):
+    from copy import deepcopy
+    from perfsage.vnext.platform_scope import select_platform_metrics
+    raw=_raw();raw['thread_names']={'10':name}
+    raw['functions']['10'][0]['name']=frame_name
+    source=dict(_source(),path='synthetic.ftrace')
+    records=detect(raw,source,{'mode':'jank_event_sync'})
+    assert len(records)==1
+    kept,excluded=_without_excluded_jank_threads(records,[(source,raw,{})])
+    assert kept==records and not excluded
+    for platform in ('aosp','guest'):
+        assert select_platform_metrics(kept,platform)[0]==records
+    # A normal frame detector still applies the package-name heuristic.
+    assert detect(raw,source,{'mode':'frame_duration'})==[]
+    invalid=deepcopy(raw)
+    invalid['functions']['10'][1]['name']='jank_event_sync: jank_frames=6'
+    assert detect(invalid,source,{'mode':'jank_event_sync'})==[]
+    invalid=deepcopy(raw);invalid['functions']['10'][0]['marker_complete']=False
+    assert detect(invalid,source,{'mode':'jank_event_sync'})==[]
+    invalid=deepcopy(raw);invalid['thread_names']={'10':'android.anim'}
+    assert detect(invalid,source,{'mode':'jank_event_sync'})==[]
+    invalid=deepcopy(raw);invalid['thread_names']={'10':'com.example'}
+    bad_records=detect(invalid,source,{'mode':'jank_event_sync'})
+    invalid['thread_names']={'10':'android.anim'}
+    assert _without_excluded_jank_threads(bad_records,[(source,invalid,{})])[0]==[]
 
 
 def test_external_worker_metric_is_filtered_before_investigation():
@@ -463,6 +492,30 @@ def test_event_sync_directory_cli_preserves_window_and_links_owned_render_thread
     assert any(any(r['thread_id']==11 and r['name']=='glCompileShader'
                    for r in f['result'].get('associated_render_functions',[])) for f in findings)
     assert (Path(output['run_dir'])/'report.html').is_file()
+
+
+@pytest.mark.parametrize('platform',['aosp','guest'])
+def test_miniprogram_radar_reaches_findings_and_report(tmp_path,platform):
+    from perfsage.vnext.legacy_report_adapter import adapt
+    trace=tmp_path/'miniprogram.ftrace'
+    trace.write_text('\n'.join([
+        'com.tencent.mm:appbrand0-10 (10) [000] .... 99.900000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=com.tencent.mm:appbrand0 next_pid=10 next_prio=120',
+        'com.tencent.mm:appbrand0-10 (10) [000] .... 100.000000: tracing_mark_write: B|10|Choreographer#doFrame 42',
+        'com.tencent.mm:appbrand0-10 (10) [000] .... 100.139000: tracing_mark_write: B|10|jank_event_sync: jank_frames=7',
+        'com.tencent.mm:appbrand0-10 (10) [000] .... 100.139100: tracing_mark_write: E|10',
+        'com.tencent.mm:appbrand0-10 (10) [000] .... 100.140000: tracing_mark_write: E|10',
+        'com.tencent.mm:appbrand0-10 (10) [000] .... 100.150000: sched_switch: prev_comm=com.tencent.mm:appbrand0 prev_pid=10 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120',
+    ])+'\n',encoding='utf-8')
+    config=tmp_path/'config.json'
+    config.write_text(json.dumps({'frame_platform':platform,'analysis_intensity':'low'}),encoding='utf-8')
+    run=create_run([trace],tmp_path/'runs',jank_mode='jank_event_sync',config_path=config,workers=1)
+    result=analyze_run(run,workers=1)
+    assert len(result['metrics'])==1
+    assert result['metrics'][0]['scope']['do_frame_vsync_id']==42
+    assert result['findings']
+    report=adapt(result)
+    assert len(report['frame']['items'])==1
+    assert report['frame']['items'][0]['target']['vsync_id']==42
 
 
 def test_marker_import_registers_custom_name_for_compact_discovery(tmp_path):

@@ -12,11 +12,11 @@ from statistics import median
 
 from .contracts import stable_id, validate_metric
 from ..trace_markers import is_non_stack_marker
-from ..aosp_frame_identity import application_frame_thread
+from ..aosp_frame_identity import application_frame_thread, DO_FRAME as AOSP_FRAME
 
 
 JANK_MODES=('jank_event_sync','trace_marker','frame_duration','frame_interval','present_fence','external')
-JANK_DETECTION_VERSION='jank-detection/10-package-frame-roots'
+JANK_DETECTION_VERSION='jank-detection/11-radar-event-authority'
 EXCLUDED_JANK_THREAD_NAMES=frozenset({'android.anim'})
 DO_FRAME=re.compile(r'^Choreographer#doFrame\s+(\d+)\s*$')
 HM_APP_FRAME=re.compile(r'^(?:H:)?OnVsyncEvent\s+now:(\d+)\b',re.I)
@@ -246,7 +246,7 @@ def _event_frame(row,by_id,frames):
         if parent_id in seen:break
         seen.add(parent_id);current=by_id.get(parent_id)
         if current is None:break
-        if (DO_FRAME.match(current.get('name','')) and not is_non_stack_marker(current) and current.get('marker_complete',True)
+        if (AOSP_FRAME.match(current.get('name','')) and not is_non_stack_marker(current) and current.get('marker_complete',True)
                 and current['start_ns']<=row['start_ns']<current['end_ns']):
             return current,'do_frame_ancestor'
     candidates=[frame for frame in frames if frame['start_ns']<=row['start_ns']<frame['end_ns']]
@@ -259,11 +259,13 @@ def _event_sync(raw,source,config,diagnostics=None):
     details.update(matched_markers=0,invalid_fields=0,below_threshold=0,
                    unassociated_markers=0,qualifying_markers=0)
     output=[];seen=set();period=config['jank_frame_period_ms'];threshold=config['jank_frames_gt']
-    revision=stable_id('event-sync-rule',dict(jank_frames_gt=threshold,jank_frame_period_ms=period))
+    revision=stable_id('event-sync-rule',dict(jank_frames_gt=threshold,jank_frame_period_ms=period,
+                                           detector_version=JANK_DETECTION_VERSION))
     for tid,rows in raw.get('functions',{}).items():
-        if not application_frame_thread(raw,tid):continue
+        names=raw.get('thread_names') or {}
+        if excluded_jank_thread(names.get(str(tid),names.get(int(tid)))):continue
         by_id={item.get('id'):item for item in rows if item.get('id') is not None}
-        frames=[item for item in rows if DO_FRAME.match(item.get('name','')) and not is_non_stack_marker(item) and
+        frames=[item for item in rows if AOSP_FRAME.match(item.get('name','')) and not is_non_stack_marker(item) and
                 item.get('marker_complete',True) and item['end_ns']>item['start_ns']]
         for row in rows:
             match=JANK_EVENT.match(row.get('name',''))
@@ -279,7 +281,7 @@ def _event_sync(raw,source,config,diagnostics=None):
             frame,association=_event_frame(row,by_id,frames)
             if frame is None:
                 details['unassociated_markers']+=1;continue
-            vsync_id=int(DO_FRAME.match(frame['name']).group(1))
+            vsync_id=int(AOSP_FRAME.match(frame['name']).group(1))
             end=int(frame['end_ns']);window_ns=max(1,int(round(count*period*1_000_000)))
             start=end-window_ns
             identity=(int(tid),frame.get('id'),frame['start_ns'],end,vsync_id)

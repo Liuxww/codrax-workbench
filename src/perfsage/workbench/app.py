@@ -122,6 +122,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         job=identity('job');now=time.time()
         db.execute('INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,dataset_id,engine_request_id,created,updated,scheduled_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
                    (job,project,actor['id'],kind,key,digest,encode(request),'queued',dataset,identity('eng') if kind=='analysis' else None,now,now,scheduled_at))
+        from .job_choices import creation_choices
+        profile=db.execute('SELECT name FROM profiles WHERE id=? AND revision=?',(request.get('profile_id'),request.get('profile_revision'))).fetchone()
+        choices=creation_choices(db,request,kind,dataset,profile['name'] if profile else None,scheduled_at)
+        db.execute('UPDATE jobs SET projection=? WHERE id=?',(encode(dict(creation_choices=choices)),job))
         audit(db,actor['id'],'job.submit',job,project,dict(scheduled_at=scheduled_at) if scheduled_at is not None else None)
         return dict(db.execute('SELECT * FROM jobs WHERE id=?',(job,)).fetchone())
 
@@ -726,7 +730,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     def job_get(job_id:str,request:Request):
         actor,row=resource(request,'jobs',job_id)
         result=public_job(row,job_actions(row,actions(actor,row['project_id']),actor))
-        with store.db() as db:result['result_storage']=archive_summary(db,job_id)
+        with store.db() as db:
+            result['result_storage']=archive_summary(db,job_id)
+            from .job_choices import detail_choices
+            result['creation_choices']=detail_choices(db,row)
         projection=json.loads(row['projection'] or '{}')
         if row['kind']=='analysis' and row['status'] in ('failed','partial') and not projection.get('analysis_error_code'):
             # Older jobs did not persist the engine's failure classification.

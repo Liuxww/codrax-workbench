@@ -124,11 +124,18 @@ class StateDurationOperator:
         self.states = tuple(states)
         if not self.states or len(set(self.states))!=len(self.states):
             raise ValueError('states must be nonempty and unique')
-        self.rows = [(integer(a), integer(b), self.states.index(s)) for a,b,s,*_ in rows]
+        # Exited is a lifecycle fact, not scheduled or blocked CPU time. Keep
+        # it in validation, but omit it from the selected-state accumulation.
+        # Other undeclared states still raise instead of silently hiding them.
+        self.rows = [(integer(a), integer(b),
+                      -1 if s=='exited' and s not in self.states else self.states.index(s))
+                     for a,b,s,*_ in rows]
         if any(b <= a for a,b,_ in self.rows):
             raise ValueError('state intervals must have positive duration')
         if any(r[0] < l[1] for l,r in zip(self.rows,self.rows[1:])):
             raise ValueError('state intervals must be sorted and nonoverlapping')
+        if any(row[2]<0 for row in self.rows):
+            self.rows = [row for row in self.rows if row[2]>=0]
         self._arrays = None
         self._library = None
 

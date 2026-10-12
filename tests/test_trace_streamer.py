@@ -88,6 +88,36 @@ def test_state_records_merge_clip_and_sort_per_thread(database):
     assert totals['running']==80 and totals['runnable']==30 and totals['io']==10
 
 
+def test_exited_state_preserved_but_not_counted_as_scheduling_time(database):
+    from perfsage.interval_ops import StateDurationOperator
+    from perfsage.native_trace import StateIndex, STATES
+    with sqlite3.connect(str(database)) as db:
+        db.execute('DELETE FROM thread_state')
+        db.executemany('INSERT INTO thread_state VALUES(?,?,?,?,?,?,NULL)',[
+            (1,100,20,500,0,'Running'),(2,120,30,500,None,'X'),
+            (3,160,10,600,None,'x')])
+    with TraceStreamerIndex(database) as index:
+        records=list(index.iter_state_records())
+        assert records[1][4]==6 and index.state_name(6)=='exited'
+        assert records[2][4]==6
+    raw=_read_compact_query_facts(discovery(database),[(100,170)])
+    rows=raw['states']['500']
+    assert [row[2] for row in rows]==['running','exited']
+    windows=[(100,150),(110,130),(120,150),(150,150)]
+    operator=StateDurationOperator(rows,STATES)
+    for backend in ('python','numpy'):
+        measured=operator.query(windows,backend)
+        assert [list(row) for row in measured]==[
+            [20,0,0,0,0,30],[10,0,0,0,0,10],
+            [0,0,0,0,0,30],[0,0,0,0,0,0]]
+    index=StateIndex(rows)
+    assert index.totals(120,150)=={state:0 for state in STATES}
+    assert index.totals(110,130)['running']==10
+    assert index.slices(120,150)[0]['state']=='exited'
+    with pytest.raises(ValueError):StateDurationOperator([(0,10,'unknown')],STATES)
+    with pytest.raises(ValueError):StateDurationOperator([(0,10,'running'),(5,20,'exited')],STATES)
+
+
 def test_state_overlap_half_open_queries_and_equal_start_order(database):
     with sqlite3.connect(str(database)) as db:
         db.execute('DELETE FROM thread_state')

@@ -297,7 +297,7 @@ class TraceStreamerIndex:
         Preserve adjacent records and gaps rather than inventing transitions.
         """
         clause,values=self._range()
-        codes={'Running':1,'R':2,'R+':2,'S':3,'D':4,'D-NIO':4,'D-IO':5}
+        codes={'Running':1,'R':2,'R+':2,'S':3,'D':4,'D-NIO':4,'D-IO':5,'X':6,'x':6}
         pending=None
         for row_id,start,duration,tid,cpu,state in self.db.execute(
                 'SELECT id,ts,dur,tid,cpu,state FROM thread_state WHERE dur>0 AND dur<9223372036854775807'+clause+' ORDER BY tid,ts,id',values):
@@ -317,7 +317,7 @@ class TraceStreamerIndex:
 
     @staticmethod
     def state_name(code):
-        return {1:'running',2:'runnable',3:'sleep',4:'d',5:'io'}.get(code,'unknown')
+        return {1:'running',2:'runnable',3:'sleep',4:'d',5:'io',6:'exited'}.get(code,'unknown')
 
     def iter_wakes(self):
         if 'instant' not in self.tables: return
