@@ -1276,15 +1276,19 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
     from .importer import partition_parse_sources
     admitted,excluded=partition_parse_sources(manifest['sources'],config.get('trace_conversion'))
     batches=source_batches(admitted,manifest.get('local_scopes') or [],config.get('trace_conversion'))
-    if any(batch['case_identities'] for batch in batches):
+    # Independent captures need no task-wide raw working set. Keep comparison
+    # groups intact: arbitrary chunks must never redefine baseline candidates.
+    if not any(row.get('side')=='baseline' for row in admitted):
+        batches=[dict(batch,sources=batch['sources'][offset:offset+workers])
+            for batch in batches for offset in range(0,len(batch['sources']),workers)
+            if not batch['case_identities']] + [batch for batch in batches if batch['case_identities']]
+        order={row['source_id']:index for index,row in enumerate(admitted)}
+        batches.sort(key=lambda batch:min(order[row['source_id']] for row in batch['sources']))
+    if any(batch['case_identities'] for batch in batches) or len(batches)>1:
         return _analyze_case_batches(context,batches,excluded,resume=resume)
     # Unidentified captures cannot be split by execution, but still must not
     # be parsed in-place on a shared directory.
-    from .case_working_set import stage_sources,restore_sources
-    local_sources=stage_sources(run,'unassigned',admitted,_source_snapshot_error,
-        lambda:_raise_if_cancelled(run,'trace_copy'))
-    by_id={row['source_id']:row for row in local_sources+excluded}
-    context=replace(context,manifest=dict(manifest,sources=[by_id[row['source_id']] for row in manifest['sources']]))
+    from .case_working_set import restore_sources
     parsed_sources = _parse_run_sources(context)
     with SourceQueryRuntime(workers,query_snapshot,
                             lambda: _raise_if_cancelled(run,'fact_query')) as runtime:
@@ -1300,7 +1304,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
 def _analyze_case_batches(context,batches,excluded,*,resume=False):
     """Finish evidence in an execution before admitting the next working set."""
     from .case_checkpoint import pack,combine,operation_frames
-    from .case_working_set import stage_sources,release_batch,restore_sources
+    from .case_working_set import release_batch,restore_sources
     from .case_batches import batch_metrics
     receipts=[];manifest=context.manifest
     LOG.warning('run_id=%s stage=case_batch status=planned cases=%d executions=%d batches=%d traces=%d',
@@ -1323,11 +1327,7 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
             receipts.append(saved['receipt'])
             release_batch(context.run,batch_id,batch['sources'],manifest)
         else:
-            with PhaseProgress('trace_copy',run_id=manifest['run_id'],batch=position,
-                               sources=len(batch['sources']),**(batch['case_identities'][0]
-                               if len(batch['case_identities'])==1 else {})):
-                local_sources=stage_sources(context.run,batch_id,batch['sources'],_source_snapshot_error,
-                    lambda:_raise_if_cancelled(context.run,'trace_copy'))
+            local_sources=batch['sources']
             metrics=batch_metrics(manifest.get('metrics',[]),batch['sources'])
             comparison_context=dict(manifest.get('comparison_context') or {})
             if comparison_context.get('matched_pairs'):
@@ -1441,6 +1441,37 @@ def _log_current_case_batch(run_id,status,payload):
 
 
 def _parse_source_batch(context: AnalysisContext, *, force_records=False) -> ParsedSources:
+    """Bound raw local residency by worker slots, without splitting comparison scope."""
+    from .case_working_set import stage_sources,remove_owned,restore_sources
+    sources=context.manifest['sources'];results=[];last=None
+    force_records=force_records or sum(Path(row.get('path','')).suffix.lower()=='.sys'
+                                     for row in sources)>context.workers
+    for offset in range(0,len(sources),context.workers):
+        _raise_if_cancelled(context.run,'trace_copy')
+        batch_id=stable_id('copy-batch',[context.analysis_fingerprint,
+            [row['source_id'] for row in sources[offset:offset+context.workers]]])
+        try:
+            with PhaseProgress('trace_copy',run_id=context.manifest['run_id'],
+                               sources=len(sources[offset:offset+context.workers])):
+                staged=stage_sources(context.run,batch_id,sources[offset:offset+context.workers],
+                    _source_snapshot_error,lambda:_raise_if_cancelled(context.run,'trace_copy'))
+            last=_parse_staged_source_batch(replace(context,
+                manifest=dict(context.manifest,sources=staged,_parse_progress_offset=offset,
+                    _parse_progress_total=len(sources))),force_records=force_records)
+            restore_sources([row[0] for row in last.parsed])
+            results.extend(last.parsed)
+        finally:
+            # Parsed indexes/DBs remain until evidence consumers finish. Only
+            # task-owned raw copies are released, never external originals.
+            remove_owned(context.run,context.run/'case-inputs'/batch_id)
+        append_event(context.run,run_id=context.manifest['run_id'],stage='parse',
+            status='completed' if offset+context.workers>=len(sources) else 'running',
+            finished=len(results),total=len(sources))
+    if last is None:return _parse_staged_source_batch(context,force_records=force_records)
+    return replace(last,parsed=results)
+
+
+def _parse_staged_source_batch(context: AnalysisContext, *, force_records=False) -> ParsedSources:
     """Parse each content digest once; preserve ordered aliases and pool retry behavior."""
     backend = context.backend
     config = context.config
@@ -1488,14 +1519,18 @@ def _parse_source_batch(context: AnalysisContext, *, force_records=False) -> Par
             parsed.append(_open_parse_result(task, _reference_parse_result(task, cached))
                           if use_records else cached)
     ordered={source['source_id']:position for position,source in enumerate(analysis_sources)}
-    LOG.warning('run_id=%s stage=parse progress=%d/%d status=running cache_hits=%d',manifest['run_id'],len(parsed),len(tasks),len(parsed))
-    append_event(run,run_id=manifest['run_id'],stage='parse',status='running',finished=len(parsed),total=len(tasks),cache_hits=len(parsed))
+    def publish_parse(finished,status='running',**extra):
+        finished+=manifest.get('_parse_progress_offset',0)
+        total=manifest.get('_parse_progress_total',len(tasks))
+        if status=='completed' and finished<total:status='running'
+        LOG.warning('run_id=%s stage=parse progress=%d/%d status=%s',manifest['run_id'],finished,total,status)
+        append_event(run,run_id=manifest['run_id'],stage='parse',status=status,finished=finished,total=total,**extra)
+    publish_parse(len(parsed),cache_hits=len(parsed))
     if pending and workers==1:
         for position,task in enumerate(pending,len(parsed)+1):
             _raise_if_cancelled(run,'parse')
             parsed.append(_open_parse_result(task, parse_source(task)))
-            LOG.warning('run_id=%s stage=parse progress=%d/%d status=running',manifest['run_id'],position,len(tasks))
-            append_event(run,run_id=manifest['run_id'],stage='parse',status='running',finished=position,total=len(tasks))
+            publish_parse(position)
     elif pending:
         completed=list(parsed)
         retry=[]
@@ -1520,8 +1555,7 @@ def _parse_source_batch(context: AnalysisContext, *, force_records=False) -> Par
                     except Exception as exc:
                         source=task[0];failed=dict(source,status='failed',error=str(exc))
                         completed.append((failed,None,dict(stage='parse',status='failed',error_type=type(exc).__name__,error=str(exc))))
-                    LOG.warning('run_id=%s stage=parse progress=%d/%d status=running',manifest['run_id'],position,len(tasks))
-                    append_event(run,run_id=manifest['run_id'],stage='parse',status='running',finished=position,total=len(tasks))
+                    publish_parse(position)
                     submit_next()
         except BrokenProcessPool as exc:
             finished={row[0]['source_id'] for row in completed}
@@ -1532,9 +1566,7 @@ def _parse_source_batch(context: AnalysisContext, *, force_records=False) -> Par
             for task in retry:
                 _raise_if_cancelled(run,'parse_retry')
                 completed.append(_open_parse_result(task, parse_source(task)))
-                LOG.warning('run_id=%s stage=parse progress=%d/%d status=retrying',
-                            manifest['run_id'],len(completed),len(tasks))
-                append_event(run,run_id=manifest['run_id'],stage='parse',status='retrying',finished=len(completed),total=len(tasks))
+                publish_parse(len(completed),'retrying')
         parsed=completed
     parsed_ids={row[0]['source_id'] for row in parsed}
     by_hash={row[0].get('sha256'):row for row in parsed if row[0].get('sha256')}
@@ -1554,8 +1586,7 @@ def _parse_source_batch(context: AnalysisContext, *, force_records=False) -> Par
     if len(parsed)!=len(tasks):
         raise RuntimeError('internal parse accounting mismatch: %d/%d sources' % (len(parsed),len(tasks)))
     if tasks:
-        LOG.warning('run_id=%s stage=parse progress=%d/%d status=completed',manifest['run_id'],len(parsed),len(tasks))
-        append_event(run,run_id=manifest['run_id'],stage='parse',status='completed',finished=len(parsed),total=len(tasks))
+        publish_parse(len(parsed),'completed')
     parsed.extend(inactive)
     parsed.sort(key=lambda row:ordered[row[0]['source_id']])
     return ParsedSources(

@@ -627,16 +627,20 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     def job_actions(row,allowed,actor):
         if 'analyze' not in allowed:return []
+        from .job_deletion import deletable
+        with store.db() as db:saved=archive_summary(db,row['id'])
+        deletion=['delete'] if deletable(row,saved['state']) else []
+        if row['error_code'] in ('task_deletion_pending','task_deletion_failed'):return deletion
         archive_actions=result_archives.actions(row)
         from .version_lifecycle import version_datasets
         with store.db() as db:
             try:version_datasets(db,row['kind'],json.loads(row['request']),row['dataset_id'])
-            except WorkbenchError:return archive_actions
+            except WorkbenchError:return archive_actions+deletion
         if row['status'] in ('accepted','queued','ready','preparing','running'):
             return [] if row['cancel_requested'] else ['cancel']
         if row['status'] in ('failed','cancelled','recovery_required'):
-            return ['rerun'] if row['error_code']=='analysis_engine_changed' else ['resume','rerun']
-        if row['status'] in ('completed','partial'):return ['rerun']+archive_actions
+            return (['rerun'] if row['error_code']=='analysis_engine_changed' else ['resume','rerun'])+deletion
+        if row['status'] in ('completed','partial'):return ['rerun']+archive_actions+deletion
         return []
 
     @app.post(API+'/projects/{project}/jobs',status_code=202)
@@ -759,6 +763,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.post(API+'/jobs/{job_id}/{action}',status_code=202)
     async def job_action(job_id:str,action:str,request:Request):
         actor,row=resource(request,'jobs',job_id,'task.submit',True)
+        if action=='delete':raise WorkbenchError('action_unavailable',409)
         if action not in job_actions(row,actions(actor,row['project_id']),actor):raise WorkbenchError('action_unavailable',409)
         if action in ('archive','load-results'):
             await body(request,())
@@ -780,6 +785,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             audit(db,actor['id'],'job.'+action,job_id,row['project_id'])
         if scheduler:scheduler.notify_revocation()
         return {'id':result['id'],'accepted':True}
+
+    @app.delete(API+'/jobs/{job_id}')
+    async def job_delete(job_id:str,request:Request):
+        actor,row=resource(request,'jobs',job_id,'task.submit',True)
+        from .job_deletion import delete_job
+        result=await run_in_threadpool(delete_job,store,job_id,actor,result_archives)
+        if scheduler:scheduler.notify_revocation()
+        return result
 
     @app.get(API+'/jobs/{job_id}/artifacts')
     def artifacts(job_id:str,request:Request):

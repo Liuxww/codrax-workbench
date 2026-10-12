@@ -625,7 +625,7 @@ def test_engine_changed_job_requires_new_task(service):
     endpoint='/api/workbench/v1/jobs/'+job_id
     detail=client.get(endpoint).json()
     assert detail['error_code']=='analysis_engine_changed'
-    assert detail['allowed_actions']==['rerun']
+    assert detail['allowed_actions']==['rerun','delete']
     assert client.post(endpoint+'/resume',headers=headers).status_code==409
     result=client.post(endpoint+'/rerun',json={'request_key':'new-engine-run'},headers=headers)
     assert result.status_code==202 and result.json()['id']!=job_id

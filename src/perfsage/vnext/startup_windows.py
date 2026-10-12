@@ -144,13 +144,20 @@ def run_startup_workbook(workbook_path, workspace, *, download_workers=4,
 
 def _prepare_source(path, windows, workspace, config, association_config, cancelled):
     """Own one parser and locator per source; share facts with later analysis."""
+    from .case_working_set import staged_trace
+    with staged_trace(workspace,path,config,cancelled) as staged:
+        return _prepare_staged_source(path,windows,workspace,config,association_config,cancelled,staged)
+
+
+def _prepare_staged_source(path, windows, workspace, config, association_config, cancelled, staged):
     check_cancelled(cancelled)
     launches=[]
     if Path(path).suffix.lower() in ('.ftrace','.systrace','.trace'):
-        try:launches=scan_startups(path,association_config=association_config)
+        try:launches=scan_startups(staged['path'],association_config=association_config)
         except (OSError,ValueError):pass
+    for launch in launches:launch['trace_path']=str(path)
     identity=((config.get('source_contexts') or {}).get(str(Path(path).resolve())) or {}).get('file_identity')
-    options=dict(trace_streamer_config=config.get('trace_streamer'))
+    options=dict(trace_streamer_config=config.get('trace_streamer'),prepared_source=staged)
     if identity:options['immutable_identity']=identity
     try:
         parsed=_parse_cached(path,workspace/'trace_cache',

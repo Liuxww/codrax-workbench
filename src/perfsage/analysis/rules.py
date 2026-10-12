@@ -14,7 +14,7 @@ from .decision_models import (StateAnalyzer, StateEvidence, StateDecision, Obser
                               BlockerEvidence, BlockerClassification, IOAllocation, FunctionLoadCandidates)
 
 
-INVESTIGATION_VERSION='deterministic-investigation/36-core-scheduler-states'
+INVESTIGATION_VERSION='deterministic-investigation/37-upstream-sleep'
 
 STATE_LABELS={'running':'执行负载','runnable':'CPU调度等待','sleep':'同步等待',
               'd':'不可中断等待','io':'IO等待'}
@@ -321,20 +321,22 @@ def _analyze_running(evidence: StateEvidence, initial: StateDecision) -> StateDe
                          candidate_impact_ns=candidate_impact_ns)
 def _analyze_sleep_blocker(observation, top, constraints, policy,
                            analyzer: ObservationAnalyzer) -> BlockerEvidence:
-    """Recurse on attributed executable evidence, excluding the blocker's own Sleep."""
+    """Recurse on attributed evidence, including upstream waits of the blocker."""
     nested_result = top['result']
-    # The dependency tree has already attributed Sleep to this
-    # blocker.  Its own Sleep time must not recursively win the
-    # state selector again; analyse the accumulated executable /
-    # runnable / D / IO portions through the established rules.
     nested_result = dict(nested_result)
     nested_states = dict(nested_result.get('states_ns') or {})
-    nested_states['sleep'] = 0
+    nested_states.setdefault('sleep',0)
     nested_result['states_ns'] = nested_states
+    path=tuple(observation.get('_sleep_dependency_path',()))+(observation.get('thread_id'),)
+    if top.get('thread_id') in path or len(path)>int(policy.get('max_wakeup_depth',8)):
+        reason='等待链出现线程循环' if top.get('thread_id') in path else '等待链调查深度预算耗尽'
+        return BlockerEvidence(nested_result,nested_states,
+            dict(mechanism='synchronous_wait',status='insufficient',reason=reason))
     nested_observation = dict(observation_id=stable_id('sleep-blocker', [
         observation.get('observation_id'), top.get('thread_id')]),
         thread_id=top.get('thread_id'), start_ns=0, end_ns=int(top.get('contribution_ns') or 0),
         supply_judgment_scope='sleep_blocker',
+        _sleep_dependency_path=path,
         comparison={'status': 'single_dataset'}, result=nested_result)
     nested_constraints = {key: value for key, value in constraints.items()
                           if key != 'allowed_thread_ids'}
@@ -397,7 +399,7 @@ def _classify_blocker_priority(main_context, blocker_context, nested_states,
                       priority_detail=dict(waiting_thread_priority=main_priority,
                                            blocker_thread_priority=blocker_priority, semantics=semantics))
     if nested_reason == 'scheduler_evidence_missing':
-        nested_reason = '扣除阻塞线程自身 Sleep 后，缺少 Running、Runnable、D 或 IO 调度事实'
+        nested_reason = '缺少可分析的调度事实'
     comparison = dict(waiting_thread_priority=main_priority,
                       blocker_thread_priority=blocker_priority, semantics=semantics,
                       same_semantics=same_semantics, lower_priority=lower_priority, runnable_dominant=runnable_dominant)
@@ -417,7 +419,7 @@ def _build_sleep_detail(top, blocker: BlockerEvidence,
         scope='attributed_blocking_intervals',
         mechanism=(cause or {}).get('mechanism'), reason=classification.reason,
         states_ns=states,
-        excluded_sleep_ns=int((top['result'].get('states_ns') or {}).get('sleep') or 0),
+        excluded_sleep_ns=0,
         unknown_ns=int(result.get('unknown_ns') or 0), function_count=len(functions),
         complete_function_count=sum(bool(function.get('complete') and
             function.get('scheduler_coverage_complete', function.get('complete')))
@@ -425,6 +427,8 @@ def _build_sleep_detail(top, blocker: BlockerEvidence,
         priority_comparison=classification.priority_comparison,
         function_load_min_duration_ms=float(policy.get('function_load_min_duration_ms', 1.0)),
         function_load_min_running_ratio=float(policy.get('function_load_min_running_ratio', 0.10)))
+    if states.get('sleep'):
+        diagnostic['investigated_sleep_ns']=int(states['sleep'])
     return dict(
         blocked_function=blocked_function or '主线程函数',
         blocked_function_id=representative.get('blocked_function_id') if blocked_function else None,
@@ -477,19 +481,25 @@ def _analyze_sleep(evidence: StateEvidence, initial: StateDecision) -> StateDeci
             status = 'insufficient'
             candidate_impact_ns = max(0, int(top.get('contribution_ns') or 0))
             diagnostic = sleep_detail['analysis_diagnostic']
+            state_order=('running','runnable','sleep','d','io') if nested_states.get('sleep') else ('running','runnable','d','io')
             state_summary = '、'.join('%s %.2f ms' % (STATE_LABELS.get(state, state),
-                                                     int(nested_states.get(state) or 0)/1e6) for state in ('running', 'runnable', 'd', 'io'))
+                                                     int(nested_states.get(state) or 0)/1e6) for state in state_order)
+            sleep_status=('已纳入上游调查' if nested_states.get('sleep') else '已排除')
             reason = ('%s被%s阻塞，阻塞线程根因待确认：%s；阻塞贡献区间内 %s；'
-                      '完整函数 %d/%d，未知时长 %.2f ms，自身 Sleep %.2f ms 已排除') % (
+                      '完整函数 %d/%d，未知时长 %.2f ms，自身 Sleep %.2f ms %s') % (
                 blocked_function, blocker_name, nested_reason, state_summary,
                 diagnostic['complete_function_count'], diagnostic['function_count'],
-                diagnostic['unknown_ns']/1e6, diagnostic['excluded_sleep_ns']/1e6)
+                diagnostic['unknown_ns']/1e6, int(nested_states.get('sleep') or 0)/1e6,sleep_status)
     elif analysis.get('segments'):
         status = 'insufficient'
         reason = '已检查所有不小于100微秒的Sleep，但唤醒关系不足以定位阻塞线程'
     else:
         status = 'insufficient'
-        reason = '没有不小于100微秒且可分析的Sleep'
+        reason = {'dependency_cycle':'等待链出现线程循环',
+                  'depth_budget_exhausted':'等待链调查深度预算耗尽',
+                  'node_budget_exhausted':'等待链调查节点预算耗尽'}.get(analysis.get('status'),
+                  '没有可分析的 Sleep 上游唤醒证据' if observation.get('supply_judgment_scope')=='sleep_blocker' else
+                  '没有不小于100微秒且可分析的Sleep')
     return StateDecision(mechanism, status, reason,
                          wait_detail=wait_detail,
                          sleep_detail=sleep_detail,

@@ -81,7 +81,7 @@ def _project_asset_sizes(db, project_id):
     return {row['storage_path']: row['size'] for row in db.execute(
         "SELECT a.storage_path,MAX(a.size) AS size FROM assets a "
         "JOIN datasets d ON d.id=a.dataset_id "
-        "WHERE a.project_id=? AND a.available=1 AND d.status!='cleaned' "
+        "WHERE a.project_id=? AND a.available=1 AND a.root_id IS NULL AND d.status!='cleaned' "
         "GROUP BY a.storage_path", (project_id,))}
 
 
@@ -466,8 +466,10 @@ def _discover(store, dataset, request, cancelled, limits):
                     errors.append(dict(name=current.name, error_code='input_not_regular'))
                     continue
                 info = current.stat()
-                total += info.st_size
-                if len(candidates) >= limits['max_files'] or info.st_size > limits['max_upload_bytes'] or total > limits['max_project_bytes']:
+                external=bool(source.get('root_id'))
+                if not external:total += info.st_size
+                if (len(candidates) >= limits['max_files'] or not external and
+                        (info.st_size > limits['max_upload_bytes'] or total > limits['max_project_bytes'])):
                     raise WorkbenchError('capacity_exceeded', 507)
                 upload = None
                 if source.get('asset_id'):
@@ -557,7 +559,9 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None):
                 # validates the container/text format when this file is used.
                 if candidate.get('immutable_source') and path.suffix.lower() in ('.sys','.ftrace','.systrace'):
                     detected='unverified_trace'
-                else:detected = _format(path, candidate['kind'], limits)
+                else:detected = _format(path, candidate['kind'],dict(limits,
+                    max_upload_bytes=max(limits['max_upload_bytes'],candidate['size']))
+                    if candidate.get('root_id') else limits)
                 if _fingerprint(path.stat()) != candidate['fingerprint']:
                     raise WorkbenchError('input_changed', 409)
                 entries.append(dict(candidate, sha256=sha256, format=detected))
@@ -583,6 +587,7 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None):
             new_entries = [entry for entry in entries if entry['asset_id'] not in registered]
             sizes = _project_asset_sizes(db, dataset['project_id'])
             for entry in new_entries:
+                if entry.get('root_id'):continue
                 sizes[entry['path']] = max(sizes.get(entry['path'], 0), entry['size'])
             if active_count + len(new_entries) > limits['max_files'] or sum(sizes.values()) > limits['max_project_bytes']:
                 raise WorkbenchError('capacity_exceeded', 507)

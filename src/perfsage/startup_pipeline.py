@@ -25,9 +25,9 @@ from .diagnostics import PipelineDiagnostics
 LOG = logging.getLogger('perfsage.pipeline')
 
 
-def _parse_cached(path, cache, windows_us=None, *, immutable_identity=None, trace_streamer_config=None):
+def _parse_cached(path, cache, windows_us=None, *, immutable_identity=None, trace_streamer_config=None, prepared_source=None):
     source = Path(path).resolve()
-    source_row=scan([source],max_bytes=1024*1024*1024,workers=1,
+    source_row=prepared_source if prepared_source is not None else scan([source],max_bytes=1024*1024*1024,workers=1,
                     immutable_sources={str(source):immutable_identity} if immutable_identity else None)[0].to_dict()
     if source_row.get('status')!='observed':
         if source_row.get('format')=='missing':

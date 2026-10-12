@@ -41,8 +41,10 @@ def test_shared_path_references_charge_once_during_upload_and_preparation(enviro
     assert external.read_bytes()==TRACE
     # Identical content at a different stored path consumes real space too.
     another=UploadSink(store,'project','user','another.ftrace',limits=limits)
-    with pytest.raises(WorkbenchError,match='capacity_exceeded'):
-        another.write(TRACE)
+    another.write(TRACE);another.finish()
+    # External references consume no local bytes; the third real local file does.
+    third=UploadSink(store,'project','user','third.ftrace',limits=limits)
+    with pytest.raises(WorkbenchError,match='capacity_exceeded'):third.write(TRACE)
 
 
 def test_cleaned_upload_metadata_does_not_consume_preparation_quota(environment):
@@ -145,6 +147,20 @@ def admit(store, sources, limits=None):
         db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
                    ('dataset', 'project', 'user', 'accepted', encode(request), 0))
     return 'dataset'
+
+
+def test_shared_directory_size_and_file_size_do_not_consume_upload_quota(environment):
+    store,root=environment
+    for index in range(3):(root/('%d.ftrace'%index)).write_bytes(TRACE)
+    dataset=admit(store,[dict(root_id='root',relative_path='.')],
+                  dict(max_upload_bytes=8,max_project_bytes=16,max_files=10))
+    manifest=prepare_dataset(store,dataset)
+    assert len(manifest['entries'])==3 and not manifest['errors']
+    from perfsage.workbench.inputs import _project_asset_sizes
+    with store.db() as db:assert _project_asset_sizes(db,'project')=={}
+    assert all((root/('%d.ftrace'%index)).read_bytes()==TRACE for index in range(3))
+    sink=UploadSink(store,'project','user','too-large.ftrace',limits={'max_upload_bytes':8})
+    with pytest.raises(WorkbenchError,match='upload_too_large'):sink.write(TRACE)
 
 
 def test_regular_directory_filters_unrelated_files_before_admission(environment):

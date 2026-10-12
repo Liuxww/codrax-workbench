@@ -105,7 +105,8 @@ def _window_finding(row):
                                        not submission.get('frame_id_link_available')) else
                                    '原因未明确'),
             reason=evidence)
-    interval=(decision.get('interval') or {}) if long_frame else {}
+    interval=((decision.get('analysis_interval') if decision.get('gap_scope') else
+               decision.get('interval')) or {}) if long_frame else {}
     start=(int(interval['start_ns']) if interval else
            int(representative['start_ns']) if representative else
            int(round(window['start_ms']*1e6)))
@@ -155,7 +156,8 @@ def _window_finding(row):
             submission_sequence=row.get('submission_sequence'),
             draw_sequence=row.get('draw_sequence'),
             unresolved_diagnostics=row.get('unresolved_diagnostics') or [],
-            experience_impact=experience)),status
+            experience_impact=experience,
+            **({'drawing_duration_ms':decision['drawing_duration_ns']/1e6} if decision.get('gap_scope') else {}))),status
 
 
 def build_fence_window_payload(result):

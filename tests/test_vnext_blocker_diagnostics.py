@@ -7,7 +7,7 @@ from perfsage.vnext.window_report import build_fence_window_payload, render_fenc
 
 
 @pytest.mark.parametrize('kind,expected',[
-    ('missing_scheduler','缺少 Running、Runnable、D 或 IO 调度事实'),
+    ('missing_scheduler','没有可分析的 Sleep 上游唤醒证据'),
     ('incomplete_functions','没有完整叶子函数证据'),
     ('small_function','不足以认定为根因'),
     ('missing_caller','没有可关联到D区间的caller证据'),
@@ -36,11 +36,13 @@ def test_unresolved_blocker_preserves_actual_branch_reason(kind,expected):
     assert sleep['blocker_thread_id']==20 and sleep['blocker_thread_name']=='worker'
     assert sleep['root_cause']['status']!='supported'
     assert expected in sleep['analysis_diagnostic']['reason']
-    assert sleep['analysis_diagnostic']['states_ns'].get('sleep')==0
+    assert sleep['analysis_diagnostic']['states_ns'].get('sleep',0)==(10_000_000 if kind=='missing_scheduler' else 0)
     if kind=='incomplete_functions':
         assert sleep['analysis_diagnostic']['function_count']==1
         assert sleep['analysis_diagnostic']['complete_function_count']==0
-    if kind=='missing_scheduler':assert sleep['analysis_diagnostic']['excluded_sleep_ns']==10_000_000
+    if kind=='missing_scheduler':
+        assert sleep['analysis_diagnostic']['excluded_sleep_ns']==0
+        assert sleep['analysis_diagnostic']['investigated_sleep_ns']==10_000_000
 
     frame=dict(thread_id=10,thread_name='app-main',name='Choreographer#doFrame 1',
                start_ns=0,end_ns=50_000_000,platform='android',do_frame_vsync_id=1)

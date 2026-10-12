@@ -526,6 +526,17 @@ async function main() {
   assert.equal(stored.revision,4);assert.equal(stored.snapshot.attachments[0].dataset_id,'attachment-1');assert(!JSON.stringify(stored).includes('listeners'));
   const beforeOtherAccount=calls.length;run("state.user={id:'other-user'}");
   await run("persistConversation(assistantConversations.find(x=>x.id==='restored-chat'))");assert.equal(calls.length,beforeOtherAccount);
+  // Task deletion confirms irreversible cleanup, refreshes only current data,
+  // and never switches the task-management page back to chat.
+  context.confirm=()=>false;
+  run("state.activeTab='jobs';state.selectedJob='job-delete';state.jobs=[{id:'job-delete'}]");
+  const deleteControl=run("jobActions({id:'job-delete',allowed_actions:['delete']})").children[0];
+  const beforeDelete=calls.length;
+  await deleteControl.listeners.click();assert.equal(calls.length,beforeDelete);
+  context.confirm=()=>true;route=async()=>({body:{items:[]}});
+  await deleteControl.listeners.click();
+  assert(calls.slice(beforeDelete).some(x=>x.path==='/jobs/job-delete' && x.method==='DELETE'));
+  assert.equal(run('state.selectedJob'),null);assert.equal(run('state.activeTab'),'jobs');
   // Restart failures issue only a status probe, and do not replay mutations.
   run("state.user={id:'u'};state.project={id:'p'};state.selectedJob=null");
   healthResult={status:502,body:{}};let before=calls.length;

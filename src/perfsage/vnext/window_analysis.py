@@ -427,6 +427,7 @@ def _window_frame_ids(frames, decision):
     representative=(decision or {}).get('representative')
     selected=([representative] if representative and
               representative.get('relation')=='prior' else [])+overlapping
+    if (decision or {}).get('gap_scope') and representative:selected=[representative]
     if not selected and frames:
         selected=[frames[-1]]
     identities=[]
@@ -686,11 +687,12 @@ def _fallback_threads(raw, start_ns, end_ns, limit=4):
 
 
 def _load_window_trace(path, config) -> WindowTrace:
-    sources = scan([path], workers=1, max_bytes=int(config['budgets']['max_trace_bytes']),
+    staged=config.get('_staged_source')
+    sources = [] if staged else scan([path], workers=1, max_bytes=int(config['budgets']['max_trace_bytes']),
                    trace_conversion=validate_conversion(config.get('trace_conversion')),
                    immutable_sources={key:row['file_identity'] for key,row in (config.get('source_contexts') or {}).items() if row.get('file_identity')})
-    source = sources[0].to_dict()
-    if source['status'] != 'observed':
+    source = staged if staged else sources[0].to_dict()
+    if source['status'] not in ('observed','discovered'):
         raise ValueError('Trace is not readable: %s (%s)' % (path, source['format']))
     limits = dict(
         max_bytes=int(config['budgets']['max_trace_bytes']),
@@ -706,7 +708,7 @@ def _load_window_trace(path, config) -> WindowTrace:
     _, raw, parse_status = _parse_source((source, cache_path, limits))
     if raw is None:
         raise ValueError('Trace parse failed: %s' % parse_status.get('error', 'unknown error'))
-    recover_frame_thread_names(raw,path)
+    recover_frame_thread_names(raw,source.get('path',path))
     raw_policy = analysis_policy(config, 'window')
     return WindowTrace(path, source, raw, raw_policy,
                        TraceBounds(raw.get('first_ns'), raw.get('last_ns'),
@@ -751,7 +753,7 @@ def _discover_window_frames(request,raw,lookback_ns):
             _candidate_frames(raw,request.start_ns,request.end_ns,frame_platform=request.frame_platform))
 
 
-def _select_window_scope(request: WindowRequest, trace: WindowTrace, application_scope=None) -> WindowSelection:
+def _select_window_scope(request: WindowRequest, trace: WindowTrace, application_scope=None, *, decision_override=None) -> WindowSelection:
     end_ns = request.end_ns
     frame_platform = request.frame_platform
     kind = request.kind
@@ -766,17 +768,19 @@ def _select_window_scope(request: WindowRequest, trace: WindowTrace, application
     fence_markers = _fence_markers(raw, start_ns, end_ns)
     present_signals = [signal for signal in raw.get('present_signals') or []
                        if start_ns <= int(signal['signal_ns']) < end_ns]
-    frame_decision = (_window_frame_decision(frames, start_ns, end_ns,
+    frame_decision = decision_override or (_window_frame_decision(frames, start_ns, end_ns,
                                              request.refresh_hz) if kind == 'fence-gap' else None)
     if kind == 'fence-gap':
-        frame_decision = _fence_frame_decision(
-            raw, frames, start_ns, end_ns, lookback_ns, frame_decision)
+        if decision_override is None:
+            frame_decision = _fence_frame_decision(
+                raw, frames, start_ns, end_ns, lookback_ns, frame_decision)
         if frame_decision['kind'] == 'long_frame':
             analysis_interval = frame_decision['analysis_interval']
             # Lookback bounds preceding context, never the selected frame's
             # own facts: a long frame can begin before that context window.
             context_start=min(start_ns-lookback_ns,frame_decision['representative']['start_ns'])
-            analysis_interval['start_ns'] = max(analysis_interval['start_ns'], context_start)
+            if not frame_decision.get('gap_scope'):
+                analysis_interval['start_ns'] = max(analysis_interval['start_ns'], context_start)
             analysis_interval['interval_ns'] = analysis_interval['end_ns'] - \
                 analysis_interval['start_ns']
     frame_ids = _window_frame_ids(frames, frame_decision) if kind == 'fence-gap' else []
@@ -787,7 +791,8 @@ def _select_window_scope(request: WindowRequest, trace: WindowTrace, application
     if frame_decision and frame_decision['kind'] == 'fence_frame':
         ownership_frames = [frame for frame in frames if frame.get('relation') == 'overlap'
                             or frame in frame_decision.get('candidate_frames', [])]
-    swaps = (_renderthread_swaps(raw, min([start_ns]+[frame['start_ns'] for frame in frames]), end_ns,
+    submission_end=max(end_ns,frame_decision['representative']['end_ns']) if frame_decision and frame_decision.get('gap_scope') else end_ns
+    swaps = (_renderthread_swaps(raw, min([start_ns]+[frame['start_ns'] for frame in frames]), submission_end,
                                  application_thread_ids=[frame['thread_id']
                                                          for frame in ownership_frames],
                                  application_frames=ownership_frames)
@@ -805,23 +810,37 @@ def _select_window_scope(request: WindowRequest, trace: WindowTrace, application
     if kind == 'fence-gap' and frame_decision['kind'] == 'long_frame' and \
             swaps.get('attribution') == 'same_process' and swaps.get('thread_ids'):
         interval = analysis_interval
+        linked=[render for submission in swaps.get('frame_submissions') or []
+                for render in submission.get('render_frames') or []]
         render_tid = next((marker['thread_id'] for marker in swaps['markers']
                            if marker['thread_id'] in swaps['thread_ids'] and
                            _overlap(marker['start_ns'], marker['end_ns'],
                                     interval['start_ns'], interval['end_ns'])), swaps['thread_ids'][0])
-        candidates.append(dict(thread_id=render_tid,
+        render_candidate=dict(thread_id=render_tid,
                                thread_name=(raw.get('thread_names') or {}).get(
                                    str(render_tid), 'RenderThread'),
                                name='RenderThread', platform=candidates[0].get('platform'),
                                start_ns=interval['start_ns'],
-                               end_ns=interval['end_ns'], role='render_thread'))
+                               end_ns=interval['end_ns'], role='render_thread')
+        if frame_decision.get('gap_scope'):
+            # The expanded main interval may contain older render frames.
+            # Standalone renderer evidence must belong to this exact frame ID.
+            if linked:
+                render=linked[0]
+                render_candidate.update(thread_id=render['thread_id'],start_ns=render['start_ns'],
+                    end_ns=render['end_ns'],name=render['name'],
+                    do_frame_vsync_id=frame_decision['representative'].get('do_frame_vsync_id'))
+                candidates.append(render_candidate)
+        else:candidates.append(render_candidate)
     if kind=='fence-gap' and frame_platform=='aosp':
         existing={frame['thread_id'] for frame in candidates}
         for tid,name in (raw.get('thread_names') or {}).items():
             if int(tid) in existing or not re.search(r'^(?:RSMainThread|RenderService|SurfaceFlinger)$',str(name),re.I):continue
             candidates.append(dict(thread_id=int(tid),thread_name=name,name=name,platform='aosp',
                                    start_ns=start_ns,end_ns=end_ns,role='presentation_service'))
-    bounds = [(analysis_interval['start_ns'], analysis_interval['end_ns'])
+    bounds = [(frame['start_ns'],frame['end_ns']) if frame_decision and frame_decision.get('gap_scope')
+              and frame.get('role')=='render_thread' else
+              (analysis_interval['start_ns'], analysis_interval['end_ns'])
               if kind == 'fence-gap' and (frame_decision['kind'] == 'long_frame' or
                                           frame.get('role') == 'render_thread') else
               (frame['start_ns'], frame['end_ns']) if kind == 'fence-gap' else
@@ -1113,6 +1132,18 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all', 
                 backend,facts_query)
             application_scope=(selected,truncated,attribution)
         selection = _select_window_scope(request, trace, application_scope)
+        if kind=='fence-gap':
+            from .window_gap_scope import extend_busy_gap
+            gap_frames=selection.frames
+            if selection.frame_decision['kind']=='short_frames' and gap_frames:
+                following,_=_candidate_frames(trace.raw,request.end_ns,request.end_ns+selection.lookback_ns,
+                    frame_platform=request.frame_platform)
+                tids={frame['thread_id'] for frame in gap_frames}
+                gap_frames=gap_frames+[dict(frame,relation='following') for frame in following
+                    if frame['start_ns']>=request.end_ns and frame['thread_id'] in tids]
+            refined=extend_busy_gap(trace.raw,gap_frames,selection.frame_decision,facts_query,backend)
+            if refined is not selection.frame_decision:
+                selection=_select_window_scope(request,trace,application_scope,decision_override=refined)
         analyzed = _analyze_window_candidates(
             request, selection, facts_query, frame_analyzer, trace, chart_projector)
         ranked = _rank_window_candidates(selection, analyzed, request)
@@ -1413,7 +1444,9 @@ def run_window_rows(input_rows, workspace, *, kind, download_workers=4,trace_wor
     with ThreadPoolExecutor(max_workers=min(max(1, int(trace_workers)), len(by_trace))) as pool:
         def execute(path,windows):
             if cancelled():return [dict(window=w,status='cancelled') for w in windows]
-            return _analyze_one_trace(path,windows,kind,config,backend,frame_platform)
+            from .case_working_set import staged_trace
+            with staged_trace(workspace,path,config,cancelled) as staged:
+                return _analyze_one_trace(path,windows,kind,dict(config,_staged_source=staged),backend,frame_platform)
         futures = {pool.submit(execute,path,windows): path
                    for path, windows in pending.items() if windows}
         for future in as_completed(futures):

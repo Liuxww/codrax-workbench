@@ -829,9 +829,12 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             frame_ids = interval.get('frame_ids') or []
             target['vsync_id'] = '、'.join(str(value) for value in frame_ids) if frame_ids else None
             target['frame_display_name']=_frame_display_name(finding,frame_ids) or '未找到应用帧'
-            target['duration_label'] = ('绘帧间隔' if interval.get('interval_measurement') == 'frame_interval'
+            target['duration_label'] = ('分析区间' if interval.get('drawing_duration_ms') is not None
+                                        else '绘帧间隔' if interval.get('interval_measurement') == 'frame_interval'
                                         else '帧时长' if interval.get('interval_measurement') == 'frame_duration'
                                         else '观测区间')
+            if interval.get('drawing_duration_ms') is not None:
+                target.setdefault('analysis_limitations',[]).append('doFrame 自身耗时 %.3f ms；调度和根因统计包含帧间工作。'%interval['drawing_duration_ms'])
         experience = normalize_experience(
             (finding.get('window_evidence') or {}).get('experience_impact') or {})
         if experience.get('code') in ('first_frame_after_event', 'initial_touch_moves', 'click_first_frame'):

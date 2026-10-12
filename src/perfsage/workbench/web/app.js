@@ -151,6 +151,7 @@ Object.assign(errors,{username_exists:'用户名已存在，请换一个用户�
 Object.assign(errors,{invalid_archive:'压缩包损坏或格式不支持，请使用有效 ZIP 文件。',invalid_archive_path:'压缩包包含不合法的文件路径，请重新打包。',duplicate_archive_path:'压缩包中存在重复文件路径，请重新打包。',unsupported_archive_member:'压缩包包含加密文件或特殊文件，请使用普通文件重新打包。',archive_no_traces:'ZIP 中没有支持的 Trace 文件。'});
 Object.assign(errors,{version_capacity_busy:'已有一项版本任务占用数据空间，请等待其分析完成并清理原始数据。',version_data_cleaned:'原始数据已清理或已申请清理，请按版本重新获取数据后分析。'});
 Object.assign(errors,{analysis_engine_changed:'分析引擎已变更，原任务不能恢复。请点击“重新分析（新任务）”，或重新提交分析任务；原任务和报告保留。'});
+Object.assign(errors,{task_must_stop_before_delete:'任务尚未停止。请先取消任务，等待退出后再删除。',task_data_in_use:'相关数据正在被其他任务使用，暂时不能删除。',task_deletion_pending:'正在清理任务数据。',task_deletion_failed:'任务数据未全部清理，请再次点击删除重试。',unsafe_deletion_path:'清理路径未通过安全检查，未删除外部文件。'});
 function registrationForm(open) {
   $('login-title').textContent = open ? '注册 Codrax 账号' : '登录 Codrax';
   $('login-form').hidden = open; $('register-form').hidden = !open;
@@ -461,6 +462,14 @@ function jobActions(job, only) {
     const result = await submitJobAction(job,'rerun');
     await loadJobs(); await showJob(result.id);
     notice('新任务已接受，原任务及报告保留。重复点击返回同一新任务；再次分析可从新任务发起。');
+  }));
+  if(actions.includes('delete')) row.append(button('删除任务',async () => {
+    if(!confirm('永久删除此任务、报告、归档副本和不再被其他任务使用的本地输入及过程数据。共享目录原文件不会删除。此操作不可撤销，是否继续？')) return;
+    await request(`/jobs/${encodeURIComponent(job.id)}`,{method:'DELETE'});
+    if(state.selectedJob===job.id) closeJobDetail();
+    state.jobs=state.jobs.filter(item=>item.id!==job.id);
+    await loadJobs();await loadDatasets();
+    notice('任务及其独占数据已删除；共享原文件和其他任务使用的数据已保留。');
   }));
   return row;
 }

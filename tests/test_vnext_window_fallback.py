@@ -87,7 +87,7 @@ def test_unconfirmed_blocker_explains_missing_branch_and_fact_coverage():
     assert '没有完整叶子函数证据' in hypothesis['reason']
     assert '完整函数 0/0' in hypothesis['reason']
     assert '未知时长 1.00 ms' in hypothesis['reason']
-    assert '自身 Sleep 2.00 ms 已排除' in hypothesis['reason']
+    assert '自身 Sleep 2.00 ms 已纳入上游调查' in hypothesis['reason']
     assert hypothesis['sleep_detail']['analysis_diagnostic']['states_ns']['running']==8_000_000
 
 

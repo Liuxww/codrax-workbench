@@ -55,6 +55,18 @@ class ResultArchives:
         if state=='restore_failed':return ['load-results']
         return []
 
+    def deletion_directory(self,job):
+        """Return only this task's managed remote subtree, never an arbitrary key."""
+        with self.store.db() as db:
+            saved=db.execute('SELECT object_key FROM result_archives WHERE job_id=?',(job['id'],)).fetchone()
+        if self.root is None:
+            if saved and saved['object_key']:raise WorkbenchError('archive_unavailable',409)
+            return None
+        prefix=job['project_id']+'/'+job['id']+'/'
+        if saved and saved['object_key'] and not saved['object_key'].startswith(prefix):
+            raise WorkbenchError('archive_invalid',409)
+        return self._remote(prefix+'placeholder.zip').parent
+
     def submit(self,job,action,actor):
         if action not in self.actions(job):raise WorkbenchError('action_unavailable',409)
         if not self.capacity.acquire(blocking=False):raise WorkbenchError('archive_busy',409)

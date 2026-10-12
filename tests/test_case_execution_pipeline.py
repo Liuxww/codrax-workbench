@@ -38,11 +38,17 @@ def test_complete_execution_precedes_next_parse_and_preserves_external_inputs(tm
         def record(context,*args,_name=name,_original=original,**kwargs):
             calls.append((_name,[row['source_id'] for row in context.manifest['sources']]))
             if _name=='_parse_source_batch':
-                assert all(Path(row['path']).relative_to(run/'case-inputs') for row in context.manifest['sources'])
-                # The prior execution's raw inputs and official/parse artifacts are gone.
-                assert len(list((run/'case-inputs').glob('*')))==1
+                # Copy admission is now parser-slot scoped, not the whole execution.
+                assert not list((run/'case-inputs').glob('*'))
             return _original(context,*args,**kwargs)
         monkeypatch.setattr(engine,name,record)
+    parse_staged=engine._parse_staged_source_batch
+    def check_local(context,*args,**kwargs):
+        assert len(context.manifest['sources'])<=context.workers
+        assert all(Path(row['path']).relative_to(run/'case-inputs') for row in context.manifest['sources'])
+        assert len(list((run/'case-inputs').glob('*')))==1
+        return parse_staged(context,*args,**kwargs)
+    monkeypatch.setattr(engine,'_parse_staged_source_batch',check_local)
     result=engine.analyze_run(run,workers=1,backend='python')
     assert [name for name,_ in calls]==['_parse_source_batch','_prepare_run_facts',
         '_extract_run_evidence','_investigate_run_evidence']*2
@@ -80,6 +86,27 @@ def test_resume_reuses_completed_batch_without_parse_or_original_deletion(tmp_pa
     result=engine.analyze_run(run,workers=1,backend='python',resume=True)
     assert len(parsed)==1 and result['case_batch_execution']['completed']==2
     assert all(path.is_file() for path in traces)
+
+
+def test_unassigned_traces_finish_evidence_before_next_worker_sized_batch(tmp_path,monkeypatch):
+    _,traces=make_run(tmp_path)
+    folder=tmp_path/'captures';folder.mkdir()
+    for index in range(5):(folder/('capture%d.ftrace'%index)).write_bytes(traces[0].read_bytes())
+    run=engine.create_run([folder],tmp_path/'rolling',workers=2,backend='python',jank_mode='frame_duration')
+    phases=[]
+    for name in ('_parse_source_batch','_investigate_run_evidence'):
+        original=getattr(engine,name)
+        def record(context,*args,_name=name,_original=original,**kwargs):
+            phases.append((_name,len(context.manifest['sources'])))
+            assert not list((run/'case-inputs').rglob('*.ftrace'))
+            return _original(context,*args,**kwargs)
+        monkeypatch.setattr(engine,name,record)
+    result=engine.analyze_run(run,workers=2,backend='python')
+    assert phases==[('_parse_source_batch',2),('_investigate_run_evidence',2),
+                    ('_parse_source_batch',2),('_investigate_run_evidence',2),
+                    ('_parse_source_batch',1),('_investigate_run_evidence',1)]
+    assert len(result['sources'])==5 and result['case_batch_execution']['completed']==3
+    assert all(path.is_file() for path in folder.glob('*.ftrace'))
 
 
 def test_copy_preserves_import_identity_and_detects_local_mutation(tmp_path):

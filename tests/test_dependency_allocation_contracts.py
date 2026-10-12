@@ -84,7 +84,7 @@ def test_blocker_recursion_borrows_functions_and_preserves_parent_constraints():
     assert received=={'exclude_mechanisms': ['function_load'], 'extra': 7}
     assert received_policy is policy
     assert blocker.result['functions'] is top['result']['functions']
-    assert blocker.states['sleep']==0 and blocker.cause['reason']=='second'
+    assert blocker.states['sleep']==5_000_000 and blocker.cause['reason']=='second'
     assert top==original and constraints['allowed_thread_ids']==[10]
 
 

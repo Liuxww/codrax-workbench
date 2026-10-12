@@ -57,6 +57,10 @@ def test_non_trace_and_unsupported_entries_never_inflate_parse_progress(tmp_path
           dict(source('bad',tmp_path),status='unsupported'),
           dict(source('valid',tmp_path),status='observed',format='text_ftrace',sha256='abc')]
     manifest=dict(run_id='test',sources=rows,cache_scope='run')
+    from pathlib import Path
+    from perfsage.trace_pipeline_vnext import file_digest
+    Path(rows[-1]['path']).write_bytes(b'synthetic')
+    rows[-1]['sha256']=file_digest(rows[-1]['path'])
     context=AnalysisContext(tmp_path,manifest,{},1,'python','fingerprint',None,0)
     monkeypatch.setattr(engine,'_validated_source',lambda row:row)
     hits=[];events=[]

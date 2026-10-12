@@ -34,7 +34,7 @@ from .analysis.explanations import needs_state_intervals, state_rows_in_window
 from .analysis.scheduler_patterns import scheduler_transitions
 
 TRACE_FACT_VERSION='trace-facts/17-thread-exit-state'
-TRACE_QUERY_VERSION='trace-query/20-thread-exit-state'
+TRACE_QUERY_VERSION='trace-query/21-upstream-sleep-investigation'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
               'render','draw','traversal','measure','layout','present','gpu','surface','compose',
@@ -544,15 +544,29 @@ def _merge_interval_results(results):
 
 def _sleep_investigations(raw,tid,start_ns,end_ns,functions,backend,operators,query):
     minimum_ns=int(float(query.get('sleep_wakeup_min_duration_us',100))*1000)
+    path=tuple(query.get('_sleep_investigation_path',()))
+    depth_limit=max(0,int(query.get('max_wakeup_depth',8)))
+    budget=query.get('_sleep_investigation_budget')
+    if budget is None:budget={'remaining':max(0,int(query.get('max_wakeup_nodes',256)))}
+    stop=('dependency_cycle' if tid in path else 'depth_budget_exhausted'
+          if len(path)>=depth_limit else 'node_budget_exhausted' if budget['remaining']<=0 else None)
+    if stop:
+        return dict(minimum_duration_us=minimum_ns/1000,segments=[],blocker_ranking=[],
+                    top_blocker=None,status=stop,skipped_short_sleep_count=0)
+    budget['remaining']-=1
+    path=path+(tid,)
     segments=[];skipped=0
     state_rows=raw.get('states',{}).get(str(tid),[])
     fact_index=raw.get('_fact_query_index')
     if fact_index is not None:
         state_rows=fact_index.span_rows(('scheduler',str(tid)),state_rows,str(tid),start_ns,end_ns,
             threads=lambda row:(str(tid),),bounds=lambda row:(row[0],row[1]))
-    for state in state_rows:
+    scope=query.get('_sleep_scope_intervals') or [(start_ns,end_ns)]
+    episodes=((state,max(start_ns,int(state[0]),a),min(end_ns,int(state[1]),b))
+              for state in state_rows if state[2]=='sleep' and state[0]<end_ns and state[1]>start_ns
+              for a,b in scope if state[0]<b and state[1]>a)
+    for state,left,right in episodes:
         if state[2]!='sleep' or state[0]>=end_ns or state[1]<=start_ns:continue
-        left=max(start_ns,int(state[0]));right=min(end_ns,int(state[1]))
         if right-left<minimum_ns:
             skipped+=1;continue
         graph=wakeup_graph(raw,int(tid),left,right,
@@ -599,22 +613,30 @@ def _sleep_investigations(raw,tid,start_ns,end_ns,functions,backend,operators,qu
         stats=operator.query([(row['start_ns'],row['end_ns']) for row in top['intervals']],backend)
         state_values={name:sum(int(values[index]) for values in stats)
                       for index,name in enumerate(STATES)}
-        non_sleep={name:value for name,value in state_values.items() if name!='sleep' and value>0}
-        blocker_state=max(non_sleep,key=non_sleep.get) if non_sleep else (
-            max(state_values,key=state_values.get) if any(state_values.values()) else None)
+        blocker_state=max(state_values,key=state_values.get) if any(state_values.values()) else None
         top['states_ns']=state_values;top['dominant_state']=blocker_state
-        if blocker_state in ('running','runnable','d','io'):
+        if blocker_state in ('running','runnable','d','io','sleep'):
             nested_queries=[]
             for interval in top['intervals']:
                 nested_query=dict(thread_id=top['thread_id'],start_time_us=interval['start_ns']/1000,
                     end_time_us=max(interval['start_ns']//1000+1,(interval['end_ns']+999)//1000),analysis_depth='deep',
-                    investigation_profile=blocker_state,max_wakeup_depth=0,max_wakeup_nodes=1,
+                    investigation_profile='all' if state_values.get('sleep',0)>0 else blocker_state,
+                    max_wakeup_depth=depth_limit,max_wakeup_nodes=query.get('max_wakeup_nodes',256),
+                    _skip_sleep_investigation=True,
+                    _attributed_interval_ns=(interval['start_ns'],interval['end_ns']),
                     sleep_wakeup_min_duration_us=query.get('sleep_wakeup_min_duration_us',100))
                 nested_query['start_time_us']=interval['start_ns']//1000
                 nested_queries.append(nested_query)
             nested=query_snapshot(raw,nested_queries,backend)
             top['result']=_merge_interval_results(nested)
-            if blocker_state=='running':
+            if state_values.get('sleep',0)>0:
+                intervals=[(row['start_ns'],row['end_ns']) for row in top['intervals']]
+                upstream_query=dict(query,_sleep_investigation_path=path,
+                    _sleep_investigation_budget=budget,_sleep_scope_intervals=intervals)
+                upstream=_sleep_investigations(raw,top['thread_id'],intervals[0][0],intervals[-1][1],
+                    top['result'].get('functions',[]),backend,operators,upstream_query)
+                top['result']['sleep_investigation']=upstream
+            if state_values.get('running',0)>0:
                 # Re-measure function instances only over this thread's
                 # exclusive blocking intervals. A long marker may extend far
                 # outside them; using its full lifetime would both overcount
@@ -1118,11 +1140,24 @@ def _read_compact_query_facts(raw, coverage):
         return compact_snapshot(view, raw.get('source_format', 'text_ftrace'), windows=coverage)
 
 
+def _query_bounds_ns(query):
+    """Validate public microseconds, then narrow internal dependency queries exactly."""
+    a=native_trace.microseconds(query['start_time_us'])
+    b=native_trace.microseconds(query['end_time_us'])
+    exact=query.get('_attributed_interval_ns')
+    if exact is not None:
+        left,right=exact
+        if (any(isinstance(value,bool) or not isinstance(value,int) for value in exact)
+                or not a<=left<right<=b):
+            raise ValueError('attributed interval must narrow the query window')
+        return left,right
+    return a,b
+
+
 def _hydrate_query_facts(raw, queries, *, reader: Optional[CompactFactsReader] = None):
     windows = []
     for query in queries:
-        a = native_trace.microseconds(query['start_time_us'])
-        b = native_trace.microseconds(query['end_time_us'])
+        a,b = _query_bounds_ns(query)
         if b <= a:
             raise ValueError('end must exceed start')
         windows.append((a, b))
@@ -1150,8 +1185,7 @@ def _group_query_windows(queries):
         tid=query['thread_id']
         if isinstance(tid,bool) or not isinstance(tid,int) or tid<=0:
             raise ValueError('thread_id must be a positive integer')
-        a=native_trace.microseconds(query['start_time_us'])
-        b=native_trace.microseconds(query['end_time_us'])
+        a,b=_query_bounds_ns(query)
         if b<=a: raise ValueError('end must exceed start')
         if int(query.get('max_wakeup_depth',8))<0 or int(query.get('max_wakeup_nodes',256))<1:
             raise ValueError('wakeup depth must be nonnegative and node budget positive')
@@ -1329,7 +1363,7 @@ def _collect_sleep_evidence(window: QueryWindow, evidence: CollectedEvidence) ->
     b = window.end_ns
     backend = window.runtime.backend
     calls = evidence.functions
-    need_wakeup = window.policy.need_wakeup
+    need_wakeup = window.policy.need_wakeup and not window.query.get('_skip_sleep_investigation',False)
     profile = window.policy.profile
     query = window.query
     raw = window.runtime.raw
@@ -1776,6 +1810,9 @@ def _assemble_query_result(window: QueryWindow, evidence: CollectedEvidence):
                   wakeup_source_graph=evidence.wakeup_source_graph, sleep_investigation=evidence.sleep_analysis,
                   causal_claim=False)
     result.update(evidence.additional)
+    for key in ('_sleep_investigation_path','_sleep_investigation_budget','_attributed_interval_ns',
+                '_skip_sleep_investigation','_sleep_scope_intervals'):
+        result.pop(key,None)
     for key in ('next_info_epochs','constraint_cpu_running','constraint_runnable_intervals','constraint_cpu_idle'):
         if key in evidence.resource_context:result['resource_context'][key]=evidence.resource_context[key]
     if window.query.get('include_scheduler_transitions'):
