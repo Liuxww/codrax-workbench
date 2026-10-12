@@ -14,6 +14,15 @@ def test_io_converter_requires_file_delivery_placeholders():
         validate_config({'enabled':False,'args':['{request_json}','{output_json}','{typo}']})
 
 
+def test_prepared_empty_io_inventory_does_not_scan_directory(tmp_path,monkeypatch):
+    from perfsage.vnext import io_converter
+    monkeypatch.setattr(io_converter,'_execute',lambda *a,**k:pytest.fail('unneeded directory scan'))
+    request=io_converter._request([observation()],[dict(source_id='s1',path=str(tmp_path/'one.ftrace'),
+                                                      data_directory=str(tmp_path),io_map_files=[])])
+    result=io_converter._directory_map_records(tmp_path,request,dict(semantic_version='test'))
+    assert result[0] and all(record['status']=='unresolved' for record in result[0].values())
+
+
 def observation():
     return {'observation_id':'o1','source_id':'s1','side':'target','thread_id':10,
         'start_ns':100,'end_ns':500,'selection':{'selected':True},'scope':{},

@@ -176,6 +176,40 @@ def test_regular_directory_filters_unrelated_files_before_admission(environment)
     assert not manifest['errors']
 
 
+def test_shared_preparation_freezes_scoped_auxiliary_inventory(environment,monkeypatch):
+    store,root=environment
+    for case in ('music_1','music_2'):
+        for folder in ('hitrace','stepinfo','inode'):(root/case/folder).mkdir(parents=True)
+        (root/case/'hitrace'/'one.ftrace').write_bytes(TRACE)
+        (root/case/'stepinfo'/'actions.json').write_text('[]')
+        (root/case/'inode'/'map.json').write_text('{}')
+        (root/case/'debug.log').write_text('irrelevant')
+    for index in range(20):(root/('irrelevant-%d'%index)).mkdir()
+    dataset=admit(store,[dict(root_id='root',relative_path='.')],dict(max_files=6))
+    manifest=prepare_dataset(store,dataset)
+    assert len(manifest['entries'])==6 and not manifest['errors']
+    traces=[entry for entry in manifest['entries'] if entry['kind']=='trace']
+    for entry in traces:
+        context=entry['prepared_context'];case=Path(entry['path']).parent.parent
+        assert context['data_directory']==str(case)
+        assert context['operation_files']==[str(case/'stepinfo'/'actions.json')]
+        assert context['io_map_files']==[str(case/'inode'/'map.json')]
+    monkeypatch.setattr('perfsage.workbench.inputs.os.scandir',lambda *_:pytest.fail('retry rescanned'))
+    assert prepare_dataset(store,dataset)==manifest
+
+
+def test_shared_root_auxiliary_catalog_is_available_without_losing_case_scope(environment):
+    store,root=environment
+    capture=root/'music_1'/'hitrace';capture.mkdir(parents=True)
+    (capture/'one.ftrace').write_bytes(TRACE)
+    catalog=root/'stepinfo.json';catalog.write_text('[]')
+    dataset=admit(store,[dict(root_id='root',relative_path='.')])
+    entries=prepare_dataset(store,dataset)['entries']
+    context=next(row['prepared_context'] for row in entries if row['kind']=='trace')
+    assert context['data_directory']==str(capture.parent)
+    assert context['operation_files']==[str(catalog)]
+
+
 @pytest.mark.parametrize('relative', ['../escape', '/absolute', '\\absolute', 'C:\\file', 'C:relative', '\\\\server\\share', '\\\\?\\C:\\file', '\\\\.\\pipe\\name', 'a:stream', 'a/../b', 'a//b', 'CON', 'aux.txt', 'file.', 'file ', '\x00'])
 def test_path_escapes_rejected(environment, relative):
     _, root = environment

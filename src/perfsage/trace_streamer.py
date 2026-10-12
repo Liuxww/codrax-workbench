@@ -244,6 +244,15 @@ class TraceStreamerIndex:
     def thread_process_ids(self):
         return {str(tid): self._processes.get(ipid) for _,tid,_,ipid in self._threads}
 
+    def thread_process_candidates(self):
+        """Retain recorded compatibility identities instead of losing duplicate TIDs."""
+        from collections import defaultdict
+        identities=defaultdict(set)
+        for _,tid,_,ipid in self._threads:
+            pid=self._processes.get(ipid)
+            if pid is not None:identities[str(tid)].add(int(pid))
+        return {tid:sorted(pids) for tid,pids in identities.items() if len(pids)>1}
+
     def _range(self, ts='ts', dur='dur'):
         if not self.windows: return '', []
         conditions=[]; values=[]
@@ -269,17 +278,18 @@ class TraceStreamerIndex:
         if names is not None:
             if not names: return
             clause += ' AND c.name IN ('+','.join('?' for _ in names)+')'; values.extend(names)
-        query = ('SELECT c.id,c.parent_id,c.name,c.ts,c.dur,t.tid,c.cookie FROM callstack c '
+        query = ('SELECT c.id,c.parent_id,c.name,c.ts,c.dur,t.tid,c.cookie,t.ipid FROM callstack c '
                  'JOIN thread t ON t.itid=c.callid WHERE c.dur>0 AND c.dur<9223372036854775807'+
                  clause+' ORDER BY c.ts,c.id')
         if limit is not None: query += ' LIMIT '+str(int(limit))
         from .sys_trace import _semantic_marker
-        for row_id,parent,name,start,duration,tid,cookie in self.db.execute(query,values):
+        for row_id,parent,name,start,duration,tid,cookie,ipid in self.db.execute(query,values):
             marker = _semantic_marker('print','B|0|'+name)
             yield dict(id=row_id,parent_id=None if cookie is not None or parent in (None,4294967295) else parent,
                        function_name=marker['name'] if marker else name,start_ns=start,end_ns=start+duration,
                        owner_tid=tid,finish_tid=None if cookie is not None else tid,
-                       begin_line=row_id,end_line=row_id,async_marker=cookie is not None)
+                       begin_line=row_id,end_line=row_id,async_marker=cookie is not None,
+                       process_id=self._processes.get(ipid))
 
     def select_functions(self, names, fallback_limit=0):
         names = sorted(names)
@@ -451,6 +461,7 @@ def discovery(path, candidate_policy=None):
     from .trace_pipeline_vnext import compact_discovery_snapshot
     with TraceStreamerIndex(path) as index:
         raw=compact_discovery_snapshot(index,source_format='openharmony_sys',candidate_policy=candidate_policy)
+        raw['_thread_process_aliases']=index.thread_process_candidates()
         raw.update(first_ns=index.bounds[0],last_ns=index.bounds[1])
     raw.update(_fact_index_kind='trace_streamer',extractor_backend='official_trace_streamer',
                scheduler_backend='official_sqlite_windowed',marker_backend='official_sqlite_windowed')

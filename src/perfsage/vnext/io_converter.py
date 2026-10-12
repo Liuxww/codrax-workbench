@@ -96,6 +96,7 @@ def _request(observations,sources):
                 trace_directory=str(trace_path.parent) if trace_path else None,
                 data_directory=source.get('data_directory') or (str(trace_path.parent) if trace_path else None),
                 **({'io_map_file':source['io_map_file']} if source.get('io_map_file') else {}),
+                **({'io_map_files':source['io_map_files']} if 'io_map_files' in source else {}),
                 source_sha256=source.get('sha256'),raw_identity=raw,occurrences=[]))
             occurrence=dict(observation_id=observation.get('observation_id'),
                 issuer_tid=row.get('issuer_tid'),timestamp_ns=row.get('timestamp_ns'))
@@ -196,6 +197,13 @@ def _directory_map_records(run_dir,request,config):
         files={row['io_map_file'] for row in request['records'] if row.get('data_directory')==directory and row.get('io_map_file')}
         if len(files)>1:raise ValueError('conflicting IO map files for data directory')
         if files:map_request['io_map_file']=next(iter(files))
+        directory_rows=[row for row in request['records'] if row.get('data_directory')==directory]
+        inventories=[row['io_map_files'] for row in directory_rows if 'io_map_files' in row]
+        if inventories and len(inventories)==len(directory_rows):
+            map_request['io_map_files']=list(dict.fromkeys(path for inventory in inventories for path in inventory))
+            if not map_request['io_map_files']:
+                maps[directory]={}
+                continue
         map_run=Path(run_dir)/'io-maps'/stable_id('directory',directory)
         saved_request=map_run/'io-conversion'/'request.json'
         saved_result=map_run/'io-conversion'/'result.json'

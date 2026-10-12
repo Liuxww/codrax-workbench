@@ -47,6 +47,18 @@ def test_thread_identity_and_half_open_query(database):
         assert list(index.iter_wakes())[0]['wait_start_ns']==100
 
 
+def test_same_tid_multiple_ipids_preserve_callstack_process_identity(database):
+    with sqlite3.connect(str(database)) as db:
+        db.execute("INSERT INTO thread VALUES(7,500,'com.example.app',8)")
+        db.execute('INSERT INTO process VALUES(8,700)')
+        db.execute("INSERT INTO callstack VALUES(13,4294967295,'doFrame 2',220,20,7,NULL,NULL,NULL)")
+    raw=discovery(database)
+    assert raw['_thread_process_aliases']=={'500':[400,700]}
+    assert {row['process_id'] for row in raw['functions']['500']}=={400,700}
+    facts=_read_compact_query_facts(raw,[(100,250)])
+    assert [row['process_id'] for row in facts['functions']['500']]==[400,400,700]
+
+
 def test_shared_fact_projection_and_lazy_locator(database):
     raw=discovery(database)
     assert raw['states']=={} and raw['_fact_index_kind']=='trace_streamer'

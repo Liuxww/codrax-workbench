@@ -415,7 +415,8 @@ def _discover(store, dataset, request, cancelled, limits):
     with store.db() as db:
         setting=db.execute("SELECT value FROM settings WHERE key='shared-directory-allowlist'").fetchone()
     immutable_roots=set(json.loads(setting[0])) if setting else set()
-    from perfsage.vnext.importer import TRACE_EXTENSIONS, IGNORED, IGNORED_FILES, directory_trace_candidate
+    from perfsage.vnext.importer import IGNORED, IGNORED_FILES, directory_trace_candidate
+    from .input_inventory import input_kind
     for source in sources:
         _check_cancel(cancelled)
         if not isinstance(source, dict):
@@ -449,27 +450,28 @@ def _discover(store, dataset, request, cancelled, limits):
                             # DirEntry normally has the entry type from readdir.
                             # Reject unrelated filenames before building Paths,
                             # checking attributes or admitting preparation work.
-                            if (filter_trace_entries and not child.name.lower().endswith(TRACE_EXTENSIONS)
+                            if (filter_trace_entries and not input_kind(child.path)
                                     and not child.is_dir(follow_symlinks=False)):
                                 continue
                             children.append(Path(child.path))
-                            if len(children) + len(paths) + len(candidates) > limits['max_files']:
-                                raise WorkbenchError('file_limit_exceeded', 507)
                     if _fingerprint(current.stat()) != before:
                         raise WorkbenchError('input_changed', 409)
                     paths.extend(sorted(children, key=lambda item: item.name, reverse=True))
                     continue
                 if filter_trace_entries:
-                    if not current.name.lower().endswith(TRACE_EXTENSIONS):continue
-                    if directory_input and not directory_trace_candidate(current):continue
+                    selected_kind=input_kind(current) if directory_input else 'trace'
+                    if not selected_kind:continue
+                    if selected_kind=='trace' and directory_input and not directory_trace_candidate(current):continue
+                else:selected_kind=kind
                 if not current.is_file():
                     errors.append(dict(name=current.name, error_code='input_not_regular'))
                     continue
                 info = current.stat()
                 external=bool(source.get('root_id'))
                 if not external:total += info.st_size
-                if (len(candidates) >= limits['max_files'] or not external and
-                        (info.st_size > limits['max_upload_bytes'] or total > limits['max_project_bytes'])):
+                if len(candidates)>=limits['max_files']:
+                    raise WorkbenchError('file_limit_exceeded' if directory_input else 'capacity_exceeded',507)
+                if not external and (info.st_size > limits['max_upload_bytes'] or total > limits['max_project_bytes']):
                     raise WorkbenchError('capacity_exceeded', 507)
                 upload = None
                 if source.get('asset_id'):
@@ -479,14 +481,15 @@ def _discover(store, dataset, request, cancelled, limits):
                     if upload['size'] != info.st_size:
                         raise WorkbenchError('input_changed', 409)
                 item = dict(asset_id=source.get('asset_id') or identity('asset'), path=str(current), name=upload['name'] if upload else current.name,
-                            size=info.st_size, side=side, kind=kind, root_id=source.get('root_id'),
+                            size=info.st_size, side=side, kind=selected_kind, root_id=source.get('root_id'),
                             relative_path=source.get('relative_path'), root_revision=revision, fingerprint=_fingerprint(info))
                 if source.get('context_key'):item['context_key']=source['context_key']
+                if directory_input and filter_trace_entries:item['selection_root']=str(path)
                 if upload:
                     item['expected_sha256'] = upload['sha256']
                 if item['root_id']:
                     item['relative_path'] = str(current.relative_to(root_path))
-                    if item['root_id'] in immutable_roots and kind=='trace':item['immutable_source']=True
+                    if item['root_id'] in immutable_roots and selected_kind=='trace':item['immutable_source']=True
                 candidates.append(item)
         except WorkbenchError as exc:
             if exc.code in ('cancelled', 'capacity_exceeded', 'file_limit_exceeded', 'input_changed'):
@@ -576,7 +579,8 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None):
                 progress('prepare',prepared_files=position,prepare_total=len(manifest['candidates']))
                 last_progress=time.monotonic()
         _check_cancel(cancelled)
-        manifest = dict(manifest, entries=entries, errors=errors, complete=True)
+        from .input_inventory import attach_inventory
+        manifest = dict(manifest, entries=attach_inventory(entries), errors=errors, complete=True)
         with store.db(write=True) as db:
             # A concurrent retry cannot replace an already published manifest.
             prior = json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset_id,)).fetchone()[0])

@@ -370,7 +370,7 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
             source['data_directory']=case_identity['case_directory']
         context=(config.get('source_contexts') or {}).get(str(trace_path))
         if context:
-            source.update({key:context[key] for key in ('data_directory','operation_files','io_map_file','capture_name') if key in context})
+            source.update({key:context[key] for key in ('data_directory','operation_files','io_map_file','io_map_files','capture_name') if key in context})
     if not sources:raise ValueError('no input files found after directory filtering')
     config.update(engine=ENGINE_VERSION,
         backend=backend or config.get('backend','numpy'),

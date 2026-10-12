@@ -33,8 +33,8 @@ from .analysis.network import network_function_kind, network_state_intervals
 from .analysis.explanations import needs_state_intervals, state_rows_in_window
 from .analysis.scheduler_patterns import scheduler_transitions
 
-TRACE_FACT_VERSION='trace-facts/17-thread-exit-state'
-TRACE_QUERY_VERSION='trace-query/21-upstream-sleep-investigation'
+TRACE_FACT_VERSION='trace-facts/18-function-process-identity'
+TRACE_QUERY_VERSION='trace-query/22-function-process-identity'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
               'render','draw','traversal','measure','layout','present','gpu','surface','compose',
@@ -798,7 +798,7 @@ def compact_snapshot(index,source_format='text_ftrace',windows=None):
         owner=str(row.pop('owner_tid'));name=row.pop('function_name')
         row.update(name=name,source_lines=[row.pop('begin_line'),row.pop('end_line')],
                    marker_complete=True,cookie=None,
-                   process_id=thread_process_ids.get(owner))
+                   process_id=row.get('process_id') or thread_process_ids.get(owner))
         functions[owner].append(row)
     for rows in functions.values():
         identities={row['id']:position for position,row in enumerate(rows)}
@@ -1034,7 +1034,7 @@ def compact_discovery_snapshot(index,source_format='text_ftrace',fallback_functi
         functions[str(row['owner_tid'])].append(dict(id=row['id'],parent_id=row['parent_id'],
             name=row['function_name'],start_ns=row['start_ns'],end_ns=row['end_ns'],
             source_lines=[row['begin_line'],row['end_line']],marker_complete=True,
-            process_id=thread_process_ids.get(str(row['owner_tid'])),
+            process_id=row.get('process_id') or thread_process_ids.get(str(row['owner_tid'])),
             async_marker=row['async_marker'],cookie=None,finish_tid=row['finish_tid']))
     aggregate_facts=index.global_summary()
     clock_sync_points=[]

@@ -151,3 +151,17 @@ def test_changed_download_settings_do_not_retarget_frozen_job(tmp_path,local_too
     job=run_prepare(app,ack['id'])
     assert job['status']=='failed' and job['error_code']=='snapshot_expired'
     assert state['calls']==[]
+
+
+def test_preparation_filters_nontrace_version_paths_before_transfer(tmp_path,local_tool,download_server):
+    state,url=download_server;configure_paths(local_tool,url)
+    app,client,headers,base=service(tmp_path/'workspace',local_tool)
+    selected=group(client,headers,base)
+    ack=client.post(base+'/version-import',json={'groups':[selected],'request_key':'filtered'},headers=headers).json()
+    with app.state.store.db(write=True) as db:
+        request=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(ack['id'],)).fetchone()[0])
+        item=dict(request['version_groups'][0]['items'][0],id='junk',name='debug.log',file_path='capture/debug.log')
+        request['version_groups'][0]['items'].append(item)
+        db.execute('UPDATE datasets SET request=? WHERE id=?',(json.dumps(request),ack['id']))
+    assert run_prepare(app,ack['id'])['status']=='completed'
+    assert not any(path.endswith('debug.log') for path in state['calls'])

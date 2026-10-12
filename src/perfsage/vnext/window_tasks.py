@@ -93,7 +93,7 @@ def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=No
     if set(targets)&set(baselines):raise ValueError('same path cannot be both target and baseline')
     sources={path:_input_identity(path,configuration) for path in targets+baselines}
     for context in (configuration.get('source_contexts') or {}).values():
-        for path in list(context.get('operation_files',[]))+([context['io_map_file']] if context.get('io_map_file') else []):
+        for path in list(context.get('operation_files',[]))+list(context.get('io_map_files',[]))+([context['io_map_file']] if context.get('io_map_file') else []):
             sources[str(Path(path).resolve())]=digest(path)
     if configuration.get('local_tool_directory'):
         for name in ('scope_catalog.py','io_file_map.py'):

@@ -45,6 +45,14 @@ def _source(tmp_path):
     return dict(source_id='source-1', side='target', path=str(tmp_path / 'a.ftrace'), sha256='abc')
 
 
+def test_prepared_empty_operations_skip_directory_tool(tmp_path,monkeypatch):
+    from perfsage.vnext import local_tools
+    monkeypatch.setattr(local_tools,'_run_one',lambda *a,**k:(_ for _ in ()).throw(AssertionError('directory rescanned')))
+    source=dict(_source(tmp_path),operation_files=[])
+    result=collect(tmp_path/'run',[source],'frame_duration',tmp_path/'tools')
+    assert result['scopes']==[] and result['status']['scope_catalog']['sources']==[]
+
+
 def test_missing_local_tools_do_not_block(tmp_path,caplog):
     result = collect(tmp_path / 'run', [_source(tmp_path)], 'frame_duration',
                      tmp_path / 'missing')

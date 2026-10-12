@@ -36,6 +36,7 @@ from .application_scope import recover_frame_thread_names
 from .legacy_report_adapter import _marked_frame_trace_window
 from .trace_converter import validate_config as validate_conversion
 from .window_inputs import acquire_traces, read_windows
+from .window_frame_identity import frame_processes
 
 
 LOG = logging.getLogger('perfsage.vnext.windows')
@@ -251,6 +252,12 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
     process_ids=raw.get('thread_process_ids') or {}
     owners={str(tid) for tid in application_thread_ids}
     frame_rows=list(application_frames)
+    if frame_rows and all(frame.get('platform')=='openharmony' for frame in frame_rows):
+        # OH application callbacks feed RS unified rendering, not an app-owned
+        # AOSP RenderThread. Equal numeric IDs do not bridge those protocols.
+        return dict(status='render_path_not_applicable',markers=[],thread_ids=[],
+                    attribution='rs_unified_rendering',marker_available=False,
+                    attribution_reason='openharmony_frame_not_aosp_drawframe')
     from ..aosp_frame_identity import frame_id
     frame_rows=[dict(frame,do_frame_vsync_id=identity) if identity is not None else frame
                 for frame in frame_rows
@@ -260,7 +267,10 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
     resolved.extend((tid,process_ids.get(tid)) for tid in owners
                     if not any(frame_tid==tid for frame_tid,_ in resolved))
     processes={int(pid) for _,pid in resolved if pid}
-    if not owners or len(processes)!=1 or any(not pid for _,pid in resolved):
+    aliases=raw.get('_thread_process_aliases') or {}
+    processes.update(pid for frame in frame_rows for pid in frame_processes(raw,frame))
+    if not owners or not processes or (len(owners)>1 and len(processes)!=1) or any(
+            not pid and not aliases.get(tid) for tid,pid in resolved):
         reason=('no_application_frame' if not owners else
                 'main_thread_pid_missing' if any(not pid for _,pid in resolved)
                 else 'multiple_application_processes')
@@ -268,7 +278,7 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
                     attribution='application_identity_unresolved',marker_available=False,
                     attribution_reason=reason,
                     missing_owner_tids=sorted({int(tid) for tid,pid in resolved if not pid}))
-    application_pid=next(iter(processes))
+    application_pid=next(iter(processes)) if len(processes)==1 else None
     catalog=raw.get('_renderthread_swap_catalog')
     if catalog is None:
         all_rows=[];render_frames=[];marker_available=False
@@ -284,7 +294,7 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
                 if _RENDER_FRAME_ID.search(span['function_name']) or _SWAP.search(span['function_name']):
                     item=dict(thread_id=int(span['owner_tid']),name=span['function_name'],
                         start_ns=int(span['start_ns']),end_ns=int(span['end_ns']),
-                        process_id=process_ids.get(str(span['owner_tid'])))
+                        process_id=span.get('process_id') or process_ids.get(str(span['owner_tid'])))
                     match=_RENDER_FRAME_ID.search(item['name'])
                     if match:render_frames.append(dict(item,frame_id=match.group(1)))
                     elif _SWAP.search(item['name']):all_rows.append(item)
@@ -304,11 +314,11 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
         catalog=dict(markers=all_rows,render_frames=render_frames,marker_available=marker_available)
         raw['_renderthread_swap_catalog']=catalog
     render_ids={tid for tid in render_ids if process_ids.get(tid) and
-                int(process_ids[tid])==application_pid}
+                int(process_ids[tid]) in processes}
     owned_rows=[row for row in catalog['markers'] if row.get('process_id') and
-                int(row['process_id'])==application_pid]
+                int(row['process_id']) in processes]
     owned_frames=[row for row in catalog['render_frames'] if row.get('process_id') and
-                  int(row['process_id'])==application_pid and str(row['thread_id']) not in owners]
+                  int(row['process_id']) in processes and str(row['thread_id']) not in owners]
     # An unnumbered window may still observe an owned submission, but it
     # cannot be advertised as a doFrame/DrawFrame pair.
     render_ids.update(str(row['thread_id']) for row in owned_rows
@@ -333,12 +343,16 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
             identity=frame.get('do_frame_vsync_id')
             if identity is None:identity=frame.get('frame_id')
             linked=[row for row in owned_frames if identity is not None and
-                    row['frame_id']==str(identity) and row['start_ns']>=frame['start_ns']
+                    row['frame_id']==str(identity) and int(row['process_id']) in frame_processes(raw,frame)
+                    and row['start_ns']>=frame['start_ns']
                     and row['start_ns']<end_ns]
+            ambiguous=len({row['process_id'] for row in linked})>1
+            if ambiguous:linked=[]
             # Multiple render stages with the same ID are retained; submission
             # markers must be contained in a matched stage on that same TID.
             submitted=[marker for marker in owned_rows if any(
                 marker['thread_id']==render['thread_id'] and
+                marker.get('process_id')==render.get('process_id') and
                 render['start_ns']<=marker['start_ns'] and marker['end_ns']<=render['end_ns']
                 for render in linked)]
             for marker in submitted:
@@ -348,6 +362,7 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
             frame_submissions.append(dict(frame_id=str(identity) if identity is not None else None,
                 thread_id=frame['thread_id'],start_ns=frame['start_ns'],end_ns=frame['end_ns'],
                 status=('frame_id_missing' if identity is None else
+                        'render_identity_ambiguous' if ambiguous else
                         'submitted' if submitted else 'no_buffer_submission_observed' if linked
                         else 'render_frame_not_observed'),
                 render_frames=linked,submission_count=len(submitted)))
@@ -356,6 +371,9 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
                 frame_id_link_available=bool(owned_frames),
                 thread_ids=sorted(int(tid) for tid in render_ids),
                 marker_available=bool(owned_rows),application_pid=application_pid,
+                application_pids=sorted(processes),
+                process_resolution='frame_process_and_recorded_tid_aliases' if any(
+                    str(frame['thread_id']) in aliases for frame in frame_rows) else 'frame_process',
                 application_thread_ids=sorted(int(tid) for tid in owners),attribution='same_process')
 
 
@@ -784,13 +802,10 @@ def _select_window_scope(request: WindowRequest, trace: WindowTrace, application
             analysis_interval['interval_ns'] = analysis_interval['end_ns'] - \
                 analysis_interval['start_ns']
     frame_ids = _window_frame_ids(frames, frame_decision) if kind == 'fence-gap' else []
-    ownership_frames = ([frame_decision['representative']] if frame_decision and
-                        frame_decision['kind'] == 'long_frame' else
-                        [frame for frame in frames if frame.get('relation') == 'overlap'] or
-                        (frame_decision or {}).get('candidate_frames') or frames[-1:])
-    if frame_decision and frame_decision['kind'] == 'fence_frame':
-        ownership_frames = [frame for frame in frames if frame.get('relation') == 'overlap'
-                            or frame in frame_decision.get('candidate_frames', [])]
+    ownership_frames = ((frame_decision or {}).get('candidate_frames') or
+                        ([frame_decision['representative']] if frame_decision and
+                         frame_decision['kind']=='long_frame' else []) or
+                        [frame for frame in frames if frame.get('relation') == 'overlap'] or frames[-1:])
     submission_end=max(end_ns,frame_decision['representative']['end_ns']) if frame_decision and frame_decision.get('gap_scope') else end_ns
     swaps = (_renderthread_swaps(raw, min([start_ns]+[frame['start_ns'] for frame in frames]), submission_end,
                                  application_thread_ids=[frame['thread_id']
@@ -799,11 +814,13 @@ def _select_window_scope(request: WindowRequest, trace: WindowTrace, application
              if kind == 'fence-gap' else None)
     submission_sequence = (_preceding_unsubmitted_frames(frames, swaps, start_ns, end_ns)
                            if kind == 'fence-gap' and frame_decision['kind'] in ('short_frames', 'fence_frame') else None)
-    candidates = ([frame_decision['representative']] if frame_decision and
-                  frame_decision['representative'] and frame_decision['kind'] == 'long_frame' else
-                  (frames if kind == 'startup' and frames else
-                   _fallback_threads(raw, start_ns, end_ns) if kind == 'startup' and
-                   request.frame_platform != 'aosp' else []))
+    if kind=='fence-gap':
+        candidates=([frame_decision['representative']] if frame_decision['kind']=='long_frame' else
+                    frame_decision.get('candidate_frames') or ownership_frames or
+                    [frame for frame in frames if frame.get('relation')=='overlap']
+                    if frame_decision['kind'] in ('fence_frame','short_frames') else [])
+    else:
+        candidates=frames or (_fallback_threads(raw,start_ns,end_ns) if frame_platform!='aosp' else [])
     # Short frames linked to a long fence gap still need sequence analysis.
     analysis_interval = ((frame_decision.get('analysis_interval') or frame_decision.get('interval'))
                          if frame_decision else None)

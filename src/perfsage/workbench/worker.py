@@ -183,6 +183,9 @@ def submit_analysis(store,job,request):
         settings=json.loads(provider[0]) if provider else {}
         if settings.get('transport')=='local':config['local_tool_directory']=str(Path(settings['script']).parent)
     for entry in entries:
+        if entry.get('prepared_context') and entry['kind']=='trace':
+            contexts.setdefault(entry['path'],{}).update(entry['prepared_context'])
+    for entry in entries:
         if entry.get('file_identity'):
             context=contexts.setdefault(str(Path(entry['path']).resolve()),{})
             context['file_identity']=entry['file_identity']

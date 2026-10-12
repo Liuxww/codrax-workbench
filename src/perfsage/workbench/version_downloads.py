@@ -7,6 +7,7 @@ from .version_provider import create_provider
 from .version_source_contract import download_request
 from .storage import encode
 from .version_registration import is_deferred_version
+from .input_inventory import input_kind
 
 
 def acquire_analysis_inputs(store,job,request,cancelled,progress):
@@ -55,6 +56,11 @@ def prepare_version_dataset(store,job,cancelled,progress):
     for group in request['version_groups']:
         prefixes=set()
         for item in group['items']:
+            admitted_kind=item['kind']
+            if item['kind']=='trace':
+                role=input_kind(item.get('file_path') or item['name'])
+                if role is None:continue
+                admitted_kind=role
             context=None
             if direct:
                 from .version_path_downloads import logical_path
@@ -66,13 +72,13 @@ def prepare_version_dataset(store,job,cancelled,progress):
                     for kind,suffix,name in (('operations',direct['operations_suffix'],'operations.zip'),('io_map',direct['io_map_suffix'],'io-map.json')):
                         auxiliary=dict(id='aux:'+kind+':'+prefix,name=name,kind=kind,size=0,sha256=None,
                             revision=group['version_revision'],file_path=prefix+'/'+suffix)
-                        downloads.append((group,auxiliary,context))
+                        downloads.append((group,auxiliary,context,kind))
             elif item.get('file_path'):raise WorkbenchError('version_download_not_configured')
-            downloads.append((group,item,context))
+            downloads.append((group,item,context,admitted_kind))
     total=len(downloads)
     done=0
     progress('download',downloaded_files=0,total_files=total)
-    for group,item,context in downloads:
+    for group,item,context,admitted_kind in downloads:
         if cancelled():raise WorkbenchError('cancelled',409)
         key=encode([group['selection_id'],item['id']])
         if key in completed:
@@ -84,7 +90,7 @@ def prepare_version_dataset(store,job,cancelled,progress):
                 raise WorkbenchError('version_content_changed',409)
         else:
             from .version_lifecycle import temporary_prefix
-            sink=UploadSink(store,job['project_id'],dataset['creator'],item['name'],group['side'],item['kind'],request['limits'],temporary_prefix=temporary_prefix(job['dataset_id']))
+            sink=UploadSink(store,job['project_id'],dataset['creator'],item['name'],group['side'],admitted_kind,request['limits'],temporary_prefix=temporary_prefix(job['dataset_id']))
             try:
                 if direct:
                     from .version_path_downloads import download_path

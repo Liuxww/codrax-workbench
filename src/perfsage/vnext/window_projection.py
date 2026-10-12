@@ -176,14 +176,22 @@ def project_window_result(selection: WindowSelection, ranked: RankedCandidates, 
                                              submission_sequence['first_submitted_frame_id'])))
             elif count:
                 # Buffer submission is evidence, not a fence-gap cause.
-                conclusion = '原因未明确'
+                conclusion = '应用已提交Buffer，送显状态待确认'
             elif swaps.get('association') == 'frame_vsync_id' and \
                     not swaps.get('frame_id_link_available') and swaps.get('window_markers'):
                 conclusion = '候选帧提交状态待确认（RenderThread缺少帧号）'
+            elif any(item.get('status')=='render_identity_ambiguous'
+                     for item in swaps.get('frame_submissions') or []):
+                conclusion = '应用帧渲染归属待确认，提交状态待确认'
             elif unique_render:
                 conclusion = '应用未送显'
+            elif swaps.get('status')=='no_matching_render_thread' and all(
+                    frame.get('platform')=='android' for frame in selection.ownership_frames):
+                conclusion = '应用未送显（未见对应渲染帧）'
             else:
                 conclusion = '多帧已绘制，提交状态待确认'
+            if findings:
+                conclusion=findings[0]['conclusion']
             observations.append(dict(title='RenderThread swapBuffers',
                                      status='observed' if count else 'candidate',
                                      evidence='%d 次；%s' % (count,
