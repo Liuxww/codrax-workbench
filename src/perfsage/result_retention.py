@@ -8,7 +8,7 @@ from .output_branding import report_path
 LOG=logging.getLogger(__name__)
 WORK_DIRECTORIES=('c','stage-cache','trace_cache','trace-parse-cache','trace-downloads',
                   'codrax-workspaces','converted-traces','codrax','codrax-text-traces',
-                  'case-inputs','case-checkpoints','io-conversion','local-tools','codrax-metrics')
+                  'case-inputs','case-checkpoints','case-caches','io-conversion','local-tools','codrax-metrics')
 WORK_FILES=('fact-query-cache.sqlite','analysis-cache.sqlite','codrax-cache.sqlite',
             'io-conversion-cache.sqlite','startup-checkpoints.json')
 
@@ -20,7 +20,13 @@ def cache_home(run, manifest=None):
         if not path.is_file():return run
         manifest=json.loads(path.read_text(encoding='utf-8'))
     # Previously submitted tasks keep their shared-cache layout on resume.
-    return run if manifest.get('cache_scope')=='run' else run.parent
+    if manifest.get('cache_scope')!='run':return run.parent
+    namespace=manifest.get('_case_cache_namespace')
+    if namespace:
+        if not isinstance(namespace,str) or not namespace.isalnum():
+            raise ValueError('invalid case cache namespace')
+        return run/'case-caches'/namespace
+    return run
 
 
 def source_cache_root(run, manifest):

@@ -144,3 +144,75 @@ def test_same_basename_cannot_admit_other_execution_metrics(tmp_path):
     records=[dict(metric_id=str(i),side='target',scope=dict(test_case_name='case',test_case_execution_id=str(i)),
                   locations=[dict(trace_id='capture.ftrace')]) for i in (1,2)]
     assert batch_metrics(records,[source])==records[:1]
+
+
+def test_precise_executions_overlap_with_isolated_caches_and_ordered_decisions(tmp_path,monkeypatch):
+    from threading import Event, Lock
+    from perfsage.result_retention import cache_home
+    run,traces=make_run(tmp_path)
+    second=Event();allocations={};roots={};decisions=[];lock=Lock()
+    parse=engine._parse_source_batch
+    def record(context,*args,**kwargs):
+        ids={row['test_case_execution_id'] for row in context.manifest['sources']}
+        assert len(ids)==1
+        identity=ids.pop()
+        assert {row['side'] for row in context.manifest['sources']}=={'target','baseline'}
+        with lock:
+            allocations[identity]=context.workers
+            roots[identity]=cache_home(context.run,context.manifest)
+        if identity=='102':second.set()
+        else:assert second.wait(10)
+        return parse(context,*args,**kwargs)
+    investigate=engine._investigate_run_evidence
+    def inspect(context,*args,**kwargs):
+        from dataclasses import replace
+        identity=context.manifest['sources'][0]['test_case_execution_id']
+        decisions.append(identity)
+        if identity=='101':assert roots['102'].exists()
+        else:
+            assert not roots['101'].exists()
+            assert context.config['codrax']['_prior_delegation']==dict(population=7,admitted=1)
+        outcome=investigate(context,*args,**kwargs)
+        if identity=='101':
+            return replace(outcome,codrax_summary=dict(outcome.codrax_summary,total_target_jank=7,admitted=1))
+        return outcome
+    monkeypatch.setattr(engine,'_parse_source_batch',record)
+    monkeypatch.setattr(engine,'_investigate_run_evidence',inspect)
+    result=engine.analyze_run(run,workers=3,backend='python')
+    assert allocations=={'101':2,'102':1}
+    assert decisions==['101','102']
+    assert roots['101']!=roots['102']
+    assert result['case_batch_execution']['completed']==2
+    assert len(result['sources'])==4 and len(result['metrics'])==8
+    assert all(path.is_file() for path in traces)
+    assert not (run/'case-caches').exists()
+
+
+def test_parallel_preparation_keeps_serial_analysis_outputs(tmp_path):
+    run,_=make_run(tmp_path)
+    serial=engine.analyze_run(run,workers=1,backend='python')
+    parallel=engine.analyze_run(run,workers=3,backend='python')
+    for key in ('metrics','findings','case_comparison_contracts','case_batch_execution'):
+        assert parallel[key]==serial[key],key
+
+
+def test_parallel_failure_preserves_completed_checkpoint_for_resume(tmp_path,monkeypatch):
+    run,traces=make_run(tmp_path)
+    prepare=engine._prepare_run_facts
+    def fail_second(context,*args,**kwargs):
+        if context.manifest['sources'][0]['test_case_execution_id']=='102':
+            raise RuntimeError('second execution preparation')
+        return prepare(context,*args,**kwargs)
+    monkeypatch.setattr(engine,'_prepare_run_facts',fail_second)
+    with pytest.raises(RuntimeError,match='second execution preparation'):
+        engine.analyze_run(run,workers=3,backend='python')
+    assert len(list((run/'case-checkpoints').glob('*.json')))==1
+    assert all(path.is_file() for path in traces)
+    monkeypatch.setattr(engine,'_prepare_run_facts',prepare)
+    parsed=[];parse=engine._parse_source_batch
+    def record(context,*args,**kwargs):
+        parsed.append(context.manifest['sources'][0]['test_case_execution_id'])
+        return parse(context,*args,**kwargs)
+    monkeypatch.setattr(engine,'_parse_source_batch',record)
+    result=engine.analyze_run(run,workers=3,backend='python',resume=True)
+    assert parsed==['102'] and result['case_batch_execution']['completed']==2

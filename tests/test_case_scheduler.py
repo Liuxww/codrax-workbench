@@ -1,0 +1,81 @@
+"""Execution admission reserves a single bounded Trace working set."""
+from threading import Event, Lock
+import pytest
+from perfsage.vnext.case_scheduler import prepared_batches
+from perfsage.result_retention import cache_home, source_cache_root
+from perfsage.vnext.case_working_set import release_batch
+
+
+def jobs(count=3, size=2):
+    return [dict(id=index,batch=dict(case_identities=[dict(execution=index)],
+                                   sources=[{}]*size)) for index in range(count)]
+
+
+def test_spare_slot_admits_next_execution_but_ready_facts_keep_reservation():
+    second=Event();third=Event();released=[];allocations={};lock=Lock()
+    def prepare(job,slots):
+        with lock:allocations[job['id']]=slots
+        if job['id']==1:second.set()
+        if job['id']==2:third.set()
+        return job['id']
+    with prepared_batches(jobs(),3,prepare,released.append,lambda:None) as batches:
+        for job,result in batches:
+            if result==0:
+                assert second.wait(5)
+                assert not third.is_set()  # ready batch 1 still owns its slot
+                assert sum(allocations.values())==3
+    assert allocations=={0:2,1:1,2:2}
+    assert released==[0,1,2]
+
+
+def test_failure_drains_and_closes_unconsumed_resources():
+    other=Event();released=[]
+    def prepare(job,slots):
+        if job['id']==1:other.set()
+        return job['id']
+    with pytest.raises(RuntimeError,match='publication'):
+        with prepared_batches(jobs(2),3,prepare,released.append,lambda:None) as batches:
+            for job,result in batches:
+                assert other.wait(5)
+                raise RuntimeError('publication failure')
+    assert sorted(released)==[0,1]
+
+
+def test_cancel_stops_next_admission_and_releases_current():
+    cancelled=False;started=[];released=[]
+    def check():
+        if cancelled:raise RuntimeError('cancelled')
+    def prepare(job,slots):
+        started.append(job['id']);return job['id']
+    with pytest.raises(RuntimeError,match='cancelled'):
+        with prepared_batches(jobs(),2,prepare,released.append,check) as batches:
+            for _,result in batches:cancelled=True
+    assert started==[0] and released==[0]
+
+
+@pytest.mark.parametrize('legacy',[False,True])
+def test_ambiguous_or_legacy_batch_is_a_serial_barrier(legacy):
+    planned=jobs(2);started=[];released=[]
+    if not legacy:planned[0]['batch']['case_identities']=[]
+    def prepare(job,slots):
+        started.append(job['id']);return job['id']
+    with prepared_batches(planned,4,prepare,released.append,lambda:None,parallel=not legacy) as batches:
+        for _,result in batches:
+            if result==0:assert started==[0]
+    assert released==[0,1]
+
+
+def test_case_cleanup_does_not_delete_other_active_cache_or_external_inputs(tmp_path):
+    run=tmp_path/'run';run.mkdir()
+    a=dict(cache_scope='run',_case_cache_namespace='abcd')
+    b=dict(cache_scope='run',_case_cache_namespace='ef01')
+    for manifest in (a,b):
+        root=source_cache_root(run,manifest);root.mkdir(parents=True)
+        (root/'one.sqlite').write_bytes(b'db')
+        (cache_home(run,manifest)/'fact-query-cache.sqlite').write_bytes(b'facts')
+    original=tmp_path/'original.ftrace';original.write_bytes(b'original')
+    release_batch(run,'a',[dict(path=str(original))],a)
+    assert not cache_home(run,a).exists()
+    assert (source_cache_root(run,b)/'one.sqlite').read_bytes()==b'db'
+    assert original.read_bytes()==b'original'
+    with pytest.raises(ValueError):cache_home(run,dict(cache_scope='run',_case_cache_namespace='../outside'))

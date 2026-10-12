@@ -111,7 +111,10 @@ def release_batch(run, batch_id, sources, manifest):
     # Old manifests may use shared caches. Never remove those.
     if manifest.get('cache_scope') != 'run':
         return
-    from perfsage.result_retention import source_cache_root
+    from perfsage.result_retention import source_cache_root, cache_home
+    if manifest.get('_case_cache_namespace'):
+        remove_owned(run, cache_home(run, manifest))
+        return
     remove_owned(run, source_cache_root(run, manifest))
     for name in ('fact-query-cache.sqlite', 'analysis-cache.sqlite'):
         for suffix in ('', '-wal', '-shm', '.artifacts', '.leases'):

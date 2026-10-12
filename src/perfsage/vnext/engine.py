@@ -1306,16 +1306,65 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
         return _persist_run_analysis(context, validated)
 
 
+def _prepare_case_execution(context,job,workers):
+    """Parse/query one execution; leave ordered root decisions to the consumer."""
+    from .case_batches import batch_metrics
+    batch=job['batch'];manifest=context.manifest
+    metrics=batch_metrics(manifest.get('metrics',[]),batch['sources'])
+    comparison_context=dict(manifest.get('comparison_context') or {})
+    if comparison_context.get('matched_pairs'):
+        samples={side:{row.get('sample_id') for row in metrics if row.get('side')==side}
+                 for side in ('target','baseline')}
+        comparison_context['matched_pairs']=[row for row in comparison_context['matched_pairs']
+            if row.get('target_sample_id') in samples['target'] and
+               row.get('baseline_sample_id') in samples['baseline']]
+    batch_manifest=dict(manifest,sources=batch['sources'],metrics=metrics,
+                        comparison_context=comparison_context)
+    if manifest.get('cache_scope')=='run':
+        batch_manifest['_case_cache_namespace']=job['batch_id'].rsplit('-',1)[-1]
+    batch_context=replace(context,manifest=batch_manifest,workers=workers)
+    payload=dict(job['payload'],workers=workers)
+    _log_current_case_batch(manifest['run_id'],'running',payload)
+    append_event(context.run,run_id=manifest['run_id'],stage='case_batch',status='running',
+                 **payload)
+    result=dict(context=batch_context,runtime=None)
+    if job['saved']:
+        # A prefetched resume receipt must still match inputs at admission,
+        # not merely at the earlier whole-task planning snapshot.
+        if not any(_source_snapshot_error(row) for row in batch['sources']):
+            return result
+        job['saved']=None
+    parsed=_parse_source_batch(batch_context)
+    runtime=SourceQueryRuntime(workers,query_snapshot,
+        lambda:_raise_if_cancelled(context.run,'fact_query'))
+    runtime.__enter__()
+    try:
+        batch_context=replace(batch_context,query_runtime=runtime)
+        facts=_prepare_run_facts(batch_context,parsed)
+        evidence=_extract_run_evidence(batch_context,parsed,facts)
+        return dict(context=batch_context,runtime=runtime,parsed=parsed,facts=facts,evidence=evidence)
+    except BaseException:
+        runtime.__exit__(None,None,None)
+        raise
+
+
+def _close_case_execution(prepared):
+    if prepared['runtime'] is not None:
+        prepared['runtime'].__exit__(None,None,None)
+        prepared['runtime']=None
+
+
 def _analyze_case_batches(context,batches,excluded,*,resume=False):
-    """Finish evidence in an execution before admitting the next working set."""
+    """Prefetch within Trace slots; publish ordered independent checkpoints."""
     from .case_checkpoint import pack,combine,operation_frames
     from .case_working_set import release_batch,restore_sources
-    from .case_batches import batch_metrics
+    from .case_scheduler import prepared_batches
     receipts=[];manifest=context.manifest
     LOG.warning('run_id=%s stage=case_batch status=planned cases=%d executions=%d batches=%d traces=%d',
         manifest['run_id'],len({name for batch in batches for name in batch['cases']}),
         sum(len(batch['case_identities']) for batch in batches),len(batches),
         sum(len(batch['sources']) for batch in batches))
+    jobs=[]
     for position,batch in enumerate(batches,1):
         _raise_if_cancelled(context.run,'case_batch')
         batch_id=stable_id('case-batch',[context.analysis_fingerprint,
@@ -1324,53 +1373,47 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
         payload=dict(batch=position,batches=len(batches),cases=len(batch['cases']),
             executions=len(batch['case_identities']),ownership=batch['ownership'],sources=len(batch['sources']),
             **(batch['case_identities'][0] if len(batch['case_identities'])==1 else {}))
-        _log_current_case_batch(manifest['run_id'],'running',payload)
-        append_event(context.run,run_id=manifest['run_id'],stage='case_batch',status='running',**payload)
         saved=read_json(checkpoint) if resume and checkpoint.is_file() else None
-        if (saved and saved.get('fingerprint')==context.analysis_fingerprint and saved.get('batch_id')==batch_id
-                and saved.get('reusable') and not any(_source_snapshot_error(row) for row in batch['sources'])):
-            receipts.append(saved['receipt'])
-            release_batch(context.run,batch_id,batch['sources'],manifest)
-        else:
-            local_sources=batch['sources']
-            metrics=batch_metrics(manifest.get('metrics',[]),batch['sources'])
-            comparison_context=dict(manifest.get('comparison_context') or {})
-            if comparison_context.get('matched_pairs'):
-                samples={side:{row.get('sample_id') for row in metrics if row.get('side')==side}
-                         for side in ('target','baseline')}
-                comparison_context['matched_pairs']=[row for row in comparison_context['matched_pairs']
-                    if row.get('target_sample_id') in samples['target'] and
-                       row.get('baseline_sample_id') in samples['baseline']]
-            batch_manifest=dict(manifest,sources=local_sources,metrics=metrics,
-                                comparison_context=comparison_context)
-            # Task-wide budget survives execution boundaries and resume receipts.
-            prior=[row['investigation'].get('codrax_summary') or {} for row in receipts]
-            batch_config=dict(context.config,codrax=dict(context.config.get('codrax') or {},
-                _prior_delegation=dict(population=sum(row.get('total_target_jank',0) for row in prior),
-                    admitted=sum(row.get('admitted',row.get('submitted',0)+row.get('cache_hits',0)) for row in prior))))
-            batch_context=replace(context,manifest=batch_manifest,config=batch_config)
-            parsed=_parse_source_batch(batch_context)
-            # Runtime residency is batch-scoped: no open DB/query borrowers at cleanup.
-            with SourceQueryRuntime(context.workers,query_snapshot,
-                    lambda:_raise_if_cancelled(context.run,'fact_query')) as runtime:
-                batch_context=replace(batch_context,query_runtime=runtime)
-                facts=_prepare_run_facts(batch_context,parsed)
-                evidence=_extract_run_evidence(batch_context,parsed,facts)
+        reusable=(saved and saved.get('fingerprint')==context.analysis_fingerprint and saved.get('batch_id')==batch_id
+                  and saved.get('reusable') and not any(_source_snapshot_error(row) for row in batch['sources']))
+        jobs.append(dict(batch=batch,batch_id=batch_id,checkpoint=checkpoint,payload=payload,
+                         saved=saved if reusable else None))
+    # Legacy shared-cache runs retain their layout and serial cleanup contract.
+    with prepared_batches(jobs,context.workers,
+            lambda job,slots:_prepare_case_execution(context,job,slots),_close_case_execution,
+            lambda:_raise_if_cancelled(context.run,'case_batch'),
+            parallel=manifest.get('cache_scope')=='run') as prepared:
+        for job,working in prepared:
+            batch=job['batch'];batch_id=job['batch_id']
+            payload=dict(job['payload'],workers=working['context'].workers)
+            batch_context=working['context']
+            if job['saved']:
+                receipts.append(job['saved']['receipt'])
+            else:
+                # Task-wide budget survives execution boundaries and resume receipts.
+                prior=[row['investigation'].get('codrax_summary') or {} for row in receipts]
+                batch_config=dict(context.config,codrax=dict(context.config.get('codrax') or {},
+                    _prior_delegation=dict(population=sum(row.get('total_target_jank',0) for row in prior),
+                        admitted=sum(row.get('admitted',row.get('submitted',0)+row.get('cache_hits',0)) for row in prior))))
+                batch_context=replace(batch_context,config=batch_config)
+                parsed=working['parsed'];facts=working['facts'];evidence=working['evidence']
                 investigation=_investigate_run_evidence(batch_context,facts)
                 validated=_validate_run_findings(batch_context,parsed,investigation,facts,evidence)
                 restore_sources(facts.sources)
                 receipt=pack(parsed,facts,evidence,investigation,validated.result)
                 with context.publication_guard():
                     _raise_if_cancelled(context.run,'case_checkpoint')
-                    write_json(checkpoint,dict(schema='case-checkpoint/1',batch_id=batch_id,
+                    write_json(job['checkpoint'],dict(schema='case-checkpoint/1',batch_id=batch_id,
                         fingerprint=context.analysis_fingerprint,receipt=receipt,
                         reusable=all(row.get('status')=='observed' for row in facts.sources)))
-            receipts.append(receipt)
-            del parsed,facts,evidence,investigation,validated,runtime,batch_context
-            release_batch(context.run,batch_id,batch['sources'],manifest)
-        _log_current_case_batch(manifest['run_id'],'completed',payload)
-        append_event(context.run,run_id=manifest['run_id'],stage='case_batch',status='completed',
-                     finished=position,total=len(batches),**payload)
+                receipts.append(receipt)
+                del parsed,facts,evidence,investigation,validated
+            _close_case_execution(working)
+            release_batch(context.run,batch_id,batch['sources'],batch_context.manifest)
+            working.clear();working['runtime']=None
+            _log_current_case_batch(manifest['run_id'],'completed',payload)
+            append_event(context.run,run_id=manifest['run_id'],stage='case_batch',status='completed',
+                         finished=len(receipts),total=len(batches),**payload)
     # Global groups and ledgers are rebuilt from all findings/metrics, never TOP lists.
     parsed,facts,evidence,investigation=combine(receipts,manifest,excluded)
     validated=_validate_run_findings(context,parsed,investigation,facts,evidence,
@@ -1438,11 +1481,12 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
 
 def _log_current_case_batch(run_id,status,payload):
     """Show the active identity, never expand a shared batch into a catalog."""
-    LOG.warning('run_id=%s stage=case_batch status=%s batch=%d/%d test_case_name=%s test_case_execution_id=%s cases=%d executions=%d ownership=%s sources=%d',
+    LOG.warning('run_id=%s stage=case_batch status=%s batch=%d/%d test_case_name=%s test_case_execution_id=%s cases=%d executions=%d ownership=%s sources=%d%s',
                 run_id,status,payload['batch'],payload['batches'],
                 json.dumps(payload.get('test_case_name',''),ensure_ascii=False),
                 json.dumps(payload.get('test_case_execution_id',''),ensure_ascii=False),
-                payload['cases'],payload['executions'],payload['ownership'],payload['sources'])
+                payload['cases'],payload['executions'],payload['ownership'],payload['sources'],
+                ' workers=%d'%payload['workers'] if 'workers' in payload else '')
 
 
 def _parse_source_batch(context: AnalysisContext, *, force_records=False) -> ParsedSources:
