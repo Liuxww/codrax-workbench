@@ -161,8 +161,7 @@ def submit_analysis(store,job,request):
     allocation=json.loads(job['projection'] or '{}').get('allocated_workers')
     if allocation is not None:
         config['workers']=int(allocation)
-        print('分析并发：分配 %s 个 Trace workers（任务请求上限 %s）' %
-              (allocation,request['configuration'].get('workers',2)),flush=True)
+        print('分析并发：当前分配 %s 个 Trace workers' % allocation,flush=True)
     if 'frame_platform' in request:config['frame_platform']=request['frame_platform']
     if 'frame_platform_by_side' in request:config['frame_platform_by_side']=request['frame_platform_by_side']
     auxiliary={}

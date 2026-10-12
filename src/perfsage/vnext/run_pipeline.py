@@ -51,6 +51,7 @@ class ParsedSources:
     budgets: Dict[str, Any]
     max_threads_per_metric: int
     parsed: List[Tuple[Dict[str, Any], Optional[Dict[str, Any]], Dict[str, Any]]]
+    metric_authority: Optional[MetricAuthority] = None
 
 
 class BatchStageCache(Protocol):

@@ -14,13 +14,13 @@
     </article>
     {% if layout.has_baseline | default(true) %}<article class="metric-card">
       <div class="metric-label">{{ layout.baseline_metric_label | default("基线版本丢帧") }}</div>
-      <div class="metric-value">{% if layout.metric_digits | default(0) == 0 %}{{ report_data.overview.version_comparison.baseline_frame_count | int }}{% else %}{{ "%.2f"|format(report_data.overview.version_comparison.baseline_frame_count) }}{% endif %}</div>
-      <div class="metric-footnote">{{ report_data.overview.version_comparison.baseline_version_name | default("基线版本") }}</div>
+      <div class="metric-value">{% if report_data.overview.version_comparison.baseline_analyzed | default(true) == false %}未分析{% elif layout.metric_digits | default(0) == 0 %}{{ report_data.overview.version_comparison.baseline_frame_count | int }}{% else %}{{ "%.2f"|format(report_data.overview.version_comparison.baseline_frame_count) }}{% endif %}</div>
+      <div class="metric-footnote">{{ report_data.overview.version_comparison.baseline_version_name | default("基线版本") }}{% if report_data.overview.version_comparison.baseline_statistics_complete | default(true) == false %} · 仅已分析范围{% endif %}</div>
     </article>
     <article class="metric-card metric-card-emphasis">
       <div class="metric-label">{{ layout.delta_metric_label | default("丢帧变化") }}</div>
-      <div class="metric-value">{% if layout.metric_digits | default(0) == 0 %}{{ "%+d"|format(report_data.overview.version_comparison.frame_count_delta | int) }}{% else %}{{ "%+.2f"|format(report_data.overview.version_comparison.frame_count_delta) }}{% endif %}</div>
-      <div class="metric-footnote">{{ "%+.1f%%"|format(report_data.overview.version_comparison.frame_count_delta_ratio) }}</div>
+      <div class="metric-value">{% if report_data.overview.version_comparison.count_comparison_available | default(true) == false %}—{% elif layout.metric_digits | default(0) == 0 %}{{ "%+d"|format(report_data.overview.version_comparison.frame_count_delta | int) }}{% else %}{{ "%+.2f"|format(report_data.overview.version_comparison.frame_count_delta) }}{% endif %}</div>
+      <div class="metric-footnote">{% if report_data.overview.version_comparison.count_comparison_available | default(true) == false %}未进行完整版本数量对比{% else %}{{ "%+.1f%%"|format(report_data.overview.version_comparison.frame_count_delta_ratio) }}{% endif %}</div>
     </article>{% endif %}
   </section>
 

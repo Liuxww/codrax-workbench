@@ -50,9 +50,9 @@ def test_complete_execution_precedes_next_parse_and_preserves_external_inputs(tm
         return parse_staged(context,*args,**kwargs)
     monkeypatch.setattr(engine,'_parse_staged_source_batch',check_local)
     result=engine.analyze_run(run,workers=1,backend='python')
-    assert [name for name,_ in calls]==['_parse_source_batch','_prepare_run_facts',
+    assert [name for name,_ in calls]==['_parse_source_batch','_parse_source_batch','_prepare_run_facts',
         '_extract_run_evidence','_investigate_run_evidence']*2
-    assert all(len(ids)==2 for _,ids in calls)
+    assert all(len(ids)==(1 if name=='_parse_source_batch' else 2) for name,ids in calls)
     assert result['case_batch_execution']['completed']==2
     assert len(result['sources'])==4
     assert len(result['metrics'])==8 and len(result['findings'])>=8
@@ -84,7 +84,7 @@ def test_resume_reuses_completed_batch_without_parse_or_original_deletion(tmp_pa
         parsed.append(True);return parse(*args,**kwargs)
     monkeypatch.setattr(engine,'_parse_source_batch',record)
     result=engine.analyze_run(run,workers=1,backend='python',resume=True)
-    assert len(parsed)==1 and result['case_batch_execution']['completed']==2
+    assert len(parsed)==2 and result['case_batch_execution']['completed']==2
     assert all(path.is_file() for path in traces)
 
 
@@ -156,7 +156,7 @@ def test_precise_executions_overlap_with_isolated_caches_and_ordered_decisions(t
         ids={row['test_case_execution_id'] for row in context.manifest['sources']}
         assert len(ids)==1
         identity=ids.pop()
-        assert {row['side'] for row in context.manifest['sources']}=={'target','baseline'}
+        assert len({row['side'] for row in context.manifest['sources']})==1
         with lock:
             allocations[identity]=context.workers
             roots[identity]=cache_home(context.run,context.manifest)
@@ -215,4 +215,4 @@ def test_parallel_failure_preserves_completed_checkpoint_for_resume(tmp_path,mon
         return parse(context,*args,**kwargs)
     monkeypatch.setattr(engine,'_parse_source_batch',record)
     result=engine.analyze_run(run,workers=3,backend='python',resume=True)
-    assert parsed==['102'] and result['case_batch_execution']['completed']==2
+    assert parsed==['102','102'] and result['case_batch_execution']['completed']==2

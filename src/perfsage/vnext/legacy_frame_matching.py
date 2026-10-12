@@ -407,6 +407,7 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
     # A user-selected two-Trace comparison does not require business metadata.
     # Keep this identity separate from statistical execution pairing.
     from .frame_comparison_scope import application_frame_threads
+    from .target_admission import operation_key
     for pair in (contract or {}).get('frame_source_pairs', []):
         target_id=pair['target_source_id'];baseline_id=pair['baseline_source_id']
         baseline_raw=raw_by_source.get(baseline_id) or {}
@@ -415,6 +416,8 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
                     or target.get('metric_kind')!='jank' or target['observation_id'] in paired_target_ids):
                 continue
             scope=target.get('scope') or {}
+            operation=pair.get('operation_identity')
+            if operation is not None and operation_key(scope)!=tuple(operation):continue
             app=_scope_value(scope,('application','application_name','app_name'))
             if not app:continue
             threads=application_frame_threads(baseline_raw,app)
@@ -422,12 +425,13 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
             tid=threads[0]
             baselines=[row for row in observations if row.get('source_id')==baseline_id
                        and row.get('side')=='baseline' and row.get('metric_kind')=='jank'
-                       and row.get('thread_id')==tid]
+                       and row.get('thread_id')==tid and
+                       (operation is None or operation_key(row.get('scope') or {})==tuple(operation))]
             if not baselines:
                 baselines=[dict(observation_id=stable_id('frame-population',[baseline_id,tid]),
                     source_id=baseline_id,thread_id=tid,metric_kind='frame_population',
-                    scope=dict(application=app))]
-            key=(target_id,baseline_id,('frame_only',app))
+                    scope=dict(pair.get('baseline_scope') or {},application=app))]
+            key=(target_id,baseline_id,('frame_only',app,tuple(operation or ())))
             group=groups.setdefault(key,dict(targets=[],baselines=[]))
             group['targets'].append(target);group['baselines'].extend(baselines)
             paired_target_ids.add(target['observation_id'])
@@ -472,6 +476,13 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
         baseline_threads = {int(row["thread_id"]) for row in members["baselines"] if row.get("thread_id") is not None}
         target_frames = frames_for(target_raw, target_source, target_threads, matching_scope)
         baseline_frames = frames_for(baseline_raw, baseline_source, baseline_threads, matching_scope)
+        def scoped_frames(frames,scope):
+            left=scope.get('operation_start_us');right=scope.get('operation_end_us')
+            if left is None or right is None:return frames
+            return [frame for frame in frames if float(left)*1000<=frame['_vnext_start_ns']
+                    and frame['_vnext_end_ns']<=float(right)*1000]
+        target_frames=scoped_frames(target_frames,members['targets'][0].get('scope') or {})
+        baseline_frames=scoped_frames(baseline_frames,members['baselines'][0].get('scope') or {})
         target_event_rows = ((events_by_source or {}).get(target_source_id) if events_by_source
                              else _events_for_scope(provider_events,target_source_id,members["targets"][0]))
         baseline_event_rows = ((events_by_source or {}).get(baseline_source_id) if events_by_source

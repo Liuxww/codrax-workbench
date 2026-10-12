@@ -786,6 +786,7 @@ def _analysis_fingerprint(manifest,backend):
             clock_alignment=CLOCK_ALIGNMENT_VERSION,
             frame_comparison_scope='explicit-two-trace/1',
             case_execution_pipeline='local-working-set/1',
+            target_admission='target-demand/1',
             trace_facts=trace_pipeline_module.TRACE_FACT_VERSION,
             trace_parser=native_trace.TRACE_PARSER_VERSION,
             trace_adapters=trace_adapters_module.TRACE_ADAPTER_VERSION,
@@ -1334,7 +1335,7 @@ def _prepare_case_execution(context,job,workers):
         if not any(_source_snapshot_error(row) for row in batch['sources']):
             return result
         job['saved']=None
-    parsed=_parse_source_batch(batch_context)
+    parsed=_parse_problem_sources(batch_context)
     runtime=SourceQueryRuntime(workers,query_snapshot,
         lambda:_raise_if_cancelled(context.run,'fact_query'))
     runtime.__enter__()
@@ -1405,7 +1406,7 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
                     _raise_if_cancelled(context.run,'case_checkpoint')
                     write_json(job['checkpoint'],dict(schema='case-checkpoint/1',batch_id=batch_id,
                         fingerprint=context.analysis_fingerprint,receipt=receipt,
-                        reusable=all(row.get('status')=='observed' for row in facts.sources)))
+                        reusable=all(row.get('status')=='observed' or row.get('analysis_skipped') for row in facts.sources)))
                 receipts.append(receipt)
                 del parsed,facts,evidence,investigation,validated
             _close_case_execution(working)
@@ -1440,7 +1441,7 @@ def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
                      traces=len(sources),excluded=len(excluded))
     parse_context=replace(context,manifest=dict(manifest,sources=sources)) if excluded else context
     if not manifest.get('local_scopes') or not sources:
-        result=_parse_source_batch(parse_context)
+        result=_parse_problem_sources(parse_context)
         if not excluded:return result
         order={row['source_id']:index for index,row in enumerate(manifest['sources'])}
         rows=result.parsed+[(s,None,dict(stage='import_filter',status=s['status'],elapsed_ms=0)) for s in excluded]
@@ -1487,6 +1488,72 @@ def _log_current_case_batch(run_id,status,payload):
                 json.dumps(payload.get('test_case_execution_id',''),ensure_ascii=False),
                 payload['cases'],payload['executions'],payload['ownership'],payload['sources'],
                 ' workers=%d'%payload['workers'] if 'workers' in payload else '')
+
+
+def _parse_problem_sources(context):
+    """Detect targets before copying baselines; keep parsers/detectors shared."""
+    from .target_admission import enabled, plan, metric_operations
+    manifest=context.manifest
+    targets=[row for row in manifest['sources'] if row.get('side')=='target']
+    if not targets or not enabled(context.config,manifest.get('metrics',[])):
+        return _parse_source_batch(context)
+    target_manifest=dict(manifest,sources=targets,
+        metrics=[row for row in manifest.get('metrics',[]) if row.get('side')=='target'])
+    target_context=replace(context,manifest=target_manifest)
+    with PhaseProgress('target_jank_detection',run_id=manifest['run_id'],sources=len(targets)):
+        parsed=_parse_source_batch(target_context)
+        from .platform_scope import source_platform
+        for source,raw,_ in parsed.parsed:
+            source['analysis_platform']=source_platform(context.config,source)
+        authority=_resolve_run_metric_authority(target_manifest,context.config,parsed.parsed)
+        admission=plan(parsed.parsed,authority.metrics,manifest['sources'],
+                       manifest.get('local_scopes') or [],authority.jank_config['mode'])
+    rows=[]
+    for source,raw,measurement in parsed.parsed:
+        source['target_detection_status']=('complete' if source['source_id'] in admission['complete_targets']
+                                           else 'unconfirmed')
+        if source['source_id'] in admission['empty_targets']:
+            source['analysis_skipped']='target_no_jank'
+            raw=None
+        rows.append((source,raw,measurement))
+    metrics=list(authority.metrics)
+    if admission['needed_baselines']:
+        baseline_manifest=dict(manifest,sources=admission['needed_baselines'],
+            metrics=[row for row in manifest.get('metrics',[]) if row.get('side')=='baseline'])
+        baseline=_parse_source_batch(replace(context,manifest=baseline_manifest))
+        # Detection counters are cheap support statistics, not independent
+        # baseline root investigations. Deep evidence remains match-driven.
+        baseline_authority=_resolve_run_metric_authority(baseline_manifest,context.config,baseline.parsed)
+        for source,raw,measurement in baseline.parsed:
+            source['analysis_role']='baseline_support'
+            if raw is not None:
+                source['clock_alignment']=source_clock_alignment(source.get('capture_name') or source['path'],raw)
+            rows.append((source,raw,measurement))
+        operation_ids=metric_operations(baseline_authority.metrics,[row[0] for row in baseline.parsed],
+                                       manifest.get('local_scopes') or [])
+        needed=set(admission['problem_operations'])
+        retained=[metric for metric in baseline_authority.metrics
+            if not admission['operation_pruning_proven'] or not needed or
+               operation_ids.get(metric['metric_id']) is None or operation_ids[metric['metric_id']] in needed]
+        if len(retained)!=len(baseline_authority.metrics):
+            for source,_,_ in baseline.parsed:source['baseline_statistics_partial']=True
+        metrics.extend(retained)
+    for source,reason in admission['skipped_baselines']:
+        skipped=dict(source,status='not_analyzed',analysis_skipped=reason,
+            analysis_role='baseline_support',jank_detection=dict(mode=authority.jank_config['mode'],
+                detected_frames=None,reason='baseline_not_parsed'))
+        rows.append((skipped,None,dict(stage='baseline_admission',status='skipped',reason=reason,elapsed_ms=0)))
+    order={row['source_id']:index for index,row in enumerate(manifest['sources'])}
+    rows.sort(key=lambda row:order[row[0]['source_id']])
+    summary=dict(targets=len(targets),empty_targets=len(admission['empty_targets']),
+        baseline_admitted=len(admission['needed_baselines']),baseline_skipped=len(admission['skipped_baselines']),
+        problem_operations=len(admission['problem_operations']))
+    LOG.warning('run_id=%s stage=target_admission status=completed targets=%d empty_targets=%d '
+                'baseline_admitted=%d baseline_skipped=%d problem_operations=%d',manifest['run_id'],
+                summary['targets'],summary['empty_targets'],summary['baseline_admitted'],
+                summary['baseline_skipped'],summary['problem_operations'])
+    append_event(context.run,run_id=manifest['run_id'],stage='target_admission',status='completed',**summary)
+    return replace(parsed,parsed=rows,metric_authority=replace(authority,metrics=metrics))
 
 
 def _parse_source_batch(context: AnalysisContext, *, force_records=False) -> ParsedSources:
@@ -1917,7 +1984,7 @@ def _prepare_run_facts(
             raw['_analysis_platform']=source_platform(config,source)
             source['analysis_platform']=raw['_analysis_platform']
             recover_frame_thread_names(raw,source.get('path'))
-    authority = _resolve_run_metric_authority(manifest, config, parsed_sources.parsed)
+    authority = parsed_sources.metric_authority or _resolve_run_metric_authority(manifest, config, parsed_sources.parsed)
     metrics = authority.metrics
     jank_config = authority.jank_config
     if jank_config['mode']!='external':
@@ -1950,6 +2017,8 @@ def _prepare_run_facts(
                    'operation','operation_name','atom_scene_operation')
     include_normal_controls=any(scope.get(key) not in (None,'')
                                 for scope in scope_rows for key in business_keys)
+    if parsed_sources.metric_authority is not None:
+        include_normal_controls=False
     plan = _plan_shallow_query_jobs(inventory.shallow_entries, fragment_plan, budgets,
                                    iterative_config, backend, max_threads_per_metric,query_facts,
                                    include_normal_controls=include_normal_controls)
@@ -1959,7 +2028,8 @@ def _prepare_run_facts(
         observations = _query_run_shallow_facts(plan, fact_query_cache, fact_query_version)
     finally:
         if runtime is not None:fact_query_cache.compute_many=None
-    apply_local_scopes(observations, sources, manifest.get('local_scopes') or [])
+    apply_local_scopes(observations, sources, manifest.get('local_scopes') or [],
+                       include_bounds=parsed_sources.metric_authority is not None)
     for observation in observations:
         result=observation.get('result') or {}
         if str(result.get('thread_name') or '').strip() in ('','<...>'):
@@ -1972,8 +2042,11 @@ def _prepare_run_facts(
     contract = (comparison_contract(metrics, manifest.get('comparison_context')) if has_baseline
                 else single_dataset_contract(metrics))
     if has_baseline:
-        from .frame_comparison_scope import explicit_source_pairs
+        from .frame_comparison_scope import explicit_source_pairs, operation_source_pairs
         contract['frame_source_pairs']=explicit_source_pairs(sources,scope_rows)
+        if parsed_sources.metric_authority is not None:
+            contract['frame_source_pairs'].extend(operation_source_pairs(sources,
+                manifest.get('local_scopes') or [],observations))
         _attach_baseline_frame_references(observations, raw_by_source, source_by_id,
             contract, manifest.get('provider_events'), backend, query_facts)
     # Cross-frame output is built only after concrete per-frame hypotheses are
@@ -2258,7 +2331,9 @@ def _investigate_run_evidence(context: AnalysisContext, facts: PreparedFacts) ->
     # Matched baseline frames are comparison evidence, not independent issues.
     # Keep them available to reports and target-side deltas without generating
     # decisions, mechanisms, Codrax tasks or standalone findings for them.
-    investigation_observations=[row for row in observations if row.get('metric_kind')!='jank_reference']
+    support_ids={row['source_id'] for row in sources if row.get('analysis_role')=='baseline_support'}
+    investigation_observations=[row for row in observations if row.get('metric_kind')!='jank_reference'
+                               and row.get('source_id') not in support_ids]
     total_observations=len(investigation_observations);progress_step=max(1,(total_observations+9)//10) if total_observations else 1
     LOG.warning('run_id=%s stage=investigate progress=0/%d status=running',manifest['run_id'],total_observations)
     append_event(run,run_id=manifest['run_id'],stage='investigate',status='running',finished=0,total=total_observations)
@@ -2300,7 +2375,8 @@ def _investigate_run_evidence(context: AnalysisContext, facts: PreparedFacts) ->
         if position==total_observations or position%progress_step==0:
             LOG.warning('run_id=%s stage=investigate progress=%d/%d status=running',manifest['run_id'],position,total_observations)
             append_event(run,run_id=manifest['run_id'],stage='investigate',status='running',finished=position,total=total_observations)
-    for reference in (row for row in observations if row.get('metric_kind')=='jank_reference'):
+    for reference in (row for row in observations if row.get('metric_kind')=='jank_reference'
+                      or row.get('source_id') in support_ids):
         findings.append(dict(reference,hypotheses=[],decision_ids=[],validation_hypotheses=[],
             comparison_contract_id=contract['id'],top_function=None,causal_function=None,
             comparison_highlight=None,analysis_purpose='baseline_frame_reference'))
@@ -2431,7 +2507,8 @@ def _assess_run_status(sources, metrics, associations, contract, fence_quality, 
     unresolved_fences=sum(row.get('status')!='observed' for row in fence_quality)
     io_conversion_incomplete=(io_conversion.get('enabled') and io_conversion.get('requested',0)>0 and
                               io_conversion.get('status')!='succeeded')
-    active_sources=[source for source in sources if not source.get('skipped_invalid')]
+    active_sources=[source for source in sources if not source.get('skipped_invalid') and
+                    not source.get('analysis_skipped')]
     run_status=('failed' if active_sources and observed_count==0 else 'partial'
                 if any(s['status']!='observed' for s in active_sources) or unresolved_metrics or
                    unresolved_fences or io_conversion_incomplete else 'succeeded')
@@ -2473,6 +2550,7 @@ def _project_run_coverage(sources, metrics, associations, observations, deep_ids
     primary_observations=[row for row in observations if row.get('metric_kind')!='jank_reference']
     return dict(sources=len(sources),analyzed=observed_count,
             invalid_traces=sum(bool(s.get('skipped_invalid')) for s in sources),
+            baseline_not_analyzed=sum(s.get('side')=='baseline' and bool(s.get('analysis_skipped')) for s in sources),
             failed=sum(s['status']=='failed' for s in sources),unsupported=sum(s['status']=='unsupported' and not s.get('skipped_invalid') for s in sources),
             budget_exhausted=sum(s['status']=='budget_exhausted' for s in sources),
             metrics=len(metrics),matched_metrics=sum(r['status']=='matched' for r in associations),unresolved_metrics=unresolved_metrics,
@@ -2552,8 +2630,25 @@ def _assemble_run_analysis(context, facts, evidence, investigation, population, 
         grouping_coverage=grouping_coverage,
         elapsed_ms=round((perf_counter()-started)*1000,3),limitations=limitations)
     from .operation_report import project_frames
+    from .target_admission import summary as pruning_summary, operation_key
+    if any(s.get('target_detection_status') for s in sources):
+        result['analysis_pruning']=pruning_summary(sources)
+        if result['analysis_pruning']['baseline_statistics_scope']!='complete':
+            # Counts describe observed subsets; they cannot support a whole
+            # version delta or an exposure-normalized rate comparison.
+            result['ledgers']['overall']['delta']=None
+            result['ledgers']['overall']['statistics_scope']='target_problem_scopes'
+            for ledger in result['ledgers'].get('by_metric_kind',{}).values():
+                ledger['delta']=None;ledger['statistics_scope']='target_problem_scopes'
+            result['ledgers']['normalized']=None
+            result['ledgers']['normalized_by_metric_kind']={}
+    problem_operations=None
+    if any(s.get('target_detection_status') for s in sources):
+        problem_operations={operation_key(row.get('scope') or {}) for row in observations
+                            if row.get('side')=='target' and row.get('metric_kind')=='jank'}
+        problem_operations.discard(None)
     operation_frames=project_frames(facts.raw_by_source,sources,manifest.get('local_scopes') or [],metrics,
-                                   jank_config.get('mode'))
+                                   jank_config.get('mode'),problem_operations=problem_operations)
     if operation_frames is not None:result['operation_frame_observations']=operation_frames
     return ValidatedAnalysis(result=result,groups=groups)
 

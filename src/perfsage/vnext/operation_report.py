@@ -6,7 +6,7 @@ from .jank_detection import frame_markers, excluded_jank_thread
 from .local_tools import apply_scopes
 
 
-def project_frames(raw_by_source, sources, scopes, metrics, mode, limit=20000):
+def project_frames(raw_by_source, sources, scopes, metrics, mode, limit=20000, *, problem_operations=None):
     """Reuse parsed facts; never query, investigate, or infer cross-Trace pairing."""
     if not scopes:return None
     marked={(row['source_id'],int(loc['thread_id']),int(loc['start']))
@@ -20,13 +20,19 @@ def project_frames(raw_by_source, sources, scopes, metrics, mode, limit=20000):
         for tid, frame in frame_markers(raw):
             prepared.append(dict(thread_id=int(tid),kernel_time=frame['start_ns']/1000,
                 function_name=frame['name'],function_cost=(frame['end_ns']-frame['start_ns'])/1e6,
+                source_id=source['source_id'],start_ns=frame['start_ns'],end_ns=frame['end_ns'],
                 _vnext_start_ns=frame['start_ns'],_vnext_end_ns=frame['end_ns'],_vnext_row_id=frame.get('id')))
+        if problem_operations is not None:
+            from .target_admission import operation_key
+            apply_scopes(prepared,sources,scopes)
+            prepared=[r for r in prepared if operation_key(r.get('scope') or {}) in problem_operations]
         enrich_frames(prepared,raw.get('functions') or {})
         behaviors={(r['thread_id'],r['_vnext_start_ns']):r['_behavior_profile'] for r in prepared}
         for tid,frame in frame_markers(raw):
             if excluded_jank_thread((raw.get('thread_names') or {}).get(str(tid))):continue
             start,end=int(frame['start_ns']),int(frame['end_ns'])
             if end<=start:continue
+            if problem_operations is not None and (int(tid),start) not in behaviors:continue
             if len(rows)>=limit:omitted+=1;continue
             marked_jank=(source['source_id'],int(tid),start) in marked
             rows.append(dict(source_id=source['source_id'],side=source['side'],thread_id=int(tid),start_ns=start,end_ns=end,

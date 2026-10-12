@@ -38,3 +38,35 @@ def application_frame_threads(raw, application):
                or 'ReceiveVsync name:WM_' in str(s.get('name') or '')) for s in spans):
             threads.append(int(tid))
     return threads if len(threads) == 1 else []
+
+
+def operation_source_pairs(sources, scopes, observations):
+    """Exact operation identity can reference normal baseline frame populations."""
+    from .target_admission import operation_key
+    from .local_tools import _source_matches
+    from ..trace_clock import UNIX_MIN_US
+    targets={(row['source_id'],operation_key(row.get('scope') or {})) for row in observations
+             if row.get('side')=='target' and row.get('metric_kind')=='jank'}
+    pairs=[];seen=set()
+    for target_id,key in sorted(targets,key=lambda row:repr(row)):
+        if key is None:continue
+        for source in sources:
+            if source.get('side')!='baseline' or source.get('status')!='observed':continue
+            for record in scopes:
+                if record.get('_unresolved_source') or operation_key(record)!=key or not _source_matches(record,source):continue
+                left,right=float(record['start_us']),float(record['end_us'])
+                domain=record.get('time_domain','unix' if left>=UNIX_MIN_US else 'trace')
+                if domain=='unix':
+                    alignment=source.get('clock_alignment') or {}
+                    if alignment.get('status')!='aligned' or alignment.get('uncertainty_ns',0):continue
+                    left-=alignment['offset_ns']/1000;right-=alignment['offset_ns']/1000
+                elif domain!='trace':continue
+                identity=(target_id,source['source_id'],key,left,right)
+                if identity in seen:continue
+                seen.add(identity)
+                baseline_scope={field:record[field] for field in ('test_case_name','test_case_execution_id',
+                    'operation_index','operation_name')}
+                baseline_scope.update(operation_start_us=left,operation_end_us=right)
+                pairs.append(dict(target_source_id=target_id,baseline_source_id=source['source_id'],
+                    basis='exact_case_execution_operation',operation_identity=key,baseline_scope=baseline_scope))
+    return pairs

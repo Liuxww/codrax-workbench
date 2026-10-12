@@ -7,7 +7,7 @@ from .contracts import request_digest
 from .storage import encode
 
 
-def submission_identity(store, project, value, engine_revision):
+def submission_identity(store, project, value, engine_revision,*,workers=None):
     """Potentially slow file checks run without holding a catalog write lock."""
     with store.db() as db:
         profile = db.execute('SELECT config FROM profiles WHERE id=? AND (project_id=? OR project_id IS NULL)',
@@ -15,6 +15,7 @@ def submission_identity(store, project, value, engine_revision):
         if not profile:
             return None, None, None
         configuration = json.loads(profile['config'])
+        if workers is not None:configuration['workers']=workers
         key = analysis_identity(db, project, dict(value, configuration=configuration), engine_revision)
         historical = None
         if key and reusable_job(db, key):

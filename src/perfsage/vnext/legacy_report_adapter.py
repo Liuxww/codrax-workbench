@@ -1340,4 +1340,13 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
             report['overview']['page_coverage']=dict(
                 target_count=sum(row['target_count'] for row in pages),
                 baseline_count=sum(row['baseline_count'] for row in pages))
+    pruning=result.get('analysis_pruning') or {}
+    if pruning.get('baseline_statistics_scope')=='admitted_target_problem_scopes':
+        comparison=report['overview']['version_comparison']
+        comparison.update(count_comparison_available=False,
+            baseline_statistics_complete=False,
+            baseline_analyzed=any(s.get('side')=='baseline' and s.get('status')=='observed' for s in result.get('sources',[])),
+            frame_count_delta=None,frame_count_delta_ratio=None)
+        report['comparison_audit'].update(qualified=False,normalized=None,
+            method_label='目标问题范围内对比',statistics_scope='target_problem_scopes')
     return report
