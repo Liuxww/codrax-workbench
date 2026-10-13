@@ -1,0 +1,94 @@
+@startuml
+title 代码理解 修复建议与能力演进
+hide empty members
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam defaultFontName Microsoft YaHei
+left to right direction
+class CodeKnowledgeService <<service>> {
+  +lookup_marker(marker, version, actor): CodeEvidenceRef
+  +retrieve(query, actor, code_version): KnowledgeBundleRef
+}
+interface KnowledgeReadPort <<interface>> {
+  +retrieve(query, actor, code_version): KnowledgeBundleRef
+}
+interface CodeRepositoryPort <<interface>> {
+  +resolve_build(build, actor): CodeVersion
+  +read_symbol(symbol, component_id, version, actor): CodeEvidenceRef
+  +changes(old, new, actor): ChangeSetRef
+}
+class CodeVersion <<value>> {
+  +build_id: BuildId
+  +components: ComponentVersionMap
+  +mapping_provenance: MappingEvidenceRef
+  +access_domain: AccessDomain
+}
+class CodeEvidence <<value>> {
+  +version: CodeVersion
+  +file: RelativePath
+  +symbol: SymbolId
+  +source_range: SourceRange
+  +relation: TraceCodeRelation
+  +component_id: ComponentId
+}
+class RepairAdvisor <<service>> {
+  +suggest(validated_claims, code): RepairProposal?
+}
+class RepairProposal <<value>> {
+  +code_version: CodeVersion
+  +component_locations: ComponentSourceLocations
+  +change_direction: Text
+  +risks: RiskSet
+  +verification_plan: TestPlan
+}
+class EvolutionWorkflow <<service>> {
+  +propose(change, counterexamples): StrategyCandidate
+  +evaluate(candidate): EvaluationReport
+  +request_release(candidate): ReleaseRequest
+}
+class StrategyCandidate <<entity>> {
+  +candidate_id: CandidateId
+  +kind: KnowledgeOrPolicyOrModel
+  +base_version: Version
+  +payload_ref: ObjectRef
+  +content_digest: Digest
+  +development_corpus_ref: CorpusRef
+  +gate_version: Version
+}
+class ReplayEvaluator <<service>> {
+  +evaluate(candidate, frozen_corpus, holdout_ref, gate_version): EvaluationReport
+}
+class ShadowEvaluator <<service>> {
+  +evaluate(candidate, sampled_jobs, gate_version): EvaluationReport
+}
+interface ReleaseRegistry <<interface>> {
+  +publish_if_approved(candidate_digest, evaluation_refs, approval_ref, actor): ReleaseRef
+  +rollback(release, actor): ReleaseRef
+}
+class EvaluationReport <<value>> {
+  +correctness: ComparisonSummary
+  +performance: StageMetrics
+  +security: CheckSummary
+  +corpus_ref: CorpusRef
+  +candidate_digest: Digest
+  +holdout_corpus_ref: CorpusRef
+  +gate_version: Version
+  +false_positive_rate: MetricWithCoverage
+  +false_negative_rate: MetricWithCoverage
+  +unknown_ratio: MetricWithCoverage
+  +cost: ResourceSummary
+}
+CodeKnowledgeService ..|> KnowledgeReadPort : implements
+CodeKnowledgeService ..> CodeRepositoryPort : versioned source
+CodeEvidence *-- CodeVersion : 1 exact version
+RepairAdvisor ..> CodeKnowledgeService : code evidence
+RepairAdvisor ..> RepairProposal : optional proposal
+RepairProposal --> CodeVersion : exact revision
+EvolutionWorkflow ..> CodeRepositoryPort : code changes
+EvolutionWorkflow ..> StrategyCandidate : propose
+EvolutionWorkflow ..> ReplayEvaluator : frozen regression
+EvolutionWorkflow ..> ShadowEvaluator : independent validation
+EvolutionWorkflow ..> ReleaseRegistry : approval / rollback
+ReplayEvaluator ..> EvaluationReport : produces
+ShadowEvaluator ..> EvaluationReport : produces
+@enduml

@@ -72,6 +72,7 @@ def test_update_order_and_failures_leave_stopped_service(tmp_path,failure):
             assert 'TMPDIR='+str(workspace/'tmp') in values
             assert values[-3:]==['--compression','stored','--progress']
             assert '--omit-completed-work' in values
+            assert '--omit-raw-traces' in values
         if 'perfsage.vnext.build_native' in values:
             if failure=='compile':raise subprocess.CalledProcessError(2,values)
             if failure!='missing_library':Path(values[-1]).write_bytes(b'new library')

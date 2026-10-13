@@ -22,3 +22,11 @@ SOLID 是整个项目长期遵循的设计原则，适用于新增代码和已�
 时间序列热路径保持紧凑结构，阶段之间不复制或序列化大型 Trace。
 运行与改造记录参见 `docs/code-maintainability-review.md`。
 不要自动打开报告，不提交真实 Trace 或私人配置，不覆盖已有未提交修改。
+
+## 架构开发依据
+
+后续架构开发遵循 `docs/architecture-v1/README.md`、`contracts.md` 与
+`migration.md`，UML 的权威编辑源为 `docs/architecture-v1/uml-model.json`。
+Python 负责业务编排，C++ 负责计算内核；本次优先解决 4000 份 Trace 的处理效率。
+跨模块接口变化须同步契约、类图与行为测试，不能仅移动文件或增加包装类。
+目标设计不代表能力已经实现，也不授权自动恢复暂停的改造或改变冻结分析输出。

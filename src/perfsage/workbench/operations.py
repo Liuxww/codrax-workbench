@@ -23,11 +23,11 @@ def _sqlite_snapshot(source, destination, progress=None):
                    progress(dict(phase='snapshot',file=source.name,pages=total-remaining,total_pages=total))) if progress else None)
 
 
-def backup(store, destination, full=False, *, compression='deflated', progress=None,omit_completed_work=False):
+def backup(store, destination, full=False, *, compression='deflated', progress=None,omit_completed_work=False,omit_raw_traces=False):
     """Snapshot metadata, optionally managed project files, while dispatch is stopped."""
     from .processes import DispatcherLock
     if compression not in ('deflated','stored'):raise ValueError('Unsupported backup compression')
-    if omit_completed_work and not full:raise ValueError('Completed-work omission requires a managed-files backup')
+    if (omit_completed_work or omit_raw_traces) and not full:raise ValueError('Work/input omission requires a managed-files backup')
     def notify(**event):
         if progress:progress(event)
     notify(phase='starting')
@@ -53,12 +53,13 @@ def backup(store, destination, full=False, *, compression='deflated', progress=N
                 if full and db.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('running','preparing')").fetchone()[0]:
                     raise WorkbenchError('backup_requires_stopped_jobs', 409)
                 selection=None
-                if omit_completed_work:
+                if omit_completed_work or omit_raw_traces:
                     from .backup_selection import BackupSelection
-                    selection=BackupSelection(store.root,db)
+                    selection=BackupSelection(store.root,db,omit_completed_work=omit_completed_work,omit_raw_traces=omit_raw_traces)
             paths = [('service.sqlite', database)]
             skipped=[]
             excluded=[]
+            raw_references=sorted(path.relative_to(store.root).as_posix() for path in selection.raw_paths) if omit_raw_traces else []
             def skip_missing(relative):
                 skipped.append(relative)
                 notify(phase='skipped',file=relative,reason='file_disappeared')
@@ -80,7 +81,7 @@ def backup(store, destination, full=False, *, compression='deflated', progress=N
                         if selection:
                             for name in list(directories):
                                 candidate=Path(current)/name
-                                if selection.omit(candidate):
+                                if selection.omit(candidate,is_directory=True):
                                     directories.remove(name)
                                     relative=candidate.relative_to(store.root).as_posix()
                                     excluded.append(relative)
@@ -91,7 +92,9 @@ def backup(store, destination, full=False, *, compression='deflated', progress=N
                                 continue
                             relative = path.relative_to(store.root).as_posix()
                             if selection and selection.omit(path):
-                                excluded.append(relative);notify(phase='excluded',file=relative)
+                                raw=omit_raw_traces and selection.is_raw_trace(path)
+                                if raw:raw_references.append(relative)
+                                excluded.append(relative);notify(phase='excluded',file=relative,reason='raw_trace' if raw else 'completed_work')
                                 continue
                             if path.suffix in ('.sqlite', '.db'):
                                 try:path.stat()
@@ -115,7 +118,8 @@ def backup(store, destination, full=False, *, compression='deflated', progress=N
             if len(paths) > MAX_BACKUP_FILES or total_bytes > MAX_BACKUP_BYTES:
                 raise WorkbenchError('backup_capacity_exceeded', 507)
             manifest = dict(schema=1, full=bool(full), original_workspace=str(store.root), files=[],skipped=skipped,
-                            policy='completed_results_and_recovery' if omit_completed_work else 'full' if full else 'metadata',excluded=excluded)
+                            policy='results_and_recovery_without_raw_traces' if omit_raw_traces else 'completed_results_and_recovery' if omit_completed_work else 'full' if full else 'metadata',excluded=excluded,
+                            raw_trace_references=list(dict.fromkeys(raw_references)))
             destination.parent.mkdir(parents=True, exist_ok=True)
             copied=0
             total_files=len(paths)

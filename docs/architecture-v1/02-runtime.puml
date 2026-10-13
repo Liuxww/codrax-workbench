@@ -1,0 +1,109 @@
+@startuml
+title Python 持久执行与资源调度
+hide empty members
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam defaultFontName Microsoft YaHei
+left to right direction
+class AnalysisWorkflow <<service>> {
+  +run(task, manifest): ResultSetRef
+  +on_cancel(reason): void
+  +resume(checkpoint): void
+  +freeze_plan(candidates_digest, plan_revision): BudgetLedgerRef
+}
+class WorkPlanner <<service>> {
+  +plan(manifest, scope): WorkUnitStream
+  +plan_measurements(manifest, authority): WorkUnitStream
+  +admit_deep_evidence(problem_scopes, coverage): WorkUnitStream
+  +allocate_investigation(candidates, policy, plan_revision): BudgetLedgerRef
+}
+class WorkUnit <<value>> {
+  +unit_id: UnitId
+  +case_execution: CaseIdentity?
+  +stage: Stage
+  +input_refs: ObjectRefs
+  +dependencies: UnitIds
+  +semantic_ordinal: uint64
+  +request_revision: uint64
+  +budget_slice_ref: BudgetSliceRef
+}
+class ResourceScheduler <<service>> {
+  +acquire(unit, demand): WorkLease
+  +renew(lease): WorkLease
+  +release_compute(lease, stop_receipt): void
+  +retain_residency(lease, resident_manifest): GrantRef
+  +quarantine(worker, unresolved_grants): void
+}
+interface ResourceBudgetPort <<interface>> {
+  +reserve_atomic(project, demand): GrantRef
+  +transfer_residency(grant, resident_manifest): GrantRef
+  +release(grant, release_receipt): void
+}
+class WorkLease <<value>> {
+  +unit_id: UnitId
+  +owner_id: WorkerId
+  +fence_epoch: uint64
+  +expires_at: Instant
+  +grant_ref: GrantRef
+  +local_stop_deadline: MonotonicDeadline
+  +resident_grant_ref: GrantRef?
+}
+interface WorkExecutorPort <<interface>> {
+  +dispatch(unit, lease): CompletionRef
+  +cancel(unit, epoch): void
+}
+class AnalysisWorker <<service>> {
+  +execute(unit, lease): CompletionRef
+  +heartbeat(progress): void
+  +self_stop(lease, grace): StopReceipt
+  +resident_manifest(): ResidentManifest
+}
+class PublicationService <<service>> {
+  +commit(completion, lease, request_revision): ResultSetRef
+  +finalize_if_current(task, request_revision): ArtifactRefs
+}
+interface ArtifactRepository <<interface>> {
+  +stage_manifest(completion): CommitRef
+  +publish_if_current(commit, lease, request_revision): PublishedRef
+}
+interface ArtifactStorePort <<interface>> {
+  +put_immutable(stream): ObjectRef
+  +open_read(ref): ReadLease
+}
+class RetentionService <<service>> {
+  +release_managed(ref, owner): void
+  +collect_unreferenced(policy): CleanupSummary
+}
+interface TaskRepository <<interface>> {
+  +create_idempotent(key, request_ref): TaskRef
+  +transition(task, expected_revision, status): TaskRecord
+  +load(task): TaskRecord
+  +request_cancel(task, expected_revision): CancelReceipt
+  +load_unit_commit(unit_key): CommitRef?
+  +commit_unit_if_current(unit_key, digest, lease, request_revision): CommitRef
+}
+class TaskRecord <<entity>> {
+  +task_id: TaskId
+  +request_ref: RequestRef
+  +revision: uint64
+  +status: TaskStatus
+  +request_revision: uint64
+  +cancel_revision: uint64?
+  +published_commit_ref: CommitRef?
+}
+AnalysisWorkflow ..> WorkPlanner : bounded stream
+AnalysisWorkflow ..> WorkExecutorPort : dispatch
+AnalysisWorkflow ..> ResourceScheduler : acquire / release
+AnalysisWorkflow ..> TaskRepository : checkpoint references
+WorkPlanner ..> WorkUnit : produces
+ResourceScheduler ..> ResourceBudgetPort : atomic reserve
+ResourceScheduler ..> WorkLease : grants
+AnalysisWorker ..> WorkUnit : execute
+AnalysisWorker ..> WorkLease : heartbeat / ownership
+AnalysisWorkflow ..> PublicationService : publish
+PublicationService ..> ArtifactRepository : CAS owner / revision / cancel
+PublicationService ..> ArtifactStorePort : immutable artifacts
+RetentionService ..> ArtifactStorePort : managed objects only
+ArtifactRepository ..> TaskRecord : valid owner / status
+WorkExecutorPort ..> AnalysisWorker : transport boundary
+@enduml

@@ -6,8 +6,9 @@ from perfsage.output_branding import report_path
 
 
 class BackupSelection:
-    def __init__(self,root,db):
+    def __init__(self,root,db,*,omit_completed_work=True,omit_raw_traces=False):
         self.root=Path(root).absolute();self.completed=set();self.protected=set()
+        self.omit_completed_work=omit_completed_work;self.omit_raw_traces=omit_raw_traces;self.raw_paths=set()
         unfinished={(project,run_id) for project,run_id in db.execute(
             "SELECT project_id,engine_run_id FROM jobs WHERE status!='completed' AND engine_run_id IS NOT NULL")}
         owners={}
@@ -17,9 +18,11 @@ class BackupSelection:
             self._protect(candidate)
             if candidate.name in ('report.html','codrax-report.html'):
                 owners.setdefault(candidate.parent,set()).add('unfinished' if (project,run_id) in unfinished else status)
-        for (path,) in db.execute('SELECT storage_path FROM assets'):
+        for path,kind in db.execute('SELECT storage_path,kind FROM assets'):
             candidate=self._local(path)
-            if candidate is not None:self._protect(candidate)
+            if candidate is not None:
+                if kind=='trace':self.raw_paths.add(candidate)
+                if kind!='trace' or not omit_raw_traces:self._protect(candidate)
         for run,statuses in owners.items():
             if statuses!={'completed'}:continue
             try:
@@ -46,8 +49,18 @@ class BackupSelection:
             if parent==self.root:break
             self.protected.add(parent)
 
-    def omit(self,path):
+    def is_raw_trace(self,path):
         path=Path(path).absolute()
+        if path in self.raw_paths:return True
+        if path in self.protected:return False
+        name=path.name.lower()
+        if name.endswith('.gz'):name=name[:-3]
+        return name.endswith(('.sys','.ftrace','.systrace','.trace','.perfetto-trace','.pftrace'))
+
+    def omit(self,path,*,is_directory=False):
+        path=Path(path).absolute()
+        if self.omit_raw_traces and not is_directory and self.is_raw_trace(path):return True
+        if not self.omit_completed_work:return False
         if path in self.protected:return False
         for run in path.parents:
             if run not in self.completed:continue

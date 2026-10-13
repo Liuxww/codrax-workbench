@@ -1,0 +1,80 @@
+@startuml
+title C++ 会话与模块化分析内核
+hide empty members
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam defaultFontName Microsoft YaHei
+left to right direction
+interface KernelClientPort <<interface>> {
+  +open(facts, context): SessionHandle
+  +analyze_batch(session, batch, cancel): ResultBatchRef
+  +close(session): void
+}
+class LocalKernelClient <<adapter>> {
+  +open(facts, context): SessionHandle
+  +analyze_batch(session, batch, cancel): ResultBatchRef
+  +close(session): void
+}
+class KernelSession <<C++>> {
+  +query(request): FactView
+  +analyze_batch(batch, cancel): ResultBatch
+  +close(): void
+  +resident_bytes(): uint64
+}
+class FactIndex <<C++>> {
+  +view(scope, families): FactView
+  +capabilities(): CapabilitySet
+}
+class ScopePlanner <<C++>> {
+  +resolve(selection): ScopeBatch
+  +joint(main, render, preframe): JointScope
+}
+class MatchingEngine <<C++>> {
+  +match(target, baseline, model): MatchBatch
+}
+class RuleEngine <<C++>> {
+  +evaluate(scope, facts, policy): DecisionSet
+}
+class DependencyInvestigator <<C++>> {
+  +investigate(wait_graph, budget): DependencyResult
+}
+class DifferenceInvestigator <<C++>> {
+  +compare(pair, facts, budget): DifferenceResult
+}
+class StatisticsProjector <<C++>> {
+  +project(decisions, accounting): MeasurementBatch
+}
+class AnalysisBatch <<value>> {
+  +scope_requests: ScopeRequests
+  +pair_requests: PairRequests
+  +policy_ref: PolicyRef
+  +budget: InvestigationBudget
+  +budget_slice_ref: BudgetSliceRef
+}
+class ResultBatch <<value>> {
+  +measurements: MeasurementBatch
+  +decisions: DecisionSet
+  +matching: MatchBatch
+  +quality: QualitySummary
+  +evidence: EvidenceTable
+}
+class CancellationView <<C++>> {
+  +cancelled(): bool
+  +deadline_reached(): bool
+}
+LocalKernelClient ..|> KernelClientPort : implements
+LocalKernelClient ..> KernelSession : C ABI / borrowed buffers
+KernelSession *-- FactIndex : 1 index
+KernelSession *-- ScopePlanner : 1 planner
+KernelSession *-- MatchingEngine : 1 matcher
+KernelSession *-- RuleEngine : 1 rules
+KernelSession *-- DependencyInvestigator : 1 investigator
+KernelSession *-- DifferenceInvestigator : 1 comparison
+KernelSession *-- StatisticsProjector : 1 projection
+KernelSession ..> AnalysisBatch : input
+KernelSession ..> ResultBatch : output
+KernelSession ..> CancellationView : bounded checks
+RuleEngine ..> DependencyInvestigator : causal investigation
+DifferenceInvestigator ..> RuleEngine : shared mechanisms
+MatchingEngine ..> FactIndex : original facts
+@enduml

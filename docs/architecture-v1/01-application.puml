@@ -1,0 +1,83 @@
+@startuml
+title Python 应用与接入契约
+hide empty members
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam defaultFontName Microsoft YaHei
+left to right direction
+class AnalysisApplication <<service>> {
+  +submit(request, actor): TaskRef
+  +cancel(task, actor): CancelReceipt
+  +resume(task, actor): TaskRef
+}
+class ActorContext <<value>> {
+  +user_id: UserId
+  +project_id: ProjectId
+  +permissions: PermissionSet
+}
+class AnalysisRequest <<value>> {
+  +request_id: RequestId
+  +inputs: InputSelection
+  +scope: ScopeSelection
+  +comparison: ComparisonSpec
+  +configuration: ConfigSnapshot
+}
+class ConfigSnapshot <<value>> {
+  +semantic_versions: VersionSet
+  +deployment_revision: Revision
+  +analysis_policy: PolicyRef
+}
+interface AuthorizationPort <<interface>> {
+  +check(actor, action, resource): Grant
+}
+interface InputPreparationPort <<interface>> {
+  +prepare(selection, actor): ManifestRef
+}
+class InputManifest <<value>> {
+  +sources: SourceRefs
+  +case_metadata: CaseMetadataRef
+  +invalid_summary: InvalidSummary
+  +complete: bool
+}
+class MetadataPreparation <<service>> {
+  +prepare(selection, actor): ManifestRef
+  +prepare_inventory(selection): ManifestRef
+  +collect_operations(manifest): CaseMetadataRef
+}
+interface MetadataProviderPort <<interface>> {
+  +operations(manifest): OperationListRef
+  +inode_mapping(manifest): InodeMapRef
+}
+interface WorkflowPort <<interface>> {
+  +start(task, request_ref): WorkflowRef
+  +signal_cancel(task, reason): void
+}
+interface TaskRepository <<interface>> {
+  +create_idempotent(key, request_ref): TaskRef
+  +transition(task, expected_revision, status): TaskRecord
+  +load(task): TaskRecord
+  +request_cancel(task, expected_revision): CancelReceipt
+  +load_unit_commit(unit_key): CommitRef?
+  +commit_unit_if_current(unit_key, digest, lease, request_revision): CommitRef
+}
+class TaskRecord <<entity>> {
+  +task_id: TaskId
+  +request_ref: RequestRef
+  +revision: uint64
+  +status: TaskStatus
+  +request_revision: uint64
+  +cancel_revision: uint64?
+  +published_commit_ref: CommitRef?
+}
+AnalysisApplication ..> AuthorizationPort : check
+AnalysisApplication ..> InputPreparationPort : prepare
+AnalysisApplication ..> TaskRepository : submit / cancel
+AnalysisApplication ..> WorkflowPort : start / signal
+AnalysisApplication ..> AnalysisRequest : accept
+AnalysisRequest *-- ConfigSnapshot : 1 snapshot
+MetadataPreparation ..|> InputPreparationPort : implements
+MetadataPreparation ..> MetadataProviderPort : before parse
+MetadataPreparation ..> InputManifest : produces
+TaskRepository --> TaskRecord : 0..* records
+AnalysisApplication ..> ActorContext : authorization context
+@enduml

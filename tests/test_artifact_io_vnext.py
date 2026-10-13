@@ -60,13 +60,41 @@ def test_atomic_streamed_report_replays_on_storage_without_links(tmp_path,monkey
     assert path.read_bytes()==before and not path.with_suffix('.html.tmp').exists()
 
 
-def test_streamed_json_matches_existing_bytes_with_unicode_and_many_chunks(tmp_path):
+def test_compact_json_preserves_values_with_unicode_and_many_chunks(tmp_path):
     value={'中文':[{'name':'函数名字','interval':(i,i+10),'valid':None} for i in range(2000)],
            'float':[.1,1e-20],'keys':{1:'value'},'escaped':'\n\\\"'}
     expected=tmp_path/'expected.json';expected.write_text(json.dumps(value,ensure_ascii=False,indent=2),encoding='utf8')
     actual=tmp_path/'actual.json';write_json(actual,value)
-    assert actual.read_bytes()==expected.read_bytes()
+    assert json.loads(actual.read_text(encoding='utf8'))==json.loads(expected.read_text(encoding='utf8'))
+    assert actual.stat().st_size<expected.stat().st_size
     assert not actual.with_suffix('.json.tmp').exists()
+
+
+@pytest.mark.parametrize('key',[1,-2,True,False,None,1.5,float('inf')])
+def test_native_blocks_and_streamed_keys_match_json_contract(tmp_path,key):
+    value={key:[{'name':'函数','values':[i,i+.5]} for i in range(600)]}
+    path=tmp_path/'artifact.json';write_json(path,value)
+    assert json.loads(path.read_text(encoding='utf8'))==json.loads(json.dumps(value,ensure_ascii=False))
+
+
+def test_cycle_failure_does_not_replace_previous_artifact(tmp_path):
+    path=tmp_path/'artifact.json';write_json(path,{'before':1});before=path.read_bytes()
+    value={'rows':list(range(1000))};value['cycle']=value
+    with pytest.raises(ValueError,match='Circular'):write_json(path,value)
+    assert path.read_bytes()==before
+    assert not path.with_suffix('.json.tmp').exists()
+
+
+def test_large_block_never_uses_monolithic_encoder(tmp_path,monkeypatch):
+    from perfsage.vnext import artifact_io
+    value={'rows':[{'name':'函数'*100,'value':i} for i in range(2000)]}
+    original=artifact_io._ENCODER.encode
+    def bounded(item):
+        assert item is not value and item is not value['rows']
+        return original(item)
+    monkeypatch.setattr(artifact_io._ENCODER,'encode',bounded)
+    path=tmp_path/'artifact.json';write_json(path,value)
+    assert json.loads(path.read_text(encoding='utf8'))==value
 
 
 def test_stream_failure_keeps_previous_publication_and_removes_owned_temporary(tmp_path):

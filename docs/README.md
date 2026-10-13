@@ -18,6 +18,7 @@
 
 ## 架构与维护
 
+- [开发目标架构与 UML V1](architecture-v1/README.md)、[离线 UML 图册](architecture-v1/index.html)：Python 编排、C++ 内核、集群流水线及后续能力的设计契约；待检视冻结，不代表当前实现。
 - [当前实现架构](architecture-implementation.md)、[开发上手](claudcode-project-handoff.md)。
 - [vnext 设计](perfsage-vnext-design.md)、[调查决策与历史证据](investigation-decision-upgrade-design.md)：设计背景不替代当前行为。
 - [专家分析能力设计](perfsage-agentic-analysis-design.md)、[Agent 执行任务](perfsage-agentic-analysis-tasks.md)：后续能力目标、优先级、依赖和独立验收。

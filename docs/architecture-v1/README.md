@@ -1,0 +1,114 @@
+# PerfSage 开发架构与 UML V1
+
+Python 负责业务、运行和 Agent 编排，C++ 负责主要事实查询、匹配、确定性根因和双侧差异计算。本设计首先解决 2000 份目标与 2000 份基线分析耗时几十小时的上线问题，同时为多人开发、分布式计算及长期分析能力演进建立稳定边界。
+
+状态为目标设计 V1，契约修订 v1.1 已补齐评审项，待检视冻结；不表示这些类已经实现。业务已确认 4000 份量级版本对比单机上线底线为 8 小时内，分布式理想目标 2–4 小时。硬件、数据和资源验收配置仍须明确。当前生产行为仍以 [当前实现架构](../architecture-implementation.md)为准；暂停中的 C++ 改造不因本设计自动恢复。
+
+## 阅读与开发入口
+
+- [离线 UML 图册](index.html)：模块总览及七个领域类图，可打开 SVG 放大。
+- [接口契约与验收](contracts.md)：输入输出、身份、所有权、错误、性能和安全约束。
+- [迁移与团队开发计划](migration.md)：现有代码映射、实施依赖和阶段门禁。
+- [类图权威模型](uml-model.json)：所有视图复用同一份类型与关系定义。
+- [实现验收样例](acceptance-cases.json)：评审要求及合成场景，不是生产测试结果。
+- [性能验收配置](performance-profile.json)：业务时限已指定，部署环境字段待冻结。
+
+图册的命名元素包含接口、服务、实体、值对象和 C++ 模块，不是必须实例化的业务类数量。无状态数值模块可实现为命名空间与纯函数；接口在 Python 中采用窄 Protocol，值对象采用不可变结构。禁止为了图中的名称引入无必要的抽象基类、服务容器或动态插件框架。
+
+## UML 图册
+
+| 图 | 开发范围 | 源码与矢量图 |
+| --- | --- | --- |
+| 模块总览 | 跨模块依赖和适配边界 | [PlantUML](00-overview.puml) · [SVG](00-overview.svg) |
+| 应用与接入 | 请求、授权、准备、任务提交 | [PlantUML](01-application.puml) · [SVG](01-application.svg) |
+| 任务运行 | 工作流、工作单元、资源租约、发布与清理 | [PlantUML](02-runtime.puml) · [SVG](02-runtime.svg) |
+| 多源事实 | 解析适配、能力、时间映射、事实和证据 | [PlantUML](03-facts.puml) · [SVG](03-facts.svg) |
+| C++ 内核 | 会话、索引、匹配、规则、依赖图、差异与投影 | [PlantUML](04-kernel.puml) · [SVG](04-kernel.svg) |
+| Agent 调查 | 深化、独立审查、工具、模型和裁决 | [PlantUML](05-agents.puml) · [SVG](05-agents.svg) |
+| 代码与演进 | 代码版本、修复建议、回放、影子验证与发布 | [PlantUML](06-code-evolution.puml) · [SVG](06-code-evolution.svg) |
+| 历史分析 | 可比样本、跨版本产品、范围、劣化与归档 | [PlantUML](07-history.puml) · [SVG](07-history.svg) |
+
+图中虚线箭头为依赖，虚线空心三角为接口实现，实线箭头为关联，实心菱形为生命周期所有权。数字表达实例关系，不代表调度配额。总览将适配器折叠为端口名称；部署拓扑和调用顺序不应从类图箭头推断。
+
+## 模块职责与依赖方向
+
+| 目标模块 | 语言与责任 | 依赖的窄接口 |
+| --- | --- | --- |
+| presentation | Web/API 与流式事件展示，不拥有业务任务状态 | application |
+| application | AnalysisApplication、MetadataPreparation；授权、请求快照、操作及 inode 信息 | InputPreparationPort、MetadataProviderPort、WorkflowPort、TaskRepository、AuthorizationPort |
+| runtime | AnalysisWorkflow、WorkPlanner、ResourceScheduler、AnalysisWorker；持久运行和全局资源 | WorkExecutorPort、ResourceBudgetPort、TaskRepository、KernelClientPort |
+| ingestion | AdapterSelection、输入适配和 FactMaterializer；发现、解析、规范化 | InputAdapter、FactStorePort |
+| native | KernelSession 与内核模块；共享事实上的计算与决策 | 只读事实视图、预算、取消；不依赖 Python、CLI、Web 或报告 |
+| investigation | InvestigationCoordinator 与调查角色；规划、语义理解和审查 | ModelPort、FactQueryPort、KnowledgeReadPort、HistoryQueryPort |
+| knowledge | CodeKnowledgeService、RepairAdvisor、EvolutionWorkflow；版本知识和受控演进 | CodeRepositoryPort、ReleaseRegistry |
+| history | HistoryAnalysisService；基于已存结果轻量查询 | HistoryStorePort、ArchivePort |
+| publication | PublicationService、ReportProjector、RetentionService；提交、展示与清理 | ArtifactRepository、ArtifactStorePort |
+| infrastructure | Temporal、数据库、存储、模型、代码仓库及 C ABI 适配 | 实现上述端口，不提供另一套业务规则 |
+
+所有装配放在 composition root，显式构造依赖。不可将完整应用、工作台 Store 或通用服务容器传入分析策略。横向依赖通过窄端口传递，禁止内核向上调用业务服务。角色与访问域来自服务端，不能由模型或客户端自行授予。
+
+## 数据与生命周期
+
+控制面持有请求、任务和租约；存储持有版本化对象；Worker 持有本地读取租约；KernelSession 借用只读列缓冲。父会话关闭前不得释放仍被计算借用的数据。EvidenceRef 是持久定位信息，不是进程内指针。计算槽位、会话驻留内存、本地存储分别记账；工作单元完成不等于全部驻留资源释放。失联容量隔离，节点 watchdog 停止计算并提供释放凭证，不能仅靠提交 fencing 保证资源上限。
+
+工作流、消息队列和数据库事件只保存小描述和 ObjectRef。Trace、函数树、调度状态列、官方工具 DB 不作为消息载荷。跨机器调度传递对象引用，计算节点按亲和性下载或映射；进程内句柄不跨进程、更不跨机器使用。
+
+多个阶段流水执行，工作单元独立租用资源。一个业务执行 ID 是比较的连续性边界，不是全局串行屏障。每个阶段都可与其他执行 ID 的阶段交错，同源计算尽量保持在同一节点和会话，避免不断重开或重复解析。阶段队列按待处理及未消费的实际字节背压；调查选择与预算由冻结计划决定，不受完成先后影响。重试复用预算身份，墙钟截止造成的覆盖限制单独记录。
+
+共享及版本数据先获得清单、操作和 inode 元数据，再按需获取 Trace；同一执行 ID 内按准确操作时间归属。拿不到信息时保留明确的降级层级，不虚构操作或用例。双侧基础测量优先复用权威指标或兼容资产，否则检测；目标问题决定深度取证范围。目标零丢帧不能跳过必要基线测量而遗漏改善；基线未测量不当作零，不输出完整净差。轻量检测若仍需官方解析，其成本计入总时限。
+
+## 规则 机器学习与 LLM
+
+规则提供稳定机制归因；匹配引擎使用事件锚点、行为序列和可版本化的传统机器学习模型；LLM 理解候选点位和代码语义，驱动补充调查。三者共享证据契约，不强行共享同一种决策方式。
+
+DeepeningAgent 可以读取确定性结果；IndependentReviewer 首轮只获得原始范围、质量和事实摘要，不获得主路径结论。独立审查使用自己的状态和预算，ToolGateway 按溯源隔离派生历史摘要、缓存回答和同观测结论；先提交不可变独立判断才允许对照。审查发现分歧形成补充取证，不以模型多数票判真。VerdictValidator 对事实、机制、版本差异和收益分别检查可执行条件；引用真实不等于依赖链成立，未知机制保留候选与验证计划。
+
+Agent 默认不阻塞确定性结果发布。后续深化采用新的结果修订与来源记录，不静默改写已发布的主根因和统计。框架会话记忆与任务工作流状态分别管理，不能让两者互相争夺取消与恢复所有权。
+
+## 代码理解 修复建议与自动演进
+
+当前 Trace 使用对应构建的组件版本集合 CodeVersion 解释；应用、三方框架、Android 与鸿蒙组件分别定位仓库与版本。最新代码用于观察变化、形成知识与策略候选。代码索引包括符号、调用关系、点位与日志产生条件，不仅是文本向量检索。缺失某组件映射只限制该组件，不误用最新代码或作废其他已知组件。
+
+RepairAdvisor 只在有必要且证据充分时输出 RepairProposal，包含精确仓库版本、位置、修改方向、风险和验证计划。配置或资源问题不强行转为代码补丁；修改源码、创建 PR 和部署修复需要另行授权。
+
+EvolutionWorkflow 自动提出知识、策略或匹配模型候选，经过固定样本回放、独立验收、影子验证和审批后发布。开发样本与独立验收样本隔离，标签和晋级门槛先冻结；兼容不等于更正确。批准绑定内容摘要、评估与门槛，变更后重新验证。知识更新、规则语义更新和模型更新独立版本化，不以一次更新改写旧分析结果。涉密代码及衍生知识继承访问域。
+
+## 历史比较与结果资产
+
+ResultAsset 保留样本身份、检测及分析版本、测量、决策、证据摘要和质量；ReportProjector 只读取已提交资产。HistoryAnalysisService 默认不创建 Trace KernelSession，不读取原始 Trace，即可完成统计、范围和变化筛选。历史数值计算通过 HistoryComputePort 和薄 LocalHistoryComputeClient 交给 C++ 聚合与影响估计模块；Python 仅管理可比样本、查询和调查请求。读取历史结果列不等于重新解析 Trace。
+
+原始观测、运行尝试、测量修订和解释修订独立标识；同观测重跑不增加分母，内容相同的两次真实采集不因此合为一次。查询固定提交水位与修订规则，报告、图表和导出共享快照；Agent 晚到解释只在新快照可见。
+
+跨产品、硬件和检测规则先经过 ComparabilityPolicy。RegressionInvestigator 从已存双侧摘要提出候选，证据足够时给出解释，不足时请求定向补充调查。可优化空间使用不重复的有效贡献，不把重叠根因简单求和，也不当作实测收益。
+
+原始文件清理后可比较的能力取决于 ResultAsset 保留的信息。证据不存在时明确 evidence_unavailable，不承诺重新加载报告就能恢复原始事实。ArchivePort 可以加载证据包，但不代表永久保留所有 Trace。
+
+## 部署与实现组织
+
+目标基础设施为 Python 应用与 Worker、Temporal 持久工作流、PostgreSQL 控制面元数据，以及可替换的本地／共享／对象存储。历史测量采用分区列式结果，首期不强制引入另一个专用分析数据库。
+
+Python 生产分析路径不实现 C++ 规则的第二套永久逻辑。现有 Python 路径保留为迁移期 oracle 与显式兼容回退，每次回退有版本与原因记录；经过验收的分支逐步退役。训练和策略评测允许独立的离线 Python 工具，不进入生产数值热路径。
+
+现仓库 Python 最低版本为 3.8。引入新工作流 SDK 前，先验证受支持运行时和离线依赖部署方案，不能不经确认直接提高安装要求。Temporal 工作流代码保持确定性，解析、模型调用、数据库和 C++ 计算放 Activity／Worker，工作流仅编排引用与状态。PostgreSQL 任务及工作单元提交记录裁决对外状态；启动和取消意图有 outbox，重试先检查提交，发布同时验证所有者、请求版本和取消状态。
+
+长任务分解为有心跳、增量提交和可重试的工作单元，单个进程退出不取消业务任务。记录可获得的退出、OOM／监督器与租约证据，未知原因不猜测。短单元和恢复降低损失，但不是满足时限的替代品。
+
+## 图册维护
+
+`uml-model.json` 是类定义与关系的唯一编辑源。同一类型在多个视图中引用同一份成员，避免图间漂移。接口签名是设计契约，不是完整 Python/C++ 编译声明；其中领域别名和错误条件见 contracts.md。
+
+重新生成需要 Node.js、`@viz-js/viz`，可选 PNG 需要 `sharp`：
+
+```powershell
+node docs/architecture-v1/render-uml.cjs --png
+```
+
+输出为本地 SVG、PlantUML、Graphviz 和离线图册；不调用外部图服务，不读取真实 Trace。生成器验证引用和接口实现关系，图形渲染由 Graphviz 完成；接口行为仍需实现阶段的契约测试验证。
+
+## 设计产物验证
+
+2026 年 10 月 13 日生成八个视图，类引用、关系和接口实现成员一致性检查通过。离线图册验证八个视图均可切换、图片均可加载，1440、736 和 360 像素窗口没有外层横向溢出，页面无脚本错误。SVG 可放大，PNG 为预览，PlantUML 为同源导出；未使用 PlantUML Java 编译器验证导出语法。
+
+契约修订 v1.1 保持原有模块与八个视图，补齐评审七项及组件版本、性能和长任务故障要求。新增 31 个合成验收场景，设计模型／接口／场景对应的静态测试 19 项通过；图册已按修订重新生成并检查。没有新增目标服务，也没有执行目标业务行为或真实规模性能测试。
+
+这些验证仅覆盖设计模型与图册，不表示目标接口已有实现或 4000 Trace 性能已达标。本轮没有变更生产分析代码、数据库或服务。

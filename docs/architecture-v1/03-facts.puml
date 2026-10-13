@@ -1,0 +1,76 @@
+@startuml
+title 多源输入与事实契约
+hide empty members
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam defaultFontName Microsoft YaHei
+left to right direction
+class AdapterSelection <<service>> {
+  +select(capabilities, policy): AdapterChoice
+}
+interface InputAdapter <<interface>> {
+  +probe(source): CapabilitySet
+  +parse(source, options): ParsedArtifactRef
+}
+class TraceStreamerAdapter <<adapter>> {
+  +probe(source): CapabilitySet
+  +parse(source, options): ParsedArtifactRef
+}
+class NativeTraceAdapter <<adapter>> {
+  +probe(source): CapabilitySet
+  +parse(source, options): ParsedArtifactRef
+}
+class LogAdapter <<adapter>> {
+  +probe(source): CapabilitySet
+  +parse(source, options): ParsedArtifactRef
+}
+class FactMaterializer <<service>> {
+  +normalize(parsed, semantics): FactRef
+  +validate(facts): QualitySummary
+}
+interface FactStorePort <<interface>> {
+  +open_read(fact_ref): FactReadLease
+  +commit(columns, manifest): FactRef
+}
+class SourceIdentity <<value>> {
+  +content_digest: Digest
+  +source_alias: SourceAlias
+  +platform: Platform
+  +producer_version: Version?
+}
+class FactRef <<value>> {
+  +source: SourceIdentity
+  +columns_ref: ObjectRef
+  +semantics_version: Version
+  +capabilities: CapabilitySet
+}
+class ClockAlignment <<value>> {
+  +clock_domains: ClockDomains
+  +mapping_segments: AlignmentSegments
+  +uncertainty_ns: int64
+}
+class EvidenceRef <<value>> {
+  +fact_ref: FactRef
+  +thread_identity: ThreadIdentity?
+  +interval: HalfOpenInterval?
+  +record_locator: Locator
+  +quality: QualityFlags
+}
+class ObjectRef <<value>> {
+  +object_id: ObjectId
+  +checksum: Digest
+  +schema_version: Version
+  +access_domain: AccessDomain
+}
+AdapterSelection ..> InputAdapter : capability selection
+TraceStreamerAdapter ..|> InputAdapter : implements
+NativeTraceAdapter ..|> InputAdapter : implements
+LogAdapter ..|> InputAdapter : implements
+FactMaterializer ..> InputAdapter : parsed artifacts
+FactMaterializer ..> FactStorePort : columns / manifest
+FactMaterializer ..> ClockAlignment : validated mapping
+FactRef *-- SourceIdentity : 1 identity
+FactRef --> ObjectRef : immutable columns
+EvidenceRef --> FactRef : 1 versioned source
+EvidenceRef --> ClockAlignment : clock provenance
+@enduml

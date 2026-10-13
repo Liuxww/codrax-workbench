@@ -64,7 +64,10 @@
       "members": [
         "create_idempotent(key, request_ref): TaskRef",
         "transition(task, expected_revision, status): TaskRecord",
-        "load(task): TaskRecord"
+        "load(task): TaskRecord",
+        "request_cancel(task, expected_revision): CancelReceipt",
+        "load_unit_commit(unit_key): CommitRef?",
+        "commit_unit_if_current(unit_key, digest, lease, request_revision): CommitRef"
       ]
     },
     "InputManifest": {
@@ -79,6 +82,7 @@
     "MetadataPreparation": {
       "kind": "service",
       "members": [
+        "prepare(selection, actor): ManifestRef",
         "prepare_inventory(selection): ManifestRef",
         "collect_operations(manifest): CaseMetadataRef"
       ]
@@ -96,7 +100,10 @@
         "task_id: TaskId",
         "request_ref: RequestRef",
         "revision: uint64",
-        "status: TaskStatus"
+        "status: TaskStatus",
+        "request_revision: uint64",
+        "cancel_revision: uint64?",
+        "published_commit_ref: CommitRef?"
       ]
     },
     "AnalysisWorkflow": {
@@ -104,14 +111,17 @@
       "members": [
         "run(task, manifest): ResultSetRef",
         "on_cancel(reason): void",
-        "resume(checkpoint): void"
+        "resume(checkpoint): void",
+        "freeze_plan(candidates_digest, plan_revision): BudgetLedgerRef"
       ]
     },
     "WorkPlanner": {
       "kind": "service",
       "members": [
         "plan(manifest, scope): WorkUnitStream",
-        "admit_baselines(target_summary): WorkUnitStream"
+        "plan_measurements(manifest, authority): WorkUnitStream",
+        "admit_deep_evidence(problem_scopes, coverage): WorkUnitStream",
+        "allocate_investigation(candidates, policy, plan_revision): BudgetLedgerRef"
       ]
     },
     "WorkUnit": {
@@ -121,7 +131,10 @@
         "case_execution: CaseIdentity?",
         "stage: Stage",
         "input_refs: ObjectRefs",
-        "dependencies: UnitIds"
+        "dependencies: UnitIds",
+        "semantic_ordinal: uint64",
+        "request_revision: uint64",
+        "budget_slice_ref: BudgetSliceRef"
       ]
     },
     "ResourceScheduler": {
@@ -129,14 +142,17 @@
       "members": [
         "acquire(unit, demand): WorkLease",
         "renew(lease): WorkLease",
-        "release(lease): void"
+        "release_compute(lease, stop_receipt): void",
+        "retain_residency(lease, resident_manifest): GrantRef",
+        "quarantine(worker, unresolved_grants): void"
       ]
     },
     "ResourceBudgetPort": {
       "kind": "interface",
       "members": [
         "reserve_atomic(project, demand): GrantRef",
-        "release(grant): void"
+        "transfer_residency(grant, resident_manifest): GrantRef",
+        "release(grant, release_receipt): void"
       ]
     },
     "WorkLease": {
@@ -146,7 +162,9 @@
         "owner_id: WorkerId",
         "fence_epoch: uint64",
         "expires_at: Instant",
-        "grant_ref: GrantRef"
+        "grant_ref: GrantRef",
+        "local_stop_deadline: MonotonicDeadline",
+        "resident_grant_ref: GrantRef?"
       ]
     },
     "WorkExecutorPort": {
@@ -160,21 +178,23 @@
       "kind": "service",
       "members": [
         "execute(unit, lease): CompletionRef",
-        "heartbeat(progress): void"
+        "heartbeat(progress): void",
+        "self_stop(lease, grace): StopReceipt",
+        "resident_manifest(): ResidentManifest"
       ]
     },
     "PublicationService": {
       "kind": "service",
       "members": [
-        "commit(completion, lease): ResultSetRef",
-        "finalize(task): ArtifactRefs"
+        "commit(completion, lease, request_revision): ResultSetRef",
+        "finalize_if_current(task, request_revision): ArtifactRefs"
       ]
     },
     "ArtifactRepository": {
       "kind": "interface",
       "members": [
         "stage_manifest(completion): CommitRef",
-        "publish_if_owner(commit, epoch): PublishedRef"
+        "publish_if_current(commit, lease, request_revision): PublishedRef"
       ]
     },
     "ArtifactStorePort": {
@@ -305,7 +325,8 @@
       "members": [
         "query(request): FactView",
         "analyze_batch(batch, cancel): ResultBatch",
-        "close(): void"
+        "close(): void",
+        "resident_bytes(): uint64"
       ]
     },
     "FactIndex": {
@@ -358,7 +379,8 @@
         "scope_requests: ScopeRequests",
         "pair_requests: PairRequests",
         "policy_ref: PolicyRef",
-        "budget: InvestigationBudget"
+        "budget: InvestigationBudget",
+        "budget_slice_ref: BudgetSliceRef"
       ]
     },
     "ResultBatch": {
@@ -385,7 +407,10 @@
         "scope_ref: ScopeRef",
         "allowed_tools: CapabilitySet",
         "knowledge_domain: AccessDomain",
-        "budget: InvestigationBudget"
+        "budget: InvestigationBudget",
+        "investigation_id: InvestigationId",
+        "visibility: EvidenceVisibilityPolicy",
+        "query_snapshot_ref: QuerySnapshotRef"
       ]
     },
     "InvestigationState": {
@@ -395,7 +420,10 @@
         "hypotheses: HypothesisSet",
         "evidence_refs: EvidenceRefs",
         "remaining_budget: Budget",
-        "revision: uint64"
+        "revision: uint64",
+        "investigation_id: InvestigationId",
+        "mode: DeepenOrReview",
+        "independent_commit_ref: CommitRef?"
       ]
     },
     "InvestigationCoordinator": {
@@ -416,7 +444,8 @@
       "kind": "service",
       "members": [
         "propose(state, raw_summary): ToolPlan",
-        "compare(independent, primary): DisagreementSet"
+        "commit_independent(state): CommitRef",
+        "compare(independent_commit, primary): DisagreementSet"
       ]
     },
     "ModelPort": {
@@ -452,7 +481,7 @@
     "VerdictValidator": {
       "kind": "service",
       "members": [
-        "validate(claims, evidence): ValidatedClaims"
+        "validate(claims, evidence, conditions): ValidatedClaims"
       ]
     },
     "InvestigationOutcome": {
@@ -461,15 +490,16 @@
         "confirmed: ClaimRefs",
         "candidates: ClaimRefs",
         "unexplained: GapSet",
-        "provenance: InvestigationTraceRef"
+        "provenance: InvestigationTraceRef",
+        "validation_receipts: ClaimValidationReceipts"
       ]
     },
     "CodeVersion": {
       "kind": "value",
       "members": [
-        "repository_id: RepositoryId",
-        "commit_id: CommitId",
-        "build_mapping: BuildMapping",
+        "build_id: BuildId",
+        "components: ComponentVersionMap",
+        "mapping_provenance: MappingEvidenceRef",
         "access_domain: AccessDomain"
       ]
     },
@@ -477,14 +507,14 @@
       "kind": "service",
       "members": [
         "lookup_marker(marker, version, actor): CodeEvidenceRef",
-        "retrieve(query, actor, version): KnowledgeBundleRef"
+        "retrieve(query, actor, code_version): KnowledgeBundleRef"
       ]
     },
     "CodeRepositoryPort": {
       "kind": "interface",
       "members": [
         "resolve_build(build, actor): CodeVersion",
-        "read_symbol(symbol, version, actor): CodeEvidenceRef",
+        "read_symbol(symbol, component_id, version, actor): CodeEvidenceRef",
         "changes(old, new, actor): ChangeSetRef"
       ]
     },
@@ -495,7 +525,8 @@
         "file: RelativePath",
         "symbol: SymbolId",
         "source_range: SourceRange",
-        "relation: TraceCodeRelation"
+        "relation: TraceCodeRelation",
+        "component_id: ComponentId"
       ]
     },
     "RepairAdvisor": {
@@ -508,7 +539,7 @@
       "kind": "value",
       "members": [
         "code_version: CodeVersion",
-        "locations: SourceLocations",
+        "component_locations: ComponentSourceLocations",
         "change_direction: Text",
         "risks: RiskSet",
         "verification_plan: TestPlan"
@@ -528,25 +559,28 @@
         "candidate_id: CandidateId",
         "kind: KnowledgeOrPolicyOrModel",
         "base_version: Version",
-        "payload_ref: ObjectRef"
+        "payload_ref: ObjectRef",
+        "content_digest: Digest",
+        "development_corpus_ref: CorpusRef",
+        "gate_version: Version"
       ]
     },
     "ReplayEvaluator": {
       "kind": "service",
       "members": [
-        "evaluate(candidate, frozen_corpus): EvaluationReport"
+        "evaluate(candidate, frozen_corpus, holdout_ref, gate_version): EvaluationReport"
       ]
     },
     "ShadowEvaluator": {
       "kind": "service",
       "members": [
-        "evaluate(candidate, sampled_jobs): EvaluationReport"
+        "evaluate(candidate, sampled_jobs, gate_version): EvaluationReport"
       ]
     },
     "ReleaseRegistry": {
       "kind": "interface",
       "members": [
-        "publish_if_approved(candidate, reports, actor): ReleaseRef",
+        "publish_if_approved(candidate_digest, evaluation_refs, approval_ref, actor): ReleaseRef",
         "rollback(release, actor): ReleaseRef"
       ]
     },
@@ -556,12 +590,20 @@
         "correctness: ComparisonSummary",
         "performance: StageMetrics",
         "security: CheckSummary",
-        "corpus_ref: CorpusRef"
+        "corpus_ref: CorpusRef",
+        "candidate_digest: Digest",
+        "holdout_corpus_ref: CorpusRef",
+        "gate_version: Version",
+        "false_positive_rate: MetricWithCoverage",
+        "false_negative_rate: MetricWithCoverage",
+        "unknown_ratio: MetricWithCoverage",
+        "cost: ResourceSummary"
       ]
     },
     "HistoryAnalysisService": {
       "kind": "service",
       "members": [
+        "query(spec, actor): HistoryComparisonRef",
         "compare(spec, actor): HistoryComparison",
         "investigate_regression(comparison): InvestigationTask?"
       ]
@@ -573,7 +615,9 @@
         "versions: VersionIds",
         "scope_filters: ScopeFilters",
         "measurement_version: Version",
-        "sampling_policy: SamplingPolicy"
+        "sampling_policy: SamplingPolicy",
+        "snapshot_ref: QuerySnapshotRef?",
+        "revision_policy: RevisionSelectionPolicy"
       ]
     },
     "ComparabilityPolicy": {
@@ -586,7 +630,8 @@
     "HistoryStorePort": {
       "kind": "interface",
       "members": [
-        "scan(spec, actor): AssetStream",
+        "open_snapshot(spec, actor): QuerySnapshotRef",
+        "scan(spec, snapshot_ref, actor): AssetStream",
         "append_batch(batch): CommitRef"
       ]
     },
@@ -597,17 +642,25 @@
         "measurement_ref: ObjectRef",
         "decision_ref: ObjectRef",
         "evidence_summary_ref: ObjectRef",
-        "semantic_versions: VersionSet"
+        "semantic_versions: VersionSet",
+        "observation_id: ObservationId",
+        "asset_id: AssetId",
+        "run_attempt_ref: AttemptRef",
+        "measurement_revision: uint64",
+        "explanation_revision: uint64",
+        "supersedes_ref: AssetRef?",
+        "valid_from_commit: CommitId",
+        "coverage: MeasurementCoverage"
       ]
     },
     "AggregateProjector": {
-      "kind": "service",
+      "kind": "cpp",
       "members": [
         "aggregate(cohort, query): AggregateResult"
       ]
     },
     "ImpactRangeEstimator": {
-      "kind": "service",
+      "kind": "cpp",
       "members": [
         "estimate(cohort, findings): ImpactRange"
       ]
@@ -633,18 +686,136 @@
         "changes: ChangeSet",
         "scope_of_impact: ImpactRange",
         "causal_status: CausalStatus",
-        "limitations: ReasonSet"
+        "limitations: ReasonSet",
+        "snapshot_ref: QuerySnapshotRef",
+        "measurement_coverage: CoverageSummary"
       ]
     },
     "ReportProjector": {
       "kind": "service",
       "members": [
-        "project(result_refs, viewer): ReportView",
+        "project(result_refs, snapshot_ref, viewer): ReportView",
         "render(view): ArtifactRef"
+      ]
+    },
+    "HistoryComputePort": {
+      "kind": "interface",
+      "members": [
+        "aggregate(cohort_refs, query): AggregateResult",
+        "estimate(cohort_refs, findings): ImpactRange",
+        "compare(cohort_refs): RegressionCandidates"
+      ]
+    },
+    "LocalHistoryComputeClient": {
+      "kind": "adapter",
+      "members": [
+        "aggregate(cohort_refs, query): AggregateResult",
+        "estimate(cohort_refs, findings): ImpactRange",
+        "compare(cohort_refs): RegressionCandidates"
       ]
     }
   },
   "views": [
+    {
+      "id": "00-overview",
+      "title": "模块服务与依赖总览",
+      "summary": true,
+      "nodes": [
+        "AnalysisApplication",
+        "AnalysisWorkflow",
+        "ResourceScheduler",
+        "AnalysisWorker",
+        "KernelClientPort",
+        "KernelSession",
+        "InvestigationCoordinator",
+        "ToolGateway",
+        "CodeKnowledgeService",
+        "EvolutionWorkflow",
+        "HistoryAnalysisService",
+        "PublicationService",
+        "ReportProjector"
+      ],
+      "edges": [
+        [
+          "AnalysisApplication",
+          "AnalysisWorkflow",
+          "dependency",
+          "WorkflowPort"
+        ],
+        [
+          "AnalysisWorkflow",
+          "ResourceScheduler",
+          "dependency",
+          "resource lease"
+        ],
+        [
+          "AnalysisWorkflow",
+          "AnalysisWorker",
+          "dependency",
+          "WorkExecutorPort"
+        ],
+        [
+          "AnalysisWorker",
+          "KernelClientPort",
+          "dependency",
+          "bounded batch"
+        ],
+        [
+          "KernelClientPort",
+          "KernelSession",
+          "dependency",
+          "C ABI adapter"
+        ],
+        [
+          "AnalysisWorkflow",
+          "PublicationService",
+          "dependency",
+          "commit references"
+        ],
+        [
+          "PublicationService",
+          "ReportProjector",
+          "dependency",
+          "committed results only"
+        ],
+        [
+          "AnalysisWorkflow",
+          "InvestigationCoordinator",
+          "dependency",
+          "optional investigation"
+        ],
+        [
+          "InvestigationCoordinator",
+          "ToolGateway",
+          "dependency",
+          "authorized tools"
+        ],
+        [
+          "ToolGateway",
+          "CodeKnowledgeService",
+          "dependency",
+          "KnowledgeReadPort"
+        ],
+        [
+          "ToolGateway",
+          "HistoryAnalysisService",
+          "dependency",
+          "HistoryQueryPort"
+        ],
+        [
+          "EvolutionWorkflow",
+          "CodeKnowledgeService",
+          "dependency",
+          "versioned release"
+        ],
+        [
+          "HistoryAnalysisService",
+          "AnalysisWorkflow",
+          "dependency",
+          "optional deep query"
+        ]
+      ]
+    },
     {
       "id": "01-application",
       "title": "Python 应用与接入契约",
@@ -815,7 +986,7 @@
           "PublicationService",
           "ArtifactRepository",
           "dependency",
-          "CAS fence epoch"
+          "CAS owner / revision / cancel"
         ],
         [
           "PublicationService",
@@ -1246,7 +1417,9 @@
         "RegressionInvestigator",
         "ArchivePort",
         "HistoryComparison",
-        "ReportProjector"
+        "ReportProjector",
+        "HistoryComputePort",
+        "LocalHistoryComputeClient"
       ],
       "edges": [
         [
@@ -1272,18 +1445,6 @@
           "HistoryStorePort",
           "dependency",
           "scan projections"
-        ],
-        [
-          "HistoryAnalysisService",
-          "AggregateProjector",
-          "dependency",
-          "summarize"
-        ],
-        [
-          "HistoryAnalysisService",
-          "ImpactRangeEstimator",
-          "dependency",
-          "effective contribution"
         ],
         [
           "HistoryAnalysisService",
@@ -1320,8 +1481,39 @@
           "HistoryComparison",
           "dependency",
           "read only projections"
+        ],
+        [
+          "HistoryAnalysisService",
+          "HistoryComputePort",
+          "dependency",
+          "bounded computation"
+        ],
+        [
+          "LocalHistoryComputeClient",
+          "HistoryComputePort",
+          "realization",
+          "implements"
+        ],
+        [
+          "LocalHistoryComputeClient",
+          "AggregateProjector",
+          "dependency",
+          "C ABI / columns"
+        ],
+        [
+          "LocalHistoryComputeClient",
+          "ImpactRangeEstimator",
+          "dependency",
+          "effective contribution"
+        ],
+        [
+          "RegressionInvestigator",
+          "HistoryComputePort",
+          "dependency",
+          "numeric differences"
         ]
       ]
     }
-  ]
+  ],
+  "contract_revision": "v1.1-review-contracts"
 }

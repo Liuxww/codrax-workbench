@@ -1,0 +1,101 @@
+@startuml
+title 跨版本跨产品轻量分析与产物
+hide empty members
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam defaultFontName Microsoft YaHei
+left to right direction
+class HistoryAnalysisService <<service>> {
+  +query(spec, actor): HistoryComparisonRef
+  +compare(spec, actor): HistoryComparison
+  +investigate_regression(comparison): InvestigationTask?
+}
+interface HistoryQueryPort <<interface>> {
+  +query(spec, actor): HistoryComparisonRef
+}
+class HistoryQuerySpec <<value>> {
+  +products: ProductIds
+  +versions: VersionIds
+  +scope_filters: ScopeFilters
+  +measurement_version: Version
+  +sampling_policy: SamplingPolicy
+  +snapshot_ref: QuerySnapshotRef?
+  +revision_policy: RevisionSelectionPolicy
+}
+class ComparabilityPolicy <<service>> {
+  +partition(assets, spec): ComparableCohorts
+  +explain_incompatibility(a, b): ReasonSet
+}
+interface HistoryStorePort <<interface>> {
+  +open_snapshot(spec, actor): QuerySnapshotRef
+  +scan(spec, snapshot_ref, actor): AssetStream
+  +append_batch(batch): CommitRef
+}
+class ResultAsset <<value>> {
+  +identity: SampleIdentity
+  +measurement_ref: ObjectRef
+  +decision_ref: ObjectRef
+  +evidence_summary_ref: ObjectRef
+  +semantic_versions: VersionSet
+  +observation_id: ObservationId
+  +asset_id: AssetId
+  +run_attempt_ref: AttemptRef
+  +measurement_revision: uint64
+  +explanation_revision: uint64
+  +supersedes_ref: AssetRef?
+  +valid_from_commit: CommitId
+  +coverage: MeasurementCoverage
+}
+class AggregateProjector <<C++>> {
+  +aggregate(cohort, query): AggregateResult
+}
+class ImpactRangeEstimator <<C++>> {
+  +estimate(cohort, findings): ImpactRange
+}
+class RegressionInvestigator <<service>> {
+  +compare_summaries(cohorts): RegressionCandidates
+  +request_evidence(candidate): InvestigationTask?
+}
+interface ArchivePort <<interface>> {
+  +archive(asset, actor): ArchiveRef
+  +hydrate(ref, actor): ObjectRefs
+}
+class HistoryComparison <<value>> {
+  +cohorts: CohortRefs
+  +changes: ChangeSet
+  +scope_of_impact: ImpactRange
+  +causal_status: CausalStatus
+  +limitations: ReasonSet
+  +snapshot_ref: QuerySnapshotRef
+  +measurement_coverage: CoverageSummary
+}
+class ReportProjector <<service>> {
+  +project(result_refs, snapshot_ref, viewer): ReportView
+  +render(view): ArtifactRef
+}
+interface HistoryComputePort <<interface>> {
+  +aggregate(cohort_refs, query): AggregateResult
+  +estimate(cohort_refs, findings): ImpactRange
+  +compare(cohort_refs): RegressionCandidates
+}
+class LocalHistoryComputeClient <<adapter>> {
+  +aggregate(cohort_refs, query): AggregateResult
+  +estimate(cohort_refs, findings): ImpactRange
+  +compare(cohort_refs): RegressionCandidates
+}
+HistoryAnalysisService ..|> HistoryQueryPort : implements
+HistoryAnalysisService ..> HistoryQuerySpec : accept
+HistoryAnalysisService ..> ComparabilityPolicy : comparable cohorts
+HistoryAnalysisService ..> HistoryStorePort : scan projections
+HistoryAnalysisService ..> RegressionInvestigator : candidate causality
+HistoryAnalysisService ..> ArchivePort : hydrate only if needed
+HistoryAnalysisService ..> HistoryComparison : result
+HistoryStorePort --> ResultAsset : 0..* immutable assets
+ReportProjector ..> ResultAsset : read only projections
+ReportProjector ..> HistoryComparison : read only projections
+HistoryAnalysisService ..> HistoryComputePort : bounded computation
+LocalHistoryComputeClient ..|> HistoryComputePort : implements
+LocalHistoryComputeClient ..> AggregateProjector : C ABI / columns
+LocalHistoryComputeClient ..> ImpactRangeEstimator : effective contribution
+RegressionInvestigator ..> HistoryComputePort : numeric differences
+@enduml
