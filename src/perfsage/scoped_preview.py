@@ -818,7 +818,8 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
         results=[]
         for path in sorted(root.rglob('analysis.json')):
             final=path.with_name('feedback.json')
-            results.append(json.loads((final if final.exists() else path).read_text(encoding='utf-8')))
+            from .vnext.result_store import read_result
+            results.append(read_result(final if final.exists() else path))
     else:
         results=list(analysis_results)
     # Saved analyses predate the is_jank flag; recover it from raw membership,

@@ -30,8 +30,7 @@ class ReportRenderer:
         self.template_dir = template_dir or (source_templates if source_templates.is_dir() else installed_root / "templates")
         self.static_dir = static_dir or (source_static if source_static.is_dir() else installed_root / "static")
 
-    def render(self, report_data: Dict[str, Any], report_title: str = "codrax分析报告") -> str:
-        LOGGER.info(json.dumps({"stage": "html_render", "status": "started"}, ensure_ascii=False, sort_keys=True))
+    def _template(self, report_data, report_title):
         self._validate_data(report_data)
         try:
             from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -52,7 +51,7 @@ class ReportRenderer:
             autoescape=select_autoescape(["html", "xml"]),
         )
         template = environment.get_template("report.html")
-        html = template.render(
+        context = dict(
             report_title=report_title,
             report_data=report_data,
             report_css=css_path.read_text(encoding="utf-8"),
@@ -62,14 +61,89 @@ class ReportRenderer:
                 js_path.with_name("frame_timeline.js"),
                 js_path, js_path.with_name("local_trace.js")) if p.exists()),
         )
-        LOGGER.info(json.dumps({
-            "stage": "html_render", "status": "completed",
-            "html_bytes": len(html.encode("utf-8")),
-            "frame_solution_count": len((report_data.get("solutions") or {}).get("frame", {})),
-            "overview_solution_count": len((report_data.get("solutions") or {}).get("overview", [])),
-        }, ensure_ascii=False, sort_keys=True))
+        return environment, template, context
+
+    def chunks(self, report_data, report_title="codrax分析报告", transform=None, lazy_evidence=False,scratch_dir=None):
+        from contextlib import ExitStack
+        with ExitStack() as resources:
+            yield from self._chunks(report_data,report_title,transform,lazy_evidence,resources,scratch_dir)
+
+    def _chunks(self, report_data, report_title, transform, lazy_evidence, resources,scratch_dir):
+        """Stream the data script without allocating a full JSON/HTML copy.
+
+        The shell is still rendered by the same template. Its other tojson
+        filters, HTML escaping and branding stay unchanged. The payload uses
+        Jinja's default JSON policy and HTML-safe substitutions byte-for-byte.
+        """
+        from itertools import islice
+        from markupsafe import Markup
+        self._validate_data(report_data)
+        LOGGER.info(json.dumps({'stage':'html_render','status':'started'},sort_keys=True))
+        sidecars=[]
+        items=(report_data.get('frame') or {}).get('items') or []
+        if lazy_evidence and len(items)>=256:
+            from .vnext.external_rows import JsonRows
+            projected=resources.enter_context(JsonRows(directory=scratch_dir))
+            sidecars=resources.enter_context(JsonRows(directory=scratch_dir))
+            for position,item in enumerate(items):
+                evidence=item.get('trace_evidence')
+                if evidence:
+                    identity='codrax-frame-evidence-'+str(position)
+                    sidecars.append_row((identity,evidence))
+                    item=dict(item,trace_evidence={'_codrax_lazy_evidence':identity})
+                projected.append_row(item)
+            # Only presentation containers are copied. The complete original
+            # evidence stays in analysis.json and these offline JSON sidecars.
+            report_data=dict(report_data,frame=dict(report_data['frame'],items=projected))
+        environment, template, context = self._template(report_data, report_title)
+        marker = '__CODRAX_STREAMED_REPORT_PAYLOAD_72dc93__'
+        original = environment.filters['tojson']
+        from jinja2 import pass_eval_context
+        @pass_eval_context
+        def data_filter(eval_context, value, indent=None):
+            if value is report_data: return Markup(marker)
+            return original(eval_context, value, indent)
+        environment.filters['tojson'] = data_filter
+        shell = template.render(**context)
         from .output_branding import watermark_html
-        return watermark_html(html)
+        shell = watermark_html(shell)
+        if transform is not None: shell = transform(shell)
+        if shell.count(marker) != 1:
+            raise ReportRenderError('report template must contain one data payload')
+        prefix, suffix = shell.split(marker)
+        size=len(prefix.encode('utf-8'))
+        yield prefix
+        encoder = json.JSONEncoder(**environment.policies['json.dumps_kwargs'])
+        def encode(value):
+            from .vnext.external_rows import encode_rows
+            tokens=encode_rows(value,encoder)
+            while True:
+                batch=tuple(islice(tokens,128))
+                if not batch: break
+                yield ''.join(batch).replace('<','\\u003c').replace('>','\\u003e').replace('&','\\u0026').replace("'",'\\u0027')
+        for chunk in encode(report_data):
+            size+=len(chunk.encode('utf-8'))
+            yield chunk
+        if sidecars:
+            # Place inert JSON before executable report scripts. No network
+            # request, external path, or online server is needed to open it.
+            closing,suffix=suffix.split('</script>',1)
+            closing+='</script>'
+            size+=len(closing.encode('utf-8'));yield closing
+            for identity,value in sidecars:
+                opening='<script type="application/json" id="'+identity+'">'
+                size+=len(opening);yield opening
+                for chunk in encode(value):
+                    size+=len(chunk.encode('utf-8'));yield chunk
+                size+=len('</script>');yield '</script>'
+        yield suffix
+        LOGGER.info(json.dumps({'stage':'html_render','status':'completed',
+            'html_bytes':size+len(suffix.encode('utf-8')),
+            'frame_solution_count':len((report_data.get('solutions') or {}).get('frame',{})),
+            'overview_solution_count':len((report_data.get('solutions') or {}).get('overview',[]))},sort_keys=True))
+
+    def render(self, report_data: Dict[str, Any], report_title: str = "codrax分析报告") -> str:
+        return ''.join(self.chunks(report_data, report_title))
 
     def render_file(
         self,
@@ -78,8 +152,9 @@ class ReportRenderer:
         report_title: str = "codrax分析报告",
     ) -> Path:
         try:
-            report_data = json.loads(input_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            from .vnext.result_store import read_result
+            report_data = read_result(input_path)
+        except (OSError, ValueError) as exc:
             raise ReportRenderError("cannot read report data: %s" % exc) from exc
         html = self.render(report_data, report_title=report_title)
         output_path.parent.mkdir(parents=True, exist_ok=True)

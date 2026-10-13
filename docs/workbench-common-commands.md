@@ -6,7 +6,7 @@
 # 首次全新安装（替换实际IP），外部默认80端口
 python3 start.py --server-ip 192.168.1.100
 
-# 已有systemd部署覆盖源码后的安全更新
+# 已有systemd部署覆盖源码后的安全更新（备份、编译 C++、重启）
 python3 update.py
 
 # 状态、日常启停及日志
@@ -21,6 +21,14 @@ tail -f runtime/logs/service.log
 浏览器访问 `http://服务器IP`；首次若指定 `--public-port 8080`，访问 `http://服务器IP:8080`。
 8765仅为回环后端端口，不能用作Nginx外部端口。关闭SSH后继续运行，已启用systemd的服务开机自启。
 update有活动任务时拒绝停服；手动systemctl stop/restart前自行确认任务结束。
+update 的完整备份使用不压缩 ZIP，减少压缩耗时；仍读取托管文件并计算校验，
+备份体积约为托管文件总大小，请预留磁盘空间。终端和 update.log 显示扫描文件数、
+数据库快照页数、写入百分比、MiB、文件数及写入速度；扫描阶段没有虚构百分比。
+普通 backup 命令仍默认压缩，旧 ZIP 及恢复接口兼容。
+update每次编译 C++，需要服务器已安装 g++ 或 clang++（支持 C++17）。备份后在项目内
+runtime/build/updates 中编译并检查新库能否加载，再替换 build/libperfsage_vnext.so；
+编译或加载失败不启动服务，旧库保留。更新日志在该次更新目录的 update.log，
+旧库副本为 libperfsage_vnext.so.before（原来有库时）。无需额外执行编译或重启命令。
 项目内runtime不迁走，/etc只登记系统服务与Nginx链接。
 缺少服务登记、配置与原项目不符或残留独立模式时，不删除runtime、不清空账号强行重新部署。
 

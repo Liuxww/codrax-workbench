@@ -73,17 +73,20 @@ def _startup_facts(raw):
     names={int(tid):name for tid,name in (raw.get('thread_names') or {}).items()}
     slices=[]
     for raw_tid,rows in (raw.get('functions') or {}).items():
-        tid=int(raw_tid);by_id={row.get('id'):row for row in rows}
+        tid=int(raw_tid)
+        from .analysis.function_tree_kernel import build
+        paths=build(rows)
+        by_id={row.get('id'):row for row in rows} if paths is None else None
         def path_for(item):
             path=[];seen=set();current=item
             while current is not None and current.get('id') not in seen:
                 seen.add(current.get('id'));path.append(str(current.get('name') or ''))
                 current=by_id.get(current.get('parent_id'))
             return list(reversed(path))
-        for row in rows:
+        for position,row in enumerate(rows):
             start,end=int(row['start_ns'])/1000,int(row['end_ns'])/1000
             if end<=start:continue
-            path=path_for(row)
+            path=paths.names(position,rows) if paths is not None else path_for(row)
             slices.append(dict(id='%s:%s' % (tid,row.get('id')),thread_id=tid,
                 thread_name=names.get(tid,str(tid)),process_id=tid,
                 thread_role='render' if names.get(tid)=='RenderThread' else 'other',

@@ -3,7 +3,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from perfsage.case_extraction import CaseDocumentExtractor, build_combined_library
 from perfsage.model import ModelClient
 from perfsage.research_radar import (
     build_research_cards,
@@ -52,37 +51,6 @@ class ExtractionStub(ModelClient):
 
 
 class CaseExtractionTest(unittest.TestCase):
-    def test_extracts_pending_case_and_combines_public_library(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            document = Path(temp_dir) / "startup.md"
-            document.write_text(
-                "# 启动优化方案\n启动阶段存在重复初始化。\n合并后需要验证进程重启。\n",
-                encoding="utf-8",
-            )
-            extracted = CaseDocumentExtractor(ExtractionStub()).extract([document])
-            self.assertEqual(1, len(extracted.cases))
-            self.assertEqual("pending", extracted.cases[0]["review_status"])
-            self.assertEqual(
-                str(document.resolve()),
-                extracted.cases[0]["source_refs"][0]["source_path"],
-            )
-
-            combined = build_combined_library(extracted)
-            self.assertGreater(len(combined.cases), len(extracted.cases))
-            self.assertEqual(
-                [],
-                combined.search({"mechanism": "deduplicate_initialization"}),
-            )
-            cards = build_research_cards([{
-                "title": "A Precise Critical-Path Scheduler",
-                "abstract": "We present PathWise, a scheduler that ranks work by its measured contribution to end-to-end critical-path latency. PathWise delays non-critical work until the latency-sensitive chain completes.",
-                "url": "https://example.org/pathwise", "venue": "ExampleSys", "published_at": "2026-01-01",
-            }])
-            self.assertEqual("candidate", cards[0]["review_status"])
-            self.assertEqual("never_auto_promote", cards[0]["promotion_policy"])
-            self.assertIn(cards[0]["primary_evidence"]["verbatim_quote"], cards[0]["paper"]["abstract"])
-            library = merge_candidate_library({"cards": []}, cards)
-            self.assertIn("PathWise", render_brief(library))
 
     def test_reviewed_research_is_bound_to_the_current_evidence_object(self):
         selected = select_reviewed_inspirations(

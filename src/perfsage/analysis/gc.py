@@ -28,6 +28,12 @@ def _markers(functions,tid,start,end):
 
 
 def gc_explanations(finding):
+    from .mechanism_kernel import analyze
+    native=analyze(finding,finding.get('result') or {},component='gc')
+    return native if native is not None else _gc_explanations_oracle(finding)
+
+
+def _gc_explanations_oracle(finding):
     result=finding.get('result') or {};start=finding['start_ns'];end=finding['end_ns'];tid=finding.get('thread_id')
     waits=_functions(result,GC_COMPLETION_WAIT,start,end,tid);spans=[];diagnostics=[]
     segments=(result.get('sleep_investigation') or {}).get('segments') or []

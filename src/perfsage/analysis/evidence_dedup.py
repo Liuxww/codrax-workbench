@@ -4,6 +4,7 @@
 def primary_function_evidence(finding, hypothesis):
     """Expose provenance only; do not change the primary's accounting."""
     tid = finding.get('thread_id')
+    joint = bool((finding.get('result') or {}).get('android_frame_scope')) and hypothesis.get('mechanism') != 'sleep_dependency'
     if hypothesis.get('mechanism') == 'sleep_dependency':
         detail = hypothesis.get('sleep_detail') or {}
         tid = detail.get('blocker_thread_id')
@@ -15,14 +16,14 @@ def primary_function_evidence(finding, hypothesis):
     if not name or finding.get('start_ns') is None or finding.get('end_ns') is None:
         return dict(primary_function=name, primary_function_markers=markers)
     for function in (finding.get('result') or {}).get('functions') or []:
-        if function.get('name') != name or str(function.get('thread_id', tid)) != str(tid):
+        if function.get('name') != name or (not joint and str(function.get('thread_id', tid)) != str(tid)):
             continue
         if function.get('start_ns') is None or function.get('end_ns') is None:
             continue
         a = max(finding['start_ns'], function['start_ns'])
         b = min(finding['end_ns'], function['end_ns'])
         if b > a:
-            markers.append(dict(name=name, thread_id=tid, start_ns=a, end_ns=b))
+            markers.append(dict(name=name, thread_id=function.get('thread_id',tid), start_ns=a, end_ns=b))
     return dict(primary_function=name, primary_function_markers=markers)
 
 

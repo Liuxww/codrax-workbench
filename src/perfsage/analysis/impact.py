@@ -18,9 +18,7 @@ def prioritize_conclusions(causes, *, preserve_primary=True):
     first = rows[:1] if preserve_primary else []
     others = rows[len(first):]
     measured = [(row, conclusion_impact_ms(row)) for row in others]
-    def significant(row, impact):
-        if impact is not None:
-            return impact >= 1.0
+    def lock_upper_bound(row):
         # A split lock group may lack exact Sleep attribution. Its complete
         # marker union is an upper bound, not an invented impact measurement.
         if row.get('lock_group') and row.get('trace_markers'):
@@ -28,7 +26,7 @@ def prioritize_conclusions(causes, *, preserve_primary=True):
             for marker in row['trace_markers']:
                 a, b = marker.get('start_ns'), marker.get('end_ns')
                 if not isinstance(a, (int, float)) or not isinstance(b, (int, float)):
-                    return True
+                    return None
                 if b > a:
                     spans.append((a, b))
             merged = []
@@ -37,9 +35,18 @@ def prioritize_conclusions(causes, *, preserve_primary=True):
                     merged[-1] = (merged[-1][0], max(b, merged[-1][1]))
                 else:
                     merged.append((a, b))
-            return sum(b-a for a, b in merged) >= 1e6
-        return True
-    measured = [(row, impact) for row, impact in measured if significant(row, impact)]
+            return sum(b-a for a, b in merged) / 1e6
+        return None
+    from .decision_kernel import prioritize_impacts
+    bounds = [lock_upper_bound(row) if impact is None else None for row, impact in measured]
+    native = prioritize_impacts([(impact if impact is not None else -1,
+                                  bound if bound is not None else -1)
+                                 for (_, impact), bound in zip(measured, bounds)], False)
+    if native is not None:
+        return first + [dict(measured[int(position)][0], rank=index+len(first)+1)
+                        for index, position in enumerate(native[1:1+int(native[0])])]
+    measured = [(row, impact) for (row, impact), bound in zip(measured, bounds)
+                if (impact >= 1.0 if impact is not None else bound is None or bound >= 1.0)]
     measured.sort(key=lambda pair: -(pair[1] if pair[1] is not None else -1))
     return first + [dict(row, rank=index+len(first)+1) for index, (row, _) in enumerate(measured)]
 

@@ -51,7 +51,7 @@ from .investigation import (group_findings,attach_counterexamples,
 from ..analysis.pipeline import analyze_observation, plan_evidence_query, analysis_policy
 from .anomaly import select as select_anomalies, normalize_name, plan_unlabelled_fragments
 from .metrics import comparison_contract,single_dataset_contract,ledgers,mechanism_ledger
-from .report import render
+from .report import render, render_chunks
 from .task_graph import build as build_task_graph
 from .source_review import load_index,review as review_source
 from .aggregation import build_scope_views
@@ -86,6 +86,10 @@ class AnalysisCancelled(RuntimeError):
 
 
 def write_json(path,value):
+    if (Path(path).name=='analysis.json' and isinstance(value,dict)
+            and isinstance(value.get('findings'),list) and len(value['findings'])>=256):
+        from .result_store import write_result
+        return write_result(path,value)
     from .artifact_io import write_json as publish_json
     publish_json(path,value)
 
@@ -97,7 +101,9 @@ def write_text(path,value):
     os.replace(str(temporary),str(path))
 
 
-def read_json(path):return json.loads(Path(path).read_text(encoding='utf-8'))
+def read_json(path):
+    from .result_store import read_result
+    return read_result(path)
 
 
 def _source_snapshot_error(source):
@@ -235,7 +241,8 @@ def _export_reconciliation(run, result):
     for node in result.get('task_graph',{}).get('nodes',[]):
         if node.get('kind')=='export_reconciliation':
             node['status']='succeeded';node['artifact']=summary['output']
-    write_json(run/'analysis.json',result)
+    from .result_writer import update_fields
+    update_fields(run/'analysis.json',{'task_graph':result.get('task_graph',{})})
     elapsed=round((perf_counter()-started)*1000,3)
     Catalog(run.parent/'catalog.sqlite').stage(
         result['run_id'],'reconcile','succeeded',summary['output'],elapsed_ms=elapsed)
@@ -370,7 +377,7 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
             source['data_directory']=case_identity['case_directory']
         context=(config.get('source_contexts') or {}).get(str(trace_path))
         if context:
-            source.update({key:context[key] for key in ('data_directory','operation_files','io_map_file','io_map_files','capture_name') if key in context})
+            source.update({key:context[key] for key in ('data_directory','operation_files','io_map_file','io_map_files','io_map_prepared','prepared_source_id','capture_name','case_directory','business_identity_required') if key in context})
     if not sources:raise ValueError('no input files found after directory filtering')
     config.update(engine=ENGINE_VERSION,
         backend=backend or config.get('backend','numpy'),
@@ -397,7 +404,9 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
     append_event(run,run_id=run_id,stage='scope_catalog',status='running',sources=len(sources))
     scope_started=perf_counter()
     with PhaseProgress('scope_catalog',run_id=run_id,sources=len(sources),message='获取用例和操作'):
-        local=collect_local_tools(run,sources,config['jank_detection']['mode'],tool_dir)
+        prepared=config.get('prepared_local_tools')
+        local=collect_local_tools(run,sources,config['jank_detection']['mode'],tool_dir,
+                                  **({'prepared':prepared} if prepared is not None else {}))
     scope_status=(local['status'].get('scope_catalog') or {}).get('status','not_installed')
     case_count=len({row['test_case_name'] for row in local['scopes']})
     LOG.warning('run_id=%s stage=scope_catalog status=%s cases=%d operations=%d elapsed_ms=%.3f',
@@ -1312,10 +1321,14 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
         context=replace(context,query_runtime=runtime)
         facts = _prepare_run_facts(context, parsed_sources)
         evidence = _extract_run_evidence(context, parsed_sources, facts)
+        runtime.release_idle()
         investigation = _investigate_run_evidence(context, facts)
         validated = _validate_run_findings(context, parsed_sources, investigation, facts, evidence)
         restore_sources(facts.sources)
-        return _persist_run_analysis(context, validated)
+    # Parsing/query ownership ends before publication. The result already owns
+    # every required derived fact and operation timeline; no Trace is reopened.
+    del parsed_sources,facts,evidence,investigation
+    return _persist_run_analysis(replace(context,query_runtime=None),validated)
 
 
 def _prepare_case_execution(context,job,workers):
@@ -1354,6 +1367,7 @@ def _prepare_case_execution(context,job,workers):
         batch_context=replace(batch_context,query_runtime=runtime)
         facts=_prepare_run_facts(batch_context,parsed)
         evidence=_extract_run_evidence(batch_context,parsed,facts)
+        runtime.release_idle()
         return dict(context=batch_context,runtime=runtime,parsed=parsed,facts=facts,evidence=evidence)
     except BaseException:
         runtime.__exit__(None,None,None)
@@ -1368,7 +1382,8 @@ def _close_case_execution(prepared):
 
 def _analyze_case_batches(context,batches,excluded,*,resume=False):
     """Prefetch within Trace slots; publish ordered independent checkpoints."""
-    from .case_checkpoint import pack,combine,operation_frames
+    from .case_checkpoint import pack,combine,operation_frames,ReceiptReference
+    from .checkpoint_evidence import encode as encode_checkpoint_evidence
     from .case_working_set import release_batch,restore_sources
     from .case_scheduler import prepared_batches
     receipts=[];manifest=context.manifest
@@ -1388,37 +1403,47 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
         saved=read_json(checkpoint) if resume and checkpoint.is_file() else None
         reusable=(saved and saved.get('fingerprint')==context.analysis_fingerprint and saved.get('batch_id')==batch_id
                   and saved.get('reusable') and not any(_source_snapshot_error(row) for row in batch['sources']))
+        if reusable:
+            reference=ReceiptReference.from_checkpoint(checkpoint,saved)
+            saved={key:value for key,value in saved.items() if key not in ('receipt','receipt_codec')}
+            saved['receipt_reference']=reference
         jobs.append(dict(batch=batch,batch_id=batch_id,checkpoint=checkpoint,payload=payload,
                          saved=saved if reusable else None))
     # Legacy shared-cache runs retain their layout and serial cleanup contract.
+    from .investigation_runtime import InvestigationRuntime
     with prepared_batches(jobs,context.workers,
             lambda job,slots:_prepare_case_execution(context,job,slots),_close_case_execution,
             lambda:_raise_if_cancelled(context.run,'case_batch'),
-            parallel=manifest.get('cache_scope')=='run') as prepared:
+            parallel=manifest.get('cache_scope')=='run') as prepared, InvestigationRuntime(
+                context.workers,lambda:_raise_if_cancelled(context.run,'investigate'),
+                str(context.run/CANCEL_FILE)) as root_runtime:
         for job,working in prepared:
             batch=job['batch'];batch_id=job['batch_id']
             payload=dict(job['payload'],workers=working['context'].workers)
             batch_context=working['context']
             if job['saved']:
-                receipts.append(job['saved']['receipt'])
+                receipts.append(job['saved']['receipt_reference'])
             else:
                 # Task-wide budget survives execution boundaries and resume receipts.
-                prior=[row['investigation'].get('codrax_summary') or {} for row in receipts]
+                prior=[row.delegation for row in receipts]
                 batch_config=dict(context.config,codrax=dict(context.config.get('codrax') or {},
                     _prior_delegation=dict(population=sum(row.get('total_target_jank',0) for row in prior),
                         admitted=sum(row.get('admitted',row.get('submitted',0)+row.get('cache_hits',0)) for row in prior))))
-                batch_context=replace(batch_context,config=batch_config)
+                batch_context=replace(batch_context,config=batch_config,investigation_runtime=root_runtime)
                 parsed=working['parsed'];facts=working['facts'];evidence=working['evidence']
                 investigation=_investigate_run_evidence(batch_context,facts)
                 validated=_validate_run_findings(batch_context,parsed,investigation,facts,evidence)
                 restore_sources(facts.sources)
                 receipt=pack(parsed,facts,evidence,investigation,validated.result)
+                checkpoint=dict(schema='case-checkpoint/1',batch_id=batch_id,
+                    fingerprint=context.analysis_fingerprint,receipt=receipt,
+                    reusable=all(row.get('status')=='observed' or row.get('analysis_skipped') for row in facts.sources))
+                packed_checkpoint=encode_checkpoint_evidence(checkpoint)
                 with context.publication_guard():
                     _raise_if_cancelled(context.run,'case_checkpoint')
-                    write_json(job['checkpoint'],dict(schema='case-checkpoint/1',batch_id=batch_id,
-                        fingerprint=context.analysis_fingerprint,receipt=receipt,
-                        reusable=all(row.get('status')=='observed' or row.get('analysis_skipped') for row in facts.sources)))
-                receipts.append(receipt)
+                    write_json(job['checkpoint'],packed_checkpoint)
+                receipts.append(ReceiptReference.from_checkpoint(job['checkpoint'],checkpoint))
+                del receipt,checkpoint,packed_checkpoint
                 del parsed,facts,evidence,investigation,validated
             _close_case_execution(working)
             release_batch(context.run,batch_id,batch['sources'],batch_context.manifest)
@@ -1427,16 +1452,28 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
             append_event(context.run,run_id=manifest['run_id'],stage='case_batch',status='completed',
                          finished=len(receipts),total=len(batches),**payload)
     # Global groups and ledgers are rebuilt from all findings/metrics, never TOP lists.
-    parsed,facts,evidence,investigation=combine(receipts,manifest,excluded)
-    validated=_validate_run_findings(context,parsed,investigation,facts,evidence,
-        cross_frame_patterns=[row for part in receipts for row in part['cross_frame_patterns']],
-        saved_history=[part['history_reviews'] for part in receipts if part.get('history_reviews')])
-    frames=operation_frames(receipts,sources=facts.sources)
-    if frames is not None:validated.result['operation_frame_observations']=frames
-    validated.result['case_batch_execution']=dict(batches=len(batches),completed=len(receipts),
-        boundary='test_case_name+test_case_execution_id',external_inputs_deleted=False)
-    validated.result['case_comparison_contracts']=[part['facts']['contract'] for part in receipts]
-    return _persist_run_analysis(context,validated)
+    supplements=[]
+    def receipt_rows():
+        for reference in receipts:
+            part=reference.load()
+            supplements.append({key:part.get(key) for key in
+                ('cross_frame_patterns','history_reviews','operation_frames')})
+            supplements[-1]['contract']=part['facts']['contract']
+            yield part
+    from .population_evidence import PopulationEvidence
+    with PopulationEvidence(context.run) as population_evidence:
+        parsed,facts,evidence,investigation=combine(receipt_rows(),manifest,excluded,
+            finding_projector=population_evidence.add)
+        validated=_validate_run_findings(context,parsed,investigation,facts,evidence,
+            cross_frame_patterns=[row for part in supplements for row in part['cross_frame_patterns']],
+            saved_history=[part['history_reviews'] for part in supplements if part.get('history_reviews')])
+        frames=operation_frames(supplements,sources=facts.sources)
+        if frames is not None:validated.result['operation_frame_observations']=frames
+        validated.result['case_batch_execution']=dict(batches=len(batches),completed=len(receipts),
+            boundary='test_case_name+test_case_execution_id',external_inputs_deleted=False)
+        validated.result['case_comparison_contracts']=[part['contract'] for part in supplements]
+        del parsed,facts,evidence,investigation
+        return _persist_run_analysis(context,validated,finding_reader=population_evidence.iter_expanded)
 
 
 def _parse_run_sources(context: AnalysisContext) -> ParsedSources:
@@ -1574,7 +1611,7 @@ def _parse_source_batch(context: AnalysisContext, *, force_records=False) -> Par
     from ..parse_admission import settings
     chunk_size=context.workers
     if any(Path(row.get('path','')).suffix.lower()=='.sys' for row in sources):
-        chunk_size=min(chunk_size,settings(context.run.parent).get('slots',8))
+        chunk_size=min(chunk_size,settings(context.run.parent,workers=context.workers).get('slots',context.workers))
     force_records=force_records or sum(Path(row.get('path','')).suffix.lower()=='.sys'
                                      for row in sources)>chunk_size
     for offset in range(0,len(sources),chunk_size):
@@ -1624,7 +1661,7 @@ def _parse_staged_source_batch(context: AnalysisContext, *, force_records=False)
                 trace_streamer=config.get('trace_streamer'),
                 function_candidate_policy=config.get('function_candidate_policy'))
     from ..parse_admission import settings
-    admission=settings(run.parent)
+    admission=settings(run.parent,workers=workers)
     limits['_parse_admission']=dict(admission,cancel_path=str(run/CANCEL_FILE))
     max_threads_per_metric=int(budgets.get('max_threads_per_metric',32))
     if max_threads_per_metric<1:raise ValueError('max_threads_per_metric must be positive')
@@ -1669,7 +1706,7 @@ def _parse_staged_source_batch(context: AnalysisContext, *, force_records=False)
         completed=list(parsed)
         retry=[]
         parse_workers=min(workers,len(pending))
-        if record_sources:parse_workers=min(parse_workers,admission.get('slots',8))
+        if record_sources:parse_workers=min(parse_workers,admission.get('slots',workers))
         try:
             with ProcessPoolExecutor(max_workers=parse_workers) as pool:
                 queued=iter(pending)
@@ -2148,7 +2185,18 @@ def _query_deep_source(rows, raw, source, deep_plan, budgets, policy, backend,
     report(phase='fact_query',total=len(prepared),cache_hits=len(prepared)-len(misses),
            query_count=len(misses),elapsed_ms=round((perf_counter()-started)*1000,3),status='running')
     query_started=perf_counter()
-    computed=iter(query_facts(raw,misses,backend) if misses else [])
+    # Coalesce equal factual requests before expensive graph/collector work,
+    # not just later at cache publication. Observation identity and its
+    # continuation remain separately owned even for one shared fact window.
+    unique={}
+    miss_keys=[]
+    for query in misses:
+        key=json.dumps(query,sort_keys=True,separators=(',',':'))
+        unique.setdefault(key,query);miss_keys.append(key)
+    computed_values=list(query_facts(raw,list(unique.values()),backend)) if unique else []
+    if len(computed_values)!=len(unique):raise ValueError('deep query result count mismatch')
+    by_query=dict(zip(unique,computed_values))
+    computed=iter(by_query[key] for key in miss_keys)
     query_elapsed_ms=round((perf_counter()-query_started)*1000,3)
     report(phase='cache_publish',total=len(prepared),query_count=len(misses),
            elapsed_ms=query_elapsed_ms,query_elapsed_ms=query_elapsed_ms,status='running')
@@ -2164,8 +2212,13 @@ def _query_deep_source(rows, raw, source, deep_plan, budgets, policy, backend,
     cache_publish_elapsed_ms=round((perf_counter()-publish_started)*1000,3)
     results=[hit if hit is not None else next(published) for hit in hits]
     finished = 0
+    attached=set()
     for (observation,query,_),deep in zip(prepared,results):
         result=deep.value
+        if id(result) in attached:
+            from copy import deepcopy
+            result=deepcopy(result)
+        attached.add(id(result))
         result['continuation']=_continuation_protocol(observation,source,query,result,generation=1)
         observation['result']=result;observation['analysis_depth']='deep'
         materialized_deep.add(observation['observation_id'])
@@ -2373,8 +2426,9 @@ def _investigate_run_evidence(context: AnalysisContext, facts: PreparedFacts) ->
             return _observation_hypotheses(observation,constraints,resolved_policy)
         investigation_jobs.append((inputs,InvestigationJob(observation,constraints,resolved_policy,
                                                            compute=investigate_payload)))
-    with InvestigationRuntime(context.workers,lambda:_raise_if_cancelled(run,'investigate'),
-                              str(run/CANCEL_FILE)) as runtime:
+    manager=(nullcontext(context.investigation_runtime) if context.investigation_runtime is not None
+             else InvestigationRuntime(context.workers,lambda:_raise_if_cancelled(run,'investigate'),str(run/CANCEL_FILE)))
+    with manager as runtime, runtime.capacity(context.workers):
         with PhaseProgress('root_calculation',run_id=manifest['run_id'],workers=context.workers,
                            sources=len({row['source_id'] for row in investigation_observations}),
                            observations=total_observations):
@@ -2788,7 +2842,7 @@ def _validate_run_findings(
     return validated
 
 
-def _persist_run_analysis(context: AnalysisContext, validated: ValidatedAnalysis) -> Dict[str, Any]:
+def _persist_run_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, finding_reader=None) -> Dict[str, Any]:
     """Persist terminal artifacts, reconciliation and report in the established order."""
     catalog = context.catalog
     groups = validated.groups
@@ -2797,10 +2851,18 @@ def _persist_run_analysis(context: AnalysisContext, validated: ValidatedAnalysis
     run = context.run
     with context.publication_guard():
         catalog.save_groups(manifest['run_id'],groups)
-        write_json(run/'analysis.json',result);catalog.stage(manifest['run_id'],'analyze',result['status'],str(run/'analysis.json'),elapsed_ms=result['elapsed_ms'])
+        if finding_reader is None:write_json(run/'analysis.json',result)
+        else:
+            from .result_store import write_result
+            write_result(run/'analysis.json',dict(result,findings=finding_reader()))
+        catalog.stage(manifest['run_id'],'analyze',result['status'],str(run/'analysis.json'),elapsed_ms=result['elapsed_ms'])
         append_event(run,run_id=manifest['run_id'],stage='analyze',status=result['status'],elapsed_ms=result['elapsed_ms'],groups=len(groups))
         _export_reconciliation(run,result)
-        render_run(run,result)
+        render_run(run,result if finding_reader is None else None)
+    if finding_reader is not None:
+        # The compatibility API still promises ordinary independent JSON records.
+        # Expand only after validation and report publication release their work.
+        result=dict(result,findings=list(finding_reader()))
     return result
 
 
@@ -3112,18 +3174,25 @@ def continue_investigation(run_dir,*,additional_nodes=256,observation_ids=None):
 
 def render_run(run_dir,analysis=None):
     run=Path(run_dir).resolve();started=perf_counter()
-    result=read_json(run/'analysis.json') if analysis is None else dict(analysis)
+    from .result_store import ResultReader
+    reader=ResultReader(run/'analysis.json');external=reader.index_start is not None
+    result=(reader.read_metadata() if external else read_json(run/'analysis.json')) if analysis is None else dict(analysis)
     if analysis is not None and 'task_graph' in analysis:
         result['task_graph']=dict(analysis['task_graph'],nodes=[dict(node)
             for node in analysis['task_graph'].get('nodes',[])])
     for node in result.get('task_graph',{}).get('nodes',[]):
         if node.get('kind')=='render':node['status']='succeeded'
-    write_json(run/'analysis.json',result)
+    from .result_writer import update_fields
+    update_fields(run/'analysis.json',{'task_graph':result.get('task_graph',{})})
     from ..output_branding import write_report
     from ..trace_validity import annotate_report,save_notice
     invalid=result.get('coverage',{}).get('invalid_traces',0)
     save_notice(run,invalid)
-    path=write_report(run/'report.html',annotate_report(render(result),invalid),write_text)
+    from .artifact_io import write_text_chunks
+    from .report import render_saved_chunks
+    render_output=(lambda **options:render_saved_chunks(run/'analysis.json',**options)) if external else (lambda **options:render_chunks(result,**options))
+    path=write_report(run/'report.html',lambda:render_output(
+        transform=lambda html:annotate_report(html,invalid)),write_text_chunks)
     Catalog(run.parent/'catalog.sqlite').stage(result['run_id'],'render','succeeded',str(path),elapsed_ms=round((perf_counter()-started)*1000,3))
     Catalog(run.parent/'catalog.sqlite').stage(result['run_id'],'complete',result['status'],str(path))
     append_event(run,run_id=result['run_id'],stage='render',status='succeeded',artifact=str(path))
@@ -3150,7 +3219,8 @@ def compare_results(left,right):
 def run_status(run_dir):
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json')
     stages=Catalog(run.parent/'catalog.sqlite').stages(manifest['run_id'])
-    analysis=read_json(run/'analysis.json') if (run/'analysis.json').is_file() else {}
+    from .result_store import read_result
+    analysis=read_result(run/'analysis.json',('stage_metrics','analysis_fingerprint','sources','constraint_revision')) if (run/'analysis.json').is_file() else {}
     stage_metrics=analysis.get('stage_metrics',[])
     by_stage={}
     for row in stage_metrics:

@@ -29,3 +29,35 @@ def test_same_dataset_concurrent_reservations_respect_limit(tmp_path):
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(lambda i: states[i].reserve_decision('problem', str(i)), range(8)))
     assert sum(results) == 2
+
+
+def test_read_only_queries_do_not_wait_for_reserved_writer(tmp_path):
+    from threading import Event
+    state=AnalysisState(tmp_path/'state.sqlite3','same')
+    state.put('key',{'value':'committed'})
+    held=Event();release=Event()
+    def writer():
+        with state.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('UPDATE graph_cache SET payload=? WHERE cache_key=?',
+                       ('{"value":"new"}','key'))
+            held.set()
+            assert release.wait(5)
+    with ThreadPoolExecutor(2) as pool:
+        pending=pool.submit(writer)
+        assert held.wait(5)
+        reading=pool.submit(state.get,'key')
+        try:assert reading.result(timeout=2)=={'value':'committed'}
+        finally:release.set()
+        pending.result()
+    assert state.get('key')=={'value':'new'}
+
+
+def test_read_connection_cannot_modify_cache(tmp_path):
+    import sqlite3
+    import pytest
+    state=AnalysisState(tmp_path/'state.sqlite3','same')
+    state.put('key',{'value':1})
+    with pytest.raises(sqlite3.OperationalError,match='readonly'):
+        with state.db(readonly=True) as db:db.execute('DELETE FROM graph_cache')
+    assert state.get('key')=={'value':1}

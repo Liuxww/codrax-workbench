@@ -1,7 +1,35 @@
 """Frequency-only execution counterfactuals; no scheduler or root selection."""
 import math
+from bisect import bisect_left, bisect_right
+from numbers import Integral
 
 from .network import _union
+
+
+class FrequencyIntervalIndex:
+    """Task-local CPU/time lookup, preserving original floating sum order."""
+    def __init__(self,rows):
+        self.groups={};self.indexes={}
+        for row in rows:self.groups.setdefault(row.get('cpu'),[]).append(row)
+        for cpu,group in self.groups.items():
+            if len(group)<8:continue
+            entries=[]
+            for position,row in enumerate(group):
+                a,b=row.get('start_ns'),row.get('end_ns')
+                if not isinstance(a,Integral) or not isinstance(b,Integral) or b<=a:break
+                entries.append((a,b,position,row))
+            if len(entries)!=len(group):continue
+            entries.sort(key=lambda entry:entry[0])
+            if any(left[1]>right[0] for left,right in zip(entries,entries[1:])):continue
+            self.indexes[cpu]=([row[0] for row in entries],[row[1] for row in entries],entries)
+
+    def overlapping(self,cpu,start,end):
+        index=self.indexes.get(cpu)
+        if index is None or not isinstance(start,Integral) or not isinstance(end,Integral) or end<=start:
+            return self.groups.get(cpu,())
+        starts,ends,entries=index
+        selected=entries[bisect_right(ends,start):bisect_left(starts,end)]
+        return [entry[3] for entry in sorted(selected,key=lambda entry:entry[2])]
 
 
 def valid_frequency(value):
@@ -21,12 +49,14 @@ def estimate_savings(running,frequencies,reference,*,bounds=None,binding_cap=Non
     total=covered=0;saved=0.0;intervals=[]
     if not valid_frequency(reference):
         return dict(status='unavailable',saved_ns=None,covered_running_ns=0,total_running_ns=0)
+    index=(FrequencyIntervalIndex(frequencies) if isinstance(frequencies,(list,tuple)) and
+           isinstance(running,(list,tuple)) and len(frequencies)>=32 and len(running)>=4 else None)
     for run in running:
         a,b=int(run['start_ns']),int(run['end_ns'])
         if bounds is not None:a,b=max(a,bounds[0]),min(b,bounds[1])
         if b<=a:continue
         total+=b-a
-        for point in frequencies:
+        for point in (index.overlapping(run.get('cpu'),a,b) if index else frequencies):
             if point.get('cpu')!=run.get('cpu'):continue
             left,right=max(a,int(point['start_ns'])),min(b,int(point['end_ns']))
             current=point.get('frequency')

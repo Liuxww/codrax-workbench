@@ -1,5 +1,5 @@
 """Finding aggregation and compatibility exports for shared rules."""
-from collections import defaultdict
+from collections import Counter,defaultdict
 from .contracts import stable_id
 from .anomaly import normalize_name
 from ..analysis.model_candidates import is_llm_candidate
@@ -60,7 +60,8 @@ def _select_group_features(members):
     for name in priority:
         values=[row[name] for row in feature_rows if row[name] not in ('',(),None)]
         unique=set(values);coverage=len(values)/count if count else 0
-        repeated=sum(1 for value in values if values.count(value)>1)/count if count else 0
+        frequencies=Counter(values)
+        repeated=sum(frequency for frequency in frequencies.values() if frequency>1)/count if count else 0
         # A single specialist cause must remain separate from deterministic
         # unknowns. Other dimensions are useful only when they discriminate.
         choose=(name=='conclusion' and bool(values)) or (

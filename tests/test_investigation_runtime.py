@@ -51,6 +51,33 @@ def test_single_source_uses_parent_and_cancellation_is_checked():
     assert calls==[1]
 
 
+def test_large_single_source_splits_bounded_payloads_and_preserves_results():
+    target=observations()[0][0]
+    jobs=[InvestigationJob(dict(target,observation_id='frame-'+str(i)),{}, {})
+          for i in range(19)]
+    with InvestigationRuntime(1) as runtime:
+        expected=list(runtime.compute_many(jobs))
+    with InvestigationRuntime(2) as runtime:
+        assert list(runtime.compute_many(jobs))==expected
+        assert runtime.pool is not None
+
+
+def test_run_pool_is_reused_across_executions_and_capacity_is_restored():
+    jobs=[InvestigationJob(target,{}, {}) for target,_ in observations()]
+    with InvestigationRuntime(2) as runtime:
+        with runtime.capacity(1):
+            expected=list(runtime.compute_many(jobs))
+            assert runtime.pool is None
+        assert runtime._capacity==2
+        assert list(runtime.compute_many(jobs))==expected
+        pool=runtime.pool
+        assert list(runtime.compute_many(jobs))==expected
+        assert runtime.pool is pool
+        with pytest.raises(ValueError):
+            with runtime.capacity(1): raise ValueError('failed execution')
+        assert runtime._capacity==2
+
+
 def test_absolute_only_root_is_computed_once_with_independent_validation(monkeypatch):
     from perfsage.analysis import pipeline
     target=observations()[0][0]

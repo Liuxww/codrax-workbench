@@ -95,9 +95,10 @@ def previews(result, *, frame_items=()):
     groups=defaultdict(list)
     findings={row['observation_id']:row for row in result.get('findings',[]) if row.get('observation_id')}
     frame_groups=defaultdict(dict)
-    for frame in frame_items:
+    for frame in frame_items.iter_summaries() if hasattr(frame_items,'iter_summaries') else frame_items:
         key=(frame.get('app_name') or '应用未确认',frame.get('test_scene_name'),frame.get('operation_ordinal'),frame.get('atom_scene_operation'))
-        frame_groups[key][frame['frame_key']]=frame
+        frame_groups[key][frame['frame_key']]={'frame_key':frame['frame_key'],
+            'target':{'analysis_results':frame.get('target',{}).get('analysis_results',[])}}
     for row in payload['rows']:
         scope=row['scope'];key=(scope.get('application_name') or scope.get('application') or applications.get((row['source_id'],row['thread_id'])) or '应用未确认',scope['test_case_name'],
                                scope.get('operation_index'),scope['operation_name'])

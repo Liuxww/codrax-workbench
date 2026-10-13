@@ -33,10 +33,11 @@ def sample(tmp_path):
 
 
 @pytest.mark.parametrize('full', [False, True])
-def test_backup_restore_isolated_workspace(tmp_path, full):
+@pytest.mark.parametrize('compression',['deflated','stored'])
+def test_backup_restore_isolated_workspace(tmp_path, full,compression):
     store, managed, report = sample(tmp_path)
     archive = tmp_path / 'backup.zip'
-    result = backup(store, archive, full=full)
+    result = backup(store, archive, full=full,compression=compression)
     assert result['full'] == full and archive.exists()
     # Hide the original workspace to prove restore does not borrow its files.
     hidden = tmp_path / 'hidden-original'

@@ -5,6 +5,27 @@ import pytest
 from perfsage.parse_admission import admit
 
 
+def test_ample_memory_admits_more_than_eight_parsers(tmp_path,monkeypatch):
+    from contextlib import ExitStack
+    from perfsage.parse_admission import settings
+    monkeypatch.delenv('PERFSAGE_PARSE_ADMISSION',raising=False)
+    source=tmp_path/'trace.sys';source.write_bytes(b'trace')
+    policy=dict(settings(tmp_path,workers=32),memory_bytes=80*1024**3)
+    assert policy['slots']==32
+    with ExitStack() as held:
+        for _ in range(12):
+            held.enter_context(admit(source,policy,sample=lambda root:(0,100*1024**3)))
+        assert len(list(Path(policy['directory']).glob('[0-9]*.lock')))==32
+
+
+def test_standalone_capacity_uses_cpu_not_fixed_eight(tmp_path,monkeypatch):
+    from perfsage.parse_admission import settings
+    monkeypatch.delenv('PERFSAGE_PARSE_ADMISSION',raising=False)
+    monkeypatch.setattr('perfsage.parse_admission.os.cpu_count',lambda:64)
+    assert settings(tmp_path)['slots']==64
+    assert settings(tmp_path,workers=24)['slots']==24
+
+
 def _process_parser(source,policy,active,peak,guard):
     import time
     with admit(source,policy,sample=lambda root:(0,100*1024**3)):
@@ -108,7 +129,8 @@ def _context(tmp_path):
     return AnalysisContext(tmp_path,dict(run_id='test',sources=sources),{},32,'python','identity',None,perf_counter())
 
 
-def test_32_analysis_workers_only_create_8_parser_workers(tmp_path,monkeypatch):
+@pytest.mark.parametrize('explicit_slots,expected',[(None,32),(8,8)])
+def test_parser_workers_follow_deployment_or_explicit_cap(tmp_path,monkeypatch,explicit_slots,expected):
     from concurrent.futures import Future
     from perfsage.vnext import engine
     capacities=[]
@@ -119,13 +141,17 @@ def test_32_analysis_workers_only_create_8_parser_workers(tmp_path,monkeypatch):
         def submit(self,compute,task):
             result=Future();result.set_result(compute(task));return result
     monkeypatch.delenv('PERFSAGE_PARSE_ADMISSION',raising=False)
+    if explicit_slots is not None:
+        import json
+        monkeypatch.setenv('PERFSAGE_PARSE_ADMISSION',json.dumps(
+            dict(directory=str(tmp_path/'gate'),slots=explicit_slots)))
     monkeypatch.setattr(engine,'ProcessPoolExecutor',Pool)
     monkeypatch.setattr(engine,'_validated_source',lambda source:source)
     monkeypatch.setattr(engine,'_parse_cache_hit',lambda task:None)
     monkeypatch.setattr(engine,'_parse_source',lambda task:(task[0],None,{}))
     monkeypatch.setattr(engine,'append_event',lambda *args,**kwargs:None)
     result=engine._parse_staged_source_batch(_context(tmp_path))
-    assert capacities==[8]
+    assert capacities==[expected]
     assert [row[0]['source_id'] for row in result.parsed]==[str(i) for i in range(32)]
 
 
@@ -138,6 +164,9 @@ def test_32_source_copy_batch_uses_parser_capacity_without_splitting_analysis(tm
         assert force_records
         return ParsedSources({},32,[(source,None,{}) for source in context.manifest['sources']])
     monkeypatch.delenv('PERFSAGE_PARSE_ADMISSION',raising=False)
+    import json
+    monkeypatch.setenv('PERFSAGE_PARSE_ADMISSION',json.dumps(
+        dict(directory=str(tmp_path/'gate'),slots=8)))
     monkeypatch.setattr(case_working_set,'stage_sources',stage)
     monkeypatch.setattr(case_working_set,'remove_owned',lambda *args:None)
     monkeypatch.setattr(engine,'_parse_staged_source_batch',parse)

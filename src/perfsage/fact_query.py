@@ -82,6 +82,7 @@ class ThreadMeasurements:
     values: Dict[Any, Any]
     competing_by_local: Dict[int, List[Dict[str, Any]]]
     runnable_competing_by_local: Dict[int, Dict[int, Dict[str, Any]]]
+    native_batch: Any = None
 
 
 @dataclass(frozen=True)

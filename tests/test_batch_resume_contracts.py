@@ -48,7 +48,7 @@ def test_competitors_reuse_one_operator_and_preserve_priority_at_window_end():
         return Operator()
 
     competing,runnable=pipeline._measure_competitors(raw,'10',plan,windows,'numpy',factory)
-    assert operators==['20'] and len(calls)==2
+    assert operators==['20'] and calls==[([(0,10),(30,40),(5,10),(30,35)],'numpy')]
     assert competing[0][0]['scheduler_priority']==125
     assert competing[1][0]['scheduler_priority']==130
     assert runnable[0][20]['running_ns']==5 and runnable[1][20]['running_ns']==5

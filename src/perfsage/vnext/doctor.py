@@ -42,7 +42,66 @@ def _check_native(path):
     trace_abi=int(library.perfsage_trace_lexer_abi())
     if interval_abi!=1:raise RuntimeError('unsupported interval ABI: '+str(interval_abi))
     if trace_abi!=3:raise RuntimeError('unsupported trace lexer ABI: '+str(trace_abi))
-    return dict(interval_abi=interval_abi,trace_lexer_abi=trace_abi)
+    kernels={'scheduler_prefix':'perfsage_state_prefix',
+             'scheduler_validation':'perfsage_validate_state_rows',
+             'span_index':'perfsage_span_index_create',
+             'startup_span_index':'perfsage_span_index_create_f64',
+             'last_input_point':'perfsage_last_point_create',
+             'function_ancestry':'perfsage_function_paths',
+             'selected_state':'perfsage_selected_state_totals',
+             'cross_thread_state':'perfsage_selected_state_totals_many',
+             'small_state_batch':'perfsage_small_state_totals',
+             'selected_state_columns':'perfsage_selected_state_index',
+             'exclusive_function_load':'perfsage_exclusive_load',
+             'frequency_supply':'perfsage_running_supply',
+             'competitor_supply':'perfsage_competitor_supply',
+             'interval_union':'perfsage_interval_union',
+             'scheduler_names':'perfsage_thread_names',
+             'byte_line_selection':'perfsage_line_filter_create',
+             'weighted_sequence':'perfsage_weighted_lcs',
+             'ordered_matching':'perfsage_ordered_pairs',
+             'state_decision':'perfsage_select_states',
+             'running_decision':'perfsage_running_branch',
+             'function_decision':'perfsage_select_function',
+             'load_projection':'perfsage_project_loads',
+             'sleep_decision':'perfsage_wait_branch',
+             'runnable_decision':'perfsage_runnable_branch',
+             'impact_decision':'perfsage_prioritize_impacts',
+             'coverage_projection':'perfsage_project_counts',
+             'io_allocation':'perfsage_allocate_io_ordered',
+             'scheduler_projection':'perfsage_scheduler_patterns',
+             'integer_ranking':'perfsage_rank_integer_rows',
+             'primary_state_decision':'perfsage_choose_state',
+             'paired_state_decision':'perfsage_pair_state_plan',
+             'paired_witness_decision':'perfsage_pair_witness',
+              'fused_load_projection':'perfsage_exclusive_projection',
+              'function_scope_core':'perfsage_analyze_function_scope',
+              'running_scope_core':'perfsage_analyze_running_scope',
+              'registered_trace_context':'perfsage_trace_context_abi',
+                'multi_thread_function_scope':'perfsage_multithread_function_abi',
+                'wait_graph_engine':'perfsage_wait_graph_register',
+                'wake_responsibility':'perfsage_wait_rank',
+                'paired_investigation':'perfsage_pair_session_create',
+                'sleep_investigation':'perfsage_sleep_investigation_plan',
+                'blocker_priority':'perfsage_blocker_priority',
+                'blocked_leaf':'perfsage_blocked_leaf',
+                'kernel_wait_scope':'perfsage_d_wait_scope',
+                'sparse_running_clue':'perfsage_sparse_running_clue',
+                'thread_business_context':'perfsage_thread_business',
+                'frame_mechanism_investigation':'perfsage_analyze_frame_mechanisms',
+                'sleep_request_controller':'perfsage_sleep_requests',
+                'sleep_scope_aggregation':'perfsage_sleep_aggregate',
+                'whole_frame_computation':'perfsage_analyze_frame',
+                'supplementary_work_attribution':'perfsage_analyze_supplementary_work',
+                'scenario_lifecycle_investigation':'perfsage_analyze_scenarios'}
+    capabilities={name:hasattr(library,symbol) for name,symbol in kernels.items()}
+    frame_abi=None
+    if hasattr(library,'perfsage_frame_engine_abi'):
+        library.perfsage_frame_engine_abi.restype=ctypes.c_int
+        frame_abi=int(library.perfsage_frame_engine_abi())
+    capabilities['whole_frame_computation']=capabilities['whole_frame_computation'] and frame_abi==6
+    return dict(interval_abi=interval_abi,trace_lexer_abi=trace_abi,whole_frame_abi=frame_abi,
+                numeric_kernels=capabilities)
 
 
 def diagnose(workspace='outputs/vnext',require_native=False,config_path=None):

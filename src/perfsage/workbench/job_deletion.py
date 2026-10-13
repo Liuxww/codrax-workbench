@@ -74,6 +74,13 @@ def _plan(store,db,job,archives):
         if root is None:raise WorkbenchError('unsafe_deletion_path',409)
         add(path,root)
     for dataset in datasets:
+        prepared=db.execute('SELECT manifest FROM datasets WHERE id=?',(dataset,)).fetchone()
+        metadata=(json.loads(prepared[0]).get('prepared_metadata') or {}) if prepared and prepared[0] else {}
+        for directory in metadata.get('directories',[]):
+            path=Path(directory)
+            if path.parent!=project/'metadata' or not re.fullmatch(r'[0-9a-f]{32}',path.name):
+                raise WorkbenchError('unsafe_deletion_path',409)
+            add(path,project)
         for row in db.execute('SELECT * FROM assets WHERE dataset_id=?',(dataset,)).fetchall():
             if row['root_id']:continue  # Operator-mounted/shared source: metadata only.
             if db.execute('SELECT 1 FROM assets WHERE storage_path=? AND available=1 AND dataset_id NOT IN ('+

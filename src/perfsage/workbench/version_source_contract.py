@@ -151,7 +151,7 @@ def _candidate(value):
         value.setdefault('revision','path-snapshot')
         value.setdefault('size',0);value.setdefault('sha256',None)
         value['file_path'],value['path_prefix']=path,prefix
-    fields(value, ('id', 'name', 'size', 'sha256', 'revision', 'kind', 'labels','file_path','path_prefix'),
+    fields(value, ('id', 'name', 'size', 'sha256', 'revision', 'kind', 'labels','file_path','path_prefix','trace_path'),
            ('id', 'name', 'size', 'sha256', 'revision', 'kind'))
     name = _text(value['name'], 255)
     if name in ('.', '..') or name.rstrip(' .') != name or any(c in name for c in '/\\:\x00'):
@@ -168,6 +168,7 @@ def _candidate(value):
                 revision=_text(value['revision']), kind=value['kind'],
                 labels={key: _text(text) for key, text in labels.items()})
     if 'file_path' in value:result.update(file_path=value['file_path'],path_prefix=value['path_prefix'])
+    if 'trace_path' in value:result['trace_path']=_text(value['trace_path'],4096)
     return result
 
 

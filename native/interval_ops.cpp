@@ -15,6 +15,7 @@
 
 EXPORT int perfsage_interval_abi() { return 1; }
 
+
 EXPORT int perfsage_state_totals(
     const std::int64_t* starts, const std::int64_t* ends,
     const std::int64_t* codes, const std::int64_t* prefix,

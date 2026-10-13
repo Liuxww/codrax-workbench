@@ -178,6 +178,8 @@ def test_regular_directory_filters_unrelated_files_before_admission(environment)
 
 def test_shared_preparation_freezes_scoped_auxiliary_inventory(environment,monkeypatch):
     store,root=environment
+    from test_prepared_metadata import install_tools
+    install_tools(store,root.parent/'tools')
     for case in ('music_1','music_2'):
         for folder in ('hitrace','stepinfo','inode'):(root/case/folder).mkdir(parents=True)
         (root/case/'hitrace'/'one.ftrace').write_bytes(TRACE)
@@ -200,6 +202,8 @@ def test_shared_preparation_freezes_scoped_auxiliary_inventory(environment,monke
 
 def test_shared_root_auxiliary_catalog_is_available_without_losing_case_scope(environment):
     store,root=environment
+    from test_prepared_metadata import install_tools
+    install_tools(store,root.parent/'tools')
     capture=root/'music_1'/'hitrace';capture.mkdir(parents=True)
     (capture/'one.ftrace').write_bytes(TRACE)
     catalog=root/'stepinfo.json';catalog.write_text('[]')

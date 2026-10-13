@@ -9,7 +9,6 @@ import pytest
 from perfsage.startup_analysis import analyze_startups, describe_startup, validate_startup, union_duration
 from perfsage.startup_pipeline import run_startup_analysis
 from perfsage.startup_report import render_startup_report
-from perfsage.startup_trace import parse_ftrace
 from perfsage.startup_segments import execution_segments
 from perfsage.startup_dependencies import critical_dependencies
 
@@ -243,15 +242,6 @@ def test_budget_deltas_reconcile_and_do_not_claim_speedup():
     assert all(not s['located'] for s in t['time_budget']) # absent scheduling is not CPU work
 
 
-def test_dependency_budget_attributes_functions_only_inside_service(tmp_path):
-    record=demo_provider(tmp_path).scan_startups()[0]
-    r=describe_startup(record,parse_ftrace(record['trace_path']))
-    spans=[s for s in r['time_budget'] if s['dependency']]
-    assert sum(s['duration_ms'] for s in spans)==pytest.approx(40)
-    assert any(s['function_name']=='readStartupIndex' and s['thread_name']=='StartupWorker' for s in spans)
-    assert sum(s['duration_ms'] for s in r['time_budget'])==pytest.approx(r['durations_ms']['complete'])
-
-
 def test_budget_without_baseline_has_no_comparison():
     t=describe_startup(row(),facts())
     analyze_startups([t])
@@ -363,16 +353,6 @@ def test_ftrace_real_parser_and_reuse(tmp_path):
     assert len(re.findall(r'id="startup-\d+"',html))==12
 
 
-def test_ftrace_rejects_unsupported_and_retains_open_slices(tmp_path):
-    p=tmp_path/'bad.trace';p.write_text('not ftrace',encoding='utf-8')
-    with pytest.raises(ValueError,match='UNSUPPORTED_TRACE'):
-        parse_ftrace(p)
-    p.write_text('app-10 [000] .... 1.000000: tracing_mark_write: B|10|work\napp-10 [000] .... 1.100000: tracing_mark_write: C|10|x|0\n',encoding='utf-8')
-    result=parse_ftrace(p)
-    assert result['slices'][0]['incomplete']
-    assert result['diagnostics']['open_slices']==1
-
-
 def test_invalid_record_does_not_drop_valid_siblings(tmp_path):
     records=demo_provider(tmp_path).scan_startups()
     records[0]['response_us']=None
@@ -442,15 +422,6 @@ def test_trace_is_parsed_once_for_multiple_startups_and_cache_is_reused(tmp_path
     assert second['status']=='PASS' and second['startup_count']==2 and second['cache_hits']==1
 
 
-def test_provider_cumulative_states_are_not_prorated_across_milestones():
-    from perfsage.startup_provider import convert
-    r=row()
-    f=convert(dict(function_trees=[dict(function_name='cross',start_time_us=0,duration_us=20000,
-        running_time_ms=15,children=[])]),r)
-    described=describe_startup(r,f)
-    assert all(v['states_ms'] is None for v in described['features'].values())
-
-
 def test_cold_warm_hot_identification_uses_combinations():
     for names,kind in [(['bindApplication','activityStart','activityResume'],'cold'),
                        (['activityStart','activityResume'],'warm'),(['activityResume'],'hot'),
@@ -467,15 +438,6 @@ def test_partial_after_first_frame_does_not_become_false_added_work():
     t=describe_startup(row(complete_us=None),f)
     b=describe_startup(row('baseline'),f)
     assert analyze_startups([t,b])['findings']==[]
-
-
-def test_sched_wakeup_splits_sleep_and_runnable(tmp_path):
-    p=tmp_path/'state.trace'
-    p.write_text('app-10 [000] .... 1.000000: sched_switch: prev_comm=app prev_pid=10 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n'
-                 'worker-20 [001] .... 1.020000: sched_wakeup: comm=app pid=10 prio=120 target_cpu=000\n'
-                 'idle-0 [000] .... 1.030000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=10 next_prio=120\n',encoding='utf-8')
-    states=parse_ftrace(p)['states']
-    assert [(s['state'],s['end_us']-s['start_us']) for s in states]==[('Sleep',20000),('Runnable',10000)]
 
 
 def test_report_escapes_trace_names():
@@ -535,45 +497,3 @@ def test_startup_legend_does_not_inherit_shared_swatch_dimensions():
     assert '.startup-report .startup-timeline-legend>span:before' in html
 
 
-def test_dependency_tracks_come_from_real_binder_links(tmp_path):
-    record=demo_provider(tmp_path).scan_startups()[0]
-    raw=parse_ftrace(record['trace_path'])
-    r=describe_startup(record,raw)
-    assert [d['thread_name'] for d in r['critical_dependencies']]==['StartupWorker','ConfigService']
-    assert [d['blocking_ms'] for d in r['critical_dependencies']]==[29,11]
-    assert [t['thread_role'] for t in r['execution_tracks']]==['main','render','dependency','dependency']
-    assert any(s['name']=='readStartupIndex' for s in r['execution_tracks'][2]['segments'])
-    html=render_startup_report(analyze_startups([r]))
-    chart=r['trace_view']
-    assert {rel['source_thread'] for rel in chart['relations']}=={str(dep['thread_id']) for dep in r['critical_dependencies']}
-    assert chart['main_thread_key']==str(r['thread_id'])
-    assert any(t['thread_name'].startswith('StartupWorker · TID ') for t in chart['tracks'])
-    assert 'PerfSageFrameTraceEvidence.render(startupViews' in html
-
-
-@pytest.mark.parametrize('mutation',['missing_reply','async','wake_only','wrong_receiver'])
-def test_unverified_dependencies_are_not_claimed(tmp_path,mutation):
-    record=demo_provider(tmp_path).scan_startups()[0]
-    raw=parse_ftrace(record['trace_path'])
-    if mutation=='wake_only':raw['binder_events']=[]
-    elif mutation=='missing_reply':
-        raw['binder_events']=[e for e in raw['binder_events'] if e.get('reply')!=1]
-    else:
-        for event in raw['binder_events']:
-            if event.get('reply')==0:
-                if mutation=='async':event['flags']=1
-                else:event['dest_thread']=999999
-    assert not critical_dependencies(record,raw)[0]
-
-
-def test_dependency_display_budget_and_empty_call_tree(tmp_path):
-    record=demo_provider(tmp_path).scan_startups()[0]
-    raw=parse_ftrace(record['trace_path'])
-    deps,audit=critical_dependencies(record,raw,max_threads=1)
-    assert len(deps)==1 and deps[0]['thread_name']=='StartupWorker'
-    assert audit['identified_threads']==2
-    raw['slices']=[s for s in raw['slices'] if s['process_id']==record['thread_id'] and s['thread_id']==record['thread_id']]
-    r=describe_startup(record,raw)
-    assert len(r['critical_dependencies'])==2
-    tracks=[t for t in r['execution_tracks'] if t['thread_role']=='dependency']
-    assert len(tracks)==2 and all(not s['observed'] for t in tracks for s in t['segments'])

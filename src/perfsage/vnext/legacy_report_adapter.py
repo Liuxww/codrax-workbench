@@ -130,7 +130,7 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
     analysis=(finding.get('result') or {}).get('sleep_investigation') or {}
     detail=hypothesis.get('sleep_detail') or {}
     blocker=detail.get('blocker_thread_id')
-    main=finding.get('thread_id')
+    main=detail.get('waiting_thread_id',finding.get('thread_id'))
     if blocker is None or main is None:return None
     try:main=int(main);blocker=int(blocker)
     except (TypeError,ValueError):return None
@@ -796,13 +796,15 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                    high_load_threads=high_load_threads,
                                    priority_competitors=[])])
         target['frame_display_name']=_frame_display_name(finding)
+        if (finding.get('result') or {}).get('android_frame_scope'):
+            target['scheduler_accounting']='joint_thread_time'
         from ..analysis.evidence_dedup import primary_function_evidence
         target['analysis_results'][0].update(primary_function_evidence(finding,hypothesis))
         interval = (finding.get('window_evidence') or {})
         if hypothesis.get('mechanism')=='lock_contention' and (hypothesis.get('wait_detail') or {}).get('lock_kind')=='java_monitor':
             target['analysis_results'][0]['lock_kind']='java_monitor'
             selected_marker=(hypothesis.get('wait_detail') or {}).get('marker')
-            target['analysis_results'][0]['trace_markers']=[dict(name=selected_marker,thread_id=finding.get('thread_id'),
+            target['analysis_results'][0]['trace_markers']=[dict(name=selected_marker,thread_id=row.get('thread_id',finding.get('thread_id')),
                 start_ns=max(finding['start_ns'],row['start_ns']),end_ns=min(finding['end_ns'],row['end_ns']))
                 for row in (finding.get('result') or {}).get('functions') or [] if row.get('name')==selected_marker]
         candidates=llm_candidates(finding)
@@ -899,6 +901,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                  metrics=[dict(name=name, value=value/1e6, unit=' ms')
                                           for name, value in baseline_states.items()],
                                  scheduler_states=[dict(name=name, duration_ms=value/1e6) for name, value in baseline_states.items()])
+            if (baseline.get('result') or {}).get('android_frame_scope'):
+                baseline_data['scheduler_accounting']='joint_thread_time'
         trace_evidence = _project_frame_trace(finding, hypothesis, target, baseline, interval)
         from .paired_frame_report import project_difference, project_causes, conclusion_mode
         measurements = project_difference(finding, baseline, trace_evidence) if baseline else []
@@ -995,7 +999,7 @@ def _aggregate_frame_causes(frames, by_id, target_total):
     # Retain the first original title and count unique actual frame members;
     # group-level extrapolation must not change the denominator.
     frame_causes = {}
-    for frame in frames:
+    for frame in frames.iter_summaries() if hasattr(frames,'iter_summaries') else frames:
         finding = by_id.get(frame['frame_key'])
         if not finding:
             continue
@@ -1161,27 +1165,18 @@ def _project_global_attribution(impact_attribution, validation, target_total, ha
 
 def _aggregate_application_validation(findings):
     """Count each target observation once for application coverage."""
-    validation_by_application = defaultdict(lambda: {'target_jank_frames': 0, 'explained_target_frames': 0,
-                                                     'unexplained_target_frames': 0})
-    counted_observations = set()
-    for finding in findings:
-        if finding.get('side') != 'target' or finding.get('metric_kind') != 'jank':
-            continue
-        identity = finding.get('observation_id')
-        if identity in counted_observations:
-            continue
-        counted_observations.add(identity)
-        app_name = _scope(finding).get('app_name') or '全部数据'
-        count = int(_number(finding.get('count'), 1))
-        row = validation_by_application[app_name]
-        row['target_jank_frames'] += count
-        located = (_display_hypothesis(finding).get('status') == 'supported' and
-                   _hypothesis_title(_display_hypothesis(finding)) != '原因待确认')
-        if located:
-            row['explained_target_frames'] += count
-        else:
-            row['unexplained_target_frames'] += count
-    return dict(validation_by_application)
+    from ..analysis.statistical_projection import project_integer_groups
+    def records():
+        for finding in findings:
+            if finding.get('side') != 'target' or finding.get('metric_kind') != 'jank':
+                continue
+            app_name = _scope(finding).get('app_name') or '全部数据'
+            count = int(_number(finding.get('count'), 1))
+            hypothesis = _display_hypothesis(finding)
+            located = hypothesis.get('status') == 'supported' and _hypothesis_title(hypothesis) != '原因待确认'
+            yield app_name, finding.get('observation_id'), (count, count if located else 0, 0 if located else count)
+    return {name:dict(zip(('target_jank_frames','explained_target_frames','unexplained_target_frames'), values))
+            for name, values in project_integer_groups(records(), dedup_scope=1)}
 
 
 def _project_pending_cases(all_groups, groups, by_id):
@@ -1208,8 +1203,9 @@ def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotal
     progressive = group_cases.progressive
     has_baseline = profile['has_baseline']
     delta = totals.target - totals.baseline if has_baseline else None
-    matched = sum(bool(row['baseline_match'].get('matched')) for row in frames) if has_baseline else 0
-    unmatched = sum(not row['baseline_match'].get('matched') for row in frames) if has_baseline else 0
+    compact=frames.iter_summaries if hasattr(frames,'iter_summaries') else lambda:iter(frames)
+    matched = sum(bool(row['baseline_match'].get('matched')) for row in compact()) if has_baseline else 0
+    unmatched = sum(not row['baseline_match'].get('matched') for row in compact()) if has_baseline else 0
     frame_overview = dict(
         comparison_enabled=has_baseline, target_frame_count=len(frames),
         matched_frame_count=matched, unmatched_frame_count=unmatched,
@@ -1263,7 +1259,7 @@ def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotal
             cross_frame_patterns=pattern_cases, analysis_coverage=coverage, summary=summary))
 
 
-def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None):
+def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None, frame_projector=None):
     """Compose report projections without changing the native analysis."""
     findings = result.get('findings', [])
     if any(is_llm_candidate(h) for row in findings for key in ('hypotheses','validation_hypotheses')
@@ -1299,10 +1295,13 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
         from ..frame_marker_statistics import FrameMarkerStatistics, default_statistics_path
         kwargs['marker_history']=FrameMarkerStatistics(default_statistics_path()).snapshot_applications(
             str((row.get('scope') or {}).get('application') or (row.get('result') or {}).get('process_name') or '') for row in findings)
-    mechanism_results = source(analysis_findings, **kwargs)
-    frames = _project_frames(findings, by_id, frame_members, profile, unmatched_frame_reasons,
-                             mechanism_results, explanation_audit)
-    resolve_frame_trace_names(frames, by_id, result.get('sources') or [])
+    if frame_projector is None:
+        mechanism_results = source(analysis_findings, **kwargs)
+        frames = _project_frames(findings, by_id, frame_members, profile, unmatched_frame_reasons,
+                                mechanism_results, explanation_audit)
+        resolve_frame_trace_names(frames, by_id, result.get('sources') or [])
+    else:
+        frames=frame_projector(findings,by_id,frame_members,profile,unmatched_frame_reasons,kwargs.get('marker_history'))
     group_cases = _project_group_cases(
         groups, by_id, formal_ids, optimizations, result.get('ledgers', {}), impact_total, comparison_summary)
     roots = _aggregate_frame_causes(frames, by_id, target_total)

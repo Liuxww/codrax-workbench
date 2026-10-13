@@ -29,6 +29,19 @@ def make_run(tmp_path):
     return run,traces
 
 
+def test_case_batches_share_one_root_runtime_without_changing_input_ownership(tmp_path,monkeypatch):
+    run,traces=make_run(tmp_path)
+    runtimes=[];original=engine._investigate_run_evidence
+    def investigate(context,facts):
+        runtimes.append(context.investigation_runtime)
+        return original(context,facts)
+    monkeypatch.setattr(engine,'_investigate_run_evidence',investigate)
+    result=engine.analyze_run(run,workers=1,backend='python')
+    assert len(runtimes)==2 and runtimes[0] is runtimes[1] and runtimes[0] is not None
+    assert result['case_batch_execution']['completed']==2
+    assert all(path.is_file() for path in traces)
+
+
 def test_complete_execution_precedes_next_parse_and_preserves_external_inputs(tmp_path,monkeypatch):
     run,traces=make_run(tmp_path)
     originals={path:path.read_bytes() for path in traces}
@@ -126,6 +139,48 @@ def test_copy_preserves_import_identity_and_detects_local_mutation(tmp_path):
     assert original.read_bytes()==b'original'
 
 
+def test_batch_copy_checks_only_current_subtree_after_full_preflight(tmp_path,monkeypatch):
+    import hashlib
+    from perfsage.vnext import case_working_set
+    original=tmp_path/'external';original.mkdir()
+    run=tmp_path/'run';run.mkdir()
+    existing=run/'case-inputs'/'older';existing.mkdir(parents=True)
+    (existing/'prior.ftrace').write_bytes(b'prior')
+    sources=[]
+    for i in range(24):
+        path=original/('%d.ftrace'%i);path.write_bytes(b'original')
+        sources.append(dict(path=str(path),source_id=str(i),status='observed',
+                            sha256=hashlib.sha256(b'original').hexdigest()))
+    checks=[];owned=case_working_set._owned_files
+    def check(root,target):
+        paths=owned(root,target);checks.append((target,len(paths)));return paths
+    monkeypatch.setattr(case_working_set,'_owned_files',check)
+    copied=stage_sources(run,'batch',sources,lambda source:None,lambda:None)
+    assert checks[0][0]==run/'case-inputs'
+    assert [target for target,_ in checks[1:]]==[run/'case-inputs'/'batch'/str(i) for i in range(24)]
+    assert sum(size for _,size in checks[1:])==24
+    assert all(Path(row['path']).read_bytes()==b'original' for row in copied)
+    assert all(row['sha256']==sources[i]['sha256'] for i,row in enumerate(copied))
+    release_batch(run,'batch',copied,{'cache_scope':'run'})
+    assert all(Path(row['path']).read_bytes()==b'original' for row in sources)
+    assert (existing/'prior.ftrace').read_bytes()==b'prior'
+
+
+@pytest.mark.parametrize('link_location',['older','batch/current'])
+def test_copy_preflight_rejects_external_links_before_writing(tmp_path,link_location):
+    external=tmp_path/'external';external.mkdir()
+    original=external/'original.ftrace';original.write_bytes(b'original')
+    run=tmp_path/'run';run.mkdir()
+    link=run/'case-inputs'/link_location;link.parent.mkdir(parents=True)
+    try:link.symlink_to(external,target_is_directory=True)
+    except OSError:pytest.skip('directory symlinks unavailable')
+    source=dict(path=str(original),source_id='current',status='observed')
+    with pytest.raises(ValueError,match='external link'):
+        stage_sources(run,'batch',[source],lambda source:None,lambda:None)
+    assert original.read_bytes()==b'original'
+    assert not (external/'original.ftrace.copying').exists()
+
+
 def test_diagnostic_merge_does_not_add_medians_or_budget_and_keeps_all_candidates():
     from perfsage.vnext.case_checkpoint import merge_diagnostics
     rows=[dict(target_population=4,investigation_frames=2,coverage_ratio=.5,
@@ -216,3 +271,30 @@ def test_parallel_failure_preserves_completed_checkpoint_for_resume(tmp_path,mon
     monkeypatch.setattr(engine,'_parse_source_batch',record)
     result=engine.analyze_run(run,workers=3,backend='python',resume=True)
     assert parsed==['102','102'] and result['case_batch_execution']['completed']==2
+
+
+def test_global_reduction_reads_receipts_lazily(tmp_path,monkeypatch):
+    from perfsage.vnext import case_checkpoint
+    run,_=make_run(tmp_path)
+    original=case_checkpoint.combine;called=[]
+    def inspect(receipts,manifest,excluded,**options):
+        assert not isinstance(receipts,(list,tuple))
+        called.append(True)
+        assert callable(options.get('finding_projector'))
+        return original(receipts,manifest,excluded,**options)
+    monkeypatch.setattr(case_checkpoint,'combine',inspect)
+    result=engine.analyze_run(run,workers=1,backend='python')
+    assert called==[True]
+    assert result['case_batch_execution']['completed']==2
+
+
+def test_diagnostic_incremental_reduction_preserves_counts_and_inputs():
+    from copy import deepcopy
+    from perfsage.vnext.case_checkpoint import merge_diagnostics,_extend_diagnostics
+    parts=[dict(records=[i],requested=2,status='ok',coverage_ratio=.5,
+        target_population=4,investigation_frames=2,ineligible_reasons={'missing':1}) for i in range(10)]
+    before=deepcopy(parts);accumulator={}
+    for part in parts:_extend_diagnostics(accumulator,[part])
+    assert merge_diagnostics([accumulator])==merge_diagnostics(parts)
+    assert parts==before
+    assert accumulator['records']==list(range(10))

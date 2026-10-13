@@ -360,7 +360,8 @@ def publish_batch_report(index, output_dir):
         try:
             path=Path(source).resolve()
             path.relative_to(root)
-            result=json.loads(path.read_text(encoding='utf-8'))
+            from .vnext.result_store import read_result
+            result=read_result(path)
             if stages.get('frames'):
                 frame_path = Path(stages['frames']).resolve()
                 frame_path.relative_to(root)

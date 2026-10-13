@@ -1,0 +1,311 @@
+#include "kernel_api.h"
+#include <algorithm>
+#include <array>
+#include <limits>
+#include <set>
+#include <unordered_set>
+#include <vector>
+
+extern "C" int perfsage_exclusive_load(const int64_t*,const int64_t*,size_t,
+    const int64_t*,const int64_t*,const int64_t*,const int64_t*,size_t,int64_t*);
+
+// Policy codes are private ABI values. Presentation and evidence remain callers'
+// responsibility; all order ties use caller-provided Unicode lexical ranks.
+PERFSAGE_KERNEL int perfsage_select_states(const int64_t* states, int64_t duration,
+                                         int64_t* selected, int64_t* count) try {
+    if (!states || !selected || !count || duration < 0 || duration > 90071992547409LL) return 2;
+    std::vector<int64_t> order;
+    for (int64_t i=0;i<5;++i) {
+        if (states[i]<0 || states[i]>90071992547409LL) return 2;
+        if (states[i]>0) order.push_back(i);
+    }
+    std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){return states[a]>states[b];});
+    size_t n=3;
+    if (!order.empty() && states[order[0]]*100>duration*60) n=1;
+    else if (!order.empty() && (states[order[0]]+(order.size()>1?states[order[1]]:0))*100>duration*80) n=2;
+    *count=static_cast<int64_t>(std::min(n,order.size()));
+    for (int64_t i=0;i<*count;++i) selected[i]=order[static_cast<size_t>(i)];
+    return 0;
+} catch (...) {return 4;}
+
+// Running precedence: supply, CPU-local interrupts, exclusive function work.
+PERFSAGE_KERNEL int perfsage_running_branch(int64_t supply_insufficient, int64_t paired,
+    int64_t duration, int64_t interrupt_ns, int64_t interrupt_delta, int64_t* branch) {
+    if (!branch || duration<0) return 2;
+    *branch=supply_insufficient?1:(interrupt_ns>std::max(duration/2,int64_t(1000000)) &&
+                                  (!paired || interrupt_delta>0)?2:3);
+    return 0;
+}
+
+// rows: Running, delta, call delta, call count, Unicode name rank.
+// outputs: selected index (-1 absent), supported, up to five detail indices.
+PERFSAGE_KERNEL int perfsage_select_function(const double* rows, size_t n, int64_t paired,
+    int64_t minimum, int64_t* output) try {
+    if ((!rows && n) || !output) return 2;
+    std::vector<size_t> candidates, details;
+    for (size_t i=0;i<n;++i) {
+        details.push_back(i);
+        if (!paired || rows[i*5+1]>0 || rows[i*5+2]>0) candidates.push_back(i);
+    }
+    auto less=[&](size_t a,size_t b){
+        if (paired && rows[a*5+1]!=rows[b*5+1]) return rows[a*5+1]>rows[b*5+1];
+        if (rows[a*5]!=rows[b*5]) return rows[a*5]>rows[b*5];
+        return rows[a*5+4]<rows[b*5+4];
+    };
+    // Absolute mode preserves the already-accounted Running/wall/name order.
+    if (paired) std::stable_sort(candidates.begin(),candidates.end(),less);
+    std::fill(output,output+8,int64_t(-1));
+    if (candidates.empty()) return 0;
+    const size_t top=candidates[0]; output[0]=static_cast<int64_t>(top);
+    output[1]=(rows[top*5+(paired?1:0)]>=static_cast<double>(minimum))?1:0;
+    std::stable_sort(details.begin(),details.end(),[&](size_t a,size_t b){
+        if (rows[a*5]!=rows[b*5]) return rows[a*5]>rows[b*5];
+        if (rows[a*5+3]!=rows[b*5+3]) return rows[a*5+3]>rows[b*5+3];
+        return rows[a*5+4]<rows[b*5+4];
+    });
+    size_t used=0;
+    for (size_t i:details) if (i!=top && rows[i*5]>0 && used<5) output[3+used++]=static_cast<int64_t>(i);
+    output[2]=static_cast<int64_t>(used);
+    return 0;
+} catch (...) {return 4;}
+
+// rows: group, canonical call identity, four durations, leaf; group order is
+// first appearance. Identity dedup changes counts only, never time accounting.
+PERFSAGE_KERNEL int perfsage_project_loads(const int64_t* rows, size_t n, size_t groups,
+                                         int64_t* output) {
+    if ((!rows && n) || (!output && groups)) return 2;
+    try {
+        std::vector<std::unordered_set<int64_t>> seen(groups);
+        std::fill(output,output+groups*6,int64_t(0));
+        for (size_t i=0;i<n;++i) {
+            const int64_t* row=rows+i*7;
+            if (row[0]<0 || static_cast<size_t>(row[0])>=groups) return 2;
+            auto* dest=output+static_cast<size_t>(row[0])*6;
+            if (seen[static_cast<size_t>(row[0])].insert(row[1]).second) ++dest[0];
+            for (size_t j=0;j<4;++j) {
+                if (row[2+j]<0 || dest[1+j]>std::numeric_limits<int64_t>::max()-row[2+j]) return 2;
+                dest[1+j]+=row[2+j];
+            }
+            dest[5]+=row[6]?1:0;
+        }
+    } catch (...) {return 4;}
+    return 0;
+}
+
+// Reuse exclusive accounting, but keep its per-call numeric result in C++.
+// Python supplies only canonical identities; no numeric roundtrip/repacking.
+PERFSAGE_KERNEL int perfsage_exclusive_projection(const int64_t* bounds,const int64_t* running,size_t n,
+    const int64_t* offsets,const int64_t* children,const int64_t* child_running,
+    const int64_t* scheduler,size_t scheduler_count,const int64_t* identities,size_t groups,int64_t* output) try {
+    if ((!identities && n) || (!output && groups)) return 2;
+    std::vector<int64_t> numeric(n*2), rows(n*7);
+    const int status=perfsage_exclusive_load(bounds,running,n,offsets,children,child_running,scheduler,scheduler_count,numeric.data());
+    if (status) return status;
+    for (size_t i=0;i<n;++i) {
+        auto* row=rows.data()+i*7;
+        row[0]=identities[i*2];row[1]=identities[i*2+1];
+        row[2]=numeric[i*2];row[3]=numeric[i*2+1];row[4]=running[i];
+        row[5]=std::max(int64_t(0),bounds[i*2+1]-bounds[i*2]);
+        row[6]=offsets[i]==offsets[i+1]?1:0;
+    }
+    return perfsage_project_loads(rows.data(),n,groups,output);
+} catch (...) {return 4;}
+
+// Evidence selectors: Java marker before upstream wait; explicit long/low
+// priority before frequency-cap delta, frequency delta, ordinary scheduler wait.
+PERFSAGE_KERNEL int perfsage_wait_branch(int64_t java_lock, int64_t nested,
+    int64_t segments, int64_t* output) {
+    if (!output) return 2;
+    *output=java_lock?1:nested?2:segments?3:4;
+    return 0;
+}
+PERFSAGE_KERNEL int perfsage_runnable_branch(int64_t low_duration, int64_t minimum,
+    const double* facts, int64_t* output) {
+    if (!facts || !output) return 2;
+    *output=(facts[0] && facts[1]>facts[2] && low_duration>=minimum)?1:
+            (facts[3] && facts[4]<0)?2:(facts[5] && facts[6]<0)?3:4;
+    return 0;
+}
+
+// impact rows: measured impact ms (-1 unknown), lock-upper-bound ms (-1 absent).
+// Primary is intentionally not filtered or rewritten. Unknown impact stays
+// unknown and sorts after known values; ties preserve input order.
+PERFSAGE_KERNEL int perfsage_prioritize_impacts(const double* rows, size_t n,
+    int64_t preserve_primary, int64_t* output) {
+    if ((!rows && n) || !output) return 2;
+    try {
+        std::vector<size_t> selected;
+        const size_t first=(preserve_primary && n)?1:0;
+        for (size_t i=first;i<n;++i) {
+            const double impact=rows[i*2], bound=rows[i*2+1];
+            if (impact>=0 ? impact>=1.0 : (bound<0 || bound>=1.0)) selected.push_back(i);
+        }
+        std::stable_sort(selected.begin(),selected.end(),[&](size_t a,size_t b){return rows[a*2]>rows[b*2];});
+        output[0]=static_cast<int64_t>(selected.size()+first);
+        size_t offset=1;
+        if (first) output[offset++]=0;
+        for (size_t i:selected) output[offset++]=static_cast<int64_t>(i);
+    } catch (...) {return 4;}
+    return 0;
+}
+
+// rows: group, identity, three integer counts. Dedup scope: 0 none, 1 global,
+// 2 within group. First occurrence owns evidence; output also returns the
+// retained source positions, allowing presentation to reuse original rows.
+PERFSAGE_KERNEL int perfsage_project_counts(const int64_t* rows, size_t n,
+    size_t groups, int64_t dedup_scope, int64_t* output) {
+    if ((!rows && n) || !output || dedup_scope<0 || dedup_scope>2) return 2;
+    try {
+        std::unordered_set<int64_t> global_seen;
+        std::vector<std::unordered_set<int64_t>> group_seen(dedup_scope==2?groups:0);
+        std::fill(output,output+groups*3+n+1,int64_t(0));
+        size_t retained=0;
+        for (size_t i=0;i<n;++i) {
+            const auto* row=rows+i*5;
+            if (row[0]<0 || static_cast<size_t>(row[0])>=groups) return 2;
+            if (dedup_scope==1 && !global_seen.insert(row[1]).second) continue;
+            if (dedup_scope==2 && !group_seen[static_cast<size_t>(row[0])].insert(row[1]).second) continue;
+            auto* dest=output+static_cast<size_t>(row[0])*3;
+            for (size_t j=0;j<3;++j) {
+                const auto value=row[j+2];
+                if ((value>0 && dest[j]>std::numeric_limits<int64_t>::max()-value) ||
+                    (value<0 && dest[j]<std::numeric_limits<int64_t>::min()-value)) return 2;
+                dest[j]+=value;
+            }
+            output[groups*3+1+retained++]=static_cast<int64_t>(i);
+        }
+        output[groups*3]=static_cast<int64_t>(retained);
+    } catch (...) {return 4;}
+    return 0;
+}
+
+// IO rows: interval id, request source order, positive page weight, interval
+// duration. Allocate each interval once; the final member owns integer residue.
+PERFSAGE_KERNEL int perfsage_allocate_io_ordered(const int64_t* rows, size_t n,
+                                        int64_t* output) try {
+    if ((!rows && n) || (!output && n)) return 2;
+    std::vector<size_t> order(n);
+    for (size_t i=0;i<n;++i) {
+        order[i]=i;
+        if (rows[i*4+2]<=0 || rows[i*4+3]<0) return 2;
+    }
+    std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){
+        return rows[a*4]!=rows[b*4]?rows[a*4]<rows[b*4]:rows[a*4+1]<rows[b*4+1];
+    });
+    for (size_t i=0;i<n;++i) output[n+i]=static_cast<int64_t>(order[i]);
+    size_t start=0;
+    while (start<n) {
+        size_t end=start; int64_t weight=0;
+        while (end<n && rows[order[end]*4]==rows[order[start]*4]) {
+            const auto value=rows[order[end]*4+2];
+            if (weight>std::numeric_limits<int64_t>::max()-value) return 2;
+            weight+=value; ++end;
+        }
+        int64_t remaining=rows[order[start]*4+3];
+        for (size_t i=start;i<end;++i) {
+            const auto index=order[i], page_weight=static_cast<size_t>(rows[index*4+2]);
+            if (remaining && page_weight>static_cast<size_t>(std::numeric_limits<int64_t>::max()/remaining)) return 2;
+            const auto share=i+1==end?remaining:(remaining*static_cast<int64_t>(page_weight))/weight;
+            output[index]=share; remaining-=share; weight-=static_cast<int64_t>(page_weight);
+        }
+        start=end;
+    }
+    return 0;
+} catch (...) {return 4;}
+
+// State-transition statistics use original input order. Only contiguous equal
+// states coalesce; overlaps and unknown gaps must not fabricate switches.
+PERFSAGE_KERNEL int perfsage_scheduler_patterns(const int64_t* rows, size_t n,
+    size_t states, int64_t start, int64_t end, int64_t* output) try {
+    if ((!rows && n) || !output || states>256 || start<0 || end<0) return 2;
+    std::fill(output,output+3+states*states,int64_t(0));
+    bool previous=false; int64_t a0=0,b0=0,state0=0;
+    auto finish=[&](){++output[1]; if (b0-a0<=1000000) ++output[2];};
+    for (size_t i=0;i<n;++i) {
+        const auto a=std::max(start,rows[i*3]), b=std::min(end,rows[i*3+1]), state=rows[i*3+2];
+        if (state<0 || static_cast<size_t>(state)>=states) return 2;
+        if (b<=a) continue;
+        if (previous && state0==state && b0==a) {b0=b;continue;}
+        if (previous) {
+            finish();
+            if (b0==a && state0!=state) {
+                ++output[0]; ++output[3+static_cast<size_t>(state0)*states+static_cast<size_t>(state)];
+            }
+        }
+        previous=true;a0=a;b0=b;state0=state;
+    }
+    if (previous) finish();
+    return 0;
+} catch (...) {return 4;}
+
+PERFSAGE_KERNEL int perfsage_rank_integer_rows(const int64_t* rows, size_t n,
+    size_t columns, int64_t* output) try {
+    if ((!rows && n) || (!output && n) || !columns) return 2;
+    std::vector<size_t> order(n);
+    for (size_t i=0;i<n;++i) order[i]=i;
+    std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){
+        for (size_t j=0;j<columns;++j) {
+            if (rows[a*columns+j]!=rows[b*columns+j]) return rows[a*columns+j]<rows[b*columns+j];
+        }
+        return false;
+    });
+    for (size_t i=0;i<n;++i) output[i]=static_cast<int64_t>(order[i]);
+    return 0;
+} catch (...) {return 4;}
+
+// Primary investigation scope: positive paired state deltas first, otherwise
+// observed dominance. Input order is semantic when maximum values tie.
+PERFSAGE_KERNEL int perfsage_choose_state(const int64_t* rows, size_t state_count,
+    size_t delta_count, int64_t paired, int64_t forced, int64_t* output) {
+    if (!rows || !state_count || !output) return 2;
+    int64_t dominant=rows[0], duration=rows[1];
+    for (size_t i=1;i<state_count;++i) if (rows[i*2+1]>duration) {
+        dominant=rows[i*2]; duration=rows[i*2+1];
+    }
+    bool positive=false; int64_t delta_state=0, delta_duration=0;
+    for (size_t i=state_count;i<state_count+delta_count;++i) if (rows[i*2+1]>delta_duration) {
+        positive=true;delta_state=rows[i*2];delta_duration=rows[i*2+1];
+    }
+    const bool no_positive=paired && !positive, delta_basis=paired || positive;
+    if (positive) {dominant=delta_state;duration=delta_duration;}
+    else if (no_positive) duration=0;
+    if (forced>=0) {
+        dominant=forced; duration=0;
+        const size_t begin=delta_basis?state_count:0, end=delta_basis?state_count+delta_count:state_count;
+        for (size_t i=begin;i<end;++i) if (rows[i*2]==forced) {
+            duration=delta_basis?std::max(int64_t(0),rows[i*2+1]):rows[i*2+1];break;
+        }
+    }
+    output[0]=dominant;output[1]=duration;output[2]=delta_basis?1:0;output[3]=no_positive?1:0;
+    return 0;
+}
+
+PERFSAGE_KERNEL int perfsage_pair_state_plan(const int64_t* increases, size_t n,
+    int64_t threshold, int64_t* output) try {
+    if ((!increases && n) || !output) return 2;
+    std::vector<size_t> order(n);
+    for (size_t i=0;i<n;++i) order[i]=i;
+    std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){return increases[a]>increases[b];});
+    size_t selected=0;
+    for (size_t i=0;i<n;++i) {
+        output[i]=static_cast<int64_t>(order[i]);
+        if (increases[order[i]]>=threshold) output[n+1+selected++]=static_cast<int64_t>(order[i]);
+    }
+    output[n]=static_cast<int64_t>(selected);
+    return 0;
+} catch (...) {return 4;}
+
+// One scheduler-state budget cannot claim overlapping witnesses twice. Select
+// the strongest concrete witness, then cap by state increment/remaining delta.
+PERFSAGE_KERNEL int perfsage_pair_witness(const int64_t* amounts, size_t n,
+    int64_t threshold, int64_t increase, int64_t remaining, int64_t* output) {
+    if ((!amounts && n) || !output) return 2;
+    output[0]=-1;output[1]=0;output[2]=0;
+    for (size_t i=0;i<n;++i) if (amounts[i]>=threshold &&
+        (output[0]<0 || amounts[i]>amounts[static_cast<size_t>(output[0])])) output[0]=static_cast<int64_t>(i);
+    if (output[0]>=0) {
+        output[1]=std::min({amounts[static_cast<size_t>(output[0])],increase,std::max(int64_t(0),remaining)});
+        output[2]=output[1]>=threshold?1:0;
+    }
+    return 0;
+}

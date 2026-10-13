@@ -5,6 +5,10 @@ from .version_registration import is_deferred_version
 
 def public_dataset(db, row):
     value=dict(row)
+    manifest=json.loads(value.get('manifest') or '{}')
+    metadata=manifest.get('prepared_metadata') or {}
+    value['comparison_capabilities']=metadata.get('comparison_capabilities')
+    value['preparation_warnings']=metadata.get('warnings',[])
     request=json.loads(value.pop('request', None) or '{}')
     sources=request.get('sources', [])
     assets=[dict(asset) for asset in db.execute(
@@ -25,6 +29,7 @@ def public_dataset(db, row):
     if not sides:sides={asset['side'] for asset in assets}
     job=db.execute("SELECT id FROM jobs WHERE dataset_id=? AND kind='prepare' ORDER BY created DESC LIMIT 1",(row['id'],)).fetchone()
     value.update(name='；'.join(names) or row['id'], sides=sorted(sides), assets=assets,
+                 auxiliary_preparation_required=bool(request.get('version_auxiliary_prepare')),
                  download_on_analysis=is_deferred_version(request) and
                      not request.get('version_abandoned') and
                      request.get('version_cleanup',{}).get('status') not in ('cleaning','failed','released'),

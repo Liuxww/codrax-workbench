@@ -15,6 +15,14 @@ def found():
                             sha256=hashlib.sha256(payload).hexdigest(), revision='rev-1', kind='trace')], next_cursor=None)
 
 
+def test_original_trace_locator_is_retained_without_becoming_a_download_path():
+    message=found();locator=r'\\server\share\music_launch_123\hitrace\sample.ftrace'
+    message['items'][0]['trace_path']=locator
+    result=lookup_result(message)
+    assert result['items'][0]['trace_path']==locator
+    assert 'trace_path' not in download_request(result,'object-1')
+
+
 def test_lookup_selection_and_receipt_do_not_claim_content_validation():
     query = lookup_request('version 123', filters={'device': 'phone'})
     assert query['version'] == 'version 123' and query['limit'] == 500

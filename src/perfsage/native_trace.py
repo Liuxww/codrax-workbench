@@ -377,6 +377,7 @@ def ensure_compact_trace_index(path,cache_directory,source_sha256=None,max_line_
 class CompactTraceIndex:
     """Read-only mmap view of native scheduling, wake and function facts."""
     def __init__(self,path,source_path=None):
+        self._text_cache={}
         self.path=Path(path).resolve();self._stream=self.path.open('rb')
         self._map=mmap.mmap(self._stream.fileno(),0,access=mmap.ACCESS_READ)
         try:
@@ -404,6 +405,8 @@ class CompactTraceIndex:
             self.close();raise
 
     def close(self):
+        cache=getattr(self,'_text_cache',None)
+        if cache is not None:cache.clear()
         mapping=getattr(self,'_map',None)
         if mapping is not None:self._map=None;mapping.close()
         stream=getattr(self,'_stream',None)
@@ -414,8 +417,17 @@ class CompactTraceIndex:
 
     def _string(self,offset,length):
         if offset+length>self.string_size:raise TraceExtractionError('compact-index string is out of bounds')
+        key=(offset,length)
+        cached=self._text_cache.get(key)
+        if cached is not None:return cached
         start=self.string_offset+offset
-        return self._map[start:start+length].decode('utf-8','replace')
+        value=self._map[start:start+length].decode('utf-8','replace')
+        # Interned event kinds and short policy payloads repeat millions of
+        # times. Do not retain an unbounded decoded copy of the string arena.
+        if length<=128:
+            if len(self._text_cache)>=8192:self._text_cache.clear()
+            self._text_cache[key]=value
+        return value
 
     @property
     def metadata(self):

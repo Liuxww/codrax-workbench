@@ -1,6 +1,5 @@
 import pytest
 from perfsage.analysis_state import AnalysisState
-from perfsage.analysis_task_graph import AnalysisNode, AnalysisTaskGraph
 from perfsage.problem_impact import estimate_impact
 
 
@@ -46,72 +45,3 @@ def test_catalog_has_exact_coverage_and_never_drops_failures(tmp_path):
         state.mark_frame('new', 'explained', 'codrax')
 
 
-def test_deterministic_route_never_calls_selector_and_resume_hits_cache(tmp_path):
-    state = AnalysisState(tmp_path/'state.db', 'pair')
-    calls = []
-    def first(ctx):
-        calls.append('first')
-        return dict(context=ctx, next='verify')
-    def verify(ctx):
-        calls.append('verify')
-        return dict(context=ctx)
-    def forbidden(*args):
-        pytest.fail('deterministic path must not call selector')
-    nodes = [AnalysisNode('first','scan',first,successors=('verify',)),
-             AnalysisNode('verify','check all members',verify,verification=True)]
-    graph = AnalysisTaskGraph(nodes,state,forbidden,max_exploration_steps=1)
-    assert graph.run('p','first',{'evidence':{}})['stop_reason'] == 'completed'
-    assert graph.run('p','first',{'evidence':{}})['stop_reason'] == 'completed'
-    assert calls == ['first','verify']
-    nodes[1] = AnalysisNode('verify','check',verify,version='2',verification=True)
-    AnalysisTaskGraph(nodes,state).run('p','first',{'evidence':{}})
-    assert calls == ['first','verify','verify']
-
-
-def test_failure_resume_only_unfinished_nodes(tmp_path):
-    state = AnalysisState(tmp_path/'state.db', 'pair')
-    calls = []
-    def first(ctx):
-        calls.append('first')
-        return dict(context=ctx,next='last')
-    def last(ctx):
-        calls.append('last')
-        if calls.count('last') == 1:
-            raise RuntimeError('failure')
-        return dict(context=ctx)
-    nodes=[AnalysisNode('first','scan',first,successors=('last',)), AnalysisNode('last','finish',last)]
-    assert AnalysisTaskGraph(nodes,state).run('p','first',{})['stop_reason'].startswith('node_failed')
-    assert AnalysisTaskGraph(nodes,state).run('p','first',{})['stop_reason'] == 'completed'
-    assert calls == ['first','last','last']
-
-
-@pytest.mark.parametrize('selection', ['invented', {'next':'a'}, None])
-def test_llm_cannot_invent_or_execute_invalid_steps(tmp_path,selection):
-    executed=[]
-    def choose(ctx): return dict(context=ctx,candidates=['a','b'])
-    def action(ctx): executed.append(True); return dict(context=ctx)
-    nodes=[AnalysisNode('choose','choose',choose,successors=('a','b')),
-           AnalysisNode('a','a',action),AnalysisNode('b','b',action)]
-    graph=AnalysisTaskGraph(nodes,AnalysisState(tmp_path/'state.db','pair'),lambda *args:selection)
-    assert graph.run('p','choose',{})['stop_reason']=='invalid_candidate'
-    assert not executed
-
-
-def test_two_decisions_only_after_new_evidence_and_shared_lineage(tmp_path):
-    state=AnalysisState(tmp_path/'state.db','pair')
-    calls=[]
-    def choice(ctx): return dict(context=ctx,candidates=['a','b'])
-    def done(ctx): return dict(context=ctx)
-    def select(evidence,candidates): calls.append(evidence); return 'a'
-    graph=AnalysisTaskGraph([AnalysisNode('choose','choose',choice,successors=('a','b')),
-        AnalysisNode('a','a',done),AnalysisNode('b','b',done)],state,select)
-    for problem,value in [('p',1),('child',1),('child',2)]:
-        assert graph.run(problem,'choose',{'evidence':{'v':value}},lineage='p')['stop_reason']=='completed'
-    assert len(calls)==2
-    assert graph.run('child','choose',{'evidence':{'v':3}},lineage='p')['stop_reason']=='decision_limit'
-
-
-def test_loop_converges(tmp_path):
-    def loop(ctx): return dict(context=ctx,next='loop')
-    graph=AnalysisTaskGraph([AnalysisNode('loop','loop',loop,successors=('loop',))],AnalysisState(tmp_path/'s.db','x'))
-    assert graph.run('p','loop',{})['stop_reason']=='no_progress'

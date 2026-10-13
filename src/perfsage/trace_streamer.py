@@ -4,6 +4,7 @@ No analysis decisions live here. SQLite row IDs are evidence references, not
 physical source-line numbers. Missing exported event payloads stay unavailable.
 """
 import hashlib
+from collections import defaultdict
 from functools import lru_cache
 from contextlib import closing
 from bisect import bisect_right
@@ -20,6 +21,12 @@ from .parse_admission import admit as admit_parser, settings as parser_admission
 
 
 VERSION = 'official-sqlite/1'
+
+
+def _function_name(name):
+    from .sys_trace import _semantic_marker
+    marker=_semantic_marker('print','B|0|'+name)
+    return marker['name'] if marker else name
 
 
 def _has_exported_events(database):
@@ -197,6 +204,7 @@ def _export_admitted(source, digest, directory, config=None, max_bytes=None):
                 'CREATE INDEX ps_callstack_name ON callstack(name)',
                 'CREATE INDEX ps_callstack_id ON callstack(id)',
                 'CREATE INDEX ps_state_time ON thread_state(ts)',
+                'CREATE INDEX ps_state_tid_time ON thread_state(tid,ts,id)',
                 'CREATE INDEX ps_args_set ON args(argset)',
                 'CREATE INDEX ps_instant_time ON instant(ts)',
                 'CREATE INDEX ps_thread_itid ON thread(itid)'):
@@ -242,6 +250,11 @@ class TraceStreamerIndex:
     def __init__(self, path, windows=None):
         self.path = Path(path).resolve()
         self.windows = windows
+        self._window_union_input = None
+        self._window_union = ()
+        # Names repeat across slices and queries, but dynamic names must not
+        # grow a cache proportional to the entire Trace.
+        self._semantic_name = lru_cache(maxsize=4096)(_function_name)
         self.db = sqlite3.connect(self.path.as_uri()+'?mode=ro', uri=True)
         try:
             tables = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -250,6 +263,13 @@ class TraceStreamerIndex:
             self.tables = tables
             self._threads = list(self.db.execute('SELECT itid,tid,name,ipid FROM thread'))
             self._processes = dict(self.db.execute('SELECT ipid,pid FROM process'))
+            self._process_names={}
+            if 'name' in {row[1] for row in self.db.execute('PRAGMA table_info(process)')}:
+                recorded=defaultdict(set)
+                for pid,name in self.db.execute('SELECT pid,name FROM process'):
+                    if name and str(name).strip():recorded[str(pid)].add(str(name).strip())
+                self._process_names={pid:next(iter(names)) if len(names)==1 else ''
+                                     for pid,names in recorded.items()}
             self.parsed_events = (self.db.execute("SELECT coalesce(sum(count),0) FROM stat WHERE stat_type='received'").fetchone()[0]
                                   if 'stat' in tables else 0)
             self.parsed_lines = 0
@@ -270,6 +290,8 @@ class TraceStreamerIndex:
     def thread_process_ids(self):
         return {str(tid): self._processes.get(ipid) for _,tid,_,ipid in self._threads}
 
+    def process_names(self):return dict(self._process_names)
+
     def thread_process_candidates(self):
         """Retain recorded compatibility identities instead of losing duplicate TIDs."""
         from collections import defaultdict
@@ -281,15 +303,24 @@ class TraceStreamerIndex:
 
     def _range(self, ts='ts', dur='dur'):
         if not self.windows: return '', []
+        windows=tuple((left,right) for left,right in self.windows)
+        if windows!=self._window_union_input:
+            merged=[]
+            for left,right in sorted(windows):
+                if right<=left:raise ValueError('query intervals must have positive duration')
+                if merged and left<=merged[-1][1]:
+                    merged[-1]=(merged[-1][0],max(right,merged[-1][1]))
+                else:merged.append((left,right))
+            self._window_union_input=windows
+            self._window_union=tuple(merged)
         conditions=[]; values=[]
-        for left,right in self.windows:
-            if right <= left: raise ValueError('query intervals must have positive duration')
+        for left,right in self._window_union:
             conditions.append('('+ts+' < ? AND '+ts+' + '+dur+' > ?)')
             values.extend((right,left))
         # Avoid SQLite expression-depth limits for population query unions.
         # The common semantic projector still filters the exact window union.
         if len(conditions)>64:
-            return ' AND '+ts+' < ? AND '+ts+' + '+dur+' > ?', [max(b for a,b in self.windows),min(a for a,b in self.windows)]
+            return ' AND '+ts+' < ? AND '+ts+' + '+dur+' > ?', [self._window_union[-1][1],self._window_union[0][0]]
         return ' AND ('+' OR '.join(conditions)+')', values
 
     def function_catalog(self):
@@ -308,11 +339,9 @@ class TraceStreamerIndex:
                  'JOIN thread t ON t.itid=c.callid WHERE c.dur>0 AND c.dur<9223372036854775807'+
                  clause+' ORDER BY c.ts,c.id')
         if limit is not None: query += ' LIMIT '+str(int(limit))
-        from .sys_trace import _semantic_marker
         for row_id,parent,name,start,duration,tid,cookie,ipid in self.db.execute(query,values):
-            marker = _semantic_marker('print','B|0|'+name)
             yield dict(id=row_id,parent_id=None if cookie is not None or parent in (None,4294967295) else parent,
-                       function_name=marker['name'] if marker else name,start_ns=start,end_ns=start+duration,
+                       function_name=self._semantic_name(name),start_ns=start,end_ns=start+duration,
                        owner_tid=tid,finish_tid=None if cookie is not None else tid,
                        begin_line=row_id,end_line=row_id,async_marker=cookie is not None,
                        process_id=self._processes.get(ipid))
@@ -488,6 +517,7 @@ def discovery(path, candidate_policy=None):
     with TraceStreamerIndex(path) as index:
         raw=compact_discovery_snapshot(index,source_format='openharmony_sys',candidate_policy=candidate_policy)
         raw['_thread_process_aliases']=index.thread_process_candidates()
+        raw['process_names']=index.process_names()
         raw.update(first_ns=index.bounds[0],last_ns=index.bounds[1])
     raw.update(_fact_index_kind='trace_streamer',extractor_backend='official_trace_streamer',
                scheduler_backend='official_sqlite_windowed',marker_backend='official_sqlite_windowed')

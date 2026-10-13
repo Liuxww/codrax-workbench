@@ -63,16 +63,3 @@ def test_sleep_increase_with_unchanged_running_only_routes_wakeup():
     assert {p['evidence_plan']['fact_type'] for p in plans}=={'frame_wakeup_tree'}
 
 
-def test_recursive_running_branches_drive_actual_thread_queries():
-    from types import SimpleNamespace
-    from perfsage.thread_work_followup import inspect_thread_work
-    class Provider:
-        def __init__(self): self.calls=[]
-        def extract_thread(self,**request):
-            self.calls.append(request)
-            return {'function_trees':[]}
-    provider=Provider()
-    routes=analyze_dependency_states([node('A',{'running':3}),node('B',{'running':5}),node('C',{'io':7})],None)
-    finding={'evidence':[dict(frame_key='f',wait_explanation={'code':'sleep_blocked_by_io','state_analysis':routes})]}
-    inspect_thread_work([finding],SimpleNamespace(trace_provider=provider),{'target_by_key':{'f':{'trace_path_id':'trace'}}})
-    assert {r['thread_id'] for r in provider.calls}=={'A','B'}

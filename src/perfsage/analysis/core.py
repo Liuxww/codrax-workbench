@@ -1,0 +1,333 @@
+"""Application/kernel boundary: normalize one evidence scope, invoke, present.
+
+The packet borrows no HTTP/session/report state. C++ owns ancestry, exclusive
+measurement, grouping, ranking and contribution decisions. Strings/source IDs
+stay in the application and are restored only after the complete result returns.
+"""
+import ctypes
+import math
+from dataclasses import dataclass
+
+from .decision_models import FunctionLoadCandidates
+from .function_load import canonical_node_key
+
+_IP = ctypes.POINTER(ctypes.c_int64)
+_DP = ctypes.POINTER(ctypes.c_double)
+
+
+class _Scope(ctypes.Structure):
+    _fields_ = [('abi_version', ctypes.c_uint64), ('calls', _IP),
+        ('call_count', ctypes.c_size_t), ('scheduler', _IP),
+        ('scheduler_count', ctypes.c_size_t), ('name_ranks', _IP),
+        ('deltas', _DP), ('name_count', ctypes.c_size_t),
+        ('paired', ctypes.c_int64), ('duration', ctypes.c_int64),
+        ('minimum_ms', ctypes.c_double), ('minimum_ratio', ctypes.c_double),
+        ('call_threads', _IP), ('scheduler_threads', _IP)]
+
+
+class _Result(ctypes.Structure):
+    _fields_ = [('groups', _IP), ('order', _IP), ('selection', _IP)]
+
+
+class _RunningScope(ctypes.Structure):
+    _fields_ = [('abi_version', ctypes.c_uint64), ('functions', ctypes.POINTER(_Scope)),
+        ('runs', _IP), ('run_cpus', _IP), ('run_count', ctypes.c_size_t),
+        ('frequencies', _IP), ('frequency_cpus', _IP), ('frequency_values', _DP),
+        ('frequency_count', ctypes.c_size_t), ('reference_frequency', ctypes.c_double),
+        ('interrupts', _IP), ('interrupt_count', ctypes.c_size_t),
+        ('interrupt_deltas', _IP), ('interrupt_delta_count', ctypes.c_size_t),
+        ('observed_duration', ctypes.c_int64), ('observed_running', ctypes.c_int64),
+        ('threshold_known', ctypes.c_int64), ('threshold_ms', ctypes.c_double),
+        ('blocker_scope', ctypes.c_int64), ('blocker_ratio', ctypes.c_double)]
+
+
+class _RunningResult(ctypes.Structure):
+    _fields_ = [('functions', ctypes.POINTER(_Result)), ('integers', _IP), ('ratios', _DP)]
+
+
+@dataclass(frozen=True)
+class RunningScopeResult:
+    branch: int
+    supply: dict
+    loads: object
+    interrupt: object
+
+
+@dataclass(frozen=True)
+class FunctionScopePacket:
+    calls: object
+    scheduler: object
+    ranks: object
+    deltas: object
+    names: tuple
+    source_ids: tuple
+    call_deltas: tuple
+    paired: bool
+    duration: int
+    minimum_ms: float
+    minimum_ratio: float
+    owner: object = None
+    call_threads: object = None
+    scheduler_threads: object = None
+
+
+def prepare_function_scope(functions, running, comparison, duration, policy):
+    """Encode identity/strings and normalize fields; do not select any root."""
+    from perfsage.trace_markers import is_non_stack_marker
+    from perfsage.interval_ops import LIMIT
+    import numpy as np
+    if not isinstance(functions, (list, tuple)) or not isinstance(running, (list, tuple)):
+        return None
+    encoded = getattr(functions, '_native_scope', None)
+    threads = {row.get('thread_id') for row in functions} if encoded is None else ()
+    multi = len(threads)>1
+    if multi:
+        from .decision_kernel import supports
+        if not supports('perfsage_multithread_function_abi'):
+            return None
+    if not isinstance(duration, int) or not 0 <= duration <= 2**53-1:
+        return None
+    minimum_ms = float(policy.get('function_load_min_duration_ms', 1.0))
+    minimum_ratio = float(policy.get('function_load_min_running_ratio', .10))
+    if not all(math.isfinite(v) and abs(v) <= 2**53 for v in (minimum_ms, minimum_ratio)):
+        return None
+    if encoded is not None:
+        owner, calls, scheduler, names, ranks, sources = encoded
+        if len(calls) == len(functions):
+            delta_rows = {row.get('function'): row for row in comparison.get('function_deltas', [])}
+            deltas = []
+            for name in names:
+                row = delta_rows.get(name) or {}
+                amount = int(row.get('exclusive_running_delta_ns', row.get('running_delta_ns', 0)) or 0)
+                count = row.get('call_delta', 0) or 0
+                if abs(amount)>2**53 or not isinstance(count,(int,float)) or not math.isfinite(count) or abs(count)>2**53:
+                    return None
+                deltas.append((amount, count))
+            array = np.asarray(deltas,dtype=np.float64).reshape(-1,2)
+            array.flags.writeable=False
+            return FunctionScopePacket(calls,scheduler,ranks,array,names,sources,
+                tuple(row[1] for row in deltas),comparison.get('status') in ('paired','cohort'),
+                duration,minimum_ms,minimum_ratio,owner,
+                getattr(encoded,'call_threads',None),getattr(encoded,'scheduler_threads',None))
+    names, nodes, identities, records, sources = {}, {None: 0}, {}, [], []
+    thread_codes, call_threads, thread_sources = {}, [], {}
+    def node(value, tid):
+        value = canonical_node_key(value)
+        if value is not None and multi: value=(tid,value)
+        return nodes.setdefault(value, len(nodes))
+    for row in functions:
+        # Missing child endpoints have parent-relative defaults in the oracle.
+        # Such legacy records are not silently reinterpreted as absolute zero.
+        if 'start_ns' not in row or 'end_ns' not in row:
+            return None
+        a, b = int(row['start_ns']), int(row['end_ns'])
+        measured = int((row.get('states_ns') or {}).get('running', 0) or 0)
+        if any(v < 0 or v > LIMIT for v in (a, b, measured)):
+            return None
+        name = row.get('name') or '未知叶子函数'
+        if not isinstance(name, str):
+            return None
+        if name not in names:
+            names[name] = len(names)
+            sources.append([])
+        group = names[name]
+        tid = row.get('thread_id')
+        thread = thread_codes.setdefault(tid,len(thread_codes))
+        call_threads.append(thread)
+        identity = row.get('call_identity', row.get('id'))
+        if identity is None:
+            identity = ('anonymous', name, a, b)
+        identity = canonical_node_key(identity)
+        if multi: identity=(tid,identity)
+        call = identities.setdefault(identity, len(identities))
+        work = not is_non_stack_marker(row)
+        eligible = bool(work and row.get('complete') and
+                        row.get('scheduler_coverage_complete', row.get('complete')))
+        records.append((a, b, measured, node(row.get('id'),tid), node(row.get('parent_id'),tid),
+                        call, group, int(work), int(eligible)))
+        if eligible and row.get('id') is not None:
+            sources[group].append(row['id'])
+            if multi:
+                thread_sources.setdefault((tid,group),[]).append(row['id'])
+    retained = [row for row in running if not multi or row.get('thread_id') in thread_codes]
+    bounds = [(int(row['start_ns']), int(row['end_ns'])) for row in retained]
+    if any(v < 0 or v > LIMIT for pair in bounds for v in pair):
+        return None
+    lexical = {name: i for i, name in enumerate(sorted(names))}
+    delta_rows = {row.get('function'): row for row in comparison.get('function_deltas', [])}
+    deltas = []
+    for name in names:
+        delta = delta_rows.get(name) or {}
+        amount = int(delta.get('exclusive_running_delta_ns', delta.get('running_delta_ns', 0)) or 0)
+        calls = delta.get('call_delta', 0) or 0
+        if not isinstance(calls, (int, float)) or abs(amount) > 2**53 or not math.isfinite(calls) or abs(calls) > 2**53:
+            return None
+        deltas.append((amount, calls))
+    arrays = (np.asarray(records, dtype=np.int64).reshape(-1, 9), np.asarray(bounds, dtype=np.int64).reshape(-1, 2),
+              np.asarray([lexical[name] for name in names], dtype=np.int64),
+              np.asarray(deltas, dtype=np.float64).reshape(-1, 2))
+    for array in arrays:
+        array.flags.writeable = False
+    codes = (np.asarray(call_threads,dtype=np.int64),
+             np.asarray([thread_codes[row.get('thread_id')] for row in retained],dtype=np.int64)) if multi else (None,None)
+    for code in codes:
+        if code is not None: code.flags.writeable=False
+    if multi:
+        sources = [sum((thread_sources.get((tid,group),[]) for tid in thread_codes),[])
+                   for group in range(len(names))]
+    return FunctionScopePacket(*arrays, tuple(names), tuple(sources), tuple(row[1] for row in deltas),
+        comparison.get('status') in ('paired', 'cohort'), duration, minimum_ms, minimum_ratio,
+        call_threads=codes[0],scheduler_threads=codes[1])
+
+
+def _function_buffers(packet):
+    import numpy as np
+    size = len(packet.names)
+    for column, dtype, width in ((packet.calls, np.int64, 9), (packet.scheduler, np.int64, 2),
+                                 (packet.deltas, np.float64, 2)):
+        if (not isinstance(column, np.ndarray) or column.dtype != dtype or
+                not column.flags.c_contiguous or column.ndim != 2 or column.shape[1] != width):
+            raise ValueError('invalid core packet column shape or dtype')
+    if (packet.ranks.dtype != np.int64 or packet.ranks.shape != (size,) or
+            not packet.ranks.flags.c_contiguous or packet.deltas.shape[0] != size):
+        raise ValueError('invalid core packet name dictionary')
+    groups = np.empty(size*6, dtype=np.int64)
+    order = np.empty(size, dtype=np.int64)
+    selection = np.empty(8, dtype=np.int64)
+    pointer = lambda value: value.ctypes.data_as(_IP)
+    multi=packet.call_threads is not None
+    if multi:
+        for codes,expected_count in ((packet.call_threads,len(packet.calls)),(packet.scheduler_threads,len(packet.scheduler))):
+            if not isinstance(codes,np.ndarray) or codes.dtype!=np.int64 or codes.shape!=(expected_count,) or not codes.flags.c_contiguous:
+                raise ValueError('invalid core packet thread column')
+    scope = _Scope(2 if multi else 1, pointer(packet.calls), len(packet.calls), pointer(packet.scheduler),
+        len(packet.scheduler), pointer(packet.ranks), packet.deltas.ctypes.data_as(_DP),
+        size, int(packet.paired), packet.duration, packet.minimum_ms, packet.minimum_ratio,
+        pointer(packet.call_threads) if multi else None,pointer(packet.scheduler_threads) if multi else None)
+    result = _Result(pointer(groups), pointer(order), pointer(selection))
+    return scope, result, groups, order, selection
+
+
+def _project_function_result(packet, groups, order, selection):
+    """Restore presentation labels and evidence IDs, without making a decision."""
+    leaves = []
+    for group in order:
+        if group < 0:
+            break
+        group = int(group)
+        calls, running, wall, inclusive_running, inclusive_wall, leaf = map(int, groups[group*6:group*6+6])
+        leaves.append(dict(name=packet.names[group], calls=calls, running_ns=running, wall_ns=wall,
+            inclusive_running_ns=inclusive_running, inclusive_wall_ns=inclusive_wall,
+            leaf_calls=leaf, complete=True, source_ids=packet.source_ids[group],
+            running_delta_ns=int(packet.deltas[group, 0]), call_delta=packet.call_deltas[group]))
+    candidates = [leaves[int(selection[0])]] if selection[0] >= 0 else []
+    return FunctionLoadCandidates(leaves, candidates, selection)
+
+
+def execute_function_scope(packet):
+    """One synchronous domain call; no pointers survive it, no partial result."""
+    from perfsage.interval_ops import native_library
+    from .decision_kernel import _bound
+    scope, result, groups, order, selection = _function_buffers(packet)
+    function = _bound(native_library(), 'perfsage_analyze_function_scope',
+                      (ctypes.POINTER(_Scope), ctypes.POINTER(_Result)))
+    if function(ctypes.byref(scope), ctypes.byref(result)):
+        return None
+    return _project_function_result(packet, groups, order, selection)
+
+
+def analyze_function_scope(functions, running, comparison, duration, policy):
+    from .decision_kernel import supports
+    if not supports('perfsage_analyze_function_scope'):
+        return None
+    packet = prepare_function_scope(functions, running or [], comparison, duration, policy or {})
+    return execute_function_scope(packet) if packet is not None else None
+
+
+def prepare_running_scope(observation, result, comparison, duration, policy):
+    """Borrow the scope's compact columns; no numerical decision is made here."""
+    from .decision_kernel import supports, _bound
+    if not supports('perfsage_analyze_running_scope'):
+        return None
+    from .frequency_kernel import _encode, _finite
+    import numpy as np
+    resources = result.get('resource_context') or {}
+    running = resources.get('target_running_intervals') or []
+    frequencies = resources.get('cpu_frequency_intervals') or []
+    if not isinstance(frequencies, (list, tuple)):
+        return None
+    reference = resources.get('max_observed_cpu_frequency')
+    if reference is not None and (not _finite(reference) or reference < 0):
+        return None
+    frequencies = [row for row in frequencies if row.get('frequency') is not None]
+    values = [row['frequency'] for row in frequencies]
+    if any(not _finite(value) for value in values):
+        return None
+    packet = prepare_function_scope(result.get('functions') or [], running, comparison, duration, policy)
+    if packet is None:
+        return None
+    cpus = {}
+    runs, freq = _encode(running, cpus), _encode(frequencies, cpus)
+    if runs is None or freq is None:
+        return None
+    observed = max(0, int(observation.get('end_ns', 0))-int(observation.get('start_ns', 0)))
+    states = result.get('states_ns') or {}
+    if not observed:
+        observed = sum(states.values())+int(result.get('unknown_ns') or 0)
+    running_ns = states.get('running', 0)
+    interrupts = resources.get('interrupt_totals_ns') or {}
+    interrupt_values = list(interrupts.values())
+    interrupt_deltas = list((comparison.get('resource_delta') or {}).get('interrupt_delta_ns', {}).values())
+    if any(not isinstance(value, int) or abs(value)>2**53-1 for value in
+           [observed, running_ns]+interrupt_values+interrupt_deltas):
+        return None
+    threshold = policy.get('supply_threshold_ms')
+    ratio = float(policy.get('sleep_supply_ratio_threshold', .60))
+    if (threshold is not None and not _finite(float(threshold))) or not _finite(ratio):
+        return None
+    columns = [np.asarray(column, dtype=np.int64) for column in runs+freq]
+    columns.extend((np.asarray(values, dtype=np.float64), np.asarray(interrupt_values, dtype=np.int64),
+                    np.asarray(interrupt_deltas, dtype=np.int64)))
+    for column in columns:
+        column.flags.writeable = False
+    scope, function_result, groups, order, selection = _function_buffers(packet)
+    pointer = lambda value: value.ctypes.data_as(_IP)
+    inputs = _RunningScope(1, ctypes.pointer(scope), pointer(columns[0]), pointer(columns[1]), len(running),
+        pointer(columns[2]), pointer(columns[3]), columns[4].ctypes.data_as(_DP), len(frequencies),
+        reference or 0, pointer(columns[5]), len(interrupt_values), pointer(columns[6]), len(interrupt_deltas),
+        observed, running_ns, int(threshold is not None), float(threshold or 0),
+        int(observation.get('supply_judgment_scope') == 'sleep_blocker'), ratio)
+    integers = np.empty(8, dtype=np.int64)
+    ratios = np.empty(2, dtype=np.float64)
+    outputs = _RunningResult(ctypes.pointer(function_result), pointer(integers), ratios.ctypes.data_as(_DP))
+    return (inputs, outputs, packet, groups, order, selection, integers, ratios,
+            reference, threshold, ratio, interrupts, columns, scope, function_result)
+
+
+def project_running_scope(prepared):
+    """Project an already-computed native result without querying or deciding."""
+    (inputs, outputs, packet, groups, order, selection, integers, ratios,
+     reference, threshold, ratio, interrupts, columns, scope, function_result) = prepared
+    branch, index, total, covered, impact, estimate, threshold_ns, status = map(int, integers)
+    supply = dict(status='insufficient' if status else 'load_required', total_running_ns=total,
+        covered_running_ns=covered, coverage_ratio=float(ratios[0]), max_observed_cpu_frequency=reference,
+        supply_ratio=float(ratios[1]) if inputs.observed_running else None, impact_duration_ns=impact,
+        estimated_full_supply_duration_ns=estimate, threshold_ns=threshold_ns if threshold is not None else None)
+    if inputs.blocker_scope:
+        supply.update(judgment_basis='sleep_blocker_supply_ratio', ratio_threshold=ratio)
+    return RunningScopeResult(branch, supply,
+        _project_function_result(packet, groups, order, selection) if branch==3 else None,
+        list(interrupts)[index] if index>=0 else None)
+
+
+def analyze_running_scope(observation, result, comparison, duration, policy):
+    """Compatibility entry delegates the same prepared native scope."""
+    from .decision_kernel import _bound
+    from perfsage.interval_ops import native_library
+    prepared=prepare_running_scope(observation,result,comparison,duration,policy)
+    if prepared is None:return None
+    inputs,outputs=prepared[:2]
+    function=_bound(native_library(),'perfsage_analyze_running_scope',
+                    (ctypes.POINTER(_RunningScope),ctypes.POINTER(_RunningResult)))
+    if function(ctypes.byref(inputs),ctypes.byref(outputs)):return None
+    return project_running_scope(prepared)

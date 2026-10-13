@@ -70,18 +70,6 @@ def test_resource_impact_does_not_include_measured_target_below_baseline():
     assert _frame_key(data['target_frames'][2]) not in item['impact']['affected_frame_keys']
 
 
-def test_resource_difference_reaches_analysis_findings_without_fabricating_a_root_cause(tmp_path):
-    from perfsage.analysis_state import AnalysisState
-    from perfsage.unified_case_analysis import UnifiedCaseAnalyzer
-    data,observations=resource_data()
-    raw=dataset(count=20,janks=3)
-    for table in raw['baseline'].values():
-        for row in table: row['operation_ordinal']=4
-    raw['system_observations']=observations
-    result=UnifiedCaseAnalyzer(AnalysisState(tmp_path/'state.db','test'),None).run(raw)
-    item=next(p for p in organize_findings(result['problems'])['problems'] if p.get('resource_comparison'))
-    assert item['resource_comparison']['baseline']==10
-    assert item['result_type']=='phenomenon' and item['impact']['expected_benefit_frames'] is None
 
 
 def test_single_operation_without_baseline_detected_even_if_other_operation_has_frames():

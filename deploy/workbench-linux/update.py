@@ -11,6 +11,7 @@ import time
 import urllib.request
 import shlex
 import re
+import shutil
 from source_runtime import source_root, source_environment, source_unit, ensure_dependencies, command
 
 HERE=Path(__file__).resolve().parent
@@ -86,6 +87,21 @@ def wait_ready(workspace,*,open_url=None,clock=time.monotonic,sleep=time.sleep,s
     raise ValueError('Backend did not become healthy; inspect runtime/logs/service.log (502 is not an update success).')
 
 
+def build_native(repo,stage,python,env,runner):
+    """Compile and load-check before atomically replacing the service library."""
+    library=stage/'libperfsage_vnext.so'
+    runner([python,'-m','perfsage.vnext.build_native','--output',library],env)
+    if not library.is_file():raise ValueError('Native compiler did not produce '+str(library))
+    runner([python,'-c','import ctypes,sys; ctypes.CDLL(sys.argv[1])',library],env)
+    target=repo/'build/libperfsage_vnext.so'
+    if not target.parent.exists():
+        target.parent.mkdir(parents=True)
+        target.parent.chmod(0o755)
+    if target.exists():shutil.copy2(target,stage/'libperfsage_vnext.so.before')
+    library.chmod(0o644)
+    os.replace(library,target)
+
+
 def perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelhouse=None,ready=wait_ready):
     python=venv/'bin/python'
     if not python.is_file() or not (workspace/'service.sqlite').is_file():
@@ -100,13 +116,14 @@ def perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelh
     if check(workspace/'service.sqlite'):raise ValueError('Tasks arrived during preparation; service was not stopped.')
     runner(['systemctl','stop','perfsage'],env)
     if check(workspace/'service.sqlite'):raise ValueError('Tasks arrived before shutdown; service remains stopped. Resolve them before updating.')
-    # Fail closed after stop: backup/install failure leaves the service stopped.
+    # Fail closed after stop: backup/install/build failure leaves the service stopped.
     # No old requests, profiles, nginx configuration or tool credentials change.
     service_tmp=workspace/'tmp'
-    runner(['sudo','-u','perfsage','env','PYTHONPATH='+env['PYTHONPATH'],'TMPDIR='+str(service_tmp),'TMP='+str(service_tmp),'TEMP='+str(service_tmp),*command(venv,'--workspace',workspace,'backup',backup_dir/(stage.name+'.zip'),'--full')],env)
+    runner(['sudo','-u','perfsage','env','PYTHONPATH='+env['PYTHONPATH'],'TMPDIR='+str(service_tmp),'TMP='+str(service_tmp),'TEMP='+str(service_tmp),*command(venv,'--workspace',workspace,'backup',backup_dir/(stage.name+'.zip'),'--full','--compression','stored','--progress')],env)
     (stage/'perfsage.service.before').write_text(original,encoding='utf8')
     ensure_dependencies(repo,venv,env,runner,wheelhouse)
     runner([python,'-c','import perfsage.workbench.cli'],env)
+    build_native(repo,stage,python,env,runner)
     unit.write_text(updated,encoding='utf8')
     runner(['systemctl','daemon-reload'],env)
     try:

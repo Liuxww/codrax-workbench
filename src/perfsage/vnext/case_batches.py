@@ -51,6 +51,9 @@ def source_batches(sources, scopes, trace_conversion=None):
         if directory_identity:
             memberships.append({(directory_identity['test_case_name'],directory_identity['test_case_execution_id'])})
             continue
+        if source.get('business_identity_required'):
+            memberships.append(set())
+            continue
         root=str(Path(source.get('data_directory') or Path(source['path']).parent).resolve())
         names=set(by_directory.get((source.get('side'),root),()))
         names.update(by_source.get(source['source_id'],()))

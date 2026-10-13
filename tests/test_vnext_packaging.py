@@ -34,7 +34,7 @@ def test_native_builder_falls_back_to_installed_share(tmp_path,monkeypatch):
     package=tmp_path/'lib'/'site-packages'/'perfsage'/'vnext'
     package.mkdir(parents=True)
     native=tmp_path/'share'/'perfsage'/'native';native.mkdir(parents=True)
-    for name in ('interval_ops.cpp','trace_lexer.cpp','sys_decoder.cpp'):(native/name).write_text('// source',encoding='utf-8')
+    for name in ('interval_ops.cpp','interval_sets.cpp','interval_sets.h','state_queries.cpp','span_queries.cpp','point_queries.cpp','function_tree.cpp','function_load.cpp','frequency_queries.cpp','thread_names.cpp','line_filter.cpp','sequence_matching.cpp','decision_projection.cpp','analysis_core.cpp','analysis_core.h','trace_engine.cpp','trace_engine.h','kernel_api.h','trace_lexer.cpp','sys_decoder.cpp'):(native/name).write_text('// source',encoding='utf-8')
     monkeypatch.setattr(build_native,'__file__',str(package/'build_native.py'))
     monkeypatch.setattr(build_native.sys,'prefix',str(tmp_path))
     assert build_native._source_directory()==native
@@ -100,14 +100,16 @@ def test_installed_verification_runs_complete_workflow(tmp_path):
     assert Path(result['startup_report']).is_file()
 
 
-def test_primary_cli_exposes_explicit_vnext_switch_without_changing_legacy_default(monkeypatch):
+def test_primary_cli_delegates_to_vnext_only(monkeypatch):
     from perfsage import cli
     captured=[]
     monkeypatch.setattr('perfsage.vnext.cli.main',lambda argv:captured.append(argv) or 0)
     assert cli.main(['vnext','status','run-dir'])==0
     assert captured==[['status','run-dir']]
+    assert cli.main(['status','run-dir'])==0
+    assert captured[-1]==['status','run-dir']
     parser=cli.build_parser()
-    assert parser.parse_args(['analyze','issue.json']).command=='analyze'
+    assert parser.parse_args(['status','run-dir']).command=='status'
 
 
 def test_vnext_cli_exposes_durable_cancel_command(monkeypatch,capsys):

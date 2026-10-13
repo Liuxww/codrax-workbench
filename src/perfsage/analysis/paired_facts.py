@@ -4,11 +4,11 @@ from .rules import exclusive_function_load
 
 
 def _function_summary(result):
-    summary={}
-    for row in result.get('functions',[]):
-        item=summary.setdefault(row['name'],dict(calls=0,wall_ns=0,running_ns=0))
-        item['calls']+=1;item['wall_ns']+=max(0,row['end_ns']-row['start_ns'])
-        item['running_ns']+=row.get('states_ns',{}).get('running',0)
+    from .statistical_projection import project_integer_groups
+    summary = {name:dict(calls=values[0],wall_ns=values[1],running_ns=values[2])
+        for name,values in project_integer_groups(
+            ((row['name'],None,(1,max(0,row['end_ns']-row['start_ns']),row.get('states_ns',{}).get('running',0)))
+             for row in result.get('functions',[])),dedup_scope=0)}
     exclusive=exclusive_function_load(
         result.get('functions',[]),(result.get('resource_context') or {}).get('target_running_intervals'))
     for row in exclusive:
@@ -83,7 +83,8 @@ def _resource_summary_delta(target,baseline):
                 binder_pair_count_delta=target['binder_pair_count']-baseline['binder_pair_count'])
 
 
-def _attach_pair_comparison(target,baseline):
+def measure_pair(target,baseline):
+    """Measure both raw fact records without reading or mutating conclusions."""
     target_states=target['result'].get('states_ns',{});base_states=baseline['result'].get('states_ns',{})
     tf,bf=_function_summary(target['result']),_function_summary(baseline['result'])
     names=sorted(set(tf)|set(bf));functions=[]
@@ -107,6 +108,11 @@ def _attach_pair_comparison(target,baseline):
                         for name in sorted(set(target_states)|set(base_states))},
         function_deltas=sorted(functions,key=lambda x:(-max(x['running_delta_ns'],x['wall_delta_ns']),x['function'])),
         resource_delta=_resource_delta(target['result'],baseline['result']))
+    return comparison
+
+
+def _attach_pair_comparison(target,baseline):
+    comparison=measure_pair(target,baseline)
     target['comparison']=comparison
     baseline['comparison']=dict(status='paired_reference',target_observation_id=target['observation_id'])
 

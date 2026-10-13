@@ -19,3 +19,15 @@ def write_json(path,value):
         os.replace(str(temporary),str(path))
     finally:
         if temporary.exists():temporary.unlink()
+
+
+def write_text_chunks(path, factory):
+    """Atomic replayable text publication (including non-hardlink storage)."""
+    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+    temporary=path.with_suffix(path.suffix+'.tmp')
+    try:
+        with temporary.open('w',encoding='utf-8',buffering=65536) as stream:
+            for chunk in factory(): stream.write(chunk)
+        os.replace(str(temporary),str(path))
+    finally:
+        if temporary.exists(): temporary.unlink()

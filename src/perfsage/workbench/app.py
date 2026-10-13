@@ -183,6 +183,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         frozen_request=dict(sources=[],limits=quota,version_groups=frozen,
                             version_provider=[version_provider.settings['id'],version_provider.settings['revision']],
                             version_download_mode='on_analysis',version_import_key=key,version_selection=groups)
+        frozen_request['version_auxiliary_prepare']=bool(version_provider.settings.get('download'))
         from .version_units import plan_execution_units
         frozen_request['version_execution_units']=plan_execution_units(frozen)
         if version_provider.settings.get('download'):
@@ -198,7 +199,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             from .version_lifecycle import claim
             claim(db,dataset)
             audit(db,actor['id'],'version.selection_registered',dataset,project)
-        return dict(id=dataset,job_id=None,status='registered')
+            preparation=(queued(db,actor,project,'prepare',dict(metadata_only=True),key+'-metadata',dataset)
+                         if frozen_request['version_auxiliary_prepare'] else None)
+        return dict(id=dataset,job_id=preparation['id'] if preparation else None,
+                    status='queued' if preparation else 'registered')
 
     @app.get(API+'/version-capacity')
     def version_capacity_status(request:Request):
@@ -710,7 +714,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 data=db.execute('SELECT status,request,error_code FROM datasets WHERE id=?',(dataset,)).fetchone()
                 dataset_request=json.loads(data['request'])
                 from .version_registration import is_deferred_version
-                deferred=is_deferred_version(dataset_request)
+                deferred=is_deferred_version(dataset_request) and not dataset_request.get('version_auxiliary_prepare')
                 if dataset_request.get('version_groups') and not deferred and (data['status']!='ready' or data['error_code']):
                     raise WorkbenchError('version_data_not_ready',409)
                 if dataset_request.get('version_groups') and not deferred and not db.execute("SELECT 1 FROM jobs WHERE dataset_id=? AND kind='prepare' AND status='completed' AND cancel_requested=0",(dataset,)).fetchone():

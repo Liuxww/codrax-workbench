@@ -59,7 +59,8 @@ def test_automatic_presentation_uses_data_not_saved_chart_choice(monkeypatch):
     assert aggregate_result(values,group='cause',metric='impact_ms')['chart']=='bar'
 
 
-def test_statistics_http_permissions_integrity_and_builtin_plan(service,monkeypatch):
+@pytest.mark.parametrize('indexed',[False,True])
+def test_statistics_http_permissions_integrity_and_builtin_plan(service,monkeypatch,indexed):
     from perfsage.workbench import assistant
     app,client,headers,project,_=service
     base='/api/workbench/v1/projects/'+project['id']
@@ -68,6 +69,9 @@ def test_statistics_http_permissions_integrity_and_builtin_plan(service,monkeypa
     job=client.post(base+'/jobs',json={'request_key':'statistics','dataset_ids':[dataset['id']],'profile_id':profile,'kind':'trace'},headers=headers).json()
     path=app.state.store.project_dir(project['id'])/'statistics-analysis.json'
     path.write_text(json.dumps({'findings':[finding('one')]}),encoding='utf-8')
+    if indexed:
+        from perfsage.vnext.result_store import write_result
+        write_result(path,{'findings':[finding('one')]})
     with app.state.store.db(write=True) as db:
         db.execute('INSERT INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',
                    ('art-statistics',job['id'],project['id'],'analysis.json',str(path),'application/json','report',hashlib.sha256(path.read_bytes()).hexdigest()))

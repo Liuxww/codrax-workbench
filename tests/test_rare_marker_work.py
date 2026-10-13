@@ -46,6 +46,17 @@ def test_parent_does_not_claim_child_running_as_rare_exclusive_work():
     assert rare_marker_work(row,history)==[]
 
 
+def test_marker_name_index_preserves_original_evidence_order_and_limit():
+    row=finding()
+    row['result']['functions']=[dict(id=i,name='RV OnLayout',thread_id=7,
+        start_ns=i*1_000_000,end_ns=(i+1)*1_000_000,complete=True,
+        states_ns={'running':1_000_000}) for i in reversed(range(20))]
+    result=rare_marker_work(row,HISTORY)
+    assert len(result)==1
+    assert [marker['start_ns'] for marker in result[0]['trace_markers']]==[
+        i*1_000_000 for i in reversed(range(20))][:16]
+
+
 def test_readonly_statistics_share_matching_counts_and_never_create_missing_db(tmp_path):
     missing=FrameMarkerStatistics(tmp_path/'missing'/'stats.sqlite')
     assert missing.snapshot_applications(['test.app'])=={} and not missing.path.parent.exists()

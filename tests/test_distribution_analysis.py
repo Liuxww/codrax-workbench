@@ -31,25 +31,6 @@ def test_failed_scan_is_not_reusable():
     assert scan_reusable({'scopes':[{'distribution_comparison':{'status':'available'}}]})
 
 
-def test_failed_distribution_is_retried_with_same_state(tmp_path,monkeypatch):
-    from test_operation_first import Recording
-    from perfsage.analysis_state import AnalysisState
-    from perfsage.unified_case_analysis import UnifiedCaseAnalyzer
-    attempts=[]
-    def compute(*args):
-        attempts.append(1)
-        return {'status':'error' if len(attempts)==1 else 'available'},None
-    monkeypatch.setattr(module,'duration_finding',compute)
-    monkeypatch.setattr(module,'backend_identity',lambda:{'status':'available','test':'retry'})
-    data=dataset(count=40,janks=3)
-    analyzer=UnifiedCaseAnalyzer(AnalysisState(tmp_path/'retry.db','test'),Recording(data))
-    first=analyzer.run(data)
-    second=analyzer.run(data)
-    third=analyzer.run(data)
-    assert first['macro_scopes'][0]['distribution_comparison']['status']=='error'
-    assert second['macro_scopes'][0]['distribution_comparison']['status']=='available'
-    assert third['macro_scopes'][0]['distribution_comparison']['status']=='available'
-    assert len(attempts)==2
 
 
 def test_compute_failure_is_not_zero_difference(monkeypatch):
@@ -114,15 +95,3 @@ def test_single_execution_stays_descriptive_and_report_has_comparison():
     assert 'P99.9' in evidence_tables(finding,'difference')
 
 
-def test_normal_frames_do_not_gain_provider_requests(tmp_path):
-    require_backend()
-    from test_operation_first import Recording
-    from perfsage.analysis_state import AnalysisState
-    from perfsage.unified_case_analysis import UnifiedCaseAnalyzer
-    data=dataset(count=1000,janks=8)
-    trace=Recording(data)
-    result=UnifiedCaseAnalyzer(AnalysisState(tmp_path/'test.db','test'),trace).run(data)
-    assert any(p.get('distribution_evidence') for p in result['problems'])
-    assert result['macro_scopes'][0]['distribution_comparison']['extra_trace_queries']==0
-    assert len({k for s,k,_ in trace.calls if s=='target'})==8
-    assert len({k for s,k,_ in trace.calls if s=='baseline'})<=3

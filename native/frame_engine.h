@@ -1,0 +1,48 @@
+#pragma once
+#include "analysis_core.h"
+#include "mechanism_investigation.h"
+#include "supplementary_work.h"
+#include "scenario_investigation.h"
+struct PerfsageFrameAux {
+    const int64_t* java;size_t java_count; // metadata index,lexical caller,start,end
+    const int64_t* segments;size_t segment_count; // start,end
+    const int64_t* d_rows;size_t d_count;
+    const int64_t* d_lexical;size_t d_names;
+    const int64_t* io;size_t io_count; // group,request,weight,duration,file,start,end,pages known
+    const double* runnable;int64_t low_duration,low_minimum;
+    const int64_t* blocker_states;int64_t priority_duration;
+    double waiting_priority,blocker_priority;const int64_t* priority_flags;
+};
+// Prepared attributed thread scopes, not published hypotheses. Input buffers
+// are borrowed synchronously. Native traversal owns cycle/depth gates and
+// returns a postorder for application-side text/source projection.
+struct PerfsageFrameNode {
+    uint64_t abi_version;
+    const int64_t* states;size_t state_count,delta_count;
+    int64_t paired,tid,waiting_tid,child,maximum,guard;
+    const int64_t* wait_facts;
+    const PerfsageRunningScope* running;
+    PerfsageRunningResult* running_output;
+    const PerfsageMechanismScope* mechanisms;
+    const PerfsageFrameAux* auxiliary;
+    int64_t independent;
+    const char* const* names;const size_t* name_sizes;
+    const PerfsageSupplementaryScope* supplementary;
+    const PerfsageScenarioScope* scenarios;
+};
+struct PerfsageFrameOutput {
+    int64_t* plans; // six (automatic + five forced) rows of four
+    int64_t* wait_plan; // branch,cycle/depth
+    int64_t active,running_complete;
+    const int64_t* mechanism_columns[9];size_t mechanism_sizes[9];
+    int64_t java_index,java_impact,runnable_branch;
+    const int64_t* auxiliary_columns[5];size_t auxiliary_sizes[5];
+    int64_t blocker_priority[4];
+    int64_t component_choices[3],running_clue[3];
+    const int64_t* supplementary_columns[4];size_t supplementary_sizes[4];
+    const int64_t* scenario_columns[4];size_t scenario_sizes[4];
+};
+PERFSAGE_KERNEL int perfsage_analyze_frame(const PerfsageFrameNode*,size_t,
+    const int64_t*,size_t,PerfsageFrameOutput*,int64_t*,size_t*,void**);
+PERFSAGE_KERNEL void perfsage_frame_result_free(void*);
+PERFSAGE_KERNEL int perfsage_frame_engine_abi();

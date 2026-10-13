@@ -8,7 +8,6 @@ import pytest
 from examples.progressive_trace_provider import DemoProgressiveTraceProvider
 from examples.service_generate_e2e_fixture import build_service_generate_inputs
 from perfsage.active_diagnosis import ActiveDiagnosisOrchestrator
-from perfsage.active_diagnosis_report import render_active_report
 from perfsage.diagnosis_orchestrator import DiagnosisInputError
 
 
@@ -23,25 +22,6 @@ def context():
         trace_ids = {r['trace_path_id'] for r in selected[side]['frames']}
         selected[side]['trace_metadata'] = [r for r in full[side]['trace_metadata'] if r['trace_path_id'] in trace_ids]
     return selected
-
-
-def test_end_to_end_budget_counts_schema_and_report():
-    data = context()
-    result = ActiveDiagnosisOrchestrator(DemoProgressiveTraceProvider(data), max_trace_queries=24).analyze_test_case(data)
-    schema = json.loads((Path(__file__).parents[1] / "contracts/test-case-diagnosis.schema.json").read_text(encoding="utf-8"))
-    jsonschema.validate(result, schema)
-    assert 0 < result["summary"]["trace_query_count"] <= 24
-    assert any(c["impact"]["verified_frame_count"] for c in result["issue_cases"])
-    for case in result["issue_cases"]:
-        impact = case["impact"]
-        assert impact["verified_frame_count"] + impact["negative_frame_count"] + impact["unknown_frame_count"] == impact["candidate_frame_count"]
-        assert impact["affected_jank_frames"] <= impact["verified_frame_count"]
-        if impact["unknown_frame_count"]:
-            assert not impact["exact"]
-    assert [e["sequence"] for e in result["analysis_trace"]] == list(range(1, len(result["analysis_trace"])+1))
-    result["scope"]["app_name"] = "<script>bad()</script>"
-    html = render_active_report(result)
-    assert "&lt;script&gt;" in html and "<script>bad()" not in html
 
 
 @pytest.mark.parametrize("baseline_status,complete", [("error", True), ("empty", False), ("not_extracted", False)])

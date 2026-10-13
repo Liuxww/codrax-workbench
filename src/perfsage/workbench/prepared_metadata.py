@@ -1,0 +1,178 @@
+"""Dataset-owned auxiliary facts, independent of parser/analysis versions."""
+import json
+import os
+from pathlib import Path
+from .contracts import WorkbenchError, request_digest
+from ..vnext.artifact_io import write_json
+
+
+def contexts(entries):
+    """Resolve downloaded version auxiliaries through their frozen context key."""
+    groups={}
+    for row in entries:
+        if row.get('context_key'):groups.setdefault(row['context_key'],[]).append(row)
+    result={}
+    for key,rows in groups.items():
+        operations=[row['path'] for row in rows if row['kind']=='operations']
+        maps=[row['path'] for row in rows if row['kind']=='io_map']
+        if not operations and not maps:continue
+        directory=os.path.commonpath([str(Path(path).parent) for path in (operations or maps)])
+        if not operations:
+            # Flat managed uploads are not a shared business scope. Separate
+            # missing-catalog contexts so target/baseline inode maps never mix.
+            directory=str(Path(directory)/('scope-'+request_digest(key)[:16]))
+        context=dict(data_directory=directory,operation_files=operations,io_map_files=maps)
+        if len(maps)==1:context['io_map_file']=maps[0]
+        result[key]=context
+    return result
+
+
+def source_identities(request):
+    from .version_units import execution_identity
+    return {(group['side'],item['id']):execution_identity(item) for group in request.get('version_groups',[])
+            for item in group['items'] if item['kind']=='trace'}
+
+
+def qualify_sources(sources,identities):
+    from ..vnext.case_identity import from_trace_path
+    for source in sources:
+        source['business_identity_required']=True
+        identity=identities.get((source['side'],source['source_id'])) or from_trace_path(source['path'],allow_parent=True)
+        if identity:source.update(identity)
+
+
+def prepare(store,dataset,request,manifest,cancelled,progress=None):
+    """No Trace reading: invoke existing auxiliary adapters before publication."""
+    entries=manifest['entries']
+    if not request.get('version_groups') and not any(row.get('root_id') for row in entries):
+        return manifest
+    from ..vnext.local_tools import collect,io_converter_config,directory_scopes
+    from ..vnext.io_converter import _execute,_validate_directory_map,MAP_REQUEST_SCHEMA
+    with store.db() as db:
+        provider=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
+    settings=json.loads(provider[0]) if provider else {}
+    tool_dir=str(Path(settings['script']).parent) if settings.get('transport')=='local' else None
+    grouped=contexts(entries)
+    aliases={asset:json.loads(key)[1] for key,asset in request.get('version_completed',{}).items()}
+    sources=[]
+    for row in entries:
+        if row['kind']!='trace':continue
+        context=grouped.get(row.get('context_key'),row.get('prepared_context')) or dict(
+            data_directory=str(Path(row['path']).parent),operation_files=[],io_map_files=[])
+        sources.append(dict(source_id=aliases.get(row['asset_id'],row['asset_id']),side=row['side'],path=row['path'],**context))
+    # Version metadata preparation has not downloaded raw Trace yet. Its
+    # catalog paths only describe scope; collect never opens these files.
+    if not sources and request.get('version_groups'):
+        from .storage import encode
+        from .version_path_downloads import logical_path
+        for group in request['version_groups']:
+            for item in group['items']:
+                if item['kind']!='trace':continue
+                prefix=item.get('path_prefix','')
+                key=encode([group['selection_id'],logical_path(prefix) if prefix else ''])
+                context=grouped.get(key)
+                if context:sources.append(dict(source_id=item['id'],side=group['side'],
+                    path=item.get('file_path') or item['name'],**context))
+    io_config=io_converter_config(tool_dir)
+    identities=source_identities(request)
+    qualify_sources(sources,identities)
+    # Retry must feed the original inode inputs to the adapter, never its
+    # previous normalized result (which may have a different input schema).
+    for source in sources:
+        source.pop('io_map_prepared',None)
+        if len(source.get('io_map_files',[]))==1:
+            source['io_map_file']=source['io_map_files'][0]
+        else:source.pop('io_map_file',None)
+    scripts=Path(tool_dir) if tool_dir else Path(__file__).resolve().parents[3]/'local_tools'
+    from ..trace_pipeline_vnext import file_digest
+    tools={name:file_digest(scripts/name) if (scripts/name).is_file() else None
+           for name in ('scope_catalog.py','io_file_map.py')}
+    identity=request_digest(dict(auxiliary=[(row['asset_id'],row['sha256']) for row in entries
+        if row['kind'] in ('operations','io_map')],
+        contexts=sorted({(source['side'],source['data_directory'],source.get('test_case_name') or '',
+                         source.get('test_case_execution_id') or '') for source in sources}),tools=tools))
+    old=manifest.get('prepared_metadata')
+    if old and old.get('identity')==identity:
+        # Validate derived map presence; missing artifacts are regenerated.
+        if all(Path(row['path']).is_file() and file_digest(row['path'])==row.get('sha256') for row in old.get('maps',[])):
+                return attach(manifest,old,grouped,aliases,identities)
+    if cancelled():raise WorkbenchError('cancelled',409)
+    # A compact project-owned location also works with Windows MAX_PATH.
+    root=store.project_dir(dataset['project_id'])/'metadata'/request_digest([dataset['id'],identity])[:32]
+    if progress:progress('operation_sequence',operations=0)
+    local=collect(root,sources,'frame_duration',tool_dir)
+    if cancelled():raise WorkbenchError('cancelled',409)
+    local['scopes']=directory_scopes(local['scopes'],sources)
+    maps=[]
+    if progress:progress('inode_mapping',directories=0)
+    unique={source['data_directory']:source for source in sources}
+    for position,(directory,source) in enumerate(sorted(unique.items())):
+        if cancelled():raise WorkbenchError('cancelled',409)
+        files=source.get('io_map_files',[])
+        if not files:continue
+        if io_config is None:raise WorkbenchError('inode_preparation_failed',message='inode 映射工具未安装，请检查内部工具。')
+        query=dict(schema=MAP_REQUEST_SCHEMA,data_directory=directory,
+                   semantic_version=io_config['semantic_version'],io_map_files=files)
+        if source.get('io_map_file'):query['io_map_file']=source['io_map_file']
+        try:result=_execute(root/str(position),query,io_config,validator=_validate_directory_map)
+        except Exception as exc:raise WorkbenchError('inode_preparation_failed',message='inode 映射生成失败，请检查内部工具后重新准备数据。') from exc
+        path=root/('inode-%d.json'%position);write_json(path,result['records'])
+        maps.append(dict(data_directory=directory,path=str(path),sha256=file_digest(path)))
+    metadata=dict(schema='perfsage-prepared-metadata/1',identity=identity,
+                  directories=list(dict.fromkeys((old or {}).get('directories',[])+[str(root)])),
+                  scopes=local['scopes'],status=local['status'],maps=maps,
+                  coverage=[dict(side=side,data_directory=directory) for side,directory in
+                            sorted({(source['side'],source['data_directory']) for source in sources})],
+                  comparison_capabilities=dict(case_sources=sum(bool(source.get('test_case_name')) for source in sources),
+                    sources=len(sources),operations=len(local['scopes']),
+                    formal_version_data=bool(sources) and all(source.get('test_case_name') for source in sources)),
+                  warnings=([dict(code='operation_list_unavailable',message='未获取有效操作列表，不生成操作级对比。')] if not local['scopes'] else [])+
+                    ([dict(code='case_identity_unavailable',message='部分数据缺少用例_执行id目录身份，仅进行帧级分析，不按正式版本测试数据处理。')]
+                     if any(not source.get('test_case_name') for source in sources) else []),
+                  source_kind='version' if request.get('version_groups') else 'shared')
+    if cancelled():raise WorkbenchError('cancelled',409)
+    write_json(root/'metadata.json',metadata)
+    if progress:progress('auxiliary_ready',operations=len(local['scopes']),inode_directories=len(maps))
+    return attach(manifest,metadata,grouped,aliases,identities)
+
+
+def attach(manifest,metadata,grouped,aliases,identities):
+    by_directory={row['data_directory']:row['path'] for row in metadata['maps']}
+    for row in manifest['entries']:
+        if row['kind']!='trace':continue
+        context=grouped.get(row.get('context_key'),row.get('prepared_context')) or dict(
+            data_directory=str(Path(row['path']).parent),operation_files=[],io_map_files=[])
+        if context:
+            context=dict(context)
+            context['prepared_source_id']=aliases.get(row['asset_id'],row['asset_id'])
+            descriptors=[dict(context,path=row['path'],side=row['side'],source_id=context['prepared_source_id'])]
+            qualify_sources(descriptors,identities)
+            context.update({key:descriptors[0][key] for key in ('business_identity_required','case_directory') if key in descriptors[0]})
+            if context['data_directory'] in by_directory:
+                context.update(io_map_file=by_directory[context['data_directory']],io_map_prepared=True)
+            row['prepared_context']=context
+    return dict(manifest,prepared_metadata=metadata)
+
+
+def for_analysis(store,request):
+    """Project task-local roles without mutating reusable preparation facts."""
+    scopes=[];coverage=[]
+    from ..trace_pipeline_vnext import file_digest
+    datasets=[]
+    with store.db() as db:
+        for dataset_id in request['dataset_ids']:
+            row=db.execute('SELECT manifest FROM datasets WHERE id=?',(dataset_id,)).fetchone()
+            metadata=(json.loads(row[0]).get('prepared_metadata') or {}) if row and row[0] else {}
+            datasets.append((dataset_id,metadata))
+    verified=set()
+    for dataset_id,metadata in datasets:
+        for mapping in metadata.get('maps',[]):
+            identity=(mapping['path'],mapping['sha256'])
+            if identity not in verified:
+                if not Path(mapping['path']).is_file() or file_digest(mapping['path'])!=mapping['sha256']:
+                    raise WorkbenchError('prepared_metadata_changed',409,message='辅助数据已变更或被清理，请重新准备数据。')
+                verified.add(identity)
+        role=(request.get('dataset_roles') or {}).get(dataset_id)
+        scopes.extend(dict(value,side=role or value['side']) for value in metadata.get('scopes',[]))
+        coverage.extend(dict(value,side=role or value['side']) for value in metadata.get('coverage',[]))
+    return dict(scopes=scopes,coverage=coverage) if coverage else None

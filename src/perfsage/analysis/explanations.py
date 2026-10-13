@@ -74,7 +74,8 @@ def _timestamp(value):
     return int(value)
 
 
-def _links(record,tid,start,end):
+def _link_intervals(record,tid):
+    """Public identity and timing decoding, without window attribution."""
     relation=record.get('relationship') or {}
     expected={'task':'await_result','ipc':'await_result','presentation':'frame_submission',
         'input':'input_frame','runtime':'gc_pause','resource_limit':'resource_limit'}
@@ -94,8 +95,13 @@ def _links(record,tid,start,end):
     for row in relation.get('intervals') or []:
         a,b=_timestamp(row['start_ns']),_timestamp(row['end_ns'])
         if b<=a:raise ValueError('invalid dependency interval')
-        if min(end,b)>max(start,a):spans.append((max(start,a),min(end,b)))
-    return _union(spans)
+        spans.append((a,b))
+    return spans
+
+
+def _links(record,tid,start,end):
+    return _union([(max(start,a),min(end,b)) for a,b in _link_intervals(record,tid)
+                   if min(end,b)>max(start,a)])
 
 
 def frequency_limit_records(raw,tid,start,end):
@@ -198,8 +204,23 @@ def collect_evidence(raw,tid,start,end,query,backend,query_callback,*,limit_reco
 
 
 def investigate(finding,policy=None, *, include_existing=True, depth=0):
+    from .investigation_tree import analyze
+    value=analyze(finding,policy,include_existing,depth,_investigate_scope)
+    return value if value is not None else _investigate_scope(finding,policy,include_existing=include_existing,depth=depth)
+
+
+def _dependent_investigation(result,key,finding,policy,*,include_existing=True,depth=0):
+    prepared=getattr(result,'_investigation_children',None)
+    if prepared is not None and prepared.get(key) is not None:return prepared[key]
+    return investigate(finding,policy,include_existing=include_existing,depth=depth)
+
+
+def _investigate_scope(finding,policy=None, *, include_existing=True, depth=0):
     """One scenario registry for frames, continuous intervals and startups."""
     policy=policy or {};result=finding.get('result') or {};tid=finding.get('thread_id')
+    from .mechanism_kernel import MechanismFacts
+    if not isinstance(result,MechanismFacts):result=MechanismFacts(result)
+    finding=dict(finding,result=result)
     start,end=int(finding.get('start_ns') or 0),int(finding.get('end_ns') or 0)
     minimum=max(1,int(float(policy.get('explanation_min_duration_ms',1))*1e6))
     if end<=start:return dict(causes=[],diagnostics=[],queries=0)
@@ -260,7 +281,11 @@ def investigate(finding,policy=None, *, include_existing=True, depth=0):
                 explanation='关联线程 TID %s 的阻塞贡献 %.2f ms，但未取得该责任区间的有效调用栈，无法确定其执行内容' % (
                     blocker.get('thread_id'),contribution/1e6)))
     functions=result.get('functions') or []
-    for key,title,pattern,state,source in FUNCTION_RULES:
+    from .supplementary_kernel import analyze as analyze_work
+    native_work=analyze_work(finding,result,policy)
+    if native_work is not None:
+        causes.extend(native_work[0]);diagnostics.extend(native_work[1])
+    for key,title,pattern,state,source in FUNCTION_RULES if native_work is None else []:
         spans=[];markers=[]
         for function in functions:
             if not pattern.search(str(function.get('name') or '')):continue
@@ -282,7 +307,8 @@ def investigate(finding,policy=None, *, include_existing=True, depth=0):
             causes[-1]['evidence']+='；调用 %d 次'%len(markers)
     evidence=result.get('scenario_evidence') or {};records=evidence.get('records') or []
     diagnostics.extend(evidence.get('audit') or [])
-    for pair in evidence.get('endpoint_pairs') or []:
+    if native_work is not None:causes.extend(native_work[2])
+    for pair in (evidence.get('endpoint_pairs') or []) if native_work is None else []:
         waits=[];markers=[]
         for function in functions:
             if not TRIGGERS[1][1].search(str(function.get('name') or '')) or is_non_stack_marker(function):continue
@@ -303,7 +329,23 @@ def investigate(finding,policy=None, *, include_existing=True, depth=0):
                     'query_submission_fence_chain':'关联应用帧、GPU提交与Fence完成记录',
                     'query_input_frame_flow':'关联输入事件与应用绘制、送显记录'}[action],
                     thread_id=tid,start_ns=start,end_ns=end)))
-    for record in records:
+    from .scenario_kernel import analyze as analyze_scenarios
+    native_scenarios=analyze_scenarios(finding,result,policy)
+    for record_index,record in enumerate(records):
+        if native_scenarios is not None and record_index in native_scenarios:
+            native=native_scenarios[record_index];causes.extend(native['causes']);diagnostics.extend(native['diagnostics'])
+            try:
+                if native['worker_allowed']:
+                    for worker_ordinal,worker_result in enumerate(record['worker_results']):
+                        a,b=int(worker_result['start_time_us']*1000),int(worker_result['end_time_us']*1000)
+                        worker=_dependent_investigation(result,(0,record_index,worker_ordinal),
+                            dict(finding,thread_id=record['worker_tid'],start_ns=a,end_ns=b,result=worker_result),policy)
+                        for cause in worker['causes']:
+                            cause=deepcopy(cause);cause['investigation_parent']=dict(family=record['family'],id=record['id'],worker_tid=record['worker_tid'])
+                            causes.append(cause)
+            except (KeyError,ValueError,TypeError,AttributeError,OverflowError) as exc:
+                diagnostics.append(dict(id=record.get('id'),family=record.get('family'),reason='scenario_evidence_incomplete',detail=str(exc)))
+            continue
         try:
             links=_links(record,tid,start,end);family=record['family'];identity=record['id']
             if not links:continue
@@ -433,9 +475,10 @@ def investigate(finding,policy=None, *, include_existing=True, depth=0):
                             dict(id=identity,worker_tid=record.get('worker_tid'),evidence_refs=record['evidence_refs'],**priority_detail))
                     # Apply the same function/mechanism rules to the proven
                     # worker. These are explanations of an existing dependency.
-                    for r in record['worker_results']:
+                    for worker_ordinal,r in enumerate(record['worker_results']):
                         a,b=int(r['start_time_us']*1000),int(r['end_time_us']*1000)
-                        worker=investigate(dict(finding,thread_id=record['worker_tid'],start_ns=a,end_ns=b,result=r),policy)
+                        worker=_dependent_investigation(result,(0,record_index,worker_ordinal),
+                            dict(finding,thread_id=record['worker_tid'],start_ns=a,end_ns=b,result=r),policy)
                         for cause in worker['causes']:
                             cause=deepcopy(cause);cause['investigation_parent']=dict(family=family,id=identity,worker_tid=record['worker_tid'])
                             causes.append(cause)
@@ -445,11 +488,11 @@ def investigate(finding,policy=None, *, include_existing=True, depth=0):
     max_depth=max(0,min(8,int(policy.get('explanation_max_depth',3))))
     if depth<max_depth:
         blockers=(result.get('sleep_investigation') or {}).get('blocker_ranking') or []
-        for blocker in blockers[:8]:
+        for blocker_ordinal,blocker in enumerate(blockers[:8]):
             worker_result=blocker.get('result')
             contribution=int(blocker.get('contribution_ns') or 0)
             if not worker_result or contribution<minimum:continue
-            nested=investigate(dict(finding,thread_id=blocker['thread_id'],result=worker_result),
+            nested=_dependent_investigation(result,(1,blocker_ordinal),dict(finding,thread_id=blocker['thread_id'],result=worker_result),
                 policy,include_existing=False,depth=depth+1)
             for cause in nested['causes']:
                 cause=deepcopy(cause)

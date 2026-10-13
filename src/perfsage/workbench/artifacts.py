@@ -95,8 +95,8 @@ def publish_job(store,job_id,engine_status,*,attempt):
     if entries:
         name='analysis.json' if request.get('kind','trace')=='trace' else 'result.json'
         if name in engine_status.get('artifacts',{}):
-            with _controlled(store,job['project_id'],engine_status['artifacts'][name]).open(encoding='utf-8') as stream:
-                payload=json.load(stream)
+            from ..vnext.result_store import read_result
+            payload=read_result(_controlled(store,job['project_id'],engine_status['artifacts'][name]))
             scopes_by_path=_scope_index(payload,{entry['path'] for entry in entries})
             del payload
     with store.db(write=True) as db:
@@ -160,7 +160,9 @@ def artifact_response(store,row,operation,load_id=None):
         raise WorkbenchError('artifact_changed',409)
     if operation=='download':
         from ..output_branding import public_output_name
-        if row['media_type']=='application/json':return JSONResponse(_project(json.loads(path.read_text(encoding='utf-8'))),headers={'Content-Disposition':'attachment; filename="'+row['name']+'"'})
+        if row['media_type']=='application/json':
+            from ..vnext.result_store import read_result
+            return JSONResponse(_project(read_result(path)),headers={'Content-Disposition':'attachment; filename="'+row['name']+'"'})
         return FileResponse(str(path),media_type=row['media_type'],filename=public_output_name(row['name']),content_disposition_type='attachment')
     if row['media_type']!='text/html':raise WorkbenchError('online_report_required')
     # Shared offline renderer remains the sole report projection. Online mode
@@ -170,7 +172,8 @@ def artifact_response(store,row,operation,load_id=None):
         candidates=db.execute("SELECT * FROM artifacts WHERE job_id=? AND name IN ('analysis.json','result.json') ORDER BY name",(row['job_id'],)).fetchall()
     if not candidates:raise WorkbenchError('report_projection_unavailable',409)
     source=_controlled(store,row['project_id'],candidates[0]['path'])
-    data=_project(json.loads(source.read_text(encoding='utf-8')))
+    from ..vnext.result_store import read_result
+    data=_project(read_result(source))
     kind=json.loads(job['request']).get('kind','trace')
     if kind=='trace':
         from ..vnext.report import render

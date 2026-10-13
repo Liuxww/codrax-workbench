@@ -8,13 +8,13 @@ from ..vnext.anomaly import normalize_name
 from .priority import lower_priority as _priority_lower, runnable_dependency_cause
 from .labels import mechanism_label
 from .function_load import aggregate_exclusive_load
-from .frequency_effects import frequency_scale
+from .frequency_effects import frequency_scale, FrequencyIntervalIndex
 from ..trace_markers import is_non_stack_marker
 from .decision_models import (StateAnalyzer, StateEvidence, StateDecision, ObservationAnalyzer,
                               BlockerEvidence, BlockerClassification, IOAllocation, FunctionLoadCandidates)
 
 
-INVESTIGATION_VERSION='deterministic-investigation/37-upstream-sleep'
+INVESTIGATION_VERSION='deterministic-investigation/40-thread-business-context'
 
 STATE_LABELS={'running':'执行负载','runnable':'CPU调度等待','sleep':'同步等待',
               'd':'不可中断等待','io':'IO等待'}
@@ -130,8 +130,13 @@ def _running_supply(resource_context,observed_duration_ns,running_ns,threshold_m
     full_frequency=resource_context.get('max_observed_cpu_frequency')
     total=sum(max(0,row['end_ns']-row['start_ns']) for row in running)
     optimized_running=0.0;covered=0
-    for run in running:
-        for frequency in frequencies:
+    from .frequency_kernel import running_supply
+    measured=running_supply(running,frequencies,full_frequency)
+    index=(FrequencyIntervalIndex(frequencies) if measured is None and isinstance(frequencies,(list,tuple)) and
+           isinstance(running,(list,tuple)) and len(frequencies)>=32 and len(running)>=4 else None)
+    if measured is not None:optimized_running,covered=measured
+    for run in (running if measured is None else ()):
+        for frequency in (index.overlapping(run.get('cpu'),run['start_ns'],run['end_ns']) if index else frequencies):
             if frequency.get('cpu')!=run.get('cpu'):continue
             overlap=max(0,min(run['end_ns'],frequency['end_ns'])-
                         max(run['start_ns'],frequency['start_ns']))
@@ -161,6 +166,11 @@ def _running_supply(resource_context,observed_duration_ns,running_ns,threshold_m
 
 
 def _merged_duration(intervals):
+    if isinstance(intervals,(list,tuple)) and len(intervals)>=128:
+        from .interval_set_kernel import union_values
+        normalized=[(int(a),int(b)) for a,b in intervals if int(b)>int(a)]
+        merged=union_values(normalized)
+        if merged is not None:return sum(b-a for a,b in merged),merged
     merged=[]
     for left,right in sorted((int(a),int(b)) for a,b in intervals if int(b)>int(a)):
         if not merged or left>merged[-1][1]:merged.append([left,right])
@@ -176,7 +186,7 @@ def _exclusive_function_load(functions,running_intervals=None):
 def exclusive_function_load(functions,running_intervals=None):
     """Shared measured function accounting, independent of cause selection."""
     return aggregate_exclusive_load(functions,running_intervals,_merged_duration,
-                                    is_work=lambda row: not is_non_stack_marker(row))
+                                    is_work=lambda row: not is_non_stack_marker(row),use_encoded=True)
 
 
 def _leaf_function_load(functions):
@@ -209,8 +219,13 @@ def _observe_running_supply(observation, states, unknown, resource_context, poli
     return supply
 
 
-def _rank_running_functions(functions, running_intervals, comparison) -> FunctionLoadCandidates:
+def _rank_running_functions(functions, running_intervals, comparison, duration=None, policy=None) -> FunctionLoadCandidates:
     """Rank complete exclusive loads using the existing comparison and tie ordering."""
+    if duration is not None:
+        from .core import analyze_function_scope
+        complete_result = analyze_function_scope(functions, running_intervals, comparison, duration, policy)
+        if complete_result is not None:
+            return complete_result
     leaves = _exclusive_function_load(
         functions, running_intervals)
     delta_by_name = {row.get('function'): row for row in comparison.get('function_deltas', [])}
@@ -219,6 +234,15 @@ def _rank_running_functions(functions, running_intervals, comparison) -> Functio
         leaf['running_delta_ns'] = int(delta.get('exclusive_running_delta_ns',
                                                  delta.get('running_delta_ns', 0)) or 0)
         leaf['call_delta'] = delta.get('call_delta', 0) or 0
+    if duration is not None:
+        from .decision_kernel import select_function
+        policy = policy or {}
+        minimum = max(int(float(policy.get('function_load_min_duration_ms', 1.0))*1_000_000),
+                      int(duration*float(policy.get('function_load_min_running_ratio', 0.10))))
+        selection = select_function(leaves, comparison.get('status') in ('paired', 'cohort'), minimum)
+        if selection is not None:
+            candidates = [leaves[int(selection[0])]] if selection[0] >= 0 else []
+            return FunctionLoadCandidates(leaves, candidates, selection)
     if comparison.get('status') in ('paired', 'cohort'):
         candidates = [row for row in leaves if row['running_delta_ns']
                       > 0 or row['call_delta'] > 0]
@@ -230,13 +254,22 @@ def _rank_running_functions(functions, running_intervals, comparison) -> Functio
 
 
 def _select_running_function(loads: FunctionLoadCandidates, comparison, duration, policy,
-                             initial: StateDecision) -> StateDecision:
+                             initial: StateDecision, observed_running=None, clue_result=None) -> StateDecision:
     """Apply minimum contribution and project the selected function without re-ranking."""
     leaves, candidates = loads.leaves, loads.candidates
     mechanism, status, reason = initial.mechanism, initial.status, initial.reason
     selected_function = initial.selected_function
     other_function_details = initial.other_function_details
     candidate_impact_ns = initial.candidate_impact_ns
+    running_clue = None
+    from .decision_kernel import select_function
+    native_selection = loads.native_selection
+    if native_selection is None:
+        minimum = max(int(float(policy.get('function_load_min_duration_ms', 1.0))*1_000_000),
+                      int(duration*float(policy.get('function_load_min_running_ratio', 0.10))))
+        native_selection = select_function(leaves, comparison.get('status') in ('paired', 'cohort'), minimum)
+    if native_selection is not None:
+        candidates = [leaves[int(native_selection[0])]] if native_selection[0] >= 0 else []
     if not candidates:
         mechanism = 'unknown'
         status = 'insufficient'
@@ -245,24 +278,37 @@ def _select_running_function(loads: FunctionLoadCandidates, comparison, duration
         top = candidates[0]
         explanatory_ns = (top['running_delta_ns'] if comparison.get('status') in ('paired', 'cohort')
                           else top['running_ns'])
-        minimum = max(int(float(policy.get('function_load_min_duration_ms', 1.0))*1_000_000),
-                      int(duration*float(policy.get('function_load_min_running_ratio', 0.10))))
         share = explanatory_ns/duration if duration else 0.0
-        if explanatory_ns < minimum:
+        if (not native_selection[1] if native_selection is not None else explanatory_ns < minimum):
             mechanism = 'unknown'
             status = 'insufficient'
             candidate_impact_ns = max(0, int(explanatory_ns))
             reason = ('未满足供给不足判定条件；%s 的 Running %.2f ms（%d 次）仅解释主要 Running 的 %.0f%%，'
                       '不足以认定为根因') % (top['name'], explanatory_ns/1000000, top['calls'], share*100)
+            from .running_clues import observe,describe
+            # Coverage refers to absolute target Running, not the pair's delta.
+            clue_minimum=max(int(float(policy.get('function_load_min_duration_ms',1.0))*1_000_000),
+                             int(duration*float(policy.get('function_load_min_running_ratio',0.10))))
+            if clue_result is not None:
+                from .running_clues import project
+                running_clue=project(top,duration if observed_running is None else observed_running,clue_result)
+            else:
+                running_clue=observe(leaves,top,duration if observed_running is None else observed_running,
+                                     max(0,explanatory_ns),clue_minimum)
+            if running_clue is not None: reason='未满足供给不足判定条件；'+describe(running_clue)
         else:
             mechanism = 'function_load'
             status = 'supported'
             selected_function = top
-            other_function_details = [dict(
-                name=row['name'], calls=row['calls'],
-                exclusive_running_ns=row['running_ns'])
-                for row in sorted(leaves, key=lambda item:(-item['running_ns'], -item['calls'], item['name']))
-                if row['name'] != top['name'] and row['running_ns'] > 0][:5]
+            if native_selection is not None:
+                other_function_details = [dict(name=leaves[int(i)]['name'],
+                    calls=leaves[int(i)]['calls'], exclusive_running_ns=leaves[int(i)]['running_ns'])
+                    for i in native_selection[3:3+int(native_selection[2])]]
+            else:
+                other_function_details = [dict(name=row['name'], calls=row['calls'],
+                    exclusive_running_ns=row['running_ns'])
+                    for row in sorted(leaves, key=lambda item:(-item['running_ns'], -item['calls'], item['name']))
+                    if row['name'] != top['name'] and row['running_ns'] > 0][:5]
             if comparison.get('status') in ('paired', 'cohort'):
                 reason = ('未满足供给不足判定条件；%s 的 Running 相对基线增加 %.2f ms（目标 %d 次，调用差 %+.0f），'
                           '解释主要 Running 增量的 %.0f%%') % (
@@ -273,7 +319,7 @@ def _select_running_function(loads: FunctionLoadCandidates, comparison, duration
                     top['name'], top['calls'], explanatory_ns/1000000, share*100)
     return StateDecision(mechanism, status, reason, selected_function=selected_function,
                          other_function_details=other_function_details, supply=initial.supply,
-                         candidate_impact_ns=candidate_impact_ns)
+                         candidate_impact_ns=candidate_impact_ns,running_clue=running_clue)
 
 
 def _analyze_running(evidence: StateEvidence, initial: StateDecision) -> StateDecision:
@@ -293,34 +339,47 @@ def _analyze_running(evidence: StateEvidence, initial: StateDecision) -> StateDe
     candidate_impact_ns = initial.candidate_impact_ns
     functions = result.get('functions', [])
     resource_context = result.get('resource_context', {})
-    supply = _observe_running_supply(observation, states, unknown, resource_context, policy)
+    from .core import analyze_running_scope
+    complete_result = (result._frame_running if getattr(result,'_frame_computed',False) else
+                       analyze_running_scope(observation, result, comparison, duration, policy))
+    supply = (complete_result.supply if complete_result is not None else
+              _observe_running_supply(observation, states, unknown, resource_context, policy))
     interrupts = resource_context.get('interrupt_totals_ns', {})
-    interrupt_ns = sum(interrupts.values())
-    interrupt_delta = max([0]+list(resource_delta.get('interrupt_delta_ns', {}).values()))
-    if supply['status'] == 'insufficient':
+    interrupt_ns = sum(interrupts.values()) if complete_result is None else 0
+    interrupt_delta = (max([0]+list(resource_delta.get('interrupt_delta_ns', {}).values()))
+                       if complete_result is None else 0)
+    from .decision_kernel import running_branch
+    branch = (complete_result.branch if complete_result is not None else
+        running_branch(supply['status'] == 'insufficient',
+        comparison.get('status') in ('paired', 'cohort'), duration, interrupt_ns, interrupt_delta))
+    if branch == 1 or (branch is None and supply['status'] == 'insufficient'):
         mechanism = 'cpu_supply'
         status = 'supported'
         reason = ('供给 %.1f%%，按观测最高频率估算可优化 %.2f ms') % (
             (supply.get('supply_ratio') or 0)*100,
             supply.get('impact_duration_ns', 0)/1000000)
-    elif interrupt_ns > max(duration//2, 1_000_000) and interrupts and (
-            comparison.get('status') not in ('paired', 'cohort') or interrupt_delta > 0):
-        name, value = max(interrupts.items(), key=lambda item: item[1])
+    elif branch == 2 or (branch is None and interrupt_ns > max(duration//2, 1_000_000) and interrupts and (
+            comparison.get('status') not in ('paired', 'cohort') or interrupt_delta > 0)):
+        name = complete_result.interrupt if complete_result is not None else max(interrupts, key=interrupts.get)
+        value = interrupts[name]
         mechanism = 'interrupt_pressure'
         status = 'supported'
         reason = ('未满足供给不足判定条件；关键区间内 %s 中断在目标线程同 CPU 的 Running 片段内占用 %.2f ms；'
                   '入口/出口已按事件族、CPU 与向量完成配对') % (name, value/1000000)
     else:
-        loads = _rank_running_functions(functions, resource_context.get(
-            'target_running_intervals'), comparison)
-        return _select_running_function(loads, comparison, duration, policy, replace(initial, supply=supply))
+        loads = (complete_result.loads if complete_result is not None else
+            _rank_running_functions(functions, resource_context.get(
+            'target_running_intervals'), comparison, duration, policy))
+        return _select_running_function(loads, comparison, duration, policy, replace(initial, supply=supply),
+                                        observed_running=states.get('running') or 0,
+                                        clue_result=getattr(result,'_frame_running_clue',None))
     return StateDecision(mechanism, status, reason,
                          selected_function=selected_function,
                          other_function_details=other_function_details,
                          supply=supply,
                          candidate_impact_ns=candidate_impact_ns)
 def _analyze_sleep_blocker(observation, top, constraints, policy,
-                           analyzer: ObservationAnalyzer) -> BlockerEvidence:
+                           analyzer: ObservationAnalyzer, gate=None, projection=None) -> BlockerEvidence:
     """Recurse on attributed evidence, including upstream waits of the blocker."""
     nested_result = top['result']
     nested_result = dict(nested_result)
@@ -328,8 +387,8 @@ def _analyze_sleep_blocker(observation, top, constraints, policy,
     nested_states.setdefault('sleep',0)
     nested_result['states_ns'] = nested_states
     path=tuple(observation.get('_sleep_dependency_path',()))+(observation.get('thread_id'),)
-    if top.get('thread_id') in path or len(path)>int(policy.get('max_wakeup_depth',8)):
-        reason='等待链出现线程循环' if top.get('thread_id') in path else '等待链调查深度预算耗尽'
+    if (gate in (1,2) if gate is not None else top.get('thread_id') in path or len(path)>int(policy.get('max_wakeup_depth',8))):
+        reason='等待链出现线程循环' if (gate==1 if gate is not None else top.get('thread_id') in path) else '等待链调查深度预算耗尽'
         return BlockerEvidence(nested_result,nested_states,
             dict(mechanism='synchronous_wait',status='insufficient',reason=reason))
     nested_observation = dict(observation_id=stable_id('sleep-blocker', [
@@ -340,15 +399,15 @@ def _analyze_sleep_blocker(observation, top, constraints, policy,
         comparison={'status': 'single_dataset'}, result=nested_result)
     nested_constraints = {key: value for key, value in constraints.items()
                           if key != 'allowed_thread_ids'}
-    nested_hypotheses, _, _ = analyzer(nested_observation, nested_observation,
-                                       nested_constraints, policy)
+    nested_hypotheses, _, _ = (projection if projection is not None else
+        analyzer(nested_observation, nested_observation,nested_constraints,policy))
     nested = next((row for row in nested_hypotheses if row.get('status') == 'supported'),
                   nested_hypotheses[0] if nested_hypotheses else None)
     return BlockerEvidence(nested_result, nested_states, nested)
 
 
 def _classify_blocker_priority(main_context, blocker_context, nested_states,
-                               nested) -> BlockerClassification:
+                               nested, native=None) -> BlockerClassification:
     """Explain an established dependency using relative priority and Runnable dominance."""
     # Compare the established dependency's priorities directly;
     # an absolute low-priority threshold is irrelevant here.
@@ -364,16 +423,20 @@ def _classify_blocker_priority(main_context, blocker_context, nested_states,
     runnable_ns = int(nested_states.get('runnable') or 0)
     if not dominant_priority and blocker_priority is not None:
         priority_ns = runnable_ns
-    runnable_dominant = (runnable_ns > max([0]+[int(value or 0)
+    from .sleep_kernel import priority
+    if native is None:
+        native=priority(nested_states,priority_ns,main_priority,blocker_priority,semantics,
+                        blocker_context.get('priority_semantics'),nested)
+    runnable_dominant = (bool(native[2]) if native is not None else runnable_ns > max([0]+[int(value or 0)
                                                 for state, value in nested_states.items() if state != 'runnable']))
     same_semantics = (semantics is not None and semantics ==
                       blocker_context.get('priority_semantics'))
-    lower_priority = (same_semantics and _priority_lower(
+    lower_priority = (bool(native[1]) if native is not None else same_semantics and _priority_lower(
         blocker_priority, main_priority, semantics))
-    dependency_cause = runnable_dependency_cause(blocker_priority, main_priority, semantics,
+    dependency_cause = (None if native is not None else runnable_dependency_cause(blocker_priority, main_priority, semantics,
                                                  runnable_dominant=runnable_dominant, priority_duration=priority_ns,
-                                                 blocker_semantics=blocker_context.get('priority_semantics'))
-    if same_semantics and dependency_cause == 'priority_inversion':
+                                                 blocker_semantics=blocker_context.get('priority_semantics')))
+    if (native[0]==1 if native is not None else same_semantics and dependency_cause == 'priority_inversion'):
         nested = dict(mechanism='priority_inversion', status='supported',
                       reason='阻塞线程优先级 %s 低于等待线程优先级 %s，阻塞贡献区间内以 Runnable 为主（%.2f ms）' % (
                           blocker_priority, main_priority, runnable_ns/1e6),
@@ -382,7 +445,7 @@ def _classify_blocker_priority(main_context, blocker_context, nested_states,
                                            blocker_thread_priority=blocker_priority, runnable_ns=runnable_ns,
                                            priority_duration_ns=priority_ns, durations=priority_rows))
     nested_reason = (nested or {}).get('reason') or '阻塞线程分析未返回具体证据结论'
-    if runnable_dominant and (nested or {}).get('mechanism') != 'priority_inversion':
+    if (native[0]==2 if native is not None else runnable_dominant and (nested or {}).get('mechanism') != 'priority_inversion'):
         if main_priority is None:
             priority_reason = '等待线程优先级未提取，无法比较优先级反转'
         elif blocker_priority is None:
@@ -427,6 +490,11 @@ def _build_sleep_detail(top, blocker: BlockerEvidence,
         priority_comparison=classification.priority_comparison,
         function_load_min_duration_ms=float(policy.get('function_load_min_duration_ms', 1.0)),
         function_load_min_running_ratio=float(policy.get('function_load_min_running_ratio', 0.10)))
+    if (cause or {}).get('running_clue'): diagnostic['running_clue']=cause['running_clue']
+    if result.get('thread_business_context'):
+        from .thread_business import describe
+        diagnostic['thread_business_context']=result['thread_business_context']
+        diagnostic['business_description']=describe(result['thread_business_context'])
     if states.get('sleep'):
         diagnostic['investigated_sleep_ns']=int(states['sleep'])
     return dict(
@@ -450,20 +518,43 @@ def _analyze_sleep(evidence: StateEvidence, initial: StateDecision) -> StateDeci
     sleep_detail = initial.sleep_detail
     candidate_impact_ns = initial.candidate_impact_ns
     analysis = result.get('sleep_investigation') or {}
-    java_lock = _sleep_java_lock(result.get('functions'), analysis.get('segments'))
+    java_lock = (result._frame_java if getattr(result,'_frame_computed',False) else
+                 _sleep_java_lock(result.get('functions'), analysis.get('segments')))
     top = analysis.get('top_blocker') or {}
+    from .sleep_kernel import plan
+    native=(result._frame_wait if getattr(result,'_frame_computed',False) else
+            plan(observation,top,java_lock,analysis.get('segments'),result.get('android_frame_scope'),
+                 policy.get('max_wakeup_depth',8)))
+    if (native is None and result.get('android_frame_scope') and java_lock and
+            java_lock['impact_duration_ns'] < int(top.get('contribution_ns') or 0)):
+        # A tiny main-thread monitor must not hide a larger renderer wait.
+        java_lock = None
     nested_result = top.get('result')
-    if java_lock:
+    from .decision_kernel import wait_branch
+    branch = int(native[0]) if native is not None else wait_branch(java_lock, nested_result, analysis.get('segments'))
+    if branch == 1 or (branch is None and java_lock):
         wait_detail = java_lock
         mechanism = 'lock_contention'
         status = 'supported'
         reason = '%s锁竞争，影响时长 %.2f ms' % (
             java_lock['caller'], java_lock['impact_duration_ns']/1e6)
-    elif nested_result:
-        blocker = _analyze_sleep_blocker(observation, top, constraints, policy, analyze_observation)
-        classification = _classify_blocker_priority(result.get('resource_context') or {},
-                                                    blocker.result.get('resource_context') or {}, blocker.states, blocker.cause)
+    elif branch == 2 or (branch is None and nested_result):
+        waiting_observation = (dict(observation,thread_id=top['waiting_thread_id'])
+                               if top.get('waiting_thread_id') is not None else observation)
+        blocker = _analyze_sleep_blocker(waiting_observation, top, constraints, policy, analyze_observation,
+                                       gate=int(native[1]) if native is not None else None,
+                                       projection=getattr(result,'_frame_nested',None))
+        waiting_context = result.get('resource_context') or {}
+        for component in result.get('frame_thread_facts') or []:
+            if component.get('thread_id') == top.get('waiting_thread_id'):
+                waiting_context = component.get('resource_context') or {}
+                break
+        classification = _classify_blocker_priority(waiting_context,
+                                                    blocker.result.get('resource_context') or {}, blocker.states, blocker.cause,
+                                                    native=getattr(result,'_frame_blocker_priority',None))
         sleep_detail = _build_sleep_detail(top, blocker, classification, policy)
+        if top.get('waiting_thread_id') is not None:
+            sleep_detail['waiting_thread_id'] = top['waiting_thread_id']
         nested, nested_reason = classification.cause, classification.reason
         nested_states = blocker.states
         blocked_function = sleep_detail['blocked_function']
@@ -490,7 +581,7 @@ def _analyze_sleep(evidence: StateEvidence, initial: StateDecision) -> StateDeci
                 blocked_function, blocker_name, nested_reason, state_summary,
                 diagnostic['complete_function_count'], diagnostic['function_count'],
                 diagnostic['unknown_ns']/1e6, int(nested_states.get('sleep') or 0)/1e6,sleep_status)
-    elif analysis.get('segments'):
+    elif branch == 3 or (branch is None and analysis.get('segments')):
         status = 'insufficient'
         reason = '已检查所有不小于100微秒的Sleep，但唤醒关系不足以定位阻塞线程'
     else:
@@ -528,9 +619,10 @@ def _analyze_runnable(evidence: StateEvidence, initial: StateDecision) -> StateD
     target_priority = (dominant_priority or {}).get('scheduler_priority')
     low_priority_ns = int((dominant_priority or {}).get('duration_ns') or 0)
     runnable_ns = int(states.get('runnable', 0) or 0)
-    long_low_priority = (low_priority_ns >= max(
+    low_minimum = max(
         int(float(policy.get('low_priority_min_duration_ms', 1.0))*1_000_000),
-        int(runnable_ns*float(policy.get('low_priority_min_runnable_ratio', 0.5)))))
+        int(runnable_ns*float(policy.get('low_priority_min_runnable_ratio', 0.5))))
+    long_low_priority = low_priority_ns >= low_minimum
     # Raw Linux scheduler priority uses a lower numeric value for a
     # higher priority. The user-provided threshold defines what this
     # analysis considers low; absence of a threshold forbids a firm
@@ -546,14 +638,18 @@ def _analyze_runnable(evidence: StateEvidence, initial: StateDecision) -> StateD
         low_priority_threshold=priority_threshold,
         low_priority_duration_ns=low_priority_ns,
         competitors=[dict(row) for row in competitors[:5]])
-    if long_low_priority and target_is_low_priority:
+    from .decision_kernel import runnable_branch
+    branch = (result._frame_runnable if getattr(result,'_frame_computed',False) else
+              runnable_branch(low_priority_ns, low_minimum, target_priority, priority_threshold,
+                              limit_delta, frequency_delta))
+    if branch == 1 or (branch is None and long_low_priority and target_is_low_priority):
         mechanism = 'priority_insufficiency'
         status = 'supported'
         reason = ('目标线程在低调度优先级 %s 下处于 Runnable %.2f ms') % (
             target_priority, low_priority_ns/1000000)
-    elif limit_delta is not None and limit_delta < 0:
+    elif branch == 2 or (branch is None and limit_delta is not None and limit_delta < 0):
         reason = 'Runnable 等待增加；目标区间 CPU 最高频率约束中位值相对基线降低 %s（Trace 频率单位）' % abs(limit_delta)
-    elif frequency_delta is not None and frequency_delta < 0:
+    elif branch == 3 or (branch is None and frequency_delta is not None and frequency_delta < 0):
         reason = 'Runnable 等待增加；目标区间 CPU 中位频率相对基线降低 %s（Trace 频率单位）' % abs(frequency_delta)
     else:
         reason = 'Runnable 等待 %.2f ms；%s' % (runnable_ns/1e6,
@@ -575,9 +671,11 @@ def _analyze_d(evidence: StateEvidence, initial: StateDecision) -> StateDecision
     wait_detail = initial.wait_detail
     waits = result.get('kernel_wait_context', {})
     blocked = waits.get('blocked_reasons', [])
+    from .kernel_wait_scope import d_wait
+    native_ranked=(result._frame_d if getattr(result,'_frame_computed',False) else d_wait(blocked,normalize_caller_symbol))
     caller_intervals = defaultdict(list)
     caller_fallback_ns = defaultdict(int)
-    for row in blocked:
+    for row in blocked if native_ranked is None else []:
         if row.get('resolved_wait_state') not in (None, 'd') or row.get('io_wait') == 1:
             continue
         caller = normalize_caller_symbol(row.get('caller'))
@@ -596,6 +694,7 @@ def _analyze_d(evidence: StateEvidence, initial: StateDecision) -> StateDecision
         ranked.append(dict(caller=caller, duration_ns=caller_ns, impact_duration_ns=caller_ns,
                            intervals=[dict(start_ns=left, end_ns=right) for left, right in merged]))
     ranked.sort(key=lambda row: (-row['duration_ns'], row['caller']))
+    if native_ranked is not None:ranked=native_ranked
     if ranked and ranked[0]['duration_ns'] > 0:
         wait_detail = ranked[0]
         status = 'supported'
@@ -665,6 +764,25 @@ def _allocate_io_impact(by_file, interval_members):
     # IO interval is the observable blocking budget; allocate that
     # budget once across its events.  This prevents each file from
     # claiming the full interval and double-counting impact.
+    from .decision_kernel import allocate_io, supports
+    packed, source = [], []
+    enabled = supports('perfsage_allocate_io_ordered')
+    if enabled:
+        for group, ((left, right), members) in enumerate(interval_members.items()):
+            for row in members:
+                packed.append((group, row['index'], row['weight'], right-left))
+                source.append((left, right, row))
+    shares = allocate_io(packed) if enabled else None
+    if shares is not None:
+        # Preserve interval/member append ordering as well as exact totals.
+        for native_position in shares[len(source):]:
+            position = int(native_position)
+            left, right, row = source[position]
+            if row['file']:
+                file_item = by_file[row['file']]
+                file_item['impact_duration_ns'] += int(shares[position])
+                file_item['intervals'].append((left, right))
+        return
     for (left, right), members in interval_members.items():
         ordered = sorted(members, key=lambda row: row['index'])
         total_weight = sum(row['weight'] for row in ordered)
@@ -710,9 +828,11 @@ def _analyze_io(evidence: StateEvidence, initial: StateDecision) -> StateDecisio
     mechanism, status, reason = initial.mechanism, initial.status, initial.reason
     io_detail = initial.io_detail
     waits = result.get('kernel_wait_context', {})
-    allocation = _prepare_io_allocation(waits.get('io_requests', []))
-    _allocate_io_impact(allocation.by_file, allocation.interval_members)
-    ranked = _rank_io_files(allocation.by_file)
+    if getattr(result,'_frame_computed',False):ranked=result._frame_io
+    else:
+        allocation = _prepare_io_allocation(waits.get('io_requests', []))
+        _allocate_io_impact(allocation.by_file, allocation.interval_members)
+        ranked = _rank_io_files(allocation.by_file)
     if ranked:
         io_detail = dict(ranked[0])
         io_detail['other_files'] = [dict(row) for row in ranked[1:6]]
@@ -738,6 +858,33 @@ def _analyze_state(state, evidence: StateEvidence, initial: StateDecision,
                    strategies: Optional[Sequence[Tuple[str, StateAnalyzer]]] = None) -> StateDecision:
     """Select one strategy; evidence and primary precedence remain with the caller."""
     strategies = _STATE_ANALYZERS if strategies is None else strategies
+    # Priority and wait-caller semantics belong to individual threads, while
+    # state selection and function-load accounting belong to the entire frame.
+    # Reuse the established strategies, then prefer the largest explained cost.
+    components = evidence.result.get('frame_thread_facts') or []
+    if components and state in ('runnable','d','io') and getattr(evidence.result,'_frame_computed',False):
+        component=(getattr(evidence.result,'_frame_components',{}) or {}).get(state)
+        if component is not None:
+            duration=int((component.get('states_ns') or {}).get(state) or 0)
+            tid=next((row.get('thread_id') for row in component.get('functions') or []),component.get('thread_id'))
+            local=replace(evidence,result=component,states=component.get('states_ns') or {},
+                observation=dict(evidence.observation,thread_id=tid),duration=min(duration,evidence.duration),
+                unknown=int(component.get('unknown_ns') or 0))
+            return _analyze_state(state,local,initial,strategies)
+    if components and state in ('runnable', 'd', 'io'):
+        outcomes = []
+        for component in components:
+            duration = int((component.get('states_ns') or {}).get(state) or 0)
+            if duration <= 0: continue
+            tid = next((row.get('thread_id') for row in component.get('functions') or []),
+                       component.get('thread_id'))
+            local = replace(evidence, result=component, states=component.get('states_ns') or {},
+                observation=dict(evidence.observation, thread_id=tid),
+                duration=min(duration,evidence.duration), unknown=int(component.get('unknown_ns') or 0))
+            outcome = _analyze_state(state, local, initial, strategies)
+            outcomes.append((outcome.candidate_impact_ns, duration, outcome))
+        if outcomes:
+            return max(outcomes, key=lambda row: (row[0],row[1]))[2]
     for selected, analyzer in strategies:
         if selected == state:
             return analyzer(evidence, initial)
@@ -811,6 +958,13 @@ def _build_decision_records(observation, constraints, decision, hypotheses):
 
 
 def analyze_observation(observation, facts, constraints=None, policy=None, selected_state=None):
+    """Shared entry: native complete scope, legacy oracle for unsupported facts."""
+    from .frame_kernel import analyze
+    value=analyze(observation,facts,constraints or {},policy or {},selected_state,_project_observation)
+    return value if value is not None else _project_observation(observation,facts,constraints,policy,selected_state)
+
+
+def _project_observation(observation, facts, constraints=None, policy=None, selected_state=None):
     constraints = constraints or {}
     policy = policy or {}
     result = facts.get('result') or facts
@@ -833,6 +987,7 @@ def analyze_observation(observation, facts, constraints=None, policy=None, selec
     wait_detail = None
     io_detail = None
     sleep_detail = None
+    running_clue = None
     priority_detail = None
     candidate_impact_ns = 0
     allowed_threads = constraints.get('allowed_thread_ids')
@@ -850,22 +1005,32 @@ def analyze_observation(observation, facts, constraints=None, policy=None, selec
                                reason='scheduler_evidence_missing'))
         decision.append(('inspect_scheduler', 'stop', '缺少调度事实且当前无补证能力'))
     else:
-        no_positive_pair = comparison.get('status') in ('paired', 'cohort') and not positive_deltas
-        if no_positive_pair:
-            dominant = max(states, key=states.get)
-            duration = 0
-            delta_basis = True
-        elif positive_deltas:
-            dominant = max(positive_deltas, key=positive_deltas.get)
-            duration = positive_deltas[dominant]
-            delta_basis = True
+        from .decision_kernel import choose_state
+        if getattr(result,'_frame_computed',False):
+            from .frame_kernel import STATES
+            row=result._frame_plans[0 if selected_state is None else STATES.index(selected_state)+1]
+            selection=(STATES[int(row[0])],int(row[1]),bool(row[2]),bool(row[3]))
         else:
-            dominant = max(states, key=states.get)
-            duration = states[dominant]
-            delta_basis = False
-        if selected_state is not None:
-            dominant = selected_state
-            duration = max(0, state_deltas.get(dominant, 0)) if delta_basis else states[dominant]
+            selection = choose_state(states, state_deltas, comparison.get('status') in ('paired', 'cohort'), selected_state)
+        if selection is not None:
+            dominant, duration, delta_basis, no_positive_pair = selection
+        else:
+            no_positive_pair = comparison.get('status') in ('paired', 'cohort') and not positive_deltas
+            if no_positive_pair:
+                dominant = max(states, key=states.get)
+                duration = 0
+                delta_basis = True
+            elif positive_deltas:
+                dominant = max(positive_deltas, key=positive_deltas.get)
+                duration = positive_deltas[dominant]
+                delta_basis = True
+            else:
+                dominant = max(states, key=states.get)
+                duration = states[dominant]
+                delta_basis = False
+            if selected_state is not None:
+                dominant = selected_state
+                duration = max(0, state_deltas.get(dominant, 0)) if delta_basis else states[dominant]
         mechanism = {'running': 'function_load', 'runnable': 'cpu_supply', 'sleep': 'synchronous_wait',
                      'd': 'lock_contention', 'io': 'io_blocking'}[dominant]
         status = 'candidate'
@@ -888,6 +1053,14 @@ def analyze_observation(observation, facts, constraints=None, policy=None, selec
             sleep_detail = outcome.sleep_detail
             candidate_impact_ns = outcome.candidate_impact_ns
             priority_detail = outcome.priority_detail
+            running_clue = outcome.running_clue
+        from .thread_business import describe as describe_business
+        business_contexts=[result.get('thread_business_context'),
+            ((sleep_detail or {}).get('analysis_diagnostic') or {}).get('thread_business_context')]
+        for context in business_contexts:
+            if context:
+                description=describe_business(context)
+                if description not in reason:reason+='；'+description
         if mechanism in excluded:
             status = 'insufficient'
             reason = '用户约束排除了机制 '+mechanism
@@ -912,6 +1085,9 @@ def analyze_observation(observation, facts, constraints=None, policy=None, selec
                                io_detail=io_detail,
                                sleep_detail=sleep_detail,
                                supply_counterfactual=supply if dominant == 'running' else None))
+        if running_clue is not None: hypotheses[-1]['running_clue']=running_clue
+        if result.get('thread_business_context'):
+            hypotheses[-1]['thread_business_context']=result['thread_business_context']
     _append_network_causes(observation, result, policy, comparison, positive_deltas,
                            excluded, decision, hypotheses)
     optimization = _build_optimization(observation, hypotheses, selected_function)

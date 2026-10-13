@@ -135,7 +135,8 @@ def analysis_failure_summary(workspace,result):
     path=result.get('artifacts',{}).get('analysis.json')
     expected=Path(workspace).resolve()/'e'/result['run_id']/'analysis.json'
     if not path or Path(path).resolve()!=expected:return summary
-    try:payload=json.loads(expected.read_text(encoding='utf-8'))
+    from ..vnext.result_store import read_result
+    try:payload=read_result(expected,('stage_metrics','coverage'))
     except (OSError,ValueError):return summary
     stages=payload.get('stage_metrics',[])
     # MemoryError often has an empty message. Its type remains authoritative;
@@ -168,14 +169,13 @@ def submit_analysis(store,job,request):
     for entry in entries:
         if entry.get('context_key'):auxiliary.setdefault(entry['context_key'],[]).append(entry)
     contexts={}
-    for rows in auxiliary.values():
-        operations=[row['path'] for row in rows if row['kind']=='operations']
-        maps=[row['path'] for row in rows if row['kind']=='io_map']
-        if not operations or len(maps)!=1:raise ValueError('version_auxiliary_incomplete')
-        import os
-        directory=os.path.commonpath([str(Path(path).parent) for path in operations])
+    from .prepared_metadata import contexts as auxiliary_contexts
+    grouped_contexts=auxiliary_contexts(entries)
+    for key,rows in auxiliary.items():
+        context=grouped_contexts.get(key)
+        if context is None:continue
         for row in rows:
-            if row['kind']=='trace':contexts[row['path']]=dict(data_directory=directory,operation_files=operations,io_map_file=maps[0],capture_name=Path(row['name']).name)
+            if row['kind']=='trace':contexts[row['path']]=dict(context,capture_name=Path(row['name']).name)
     if contexts:
         config['source_contexts']=contexts
         with store.db() as db:provider=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
@@ -190,6 +190,12 @@ def submit_analysis(store,job,request):
             context['file_identity']=entry['file_identity']
             context['prepared_format']=entry.get('format')
     if contexts:config['source_contexts']=contexts
+    from .prepared_metadata import for_analysis
+    prepared=for_analysis(store,request)
+    if prepared is not None:config['prepared_local_tools']=prepared
+    if any(context.get('io_map_prepared') for context in contexts.values()) and not (config.get('io_conversion') or {}).get('enabled'):
+        config['io_conversion']=dict(enabled=True,mode='directory_map',
+            semantic_version='prepared-directory-map/1',executable=sys.executable)
     # The service profile cannot implicitly select historical runs.
     config['history_runs']=[]
     if request.get('mode') and request.get('kind','trace')!='startup':

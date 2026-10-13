@@ -121,6 +121,7 @@ def test_excel_rows_bind_selected_traces_and_preserve_windows(tmp_path, monkeypa
                dict(asset_id='sheet', path=str(path), kind='windows')]
     monkeypatch.setattr(worker, 'execution_workspace', lambda *args: tmp_path)
     monkeypatch.setattr(worker, 'frozen_inputs', lambda *args: entries)
+    monkeypatch.setattr('perfsage.workbench.prepared_metadata.for_analysis',lambda *args:None)
     monkeypatch.setattr(worker, 'save_projection', lambda *args, **kwargs: None)
     monkeypatch.setattr(worker, 'cancellation_requested', lambda *args: False)
     calls = []

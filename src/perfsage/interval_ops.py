@@ -5,6 +5,7 @@ No query-by-state Cartesian matrix is constructed.
 """
 import ctypes
 import os
+from array import array
 from numbers import Integral
 from pathlib import Path
 from .native_library import discover_native_library
@@ -23,6 +24,22 @@ def native_library():
     ptr=ctypes.POINTER(ctypes.c_int64);size=ctypes.POINTER(ctypes.c_size_t)
     lib.perfsage_state_totals.argtypes=[ptr,ptr,ptr,ptr,ctypes.c_size_t,ctypes.c_size_t,ptr,ctypes.c_size_t,ptr]
     lib.perfsage_state_totals.restype=ctypes.c_int
+    if hasattr(lib,'perfsage_small_state_totals'):
+        lib.perfsage_small_state_totals.argtypes=lib.perfsage_state_totals.argtypes
+        lib.perfsage_small_state_totals.restype=ctypes.c_int
+    if hasattr(lib,'perfsage_selected_state_totals'):
+        lib.perfsage_selected_state_totals.argtypes=[ptr,ptr,ptr,ctypes.c_size_t,ptr,ctypes.c_size_t,ptr]
+        lib.perfsage_selected_state_totals.restype=ctypes.c_int
+    if hasattr(lib,'perfsage_selected_state_totals_many'):
+        lib.perfsage_selected_state_totals_many.argtypes=[ctypes.POINTER(ptr),ctypes.POINTER(ptr),
+            ctypes.POINTER(ptr),ctypes.POINTER(ctypes.c_size_t),ctypes.c_size_t,ptr,ctypes.c_size_t,ptr]
+        lib.perfsage_selected_state_totals_many.restype=ctypes.c_int
+    if hasattr(lib,'perfsage_state_prefix'):
+        lib.perfsage_state_prefix.argtypes=[ptr,ptr,ptr,ctypes.c_size_t,ctypes.c_size_t,ptr]
+        lib.perfsage_state_prefix.restype=ctypes.c_int
+    if hasattr(lib,'perfsage_validate_state_rows'):
+        lib.perfsage_validate_state_rows.argtypes=[ptr,ctypes.c_size_t]
+        lib.perfsage_validate_state_rows.restype=ctypes.c_int
     lib.perfsage_interval_pairs.argtypes=[ptr,ctypes.c_size_t,ptr,ctypes.c_size_t,ptr,ctypes.c_size_t,size]
     lib.perfsage_interval_pairs.restype=ctypes.c_int
     if hasattr(lib,'perfsage_interval_pairs_alloc'):
@@ -101,6 +118,8 @@ def interval_pairs(function_intervals,query_intervals,backend='numpy',max_cells=
     # Such dense batches benefit from broadcasting, without per-window sorts.
     candidates=sum(max(0,int(right)-int(left)) for left,right in zip(lefts,rights))
     if candidates*4>=len(f)*len(q):
+        if len(f)>=4096 and len(q)>=16:
+            return _sweep_pairs(functions,queries)
         return broadcast_pairs()
     chunk=max(1,int(max_cells));result=[]
     for query_index,(left,right) in enumerate(zip(lefts,rights)):
@@ -113,7 +132,35 @@ def interval_pairs(function_intervals,query_intervals,backend='numpy',max_cells=
     return result
 
 
+def _sweep_pairs(functions, queries):
+    """Output-sensitive sweep, including nested spans and tied boundaries.
+
+    Emit at the later start, expire ends first (half-open). No Cartesian
+    boolean matrix and no long-parent prefix-maximum degeneration.
+    """
+    from heapq import heappush, heappop, merge
+    def starts(rows,kind):
+        for i in sorted(range(len(rows)),key=lambda index:rows[index][0]):
+            a,b=rows[i]
+            yield a,kind,i,b
+    active=[set(),set()];ends=[[],[]];result=[]
+    for stamp,kind,index,end in merge(starts(functions,0),starts(queries,1)):
+        for side in (0,1):
+            while ends[side] and ends[side][0][0]<=stamp:
+                _,expired=heappop(ends[side]);active[side].remove(expired)
+        if kind==0: result.extend((q,index) for q in active[1])
+        else: result.extend((index,f) for f in active[0])
+        active[kind].add(index);heappush(ends[kind],(end,index))
+    result.sort()
+    return result
+
+
 def integer(value):
+    # Parser-produced facts are built-in ints. Avoid the numbers ABC machinery
+    # on millions of calls, retaining its acceptance for integer subclasses.
+    if type(value) is int:
+        if 0 <= value <= LIMIT:return value
+        raise ValueError('expected nonnegative signed-int64 nanoseconds')
     if isinstance(value, bool) or not isinstance(value, Integral) or not 0 <= value <= LIMIT:
         raise ValueError('expected nonnegative signed-int64 nanoseconds')
     return int(value)
@@ -127,28 +174,116 @@ class StateDurationOperator:
         # Exited is a lifecycle fact, not scheduled or blocked CPU time. Keep
         # it in validation, but omit it from the selected-state accumulation.
         # Other undeclared states still raise instead of silently hiding them.
-        self.rows = [(integer(a), integer(b),
-                      -1 if s=='exited' and s not in self.states else self.states.index(s))
-                     for a,b,s,*_ in rows]
-        if any(b <= a for a,b,_ in self.rows):
+        # Validate all conversions before range/order checks, retaining the
+        # reference's error precedence. Pack integers, not a second Trace-sized
+        # forest of Python tuples. This buffer is immutable after construction.
+        packed=array('q')
+        for a,b,s,*_ in rows:
+            packed.extend((integer(a),integer(b),
+                           -1 if s=='exited' and s not in self.states else self.states.index(s)))
+        validation=None
+        if len(packed)>=192:
+            try:
+                lib=native_library()
+                if hasattr(lib,'perfsage_validate_state_rows'):
+                    pointer=(ctypes.c_int64*len(packed)).from_buffer(packed)
+                    validation=lib.perfsage_validate_state_rows(pointer,len(packed)//3)
+            except (RuntimeError,OSError):pass
+        if validation==2 or (validation is None and any(packed[i+1]<=packed[i] for i in range(0,len(packed),3))):
             raise ValueError('state intervals must have positive duration')
-        if any(r[0] < l[1] for l,r in zip(self.rows,self.rows[1:])):
+        if validation==3 or (validation is None and any(packed[i]<packed[i-2] for i in range(3,len(packed),3))):
             raise ValueError('state intervals must be sorted and nonoverlapping')
-        if any(row[2]<0 for row in self.rows):
-            self.rows = [row for row in self.rows if row[2]>=0]
+        if any(packed[i]<0 for i in range(2,len(packed),3)):
+            packed=array('q',(value for i in range(0,len(packed),3) if packed[i+2]>=0
+                              for value in packed[i:i+3]))
+        self._packed=packed
         self._arrays = None
+        self._selected_arrays = {}
         self._library = None
+
+    def _iter_rows(self):
+        for i in range(0,len(self._packed),3):
+            yield self._packed[i],self._packed[i+1],self._packed[i+2]
+
+    @property
+    def rows(self):
+        """Compatibility projection; production queries borrow packed buffers."""
+        return list(self._iter_rows())
+
+    def query_state(self, windows, state, backend='numpy'):
+        """Measure one state without building the all-state prefix matrix."""
+        if state not in self.states:raise ValueError('unknown selected state: '+str(state))
+        windows=[(integer(a),integer(b)) for a,b in windows]
+        if any(b<a for a,b in windows):raise ValueError('query interval end precedes start')
+        if backend not in ('python','numpy','cpp'):raise ValueError('unknown interval backend: '+backend)
+        code=self.states.index(state)
+        if backend=='python':
+            return [sum(max(0,min(b,y)-max(a,x)) for x,y,s in self._iter_rows() if s==code)
+                    for a,b in windows]
+        import numpy as np
+        starts,ends,prefix=self.selected_buffers(state)
+        queries=np.asarray(windows,dtype=np.int64).reshape(-1,2)
+        out=np.zeros(len(queries),dtype=np.int64)
+        if backend=='cpp':
+            lib=native_library()
+            if hasattr(lib,'perfsage_selected_state_totals'):
+                ptr=ctypes.POINTER(ctypes.c_int64)
+                pointer=lambda a:a.ctypes.data_as(ptr)
+                error=lib.perfsage_selected_state_totals(pointer(starts),pointer(ends),pointer(prefix),
+                    len(starts),pointer(queries),len(queries),pointer(out))
+                if error:raise RuntimeError('native selected state query rejected inputs: '+str(error))
+                return out
+        # Older optional native builds retain the exact NumPy replacement.
+        # No implicit change to validation or selected-state semantics.
+        if len(starts) and len(queries):
+            lo=np.searchsorted(ends,queries[:,0],side='right')
+            hi=np.searchsorted(starts,queries[:,1],side='left')
+            valid=np.flatnonzero((hi>lo)&(queries[:,1]>queries[:,0]))
+            if len(valid):
+                left,right=lo[valid],hi[valid]
+                out[valid]=prefix[right]-prefix[left]
+                out[valid]-=np.maximum(0,queries[valid,0]-starts[left])
+                out[valid]-=np.maximum(0,ends[right-1]-queries[valid,1])
+        return out
+
+    def selected_buffers(self,state):
+        """Borrow immutable numeric buffers for bounded synchronous batch kernels."""
+        import numpy as np
+        code=self.states.index(state)
+        if code not in self._selected_arrays:
+            from .analysis.state_buffer_kernel import build
+            native=build(self._packed,code)
+            if native is not None:
+                self._selected_arrays[code]=native
+                return native
+            raw=np.frombuffer(self._packed,dtype=np.int64).reshape(-1,3)
+            selected=raw[:,2]==code
+            starts=raw[selected,0];ends=raw[selected,1];count=len(starts)
+            prefix=np.empty(count+1,dtype=np.int64);prefix[0]=0
+            np.cumsum(ends-starts,dtype=np.int64,out=prefix[1:])
+            self._selected_arrays[code]=(starts,ends,prefix)
+        return self._selected_arrays[code]
 
     def _numpy_arrays(self):
         import numpy as np
         if self._arrays is None:
-            raw = np.asarray(self.rows, dtype=np.int64).reshape(-1,3)
-            starts = np.ascontiguousarray(raw[:,0])
-            ends = np.ascontiguousarray(raw[:,1])
-            codes = np.ascontiguousarray(raw[:,2])
-            prefix = np.zeros((len(self.states),len(raw)+1),dtype=np.int64)
-            for code in range(len(self.states)):
-                prefix[code,1:] = np.cumsum(np.where(codes==code,ends-starts,0),dtype=np.int64)
+            # Allocate only the retained columns, never an N*3 temporary plus
+            # three strided copies. This is shared by both query backends.
+            raw=np.frombuffer(self._packed,dtype=np.int64).reshape(-1,3);count=len(raw)
+            starts=np.ascontiguousarray(raw[:,0]);ends=np.ascontiguousarray(raw[:,1])
+            codes=np.ascontiguousarray(raw[:,2])
+            prefix=np.empty((len(self.states),count+1),dtype=np.int64)
+            try:library=native_library()
+            except (RuntimeError,OSError):library=None
+            if library is not None and hasattr(library,'perfsage_state_prefix'):
+                pointer=lambda a:a.ctypes.data_as(ctypes.POINTER(ctypes.c_int64))
+                status=library.perfsage_state_prefix(pointer(starts),pointer(ends),pointer(codes),
+                    count,len(self.states),pointer(prefix))
+                if status:raise RuntimeError('native state prefix rejected validated inputs: '+str(status))
+            else:
+                durations=ends-starts;prefix[:,0]=0
+                for code in range(len(self.states)):
+                    np.cumsum(np.where(codes==code,durations,0),dtype=np.int64,out=prefix[code,1:])
             self._arrays = starts,ends,codes,prefix
         return self._arrays
 
@@ -188,7 +323,7 @@ class StateDurationOperator:
             values=[]
             for a,b in windows:
                 row=[0]*len(self.states)
-                for x,y,s in self.rows:
+                for x,y,s in self._iter_rows():
                     row[s]+=max(0,min(b,y)-max(a,x))
                 values.append(row+[b-a-sum(row)])
             return values
@@ -197,6 +332,15 @@ class StateDurationOperator:
         starts,ends,codes,prefix=self._numpy_arrays()
         if backend == 'cpp':
             return self._cpp(queries,starts,ends,codes,prefix)
+        if 0<len(queries)<=16:
+            try:library=native_library()
+            except (RuntimeError,OSError):library=None
+            if library is not None and hasattr(library,'perfsage_small_state_totals'):
+                # Many tiny graph queries otherwise release/reacquire the GIL
+                # across several NumPy operations. Large vector batches remain
+                # NumPy; this optional kernel delegates the existing C++ ABI.
+                self._library=library
+                return self._cpp(queries,starts,ends,codes,prefix,small=True)
         out=np.zeros((len(queries),len(self.states)+1),dtype=np.int64)
         if len(queries) and len(starts):
             lo=np.searchsorted(ends,queries[:,0],side='right')
@@ -210,14 +354,15 @@ class StateDurationOperator:
         out[:,-1]=queries[:,1]-queries[:,0]-out[:,:-1].sum(axis=1)
         return out
 
-    def _cpp(self,queries,starts,ends,codes,prefix):
+    def _cpp(self,queries,starts,ends,codes,prefix,small=False):
         import numpy as np
         if self._library is None:
             self._library=native_library()
         out=np.zeros((len(queries),len(self.states)+1),dtype=np.int64)
         def pointer(a):
             return a.ctypes.data_as(ctypes.POINTER(ctypes.c_int64))
-        code=self._library.perfsage_state_totals(pointer(starts),pointer(ends),pointer(codes),
+        function=(self._library.perfsage_small_state_totals if small else self._library.perfsage_state_totals)
+        code=function(pointer(starts),pointer(ends),pointer(codes),
             pointer(prefix),len(starts),len(self.states),pointer(queries),len(queries),pointer(out))
         if code:
             raise RuntimeError('native interval query rejected inputs: '+str(code))

@@ -3,6 +3,7 @@ from collections import OrderedDict
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
 from dataclasses import dataclass
 from multiprocessing import get_context
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -52,6 +53,15 @@ def evaluate_source(payloads,cancel_path):
 class InvestigationRuntime:
     def __init__(self,workers,check=lambda:None,cancel_path=None):
         self.workers=max(1,int(workers));self.check=check;self.cancel_path=cancel_path;self.pool=None
+        self._capacity=self.workers
+
+    @contextmanager
+    def capacity(self,workers):
+        """Reuse the run-owned pool without exceeding this execution's slots."""
+        previous=self._capacity
+        self._capacity=min(self.workers,max(1,int(workers)))
+        try:yield self
+        finally:self._capacity=previous
 
     def __enter__(self):return self
 
@@ -62,13 +72,18 @@ class InvestigationRuntime:
         jobs=list(jobs);groups=OrderedDict()
         for position,job in enumerate(jobs):
             groups.setdefault(job.observation['source_id'],[]).append((position,job))
-        if self.workers==1 or len(groups)<2:
+        # Large sources must not become a single huge serialized task. Pure
+        # window investigations are independent even within one Trace; keep
+        # small sources together to amortize process dispatch overhead.
+        batches=[members[offset:offset+8] for members in groups.values()
+                 for offset in range(0,len(members),8)]
+        if self._capacity==1 or len(batches)<2:
             for job in jobs:
                 self.check();yield job()
             return
         if self.pool is None:
             self.pool=ProcessPoolExecutor(max_workers=self.workers,mp_context=get_context('spawn'))
-        pending=[];iterator=iter(groups.values());results=[None]*len(jobs)
+        pending=[];iterator=iter(batches);results=[None]*len(jobs)
         def submit():
             self.check()
             try:members=next(iterator)
@@ -76,7 +91,7 @@ class InvestigationRuntime:
             future=self.pool.submit(evaluate_source,[job.payload() for _,job in members],self.cancel_path)
             pending.append((members,future));return True
         try:
-            for _ in range(self.workers):
+            for _ in range(self._capacity):
                 if not submit():break
             while pending:
                 self.check()

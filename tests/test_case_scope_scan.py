@@ -1,7 +1,6 @@
 from perfsage.case_scope_scan import scoped_scan
 from perfsage.active_diagnosis import ActiveDiagnosisOrchestrator
 from perfsage.analysis_state import AnalysisState
-from perfsage.analysis_task_graph import AnalysisNode, AnalysisTaskGraph
 
 
 def prepared():
@@ -41,23 +40,6 @@ def test_no_target_jank_scopes_keep_statistics_without_discovery(monkeypatch):
     assert len(skipped)==3
     assert all(s['target']['frame_count']==2 and not s['directions'] and not s['interval_findings'] for s in skipped)
     assert all(set(h['impact_candidate_frame_keys']) <= {'1::1'} for h in scan['hypotheses'])
-
-
-def test_strategy_owns_routing_and_step_cannot_override(tmp_path):
-    state = AnalysisState(tmp_path/'s.db','test')
-    nodes = [AnalysisNode('a','a',lambda c: {'context':c,'next':'b'}),
-             AnalysisNode('b','b',lambda c: {'context':c})]
-    graph = AnalysisTaskGraph(nodes,state,routes={'a':('b',)})
-    assert graph.run('p','a',{})['stop_reason'] == 'node_failed:ValueError'
-
-
-def test_static_route_never_calls_selector(tmp_path):
-    def forbidden(*args):
-        raise AssertionError('explicit next must not call model')
-    nodes = [AnalysisNode('a','a',lambda c: {'context':dict(c,a=True)}),
-             AnalysisNode('b','b',lambda c: {'context':dict(c,b=True)})]
-    graph = AnalysisTaskGraph(nodes,AnalysisState(tmp_path/'s.db','test'),forbidden,routes={'a':('b',)})
-    assert graph.run('p','a',{})['context'] == {'a':True,'b':True}
 
 
 def test_interval_observation_drives_both_tree_routes(monkeypatch):

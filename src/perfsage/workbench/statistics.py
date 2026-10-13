@@ -87,18 +87,15 @@ def published_statistics(store, job, **query):
     from .artifacts import _controlled
     path = _controlled(store, job['project_id'], row['path'])
     # Stream one observation at a time, not a second in-memory Trace/result tree.
-    import ijson
     with path.open('rb') as stream:
         digest=hashlib.sha256()
         for chunk in iter(lambda:stream.read(1024*1024),b''):digest.update(chunk)
         if digest.hexdigest()!=row['sha256']:raise WorkbenchError('artifact_changed',409)
-        stream.seek(0)
-        events=ijson.parse(stream,use_float=True)
-        for prefix,event,value in events:
-            if prefix=='findings' and event=='start_array':break
-        else:
-            raise WorkbenchError('statistics_schema_unsupported', 400, message='当前统计支持帧／时间窗丢帧分析结果；启动结果暂不支持此统计口径。')
-        result=aggregate_result({'findings':ijson.items(events,'findings.item')},**query)
+    from ..vnext.result_store import ResultReader
+    reader=ResultReader(path)
+    if not reader.has_field('findings'):
+        raise WorkbenchError('statistics_schema_unsupported', 400, message='当前统计支持帧／时间窗丢帧分析结果；启动结果暂不支持此统计口径。')
+    result=aggregate_result({'findings':reader.iter_findings()},**query)
     result['job_id'] = job['id']
     return result
 

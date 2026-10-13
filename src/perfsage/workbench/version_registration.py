@@ -1,4 +1,4 @@
-"""Version selection registration without creating acquisition work."""
+"""Register frozen version selections and replay auxiliary preparation jobs."""
 import json
 from .contracts import WorkbenchError
 
@@ -20,5 +20,7 @@ def replay_registration(db,project,creator,key,groups):
         frozen=json.loads(data['request'])
         if frozen.get('version_import_key')==key:
             if frozen.get('version_selection')!=groups:raise WorkbenchError('idempotency_conflict',409)
-            return dict(id=data['id'],job_id=None,status=data['status'])
+            preparation=db.execute("SELECT id,status FROM jobs WHERE dataset_id=? AND kind='prepare' ORDER BY created DESC LIMIT 1",(data['id'],)).fetchone()
+            return dict(id=data['id'],job_id=preparation['id'] if preparation else None,
+                        status=preparation['status'] if preparation else data['status'])
     return None

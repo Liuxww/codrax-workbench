@@ -41,7 +41,7 @@ def recover_application_labels(findings,sources):
     return output
 
 
-def resolve_frame_trace_names(frames, findings, sources):
+def pending_name_refs(frames,findings,sources):
     paths = {row['source_id']: row.get('path') for row in sources}
     pending = defaultdict(list)
     for frame in frames:
@@ -66,9 +66,19 @@ def resolve_frame_trace_names(frames, findings, sources):
                         track['thread_name'] = display_thread_name(None, track.get('thread_key', '?'))
                     else:
                         pending[path].append((tid, track))
+    return pending
+
+
+def resolve_frame_trace_names(frames, findings, sources, name_cache=None):
+    pending=pending_name_refs(frames,findings,sources)
     # One source scan for all missing labels, including repeated frame tracks.
     for path, tracks in pending.items():
-        names = recover_thread_names(path, {tid for tid, _ in tracks}, {})
+        requested={tid for tid,_ in tracks}
+        cached=dict((name_cache or {}).get(path,{}))
+        missing=requested-cached.keys()
+        if missing:cached.update(recover_thread_names(path,missing,{}))
+        if name_cache is not None:name_cache[path]=cached
+        names={tid:cached[tid] for tid in requested}
         for tid, track in tracks:
             track['thread_name'] = names[tid]
     for frame in frames:

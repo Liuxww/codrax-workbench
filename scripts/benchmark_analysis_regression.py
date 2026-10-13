@@ -45,6 +45,34 @@ def conclusions(result):
                 impact_attribution=result.get('impact_attribution'))
 
 
+def reference_evidence_hotpaths():
+    """Restore only this iteration's query/reduction/storage implementations."""
+    import inspect
+    from perfsage import trace_pipeline_vnext as pipeline
+    from perfsage.vnext import case_checkpoint,checkpoint_evidence
+    source=inspect.getsource(pipeline._measure_competitors)
+    source=source.replace('measured = _query_interval_batch(other_operator, deep_windows+runnable_windows, backend)',
+        'measured = _query_interval_batch(other_operator, deep_windows, backend)')
+    source=source.replace('runnable_values = measured[len(deep_windows):]',
+        'runnable_values = _query_interval_batch(other_operator, runnable_windows, backend)')
+    exec(compile(source,'<separate-state-batches>','exec'),pipeline.__dict__)
+    tree=ast.parse(subprocess.check_output(['git','show',
+        'HEAD:src/perfsage/vnext/case_checkpoint.py'],cwd=str(ROOT)).decode('utf8'))
+    node=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='combine')
+    namespace=dict(case_checkpoint.__dict__)
+    exec(compile(ast.Module(body=[node],type_ignores=[]),'<materialized-receipts>','exec'),namespace)
+    original=namespace['combine']
+    def old_combine(receipts,manifest,excluded,*,finding_projector=None):
+        parsed,facts,evidence,investigation=original(list(receipts),manifest,excluded)
+        if finding_projector is not None:
+            from dataclasses import replace
+            rows=[finding_projector(row) for row in investigation.findings]
+            facts=replace(facts,observations=rows);investigation=replace(investigation,findings=rows)
+        return parsed,facts,evidence,investigation
+    case_checkpoint.combine=old_combine
+    checkpoint_evidence.encode=lambda checkpoint:checkpoint
+
+
 def report_projection(run):
     html=(run/'report.html').read_text(encoding='utf8')
     marker='const REPORT_DATA = '
@@ -75,7 +103,10 @@ def main():
     parser.add_argument('--workers',type=int,default=2)
     parser.add_argument('--reference',type=Path)
     parser.add_argument('--reference-hotpaths',action='store_true')
+    parser.add_argument('--reference-evidence-hotpaths',action='store_true')
     parser.add_argument('--compare-only',action='store_true')
+    parser.add_argument('--indexed-results',action='store_true',help='Exercise external result/report even for a small real cohort')
+    parser.add_argument('--reference-population',action='store_true',help='Retain full case findings during reduction, for a controlled comparison')
     args=parser.parse_args()
     workspace=args.workspace.resolve()
     if args.compare_only:
@@ -93,6 +124,20 @@ def main():
         return
     if workspace.exists():parser.error('use a new workspace; existing results are preserved')
     if args.reference_hotpaths:reference_hotpaths()
+    if args.reference_evidence_hotpaths:reference_evidence_hotpaths()
+    if args.reference_population:
+        from perfsage.vnext.population_evidence import PopulationEvidence
+        def full_add(self,row):self._views.append(row);return row
+        PopulationEvidence.add=full_add
+        PopulationEvidence.iter_expanded=lambda self:iter(self._views)
+    if args.indexed_results:
+        original_write=engine.write_json
+        def indexed_write(path,value):
+            if Path(path).name=='analysis.json':
+                from perfsage.vnext.result_store import write_result
+                return write_result(path,value)
+            return original_write(path,value)
+        engine.write_json=indexed_write
     start=perf_counter()
     run=engine.create_run(args.target,workspace,baseline=args.baseline,config_path=args.config,workers=args.workers)
     imported=perf_counter()-start
@@ -130,7 +175,7 @@ def main():
         reference_measurement=engine.read_json(args.reference.parent/'measurement.json')
         old=report_projection(Path(reference_measurement['run']));new=report_projection(run)
         report_equality={key:old.get(key)==new.get(key) for key in set(old)|set(new)}
-    report=dict(run=str(run),reference_hotpaths=args.reference_hotpaths,
+    report=dict(run=str(run),reference_hotpaths=args.reference_hotpaths,indexed_results=args.indexed_results,reference_population=args.reference_population,
                 import_seconds=round(imported,4),analysis_and_report_seconds=round(elapsed,4),
                 status=result['status'],sampled_peak_tree_rss_bytes=peak[0],
                 sources=len(result['sources']),findings=len(result['findings']),

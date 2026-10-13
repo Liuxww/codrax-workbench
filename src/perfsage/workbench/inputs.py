@@ -531,6 +531,22 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None):
             path, _ = _authorized_path(store, dataset['project_id'], entry)
             if _entry_identity(path, entry, cancelled) != entry['sha256']:
                 raise WorkbenchError('input_changed', 409)
+        from .prepared_metadata import prepare
+        try:
+            updated=prepare(store,dataset,request,manifest,cancelled,progress)
+            _check_cancel(cancelled)
+        except WorkbenchError as exc:
+            if exc.code in ('operation_preparation_failed','inode_preparation_failed'):
+                with store.db(write=True) as db:
+                    db.execute("UPDATE datasets SET status='failed',error_code=? WHERE id=?",(exc.code,dataset_id))
+            raise
+        if updated!=manifest or (dataset['status']=='failed' and dataset['error_code'] in
+                                ('operation_preparation_failed','inode_preparation_failed')):
+            with store.db(write=True) as db:
+                db.execute('UPDATE datasets SET manifest=?,status=?,error_code=? WHERE id=?',
+                    (encode(updated),'partial' if updated.get('errors') else 'ready',
+                     'partial_inputs' if updated.get('errors') else None,dataset_id))
+        manifest=updated
         return manifest
     try:
         if manifest is None:
@@ -581,6 +597,8 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None):
         _check_cancel(cancelled)
         from .input_inventory import attach_inventory
         manifest = dict(manifest, entries=attach_inventory(entries), errors=errors, complete=True)
+        from .prepared_metadata import prepare
+        manifest=prepare(store,dataset,request,manifest,cancelled,progress)
         with store.db(write=True) as db:
             # A concurrent retry cannot replace an already published manifest.
             prior = json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset_id,)).fetchone()[0])

@@ -10,7 +10,7 @@ def test_large_host_and_explicit_override(monkeypatch):
 
 def test_parser_capacity_is_separate_from_worker_capacity():
     limits=runtime_limits({'workers':32,'max_tree_rss_bytes':58*1024**3})
-    assert limits['max_parse_workers']==8
+    assert limits['max_parse_workers']==32
     assert limits['workers']==32
     assert runtime_limits({'workers':2})['max_parse_workers']==2
     assert runtime_limits({'workers':16,'max_parse_workers':4})['max_parse_workers']==4

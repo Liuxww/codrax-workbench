@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 import shutil
 import sqlite3
 import tempfile
-from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
+from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED, ZIP_STORED
 
 from .contracts import WorkbenchError
 from .inputs import _fingerprint, resolve_relative
@@ -17,14 +17,19 @@ MAX_BACKUP_BYTES = 8 * 1024 * 1024 * 1024
 MAX_BACKUP_FILES = 100000
 
 
-def _sqlite_snapshot(source, destination):
+def _sqlite_snapshot(source, destination, progress=None):
     with closing(sqlite3.connect(str(source))) as src, closing(sqlite3.connect(str(destination))) as dst:
-        src.backup(dst)
+        src.backup(dst,pages=256,progress=(lambda status,remaining,total:
+                   progress(dict(phase='snapshot',file=source.name,pages=total-remaining,total_pages=total))) if progress else None)
 
 
-def backup(store, destination, full=False):
+def backup(store, destination, full=False, *, compression='deflated', progress=None):
     """Snapshot metadata, optionally managed project files, while dispatch is stopped."""
     from .processes import DispatcherLock
+    if compression not in ('deflated','stored'):raise ValueError('Unsupported backup compression')
+    def notify(**event):
+        if progress:progress(event)
+    notify(phase='starting')
     destination = Path(destination).absolute()
     if destination.exists():
         raise WorkbenchError('backup_destination_exists', 409)
@@ -40,13 +45,14 @@ def backup(store, destination, full=False):
         with tempfile.TemporaryDirectory(prefix='perfsage-backup-') as temporary:
             staging = Path(temporary)
             database = staging / 'service.sqlite'
-            _sqlite_snapshot(store.path, database)
+            _sqlite_snapshot(store.path, database,progress)
             with closing(sqlite3.connect(str(database))) as db:
                 if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='result_archives'").fetchone() and db.execute("SELECT 1 FROM result_archives WHERE state IN ('archiving','restoring') LIMIT 1").fetchone():
                     raise WorkbenchError('backup_requires_stopped_transfers',409)
                 if full and db.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('running','preparing')").fetchone()[0]:
                     raise WorkbenchError('backup_requires_stopped_jobs', 409)
             paths = [('service.sqlite', database)]
+            notify(phase='scan',files=len(paths))
             if full:
                 # e is the bounded-path engine workspace; projects stores uploads.
                 # No external approved roots are traversed, even when referenced.
@@ -55,6 +61,7 @@ def backup(store, destination, full=False):
                         continue
                     resolve_relative(store.root, managed_name)
                     for current, directories, files in os.walk(store.root / managed_name, followlinks=False):
+                        notify(phase='scan',files=len(paths))
                         for name in directories + files:
                             resolve_relative(store.root, str((Path(current) / name).relative_to(store.root)))
                         for name in sorted(files):
@@ -65,26 +72,33 @@ def backup(store, destination, full=False):
                             if path.suffix in ('.sqlite', '.db'):
                                 target = staging / relative
                                 target.parent.mkdir(parents=True, exist_ok=True)
-                                _sqlite_snapshot(path, target)
+                                _sqlite_snapshot(path, target,progress)
                                 path = target
                             paths.append((relative, path))
-            if len(paths) > MAX_BACKUP_FILES or sum(path.stat().st_size for _, path in paths) > MAX_BACKUP_BYTES:
+            total_bytes=sum(path.stat().st_size for _, path in paths)
+            if len(paths) > MAX_BACKUP_FILES or total_bytes > MAX_BACKUP_BYTES:
                 raise WorkbenchError('backup_capacity_exceeded', 507)
             manifest = dict(schema=1, full=bool(full), original_workspace=str(store.root), files=[])
             destination.parent.mkdir(parents=True, exist_ok=True)
+            copied=0
+            notify(phase='write',bytes=copied,total_bytes=total_bytes,files=0,total_files=len(paths))
             try:
-                with destination.open('xb') as output, ZipFile(output, 'w', ZIP_DEFLATED) as archive:
-                    for relative, path in paths:
+                with destination.open('xb') as output, ZipFile(output, 'w', ZIP_STORED if compression=='stored' else ZIP_DEFLATED) as archive:
+                    for index,(relative, path) in enumerate(paths):
                         before = _fingerprint(path.stat())
                         digest = hashlib.sha256()
-                        with path.open('rb') as source, archive.open(relative, 'w') as target:
+                        with path.open('rb') as source, archive.open(relative, 'w',force_zip64=True) as target:
                             for block in iter(lambda: source.read(1024 * 1024), b''):
                                 digest.update(block)
                                 target.write(block)
+                                copied+=len(block)
+                                notify(phase='write',bytes=copied,total_bytes=total_bytes,files=index,total_files=len(paths))
                         if _fingerprint(path.stat()) != before:
                             raise WorkbenchError('backup_input_changed', 409)
                         manifest['files'].append(dict(path=relative, size=before[2], sha256=digest.hexdigest()))
+                        notify(phase='write',bytes=copied,total_bytes=total_bytes,files=index+1,total_files=len(paths))
                     archive.writestr('backup-manifest.json', encode(manifest))
+                notify(phase='complete',bytes=copied,total_bytes=total_bytes,files=len(paths),total_files=len(paths))
                 return dict(path=str(destination), full=bool(full), files=len(paths), bytes=sum(row['size'] for row in manifest['files']))
             except BaseException:
                 destination.unlink(missing_ok=True)

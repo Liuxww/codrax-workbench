@@ -283,7 +283,8 @@ def execute_window_task(workspace,run_id,*,resume=False):
                         append_event(run,**progress)
                 run_startup_rows(request['rows'],run,trace_workers=config.get('workers',2),
                     on_progress=publish_startup_progress,**options)
-            result=json.loads((run/'result.json').read_text(encoding='utf-8'))
+            from .result_store import read_result
+            result=read_result(run/'result.json')
         else:
             append_event(run,stage='windows',finished=0,total=len(request['sources']),unit='traces')
             completed={path:json.loads((run/('checkpoint-'+stable_id('source',path)+'.json')).read_text(encoding='utf-8'))
@@ -295,7 +296,8 @@ def execute_window_task(workspace,run_id,*,resume=False):
                 trace_workers=config.get('workers',2),backend=config.get('backend','numpy'),
                 frame_platform=config.get('frame_platform','all'),completed_batches=completed,on_batch=commit,
                 cancelled=is_cancelled,allow_partial=True,publication_guard=publication_guard,on_result=receipt.update)
-            result=receipt or json.loads((run/'result.json').read_text(encoding='utf-8'))
+            from .result_store import read_result
+            result=receipt or read_result(run/'result.json')
         terminal=str(result.get('status','completed')).lower()
         final=('cancelled' if is_cancelled() or terminal=='cancelled' else
                'failed' if terminal in ('failed','fail') else 'partial' if terminal=='partial' else 'completed')

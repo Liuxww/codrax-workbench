@@ -22,7 +22,7 @@ def acquire_analysis_inputs(store,job,request,cancelled,progress):
         if not is_deferred_version(frozen):continue
         if frozen.get('version_abandoned') or frozen.get('version_cleanup',{}).get('status') in ('cleaning','failed','released'):
             raise WorkbenchError('version_data_cleaned',410)
-        if data['status']=='ready' and data['manifest'] and json.loads(data['manifest']).get('complete'):continue
+        if data['status']=='ready' and data['manifest'] and json.loads(data['manifest']).get('complete') and not frozen.get('version_metadata_only'):continue
         with store.db(write=True) as db:
             current=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job['id'],)).fetchone()
             if not current or current['attempt']!=job['attempt'] or current['cancel_requested']:
@@ -44,11 +44,13 @@ def prepare_version_dataset(store,job,cancelled,progress):
         dataset=dict(db.execute('SELECT * FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone())
         provider_row=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
     request=json.loads(dataset['request'])
+    metadata_only=json.loads(job['request']).get('metadata_only',False)
     if not provider_row:raise WorkbenchError('provider_unavailable',503)
     provider=create_provider(json.loads(provider_row[0]),store.root)
     if request['version_provider']!=[provider.settings['id'],provider.settings['revision']]:
         raise WorkbenchError('snapshot_expired',409)
     completed=request.get('version_completed',{})
+    unavailable=request.get('version_unavailable_auxiliary',{})
     downloads=[]
     direct=provider.settings.get('download')
     if request.get('version_download_fingerprint') and request['version_download_fingerprint']!=request_digest(direct):
@@ -75,12 +77,18 @@ def prepare_version_dataset(store,job,cancelled,progress):
                         downloads.append((group,auxiliary,context,kind))
             elif item.get('file_path'):raise WorkbenchError('version_download_not_configured')
             downloads.append((group,item,context,admitted_kind))
+    if metadata_only:downloads=[row for row in downloads if row[3] in ('operations','io_map')]
+    if not downloads and metadata_only:
+        raise WorkbenchError('version_auxiliary_unavailable',message='版本目录缺少操作和 inode 辅助数据，无法准备，请检查内部工具的返回数据。')
     total=len(downloads)
     done=0
     progress('download',downloaded_files=0,total_files=total)
     for group,item,context,admitted_kind in downloads:
         if cancelled():raise WorkbenchError('cancelled',409)
         key=encode([group['selection_id'],item['id']])
+        if key in unavailable:
+            done+=1;progress('download',downloaded_files=done,total_files=total,selection_id=group['selection_id'])
+            continue
         if key in completed:
             with store.db() as db:asset=db.execute('SELECT * FROM assets WHERE id=? AND dataset_id=?',(completed[key],job['dataset_id'])).fetchone()
             if not asset:raise WorkbenchError('input_changed',409)
@@ -102,8 +110,34 @@ def prepare_version_dataset(store,job,cancelled,progress):
                 if cancelled():raise WorkbenchError('cancelled',409)
                 verification=('expected_content_verified' if item['size'] and item['sha256'] else 'download_observed_only')
                 sink.finish(version_context=(job['dataset_id'],job['id'],job['attempt'],key,context,verification))
+            except WorkbenchError as exc:
+                sink.abort()
+                if admitted_kind!='operations' or exc.code!='object_unavailable':raise
+                # A missing operation catalog removes a comparison layer,
+                # not the Trace facts. Authentication/integrity errors still fail.
+                unavailable[key]=exc.code
+                with store.db(write=True) as db:
+                    saved=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone()[0])
+                    saved['version_unavailable_auxiliary']=unavailable
+                    db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(saved),job['dataset_id']))
             except BaseException:sink.abort();raise
         done+=1;progress('download',downloaded_files=done,total_files=total,selection_id=group['selection_id'])
+    # Metadata preparation and later Trace materialization use the same
+    # auxiliary identity. Re-discover newly acquired entries, never discard
+    # the already generated operation catalog/maps.
+    with store.db() as db:
+        current=db.execute('SELECT manifest,request FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone()
+    frozen=json.loads(current['request']);frozen['version_metadata_only']=metadata_only
+    old=json.loads(current['manifest']) if current['manifest'] else {}
+    from .inputs import _discover,_limits
+    from .zip_uploads import expand
+    limits=_limits(frozen.get('limits'))
+    expanded=expand(store,dataset,frozen.get('sources',[]),limits,cancelled)
+    proposed=_discover(store,dataset,dict(frozen,sources=expanded),cancelled,limits)
+    if old.get('prepared_metadata'):proposed['prepared_metadata']=old['prepared_metadata']
+    with store.db(write=True) as db:
+        db.execute('UPDATE datasets SET manifest=?,request=? WHERE id=?',
+                   (encode(proposed),encode(frozen),job['dataset_id']))
     manifest=prepare_dataset(store,job['dataset_id'],cancelled,progress=progress)
     # A complete test selection cannot silently degrade to a partial selection.
     if manifest.get('errors'):

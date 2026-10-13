@@ -112,6 +112,28 @@ def test_numeric_selection_matches_unsorted_interval_oracle(tmp_path):
         assert list(windows.selected_positions(index, 'state', coverage, None)) == expected
 
 
+def test_block_ranges_skip_disjoint_records_but_keep_wait_spanning_windows(tmp_path,monkeypatch):
+    np=pytest.importorskip('numpy')
+    path=index_file(tmp_path)
+    monkeypatch.setattr(windows,'_CHUNK',1)
+    original=windows._overlap;calls=[]
+    def counted(*args):
+        calls.append(len(args[0]))
+        return original(*args)
+    with native.CompactTraceIndex(path) as index:
+        for family in ('state','wake','function','event'):
+            blocks={}
+            for coverage in ([(20000,30000)],[(80000,85000)],[(0,100000)]):
+                expected=list(windows.selected_positions(index,family,coverage,np))
+                assert list(windows.selected_positions(index,family,coverage,np,blocks))==expected
+            assert len(blocks)==getattr(index,family+'_count')
+        blocks={}
+        list(windows.selected_positions(index,'event',[(20000,30000)],np,blocks))
+        monkeypatch.setattr(windows,'_overlap',counted)
+        assert list(windows.selected_positions(index,'event',[(20000,30000)],np,blocks))==[2,3]
+        assert len(calls)==2  # Other ten records are excluded before masking.
+
+
 def test_global_metadata_survives_residency_eviction(tmp_path, monkeypatch):
     from perfsage.query_runtime import SourceQueryRuntime
     raw = {'_compact_index_path': str(index_file(tmp_path))}

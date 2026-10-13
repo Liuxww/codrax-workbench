@@ -23,14 +23,12 @@ QUICK_TEST_FILES = (
     "test_contract_v21.py",
     "test_expert_playbooks.py",
     "test_frame_data.py",
-    "test_internal_acceptance.py",
     "test_knowledge_registry.py",
     "test_model.py",
     "test_public_sleep_shader_evaluation.py",
     "test_report_integration.py",
     "test_reporting.py",
     "test_trace_query_planner.py",
-    "test_workflow.py",
 )
 
 

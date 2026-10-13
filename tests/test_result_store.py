@@ -1,0 +1,84 @@
+from copy import deepcopy
+import json
+import pytest
+from perfsage.vnext.result_store import ResultReader,read_result,write_result
+
+
+def fixture():
+    record={'name':'函数'*100,'start_ns':10**18,'end_ns':10**18+200,
+        'states_ns':{'running':200},'id':[1,2]}
+    return dict(status='succeeded',coverage={'sources':2},findings=[
+        dict(observation_id=str(i),result={'functions':[deepcopy(record),{'name':'short'}],
+            'states':[[0,200,'running']]}) for i in range(5)])
+
+
+def test_standalone_roundtrip_and_mutability(tmp_path):
+    value=fixture();before=deepcopy(value);path=tmp_path/'analysis.json'
+    write_result(path,value)
+    assert value==before and read_result(path)==value
+    stored=json.loads(path.read_text(encoding='utf8'))
+    assert len(stored['_codrax_pool'])==2
+    restored=read_result(path)
+    restored['findings'][0]['result']['functions'][0]['states_ns']['running']=1
+    assert restored['findings'][1]['result']['functions'][0]['states_ns']['running']==200
+    assert read_result(path)==value
+
+
+def test_metadata_projection_does_not_open_evidence_index(tmp_path,monkeypatch):
+    path=tmp_path/'analysis.json';write_result(path,fixture())
+    def forbidden(*args):raise AssertionError('summary must not load the evidence population')
+    monkeypatch.setattr(ResultReader,'_hydrate',forbidden)
+    assert read_result(path,('status','coverage'))=={'status':'succeeded','coverage':{'sources':2}}
+
+
+def test_selected_finding_reads_only_its_evidence_and_preserves_order(tmp_path,monkeypatch):
+    path=tmp_path/'analysis.json';value=fixture();write_result(path,value)
+    original=ResultReader._hydrate;paths=[]
+    def record(self,result,selected):
+        paths.extend(selected);return original(self,result,selected)
+    monkeypatch.setattr(ResultReader,'_hydrate',record)
+    assert list(ResultReader(path).iter_findings(('3','1')))==[value['findings'][1],value['findings'][3]]
+    assert len(paths)==2
+
+
+def test_old_plain_json_and_atomic_failure(tmp_path):
+    path=tmp_path/'analysis.json';value=fixture();path.write_text(json.dumps(value),encoding='utf8')
+    assert read_result(path)==value
+    assert read_result(path,('coverage',))=={'coverage':value['coverage']}
+    assert list(ResultReader(path).iter_findings(('2',)))==[value['findings'][2]]
+    before=path.read_bytes();value['bad']=object()
+    with pytest.raises(TypeError):write_result(path,value)
+    assert path.read_bytes()==before and not path.with_suffix('.json.tmp').exists()
+
+
+def test_copy_and_invalid_record_bounds(tmp_path):
+    first=tmp_path/'analysis.json';second=tmp_path/'copied.json';value=fixture()
+    write_result(first,value);second.write_bytes(first.read_bytes())
+    assert read_result(second)==value
+    reader=ResultReader(second);index=reader._record_index();index['records'][0]=[0,10]
+    with pytest.raises(ValueError,match='bounds'):reader.read(('findings',))
+
+
+def test_reader_rejects_replaced_generation(tmp_path):
+    path=tmp_path/'analysis.json';write_result(path,fixture());reader=ResultReader(path)
+    replacement=fixture();replacement['status']='changed';write_result(path,replacement)
+    with pytest.raises(ValueError,match='changed'):reader.read()
+
+
+def test_engine_large_result_storage_is_transparent(tmp_path):
+    from perfsage.vnext.engine import write_json,read_json
+    value=fixture();value['findings']*=52;path=tmp_path/'analysis.json'
+    write_json(path,value)
+    assert '_codrax_storage' in json.loads(path.read_text(encoding='utf8'))
+    assert read_json(path)==value
+
+
+def test_core_readers_do_not_require_workbench_optional_dependency(tmp_path,monkeypatch):
+    import sys
+    value=fixture();plain=tmp_path/'plain.json';indexed=tmp_path/'indexed.json'
+    plain.write_text(json.dumps(value),encoding='utf8');write_result(indexed,value)
+    monkeypatch.setitem(sys.modules,'ijson',None)
+    for path in (plain,indexed):
+        assert read_result(path,('coverage',))=={'coverage':value['coverage']}
+        assert ResultReader(path).has_field('findings')
+        assert list(ResultReader(path).iter_findings(('2',)))==[value['findings'][2]]

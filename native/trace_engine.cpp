@@ -1,0 +1,405 @@
+#include "trace_engine.h"
+#include "interval_sets.h"
+#include <algorithm>
+#include <array>
+#include <memory>
+#include <numeric>
+#include <vector>
+#include <unordered_map>
+#include <deque>
+#include <set>
+#include <tuple>
+#include <limits>
+
+namespace {
+constexpr int64_t limit=9007199254740991LL;
+struct Axis {
+    std::vector<int64_t> starts,ends,prefix{0};
+    int64_t before(int64_t t) const {
+        const auto it=std::upper_bound(starts.begin(),starts.end(),t);
+        if (it==starts.begin()) return 0;
+        const auto i=static_cast<size_t>(it-starts.begin()-1);
+        return prefix[i]+std::min(t,ends[i])-starts[i];
+    }
+    int64_t measure(int64_t a,int64_t b) const {return before(b)-before(a);}
+};
+struct Thread {
+    std::vector<std::array<int64_t,8>> calls;
+    std::vector<size_t> order;
+    std::vector<int64_t> starts,maxima;
+    std::array<Axis,5> axes;
+    size_t tree_size=1;
+    void select(size_t node,size_t lo,size_t hi,size_t stop,int64_t a,
+                std::vector<size_t>& selected) const {
+        if (lo>=stop || maxima[node]<=a) return;
+        if (node>=tree_size) {
+            const auto end=std::min(stop,hi);
+            for (size_t i=lo;i<end;++i) if (calls[order[i]][1]>a &&
+                    calls[order[i]][1]>calls[order[i]][0]) selected.push_back(order[i]);
+            return;
+        }
+        const auto mid=(lo+hi)/2;
+        select(node*2,lo,mid,stop,a,selected);
+        select(node*2+1,mid,hi,stop,a,selected);
+    }
+    std::array<int64_t,6> measure(int64_t a,int64_t b) const {
+        std::array<int64_t,6> value{};
+        value[5]=b-a;
+        for (size_t s=0;s<5;++s) {value[s]=axes[s].measure(a,b);value[5]-=value[s];}
+        return value;
+    }
+};
+struct Result {std::array<std::vector<int64_t>,6> columns;};
+struct ThreadHandle {std::shared_ptr<const Thread> thread;};
+struct WakeIndex {
+    std::vector<std::array<int64_t,6>> rows;
+    std::vector<int64_t> maxima;
+    size_t tree_size=1;
+    void build() {
+        std::stable_sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){return a[1]<b[1];});
+        while (tree_size<(rows.size()+63)/64) tree_size*=2;
+        maxima.assign(tree_size*2,0);
+        for (size_t i=0;i<rows.size();++i)
+            maxima[tree_size+i/64]=std::max(maxima[tree_size+i/64],rows[i][2]);
+        for (size_t i=tree_size-1;i>0;--i) maxima[i]=std::max(maxima[i*2],maxima[i*2+1]);
+    }
+    void select(size_t node,size_t lo,size_t hi,size_t stop,int64_t a,
+                std::vector<const std::array<int64_t,6>*>& selected) const {
+        if (lo>=stop || maxima[node]<=a) return;
+        if (node>=tree_size) {
+            for (size_t i=lo;i<std::min(stop,hi);++i) if (rows[i][2]>a) selected.push_back(&rows[i]);
+            return;
+        }
+        const auto mid=(lo+hi)/2;
+        select(node*2,lo,mid,stop,a,selected);
+        select(node*2+1,mid,hi,stop,a,selected);
+    }
+};
+struct Graph {
+    std::unordered_map<int64_t,std::shared_ptr<const Thread>> threads;
+    std::unordered_map<int64_t,WakeIndex> wakes;
+};
+}
+
+PERFSAGE_KERNEL int perfsage_trace_thread_register(const int64_t* calls,size_t n,
+        const int64_t* states,size_t m,void** output) try {
+    if (!output || (n&&!calls) || (m&&!states)) return 2;
+    *output=nullptr;
+    auto thread=std::make_shared<Thread>();
+    thread->calls.resize(n);thread->order.resize(n);
+    for (size_t i=0;i<n;++i) {
+        auto& row=thread->calls[i];std::copy(calls+i*8,calls+(i+1)*8,row.begin());
+        for (auto value:row) if (value<0 || value>limit) return 2;
+        if (row[1]<row[0] || row[6]>1 || row[7]>1) return 2;
+    }
+    std::iota(thread->order.begin(),thread->order.end(),size_t(0));
+    std::stable_sort(thread->order.begin(),thread->order.end(),[&](size_t a,size_t b){
+        return thread->calls[a][0]<thread->calls[b][0];});
+    for (auto i:thread->order) thread->starts.push_back(thread->calls[i][0]);
+    const auto blocks=(n+31)/32;
+    while (thread->tree_size<blocks) thread->tree_size*=2;
+    thread->maxima.assign(thread->tree_size*2,0);
+    for (size_t i=0;i<n;++i) {
+        auto& maximum=thread->maxima[thread->tree_size+i/32];
+        maximum=std::max(maximum,thread->calls[thread->order[i]][1]);
+    }
+    for (size_t i=thread->tree_size;i-->1;)
+        thread->maxima[i]=std::max(thread->maxima[i*2],thread->maxima[i*2+1]);
+    for (size_t i=0;i<m;++i) {
+        const auto* row=states+i*3;
+        if (row[0]<0 || row[1]<=row[0] || row[1]>limit || row[2]<0 || row[2]>=5 ||
+                (i&&row[0]<states[i*3-2])) return 2;
+        auto& axis=thread->axes[static_cast<size_t>(row[2])];
+        axis.starts.push_back(row[0]);axis.ends.push_back(row[1]);
+        axis.prefix.push_back(axis.prefix.back()+row[1]-row[0]);
+    }
+    *output=new ThreadHandle{thread};return 0;
+} catch (...) {return 4;}
+
+PERFSAGE_KERNEL void perfsage_trace_thread_free(void* handle) {delete static_cast<ThreadHandle*>(handle);}
+PERFSAGE_KERNEL int perfsage_trace_context_abi() {return 2;}
+
+PERFSAGE_KERNEL int perfsage_trace_thread_query(const void* handle,const int64_t* windows,
+        size_t count,void** output) try {
+    if (!handle || !output || (count&&!windows)) return 2;
+    *output=nullptr;const auto& thread=*static_cast<const ThreadHandle*>(handle)->thread;
+    auto result=std::make_unique<Result>();
+    for (size_t q=0;q<count;++q) {
+        const auto a=windows[q*2],b=windows[q*2+1];
+        if (a<0 || b<a || b>limit) return 2;
+        const auto total=thread.measure(a,b);
+        result->columns[0].insert(result->columns[0].end(),total.begin(),total.end());
+        if (b==a) continue;
+        const auto stop=static_cast<size_t>(std::lower_bound(thread.starts.begin(),thread.starts.end(),b)-thread.starts.begin());
+        std::vector<size_t> selected;
+        thread.select(1,0,thread.tree_size*32,stop,a,selected);
+        std::sort(selected.begin(),selected.end());
+        std::unordered_map<int64_t,int64_t> names;
+        for (auto f:selected) {
+            const auto& row=thread.calls[f];const auto x=std::max(a,row[0]),y=std::min(b,row[1]);
+            const auto states=thread.measure(x,y);
+            auto& keys=result->columns[1];keys.insert(keys.end(),{static_cast<int64_t>(q),static_cast<int64_t>(f)});
+            auto& calls=result->columns[2];
+            const auto inserted=names.emplace(row[5],static_cast<int64_t>(names.size()));
+            if (inserted.second) result->columns[5].insert(result->columns[5].end(),{static_cast<int64_t>(q),row[5]});
+            calls.insert(calls.end(),{x,y,states[0],row[2],row[3],row[4],inserted.first->second,row[6],states[5]==0?int64_t(1):int64_t(0)});
+            result->columns[3].insert(result->columns[3].end(),states.begin(),states.end());
+        }
+        const auto& running=thread.axes[0];
+        auto lo=static_cast<size_t>(std::upper_bound(running.ends.begin(),running.ends.end(),a)-running.ends.begin());
+        for (;lo<running.starts.size() && running.starts[lo]<b;++lo)
+            result->columns[4].insert(result->columns[4].end(),{static_cast<int64_t>(q),
+                std::max(a,running.starts[lo]),std::min(b,running.ends[lo])});
+    }
+    *output=result.release();return 0;
+} catch (...) {return 4;}
+
+PERFSAGE_KERNEL int perfsage_trace_result_view(const void* handle,int64_t column,
+        const int64_t** output,size_t* count) {
+    if (!handle || !output || !count || column<0 || column>=6) return 2;
+    const auto& rows=static_cast<const Result*>(handle)->columns[static_cast<size_t>(column)];
+    *output=rows.data();*count=rows.size();return 0;
+}
+PERFSAGE_KERNEL void perfsage_trace_result_free(void* handle) {delete static_cast<Result*>(handle);}
+
+PERFSAGE_KERNEL int perfsage_sleep_aggregate(const int64_t* segments,size_t n,
+        const int64_t* ranks,size_t m,const int64_t* spans,size_t k,void** output) try {
+    if (!output || (n&&!segments) || (m&&!ranks) || (k&&!spans)) return 2;
+    *output=nullptr;auto result=std::make_unique<Result>();std::vector<size_t> order(n);
+    std::iota(order.begin(),order.end(),size_t(0));
+    std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){
+        const auto da=segments[a*2+1]-segments[a*2],db=segments[b*2+1]-segments[b*2];
+        return da!=db?da>db:segments[a*2]<segments[b*2];});
+    struct Group {int64_t tid,depth,direct=0,responsibility=0,delegated=0,contribution=0,representative=-1;std::vector<int64_t> members;std::vector<perfsage::Span> spans;};
+    std::unordered_map<int64_t,size_t> codes;std::vector<Group> groups;
+    std::unordered_map<int64_t,std::vector<perfsage::Span>> intervals;
+    for (size_t i=0;i<k;++i) {
+        if (spans[i*3]<0 || static_cast<size_t>(spans[i*3])>=m) return 2;
+        intervals[spans[i*3]].emplace_back(spans[i*3+1],spans[i*3+2]);
+    }
+    std::vector<std::vector<size_t>> by_segment(n);
+    for (size_t i=0;i<m;++i) {
+        if (ranks[i*7]<0 || static_cast<size_t>(ranks[i*7])>=n) return 2;
+        by_segment[static_cast<size_t>(ranks[i*7])].push_back(i);
+    }
+    for (auto segment:order) {
+        result->columns[3].push_back(static_cast<int64_t>(segment));
+        for (auto index:by_segment[segment]) {
+            const auto row=ranks+index*7;size_t code;
+            auto found=codes.find(row[1]);
+            if (found==codes.end()) {code=groups.size();codes[row[1]]=code;groups.push_back({row[1],row[2],0,0,0,0,-1,{},{}});}
+            else code=found->second;
+            auto& group=groups[code];group.depth=std::min(group.depth,row[2]);group.direct|=row[3];
+            for (const auto value:{row[4],row[5]}) if (value<0 || value>limit) return 2;
+            if (row[4]>limit-group.responsibility || row[5]>limit-group.delegated) return 2;
+            group.responsibility+=row[4];group.delegated+=row[5];group.members.push_back(static_cast<int64_t>(index));
+            const auto& source=intervals[index];group.spans.insert(group.spans.end(),source.begin(),source.end());
+            const auto previous=group.representative;
+            if (previous<0 || std::make_pair(row[6],segments[segment*2+1])>
+                std::make_pair(ranks[previous*7+6],segments[ranks[previous*7]*2+1])) group.representative=static_cast<int64_t>(index);
+        }
+    }
+    for (auto& group:groups) {
+        group.spans=perfsage::interval_union(std::move(group.spans));
+        for (auto [a,b]:group.spans) {if (b-a>limit-group.contribution) return 2;group.contribution+=b-a;}
+    }
+    std::stable_sort(groups.begin(),groups.end(),[](const auto& a,const auto& b){
+        return std::make_tuple(-a.contribution,a.depth,a.tid)<std::make_tuple(-b.contribution,b.depth,b.tid);});
+    for (size_t i=0;i<groups.size();++i) {
+        const auto& group=groups[i];result->columns[0].insert(result->columns[0].end(),
+            {group.tid,group.depth,group.direct,group.responsibility,group.delegated,group.contribution,group.representative});
+        for (auto [a,b]:group.spans) result->columns[1].insert(result->columns[1].end(),{static_cast<int64_t>(i),a,b});
+        for (auto member:group.members) result->columns[2].insert(result->columns[2].end(),{static_cast<int64_t>(i),member});
+    }
+    *output=result.release();return 0;
+} catch (...) {return 4;}
+
+PERFSAGE_KERNEL int perfsage_sleep_requests(int64_t tid,int64_t start,int64_t end,
+        const int64_t* scopes,size_t count,const int64_t* ancestry,size_t ancestors,
+        int64_t depth,int64_t budget,PerfsageSleepFetch fetch,void* user,void** output) try {
+    if (!output || !fetch || end<=start || depth<0 || (count&&!scopes) || (ancestors&&!ancestry) ||
+        count>std::numeric_limits<size_t>::max()/2 || start<-limit || end>limit) return 2;
+    for (size_t i=0;i<count;++i) if (scopes[i*2]<-limit || scopes[i*2+1]>limit || scopes[i*2+1]<=scopes[i*2]) return 2;
+    *output=nullptr;auto result=std::make_unique<Result>();std::vector<int64_t> path;
+    if (ancestors) path.assign(ancestry,ancestry+ancestors);
+    std::vector<int64_t> selected;
+    if (count) selected.assign(scopes,scopes+count*2);else selected={start,end};
+    int64_t parent=-1;
+    for (;;) {
+        const auto id=static_cast<int64_t>(result->columns[0].size()/6);
+        const int64_t stop=(std::find(path.begin(),path.end(),tid)!=path.end()?1:
+            path.size()>=static_cast<size_t>(depth)?2:budget<=0?3:0);
+        result->columns[0].insert(result->columns[0].end(),{id,tid,start,end,stop,-1});
+        if (parent>=0) result->columns[0][static_cast<size_t>(parent)*6+5]=id;
+        for (size_t i=0;i<selected.size();i+=2)
+            result->columns[1].insert(result->columns[1].end(),{id,selected[i],selected[i+1]});
+        if (stop) break;
+        --budget;PerfsageSleepNext next{};
+        if (fetch(user,id,tid,start,end,selected.data(),selected.size()/2,path.data(),path.size(),&next)) return 3;
+        if (!next.has_result || next.sleep_ns<=0 || !next.interval_count) break;
+        if (!next.intervals || next.interval_count>std::numeric_limits<size_t>::max()/2) return 3;
+        selected.assign(next.intervals,next.intervals+next.interval_count*2);
+        for (size_t i=0;i<selected.size();i+=2)
+            if (selected[i]<-limit || selected[i+1]>limit || selected[i+1]<=selected[i]) return 3;
+        path.push_back(tid);tid=next.thread_id;start=selected.front();end=selected.back();parent=id;
+    }
+    result->columns[2].push_back(budget);*output=result.release();return 0;
+} catch (...) {return 4;}
+
+PERFSAGE_KERNEL int perfsage_wait_graph_register(const int64_t* tids,const void* const* threads,
+        size_t count,const int64_t* wakes,size_t n,void** output) try {
+    if (!output || (count&&(!tids||!threads)) || (n&&!wakes)) return 2;
+    *output=nullptr;auto graph=std::make_unique<Graph>();
+    for (size_t i=0;i<count;++i) {
+        if (!threads[i]) return 2;
+        graph->threads[tids[i]]=static_cast<const ThreadHandle*>(threads[i])->thread;
+    }
+    for (size_t i=0;i<n;++i) {
+        std::array<int64_t,6> row{};std::copy(wakes+i*6,wakes+(i+1)*6,row.begin());
+        if (row[1]<0 || row[2]<row[1] || row[2]>limit) return 2;
+        graph->wakes[row[0]].rows.push_back(row);
+    }
+    // Preserve source-order ties and original edge order after range selection.
+    for (auto& item:graph->wakes) item.second.build();
+    *output=graph.release();return 0;
+} catch (...) {return 4;}
+PERFSAGE_KERNEL void perfsage_wait_graph_free(void* handle) {delete static_cast<Graph*>(handle);}
+
+PERFSAGE_KERNEL int perfsage_wait_graph_query(const void* handle,const int64_t* frontier,size_t count,
+        const int64_t* prior,size_t seen_count,size_t prior_nodes,int64_t max_depth,int64_t max_nodes,
+        int64_t latest,void** output) try {
+    if (!handle || !output || (count&&!frontier) || (seen_count&&!prior) || max_depth<0 || max_nodes<0) return 2;
+    *output=nullptr;const auto& graph=*static_cast<const Graph*>(handle);
+    std::deque<std::array<int64_t,4>> queue;
+    std::set<std::tuple<int64_t,int64_t,int64_t>> seen;
+    for (size_t i=0;i<seen_count;++i) seen.emplace(prior[i*3],prior[i*3+1],prior[i*3+2]);
+    for (size_t i=0;i<count;++i) {
+        std::array<int64_t,4> row{};std::copy(frontier+i*4,frontier+(i+1)*4,row.begin());
+        if (row[1]<0 || row[2]<row[1] || row[2]>limit || row[3]<0) return 2;
+        queue.push_back(row);
+    }
+    auto result=std::make_unique<Result>();size_t nodes=prior_nodes;bool truncated=false;
+    while (!queue.empty()) {
+        const auto row=queue.front();queue.pop_front();
+        const auto tid=row[0],a=row[1],b=row[2],depth=row[3];
+        const auto identity=std::make_tuple(tid,a,b);
+        if (seen.count(identity)) continue;
+        if (nodes>=static_cast<size_t>(max_nodes)) {queue.push_front(row);truncated=true;break;}
+        seen.insert(identity);++nodes;
+        auto& node=result->columns[0];node.insert(node.end(),row.begin(),row.end());
+        std::array<int64_t,6> totals{};
+        const auto thread=graph.threads.find(tid);
+        if (thread!=graph.threads.end()) totals=thread->second->measure(a,b);
+        node.insert(node.end(),totals.begin(),totals.begin()+5);
+        if (depth>=max_depth) continue;
+        const auto found=graph.wakes.find(tid);
+        if (found==graph.wakes.end()) continue;
+        const auto& index=found->second;
+        const auto& wakes=index.rows;
+        const auto stop=std::lower_bound(wakes.begin(),wakes.end(),b,
+            [](const auto& wake,int64_t value){return wake[1]<value;});
+        std::vector<const std::array<int64_t,6>*> selected;
+        index.select(1,0,index.tree_size*64,static_cast<size_t>(stop-wakes.begin()),a,selected);
+        std::sort(selected.begin(),selected.end(),[](const auto* x,const auto* y){return (*x)[5]<(*y)[5];});
+        if (latest && depth==0 && !selected.empty()) {
+            const auto last=*std::max_element(selected.begin(),selected.end(),[](const auto* x,const auto* y){
+                return std::make_pair((*x)[2],(*x)[4])<std::make_pair((*y)[2],(*y)[4]);});
+            selected={last};
+        }
+        for (const auto* event:selected) {
+            const auto left=std::max(a,(*event)[1]),right=std::min(b,(*event)[2]);
+            const auto waker=(*event)[3];
+            result->columns[1].insert(result->columns[1].end(),{(*event)[5],tid,waker,left,right,depth+1});
+            queue.push_back({waker,left,right,depth+1});
+        }
+    }
+    for (const auto& row:queue) result->columns[2].insert(result->columns[2].end(),row.begin(),row.end());
+    result->columns[3].push_back(truncated?1:0);
+    *output=result.release();return 0;
+} catch (...) {return 4;}
+
+PERFSAGE_KERNEL int perfsage_wait_rank(const int64_t* edges,size_t count,int64_t root,void** output) try {
+    if (!output || (count&&!edges)) return 2;*output=nullptr;
+    struct Group {int64_t tid=0,depth=0,direct=0;std::vector<perfsage::Span> spans,exclusive;int64_t responsibility=0,contribution=0,a=0,b=0;};
+    std::unordered_map<int64_t,Group> groups;
+    std::unordered_map<int64_t,std::vector<perfsage::Span>> delegated;
+    for (size_t i=0;i<count;++i) {
+        const auto* row=edges+i*6;const auto tid=row[0],wakee=row[1],a=row[2],b=row[3],depth=row[4];
+        if (tid==root) continue;
+        if (a<0 || b<a || b>limit) return 2;
+        auto inserted=groups.emplace(tid,Group{});auto& group=inserted.first->second;
+        if (inserted.second) {group.tid=tid;group.depth=depth;}
+        group.depth=std::min(group.depth,depth);group.direct=group.direct||wakee==root;
+        group.spans.emplace_back(a,b);
+        if (wakee!=root && row[5]) delegated[wakee].emplace_back(a,b);
+    }
+    std::vector<Group> ranked;
+    for (auto& item:groups) {
+        auto& group=item.second;auto spans=perfsage::interval_union(std::move(group.spans));
+        auto cuts=perfsage::interval_union(std::move(delegated[group.tid]));
+        size_t first=0;
+        for (const auto& span:spans) {
+            group.responsibility+=span.second-span.first;auto cursor=span.first;
+            while (first<cuts.size() && cuts[first].second<=cursor) ++first;
+            for (size_t i=first;i<cuts.size() && cuts[i].first<span.second;++i) {
+                if (cuts[i].first>cursor) group.exclusive.emplace_back(cursor,std::min(cuts[i].first,span.second));
+                cursor=std::max(cursor,cuts[i].second);if (cursor>=span.second) break;
+            }
+            if (cursor<span.second) group.exclusive.emplace_back(cursor,span.second);
+        }
+        for (const auto& span:group.exclusive) {
+            group.contribution+=span.second-span.first;
+            if (std::make_pair(span.second-span.first,span.second)>std::make_pair(group.b-group.a,group.b)) {
+                group.a=span.first;group.b=span.second;
+            }
+        }
+        if (group.contribution) ranked.push_back(std::move(group));
+    }
+    std::sort(ranked.begin(),ranked.end(),[](const auto& a,const auto& b){
+        return std::make_tuple(-a.contribution,a.depth,a.tid)<std::make_tuple(-b.contribution,b.depth,b.tid);});
+    auto result=std::make_unique<Result>();
+    for (size_t i=0;i<ranked.size();++i) {
+        const auto& group=ranked[i];
+        result->columns[0].insert(result->columns[0].end(),{group.tid,group.depth,group.direct,group.responsibility,
+            group.responsibility-group.contribution,group.contribution,group.a,group.b});
+        for (const auto& span:group.exclusive) result->columns[1].insert(result->columns[1].end(),{static_cast<int64_t>(i),span.first,span.second});
+    }
+    *output=result.release();return 0;
+} catch (...) {return 4;}
+
+PERFSAGE_KERNEL int perfsage_d_wait_scope(const int64_t* rows,size_t count,const int64_t* lexical,
+        size_t names,void** output) try {
+    if (!output || (count&&!rows) || (names&&!lexical)) return 2;*output=nullptr;
+    struct Caller {int64_t name=0,total=0;std::vector<perfsage::Span> intervals;};
+    std::unordered_map<int64_t,Caller> groups;
+    for (size_t i=0;i<count;++i) {
+        const auto* row=rows+i*7;
+        if (row[0]<0 || row[5] || row[6]) continue;
+        if (static_cast<size_t>(row[0])>=names) return 2;
+        auto& caller=groups[row[0]];caller.name=row[0];
+        if (row[4] && row[2]>row[1]) caller.intervals.emplace_back(row[1],row[2]);
+        else {
+            if ((row[3]>0 && caller.total>std::numeric_limits<int64_t>::max()-row[3]) ||
+                (row[3]<0 && caller.total<std::numeric_limits<int64_t>::min()-row[3])) return 2;
+            caller.total+=row[3];
+        }
+    }
+    std::vector<Caller> ranked;
+    for (auto& item:groups) {
+        auto& caller=item.second;caller.intervals=perfsage::interval_union(std::move(caller.intervals));
+        for (const auto& span:caller.intervals) {
+            const auto amount=span.second-span.first;
+            if (caller.total>std::numeric_limits<int64_t>::max()-amount) return 2;
+            caller.total+=amount;
+        }
+        ranked.push_back(std::move(caller));
+    }
+    std::sort(ranked.begin(),ranked.end(),[&](const auto& a,const auto& b){
+        return a.total!=b.total?a.total>b.total:lexical[static_cast<size_t>(a.name)]<lexical[static_cast<size_t>(b.name)];});
+    auto result=std::make_unique<Result>();
+    for (size_t i=0;i<ranked.size();++i) {
+        const auto& caller=ranked[i];result->columns[0].insert(result->columns[0].end(),{caller.name,caller.total});
+        for (const auto& span:caller.intervals) result->columns[1].insert(result->columns[1].end(),{static_cast<int64_t>(i),span.first,span.second});
+    }
+    *output=result.release();return 0;
+} catch (...) {return 4;}

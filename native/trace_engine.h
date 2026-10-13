@@ -1,0 +1,45 @@
+#pragma once
+#include "kernel_api.h"
+
+// A delivery callback supplies facts, not root decisions. The controller owns
+// request traversal, shared budget, ancestry and termination.
+struct PerfsageSleepNext {
+    int64_t thread_id,sleep_ns,has_result;
+    const int64_t* intervals;size_t interval_count;
+};
+using PerfsageSleepFetch=int (*)(void*,int64_t,int64_t,int64_t,int64_t,
+    const int64_t*,size_t,const int64_t*,size_t,PerfsageSleepNext*);
+PERFSAGE_KERNEL int perfsage_sleep_requests(int64_t,int64_t,int64_t,const int64_t*,size_t,
+    const int64_t*,size_t,int64_t,int64_t,PerfsageSleepFetch,void*,void**);
+PERFSAGE_KERNEL int perfsage_sleep_aggregate(const int64_t*,size_t,const int64_t*,size_t,
+    const int64_t*,size_t,void**);
+
+// Immutable numeric registration, owned by one materialized fact generation.
+// Function columns: start,end,node,parent,identity,name,work,marker_complete.
+// Scheduler columns: start,end,state (five states; exited is omitted by adapter).
+PERFSAGE_KERNEL int perfsage_trace_thread_register(const int64_t*,size_t,
+    const int64_t*,size_t,void**);
+PERFSAGE_KERNEL void perfsage_trace_thread_free(void*);
+PERFSAGE_KERNEL int perfsage_trace_context_abi();
+// One call selects functions, clips them, measures five states and builds the
+// downstream decision packet. Results own their buffers independently of context.
+PERFSAGE_KERNEL int perfsage_trace_thread_query(const void*,const int64_t*,size_t,void**);
+// Views: 0 totals[6], 1 source keys[2], 2 function packet[9],
+// 3 function states[6], 4 running intervals[query,start,end], 5 local names[query,global name].
+PERFSAGE_KERNEL int perfsage_trace_result_view(const void*,int64_t,const int64_t**,size_t*);
+PERFSAGE_KERNEL void perfsage_trace_result_free(void*);
+
+// Wake columns: wakee,wait_start,timestamp,waker,source_line,source_index.
+// The graph shares immutable thread contexts; freeing a registration handle
+// does not invalidate a graph holding those axes.
+PERFSAGE_KERNEL int perfsage_wait_graph_register(const int64_t*,const void* const*,size_t,
+    const int64_t*,size_t,void**);
+PERFSAGE_KERNEL void perfsage_wait_graph_free(void*);
+// Frontier columns: tid,start,end,depth; seen columns: tid,start,end.
+// Output views: nodes[9], edges[6], frontier[4], truncated[1].
+PERFSAGE_KERNEL int perfsage_wait_graph_query(const void*,const int64_t*,size_t,
+    const int64_t*,size_t,size_t,int64_t,int64_t,int64_t,void**);
+// Edge columns: waker,wakee,start,end,depth,is_sleep. Output ranking[8], spans[3].
+PERFSAGE_KERNEL int perfsage_wait_rank(const int64_t*,size_t,int64_t,void**);
+// Caller rows: code,start,end,fallback,has_endpoints,state_rejected,is_io.
+PERFSAGE_KERNEL int perfsage_d_wait_scope(const int64_t*,size_t,const int64_t*,size_t,void**);

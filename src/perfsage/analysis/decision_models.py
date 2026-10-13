@@ -29,6 +29,7 @@ class StateDecision:
     sleep_detail: Optional[Dict[str, Any]] = None
     candidate_impact_ns: int = 0
     priority_detail: Optional[Dict[str, Any]] = None
+    running_clue: Optional[Dict[str, Any]] = None
 
 
 class StateAnalyzer(Protocol):
@@ -70,3 +71,4 @@ class IOAllocation:
 class FunctionLoadCandidates:
     leaves: List[Dict[str, Any]]
     candidates: List[Dict[str, Any]]
+    native_selection: Optional[Any] = None

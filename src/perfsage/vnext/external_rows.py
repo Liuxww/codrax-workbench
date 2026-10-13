@@ -1,0 +1,67 @@
+"""Owned, read-only JSON rows for bounded presentation and serialization.
+
+This is a presentation list, not a mutable analysis collection. Use Python's
+iterencode (not the C one-shot list encoder) to serialize its disk iterator.
+The temporary file is private, automatically closed, and never a Trace input.
+"""
+import json
+import tempfile
+
+
+def encode_rows(value,encoder):
+    """Use the C encoder inside each bounded disk row, never on its list facade.
+
+    Report mappings can contain disk rows; their ordinary lists contain only
+    JSON values. Preserve the encoder's key order, separators and escaping.
+    Indented/unsupported mappings retain the standard iterator contract.
+    """
+    if encoder.indent is not None:
+        yield from encoder.iterencode(value);return
+    if isinstance(value,JsonRows):
+        yield '['
+        for index,row in enumerate(value):
+            if index:yield encoder.item_separator
+            yield encoder.encode(row)
+        yield ']'
+    elif isinstance(value,dict) and all(isinstance(key,str) for key in value):
+        yield '{'
+        keys=sorted(value) if encoder.sort_keys else value
+        for index,key in enumerate(keys):
+            if index:yield encoder.item_separator
+            yield encoder.encode(key);yield encoder.key_separator
+            yield from encode_rows(value[key],encoder)
+        yield '}'
+    else:
+        yield encoder.encode(value)
+
+
+class JsonRows(list):
+    def __init__(self,summary=None,directory=None):
+        self._file=tempfile.TemporaryFile(mode='w+b',dir=directory)
+        self._spans=[]
+        self._summary=summary;self._summaries=[]
+
+    def append_row(self,row):
+        payload=json.dumps(row,ensure_ascii=False,separators=(',',':')).encode('utf8')
+        self._file.seek(0,2);start=self._file.tell();self._file.write(payload)
+        self._spans.append((start,len(payload)))
+        if self._summary is not None:self._summaries.append(self._summary(row))
+
+    def iter_summaries(self):return iter(self._summaries) if self._summary is not None else iter(self)
+
+    def __len__(self):return len(self._spans)
+
+    def __getitem__(self,index):
+        if isinstance(index,slice):return [self[i] for i in range(*index.indices(len(self)))]
+        start,length=self._spans[index]
+        self._file.seek(start);return json.loads(self._file.read(length))
+
+    def __iter__(self):
+        for index in range(len(self)):yield self[index]
+
+    def close(self):self._file.close()
+    def __enter__(self):return self
+    def __exit__(self,*args):self.close()
+
+    def _readonly(self,*args,**kwargs):raise TypeError('external presentation rows are read-only')
+    append=extend=insert=pop=clear=remove=reverse=sort=__setitem__=__delitem__=__iadd__=__imul__=_readonly

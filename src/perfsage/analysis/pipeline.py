@@ -35,6 +35,11 @@ def plan_evidence_query(observation, constraints=None):
 
 
 def analyze_observation(observation, facts, constraints=None, policy=None, selected_state=None):
+    from .mechanism_kernel import MechanismFacts
+    result=facts.get('result') or facts
+    if not isinstance(result,MechanismFacts):
+        prepared=MechanismFacts(result)
+        facts=dict(facts,result=prepared) if facts.get('result') else prepared
     hypotheses, records, optimization = _analyze_observation(
         observation, facts, constraints, policy, selected_state)
     if selected_state is not None:return hypotheses, records, optimization
@@ -85,15 +90,15 @@ def observation_hypotheses(observation, constraints, policy):
     return dict(hypotheses=hypotheses,records=records,candidate=candidate,validation_hypotheses=validation)
 
 
-def frame_mechanism_results(findings, *, eligible_ids=None, audit_out=None, marker_history=None):
+def frame_mechanism_results(findings, *, eligible_ids=None, audit_out=None, marker_history=None, context=None,candidate_cache=None):
     """Analyze supplementary mechanisms once, before report projection.
 
     Recurrence uses the complete analyzed cohort as before; only requested
     target findings get conclusions. Baseline lookup and ranking are shared.
     """
     by_id={row['observation_id']:row for row in findings}
-    candidates={}
-    context=build_frame_mechanism_context(findings,candidates)
+    candidates={} if candidate_cache is None else candidate_cache
+    if context is None:context=build_frame_mechanism_context(findings,candidates)
     output={}
     for finding in findings:
         identity=finding['observation_id']

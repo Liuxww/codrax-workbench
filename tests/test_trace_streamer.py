@@ -37,6 +37,19 @@ def database(tmp_path):
     return path
 
 
+def test_official_process_names_are_retained_without_requiring_schema_column(database):
+    with TraceStreamerIndex(database) as index:
+        assert index.process_names()=={}
+    with sqlite3.connect(str(database)) as db:
+        db.execute('ALTER TABLE process ADD COLUMN name TEXT')
+        db.execute("UPDATE process SET name='foundation'")
+        db.execute("UPDATE thread SET name='OS_IPC_0_500' WHERE tid=500")
+    raw=discovery(database)
+    assert raw['process_names']=={'400':'foundation'}
+    hydrated=_read_compact_query_facts(raw,[(100,200)])
+    assert hydrated['process_names']=={'400':'foundation'}
+
+
 def test_thread_identity_and_half_open_query(database):
     with TraceStreamerIndex(database,[(120,150)]) as index:
         assert index.thread_process_ids()['500']==400
@@ -45,6 +58,70 @@ def test_thread_identity_and_half_open_query(database):
         assert list(index.iter_functions())[0]['owner_tid']==500
         assert index.parsed_events==10
         assert list(index.iter_wakes())[0]['wait_start_ns']==100
+
+
+def test_range_coalescing_preserves_exact_union_and_mutable_windows(database):
+    windows=[(100,120)]*70+[(150,170)]*70
+    with TraceStreamerIndex(database,windows) as index:
+        clause,values=index._range()
+        assert values==[120,100,170,150]  # Not the old broad envelope.
+        assert clause.count(' OR ')==1
+        rows=list(index.iter_state_records())
+        assert [(row[0],row[1]) for row in rows]==[(100,120),(150,170)]
+        previous=index._window_union
+        index._range('s.ts','s.dur')
+        assert index._window_union is previous
+        windows[:]=[(120,150),(150,170)]
+        assert index._range()[1]==[170,120]
+        assert [(row[0],row[1]) for row in index.iter_state_records()]==[(120,150),(150,170)]
+        windows.append((180,180))
+        with pytest.raises(ValueError,match='positive duration'):index._range()
+
+
+def test_cached_names_keep_rows_independent_and_cache_bounded(database,monkeypatch):
+    from perfsage import sys_trace
+    original=sys_trace._semantic_marker;calls=[]
+    def marker(event,body):
+        calls.append(body)
+        return original(event,body)
+    monkeypatch.setattr(sys_trace,'_semantic_marker',marker)
+    with sqlite3.connect(str(database)) as db:
+        db.execute("INSERT INTO callstack VALUES(13,11,'draw',115,20,1,NULL,NULL,NULL)")
+    with TraceStreamerIndex(database) as index:
+        first=list(index.iter_functions());again=list(index.iter_functions())
+        assert first==again and len(calls)==2
+        first[1]['function_name']='modified'
+        assert again[1]['function_name']=='draw'
+        assert index._semantic_name('H:Render vsyncId:1|M0538')=='H:Render vsyncId:1'
+        for i in range(4100):index._semantic_name('dynamic '+str(i))
+        assert index._semantic_name.cache_info().currsize==4096
+
+
+def test_coalesced_ranges_equal_brute_force_half_open_intersections(database):
+    import random
+    rng=random.Random(79)
+    windows=[(left,left+rng.randrange(1,30)) for left in
+             [rng.randrange(90,210) for _ in range(150)]]
+    with TraceStreamerIndex(database,windows) as index:
+        clause,values=index._range()
+        selected=list(index.db.execute('SELECT id FROM callstack WHERE dur>0'+clause+' ORDER BY id',values))
+        expected=[(row_id,) for row_id,left,duration in index.db.execute(
+            'SELECT id,ts,dur FROM callstack WHERE dur>0 ORDER BY id')
+            if any(left<right and left+duration>start for start,right in windows)]
+        assert selected==expected
+        assert len(values)<len(windows)*2
+
+
+def test_state_order_index_avoids_temporary_sort_and_keeps_records(database):
+    with TraceStreamerIndex(database) as index:
+        before=list(index.iter_state_records())
+    with sqlite3.connect(str(database)) as db:
+        db.execute('CREATE INDEX ps_state_tid_time ON thread_state(tid,ts,id)')
+        plan=list(db.execute('EXPLAIN QUERY PLAN SELECT id,ts,dur,tid,cpu,state FROM thread_state '
+                             'WHERE dur>0 AND dur<9223372036854775807 ORDER BY tid,ts,id'))
+        assert not any('TEMP B-TREE' in row[3] for row in plan)
+    with TraceStreamerIndex(database) as index:
+        assert list(index.iter_state_records())==before
 
 
 def test_empty_official_export_falls_back_and_empty_native_is_invalid(database,tmp_path,monkeypatch):

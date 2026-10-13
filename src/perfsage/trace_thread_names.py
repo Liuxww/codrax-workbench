@@ -28,6 +28,13 @@ def recover_thread_names(path, tids, names):
                         # and no duplicate event across adjacent boundaries.
                         left=data.rfind(b'\n',0,boundary)+1 if boundary else 0
                         block=data[left:end]
+                        from .thread_name_kernel import recorded_names
+                        native_names=recorded_names(block,remaining)
+                        if native_names is not None:
+                            for token,name in native_names.items():
+                                for tid in remaining.pop(token):result[tid]=name
+                            end=left
+                            continue
                         for match in reversed(list(pattern.finditer(block))):
                             token=match.group(2)
                             if token not in remaining:continue

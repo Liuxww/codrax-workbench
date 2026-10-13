@@ -5,6 +5,61 @@ from perfsage.vnext.artifact_io import write_json
 from perfsage.vnext import engine
 
 
+def test_streamed_report_is_byte_identical_to_original_jinja_render():
+    from pathlib import Path
+    from perfsage.reporting import ReportRenderer
+    from perfsage.output_branding import watermark_html
+    root=Path(__file__).resolve().parents[1]
+    data=json.loads((root/'sample_report_data.json').read_text(encoding='utf-8'))
+    data['untrusted']="</script> & ' 中文\u2028\u2029"
+    renderer=ReportRenderer(project_root=root)
+    _,template,context=renderer._template(data,'codrax分析报告')
+    expected=watermark_html(template.render(**context))
+    assert ''.join(renderer.chunks(data))==expected
+
+
+def test_large_offline_report_sidecars_materialize_identical_complete_evidence():
+    from pathlib import Path
+    import re
+    from perfsage.reporting import ReportRenderer
+    root=Path(__file__).resolve().parents[1]
+    data=json.loads((root/'sample_report_data.json').read_text(encoding='utf-8'))
+    example=data['frame']['items'][0]
+    data['frame']['items']=[dict(example,frame_key='frame-'+str(i),
+        trace_evidence={'target':{'duration_ms':i,'tracks':[]},'note':"</script> & 中文"}) for i in range(300)]
+    original=deepcopy(data)
+    html=''.join(ReportRenderer(project_root=root).chunks(data,lazy_evidence=True))
+    restored=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',html,re.S).group(1))
+    blobs={key:json.loads(value) for key,value in re.findall(
+        r'<script type="application/json" id="([^"]+)">(.*?)</script>',html,re.S)}
+    assert len(blobs)==300
+    for item in restored['frame']['items']:
+        item['trace_evidence']=blobs[item['trace_evidence']['_codrax_lazy_evidence']]
+    assert restored==original and data==original
+    assert html.index('id="codrax-frame-evidence-0"')<html.index('/* Frame-key-bound evidence')
+
+
+def test_atomic_streamed_report_replays_on_storage_without_links(tmp_path,monkeypatch):
+    from perfsage import output_branding
+    from perfsage.vnext.artifact_io import write_text_chunks
+    calls=[]
+    def chunks():
+        calls.append(1)
+        yield '中文'
+        yield '<html>offline</html>'
+    def unavailable(*args): raise OSError('no hardlinks')
+    monkeypatch.setattr(output_branding.os,'link',unavailable)
+    path=output_branding.write_report(tmp_path/'report.html',chunks,write_text_chunks)
+    assert path.read_bytes()==(tmp_path/'report.html').read_bytes()
+    assert calls==[1,1]
+    before=path.read_bytes()
+    def broken():
+        yield 'partial'
+        raise ValueError('encoding failed')
+    with pytest.raises(ValueError):write_text_chunks(path,broken)
+    assert path.read_bytes()==before and not path.with_suffix('.html.tmp').exists()
+
+
 def test_streamed_json_matches_existing_bytes_with_unicode_and_many_chunks(tmp_path):
     value={'中文':[{'name':'函数名字','interval':(i,i+10),'valid':None} for i in range(2000)],
            'float':[.1,1e-20],'keys':{1:'value'},'escaped':'\n\\\"'}
@@ -26,7 +81,8 @@ def test_render_memory_handoff_matches_saved_render_without_mutating_input(tmp_p
     result={'run_id':'test','status':'succeeded','coverage':{},'task_graph':{'nodes':[{'kind':'render','status':'pending'}]},
             'facts':{'value':list(range(1000))}}
     before=deepcopy(result);seen=[]
-    monkeypatch.setattr(engine,'render',lambda data:seen.append(deepcopy(data)) or '<html>report</html>')
+    monkeypatch.setattr(engine,'render_chunks',lambda data,transform=None:
+        iter([seen.append(deepcopy(data)) or '<html>report</html>']))
     engine.write_json(run/'analysis.json',result)
     read=engine.read_json
     def no_analysis_read(path):

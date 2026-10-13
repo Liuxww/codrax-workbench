@@ -38,12 +38,13 @@ def memory_sample(root_pid=None):
     return rss,psutil.virtual_memory().available
 
 
-def settings(directory,config=None):
+def settings(directory,config=None,*,workers=None):
     explicit=(config or {}).get('_parse_admission')
     if explicit is not None:return explicit
     environment=os.environ.get('PERFSAGE_PARSE_ADMISSION')
     if environment:return json.loads(environment)
-    return dict(directory=str(Path(directory)/'parse-admission'),slots=8)
+    return dict(directory=str(Path(directory)/'parse-admission'),
+                slots=workers if workers is not None else max(1,os.cpu_count() or 1))
 
 
 @contextmanager
@@ -54,7 +55,7 @@ def admit(source,policy,*,sample=memory_sample,check=lambda:None):
     has not reached its peak yet. This is conservative admission, not an RSS
     guarantee; the service retains its existing hard memory enforcement.
     """
-    slots=policy.get('slots',8);budget=policy.get('memory_bytes')
+    slots=policy.get('slots',max(1,os.cpu_count() or 1));budget=policy.get('memory_bytes')
     if isinstance(slots,bool) or not isinstance(slots,int) or slots<1:
         raise ValueError('parse admission slots must be positive')
     if budget is not None and (isinstance(budget,bool) or not isinstance(budget,int) or budget<1):

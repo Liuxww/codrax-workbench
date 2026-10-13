@@ -4,6 +4,8 @@ from statistics import median
 from math import comb,erfc,exp,lgamma,sqrt
 import re
 
+from perfsage.fact_query_index import FactQueryIndex
+
 from .anomaly import normalize_name
 from .contracts import stable_id
 from .investigation import normalize_caller_symbol,normalize_thread_name
@@ -15,6 +17,80 @@ _VOLATILE={'do_frame_vsync_id','vsync_id','frame_vsync_id','frame_number',
            'detector_window_end_ns','do_frame_start_ns','do_frame_end_ns','detector',
            'threshold_ms','refresh_hz','missed_refresh_opportunities','equivalent_refresh_periods',
            'analysis_window_basis','startup_phase'}
+
+
+class _AnomalyFacts:
+    """Invocation-owned projections of immutable facts, never cached decisions.
+
+    Position identity preserves distinct records with the same observation ID.
+    No cache survives discovery or changes the externally returned evidence.
+    """
+    def __init__(self):
+        self._values={};self._phases={};self._absolute={};self._resources={}
+        self._stages={};self._matching={};self._deltas={};self._named_values={}
+        self._intervals=FactQueryIndex()
+
+    def function_values(self,row):
+        key=id(row)
+        if key not in self._values:self._values[key]=_function_values(row)
+        return self._values[key]
+
+    def function_phase(self,row,name):
+        key=id(row)
+        if key not in self._phases:
+            start=int(row.get('start_ns') or 0);end=int(row.get('end_ns') or 0)
+            duration=max(1,end-start);positions=defaultdict(list)
+            for item in (row.get('result') or {}).get('functions') or []:
+                left=max(start,int(item.get('start_ns') or start))
+                right=min(end,int(item.get('end_ns') or end))
+                if right>left:
+                    positions[normalize_name(item.get('name') or '')].append(
+                        ((left-start)/duration,(right-start)/duration))
+            self._phases[key]={name:min(4,max(0,int(median(
+                [(left+right)/2 for left,right in spans])*5)))
+                for name,spans in positions.items()}
+        return self._phases[key].get(name)
+
+    def absolute_resources(self,row):
+        key=id(row)
+        if key not in self._absolute:self._absolute[key]=_absolute_resource_features(row)
+        return self._absolute[key]
+
+    def resource_changes(self,row):
+        key=id(row)
+        if key not in self._resources:self._resources[key]=_resource_features(row)
+        return self._resources[key]
+
+    def function_deltas(self,row,name):
+        key=id(row)
+        if key not in self._deltas:
+            groups=defaultdict(list)
+            for item in (row.get('comparison') or {}).get('function_deltas') or []:
+                groups[normalize_name(item.get('function') or '')].append(item)
+            self._deltas[key]=groups
+        return self._deltas[key].get(name,())
+
+    def named_function_values(self,row,name):
+        key=id(row)
+        if key not in self._named_values:
+            groups=defaultdict(list)
+            for (function,bucket),value in self.function_values(row).items():
+                groups[function].append((bucket,value))
+            self._named_values[key]=groups
+        return self._named_values[key].get(name,())
+
+    def stage(self,row,timestamp,preferred=None):
+        key=(id(row),timestamp,preferred)
+        if key not in self._stages:
+            self._stages[key]=_stage_at(row,timestamp,preferred,self._intervals)
+        return self._stages[key]
+
+    def matching(self,rows,scope):
+        if scope not in self._matching:
+            self._matching[scope]=[row for row in rows if row.get('side')=='target' and
+                _control_scope_matches(row,scope) and
+                row.get('metric_kind') in ('jank','jank_control','basic_investigation')]
+        return self._matching[scope]
 
 
 def _scope(row):
@@ -57,9 +133,15 @@ def _semantic_phase(name):
     return None
 
 
-def _stage_at(row,timestamp_ns,preferred_function=None):
+def _stage_at(row,timestamp_ns,preferred_function=None,function_index=None):
     functions=(row.get('result') or {}).get('functions') or []
-    containing=[item for item in functions if int(item.get('start_ns') or 0)<=timestamp_ns< int(item.get('end_ns') or 0)]
+    # Timestamps and bounds are integer nanoseconds. Querying [t,t+1) keeps
+    # exactly start <= t < end, including nesting, ties and input-order ties.
+    containing=(function_index.span_rows(('anomaly_functions',id(row)),functions,0,
+        timestamp_ns,timestamp_ns+1,threads=lambda item:(0,),
+        bounds=lambda item:(int(item.get('start_ns') or 0),int(item.get('end_ns') or 0)))
+        if function_index else
+        [item for item in functions if int(item.get('start_ns') or 0)<=timestamp_ns< int(item.get('end_ns') or 0)])
     containing.sort(key=lambda item:(int(item.get('end_ns') or 0)-int(item.get('start_ns') or 0),
                                      str(item.get('name') or '')))
     if preferred_function:
@@ -73,13 +155,14 @@ def _stage_at(row,timestamp_ns,preferred_function=None):
     return dict(kind='relative',id='relative_%d' % bucket,label=_phase_label(bucket),bucket=bucket)
 
 
-def _function_stage_samples(row,name):
+def _function_stage_samples(row,name,facts=None):
     output=[]
     for item in (row.get('result') or {}).get('functions') or []:
         if normalize_name(item.get('name'))!=name:continue
         left=int(item.get('start_ns') or row.get('start_ns') or 0)
         right=int(item.get('end_ns') or row.get('end_ns') or left+1)
-        output.append(_stage_at(row,(left+right)//2,name))
+        output.append(facts.stage(row,(left+right)//2,name) if facts else
+                      _stage_at(row,(left+right)//2,name))
     return output
 
 
@@ -114,11 +197,12 @@ def _resource_stage_centers(row,kind,name):
     return centers
 
 
-def _aggregate_stage(rows,kind,name):
+def _aggregate_stage(rows,kind,name,facts=None):
     samples=[]
     for row in rows:
-        if kind=='function':samples.extend(_function_stage_samples(row,name))
-        else:samples.extend(_stage_at(row,center) for center in _resource_stage_centers(row,kind,name))
+        if kind=='function':samples.extend(_function_stage_samples(row,name,facts))
+        else:samples.extend(facts.stage(row,center) if facts else _stage_at(row,center)
+                            for center in _resource_stage_centers(row,kind,name))
     if not samples:return dict(kind='window',id='analysis_window',label='丢帧分析窗口',support=0,total=0)
     counts=Counter((item['kind'],item['id'],item['label']) for item in samples)
     key,count=counts.most_common(1)[0];kind_value,identity,label=key
@@ -131,7 +215,7 @@ def _aggregate_stage(rows,kind,name):
     return output
 
 
-def _paired_function_patterns(scope,rows):
+def _paired_function_patterns(scope,rows,facts=None):
     comparable=[row for row in rows if (row.get('comparison') or {}).get('status')=='paired']
     if len(comparable)<2:return []
     features=defaultdict(dict)
@@ -140,7 +224,7 @@ def _paired_function_patterns(scope,rows):
                 for item in (row.get('comparison') or {}).get('function_deltas') or []
                 if normalize_name(item.get('function') or '')}
         for name,item in deltas.items():
-            bucket=_function_phase(row,name)
+            bucket=facts.function_phase(row,name) if facts else _function_phase(row,name)
             if bucket is None:continue
             features[(name,bucket)][row['observation_id']]=dict(
                 display_name=str(item.get('function') or name),
@@ -209,12 +293,13 @@ def _resource_features(row):
     return output
 
 
-def _paired_resource_patterns(scope,rows):
+def _paired_resource_patterns(scope,rows,facts=None):
     comparable=[row for row in rows if (row.get('comparison') or {}).get('status')=='paired']
     if len(comparable)<2:return []
     features=defaultdict(dict)
     for row in comparable:
-        for identity,value in _resource_features(row).items():features[identity][row['observation_id']]=value
+        values=facts.resource_changes(row) if facts else _resource_features(row)
+        for identity,value in values.items():features[identity][row['observation_id']]=value
     output=[];population=len(comparable)
     for (kind,name),by_frame in sorted(features.items()):
         affected=sorted(by_frame)
@@ -318,9 +403,10 @@ def _absolute_resource_features(row):
     return values,available
 
 
-def _robust_resource_patterns(scope,rows):
+def _robust_resource_patterns(scope,rows,facts=None):
     if len(rows)<3:return []
-    extracted={row['observation_id']:_absolute_resource_features(row) for row in rows}
+    extracted={row['observation_id']:(facts.absolute_resources(row) if facts else
+               _absolute_resource_features(row)) for row in rows}
     identities=sorted(extracted);keys=sorted({key for values,_ in extracted.values() for key in values})
     output=[]
     for kind,name in keys:
@@ -356,9 +442,10 @@ def _robust_resource_patterns(scope,rows):
     return output
 
 
-def _robust_high_patterns(scope,rows):
+def _robust_high_patterns(scope,rows,facts=None):
     if len(rows)<3:return []
-    by_frame={row['observation_id']:_function_values(row) for row in rows}
+    by_frame={row['observation_id']:(facts.function_values(row) if facts else
+              _function_values(row)) for row in rows}
     identities=sorted(by_frame);keys=sorted({key for values in by_frame.values() for key in values})
     output=[]
     for name,bucket in keys:
@@ -394,15 +481,17 @@ def _robust_high_patterns(scope,rows):
     return output
 
 
-def _function_change_hit(row,pattern):
+def _function_change_hit(row,pattern,facts=None):
     evidence=pattern.get('evidence') or {}
     wanted=evidence.get('normalized_function')
     wanted_range=evidence.get('phase_bucket_range') or evidence.get('characteristic_range')
     metric=(pattern.get('delta') or {}).get('metric')
-    for item in (row.get('comparison') or {}).get('function_deltas') or []:
+    deltas=(facts.function_deltas(row,wanted) if facts else
+            (row.get('comparison') or {}).get('function_deltas') or [])
+    for item in deltas:
         name=normalize_name(item.get('function') or '')
         if name!=wanted:continue
-        bucket=_function_phase(row,name)
+        bucket=facts.function_phase(row,name) if facts else _function_phase(row,name)
         if bucket is None or _phase_label(bucket)!=wanted_range:continue
         value=(item.get('call_delta') if metric=='function_call_count' else
                item.get('exclusive_running_delta_ns',item.get('running_delta_ns')))
@@ -415,22 +504,23 @@ def _function_change_hit(row,pattern):
     baseline=float((pattern.get('baseline') or {}).get('median_value') or 0)*scale
     delta=float((pattern.get('delta') or {}).get('median_value') or 0)*scale
     threshold=baseline+max(0,delta)*.5
-    values=_function_values(row)
-    for (name,bucket),item in values.items():
-        if name==wanted and _phase_label(bucket)==wanted_range:
+    values=(facts.named_function_values(row,wanted) if facts else
+            [(bucket,item) for (name,bucket),item in _function_values(row).items() if name==wanted])
+    for bucket,item in values:
+        if _phase_label(bucket)==wanted_range:
             return float(item.get(field) or 0)>threshold
     return False
 
 
-def _resource_change_hit(row,pattern):
+def _resource_change_hit(row,pattern,facts=None):
     evidence=pattern.get('evidence') or {};wanted=evidence.get('resource')
     metric=(pattern.get('delta') or {}).get('metric')
     comparison=row.get('comparison') or {}
     if comparison.get('status')!='paired':return None
-    return (metric,str(wanted)) in _resource_features(row)
+    return (metric,str(wanted)) in (facts.resource_changes(row) if facts else _resource_features(row))
 
 
-def _concentration_hit(row,pattern):
+def _concentration_hit(row,pattern,facts=None):
     evidence=pattern.get('evidence') or {}
     wanted=evidence.get('normalized_function')
     wanted_range=evidence.get('phase_bucket_range') or evidence.get('characteristic_range')
@@ -438,26 +528,28 @@ def _concentration_hit(row,pattern):
     field='calls' if metric=='function_call_count' else 'running_ns'
     scale=1 if metric=='function_call_count' else 1_000_000
     limit=float(evidence.get('robust_high_limit') or 0)*scale
-    for (name,bucket),values in _function_values(row).items():
-        if name==wanted and _phase_label(bucket)==wanted_range:
+    extracted=(facts.named_function_values(row,wanted) if facts else
+               [(bucket,value) for (name,bucket),value in _function_values(row).items() if name==wanted])
+    for bucket,values in extracted:
+        if _phase_label(bucket)==wanted_range:
             return float(values.get(field) or 0)>limit
     return False
 
 
-def _resource_concentration_hit(row,pattern):
+def _resource_concentration_hit(row,pattern,facts=None):
     evidence=pattern.get('evidence') or {};kind=evidence.get('resource_kind');name=str(evidence.get('resource'))
-    values,available=_absolute_resource_features(row)
+    values,available=facts.absolute_resources(row) if facts else _absolute_resource_features(row)
     if kind not in available:return None
     value=float(values.get((kind,name),{}).get('value',0.0));limit=float(evidence.get('robust_limit') or 0)
     return value>limit if evidence.get('direction')!='low' else value<limit
 
 
-def _pattern_hit(row,pattern):
+def _pattern_hit(row,pattern,facts=None):
     kind=pattern.get('kind')
-    if kind=='function_change_pattern':return _function_change_hit(row,pattern)
-    if kind=='resource_change_pattern':return _resource_change_hit(row,pattern)
-    if kind=='function_concentration_pattern':return _concentration_hit(row,pattern)
-    if kind=='resource_concentration_pattern':return _resource_concentration_hit(row,pattern)
+    if kind=='function_change_pattern':return _function_change_hit(row,pattern,facts)
+    if kind=='resource_change_pattern':return _resource_change_hit(row,pattern,facts)
+    if kind=='function_concentration_pattern':return _concentration_hit(row,pattern,facts)
+    if kind=='resource_concentration_pattern':return _resource_concentration_hit(row,pattern,facts)
     return False
 
 
@@ -475,18 +567,18 @@ def _control_scope_matches(row,scope):
     return True
 
 
-def _validate_counterexamples(pattern,scope,all_rows,config):
+def _validate_counterexamples(pattern,scope,all_rows,config,facts=None):
     """Check a jank-derived clue against normal frames in the same scope.
 
     A beta(0.5, 0.5) correction keeps relative risk finite for zero-hit
     controls without pretending that an unobserved event has probability zero.
     """
-    matching=[row for row in all_rows if row.get('side')=='target' and
+    matching=facts.matching(all_rows,scope) if facts else [row for row in all_rows if row.get('side')=='target' and
               _control_scope_matches(row,scope) and
               row.get('metric_kind') in ('jank','jank_control','basic_investigation')]
     controls=[row for row in matching if not (row.get('selection') or {}).get('selected')]
     evaluated=[(row,hit) for row in controls
-               for hit in [_pattern_hit(row,pattern)] if hit is not None]
+               for hit in [_pattern_hit(row,pattern,facts)] if hit is not None]
     control_hits=sum(hit for _,hit in evaluated)
     jank_hits=int(pattern.get('affected_frames') or 0)
     jank_total=max(jank_hits,int(pattern.get('population_frames') or 0))
@@ -506,7 +598,7 @@ def _validate_counterexamples(pattern,scope,all_rows,config):
     jank_rows=[row for row in matching if row.get('metric_kind')=='jank' and
                (row.get('selection') or {}).get('selected')]
     jank_evaluated=[(row,hit) for row in jank_rows
-                    for hit in [_pattern_hit(row,pattern)] if hit is not None]
+                    for hit in [_pattern_hit(row,pattern,facts)] if hit is not None]
     jank_sources={};normal_sources={}
     for row,hit in jank_evaluated:
         key=source_key(row);jank_sources[key]=jank_sources.get(key,False) or bool(hit)
@@ -584,14 +676,15 @@ def discover(findings,has_baseline=False,config=None):
     grouped=defaultdict(list)
     for row in targets:grouped[_scope(row)].append(row)
     all_targets=[row for row in findings if row.get('side')=='target']
+    facts=_AnomalyFacts()
     patterns=[]
     for scope,rows in sorted(grouped.items(),key=lambda item:str(item[0])):
         if has_baseline:
-            patterns.extend(_paired_function_patterns(scope,rows))
-            patterns.extend(_paired_resource_patterns(scope,rows))
+            patterns.extend(_paired_function_patterns(scope,rows,facts))
+            patterns.extend(_paired_resource_patterns(scope,rows,facts))
         else:
-            patterns.extend(_robust_high_patterns(scope,rows))
-            patterns.extend(_robust_resource_patterns(scope,rows))
+            patterns.extend(_robust_high_patterns(scope,rows,facts))
+            patterns.extend(_robust_resource_patterns(scope,rows,facts))
     validation_config=config or {}
     by_id={str(row.get('observation_id')):row for row in all_targets}
     for pattern in patterns:
@@ -600,13 +693,13 @@ def discover(findings,has_baseline=False,config=None):
                        if identity in by_id]
         if kind in ('function_change_pattern','function_concentration_pattern'):
             evidence['phase_bucket_range']=evidence.get('characteristic_range')
-            stage=_aggregate_stage(affected_rows,'function',evidence.get('normalized_function'))
+            stage=_aggregate_stage(affected_rows,'function',evidence.get('normalized_function'),facts)
         else:
             stage=_aggregate_stage(affected_rows,evidence.get('resource_kind') or
-                                   (pattern.get('delta') or {}).get('metric'),str(evidence.get('resource') or ''))
+                                   (pattern.get('delta') or {}).get('metric'),str(evidence.get('resource') or ''),facts)
         evidence['stage']=stage;evidence['characteristic_range']=stage['label']
         scope=tuple(sorted((str(key),str(value)) for key,value in (pattern.get('scope') or {}).items()))
-        validation=_validate_counterexamples(pattern,scope,all_targets,validation_config)
+        validation=_validate_counterexamples(pattern,scope,all_targets,validation_config,facts)
         pattern['counterexample_validation']=validation
         (pattern.get('evidence') or {}).update(
             normal_frames=validation['normal_total'],normal_hits=validation['normal_hits'],

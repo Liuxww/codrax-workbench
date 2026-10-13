@@ -259,7 +259,8 @@ def run_startup_rows(input_rows, workspace, *, download_workers=4,trace_workers=
         preloaded_facts=preloaded,on_progress=on_progress,
         skipped_invalid_traces=sum(isinstance(value[-1],InvalidTraceError) for value in sources.values()))
     analysis_path = workspace / 'analysis.json'
-    result = json.loads(analysis_path.read_text(encoding='utf-8'))
+    from .result_store import read_result
+    result = read_result(analysis_path)
     result['windows'] = [window_results[item['row']] for item in windows]
     if errors:
         result['errors'].extend(errors)

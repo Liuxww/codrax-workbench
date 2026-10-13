@@ -55,13 +55,14 @@ def test_update_registration_never_adopts_unknown_or_active_service(tmp_path,rea
     assert not (tmp_path/'runtime/build/registration-backups').exists()
 
 
-@pytest.mark.parametrize('failure',[None,'backup','install','health'])
+@pytest.mark.parametrize('failure',[None,'backup','install','compile','load','missing_library','health'])
 def test_update_order_and_failures_leave_stopped_service(tmp_path,failure):
     venv=tmp_path/'venv';(venv/'bin').mkdir(parents=True)
     (venv/'bin/python').write_text('synthetic')
     workspace=tmp_path/'service';workspace.mkdir();(workspace/'service.sqlite').write_text('synthetic')
     source_project(tmp_path);service_unit(tmp_path,venv,workspace)
     calls=[];stage=tmp_path/'update';backup=tmp_path/'backups';backup.mkdir()
+    target=tmp_path/'build/libperfsage_vnext.so';target.parent.mkdir();target.write_bytes(b'old library')
     def run(command,env):
         values=[str(value) for value in command];calls.append(values)
         assert env['TMPDIR']==str(stage/'tmp')
@@ -69,6 +70,12 @@ def test_update_order_and_failures_leave_stopped_service(tmp_path,failure):
             wheels=stage/'wheels';wheels.mkdir();(wheels/'perfsage-test.whl').write_bytes(b'synthetic')
         if 'backup' in values:
             assert 'TMPDIR='+str(workspace/'tmp') in values
+            assert values[-3:]==['--compression','stored','--progress']
+        if 'perfsage.vnext.build_native' in values:
+            if failure=='compile':raise subprocess.CalledProcessError(2,values)
+            if failure!='missing_library':Path(values[-1]).write_bytes(b'new library')
+        if 'import ctypes,sys; ctypes.CDLL(sys.argv[1])' in values and failure=='load':
+            raise subprocess.CalledProcessError(2,values)
         if failure and failure in values:raise subprocess.CalledProcessError(2,values)
     def ready(path):
         assert calls[-1]==['systemctl','is-active','perfsage']
@@ -77,13 +84,24 @@ def test_update_order_and_failures_leave_stopped_service(tmp_path,failure):
         with pytest.raises(ValueError,match='unhealthy'):module.perform(tmp_path,stage,venv,workspace,backup,run,check=lambda db:[],ready=ready)
         assert calls[-1]==['systemctl','stop','perfsage']
         return
+    if failure=='missing_library':
+        with pytest.raises(ValueError,match='did not produce'):
+            module.perform(tmp_path,stage,venv,workspace,backup,run,check=lambda db:[])
+        assert ['systemctl','start','perfsage'] not in calls
+        assert target.read_bytes()==b'old library'
+        return
     if failure:
         with pytest.raises(subprocess.CalledProcessError):module.perform(tmp_path,stage,venv,workspace,backup,run,check=lambda db:[])
         assert ['systemctl','start','perfsage'] not in calls
+        assert target.read_bytes()==b'old library'
     else:
         module.perform(tmp_path,stage,venv,workspace,backup,run,check=lambda db:[],ready=ready)
         stop=calls.index(['systemctl','stop','perfsage']);start=calls.index(['systemctl','start','perfsage'])
-        assert stop < next(index for index,row in enumerate(calls) if 'backup' in row) < next(index for index,row in enumerate(calls) if 'install' in row) < start
+        compile_step=next(index for index,row in enumerate(calls) if 'perfsage.vnext.build_native' in row)
+        load_step=next(index for index,row in enumerate(calls) if 'import ctypes,sys; ctypes.CDLL(sys.argv[1])' in row)
+        assert stop < next(index for index,row in enumerate(calls) if 'backup' in row) < next(index for index,row in enumerate(calls) if 'install' in row) < compile_step < load_step < start
+        assert target.read_bytes()==b'new library'
+        assert (stage/'libperfsage_vnext.so.before').read_bytes()==b'old library'
         assert not any('git' in row or 'init' in row or 'nginx' in row or 'codrax' in row for row in calls)
         assert calls[-1]==['systemctl','enable','perfsage']
 
@@ -122,9 +140,13 @@ def test_unchanged_dependencies_skip_pip_and_keep_operator_unit_options(tmp_path
     unit.write_text(unit.read_text()+'TimeoutStopSec=120s\n')
     ensure_dependencies(tmp_path,venv,source_environment(tmp_path),lambda *args:None)
     calls=[];backup=tmp_path/'backups';backup.mkdir()
+    def run(args,env):
+        calls.append(list(map(str,args)))
+        if 'perfsage.vnext.build_native' in args:Path(args[-1]).write_bytes(b'new library')
     module.perform(tmp_path,tmp_path/'stage',venv,workspace,backup,
-                   lambda args,env:calls.append(list(map(str,args))),check=lambda db:[],ready=lambda path:None)
+                   run,check=lambda db:[],ready=lambda path:None)
     assert not any('install' in row or 'wheel' in row for row in calls)
+    assert any('perfsage.vnext.build_native' in row for row in calls)
     assert 'TimeoutStopSec=120s' in unit.read_text()
     assert ' -m perfsage.workbench.cli ' in unit.read_text()
 

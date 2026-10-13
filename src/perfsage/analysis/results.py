@@ -40,11 +40,28 @@ def _display_hypothesis(finding):
 
 
 def wait_evidence_text(h):
+    context=h.get('thread_business_context')
+    if context:
+        from .thread_business import describe
+        return describe(context)+'；'+_wait_evidence_text(h)
+    return _wait_evidence_text(h)
+
+
+def _wait_evidence_text(h):
     """Measured details, not the generic rule-engine evidence-status message."""
     if h.get('network_detail'):return h['reason']
+    if h.get('running_clue'):
+        from .running_clues import describe
+        return describe(h['running_clue'])
     sleep=h.get('sleep_detail') or {}
     if sleep:
         nested=sleep.get('root_cause') or {}
+        context=(sleep.get('analysis_diagnostic') or {}).get('thread_business_context')
+        if context:
+            from .thread_business import describe
+            if context==nested.get('thread_business_context'):return wait_evidence_text(nested)
+            return describe(context)+'；'+wait_evidence_text(nested)
+        if nested.get('running_clue') and not sleep.get('cause'):return wait_evidence_text(nested)
         return '%s；%s'%(sleep.get('cause',''),wait_evidence_text(nested))
     f=h.get('function_detail') or {}
     if f:return '%s：Running %.2f ms，调用 %s 次'%(f['name'],f['exclusive_running_ns']/1e6,f['calls'])

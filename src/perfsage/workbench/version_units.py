@@ -7,6 +7,33 @@ from collections import OrderedDict
 from pathlib import PurePosixPath
 
 from .version_path_downloads import logical_path
+from ..vnext.case_identity import from_trace_path
+
+
+def execution_identity(item):
+    """Use the original locator, never a downloaded hash name or version label."""
+    if item.get('file_path') and item.get('path_prefix'):
+        try:PurePosixPath(logical_path(item['file_path'])).relative_to(PurePosixPath(logical_path(item['path_prefix'])))
+        except ValueError:return None
+    locators=[item.get(key) for key in ('trace_path','file_path','name') if item.get(key)]
+    for locator in locators:
+        identity=from_trace_path(locator)
+        if identity:return identity
+    if item.get('file_path') and item.get('path_prefix'):
+        path=PurePosixPath(logical_path(item['file_path']))
+        root=PurePosixPath(logical_path(item['path_prefix']))
+        try:parts=path.relative_to(root).parts
+        except ValueError:return None
+        if len(parts)>=2:
+            identity=from_trace_path(str(root/parts[0]/'trace.sys'),allow_parent=True)
+            if identity:return identity
+        # A capture root often contains device/version underscores. It is
+        # not evidence of an execution when no case folder exists below it.
+        if len(parts)==1 and not item.get('trace_path'):return None
+    for locator in locators:
+        identity=from_trace_path(locator,allow_parent=True)
+        if identity:return identity
+    return None
 
 
 def execution_directory(item):
@@ -18,15 +45,11 @@ def execution_directory(item):
     A root-level file, missing metadata, or a path outside that root cannot
     establish a case/execution identity. Display names and labels are not keys.
     """
-    if not item.get('file_path') or not item.get('path_prefix'):
-        return None
-    path = PurePosixPath(logical_path(item['file_path']))
-    root = PurePosixPath(logical_path(item['path_prefix']))
-    try:
-        relative = path.relative_to(root)
-    except ValueError:
-        return None
-    return relative.parts[0] if len(relative.parts) >= 2 else None
+    if item.get('file_path') and item.get('path_prefix'):
+        try:PurePosixPath(logical_path(item['file_path'])).relative_to(PurePosixPath(logical_path(item['path_prefix'])))
+        except ValueError:return None
+    identity=execution_identity(item)
+    return PurePosixPath(identity['case_directory'].replace('\\','/')).name if identity else None
 
 
 def plan_execution_units(groups):

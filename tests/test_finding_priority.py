@@ -1,6 +1,5 @@
 from copy import deepcopy
 
-from perfsage.analysis_review import build_review
 from perfsage.finding_links import organize_findings, presentation_priority
 from perfsage.problem_impact import estimate_impact
 from perfsage import scoped_preview
@@ -18,18 +17,6 @@ def findings():
                        else [kind, 'main', 'worker'])],
         impact=estimate_impact([kind], [])) for kind in ('call', 'wait')]
     return resources + frames
-
-
-def test_frame_findings_precede_larger_resources_without_changing_impact():
-    rows = findings()
-    original = deepcopy(rows)
-    ordered = organize_findings(rows)['problems']
-    assert [p['problem_id'] for p in ordered] == ['call', 'wait'] + ['io-'+str(i) for i in range(5, -1, -1)]
-    review = build_review(rows, {k for p in rows for k in p['impact']['affected_frame_keys']})
-    assert set(review['ranked_problem_ids'][:2]) == {'call', 'wait'}
-    assert rows == original
-    # An IO mechanism backed by a measured wakeup edge remains frame evidence.
-    assert presentation_priority(dict(rows[-1], resource_comparison={'metric': 'io'})) == 0
 
 
 def test_focus_and_top_five_keep_frame_evidence_visible(monkeypatch):

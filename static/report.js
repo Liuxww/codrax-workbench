@@ -2,6 +2,7 @@
   // Keep evidence projection/data generation intact. Flip this single switch
   // when the frame-level key-evidence UI is ready to be re-enabled.
 const SHOW_FRAME_KEY_EVIDENCE = true;
+  let frameUiReady=false;
   const causeTitle=v=>globalThis.PerfSageFrameTraceEvidence.causeTitle(v);
   const displayNumber = v => v == null || v === '' ? '-' :
     Number.isFinite(Number(v)) ? String(Number(Number(v).toFixed(2))) : String(v);
@@ -23,6 +24,7 @@ const SHOW_FRAME_KEY_EVIDENCE = true;
     pages.forEach(p => p.classList.toggle("active", p.id === `page-${name}`));
     tabs.forEach(t => t.classList.toggle("active", t.dataset.pageTarget === name));
     if (history.replaceState) history.replaceState(null, "", `#${name}`);
+    if(name==='frame'&&frameUiReady)renderFrames();
   }
   tabs.forEach(t => t.addEventListener("click", () => showPage(t.dataset.pageTarget)));
   const initial = location.hash.replace("#","") || (REPORT_DATA.frame?.evidence_preview_only?'frame':'overview');
@@ -41,6 +43,8 @@ const SHOW_FRAME_KEY_EVIDENCE = true;
         frsort=document.getElementById("frameSort"),frlist=document.getElementById("frameList"),
         frcount=document.getElementById("frameResultCount");
   const frEvidence=document.getElementById('frTraceEvidenceOnly');
+  let framePage=1;
+  const FRAME_PAGE_SIZE=20;
   if(frEvidence)frEvidence.checked=Boolean(frame.evidence_preview_only);
   const evidenceCount=document.getElementById('frTraceEvidenceCount');
   if(evidenceCount)evidenceCount.textContent=items.filter(i=>i.trace_evidence).length;
@@ -128,7 +132,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
           ${kv(data?.duration_label||"帧时长",data?.frame_duration_ms!=null?displayNumber(data.frame_duration_ms)+" ms":"")}
         </div>
 
-          ${metricRows.length ? `<div class="side-metrics"><div class="side-metrics-heading">调度状态时长</div>
+          ${metricRows.length ? `<div class="side-metrics"><div class="side-metrics-heading">${data?.scheduler_accounting === 'joint_thread_time' ? '调度状态时长（主线程＋渲染线程累计）' : '调度状态时长'}</div>
           ${metricRows.map(m=>`<div class="side-metric-row ${m.degraded ? "side-metric-degraded" : ""}">
             <span>${esc(m.name)}</span>
             <div class="side-metric-value-wrap">
@@ -467,7 +471,11 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
                 ? '目标帧时长不高于基线，未观察到帧时长退化；以下展示目标帧自身的丢帧原因。'
                 : i.difference_investigation?.status==='no_material_regression'
                   ? '两帧时长增量很小，以下展示目标帧自身的丢帧原因。'
-                  : '当前证据尚不能解释两帧差异，以下按目标丢帧分析输出结论。')+'</p>'+analysisResultList(i.target?.analysis_results||[],"目标帧根因",i.key_evidence||[],false))
+                  : i.difference_investigation?.status==='not_investigated'
+                    ? '两帧已配对，但目标或基线尚未完成深度取证，本次未完成双帧差异调查；以下展示目标帧分析。'
+                    : (i.difference_investigation?.diagnostics||[]).some(d=>d.reason==='incomplete_scheduler_coverage')
+                      ? '两帧的调度状态覆盖不完整，暂不能可靠归因执行增量；以下展示目标帧分析。'
+                      : '已比较两帧原始事实，但现有证据尚不能解释差异，以下按目标丢帧分析输出结论。')+'</p>'+analysisResultList(i.target?.analysis_results||[],"目标帧根因",i.key_evidence||[],false))
             +((i.comparison_measurements||[]).length?'<details class="analysis-result-group"><summary>查看两帧观测差异（非根因结论）</summary>'+analysisResultList(i.comparison_measurements,"观测差异",[],false)+'</details>':'')
           : analysisResultList(i.target?.analysis_results||[],i.interval_label?"分析结论":"单帧分析",i.key_evidence||[],false)}
           ${i.target?.llm_candidates?.length?`<details class="analysis-result-group"><summary>模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${i.target.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:""}
@@ -481,7 +489,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
 
 
 
-  function renderFrames(){
+  function renderFrames(reset=true){
+    if(reset!==false)framePage=1;
     if(!frlist)return;
     const q=(frs.value||"").trim().toLowerCase();
       const rows=items.filter(i=>{
@@ -500,7 +509,17 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       return true;
     }).sort((a,b)=>compareReportFrames(a,b,frsort.value));
     frcount.textContent=rows.length;
-    frlist.innerHTML=rows.length?rows.map(frameCard).join(""):`<div class="empty-state">${items.length?'当前筛选条件下暂无帧数据':'无丢帧'}</div>`;
+    const pages=Math.max(1,Math.ceil(rows.length/FRAME_PAGE_SIZE));
+    framePage=Math.min(framePage,pages);
+    const offset=(framePage-1)*FRAME_PAGE_SIZE,visible=rows.slice(offset,offset+FRAME_PAGE_SIZE);
+    globalThis.PerfSageFrameTraceEvidence?.beginFramePage?.();
+    frlist.innerHTML=rows.length?visible.map((item,index)=>frameCard(item,offset+index)).join(""):`<div class="empty-state">${items.length?'当前筛选条件下暂无帧数据':'无丢帧'}</div>`;
+    const pager=document.getElementById('framePager');
+    if(pager){
+      pager.innerHTML=pages>1?`<button type="button" class="pager-btn" data-frame-page="prev" ${framePage===1?'disabled':''}>上一页</button><span class="pager-status">${framePage} / ${pages} · 共 ${rows.length} 帧</span><button type="button" class="pager-btn" data-frame-page="next" ${framePage===pages?'disabled':''}>下一页</button>`:'';
+      pager.querySelector('[data-frame-page="prev"]')?.addEventListener('click',()=>{framePage--;renderFrames(false);frlist.scrollIntoView({block:'start'});});
+      pager.querySelector('[data-frame-page="next"]')?.addEventListener('click',()=>{framePage++;renderFrames(false);frlist.scrollIntoView({block:'start'});});
+    }
     bindTraceOpenButtons(document);
 
   }
@@ -510,7 +529,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   if(frs)frs.addEventListener("input",renderFrames);
   if(frsort)frsort.addEventListener("change",renderFrames);
   if(frEvidence)frEvidence.addEventListener('change',renderFrames);
-  cascadeFrame(); renderFrames();
+  cascadeFrame();frameUiReady=true;if(initial==='frame')renderFrames();
 
   function getIssueCopyText(i){
     const frames=(i.representative_frame_keys||[]).map(functionNameFromFrameKey).join("、");

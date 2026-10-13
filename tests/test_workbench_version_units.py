@@ -41,6 +41,17 @@ def test_unknown_directory_never_matches_other_unknown_directory():
     assert plan['units'][-1]['known_bytes']==10
 
 
+def test_plain_directory_and_labels_are_not_execution_identity():
+    assert execution_directory(dict(file_path='capture/debug/a.sys',path_prefix='capture')) is None
+    assert execution_directory(dict(name='trace.sys',labels={'test_case':'music_1'})) is None
+    assert execution_directory(dict(file_path='DH_ADB123/a.sys',path_prefix='DH_ADB123')) is None
+
+
+def test_original_trace_path_and_hitrace_suffix_preserve_exact_identity():
+    assert execution_directory(dict(trace_path=r'\\server\share\music_launch_123\hitrace\a.sys'))=='music_launch_123'
+    assert execution_directory(dict(file_path='root/music_launch_123/hitrace/a.sys',path_prefix='root/music_launch_123/hitrace'))=='music_launch_123'
+
+
 def test_root_boundary_case_and_complete_case_id_are_preserved():
     assert execution_directory(dict(file_path='capture2/case/id/a.ftrace',path_prefix='capture')) is None
     assert execution_directory(dict(file_path='capture/Case_with_underscores_01/ID/a.sys',path_prefix='capture/'))=='Case_with_underscores_01'

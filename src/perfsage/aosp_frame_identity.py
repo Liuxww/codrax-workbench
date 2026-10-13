@@ -15,8 +15,11 @@ def application_frame_thread_name(name):
     available as blocking/rendering evidence, but not application frame roots.
     """
     name = str(name or '').strip()
+    # Kernel comm is the package's trailing 15 characters. The cut can land
+    # exactly on a dot (e.g. .ugc.aweme.lite); it is still a package suffix.
+    package_name = name[1:] if name.startswith('.') else name
     return name in ('', '<...>') or (name.casefold() != 'android.anim'
-                                    and PACKAGE_COMM.fullmatch(name) is not None)
+                                    and PACKAGE_COMM.fullmatch(package_name) is not None)
 
 
 def application_frame_thread(raw, tid):

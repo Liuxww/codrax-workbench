@@ -18,13 +18,17 @@ def rare_marker_work(finding, history, policy=None):
     functions=[row for row in facts.get('functions') or []
                if str(row.get('thread_id',tid))==str(tid)]
     threshold=mechanism_impact_threshold(start,end,policy);candidates=[]
+    functions_by_name=None
     for load in exclusive_function_load(functions,(facts.get('resource_context') or {}).get('target_running_intervals')):
         name=load['name'];template=anchor_name(name)
         if template not in counts:continue
         seen=counts[template];prevalence=seen/total
         if prevalence>.5 or load['running_ns']<threshold:continue
+        if functions_by_name is None:
+            functions_by_name={}
+            for row in functions:functions_by_name.setdefault(row.get('name'),[]).append(row)
         markers=[dict(thread_id=tid,name=name,start_ns=row['start_ns'],end_ns=row['end_ns'])
-                 for row in functions if row.get('name')==name and row.get('complete')
+                 for row in functions_by_name.get(name,()) if row.get('complete')
                  and row.get('marker_complete') is not False and not is_non_stack_marker(row)][:16]
         candidates.append(dict(root_cause=name+'高负载',root_cause_id='rare_work_'+hashlib.sha256(template.encode()).hexdigest()[:12],
             source='trace_mechanism',supplementary=True,impact_duration_ms=load['running_ns']/1e6,

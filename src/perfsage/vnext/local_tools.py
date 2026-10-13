@@ -11,6 +11,7 @@ import subprocess
 import sys
 import hashlib
 import math
+from bisect import bisect_right
 from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor
 
@@ -99,6 +100,18 @@ def _ordered_scopes(rows):
     return rows
 
 
+def directory_scopes(rows,sources):
+    """Only exact locator identities may authorize official test scopes."""
+    by_case={}
+    for source in sources:
+        identity=from_source(source)
+        if identity:
+            key=(source['side'],identity['test_case_name'],identity['test_case_execution_id'])
+            by_case.setdefault(key,[]).append(source)
+    return [row for row in rows if any(_source_matches(row,source) for source in
+        by_case.get((row['side'],row.get('test_case_name'),row.get('test_case_execution_id')),[]))]
+
+
 def _collect_scope_job(context,directory,request,output_dir,timeout_seconds,stem):
     """Validate one optional stepinfo adapter result; progress is aggregate."""
     rows,status=_run_one('scope_catalog',directory,request,output_dir,timeout_seconds,stem)
@@ -112,7 +125,7 @@ def _collect_scope_job(context,directory,request,output_dir,timeout_seconds,stem
     return rows,status
 
 
-def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120):
+def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepared=None):
     """Run installed import tools; return validated optional facts and status."""
     directory = (Path(tool_dir) if tool_dir else
                  Path(__file__).resolve().parents[3] / 'local_tools').resolve()
@@ -127,10 +140,28 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120):
     scope_sources=[source for source in sources if source.get('status','observed') in ('observed','discovered')]
     scope_groups={}
     for source in scope_sources:
-        root=str(Path(source.get('case_directory') or source.get('data_directory') or Path(source['path']).parent).resolve())
+        root=str(Path((source.get('data_directory') if source.get('prepared_source_id') or source.get('business_identity_required') else None) or
+                      source.get('case_directory') or source.get('data_directory') or Path(source['path']).parent).resolve())
         scope_groups.setdefault((source['side'],root),[]).append(source)
     scope_jobs=[]
+    reused=[]
+    ready={(row['side'],str(Path(row['data_directory']).resolve())) for row in
+           (prepared or {}).get('coverage',[])}
+    selected={(side,root) for side,root in scope_groups if (side,root) in ready}
+    facts['scopes']=[dict(row) for row in (prepared or {}).get('scopes',[])
+                     if (row['side'],str(Path(row['data_directory']).resolve())) in selected]
+    aliases={(source['side'],str(Path(source.get('data_directory') or Path(source['path']).parent).resolve()),
+              source.get('prepared_source_id')):source['source_id'] for source in scope_sources
+             if source.get('prepared_source_id')}
+    for row in facts['scopes']:
+        if row.get('source_id'):
+            key=(row['side'],str(Path(row['data_directory']).resolve()),row['source_id'])
+            if key in aliases:row['source_id']=aliases[key]
+            else:row['_unresolved_source']=True
     for index,((side,root),group) in enumerate(scope_groups.items()):
+        if (side,root) in ready:
+            reused.append(dict(data_directory=root,side=side,status='succeeded',prepared=True))
+            continue
         if all('operation_files' in source and not source['operation_files'] for source in group):continue
         context=dict(side=side,data_directory=root)
         scope_request=output_dir/('scope-request-%d.json' % index)
@@ -151,7 +182,7 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120):
             output_dir,timeout_seconds) if mode=='external' else None)
         scope_results=[future.result() for future in scope_futures]
         jank_result=jank_future.result() if jank_future else None
-    per_source=[]
+    per_source=list(reused)
     for (source,_,_), (rows,status) in zip(scope_jobs,scope_results):
         facts['scopes'].extend(rows)
         per_source.append(dict(data_directory=source['data_directory'],side=source['side'],**status))
@@ -160,6 +191,8 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120):
                'succeeded' if states=={'succeeded'} else
                'failed' if states=={'failed'} else 'partial')
     facts['scopes']=_ordered_scopes(facts['scopes'])
+    if scope_sources and all(source.get('business_identity_required') for source in scope_sources):
+        facts['scopes']=directory_scopes(facts['scopes'],scope_sources)
     facts['status']['scope_catalog']=dict(status=aggregate,records=len(facts['scopes']),
                                           sources=per_source)
     LOG.warning('stage=operation_sequence tool=scope_catalog status=%s jobs=%d succeeded=%d failed=%d not_installed=%d operations=%d target_operations=%d baseline_operations=%d elapsed_ms=%.3f',
@@ -200,10 +233,14 @@ def io_converter_config(tool_dir=None):
                       '--result-json', '{output_json}'])
 
 
-def _source_matches(record, source):
+_UNSET_IDENTITY = object()
+
+
+def _source_matches(record, source, *, identity=_UNSET_IDENTITY, root=None):
     if record.get('_unresolved_source'):
         return False
-    identity=from_source(source)
+    if identity is _UNSET_IDENTITY:identity=from_source(source)
+    if source.get('business_identity_required') and not identity:return False
     if identity:
         if record.get('side')!=source.get('side'):return False
         if (str(record.get('test_case_name') or '').strip(),
@@ -213,7 +250,8 @@ def _source_matches(record, source):
     if record.get('source_id') is not None:
         return record['source_id']==source.get('source_id')
     if record.get('data_directory'):
-        root=Path(source.get('case_directory') or source.get('data_directory') or Path(source.get('path','')).parent).resolve()
+        if root is None:
+            root=Path(source.get('case_directory') or source.get('data_directory') or Path(source.get('path','')).parent).resolve()
         return record.get('side')==source.get('side') and Path(record['data_directory']).resolve()==root
     if record.get('side') != source.get('side'):
         return False
@@ -222,24 +260,95 @@ def _source_matches(record, source):
                        Path(source.get('path', '')).name)
 
 
+def _index_scope_records(by_id, records):
+    """Narrow source candidates once; retain the shared identity decision/order."""
+    identities={key:from_source(source) for key,source in by_id.items()}
+    by_case={};by_directory={};by_locator={};roots={}
+    ordinal={key:index for index,key in enumerate(by_id)}
+    for key,source in by_id.items():
+        identity=identities[key]
+        if identity:
+            group=(source.get('side'),identity['test_case_name'],identity['test_case_execution_id'])
+            by_case.setdefault(group,[]).append(key)
+        elif not source.get('business_identity_required'):
+            root=Path(source.get('case_directory') or source.get('data_directory') or Path(source.get('path','')).parent).resolve()
+            roots[key]=root
+            by_directory.setdefault((source.get('side'),root),[]).append(key)
+            for locator in set((source.get('path'),source.get('source_id'),Path(source.get('path','')).name)):
+                by_locator.setdefault((source.get('side'),locator),[]).append(key)
+    output={key:[] for key in by_id}
+    for record in records:
+        if record.get('_unresolved_source'):continue
+        explicit=record.get('source_id')
+        if explicit in by_id:
+            candidates=[explicit]
+        elif explicit is not None:
+            candidates=[]
+        else:
+            group=(record.get('side'),str(record.get('test_case_name') or '').strip(),
+                   str(record.get('test_case_execution_id') or record.get('execution_id') or '').strip())
+            candidates=list(by_case.get(group,()))
+            if record.get('data_directory'):
+                candidates.extend(by_directory.get((record.get('side'),Path(record['data_directory']).resolve()),()))
+            else:
+                locator=str(record.get('trace_path') or record.get('trace_id') or '')
+                candidates.extend(by_locator.get((record.get('side'),locator),()))
+            candidates.sort(key=ordinal.__getitem__)
+        for key in candidates:
+            if _source_matches(record,by_id[key],identity=identities[key],root=roots.get(key)):
+                output[key].append(record)
+    return output,identities
+
+
+def _disjoint_scope_index(rows):
+    """Fast path for validated, single-clock, non-overlapping operations only."""
+    if len(rows)<8:return None
+    entries=[];domains=set()
+    for row in rows:
+        try:
+            start,end=float(row['start_us']),float(row['end_us'])
+            domain=row.get('time_domain','unix' if start>=UNIX_MIN_US else 'trace')
+        except (KeyError,TypeError,ValueError):return None
+        if domain not in ('trace','unix') or not math.isfinite(start) or not math.isfinite(end) or end<=start:
+            return None
+        entries.append((start,end,row));domains.add(domain)
+    if len(domains)!=1:return None
+    entries.sort(key=lambda item:item[0])
+    if any(left[1]>right[0] for left,right in zip(entries,entries[1:])):return None
+    return domains.pop(),[item[0] for item in entries],entries
+
+
+def _scope_rows_near(index,rows,left,right):
+    if not math.isfinite(left) or not math.isfinite(right):return rows
+    domain,starts,entries=index
+    position=bisect_right(starts,left)-1
+    candidate=entries[position][2] if position>=0 and left<entries[position][1] else None
+    # Even an unmatched Unix catalog must retain clock/estimate diagnostics.
+    if domain=='unix':
+        return [rows[0]] if candidate is None or candidate is rows[0] else [rows[0],candidate]
+    return [candidate] if candidate is not None else []
+
+
 def apply_scopes(observations, sources, records, *, include_bounds=False):
     """Attach the narrowest covering operation/case interval to observations."""
     by_id = {row['source_id']: row for row in sources}
-    by_source = {identity: [] for identity in by_id}
-    for record in records:
-        if record.get('source_id') in by_source:
-            source=by_id[record['source_id']]
-            if _source_matches(record,source):by_source[record['source_id']].append(record)
-        elif not record.get('_unresolved_source'):
-            for identity, source in by_id.items():
-                if _source_matches(record, source):
-                    by_source[identity].append(record)
+    by_source,identities = _index_scope_records(by_id,records)
+    interval_indexes={key:_disjoint_scope_index(rows) for key,rows in by_source.items()}
     fields = ('application_name', 'test_case_name', 'test_case_execution_id',
               'operation_name', 'operation_index', 'operation_type')
     for observation in observations:
         source = by_id.get(observation.get('source_id'))
         if source is None:
             continue
+        if source.get('business_identity_required'):
+            identity=identities[source['source_id']]
+            scope=observation.setdefault('scope',{})
+            for field in ('test_case_name','test_case_execution_id','operation_name','operation_index','operation_type',
+                          'operation_start_us','operation_end_us'):
+                scope.pop(field,None)
+            if identity:
+                scope.update({key:identity[key] for key in ('test_case_name','test_case_execution_id')})
+            else:continue
         start = observation.get('start_ns')
         if start is None:
             continue
@@ -247,18 +356,39 @@ def apply_scopes(observations, sources, records, *, include_bounds=False):
         end_us=float(observation.get('end_ns',start))/1000
         candidates = []
         absolute_bounds=None
+        clock_checked=False
+        estimated=None
         alignment=source.get('clock_alignment') or {}
-        for row in by_source.get(observation.get('source_id'), ()):
+        scope_rows=by_source.get(observation.get('source_id'), ())
+        interval_index=interval_indexes.get(observation.get('source_id'))
+        if interval_index:
+            left,right=timestamp_us,end_us
+            if interval_index[0]=='unix':
+                try:
+                    absolute_bounds=epoch_bounds(start,observation.get('end_ns',start),alignment)
+                    if absolute_bounds is None:
+                        estimated=epoch_bounds(start,observation.get('end_ns',start),alignment,allow_estimate=True)
+                    clock_checked=True
+                    bounds=absolute_bounds if absolute_bounds is not None else estimated
+                    if bounds is not None:left,right=bounds[0]//1000,(bounds[1]+999)//1000
+                    else:left=right=float('nan')
+                except (KeyError,TypeError,ValueError):
+                    interval_index=None
+            if interval_index:scope_rows=_scope_rows_near(interval_index,scope_rows,left,right)
+        for row in scope_rows:
             try:
                 domain=row.get('time_domain','unix' if float(row['start_us'])>=UNIX_MIN_US else 'trace')
                 if domain not in ('unix','trace'):continue
                 left,right=timestamp_us,end_us
                 if domain=='unix':
-                    absolute_bounds=epoch_bounds(start,observation.get('end_ns',start),alignment)
+                    if not clock_checked:
+                        absolute_bounds=epoch_bounds(start,observation.get('end_ns',start),alignment)
+                        if absolute_bounds is None:
+                            estimated=epoch_bounds(start,observation.get('end_ns',start),alignment,allow_estimate=True)
+                        clock_checked=True
                     if absolute_bounds is None:
                         observation['scope_alignment']=dict(status=alignment.get('status','wall_clock_anchor_missing'),
                             origin=alignment.get('origin'),capture_start_delay_ns=alignment.get('capture_start_delay_ns'))
-                        estimated=epoch_bounds(start,observation.get('end_ns',start),alignment,allow_estimate=True)
                         if estimated is not None:
                             left_ns,right_ns=estimated
                             observation['estimated_unix_start_us']=left_ns//1000

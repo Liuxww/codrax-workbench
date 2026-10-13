@@ -34,6 +34,9 @@ def network_state_intervals(states,start_ns,end_ns,kind):
 
 
 def _union(intervals):
+    from .interval_set_kernel import union_values
+    numeric=union_values(intervals)
+    if numeric is not None:return numeric
     merged=[]
     for a,b in sorted(intervals):
         if b<=a:continue
@@ -43,7 +46,18 @@ def _union(intervals):
 
 
 def _intersections(left,right):
-    return _union([(max(a,c),min(b,d)) for a,b in left for c,d in right if min(b,d)>max(a,c)])
+    if (not isinstance(left,(list,tuple)) or not isinstance(right,(list,tuple)) or
+            min(len(left),len(right))<2 or len(left)*len(right)<=128):
+        return _union([(max(a,c),min(b,d)) for a,b in left for c,d in right if min(b,d)>max(a,c)])
+    left,right=_union(left),_union(right)
+    first=second=0;result=[]
+    while first<len(left) and second<len(right):
+        a,b=left[first];c,d=right[second]
+        start,end=max(a,c),min(b,d)
+        if end>start:result.append((start,end))
+        if b<=d:first+=1
+        else:second+=1
+    return _union(result)
 
 
 def _number(value):
@@ -113,6 +127,12 @@ def request_phases(request):
 
 
 def network_analysis(observation,result,policy=None):
+    from .mechanism_kernel import analyze
+    native=analyze(observation,result,policy,component='network')
+    return native if native is not None else _network_analysis_oracle(observation,result,policy)
+
+
+def _network_analysis_oracle(observation,result,policy=None):
     """Return supported causes and auditable rejected network evidence."""
     policy=policy or {};minimum=max(1,int(_number(policy.get('network_min_duration_ms',1))*1e6))
     tid=observation.get('thread_id');start=int(observation.get('start_ns') or 0)

@@ -1,5 +1,5 @@
 """Durable task records for the opt-in analysis engine, isolated from production."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -52,13 +52,15 @@ class AnalysisState:
             ''')
 
     @contextmanager
-    def db(self):
-        # Serialize short database transactions only, never analysis or Trace
-        # extraction. This also protects concurrent schema initialization.
-        with self._db_lock:
+    def db(self, *, readonly=False):
+        # Serialize writers/schema initialization, not read-only cache hits.
+        # SQLite still arbitrates actual read/write locks; mode=ro prevents a
+        # query path from accidentally modifying the catalog.
+        with (nullcontext() if readonly else self._db_lock):
             db = None
             try:
-                db = sqlite3.connect(str(self.path), timeout=30)
+                db = (sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro',uri=True,timeout=30)
+                      if readonly else sqlite3.connect(str(self.path),timeout=30))
                 with db:
                     yield db
             except sqlite3.OperationalError as exc:
@@ -79,7 +81,7 @@ class AnalysisState:
         if not keys: return {}
         found={}
         # Stay below SQLite's common bound-variable limit.
-        with self.db() as db:
+        with self.db(readonly=True) as db:
             for start in range(0,len(keys),800):
                 chunk=keys[start:start+800]
                 marks=','.join('?' for _ in chunk)
@@ -125,7 +127,7 @@ class AnalysisState:
                 raise ValueError('frame is not registered in the target catalog')
 
     def coverage(self):
-        with self.db() as db:
+        with self.db(readonly=True) as db:
             rows = db.execute('SELECT frame_key,status,route,detail FROM frame_ledger WHERE dataset=? ORDER BY frame_key',
                               (self.dataset,)).fetchall()
         counts = {s: sum(r[1] == s for r in rows) for s in ('pending', 'explained', 'phenomenon', 'failed')}
@@ -133,7 +135,7 @@ class AnalysisState:
             frames=[dict(frame_key=r[0], status=r[1], route=r[2], detail=json.loads(r[3])) for r in rows])
 
     def decisions(self, problem):
-        with self.db() as db:
+        with self.db(readonly=True) as db:
             return dict(db.execute('SELECT evidence,selection FROM graph_decisions WHERE dataset=? AND problem=?',
                                    (self.dataset, problem)))
 

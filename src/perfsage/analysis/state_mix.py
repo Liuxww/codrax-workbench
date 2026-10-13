@@ -17,10 +17,17 @@ def select_scheduler_states(observation, result):
                       if states.get(s, 0) > 0), key=lambda s: -states[s])
     duration = max(int(observation.get('end_ns') or 0) - int(observation.get('start_ns') or 0),
                    sum(states.values()) + result.get('unknown_ns', 0))
-    count = 1 if ordered and states[ordered[0]] * 100 > duration * 60 else (
-        2 if sum(states[s] for s in ordered[:2]) * 100 > duration * 80 else 3)
+    from .decision_kernel import select_states
+    names = ('running', 'runnable', 'sleep', 'd', 'io')
+    native_order = select_states([states.get(s, 0) for s in names], duration)
+    if native_order is not None:
+        selected = [names[i] for i in native_order]
+    else:
+        count = 1 if ordered and states[ordered[0]] * 100 > duration * 60 else (
+            2 if sum(states[s] for s in ordered[:2]) * 100 > duration * 80 else 3)
+        selected = ordered[:count]
     return dict(duration_ns=duration, states_ns=dict(states),
-                selected_states=ordered[:count], exclusive_dominance_threshold=.60,
+                selected_states=selected, exclusive_dominance_threshold=.60,
                 cumulative_top_two_threshold=.80, max_states=3,
                 shares={s:states[s]/duration if duration else 0 for s in ordered})
 

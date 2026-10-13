@@ -5,7 +5,6 @@ import pandas as pd
 import pytest
 
 from perfsage.provider_v2 import FrameLocatorRequired, ProviderSession
-from perfsage.provider_v2_bridge import ProviderV2Bridge
 from perfsage.trace_context import TraceQuery
 from test_provider_v2 import Provider
 
@@ -149,18 +148,3 @@ def test_release_case_does_not_turn_an_alias_into_a_source_id():
         session.extract_frame(side='target', trace_id='t', frame_id=alias)
 
 
-@pytest.mark.parametrize('batch', [False, True])
-def test_failed_alias_extraction_is_retried_without_losing_safe_source_mapping(batch):
-    provider = alias_provider(batch=batch)
-    session = ProviderSession(provider)
-    alias = session.load_case('case', mode='optimization')['target']['jank_frames'][0]['analysis_frame_id']
-    bridge = ProviderV2Bridge(session)
-    query = TraceQuery('q', dict(trace_path_id='t', function_name=alias), 'frame_call_tree', 'traverse')
-    method = 'extract_frame_facts_batch' if batch else 'extract_frame_facts'
-    original = getattr(provider, method)
-    def fail(**kwargs):
-        raise OSError('temporary extraction failure')
-    setattr(provider, method, fail)
-    assert bridge.query_batch([query])[0].status == 'error'
-    setattr(provider, method, original)
-    assert bridge.query_batch([query])[0].status == 'available'

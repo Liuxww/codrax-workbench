@@ -12,7 +12,8 @@ WINDOWS_PATH=re.compile(r'(?i)(?<![A-Za-z0-9_])[A-Z]:[\\/][^\s"\']+')
 
 
 def _read(path):
-    return json.loads(Path(path).read_text(encoding='utf-8'))
+    from .result_store import read_result
+    return read_result(path)
 
 
 def _write(path, value):
@@ -191,7 +192,9 @@ def build_reconciliation(run_dir, output=None, feedback=None):
     run=Path(run_dir).resolve();manifest_path=run/'import.json';analysis_path=run/'analysis.json'
     if not manifest_path.is_file():raise FileNotFoundError('run import manifest not found: '+str(manifest_path))
     if not analysis_path.is_file():raise FileNotFoundError('run analysis result not found: '+str(analysis_path))
-    manifest=_read(manifest_path);analysis=_read(analysis_path)
+    from .result_store import ResultReader
+    manifest=_read(manifest_path);reader=ResultReader(analysis_path)
+    analysis=reader.read_metadata();analysis['findings']=reader.iter_findings()
     sources=_source_rows(manifest,analysis);metrics=_metric_rows(analysis,manifest);facts=_fact_rows(analysis)
     feedback_payload=_read(feedback) if feedback else None
     feedback_rows=classify_feedback(feedback_payload,{r['source_id'] for r in sources},{r['observation_id'] for r in facts})

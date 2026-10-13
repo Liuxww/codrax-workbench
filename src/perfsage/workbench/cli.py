@@ -30,6 +30,8 @@ def main(argv=None):
     root=commands.add_parser('add-root');root.add_argument('project');root.add_argument('path');root.add_argument('--label',required=True)
     profile=commands.add_parser('add-profile');profile.add_argument('config');profile.add_argument('--name',required=True);profile.add_argument('--project')
     backup=commands.add_parser('backup');backup.add_argument('destination');backup.add_argument('--full',action='store_true')
+    backup.add_argument('--compression',choices=('deflated','stored'),default='deflated')
+    backup.add_argument('--progress',action='store_true')
     restore=commands.add_parser('restore');restore.add_argument('archive')
     args=parser.parse_args(argv)
     if args.command=='restore':
@@ -69,7 +71,9 @@ def main(argv=None):
         print(key)
     elif args.command=='backup':
         from .operations import backup
-        backup(store,args.destination,full=args.full);print('备份完成。')
+        from .backup_progress import BackupProgress
+        backup(store,args.destination,full=args.full,compression=args.compression,
+               progress=BackupProgress() if args.progress else None);print('备份完成。')
     elif args.command=='add-profile':
         data=Path(args.config).read_bytes()
         if len(data)>1024*1024:raise SystemExit('配置文件超过1MiB。')

@@ -68,7 +68,7 @@ def test_platform_downloads_auxiliary_once_and_passes_actual_tools(tmp_path,loca
     sources=[dict(source_id=str(i),path=path,side='target',**context) for i,(path,context) in enumerate(contexts.items())]
     facts=collect(tmp_path/'analysis',sources,'frame_duration',Path(local_tool['script']).parent)
     assert facts['status']['scope_catalog']['status']=='succeeded'
-    assert facts['status']['scope_catalog']['records']==2
+    assert facts['status']['scope_catalog']['records']==0  # capture/ is not a case_execution directory.
     with app.state.store.db() as db:
         frozen=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(response['id'],)).fetchone()[0])
     assert set(frozen['version_verification'].values())=={'download_observed_only'}
@@ -84,14 +84,52 @@ def test_platform_downloads_auxiliary_once_and_passes_actual_tools(tmp_path,loca
     run_prepare(app,response['id']);assert len(state['calls'])==4
 
 
+def test_version_preparation_downloads_only_auxiliary_and_reuses_generated_facts(tmp_path,local_tool,download_server,monkeypatch):
+    state,url=download_server;configure_paths(local_tool,url)
+    app,client,headers,base=service(tmp_path/'workspace',local_tool)
+    selected=group(client,headers,base)
+    ack=client.post(base+'/version-import',json={'groups':[selected],'request_key':'metadata'},headers=headers).json()
+    assert ack['job_id'] and ack['status']=='queued'
+    replay=client.post(base+'/version-import',json={'groups':[selected],'request_key':'metadata'},headers=headers).json()
+    assert replay==ack
+    assert run_prepare(app,ack['job_id'])['status']=='completed'
+    assert state['calls']==['/files/capture/operations.zip','/files/capture/io-map.json']
+    with app.state.store.db() as db:
+        manifest=json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?',(ack['id'],)).fetchone()[0])
+    assert not any(row['kind']=='trace' for row in manifest['entries'])
+    assert len(manifest['prepared_metadata']['scopes'])==0
+    assert not manifest['prepared_metadata']['comparison_capabilities']['formal_version_data']
+    assert len(manifest['prepared_metadata']['maps'])==1
+    identity=manifest['prepared_metadata']['identity']
+    from perfsage.vnext import local_tools,io_converter
+    monkeypatch.setattr(local_tools,'_collect_scope_job',lambda *a:pytest.fail('scope tool ran again'))
+    monkeypatch.setattr(io_converter,'_execute',lambda *a,**kw:pytest.fail('inode tool ran again'))
+    # Trace materialization occurs later, not during the preparation job.
+    assert run_prepare(app,ack['id'])['status']=='completed'
+    assert state['calls'][-2:]==['/files/capture/a.ftrace','/files/capture/b.ftrace']
+    with app.state.store.db() as db:
+        result=json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?',(ack['id'],)).fetchone()[0])
+    assert result['prepared_metadata']['identity']==identity
+    assert all(row['prepared_context']['io_map_prepared'] for row in result['entries'] if row['kind']=='trace')
+
+
 @pytest.mark.parametrize('failure',('operations.zip','io-map.json'))
 def test_missing_auxiliary_blocks_ready(tmp_path,local_tool,download_server,failure):
     state,url=download_server;state['failure']=failure;configure_paths(local_tool,url)
     app,client,headers,base=service(tmp_path/'workspace',local_tool)
     selected=group(client,headers,base)
     ack=client.post(base+'/version-import',json={'groups':[selected],'request_key':'paths'},headers=headers).json()
-    assert run_prepare(app,ack['id'])['status']=='failed'
-    with app.state.store.db() as db:assert db.execute('SELECT status FROM datasets WHERE id=?',(ack['id'],)).fetchone()[0]!='ready'
+    job=run_prepare(app,ack['id'])
+    if failure=='operations.zip':
+        assert job['status']=='completed'
+        with app.state.store.db() as db:
+            data=db.execute('SELECT manifest FROM datasets WHERE id=?',(ack['id'],)).fetchone()
+        metadata=json.loads(data[0])['prepared_metadata']
+        assert metadata['scopes']==[]
+        assert metadata['warnings'][0]['code']=='operation_list_unavailable'
+    else:
+        assert job['status']=='failed'
+        with app.state.store.db() as db:assert db.execute('SELECT status FROM datasets WHERE id=?',(ack['id'],)).fetchone()[0]!='ready'
 
 
 @pytest.mark.parametrize('path',('../a','a/../b','a/%252e%252e/b','http://evil/a','a\\b','a?x'))
@@ -104,8 +142,10 @@ def test_fixed_prefix_join_and_config():
     assert validate_download(dict(base_url='http://10.1.2.3/files',operations_suffix='ops.zip',io_map_suffix='io.json'))['operations_suffix']=='ops.zip'
 
 
-def test_target_baseline_auxiliary_contexts_are_separate(tmp_path,local_tool,download_server,monkeypatch):
+@pytest.mark.parametrize('missing_operations',[False,True])
+def test_target_baseline_auxiliary_contexts_are_separate(tmp_path,local_tool,download_server,monkeypatch,missing_operations):
     state,url=download_server;configure_paths(local_tool,url)
+    if missing_operations:state['failure']='operations.zip'
     app,client,headers,base=service(tmp_path/'workspace',local_tool)
     groups=[group(client,headers,base,'target'),group(client,headers,base,'baseline')]
     ack=client.post(base+'/version-import',json={'groups':groups,'request_key':'both'},headers=headers).json()
@@ -117,6 +157,7 @@ def test_target_baseline_auxiliary_contexts_are_separate(tmp_path,local_tool,dow
     baseline_roots={contexts[path]['data_directory'] for path in captured.get('baseline',[]) or []}
     assert len(contexts)==4 and len(baseline_roots)==1
     assert len({row['data_directory'] for row in contexts.values()})==2
+    assert len({row['io_map_file'] for row in contexts.values()})==2
     assert len(state['calls'])==8
 
 

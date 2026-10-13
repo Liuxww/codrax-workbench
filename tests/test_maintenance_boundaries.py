@@ -67,6 +67,28 @@ def test_deep_source_progress_separates_query_from_cache_publication(monkeypatch
     assert events[-1]['total']==1 and events[-1]['status']=='completed'
 
 
+def test_equal_deep_requests_query_once_but_keep_observation_continuations(tmp_path,monkeypatch):
+    from perfsage.stage_cache_vnext import StageCache
+    cache=StageCache(tmp_path/'facts.sqlite')
+    rows=[dict(observation_id=name,thread_id=10,start_ns=1000,end_ns=2000,
+               metric_kind='jank') for name in ('a','b','c')]
+    calls=[]
+    def query(raw,requests,backend):
+        calls.append(len(requests))
+        return [{'functions':[{'name':'decode','cost':5}]} for _ in requests]
+    monkeypatch.setattr(engine,'_continuation_protocol',lambda observation,*args,**kwargs:
+        {'observation_id':observation['observation_id']})
+    plan={row['observation_id']:{'running'} for row in rows}
+    for _ in range(2):
+        assert engine._query_deep_source(rows,{}, {'sha256':'same'},plan,{}, {},
+            'numpy',cache,[],set(),query)==3
+        assert [row['result']['continuation']['observation_id'] for row in rows]==['a','b','c']
+        assert len({id(row['result']) for row in rows})==3
+    assert calls==[1]
+    rows[0]['result']['functions'][0]['cost']=999
+    assert rows[1]['result']['functions'][0]['cost']==5
+
+
 def test_deep_expansion_materializes_references_before_analyzer_and_reuses_observations():
     rows = {name: {'observation_id': name, 'investigation_plan': {'profile': 'running'}}
             for name in ['seed', 'applicable', 'residual', 'baseline']}

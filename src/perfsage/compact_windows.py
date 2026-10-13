@@ -48,13 +48,28 @@ def _overlap(left, right, starts, ends, np):
     return (positions < len(starts)) & (starts[np.minimum(positions, len(starts)-1)] < right)
 
 
-def selected_positions(index, family, windows, np):
+def selected_positions(index, family, windows, np, blocks=None):
     """Preserve original record order and the existing overlap predicates."""
     starts = [a for a, _ in windows]
     ends = [b for _, b in windows]
     if np is not None:
         starts, ends = np.asarray(starts), np.asarray(ends)
         for base, rows in _chunks(index, family, np):
+            if blocks is not None:
+                bounds=blocks.get(base)
+                if bounds is None:
+                    if family in ('state','function'):
+                        bounds=(int(rows['start'].min()),int(rows['end'].max()))
+                    else:
+                        left=rows['stamp']
+                        if family=='wake': left=np.minimum(left,np.where(rows['wait']>=0,rows['wait'],left))
+                        bounds=(int(left.min()),int(rows['stamp'].max())+1)
+                    blocks[base]=bounds
+                # Coarse ranges are only an exclusion proof. Actual records
+                # still use the original vector predicate, including wake
+                # wait intervals, unordered timestamps and regressed clocks.
+                offset=int(np.searchsorted(ends,bounds[0],side='right'))
+                if offset>=len(starts) or starts[offset]>=bounds[1]:continue
             if family in ('state', 'function'):
                 mask = _overlap(rows['start'], rows['end'], starts, ends, np)
             else:
@@ -143,7 +158,8 @@ class CompactWindowRecords:
         if self.metadata is None:
             self.metadata = source_metadata(index, np)
         for family, records in self.records.items():
-            missing = [position for position in selected_positions(index, family, windows, np)
+            blocks=self.metadata.setdefault('_window_blocks',{}).setdefault(family,{})
+            missing = [position for position in selected_positions(index, family, windows, np,blocks)
                        if position not in records]
             if family == 'state':
                 record = native_trace._COMPACT_STATE

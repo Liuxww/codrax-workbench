@@ -23,20 +23,6 @@ def test_no_target_jank_never_inherits_full_frame_benefit():
     assert result['impact']['expected_benefit_frames'] is None
 
 
-def test_complete_analysis_never_counts_normal_frames_as_affected(tmp_path):
-    from test_operation_first import dataset
-    from perfsage.analysis_state import AnalysisState
-    from perfsage.unified_case_analysis import UnifiedCaseAnalyzer
-    from perfsage.diagnosis_orchestrator import _frame_key
-    data=dataset(count=200,janks=3)
-    data['baseline']['frames']=[]
-    result=UnifiedCaseAnalyzer(AnalysisState(tmp_path/'state.db','test'),None).run(data)
-    janks={_frame_key(r) for r in data['target']['jank_frames']}
-    presence=next(p for p in result['problems'] if p.get('observation_kind')=='baseline_no_frames')
-    assert presence['frame_presence_evidence']['target']==200
-    assert presence['impact']['affected_frames']==3
-    for problem in result['problems']:
-        assert set(problem['impact']['affected_frame_keys']) <= janks
 
 
 def test_saved_report_restricts_legacy_full_frame_impact(tmp_path):

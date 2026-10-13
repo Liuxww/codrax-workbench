@@ -216,7 +216,8 @@ class Scheduler:
                     datasets=[db.execute('SELECT status,request FROM datasets WHERE id=? AND project_id=?',(value,job['project_id'])).fetchone()
                               for value in request['dataset_ids']]
                 from .version_registration import is_deferred_version
-                eager=[row for row in datasets if row and not is_deferred_version(json.loads(row['request']))]
+                eager=[row for row in datasets if row and (not is_deferred_version(json.loads(row['request'])) or
+                       json.loads(row['request']).get('version_auxiliary_prepare'))]
                 if any(not row for row in datasets) or any(row['status'] in ('failed','cancelled') for row in eager):
                     with self.store.db(write=True) as db:db.execute("UPDATE jobs SET status='failed',error_code='dataset_unavailable' WHERE id=?",(job['id'],))
                     continue

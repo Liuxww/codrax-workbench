@@ -1,4 +1,4 @@
-"""Independent PerfSage vNext entry; legacy commands are unchanged."""
+"""Supported standalone entry for the shared vNext analysis engine."""
 from pathlib import Path
 import sys
 

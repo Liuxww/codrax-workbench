@@ -16,6 +16,9 @@ _TID=re.compile(rb'^\s*.+-(\d+)\s+(?:\([^)]*\)\s+)?\[\d+\]')
 _ACTION=re.compile(rb'publishMotionEvent\(inputChannel=(.*?),\s*action=(\d+)\)')
 _BUFFER=re.compile(rb'^QueuedBuffer - ([^/|#]+)')
 _PROCESS=re.compile(rb'^(?:startProcess|Start proc):\s*([^\s|]+)')
+_MARKER_TOKENS=(b'publishMotionEvent(',b'startActivityInner',b'startProcess:',
+                b'Start proc:',b'bindApplication',b'activityStart',
+                b'activityResume',b'QueuedBuffer - ',b'DispatchTouchEvent',b'startSceneFromIcon')
 
 
 def scan_startups(path, side='target', application=None,association_config=None):
@@ -25,13 +28,9 @@ def scan_startups(path, side='target', application=None,association_config=None)
     association_config=association_config or load_association_config()
     launches=[];requests=[];process_starts=[];lifecycles={};buffers=[]
     harmony_ups=[];desktop_pids=set()
+    from .line_filter_kernel import matching_lines
     with path.open('rb',buffering=1024*1024) as stream:
-        for line in stream:
-            if not any(token in line for token in
-                    (b'publishMotionEvent(',b'startActivityInner',b'startProcess:',
-                     b'Start proc:',b'bindApplication',b'activityStart',
-                     b'activityResume',b'QueuedBuffer - ',b'DispatchTouchEvent',b'startSceneFromIcon')):
-                continue
+        for line in matching_lines(stream,_MARKER_TOKENS):
             match=_STAMP.search(line)
             if not match:continue
             timestamp=int(float(match[1])*1_000_000)

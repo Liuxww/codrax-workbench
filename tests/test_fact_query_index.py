@@ -9,6 +9,24 @@ from perfsage.fact_query_index import FactQueryIndex
 from perfsage import trace_pipeline_vnext as pipeline
 
 
+def test_long_parent_does_not_force_scanning_finished_children():
+    class End:
+        comparisons = 0
+        def __init__(self, value): self.value = value
+        def __gt__(self, other):
+            return self.value > (other.value if isinstance(other, End) else other)
+        def __le__(self, other):
+            End.comparisons += 1
+            return self.value <= other
+    rows = [dict(start=0, end=End(100_000))]
+    rows.extend(dict(start=i, end=End(i+1)) for i in range(1, 32768))
+    index = FactQueryIndex()
+    result = index.span_rows('nested', rows, 1, 32766, 32768,
+        threads=lambda row: [1], bounds=lambda row: (row['start'], row['end']))
+    assert result == [rows[0], rows[-2], rows[-1]]
+    assert End.comparisons < 100
+
+
 def test_points_and_spans_keep_original_order_duplicates_and_boundary_semantics():
     rng = random.Random(812)
     rows = [dict(timestamp_ns=rng.randrange(100), start_ns=rng.randrange(50),
@@ -39,6 +57,35 @@ def test_runtime_indexes_are_not_serialized_with_facts():
     original = index.state_operator('10', rows, ('running',), local_factory)
     restored = pickle.loads(pickle.dumps(index))
     assert restored.state_operator('10', rows, ('running',), local_factory) is not original
+
+
+def test_priority_snapshot_preserves_last_input_point_even_if_unsorted():
+    rows=[(90,1),(20,2),(70,3),(20,4)]
+    index=FactQueryIndex()
+    for bound in (0,20,50,70,90,100):
+        expected=next((row for row in reversed(rows) if row[0]<=bound),None)
+        assert index.last_point('priority',rows,bound,timestamp=lambda row:row[0]) is expected
+
+
+def test_competitor_state_index_keeps_exact_runnable_windows_and_order():
+    rows=[(30,40,'runnable'),(0,5,'sleep'),(10,25,'runnable'),(40,50,'running')]
+    queries=[{'analysis_depth':'deep','investigation_profile':'runnable'}]*3
+    windows=[(12,35),(0,50),(25,30)]
+    items=[(i,a,b) for i,(a,b) in enumerate(windows)]
+    expected=pipeline._plan_competitor_windows(queries,items,windows,rows)
+    actual=pipeline._plan_competitor_windows(queries,items,windows,rows,FactQueryIndex(),'10')
+    assert actual==expected
+
+
+def test_large_nested_numpy_intersections_match_bruteforce():
+    from perfsage.interval_ops import interval_pairs, _sweep_pairs
+    rng=random.Random(62)
+    functions=[(0,100000)]+[(i,i+1) for i in range(1,5000)]
+    windows=[(rng.randrange(3000,5000),rng.randrange(5000,6000)) for _ in range(20)]
+    expected=interval_pairs(functions,windows,'python')
+    assert interval_pairs(functions,windows,'numpy')==expected
+    assert _sweep_pairs([(0,10),(10,20),(0,10)],[(10,20),(0,10),(10,11)])==[
+        (0,1),(1,0),(1,2),(2,1)]
 
 
 def test_operator_replacement_and_source_list_replacement_invalidate_reuse():
@@ -154,3 +201,20 @@ def test_disjoint_blocker_intervals_use_one_batch_and_keep_each_interval(monkeyp
     assert blocker['result']['states_ns']['running'] == 4_000_000
     assert [(r['start_ns'], r['end_ns']) for r in blocker['result']['functions']] == [
         (0, 2_000_000), (3_000_000, 5_000_000)]
+
+
+def test_competitor_projections_share_one_batch_without_changing_totals():
+    from perfsage.interval_ops import StateDurationOperator
+    batches=[]
+    rows=[(0,10,'running'),(10,20,'sleep'),(20,30,'running')]
+    operator=StateDurationOperator(rows,pipeline.STATES)
+    class RecordingOperator:
+        def query(self,windows,backend):
+            batches.append(windows)
+            return operator.query(windows,backend)
+    raw=dict(states={'10':[],'20':rows},priorities={'20':[(0,120)]},thread_names={'20':'worker'})
+    plan=pipeline.CompetitorWindows([0],[(0,30)],[(0,10),(20,30)],[0,0])
+    main,runnable=pipeline._measure_competitors(raw,'10',plan,[(0,30)],'python',lambda _:RecordingOperator())
+    assert batches==[[(0,30),(0,10),(20,30)]]
+    assert main[0][0]['running_ns']==runnable[0][20]['running_ns']==20
+    assert main[0][0]['scheduler_priority']==120

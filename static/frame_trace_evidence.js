@@ -13,6 +13,20 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     });
   }
   const startupWindows=new Map();
+  const lazyEvidence=new Map();
+  function resolveEvidence(frame){
+    const value=frame.trace_evidence,key=value?._codrax_lazy_evidence;
+    if(!key)return value;
+    if(lazyEvidence.has(key)){
+      const cached=lazyEvidence.get(key);lazyEvidence.delete(key);lazyEvidence.set(key,cached);return cached;
+    }
+    const node=typeof document!=='undefined'?document.getElementById(key):null;
+    if(!node)throw new Error('报告证据数据缺失');
+    const evidence=JSON.parse(node.textContent);
+    lazyEvidence.set(key,evidence);
+    while(lazyEvidence.size>8)lazyEvidence.delete(lazyEvidence.keys().next().value);
+    return evidence;
+  }
   function cropStartup(w,region){
     const pad=region.phase_overview?0:Math.max(2,(region.end_ms-region.start_ms)*.15);
     const lo=Math.max(0,region.start_ms-pad),hi=Math.min(w.duration_ms,region.end_ms+pad);
@@ -283,7 +297,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       :`<span class="frame-trace-cause"><i></i><strong>${esc(w.evidence_cause||'关键证据')}</strong></span>`;
     return `<details class="frame-trace-side" ${open?'open':''}><summary>${label}${w.source_kind==='startup_trace_facts'&&label==='完整时序（按需展开）'?'':' · '+(wakeupChain?'关键线程时序':w.source_kind==='fence_window_cohort'?'区间及前序关键线程时序':'关键线程时序')}${evidence.size?` <span class="frame-trace-key-count">${wakeupChain?displayedRelations.filter(r=>r.kind==='wakeup').length+' 条主要唤醒关系':evidence.size+' 处关键事件'}</span>`:''}</summary>${w.source_kind==='fence_window_cohort'?'<div class="frame-trace-key-label">前序区间　│　观测区间（浅黄）</div>':''}${evidence.size?`<div class="frame-trace-key-label">${legend}<span>${wakeupChain?'红线为逐级唤醒关系；彩色函数名对应补充根因':w.source_kind==='fence_window_cohort'?'红框标记绘帧、Buffer 提交及间隔超过2帧的 PresentFence':'彩色边框对应编号根因，其余为上下文'}</span></div>`:''}<div style="overflow:auto"><svg style="width:100%;min-width:800px" viewBox="0 0 1140 ${y}" role="img" aria-label="${label}线程等待与关联事件"><defs><marker id="${id}" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#475569"/></marker></defs>${axis}${focus}${intervalBoundary}${pieces.join('')}${arrow.join('')}${phaseBoxes.join('')}</svg></div><p>${w.source_kind==='fence_window_cohort'?'同轴展示已观测的绘帧、Buffer 提交与 PresentFence 等待；无打点不等于线程未活动。':w.relations?.length?`展示 ${displayedRelations.length} 条主要关联（已提取 ${w.relations.length} 条）；点击连线看依据。`:'未取得可验证的线程关联事件，仅展示同期轨道，不绘制阻塞箭头。'}${unavailable?' 部分关联表不可用。':''}${w.truncated||w.relations_truncated?' 达到提取上限，图中证据不完整。':''}</p></details>`;
   }
-  function render(frame){const evidence=frame.trace_evidence;if(!evidence)return '';
+  function render(frame){const evidence=resolveEvidence(frame);if(!evidence)return '';
     if(evidence.startup)return `<section class="frame-trace-evidence"><h4>${esc(evidence.title)}</h4><div class="startup-timeline-legend"><span style="--c:#64ac8c">Running</span><span style="--c:#e0aa56">Runnable</span><span style="--c:#b5bdc9">等待</span><span style="--c:#7cabc0">函数调用栈</span><span style="--c:#c92539">关键耗时与唤醒关系</span></div>${startupView(evidence.target,evidence.single_group?'启动过程':'启动记录')}<p class="frame-trace-detail">点击函数、状态或关联线查看证据。</p></section>`;
     const cohort=evidence.target?.source_kind==='fence_window_cohort';
     return `<section class="frame-trace-evidence"><h4>${esc(evidence.title||'Trace缩略图')}</h4><p>${cohort?'绿色 Running · 橙色 Runnable · 灰色等待 · 蓝色函数；虚线分隔前序与观测区间。':(evidence.target?.evidence_kind==='wakeup_chain'?'灰色为主线程等待 · 紫色为依赖线程等待 · 红线为逐级唤醒关系。连线证明观测到唤醒，不单独证明锁归属。':'绿色 Running · 橙色 Runnable · 灰色等待 · 蓝色函数；浅黄为关注区间。事件关联和调度唤醒不单独证明锁归属；锁持有箭头依据明确的 owner tid。')+'两版本时间轴独立。'}</p>${windowView(evidence.target,cohort?'当前 Trace':'目标版本',true)}${windowView(evidence.baseline,'基线版本 · 对应帧',true)}<p class="frame-trace-detail">点击函数、状态或关联线查看证据。</p></section>`;
@@ -404,5 +418,5 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const inspect=e=>{if(e.type==='keydown'&&!['Enter',' '].includes(e.key))return;const node=e.target.closest('[data-frame-trace-detail]');if(!node)return;if(e.type==='keydown')e.preventDefault();node.closest('.frame-trace-evidence').querySelector('.frame-trace-detail').textContent=node.dataset.frameTraceDetail;};
     document.addEventListener('click',inspect);document.addEventListener('keydown',inspect);
   }
-  return {render,causeTitle};
+  return {render,causeTitle,resolveEvidence,beginFramePage:()=>startupWindows.clear()};
 })();

@@ -1,0 +1,420 @@
+#include "analysis_core.h"
+#include "interval_sets.h"
+#include <algorithm>
+#include <cmath>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+#include <memory>
+#include <array>
+#include <string>
+#include <string_view>
+
+extern "C" int perfsage_exclusive_projection(const int64_t*,const int64_t*,size_t,
+    const int64_t*,const int64_t*,const int64_t*,const int64_t*,size_t,
+    const int64_t*,size_t,int64_t*);
+extern "C" int perfsage_select_function(const double*,size_t,int64_t,int64_t,int64_t*);
+extern "C" int perfsage_running_supply(const int64_t*,const int64_t*,size_t,
+    const int64_t*,const int64_t*,const double*,size_t,double,double*,int64_t*);
+extern "C" int perfsage_running_branch(int64_t,int64_t,int64_t,int64_t,int64_t,int64_t*);
+
+namespace {
+// Python round uses ties-to-even; do not inherit a caller's floating round mode.
+int64_t rounded(double value) {
+    const double lower=std::floor(value), fraction=value-lower;
+    return static_cast<int64_t>(lower+(fraction>.5 || (fraction==.5 && std::fmod(lower,2.0)!=0)));
+}
+}
+
+namespace {
+struct NativeClue {std::string_view token;int64_t family;bool prefix=false;};
+// Semantics/provenance: docs/code-maintainability-review.md, sparse Running.
+// Match API/trace identifiers, not arbitrary occurrences of "gpu"/"native".
+constexpr NativeClue native_clues[]={
+    {"mediacodec",1},{"acodec",1},{"ccodec",1},{"omxcodec",1},
+    {"omxnodeinstance",1},{"c2soft",1,true},{"c2.android.",1,true},
+    {"oh_videodecoder_",1,true},{"oh_videoencoder_",1,true},
+    {"oh_audiodecoder_",1,true},{"oh_audioencoder_",1,true},
+    {"eglswapbuffers",2},{"eglswapbufferswithdamagekhr",2},
+    {"eglcreatecontext",2},{"eglmakecurrent",2},{"glfinish",2},{"glflush",2},
+    {"gldrawarrays",2},{"gldrawelements",2},{"glteximage2d",2},{"gltexsubimage2d",2},
+    {"vkqueuesubmit",2},{"vkqueuesubmit2",2},{"vkqueuepresentkhr",2},
+    {"vkwaitforfences",2},{"vkdevicewaitidle",2},
+    {"texture upload",2},{"texture_upload",2},{"hardwarebitmapuploader",2},
+    {"dequeuebuffer",3},{"queuebuffer",3},{"requestbuffer",3},{"flushbuffer",3},
+    {"graphicbuffer",3},{"gralloc",3},{"ahardwarebuffer_",3,true},
+    {"oh_nativewindow_",3,true},
+    {"dodecode",4},{"bitmapfactory",4},{"skcodec",4},{"skandroidcodec",4},
+    {"oh_imagedecoder_",4,true},
+    {"audiotrack",5},{"audiorecord",5},{"audiomixer",5},
+    {"aaudiostream_",5,true},{"oh_audiostreambuilder_",5,true},
+    {"oh_audiorenderer_",5,true},{"oh_audiocapturer_",5,true}
+};
+bool identifier(unsigned char c) {
+    return (c>='a'&&c<='z') || (c>='0'&&c<='9') || c=='_' || c=='$' || c>=128;
+}
+}
+PERFSAGE_KERNEL int perfsage_sparse_running_clue(const int64_t* running,size_t count,
+        int64_t duration,int64_t explanatory,int64_t minimum,const char* name,size_t length,
+        int64_t* output) try {
+    if (!output || (count&&!running) || (length&&!name) || duration<0 ||
+            duration>9007199254740991LL || explanatory<0 || minimum<0) return 2;
+    std::fill(output,output+3,0);
+    int64_t covered=0;
+    for (size_t i=0;i<count;++i) {
+        if (running[i]<0 || running[i]>9007199254740991LL-covered) return 2;
+        covered+=running[i];
+    }
+    output[1]=covered;output[2]=std::max<int64_t>(0,duration-covered);
+    if (duration<1000000 || covered==0 || covered>duration/100 ||
+            explanatory==0 || explanatory>=minimum) return 0;
+    std::string lowered(name?name:"",length);
+    for (auto& c:lowered) if (c>='A'&&c<='Z') c=static_cast<char>(c-'A'+'a');
+    for (const auto& clue:native_clues) {
+        size_t position=0;
+        while ((position=lowered.find(clue.token,position))!=std::string::npos) {
+            const auto end=position+clue.token.size();
+            if ((position==0 || !identifier(static_cast<unsigned char>(lowered[position-1]))) &&
+                    (clue.prefix || end==lowered.size() || !identifier(static_cast<unsigned char>(lowered[end])))) {
+                output[0]=clue.family;return 0;
+            }
+            ++position;
+        }
+    }
+    return 0;
+} catch (...) {return 4;}
+
+PERFSAGE_KERNEL int perfsage_thread_business(const char* thread,size_t nt,
+        const char* process,size_t np,int64_t trusted,int64_t* output) try {
+    if (!output || (nt&&!thread) || (np&&!process) || (trusted!=0&&trusted!=1)) return 2;
+    output[0]=0;output[1]=0;
+    auto lower=[](const char* s,size_t n) {
+        std::string value(s?s:"",n);
+        for (auto& c:value) if (c>='A'&&c<='Z') c=static_cast<char>(c-'A'+'a');
+        return value;
+    };
+    const auto name=lower(thread,nt);
+    auto begins=[&name](std::string_view prefix){return name.compare(0,prefix.size(),prefix)==0;};
+    if (name=="binder" || begins("binder:") || begins("binder_")) output[0]=1;
+    else if (name=="hwbinder" || begins("hwbinder:") || begins("hwbinder_")) output[0]=2;
+    else if (name=="vndbinder" || begins("vndbinder:") || begins("vndbinder_")) output[0]=3;
+    else if (begins("os_ipc_") || begins("ipc_thread_") || begins("ipcthread_")) output[0]=4;
+    else if (name=="ffrt" || begins("ffrt_") || begins("ffrt-") || begins("ffrt:")) output[0]=5;
+    else if (begins("uv-worker") || begins("uv_worker") || name=="libuv" || name=="uvloop") output[0]=6;
+    else if (begins("threadpool") || begins("pool-") || begins("asynctask #") ||
+             name=="taskpool" || name=="taskexecutor") output[0]=7;
+    else if (begins("kworker/") || begins("kworker/u") || begins("ksoftirqd/") ||
+             begins("kswapd") || begins("migration/") || begins("rcu_")) output[0]=8;
+    else if (begins("os_rpc_") || begins("rpcthread") || begins("rpc_thread")) output[0]=9;
+    if (!output[0] || output[0]==8 || !trusted || !np) return 0;
+    auto owner=lower(process,np);const auto slash=owner.find_last_of("/\\");
+    if (slash!=std::string::npos) owner=owner.substr(slash+1);
+    if (owner=="media.codec" || owner=="media.swcodec" || owner=="mediacodec" ||
+        owner=="codec_service" || owner=="av_codec_service" ||
+        owner.compare(0,23,"android.hardware.media.")==0) output[1]=1;
+    else if (owner=="surfaceflinger" || owner=="render_service" || owner=="renderservice") output[1]=2;
+    else if (owner=="audioserver" || owner=="audio_server" || owner=="audio_service") output[1]=3;
+    else if (owner=="cameraserver" || owner=="camera_service" || owner=="camera_host") output[1]=4;
+    else if (owner=="mediaserver" || owner=="media_service") output[1]=5;
+    else if (owner=="foundation") output[1]=6;
+    else if (owner=="system_server") output[1]=7;
+    else if (owner=="appspawn" || owner=="nwebspawn" || owner=="zygote" || owner=="zygote64") output[1]=8;
+    else if (owner=="samgr" || owner=="servicemanager" || owner=="hwservicemanager") output[1]=9;
+    else if (owner=="accesstoken_service" || owner=="accesstoken_ser" || owner=="access_token") output[1]=10;
+    else if (owner=="hdf_devmgr" || owner=="hdf_host") output[1]=11;
+    return 0;
+} catch (...) {return 4;}
+
+// Domain composition stays in C++: prepare ancestry, measure exclusive work,
+// project counts, rank and select a contribution in one call. Numeric modules
+// remain reusable; this entry owns neither application scheduling nor report text.
+PERFSAGE_KERNEL int perfsage_analyze_function_scope(
+    const PerfsageFunctionScope* input, PerfsageFunctionResult* result) try {
+    if (!input || !result || (input->abi_version!=1 && input->abi_version!=2) || !result->groups ||
+        !result->order || !result->selection || (!input->calls && input->call_count) ||
+        (!input->scheduler && input->scheduler_count) ||
+        (!input->name_ranks && input->name_count) || (!input->deltas && input->name_count) ||
+        input->duration<0 || input->duration>9007199254740991LL ||
+        !std::isfinite(input->minimum_ms) || !std::isfinite(input->minimum_ratio)) return 2;
+    const auto names=input->name_count, count=input->call_count;
+    for (size_t i=0;i<names;++i) {
+        if (input->name_ranks[i]<0 || !std::isfinite(input->deltas[i*2]) ||
+            !std::isfinite(input->deltas[i*2+1]) || std::abs(input->deltas[i*2])>9007199254740992.0 ||
+            std::abs(input->deltas[i*2+1])>9007199254740992.0) return 2;
+    }
+    std::fill(result->groups,result->groups+names*6,int64_t(0));
+    std::fill(result->order,result->order+names,int64_t(-1));
+    std::fill(result->selection,result->selection+8,int64_t(-1));
+    const double minimum=std::max(std::trunc(input->minimum_ms*1000000.0),
+                                  std::trunc(input->duration*input->minimum_ratio));
+    if (!std::isfinite(minimum) || std::abs(minimum)>9007199254740991.0) return 2;
+    if (input->abi_version==2) {
+        if ((count&&!input->call_threads) || (input->scheduler_count&&!input->scheduler_threads)) return 2;
+        std::unordered_map<int64_t,std::vector<size_t>> participants;
+        std::vector<int64_t> threads;
+        for (size_t i=0;i<count;++i) {
+            const auto tid=input->call_threads[i];
+            if (tid<0) return 2;
+            if (participants.find(tid)==participants.end()) threads.push_back(tid);
+            participants[tid].push_back(i);
+        }
+        for (auto tid:threads) {
+            std::vector<int64_t> calls,scheduler,groups(names*6),order(names),selection(8);
+            for (auto i:participants.at(tid)) calls.insert(calls.end(),input->calls+i*9,input->calls+(i+1)*9);
+            for (size_t i=0;i<input->scheduler_count;++i) {
+                if (input->scheduler_threads[i]<0) return 2;
+                if (input->scheduler_threads[i]==tid)
+                    scheduler.insert(scheduler.end(),input->scheduler+i*2,input->scheduler+(i+1)*2);
+            }
+            auto scope=*input;scope.abi_version=1;
+            scope.calls=calls.data();scope.call_count=calls.size()/9;
+            scope.scheduler=scheduler.data();scope.scheduler_count=scheduler.size()/2;
+            PerfsageFunctionResult part{groups.data(),order.data(),selection.data()};
+            const auto code=perfsage_analyze_function_scope(&scope,&part);
+            if (code) return code;
+            for (size_t i=0;i<groups.size();++i) {
+                if (groups[i]>9007199254740991LL-result->groups[i]) return 2;
+                result->groups[i]+=groups[i];
+            }
+        }
+    } else {
+    std::unordered_map<int64_t,int64_t> markers;
+    std::unordered_map<int64_t,std::vector<size_t>> children;
+    for (size_t i=0;i<count;++i) {
+        const auto* row=input->calls+i*9;
+        if (row[0]<0 || row[1]<0 || row[2]<0 || row[3]<0 || row[4]<0 || row[5]<0 ||
+            row[6]<0 || static_cast<size_t>(row[6])>=names || row[7]<0 || row[7]>1 || row[8]<0 || row[8]>1) return 2;
+        if (!row[7] && row[3]) markers[row[3]]=row[4];
+    }
+    for (size_t i=0;i<count;++i) {
+        const auto* row=input->calls+i*9;
+        if (!row[7]) continue;
+        auto parent=row[4]; std::unordered_set<int64_t> seen;
+        while (markers.find(parent)!=markers.end() && seen.insert(parent).second) parent=markers.at(parent);
+        children[parent].push_back(i);
+    }
+    std::vector<int64_t> bounds,running,offsets{0},child_bounds,child_running,identities;
+    for (size_t i=0;i<count;++i) {
+        const auto* row=input->calls+i*9;
+        if (!row[7] || !row[8]) continue;
+        bounds.insert(bounds.end(),row,row+2);running.push_back(row[2]);
+        identities.insert(identities.end(),{row[6],row[5]});
+        const auto found=children.find(row[3]);
+        if (found!=children.end()) for (auto j:found->second) {
+            const auto* child=input->calls+j*9;
+            child_bounds.insert(child_bounds.end(),child,child+2);child_running.push_back(child[2]);
+        }
+        offsets.push_back(static_cast<int64_t>(child_running.size()));
+    }
+    if (!running.empty()) {
+        const auto status=perfsage_exclusive_projection(bounds.data(),running.data(),running.size(),
+            offsets.data(),child_bounds.data(),child_running.data(),input->scheduler,input->scheduler_count,
+            identities.data(),names,result->groups);
+        if (status) return status;
+    }
+    }
+    std::vector<size_t> order;
+    for (size_t i=0;i<names;++i) if (result->groups[i*6]) order.push_back(i);
+    std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){
+        const auto* x=result->groups+a*6;const auto* y=result->groups+b*6;
+        if (x[1]!=y[1]) return x[1]>y[1];
+        if (x[2]!=y[2]) return x[2]>y[2];
+        return input->name_ranks[a]<input->name_ranks[b];
+    });
+    std::vector<double> candidates;
+    for (size_t i=0;i<order.size();++i) {
+        const auto group=order[i];result->order[i]=static_cast<int64_t>(group);
+        const auto* values=result->groups+group*6;
+        if (values[1]>9007199254740991LL || values[0]>9007199254740991LL) return 2;
+        candidates.insert(candidates.end(),{static_cast<double>(values[1]),input->deltas[group*2],
+            input->deltas[group*2+1],static_cast<double>(values[0]),static_cast<double>(input->name_ranks[group])});
+    }
+    return perfsage_select_function(candidates.data(),order.size(),input->paired,
+                                   static_cast<int64_t>(minimum),result->selection);
+} catch (...) {return 4;}
+
+namespace {
+struct PairSession {
+    std::array<int64_t,5> increases{},order{};
+    std::vector<int64_t> plan,impacts;
+    size_t cursor=0;
+    int64_t status=0,delta=0,threshold=0,explained=0,current=-1;
+};
+}
+PERFSAGE_KERNEL int perfsage_pair_session_create(const int64_t* states,int64_t target,
+        int64_t baseline,int64_t threshold,const int64_t* flags,void** output) try {
+    constexpr int64_t limit=9007199254740991LL;
+    if (!states || !flags || !output || target<0 || baseline<0 || target>limit || baseline>limit || threshold<1 || threshold>limit) return 2;
+    *output=nullptr;auto session=std::make_unique<PairSession>();
+    session->delta=target-baseline;session->threshold=threshold;
+    for (size_t i=0;i<5;++i) {
+        if (states[i]<0 || states[i+5]<0 || states[i]>limit || states[i+5]>limit) return 2;
+        session->increases[i]=states[i]-states[i+5];session->order[i]=static_cast<int64_t>(i);
+    }
+    std::stable_sort(session->order.begin(),session->order.end(),[&](int64_t a,int64_t b){return session->increases[static_cast<size_t>(a)]>session->increases[static_cast<size_t>(b)];});
+    for (auto state:session->order) if (session->increases[static_cast<size_t>(state)]>=threshold) session->plan.push_back(state);
+    session->status=flags[0]?1:flags[1]?2:session->delta<threshold?(session->delta<=0?3:4):
+        (!flags[2]||!flags[3])?5:0;
+    *output=session.release();return 0;
+} catch (...) {return 4;}
+PERFSAGE_KERNEL void perfsage_pair_session_free(void* handle) {delete static_cast<PairSession*>(handle);}
+PERFSAGE_KERNEL int perfsage_pair_session_plan(const void* handle,int64_t* output) {
+    if (!handle || !output) return 2;const auto& session=*static_cast<const PairSession*>(handle);
+    output[0]=session.status;output[1]=static_cast<int64_t>(session.plan.size());
+    std::fill(output+2,output+12,int64_t(-1));
+    std::copy(session.order.begin(),session.order.end(),output+2);
+    std::copy(session.plan.begin(),session.plan.end(),output+7);return 0;
+}
+PERFSAGE_KERNEL int perfsage_pair_session_next(void* handle,int64_t* output) {
+    if (!handle || !output) return 2;auto& session=*static_cast<PairSession*>(handle);
+    *output=-1;
+    if (session.status || session.cursor==session.plan.size()) return 0;
+    session.current=session.plan[session.cursor++];*output=session.current;return 0;
+}
+PERFSAGE_KERNEL int perfsage_pair_session_witness(void* handle,const int64_t* amounts,size_t n,int64_t* output) {
+    if (!handle || !output || (n&&!amounts)) return 2;auto& session=*static_cast<PairSession*>(handle);
+    if (session.current<0) return 2;
+    output[0]=-1;output[1]=0;output[2]=0;
+    for (size_t i=0;i<n;++i) if (amounts[i]>=session.threshold &&
+        (output[0]<0 || amounts[i]>amounts[static_cast<size_t>(output[0])])) output[0]=static_cast<int64_t>(i);
+    if (output[0]>=0) {
+        output[1]=std::min({amounts[static_cast<size_t>(output[0])],session.increases[static_cast<size_t>(session.current)],
+            std::max(int64_t(0),session.delta-session.explained)});
+        output[2]=output[1]>=session.threshold?1:0;
+        if (output[2]) {session.explained+=output[1];session.impacts.push_back(output[1]);}
+    }
+    session.current=-1;return 0;
+}
+PERFSAGE_KERNEL int perfsage_pair_session_finish(const void* handle,int64_t* output) try {
+    if (!handle || !output) return 2;const auto& session=*static_cast<const PairSession*>(handle);
+    output[0]=session.status;output[1]=session.explained;output[2]=std::max(int64_t(0),session.delta-session.explained);
+    if (!session.status && !session.impacts.empty()) output[0]=output[2]>=1000000?6:7;
+    output[3]=static_cast<int64_t>(session.impacts.size());std::fill(output+4,output+9,int64_t(-1));
+    std::vector<size_t> order(session.impacts.size());
+    for (size_t i=0;i<order.size();++i) order[i]=i;
+    std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){return session.impacts[a]>session.impacts[b];});
+    for (size_t i=0;i<order.size();++i) output[4+i]=static_cast<int64_t>(order[i]);return 0;
+} catch (...) {return 4;}
+
+PERFSAGE_KERNEL int perfsage_sleep_investigation_plan(const int64_t* facts,const int64_t* path,
+        size_t count,int64_t maximum,int64_t* output) {
+    if (!facts || !output || (count&&!path)) return 2;
+    const bool java=facts[0] && !(facts[5] && facts[3]<facts[4]);
+    output[0]=java?1:facts[1]?2:facts[2]?3:4;output[1]=0;
+    if (output[0]==2) {
+        for (size_t i=0;i<count;++i) if (path[i]==facts[6]) {output[1]=1;return 0;}
+        if (maximum<0 || count>static_cast<size_t>(maximum)) output[1]=2;
+    }
+    return 0;
+}
+PERFSAGE_KERNEL int perfsage_blocker_priority(const int64_t* states,int64_t duration,double waiting,
+        double blocker,const int64_t* flags,int64_t* output) {
+    if (!states || !flags || !output || !std::isfinite(waiting) || !std::isfinite(blocker)) return 2;
+    int64_t other=0;for (size_t i=0;i<5;++i) if (i!=1) other=std::max(other,states[i]);
+    const bool dominant=states[1]>other;
+    const bool lower=flags[0] && flags[1] && flags[2] &&
+        (flags[3]==1?blocker>waiting:flags[3]==2?blocker<waiting:false);
+    output[0]=flags[2] && dominant && duration>0 && lower?1:dominant && !flags[4]?2:0;
+    output[1]=lower?1:0;output[2]=dominant?1:0;
+    output[3]=!flags[0]?1:!flags[1]?2:!flags[2] || !flags[3]?3:4;return 0;
+}
+
+PERFSAGE_KERNEL int perfsage_blocked_leaf(const int64_t* rows,size_t n,const int64_t* lexical,size_t names,
+        const int64_t* named,const int64_t* binder,int64_t a,int64_t b,int64_t* output) try {
+    if (!output || (n&&(!rows||!named)) || (names&&(!lexical||!binder)) || a<0 || b<a) return 2;
+    output[0]=-1;output[1]=-1;
+    std::unordered_map<int64_t,size_t> nodes;
+    std::unordered_map<int64_t,std::vector<perfsage::Span>> children;
+    for (size_t i=0;i<n;++i) nodes[rows[i*9+3]]=i;
+    for (size_t i=0;i<n;++i) {
+        const auto* row=rows+i*9;
+        if (!row[7]) continue;
+        auto parent=row[4];std::unordered_set<int64_t> seen;
+        while (nodes.count(parent) && !rows[nodes.at(parent)*9+7] && seen.insert(parent).second)
+            parent=rows[nodes.at(parent)*9+4];
+        if (parent) children[parent].emplace_back(row[0],row[1]);
+    }
+    std::tuple<int64_t,int64_t,int64_t,int64_t> best{-1,0,0,0};
+    for (size_t i=0;i<n;++i) {
+        const auto* row=rows+i*9;
+        if (!named[i] || !row[7]) continue;
+        if (row[6]<0 || static_cast<size_t>(row[6])>=names) return 2;
+        const auto left=std::max(a,row[0]),right=std::min(b,row[1]);if (right<=left) continue;
+        auto covered=int64_t(0);std::vector<perfsage::Span> spans;
+        for (const auto& child:children[row[3]]) spans.emplace_back(std::max(left,child.first),std::min(right,child.second));
+        for (const auto& span:perfsage::interval_union(std::move(spans))) covered+=span.second-span.first;
+        const auto overlap=right-left-covered;if (!overlap) continue;
+        auto parent=row[4],depth=int64_t(0);std::unordered_set<int64_t> seen;
+        while (parent && seen.insert(parent).second) {++depth;parent=nodes.count(parent)?rows[nodes.at(parent)*9+4]:0;}
+        const auto score=std::make_tuple(overlap,depth,row[0],lexical[static_cast<size_t>(row[6])]);
+        if (score>best) {best=score;output[0]=static_cast<int64_t>(i);}
+    }
+    output[1]=output[0];
+    if (output[0]>=0) {
+        const auto* leaf=rows+static_cast<size_t>(output[0])*9;
+        if (binder[static_cast<size_t>(leaf[6])]) {
+            auto parent=leaf[4];std::unordered_set<int64_t> seen;
+            while (parent && nodes.count(parent) && seen.insert(parent).second) {
+                const auto index=nodes.at(parent);const auto* row=rows+index*9;
+                if (row[7] && named[index]) {output[1]=static_cast<int64_t>(index);break;}
+                parent=row[4];
+            }
+        }
+    }
+    return 0;
+} catch (...) {return 4;}
+
+PERFSAGE_KERNEL int perfsage_multithread_function_abi() {return 2;}
+
+PERFSAGE_KERNEL int perfsage_analyze_running_scope(
+    const PerfsageRunningScope* input, PerfsageRunningResult* result) try {
+    if (!input || !result || input->abi_version!=1 || !input->functions || !result->functions ||
+        !result->integers || !result->ratios || (!input->runs && input->run_count) ||
+        (!input->run_cpus && input->run_count) || (!input->frequencies && input->frequency_count) ||
+        (!input->frequency_cpus && input->frequency_count) || (!input->frequency_values && input->frequency_count) ||
+        (!input->interrupts && input->interrupt_count) || (!input->interrupt_deltas && input->interrupt_delta_count) ||
+        input->observed_duration<0 || input->observed_duration>9007199254740991LL ||
+        input->observed_running<0 || input->observed_running>9007199254740991LL ||
+        !std::isfinite(input->reference_frequency) || input->reference_frequency<0 ||
+        !std::isfinite(input->threshold_ms) || !std::isfinite(input->blocker_ratio)) return 2;
+    auto* out=result->integers;int64_t total=0,covered=0,interrupt=0,interrupt_delta=0,interrupt_index=-1;
+    for (size_t i=0;i<input->run_count;++i) {
+        const auto a=input->runs[i*2],b=input->runs[i*2+1];
+        if (a<0 || b<a || b-a>9007199254740991LL-total) return 2;
+        total+=b-a;
+    }
+    double optimized=0;
+    if (input->reference_frequency>0) {
+        const auto status=perfsage_running_supply(input->runs,input->run_cpus,input->run_count,
+            input->frequencies,input->frequency_cpus,input->frequency_values,input->frequency_count,
+            input->reference_frequency,&optimized,&covered);
+        if (status) return status;
+    }
+    const double coverage=total?static_cast<double>(covered)/total:0;
+    optimized+=std::max(int64_t(0),input->observed_running-covered);
+    const double estimated=std::max(int64_t(0),input->observed_duration-input->observed_running)+optimized;
+    const double threshold=input->threshold_ms*1000000.0;
+    if (!std::isfinite(estimated) || std::abs(estimated)>9007199254740991.0 ||
+        (input->threshold_known && (!std::isfinite(threshold) || std::abs(threshold)>9007199254740991.0))) return 2;
+    const auto estimate=rounded(estimated),impact=std::max(int64_t(0),input->observed_duration-estimate);
+    const double ratio=input->observed_running?optimized/input->observed_running:-1;
+    const bool insufficient=input->blocker_scope?
+        coverage>=.8 && input->observed_running && ratio<input->blocker_ratio && impact>0:
+        input->threshold_known && coverage>=.8 && input->reference_frequency>0 && impact>0 &&
+        input->observed_duration>=threshold && estimated<threshold;
+    for (size_t i=0;i<input->interrupt_count;++i) {
+        const auto value=input->interrupts[i];
+        if (value<0 || value>9007199254740991LL-interrupt) return 2;
+        interrupt+=value;
+        if (interrupt_index<0 || value>input->interrupts[static_cast<size_t>(interrupt_index)]) interrupt_index=static_cast<int64_t>(i);
+    }
+    for (size_t i=0;i<input->interrupt_delta_count;++i) interrupt_delta=std::max(interrupt_delta,input->interrupt_deltas[i]);
+    const auto code=perfsage_running_branch(insufficient?1:0,input->functions->paired,
+        input->functions->duration,interrupt,interrupt_delta,out);
+    if (code) return code;
+    out[1]=interrupt_index;out[2]=total;out[3]=covered;out[4]=impact;out[5]=estimate;
+    out[6]=input->threshold_known?rounded(threshold):0;out[7]=insufficient?1:0;
+    result->ratios[0]=coverage;result->ratios[1]=ratio;
+    if (out[0]==3) return perfsage_analyze_function_scope(input->functions,result->functions);
+    return 0;
+} catch (...) {return 4;}

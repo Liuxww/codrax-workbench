@@ -27,9 +27,10 @@ def staged_trace(run,path,config,cancelled):
 
 
 def stage_sources(run, batch_id, sources, validate, cancelled):
-    root = Path(run).resolve() / 'case-inputs' / batch_id
-    if (Path(run) / 'case-inputs').exists():
-        _owned_files(Path(run).resolve(), Path(run).resolve() / 'case-inputs')
+    run_root = Path(run).resolve()
+    root = run_root / 'case-inputs' / batch_id
+    if (run_root / 'case-inputs').exists():
+        _owned_files(run_root, run_root / 'case-inputs')
     staged = []
     for source in sources:
         cancelled()
@@ -41,9 +42,13 @@ def stage_sources(run, batch_id, sources, validate, cancelled):
         original_attributes = fingerprint(original.stat())
         # Keep the basename for existing metric locations and converter dispatch.
         target = root / source['source_id'] / original.name
-        target.resolve().relative_to(Path(run).resolve())
+        target.resolve().relative_to(run_root)
         target.parent.mkdir(parents=True, exist_ok=True)
-        _owned_files(Path(run).resolve(), root)
+        # Initial preflight checks every existing batch. Only this source's
+        # subtree is touched now; rescanning its siblings after every copy
+        # makes a batch quadratic. Ancestor links are still rejected by the
+        # resolved-path check, and deletion validates the full tree again.
+        _owned_files(run_root, target.parent)
         temporary = target.with_suffix(target.suffix + '.copying')
         try:
             checksum = hashlib.sha256() if not source.get('file_identity') else None

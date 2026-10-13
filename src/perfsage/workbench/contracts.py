@@ -26,7 +26,7 @@ def runtime_limits(overrides=None):
         from .memory_budget import default_memory_budget
         result['max_tree_rss_bytes']=default_memory_budget()
     if result['max_parse_workers'] is None:
-        result['max_parse_workers']=min(8,result['workers'])
+        result['max_parse_workers']=result['workers']
     if (isinstance(result['max_parse_workers'],bool) or
             not isinstance(result['max_parse_workers'],int) or result['max_parse_workers']<1):
         raise ValueError('max_parse_workers must be positive')

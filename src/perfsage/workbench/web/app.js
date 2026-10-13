@@ -118,7 +118,7 @@ async function submitVersionSelection(groups,generation=state.generation) {
     const result=await request(`/projects/${encodeURIComponent(state.project.id)}/version-import`,{method:'POST',body:{groups,request_key:versionImportPending.key}});
     if(generation!==state.generation) return;
     if(!state.recentDatasetIds) state.recentDatasetIds=new Set();state.recentDatasetIds.add(result.id);
-    $('version-status').textContent='版本数据已创建，运行分析时自动下载。请在新建分析中选择目标和基线数据。';
+    $('version-status').textContent=result.job_id?'正在准备操作执行列表和 inode 映射，不下载原始 Trace。准备完成后可创建分析任务。':'版本已登记。此数据接口不提供辅助文件，原始 Trace 将在分析时获取。';
     await Promise.all([loadDatasets(),loadJobs(),loadVersionCapacity()]);
     return result;
   } finally {$('version-download').disabled=versionSideBlocked(state.versionCapacity);}
@@ -178,7 +178,7 @@ const labels = {accepted:'已接受',queued:'排队中',preparing:'准备中',re
   Object.assign(labels,{cleaned:'原始数据已清理',cleanup_pending:'正在清理'});
   labels.registered='已登记，分析时下载';
 Object.assign(labels,{succeeded:'已完成',started:'已开始',loading:'加载中',loaded:'已加载',skipped:'已跳过',unsupported:'不支持',budget_exhausted:'预算已耗尽'});
-const stageLabels = {prepare:'校验输入',download:'下载输入',submit:'引擎交接',launch:'启动进程',analysis:'分析执行',parse:'解析 Trace',investigate:'根因分析',deep_evidence:'提取证据',deep_representatives:'代表帧深度分析',deep_query:'深度取证',shallow_observations:'识别帧与初步筛查',startup:'启动分析',startup_discovery:'识别启动窗口',windows:'区间分析',cross_frame_discovery:'跨帧分析',render:'生成报告',report_render:'生成报告',publication:'校验并发布报告',scope_catalog:'获取用例和操作',operation_sequence:'生成操作序列',case_batch:'按用例分批分析',scan:'扫描输入',import:'接入数据',cleanup:'清理过程数据',verification:'校验分析结果',validation:'校验分析结果',matching:'匹配目标与基线帧',codrax:'深入分析'};
+const stageLabels = {prepare:'校验输入',download:'下载输入',submit:'引擎交接',launch:'启动进程',analysis:'分析执行',parse:'解析 Trace',investigate:'根因分析',deep_evidence:'提取证据',deep_representatives:'代表帧深度分析',deep_query:'深度取证',shallow_observations:'识别帧与初步筛查',startup:'启动分析',startup_discovery:'识别启动窗口',windows:'区间分析',cross_frame_discovery:'跨帧分析',render:'生成报告',report_render:'生成报告',publication:'校验并发布报告',scope_catalog:'获取用例和操作',operation_sequence:'生成操作序列',inode_mapping:'生成 inode 映射',auxiliary_ready:'辅助数据准备完成',case_batch:'按用例分批分析',scan:'扫描输入',import:'接入数据',cleanup:'清理过程数据',verification:'校验分析结果',validation:'校验分析结果',matching:'匹配目标与基线帧',codrax:'深入分析'};
 Object.assign(stageLabels,{target_jank_detection:'目标丢帧检测',target_admission:'筛选问题操作与基线',baseline_admission:'按需接入基线'});
 Object.assign(labels,{not_analyzed:'未分析'});
 function stageLabel(stage,empty='等待执行') {
@@ -436,14 +436,14 @@ async function loadDatasets(more = false, generation = state.generation, poll = 
 }
   function datasetCanAnalyze(data) {
     return ['ready','completed'].includes(data.status) ||
-      (data.download_on_analysis && ['registered','failed','cancelled'].includes(data.status));
+      (data.download_on_analysis && !data.auxiliary_preparation_required && ['registered','failed','cancelled'].includes(data.status));
   }
   function datasetName(data) {
     return data.name || (data.assets || []).slice(0,3).map(asset=>asset.name).join('；') || data.id;
   }
   function datasetDescription(data) {
     const created=data.created ? new Date(data.created*1000).toLocaleString('zh-CN') : '';
-    return [created,data.id.slice(-8)].filter(Boolean).join(' · ');
+    return [created,data.id.slice(-8),...(data.preparation_warnings || []).map(row=>row.message)].filter(Boolean).join(' · ');
   }
   function chooseDatasetForAnalysis(id) {
     const data=state.datasets.find(item=>item.id===id);

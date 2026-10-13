@@ -1,6 +1,9 @@
 # PerfSage vnext 接入入口
 
 当前使用和开发统一以 vnext 为准。旧 R1、D0–D8、Provider v2 用例流程及报告服务说明不再作为接入任务。
+2026-10-13 起仅支持控制台和 `scripts/run_trace_vnext.py` 分析入口。旧 IssueCard API、
+优化提案 CLI、内部逐帧计划/Provider 用例编排及相应验收入口已退役；不要按历史文档重建这些接口。
+`run.py` 和已安装的 `perfsage` 命令仅转发到 vnext，不再接受旧 IssueCard 命令。
 
 1. 阅读 [vnext 使用说明](docs/perfsage-vnext-usage.md)和[配置说明](config/README.md)。
 2. 分析 Trace 文件或目录使用 `python scripts/run_trace_vnext.py run`；指定窗口追加 `--windows`，输入见[窗口契约](docs/window-analysis-input.md)。

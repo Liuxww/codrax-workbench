@@ -15,26 +15,18 @@ class QueryExecution(Protocol):
 
 def bounded_results(pool, function, items, limit, check=lambda: None, source_key=None):
     """Submit at most limit items; yield in input order and cancel queued work."""
+    if source_key is not None:
+        yield from _bounded_source_results(pool, function, items, limit, check, source_key)
+        return
     iterator = iter(items)
     pending = []
-    tails = {}
-    def execute(item, previous):
-        if previous is not None:
-            previous.result()
-        return function(item)
     def submit():
         check()
         try:
             item = next(iterator)
         except StopIteration:
             return False
-        key = source_key(item) if source_key is not None else None
-        if key is None:
-            future = pool.submit(function, item)
-        else:
-            future = pool.submit(execute, item, tails.get(key))
-            tails[key] = future
-        pending.append(future)
+        pending.append(pool.submit(function, item))
         return True
     try:
         for _ in range(limit):
@@ -48,6 +40,61 @@ def bounded_results(pool, function, items, limit, check=lambda: None, source_key
     finally:
         for future in pending:
             future.cancel()
+
+
+def _bounded_source_results(pool, function, items, limit, check, source_key):
+    """Keep alias ordering in the coordinator, not in blocked pool workers.
+
+    The accepted window includes queued aliases and completed values. It is
+    bounded even if the earliest source is slow, and output stays positional.
+    """
+    iterator = iter(items)
+    entries = OrderedDict()
+    running = {}
+    owners = set()
+    exhausted = False
+    position = 0
+    def fill():
+        nonlocal exhausted, position
+        while not exhausted and len(entries) < limit:
+            check()
+            try: item = next(iterator)
+            except StopIteration:
+                exhausted = True
+                break
+            entries[position] = [item, source_key(item), None]
+            position += 1
+    def dispatch():
+        for index, (item, key, future) in entries.items():
+            if future is not None or (key is not None and key in owners):
+                continue
+            check()
+            future = pool.submit(function, item)
+            entries[index][2] = future
+            running[future] = key
+            if key is not None: owners.add(key)
+    try:
+        fill()
+        while entries:
+            dispatch()
+            check()
+            done, _ = wait(running, timeout=.1, return_when=FIRST_COMPLETED)
+            for future in done:
+                key = running.pop(future)
+                if key is not None: owners.remove(key)
+                # Surface failures promptly; queued aliases must not run after
+                # a failed predecessor, even when output is blocked elsewhere.
+                future.result()
+            while entries:
+                index = next(iter(entries))
+                future = entries[index][2]
+                if future is None or not future.done(): break
+                entries.pop(index)
+                yield future.result()
+                fill()
+    finally:
+        for _, _, future in entries.values():
+            if future is not None: future.cancel()
 
 
 def bounded_completed_results(pool,function,items,limit,check=lambda:None):
@@ -119,6 +166,14 @@ class SourceQueryRuntime:
         for raw in self.resident.values():
             self._release(raw)
         self.resident.clear()
+
+    def release_idle(self):
+        """Drop reconstructible generations at a stage boundary, not evidence."""
+        with self.guard:
+            idle=[key for key in self.resident if key not in self.active]
+            for key in idle: self._release(self.resident.pop(key))
+            self.guard.notify_all()
+            return len(idle)
 
     def compute_many(self, computes):
         if self.pool is None:

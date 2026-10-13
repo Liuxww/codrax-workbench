@@ -10,8 +10,12 @@ from perfsage.workbench.result_archives import ResultArchives,summary,validate_r
 from perfsage.workbench.contracts import WorkbenchError
 
 
-def setup_archive(service,tmp_path):
+def setup_archive(service,tmp_path,indexed=False):
     store,result=registered(service)
+    if indexed:
+        from perfsage.vnext.result_store import write_result
+        path=Path(result['artifacts']['analysis.json'])
+        write_result(path,json.loads(path.read_text(encoding='utf8')))
     publish_job(store,'job',result,attempt=1)
     remote=tmp_path.parent/(tmp_path.name+'-capacity-server');remote.mkdir()
     manager=ResultArchives(store,str(remote))
@@ -21,6 +25,18 @@ def setup_archive(service,tmp_path):
     with store.db(write=True) as db:db.execute("UPDATE jobs SET status='completed' WHERE id='job'")
     job['status']='completed'
     return store,result,remote,manager,job,actor
+
+
+def test_indexed_result_archive_restores_readable_standalone_file(service,tmp_path):
+    from perfsage.vnext.result_store import read_result
+    store,result,remote,manager,job,actor=setup_archive(service,tmp_path,indexed=True)
+    path=Path(result['artifacts']['analysis.json']);expected=read_result(path)
+    try:
+        manager.submit(job,'archive',actor);assert wait(manager,store)=='archived'
+        manager.submit(job,'load-results',actor);assert wait(manager,store)=='local'
+        with store.db() as db:loaded=db.execute("SELECT path FROM artifacts WHERE name='analysis.json'").fetchone()[0]
+        assert read_result(loaded)==expected
+    finally:manager.pool.shutdown(wait=True)
 
 
 def wait(manager,store):

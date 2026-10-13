@@ -63,6 +63,9 @@ def sequence_similarity(a,b,weights):
     """Weighted insertion/deletion distance via maximum-weight common subsequence."""
     total = sum(weights[n] for n in a)+sum(weights[n] for n in b)
     if not total: return None
+    from .sequence_kernel import weighted_lcs
+    measured=weighted_lcs(a,b,weights)
+    if measured is not None:return 2*measured/total
     previous = [0.]*(len(b)+1)
     for n in a:
         current = [0.]
@@ -139,6 +142,9 @@ def similarity(a,b,weights,sigma):
 
 def ordered_pairs(scores,minimum=.45,secondary=None):
     """Maximum total excess similarity, free gaps, no duplicate/crossing pairs."""
+    from .sequence_kernel import ordered_pairs as numeric_pairs
+    measured=numeric_pairs(scores,minimum,secondary)
+    if measured is not None:return measured
     n=len(scores);m=len(scores[0]) if n else 0
     previous=[(0.,0.)]*(m+1); directions=[]
     for row in scores:

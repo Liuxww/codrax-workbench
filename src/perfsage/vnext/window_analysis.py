@@ -824,31 +824,8 @@ def _select_window_scope(request: WindowRequest, trace: WindowTrace, application
     # Short frames linked to a long fence gap still need sequence analysis.
     analysis_interval = ((frame_decision.get('analysis_interval') or frame_decision.get('interval'))
                          if frame_decision else None)
-    if kind == 'fence-gap' and frame_decision['kind'] == 'long_frame' and \
-            swaps.get('attribution') == 'same_process' and swaps.get('thread_ids'):
-        interval = analysis_interval
-        linked=[render for submission in swaps.get('frame_submissions') or []
-                for render in submission.get('render_frames') or []]
-        render_tid = next((marker['thread_id'] for marker in swaps['markers']
-                           if marker['thread_id'] in swaps['thread_ids'] and
-                           _overlap(marker['start_ns'], marker['end_ns'],
-                                    interval['start_ns'], interval['end_ns'])), swaps['thread_ids'][0])
-        render_candidate=dict(thread_id=render_tid,
-                               thread_name=(raw.get('thread_names') or {}).get(
-                                   str(render_tid), 'RenderThread'),
-                               name='RenderThread', platform=candidates[0].get('platform'),
-                               start_ns=interval['start_ns'],
-                               end_ns=interval['end_ns'], role='render_thread')
-        if frame_decision.get('gap_scope'):
-            # The expanded main interval may contain older render frames.
-            # Standalone renderer evidence must belong to this exact frame ID.
-            if linked:
-                render=linked[0]
-                render_candidate.update(thread_id=render['thread_id'],start_ns=render['start_ns'],
-                    end_ns=render['end_ns'],name=render['name'],
-                    do_frame_vsync_id=frame_decision['representative'].get('do_frame_vsync_id'))
-                candidates.append(render_candidate)
-        else:candidates.append(render_candidate)
+    # Exact-ID app rendering is part of the main frame's shared query scope.
+    # Do not analyze it again as a separate overlapping-window candidate.
     if kind=='fence-gap' and frame_platform=='aosp':
         existing={frame['thread_id'] for frame in candidates}
         for tid,name in (raw.get('thread_names') or {}).items():

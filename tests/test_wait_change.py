@@ -51,23 +51,6 @@ def test_states_clipped_to_dependency_window():
     assert p['duration_ms']==p['states_ms']['running']==4
 
 
-def test_public_provider_totals_explain_demo_wait_growth():
-    from examples.full_analysis_provider import FullAnalysisProvider
-    from perfsage.provider_v2 import ProviderSession
-    from perfsage.provider_v2_bridge import ProviderV2Bridge
-    from perfsage.trace_context import TraceQuery
-    provider=ProviderV2Bridge(ProviderSession(FullAnalysisProvider()))
-    profiles=[]
-    for side in ('target','baseline'):
-        q=TraceQuery(side,{'trace_path_id':side+'-trace-2-0','function_name':'0-4'},'frame_wakeup_tree','traverse',side=side)
-        r=provider.query_batch([q])[0]
-        profiles.append(dependency_profile(dict(status=r.status,complete=True,raw_facts=r.facts),['wait','地图','TileWorker']))
-    change=compare_dependencies(*profiles)
-    assert change['kind']=='runnable_increase+sleep_increase'
-    assert profiles[0]['duration_ms']==90 and profiles[1]['duration_ms']==8
-    assert round(change['state_delta_ms']['runnable'],2)==65.6
-    assert change['state_delta_ms']['running']==0
-    assert change['causal_claim'] is False
 
 
 def test_different_mechanisms_split_members_and_do_not_claim_root():

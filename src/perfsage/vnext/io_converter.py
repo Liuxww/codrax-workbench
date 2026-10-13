@@ -97,6 +97,7 @@ def _request(observations,sources):
                 data_directory=source.get('data_directory') or (str(trace_path.parent) if trace_path else None),
                 **({'io_map_file':source['io_map_file']} if source.get('io_map_file') else {}),
                 **({'io_map_files':source['io_map_files']} if 'io_map_files' in source else {}),
+                **({'io_map_prepared':True} if source.get('io_map_prepared') else {}),
                 source_sha256=source.get('sha256'),raw_identity=raw,occurrences=[]))
             occurrence=dict(observation_id=observation.get('observation_id'),
                 issuer_tid=row.get('issuer_tid'),timestamp_ns=row.get('timestamp_ns'))
@@ -198,12 +199,21 @@ def _directory_map_records(run_dir,request,config):
         if len(files)>1:raise ValueError('conflicting IO map files for data directory')
         if files:map_request['io_map_file']=next(iter(files))
         directory_rows=[row for row in request['records'] if row.get('data_directory')==directory]
+        if files and all(row.get('io_map_prepared') for row in directory_rows):
+            try:
+                maps[directory]=_validate_directory_map(json.loads(Path(next(iter(files))).read_text(encoding='utf-8')),map_request)
+                reused+=1
+            except (OSError,ValueError) as exc:errors[directory]=str(exc)
+            continue
         inventories=[row['io_map_files'] for row in directory_rows if 'io_map_files' in row]
         if inventories and len(inventories)==len(directory_rows):
             map_request['io_map_files']=list(dict.fromkeys(path for inventory in inventories for path in inventory))
             if not map_request['io_map_files']:
                 maps[directory]={}
                 continue
+        if config['semantic_version']=='prepared-directory-map/1':
+            errors[directory]='directory_map_not_prepared'
+            continue
         map_run=Path(run_dir)/'io-maps'/stable_id('directory',directory)
         saved_request=map_run/'io-conversion'/'request.json'
         saved_result=map_run/'io-conversion'/'result.json'

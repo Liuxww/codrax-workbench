@@ -30,6 +30,13 @@ class RunCatalog(Protocol):
         """Persist completed groups for subsequent history queries."""
 
 
+class InvestigationExecution(Protocol):
+    """Pure root calculation and bounded pool lifetime, not publication."""
+    def capacity(self, workers): ...
+    def compute_many(self, jobs): ...
+    def pairs(self, pairs, constraints, policy): ...
+
+
 @dataclass(frozen=True)
 class AnalysisContext:
     """Run identity, imported configuration snapshot and orchestration resources."""
@@ -43,6 +50,7 @@ class AnalysisContext:
     started: float
     query_runtime: Optional[QueryExecution] = None
     publication_guard: Callable = nullcontext
+    investigation_runtime: Optional[InvestigationExecution] = None
 
 
 @dataclass(frozen=True)

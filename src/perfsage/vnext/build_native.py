@@ -54,7 +54,9 @@ def _source_directory():
     repository=Path(__file__).resolve().parents[3]/'native'
     installed=Path(sys.prefix)/'share'/'perfsage'/'native'
     for candidate in (repository,installed):
-        if all((candidate/name).is_file() for name in ('interval_ops.cpp','trace_lexer.cpp','sys_decoder.cpp')):
+        if not all((candidate/name).is_file() for name in ('supplementary_work.cpp','supplementary_work.h','scenario_investigation.cpp','scenario_investigation.h')):
+            continue
+        if all((candidate/name).is_file() for name in ('interval_ops.cpp','interval_sets.cpp','interval_sets.h','state_queries.cpp','span_queries.cpp','point_queries.cpp','function_tree.cpp','function_load.cpp','frequency_queries.cpp','thread_names.cpp','line_filter.cpp','sequence_matching.cpp','decision_projection.cpp','analysis_core.cpp','analysis_core.h','trace_engine.cpp','trace_engine.h','mechanism_investigation.cpp','mechanism_investigation.h','frame_engine.cpp','frame_engine.h','kernel_api.h','trace_lexer.cpp','sys_decoder.cpp')):
             return candidate
     raise FileNotFoundError('PerfSage native sources are not installed; reinstall the complete package')
 
@@ -63,6 +65,10 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler',help='MSVC, GCC or Clang C++ compiler; auto-detected when omitted')
     parser.add_argument('--output',type=Path,help='output library; defaults to the project build directory')
+    parser.add_argument('--reference-kernels',action='store_true',
+                        help='Verification only: same parsers and original interval ABI, without optional new numeric kernels')
+    parser.add_argument('--reference-decisions',action='store_true',
+                        help='Verification only: keep numeric kernels, omit native decisions/projections')
     args=parser.parse_args(argv)
     if not args.compiler:
         repository=Path(__file__).resolve().parents[3]
@@ -73,7 +79,12 @@ def main(argv=None):
         if not args.compiler:parser.error('no C++ compiler found; install MSVC, Clang or GCC or pass --compiler')
     if args.output is None:
         args.output=default_output_path()
-    native=_source_directory();sources=[native/'interval_ops.cpp',native/'trace_lexer.cpp',native/'sys_decoder.cpp']
+    native=_source_directory();sources=[native/name for name in (
+        'interval_ops.cpp','interval_sets.cpp','state_queries.cpp','span_queries.cpp','point_queries.cpp','function_tree.cpp','function_load.cpp','frequency_queries.cpp','thread_names.cpp','line_filter.cpp','sequence_matching.cpp','decision_projection.cpp','analysis_core.cpp','trace_engine.cpp','mechanism_investigation.cpp','supplementary_work.cpp','scenario_investigation.cpp','frame_engine.cpp','trace_lexer.cpp','sys_decoder.cpp')]
+    if args.reference_decisions:
+        sources=[source for source in sources if source.name not in ('decision_projection.cpp','analysis_core.cpp','trace_engine.cpp','mechanism_investigation.cpp','supplementary_work.cpp','scenario_investigation.cpp','frame_engine.cpp')]
+    if args.reference_kernels:
+        sources=[native/name for name in ('interval_ops.cpp','trace_lexer.cpp','sys_decoder.cpp')]
     args.output.parent.mkdir(parents=True,exist_ok=True)
     compiler=Path(args.compiler)
     compiler_name=compiler.name.lower()

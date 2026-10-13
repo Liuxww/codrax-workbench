@@ -1,8 +1,36 @@
 """Small derived batch receipts, independent of parsers and report rendering."""
-from dataclasses import fields, replace
+from dataclasses import dataclass, fields, replace
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 from .run_pipeline import PreparedFacts, DeepEvidence, InvestigationResults, ParsedSources
+
+
+@dataclass(frozen=True)
+class ReceiptReference:
+    """Completed derived shard; no raw Trace, query cache or open DB handle."""
+    path: Path
+    fingerprint: str
+    batch_id: str
+    delegation: dict
+
+    @classmethod
+    def from_checkpoint(cls,path,checkpoint):
+        summary=checkpoint['receipt']['investigation'].get('codrax_summary') or {}
+        delegation={key:summary.get(key,0) for key in
+                    ('total_target_jank','admitted','submitted','cache_hits')}
+        # Retain the old fallback when an old summary has no admitted counter.
+        if 'admitted' not in summary:delegation.pop('admitted')
+        return cls(Path(path),checkpoint['fingerprint'],checkpoint['batch_id'],delegation)
+
+    def load(self):
+        with self.path.open(encoding='utf-8') as stream:checkpoint=json.load(stream)
+        if (checkpoint.get('fingerprint')!=self.fingerprint or
+                checkpoint.get('batch_id')!=self.batch_id):
+            raise ValueError('case receipt identity changed before reduction')
+        from .checkpoint_evidence import decode
+        return decode(checkpoint)
 
 
 def pack(parsed, facts, evidence, investigation, result):
@@ -47,9 +75,8 @@ COUNTERS = frozenset('eligible submitted succeeded supported candidate unknown f
     'requested resolved unresolved records converted missing mapped ambiguous'.split())
 
 
-def merge_diagnostics(rows):
-    """Combine receipts; preserve individual candidate statistics inside lists."""
-    result = {}
+def _extend_diagnostics(result, rows):
+    """Append into an owned accumulator, without copying prior list entries."""
     for row in rows:
         for key, value in row.items():
             if isinstance(value, list):
@@ -64,6 +91,12 @@ def merge_diagnostics(rows):
                 result[key] = 'partial'
             elif key not in result:
                 result[key] = value
+    return result
+
+
+def merge_diagnostics(rows):
+    """Combine receipts; preserve individual candidate statistics inside lists."""
+    result = _extend_diagnostics({}, rows)
     if 'coverage_ratio' in result and 'target_population' in result:
         result['coverage_ratio'] = round(result.get('investigation_frames', 0) /
                                          max(1, result['target_population']), 4)
@@ -83,23 +116,50 @@ def operation_frames(receipts, limit=20000, sources=()):
                 unscoped=sum(row['unscoped'] for row in payloads))
 
 
-def combine(receipts, manifest, excluded):
+def combine(receipts, manifest, excluded, *, finding_projector=None):
     """Reconstruct the global derived population, without reopening any Trace."""
     from .metrics import comparison_contract, single_dataset_contract
     from .metric_locations import MetricLocationIndex
-    parts = [unpack(row) for row in receipts]
-    parsed, facts, evidence, investigation = parts[0]
-    all_facts = [row[1] for row in parts]
-    all_evidence = [row[2] for row in parts]
-    all_investigation = [row[3] for row in parts]
-    sources = [source for part in all_facts for source in part.sources] + excluded
+    # Consume one durable shard at a time. Retain only fields used by the
+    # final population; do not hold all unpacked receipts beside that result.
+    fact_lists={name:[] for name in ('sources','metrics','external_frame_resolution',
+        'fence_quality','stage_metrics')}
+    investigation_lists={name:[] for name in ('findings','decisions','optimizations')}
+    fact_cache=[];investigation_cache=[];deep_ids=set();inventory={}
+    evidence_names=('deep_investigation_plan','io_conversion','population_discovery','representative_plan')
+    diagnostics={name:{} for name in evidence_names}
+    codrax_summary={};llm_summary={};first=None
+    for receipt in receipts:
+        part=unpack(receipt)
+        _,part_facts,part_evidence,part_investigation=part
+        for name,rows in fact_lists.items():rows.extend(getattr(part_facts,name))
+        for name,rows in investigation_lists.items():
+            items=getattr(part_investigation,name)
+            if name=='findings' and finding_projector is not None:
+                rows.extend(finding_projector(row) for row in items)
+            else:rows.extend(items)
+        if first is None:
+            # Do not retain the first shard's complete findings behind the views.
+            first=(part[0],part_facts,part_evidence,replace(part_investigation,findings=[]))
+        fact_cache.extend(part_facts.fact_query_cache.metrics)
+        investigation_cache.extend(part_investigation.investigation_cache.metrics)
+        deep_ids.update(part_evidence.deep_ids)
+        _extend_diagnostics(inventory,[part_facts.fragment_plan['inventory']])
+        for name in evidence_names:
+            _extend_diagnostics(diagnostics[name],[getattr(part_evidence,name)])
+        _extend_diagnostics(codrax_summary,[part_investigation.codrax_summary])
+        _extend_diagnostics(llm_summary,[part_investigation.llm_summary])
+    if first is None:raise ValueError('no case receipts to combine')
+    parsed,facts,evidence,investigation=first
+    sources = fact_lists['sources'] + excluded
     order = {row['source_id']: index for index, row in enumerate(manifest['sources'])}
     sources.sort(key=lambda row: order[row['source_id']])
     index = MetricLocationIndex(manifest.get('metrics', []))
     localized = {id(record) for source in manifest['sources'] for record in index.records_for(source)}
     metrics = []; seen = set()
     unlocalized = [row for row in manifest.get('metrics', []) if id(row) not in localized]
-    for row in [metric for part in all_facts for metric in part.metrics] + unlocalized:
+    from itertools import chain
+    for row in chain(fact_lists['metrics'],unlocalized):
         key = (row.get('side'), row.get('metric_id'))
         if key not in seen:
             seen.add(key); metrics.append(row)
@@ -107,21 +167,19 @@ def combine(receipts, manifest, excluded):
         row.get('side') == 'baseline' for row in manifest.get('metrics', []))
     contract = (comparison_contract(metrics, manifest.get('comparison_context')) if has_baseline
                 else single_dataset_contract(metrics))
-    findings = [row for part in all_investigation for row in part.findings]
+    findings = investigation_lists['findings']
     facts = replace(facts, sources=sources, source_by_id={row['source_id']: row for row in sources},
         metrics=metrics, contract=contract, observations=findings, has_baseline=has_baseline,
-        external_frame_resolution=[row for part in all_facts for row in part.external_frame_resolution],
-        fence_quality=[row for part in all_facts for row in part.fence_quality],
-        fragment_plan=dict(by_source={}, inventory=merge_diagnostics([part.fragment_plan['inventory'] for part in all_facts])),
-        stage_metrics=[row for part in all_facts for row in part.stage_metrics],
-        fact_query_cache=SimpleNamespace(metrics=[row for part in all_facts for row in part.fact_query_cache.metrics]))
-    evidence = replace(evidence, deep_ids=set().union(*(part.deep_ids for part in all_evidence)),
-        **{name: merge_diagnostics([getattr(part, name) for part in all_evidence]) for name in
-           ('deep_investigation_plan', 'io_conversion', 'population_discovery', 'representative_plan')})
+        external_frame_resolution=fact_lists['external_frame_resolution'],
+        fence_quality=fact_lists['fence_quality'],
+        fragment_plan=dict(by_source={}, inventory=merge_diagnostics([inventory])),
+        stage_metrics=fact_lists['stage_metrics'],
+        fact_query_cache=SimpleNamespace(metrics=fact_cache))
+    evidence = replace(evidence, deep_ids=deep_ids,
+        **{name:merge_diagnostics([rows]) for name,rows in diagnostics.items()})
     investigation = replace(investigation, findings=findings,
-        decisions=[row for part in all_investigation for row in part.decisions],
-        optimizations=[row for part in all_investigation for row in part.optimizations],
-        codrax_summary=merge_diagnostics([part.codrax_summary for part in all_investigation]),
-        llm_summary=merge_diagnostics([part.llm_summary for part in all_investigation]),
-        investigation_cache=SimpleNamespace(metrics=[row for part in all_investigation for row in part.investigation_cache.metrics]))
+        decisions=investigation_lists['decisions'],
+        optimizations=investigation_lists['optimizations'],
+        codrax_summary=merge_diagnostics([codrax_summary]),llm_summary=merge_diagnostics([llm_summary]),
+        investigation_cache=SimpleNamespace(metrics=investigation_cache))
     return parsed, facts, evidence, investigation

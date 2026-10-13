@@ -35,6 +35,67 @@ def test_pair_investigates_raw_cpu_delta_without_consuming_existing_conclusions(
     assert conclusion_mode(project_causes(target,{}))=='difference'
 
 
+def test_pair_recomputes_raw_deltas_when_comparison_is_absent_or_stale():
+    target=finding('t',100_000_000,100_000_000)
+    baseline=finding('b',5_000_000,5_000_000)
+    for comparison in ({},{'status':'paired','state_delta_ns':{'running':-1},
+                          'function_deltas':[]}):
+        target['comparison']=comparison
+        original=deepcopy(target)
+        outcome=investigate_pair(target,baseline)
+        assert outcome['causes'][0]['root_cause']=='work执行增加'
+        assert outcome['explained_ns']==95_000_000
+        assert outcome['investigation_order']==['running']
+        assert outcome['state_comparison'][0]['delta_ns']==95_000_000
+        assert target==original
+
+
+def test_pair_investigates_largest_state_delta_first_not_fixed_state_order(monkeypatch):
+    import perfsage.analysis.paired as paired
+    target=finding('t',100_000_000,30_000_000)
+    baseline=finding('b',10_000_000,10_000_000)
+    visited=[]
+    original=paired.analyze_observation
+    def analyze(*args,**kwargs):
+        visited.append(kwargs['selected_state'])
+        return original(*args,**kwargs)
+    monkeypatch.setattr(paired,'analyze_observation',analyze)
+    outcome=paired.investigate_pair(target,baseline)
+    assert visited==['sleep','running']
+    assert outcome['investigation_order']==visited
+
+
+def test_root_candidate_does_not_hide_concrete_running_difference():
+    target=finding('t',100_000_000,100_000_000,'Choreographer#doFrame 101')
+    baseline=finding('b',5_000_000,5_000_000,'Choreographer#doFrame 201')
+    target['result']['functions'].append(dict(id='leaf',parent_id='t',name='newWork',
+        start_ns=60_000_000,end_ns=100_000_000,states_ns={'running':40_000_000},
+        complete=True,scheduler_coverage_complete=True))
+    # Root exclusive work is 60 ms (the largest candidate); the concrete child
+    # still explains 40 ms of this raw Running increase.
+    outcome=investigate_pair(target,baseline)
+    assert outcome['causes'][0]['root_cause']=='newWork执行增加'
+    assert outcome['causes'][0]['impact_duration_ms']==40
+
+
+def test_supply_delta_compares_measured_baseline_supply_not_all_running(monkeypatch):
+    import perfsage.analysis.paired as paired
+    target=finding('t',100_000_000,100_000_000)
+    baseline=finding('b',50_000_000,50_000_000)
+    monkeypatch.setattr(paired,'analyze_observation',lambda *args,**kwargs:([
+        dict(mechanism='cpu_supply',status='supported',state='running',
+             supply_counterfactual={'impact_duration_ns':30_000_000})],[],None))
+    monkeypatch.setattr(paired,'_observe_running_supply',lambda *args,**kwargs:
+        dict(coverage_ratio=1,impact_duration_ns=2_000_000))
+    cause=paired.investigate_pair(target,baseline)['causes'][0]
+    assert cause['impact_duration_ms']==28
+    # Incomplete baseline frequency evidence must still use the conservative
+    # state bound, not silently treat absent frequencies as no supply delay.
+    monkeypatch.setattr(paired,'_observe_running_supply',lambda *args,**kwargs:
+        dict(coverage_ratio=.2,impact_duration_ns=0))
+    assert paired.investigate_pair(target,baseline)['causes']==[]
+
+
 def test_gc_requires_scheduler_intersection_and_uses_baseline_upper_bound():
     target=finding('t',200_000_000,10_000_000,'GC: Wait For Completion Alloc')
     baseline=finding('b',5_000_000,3_000_000)

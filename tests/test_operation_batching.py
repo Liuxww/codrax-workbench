@@ -4,8 +4,6 @@ from types import SimpleNamespace
 
 from examples.service_generate_e2e_fixture import build_service_generate_inputs
 from perfsage.difference_lens import DifferenceLensAnalyzer
-import perfsage.live_operation_acceptance as live_acceptance
-from perfsage.live_operation_acceptance import run_live_operation_acceptance
 from perfsage.operation_batching import OperationBatchProviderError, analyze_operation_batches
 from perfsage.operation_pattern_mining import OperationPatternMiner
 from perfsage.quality_gate import TestRunQualityGate
@@ -149,22 +147,3 @@ def test_service_rejects_two_operation_input_modes(tmp_path):
         raise AssertionError("two operation input modes were accepted")
 
 
-def test_live_acceptance_uses_real_batch_provider_factory(monkeypatch):
-    context = build_service_generate_inputs()["operation_context"]
-
-    def create_operation_context_provider():
-        return FixtureBatchProvider(context)
-
-    module = SimpleNamespace(
-        create_operation_context_provider=create_operation_context_provider
-    )
-    monkeypatch.setattr(live_acceptance.importlib, "import_module", lambda _name: module)
-    result = run_live_operation_acceptance(
-        module_name="production_adapter",
-        engineering_root=Path(__file__).resolve().parents[1],
-    )
-    assert result["status"] == "PASS"
-    assert result["stage"] == "live_operation_batch_contract"
-    assert result["batch_count"] > 1
-    assert result["source_counts"]["target"]["frames"] == len(context["target"]["frames"])
-    assert result["max_batch_counts"]["target_frames"] < len(context["target"]["frames"])

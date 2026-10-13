@@ -260,15 +260,34 @@ class StageCache:
             computes=[by_key[key][0][1] for key in still_missing]
             computed=iter(self.compute_many(computes) if self.compute_many is not None
                           else (compute() for compute in computes))
-            for key in still_missing:
-                try:value=next(computed)
-                except StopIteration:raise ValueError('batch compute result count mismatch')
-                values[key]=value;hits[key]=False
-                reasons[key]='computed_after_'+reasons.get(key,'cache_entry_absent')
-                prepared[key]=self._prepare_store(key,value)
-            try:next(computed)
-            except StopIteration:pass
-            else:raise ValueError('batch compute result count mismatch')
+            # One bounded publisher overlaps gzip/file IO with the next
+            # calculation. It does not acquire SQLite locks, allocate another
+            # whole serialized value, or publish metadata before all computes
+            # succeed. Small batches retain the lower-overhead serial path.
+            from concurrent.futures import ThreadPoolExecutor
+            from contextlib import ExitStack
+            from collections import deque
+            with ExitStack() as stack:
+                publisher=(stack.enter_context(ThreadPoolExecutor(max_workers=1))
+                           if len(still_missing)>=4 else None)
+                pending=deque()
+                def drain_one():
+                    key,future=pending.popleft()
+                    prepared[key]=future.result()
+                for key in still_missing:
+                    try:value=next(computed)
+                    except StopIteration:raise ValueError('batch compute result count mismatch')
+                    values[key]=value;hits[key]=False
+                    reasons[key]='computed_after_'+reasons.get(key,'cache_entry_absent')
+                    if publisher is None:
+                        prepared[key]=self._prepare_store(key,value)
+                    else:
+                        pending.append((key,publisher.submit(self._prepare_store,key,value)))
+                        if len(pending)>=2:drain_one()
+                try:next(computed)
+                except StopIteration:pass
+                else:raise ValueError('batch compute result count mismatch')
+                while pending:drain_one()
             self.state.put_many(prepared)
         finally:
             for lease,token in reversed(leases):self._release(lease,token)
