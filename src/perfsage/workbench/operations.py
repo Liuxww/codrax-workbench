@@ -23,10 +23,11 @@ def _sqlite_snapshot(source, destination, progress=None):
                    progress(dict(phase='snapshot',file=source.name,pages=total-remaining,total_pages=total))) if progress else None)
 
 
-def backup(store, destination, full=False, *, compression='deflated', progress=None):
+def backup(store, destination, full=False, *, compression='deflated', progress=None,omit_completed_work=False):
     """Snapshot metadata, optionally managed project files, while dispatch is stopped."""
     from .processes import DispatcherLock
     if compression not in ('deflated','stored'):raise ValueError('Unsupported backup compression')
+    if omit_completed_work and not full:raise ValueError('Completed-work omission requires a managed-files backup')
     def notify(**event):
         if progress:progress(event)
     notify(phase='starting')
@@ -51,7 +52,16 @@ def backup(store, destination, full=False, *, compression='deflated', progress=N
                     raise WorkbenchError('backup_requires_stopped_transfers',409)
                 if full and db.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('running','preparing')").fetchone()[0]:
                     raise WorkbenchError('backup_requires_stopped_jobs', 409)
+                selection=None
+                if omit_completed_work:
+                    from .backup_selection import BackupSelection
+                    selection=BackupSelection(store.root,db)
             paths = [('service.sqlite', database)]
+            skipped=[]
+            excluded=[]
+            def skip_missing(relative):
+                skipped.append(relative)
+                notify(phase='skipped',file=relative,reason='file_disappeared')
             notify(phase='scan',files=len(paths))
             if full:
                 # e is the bounded-path engine workspace; projects stores uploads.
@@ -63,43 +73,85 @@ def backup(store, destination, full=False, *, compression='deflated', progress=N
                     for current, directories, files in os.walk(store.root / managed_name, followlinks=False):
                         notify(phase='scan',files=len(paths))
                         for name in directories + files:
-                            resolve_relative(store.root, str((Path(current) / name).relative_to(store.root)))
+                            try:
+                                resolve_relative(store.root, str((Path(current) / name).relative_to(store.root)))
+                            except WorkbenchError as exc:
+                                if not isinstance(exc.__cause__,FileNotFoundError):raise
+                        if selection:
+                            for name in list(directories):
+                                candidate=Path(current)/name
+                                if selection.omit(candidate):
+                                    directories.remove(name)
+                                    relative=candidate.relative_to(store.root).as_posix()
+                                    excluded.append(relative)
+                                    notify(phase='excluded',file=relative)
                         for name in sorted(files):
                             path = Path(current) / name
                             if name.endswith(('-wal', '-shm', '.part')):
                                 continue
                             relative = path.relative_to(store.root).as_posix()
+                            if selection and selection.omit(path):
+                                excluded.append(relative);notify(phase='excluded',file=relative)
+                                continue
                             if path.suffix in ('.sqlite', '.db'):
+                                try:path.stat()
+                                except FileNotFoundError:
+                                    skip_missing(relative)
+                                    continue
                                 target = staging / relative
                                 target.parent.mkdir(parents=True, exist_ok=True)
                                 _sqlite_snapshot(path, target,progress)
                                 path = target
                             paths.append((relative, path))
-            total_bytes=sum(path.stat().st_size for _, path in paths)
+            available=[];total_bytes=0
+            for relative,path in paths:
+                try:size=path.stat().st_size
+                except FileNotFoundError:
+                    if relative=='service.sqlite':raise
+                    skip_missing(relative)
+                    continue
+                available.append((relative,path,size));total_bytes+=size
+            paths=available
             if len(paths) > MAX_BACKUP_FILES or total_bytes > MAX_BACKUP_BYTES:
                 raise WorkbenchError('backup_capacity_exceeded', 507)
-            manifest = dict(schema=1, full=bool(full), original_workspace=str(store.root), files=[])
+            manifest = dict(schema=1, full=bool(full), original_workspace=str(store.root), files=[],skipped=skipped,
+                            policy='completed_results_and_recovery' if omit_completed_work else 'full' if full else 'metadata',excluded=excluded)
             destination.parent.mkdir(parents=True, exist_ok=True)
             copied=0
+            total_files=len(paths)
             notify(phase='write',bytes=copied,total_bytes=total_bytes,files=0,total_files=len(paths))
             try:
                 with destination.open('xb') as output, ZipFile(output, 'w', ZIP_STORED if compression=='stored' else ZIP_DEFLATED) as archive:
-                    for index,(relative, path) in enumerate(paths):
-                        before = _fingerprint(path.stat())
+                    for relative,path,size in paths:
+                        try:before = _fingerprint(path.stat())
+                        except FileNotFoundError:
+                            if relative=='service.sqlite':raise
+                            skip_missing(relative);total_bytes-=size;total_files-=1
+                            continue
+                        index=len(manifest['files'])
                         digest = hashlib.sha256()
-                        with path.open('rb') as source, archive.open(relative, 'w',force_zip64=True) as target:
+                        try:source=path.open('rb')
+                        except FileNotFoundError:
+                            if relative=='service.sqlite':raise
+                            skip_missing(relative);total_bytes-=size;total_files-=1
+                            continue
+                        with source, archive.open(relative, 'w',force_zip64=True) as target:
                             for block in iter(lambda: source.read(1024 * 1024), b''):
                                 digest.update(block)
                                 target.write(block)
                                 copied+=len(block)
-                                notify(phase='write',bytes=copied,total_bytes=total_bytes,files=index,total_files=len(paths))
-                        if _fingerprint(path.stat()) != before:
+                                notify(phase='write',bytes=copied,total_bytes=total_bytes,files=index,total_files=total_files)
+                        try:after=_fingerprint(path.stat())
+                        except FileNotFoundError:
+                            raise WorkbenchError('backup_input_changed',409) from None
+                        if after != before:
                             raise WorkbenchError('backup_input_changed', 409)
                         manifest['files'].append(dict(path=relative, size=before[2], sha256=digest.hexdigest()))
-                        notify(phase='write',bytes=copied,total_bytes=total_bytes,files=index+1,total_files=len(paths))
+                        notify(phase='write',bytes=copied,total_bytes=total_bytes,files=index+1,total_files=total_files)
                     archive.writestr('backup-manifest.json', encode(manifest))
-                notify(phase='complete',bytes=copied,total_bytes=total_bytes,files=len(paths),total_files=len(paths))
-                return dict(path=str(destination), full=bool(full), files=len(paths), bytes=sum(row['size'] for row in manifest['files']))
+                count=len(manifest['files'])
+                notify(phase='complete',bytes=copied,total_bytes=total_bytes,files=count,total_files=count)
+                return dict(path=str(destination), full=bool(full), files=count, bytes=sum(row['size'] for row in manifest['files']),skipped=len(skipped),excluded=len(excluded))
             except BaseException:
                 destination.unlink(missing_ok=True)
                 raise

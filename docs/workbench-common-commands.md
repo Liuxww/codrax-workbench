@@ -21,10 +21,15 @@ tail -f runtime/logs/service.log
 浏览器访问 `http://服务器IP`；首次若指定 `--public-port 8080`，访问 `http://服务器IP:8080`。
 8765仅为回环后端端口，不能用作Nginx外部端口。关闭SSH后继续运行，已启用systemd的服务开机自启。
 update有活动任务时拒绝停服；手动systemctl stop/restart前自行确认任务结束。
-update 的完整备份使用不压缩 ZIP，减少压缩耗时；仍读取托管文件并计算校验，
-备份体积约为托管文件总大小，请预留磁盘空间。终端和 update.log 显示扫描文件数、
+update 备份使用不压缩 ZIP，并在扫描时剪枝已完成任务的可重建缓存目录；保留数据库、
+报告、分析结果、证据、原始上传文件及未完成任务的恢复数据。只有明确完成、结果已落盘、
+缓存为任务独享时才排除；部分完成、失败、取消、旧共享缓存或身份不明时仍保留。
+已登记为数据或报告产物的缓存内容也保留。备份清单记录 policy 和 excluded，不删除原文件。
+仍保留的托管文件需要读取和校验，请预留其总大小对应的空间。终端和 update.log 显示扫描文件数、
 数据库快照页数、写入百分比、MiB、文件数及写入速度；扫描阶段没有虚构百分比。
-普通 backup 命令仍默认压缩，旧 ZIP 及恢复接口兼容。
+普通 backup --full 仍默认压缩、保持完整范围，旧 ZIP 及恢复接口兼容。
+部署配置另备份到 runtime/build/updates/<本次更新>/config.before，访问受更新目录权限限制；
+恢复部署配置时需与 runtime/backups 中的数据 ZIP 配套，restore 命令只恢复数据工作区。
 update每次编译 C++，需要服务器已安装 g++ 或 clang++（支持 C++17）。备份后在项目内
 runtime/build/updates 中编译并检查新库能否加载，再替换 build/libperfsage_vnext.so；
 编译或加载失败不启动服务，旧库保留。更新日志在该次更新目录的 update.log，

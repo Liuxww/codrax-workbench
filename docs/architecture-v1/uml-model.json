@@ -1,0 +1,1327 @@
+{
+  "schema": "perfsage-development-uml/1",
+  "status": "target-design-review",
+  "languages": {
+    "orchestration": "Python",
+    "kernel": "C++"
+  },
+  "classes": {
+    "ActorContext": {
+      "kind": "value",
+      "members": [
+        "user_id: UserId",
+        "project_id: ProjectId",
+        "permissions: PermissionSet"
+      ]
+    },
+    "AnalysisRequest": {
+      "kind": "value",
+      "members": [
+        "request_id: RequestId",
+        "inputs: InputSelection",
+        "scope: ScopeSelection",
+        "comparison: ComparisonSpec",
+        "configuration: ConfigSnapshot"
+      ]
+    },
+    "ConfigSnapshot": {
+      "kind": "value",
+      "members": [
+        "semantic_versions: VersionSet",
+        "deployment_revision: Revision",
+        "analysis_policy: PolicyRef"
+      ]
+    },
+    "AnalysisApplication": {
+      "kind": "service",
+      "members": [
+        "submit(request, actor): TaskRef",
+        "cancel(task, actor): CancelReceipt",
+        "resume(task, actor): TaskRef"
+      ]
+    },
+    "AuthorizationPort": {
+      "kind": "interface",
+      "members": [
+        "check(actor, action, resource): Grant"
+      ]
+    },
+    "InputPreparationPort": {
+      "kind": "interface",
+      "members": [
+        "prepare(selection, actor): ManifestRef"
+      ]
+    },
+    "WorkflowPort": {
+      "kind": "interface",
+      "members": [
+        "start(task, request_ref): WorkflowRef",
+        "signal_cancel(task, reason): void"
+      ]
+    },
+    "TaskRepository": {
+      "kind": "interface",
+      "members": [
+        "create_idempotent(key, request_ref): TaskRef",
+        "transition(task, expected_revision, status): TaskRecord",
+        "load(task): TaskRecord"
+      ]
+    },
+    "InputManifest": {
+      "kind": "value",
+      "members": [
+        "sources: SourceRefs",
+        "case_metadata: CaseMetadataRef",
+        "invalid_summary: InvalidSummary",
+        "complete: bool"
+      ]
+    },
+    "MetadataPreparation": {
+      "kind": "service",
+      "members": [
+        "prepare_inventory(selection): ManifestRef",
+        "collect_operations(manifest): CaseMetadataRef"
+      ]
+    },
+    "MetadataProviderPort": {
+      "kind": "interface",
+      "members": [
+        "operations(manifest): OperationListRef",
+        "inode_mapping(manifest): InodeMapRef"
+      ]
+    },
+    "TaskRecord": {
+      "kind": "entity",
+      "members": [
+        "task_id: TaskId",
+        "request_ref: RequestRef",
+        "revision: uint64",
+        "status: TaskStatus"
+      ]
+    },
+    "AnalysisWorkflow": {
+      "kind": "service",
+      "members": [
+        "run(task, manifest): ResultSetRef",
+        "on_cancel(reason): void",
+        "resume(checkpoint): void"
+      ]
+    },
+    "WorkPlanner": {
+      "kind": "service",
+      "members": [
+        "plan(manifest, scope): WorkUnitStream",
+        "admit_baselines(target_summary): WorkUnitStream"
+      ]
+    },
+    "WorkUnit": {
+      "kind": "value",
+      "members": [
+        "unit_id: UnitId",
+        "case_execution: CaseIdentity?",
+        "stage: Stage",
+        "input_refs: ObjectRefs",
+        "dependencies: UnitIds"
+      ]
+    },
+    "ResourceScheduler": {
+      "kind": "service",
+      "members": [
+        "acquire(unit, demand): WorkLease",
+        "renew(lease): WorkLease",
+        "release(lease): void"
+      ]
+    },
+    "ResourceBudgetPort": {
+      "kind": "interface",
+      "members": [
+        "reserve_atomic(project, demand): GrantRef",
+        "release(grant): void"
+      ]
+    },
+    "WorkLease": {
+      "kind": "value",
+      "members": [
+        "unit_id: UnitId",
+        "owner_id: WorkerId",
+        "fence_epoch: uint64",
+        "expires_at: Instant",
+        "grant_ref: GrantRef"
+      ]
+    },
+    "WorkExecutorPort": {
+      "kind": "interface",
+      "members": [
+        "dispatch(unit, lease): CompletionRef",
+        "cancel(unit, epoch): void"
+      ]
+    },
+    "AnalysisWorker": {
+      "kind": "service",
+      "members": [
+        "execute(unit, lease): CompletionRef",
+        "heartbeat(progress): void"
+      ]
+    },
+    "PublicationService": {
+      "kind": "service",
+      "members": [
+        "commit(completion, lease): ResultSetRef",
+        "finalize(task): ArtifactRefs"
+      ]
+    },
+    "ArtifactRepository": {
+      "kind": "interface",
+      "members": [
+        "stage_manifest(completion): CommitRef",
+        "publish_if_owner(commit, epoch): PublishedRef"
+      ]
+    },
+    "ArtifactStorePort": {
+      "kind": "interface",
+      "members": [
+        "put_immutable(stream): ObjectRef",
+        "open_read(ref): ReadLease"
+      ]
+    },
+    "RetentionService": {
+      "kind": "service",
+      "members": [
+        "release_managed(ref, owner): void",
+        "collect_unreferenced(policy): CleanupSummary"
+      ]
+    },
+    "SourceIdentity": {
+      "kind": "value",
+      "members": [
+        "content_digest: Digest",
+        "source_alias: SourceAlias",
+        "platform: Platform",
+        "producer_version: Version?"
+      ]
+    },
+    "ObjectRef": {
+      "kind": "value",
+      "members": [
+        "object_id: ObjectId",
+        "checksum: Digest",
+        "schema_version: Version",
+        "access_domain: AccessDomain"
+      ]
+    },
+    "InputAdapter": {
+      "kind": "interface",
+      "members": [
+        "probe(source): CapabilitySet",
+        "parse(source, options): ParsedArtifactRef"
+      ]
+    },
+    "TraceStreamerAdapter": {
+      "kind": "adapter",
+      "members": [
+        "probe(source): CapabilitySet",
+        "parse(source, options): ParsedArtifactRef"
+      ]
+    },
+    "NativeTraceAdapter": {
+      "kind": "adapter",
+      "members": [
+        "probe(source): CapabilitySet",
+        "parse(source, options): ParsedArtifactRef"
+      ]
+    },
+    "LogAdapter": {
+      "kind": "adapter",
+      "members": [
+        "probe(source): CapabilitySet",
+        "parse(source, options): ParsedArtifactRef"
+      ]
+    },
+    "AdapterSelection": {
+      "kind": "service",
+      "members": [
+        "select(capabilities, policy): AdapterChoice"
+      ]
+    },
+    "FactMaterializer": {
+      "kind": "service",
+      "members": [
+        "normalize(parsed, semantics): FactRef",
+        "validate(facts): QualitySummary"
+      ]
+    },
+    "FactStorePort": {
+      "kind": "interface",
+      "members": [
+        "open_read(fact_ref): FactReadLease",
+        "commit(columns, manifest): FactRef"
+      ]
+    },
+    "FactRef": {
+      "kind": "value",
+      "members": [
+        "source: SourceIdentity",
+        "columns_ref: ObjectRef",
+        "semantics_version: Version",
+        "capabilities: CapabilitySet"
+      ]
+    },
+    "ClockAlignment": {
+      "kind": "value",
+      "members": [
+        "clock_domains: ClockDomains",
+        "mapping_segments: AlignmentSegments",
+        "uncertainty_ns: int64"
+      ]
+    },
+    "EvidenceRef": {
+      "kind": "value",
+      "members": [
+        "fact_ref: FactRef",
+        "thread_identity: ThreadIdentity?",
+        "interval: HalfOpenInterval?",
+        "record_locator: Locator",
+        "quality: QualityFlags"
+      ]
+    },
+    "KernelClientPort": {
+      "kind": "interface",
+      "members": [
+        "open(facts, context): SessionHandle",
+        "analyze_batch(session, batch, cancel): ResultBatchRef",
+        "close(session): void"
+      ]
+    },
+    "LocalKernelClient": {
+      "kind": "adapter",
+      "members": [
+        "open(facts, context): SessionHandle",
+        "analyze_batch(session, batch, cancel): ResultBatchRef",
+        "close(session): void"
+      ]
+    },
+    "KernelSession": {
+      "kind": "cpp",
+      "members": [
+        "query(request): FactView",
+        "analyze_batch(batch, cancel): ResultBatch",
+        "close(): void"
+      ]
+    },
+    "FactIndex": {
+      "kind": "cpp",
+      "members": [
+        "view(scope, families): FactView",
+        "capabilities(): CapabilitySet"
+      ]
+    },
+    "ScopePlanner": {
+      "kind": "cpp",
+      "members": [
+        "resolve(selection): ScopeBatch",
+        "joint(main, render, preframe): JointScope"
+      ]
+    },
+    "MatchingEngine": {
+      "kind": "cpp",
+      "members": [
+        "match(target, baseline, model): MatchBatch"
+      ]
+    },
+    "RuleEngine": {
+      "kind": "cpp",
+      "members": [
+        "evaluate(scope, facts, policy): DecisionSet"
+      ]
+    },
+    "DependencyInvestigator": {
+      "kind": "cpp",
+      "members": [
+        "investigate(wait_graph, budget): DependencyResult"
+      ]
+    },
+    "DifferenceInvestigator": {
+      "kind": "cpp",
+      "members": [
+        "compare(pair, facts, budget): DifferenceResult"
+      ]
+    },
+    "StatisticsProjector": {
+      "kind": "cpp",
+      "members": [
+        "project(decisions, accounting): MeasurementBatch"
+      ]
+    },
+    "AnalysisBatch": {
+      "kind": "value",
+      "members": [
+        "scope_requests: ScopeRequests",
+        "pair_requests: PairRequests",
+        "policy_ref: PolicyRef",
+        "budget: InvestigationBudget"
+      ]
+    },
+    "ResultBatch": {
+      "kind": "value",
+      "members": [
+        "measurements: MeasurementBatch",
+        "decisions: DecisionSet",
+        "matching: MatchBatch",
+        "quality: QualitySummary",
+        "evidence: EvidenceTable"
+      ]
+    },
+    "CancellationView": {
+      "kind": "cpp",
+      "members": [
+        "cancelled(): bool",
+        "deadline_reached(): bool"
+      ]
+    },
+    "InvestigationTask": {
+      "kind": "value",
+      "members": [
+        "mode: DeepenOrReview",
+        "scope_ref: ScopeRef",
+        "allowed_tools: CapabilitySet",
+        "knowledge_domain: AccessDomain",
+        "budget: InvestigationBudget"
+      ]
+    },
+    "InvestigationState": {
+      "kind": "entity",
+      "members": [
+        "task_ref: TaskRef",
+        "hypotheses: HypothesisSet",
+        "evidence_refs: EvidenceRefs",
+        "remaining_budget: Budget",
+        "revision: uint64"
+      ]
+    },
+    "InvestigationCoordinator": {
+      "kind": "service",
+      "members": [
+        "start(task): InvestigationRef",
+        "advance(state, observation): NextAction",
+        "finish(state): InvestigationOutcome"
+      ]
+    },
+    "DeepeningAgent": {
+      "kind": "service",
+      "members": [
+        "propose(state, deterministic_result): ToolPlan"
+      ]
+    },
+    "IndependentReviewer": {
+      "kind": "service",
+      "members": [
+        "propose(state, raw_summary): ToolPlan",
+        "compare(independent, primary): DisagreementSet"
+      ]
+    },
+    "ModelPort": {
+      "kind": "interface",
+      "members": [
+        "infer(context, tools, budget): ModelTurn"
+      ]
+    },
+    "ToolGateway": {
+      "kind": "service",
+      "members": [
+        "execute(call, actor, budget): ToolOutcome"
+      ]
+    },
+    "FactQueryPort": {
+      "kind": "interface",
+      "members": [
+        "query(scope, families, budget): EvidenceBundleRef"
+      ]
+    },
+    "KnowledgeReadPort": {
+      "kind": "interface",
+      "members": [
+        "retrieve(query, actor, code_version): KnowledgeBundleRef"
+      ]
+    },
+    "HistoryQueryPort": {
+      "kind": "interface",
+      "members": [
+        "query(spec, actor): HistoryComparisonRef"
+      ]
+    },
+    "VerdictValidator": {
+      "kind": "service",
+      "members": [
+        "validate(claims, evidence): ValidatedClaims"
+      ]
+    },
+    "InvestigationOutcome": {
+      "kind": "value",
+      "members": [
+        "confirmed: ClaimRefs",
+        "candidates: ClaimRefs",
+        "unexplained: GapSet",
+        "provenance: InvestigationTraceRef"
+      ]
+    },
+    "CodeVersion": {
+      "kind": "value",
+      "members": [
+        "repository_id: RepositoryId",
+        "commit_id: CommitId",
+        "build_mapping: BuildMapping",
+        "access_domain: AccessDomain"
+      ]
+    },
+    "CodeKnowledgeService": {
+      "kind": "service",
+      "members": [
+        "lookup_marker(marker, version, actor): CodeEvidenceRef",
+        "retrieve(query, actor, version): KnowledgeBundleRef"
+      ]
+    },
+    "CodeRepositoryPort": {
+      "kind": "interface",
+      "members": [
+        "resolve_build(build, actor): CodeVersion",
+        "read_symbol(symbol, version, actor): CodeEvidenceRef",
+        "changes(old, new, actor): ChangeSetRef"
+      ]
+    },
+    "CodeEvidence": {
+      "kind": "value",
+      "members": [
+        "version: CodeVersion",
+        "file: RelativePath",
+        "symbol: SymbolId",
+        "source_range: SourceRange",
+        "relation: TraceCodeRelation"
+      ]
+    },
+    "RepairAdvisor": {
+      "kind": "service",
+      "members": [
+        "suggest(validated_claims, code): RepairProposal?"
+      ]
+    },
+    "RepairProposal": {
+      "kind": "value",
+      "members": [
+        "code_version: CodeVersion",
+        "locations: SourceLocations",
+        "change_direction: Text",
+        "risks: RiskSet",
+        "verification_plan: TestPlan"
+      ]
+    },
+    "EvolutionWorkflow": {
+      "kind": "service",
+      "members": [
+        "propose(change, counterexamples): StrategyCandidate",
+        "evaluate(candidate): EvaluationReport",
+        "request_release(candidate): ReleaseRequest"
+      ]
+    },
+    "StrategyCandidate": {
+      "kind": "entity",
+      "members": [
+        "candidate_id: CandidateId",
+        "kind: KnowledgeOrPolicyOrModel",
+        "base_version: Version",
+        "payload_ref: ObjectRef"
+      ]
+    },
+    "ReplayEvaluator": {
+      "kind": "service",
+      "members": [
+        "evaluate(candidate, frozen_corpus): EvaluationReport"
+      ]
+    },
+    "ShadowEvaluator": {
+      "kind": "service",
+      "members": [
+        "evaluate(candidate, sampled_jobs): EvaluationReport"
+      ]
+    },
+    "ReleaseRegistry": {
+      "kind": "interface",
+      "members": [
+        "publish_if_approved(candidate, reports, actor): ReleaseRef",
+        "rollback(release, actor): ReleaseRef"
+      ]
+    },
+    "EvaluationReport": {
+      "kind": "value",
+      "members": [
+        "correctness: ComparisonSummary",
+        "performance: StageMetrics",
+        "security: CheckSummary",
+        "corpus_ref: CorpusRef"
+      ]
+    },
+    "HistoryAnalysisService": {
+      "kind": "service",
+      "members": [
+        "compare(spec, actor): HistoryComparison",
+        "investigate_regression(comparison): InvestigationTask?"
+      ]
+    },
+    "HistoryQuerySpec": {
+      "kind": "value",
+      "members": [
+        "products: ProductIds",
+        "versions: VersionIds",
+        "scope_filters: ScopeFilters",
+        "measurement_version: Version",
+        "sampling_policy: SamplingPolicy"
+      ]
+    },
+    "ComparabilityPolicy": {
+      "kind": "service",
+      "members": [
+        "partition(assets, spec): ComparableCohorts",
+        "explain_incompatibility(a, b): ReasonSet"
+      ]
+    },
+    "HistoryStorePort": {
+      "kind": "interface",
+      "members": [
+        "scan(spec, actor): AssetStream",
+        "append_batch(batch): CommitRef"
+      ]
+    },
+    "ResultAsset": {
+      "kind": "value",
+      "members": [
+        "identity: SampleIdentity",
+        "measurement_ref: ObjectRef",
+        "decision_ref: ObjectRef",
+        "evidence_summary_ref: ObjectRef",
+        "semantic_versions: VersionSet"
+      ]
+    },
+    "AggregateProjector": {
+      "kind": "service",
+      "members": [
+        "aggregate(cohort, query): AggregateResult"
+      ]
+    },
+    "ImpactRangeEstimator": {
+      "kind": "service",
+      "members": [
+        "estimate(cohort, findings): ImpactRange"
+      ]
+    },
+    "RegressionInvestigator": {
+      "kind": "service",
+      "members": [
+        "compare_summaries(cohorts): RegressionCandidates",
+        "request_evidence(candidate): InvestigationTask?"
+      ]
+    },
+    "ArchivePort": {
+      "kind": "interface",
+      "members": [
+        "archive(asset, actor): ArchiveRef",
+        "hydrate(ref, actor): ObjectRefs"
+      ]
+    },
+    "HistoryComparison": {
+      "kind": "value",
+      "members": [
+        "cohorts: CohortRefs",
+        "changes: ChangeSet",
+        "scope_of_impact: ImpactRange",
+        "causal_status: CausalStatus",
+        "limitations: ReasonSet"
+      ]
+    },
+    "ReportProjector": {
+      "kind": "service",
+      "members": [
+        "project(result_refs, viewer): ReportView",
+        "render(view): ArtifactRef"
+      ]
+    }
+  },
+  "views": [
+    {
+      "id": "01-application",
+      "title": "Python 应用与接入契约",
+      "nodes": [
+        "AnalysisApplication",
+        "ActorContext",
+        "AnalysisRequest",
+        "ConfigSnapshot",
+        "AuthorizationPort",
+        "InputPreparationPort",
+        "InputManifest",
+        "MetadataPreparation",
+        "MetadataProviderPort",
+        "WorkflowPort",
+        "TaskRepository",
+        "TaskRecord"
+      ],
+      "edges": [
+        [
+          "AnalysisApplication",
+          "AuthorizationPort",
+          "dependency",
+          "check"
+        ],
+        [
+          "AnalysisApplication",
+          "InputPreparationPort",
+          "dependency",
+          "prepare"
+        ],
+        [
+          "AnalysisApplication",
+          "TaskRepository",
+          "dependency",
+          "submit / cancel"
+        ],
+        [
+          "AnalysisApplication",
+          "WorkflowPort",
+          "dependency",
+          "start / signal"
+        ],
+        [
+          "AnalysisApplication",
+          "AnalysisRequest",
+          "dependency",
+          "accept"
+        ],
+        [
+          "AnalysisRequest",
+          "ConfigSnapshot",
+          "composition",
+          "1 snapshot"
+        ],
+        [
+          "MetadataPreparation",
+          "InputPreparationPort",
+          "realization",
+          "implements"
+        ],
+        [
+          "MetadataPreparation",
+          "MetadataProviderPort",
+          "dependency",
+          "before parse"
+        ],
+        [
+          "MetadataPreparation",
+          "InputManifest",
+          "dependency",
+          "produces"
+        ],
+        [
+          "TaskRepository",
+          "TaskRecord",
+          "association",
+          "0..* records"
+        ],
+        [
+          "AnalysisApplication",
+          "ActorContext",
+          "dependency",
+          "authorization context"
+        ]
+      ]
+    },
+    {
+      "id": "02-runtime",
+      "title": "Python 持久执行与资源调度",
+      "nodes": [
+        "AnalysisWorkflow",
+        "WorkPlanner",
+        "WorkUnit",
+        "ResourceScheduler",
+        "ResourceBudgetPort",
+        "WorkLease",
+        "WorkExecutorPort",
+        "AnalysisWorker",
+        "PublicationService",
+        "ArtifactRepository",
+        "ArtifactStorePort",
+        "RetentionService",
+        "TaskRepository",
+        "TaskRecord"
+      ],
+      "edges": [
+        [
+          "AnalysisWorkflow",
+          "WorkPlanner",
+          "dependency",
+          "bounded stream"
+        ],
+        [
+          "AnalysisWorkflow",
+          "WorkExecutorPort",
+          "dependency",
+          "dispatch"
+        ],
+        [
+          "AnalysisWorkflow",
+          "ResourceScheduler",
+          "dependency",
+          "acquire / release"
+        ],
+        [
+          "AnalysisWorkflow",
+          "TaskRepository",
+          "dependency",
+          "checkpoint references"
+        ],
+        [
+          "WorkPlanner",
+          "WorkUnit",
+          "dependency",
+          "produces"
+        ],
+        [
+          "ResourceScheduler",
+          "ResourceBudgetPort",
+          "dependency",
+          "atomic reserve"
+        ],
+        [
+          "ResourceScheduler",
+          "WorkLease",
+          "dependency",
+          "grants"
+        ],
+        [
+          "AnalysisWorker",
+          "WorkUnit",
+          "dependency",
+          "execute"
+        ],
+        [
+          "AnalysisWorker",
+          "WorkLease",
+          "dependency",
+          "heartbeat / ownership"
+        ],
+        [
+          "AnalysisWorkflow",
+          "PublicationService",
+          "dependency",
+          "publish"
+        ],
+        [
+          "PublicationService",
+          "ArtifactRepository",
+          "dependency",
+          "CAS fence epoch"
+        ],
+        [
+          "PublicationService",
+          "ArtifactStorePort",
+          "dependency",
+          "immutable artifacts"
+        ],
+        [
+          "RetentionService",
+          "ArtifactStorePort",
+          "dependency",
+          "managed objects only"
+        ],
+        [
+          "ArtifactRepository",
+          "TaskRecord",
+          "dependency",
+          "valid owner / status"
+        ],
+        [
+          "WorkExecutorPort",
+          "AnalysisWorker",
+          "dependency",
+          "transport boundary"
+        ]
+      ]
+    },
+    {
+      "id": "03-facts",
+      "title": "多源输入与事实契约",
+      "nodes": [
+        "AdapterSelection",
+        "InputAdapter",
+        "TraceStreamerAdapter",
+        "NativeTraceAdapter",
+        "LogAdapter",
+        "FactMaterializer",
+        "FactStorePort",
+        "SourceIdentity",
+        "FactRef",
+        "ClockAlignment",
+        "EvidenceRef",
+        "ObjectRef"
+      ],
+      "edges": [
+        [
+          "AdapterSelection",
+          "InputAdapter",
+          "dependency",
+          "capability selection"
+        ],
+        [
+          "TraceStreamerAdapter",
+          "InputAdapter",
+          "realization",
+          "implements"
+        ],
+        [
+          "NativeTraceAdapter",
+          "InputAdapter",
+          "realization",
+          "implements"
+        ],
+        [
+          "LogAdapter",
+          "InputAdapter",
+          "realization",
+          "implements"
+        ],
+        [
+          "FactMaterializer",
+          "InputAdapter",
+          "dependency",
+          "parsed artifacts"
+        ],
+        [
+          "FactMaterializer",
+          "FactStorePort",
+          "dependency",
+          "columns / manifest"
+        ],
+        [
+          "FactMaterializer",
+          "ClockAlignment",
+          "dependency",
+          "validated mapping"
+        ],
+        [
+          "FactRef",
+          "SourceIdentity",
+          "composition",
+          "1 identity"
+        ],
+        [
+          "FactRef",
+          "ObjectRef",
+          "association",
+          "immutable columns"
+        ],
+        [
+          "EvidenceRef",
+          "FactRef",
+          "association",
+          "1 versioned source"
+        ],
+        [
+          "EvidenceRef",
+          "ClockAlignment",
+          "association",
+          "clock provenance"
+        ]
+      ]
+    },
+    {
+      "id": "04-kernel",
+      "title": "C++ 会话与模块化分析内核",
+      "nodes": [
+        "KernelClientPort",
+        "LocalKernelClient",
+        "KernelSession",
+        "FactIndex",
+        "ScopePlanner",
+        "MatchingEngine",
+        "RuleEngine",
+        "DependencyInvestigator",
+        "DifferenceInvestigator",
+        "StatisticsProjector",
+        "AnalysisBatch",
+        "ResultBatch",
+        "CancellationView"
+      ],
+      "edges": [
+        [
+          "LocalKernelClient",
+          "KernelClientPort",
+          "realization",
+          "implements"
+        ],
+        [
+          "LocalKernelClient",
+          "KernelSession",
+          "dependency",
+          "C ABI / borrowed buffers"
+        ],
+        [
+          "KernelSession",
+          "FactIndex",
+          "composition",
+          "1 index"
+        ],
+        [
+          "KernelSession",
+          "ScopePlanner",
+          "composition",
+          "1 planner"
+        ],
+        [
+          "KernelSession",
+          "MatchingEngine",
+          "composition",
+          "1 matcher"
+        ],
+        [
+          "KernelSession",
+          "RuleEngine",
+          "composition",
+          "1 rules"
+        ],
+        [
+          "KernelSession",
+          "DependencyInvestigator",
+          "composition",
+          "1 investigator"
+        ],
+        [
+          "KernelSession",
+          "DifferenceInvestigator",
+          "composition",
+          "1 comparison"
+        ],
+        [
+          "KernelSession",
+          "StatisticsProjector",
+          "composition",
+          "1 projection"
+        ],
+        [
+          "KernelSession",
+          "AnalysisBatch",
+          "dependency",
+          "input"
+        ],
+        [
+          "KernelSession",
+          "ResultBatch",
+          "dependency",
+          "output"
+        ],
+        [
+          "KernelSession",
+          "CancellationView",
+          "dependency",
+          "bounded checks"
+        ],
+        [
+          "RuleEngine",
+          "DependencyInvestigator",
+          "dependency",
+          "causal investigation"
+        ],
+        [
+          "DifferenceInvestigator",
+          "RuleEngine",
+          "dependency",
+          "shared mechanisms"
+        ],
+        [
+          "MatchingEngine",
+          "FactIndex",
+          "dependency",
+          "original facts"
+        ]
+      ]
+    },
+    {
+      "id": "05-agents",
+      "title": "LLM 深化与独立审查",
+      "nodes": [
+        "InvestigationCoordinator",
+        "InvestigationTask",
+        "InvestigationState",
+        "DeepeningAgent",
+        "IndependentReviewer",
+        "ModelPort",
+        "ToolGateway",
+        "FactQueryPort",
+        "KnowledgeReadPort",
+        "HistoryQueryPort",
+        "VerdictValidator",
+        "InvestigationOutcome"
+      ],
+      "edges": [
+        [
+          "InvestigationCoordinator",
+          "InvestigationTask",
+          "dependency",
+          "accept"
+        ],
+        [
+          "InvestigationCoordinator",
+          "InvestigationState",
+          "association",
+          "persisted state"
+        ],
+        [
+          "InvestigationCoordinator",
+          "DeepeningAgent",
+          "dependency",
+          "deepen path"
+        ],
+        [
+          "InvestigationCoordinator",
+          "IndependentReviewer",
+          "dependency",
+          "blind first pass"
+        ],
+        [
+          "DeepeningAgent",
+          "ModelPort",
+          "dependency",
+          "bounded inference"
+        ],
+        [
+          "IndependentReviewer",
+          "ModelPort",
+          "dependency",
+          "bounded inference"
+        ],
+        [
+          "InvestigationCoordinator",
+          "ToolGateway",
+          "dependency",
+          "approved calls only"
+        ],
+        [
+          "ToolGateway",
+          "FactQueryPort",
+          "dependency",
+          "evidence"
+        ],
+        [
+          "ToolGateway",
+          "KnowledgeReadPort",
+          "dependency",
+          "authorized knowledge"
+        ],
+        [
+          "ToolGateway",
+          "HistoryQueryPort",
+          "dependency",
+          "lightweight history"
+        ],
+        [
+          "InvestigationCoordinator",
+          "VerdictValidator",
+          "dependency",
+          "evidence checks"
+        ],
+        [
+          "VerdictValidator",
+          "InvestigationOutcome",
+          "dependency",
+          "validated output"
+        ]
+      ]
+    },
+    {
+      "id": "06-code-evolution",
+      "title": "代码理解 修复建议与能力演进",
+      "nodes": [
+        "CodeKnowledgeService",
+        "KnowledgeReadPort",
+        "CodeRepositoryPort",
+        "CodeVersion",
+        "CodeEvidence",
+        "RepairAdvisor",
+        "RepairProposal",
+        "EvolutionWorkflow",
+        "StrategyCandidate",
+        "ReplayEvaluator",
+        "ShadowEvaluator",
+        "ReleaseRegistry",
+        "EvaluationReport"
+      ],
+      "edges": [
+        [
+          "CodeKnowledgeService",
+          "KnowledgeReadPort",
+          "realization",
+          "implements"
+        ],
+        [
+          "CodeKnowledgeService",
+          "CodeRepositoryPort",
+          "dependency",
+          "versioned source"
+        ],
+        [
+          "CodeEvidence",
+          "CodeVersion",
+          "composition",
+          "1 exact version"
+        ],
+        [
+          "RepairAdvisor",
+          "CodeKnowledgeService",
+          "dependency",
+          "code evidence"
+        ],
+        [
+          "RepairAdvisor",
+          "RepairProposal",
+          "dependency",
+          "optional proposal"
+        ],
+        [
+          "RepairProposal",
+          "CodeVersion",
+          "association",
+          "exact revision"
+        ],
+        [
+          "EvolutionWorkflow",
+          "CodeRepositoryPort",
+          "dependency",
+          "code changes"
+        ],
+        [
+          "EvolutionWorkflow",
+          "StrategyCandidate",
+          "dependency",
+          "propose"
+        ],
+        [
+          "EvolutionWorkflow",
+          "ReplayEvaluator",
+          "dependency",
+          "frozen regression"
+        ],
+        [
+          "EvolutionWorkflow",
+          "ShadowEvaluator",
+          "dependency",
+          "independent validation"
+        ],
+        [
+          "EvolutionWorkflow",
+          "ReleaseRegistry",
+          "dependency",
+          "approval / rollback"
+        ],
+        [
+          "ReplayEvaluator",
+          "EvaluationReport",
+          "dependency",
+          "produces"
+        ],
+        [
+          "ShadowEvaluator",
+          "EvaluationReport",
+          "dependency",
+          "produces"
+        ]
+      ]
+    },
+    {
+      "id": "07-history",
+      "title": "跨版本跨产品轻量分析与产物",
+      "nodes": [
+        "HistoryAnalysisService",
+        "HistoryQueryPort",
+        "HistoryQuerySpec",
+        "ComparabilityPolicy",
+        "HistoryStorePort",
+        "ResultAsset",
+        "AggregateProjector",
+        "ImpactRangeEstimator",
+        "RegressionInvestigator",
+        "ArchivePort",
+        "HistoryComparison",
+        "ReportProjector"
+      ],
+      "edges": [
+        [
+          "HistoryAnalysisService",
+          "HistoryQueryPort",
+          "realization",
+          "implements"
+        ],
+        [
+          "HistoryAnalysisService",
+          "HistoryQuerySpec",
+          "dependency",
+          "accept"
+        ],
+        [
+          "HistoryAnalysisService",
+          "ComparabilityPolicy",
+          "dependency",
+          "comparable cohorts"
+        ],
+        [
+          "HistoryAnalysisService",
+          "HistoryStorePort",
+          "dependency",
+          "scan projections"
+        ],
+        [
+          "HistoryAnalysisService",
+          "AggregateProjector",
+          "dependency",
+          "summarize"
+        ],
+        [
+          "HistoryAnalysisService",
+          "ImpactRangeEstimator",
+          "dependency",
+          "effective contribution"
+        ],
+        [
+          "HistoryAnalysisService",
+          "RegressionInvestigator",
+          "dependency",
+          "candidate causality"
+        ],
+        [
+          "HistoryAnalysisService",
+          "ArchivePort",
+          "dependency",
+          "hydrate only if needed"
+        ],
+        [
+          "HistoryAnalysisService",
+          "HistoryComparison",
+          "dependency",
+          "result"
+        ],
+        [
+          "HistoryStorePort",
+          "ResultAsset",
+          "association",
+          "0..* immutable assets"
+        ],
+        [
+          "ReportProjector",
+          "ResultAsset",
+          "dependency",
+          "read only projections"
+        ],
+        [
+          "ReportProjector",
+          "HistoryComparison",
+          "dependency",
+          "read only projections"
+        ]
+      ]
+    }
+  ]
+}

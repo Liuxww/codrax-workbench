@@ -100,13 +100,13 @@ def analyze(finding,policy,include_existing,depth,projector):
             current=row['finding'];tid=current.get('thread_id');start,end=row['start'],row['end'];policy=policy or {}
             mechanisms,work,scenarios=row['packets']
             if mechanisms is not None:
-                cols=_columns(out.mechanisms,out.mechanism_sizes,(3,3,3,1,1,5,3,2,3))
+                cols=_columns(out.mechanisms,out.mechanisms_sizes,(3,3,3,1,1,5,3,2,3))
                 result._mechanism_batches[(tid,start,end,current.get('supply_judgment_scope'),policy.get('network_min_duration_ms',1))]=(
                     mechanism_kernel.project_gc(mechanisms,cols),mechanism_kernel.project_network(mechanisms,cols))
             if work is not None:result._supplementary_batch=((tid,start,end,policy.get('explanation_min_duration_ms',1)),
                 supplementary_kernel.project(work,_columns(out.work,out.work_sizes,(3,3,2,2))))
             if scenarios is not None:result._scenario_batch=((tid,start,end,policy.get('explanation_min_duration_ms',1)),
-                scenario_kernel.project(scenarios,_columns(out.scenarios,out.scenario_sizes,(7,3,2,1))))
+                scenario_kernel.project(scenarios,_columns(out.scenarios,out.scenarios_sizes,(7,3,2,1))))
             result._investigation_children={key:packet.nodes[child].get('projection') for key,child in row['children'].items()}
             row['projection']=projector(dict(current,result=result),policy,include_existing=row['include'],depth=row['depth'])
         return packet.nodes[0]['projection']

@@ -19,6 +19,8 @@ class BackupProgress:
         elif phase=='snapshot':
             message='备份：数据库快照 %s，%s/%s 页' % (event['file'],event['pages'],event['total_pages'])
         elif phase=='scan':message='备份：扫描托管文件，已登记 %s 个文件' % event['files']
+        elif phase=='skipped':message='备份：跳过已消失文件 %s' % event['file']
+        elif phase=='excluded':message='备份：排除已完成任务的可重建数据 %s' % event['file']
         else:
             copied=event['bytes'];total=event['total_bytes']
             elapsed=max(now-(self.write_started if self.write_started is not None else now),0.001)

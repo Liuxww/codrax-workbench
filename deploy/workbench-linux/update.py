@@ -119,8 +119,9 @@ def perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelh
     # Fail closed after stop: backup/install/build failure leaves the service stopped.
     # No old requests, profiles, nginx configuration or tool credentials change.
     service_tmp=workspace/'tmp'
-    runner(['sudo','-u','perfsage','env','PYTHONPATH='+env['PYTHONPATH'],'TMPDIR='+str(service_tmp),'TMP='+str(service_tmp),'TEMP='+str(service_tmp),*command(venv,'--workspace',workspace,'backup',backup_dir/(stage.name+'.zip'),'--full','--compression','stored','--progress')],env)
+    runner(['sudo','-u','perfsage','env','PYTHONPATH='+env['PYTHONPATH'],'TMPDIR='+str(service_tmp),'TMP='+str(service_tmp),'TEMP='+str(service_tmp),*command(venv,'--workspace',workspace,'backup',backup_dir/(stage.name+'.zip'),'--full','--omit-completed-work','--compression','stored','--progress')],env)
     (stage/'perfsage.service.before').write_text(original,encoding='utf8')
+    shutil.copytree(repo/'runtime/config',stage/'config.before',symlinks=True)
     ensure_dependencies(repo,venv,env,runner,wheelhouse)
     runner([python,'-c','import perfsage.workbench.cli'],env)
     build_native(repo,stage,python,env,runner)

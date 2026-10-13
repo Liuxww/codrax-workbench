@@ -32,6 +32,7 @@ def main(argv=None):
     backup=commands.add_parser('backup');backup.add_argument('destination');backup.add_argument('--full',action='store_true')
     backup.add_argument('--compression',choices=('deflated','stored'),default='deflated')
     backup.add_argument('--progress',action='store_true')
+    backup.add_argument('--omit-completed-work',action='store_true',help='排除已完成任务的可重建工作数据，需 --full')
     restore=commands.add_parser('restore');restore.add_argument('archive')
     args=parser.parse_args(argv)
     if args.command=='restore':
@@ -73,7 +74,7 @@ def main(argv=None):
         from .operations import backup
         from .backup_progress import BackupProgress
         backup(store,args.destination,full=args.full,compression=args.compression,
-               progress=BackupProgress() if args.progress else None);print('备份完成。')
+               progress=BackupProgress() if args.progress else None,omit_completed_work=args.omit_completed_work);print('备份完成。')
     elif args.command=='add-profile':
         data=Path(args.config).read_bytes()
         if len(data)>1024*1024:raise SystemExit('配置文件超过1MiB。')

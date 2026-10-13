@@ -93,7 +93,8 @@ def _check_native(path):
                 'sleep_scope_aggregation':'perfsage_sleep_aggregate',
                 'whole_frame_computation':'perfsage_analyze_frame',
                 'supplementary_work_attribution':'perfsage_analyze_supplementary_work',
-                'scenario_lifecycle_investigation':'perfsage_analyze_scenarios'}
+                'scenario_lifecycle_investigation':'perfsage_analyze_scenarios',
+                'nonrecursive_investigation_tree':'perfsage_analyze_investigation_tree'}
     capabilities={name:hasattr(library,symbol) for name,symbol in kernels.items()}
     frame_abi=None
     if hasattr(library,'perfsage_frame_engine_abi'):
