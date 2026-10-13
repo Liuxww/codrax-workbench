@@ -9,6 +9,21 @@ class FrameFunctionIndex:
         self.functions=functions
         self.threads={}
         self._draws=None
+        self._thread_draws={}
+
+    def thread_draws(self, tid):
+        """Borrow exact drawFrame-ID candidates without reparsing every query."""
+        rows=self.functions.get(str(tid),self.functions.get(tid,[]))
+        entry=self._thread_draws.get(tid)
+        if entry is None or entry[0] is not rows or entry[1]!=len(rows):
+            from .aosp_frame_identity import frame_id
+            groups=defaultdict(list)
+            for row in rows:
+                identity=frame_id(row.get('name'),render=True)
+                if identity is not None:groups[identity].append(row)
+            entry=(rows,len(rows),groups)
+            self._thread_draws[tid]=entry
+        return entry[2]
 
     def thread(self, tid):
         tid=int(tid)

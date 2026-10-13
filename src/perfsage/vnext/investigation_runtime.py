@@ -42,10 +42,16 @@ class InvestigationJob:
 
 
 def evaluate_source(payloads,cancel_path):
-    results=[]
-    for payload in payloads:
+    def check():
         if cancel_path and Path(cancel_path).exists():
             raise RuntimeError('root investigation cancellation requested')
+    if payloads and all(payload[0]=='root' for payload in payloads):
+        from ..analysis.pipeline import observation_hypotheses_many
+        return observation_hypotheses_many(
+            [(observation,constraints,policy) for _,observation,_,constraints,policy in payloads],check)
+    results=[]
+    for payload in payloads:
+        check()
         results.append(evaluate(*payload))
     return results
 
@@ -78,8 +84,17 @@ class InvestigationRuntime:
         batches=[members[offset:offset+8] for members in groups.values()
                  for offset in range(0,len(members),8)]
         if self._capacity==1 or len(batches)<2:
-            for job in jobs:
-                self.check();yield job()
+            if any(job.compute is not None for job in jobs):
+                for job in jobs:
+                    self.check();yield job()
+                return
+            results=[None]*len(jobs)
+            for members in batches:
+                for _,job in members:self.check()
+                values=evaluate_source([job.payload() for _,job in members],self.cancel_path)
+                self.check()
+                for (position,_),value in zip(members,values):results[position]=value
+            yield from results
             return
         if self.pool is None:
             self.pool=ProcessPoolExecutor(max_workers=self.workers,mp_context=get_context('spawn'))

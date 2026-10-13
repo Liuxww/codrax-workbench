@@ -41,6 +41,25 @@ def test_cancel_resume_and_completed_execution_is_not_repeated(tmp_path,monkeypa
     assert status['artifacts']['report.html'].startswith('https://example.test/artifacts/')
 
 
+@pytest.mark.parametrize('defer',[False,True])
+def test_retention_waits_for_owner_commit_and_host_can_defer(tmp_path,monkeypatch,defer):
+    from perfsage.result_retention import clean_completed_run
+    rows=request(tmp_path);workspace=tmp_path/'tasks'
+    task=tasks.submit_window_task(workspace,'retention',rows,kind='fence-gap',configuration={})
+    def execute(rows,run,**options):
+        (run/'result.json').write_text('{"status":"completed"}')
+        (run/'report.html').write_text('synthetic report')
+        cache=run/'compact-indices';cache.mkdir();(cache/'index.psidx').write_bytes(b'facts')
+        checkpoint=run/'checkpoint-source.json';checkpoint.write_text('{}')
+        assert clean_completed_run(run,'completed') is None
+        assert checkpoint.exists()
+    monkeypatch.setattr(windows,'run_window_rows',execute)
+    assert tasks.execute_window_task(workspace,task['run_id'],defer_retention=defer)['status']=='completed'
+    run=workspace/task['run_id']
+    assert (run/'compact-indices').exists() is defer
+    assert (run/'checkpoint-source.json').exists() is defer
+
+
 def test_changed_input_fails_instead_of_reusing_result(tmp_path):
     rows=request(tmp_path);workspace=tmp_path/'tasks'
     task=tasks.submit_window_task(workspace,'request',rows,kind='fence-gap',configuration={})

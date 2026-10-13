@@ -73,6 +73,8 @@ interface ArtifactStorePort <<interface>> {
 class RetentionService <<service>> {
   +release_managed(ref, owner): void
   +collect_unreferenced(policy): CleanupSummary
+  +plan_completed(owner, refs): CleanupPlan
+  +collect_completed(plan, revision): CleanupSummary
 }
 interface TaskRepository <<interface>> {
   +create_idempotent(key, request_ref): TaskRef

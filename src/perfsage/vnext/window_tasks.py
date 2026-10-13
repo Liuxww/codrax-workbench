@@ -175,7 +175,7 @@ def cancel_window_task(workspace,run_id):
     return window_task_status(workspace,run_id)
 
 
-def execute_window_task(workspace,run_id,*,resume=False):
+def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False):
     """External queue calls this synchronously; leases prevent duplicate workers.
 
     Fence checkpoints are committed per source, with successful rows retained.
@@ -312,7 +312,7 @@ def execute_window_task(workspace,run_id,*,resume=False):
             state=db.execute('SELECT owner,cancel_requested FROM window_task WHERE run_id=?',(run_id,)).fetchone()
             if state and state[1]:final='cancelled'
             changed=db.execute('UPDATE window_task SET status=?,lease_until=0 WHERE run_id=? AND owner=?',(final,run_id,owner)).rowcount
-        if changed and final=='completed':
+        if changed and final=='completed' and not defer_retention:
             from ..result_retention import clean_completed_run
-            clean_completed_run(run,final)
+            clean_completed_run(Path(workspace).resolve()/'e'/run_id if request['kind']=='trace' else run,final)
     return window_task_status(workspace,run_id)

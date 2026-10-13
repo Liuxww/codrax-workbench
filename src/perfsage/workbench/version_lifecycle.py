@@ -99,6 +99,8 @@ def version_datasets(db, kind, request, dataset_id=None):
 
 
 def check_job(db, kind, request, dataset_id=None, ignore_job=None):
+    from .dataset_deletion import require_available
+    require_available(db,request,dataset_id)
     ids = version_datasets(db, kind, request, dataset_id)
     if not ids:
         return
@@ -141,6 +143,7 @@ def _cleanup_finished_dataset(store,dataset_id):
         data = db.execute('SELECT * FROM datasets WHERE id=?', (dataset_id,)).fetchone()
         request = json.loads(data['request'])
         abandoned = request.get('version_abandoned') is True
+        if request.get('deletion'):return
         related = []
         for job in db.execute("SELECT * FROM jobs WHERE dataset_id=? OR (kind='analysis' AND request LIKE ?) ORDER BY created,id",
                               (dataset_id, '%' + encode(dataset_id) + '%')):
@@ -174,6 +177,7 @@ def _cleanup_finished_dataset(store,dataset_id):
         data = db.execute('SELECT * FROM datasets WHERE id=?', (dataset_id,)).fetchone()
         request = json.loads(data['request'])
         assets = db.execute('SELECT * FROM assets WHERE dataset_id=?', (dataset_id,)).fetchall()
+        if request.get('deletion'):return
         root = (store.root / 'projects' / data['project_id'] / 'uploads').resolve()
         paths = []
         try:

@@ -81,7 +81,8 @@ def _project_asset_sizes(db, project_id):
     return {row['storage_path']: row['size'] for row in db.execute(
         "SELECT a.storage_path,MAX(a.size) AS size FROM assets a "
         "JOIN datasets d ON d.id=a.dataset_id "
-        "WHERE a.project_id=? AND a.available=1 AND a.root_id IS NULL AND d.status!='cleaned' "
+        "WHERE a.project_id=? AND (a.available=1 OR d.status IN ('deleting','deletion_failed')) "
+        "AND a.root_id IS NULL AND d.status!='cleaned' "
         "GROUP BY a.storage_path", (project_id,))}
 
 
@@ -221,7 +222,8 @@ class UploadSink:
         if _fingerprint(self.temporary.stat())!=expected:raise WorkbenchError('input_changed',409)
         self.digest,self.size=digest,size
 
-    def finish(self, version_context=None):
+    def finish(self, version_context=None, dataset_context=None):
+        context=version_context or dataset_context
         if self.closed:
             raise WorkbenchError('upload_closed', 409)
         if not self.size:
@@ -238,21 +240,23 @@ class UploadSink:
                 count = db.execute('SELECT COUNT(*) FROM assets WHERE project_id=? AND available=1', (self.project_id,)).fetchone()[0]
                 if count >= self.limits['max_files']:
                     raise WorkbenchError('file_limit_exceeded', 507)
-                if version_context:
-                    dataset_id,job_id,attempt,object_key=version_context[:4]
+                if context:
+                    dataset_id,job_id,attempt,object_key=context[:4]
                     job=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job_id,)).fetchone()
                     dataset=db.execute('SELECT * FROM datasets WHERE id=? AND project_id=?',(dataset_id,self.project_id)).fetchone()
                     if not job or job['attempt']!=attempt or job['cancel_requested'] or not dataset:
                         raise WorkbenchError('cancelled',409)
+                    from .dataset_deletion import require_available
+                    require_available(db,{},dataset_id)
                     self.dataset_id=dataset_id
                 os.replace(self.temporary, self.destination)
                 request = dict(sources=[dict(asset_id=self.asset_id, side=self.side, kind=self.kind)], limits=self.limits)
-                if version_context and len(version_context)>4:
-                    request['sources'][0]['context_key']=version_context[4]
-                if version_context:
+                if context and len(context)>4:
+                    request['sources'][0]['context_key']=context[4]
+                if context:
                     prior=json.loads(dataset['request']);prior.setdefault('sources',[]).extend(request['sources'])
-                    prior.setdefault('version_completed',{})[object_key]=self.asset_id
-                    if len(version_context)>5:
+                    prior.setdefault('version_completed' if version_context else 'link_completed',{})[object_key]=self.asset_id
+                    if version_context and len(version_context)>5:
                         prior.setdefault('version_verification',{})[object_key]=version_context[5]
                     db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(prior),self.dataset_id))
                 else:
@@ -521,6 +525,8 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None):
         dataset = db.execute('SELECT * FROM datasets WHERE id=?', (dataset_id,)).fetchone()
     if not dataset:
         raise WorkbenchError('resource_not_found', 404)
+    from .dataset_deletion import UNAVAILABLE
+    if dataset['status'] in UNAVAILABLE:raise WorkbenchError('dataset_deleted',409)
     request = json.loads(dataset['request'])
     limits = _limits(request.get('limits'))
     manifest = json.loads(dataset['manifest']) if dataset['manifest'] else None

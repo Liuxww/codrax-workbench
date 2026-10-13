@@ -430,9 +430,36 @@ async function loadDatasets(more = false, generation = state.generation, poll = 
   const suffix = more && state.datasetCursor ? '&cursor=' + encodeURIComponent(state.datasetCursor) : '';
   const result = await request(`/datasets?limit=20${suffix}`);
   if (generation !== state.generation) return;
-  const items = rows(result,'datasets'); state.datasets = more ? merge(items,state.datasets) : poll ? merge(state.datasets,items) : items;
+  const items = rows(result,'datasets').filter(item=>!state.deletedDatasetIds?.has(item.id)); state.datasets = more ? merge(items,state.datasets) : poll ? merge(state.datasets,items) : items;
   if (!poll) state.datasetCursor = result.next_cursor || null;
   renderDatasets();
+}
+Object.assign(labels,{deleting:'正在删除',deletion_failed:'删除未完成',deleted:'已删除'});
+Object.assign(errors,{dataset_in_use:'数据正在准备或分析，请先停止相关任务再删除。',dataset_deleted:'数据已删除，请重新接入后创建分析任务。',dataset_deletion_failed:'本地文件清理失败，请检查服务目录权限后重试删除。'});
+async function deleteDataset(data) {
+  const source=data.source_type==='shared' ? '共享目录源文件保持不变。' : '平台独占的本地输入文件将被清理。';
+  if(!confirm(`删除“${datasetName(data)}”？${source}任务记录和报告保留，依赖这些数据的任务将无法续跑。`)) return;
+  await request(`/datasets/${encodeURIComponent(data.id)}`,{method:'DELETE'});
+  state.deletedDatasetIds ||= new Set();state.deletedDatasetIds.add(data.id);
+  state.datasets=state.datasets.filter(item=>item.id!==data.id);
+  delete state.datasetRoles?.[data.id];state.recentDatasetIds?.delete(data.id);
+  renderDatasets();notice('数据已删除，任务记录和报告保留。');
+  await loadDatasets();await loadVersionCapacity();
+}
+function renderDatasetManager() {
+  const container=$('data-manager');container.replaceChildren();
+  const table=node('table',undefined,'runs-table');const body=node('tbody');
+  const head=node('thead');const heading=node('tr');
+  for(const title of ['数据','来源','状态','操作'])heading.append(node('th',title));head.append(heading);table.append(head);
+  for(const data of state.datasets.filter(item=>item.status!=='deleted')) {
+    const row=node('tr');const name=node('td');name.append(node('strong',datasetName(data)),node('p',datasetDescription(data),'muted'));
+    if(data.error_code)name.append(node('p',errors[data.error_code] || data.error_code,'muted'));
+    const actions=node('td');const remove=button(data.status==='deletion_failed'?'重试删除':data.status==='deleting'?'继续删除':'删除',()=>deleteDataset(data));
+    actions.append(remove);row.append(name,node('td',({upload:'上传',shared:'共享目录',version:'版本获取',link:'下载链接'})[data.source_type] || '数据'),node('td',labels[data.status] || data.status),actions);body.append(row);
+  }
+  table.append(body);container.append(table);
+  if(!body.children.length)container.append(node('p','尚未接入数据。'));
+  const more=button('加载更多',()=>loadDatasets(true));more.hidden=!state.datasetCursor;container.append(more);
 }
   function datasetCanAnalyze(data) {
     return ['ready','completed'].includes(data.status) ||
@@ -452,6 +479,7 @@ async function loadDatasets(more = false, generation = state.generation, poll = 
     submissionProject();updateProfiles();tab('analysis');notice('已选择：'+datasetName(data)+'。可再勾选需要对比的基线数据。');
   }
   function renderDatasets() {
+  renderDatasetManager();
   const selected = new Set([...$('dataset-selection').querySelectorAll('input:checked')].map(x => x.value));
   state.datasetRoles ||= {};
   for(const select of $('dataset-selection').querySelectorAll('select')) state.datasetRoles[select.dataset.id]=select.value;
@@ -543,6 +571,7 @@ function progressNode(job) {
   const box=node('div',undefined,'task-progress');
   const terminal=['completed','partial','failed','cancelled','recovery_required'].includes(job.status);
   box.append(node('span',`${stageLabel(stage)}${Number.isFinite(done) ? ` · ${done}${Number.isFinite(total) ? '/'+total : ''}${unit}` : ''}`));
+  if(stage==='download' && progress.current_file)box.append(node('span',`${progress.current_file}${Number.isFinite(progress.downloaded_bytes)?' · '+(progress.downloaded_bytes/1048576).toFixed(1)+' MiB':''}`));
   if(!terminal && Number.isFinite(total) && total>0 && Number.isFinite(done)) {const bar=node('progress');bar.max=total;bar.value=Math.min(done,total);bar.setAttribute('aria-label','当前阶段进度');box.append(bar);}
   return box;
 }
@@ -1449,9 +1478,27 @@ $('upload-form').addEventListener('submit',event => {event.preventDefault(); gua
   $('source-select').addEventListener('change',() => {
     const source = $('source-select').value;
     $('upload-form').hidden = source !== 'upload';
+    $('link-form').hidden = source !== 'link';
     $('directory-form').hidden = source !== 'directory';
     $('version-source').hidden = source !== 'version';
   });
+Object.assign(errors,{invalid_download_url:'请填写有效的 HTTP / HTTPS 下载直链，不支持账号密码或片段。',duplicate_download_url:'下载链接重复，请去掉重复行。',unsupported_trace_link:'链接文件名不是支持的 Trace 或 ZIP；下载地址不含文件名时请指定文件名。'});
+let linkSubmission=null;
+async function submitLinks() {
+  return busy($('link-form'),async()=>{
+    const urls=$('link-urls').value.split(/\r?\n/).map(value=>value.trim()).filter(Boolean),name=$('link-name').value.trim();
+    if(!urls.length)throw new Error('请填写 Trace 下载链接。');
+    if(name && urls.length!==1)throw new Error('指定文件名时请只填写一个链接。');
+    const links=urls.map(url=>({url,side:$('link-side').value,...(name?{name}:{})}));
+    const draft=JSON.stringify({project:state.project.id,links});
+    if(linkSubmission?.draft!==draft)linkSubmission={draft,key:randomId()};
+    const result=await request(`/projects/${encodeURIComponent(state.project.id)}/download-links`,{method:'POST',body:{links,request_key:linkSubmission.key}});
+    state.recentDatasetIds ||= new Set();state.recentDatasetIds.add(result.id);
+    $('link-status').textContent='已创建下载准备任务。请在任务管理查看进度，准备完成后在新建分析中选择这份数据。';
+    linkSubmission=null;await loadDatasets();await loadJobs();return result;
+  });
+}
+$('link-form').addEventListener('submit',event=>{event.preventDefault();guarded(submitLinks);});
 let directoryBrowseRevision=0;
 async function browseDirectory(relative='.',cursor='') {
   const root=$('root-select').value,generation=state.generation,revision=++directoryBrowseRevision;

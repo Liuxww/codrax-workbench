@@ -69,6 +69,10 @@ class TaskRecord <<entity>> {
   +cancel_revision: uint64?
   +published_commit_ref: CommitRef?
 }
+class LinkInputAcquisition <<service>> {
+  +validate_links(links, limits): FrozenLinks
+  +prepare_link_dataset(store, job, cancel, progress): InputManifest
+}
 AnalysisApplication ..> AuthorizationPort : check
 AnalysisApplication ..> InputPreparationPort : prepare
 AnalysisApplication ..> TaskRepository : submit / cancel
@@ -80,4 +84,7 @@ MetadataPreparation ..> MetadataProviderPort : before parse
 MetadataPreparation ..> InputManifest : produces
 TaskRepository --> TaskRecord : 0..* records
 AnalysisApplication ..> ActorContext : authorization context
+AnalysisApplication ..> LinkInputAcquisition : admit HTTP links
+LinkInputAcquisition ..> MetadataPreparation : common prepare after download
+LinkInputAcquisition ..> InputManifest : produces
 @enduml

@@ -1,5 +1,23 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-13 大批量重构重新启动
+
+用户在冻结目标架构后明确授权分模块执行，覆盖此前暂停要求；完整计划及 M01／M02 验证记录见 [大批量效率重构计划](architecture-v1/batch-efficiency-plan.md)。Python 业务编排、C++ 批量接管边界不变，单机 4000 份上线底线为 8 小时，尚未完成规模验收。
+
+M01 统一索引结果与外存报告入口，移除发布后全量 findings 展开及旧 writer 分支，退役两个无生产依赖的历史基准脚本。M02 首批替换优先级／频率重复扫描和 RenderThread 帧号重复解析，新增共享 C++ 点时间线范围查询；新库及相关两组回归分别 60 passed、58 passed。现有真实查询新旧结果全等，完整 QQ 对比的 14 项结论／报告投影全等；独立复测 150.9776 秒，较 M01 的 135.5013 秒仍未证明整任务提速，不标记整体改造完成。
+
+仍有历史查询冻结摘要及递归扩展采集器两个契约失败，未更新冻结基线或删除失败测试。一次批次提交原始事实后由 C++ 推进全部调查尚未落地，Python 中的剩余事实准备、查询与跨线程打包是下一替换边界。其他窗口的工作台功能和删除权限修改保持原样；未提交、重启服务、替换默认 DLL 或删除原 Trace。
+
+随后落地根因批量 ABI 7：删除旧单帧公开计算／释放接口，单帧也委托批量实现。一次请求含独立的差异根因与绝对校验，批内作用域不共享预算；状态追加解释复用已计算计划。父／子进程运行器接入普通根因批量入口，移除 engine 的重复逐帧闭包。组合 33 passed、扩展 50 passed，doctor 验证 ABI 7。真实 QQ 双 Trace 107.0776 秒，结果及报告 14 项全等；独立暖态根因测量无稳定倍数提速，仍需继续迁移原始事实查询与准备，不能称 Python 已是纯业务层。详见执行计划 M04。
+
+跨线程 Running 查询继续替换为源代际 C++ 会话，借用已有数值轴，窗口一次查询只返回正贡献并在内核合并 Runnable 子区间。删除旧密集矩阵 ABI／绑定和 Python tiles／零贡献遍历，参考及自定义窄接口保留；汇总超过 int64 时委托无限定整数路径，容器替换刷新注册。查询／根因组合 50 passed，追加代际／规划／运行器组合 26 passed；完整 QQ 任务 85.2571 秒，14 项结论／报告投影全等。合成热点注册后十次查询约 1.10→0.008 秒，仅证明热点收益，不能外推整体倍率。统一源事实／等待／双帧调查及其余模块仍未完成，默认库和运行服务未替换。
+
+事实上下文 ABI 3 进一步将目标函数／状态、Runnable 范围与竞争贡献合并为一次 C++ 查询，删除旧独立线程查询公共 ABI。策略范围、半开区间、重复与次序保持；模块间窄接口 state_queries.h 及安装／构建清单已接入，doctor 校验新能力。相关组合 50 passed，追加一次调用与混合策略断言后组合 47 passed；QQ 全任务 97.0098 秒、14 项结论／报告投影全等。该轮比上一轮慢，不能据此声称整任务提速，后续继续按实测热点替换。
+
+频率事实准备继续去重：源最大频率只按代际计算一次，NumPy 保留原最大值位置／标量及特殊数值语义；竞争线程先按当前窗口索引选取，再进入已有取证，避免重新打包整条时间线。相关组合 36 passed、扩展 53 passed；QQ 全任务 91.2496 秒、14 项结论／报告投影全等。用例预取和调查仍保持驻留槽位、有序预算及模糊批次屏障，未改调度或分析口径。统一原始事实接管、双侧测量、工作单元与其余模块继续执行，未宣称规模验收完成。
+
+工作单元的指标目录改为单次共享索引及命中位置选择，删除准备阶段的全目录重建／重扫。保留精确身份、顺序、重复出现及原始引用；纯 Python 编排不承担根因计算。用例／调度／准入／收据组合 46 passed、2 skipped，跳过基线时不输出完整净差；重跑对照夹具只在重写结果路径前保存按需视图，根因断言不变。137 用例／4110 来源／41100 指标的元数据选择约 20.45→0.40 秒，QQ 全任务 93.3993 秒、14 项投影全等，仍不证明生产规模吞吐。预算账本与剩余目标契约继续落实。
+
 ## 2026-10-13：V56 当前阶段验证完成，按用户要求暂停 C++ 迁移
 
 - 新增 `native/investigation_tree.*` 与共享 `analysis/investigation_tree.py`。一次调查树 ABI 调用按后序迭代推进已准备的任务／IPC worker 和唤醒依赖，并计算可达作用域的 GC／网络、函数补充及生命周期调查。深度、前 8 个候选、最小贡献、阶段身份与 worker 可调查性保持原语义；不支持的遗留图回退原路径。不是整个解析、事实查询、全部根因及报告的一次调用。
@@ -2814,3 +2832,36 @@ assistant_model.endpoints 支持 api_key 字符串，部署示例和文档改为
 - 用户反馈排除原始 Trace 后仍 backup_capacity_exceeded，代码检查发现 8 GiB 字节上限与 100000 文件上限仍合并报错。移除备份和恢复的固定字节限制；备份按目标目录磁盘可用空间、待备份字节、ZIP/清单开销及 DEFLATE 小幅膨胀余量检查，恢复按成员解压大小与文件开销检查。未增加部署参数。
 - 容量阶段显示预计所需 GiB、可用 GiB、文件数；真实空间不足分别报 backup_disk_space_insufficient/restore_disk_space_insufficient，附所需/可用数值与目标目录。已有 100000 文件和 32 MiB 清单的格式/复杂度保护保留，文件数报 backup_file_count_exceeded，不再与固定字节限制混淆。备份端核对清单大小，避免生成恢复端无法读取的清单；ZIP64、路径校验、重复成员拒绝、SHA-256 和 SQLite 完整性保留。
 - 备份容量、选择、恢复、竞态、进度、update 和 CLI 68 passed。覆盖模拟可用磁盘允许 9 GiB 预算（不创建真实 9 GiB 文件）、实际不足数字/目标提示、写入前不生成残留、恢复按解压大小检查及临时目录清理、文件数超限独立报错；其余普通/选择备份及恢复行为继续通过。未访问部署 Linux 或真实工作区，因此未判定现场究竟触发字节还是文件数；新诊断给出明确区分。未重启服务、未修改冻结输出基线。
+
+### 2026-10-13 数据接入删除与输入生命周期
+
+- 前端“数据接入”增加已接入数据列表、来源/状态/错误提示、加载更多、删除确认及重试/继续删除。所有登录用户沿用 dataset.write，不新增角色限制。上传（含 Excel、ZIP 与已登记解压成员）、共享来源与版本来源通过同一 DELETE datasets 接口；共享源文件不删除，平台只清理独占的项目内输入/辅助数据，仍被其他数据或报告引用的物理文件保留。
+- 数据与资产登记保留删除状态和 available=0，任务、结果、报告及证据登记不删除。活动任务、进程或引擎租约拒绝删除；提交、准备重试、续跑和重跑检查删除状态，公开动作不再提供续跑/重跑。版本清理避让主动删除，成功后释放容量。持久删除计划支持失败/崩溃重试，失败残留仍计入项目容量。路径/符号链接/引擎租约检查与任务删除共用，删除历史任务不复活已删除数据。未修改分析语义或冻结基线。
+- Windows Python 3.8，PYTHONPATH=src;tests;deploy/workbench-linux；命令 outputs/workbench-local/venv/Scripts/python.exe -m pytest tests/test_workbench_dataset_deletion.py tests/test_workbench_job_deletion.py tests/test_workbench_web.py -q：33 passed。容量失败保留计费专项复跑 1 passed。Node 24 的 tests/workbench_web_behavior.cjs 验证前端取消/确认删除、三种来源、重试入口、选择清理；不是浏览器布局验收。
+- 扩展 app/inputs/version_lifecycle/web/任务删除首轮 152 passed、1 skipped。两个新增测试错误（响应字段断言、结果复用造成夹具冲突）修复后在上述 33 项中通过。既有 test_expanded_quota_is_released_only_after_cleanup_finishes 仍失败：独立进程重新加载 git HEAD 的 inputs/version_lifecycle 后同样复现，属于原有 cleanup_pending 容量口径，未修改预期掩盖。新增 deleting/deletion_failed 容量测试通过。Linux 现场目录权限/文件清理及浏览器视觉待真实部署验证；未重启服务、未操作真实 Trace。
+### 2026-10-13 版本路径下载 HTTP 可重试性
+
+- version_path_downloads.download_path 将 HTTPError 的 429/500/502/503/504 映射为 retryable=True；其余 HTTP 状态保持 False。401/403 的 authentication_failed、404 的 object_unavailable 和现有对外 HTTP 503 映射保留，网络/超时错误的原可重试标记不变。不新增自动重试循环。version_downloads 中异常继续原样上抛（仅既有操作文件 404 作缺失处理）。
+- Python 3.8，PYTHONPATH=src;tests;deploy/workbench-linux；outputs/workbench-local/venv/Scripts/python.exe -m pytest tests/test_workbench_version_paths.py -q：28 passed。覆盖上述五种可重试状态及 302/400/401/403/404/501 不可重试边界，现有版本路径下载、辅助文件缺失、截断、冻结配置、路径隔离回归通过。未访问真实内部服务、未重启部署服务。
+### 2026-10-13 Trace HTTP/HTTPS 下载链接接入
+
+- 数据接入新增“下载链接”表单：每行一个 HTTP/HTTPS Trace/ZIP 直链、目标/基线选择、单链接可选文件名；后台 prepare 任务下载后使用现有 ZIP/格式/元数据准备，成功后在新建分析选择。注册与查询返回文件名，不公开 URL 签名参数。重复提交键返回原任务；失败响应重试时前端复用同一键。任务管理显示当前文件与已下载 MiB。
+- link_inputs 负责来源校验和物化；app 只登记与排队，worker 在组合点调用。version_path_downloads 提取共用 download_url，旧 download_path 继续委托共用下载器；UploadSink.finish 新增可选 dataset_context，沿用任务 attempt/取消栅栏并原子发布 sources/资产/完成映射，保留 version_context 与普通上传兼容接口。恢复校验并复用已完成文件，只补缺失下载；失败/取消清理未发布 part，迟到结果不能写入新 attempt。HTTP 可重试分类、禁止跳转/代理、容量与文件数预算沿用。下载链接视托管输入，删除共用生命周期与临时清理，不动历史报告。
+- 同步 common-commands 的 UI/API 示例，architecture-v1 契约、迁移组合点、uml-model.json 与 01-application 类图；生成器验证 87 元素/8 视图通过。目标设计不代表分布式能力已实现，未改变分析规则/取证范围/冻结输出。
+- Python 3.8，PYTHONPATH=src;tests;deploy/workbench-linux：test_workbench_link_inputs.py 17 passed，覆盖真实合成 HTTP/ZIP、登记后才下载、签名查询参数、目标基线、幂等冲突、准备复用、第二个文件失败恢复、取消恢复、重定向拒绝、CSRF、非法 URL/后缀/重复链接、指定文件名、迟到结果与大小预算。版本路径/输入/数据删除/前端/架构扩展回归 135 passed、1 skipped（新增三项专项之后另在 17 项中通过）。Node 前端行为验证来源切换、提交失败重试键保持、用途传递和下载 MiB 展示。首次合成 .sys 使用了文本 ftrace 内容被原有格式规则拒绝，已改为真实文本格式的 .ftrace，未放宽生产格式规则。
+- 未重启服务、未下载真实 Trace、未访问内部下载服务；Linux 实际链接、权限、带宽、大文件耗时与浏览器布局待真实部署验证。部署加载修改需按现有 update.py 更新后刷新页面。
+- 收尾工作台 API 回归：tests/test_workbench_app.py 58 passed（129.95s），登录、CSRF、任务提交/恢复、共享访问与现有接口兼容继续通过；相关修改 git diff --check 通过。
+### 2026-10-13 update 可跳过工作区数据备份
+
+- 根入口与 Linux systemd update 增加 --no-backup，默认仍备份。选中后不调用 workspace backup、不创建新的 backups/备份临时目录、不扫描或快照工作区，也不删除旧备份；配置/服务文件/原生旧库的小型回退副本继续保留。跳过状态同时输出到终端与 update.log，成功提示不再宣称生成 ZIP。
+- 未改变项目注册校验、活动任务三阶段检查、依赖安装、C++ 编译/加载验证、健康检查或失败停服。perform 增加默认 True 的可选 backup_enabled，原调用兼容；CLI 参数只在部署入口组合，未改变分析接口或冻结业务输出。README 与 common-commands 给出命令和范围。
+- Python 3.8，PYTHONPATH=src;tests;deploy/workbench-linux，outputs/workbench-local/venv/Scripts/python.exe -m pytest tests/test_workbench_update.py -q：31 passed。覆盖默认/跳过双模式的成功与备份/安装/编译/库加载/缺库/健康失败、活动与迟到任务保护、跳过 CLI 无目录/账户查询、根入口 help 和更新日志。git diff --check 通过。命令与服务操作通过合成 runner 验证，未在真实 Linux 上执行更新或重启服务。
+
+### 2026-10-13 完成后自动回收派生解析数据
+
+- 扩展共用 result_retention 的明确工作文件集合：紧凑索引、官方解析缓存、临时目录/part/tmp、SQLite sidecar/取证/租约文件；不再按任意 sqlite 前缀误删其他名称。校验相邻两层 catalog 的 run/window_task 完成与取消状态，窗口报告存在不代替 owner 完成；普通 Trace 任务最终清理修正为真实 e/<run_id> 路径。manifest 原始输入与登记资产/报告保护；结果、报告、输入清单、历史和必要身份记录保留。清理失败写 pending 回执并保留结论，可重试；已清完的回执不反复改写。
+- 控制台执行 facade 增加可选 defer_retention=True，由最终 completed 状态且进程退出后的后台维护承担清理；默认 False 保持 CLI 兼容。避免引擎完成、控制台因准备输入错误仍为 partial 时提前释放恢复文件。partial/failed/cancelled/recovery_required/排队/运行状态及活动租约均保留。未改分析输出、规则优先级、预算或缓存版本常量，冻结引擎版本校验不绕过。
+- result_cleanup_plan 提供只读、限定工作区的归属计划；result_cleanup 在独立线程约每 60 秒执行，不占分析 worker。旧共享缓存只在相关控制台与两层 catalog 全部消费者完成、结果存在、无未知运行、无资产/报告/manifest 源文件引用时回收；计划到执行间重新核对，服务/引擎写锁保护原子改名，递归删除在锁外进行。专属 tmp/result-retention 目录支持崩溃/权限失败后的重试。启动后也能回收旧已完成任务；未知目录保留，不删除上传/共享原始 Trace。
+- 自动审批最初拒绝未验证的广域共享删除。改为只读归属计划并验证未完成引用/租约/结果缺失/注册资产等边界，37 passed、1 skipped 后重新提交限定范围与重新验证的实现，审批通过。未通过其他执行方式绕过拒绝；未发生真实数据删除。
+- Python 3.8，PYTHONPATH=src;tests;deploy/workbench-linux：test_result_retention、test_workbench_result_cleanup、test_workbench_scheduler、test_window_task_protocol、test_workbench_backup_selection、test_result_store、test_startup_windows 共 136 passed、1 skipped（Windows 符号链接权限）；追加计划与锁内提交之间新任务到达保护，归属/并发/架构 44 passed。覆盖结果独立可读、索引清理、失败重试、原始源保护、共享未完成消费者、迟到引用、后台调度不阻塞、默认/宿主延后清理和既有备份语义。图册生成验证 87 元素/8 视图，git diff --check 通过。
+- 扩展 Trace 协议回归出现 1 项合成长帧识别失败（metrics/findings 为空）；独立进程将本次 result_retention/window_tasks 换为 git HEAD 原实现后仍复现，证明不由本次清理引起，未修改断言或冻结基线消除失败。初轮扩展 124 passed/1 skipped/1 failed。其他并行未提交内核修改保留，未重启服务、未处理真实 Linux 工作区；现场权限、释放空间与规模耗时待部署验证。

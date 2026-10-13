@@ -295,6 +295,10 @@ def execute_job(store,job_id,attempt):
                 with store.db(write=True) as db:db.execute("UPDATE datasets SET status='preparing',error_code=NULL WHERE id=?",(job['dataset_id'],))
                 manifest=prepare_version_dataset(store,job,lambda:cancellation_requested(store,job_id,attempt),
                     lambda phase,**values:save_projection(store,job_id,attempt,phase,**values))
+            elif dataset_request.get('download_links'):
+                from .link_inputs import prepare_link_dataset
+                manifest=prepare_link_dataset(store,job,lambda:cancellation_requested(store,job_id,attempt),
+                    lambda phase,**values:save_projection(store,job_id,attempt,phase,**values))
             else:
                 manifest=prepare_dataset(store,job['dataset_id'],lambda:cancellation_requested(store,job_id,attempt),
                     progress=lambda phase,**values:save_projection(store,job_id,attempt,phase,**values))
@@ -319,7 +323,7 @@ def execute_job(store,job_id,attempt):
             if cancellation_requested(store,job_id,attempt):
                 tasks.cancel_task(workspace,status['run_id']);finish(store,job_id,attempt,'cancelled');return
             save_projection(store,job_id,attempt,'analysis')
-            result=tasks.execute_task(workspace,status['run_id'],resume=bool(job['explicit_resume']))
+            result=tasks.execute_task(workspace,status['run_id'],resume=bool(job['explicit_resume']),defer_retention=True)
             if result['status'] in ('completed','partial','failed'):
                 # The facade may return a minimal ack. Read its authoritative
                 # artifacts for failures as well as for successful publication.

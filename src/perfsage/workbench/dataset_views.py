@@ -24,11 +24,15 @@ def public_dataset(db, row):
     groups=request.get('version_groups', [])
     if groups:
         names=[group['product_id']+' / '+group['version_id'] for group in groups]
+    links=request.get('download_links',[])
+    if links:names=[link['name'] for link in links[:3]]
     if not names:names=[asset['name'] for asset in assets[:3]]
     sides={source.get('side','target') for source in (groups or sources)}
+    if links:sides={link['side'] for link in links}
     if not sides:sides={asset['side'] for asset in assets}
     job=db.execute("SELECT id FROM jobs WHERE dataset_id=? AND kind='prepare' ORDER BY created DESC LIMIT 1",(row['id'],)).fetchone()
-    value.update(name='；'.join(names) or row['id'], sides=sorted(sides), assets=assets,
+    value.update(source_type='link' if links else 'version' if groups else 'shared' if any(source.get('root_id') for source in sources) else 'upload',
+                 name='；'.join(names) or row['id'], sides=sorted(sides), assets=assets,
                  auxiliary_preparation_required=bool(request.get('version_auxiliary_prepare')),
                  download_on_analysis=is_deferred_version(request) and
                      not request.get('version_abandoned') and

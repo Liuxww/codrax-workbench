@@ -1331,9 +1331,8 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
 
 def _prepare_case_execution(context,job,workers):
     """Parse/query one execution; leave ordered root decisions to the consumer."""
-    from .case_batches import batch_metrics
     batch=job['batch'];manifest=context.manifest
-    metrics=batch_metrics(manifest.get('metrics',[]),batch['sources'])
+    metrics=job['metrics']
     comparison_context=dict(manifest.get('comparison_context') or {})
     if comparison_context.get('matched_pairs'):
         samples={side:{row.get('sample_id') for row in metrics if row.get('side')==side}
@@ -1380,16 +1379,18 @@ def _close_case_execution(prepared):
 
 def _analyze_case_batches(context,batches,excluded,*,resume=False):
     """Prefetch within Trace slots; publish ordered independent checkpoints."""
-    from .case_checkpoint import pack,combine,operation_frames,ReceiptReference
-    from .checkpoint_evidence import encode as encode_checkpoint_evidence
+    from .case_checkpoint import (pack,combine,operation_frames,ReceiptReference,
+                                  write_checkpoint,read_checkpoint_header)
     from .case_working_set import release_batch,restore_sources
     from .case_scheduler import prepared_batches
+    from .case_batches import batch_metrics
+    from .metric_locations import MetricLocationIndex
     receipts=[];manifest=context.manifest
     LOG.warning('run_id=%s stage=case_batch status=planned cases=%d executions=%d batches=%d traces=%d',
         manifest['run_id'],len({name for batch in batches for name in batch['cases']}),
         sum(len(batch['case_identities']) for batch in batches),len(batches),
         sum(len(batch['sources']) for batch in batches))
-    jobs=[]
+    jobs=[];metric_index=MetricLocationIndex(manifest.get('metrics',[]))
     for position,batch in enumerate(batches,1):
         _raise_if_cancelled(context.run,'case_batch')
         batch_id=stable_id('case-batch',[context.analysis_fingerprint,
@@ -1398,14 +1399,14 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
         payload=dict(batch=position,batches=len(batches),cases=len(batch['cases']),
             executions=len(batch['case_identities']),ownership=batch['ownership'],sources=len(batch['sources']),
             **(batch['case_identities'][0] if len(batch['case_identities'])==1 else {}))
-        saved=read_json(checkpoint) if resume and checkpoint.is_file() else None
+        saved=read_checkpoint_header(checkpoint) if resume and checkpoint.is_file() else None
         reusable=(saved and saved.get('fingerprint')==context.analysis_fingerprint and saved.get('batch_id')==batch_id
                   and saved.get('reusable') and not any(_source_snapshot_error(row) for row in batch['sources']))
         if reusable:
-            reference=ReceiptReference.from_checkpoint(checkpoint,saved)
-            saved={key:value for key,value in saved.items() if key not in ('receipt','receipt_codec')}
+            reference=ReceiptReference.from_header(checkpoint,saved)
             saved['receipt_reference']=reference
         jobs.append(dict(batch=batch,batch_id=batch_id,checkpoint=checkpoint,payload=payload,
+                         metrics=batch_metrics(manifest.get('metrics',[]),batch['sources'],index=metric_index),
                          saved=saved if reusable else None))
     # Legacy shared-cache runs retain their layout and serial cleanup contract.
     from .investigation_runtime import InvestigationRuntime
@@ -1436,12 +1437,11 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
                 checkpoint=dict(schema='case-checkpoint/1',batch_id=batch_id,
                     fingerprint=context.analysis_fingerprint,receipt=receipt,
                     reusable=all(row.get('status')=='observed' or row.get('analysis_skipped') for row in facts.sources))
-                packed_checkpoint=encode_checkpoint_evidence(checkpoint)
                 with context.publication_guard():
                     _raise_if_cancelled(context.run,'case_checkpoint')
-                    write_json(job['checkpoint'],packed_checkpoint)
+                    write_checkpoint(job['checkpoint'],checkpoint)
                 receipts.append(ReceiptReference.from_checkpoint(job['checkpoint'],checkpoint))
-                del receipt,checkpoint,packed_checkpoint
+                del receipt,checkpoint
                 del parsed,facts,evidence,investigation,validated
             _close_case_execution(working)
             release_batch(context.run,batch_id,batch['sources'],batch_context.manifest)
@@ -2420,10 +2420,7 @@ def _investigate_run_evidence(context: AnalysisContext, facts: PreparedFacts) ->
     investigation_jobs=[]
     for observation in investigation_observations:
         inputs=dict(observation=observation,constraints=constraints,analysis_policy=resolved_policy)
-        def investigate_payload(observation=observation):
-            return _observation_hypotheses(observation,constraints,resolved_policy)
-        investigation_jobs.append((inputs,InvestigationJob(observation,constraints,resolved_policy,
-                                                           compute=investigate_payload)))
+        investigation_jobs.append((inputs,InvestigationJob(observation,constraints,resolved_policy)))
     manager=(nullcontext(context.investigation_runtime) if context.investigation_runtime is not None
              else InvestigationRuntime(context.workers,lambda:_raise_if_cancelled(run,'investigate'),str(run/CANCEL_FILE)))
     with manager as runtime, runtime.capacity(context.workers):

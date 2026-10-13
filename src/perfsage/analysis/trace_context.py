@@ -48,7 +48,7 @@ class QueryBatch:
             (_VP, ctypes.c_int64, ctypes.POINTER(_IP), ctypes.POINTER(ctypes.c_size_t)))
         import numpy as np
         columns = []
-        for index, width in enumerate((6, 2, 9, 6, 3, 2)):
+        for index, width in enumerate((6, 2, 9, 6, 3, 2, 4)):
             pointer, count = _IP(), ctypes.c_size_t()
             if view(handle, index, ctypes.byref(pointer), ctypes.byref(count)):
                 raise RuntimeError('invalid registered scope output')
@@ -58,7 +58,7 @@ class QueryBatch:
             column._owner = self._owner
             column.flags.writeable = False
             columns.append(column)
-        self.totals, self.keys, self.calls, self.states, self.running, self.names = columns
+        self.totals, self.keys, self.calls, self.states, self.running, self.names, self.competitors = columns
         self.selected, self.values = defaultdict(list), {}
         self.offsets = {}
         for index, (local, source) in enumerate(self.keys):
@@ -98,17 +98,26 @@ class RegisteredThread:
         self.node_capacity=node_capacity
         self._release = weakref.finalize(self, library.perfsage_trace_thread_free, handle)
 
-    def query(self, windows):
+    @staticmethod
+    def accepts(windows):
+        from perfsage.interval_ops import integer
+        return all(0<=integer(a)<=integer(b)<=2**53-1 for a,b in windows)
+
+    def query(self, windows, *, source=None, tid=None, competitors=None):
         from perfsage.interval_ops import integer
         import numpy as np
         windows = [(integer(a), integer(b)) for a, b in windows]
         if any(a < 0 or b < a or b > 2**53-1 for a, b in windows):
             return None
-        packed = np.asarray(windows, dtype=np.int64).reshape(-1, 2)
+        flags=[0]*len(windows) if competitors is None else list(competitors)
+        if len(flags)!=len(windows):raise ValueError('scope policy count mismatch')
+        packed = np.asarray([(a,b,int(flag)) for (a,b),flag in zip(windows,flags)],dtype=np.int64).reshape(-1,3)
         handle = _VP()
-        query = _bound(self.library, 'perfsage_trace_thread_query',
-            (_VP, _IP, ctypes.c_size_t, ctypes.POINTER(_VP)))
-        code = query(self.handle, packed.ctypes.data_as(_IP), len(packed), ctypes.byref(handle))
+        query = _bound(self.library, 'perfsage_source_scope_query',
+            (_VP, _VP, ctypes.c_int64, _IP, ctypes.c_size_t, ctypes.POINTER(_VP)))
+        code = query(self.handle,source.handle if source is not None else None,
+                     source.positions.get(tid,-1) if source is not None else -1,
+                     packed.ctypes.data_as(_IP),len(packed),ctypes.byref(handle))
         if code:
             raise RuntimeError('registered frame query failed: '+str(code))
         return QueryBatch(self.library, handle, self)
@@ -122,6 +131,8 @@ def register(functions, operator):
     from perfsage.interval_ops import native_library
     from perfsage.trace_markers import is_non_stack_marker
     import numpy as np
+    library = native_library()
+    if _bound(library,'perfsage_trace_context_abi',())()!=3:return None
     names, nodes, identities, rows = {}, {None: 0}, {}, []
     def node(value):
         return nodes.setdefault(canonical_node_key(value), len(nodes))
@@ -144,7 +155,6 @@ def register(functions, operator):
     states = np.frombuffer(operator._packed, dtype=np.int64).reshape(-1, 3)
     if len(states) and (np.any(states[:, :2] < 0) or np.any(states[:, :2] > 2**53-1)):
         return None
-    library = native_library()
     create = _bound(library, 'perfsage_trace_thread_register',
         (_IP, ctypes.c_size_t, _IP, ctypes.c_size_t, ctypes.POINTER(_VP)))
     for name in ('perfsage_trace_thread_free', 'perfsage_trace_result_free'):

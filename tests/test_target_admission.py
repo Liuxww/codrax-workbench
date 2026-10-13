@@ -111,6 +111,9 @@ def test_target_first_root_preserved_against_unpruned_pipeline(tmp_path,monkeypa
     enabled_before=target_admission.enabled
     monkeypatch.setattr(target_admission,'enabled',lambda *args:False)
     before=engine.analyze_run(run,workers=1,backend='python')
+    # The second run replaces the same durable result generation. Capture the
+    # reference rows before replacement instead of reading a stale lazy view.
+    before['findings']=list(before['findings'])
     monkeypatch.setattr(target_admission,'enabled',enabled_before)
     after=engine.analyze_run(run,workers=1,backend='python')
     def first_roots(result):

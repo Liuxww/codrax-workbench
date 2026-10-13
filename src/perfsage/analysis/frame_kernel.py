@@ -17,7 +17,7 @@ STATES=('running','runnable','sleep','d','io')
 
 @lru_cache(maxsize=8)
 def _engine_available(library):
-    return hasattr(library,'perfsage_frame_engine_abi') and _bound(library,'perfsage_frame_engine_abi',())()==6
+    return hasattr(library,'perfsage_frame_engine_abi') and _bound(library,'perfsage_frame_engine_abi',())()==7
 
 
 def _scope_key(observation,constraints,policy):
@@ -142,13 +142,18 @@ class _Output(ctypes.Structure):
 
 
 def analyze(observation,facts,constraints,policy,selected_state,projector):
+    return analyze_many([(observation,facts,constraints,policy,selected_state)],projector)[0]
+
+
+def _prepare(observation,facts,constraints,policy,selected_state):
     if not supports('perfsage_frame_engine_abi'):return None
     from perfsage.interval_ops import native_library
     if not _engine_available(native_library()):return None
     result=facts.get('result') or facts
     invocation=_scope_key(observation,constraints,policy)
     if getattr(result,'_frame_computed',False) and getattr(result,'_frame_scope_key',None)==invocation:
-        return projector(observation,facts,constraints,policy,selected_state)
+        return dict(cached=True,observation=observation,facts=facts,constraints=constraints,
+                    policy=policy,selected_state=selected_state)
     nodes=[];seen={};current=observation;source=result
     initial=tuple(observation.get('_sleep_dependency_path',()))
     try:
@@ -242,60 +247,97 @@ def analyze(observation,facts,constraints,policy,selected_state,projector):
             row['name_pointers'],row['name_sizes'],ctypes.pointer(row['supplementary'].scope) if row['supplementary'] else None,
             ctypes.pointer(row['scenarios'].scope) if row['scenarios'] else None)
         outputs[i]=_Output(ptr(row['plans']),ptr(row['wait_plan']))
-    ancestry=np.asarray(initial,dtype=np.int64);order=np.empty(len(nodes),dtype=np.int64);count=ctypes.c_size_t();handle=_VP()
+    ancestry=np.asarray(initial,dtype=np.int64);order=np.empty(len(nodes),dtype=np.int64);count=ctypes.c_size_t()
+    return dict(cached=False,nodes=nodes,inputs=inputs,outputs=outputs,ancestry=ancestry,
+                order=order,count=count,facts=facts,constraints=constraints,
+                policy=policy,selected_state=selected_state)
+
+
+class _Request(ctypes.Structure):
+    _fields_=[('nodes',ctypes.POINTER(_Node)),('count',ctypes.c_size_t),
+        ('initial',_IP),('initial_count',ctypes.c_size_t),('output',ctypes.POINTER(_Output)),
+        ('postorder',_IP),('postorder_count',ctypes.POINTER(ctypes.c_size_t))]
+
+
+def analyze_many(requests,projector):
+    """Prepare bounded views, execute once, project in original request order."""
+    requests=list(requests)
+    packets=[_prepare(*request) for request in requests]
+    active=[packet for packet in packets if packet is not None and not packet['cached']]
+    if not active:
+        return [projector(packet['observation'],packet['facts'],packet['constraints'],
+                          packet['policy'],packet['selected_state']) if packet else None for packet in packets]
     from perfsage.interval_ops import native_library
-    library=native_library();function=_bound(library,'perfsage_analyze_frame',
-        (ctypes.POINTER(_Node),ctypes.c_size_t,_IP,ctypes.c_size_t,ctypes.POINTER(_Output),_IP,
-         ctypes.POINTER(ctypes.c_size_t),ctypes.POINTER(_VP)))
-    if function(inputs,len(nodes),ptr(ancestry),len(ancestry),outputs,ptr(order),ctypes.byref(count),ctypes.byref(handle)):return None
-    free=_bound(library,'perfsage_frame_result_free',(_VP,))
+    library=native_library()
+    if not hasattr(library,'perfsage_analyze_frames'):
+        # An incomplete native installation must not pretend to execute batches.
+        return [None]*len(requests)
+    ptr=lambda value:value.ctypes.data_as(_IP)
+    batch=(_Request*len(active))(*[_Request(packet['inputs'],len(packet['nodes']),
+        ptr(packet['ancestry']),len(packet['ancestry']),packet['outputs'],ptr(packet['order']),
+        ctypes.pointer(packet['count'])) for packet in active])
+    function=_bound(library,'perfsage_analyze_frames',
+                    (ctypes.POINTER(_Request),ctypes.c_size_t,ctypes.POINTER(_VP)))
+    handle=_VP()
+    code=function(batch,len(batch),ctypes.byref(handle))
+    if code:return [None]*len(requests)
+    free=_bound(library,'perfsage_frames_result_free',(_VP,))
     free.restype=None
     try:
-        for index in order[:count.value]:
-            i=int(index);row=nodes[i];result=row['result'];out=outputs[i]
-            result._frame_computed=True;result._frame_plans=row['plans'];result._frame_wait=row['wait_plan']
-            result._frame_scope_key=_scope_key(row['observation'],constraints if not i else {
-                k:v for k,v in constraints.items() if k!='allowed_thread_ids'},policy)
-            result._frame_blocker_priority=list(out.blocker_priority)
-            result._frame_running_clue=list(out.running_clue)
-            result._frame_components={state:nodes[int(index)]['result'] for state,index in
-                zip(('runnable','d','io'),out.component_choices) if index>=0}
-            if not row['guard']:
-                result._frame_java,result._frame_d,result._frame_io,result._frame_runnable=project_aux(row['auxiliary'],out)
-            else:result._frame_java=None
-            if row['independent']:continue
-            result._frame_running=core.project_running_scope(row['running']) if out.running_complete else None
-            if row['supplementary'] is not None:
-                columns=[(np.ctypeslib.as_array(out.supplementary_columns[k],shape=(out.supplementary_sizes[k],)).copy()
-                    if out.supplementary_sizes[k] else np.empty(0,dtype=np.int64)).reshape(-1,width)
-                    for k,width in enumerate((3,3,2,2))]
-                key=(row['tid'],row['observation'].get('start_ns'),row['observation'].get('end_ns'),policy.get('explanation_min_duration_ms',1))
-                result._supplementary_batch=(key,supplementary_kernel.project(row['supplementary'],columns))
-            scenario_output={}
-            if row['scenarios'] is not None:
-                columns=[(np.ctypeslib.as_array(out.scenario_columns[k],shape=(out.scenario_sizes[k],)).copy()
-                    if out.scenario_sizes[k] else np.empty(0,dtype=np.int64)).reshape(-1,width)
-                    for k,width in enumerate((7,3,2,1))]
-                scenario_output=scenario_kernel.project(row['scenarios'],columns)
-            result._scenario_batch=((row['tid'],row['observation'].get('start_ns'),row['observation'].get('end_ns'),
-                policy.get('explanation_min_duration_ms',1)),scenario_output)
-            child=row['child'];result._frame_nested=nodes[child].get('projection') if child>=0 else None
-            if row['mechanisms'] is not None:
-                columns=[(np.ctypeslib.as_array(out.mechanism_columns[k],shape=(out.mechanism_sizes[k],)).copy()
-                    if out.mechanism_sizes[k] else np.empty(0,dtype=np.int64)).reshape(-1,width)
-                    for k,width in enumerate((3,3,3,1,1,5,3,2,3))]
-                packet=row['mechanisms']
-                key=(row['tid'],packet.finding.get('start_ns'),packet.finding.get('end_ns'),
-                    packet.finding.get('supply_judgment_scope'),policy.get('network_min_duration_ms',1))
-                result._mechanism_batches[key]=(mechanism_kernel.project_gc(packet,columns),mechanism_kernel.project_network(packet,columns))
-            child_constraints={k:v for k,v in constraints.items() if k!='allowed_thread_ids'} if i else constraints
-            current=row['observation']
-            row['projection']=projector(current,dict(result=result),child_constraints,policy,selected_state if i==0 else None)
-        root=nodes[0]
-        # Keep the transient scope available for state-mix projections only.
-        if isinstance(facts.get('result'),mechanism_kernel.MechanismFacts):
-            facts['result'].__dict__.update(root['result'].__dict__)
-            if root['result'].get('frame_thread_facts'):
-                facts['result']['frame_thread_facts']=root['result']['frame_thread_facts']
-        return root['projection']
+        return [_project(packet,projector) if packet else None for packet in packets]
     finally:free(handle)
+
+
+def _project(packet,projector):
+    facts=packet['facts'];constraints=packet['constraints'];policy=packet['policy']
+    selected_state=packet['selected_state']
+    if packet['cached']:
+        return projector(packet['observation'],facts,constraints,policy,selected_state)
+    nodes=packet['nodes'];outputs=packet['outputs'];order=packet['order'];count=packet['count']
+    for index in order[:count.value]:
+        i=int(index);row=nodes[i];result=row['result'];out=outputs[i]
+        result._frame_computed=True;result._frame_plans=row['plans'];result._frame_wait=row['wait_plan']
+        result._frame_scope_key=_scope_key(row['observation'],constraints if not i else {
+            k:v for k,v in constraints.items() if k!='allowed_thread_ids'},policy)
+        result._frame_blocker_priority=list(out.blocker_priority)
+        result._frame_running_clue=list(out.running_clue)
+        result._frame_components={state:nodes[int(index)]['result'] for state,index in
+            zip(('runnable','d','io'),out.component_choices) if index>=0}
+        if not row['guard']:
+            result._frame_java,result._frame_d,result._frame_io,result._frame_runnable=project_aux(row['auxiliary'],out)
+        else:result._frame_java=None
+        if row['independent']:continue
+        result._frame_running=core.project_running_scope(row['running']) if out.running_complete else None
+        if row['supplementary'] is not None:
+            columns=[(np.ctypeslib.as_array(out.supplementary_columns[k],shape=(out.supplementary_sizes[k],)).copy()
+                if out.supplementary_sizes[k] else np.empty(0,dtype=np.int64)).reshape(-1,width)
+                for k,width in enumerate((3,3,2,2))]
+            key=(row['tid'],row['observation'].get('start_ns'),row['observation'].get('end_ns'),policy.get('explanation_min_duration_ms',1))
+            result._supplementary_batch=(key,supplementary_kernel.project(row['supplementary'],columns))
+        scenario_output={}
+        if row['scenarios'] is not None:
+            columns=[(np.ctypeslib.as_array(out.scenario_columns[k],shape=(out.scenario_sizes[k],)).copy()
+                if out.scenario_sizes[k] else np.empty(0,dtype=np.int64)).reshape(-1,width)
+                for k,width in enumerate((7,3,2,1))]
+            scenario_output=scenario_kernel.project(row['scenarios'],columns)
+        result._scenario_batch=((row['tid'],row['observation'].get('start_ns'),row['observation'].get('end_ns'),
+            policy.get('explanation_min_duration_ms',1)),scenario_output)
+        child=row['child'];result._frame_nested=nodes[child].get('projection') if child>=0 else None
+        if row['mechanisms'] is not None:
+            columns=[(np.ctypeslib.as_array(out.mechanism_columns[k],shape=(out.mechanism_sizes[k],)).copy()
+                if out.mechanism_sizes[k] else np.empty(0,dtype=np.int64)).reshape(-1,width)
+                for k,width in enumerate((3,3,3,1,1,5,3,2,3))]
+            packet=row['mechanisms']
+            key=(row['tid'],packet.finding.get('start_ns'),packet.finding.get('end_ns'),
+                packet.finding.get('supply_judgment_scope'),policy.get('network_min_duration_ms',1))
+            result._mechanism_batches[key]=(mechanism_kernel.project_gc(packet,columns),mechanism_kernel.project_network(packet,columns))
+        child_constraints={k:v for k,v in constraints.items() if k!='allowed_thread_ids'} if i else constraints
+        current=row['observation']
+        row['projection']=projector(current,dict(result=result),child_constraints,policy,selected_state if i==0 else None)
+    root=nodes[0]
+    # Keep the transient scope available for state-mix projections only.
+    if isinstance(facts.get('result'),mechanism_kernel.MechanismFacts):
+        facts['result'].__dict__.update(root['result'].__dict__)
+        if root['result'].get('frame_thread_facts'):
+            facts['result']['frame_thread_facts']=root['result']['frame_thread_facts']
+    return root['projection']

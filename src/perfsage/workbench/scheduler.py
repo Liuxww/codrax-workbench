@@ -33,6 +33,8 @@ class Scheduler:
         self.wake_event=Event()
         self.guard=RLock();self.started=False;self.last_project=None;self.last_user={}
         self.observed_rss=0
+        from .result_cleanup import ResultCleanup
+        self.result_cleanup=ResultCleanup(store)
     def start(self,background=True):
         with self.guard:
             if self.started:return self
@@ -284,6 +286,7 @@ class Scheduler:
             self._poll()
             from .version_lifecycle import cleanup_finished
             cleanup_finished(self.store)
+            if not self.stop_event.is_set():self.result_cleanup.tick()
             with self.store.db() as db:
                 cancelled=db.execute("SELECT * FROM jobs WHERE cancel_requested=1 AND kind='analysis' AND engine_request_id IS NOT NULL").fetchall()
             for job in cancelled:
@@ -326,4 +329,4 @@ class Scheduler:
         while self.active and time.monotonic()<deadline:self.tick();time.sleep(.1)
         with self.guard:
             for item in self.active.values():item['tree'].terminate()
-            self._poll();self.lock.close();self.started=False
+            self._poll();self.result_cleanup.close();self.lock.close();self.started=False

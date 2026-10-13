@@ -201,6 +201,24 @@ def test_same_basename_cannot_admit_other_execution_metrics(tmp_path):
     assert batch_metrics(records,[source])==records[:1]
 
 
+def test_shared_metric_index_preserves_occurrences_identity_and_exact_scope(tmp_path,monkeypatch):
+    from perfsage.vnext import metric_locations
+    from perfsage.vnext.case_batches import batch_metrics
+    source=dict(source_id='one',side='target',path=str(tmp_path/'case_1'/'hitrace'/'capture.ftrace'))
+    record=dict(metric_id='one',side='target',scope=dict(test_case_name='case',test_case_execution_id='1'),
+                locations=[dict(trace_id='capture.ftrace')])
+    other=dict(metric_id='other',side='target',scope=dict(test_case_name='case',test_case_execution_id='2'),
+               locations=[dict(trace_id='capture.ftrace')])
+    records=[record,other,record]
+    expected=batch_metrics(records,[source])
+    index=metric_locations.MetricLocationIndex(records)
+    def unexpected(*args):raise AssertionError('reconstructed shared metric index')
+    monkeypatch.setattr(metric_locations,'MetricLocationIndex',unexpected)
+    actual=batch_metrics(records,[source],index=index)
+    assert actual==expected==[record,record]
+    assert actual[0] is record and actual[1] is record
+
+
 def test_precise_executions_overlap_with_isolated_caches_and_ordered_decisions(tmp_path,monkeypatch):
     from threading import Event, Lock
     from perfsage.result_retention import cache_home

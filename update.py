@@ -1,4 +1,4 @@
-"""Back up and update the sole systemd deployment."""
+"""Update the sole systemd deployment, with optional workspace backup."""
 from pathlib import Path
 import sys
 

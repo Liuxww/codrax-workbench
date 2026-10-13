@@ -42,7 +42,15 @@ struct PerfsageFrameOutput {
     const int64_t* supplementary_columns[4];size_t supplementary_sizes[4];
     const int64_t* scenario_columns[4];size_t scenario_sizes[4];
 };
-PERFSAGE_KERNEL int perfsage_analyze_frame(const PerfsageFrameNode*,size_t,
-    const int64_t*,size_t,PerfsageFrameOutput*,int64_t*,size_t*,void**);
-PERFSAGE_KERNEL void perfsage_frame_result_free(void*);
 PERFSAGE_KERNEL int perfsage_frame_engine_abi();
+
+struct PerfsageFrameRequest {
+    const PerfsageFrameNode* nodes;size_t count;
+    const int64_t* initial;size_t initial_count;
+    PerfsageFrameOutput* output;
+    int64_t* postorder;size_t* postorder_count;
+};
+// A bounded batch crosses the language boundary once. Each frame retains its
+// own dependency ancestry, guards and output storage; no budget is shared.
+PERFSAGE_KERNEL int perfsage_analyze_frames(const PerfsageFrameRequest*,size_t,void**);
+PERFSAGE_KERNEL void perfsage_frames_result_free(void*);

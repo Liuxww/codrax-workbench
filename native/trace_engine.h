@@ -23,9 +23,13 @@ PERFSAGE_KERNEL void perfsage_trace_thread_free(void*);
 PERFSAGE_KERNEL int perfsage_trace_context_abi();
 // One call selects functions, clips them, measures five states and builds the
 // downstream decision packet. Results own their buffers independently of context.
-PERFSAGE_KERNEL int perfsage_trace_thread_query(const void*,const int64_t*,size_t,void**);
+// Scope columns: start,end,need_competitors. Optional source shares registered
+// Running axes; target Runnable ranges are derived by the native context.
+PERFSAGE_KERNEL int perfsage_source_scope_query(const void*,const void*,int64_t,
+    const int64_t*,size_t,void**);
 // Views: 0 totals[6], 1 source keys[2], 2 function packet[9],
-// 3 function states[6], 4 running intervals[query,start,end], 5 local names[query,global name].
+// 3 function states[6], 4 running intervals[query,start,end], 5 local names[query,global name],
+// 6 competing contributions[thread position,kind,query,Running amount].
 PERFSAGE_KERNEL int perfsage_trace_result_view(const void*,int64_t,const int64_t**,size_t*);
 PERFSAGE_KERNEL void perfsage_trace_result_free(void*);
 

@@ -1305,15 +1305,16 @@ def _measure_competitors(raw, tid, plan: CompetitorWindows, windows, backend,
     all_windows=deep_windows+runnable_windows
     first_operator=state_operator(others[0])
     first_values=_query_interval_batch(first_operator,all_windows,backend,state='running')
-    from .analysis.state_batch_kernel import batches,available
-    measurements=None
-    if available(first_operator,backend):
-        operators=[first_operator]+[state_operator(key) for key in others[1:]]
-        measurements=batches(operators,all_windows,backend)
-    if measurements is None:
-        measurements=((index,first_values if index==0 else
-            _query_interval_batch(state_operator(key),all_windows,backend,state='running'))
-            for index,key in enumerate(others))
+    from .analysis.state_batch_kernel import eligible
+    index=fact_index or FactQueryIndex()
+    source=(index.running_source(raw['states'],state_operator,backend)
+            if eligible(first_operator,backend) else None)
+    contributions=source.query(tid,plan) if source is not None else None
+    if contributions is not None:
+        return _project_competitor_rows(raw,source,windows,index,contributions)
+    measurements=((index,first_values if index==0 else
+        _query_interval_batch(state_operator(key),all_windows,backend,state='running'))
+        for index,key in enumerate(others))
     for index,measured in measurements:
         other_tid=others[index]
         other_values = measured[:len(deep_windows)]
@@ -1351,6 +1352,21 @@ def _measure_competitors(raw, tid, plan: CompetitorWindows, windows, backend,
     return competing_by_local, runnable_competing_by_local
 
 
+def _project_competitor_rows(raw,source,windows,index,contributions):
+    """Project original identities and priorities; no numerical decisions."""
+    competing=defaultdict(list);runnable=defaultdict(dict)
+    for other,kind,local,running in contributions:
+        other_tid=source.threads[int(other)];local=int(local)
+        points=raw.get('priorities',{}).get(other_tid,[])
+        point=index.last_point(('priority',other_tid),points,windows[local][1],timestamp=lambda row:row[0])
+        contribution=dict(thread_id=int(other_tid),thread_name=raw.get('thread_names',{}).get(other_tid,''),
+            running_ns=int(running),scheduler_priority=point[1] if point is not None else None)
+        if kind==0:competing[local].append(contribution)
+        else:runnable[local][int(other_tid)]=contribution
+    for rows in competing.values():rows.sort(key=lambda row:(-row['running_ns'],row['thread_id']))
+    return competing,runnable
+
+
 def _query_interval_batch(operator, windows, backend, *, state=None):
     """Measure repeated intervals once; restore the original numeric row order."""
     positions={};unique=[];inverse=[]
@@ -1382,6 +1398,21 @@ def _measure_thread_queries(runtime: QueryRuntime, tid, items) -> ThreadMeasurem
     windows = [(a, b) for _, a, b in items]
     functions = raw['functions'].get(tid, [])
     context = runtime.fact_index.native_thread(tid, functions, operator) if backend in ('cpp','numpy') else None
+    if context is not None and context.accepts(windows):
+        flags=[EvidencePolicy.for_query(queries[position]).need_idle for position,_,_ in items]
+        others=[key for key in raw['states'] if key!=tid] if any(flags) else []
+        source=None
+        if others:
+            from .analysis.state_batch_kernel import eligible
+            if eligible(runtime.state_operator(others[0]),backend):
+                source=runtime.fact_index.running_source(raw['states'],runtime.state_operator,backend)
+        if not others or source is not None:
+            native=context.query(windows,source=source,tid=tid,competitors=flags)
+            if native is not None:
+                competing,runnable=(_project_competitor_rows(raw,source,windows,runtime.fact_index,native.competitors)
+                                    if source is not None else (defaultdict(list),defaultdict(dict)))
+                return ThreadMeasurements(tid,items,native.totals,functions,native.selected,native.values,
+                                          competing,runnable,native)
     native = context.query(windows) if context is not None else None
     if native is not None:
         totals, selected, values = native.totals, native.selected, native.values
@@ -1479,8 +1510,10 @@ def _collect_priority_evidence(window: QueryWindow, evidence: CollectedEvidence)
     raw = window.runtime.raw
     tid = window.thread.tid
     own_points=raw.get('priorities',{}).get(tid,[])
-    own_priority=(next((point[1] for point in reversed(own_points) if point[0]<=b),None)
-                  if need_priority else None)
+    index=getattr(window.runtime,'fact_index',None) or FactQueryIndex()
+    family=('priority-timeline',tid)
+    own_prior=index.timeline_prior(family,own_points,b) if need_priority else None
+    own_priority=own_prior[1] if own_prior is not None else None
     runnable_priority_durations={}
     target_runnable_intervals=[]
     if need_priority:
@@ -1490,12 +1523,13 @@ def _collect_priority_evidence(window: QueryWindow, evidence: CollectedEvidence)
             if right<=left:continue
             target_runnable_intervals.append(dict(start_ns=left,end_ns=right,
                                                   source_lines=[state_row[3],state_row[4]]))
-            prior=next((point for point in reversed(own_points) if point[0]<=left),None)
+            prior=index.timeline_prior(family,own_points,left)
             anchors=[]
             if prior:anchors.append((left,prior[1]))
-            anchors.extend((point[0],point[1]) for point in own_points if left<point[0]<right)
-            for index,(segment_start,priority) in enumerate(anchors):
-                segment_end=anchors[index+1][0] if index+1<len(anchors) else right
+            anchors.extend((point[0],point[1]) for point in
+                index.timeline_rows(family,own_points,left,right) if point[0]>left)
+            for position,(segment_start,priority) in enumerate(anchors):
+                segment_end=anchors[position+1][0] if position+1<len(anchors) else right
                 if segment_end>segment_start:
                     runnable_priority_durations[priority]=(
                         runnable_priority_durations.get(priority,0)+segment_end-segment_start)
@@ -1513,30 +1547,35 @@ def _collect_frequency_evidence(window: QueryWindow, evidence: CollectedEvidence
     b = window.end_ns
     need_supply = window.policy.need_supply
     raw = window.runtime.raw
+    index=getattr(window.runtime,'fact_index',None) or FactQueryIndex()
     frequency_points=[]
     frequency_intervals=[]
     for cpu,points in (raw.get('cpu_frequencies',{}).items() if need_supply else []):
+        family=('frequency-timeline',cpu)
+        selected=index.timeline_rows(family,points,a,b)
         selected_points=[dict(cpu=int(cpu),timestamp_ns=p[0],frequency=p[1],source_line=p[2])
-                         for p in points if a<=p[0]<b]
+                         for p in selected]
         frequency_points.extend(selected_points)
-        prior=next((point for point in reversed(points) if point[0]<=a),None)
+        prior=index.timeline_prior(family,points,a)
         anchors=[]
         if prior:anchors.append((a,prior[1],prior[2],prior[0]<a))
-        anchors.extend((point[0],point[1],point[2],False) for point in points if a<point[0]<b)
+        anchors.extend((point[0],point[1],point[2],False) for point in selected if point[0]>a)
         # The value is persistent until the next event on the same CPU.
-        for index,(left,frequency,source_line,carried) in enumerate(anchors):
-            right=anchors[index+1][0] if index+1<len(anchors) else b
+        for position,(left,frequency,source_line,carried) in enumerate(anchors):
+            right=anchors[position+1][0] if position+1<len(anchors) else b
             if right>left:
                 frequency_intervals.append(dict(cpu=int(cpu),start_ns=left,end_ns=right,
                     frequency=frequency,source_line=source_line,carried_from_before_window=carried))
     frequency_limit_intervals=[]
     for cpu,points in (raw.get('cpu_frequency_limits',{}).items() if need_supply else []):
-        prior=next((point for point in reversed(points) if point[0]<=a),None)
+        family=('frequency-limit-timeline',cpu)
+        prior=index.timeline_prior(family,points,a)
         anchors=[]
         if prior:anchors.append((a,prior[1],prior[2],prior[3],prior[0]<a))
-        anchors.extend((point[0],point[1],point[2],point[3],False) for point in points if a<point[0]<b)
-        for index,(left,minimum,maximum,source_line,carried) in enumerate(anchors):
-            right=anchors[index+1][0] if index+1<len(anchors) else b
+        anchors.extend((point[0],point[1],point[2],point[3],False) for point in
+            index.timeline_rows(family,points,a,b) if point[0]>a)
+        for position,(left,minimum,maximum,source_line,carried) in enumerate(anchors):
+            right=anchors[position+1][0] if position+1<len(anchors) else b
             if right>left:
                 frequency_limit_intervals.append(dict(cpu=int(cpu),start_ns=left,end_ns=right,
                     min_frequency=minimum,max_frequency=maximum,source_line=source_line,
@@ -1709,12 +1748,11 @@ def _collect_runnable_supply(window: QueryWindow, evidence: CollectedEvidence) -
     raw = window.runtime.raw
     runnable_competing_by_local = window.thread.runnable_competing_by_local
     target_runnable_intervals = evidence.resource_context['target_runnable_intervals']
-    maximum_frequency=max(
-        [point[1] for points in raw.get('cpu_frequencies',{}).values() for point in points]+
-        [point[2] for points in raw.get('cpu_frequency_limits',{}).values() for point in points]+[0])
+    index=window.runtime.fact_index
+    maximum_frequency=index.maximum_frequency(raw.get('cpu_frequencies',{}),raw.get('cpu_frequency_limits',{}))
     runnable_threads=sorted(runnable_competing_by_local.get(local,{}).values(),
         key=lambda item:(-item['running_ns'],item['thread_id']))[:20]
-    runnable_threads=[_competitor_supply(item,raw['states'].get(str(item['thread_id']),[]),
+    runnable_threads=[_competitor_supply(item,state_rows_in_window(raw,item['thread_id'],window.start_ns,window.end_ns),
         target_runnable_intervals,frequency_intervals,maximum_frequency) for item in runnable_threads]
     evidence.resource_context.update(
         runnable_running_threads=runnable_threads,max_observed_cpu_frequency=maximum_frequency)
@@ -1804,12 +1842,14 @@ def _collect_causal_frame_functions(raw, sleep_analysis, backend,
 def _collect_linked_render_functions(raw, tid, frame_vsync, a, b, backend,
                                      state_operator: Callable[[str], IntervalQuery]):
     """Measure only an unambiguous matching RenderThread frame in the same process."""
-    from .aosp_frame_identity import frame_id
     # RenderThread belongs to the same application process, unlike
     # nearby RenderService work. Keep its evidence separate from
     # the selected thread's deterministic scheduler facts.
     process_id = raw.get('thread_process_ids', {}).get(tid)
     render_functions = []
+    fact_index=raw.get('_fact_query_index') or FactQueryIndex()
+    functions=raw.get('functions', {})
+    frame_functions=fact_index.frame_functions(functions)
     if process_id is not None:
         for related_tid in raw.get('functions', {}):
             related_name=raw.get('thread_names', {}).get(related_tid,'<...>')
@@ -1817,19 +1857,19 @@ def _collect_linked_render_functions(raw, tid, frame_vsync, a, b, backend,
                     raw.get('thread_process_ids', {}).get(related_tid) != process_id):
                 continue
             related_rows = raw.get('functions', {}).get(related_tid, [])
-            linked_frames = [item for item in related_rows
-                             if frame_vsync is not None and
-                             frame_id(item.get('name'),render=True) == int(frame_vsync) and
-                             item.get('marker_complete', True) and
+            candidates=(frame_functions.thread_draws(related_tid).get(int(frame_vsync),())
+                        if frame_vsync is not None else ())
+            linked_frames = [item for item in candidates
+                             if item.get('marker_complete', True) and
                              item['start_ns'] < b and item['end_ns'] > a]
             if len(linked_frames) != 1:
                 continue
             linked = linked_frames[0]
-            related_windows = [(item['start_ns'], item['end_ns']) for item in related_rows]
-            indices = {index for _, index in interval_pairs(related_windows, [(a, b)], backend)}
+            selected=fact_index.span_rows(('render-functions',related_tid),related_rows,
+                related_tid,a,b,threads=lambda row:(related_tid,),
+                bounds=lambda row:(row['start_ns'],row['end_ns']))
             clipped = []
-            for index in sorted(indices):
-                item = related_rows[index]
+            for item in selected:
                 left = max(a, item['start_ns'])
                 right = min(b, item['end_ns'])
                 if (right > left and item['start_ns'] >= linked['start_ns'] and

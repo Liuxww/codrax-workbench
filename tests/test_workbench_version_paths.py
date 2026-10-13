@@ -13,6 +13,28 @@ from perfsage.workbench.version_path_downloads import logical_path,validate_down
 from perfsage.workbench import worker
 
 
+@pytest.mark.parametrize('status,retryable,code',[
+    (429,True,'provider_unavailable'),(500,True,'provider_unavailable'),
+    (502,True,'provider_unavailable'),(503,True,'provider_unavailable'),
+    (504,True,'provider_unavailable'),(400,False,'provider_unavailable'),
+    (401,False,'authentication_failed'),(403,False,'authentication_failed'),
+    (404,False,'object_unavailable'),(302,False,'provider_unavailable'),
+    (501,False,'provider_unavailable'),
+])
+def test_download_http_error_retryability(monkeypatch,status,retryable,code):
+    from urllib.error import HTTPError
+    from perfsage.workbench import version_path_downloads
+    class Opener:
+        def open(self,*args,**kwargs):
+            raise HTTPError('http://example.test/trace.sys',status,'synthetic',{},None)
+    monkeypatch.setattr(version_path_downloads,'build_opener',lambda *args:Opener())
+    with pytest.raises(WorkbenchError) as caught:
+        version_path_downloads.download_path({'base_url':'http://example.test'},'trace.sys',None,lambda:False,10)
+    assert caught.value.code==code
+    assert caught.value.status==503
+    assert caught.value.retryable is retryable
+
+
 @pytest.fixture
 def download_server():
     zipped=io.BytesIO()

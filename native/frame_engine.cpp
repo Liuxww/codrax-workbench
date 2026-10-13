@@ -89,7 +89,7 @@ int auxiliary(const PerfsageFrameAux& input,PerfsageFrameOutput& out,
     return 0;
 }
 }
-PERFSAGE_KERNEL int perfsage_analyze_frame(const PerfsageFrameNode* nodes,size_t count,
+static int analyze_frame(const PerfsageFrameNode* nodes,size_t count,
     const int64_t* initial,size_t initial_count,PerfsageFrameOutput* output,
     int64_t* postorder,size_t* postorder_count,void** handle) try {
     if (!nodes || !count || !output || !postorder || !postorder_count || !handle ||
@@ -224,5 +224,29 @@ PERFSAGE_KERNEL int perfsage_analyze_frame(const PerfsageFrameNode* nodes,size_t
     }
     *handle=result.release();return 0;
 } catch (...) {return 4;}
-PERFSAGE_KERNEL void perfsage_frame_result_free(void* handle) {delete static_cast<FrameResult*>(handle);}
-PERFSAGE_KERNEL int perfsage_frame_engine_abi() {return 6;}
+PERFSAGE_KERNEL int perfsage_frame_engine_abi() {return 7;}
+
+namespace {
+struct FrameBatchResult {
+    std::vector<void*> frames;
+    ~FrameBatchResult() {for (auto* frame:frames) delete static_cast<FrameResult*>(frame);}
+};
+}
+PERFSAGE_KERNEL int perfsage_analyze_frames(const PerfsageFrameRequest* requests,
+    size_t count,void** handle) try {
+    if (!handle || (count&&!requests)) return 2;
+    *handle=nullptr;
+    auto result=std::make_unique<FrameBatchResult>();
+    result->frames.resize(count,nullptr);
+    for (size_t i=0;i<count;++i) {
+        const auto& request=requests[i];
+        const auto code=analyze_frame(request.nodes,request.count,
+            request.initial,request.initial_count,request.output,request.postorder,
+            request.postorder_count,&result->frames[i]);
+        if (code) return code;
+    }
+    *handle=result.release();return 0;
+} catch (...) {return 4;}
+PERFSAGE_KERNEL void perfsage_frames_result_free(void* handle) {
+    delete static_cast<FrameBatchResult*>(handle);
+}

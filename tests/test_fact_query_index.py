@@ -67,6 +67,72 @@ def test_priority_snapshot_preserves_last_input_point_even_if_unsorted():
         assert index.last_point('priority',rows,bound,timestamp=lambda row:row[0]) is expected
 
 
+def test_source_frequency_reference_is_prepared_once_and_replaced_rows_invalidate(monkeypatch):
+    from perfsage.analysis import frequency_kernel
+    frequencies={'0':[(i,i%300,1) for i in range(1000)]};limits={'0':[(0,0,2000,1)]}
+    calls=[];original=frequency_kernel.reference_maximum
+    def count(*args):calls.append(True);return original(*args)
+    monkeypatch.setattr(frequency_kernel,'reference_maximum',count)
+    index=FactQueryIndex()
+    for _ in range(10):assert index.maximum_frequency(frequencies,limits)==2000
+    assert calls==[True]
+    limits['0']=[(0,0,100,1)]
+    assert index.maximum_frequency(frequencies,limits)==299
+    assert calls==[True,True]
+
+
+@pytest.mark.parametrize('values',[[0,2**70],[True,1],[float('nan'),3],[],list(range(500))])
+def test_frequency_reference_preserves_scalar_type_and_ordered_max(values):
+    import math
+    from perfsage.analysis.frequency_kernel import reference_maximum
+    actual=reference_maximum({'0':[(i,value,1) for i,value in enumerate(values)]},{})
+    expected=max(values+[0])
+    if isinstance(expected,float) and math.isnan(expected):assert math.isnan(actual)
+    else:assert actual==expected and type(actual) is type(expected)
+
+
+def test_tuple_timelines_preserve_unordered_duplicates_and_carried_values():
+    rows=[(90,1),(20,2),(70,3),(20,4),(50,5)]
+    index=FactQueryIndex()
+    for a,b in ((20,70),(0,20),(20,21),(50,90),(90,100)):
+        assert index.timeline_rows('cpu',rows,a,b)==[row for row in rows if a<=row[0]<b]
+        assert index.timeline_prior('cpu',rows,a) is next(
+            (row for row in reversed(rows) if row[0]<=a),None)
+    replaced=[(20,99)]
+    assert index.timeline_rows('cpu',replaced,20,21)==replaced
+    assert index.timeline_prior('cpu',replaced,20)==replaced[0]
+
+
+def test_native_timeline_range_and_carry_share_one_registration():
+    from perfsage.fact_point_kernel import LastPointIndex
+    rows=[(i%83,i) for i in range(400,-1,-1)]
+    index=FactQueryIndex()
+    for a,b in ((0,83),(20,50),(20,21),(80,100),(40,40),(60,20)):
+        assert index.timeline_rows('cpu',rows,a,b)==[row for row in rows if a<=row[0]<b]
+        assert index.timeline_prior('cpu',rows,a) is next(
+            (row for row in reversed(rows) if row[0]<=a),None)
+    entry=index._last_points['cpu']
+    if not isinstance(entry[2],LastPointIndex) or not hasattr(entry[2].library,'perfsage_point_range_query'):
+        pytest.skip('native range kernel unavailable')
+    assert 'cpu' not in index._points  # no second Python timestamp registration
+    assert index.timeline_rows('cpu',rows,20.5,21.5)==[row for row in rows if 20.5<=row[0]<21.5]
+
+
+def test_draw_index_borrows_exact_frame_ids_and_invalidates_replaced_rows():
+    functions={'20':[dict(name='DrawFrames 7',start_ns=0,end_ns=10),
+                     dict(name='DrawFrames 70',start_ns=0,end_ns=10),
+                     dict(name='DrawFrames 7',start_ns=10,end_ns=20)]}
+    index=FactQueryIndex()
+    frames=index.frame_functions(functions)
+    selected=frames.thread_draws('20')[7]
+    assert selected==[functions['20'][0],functions['20'][2]]
+    assert selected[0] is functions['20'][0]
+    assert frames.thread_draws('20')[7] is selected
+    functions['20']=[dict(name='DrawFrames 8',start_ns=1,end_ns=3)]
+    assert 7 not in frames.thread_draws('20')
+    assert frames.thread_draws('20')[8][0] is functions['20'][0]
+
+
 def test_competitor_state_index_keeps_exact_runnable_windows_and_order():
     rows=[(30,40,'runnable'),(0,5,'sleep'),(10,25,'runnable'),(40,50,'running')]
     queries=[{'analysis_depth':'deep','investigation_profile':'runnable'}]*3

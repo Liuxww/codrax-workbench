@@ -1,6 +1,8 @@
 import importlib.util
 from pathlib import Path
 import subprocess
+import sys
+from types import SimpleNamespace
 import pytest
 from source_deployment_fixture import source_project, service_unit
 
@@ -56,7 +58,9 @@ def test_update_registration_never_adopts_unknown_or_active_service(tmp_path,rea
 
 
 @pytest.mark.parametrize('failure',[None,'backup','install','compile','load','missing_library','health'])
-def test_update_order_and_failures_leave_stopped_service(tmp_path,failure):
+@pytest.mark.parametrize('backup_enabled',[True,False])
+def test_update_order_and_failures_leave_stopped_service(tmp_path,failure,backup_enabled):
+    if not backup_enabled and failure=='backup':failure=None
     venv=tmp_path/'venv';(venv/'bin').mkdir(parents=True)
     (venv/'bin/python').write_text('synthetic')
     workspace=tmp_path/'service';workspace.mkdir();(workspace/'service.sqlite').write_text('synthetic')
@@ -83,25 +87,32 @@ def test_update_order_and_failures_leave_stopped_service(tmp_path,failure):
         assert calls[-1]==['systemctl','is-active','perfsage']
         if failure=='health':raise ValueError('unhealthy backend')
     if failure=='health':
-        with pytest.raises(ValueError,match='unhealthy'):module.perform(tmp_path,stage,venv,workspace,backup,run,check=lambda db:[],ready=ready)
+        with pytest.raises(ValueError,match='unhealthy'):module.perform(tmp_path,stage,venv,workspace,backup,run,check=lambda db:[],ready=ready,backup_enabled=backup_enabled)
         assert calls[-1]==['systemctl','stop','perfsage']
         return
     if failure=='missing_library':
         with pytest.raises(ValueError,match='did not produce'):
-            module.perform(tmp_path,stage,venv,workspace,backup,run,check=lambda db:[])
+            module.perform(tmp_path,stage,venv,workspace,backup,run,check=lambda db:[],backup_enabled=backup_enabled)
         assert ['systemctl','start','perfsage'] not in calls
         assert target.read_bytes()==b'old library'
         return
     if failure:
-        with pytest.raises(subprocess.CalledProcessError):module.perform(tmp_path,stage,venv,workspace,backup,run,check=lambda db:[])
+        with pytest.raises(subprocess.CalledProcessError):module.perform(tmp_path,stage,venv,workspace,backup,run,check=lambda db:[],backup_enabled=backup_enabled)
         assert ['systemctl','start','perfsage'] not in calls
         assert target.read_bytes()==b'old library'
     else:
-        module.perform(tmp_path,stage,venv,workspace,backup,run,check=lambda db:[],ready=ready)
+        module.perform(tmp_path,stage,venv,workspace,backup,run,check=lambda db:[],ready=ready,backup_enabled=backup_enabled)
         stop=calls.index(['systemctl','stop','perfsage']);start=calls.index(['systemctl','start','perfsage'])
         compile_step=next(index for index,row in enumerate(calls) if 'perfsage.vnext.build_native' in row)
         load_step=next(index for index,row in enumerate(calls) if 'import ctypes,sys; ctypes.CDLL(sys.argv[1])' in row)
-        assert stop < next(index for index,row in enumerate(calls) if 'backup' in row) < next(index for index,row in enumerate(calls) if 'install' in row) < compile_step < load_step < start
+        install=next(index for index,row in enumerate(calls) if 'install' in row)
+        assert stop < install < compile_step < load_step < start
+        if backup_enabled:
+            assert stop < next(index for index,row in enumerate(calls) if 'backup' in row) < install
+        else:
+            assert not any('backup' in row for row in calls)
+            assert list(backup.iterdir())==[]
+            assert 'Workspace data backup skipped (--no-backup)' in (stage/'update.log').read_text()
         assert target.read_bytes()==b'new library'
         assert (stage/'config.before/perfsage.service').read_text()==(stage/'perfsage.service.before').read_text()
         assert (stage/'libperfsage_vnext.so.before').read_bytes()==b'old library'
@@ -127,11 +138,12 @@ def test_health_probe_waits_for_actual_backend(tmp_path,healthy):
     assert len(calls)>=2
 
 
-def test_active_tasks_prevent_even_build(tmp_path):
+@pytest.mark.parametrize('backup_enabled',[True,False])
+def test_active_tasks_prevent_even_build(tmp_path,backup_enabled):
     venv=tmp_path/'venv';(venv/'bin').mkdir(parents=True);(venv/'bin/python').touch()
     workspace=tmp_path/'service';workspace.mkdir();(workspace/'service.sqlite').touch()
     with pytest.raises(ValueError,match='tasks exist'):
-        module.perform(tmp_path,tmp_path/'stage',venv,workspace,tmp_path/'backups',lambda *args:pytest.fail('command executed'),check=lambda db:[('job','running')])
+        module.perform(tmp_path,tmp_path/'stage',venv,workspace,tmp_path/'backups',lambda *args:pytest.fail('command executed'),check=lambda db:[('job','running')],backup_enabled=backup_enabled)
 
 
 def test_unchanged_dependencies_skip_pip_and_keep_operator_unit_options(tmp_path):
@@ -155,7 +167,8 @@ def test_unchanged_dependencies_skip_pip_and_keep_operator_unit_options(tmp_path
 
 
 @pytest.mark.parametrize('arrival',[2,3])
-def test_tasks_arriving_during_update_prevent_install(tmp_path,arrival):
+@pytest.mark.parametrize('backup_enabled',[True,False])
+def test_tasks_arriving_during_update_prevent_install(tmp_path,arrival,backup_enabled):
     venv=tmp_path/'venv';(venv/'bin').mkdir(parents=True);(venv/'bin/python').touch()
     workspace=tmp_path/'service';workspace.mkdir();(workspace/'service.sqlite').touch()
     stage=tmp_path/'stage';calls=[];checks=[]
@@ -168,6 +181,32 @@ def test_tasks_arriving_during_update_prevent_install(tmp_path,arrival):
         if 'wheel' in values:
             wheels=stage/'wheels';wheels.mkdir();(wheels/'perfsage-test.whl').touch()
     with pytest.raises(ValueError,match='Tasks arrived'):
-        module.perform(tmp_path,stage,venv,workspace,tmp_path/'backups',run,check=check)
+        module.perform(tmp_path,stage,venv,workspace,tmp_path/'backups',run,check=check,backup_enabled=backup_enabled)
     assert not any('backup' in row or 'install' in row or 'start' in row for row in calls)
     assert (['systemctl','stop','perfsage'] in calls)==(arrival==3)
+
+
+def test_no_backup_cli_skips_backup_directory_and_passes_option(tmp_path,monkeypatch):
+    source_project(tmp_path)
+    venv=tmp_path/'runtime/venv';(venv/'bin').mkdir(parents=True);(venv/'bin/python').touch()
+    workspace=tmp_path/'runtime/data';workspace.mkdir();(workspace/'service.sqlite').touch()
+    calls=[]
+    monkeypatch.setattr(module.sys,'argv',['update.py','--no-backup'])
+    monkeypatch.setattr(module.sys,'platform','linux')
+    monkeypatch.setattr(module.sys,'version_info',(3,10,0,'final',0))
+    monkeypatch.setattr(module.os,'geteuid',lambda:0,raising=False)
+    monkeypatch.setitem(sys.modules,'pwd',SimpleNamespace(getpwnam=lambda _:pytest.fail('backup ownership lookup')))
+    monkeypatch.setitem(sys.modules,'grp',SimpleNamespace(getgrnam=lambda _:pytest.fail('backup ownership lookup')))
+    monkeypatch.setattr(module,'source_root',lambda _:tmp_path)
+    monkeypatch.setattr(module,'ensure_project_registration',lambda *args:None)
+    monkeypatch.setattr(module,'perform',lambda *args,**kwargs:calls.append((args,kwargs)))
+    assert module.main()==0
+    assert len(calls)==1 and calls[0][1]['backup_enabled'] is False
+    assert not (tmp_path/'runtime/backups').exists()
+    assert not (workspace/'tmp').exists()
+
+
+def test_root_update_help_exposes_no_backup():
+    result=subprocess.run([sys.executable,str(SCRIPT.parents[2]/'update.py'),'--help'],capture_output=True,text=True)
+    assert result.returncode==0,result.stderr
+    assert '--no-backup' in result.stdout

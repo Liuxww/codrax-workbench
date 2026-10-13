@@ -7,11 +7,20 @@ class MetricLocationIndex:
     """Keep original record/location order and references, including alias collisions."""
 
     def __init__(self, records):
+        self._records=tuple(records)
+        self._positions=defaultdict(list)
         self._locations = defaultdict(list)
-        for position, record in enumerate(records):
+        for position, record in enumerate(self._records):
+            self._positions[id(record)].append(position)
             for index, location in enumerate(record.get('locations', [])):
                 key = (record.get('side'), str(location.get('trace_id')))
                 self._locations[key].append((position, index, record, location))
+
+    def selected_records(self,identities):
+        """Restore original occurrence order without rescanning the catalog."""
+        positions=sorted(position for identity in identities
+                         for position in self._positions.get(identity,()))
+        return [self._records[position] for position in positions]
 
     def locations_for(self, source):
         path = Path(source['path'])

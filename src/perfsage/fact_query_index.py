@@ -14,6 +14,9 @@ class FactQueryIndex:
         self._last_points = {}
         self._native_threads = {}
         self._native_wait_graph = None
+        self._frame_functions = None
+        self._running_source = None
+        self._frequency_maximum = None
         self._thread_contexts=OrderedDict()
         self._thread_context_lock=Lock()
 
@@ -46,12 +49,48 @@ class FactQueryIndex:
             self._native_threads[tid] = entry
         return entry[2]
 
+    def running_source(self,states,operator,backend):
+        if backend=='python':return None
+        signature=tuple((tid,id(rows),len(rows)) for tid,rows in states.items())
+        entry=self._running_source
+        if entry is None or entry[0] is not states or entry[1]!=signature:
+            from .analysis.state_batch_kernel import register
+            entry=(states,signature,register(states,operator,backend))
+            self._running_source=entry
+        return entry[2]
+
+    def frame_functions(self, functions):
+        from .frame_function_index import FrameFunctionIndex
+        if self._frame_functions is None or self._frame_functions.functions is not functions:
+            self._frame_functions=FrameFunctionIndex(functions)
+        return self._frame_functions
+
+    def maximum_frequency(self,frequencies,limits):
+        signature=tuple((kind,key,id(rows),len(rows)) for kind,mapping in
+                        enumerate((frequencies,limits)) for key,rows in mapping.items())
+        entry=self._frequency_maximum
+        if entry is None or entry[0] is not frequencies or entry[1] is not limits or entry[2]!=signature:
+            from .analysis.frequency_kernel import reference_maximum
+            entry=(frequencies,limits,signature,reference_maximum(frequencies,limits))
+            self._frequency_maximum=entry
+        return entry[3]
+
     def last_point(self, family, rows, bound, *, timestamp):
         """Last input-order point at/before bound, including unordered input.
 
         This preserves reversed(points) semantics rather than silently turning
         a legacy priority snapshot into a different timestamp-based decision.
         """
+        entry=self._last_point_entry(family,rows,timestamp)
+        from .fact_point_kernel import LastPointIndex
+        if isinstance(entry[2],LastPointIndex):
+            position=entry[2].position(bound)
+            if position is not None:return rows[position] if position>=0 else None
+            return next((row for row in reversed(rows) if timestamp(row)<=bound),None)
+        offset=bisect_right(entry[2],bound)-1
+        return rows[entry[3][offset]] if offset>=0 else None
+
+    def _last_point_entry(self,family,rows,timestamp):
         entry = self._last_points.get(family)
         if entry is None or entry[0] is not rows or entry[1] != len(rows):
             from .fact_point_kernel import build
@@ -62,13 +101,7 @@ class FactQueryIndex:
             else:
                 entry=self._reference_last_points(rows,timestamp)
                 self._last_points[family]=entry
-        from .fact_point_kernel import LastPointIndex
-        if isinstance(entry[2],LastPointIndex):
-            position=entry[2].position(bound)
-            if position is not None:return rows[position] if position>=0 else None
-            return next((row for row in reversed(rows) if timestamp(row)<=bound),None)
-        offset=bisect_right(entry[2],bound)-1
-        return rows[entry[3][offset]] if offset>=0 else None
+        return entry
 
     @staticmethod
     def _reference_last_points(rows,timestamp):
@@ -112,6 +145,24 @@ class FactQueryIndex:
         times, group = entry[2].get(tid, ((), ()))
         selected = group[bisect_left(times, start):bisect_left(times, end)]
         return [item[2] for item in sorted(selected, key=lambda item: item[1])]
+
+    def timeline_rows(self, family, rows, start, end):
+        """Borrow tuple timeline points in [start,end), in original order.
+
+        Priority and frequency facts use the same ordered point contract. The
+        owner is already encoded in family, so no Trace-wide regrouping occurs.
+        """
+        from .fact_point_kernel import LastPointIndex
+        entry=self._last_point_entry(family,rows,lambda row:row[0])
+        if isinstance(entry[2],LastPointIndex):
+            positions=entry[2].positions(start,end)
+            if positions is not None:return [rows[int(position)] for position in positions]
+        return self.point_rows(family, rows, None, start, end,
+                               threads=lambda row: (None,), timestamp=lambda row: row[0])
+
+    def timeline_prior(self, family, rows, bound):
+        """Carry the last input-order value, not the latest timestamp value."""
+        return self.last_point(family, rows, bound, timestamp=lambda row: row[0])
 
     def span_rows(self, family, rows, tid, start, end, *, threads, bounds,
                   include_end=False, return_positions=False):

@@ -30,10 +30,6 @@ def native_library():
     if hasattr(lib,'perfsage_selected_state_totals'):
         lib.perfsage_selected_state_totals.argtypes=[ptr,ptr,ptr,ctypes.c_size_t,ptr,ctypes.c_size_t,ptr]
         lib.perfsage_selected_state_totals.restype=ctypes.c_int
-    if hasattr(lib,'perfsage_selected_state_totals_many'):
-        lib.perfsage_selected_state_totals_many.argtypes=[ctypes.POINTER(ptr),ctypes.POINTER(ptr),
-            ctypes.POINTER(ptr),ctypes.POINTER(ctypes.c_size_t),ctypes.c_size_t,ptr,ctypes.c_size_t,ptr]
-        lib.perfsage_selected_state_totals_many.restype=ctypes.c_int
     if hasattr(lib,'perfsage_state_prefix'):
         lib.perfsage_state_prefix.argtypes=[ptr,ptr,ptr,ctypes.c_size_t,ctypes.c_size_t,ptr]
         lib.perfsage_state_prefix.restype=ctypes.c_int

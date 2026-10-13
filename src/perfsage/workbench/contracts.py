@@ -53,7 +53,7 @@ def fields(body,allowed,required=()):
 def public_job(row,allowed_actions=()):
     import json
     projection=json.loads(row['projection'] or '{}')
-    progress={key:projection[key] for key in ('phase','execution_progress','downloaded_files','total_files','prepared_files','prepare_total','resource_limit_kind','resource_limit_value','resource_observed_value','memory_budget_bytes','memory_observed_bytes','time_budget_seconds','time_observed_seconds') if key in projection}
+    progress={key:projection[key] for key in ('phase','execution_progress','downloaded_files','total_files','current_file','downloaded_bytes','prepared_files','prepare_total','resource_limit_kind','resource_limit_value','resource_observed_value','memory_budget_bytes','memory_observed_bytes','time_budget_seconds','time_observed_seconds') if key in projection}
     return dict(id=row['id'],project_id=row['project_id'],creator=row['creator'],kind=row['kind'],
                 status=row['status'],cancel_requested=bool(row['cancel_requested']),
                 error_code=row['error_code'],created=row['created'],updated=row['updated'],

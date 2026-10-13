@@ -56,6 +56,43 @@ def test_context_registered_once_and_safe_for_concurrent_queries(facts):
     assert index.native_thread('1',list(functions),operator) is not first
 
 
+def test_target_scope_and_competitors_cross_boundary_once_with_mixed_profiles(monkeypatch):
+    from perfsage import trace_pipeline_vnext as pipeline
+    from perfsage.fact_query import QueryRuntime
+    raw=dict(states={'1':[(0,10,'running'),(10,30,'runnable'),(30,60,'sleep')],
+                     '2':[(0,20,'running'),(20,40,'sleep'),(40,60,'running')],
+                     '3':[(0,60,'running')]},
+             functions={'1':[dict(id=1,parent_id=None,name='work',start_ns=0,end_ns=60),
+                             dict(id=2,parent_id=1,name='decode',start_ns=10,end_ns=30)]},
+             thread_names={'1':'main','2':'worker','3':'other'},priorities={'2':[(0,120),(50,130)]})
+    queries=[{'investigation_profile':'running'},{'investigation_profile':'runnable'},
+             {'analysis_depth':'shallow'},{'investigation_profile':'all'}]
+    items=[(2,0,40),(0,5,20),(1,10,60),(3,5,20)]
+    def runtime(backend):
+        index=FactQueryIndex();operators={}
+        def operator(tid):
+            if tid not in operators:operators[tid]=index.state_operator(tid,raw['states'][tid],STATES,StateDurationOperator)
+            return operators[tid]
+        return QueryRuntime(raw,queries,backend,operators,operator,index)
+    expected=pipeline._measure_thread_queries(runtime('python'),'1',items)
+    bound=trace_context._bound;calls=[]
+    def record(library,name,signature):
+        function=bound(library,name,signature)
+        if name!='perfsage_source_scope_query':return function
+        def execute(*args):calls.append(int(args[4]));return function(*args)
+        return execute
+    monkeypatch.setattr(trace_context,'_bound',record)
+    def unused(*args,**kwargs):raise AssertionError('Python rebuilt native Runnable plan')
+    monkeypatch.setattr(pipeline,'_plan_competitor_windows',unused)
+    actual=pipeline._measure_thread_queries(runtime('numpy'),'1',items)
+    assert calls==[4]
+    assert actual.totals.tolist()==expected.totals
+    assert actual.selected==expected.selected
+    assert {key:list(map(int,value)) for key,value in actual.values.items()}==expected.values
+    assert actual.competing_by_local==expected.competing_by_local
+    assert actual.runnable_competing_by_local==expected.runnable_competing_by_local
+
+
 def test_borrowed_packet_survives_source_lifetime_and_matches_repacking(facts,monkeypatch):
     functions, operator = facts
     context = trace_context.register(functions,operator)

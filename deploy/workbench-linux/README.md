@@ -31,11 +31,15 @@ python3 start.py --server-ip 192.168.1.100
 
 ```bash
 python3 update.py
+
+# 不生成工作区数据备份 ZIP，仍编译并检查 C++ 后重启
+python3 update.py --no-backup
 systemctl status perfsage --no-pager
 systemctl status nginx --no-pager
 ```
 
 update核验项目归属，检查活动任务，正常停服、备份结果与恢复数据，依赖变化才安装，然后编译 C++、检查新库加载，再启动并检查后端健康。
+`--no-backup` 跳过工作区扫描、数据库快照和数据 ZIP 打包，不创建新的 `runtime/backups` 或备份临时目录；不会删除已有备份。配置、服务文件和旧原生库的小型回退副本仍保存在更新目录，日志明确记录本次跳过数据备份。默认不加该选项仍执行原备份流程；活动任务检查、编译失败停服和健康检查不变。
 更新备份保留数据库、报告、分析结果、证据和未完成任务的恢复数据，使用不压缩 ZIP；
 原始 Trace（含登记为 Trace 的上传 ZIP/HTML）不打包，原文件不修改、不删除，更新后仍在原处使用。
 来源信息保存在数据库及清单 raw_trace_references 中；结论证据和辅助文件按登记用途保留，

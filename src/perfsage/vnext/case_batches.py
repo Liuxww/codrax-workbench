@@ -5,10 +5,10 @@ from .case_identity import from_source
 from .importer import partition_parse_sources
 
 
-def batch_metrics(records, sources):
+def batch_metrics(records, sources, *, index=None):
     """Location aliases cannot bypass an explicitly supplied case/execution."""
     from .metric_locations import MetricLocationIndex
-    index=MetricLocationIndex(records)
+    if index is None:index=MetricLocationIndex(records)
     selected=set()
     for source in sources:
         identity=from_source(source)
@@ -21,7 +21,7 @@ def batch_metrics(records, sources):
                              (execution is not None and str(execution)!=identity['test_case_execution_id'])):
                 continue
             selected.add(id(record))
-    return [row for row in records if id(row) in selected]
+    return index.selected_records(selected)
 
 
 def source_batches(sources, scopes, trace_conversion=None):

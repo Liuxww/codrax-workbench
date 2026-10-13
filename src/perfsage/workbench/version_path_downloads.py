@@ -38,11 +38,16 @@ def validate_download(value):
 
 
 def download_path(settings,path,sink,cancelled,seconds,expected_size=0,expected_sha256=None):
+    url=settings['base_url'].rstrip('/')+'/'+quote(unquote(logical_path(path)),safe='/')
+    return download_url(url,sink,cancelled,seconds,expected_size,expected_sha256,settings.get('api_key',''))
+
+
+def download_url(url,sink,cancelled,seconds,expected_size=0,expected_sha256=None,api_key='',progress=None):
+    """Stream an admitted HTTP URL to an owned sink without redirects or proxies."""
     class NoRedirect(HTTPRedirectHandler):
         def redirect_request(self,*args):return None
-    url=settings['base_url'].rstrip('/')+'/'+quote(unquote(logical_path(path)),safe='/')
     headers={}
-    if settings.get('api_key'):headers['Authorization']='Bearer '+settings['api_key']
+    if api_key:headers['Authorization']='Bearer '+api_key
     deadline=time.monotonic()+seconds
     if cancelled():raise WorkbenchError('cancelled',409)
     try:
@@ -61,12 +66,13 @@ def download_path(settings,path,sink,cancelled,seconds,expected_size=0,expected_
                 if not block:break
                 if expected_size and sink.size+len(block)>expected_size:raise WorkbenchError('version_content_changed',409)
                 sink.write(block)
+                if progress:progress(sink.size)
         if declared is not None and sink.size!=declared:raise WorkbenchError('version_content_changed',409)
         if expected_size and sink.size!=expected_size:raise WorkbenchError('version_content_changed',409)
         if expected_sha256 and sink.digest.hexdigest()!=expected_sha256:raise WorkbenchError('version_content_changed',409)
     except WorkbenchError:raise
     except HTTPError as exc:
         code={401:'authentication_failed',403:'authentication_failed',404:'object_unavailable'}.get(exc.code,'provider_unavailable')
-        raise WorkbenchError(code,503) from None
+        raise WorkbenchError(code,503,retryable=exc.code in (429,500,502,503,504)) from None
     except TimeoutError:raise WorkbenchError('timeout',504,retryable=True) from None
     except OSError:raise WorkbenchError('provider_unavailable',503,retryable=True) from None

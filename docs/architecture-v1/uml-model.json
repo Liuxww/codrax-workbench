@@ -208,7 +208,9 @@
       "kind": "service",
       "members": [
         "release_managed(ref, owner): void",
-        "collect_unreferenced(policy): CleanupSummary"
+        "collect_unreferenced(policy): CleanupSummary",
+        "plan_completed(owner, refs): CleanupPlan",
+        "collect_completed(plan, revision): CleanupSummary"
       ]
     },
     "SourceIdentity": {
@@ -713,6 +715,13 @@
         "estimate(cohort_refs, findings): ImpactRange",
         "compare(cohort_refs): RegressionCandidates"
       ]
+    },
+    "LinkInputAcquisition": {
+      "kind": "service",
+      "members": [
+        "validate_links(links, limits): FrozenLinks",
+        "prepare_link_dataset(store, job, cancel, progress): InputManifest"
+      ]
     }
   },
   "views": [
@@ -831,7 +840,8 @@
         "MetadataProviderPort",
         "WorkflowPort",
         "TaskRepository",
-        "TaskRecord"
+        "TaskRecord",
+        "LinkInputAcquisition"
       ],
       "edges": [
         [
@@ -899,6 +909,24 @@
           "ActorContext",
           "dependency",
           "authorization context"
+        ],
+        [
+          "AnalysisApplication",
+          "LinkInputAcquisition",
+          "dependency",
+          "admit HTTP links"
+        ],
+        [
+          "LinkInputAcquisition",
+          "MetadataPreparation",
+          "dependency",
+          "common prepare after download"
+        ],
+        [
+          "LinkInputAcquisition",
+          "InputManifest",
+          "dependency",
+          "produces"
         ]
       ]
     },

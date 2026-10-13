@@ -9,7 +9,7 @@ from perfsage.analysis.decision_kernel import supports
 
 @pytest.fixture(autouse=True)
 def require_frame():
-    if not supports('perfsage_analyze_frame'):pytest.skip('whole-frame kernel unavailable')
+    if not supports('perfsage_analyze_frames'):pytest.skip('whole-frame kernel unavailable')
 
 
 def run(observation,result,**kwargs):
@@ -100,7 +100,7 @@ def test_one_computation_call_returns_gc_network_and_primary(monkeypatch):
     calls=[];original=frame_kernel._bound
     def bound(library,name,signature):
         function=original(library,name,signature)
-        if name!='perfsage_analyze_frame':return function
+        if name!='perfsage_analyze_frames':return function
         def call(*args):calls.append(name);return function(*args)
         return call
     monkeypatch.setattr(frame_kernel,'_bound',bound)
@@ -117,7 +117,7 @@ def test_one_computation_call_returns_gc_network_and_primary(monkeypatch):
     from perfsage.analysis import gc,network
     assert network.network_analysis(observation,prepared)[0]
     assert gc.gc_explanations(dict(observation,result=prepared))[0]
-    assert calls==['perfsage_analyze_frame'] and output[0][1]['mechanism']=='network_dns'
+    assert calls==['perfsage_analyze_frames'] and output[0][1]['mechanism']=='network_dns'
 
 
 def test_supply_short_circuit_never_reads_unused_function_outputs(monkeypatch):

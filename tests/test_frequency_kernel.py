@@ -55,3 +55,27 @@ def test_competitor_unusual_bounds_keep_reference_semantics():
     windows=[dict(start_ns=0.5,end_ns=8000) for _ in range(40)]
     frequencies=[dict(start_ns=i*100,end_ns=i*100+100,cpu=0,frequency=1000) for i in range(100)]
     assert frequency_kernel.competitor_supply(states,windows,frequencies,1800) is None
+
+
+def test_window_supply_does_not_repack_the_whole_competitor_timeline(monkeypatch):
+    from types import SimpleNamespace
+    from perfsage import trace_pipeline_vnext as pipeline
+    from perfsage.fact_query_index import FactQueryIndex
+    from perfsage.fact_query import CollectedEvidence
+    states=[(i*100,i*100+80,'running' if i%3 else 'sleep',None,None,0) for i in range(2000)]
+    a,b=150000,151000
+    windows=[dict(start_ns=a+10,end_ns=b-20),dict(start_ns=a+30,end_ns=b-40)]
+    frequencies=[dict(start_ns=a+i*50,end_ns=a+i*50+100,cpu=0,frequency=300.5+i*20) for i in range(20)]
+    raw=dict(states={'2':states},cpu_frequencies={'0':[(0,1000,1)]},cpu_frequency_limits={'0':[(0,0,2000,1)]})
+    candidate=dict(thread_id=2,running_ns=1500)
+    expected=pipeline._competitor_supply(candidate,states,windows,frequencies,2000)
+    window=SimpleNamespace(runtime=SimpleNamespace(raw=raw,fact_index=FactQueryIndex()),
+        thread=SimpleNamespace(runnable_competing_by_local={0:{2:candidate}}),local=0,start_ns=a,end_ns=b)
+    evidence=CollectedEvidence([],resource_context=dict(cpu_frequency_intervals=frequencies,
+                                                        target_runnable_intervals=windows))
+    observed=[];original=pipeline._competitor_supply
+    def measure(row,rows,*args):observed.append(len(rows));return original(row,rows,*args)
+    monkeypatch.setattr(pipeline,'_competitor_supply',measure)
+    pipeline._collect_runnable_supply(window,evidence)
+    assert observed[0]<20
+    assert evidence.resource_context['runnable_running_threads']==[expected]

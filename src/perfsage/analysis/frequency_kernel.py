@@ -3,6 +3,22 @@ import ctypes
 import math
 
 
+def reference_maximum(frequencies,limits):
+    """Prepare the source reference once, preserving ordered Python max ties."""
+    values=[point[1] for points in frequencies.values() for point in points]
+    values.extend(point[2] for points in limits.values() for point in points)
+    values.append(0)
+    if len(values)>=256 and all(type(value) is int for value in values):
+        import numpy as np
+        try:packed=np.asarray(values)
+        except (TypeError,ValueError,OverflowError):packed=None
+        if packed is not None and packed.dtype.kind in ('i','u'):
+            # Return the original scalar rather than narrowing its type or
+            # changing the first-wins behavior on equal maxima.
+            return values[int(np.argmax(packed))]
+    return max(values)
+
+
 def _finite(value):
     if not isinstance(value,(int,float)):return False
     try:return math.isfinite(value)

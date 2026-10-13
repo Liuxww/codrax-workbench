@@ -73,6 +73,80 @@ def test_branded_report_is_sufficient_for_completed_cleanup(tmp_path):
     assert (run/'codrax-report.html').is_file() and not cache.exists()
 
 
+def test_indexes_parser_artifacts_and_temporaries_are_released(tmp_path):
+    run=tmp_path/'run';published(run)
+    for name in ('compact-indices','official-traces','tmp','temp','case-caches'):
+        directory=run/name;directory.mkdir();(directory/'data.psidx').write_bytes(b'123')
+    for name in ('output.part','output.tmp','fact-query-cache.sqlite.leases','fact-query-cache.sqlite.artifacts'):
+        target=run/name
+        if name.endswith(('.leases','.artifacts')):target.mkdir();(target/'data').write_bytes(b'123')
+        else:target.write_bytes(b'123')
+    (run/'fact-query-cache.sqlite.report').write_bytes(b'not a cache')
+    (run/'import.json').write_text('{}');(run/'reconciliation.json').write_text('{}')
+    receipt=clean_completed_run(run,'completed')
+    assert receipt['status']=='completed' and receipt['removed_bytes']==27
+    assert (run/'fact-query-cache.sqlite.report').exists()
+    assert (run/'import.json').exists() and (run/'reconciliation.json').exists()
+
+
+@pytest.mark.parametrize('status',['running','partial','failed','cancelled','queued'])
+def test_published_files_do_not_override_unfinished_task_state(tmp_path,status):
+    import sqlite3
+    run=tmp_path/'run';published(run)
+    cache=run/'compact-indices';cache.mkdir();(cache/'data.psidx').write_bytes(b'123')
+    with sqlite3.connect(str(tmp_path/'catalog.sqlite')) as db:
+        db.execute('CREATE TABLE window_task(run_id TEXT,status TEXT,cancel_requested INTEGER)')
+        db.execute('INSERT INTO window_task VALUES(?,?,0)',('run',status))
+    assert clean_completed_run(run,'completed') is None
+    assert (cache/'data.psidx').exists()
+
+
+def test_trace_task_nested_catalog_and_completion_release(tmp_path):
+    import sqlite3
+    parent=tmp_path/'e';parent.mkdir();run=parent/'run';published(run)
+    cache=run/'compact-indices';cache.mkdir();(cache/'data.psidx').write_bytes(b'123')
+    with sqlite3.connect(str(tmp_path/'catalog.sqlite')) as db:
+        db.execute('CREATE TABLE window_task(run_id TEXT,status TEXT,cancel_requested INTEGER)')
+        db.execute("INSERT INTO window_task VALUES('run','running',0)")
+    assert clean_completed_run(run,'completed') is None
+    with sqlite3.connect(str(tmp_path/'catalog.sqlite')) as db:db.execute("UPDATE window_task SET status='completed'")
+    assert clean_completed_run(run,'completed')['removed_bytes']==3
+
+
+def test_cleanup_failure_preserves_result_and_is_retryable(tmp_path,monkeypatch):
+    run=tmp_path/'run';published(run);cache=run/'compact-indices';cache.mkdir()
+    path=cache/'index.psidx';path.write_bytes(b'123')
+    unlink=Path.unlink
+    def fail(target,*args,**kwargs):
+        if target==path:raise PermissionError('synthetic')
+        return unlink(target,*args,**kwargs)
+    monkeypatch.setattr(Path,'unlink',fail)
+    assert clean_completed_run(run,'completed')['status']=='pending'
+    assert (run/'result.json').is_file() and (run/'report.html').is_file()
+    monkeypatch.setattr(Path,'unlink',unlink)
+    assert clean_completed_run(run,'completed')['status']=='completed'
+
+
+def test_indexed_result_remains_readable_after_cache_cleanup(tmp_path):
+    from perfsage.vnext.result_store import write_result,read_result,ResultReader
+    run=tmp_path/'run';published(run)
+    result=dict(status='completed',groups=[dict(group_id='g',cause='known')],
+                findings=[dict(observation_id='o',result=dict(evidence=[{'fact':'confirmed','duration_us':123}]))])
+    write_result(run/'analysis.json',result)
+    cache=run/'compact-indices';cache.mkdir();(cache/'index.psidx').write_bytes(b'regenerable')
+    assert clean_completed_run(run,'completed')['status']=='completed'
+    assert read_result(run/'analysis.json')==result
+    assert ResultReader(run/'analysis.json').has_field('groups')
+
+
+def test_manifest_input_is_not_deleted_even_inside_work_directory(tmp_path):
+    run=tmp_path/'run';published(run)
+    cache=run/'official-traces';cache.mkdir();source=cache/'original.ftrace';source.write_bytes(b'original')
+    (run/'import.json').write_text(json.dumps({'sources':[{'path':str(source)}]}))
+    clean_completed_run(run,'completed')
+    assert source.read_bytes()==b'original'
+
+
 @pytest.mark.parametrize('receipt',['{', '[]', '{"removed_bytes":"invalid"}', '{"removed":false}'])
 def test_invalid_cleanup_receipt_does_not_fail_published_analysis(tmp_path,receipt):
     run=tmp_path/'run';published(run)

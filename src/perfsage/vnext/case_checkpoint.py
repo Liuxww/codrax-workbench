@@ -1,10 +1,34 @@
 """Small derived batch receipts, independent of parsers and report rendering."""
 from dataclasses import dataclass, fields, replace
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
 from .run_pipeline import PreparedFacts, DeepEvidence, InvestigationResults, ParsedSources
+
+
+def checkpoint_header(checkpoint):
+    summary=checkpoint['receipt']['investigation'].get('codrax_summary') or {}
+    delegation={key:summary.get(key,0) for key in
+                ('total_target_jank','admitted','submitted','cache_hits')}
+    if 'admitted' not in summary:delegation.pop('admitted')
+    header={key:checkpoint.get(key) for key in ('schema','fingerprint','batch_id','reusable')}
+    header['delegation']=delegation
+    return header
+
+
+def write_checkpoint(path,checkpoint):
+    """One indexed durable receipt, with independently selectable budget header."""
+    from .result_store import write_result
+    return write_result(path,dict(checkpoint,delegation=checkpoint_header(checkpoint)['delegation']))
+
+
+def read_checkpoint_header(path):
+    from .result_store import ResultReader
+    reader=ResultReader(path)
+    if reader.has_field('delegation'):
+        return reader.read(('schema','fingerprint','batch_id','reusable','delegation'))
+    # Historic receipt codec remains a data read, not a second writer/engine.
+    return checkpoint_header(reader.read())
 
 
 @dataclass(frozen=True)
@@ -17,15 +41,15 @@ class ReceiptReference:
 
     @classmethod
     def from_checkpoint(cls,path,checkpoint):
-        summary=checkpoint['receipt']['investigation'].get('codrax_summary') or {}
-        delegation={key:summary.get(key,0) for key in
-                    ('total_target_jank','admitted','submitted','cache_hits')}
-        # Retain the old fallback when an old summary has no admitted counter.
-        if 'admitted' not in summary:delegation.pop('admitted')
-        return cls(Path(path),checkpoint['fingerprint'],checkpoint['batch_id'],delegation)
+        return cls.from_header(path,checkpoint_header(checkpoint))
+
+    @classmethod
+    def from_header(cls,path,header):
+        return cls(Path(path),header['fingerprint'],header['batch_id'],dict(header['delegation']))
 
     def load(self):
-        with self.path.open(encoding='utf-8') as stream:checkpoint=json.load(stream)
+        from .result_store import read_result
+        checkpoint=read_result(self.path)
         if (checkpoint.get('fingerprint')!=self.fingerprint or
                 checkpoint.get('batch_id')!=self.batch_id):
             raise ValueError('case receipt identity changed before reduction')

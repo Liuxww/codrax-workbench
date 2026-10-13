@@ -1,5 +1,6 @@
 #include "trace_engine.h"
 #include "interval_sets.h"
+#include "state_queries.h"
 #include <algorithm>
 #include <array>
 #include <memory>
@@ -49,7 +50,7 @@ struct Thread {
         return value;
     }
 };
-struct Result {std::array<std::vector<int64_t>,6> columns;};
+struct Result {std::array<std::vector<int64_t>,7> columns;};
 struct ThreadHandle {std::shared_ptr<const Thread> thread;};
 struct WakeIndex {
     std::vector<std::array<int64_t,6>> rows;
@@ -117,9 +118,9 @@ PERFSAGE_KERNEL int perfsage_trace_thread_register(const int64_t* calls,size_t n
 } catch (...) {return 4;}
 
 PERFSAGE_KERNEL void perfsage_trace_thread_free(void* handle) {delete static_cast<ThreadHandle*>(handle);}
-PERFSAGE_KERNEL int perfsage_trace_context_abi() {return 2;}
+PERFSAGE_KERNEL int perfsage_trace_context_abi() {return 3;}
 
-PERFSAGE_KERNEL int perfsage_trace_thread_query(const void* handle,const int64_t* windows,
+static int query_thread(const void* handle,const int64_t* windows,
         size_t count,void** output) try {
     if (!handle || !output || (count&&!windows)) return 2;
     *output=nullptr;const auto& thread=*static_cast<const ThreadHandle*>(handle)->thread;
@@ -154,9 +155,37 @@ PERFSAGE_KERNEL int perfsage_trace_thread_query(const void* handle,const int64_t
     *output=result.release();return 0;
 } catch (...) {return 4;}
 
+PERFSAGE_KERNEL int perfsage_source_scope_query(const void* handle,const void* source,
+        int64_t excluded,const int64_t* scopes,size_t count,void** output) try {
+    if (!handle || !output || (count&&!scopes)) return 2;
+    *output=nullptr;std::vector<int64_t> windows,competing;
+    const auto& thread=*static_cast<const ThreadHandle*>(handle)->thread;
+    const auto& runnable=thread.axes[1];
+    for (size_t q=0;q<count;++q) {
+        const auto a=scopes[q*3],b=scopes[q*3+1],deep=scopes[q*3+2];
+        if (a<0 || b<a || b>limit || deep<0 || deep>1) return 2;
+        windows.insert(windows.end(),{a,b});
+        if (!source || !deep) continue;
+        competing.insert(competing.end(),{a,b,static_cast<int64_t>(q),0});
+        auto position=static_cast<size_t>(std::upper_bound(runnable.ends.begin(),runnable.ends.end(),a)-runnable.ends.begin());
+        for (;position<runnable.starts.size() && runnable.starts[position]<b;++position) {
+            const auto left=std::max(a,runnable.starts[position]),right=std::min(b,runnable.ends[position]);
+            if (right>left) competing.insert(competing.end(),{left,right,static_cast<int64_t>(q),1});
+        }
+    }
+    void* raw=nullptr;const auto code=query_thread(handle,windows.data(),count,&raw);
+    if (code) return code;
+    auto result=std::unique_ptr<Result>(static_cast<Result*>(raw));
+    if (source && !competing.empty()) {
+        const auto status=perfsage::running_scope_rows(source,excluded,competing.data(),competing.size()/4,result->columns[6]);
+        if (status) return status;
+    }
+    *output=result.release();return 0;
+} catch (...) {return 4;}
+
 PERFSAGE_KERNEL int perfsage_trace_result_view(const void* handle,int64_t column,
         const int64_t** output,size_t* count) {
-    if (!handle || !output || !count || column<0 || column>=6) return 2;
+    if (!handle || !output || !count || column<0 || column>=7) return 2;
     const auto& rows=static_cast<const Result*>(handle)->columns[static_cast<size_t>(column)];
     *output=rows.data();*count=rows.size();return 0;
 }

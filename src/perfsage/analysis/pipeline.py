@@ -42,6 +42,12 @@ def analyze_observation(observation, facts, constraints=None, policy=None, selec
         facts=dict(facts,result=prepared) if facts.get('result') else prepared
     hypotheses, records, optimization = _analyze_observation(
         observation, facts, constraints, policy, selected_state)
+    return _extend_state_analysis(observation,facts,constraints,policy,selected_state,
+                                  (hypotheses,records,optimization))
+
+
+def _extend_state_analysis(observation,facts,constraints,policy,selected_state,primary_result):
+    hypotheses,records,optimization=primary_result
     if selected_state is not None:return hypotheses, records, optimization
     result = facts.get('result') or facts
     selection = select_scheduler_states(observation, result)
@@ -88,6 +94,41 @@ def observation_hypotheses(observation, constraints, policy):
         from copy import deepcopy
         validation=deepcopy(hypotheses)
     return dict(hypotheses=hypotheses,records=records,candidate=candidate,validation_hypotheses=validation)
+
+
+def observation_hypotheses_many(inputs,check=lambda:None):
+    """Execute root and absolute scopes in one bounded native batch."""
+    from .frame_kernel import analyze_many
+    from .mechanism_kernel import MechanismFacts
+    from .rules import _project_observation
+    from copy import deepcopy
+    requests=[];positions=[]
+    for observation,constraints,policy in inputs:
+        check()
+        relative=dict(observation,result=MechanismFacts(observation.get('result') or observation))
+        position=len(requests)
+        requests.append((relative,relative,constraints,policy,None))
+        absolute_position=None
+        if observation.get('comparison'):
+            absolute_position=len(requests)
+            absolute=dict(observation,comparison={},result=MechanismFacts(observation.get('result') or observation))
+            requests.append((absolute,absolute,constraints,policy,None))
+        positions.append((position,absolute_position))
+    check()
+    values=analyze_many(requests,_project_observation)
+    check()
+    results=[]
+    for relative,absolute in positions:
+        def finish(position):
+            observation,facts,constraints,policy,selected=requests[position]
+            value=values[position]
+            return (analyze_observation(observation,facts,constraints,policy) if value is None else
+                    _extend_state_analysis(observation,facts,constraints,policy,selected,value))
+        hypotheses,records,candidate=finish(relative)
+        validation=finish(absolute)[0] if absolute is not None else deepcopy(hypotheses)
+        results.append(dict(hypotheses=hypotheses,records=records,candidate=candidate,
+                            validation_hypotheses=validation))
+    return results
 
 
 def frame_mechanism_results(findings, *, eligible_ids=None, audit_out=None, marker_history=None, context=None,candidate_cache=None):

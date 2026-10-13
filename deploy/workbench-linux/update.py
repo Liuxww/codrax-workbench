@@ -102,7 +102,7 @@ def build_native(repo,stage,python,env,runner):
     os.replace(library,target)
 
 
-def perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelhouse=None,ready=wait_ready):
+def perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelhouse=None,ready=wait_ready,*,backup_enabled=True):
     python=venv/'bin/python'
     if not python.is_file() or not (workspace/'service.sqlite').is_file():
         raise ValueError('Existing systemd installation required; this is not an initial installer.')
@@ -119,7 +119,12 @@ def perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelh
     # Fail closed after stop: backup/install/build failure leaves the service stopped.
     # No old requests, profiles, nginx configuration or tool credentials change.
     service_tmp=workspace/'tmp'
-    runner(['sudo','-u','perfsage','env','PYTHONPATH='+env['PYTHONPATH'],'TMPDIR='+str(service_tmp),'TMP='+str(service_tmp),'TEMP='+str(service_tmp),*command(venv,'--workspace',workspace,'backup',backup_dir/(stage.name+'.zip'),'--full','--omit-completed-work','--omit-raw-traces','--compression','stored','--progress')],env)
+    if backup_enabled:
+        runner(['sudo','-u','perfsage','env','PYTHONPATH='+env['PYTHONPATH'],'TMPDIR='+str(service_tmp),'TMP='+str(service_tmp),'TEMP='+str(service_tmp),*command(venv,'--workspace',workspace,'backup',backup_dir/(stage.name+'.zip'),'--full','--omit-completed-work','--omit-raw-traces','--compression','stored','--progress')],env)
+    else:
+        message='Workspace data backup skipped (--no-backup). Configuration/native rollback copies remain in '+str(stage)
+        print(message,flush=True)
+        with (stage/'update.log').open('a',encoding='utf-8') as log:log.write(message+'\n')
     (stage/'perfsage.service.before').write_text(original,encoding='utf8')
     shutil.copytree(repo/'runtime/config',stage/'config.before',symlinks=True)
     ensure_dependencies(repo,venv,env,runner,wheelhouse)
@@ -137,7 +142,7 @@ def perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelh
     except (OSError,ValueError,subprocess.CalledProcessError):
         runner(['systemctl','stop','perfsage'],env)
         raise
-    print('Updated. Backup: '+str(backup_dir/(stage.name+'.zip')))
+    print('Updated. Backup: '+str(backup_dir/(stage.name+'.zip')) if backup_enabled else 'Updated. Workspace data backup skipped (--no-backup).')
     print('Check logs: sudo journalctl -u perfsage -n 100 --no-pager')
 
 
@@ -145,6 +150,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-dir',help='Directory inside project for retained builds; default runtime/build/updates')
     parser.add_argument('--wheelhouse',help='Offline dependencies including build requirements')
+    parser.add_argument('--no-backup',action='store_true',help='Skip workspace data ZIP backup; retain small configuration/native rollback copies')
     args=parser.parse_args()
     if sys.platform!='linux' or os.geteuid()!=0:
         parser.error('Run with sudo on the Linux systemd server.')
@@ -166,11 +172,11 @@ def main():
         ensure_project_registration(repo,unit)
         wheelhouse=Path(args.wheelhouse).resolve() if args.wheelhouse else None
         if wheelhouse and not wheelhouse.is_dir():raise ValueError('Offline wheelhouse does not exist.')
-        if not backup_dir.exists():
+        if not args.no_backup and not backup_dir.exists():
             backup_dir.mkdir(mode=0o700)
             os.chown(backup_dir,pwd.getpwnam('perfsage').pw_uid,grp.getgrnam('perfsage').gr_gid)
         service_tmp=runtime/'data/tmp'
-        if not service_tmp.exists():
+        if not args.no_backup and not service_tmp.exists():
             service_tmp.mkdir(mode=0o700)
             os.chown(service_tmp,pwd.getpwnam('perfsage').pw_uid,grp.getgrnam('perfsage').gr_gid)
         stopped=False
@@ -184,7 +190,7 @@ def main():
                     print(line,end='',flush=True);log.write(line);log.flush()
                 if process.wait():raise subprocess.CalledProcessError(process.returncode,command)
             if list(map(str,command))==['systemctl','stop','perfsage']:stopped=True
-        perform(repo,stage,runtime/'venv',runtime/'data',backup_dir,run,wheelhouse=wheelhouse)
+        perform(repo,stage,runtime/'venv',runtime/'data',backup_dir,run,wheelhouse=wheelhouse,backup_enabled=not args.no_backup)
     except (OSError,ValueError,KeyError,sqlite3.Error,subprocess.CalledProcessError) as error:
         print('Update stopped: '+str(error)+'\nUpdate files: '+str(stage)+'\n'+
               ('Service was stopped; inspect the error before restarting.' if locals().get('stopped') else

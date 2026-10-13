@@ -49,7 +49,7 @@ def _check_native(path):
              'last_input_point':'perfsage_last_point_create',
              'function_ancestry':'perfsage_function_paths',
              'selected_state':'perfsage_selected_state_totals',
-             'cross_thread_state':'perfsage_selected_state_totals_many',
+                'cross_thread_state':'perfsage_running_source_query',
              'small_state_batch':'perfsage_small_state_totals',
              'selected_state_columns':'perfsage_selected_state_index',
              'exclusive_function_load':'perfsage_exclusive_load',
@@ -91,17 +91,22 @@ def _check_native(path):
                 'frame_mechanism_investigation':'perfsage_analyze_frame_mechanisms',
                 'sleep_request_controller':'perfsage_sleep_requests',
                 'sleep_scope_aggregation':'perfsage_sleep_aggregate',
-                'whole_frame_computation':'perfsage_analyze_frame',
+                'whole_frame_computation':'perfsage_analyze_frames',
                 'supplementary_work_attribution':'perfsage_analyze_supplementary_work',
                 'scenario_lifecycle_investigation':'perfsage_analyze_scenarios',
                 'nonrecursive_investigation_tree':'perfsage_analyze_investigation_tree'}
     capabilities={name:hasattr(library,symbol) for name,symbol in kernels.items()}
     frame_abi=None
+    context_abi=None
+    if hasattr(library,'perfsage_trace_context_abi'):
+        library.perfsage_trace_context_abi.restype=ctypes.c_int
+        context_abi=int(library.perfsage_trace_context_abi())
+    capabilities['registered_trace_context']=(context_abi==3 and hasattr(library,'perfsage_source_scope_query'))
     if hasattr(library,'perfsage_frame_engine_abi'):
         library.perfsage_frame_engine_abi.restype=ctypes.c_int
         frame_abi=int(library.perfsage_frame_engine_abi())
-    capabilities['whole_frame_computation']=capabilities['whole_frame_computation'] and frame_abi==6
-    return dict(interval_abi=interval_abi,trace_lexer_abi=trace_abi,whole_frame_abi=frame_abi,
+    capabilities['whole_frame_computation']=capabilities['whole_frame_computation'] and frame_abi==7
+    return dict(interval_abi=interval_abi,trace_lexer_abi=trace_abi,whole_frame_abi=frame_abi,trace_context_abi=context_abi,
                 numeric_kernels=capabilities)
 
 

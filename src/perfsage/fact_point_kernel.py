@@ -5,8 +5,8 @@ from .fact_span_kernel import _integer
 
 
 class LastPointIndex:
-    def __init__(self,library,handle):
-        self.library=library;self.handle=handle
+    def __init__(self,library,handle,count):
+        self.library=library;self.handle=handle;self.count=count
 
     def __del__(self):
         if self.handle:self.library.perfsage_last_point_free(self.handle)
@@ -14,6 +14,20 @@ class LastPointIndex:
     def position(self,bound):
         if not _integer(bound):return None
         return int(self.library.perfsage_last_point_query(self.handle,bound))
+
+    def positions(self,start,end):
+        if not _integer(start) or not _integer(end):return None
+        if not hasattr(self.library,'perfsage_point_range_query'):return None
+        import numpy as np
+        output=np.empty(self.count,dtype=np.int64);count=ctypes.c_size_t()
+        pointer=ctypes.POINTER(ctypes.c_int64)
+        function=self.library.perfsage_point_range_query
+        function.argtypes=[ctypes.c_void_p,ctypes.c_int64,ctypes.c_int64,pointer,
+                           ctypes.c_size_t,ctypes.POINTER(ctypes.c_size_t)]
+        function.restype=ctypes.c_int
+        code=function(self.handle,start,end,output.ctypes.data_as(pointer),self.count,ctypes.byref(count))
+        if code:raise RuntimeError('native point range rejected input: '+str(code))
+        return output[:count.value]
 
 
 def build(rows,timestamp):
@@ -36,4 +50,4 @@ def build(rows,timestamp):
     buffer=(ctypes.c_int64*len(stamps)).from_buffer(stamps);handle=vp()
     code=library.perfsage_last_point_create(buffer,len(rows),ctypes.byref(handle))
     if code:raise RuntimeError('native last-point index rejected input: '+str(code))
-    return LastPointIndex(library,handle)
+    return LastPointIndex(library,handle,len(rows))

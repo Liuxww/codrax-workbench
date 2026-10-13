@@ -16,7 +16,7 @@ def test_function_state_details_read_one_window_and_keep_half_open_clipping(monk
                              (20, 30, 'sleep', 3, 4, None)]}}
     function = dict(id=1, name='sqlite3_step', start_ns=0, end_ns=30)
     thread = SimpleNamespace(tid='10', functions=[function], selected={0: [0]},
-                             values={(0, 0): [5, 10, 5, 0, 0, 0]})
+                             values={(0, 0): [5, 10, 5, 0, 0, 0]}, native_batch=None)
     window = SimpleNamespace(runtime=SimpleNamespace(raw=raw), thread=thread,
                              local=0, start_ns=5, end_ns=25)
     reads = []
@@ -96,6 +96,34 @@ def test_complete_query_results_match_before_refactor():
     expected = json.loads(Path(__file__).with_name('fixtures').joinpath(
         'fact_query_refactor_golden.json').read_text(encoding='utf-8'))
     assert digests() == expected
+
+
+def test_timeline_and_render_indexes_match_retired_scan_semantics(monkeypatch):
+    from collections import defaultdict
+    from perfsage.fact_query_index import FactQueryIndex
+    from perfsage.frame_function_index import FrameFunctionIndex
+    from perfsage.aosp_frame_identity import frame_id
+    indexed=output_cases()
+    monkeypatch.setattr(FactQueryIndex,'timeline_rows',
+        lambda self,family,rows,a,b:[row for row in rows if a<=row[0]<b])
+    monkeypatch.setattr(FactQueryIndex,'timeline_prior',
+        lambda self,family,rows,bound:next((row for row in reversed(rows) if row[0]<=bound),None))
+    def scanned_draws(self,tid):
+        groups=defaultdict(list)
+        for row in self.functions.get(tid,[]):
+            identity=frame_id(row.get('name'),render=True)
+            if identity is not None:groups[identity].append(row)
+        return groups
+    monkeypatch.setattr(FrameFunctionIndex,'thread_draws',scanned_draws)
+    original=FactQueryIndex.span_rows
+    def span(self,family,rows,tid,a,b,**kwargs):
+        if family[0]=='render-functions':
+            return [row for row in rows if row['start_ns']<b and row['end_ns']>a]
+        return original(self,family,rows,tid,a,b,**kwargs)
+    monkeypatch.setattr(FactQueryIndex,'span_rows',span)
+    scanned=output_cases()
+    assert scanned==indexed
+    # Frozen historic digests are deliberately not rewritten by this test.
 
 
 def test_new_collector_extends_results_without_changing_query_or_existing_facts(monkeypatch):

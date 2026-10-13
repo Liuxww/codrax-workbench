@@ -210,6 +210,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         from .version_lifecycle import snapshot
         with store.db() as db:return snapshot(db)
 
+    @app.delete(API+'/datasets/{dataset_id}')
+    async def dataset_delete(dataset_id:str,request:Request):
+        actor,data=resource(request,'datasets',dataset_id,'dataset.write',True)
+        from .dataset_deletion import delete_dataset
+        result=await run_in_threadpool(delete_dataset,store,dataset_id,actor)
+        if scheduler:scheduler.notify_revocation()
+        return result
+
     @app.post(API+'/datasets/{dataset_id}/release-version',status_code=202)
     async def release_version(dataset_id:str,request:Request):
         actor,data=resource(request,'datasets',dataset_id,'dataset.write',True)
@@ -217,6 +225,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         with store.db(write=True) as db:
             data=db.execute('SELECT * FROM datasets WHERE id=?',(dataset_id,)).fetchone()
             frozen=json.loads(data['request'])
+            from .dataset_deletion import require_available
+            require_available(db,{},dataset_id)
             if not frozen.get('version_groups'):raise WorkbenchError('action_unavailable',409)
             if frozen.get('version_cleanup',{}).get('status')=='released':return {'accepted':True}
             for job in db.execute("SELECT * FROM jobs WHERE status NOT IN ('completed','partial','failed','cancelled')"):
@@ -491,7 +501,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     def shared_datasets(request:Request):
         user(request);limit,cursor=page(request)
         with store.db() as db:
-            rows=db.execute('SELECT id,project_id,status,error_code,created,revision,request FROM datasets WHERE (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?', (cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
+            rows=db.execute("SELECT id,project_id,status,error_code,created,revision,request FROM datasets WHERE status!='deleted' AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?", (cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
             from .dataset_views import public_dataset
             result=[public_dataset(db,row) for row in rows[:limit]]
         return {'items':result,'next_cursor':next_cursor(rows,limit)}
@@ -541,6 +551,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 if datasets:
                     names=db.execute('SELECT DISTINCT name FROM assets WHERE project_id=? AND dataset_id IN ('+','.join('?' for _ in datasets)+') ORDER BY name LIMIT 3',[row['project_id']]+datasets).fetchall()
                     item['trace_names']=[name['name'] for name in names]
+                if not item['trace_names'] and isinstance(frozen,dict):
+                    item['trace_names']=[link['name'] for link in frozen.get('download_links',[])[:3] if isinstance(link,dict) and isinstance(link.get('name'),str)]
                 resources=projection.get('resources',{}) if isinstance(projection,dict) else {}
                 elapsed=resources.get('elapsed_seconds') if isinstance(resources,dict) else None
                 item['elapsed_seconds']=elapsed if isinstance(elapsed,(int,float)) and not isinstance(elapsed,bool) and 0<=elapsed<1e12 else None
@@ -565,7 +577,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     def datasets(project:str,request:Request):
         auth.authorize(user(request),project,'read');limit,cursor=page(request)
         with store.db() as db:
-            rows=db.execute('SELECT id,project_id,status,error_code,created,revision,request FROM datasets WHERE project_id=? AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?',(project,cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
+            rows=db.execute("SELECT id,project_id,status,error_code,created,revision,request FROM datasets WHERE status!='deleted' AND project_id=? AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?",(project,cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
             from .dataset_views import public_dataset
             result=[public_dataset(db,row) for row in rows[:limit]]
         return {'items':result,'next_cursor':next_cursor(rows,limit)}
@@ -588,6 +600,26 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',(dataset,project,actor['id'],'accepted',encode(dict(value,limits=quota)),now))
             job=queued(db,actor,project,'prepare',{},identity('request'),dataset)
         return {'id':dataset,'status':'accepted','job':public_job(job)}
+
+    @app.post(API+'/projects/{project}/download-links',status_code=202)
+    async def link_create(project:str,request:Request):
+        actor=user(request,True);auth.authorize(actor,project,'dataset.write')
+        value=await body(request,('links','request_key'),('links','request_key'))
+        if not isinstance(value['request_key'],str) or not 1<=len(value['request_key'])<=128:raise WorkbenchError('invalid_request_key')
+        from .link_inputs import validate_links
+        links=validate_links(value['links'],quota['max_files'])
+        with store.db(write=True) as db:
+            old=db.execute('SELECT * FROM jobs WHERE project_id=? AND creator=? AND request_key=?',
+                (project,actor['id'],value['request_key'])).fetchone()
+            if old:
+                if old['kind']!='prepare' or json.loads(old['request']).get('download_links')!=links:raise WorkbenchError('idempotency_conflict',409)
+                return dict(id=old['dataset_id'],job=public_job(old),reused=True)
+            dataset=identity('data')
+            db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
+                (dataset,project,actor['id'],'accepted',encode(dict(download_links=links,sources=[],limits=quota)),time.time()))
+            job=queued(db,actor,project,'prepare',dict(download_links=links),value['request_key'],dataset)
+            audit(db,actor['id'],'dataset.links_registered',dataset,project,dict(files=len(links)))
+        return dict(id=dataset,status='accepted',job=public_job(job))
 
     @app.post(API+'/projects/{project}/uploads/reuse')
     async def reuse_attachment(project:str,request:Request):
@@ -638,7 +670,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         archive_actions=result_archives.actions(row)
         from .version_lifecycle import version_datasets
         with store.db() as db:
-            try:version_datasets(db,row['kind'],json.loads(row['request']),row['dataset_id'])
+            try:
+                from .dataset_deletion import require_available
+                require_available(db,json.loads(row['request']),row['dataset_id'])
+                version_datasets(db,row['kind'],json.loads(row['request']),row['dataset_id'])
             except WorkbenchError:return archive_actions+deletion
         if row['status'] in ('accepted','queued','ready','preparing','running'):
             return [] if row['cancel_requested'] else ['cancel']
@@ -710,6 +745,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 previous=db.execute('SELECT * FROM jobs WHERE id=? AND project_id=?',(remembered['job'],project)).fetchone()
                 if previous:return dict(public_job(previous,job_actions(previous,actions(actor,project),actor)),reused=True)
             for dataset in value['dataset_ids']:
+                from .dataset_deletion import require_available
+                require_available(db,{},dataset)
                 if not db.execute('SELECT 1 FROM datasets WHERE id=? AND project_id=?',(dataset,project)).fetchone():raise WorkbenchError('not_found',404)
                 data=db.execute('SELECT status,request,error_code FROM datasets WHERE id=?',(dataset,)).fetchone()
                 dataset_request=json.loads(data['request'])
