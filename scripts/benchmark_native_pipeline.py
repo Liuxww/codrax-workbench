@@ -19,7 +19,7 @@ def main():
     imported=json.loads(args.import_file.read_text(encoding='utf8'))
     config=args.workspace/'config.json';config.write_text(json.dumps(imported['config']),encoding='utf8')
     command=[sys.executable,str(Path(__file__).with_name('benchmark_analysis_regression.py')),
-             '--config',str(config),'--workers','2','--indexed-results']
+             '--config',str(config),'--workers','2']
     for row in imported['sources']:
         command.extend(['--baseline' if row.get('side')=='baseline' else '--target',row['path']])
     for native in (False,True):

@@ -51,7 +51,6 @@ from .investigation import (group_findings,attach_counterexamples,
 from ..analysis.pipeline import analyze_observation, plan_evidence_query, analysis_policy
 from .anomaly import select as select_anomalies, normalize_name, plan_unlabelled_fragments
 from .metrics import comparison_contract,single_dataset_contract,ledgers,mechanism_ledger
-from .report import render, render_chunks
 from .task_graph import build as build_task_graph
 from .source_review import load_index,review as review_source
 from .aggregation import build_scope_views
@@ -86,8 +85,7 @@ class AnalysisCancelled(RuntimeError):
 
 
 def write_json(path,value):
-    if (Path(path).name=='analysis.json' and isinstance(value,dict)
-            and isinstance(value.get('findings'),list) and len(value['findings'])>=256):
+    if Path(path).name=='analysis.json' and isinstance(value,dict):
         from .result_store import write_result
         return write_result(path,value)
     from .artifact_io import write_json as publish_json
@@ -2858,11 +2856,12 @@ def _persist_run_analysis(context: AnalysisContext, validated: ValidatedAnalysis
         catalog.stage(manifest['run_id'],'analyze',result['status'],str(run/'analysis.json'),elapsed_ms=result['elapsed_ms'])
         append_event(run,run_id=manifest['run_id'],stage='analyze',status=result['status'],elapsed_ms=result['elapsed_ms'],groups=len(groups))
         _export_reconciliation(run,result)
-        render_run(run,result if finding_reader is None else None)
+        render_run(run)
     if finding_reader is not None:
-        # The compatibility API still promises ordinary independent JSON records.
-        # Expand only after validation and report publication release their work.
-        result=dict(result,findings=list(finding_reader()))
+        # Control-plane completion returns published references, not another
+        # full population decoded from checkpoints that are about to be cleaned.
+        from .result_store import ResultFindings
+        result=dict(result,findings=ResultFindings(run/'analysis.json'))
     return result
 
 
@@ -3172,14 +3171,11 @@ def continue_investigation(run_dir,*,additional_nodes=256,observation_ids=None):
         raise
 
 
-def render_run(run_dir,analysis=None):
+def render_run(run_dir):
     run=Path(run_dir).resolve();started=perf_counter()
     from .result_store import ResultReader
-    reader=ResultReader(run/'analysis.json');external=reader.index_start is not None
-    result=(reader.read_metadata() if external else read_json(run/'analysis.json')) if analysis is None else dict(analysis)
-    if analysis is not None and 'task_graph' in analysis:
-        result['task_graph']=dict(analysis['task_graph'],nodes=[dict(node)
-            for node in analysis['task_graph'].get('nodes',[])])
+    reader=ResultReader(run/'analysis.json')
+    result=reader.read_metadata()
     for node in result.get('task_graph',{}).get('nodes',[]):
         if node.get('kind')=='render':node['status']='succeeded'
     from .result_writer import update_fields
@@ -3190,8 +3186,7 @@ def render_run(run_dir,analysis=None):
     save_notice(run,invalid)
     from .artifact_io import write_text_chunks
     from .report import render_saved_chunks
-    render_output=(lambda **options:render_saved_chunks(run/'analysis.json',**options)) if external else (lambda **options:render_chunks(result,**options))
-    path=write_report(run/'report.html',lambda:render_output(
+    path=write_report(run/'report.html',lambda:render_saved_chunks(run/'analysis.json',
         transform=lambda html:annotate_report(html,invalid)),write_text_chunks)
     Catalog(run.parent/'catalog.sqlite').stage(result['run_id'],'render','succeeded',str(path),elapsed_ms=round((perf_counter()-started)*1000,3))
     Catalog(run.parent/'catalog.sqlite').stage(result['run_id'],'complete',result['status'],str(path))

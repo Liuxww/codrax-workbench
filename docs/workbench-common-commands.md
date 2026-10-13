@@ -33,6 +33,10 @@ update 备份使用不压缩 ZIP，并在扫描时剪枝已完成任务的可重
 仍保留的托管文件需要读取和校验，请预留其总大小对应的空间。终端和 update.log 显示扫描文件数、
 数据库快照页数、写入百分比、MiB、文件数及写入速度；扫描阶段没有虚构百分比。
 普通 backup --full 仍默认压缩、保持完整范围，旧 ZIP 及恢复接口兼容。
+备份与恢复不再采用 8 GiB 固定字节上限，按目标磁盘实际可用空间检查；终端显示
+预计所需空间、可用空间及文件数。空间不足报 backup_disk_space_insufficient 或
+restore_disk_space_insufficient，并包含所需/可用 GiB 与目标目录。
+10 万文件及 32 MiB 清单的格式/复杂度保护保留，文件数超限单独报 backup_file_count_exceeded。
 部署配置另备份到 runtime/build/updates/<本次更新>/config.before，访问受更新目录权限限制；
 恢复部署配置时需与 runtime/backups 中的数据 ZIP 配套，restore 命令只恢复数据工作区。
 update每次编译 C++，需要服务器已安装 g++ 或 clang++（支持 C++17）。备份后在项目内

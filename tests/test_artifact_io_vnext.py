@@ -104,20 +104,24 @@ def test_stream_failure_keeps_previous_publication_and_removes_owned_temporary(t
     assert not path.with_suffix('.json.tmp').exists()
 
 
-def test_render_memory_handoff_matches_saved_render_without_mutating_input(tmp_path,monkeypatch):
+def test_render_uses_published_index_without_full_analysis_read(tmp_path,monkeypatch):
     run=tmp_path/'run';run.mkdir()
     result={'run_id':'test','status':'succeeded','coverage':{},'task_graph':{'nodes':[{'kind':'render','status':'pending'}]},
             'facts':{'value':list(range(1000))}}
     before=deepcopy(result);seen=[]
-    monkeypatch.setattr(engine,'render_chunks',lambda data,transform=None:
-        iter([seen.append(deepcopy(data)) or '<html>report</html>']))
+    from perfsage.vnext import report
+    from perfsage.vnext.result_store import ResultReader
+    def projection(path,**options):
+        seen.append(ResultReader(path).read())
+        return iter(['<html>report</html>'])
+    monkeypatch.setattr(report,'render_saved_chunks',projection)
     engine.write_json(run/'analysis.json',result)
     read=engine.read_json
     def no_analysis_read(path):
         assert path.name!='analysis.json'
         return read(path)
     monkeypatch.setattr(engine,'read_json',no_analysis_read)
-    engine.render_run(run,result)
+    engine.render_run(run)
     assert result==before
     monkeypatch.setattr(engine,'read_json',read)
     engine.render_run(run)

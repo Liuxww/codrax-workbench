@@ -13,8 +13,16 @@ from .contracts import WorkbenchError
 from .inputs import _fingerprint, resolve_relative
 from .storage import Store, encode, SCHEMA_VERSION
 
-MAX_BACKUP_BYTES = 8 * 1024 * 1024 * 1024
 MAX_BACKUP_FILES = 100000
+MAX_MANIFEST_BYTES = 32 * 1024 * 1024
+
+
+def _check_disk_space(directory,required,*,code,progress=None,files=0):
+    free=shutil.disk_usage(directory).free
+    if progress:progress(dict(phase='capacity',bytes=required,free_bytes=free,files=files))
+    if required>free:
+        raise WorkbenchError(code,507,message='%s: required %.2f GiB, available %.2f GiB, files %d, target %s' %
+                             (code,required/1024**3,free/1024**3,files,directory))
 
 
 def _sqlite_snapshot(source, destination, progress=None):
@@ -115,12 +123,17 @@ def backup(store, destination, full=False, *, compression='deflated', progress=N
                     continue
                 available.append((relative,path,size));total_bytes+=size
             paths=available
-            if len(paths) > MAX_BACKUP_FILES or total_bytes > MAX_BACKUP_BYTES:
-                raise WorkbenchError('backup_capacity_exceeded', 507)
+            if len(paths) > MAX_BACKUP_FILES:
+                raise WorkbenchError('backup_file_count_exceeded',507,message='backup_file_count_exceeded: files %d, limit %d' % (len(paths),MAX_BACKUP_FILES))
             manifest = dict(schema=1, full=bool(full), original_workspace=str(store.root), files=[],skipped=skipped,
                             policy='results_and_recovery_without_raw_traces' if omit_raw_traces else 'completed_results_and_recovery' if omit_completed_work else 'full' if full else 'metadata',excluded=excluded,
                             raw_trace_references=list(dict.fromkeys(raw_references)))
             destination.parent.mkdir(parents=True, exist_ok=True)
+            # Stored ZIP requires the payload plus headers/manifest. DEFLATE can
+            # slightly expand incompressible data; reserve an explicit margin.
+            overhead=sum(512+6*len(relative.encode('utf-8')) for relative,_,_ in paths)
+            required=total_bytes+(total_bytes//1000 if compression=='deflated' else 0)+overhead+len(encode(manifest).encode('utf-8'))+65536
+            _check_disk_space(destination.parent,required,code='backup_disk_space_insufficient',progress=progress,files=len(paths))
             copied=0
             total_files=len(paths)
             notify(phase='write',bytes=copied,total_bytes=total_bytes,files=0,total_files=len(paths))
@@ -152,7 +165,10 @@ def backup(store, destination, full=False, *, compression='deflated', progress=N
                             raise WorkbenchError('backup_input_changed', 409)
                         manifest['files'].append(dict(path=relative, size=before[2], sha256=digest.hexdigest()))
                         notify(phase='write',bytes=copied,total_bytes=total_bytes,files=index+1,total_files=total_files)
-                    archive.writestr('backup-manifest.json', encode(manifest))
+                    encoded_manifest=encode(manifest).encode('utf-8')
+                    if len(encoded_manifest)>MAX_MANIFEST_BYTES:
+                        raise WorkbenchError('backup_manifest_capacity_exceeded',507)
+                    archive.writestr('backup-manifest.json', encoded_manifest)
                 count=len(manifest['files'])
                 notify(phase='complete',bytes=copied,total_bytes=total_bytes,files=count,total_files=count)
                 return dict(path=str(destination), full=bool(full), files=count, bytes=sum(row['size'] for row in manifest['files']),skipped=len(skipped),excluded=len(excluded))
@@ -184,9 +200,11 @@ def restore(archive, destination):
         with ZipFile(archive) as source:
             infos = source.infolist()
             names = [info.filename for info in infos]
-            if len(names) != len(set(names)) or len(infos) > MAX_BACKUP_FILES + 1 or sum(info.file_size for info in infos) > MAX_BACKUP_BYTES:
+            if len(names) != len(set(names)) or len(infos) > MAX_BACKUP_FILES + 1:
                 raise WorkbenchError('invalid_backup')
-            if 'service.sqlite' not in names or 'backup-manifest.json' not in names or source.getinfo('backup-manifest.json').file_size > 32 * 1024 * 1024:
+            _check_disk_space(destination.parent,sum(info.file_size for info in infos)+len(infos)*4096,
+                              code='restore_disk_space_insufficient',files=len(infos))
+            if 'service.sqlite' not in names or 'backup-manifest.json' not in names or source.getinfo('backup-manifest.json').file_size > MAX_MANIFEST_BYTES:
                 raise WorkbenchError('invalid_backup')
             manifest = json.loads(source.read('backup-manifest.json'))
             if manifest.get('schema') != 1 or not isinstance(manifest.get('full'), bool):

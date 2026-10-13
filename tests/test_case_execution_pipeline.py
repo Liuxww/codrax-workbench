@@ -246,6 +246,9 @@ def test_precise_executions_overlap_with_isolated_caches_and_ordered_decisions(t
 def test_parallel_preparation_keeps_serial_analysis_outputs(tmp_path):
     run,_=make_run(tmp_path)
     serial=engine.analyze_run(run,workers=1,backend='python')
+    # Snapshot the selected records before explicitly replacing this run's
+    # publication. Control-plane callers retain result references, not copies.
+    serial['findings']=list(serial['findings'])
     parallel=engine.analyze_run(run,workers=3,backend='python')
     for key in ('metrics','findings','case_comparison_contracts','case_batch_execution'):
         assert parallel[key]==serial[key],key

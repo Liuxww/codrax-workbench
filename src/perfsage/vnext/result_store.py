@@ -12,6 +12,7 @@ import re
 from contextlib import contextmanager
 from io import TextIOWrapper
 from collections import OrderedDict
+from collections.abc import Sequence
 
 SCHEMA='codrax-result-evidence/1'
 STORAGE='_codrax_storage'
@@ -268,3 +269,28 @@ class ResultReader:
 
 def read_result(path,keys=None):
     return ResultReader(path).read(keys)
+
+
+class ResultFindings(Sequence):
+    """Published finding references; no checkpoint population re-expansion."""
+    def __init__(self,path):
+        self.reader=ResultReader(path)
+        if self.reader.index_start is None:
+            raise ValueError('published findings require indexed result storage')
+
+    def __len__(self):
+        with self.reader._open():
+            return len(self.reader._record_index()['findings'])
+
+    def __iter__(self):
+        return self.reader.iter_findings()
+
+    def __getitem__(self,index):
+        positions=range(len(self))
+        if isinstance(index,slice):
+            return [self.reader.finding_at(position) for position in positions[index]]
+        return self.reader.finding_at(positions[index])
+
+    def __eq__(self,other):
+        if not isinstance(other,Sequence):return NotImplemented
+        return len(self)==len(other) and all(a==b for a,b in zip(self,other))

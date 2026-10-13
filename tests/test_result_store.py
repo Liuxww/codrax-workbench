@@ -73,6 +73,40 @@ def test_engine_large_result_storage_is_transparent(tmp_path):
     assert read_json(path)==value
 
 
+def test_engine_small_results_use_the_same_indexed_storage(tmp_path):
+    from perfsage.vnext.engine import write_json,read_json
+    value=fixture();path=tmp_path/'analysis.json';write_json(path,value)
+    assert ResultReader(path).index_start is not None
+    assert read_json(path)==value
+
+
+def test_published_sequence_does_not_expand_until_selected(tmp_path,monkeypatch):
+    from perfsage.vnext.result_store import ResultFindings
+    value=fixture();path=tmp_path/'analysis.json';write_result(path,value)
+    original=ResultReader._hydrate;calls=[]
+    def record(self,result,selected):
+        calls.append(1)
+        return original(self,result,selected)
+    monkeypatch.setattr(ResultReader,'_hydrate',record)
+    rows=ResultFindings(path)
+    assert len(rows)==5 and not calls
+    assert rows[2]==value['findings'][2] and len(calls)==1
+    assert rows[-1]==value['findings'][-1]
+    assert rows[1:3]==value['findings'][1:3]
+    assert list(rows)==value['findings'] and rows==value['findings']
+    rows[0]['result']['functions'][0]['name']='changed'
+    assert rows[0]==value['findings'][0]
+    with pytest.raises(IndexError):_ = rows[100]
+
+
+def test_published_sequence_rejects_replaced_generation(tmp_path):
+    from perfsage.vnext.result_store import ResultFindings
+    path=tmp_path/'analysis.json';write_result(path,fixture());rows=ResultFindings(path)
+    assert len(rows)==5
+    write_result(path,dict(fixture(),status='new'))
+    with pytest.raises(ValueError,match='changed'):len(rows)
+
+
 def test_core_readers_do_not_require_workbench_optional_dependency(tmp_path,monkeypatch):
     import sys
     value=fixture();plain=tmp_path/'plain.json';indexed=tmp_path/'indexed.json'
