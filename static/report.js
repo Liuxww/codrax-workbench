@@ -108,6 +108,22 @@ const SHOW_FRAME_KEY_EVIDENCE = true;
 
 
 
+function schedulerMetrics(data){
+    const participants=Array.isArray(data?.scheduler_threads) ? data.scheduler_threads : null;
+    const columns=participants || [
+      {role:'main',available:data?.scheduler_accounting!=='joint_thread_time',metrics:data?.scheduler_accounting==='joint_thread_time'?[]:data?.metrics || []},
+      {role:'render',available:false,metrics:[]}];
+    return `<div class="thread-scheduler-grid">${columns.map(thread=>{
+      const rows=thread.metrics || [];
+      const label=thread.role==='render'?'渲染线程':'主线程';
+      return `<div class="side-metrics"><div class="side-metrics-heading">${label}${thread.thread_id!=null?` · TID ${esc(thread.thread_id)}`:''}</div>
+        ${!thread.available || !rows.length?'<div class="side-metric-row">暂无调度数据</div>':rows.map(m=>`<div class="side-metric-row ${m.degraded?'side-metric-degraded':''}">
+          <span>${esc(m.name)}</span><div class="side-metric-value-wrap"><strong>${esc(m.value)}${esc(m.unit||'')}</strong>
+          ${m.degraded?'<span class="degrade-badge">劣化</span>':''}</div></div>`).join('')}
+        </div>`;
+    }).join('')}</div>`;
+  }
+
 function versionPanel(kind,data,title,showAnalysisFields){
     const baselineStatus = kind === "baseline" ? (data?.frame_status || "") : "";
     let statusBadge = "";
@@ -116,8 +132,6 @@ function versionPanel(kind,data,title,showAnalysisFields){
         ? '<span class="baseline-state baseline-state-jank">基线丢帧</span>'
         : '<span class="baseline-state baseline-state-normal">基线未丢帧</span>';
     }
-
-    const metricRows = Array.isArray(data?.metrics) ? data.metrics : [];
 
     return `<article class="version-panel ${kind}">
       <div class="version-panel-header">
@@ -132,15 +146,7 @@ function versionPanel(kind,data,title,showAnalysisFields){
           ${kv(data?.duration_label||"帧时长",data?.frame_duration_ms!=null?displayNumber(data.frame_duration_ms)+" ms":"")}
         </div>
 
-          ${metricRows.length ? `<div class="side-metrics"><div class="side-metrics-heading">${data?.scheduler_accounting === 'joint_thread_time' ? '调度状态时长（主线程＋渲染线程累计）' : '调度状态时长'}</div>
-          ${metricRows.map(m=>`<div class="side-metric-row ${m.degraded ? "side-metric-degraded" : ""}">
-            <span>${esc(m.name)}</span>
-            <div class="side-metric-value-wrap">
-              <strong>${esc(m.value)}${esc(m.unit||"")}</strong>
-              ${m.degraded ? '<span class="degrade-badge">劣化</span>' : ""}
-            </div>
-          </div>`).join("")}
-            </div>` : ''}
+        ${schedulerMetrics(data)}
 
         ${showAnalysisFields && data?.evidence?`<div class="evidence-box">
           <details open><summary>证据</summary>

@@ -2,7 +2,7 @@
 import time
 from urllib.parse import urlsplit,quote,unquote
 from urllib.request import Request,build_opener,HTTPRedirectHandler,ProxyHandler
-from urllib.error import HTTPError
+from urllib.error import HTTPError,URLError
 from .contracts import WorkbenchError,fields
 
 
@@ -52,7 +52,9 @@ def download_url(url,sink,cancelled,seconds,expected_size=0,expected_sha256=None
     if cancelled():raise WorkbenchError('cancelled',409)
     try:
         opener=build_opener(ProxyHandler({}),NoRedirect())
-        with opener.open(Request(url,headers=headers),timeout=min(5,seconds)) as response:
+        # urllib applies this to response-header/body waits as well as connect.
+        # Auxiliary endpoints can generate their operation/inode data for 30s.
+        with opener.open(Request(url,headers=headers),timeout=min(60,seconds)) as response:
             declared=response.headers.get('Content-Length')
             if declared is not None:
                 if not declared.isdigit():raise WorkbenchError('version_content_changed',409)
@@ -75,4 +77,7 @@ def download_url(url,sink,cancelled,seconds,expected_size=0,expected_sha256=None
         code={401:'authentication_failed',403:'authentication_failed',404:'object_unavailable'}.get(exc.code,'provider_unavailable')
         raise WorkbenchError(code,503,retryable=exc.code in (429,500,502,503,504)) from None
     except TimeoutError:raise WorkbenchError('timeout',504,retryable=True) from None
+    except URLError as exc:
+        if isinstance(exc.reason,TimeoutError):raise WorkbenchError('timeout',504,retryable=True) from None
+        raise WorkbenchError('provider_unavailable',503,retryable=True) from None
     except OSError:raise WorkbenchError('provider_unavailable',503,retryable=True) from None

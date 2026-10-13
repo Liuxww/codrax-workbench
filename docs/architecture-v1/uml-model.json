@@ -187,7 +187,8 @@
       "kind": "service",
       "members": [
         "commit(completion, lease, request_revision): ResultSetRef",
-        "finalize_if_current(task, request_revision): ArtifactRefs"
+        "finalize_if_current(task, request_revision): ArtifactRefs",
+        "export_review(result_ref, privacy_scope): ArtifactRef"
       ]
     },
     "ArtifactRepository": {
@@ -366,13 +367,15 @@
     "DifferenceInvestigator": {
       "kind": "cpp",
       "members": [
-        "compare(pair, facts, budget): DifferenceResult"
+        "compare(pair, facts, budget): DifferenceResult",
+        "reduce_candidate_batch(raw_pairs, candidates): DifferenceDecisions"
       ]
     },
     "StatisticsProjector": {
       "kind": "cpp",
       "members": [
-        "project(decisions, accounting): MeasurementBatch"
+        "project(decisions, accounting): MeasurementBatch",
+        "measure_functions(scopes): FunctionMeasurementBatch"
       ]
     },
     "AnalysisBatch": {

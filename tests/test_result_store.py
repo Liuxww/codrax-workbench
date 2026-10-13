@@ -24,6 +24,17 @@ def test_standalone_roundtrip_and_mutability(tmp_path):
     assert read_result(path)==value
 
 
+def test_evidence_discovery_keeps_nested_order_without_visiting_scalar_leaves():
+    from perfsage.vnext.checkpoint_evidence import _lists
+    functions=[{'name':'f','values':[1,2,3]}]
+    events=[{'name':'e'}]
+    value={'metadata':[None,False,1,'text',{'nested':{'functions':functions}}],
+           'events':events,'records':None,'tail':{'states':[[0,1,'running']]}}
+    assert list(_lists(value))==[
+        (('metadata',4,'nested','functions'),functions),
+        (('events',),events),(('tail','states'),[[0,1,'running']])]
+
+
 def test_metadata_projection_does_not_open_evidence_index(tmp_path,monkeypatch):
     path=tmp_path/'analysis.json';write_result(path,fixture())
     def forbidden(*args):raise AssertionError('summary must not load the evidence population')

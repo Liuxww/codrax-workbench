@@ -1,6 +1,6 @@
 """Export a reviewable D4 reconciliation package without raw Trace payloads."""
 from pathlib import Path
-import json
+from contextlib import contextmanager
 import re
 
 from .contracts import stable_id
@@ -17,26 +17,54 @@ def _read(path):
 
 
 def _write(path, value):
-    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
-    temporary=path.with_name(path.name+'.tmp')
-    temporary.write_text(json.dumps(value,ensure_ascii=False,indent=2),encoding='utf-8')
-    temporary.replace(path)
-    return path
+    from .artifact_io import write_json
+    write_json(path,value)
+    return Path(path)
+
+
+@contextmanager
+def export_sanitizer(source_paths):
+    """Remove local paths from every nested review-package field."""
+    from contextlib import ExitStack
+    from ..native_text import LiteralReplacements
+    bindings=[];characters=0;index=None
+    with ExitStack() as lifetime:
+        def flush():
+            nonlocal index,characters
+            if not bindings:return
+            if index is None:
+                rules=[]
+                # Compile priority once; original and slash alias are distinct
+                # sequential rules, including duplicates and replacement chains.
+                for path,source_id in sorted(source_paths.items(),key=lambda item:-len(item[0])):
+                    rules.extend(((path,'source:'+source_id),(path.replace('\\','/'),'source:'+source_id)))
+                index=lifetime.enter_context(LiteralReplacements(rules))
+            texts=index.apply(row[2] for row in bindings)
+            for (container,key,_),text in zip(bindings,texts):
+                container[key]=WINDOWS_PATH.sub('[redacted-local-path]',text)
+            bindings.clear();characters=0
+        def copy_value(item,container,key):
+            nonlocal characters
+            if isinstance(item,dict):
+                target={};container[key]=target
+                for name,child in item.items():
+                    if name not in ('local_path','source_path'):copy_value(child,target,name)
+            elif isinstance(item,list):
+                target=[None]*len(item);container[key]=target
+                for position,child in enumerate(item):copy_value(child,target,position)
+            elif isinstance(item,str):
+                container[key]=item;bindings.append((container,key,item));characters+=len(item)
+                # <=1024 strings and <=4 MiB UTF-8 upper-bound per batch,
+                # except one individually larger string, as in the old writer.
+                if len(bindings)>=1024 or characters>=1024*1024:flush()
+            else:container[key]=item
+        def sanitize(value):
+            root=[None];copy_value(value,root,0);flush();return root[0]
+        yield sanitize
 
 
 def _sanitize_export(value,source_paths):
-    """Remove local paths from every nested review-package field."""
-    if isinstance(value,dict):
-        return {key:_sanitize_export(item,source_paths) for key,item in value.items()
-                if key not in ('local_path','source_path')}
-    if isinstance(value,list):return [_sanitize_export(item,source_paths) for item in value]
-    if not isinstance(value,str):return value
-    text=value
-    # Longest first prevents a directory prefix from masking a full source.
-    for path,source_id in sorted(source_paths.items(),key=lambda item:-len(item[0])):
-        text=text.replace(path,'source:'+source_id)
-        text=text.replace(path.replace('\\','/'),'source:'+source_id)
-    return WINDOWS_PATH.sub('[redacted-local-path]',text)
+    with export_sanitizer(source_paths) as sanitize:return sanitize(value)
 
 
 def _source_rows(manifest, analysis):
@@ -77,11 +105,10 @@ def _metric_rows(analysis, manifest):
 
 def _fact_rows(analysis):
     from ..analysis.model_candidates import separate_llm_candidates
-    rows=[]
     for finding in analysis.get('findings',[]):
         finding=separate_llm_candidates(finding)
         result=finding.get('result') or {};hypotheses=finding.get('hypotheses') or [{}];hypothesis=hypotheses[0]
-        rows.append(dict(observation_id=finding.get('observation_id'),source_id=finding.get('source_id'),
+        row=dict(observation_id=finding.get('observation_id'),source_id=finding.get('source_id'),
             trace_id=finding.get('trace_id'),side=finding.get('side'),metric_id=finding.get('metric_id'),
             metric_kind=finding.get('metric_kind'),thread_id=finding.get('thread_id'),
             start_ns=finding.get('start_ns'),end_ns=finding.get('end_ns'),scope=finding.get('scope') or {},
@@ -99,9 +126,9 @@ def _fact_rows(analysis):
                              causal_qualifier=row.get('causal_qualifier'),
                              impact_caliber=row.get('impact_caliber'),impact_ms=row.get('impact_ms'))
                         for row in hypotheses],
-            evidence_refs=finding.get('evidence_refs') or [],comparison=finding.get('comparison') or {}))
-        if finding.get('llm_candidates'):rows[-1]['llm_candidates']=finding['llm_candidates']
-    return rows
+            evidence_refs=finding.get('evidence_refs') or [],comparison=finding.get('comparison') or {})
+        if finding.get('llm_candidates'):row['llm_candidates']=finding['llm_candidates']
+        yield row
 
 
 def _group_rows(analysis):
@@ -195,27 +222,47 @@ def build_reconciliation(run_dir, output=None, feedback=None):
     from .result_store import ResultReader
     manifest=_read(manifest_path);reader=ResultReader(analysis_path)
     analysis=reader.read_metadata();analysis['findings']=reader.iter_findings()
-    sources=_source_rows(manifest,analysis);metrics=_metric_rows(analysis,manifest);facts=_fact_rows(analysis)
+    sources=_source_rows(manifest,analysis);metrics=_metric_rows(analysis,manifest)
     feedback_payload=_read(feedback) if feedback else None
-    feedback_rows=classify_feedback(feedback_payload,{r['source_id'] for r in sources},{r['observation_id'] for r in facts})
-    reproductions=_feedback_reproductions(feedback_rows,facts)
-    package=dict(schema=SCHEMA,run_id=analysis.get('run_id') or manifest.get('run_id'),
-        engine=analysis.get('engine'),analysis_status=analysis.get('status'),
-        acceptance_status=analysis.get('acceptance_status'),comparison_contract=analysis.get('comparison_contract') or {},
-        sources=sources,external_inputs=metrics,fact_intervals=facts,ledgers=analysis.get('ledgers') or {},
-        mechanism_groups=_group_rows(analysis),investigation_decisions=analysis.get('decisions') or [],
-        unknown_ranges=_unknown_rows(sources,metrics,facts,analysis),stage_metrics=analysis.get('stage_metrics') or [],
-        elapsed_ms=analysis.get('elapsed_ms'),coverage=analysis.get('coverage') or {},
-        fragment_inventory=analysis.get('fragment_inventory') or {},
-        grouping_coverage=analysis.get('grouping_coverage') or {},limitations=analysis.get('limitations') or [],
-        io_conversion=analysis.get('io_conversion') or {},codrax=analysis.get('codrax') or {},
-        feedback=feedback_rows,feedback_reproductions=reproductions,
-        privacy_boundary='contains derived facts and stable source identities; excludes raw Trace payloads, source paths and credentials')
+    records=feedback_payload.get('records') if isinstance(feedback_payload,dict) else None
+    requested={row.get('observation_id') for row in records if isinstance(row,dict)} if isinstance(records,list) else set()
     source_paths={str(Path(row['path']).resolve()):row['source_id'] for row in manifest.get('sources',[])
                   if row.get('path') and row.get('source_id')}
-    package=_sanitize_export(package,source_paths)
-    destination=Path(output).resolve() if output else run/'reconciliation.json';_write(destination,package)
-    return dict(output=str(destination),schema=SCHEMA,run_id=package['run_id'],sources=len(sources),
-        external_inputs=len(metrics),fact_intervals=len(facts),mechanism_groups=len(package['mechanism_groups']),
-        unknown_ranges=len(package['unknown_ranges']),feedback_records=len(feedback_rows),
-        feedback_reproductions=len(reproductions))
+    from itertools import islice
+    from .external_rows import JsonRows
+    with export_sanitizer(source_paths) as sanitize,JsonRows(directory=run) as facts,JsonRows(directory=run) as unknown:
+        ids=set();selected={}
+        for row in sanitize(_unknown_rows(sources,metrics,(),{})):unknown.append_row(row)
+        iterator=iter(_fact_rows(analysis))
+        while True:
+            batch=list(islice(iterator,8))
+            if not batch:break
+            for row in batch:
+                identity=row.get('observation_id');ids.add(identity)
+                if identity in requested:
+                    selected[identity]={key:row.get(key) for key in
+                        ('observation_id','source_id','trace_id','thread_id','start_ns','end_ns','metric_id')}
+            clean=sanitize(dict(facts=batch,unknown=_unknown_rows((),(),batch,{})))
+            for row in clean['facts']:facts.append_row(row)
+            for row in clean['unknown']:unknown.append_row(row)
+        for row in sanitize(_unknown_rows((),(),(),analysis)):unknown.append_row(row)
+        feedback_rows=classify_feedback(feedback_payload,{r['source_id'] for r in sources},ids)
+        reproductions=_feedback_reproductions(feedback_rows,selected.values())
+        package=dict(schema=SCHEMA,run_id=analysis.get('run_id') or manifest.get('run_id'),
+            engine=analysis.get('engine'),analysis_status=analysis.get('status'),
+            acceptance_status=analysis.get('acceptance_status'),comparison_contract=analysis.get('comparison_contract') or {},
+            sources=sources,external_inputs=metrics,fact_intervals=None,ledgers=analysis.get('ledgers') or {},
+            mechanism_groups=_group_rows(analysis),investigation_decisions=analysis.get('decisions') or [],
+            unknown_ranges=None,stage_metrics=analysis.get('stage_metrics') or [],
+            elapsed_ms=analysis.get('elapsed_ms'),coverage=analysis.get('coverage') or {},
+            fragment_inventory=analysis.get('fragment_inventory') or {},
+            grouping_coverage=analysis.get('grouping_coverage') or {},limitations=analysis.get('limitations') or [],
+            io_conversion=analysis.get('io_conversion') or {},codrax=analysis.get('codrax') or {},
+            feedback=feedback_rows,feedback_reproductions=reproductions,
+            privacy_boundary='contains derived facts and stable source identities; excludes raw Trace payloads, source paths and credentials')
+        package=sanitize(package);package['fact_intervals']=facts;package['unknown_ranges']=unknown
+        destination=Path(output).resolve() if output else run/'reconciliation.json';_write(destination,package)
+        return dict(output=str(destination),schema=SCHEMA,run_id=package['run_id'],sources=len(sources),
+            external_inputs=len(metrics),fact_intervals=len(facts),mechanism_groups=len(package['mechanism_groups']),
+            unknown_ranges=len(unknown),feedback_records=len(feedback_rows),
+            feedback_reproductions=len(reproductions))

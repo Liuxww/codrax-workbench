@@ -128,9 +128,9 @@ PERFSAGE_KERNEL int perfsage_thread_business(const char* thread,size_t nt,
 // Domain composition stays in C++: prepare ancestry, measure exclusive work,
 // project counts, rank and select a contribution in one call. Numeric modules
 // remain reusable; this entry owns neither application scheduling nor report text.
-PERFSAGE_KERNEL int perfsage_analyze_function_scope(
+static int measure_function_scope(
     const PerfsageFunctionScope* input, PerfsageFunctionResult* result) try {
-    if (!input || !result || (input->abi_version!=1 && input->abi_version!=2) || !result->groups ||
+    if (!input || !result || (input->abi_version!=1 && input->abi_version!=2 && input->abi_version!=3) || !result->groups ||
         !result->order || !result->selection || (!input->calls && input->call_count) ||
         (!input->scheduler && input->scheduler_count) ||
         (!input->name_ranks && input->name_count) || (!input->deltas && input->name_count) ||
@@ -148,6 +148,12 @@ PERFSAGE_KERNEL int perfsage_analyze_function_scope(
     const double minimum=std::max(std::trunc(input->minimum_ms*1000000.0),
                                   std::trunc(input->duration*input->minimum_ratio));
     if (!std::isfinite(minimum) || std::abs(minimum)>9007199254740991.0) return 2;
+    if (input->abi_version==3) {
+        if (names&&!input->measured_loads) return 2;
+        for (size_t i=0;i<names*6;++i) if (input->measured_loads[i]<0) return 2;
+        if (names) std::copy(input->measured_loads,input->measured_loads+names*6,result->groups);
+        return 0;
+    }
     if (input->abi_version==2) {
         if ((count&&!input->call_threads) || (input->scheduler_count&&!input->scheduler_threads)) return 2;
         std::unordered_map<int64_t,std::vector<size_t>> participants;
@@ -170,7 +176,7 @@ PERFSAGE_KERNEL int perfsage_analyze_function_scope(
             scope.calls=calls.data();scope.call_count=calls.size()/9;
             scope.scheduler=scheduler.data();scope.scheduler_count=scheduler.size()/2;
             PerfsageFunctionResult part{groups.data(),order.data(),selection.data()};
-            const auto code=perfsage_analyze_function_scope(&scope,&part);
+            const auto code=measure_function_scope(&scope,&part);
             if (code) return code;
             for (size_t i=0;i<groups.size();++i) {
                 if (groups[i]>9007199254740991LL-result->groups[i]) return 2;
@@ -213,6 +219,16 @@ PERFSAGE_KERNEL int perfsage_analyze_function_scope(
         if (status) return status;
     }
     }
+    return 0;
+} catch (...) {return 4;}
+
+PERFSAGE_KERNEL int perfsage_analyze_function_scope(
+    const PerfsageFunctionScope* input, PerfsageFunctionResult* result) try {
+    const auto code=measure_function_scope(input,result);
+    if (code) return code;
+    const auto names=input->name_count;
+    const double minimum=std::max(std::trunc(input->minimum_ms*1000000.0),
+                                  std::trunc(input->duration*input->minimum_ratio));
     std::vector<size_t> order;
     for (size_t i=0;i<names;++i) if (result->groups[i*6]) order.push_back(i);
     std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){
@@ -233,67 +249,96 @@ PERFSAGE_KERNEL int perfsage_analyze_function_scope(
                                    static_cast<int64_t>(minimum),result->selection);
 } catch (...) {return 4;}
 
-namespace {
-struct PairSession {
-    std::array<int64_t,5> increases{},order{};
-    std::vector<int64_t> plan,impacts;
-    size_t cursor=0;
-    int64_t status=0,delta=0,threshold=0,explained=0,current=-1;
-};
-}
-PERFSAGE_KERNEL int perfsage_pair_session_create(const int64_t* states,int64_t target,
-        int64_t baseline,int64_t threshold,const int64_t* flags,void** output) try {
-    constexpr int64_t limit=9007199254740991LL;
-    if (!states || !flags || !output || target<0 || baseline<0 || target>limit || baseline>limit || threshold<1 || threshold>limit) return 2;
-    *output=nullptr;auto session=std::make_unique<PairSession>();
-    session->delta=target-baseline;session->threshold=threshold;
-    for (size_t i=0;i<5;++i) {
-        if (states[i]<0 || states[i+5]<0 || states[i]>limit || states[i+5]>limit) return 2;
-        session->increases[i]=states[i]-states[i+5];session->order[i]=static_cast<int64_t>(i);
+PERFSAGE_KERNEL int perfsage_function_scope_abi() {return 3;}
+PERFSAGE_KERNEL int perfsage_function_measurement_abi() {return 2;}
+PERFSAGE_KERNEL int perfsage_measure_function_scopes(const PerfsageFunctionMeasurement* requests,size_t count) try {
+    if (count&&!requests) return 2;
+    std::vector<std::vector<int64_t>> measurements;
+    std::vector<std::vector<int64_t>> loads;
+    measurements.reserve(count);
+    loads.reserve(count);
+    for (size_t k=0;k<count;++k) {
+        const auto& q=requests[k];
+        if (!q.scope || !q.groups || !q.loads) return 2;
+        const auto names=q.scope->name_count;
+        std::vector<int64_t> exclusive(names*6),order(names),selection(8),totals(names*6);
+        PerfsageFunctionResult result{exclusive.data(),order.data(),selection.data()};
+        const auto code=measure_function_scope(q.scope,&result);
+        if (code) return code;
+        for (size_t i=0;i<names;++i) {
+            totals[i*6+3]=exclusive[i*6+1];totals[i*6+4]=exclusive[i*6+2];totals[i*6+5]=exclusive[i*6];
+        }
+        for (size_t i=0;i<q.scope->call_count;++i) {
+            const auto* row=q.scope->calls+i*9;
+            if (row[6]<0 || static_cast<size_t>(row[6])>=names) return 2;
+            auto* total=totals.data()+static_cast<size_t>(row[6])*6;
+            const int64_t values[]={1,std::max(int64_t(0),row[1]-row[0]),row[2]};
+            for (size_t j=0;j<3;++j) {
+                if (values[j]<0 || values[j]>INT64_MAX-total[j]) return 2;
+                total[j]+=values[j];
+            }
+        }
+        measurements.push_back(std::move(totals));
+        loads.push_back(std::move(exclusive));
     }
-    std::stable_sort(session->order.begin(),session->order.end(),[&](int64_t a,int64_t b){return session->increases[static_cast<size_t>(a)]>session->increases[static_cast<size_t>(b)];});
-    for (auto state:session->order) if (session->increases[static_cast<size_t>(state)]>=threshold) session->plan.push_back(state);
-    session->status=flags[0]?1:flags[1]?2:session->delta<threshold?(session->delta<=0?3:4):
-        (!flags[2]||!flags[3])?5:0;
-    *output=session.release();return 0;
+    for (size_t k=0;k<count;++k) {
+        std::copy(measurements[k].begin(),measurements[k].end(),requests[k].groups);
+        std::copy(loads[k].begin(),loads[k].end(),requests[k].loads);
+    }
+    return 0;
 } catch (...) {return 4;}
-PERFSAGE_KERNEL void perfsage_pair_session_free(void* handle) {delete static_cast<PairSession*>(handle);}
-PERFSAGE_KERNEL int perfsage_pair_session_plan(const void* handle,int64_t* output) {
-    if (!handle || !output) return 2;const auto& session=*static_cast<const PairSession*>(handle);
-    output[0]=session.status;output[1]=static_cast<int64_t>(session.plan.size());
-    std::fill(output+2,output+12,int64_t(-1));
-    std::copy(session.order.begin(),session.order.end(),output+2);
-    std::copy(session.plan.begin(),session.plan.end(),output+7);return 0;
-}
-PERFSAGE_KERNEL int perfsage_pair_session_next(void* handle,int64_t* output) {
-    if (!handle || !output) return 2;auto& session=*static_cast<PairSession*>(handle);
-    *output=-1;
-    if (session.status || session.cursor==session.plan.size()) return 0;
-    session.current=session.plan[session.cursor++];*output=session.current;return 0;
-}
-PERFSAGE_KERNEL int perfsage_pair_session_witness(void* handle,const int64_t* amounts,size_t n,int64_t* output) {
-    if (!handle || !output || (n&&!amounts)) return 2;auto& session=*static_cast<PairSession*>(handle);
-    if (session.current<0) return 2;
-    output[0]=-1;output[1]=0;output[2]=0;
-    for (size_t i=0;i<n;++i) if (amounts[i]>=session.threshold &&
-        (output[0]<0 || amounts[i]>amounts[static_cast<size_t>(output[0])])) output[0]=static_cast<int64_t>(i);
-    if (output[0]>=0) {
-        output[1]=std::min({amounts[static_cast<size_t>(output[0])],session.increases[static_cast<size_t>(session.current)],
-            std::max(int64_t(0),session.delta-session.explained)});
-        output[2]=output[1]>=session.threshold?1:0;
-        if (output[2]) {session.explained+=output[1];session.impacts.push_back(output[1]);}
+
+PERFSAGE_KERNEL int perfsage_pair_decision_abi() {return 1;}
+PERFSAGE_KERNEL int perfsage_decide_pairs(const PerfsagePairRequest* requests,size_t count) try {
+    constexpr int64_t limit=9007199254740991LL;
+    if (count&&!requests) return 2;
+    // Validate the complete batch before writing outputs.
+    for (size_t k=0;k<count;++k) {
+        const auto& q=requests[k];
+        if (!q.states || !q.flags || !q.plan || !q.witnesses || !q.final ||
+            (q.candidate_count&&!q.candidates) || q.target<0 || q.baseline<0 ||
+            q.target>limit || q.baseline>limit || q.threshold<1 || q.threshold>limit) return 2;
+        for (size_t i=0;i<10;++i) if (q.states[i]<0 || q.states[i]>limit) return 2;
+        for (size_t i=0;i<q.candidate_count;++i) {
+            const auto* row=q.candidates+i*3;
+            if (row[0]<0 || row[0]>=5 || row[1]<0 || row[2]<0) return 2;
+        }
     }
-    session.current=-1;return 0;
-}
-PERFSAGE_KERNEL int perfsage_pair_session_finish(const void* handle,int64_t* output) try {
-    if (!handle || !output) return 2;const auto& session=*static_cast<const PairSession*>(handle);
-    output[0]=session.status;output[1]=session.explained;output[2]=std::max(int64_t(0),session.delta-session.explained);
-    if (!session.status && !session.impacts.empty()) output[0]=output[2]>=1000000?6:7;
-    output[3]=static_cast<int64_t>(session.impacts.size());std::fill(output+4,output+9,int64_t(-1));
-    std::vector<size_t> order(session.impacts.size());
-    for (size_t i=0;i<order.size();++i) order[i]=i;
-    std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){return session.impacts[a]>session.impacts[b];});
-    for (size_t i=0;i<order.size();++i) output[4+i]=static_cast<int64_t>(order[i]);return 0;
+    for (size_t k=0;k<count;++k) {
+        const auto& q=requests[k];
+        std::array<int64_t,5> increases{},order{},best{},amounts{};
+        best.fill(-1);
+        const auto delta=q.target-q.baseline;
+        for (size_t i=0;i<5;++i) {increases[i]=q.states[i]-q.states[i+5];order[i]=static_cast<int64_t>(i);}
+        std::stable_sort(order.begin(),order.end(),[&](int64_t a,int64_t b){return increases[static_cast<size_t>(a)]>increases[static_cast<size_t>(b)];});
+        const int64_t status=q.flags[0]?1:q.flags[1]?2:delta<q.threshold?(delta<=0?3:4):(!q.flags[2]||!q.flags[3])?5:0;
+        std::fill(q.plan,q.plan+12,int64_t(-1));q.plan[0]=status;q.plan[1]=0;
+        std::copy(order.begin(),order.end(),q.plan+2);
+        for (auto state:order) if (increases[static_cast<size_t>(state)]>=q.threshold) q.plan[7+q.plan[1]++]=state;
+        for (size_t i=0;i<5;++i) {q.witnesses[i*3]=-1;q.witnesses[i*3+1]=0;q.witnesses[i*3+2]=0;}
+        if (!status) for (size_t i=0;i<q.candidate_count;++i) {
+            const auto* row=q.candidates+i*3;const auto s=static_cast<size_t>(row[0]);
+            if (row[2]>=q.threshold && (best[s]<0 || row[2]>amounts[s])) {best[s]=row[1];amounts[s]=row[2];}
+        }
+        int64_t explained=0;std::vector<int64_t> impacts;
+        if (!status) for (int64_t i=0;i<q.plan[1];++i) {
+            const auto s=static_cast<size_t>(q.plan[7+i]);auto* out=q.witnesses+s*3;
+            out[0]=best[s];
+            if (best[s]<0) continue;
+            out[1]=std::min({amounts[s],increases[s],std::max(int64_t(0),delta-explained)});
+            out[2]=out[1]>=q.threshold?1:0;
+            if (out[2]) {explained+=out[1];impacts.push_back(out[1]);}
+        }
+        std::fill(q.final,q.final+9,int64_t(-1));
+        q.final[0]=status;q.final[1]=explained;q.final[2]=std::max(int64_t(0),delta-explained);
+        if (!status && !impacts.empty()) q.final[0]=q.final[2]>=1000000?6:7;
+        q.final[3]=static_cast<int64_t>(impacts.size());
+        std::vector<size_t> ranking(impacts.size());
+        for (size_t i=0;i<ranking.size();++i) ranking[i]=i;
+        std::stable_sort(ranking.begin(),ranking.end(),[&](size_t x,size_t y){return impacts[x]>impacts[y];});
+        for (size_t i=0;i<ranking.size();++i) q.final[4+i]=static_cast<int64_t>(ranking[i]);
+    }
+    return 0;
 } catch (...) {return 4;}
 
 PERFSAGE_KERNEL int perfsage_sleep_investigation_plan(const int64_t* facts,const int64_t* path,

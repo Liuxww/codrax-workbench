@@ -16,9 +16,12 @@ def _lists(value,path=()):
     if isinstance(value,dict):
         for key,child in value.items():
             if key in FIELDS and isinstance(child,list):yield path+(key,),child
-            else:yield from _lists(child,path+(key,))
+            elif isinstance(child,(dict,list)):
+                yield from _lists(child,path+(key,))
     elif isinstance(value,list):
-        for index,child in enumerate(value):yield from _lists(child,path+(index,))
+        for index,child in enumerate(value):
+            if isinstance(child,(dict,list)):
+                yield from _lists(child,path+(index,))
 
 
 def encode(checkpoint):

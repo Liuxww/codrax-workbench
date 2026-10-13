@@ -7,6 +7,22 @@ assert.equal(Array.from(shortCause.split('，')[1].replace('高负载','')).leng
 assert.equal(globalThis.PerfSageFrameTraceEvidence.causeTitle('measure高负载'),'measure高负载');
 assert(fullCause.includes('OHOS::MessageParcel')); // source evidence stays intact
 const tracks=['main','worker'].map((name,i)=>({thread_key:String(i),thread_name:name,kind:'state',events:[{name:'S',start_ms:0,end_ms:8,duration_ms:8,depth:0}]}));
+const orderedWakeWindow={duration_ms:12,main_thread_key:'0',thread_order:['0','1','4','3','2'],
+  tracks:['main','early','latest','upstream','future'].map((name,index)=>({thread_key:String(index),thread_name:name,
+    kind:'state',events:[{name:'Sleep',start_ms:0,end_ms:10,depth:0}]})),
+  relations:[
+    {id:'early',kind:'wakeup',source_thread:'1',target_thread:'0',source_ms:3,target_ms:3},
+    {id:'late',kind:'wakeup',source_thread:'2',target_thread:'0',source_ms:9,target_ms:9},
+    {id:'upstream',kind:'wakeup',source_thread:'3',target_thread:'2',source_ms:8,target_ms:8},
+    {id:'future',kind:'wakeup',source_thread:'4',target_thread:'2',source_ms:9.5,target_ms:9.5},
+    {id:'cycle',kind:'wakeup',source_thread:'0',target_thread:'3',source_ms:7,target_ms:7}]};
+const wakeBefore=JSON.stringify(orderedWakeWindow);
+const wakeHtml=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:orderedWakeWindow}});
+const wakeLabels=['main(tid:0)','latest(tid:2)','upstream(tid:3)','early(tid:1)','future(tid:4)'];
+for(let index=1;index<wakeLabels.length;index++){
+  assert(wakeHtml.indexOf('>'+wakeLabels[index-1]+'</tspan>')<wakeHtml.indexOf('>'+wakeLabels[index]+'</tspan>'));
+}
+assert.equal(JSON.stringify(orderedWakeWindow),wakeBefore);
 const w={duration_ms:10,tracks,relations:[{kind:'wakeup',label:'唤醒',source_thread:'1',target_thread:'0',source_ms:8,target_ms:8,evidence_id:'event:1'}]};
 let html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:w,description:'合成Trace'}});
 assert(html.includes('marker-end='));assert(html.includes('调度唤醒'));assert(html.includes('event:1'));

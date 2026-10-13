@@ -764,6 +764,25 @@ def _project_frame_trace(finding, hypothesis, target, baseline, interval):
     return trace_evidence
 
 
+def _scheduler_threads(finding):
+    """Project each participant's existing attributed facts without mixing threads."""
+    scope = (finding.get('result') or {}).get('android_frame_scope') or {}
+    rows = scope.get('thread_states') or []
+    projected = []
+    for role in ('main', 'render'):
+        tid = scope.get(role+'_thread_id')
+        parts = [row for row in rows if tid is not None and row.get('thread_id') == tid]
+        states = {}
+        for part in parts:
+            for name, duration in (part.get('states_ns') or {}).items():
+                states[name] = states.get(name, 0) + duration
+        unknown = sum(part.get('unknown_ns') or 0 for part in parts)
+        if unknown: states['Unknown'] = states.get('Unknown', 0) + unknown
+        projected.append(dict(role=role, thread_id=tid, available=bool(parts),
+            metrics=[dict(name=name, value=value/1e6, unit=' ms') for name, value in states.items()]))
+    return projected
+
+
 def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_reasons, mechanism_results, explanation_audit):
     """Project eligible target frames, their comparisons and supplied explanations."""
     frames = []
@@ -798,6 +817,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         target['frame_display_name']=_frame_display_name(finding)
         if (finding.get('result') or {}).get('android_frame_scope'):
             target['scheduler_accounting']='joint_thread_time'
+            target['scheduler_threads']=_scheduler_threads(finding)
         from ..analysis.evidence_dedup import primary_function_evidence
         target['analysis_results'][0].update(primary_function_evidence(finding,hypothesis))
         interval = (finding.get('window_evidence') or {})
@@ -903,6 +923,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                  scheduler_states=[dict(name=name, duration_ms=value/1e6) for name, value in baseline_states.items()])
             if (baseline.get('result') or {}).get('android_frame_scope'):
                 baseline_data['scheduler_accounting']='joint_thread_time'
+                baseline_data['scheduler_threads']=_scheduler_threads(baseline)
         trace_evidence = _project_frame_trace(finding, hypothesis, target, baseline, interval)
         from .paired_frame_report import project_difference, project_causes, conclusion_mode
         measurements = project_difference(finding, baseline, trace_evidence) if baseline else []

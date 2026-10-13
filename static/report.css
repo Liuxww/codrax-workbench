@@ -1183,6 +1183,7 @@ button,input,select{font:inherit}
 .trial-delta-table td.worse {color:#ac433a;background:#fbefed;}
 .trial-delta-table td.better {color:#2c7562;background:#ecf6f1;}
 .trial-delta-table td.missing,.trial-delta-table td.neutral {color:#64748b;}
+.thread-scheduler-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;}
 .side-metrics > .side-metrics-heading {
   display:block;
   padding:9px 11px;

@@ -58,6 +58,7 @@ def _check_native(path):
              'interval_union':'perfsage_interval_union',
              'scheduler_names':'perfsage_thread_names',
              'byte_line_selection':'perfsage_line_filter_create',
+             'literal_replacements':'perfsage_text_replacements_abi',
              'weighted_sequence':'perfsage_weighted_lcs',
              'ordered_matching':'perfsage_ordered_pairs',
              'state_decision':'perfsage_select_states',
@@ -76,12 +77,13 @@ def _check_native(path):
              'paired_witness_decision':'perfsage_pair_witness',
               'fused_load_projection':'perfsage_exclusive_projection',
               'function_scope_core':'perfsage_analyze_function_scope',
+              'raw_function_measurement':'perfsage_measure_function_scopes',
               'running_scope_core':'perfsage_analyze_running_scope',
               'registered_trace_context':'perfsage_trace_context_abi',
                 'multi_thread_function_scope':'perfsage_multithread_function_abi',
                 'wait_graph_engine':'perfsage_wait_graph_register',
                 'wake_responsibility':'perfsage_wait_rank',
-                'paired_investigation':'perfsage_pair_session_create',
+                'paired_investigation':'perfsage_decide_pairs',
                 'sleep_investigation':'perfsage_sleep_investigation_plan',
                 'blocker_priority':'perfsage_blocker_priority',
                 'blocked_leaf':'perfsage_blocked_leaf',
@@ -106,7 +108,28 @@ def _check_native(path):
         library.perfsage_frame_engine_abi.restype=ctypes.c_int
         frame_abi=int(library.perfsage_frame_engine_abi())
     capabilities['whole_frame_computation']=capabilities['whole_frame_computation'] and frame_abi==7
-    return dict(interval_abi=interval_abi,trace_lexer_abi=trace_abi,whole_frame_abi=frame_abi,trace_context_abi=context_abi,
+    pair_abi=None
+    if hasattr(library,'perfsage_pair_decision_abi'):
+        library.perfsage_pair_decision_abi.restype=ctypes.c_int
+        pair_abi=int(library.perfsage_pair_decision_abi())
+    capabilities['paired_investigation']=capabilities['paired_investigation'] and pair_abi==1
+    function_abi=None;measurement_abi=None
+    if hasattr(library,'perfsage_function_scope_abi'):
+        library.perfsage_function_scope_abi.restype=ctypes.c_int
+        function_abi=int(library.perfsage_function_scope_abi())
+    if hasattr(library,'perfsage_function_measurement_abi'):
+        library.perfsage_function_measurement_abi.restype=ctypes.c_int
+        measurement_abi=int(library.perfsage_function_measurement_abi())
+    capabilities['raw_function_measurement']=capabilities['raw_function_measurement'] and measurement_abi==2
+    capabilities['measured_function_groups']=function_abi==3
+    text_abi=None
+    if hasattr(library,'perfsage_text_replacements_abi'):
+        library.perfsage_text_replacements_abi.restype=ctypes.c_int
+        text_abi=int(library.perfsage_text_replacements_abi())
+    capabilities['literal_replacements']=text_abi==1
+    return dict(interval_abi=interval_abi,trace_lexer_abi=trace_abi,whole_frame_abi=frame_abi,trace_context_abi=context_abi,paired_decision_abi=pair_abi,
+                function_scope_abi=function_abi,function_measurement_abi=measurement_abi,
+                text_replacements_abi=text_abi,
                 numeric_kernels=capabilities)
 
 

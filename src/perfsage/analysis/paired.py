@@ -87,38 +87,31 @@ rows are new explanations only; the original statistical primary stays intact.
     excluded=allowed is not None and target.get('thread_id') not in {int(t) for t in allowed}
     ambiguous=any(((f.get('result') or {}).get('thread_identity') or {}).get('status')=='multiple_incarnations'
                   for f in (target,baseline))
-    eligible=not excluded and not ambiguous and delta>=threshold
-    from .paired_kernel import create
-    session=create(target,baseline,threshold,[excluded,ambiguous,
-        _coverage(target) if eligible else False,_coverage(baseline) if eligible else False])
     from .decision_kernel import pair_state_plan, pair_witness
-    native_plan = pair_state_plan([ts.get(state,0)-bs.get(state,0) for state in STATES],threshold) if session is None else None
-    if session is not None:
-        branches=[STATES[int(i)] for i in session.plan[2:7]]
-    else:
-        branches = ([STATES[int(i)] for i in native_plan[:len(STATES)]] if native_plan is not None else
-                    sorted(STATES,key=lambda state:-(ts.get(state,0)-bs.get(state,0))))
+    native_plan = pair_state_plan([ts.get(state,0)-bs.get(state,0) for state in STATES],threshold)
+    branches = ([STATES[int(i)] for i in native_plan[:len(STATES)]] if native_plan is not None else
+                sorted(STATES,key=lambda state:-(ts.get(state,0)-bs.get(state,0))))
     output['state_comparison']=[dict(state=state,target_ns=ts.get(state,0),
         baseline_ns=bs.get(state,0),delta_ns=ts.get(state,0)-bs.get(state,0)) for state in branches]
     output['investigation_plan']=([STATES[int(i)] for i in native_plan[len(STATES)+1:len(STATES)+1+int(native_plan[len(STATES)])]]
         if native_plan is not None else [state for state in branches if ts.get(state,0)-bs.get(state,0)>=threshold])
-    if session is not None:
-        output['investigation_plan']=[STATES[int(i)] for i in session.plan[7:7+int(session.plan[1])]]
     output['investigation_order']=[]
-    if (session.plan[0]==1 if session is not None else excluded):
+    if excluded:
         output['diagnostics'].append(dict(reason='thread_excluded_by_constraint'))
         return output
-    if (session.plan[0]==2 if session is not None else ambiguous):
+    if ambiguous:
         output['diagnostics'].append(dict(reason='ambiguous_thread_identity'))
         return output
-    if (session.plan[0] in (3,4) if session is not None else delta < threshold):
+    if delta < threshold:
         output['status'] = 'no_regression' if delta <= 0 else 'no_material_regression'
         output['diagnostics'].append(dict(reason=output['status']))
         return output
-    if (session.plan[0]==5 if session is not None else not _coverage(target) or not _coverage(baseline)):
+    if not _coverage(target) or not _coverage(baseline):
         output['diagnostics'].append(dict(reason='incomplete_scheduler_coverage'))
         return output
-    for state in session.states() if session is not None else output['investigation_plan']:
+    candidate_groups=[]
+    for state in output['investigation_plan']:
+        diagnostic_start=len(output['diagnostics'])
         increase = ts.get(state, 0) - bs.get(state, 0)
         output['investigation_order'].append(state)
         # Shared investigation starts from the pair's raw delta, not a target
@@ -184,12 +177,18 @@ rows are new explanations only; the original statistical primary stays intact.
                     evidence=cause['evidence']+'；基线区间 Sleep %.2f ms，GC等待保守增量 %.2f ms。' % (
                         bs.get(state, 0)/1e6, amount/1e6), trace_markers=cause['trace_markers'],
                     baseline_trace_markers=[], investigation_detail=cause['investigation_detail']))
-        native_witness = (session.witness([c['amount'] for c in candidates]) if session is not None else
-                          pair_witness([c['amount'] for c in candidates],threshold,increase,delta-output['explained_ns']))
-        if session is not None and native_witness is None:
-            # Legacy unbounded/fractional evidence keeps the original oracle;
-            # previous accepted amounts already exist in the projected output.
-            session=None
+        diagnostics=output['diagnostics'][diagnostic_start:]
+        del output['diagnostics'][diagnostic_start:]
+        candidate_groups.append((state,increase,candidates,diagnostics))
+    # Complete independent candidates are sent once; the native reducer owns
+    # priority, accepted contribution caps and stable final ordering.
+    from .paired_kernel import decide
+    decision=decide(target,baseline,threshold,[excluded,ambiguous,True,True],
+                    {state:[c['amount'] for c in candidates] for state,_,candidates,_ in candidate_groups})
+    for state,increase,candidates,diagnostics in candidate_groups:
+        output['diagnostics'].extend(diagnostics)
+        native_witness=(decision['witnesses'][STATES.index(state)] if decision is not None else
+                        pair_witness([c['amount'] for c in candidates],threshold,increase,delta-output['explained_ns']))
         if native_witness is None:
             candidates = [c for c in candidates if c['amount'] >= threshold]
         if (native_witness[0]<0 if native_witness is not None else not candidates):
@@ -212,7 +211,7 @@ rows are new explanations only; the original statistical primary stays intact.
                      target_observation_id=target.get('observation_id'), baseline_observation_id=baseline.get('observation_id'))
         output['causes'].append(cause)
         output['explained_ns'] += amount
-    final=session.finish() if session is not None else None
+    final=decision['final'] if decision is not None else None
     if final is not None:
         output['causes']=[output['causes'][int(i)] for i in final[4:4+int(final[3])]]
         output['explained_ns']=int(final[1])

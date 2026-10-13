@@ -7,6 +7,7 @@ stay in the application and are restored only after the complete result returns.
 import ctypes
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 
 from .decision_models import FunctionLoadCandidates
 from .function_load import canonical_node_key
@@ -22,7 +23,7 @@ class _Scope(ctypes.Structure):
         ('deltas', _DP), ('name_count', ctypes.c_size_t),
         ('paired', ctypes.c_int64), ('duration', ctypes.c_int64),
         ('minimum_ms', ctypes.c_double), ('minimum_ratio', ctypes.c_double),
-        ('call_threads', _IP), ('scheduler_threads', _IP)]
+        ('call_threads', _IP), ('scheduler_threads', _IP),('measured_loads',_IP)]
 
 
 class _Result(ctypes.Structure):
@@ -69,6 +70,7 @@ class FunctionScopePacket:
     owner: object = None
     call_threads: object = None
     scheduler_threads: object = None
+    measured_loads: object = None
 
 
 def prepare_function_scope(functions, running, comparison, duration, policy):
@@ -108,7 +110,8 @@ def prepare_function_scope(functions, running, comparison, duration, policy):
             return FunctionScopePacket(calls,scheduler,ranks,array,names,sources,
                 tuple(row[1] for row in deltas),comparison.get('status') in ('paired','cohort'),
                 duration,minimum_ms,minimum_ratio,owner,
-                getattr(encoded,'call_threads',None),getattr(encoded,'scheduler_threads',None))
+                getattr(encoded,'call_threads',None),getattr(encoded,'scheduler_threads',None),
+                getattr(encoded,'function_loads',None))
     names, nodes, identities, records, sources = {}, {None: 0}, {}, [], []
     thread_codes, call_threads, thread_sources = {}, [], {}
     def node(value, tid):
@@ -180,6 +183,12 @@ def prepare_function_scope(functions, running, comparison, duration, policy):
         call_threads=codes[0],scheduler_threads=codes[1])
 
 
+@lru_cache(maxsize=8)
+def _measured_scope_available(library):
+    from .decision_kernel import _bound
+    return hasattr(library,'perfsage_function_scope_abi') and _bound(library,'perfsage_function_scope_abi',())()==3
+
+
 def _function_buffers(packet):
     import numpy as np
     size = len(packet.names)
@@ -200,10 +209,18 @@ def _function_buffers(packet):
         for codes,expected_count in ((packet.call_threads,len(packet.calls)),(packet.scheduler_threads,len(packet.scheduler))):
             if not isinstance(codes,np.ndarray) or codes.dtype!=np.int64 or codes.shape!=(expected_count,) or not codes.flags.c_contiguous:
                 raise ValueError('invalid core packet thread column')
-    scope = _Scope(2 if multi else 1, pointer(packet.calls), len(packet.calls), pointer(packet.scheduler),
+    measured=packet.measured_loads
+    if measured is not None:
+        if (not isinstance(measured,np.ndarray) or measured.dtype!=np.int64 or
+                measured.shape!=(size,6) or not measured.flags.c_contiguous or measured.flags.writeable):
+            raise ValueError('invalid immutable function load groups')
+        from perfsage.interval_ops import native_library
+        if not _measured_scope_available(native_library()):measured=None
+    scope = _Scope(3 if measured is not None else 2 if multi else 1, pointer(packet.calls), len(packet.calls), pointer(packet.scheduler),
         len(packet.scheduler), pointer(packet.ranks), packet.deltas.ctypes.data_as(_DP),
         size, int(packet.paired), packet.duration, packet.minimum_ms, packet.minimum_ratio,
-        pointer(packet.call_threads) if multi else None,pointer(packet.scheduler_threads) if multi else None)
+        pointer(packet.call_threads) if multi else None,pointer(packet.scheduler_threads) if multi else None,
+        pointer(measured) if measured is not None else None)
     result = _Result(pointer(groups), pointer(order), pointer(selection))
     return scope, result, groups, order, selection
 
@@ -242,6 +259,79 @@ def analyze_function_scope(functions, running, comparison, duration, policy):
         return None
     packet = prepare_function_scope(functions, running or [], comparison, duration, policy or {})
     return execute_function_scope(packet) if packet is not None else None
+
+
+class _Measurement(ctypes.Structure):
+    _fields_=[('scope',ctypes.POINTER(_Scope)),('groups',_IP),('loads',_IP)]
+
+
+def _project_measurement(names,groups):
+    """Each consumer owns its label dictionaries; numerical facts stay read-only."""
+    summary={}
+    for name,values in zip(names,groups.reshape(-1,6)):
+        calls,wall,running,exclusive_running,exclusive_wall,eligible=map(int,values)
+        item=dict(calls=calls,wall_ns=wall,running_ns=running)
+        if eligible:item.update(exclusive_running_ns=exclusive_running,exclusive_wall_ns=exclusive_wall)
+        summary[name]=item
+    return summary
+
+
+def measure_function_scopes(results):
+    """Batch raw inclusive/exclusive facts; no comparison or cause selection."""
+    from .decision_kernel import supports,_bound
+    results=list(results);output=[None]*len(results)
+    packets=[];positions=[];native_ok=None
+    for position,result in enumerate(results):
+        functions=result.get('functions',[])
+        encoded=getattr(functions,'_native_scope',None)
+        cached=getattr(encoded,'measurements',None)
+        if cached is not None and len(encoded.calls)==len(functions):
+            import numpy as np
+            if (not isinstance(cached,np.ndarray) or cached.dtype!=np.int64 or
+                    cached.shape!=(len(encoded.names),6) or not cached.flags.c_contiguous or
+                    cached.flags.writeable):raise ValueError('invalid immutable function measurement')
+            output[position]=_project_measurement(encoded.names,cached)
+            continue
+        if native_ok is None:
+            from perfsage.interval_ops import native_library
+            library=native_library()
+            native_ok=(supports('perfsage_function_measurement_abi') and
+                       _bound(library,'perfsage_function_measurement_abi',())()==2)
+        if not native_ok:continue
+        # Inclusive accounting preserves raw keys and arithmetic. The narrow
+        # native scope must not normalize empty names or truncate fractions.
+        if any(not isinstance(row.get('name'),str) or not row['name'] or
+               any(not isinstance(value,int) for value in (row.get('start_ns'),row.get('end_ns'),
+                    row.get('states_ns',{}).get('running',0))) for row in functions):continue
+        if not functions:output[position]={};continue
+        packet=prepare_function_scope(functions,(result.get('resource_context') or {}).get('target_running_intervals') or [],
+            {},0,dict(function_load_min_duration_ms=0,function_load_min_running_ratio=0))
+        if packet is None:continue
+        buffers=_function_buffers(packet)
+        import numpy as np
+        loads=np.empty((len(packet.names),6),dtype=np.int64)
+        packets.append((packet,buffers,functions,encoded,loads));positions.append(position)
+    if not packets:return output
+    requests=(_Measurement*len(packets))(*[_Measurement(ctypes.pointer(buffers[0]),
+        buffers[2].ctypes.data_as(_IP),loads.ctypes.data_as(_IP)) for packet,buffers,_,_,loads in packets])
+    from perfsage.interval_ops import native_library
+    function=_bound(native_library(),'perfsage_measure_function_scopes',
+                    (ctypes.POINTER(_Measurement),ctypes.c_size_t))
+    if function(requests,len(requests)):return output
+    from .columns import ScopeColumns
+    from dataclasses import replace
+    for position,(packet,buffers,functions,encoded,loads) in zip(positions,packets):
+        buffers[2].flags.writeable=False
+        groups=buffers[2].reshape(-1,6)
+        groups.flags.writeable=False
+        loads.flags.writeable=False
+        # Only immutable generation columns carry reuse. New composed scopes
+        # get a fresh descriptor and never inherit participant measurements.
+        if (isinstance(encoded,ScopeColumns) and packet.calls is encoded.calls and
+                getattr(functions,'_native_scope',None) is encoded):
+            functions._native_scope=replace(encoded,measurements=groups,function_loads=loads)
+        output[position]=_project_measurement(packet.names,groups)
+    return output
 
 
 def prepare_running_scope(observation, result, comparison, duration, policy):

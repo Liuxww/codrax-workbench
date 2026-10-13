@@ -21,8 +21,11 @@ struct PerfsageFunctionScope {
     // ABI 2: separate scheduler axes; null for ABI 1 compatibility.
     const int64_t* call_threads;
     const int64_t* scheduler_threads;
+    // ABI 3: already measured immutable groups, six columns per name.
+    const int64_t* measured_loads;
 };
 PERFSAGE_KERNEL int perfsage_multithread_function_abi();
+PERFSAGE_KERNEL int perfsage_function_scope_abi();
 struct PerfsageFunctionResult {
     int64_t* groups; // calls,exclusive Running/wall,inclusive Running/wall,leaf calls
     int64_t* order; // populated name codes; unused tail is -1
@@ -30,6 +33,17 @@ struct PerfsageFunctionResult {
 };
 PERFSAGE_KERNEL int perfsage_analyze_function_scope(
     const PerfsageFunctionScope*, PerfsageFunctionResult*);
+
+// Raw measurement, not a verdict: all-row calls/wall/Running plus eligible
+// exclusive Running/wall and eligible call count per name. Includes markers
+// in inclusive accounting; excludes them only from exclusive work.
+struct PerfsageFunctionMeasurement {
+    const PerfsageFunctionScope* scope;
+    int64_t* groups; // six columns per name
+    int64_t* loads; // complete eligible load groups, six columns per name
+};
+PERFSAGE_KERNEL int perfsage_function_measurement_abi();
+PERFSAGE_KERNEL int perfsage_measure_function_scopes(const PerfsageFunctionMeasurement*,size_t);
 
 struct PerfsageRunningScope {
     uint64_t abi_version;
@@ -61,14 +75,21 @@ struct PerfsageRunningResult {
 PERFSAGE_KERNEL int perfsage_analyze_running_scope(
     const PerfsageRunningScope*, PerfsageRunningResult*);
 
-// Raw paired investigation owns gating, branch order and conservative budgets.
-PERFSAGE_KERNEL int perfsage_pair_session_create(const int64_t*,int64_t,int64_t,int64_t,
-    const int64_t*,void**);
-PERFSAGE_KERNEL void perfsage_pair_session_free(void*);
-PERFSAGE_KERNEL int perfsage_pair_session_plan(const void*,int64_t*);
-PERFSAGE_KERNEL int perfsage_pair_session_next(void*,int64_t*);
-PERFSAGE_KERNEL int perfsage_pair_session_witness(void*,const int64_t*,size_t,int64_t*);
-PERFSAGE_KERNEL int perfsage_pair_session_finish(const void*,int64_t*);
+// Each bounded raw-pair decision is synchronous and independent. Candidate
+// rows: state code, local candidate index, contribution. No published verdict
+// enters the kernel. Witnesses are indexed by state; final order indexes only
+// accepted witnesses in investigation order.
+struct PerfsagePairRequest {
+    const int64_t* states; // target five states, baseline five states
+    int64_t target,baseline,threshold;
+    const int64_t* flags; // excluded,ambiguous,target coverage,baseline coverage
+    const int64_t* candidates;size_t candidate_count;
+    int64_t* plan; // status,count,ordered states[5],selected states[5]
+    int64_t* witnesses; // five rows: candidate index,clipped amount,accepted
+    int64_t* final; // status,explained,unexplained,count,accepted order[5]
+};
+PERFSAGE_KERNEL int perfsage_pair_decision_abi();
+PERFSAGE_KERNEL int perfsage_decide_pairs(const PerfsagePairRequest*,size_t);
 // Sleep flags: Java lock, blocker facts, episodes, lock impact, blocker impact,
 // joint frame, blocker tid. Output: branch, cycle/depth gate.
 PERFSAGE_KERNEL int perfsage_sleep_investigation_plan(const int64_t*,const int64_t*,size_t,int64_t,int64_t*);

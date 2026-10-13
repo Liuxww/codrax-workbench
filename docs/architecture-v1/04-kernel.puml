@@ -40,9 +40,11 @@ class DependencyInvestigator <<C++>> {
 }
 class DifferenceInvestigator <<C++>> {
   +compare(pair, facts, budget): DifferenceResult
+  +reduce_candidate_batch(raw_pairs, candidates): DifferenceDecisions
 }
 class StatisticsProjector <<C++>> {
   +project(decisions, accounting): MeasurementBatch
+  +measure_functions(scopes): FunctionMeasurementBatch
 }
 class AnalysisBatch <<value>> {
   +scope_requests: ScopeRequests

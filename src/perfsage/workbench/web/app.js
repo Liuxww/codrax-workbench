@@ -212,7 +212,7 @@ function registrationForm(open) {
   $('login-password').value = ''; $('register-password').value = ''; $('register-confirm').value = '';
 }
 function rows(result, key) {return Array.isArray(result) ? result : result?.items || result?.[key] || [];}
-function node(tag, text, className) {const value = document.createElement(tag); if (text !== undefined) value.textContent = String(text); if (className) value.className = className; return value;}
+function node(tag, text, className) {const value = document.createElement(tag); if (text !== undefined && text !== null) value.textContent = String(text); if (className) value.className = className; return value;}
 function button(text, action) {const result = node('button', text); result.type = 'button'; result.addEventListener('click', () => guarded(async () => {if(result.disabled) return; result.disabled = true; try {await action();} finally {result.disabled = false;}})); return result;}
 function capability(action) {
   const project = state.project;

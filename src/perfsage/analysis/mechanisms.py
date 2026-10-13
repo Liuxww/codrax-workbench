@@ -389,20 +389,24 @@ def _mechanism_candidates(finding, *, include_blocker=True, allow_common=False):
 
 def build_frame_mechanism_context(findings, candidate_cache=None):
     """Count recurrence among analyzed target jank frames, never all frames."""
-    totals=defaultdict(int);dirty=defaultdict(int)
-    for finding in findings:
-        if finding.get('side')!='target' or finding.get('metric_kind')!='jank':continue
-        scope=finding.get('scope') or {}
-        key=(_platform(finding),scope.get('application'),scope.get('test_case'))
-        totals[key]+=1
-        candidates=_mechanism_candidates(finding)
-        if candidate_cache is not None:
-            candidate_cache[finding['observation_id']]=candidates
-        for row in candidates:
-            if row['id']=='harmony_dirty_layout':
-                dirty[(key,row['title'])]+=1
-    return {key:dict(total=total,dirty_layout={title:count
-        for (group,title),count in dirty.items() if group==key}) for key,total in totals.items()}
+    from .statistical_projection import count_groups
+    def records():
+        for finding in findings:
+            if finding.get('side')!='target' or finding.get('metric_kind')!='jank':continue
+            scope=finding.get('scope') or {}
+            key=(_platform(finding),scope.get('application'),scope.get('test_case'))
+            yield (0,key)
+            candidates=_mechanism_candidates(finding)
+            if candidate_cache is not None:
+                candidate_cache[finding['observation_id']]=candidates
+            for row in candidates:
+                if row['id']=='harmony_dirty_layout':yield (1,key,row['title'])
+    context={}
+    for group,count in count_groups(records()):
+        kind,key=group[:2]
+        if kind==0:context[key]=dict(total=count,dirty_layout={})
+        else:context[key]['dirty_layout'][group[2]]=count
+    return context
 
 
 def frame_mechanism_hypotheses(finding, *, baseline=None, context=None, limit=2,

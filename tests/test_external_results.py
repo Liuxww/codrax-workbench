@@ -20,6 +20,28 @@ def test_stream_writer_consumes_findings_once_and_keeps_pool_external(tmp_path):
     assert not list(tmp_path.glob('codrax-result-*'))
 
 
+def test_atomic_json_writer_preserves_small_and_nested_external_rows(tmp_path):
+    from perfsage.vnext.artifact_io import write_json
+    for count in (0,1,3,300):
+        with JsonRows(directory=tmp_path) as rows:
+            expected=[{'id':i,'text':'中文'} for i in range(count)]
+            for row in expected:rows.append_row(row)
+            path=tmp_path/('rows-'+str(count)+'.json')
+            write_json(path,{'nested':{'rows':rows}})
+            assert json.loads(path.read_text(encoding='utf8'))=={'nested':{'rows':expected}}
+
+
+def test_atomic_json_writer_replays_encoded_rows_without_hydration(tmp_path,monkeypatch):
+    from perfsage.vnext.artifact_io import write_json
+    with JsonRows(directory=tmp_path) as rows:
+        rows.append_row({'text':'中文\n','number':2.5});rows.append_row({'empty':None})
+        def forbidden(*args):raise AssertionError('encoded rows were decoded')
+        monkeypatch.setattr(JsonRows,'__iter__',forbidden)
+        monkeypatch.setattr(JsonRows,'__getitem__',forbidden)
+        path=tmp_path/'encoded.json';write_json(path,{'rows':rows})
+        assert json.loads(path.read_text(encoding='utf8'))=={'rows':[{'text':'中文\n','number':2.5},{'empty':None}]}
+
+
 def test_metadata_byte_copy_preserves_evidence_and_is_atomic(tmp_path,monkeypatch):
     value=fixture();value['task_graph']={'nodes':[{'kind':'render','status':'pending'}]}
     path=tmp_path/'analysis.json';write_result(path,value)

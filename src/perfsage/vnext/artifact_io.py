@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+from .external_rows import JsonRows
 
 
 _ENCODER=json.JSONEncoder(ensure_ascii=False,separators=(',',':'))
@@ -12,6 +13,7 @@ def _bounded_record(value):
     pending=[value];seen=set();nodes=256;characters=32768
     while pending:
         current=pending.pop();nodes-=1
+        if isinstance(current,JsonRows):return False
         if nodes<0:return False
         if isinstance(current,str):characters-=len(current)
         elif isinstance(current,(dict,list,tuple)):
@@ -39,6 +41,13 @@ def _json_key(key):
 
 
 def _json_chunks(value,active=None):
+    if isinstance(value,JsonRows):
+        yield '['
+        for position,row in enumerate(value.iter_encoded()):
+            if position:yield ','
+            yield row
+        yield ']'
+        return
     # JSONEncoder.encode uses CPython's native encoder for a bounded block.
     # Large containers are streamed; an individual oversized scalar is the
     # unavoidable allocation bound, not a second full Trace/result string.

@@ -13,6 +13,8 @@ class ScopeColumns:
     sources: tuple
     call_threads: object = None
     scheduler_threads: object = None
+    measurements: object = None
+    function_loads: object = None
 
     def __iter__(self):
         return iter((self.owner,self.calls,self.scheduler,self.names,self.ranks,self.sources))
@@ -24,13 +26,15 @@ class ScopeColumns:
         return _restore_columns, (np.asarray(self.calls),np.asarray(self.scheduler),
             self.names,np.asarray(self.ranks),self.sources,
             None if self.call_threads is None else np.asarray(self.call_threads),
-            None if self.scheduler_threads is None else np.asarray(self.scheduler_threads))
+            None if self.scheduler_threads is None else np.asarray(self.scheduler_threads),
+            None if self.measurements is None else np.asarray(self.measurements),
+            None if self.function_loads is None else np.asarray(self.function_loads))
 
 
-def _restore_columns(calls,scheduler,names,ranks,sources,call_threads,scheduler_threads):
-    for column in (calls,scheduler,ranks,call_threads,scheduler_threads):
+def _restore_columns(calls,scheduler,names,ranks,sources,call_threads,scheduler_threads,measurements=None,function_loads=None):
+    for column in (calls,scheduler,ranks,call_threads,scheduler_threads,measurements,function_loads):
         if column is not None: column.flags.writeable=False
-    return ScopeColumns(None,calls,scheduler,names,ranks,sources,call_threads,scheduler_threads)
+    return ScopeColumns(None,calls,scheduler,names,ranks,sources,call_threads,scheduler_threads,measurements,function_loads)
 
 
 def combine(parts, functions, thread_ids, source_id, *, identity_from_node=False):

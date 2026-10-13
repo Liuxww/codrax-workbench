@@ -61,6 +61,7 @@ class AnalysisWorker <<service>> {
 class PublicationService <<service>> {
   +commit(completion, lease, request_revision): ResultSetRef
   +finalize_if_current(task, request_revision): ArtifactRefs
+  +export_review(result_ref, privacy_scope): ArtifactRef
 }
 interface ArtifactRepository <<interface>> {
   +stage_manifest(completion): CommitRef

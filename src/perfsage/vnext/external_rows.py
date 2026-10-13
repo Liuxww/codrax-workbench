@@ -59,6 +59,12 @@ class JsonRows(list):
     def __iter__(self):
         for index in range(len(self)):yield self[index]
 
+    def iter_encoded(self):
+        """Replay owned compact UTF-8 rows without decoding their JSON objects."""
+        for start,length in self._spans:
+            self._file.seek(start)
+            yield self._file.read(length).decode('utf8')
+
     def close(self):self._file.close()
     def __enter__(self):return self
     def __exit__(self,*args):self.close()

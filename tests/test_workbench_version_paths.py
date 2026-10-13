@@ -1,6 +1,7 @@
 """Database paths become bounded platform GET downloads and scoped tool inputs."""
 import io
 import json
+import time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from threading import Thread
@@ -46,6 +47,7 @@ def download_server():
         def log_message(self,*args):pass
         def do_GET(self):
             state['calls'].append(self.path)
+            if state.get('header_delay'):time.sleep(state['header_delay'])
             if state['failure'] and self.path.endswith(state['failure']):self.send_error(404);return
             data=(state['payload'] if self.path.endswith('operations.zip') else
                   json.dumps({'8:1':{'42':'/data/music'}}).encode() if self.path.endswith('io-map.json') else TRACE)
@@ -53,6 +55,43 @@ def download_server():
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler);thread=Thread(target=server.serve_forever,daemon=True);thread.start()
     try:yield state,'http://127.0.0.1:'+str(server.server_port)+'/files'
     finally:server.shutdown();server.server_close();thread.join()
+
+
+@pytest.mark.parametrize('budget,expected',[(3600,60),(10,10)])
+def test_response_wait_allows_slow_auxiliary_generation_without_exceeding_budget(monkeypatch,budget,expected):
+    from perfsage.workbench import version_path_downloads as downloads
+    class Opener:
+        def open(self,*args,**kwargs):
+            assert kwargs['timeout']==expected
+            raise TimeoutError('synthetic header wait')
+    monkeypatch.setattr(downloads,'build_opener',lambda *args:Opener())
+    with pytest.raises(WorkbenchError) as caught:
+        downloads.download_path({'base_url':'http://example.test'},'inode.json',None,lambda:False,budget)
+    assert caught.value.code=='timeout' and caught.value.retryable
+
+
+def test_wrapped_socket_timeout_is_reported_as_timeout(monkeypatch):
+    from urllib.error import URLError
+    from perfsage.workbench import version_path_downloads as downloads
+    class Opener:
+        def open(self,*args,**kwargs):raise URLError(TimeoutError('synthetic connect wait'))
+    monkeypatch.setattr(downloads,'build_opener',lambda *args:Opener())
+    with pytest.raises(WorkbenchError) as caught:
+        downloads.download_path({'base_url':'http://example.test'},'inode.json',None,lambda:False,3600)
+    assert caught.value.code=='timeout' and caught.value.status==504 and caught.value.retryable
+
+
+def test_auxiliary_endpoint_can_wait_longer_than_old_five_second_limit(download_server):
+    from perfsage.workbench.version_path_downloads import download_path
+    state,url=download_server;state['header_delay']=5.2
+    class Sink:
+        limits={'max_upload_bytes':1024*1024}
+        size=0
+        def __init__(self):self.data=bytearray()
+        def write(self,data):self.data.extend(data);self.size+=len(data)
+    sink=Sink()
+    download_path({'base_url':url},'capture/io-map.json',sink,lambda:False,60)
+    assert json.loads(sink.data)=={'8:1':{'42':'/data/music'}}
 
 
 def configure_paths(local_tool,url):

@@ -3,7 +3,7 @@ from statistics import median
 from .rules import exclusive_function_load
 
 
-def _function_summary(result):
+def _reference_function_summary(result):
     from .statistical_projection import project_integer_groups
     summary = {name:dict(calls=values[0],wall_ns=values[1],running_ns=values[2])
         for name,values in project_integer_groups(
@@ -15,6 +15,24 @@ def _function_summary(result):
         item=summary.setdefault(row['name'],dict(calls=0,wall_ns=0,running_ns=0))
         item['exclusive_running_ns']=row['running_ns'];item['exclusive_wall_ns']=row['wall_ns']
     return summary
+
+
+def function_summaries(results):
+    from itertools import islice
+    from .core import measure_function_scopes
+    iterator=iter(results);summaries=[]
+    while True:
+        # Same bounded preparation size as independent root batches; this is
+        # not a sample, investigation budget or Worker limit.
+        batch=list(islice(iterator,8))
+        if not batch:return summaries
+        native=measure_function_scopes(batch)
+        summaries.extend(value if value is not None else _reference_function_summary(result)
+                         for value,result in zip(native,batch))
+
+
+def _function_summary(result):
+    return function_summaries([result])[0]
 
 
 def _resource_summary(result):
@@ -86,7 +104,7 @@ def _resource_summary_delta(target,baseline):
 def measure_pair(target,baseline):
     """Measure both raw fact records without reading or mutating conclusions."""
     target_states=target['result'].get('states_ns',{});base_states=baseline['result'].get('states_ns',{})
-    tf,bf=_function_summary(target['result']),_function_summary(baseline['result'])
+    tf,bf=function_summaries([target['result'],baseline['result']])
     names=sorted(set(tf)|set(bf));functions=[]
     for name in names:
         t=tf.get(name,{});b=bf.get(name,{})

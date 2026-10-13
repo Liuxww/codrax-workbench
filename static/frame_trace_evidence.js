@@ -167,6 +167,30 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     return [...grouped.values()].flatMap(groups=>groups.sort((a,b)=>Number(b.marked)-Number(a.marked)||b.impact_ms-a.impact_ms||b.count-a.count).slice(0,2))
       .sort((a,b)=>a.source_ms-b.source_ms);
   }
+  function wakeupThreadRanks(w,threads,relations){
+    const ranks=new Map(),main=String(w.main_thread_key??threads.keys().next().value);
+    const incoming=new Map();
+    for(const group of relations)for(const edge of group.members||[group]){
+      if(edge.kind!=='wakeup')continue;
+      const target=String(edge.target_thread);
+      if(!incoming.has(target))incoming.set(target,[]);
+      incoming.get(target).push(edge);
+    }
+    for(const edges of incoming.values())edges.sort((a,b)=>b.target_ms-a.target_ms||b.source_ms-a.source_ms);
+    // Most recent main-thread wake first, followed by its recorded upstream
+    // wakes. A later wake cannot be the predecessor of an earlier one.
+    const pending=[{key:main,time:Infinity}];
+    while(pending.length){
+      const {key,time}=pending.pop();
+      if(ranks.has(key))continue;
+      ranks.set(key,ranks.size);
+      const edges=(incoming.get(key)||[]).filter(edge=>edge.target_ms<=time);
+      for(let index=edges.length-1;index>=0;index--){
+        const edge=edges[index];pending.push({key:String(edge.source_thread),time:edge.source_ms});
+      }
+    }
+    return ranks;
+  }
   function windowView(w,label,open){
     if(!w)return '';
     const id='frame-evidence-'+(++serial),duration=Math.max(.01,w.duration_ms),x=t=>180+t/duration*920;
@@ -229,8 +253,10 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       }
     }
     const threadRank=key=>{const index=(w.thread_order||[]).indexOf(key);return index<0?Number.MAX_SAFE_INTEGER:index;};
+    const wakeRanks=w.source_kind==='startup_trace_facts'?new Map():wakeupThreadRanks(w,byThread,displayedRelations);
     const orderedThreads=[...byThread.entries()].sort((a,b)=>
       (a[0]===String(w.main_thread_key)?-1:0)-(b[0]===String(w.main_thread_key)?-1:0)||
+      (wakeRanks.get(String(a[0]))??Number.MAX_SAFE_INTEGER)-(wakeRanks.get(String(b[0]))??Number.MAX_SAFE_INTEGER)||
       threadRank(a[0])-threadRank(b[0]));
     orderedThreads.forEach(([key,tracks])=>{
       const threadTop=y;

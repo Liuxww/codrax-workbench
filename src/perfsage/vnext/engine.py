@@ -1095,7 +1095,7 @@ def fact_capabilities(raw):
 
 
 from ..analysis.paired_facts import (
-    _function_summary, _resource_summary, _resource_delta, _resource_summary_delta,
+    _function_summary, function_summaries, _resource_summary, _resource_delta, _resource_summary_delta,
     _attach_pair_comparison,
 )
 
@@ -1163,7 +1163,7 @@ def attach_comparisons(observations,contract=None):
             states={}
             for name in sorted({name for row in rows for name in row['result'].get('states_ns',{})}):
                 states[name]=median([row['result'].get('states_ns',{}).get(name,0) for row in rows])
-            summaries=[_function_summary(row['result']) for row in rows]
+            summaries=function_summaries(row['result'] for row in rows)
             functions={}
             for name in sorted({name for summary in summaries for name in summary}):
                 functions[name]={field:median([summary.get(name,{}).get(field,0) for summary in summaries])

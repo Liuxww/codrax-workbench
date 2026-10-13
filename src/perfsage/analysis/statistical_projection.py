@@ -2,6 +2,19 @@
 from .decision_kernel import project_counts
 
 
+def count_groups(records):
+    """Unit observations: compact codes, native counts, first-seen label order."""
+    import numpy as np
+    labels = {}
+    codes = []
+    for group in records:
+        codes.append(labels.setdefault(group, len(labels)))
+    if not codes:
+        return []
+    counts = np.bincount(np.asarray(codes, dtype=np.intp), minlength=len(labels))
+    return [(group, int(counts[code])) for group, code in labels.items()]
+
+
 def project_integer_groups(records, *, dedup_scope=1):
     """First-owner identity accounting, stable group order, exact integer sums.
 

@@ -179,12 +179,32 @@ class Scheduler:
             rows=db.execute("SELECT * FROM jobs WHERE kind=? AND status IN ('accepted','queued','ready') ORDER BY created,id",(kind,)).fetchall()
             unresolved=db.execute("SELECT * FROM jobs WHERE status='recovery_required' AND pid IS NOT NULL").fetchall()
         live=[row for row in unresolved if process_alive(row['pid'],row['start_identity'])]
-        if kind=='prepare' and sum(row['kind']==kind for row in live)+sum(item['kind']==kind for item in self.active.values())>=1:return []
+        preparation_keys={}
+        occupied_preparation=set()
+        if kind=='prepare':
+            running_ids={row['id'] for row in live if row['kind']=='prepare'} | {
+                key for key,item in self.active.items() if item['kind']=='prepare'}
+            if len(running_ids)>=max(2,self.limits['workers']):return []
+            if self.observed_rss>=self.limits['max_tree_rss_bytes']:return []
+            from .preparation_admission import resources
+            queued_ids={job['id'] for job in rows}
+            with self.store.db() as db:
+                roots={row['id']:row['path'] for row in db.execute('SELECT id,path FROM import_roots')}
+                running_rows=[db.execute('SELECT * FROM jobs WHERE id=?',(key,)).fetchone()
+                              for key in running_ids if key not in queued_ids]
+                for row in rows+running_rows:
+                    if row is None:continue
+                    data=db.execute('SELECT request FROM datasets WHERE id=?',(row['dataset_id'],)).fetchone()
+                    try:frozen=json.loads(data['request']) if data else {}
+                    except (TypeError,ValueError):frozen={}
+                    keys=resources(row['dataset_id'],frozen,roots)
+                    preparation_keys[row['id']]=keys
+                    if row['id'] in running_ids:occupied_preparation.update(keys)
         reserved=sum(allocated_workers(row,self.limits['workers']) for row in live if row['kind']=='analysis')
         free=self.limits['workers']-reserved-sum(item.get('workers',0) for item in self.active.values())
         if kind=='analysis' and free<=0:return []
         if kind=='analysis' and self.observed_rss>=self.limits['max_tree_rss_bytes']:return []
-        eligible=[]
+        eligible=[];queued_preparation=set()
         for job in rows:
             with self.store.db() as db:permitted=authorized(db,job)
             if job['cancel_requested'] or not permitted:
@@ -193,6 +213,7 @@ class Scheduler:
                 self._cancel_engine(job);continue
             if job['scheduled_at'] is not None and job['scheduled_at']>time.time():continue
             if job['pid'] and process_alive(job['pid'],job['start_identity']):continue
+            if kind=='prepare' and (occupied_preparation|queued_preparation).intersection(preparation_keys.get(job['id'],())):continue
             try:request=validate_request(job)
             except WorkbenchError as exc:
                 with self.store.db(write=True) as db:
@@ -230,6 +251,7 @@ class Scheduler:
                     with self.store.db(write=True) as db:db.execute("UPDATE jobs SET status='recovery_required' WHERE id=?",(job['id'],))
                     continue
             eligible.append(job)
+            if kind=='prepare':queued_preparation.update(preparation_keys.get(job['id'],()))
         return eligible
     def _fair(self,rows):
         projects=list(dict.fromkeys(row['project_id'] for row in rows))
@@ -294,7 +316,7 @@ class Scheduler:
                 if status and not status.get('cancel_requested'):
                     reconcile_mapping(self.store,job)
             if self.stop_event.is_set():return
-            for kind,capacity in (('prepare',1),('analysis',self.limits['workers'])):
+            for kind,capacity in (('prepare',max(2,self.limits['workers'])),('analysis',self.limits['workers'])):
                 while sum(item['kind']==kind for item in self.active.values())<capacity:
                     rows=self._queue(kind)
                     if not rows:break
