@@ -32,7 +32,9 @@ class Scheduler:
         self.lock=DispatcherLock(store.root/'scheduler.lock');self.stop_event=Event();self.thread=None
         self.wake_event=Event()
         self.guard=RLock();self.started=False;self.last_project=None;self.last_user={}
-        self.observed_rss=0
+        self.observed_memory=0
+        self.process_limit=self.limits.get('max_task_processes',
+            self.limits['workers']+self.limits['max_parse_workers']+6)
         from .result_cleanup import ResultCleanup
         self.result_cleanup=ResultCleanup(store)
     def start(self,background=True):
@@ -99,12 +101,14 @@ class Scheduler:
             logging.getLogger(__name__).exception('engine cancellation deferred for job %s',job['id'])
     def _poll(self):
         samples={job_id:item['tree'].sample() for job_id,item in self.active.items()}
+        total_uss=sum(sample['uss_bytes'] for sample in samples.values())
+        self.observed_memory=total_uss
         total_rss=sum(sample['rss_bytes'] for sample in samples.values())
-        self.observed_rss=total_rss
         for job_id,item in list(self.active.items()):
             tree=item['tree']
             with self.store.db() as db:job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
-            sample=samples[job_id];sample['global_tree_rss_bytes']=total_rss
+            sample=samples[job_id];sample['global_tree_uss_bytes']=total_uss
+            sample['global_tree_rss_bytes']=total_rss
             sample['memory_budget_bytes']=self.limits['max_tree_rss_bytes']
             sample['disk_free_bytes']=shutil.disk_usage(self.store.root).free
             output_limit=self.limits.get('max_output_bytes')
@@ -125,19 +129,25 @@ class Scheduler:
             stages=projection.get('stage_resources',{})
             stage=stages.setdefault(phase,dict(peak_rss_bytes=0,sampled_seconds=0,cpu_seconds=0))
             stage['peak_rss_bytes']=max(stage['peak_rss_bytes'],sample['rss_bytes'])
+            stage['peak_uss_bytes']=max(stage.get('peak_uss_bytes',0),sample['uss_bytes'])
+            stage['memory_metric']='uss'
             stage['sampled_seconds']+=max(0,sample['elapsed_seconds']-item.get('last_elapsed',0))
             stage['cpu_seconds']+=max(0,sample['cpu_seconds']-item.get('last_cpu',0))
             item['last_elapsed']=sample['elapsed_seconds'];item['last_cpu']=sample['cpu_seconds']
             save_projection(self.store,job_id,job['attempt'],None,resources=sample,stage_resources=stages,**progress_values)
-            exceeded=(total_rss>self.limits['max_tree_rss_bytes'] or
+            process_exceeded=self.process_limit>0 and sample['process_count']>self.process_limit
+            exceeded=(process_exceeded or total_uss>self.limits['max_tree_rss_bytes'] or
                       (self.limits['task_timeout_seconds'] is not None and
                        sample['elapsed_seconds']>self.limits['task_timeout_seconds']) or
                       sample['cpu_seconds']>self.limits.get('task_cpu_seconds',float('inf')) or
                       sample['disk_free_bytes']<self.limits.get('min_free_disk_bytes',0) or
                       (output_limit is not None and sample['output_bytes']>output_limit))
-            if total_rss>self.limits['max_tree_rss_bytes']:
+            if total_uss>self.limits['max_tree_rss_bytes']:
                 save_projection(self.store,job_id,job['attempt'],None,resource_limit_kind='memory',
-                                memory_budget_bytes=self.limits['max_tree_rss_bytes'],memory_observed_bytes=total_rss)
+                                memory_budget_bytes=self.limits['max_tree_rss_bytes'],memory_observed_bytes=total_uss,memory_metric='uss')
+            elif process_exceeded:
+                save_projection(self.store,job_id,job['attempt'],None,resource_limit_kind='process_count',
+                                resource_limit_value=self.process_limit,resource_observed_value=sample['process_count'])
             elif self.limits['task_timeout_seconds'] is not None and sample['elapsed_seconds']>self.limits['task_timeout_seconds']:
                 save_projection(self.store,job_id,job['attempt'],None,resource_limit_kind='wall_time',
                                 time_budget_seconds=self.limits['task_timeout_seconds'],time_observed_seconds=sample['elapsed_seconds'])
@@ -185,7 +195,7 @@ class Scheduler:
             running_ids={row['id'] for row in live if row['kind']=='prepare'} | {
                 key for key,item in self.active.items() if item['kind']=='prepare'}
             if len(running_ids)>=max(2,self.limits['workers']):return []
-            if self.observed_rss>=self.limits['max_tree_rss_bytes']:return []
+            if self.observed_memory>=self.limits['max_tree_rss_bytes']:return []
             from .preparation_admission import resources
             queued_ids={job['id'] for job in rows}
             with self.store.db() as db:
@@ -203,7 +213,7 @@ class Scheduler:
         reserved=sum(allocated_workers(row,self.limits['workers']) for row in live if row['kind']=='analysis')
         free=self.limits['workers']-reserved-sum(item.get('workers',0) for item in self.active.values())
         if kind=='analysis' and free<=0:return []
-        if kind=='analysis' and self.observed_rss>=self.limits['max_tree_rss_bytes']:return []
+        if kind=='analysis' and self.observed_memory>=self.limits['max_tree_rss_bytes']:return []
         eligible=[];queued_preparation=set()
         for job in rows:
             with self.store.db() as db:permitted=authorized(db,job)

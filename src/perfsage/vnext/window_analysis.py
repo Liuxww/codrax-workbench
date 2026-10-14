@@ -770,7 +770,10 @@ def _rank_window_candidates(selection: WindowSelection, analyzed: AnalyzedCandid
     kind = request.kind
     if frame_decision and 'reverse_chains' in frame_decision:
         from .window_fence_chain import rank
-        return RankedCandidates(rank(details),frame_ids,None)
+        from ..analysis.fence_chain import explanation_coverage
+        ranked=rank(details,frame_decision)
+        frame_decision['explanation_coverage']=explanation_coverage(ranked,frame_decision['gap_duration_ns'])
+        return RankedCandidates(ranked,frame_ids,None)
     if kind == 'fence-gap' and frame_decision['kind'] == 'fence_frame':
         supported_main = [item for item in details if item['evidence_status'] == 'supported'
                           and item['frame'].get('role') not in ('render_thread', 'presentation_service')]
@@ -838,7 +841,30 @@ def _group_window_findings(ranked: RankedCandidates, selection: WindowSelection,
 
 def _collect_window_interval(request: WindowRequest, facts_query: FactsQuery, selection: WindowSelection, trace: WindowTrace) -> IntervalEvidence:
     if selection.frame_decision and 'reverse_chains' in selection.frame_decision:
-        return IntervalEvidence([],[],None,len(selection.frame_decision['reverse_chains']),None,[],0)
+        decision=selection.frame_decision
+        chains=decision['reverse_chains']
+        extra={row['thread_id']:row for chain in chains for row in chain['hops']+[chain['fence']]}
+        if not chains:
+            extra={row['thread_id']:row for item in decision['composition_inventory'] for row in item['observed_hops']}
+            if extra:
+                values=facts_query(trace.raw,[dict(thread_id=tid,start_time_us=request.start_ns//1000,
+                    end_time_us=(request.end_ns+999)//1000,frame_start_ns=request.start_ns,frame_end_ns=request.end_ns,
+                    analysis_depth='shallow',investigation_profile='none',include_frame_trace=True,_single_thread_scope=True)
+                    for tid in extra],request.backend)
+                decision['chart_evidence']=[dict(frame=dict(row,start_ns=request.start_ns,end_ns=request.end_ns,chain_index=-1),
+                    result=fact,trace_evidence=None,chart_only=True) for row,fact in zip(extra.values(),values)]
+        if extra and chains:
+            left=min([request.start_ns]+[chain['start_ns'] for chain in chains]+
+                [max(0,chain['fence_gap']['start_ns']-selection.lookback_ns) for chain in chains if chain['fence_gap']['start_ns']>=0])
+            right=max([request.end_ns]+[chain['end_ns'] for chain in chains])
+            values=facts_query(trace.raw,[dict(thread_id=tid,start_time_us=left//1000,end_time_us=(right+999)//1000,
+                frame_start_ns=left,frame_end_ns=right,analysis_depth='shallow',investigation_profile='none',
+                include_frame_trace=True,_single_thread_scope=True) for tid in extra],request.backend)
+            decision['chart_evidence']=[dict(frame=dict(row,start_ns=left,end_ns=right,
+                chain_index=next(chain['application']['chain_index'] for chain in chains if row in chain['hops']+[chain['fence']])),
+                result=fact,trace_evidence=None,chart_only=True) for row,fact in zip(extra.values(),values)]
+        if decision['selection_mode']!='multi_frame':
+            return IntervalEvidence([],[],None,len(decision['composition_inventory']),None,[],0)
     backend = request.backend
     end_ns = request.end_ns
     frame_decision = selection.frame_decision
@@ -907,7 +933,7 @@ def _collect_window_interval(request: WindowRequest, facts_query: FactsQuery, se
 
 
 def _classify_window_experience(request: WindowRequest, selection: WindowSelection, trace: WindowTrace) -> WindowExperience:
-    if selection.frame_decision and 'reverse_chains' in selection.frame_decision:
+    if selection.frame_decision and 'reverse_chains' in selection.frame_decision and selection.frame_decision['selection_mode']!='multi_frame':
         return WindowExperience(None,dict(code='composition_reverse_chain',conclusion='合成帧反向关联取证'))
     end_ns = request.end_ns
     frame_decision = selection.frame_decision

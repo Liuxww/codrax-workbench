@@ -34,6 +34,21 @@ def test_gc_complete_outputs_match_oracle_randomly():
         assert finding==before
 
 
+def test_gc_result_reuse_is_independent_of_network_policy(monkeypatch):
+    from test_gc_analysis import _finding
+    finding=_finding();finding['result']=mechanism_kernel.MechanismFacts(finding['result'])
+    execute=mechanism_kernel.execute;calls=[]
+    def invoke(packet):calls.append(packet);return execute(packet)
+    monkeypatch.setattr(mechanism_kernel,'execute',invoke)
+    expected=gc._gc_explanations_oracle(finding)
+    assert mechanism_kernel.analyze(finding,finding['result'],{'network_min_duration_ms':20},component='gc')==expected
+    assert gc.gc_explanations(finding)==expected
+    assert len(calls)==1
+    network.network_analysis(finding,finding['result'],{'network_min_duration_ms':30})
+    assert len(calls)==2  # Network policy remains an independent computation.
+    assert gc.gc_explanations(finding)==expected and len(calls)==2
+
+
 def test_network_complete_outputs_match_oracle_randomly():
     rng=random.Random(481);ms=1_000_000
     for _ in range(150):

@@ -148,9 +148,11 @@ def _prepare_pairs(pairs, *, constraints=None, policy=None, check=lambda:None,pr
     pairs=list(pairs);raw_pairs=list(pairs)
     check()
     from .paired_facts import pair_metadata,_project_pair_measurement
+    from .paired_kernel import plan_many
+    admissions=plan_many(pairs,constraints,policy)
     planned=[_plan_pair(t,b,raw_target,dict(pair_metadata(raw_target,raw_baseline),
-        function_deltas=[],resource_delta={}),constraints=constraints,policy=policy)
-        for (t,b),(raw_target,raw_baseline) in zip(pairs,raw_pairs)]
+        function_deltas=[],resource_delta={}),constraints=constraints,policy=policy,admission=admission)
+        for (t,b),(raw_target,raw_baseline),admission in zip(pairs,raw_pairs,admissions)]
     eligible=[position for position,packet in enumerate(planned) if not isinstance(packet,dict)]
     check()
     if not eligible:return planned
@@ -166,8 +168,15 @@ def _prepare_pairs(pairs, *, constraints=None, policy=None, check=lambda:None,pr
         from .rules import _project_observation
         if paired_frame_kernel.available():
             for position in eligible:
-                comparison=_project_pair_measurement(*raw_pairs[position],[{},{}],[(None,None),(None,None)])
-                planned[position][3].clear();planned[position][3].update(comparison)
+                # Frequency/limit measurements are bound by the combined C++
+                # invocation. Only interrupt deltas are needed before it runs;
+                # do not build the complete public resource projection twice.
+                contexts=[row['result'].get('resource_context') or {} for row in raw_pairs[position]]
+                interrupts=[{str(name):int(value) for name,value in
+                    context.get('interrupt_totals_ns',{}).items()} for context in contexts]
+                planned[position][3]['resource_delta']={'interrupt_delta_ns':{
+                    name:interrupts[0].get(name,0)-interrupts[1].get(name,0)
+                    for name in sorted(set(interrupts[0])|set(interrupts[1]))}}
             computed=paired_frame_kernel.execute(raw_pairs,planned,check=check,
                 constraints=constraints,policy=policy,projector=_project_observation,
                 project_measurement=_project_pair_measurement)
@@ -182,12 +191,12 @@ def _prepare_pairs(pairs, *, constraints=None, policy=None, check=lambda:None,pr
     return planned
 
 
-def _plan_pair(target,baseline,raw_target,comparison, *, constraints=None, policy=None):
+def _plan_pair(target,baseline,raw_target,comparison, *, constraints=None, policy=None,admission=None):
     # This investigation view owns fresh raw measurements. Stored conclusions
     # and stale/incomplete comparison projections cannot choose a branch.
     investigation_target=dict(raw_target,comparison=comparison)
     delta = (target['end_ns'] - target['start_ns']) - (baseline['end_ns'] - baseline['start_ns'])
-    threshold = mechanism_impact_threshold(0, max(0, delta), policy)
+    threshold = int(admission[12]) if admission is not None else mechanism_impact_threshold(0, max(0, delta), policy)
     investigation_target['_pair_candidate_threshold']=threshold
     output = dict(version=VERSION, status='unexplained', causes=[], diagnostics=[],
                   duration_delta_ns=delta, explained_ns=0, unexplained_ns=max(0, delta))
@@ -198,7 +207,8 @@ def _plan_pair(target,baseline,raw_target,comparison, *, constraints=None, polic
     ambiguous=any(((f.get('result') or {}).get('thread_identity') or {}).get('status')=='multiple_incarnations'
                   for f in (target,baseline))
     from .decision_kernel import pair_state_plan
-    native_plan = pair_state_plan([ts.get(state,0)-bs.get(state,0) for state in STATES],threshold)
+    native_plan = (list(admission[2:7])+[int(admission[1])]+list(admission[7:12]) if admission is not None else
+                   pair_state_plan([ts.get(state,0)-bs.get(state,0) for state in STATES],threshold))
     branches = ([STATES[int(i)] for i in native_plan[:len(STATES)]] if native_plan is not None else
                 sorted(STATES,key=lambda state:-(ts.get(state,0)-bs.get(state,0))))
     output['state_comparison']=[dict(state=state,target_ns=ts.get(state,0),
@@ -206,6 +216,15 @@ def _plan_pair(target,baseline,raw_target,comparison, *, constraints=None, polic
     output['investigation_plan']=([STATES[int(i)] for i in native_plan[len(STATES)+1:len(STATES)+1+int(native_plan[len(STATES)])]]
         if native_plan is not None else [state for state in branches if ts.get(state,0)-bs.get(state,0)>=threshold])
     output['investigation_order']=[]
+    if admission is not None:
+        status=int(admission[0])
+        if status:
+            reason={1:'thread_excluded_by_constraint',2:'ambiguous_thread_identity',
+                    3:'no_regression',4:'no_material_regression',5:'incomplete_scheduler_coverage'}[status]
+            if status in (3,4):output['status']=reason
+            output['diagnostics'].append(dict(reason=reason))
+            return output
+        return (target,baseline,investigation_target,comparison,threshold,output,ts,bs,delta,excluded,ambiguous)
     if excluded:
         output['diagnostics'].append(dict(reason='thread_excluded_by_constraint'))
         return output
@@ -358,6 +377,8 @@ def _project_pair_candidates(packet,candidate_groups,decision):
     for rank, cause in enumerate(output['causes'], 1):
         cause['rank'] = rank
     output['unexplained_ns'] = int(final[2]) if final is not None else max(0, delta-output['explained_ns'])
-    if output['causes']:
+    if final is not None:
+        output['status']={0:'unexplained',6:'partial',7:'explained'}.get(int(final[0]),output['status'])
+    elif output['causes']:
         output['status'] = 'partial' if output['unexplained_ns'] >= 1e6 else 'explained'
     return output

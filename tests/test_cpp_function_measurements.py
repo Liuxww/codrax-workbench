@@ -10,6 +10,28 @@ def native_measurements():
     if not supports('perfsage_measure_analysis_scopes'):pytest.skip('unified raw measurement batch ABI unavailable')
 
 
+def test_cohort_facts_measure_functions_and_resources_once_per_bounded_batch(monkeypatch):
+    from perfsage.analysis import decision_kernel
+    import ctypes
+    values=[fact(i) for i in range(19)]
+    for i,value in enumerate(values):value['resource_context']['cpu_frequency_points']=[{'frequency':i+1}]
+    expected_functions=paired_facts.function_summaries(values)
+    expected_resources=[paired_facts._resource_summary(value) for value in values]
+    original=decision_kernel._bound;calls=[]
+    def binding(library,name,signature):
+        function=original(library,name,signature)
+        if name!='perfsage_measure_analysis_scopes':return function
+        def invoke(*args):
+            request=ctypes.cast(args[0],ctypes.POINTER(core._AnalysisMeasurement)).contents
+            calls.append((request.function_count,request.resources.contents.axis_count))
+            return function(*args)
+        return invoke
+    monkeypatch.setattr(decision_kernel,'_bound',binding)
+    functions,resources=paired_facts.fact_summaries(iter(values))
+    assert functions==expected_functions and resources==expected_resources
+    assert calls==[(8,16),(8,16),(3,6)]
+
+
 def fact(seed=1):
     rng=random.Random(seed);rows=[];runs=[]
     for tid in (3,4):

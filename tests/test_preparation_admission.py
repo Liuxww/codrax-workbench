@@ -46,7 +46,7 @@ def test_live_recovery_keeps_path_busy_and_memory_admission_is_bounded(store,mon
     monkeypatch.setattr('perfsage.workbench.scheduler.process_alive',lambda *args:True)
     scheduler=Scheduler(store,dict(workers=1,max_tree_rss_bytes=100))
     assert [row['id'] for row in scheduler._queue('prepare')]==['file']
-    scheduler.observed_rss=100
+    scheduler.observed_memory=100
     assert scheduler._queue('prepare')==[]
 
 

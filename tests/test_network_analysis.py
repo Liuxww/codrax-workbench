@@ -203,18 +203,20 @@ def test_network_function_marks_frame_report_without_an_async_stack():
         include_frame_trace=True)],'python')[0]
     finding['hypotheses']=analyze_observation(finding,finding['result'])[0]
     frame=adapt(helper['_result'](finding))['frame']['items'][0]
-    assert frame['target']['root_cause']=='原因待确认'
-    assert frame['target']['analysis_results'][1]['root_cause']=='DNS解析耗时'
-    assert '18.00 ms' in frame['target']['analysis_results'][1]['evidence']
+    # Concrete supported evidence replaces the unknown placeholder; it must
+    # not appear as both an unknown primary and a known supplementary cause.
+    assert frame['target']['root_cause']=='DNS解析耗时'
+    assert all(item['root_cause']!='原因待确认' for item in frame['target']['analysis_results'])
+    dns=next(item for item in frame['target']['analysis_results'] if item['root_cause']=='DNS解析耗时')
+    assert '18.00 ms' in dns['evidence']
     chart=frame['trace_evidence']['target']
     ids={event['id'] for track in chart['tracks'] for event in track['events'] if event['name']=='getaddrinfo'}
     assert ids and any(mark['id'] in ids for mark in chart['evidence_events'])
 
 
-def test_window_analyzes_network_between_short_frames(tmp_path,monkeypatch):
+def test_missing_composition_cannot_infer_window_frames_from_nearby_network_work(tmp_path,monkeypatch):
     from perfsage.vnext import window_analysis
     from perfsage.vnext.engine import _configuration
-    from perfsage.vnext.window_report import build_fence_window_payload
     from test_vnext_window_analysis import _row
     events=[(123,'app-main',100.030,'getaddrinfo',.009),
         (555,'surfaceflinger',100.065,'Waiting for PresentFence',.070)]
@@ -236,18 +238,21 @@ def test_window_analyzes_network_between_short_frames(tmp_path,monkeypatch):
     config=_configuration(None);config['_workspace']=str(tmp_path)
     row,=window_analysis._analyze_one_trace(path,[_row(path,100075,100120)],'fence-gap',config,'python')
     assert row['details']==[]
-    assert row['conclusion']=='多帧已绘制，提交状态待确认'
-    assert row['explanations']==[]  # 9ms is below 10% of the investigation span.
-    assert any(item['reason']=='mechanism_impact_below_threshold' for item in row['explanation_diagnostics'])
-    config['analysis_policy']['mechanism_min_impact_ratio']=.05
-    row,=window_analysis._analyze_one_trace(path,[_row(path,100075,100120)],'fence-gap',config,'python')
-    assert row['explanations'][0]['impact_duration_ms']==9
-    frame=build_fence_window_payload(dict(trace_count=1,windows=[row]))['frame']['items'][0]
-    baseline=deepcopy(row);baseline['explanations']=[];baseline['explanation_diagnostics']=[]
-    before=build_fence_window_payload(dict(trace_count=1,windows=[baseline]))['frame']['items'][0]
-    assert frame['target']['analysis_results'][0]==before['target']['analysis_results'][0]
-    assert frame['target']['analysis_results'][1]['root_cause']=='DNS解析耗时'
-    assert any('DNS解析' in mark['label'] for mark in frame['trace_evidence']['target']['evidence_events'])
+    assert row['conclusion']=='未找到可关联的合成帧'
+    assert row['frame_ids']==[] and row['frame_decision']['composition_inventory']==[]
+    assert row['explanations']==[]
+
+
+def test_network_impact_ratio_filters_measured_work_without_manufacturing_fence_coverage():
+    from perfsage.analysis.explanations import investigate
+    _,_,raw=fixture()
+    facts=query_snapshot(raw,[dict(thread_id=10,start_time_us=0,end_time_us=20_000)],'python')[0]
+    finding=dict(thread_id=10,start_ns=0,end_ns=200*MS,result=facts)
+    filtered=investigate(finding,{'mechanism_min_impact_ratio':.1},include_existing=False)
+    assert not any(cause.get('root_cause_id')=='network_dns' for cause in filtered['causes'])
+    assert any(item['reason']=='mechanism_impact_below_threshold' for item in filtered['diagnostics'])
+    admitted=investigate(finding,{'mechanism_min_impact_ratio':.05},include_existing=False)
+    assert any(cause.get('root_cause_id')=='network_dns' and cause['impact_duration_ms']==18 for cause in admitted['causes'])
 
 
 def test_harmony_callback_processing_phase_and_startup_share_the_rule():

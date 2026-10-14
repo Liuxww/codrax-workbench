@@ -3,6 +3,7 @@
 #include <array>
 #include <cstring>
 #include <regex>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -14,7 +15,7 @@ struct FenceMarker {
 };
 namespace {
 struct Marker {
-    int64_t vsync=-1,frame=-1,flag_pid=-1,flag_seq=-1;
+    int64_t vsync=-1,frame=-1,flag_pid=-1,flag_seq=-1,fence_display=-1,fence_sequence=-1;
     std::string fence_key;
     std::vector<std::pair<int64_t,int64_t>> flags;
     bool comp=false,render=false,rs=false,app=false,draw=false,sf=false,swap=false,transaction=false,command=false,wait=false;
@@ -24,7 +25,7 @@ int64_t number(const std::string& s,const std::regex& pattern) {
     return std::regex_search(s,match,pattern)?std::stoll(match[1].str()):-1;
 }
 }
-PERFSAGE_KERNEL int perfsage_fence_chain_abi() {return 2;}
+PERFSAGE_KERNEL int perfsage_fence_chain_abi() {return 3;}
 // Output: comp,render,rs,app,draw,sf,fence,scope-start,scope-end,status,
 // followed by six disjoint stage bounds: app,draw,SF,RS-main,RS-render,composition.
 // status 0 complete; 1 RS link missing; 2 application link missing/ambiguous.
@@ -58,7 +59,7 @@ PERFSAGE_KERNEL int perfsage_reverse_fence_chains(const FenceMarker* input,size_
                  name.find("commit")!=std::string::npos || name.find("onMessageRefresh")!=std::string::npos || name.find("postComposition")!=std::string::npos);
             p.swap=name.find("swapBuffers")!=std::string::npos || name.find("SwapBuffers")!=std::string::npos;
             p.wait=name.find("Waiting for PresentFence_")!=std::string::npos;
-            std::smatch key;if(std::regex_search(name,key,fence_key))p.fence_key=key[1].str()+":"+key[2].str();
+            std::smatch key;if(std::regex_search(name,key,fence_key)) {p.fence_key=key[1].str()+":"+key[2].str();p.fence_display=std::stoll(key[1].str());p.fence_sequence=std::stoll(key[2].str());}
             p.transaction=name.find("MarshRSTransactionData")!=std::string::npos;
             p.command=name.find("RSMainThread::ProcessCommand")!=std::string::npos;
             std::smatch m;if((p.transaction || p.command) && std::regex_search(name,m,flag)) {
@@ -115,7 +116,7 @@ PERFSAGE_KERNEL int perfsage_reverse_fence_chains(const FenceMarker* input,size_
             // Upstream application work may precede the user's entire window;
             // its correlated fence can complete after that window as well.
             if(*amount>=capacity)return 2;
-            int64_t row[22];std::fill(row,row+22,-1);
+            int64_t row[24];std::fill(row,row+24,-1);
             row[0]=static_cast<int64_t>(comp);row[6]=fence;row[8]=endpoint;row[9]=1;
             auto v=parsed[comp].vsync;
             if(v>=0 && input[comp].pid>=0) {
@@ -175,10 +176,10 @@ PERFSAGE_KERNEL int perfsage_reverse_fence_chains(const FenceMarker* input,size_
                     row[11]=row[14];row[12]=row[13]=input[row[4]].start;
                 }
             }
-            std::copy(row,row+22,output+22*(*amount));++*amount;
+            std::copy(row,row+24,output+24*(*amount));++*amount;
         }
-        std::vector<std::array<int64_t,22>> ordered(*amount);
-        for(size_t i=0;i<*amount;++i)std::copy(output+22*i,output+22*(i+1),ordered[i].begin());
+        std::vector<std::array<int64_t,24>> ordered(*amount);
+        for(size_t i=0;i<*amount;++i)std::copy(output+24*i,output+24*(i+1),ordered[i].begin());
         // A recorded AOSP presentation may be retained across several RS
         // callbacks. It is not a fresh application frame for every callback.
         std::stable_sort(ordered.begin(),ordered.end(),[&](const auto& a,const auto& b){
@@ -191,11 +192,27 @@ PERFSAGE_KERNEL int perfsage_reverse_fence_chains(const FenceMarker* input,size_
             else {consumed_draw[row[4]]=rs_id;consumed_sf[row[5]]=rs_id;}
         }
         std::stable_sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){return a[8]>b[8];});
+        // Inventory by composition completion; predecessor fences may lie outside
+        // the observation window. Keep unresolved rows in the presentation ledger.
+        std::stable_sort(ordered.begin(),ordered.end(),[&](const auto& a,const auto& b){
+            return input[a[0]].end<input[b[0]].end;});
+        std::unordered_map<int64_t,std::array<int64_t,3>> previous_fence;
+        for(auto& row:ordered) {
+            auto tid=input[row[0]].tid;auto found=previous_fence.find(tid);
+            const auto& current=parsed[row[6]];
+            if(found!=previous_fence.end() && row[8]>found->second[0]) {
+                const auto& prior=found->second;
+                if(current.fence_sequence<0 || prior[2]<0 ||
+                   (current.fence_display==prior[1] && current.fence_sequence==prior[2]+1))row[22]=prior[0];
+            }
+            row[23]=row[8];previous_fence[tid]={row[8],current.fence_display,current.fence_sequence};
+        }
+        std::stable_sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){return a[8]>b[8];});
         *amount=0;
         for(const auto& row:ordered) {
             auto comp=static_cast<size_t>(row[0]);
-            if(input[comp].end<=start || input[comp].start>=end)continue;
-            std::copy(row.begin(),row.end(),output+22*(*amount));++*amount;
+            if(input[comp].end<start || input[comp].end>=end)continue;
+            std::copy(row.begin(),row.end(),output+24*(*amount));++*amount;
         }
         return 0;
     } catch(const std::bad_alloc&) {return 4;} catch(...) {return 2;}
@@ -216,3 +233,84 @@ PERFSAGE_KERNEL int perfsage_rank_fence_impacts(const int64_t* rows,size_t count
         });return 0;
     } catch(const std::bad_alloc&) {return 4;}
 }
+
+// Rows: inventory index, complete chain index (-1 unresolved), gap bounds,
+// real frame slice bounds. Python supplies facts; native owns measurement.
+PERFSAGE_KERNEL int perfsage_select_fence_window(const int64_t* rows,size_t n,
+        int64_t threshold,int64_t* output,size_t inventory_count) try {
+    if((n&&!rows)||!output||threshold<=0)return 2;
+    std::fill(output,output+4+inventory_count,int64_t(0));output[0]=-1;
+    std::vector<std::pair<int64_t,int64_t>> gaps;std::unordered_map<int64_t,bool> counted;
+    int64_t best=-1,chosen=-1;
+    for(size_t i=0;i<n;++i) {
+        const auto* r=rows+6*i;
+        if(r[0]<0 || static_cast<size_t>(r[0])>=inventory_count || r[3]<0 || r[5]<r[4])return 2;
+        if(r[2]<0 || r[3]-r[2]<=threshold)continue;
+        if(!counted[r[0]]){gaps.emplace_back(r[2],r[3]);++output[1];counted[r[0]]=true;}
+        if(r[1]>=0) {
+            output[4+r[0]]=1;
+            auto work=std::max(int64_t(0),std::min(r[5],r[3])-std::max(r[4],r[2]));
+            if(work>threshold && work>best){best=work;chosen=r[1];}
+        }
+    }
+    std::sort(gaps.begin(),gaps.end());int64_t a=-1,b=-1;
+    for(auto span:gaps) {
+        if(a<0){a=span.first;b=span.second;}
+        else if(span.first<=b)b=std::max(b,span.second);
+        else {output[2]+=b-a;a=span.first;b=span.second;}
+    }
+    if(a>=0)output[2]+=b-a;
+    output[0]=chosen;output[3]=chosen>=0?1:output[1]?2:0;
+    for(size_t i=0;i<n;++i) {
+        const auto* r=rows+6*i;
+        if(chosen>=0)output[4+r[0]]=r[1]==chosen;
+        else if(!output[1])output[4+r[0]]=0;
+    }
+    return 0;
+} catch(...) {return 4;}
+
+PERFSAGE_KERNEL int perfsage_rank_window_fence_impacts(const int64_t* rows,size_t n,
+        int64_t* clipped,int64_t* order) try {
+    if(n&&(!rows||!clipped||!order))return 2;
+    std::vector<int64_t> bounded;bounded.reserve(n*4);
+    for(size_t i=0;i<n;++i) {
+        const auto* r=rows+i*7;auto a=r[0],b=r[1];
+        if(b<a || r[4]<0 || r[6]<=0)return 2;
+        if(r[2]<0)a=b;
+        else {a=std::max(a,r[2]);b=std::max(a,std::min(b,r[3]));}
+        auto outside=(r[1]-r[0])-(b-a);
+        auto lost=outside>INT64_MAX/r[6]?INT64_MAX:outside*r[6];
+        bounded.insert(bounded.end(),{a,b,std::max(int64_t(0),r[4]-lost),r[5]});
+    }
+    return perfsage_rank_fence_impacts(bounded.data(),n,clipped,order);
+} catch(...) {return 4;}
+
+// Supported, bounded stage contributions. Overlapping scopes never count twice;
+// unknown scopes and unresolved links leave their gap budget unexplained.
+PERFSAGE_KERNEL int perfsage_fence_explanation_coverage(const int64_t* rows,size_t n,
+        int64_t budget,int64_t* output) try {
+    if((n&&!rows)||!output||budget<0)return 2;
+    int64_t explained=0;std::map<int64_t,int64_t> seen;
+    for(size_t i=0;i<n;++i) {
+        const auto* r=rows+7*i;
+        if(r[1]<r[0] || r[4]<0 || r[6]<=0)return 2;
+        if(!r[5] || r[4]==0 || r[2]<0)continue;
+        auto a=std::max(r[0],r[2]),b=std::max(a,std::min(r[1],r[3]));int64_t duplicate=0;
+        auto outside=(r[1]-r[0])-(b-a);
+        auto lost=outside>INT64_MAX/r[6]?INT64_MAX:outside*r[6];
+        auto contribution=std::max(int64_t(0),r[4]-lost);
+        auto it=seen.lower_bound(a);
+        if(it!=seen.begin()){auto prior=std::prev(it);if(prior->second>=a)it=prior;}
+        auto merged_a=a,merged_b=b;
+        while(it!=seen.end() && it->first<=b) {
+            auto left=std::max(a,it->first),right=std::min(b,it->second);
+            if(right>left)duplicate+=right-left;
+            merged_a=std::min(merged_a,it->first);merged_b=std::max(merged_b,it->second);
+            it=seen.erase(it);
+        }
+        explained+=std::min({contribution,std::max(int64_t(0),b-a-duplicate),budget-explained});
+        seen.emplace(merged_a,merged_b);
+    }
+    output[0]=explained;output[1]=budget-explained;
+    return 0;
+} catch(...) {return 4;}

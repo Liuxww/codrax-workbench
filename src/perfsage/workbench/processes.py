@@ -41,7 +41,7 @@ class DispatcherLock:
 
 class WindowsJob:
     """Kernel job ownership includes grandchildren before the worker gate opens."""
-    def __init__(self,memory_bytes,process_limit=0):
+    def __init__(self,process_limit=0):
         import ctypes
         from ctypes import wintypes as w
         self.ctypes=ctypes
@@ -64,7 +64,6 @@ class WindowsJob:
         self.handle=self.kernel.CreateJobObjectW(None,None)
         if not self.handle:raise ctypes.WinError(ctypes.get_last_error())
         limits=Extended();limits.basic.flags=0x2000 # KILL_ON_JOB_CLOSE; no breakaway
-        if memory_bytes:limits.basic.flags|=0x200;limits.job_memory=memory_bytes
         if process_limit:limits.basic.flags|=0x8;limits.basic.active=process_limit
         if not self.kernel.SetInformationJobObject(self.handle,9,ctypes.byref(limits),ctypes.sizeof(limits)):
             self.close();raise ctypes.WinError(ctypes.get_last_error())
@@ -115,9 +114,10 @@ def _resume_windows_process(pid):
 
 class ProcessTree:
     def __init__(self,command,*,log_path,memory_bytes=0,process_limit=0):
-        self.log=Path(log_path).open('ab');self.job=None;self.peak_rss=0;self.started=time.monotonic()
+        self.memory_budget_bytes=memory_bytes
+        self.log=Path(log_path).open('ab');self.job=None;self.peak_rss=0;self.peak_uss=0;self.started=time.monotonic()
         try:
-            if os.name=='nt':self.job=WindowsJob(memory_bytes,process_limit)
+            if os.name=='nt':self.job=WindowsJob(process_limit)
             self.process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=self.log,stderr=self.log,
                 start_new_session=os.name!='nt',creationflags=(subprocess.CREATE_NO_WINDOW|0x4) if os.name=='nt' else 0)
             self.identity=process_identity(self.process.pid)
@@ -133,20 +133,15 @@ class ProcessTree:
         self.process.stdin.write((json.dumps({'gate':token})+'\n').encode());self.process.stdin.flush()
         self.process.stdin.close()
     def sample(self):
-        import psutil
-        rss=0;cpu=0;count=0
-        if process_alive(self.pid,self.identity):
-            root=psutil.Process(self.pid)
-            try:processes=[root]+root.children(recursive=True)
-            except psutil.NoSuchProcess:processes=[]
-            for process in processes:
-                try:
-                    rss+=process.memory_info().rss
-                    times=process.cpu_times();cpu+=times.user+times.system;count+=1
-                except (psutil.NoSuchProcess,psutil.AccessDenied):pass
-        self.peak_rss=max(self.peak_rss,rss)
-        return dict(rss_bytes=rss,peak_rss_bytes=self.peak_rss,cpu_seconds=cpu,
-                    process_count=count,elapsed_seconds=time.monotonic()-self.started)
+        from ..process_resources import sample_tree,empty_sample
+        sample=(sample_tree(self.pid) if process_alive(self.pid,self.identity) else
+                empty_sample())
+        self.peak_rss=max(self.peak_rss,sample['rss_bytes'])
+        self.peak_uss=max(self.peak_uss,sample['uss_bytes'])
+        sample.update(peak_rss_bytes=self.peak_rss,peak_uss_bytes=self.peak_uss,
+                      memory_budget_bytes=self.memory_budget_bytes,
+                      elapsed_seconds=time.monotonic()-self.started)
+        return sample
     def terminate(self):
         if self.job:self.job.terminate()
         elif process_alive(self.pid,self.identity):os.killpg(self.pid,signal.SIGKILL)

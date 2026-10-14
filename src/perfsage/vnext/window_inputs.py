@@ -81,7 +81,8 @@ def _sheet_rows(archive):
             if not column:
                 continue
             cells[column.group().upper()] = dict(value=_text(cell, shared),
-                                                  link=links.get(address))
+                                                  link=links.get(address),
+                                                  formula=cell.findtext(_MAIN + 'f'))
         if cells:
             yield int(row.get('r', '0')), cells
 
@@ -95,6 +96,23 @@ def _number(value, row, name):
     if not number >= 0 or not number < float('inf'):
         raise ValueError('Excel row %d: %s must be finite and nonnegative' % (row, name))
     return number
+
+
+def _link_text(cell, row, field):
+    """Decode Excel link metadata to an address without executing formulas."""
+    if cell.get('link'):
+        return str(cell['link']).strip()
+    value = str(cell.get('value') or '').strip()
+    formula = str(cell.get('formula') or value).strip()
+    hyperlink = re.match(r'^=?\s*(?:_xlfn\.)?HYPERLINK\s*\(', formula, re.I)
+    if hyperlink:
+        literal = re.match(r'\s*"((?:""|[^"])*)"\s*(?:[,;]|\))',
+                           formula[hyperlink.end():])
+        if literal is None:
+            raise ValueError('Excel row %d: %s hyperlink requires a literal address; '
+                             'paste the address as plain text' % (row, field))
+        return literal.group(1).replace('""', '"').strip()
+    return value
 
 
 def read_window_kind(workbook_path):
@@ -144,9 +162,10 @@ def read_windows(workbook_path, default_application=None, trace_root=None,
                 return cells.get(columns[field], {'value': '', 'link': None}) if field in columns else {
                     'value': '', 'link': None}
             if all(not str(cell(field)['value']).strip() and not cell(field)['link']
+                   and not cell(field).get('formula')
                    for field in columns):
                 continue
-            trace = str(cell('trace')['link'] or cell('trace')['value']).strip()
+            trace = _link_text(cell('trace'), row_number, 'trace')
             if not trace:
                 raise ValueError('Excel row %d: Trace path is required' % row_number)
             parsed_trace = urlsplit(trace)
@@ -156,7 +175,7 @@ def read_windows(workbook_path, default_application=None, trace_root=None,
             elif resolve_relative_paths and not parsed_trace.scheme and not Path(trace).is_absolute():
                 trace = str(((Path(trace_root) if trace_root is not None else workbook_path.parent) / trace).resolve())
             application = str(cell('application')['value'] or default_application or '').strip()
-            report_url = str(cell('url')['link'] or cell('url')['value'] or '').strip()
+            report_url = _link_text(cell('url'), row_number, 'url')
             if not report_url and urlsplit(trace).scheme in ('http', 'https'):
                 report_url = trace
             if not trace or not application:

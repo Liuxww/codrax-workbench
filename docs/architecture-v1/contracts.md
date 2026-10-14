@@ -4,19 +4,35 @@
 
 ## 公共类型与存储边界
 
+### 统一资源测量
+
+Python fact_summaries作为群组测量的窄装配入口，输入事实作用域迭代器，返回按同一输入次序对应的函数摘要及资源摘要两列。每批最多8个作用域，函数与资源共用一次既有统一测量调用；异常域仍使用既定参考计算，不引入另一套规则、预算或持久版本。群组后续统计保持原口径，不把此测量合并宣称为全部群组统计已经迁入内核。
+
+统一分析测量ABI 2的ResourceMeasurement追加aggregate_rows四列(slot,a,b,operation)、aggregate_count、aggregate_totals和aggregate_slots。operation 0累加a，1按来源顺序赋值a，2累加max(0,b-a)。竞争线程及阻塞调用按原文本身份合并，中断／空闲字段保持字符串键归一化后的后值覆盖；I/O保留原逐条时长求和口径。整数运算使用有溢出检查的int64，无法安全编码的输入委托既定精确参考域。资源总量及频率下标先在内核私有存储完成，全部函数测量成功后才写入调用方数组；Python只恢复标签和原频率标量类型，不新增逐帧统计调用。资源摘要仅附着本次测量的频率二元组，不进入持久事实或缓存身份；每次公开投影拥有自己的字典。
+
+### 帧优先级选择
+
+帧根因内核ABI 9的Aux直接借用target_priorities及blocker_priorities三列(duration,known,priority)，显式传入平台已解析的优先级语义和低优先级策略。priority_choices返回目标行、阻塞行、目标时长及最小时长。目标候选包含未知优先级行，阻塞候选只选择已知行；相等时长保留输入次序，阻塞候选为空时使用原target_scheduler_priority回退。目标比例门槛、阻塞贡献分类及双帧见证在同次帧计算中使用这些选择，Python只恢复原行和标签。旧预计算低时长、门槛及阻塞优先级时长字段删除；不以新增C++路径改变线程优先级的平台语义或公开输出。
+
+### 官方供给列的源内复用
+
+FactMaterializer.borrow_supply_columns 对应官方查询准备的可选源内借用。open_fact_index 的 reuse_supply 只共享已完成读取的频率／限频数值行，不共享 SQLite 连接。来源身份包含路径、大小、修改及创建时间；仍先验证官方 DB 依赖。标准公开事件、浮点CPU格式化、相等时间的行序、窗口前采样与限频携带语义不变，半途失败不发布部分行。供给行为仍由共用数值内核计算，不新增根因规则。
+
+独立 Index 默认拥有并在关闭时清空自身列；借用 Index 关闭只结束本连接，缓存由源驻留所有者释放。SourceQueryRuntime 驱逐、release_idle 和结束释放源缓存；启动的独立调查副本复制小型缓存字典，仅借用已完成的不可变行元组，不共享连接、查询索引、事实水合状态或调查预算。未预热的列仍由各调查独立读取。新私有列只用于运行时，不改变持久事实／查询版本、查询范围、预算或输出。完整源会话仍需后续接管其他事实，不把这两类供给行的复用称作整个 KernelSession 完成。
+
 ### 官方 DB 的函数目录选择
 
 select_functions 的输出保持原始记录字段、SQLite行ID、父身份、进程归属及按时间／ID的次序。无函数名索引的大目录可使用连接私有TEMP选择表完成一次取数；源DB始终只读。已有适用索引的DB保持已验证的查询计划，不能用调用数下降掩盖变慢。重复键的原IN分组多重性、非字符串参数的绑定／错误及特殊排序规则不改。临时选择用私有savepoint，成功删除、异常回滚后释放，只恢复自身范围，不提交调用者的事务。公共事实接口、范围语义与缓存版本不变。
 
 ### 给定窗口的 Fence 反向链路
 
-这是用户指定的分析范围变更，不是输出不变的结构重构。窗口采用半开区间；与窗口有交集、且完整关联到应用的 CompThread_ 合成帧进入覆盖帧数。窗口内判定只针对合成帧，关联出的应用帧可早于窗口开始，关联的 Fence 结束可晚于窗口结束；它们仍决定完整链路的取证范围。从窗口结束方向倒序回溯，缺少关联保留诊断，不用最近应用帧代替，不把没有覆盖证据写成无丢帧。
+这是用户指定的分析范围变更，不是输出不变的结构重构。窗口采用半开区间，CompThread_ 按 CommitLayers 的结束时间是否落在 `[start,end)` 盘点，不以开始时间或重叠代替；未关联帧也保留在盘点中。关联出的应用帧可早于窗口开始，关联的 Fence 等待返回可晚于窗口结束；它们仍决定完整链路取证范围。缺少关联保留异常间隔及诊断，不用最近应用帧代替，不把没有覆盖证据写成无丢帧。
 
-Fence Chain ABI 2 同步借用精简标记目录（原始行身份、父身份、纳秒范围、TID/PID、原始名称），返回原始目录位置及六段不重叠作用域。CompThread_ 的 CommitLayers、RSUniRenderThre 的 Render、render_service 的 ReceiveVsync 必须同进程、同 vsyncId。鸿蒙应用通过本次 RS 回调内消费的 transactionFlag 精确关联；卓易通通过该 RS 帧之前完成的 SurfaceFlinger 送显与提交顺序回溯，再以同进程 DrawFrames/doFrame 的相同帧号关联。跨系统时间顺序边不宣称为 buffer 身份证明；相同时间的多归属和缺失帧号保留未确认。
+Fence Chain ABI 3 同步借用精简标记目录（原始行身份、父身份、纳秒范围、TID/PID、原始名称），每行返回 24 列：原有目录位置及六段不重叠作用域，末两列为该 CompThread 的前一 Fence 端点和本次端点。前序端点从完整目录中获取，允许位于窗口之外；无前序或逆序端点保留未验证。CompThread_ 的 CommitLayers、RSUniRenderThre 的 Render、render_service 的 ReceiveVsync 必须同进程、同 vsyncId。鸿蒙应用通过本次 RS 回调内消费的 transactionFlag 精确关联；卓易通通过该 RS 帧之前完成的 SurfaceFlinger 送显与提交顺序回溯，再以同进程 DrawFrames/doFrame 的相同帧号关联。跨系统时间顺序边不宣称为 buffer 身份证明；相同时间的多归属和缺失帧号保留未确认。
 
 同一 SurfaceFlinger 送显或同一应用 DrawFrame 被不同 RS vsync 回溯命中时，后续 RS 帧不再复用它作为新应用帧。重复使用检查覆盖窗口之外的先前记录，不能因窗口缩短而漏检。旧送显只保留为上下文；通过已有绘制、同帧号 RenderThread 与 Buffer 提交查询核对其后的应用工作，分别保留未绘制、未送显及提交后 RS 消费未确认的观测诊断，不伪造新的完整应用链。绘帧前忙碌间隔沿用已有准入；纯 Sleep 不扩大范围。
 
-应用至合成/Fence 结束的阶段作用域排除上游与下游重复的等待时间。安卓应用主线程与精确帧号的 RenderThread 复用联合帧取证，不在 RenderThread 开始时裁掉仍并行运行的应用逻辑；既有 reducer 只排除已证实的直接等待。联合应用段、SurfaceFlinger、RS 主线程、RS 渲染、合成段按链路边界划分，所有阶段一次批量送入共用根因内核，阶段证据贡献裁剪与稳定排序也由 C++ 计算，Python 负责查询和文字投影。根因机制、名称规则及单阶段第一条规则保持共用；整链根因按有依据的影响时长降序，统计每条根因覆盖的合成帧，不按线程计帧。Fence 等待返回仍是硬件信号上界；缺少等待时只标记合成完成时间。此目录不保留整个 Trace 的函数或调度事实。
+应用至合成/Fence 结束的阶段作用域排除上游与下游重复的等待时间。安卓应用主线程与精确帧号的 RenderThread 复用联合帧取证，不在 RenderThread 开始时裁掉仍并行运行的应用逻辑；既有 reducer 只排除已证实的直接等待。联合应用段、SurfaceFlinger、RS 主线程、RS 渲染、合成段按链路边界划分，所有阶段一次批量送入共用根因内核，阶段证据贡献裁剪与稳定排序也由 C++ 计算，Python 负责查询和文字投影。根因机制、名称规则及单阶段第一条规则保持共用；整链根因按有依据的影响时长降序，窗口统计只记一个观测，覆盖合成帧数保存在窗口详情。Fence 等待返回仍是硬件信号上界；缺少等待时只标记合成完成时间。此目录不保留整个 Trace 的函数或调度事实。
 
 ### 共享目录输入身份与准备进度
 
@@ -80,6 +96,16 @@ Ref 后缀不能一律替换为本机 Path。远端对象经基础设施适配�
 
 ## 运行 调度与发布
 
+### 当前实现：进程树内存口径（2026-10-14）
+
+运行资源监控属于 Python runtime／infrastructure，不是 Trace 计算或根因内核。process_resources.sample_tree(pid, include_cpu=True) 共用于 ProcessTree.sample 和 parse_admission.memory_sample：逐进程调用 psutil.memory_full_info().uss，按 PID 去重并覆盖全部后代；USS 为独占驻留内存，RSS 保留为诊断量，不参与取消或准入。定义依据：[psutil 官方文档](https://psutil.readthedocs.io/en/stable/#psutil.Process.memory_full_info)。进程身份、已退出进程处理和所属进程树终止约定继续保留。
+
+资源快照新增 uss_bytes、peak_uss_bytes、memory_metric='uss'、memory_sample_complete、unmeasured_processes；Scheduler 汇总 global_tree_uss_bytes，并以 USS 执行既有全局内存预算及新任务准入。stage_resources 单独追加 peak_uss_bytes 和 memory_metric，不将旧的 RSS 峰值改名或当成 USS。USS 无法读取时标记不完整，仍统计已知进程数和 CPU；不以 RSS 或虚拟／提交字节静默替代。此时 USS 是已测量下界，已知部分超过预算仍可证明超限，不能把不完整快照解释为零内存。解析准入的返回对仍为 (observed_bytes, available_bytes)，前者改为 USS；解析槽位、预留估算、系统可用内存判断和取消约定不变。
+
+旧部署字段 max_tree_rss_bytes 保留以兼容现有配置，其运行预算口径现在为进程树 USS，默认值不变。进程数继续覆盖 root 和全部后代：既有 max_task_processes 或 workers + max_parse_workers + 6，显式 0 继续表示不启用此限额，非整数／负数拒绝。Scheduler 在各平台按 process_count 执行取消与宽限期；Windows Job 继续约束进程数、禁止脱离并在关闭时终止所属树，去掉与 USS 不同口径的 Job 提交内存硬限制，内存统一由 USS watchdog 判断。未新增部署参数，不采用只看父进程的计量，不改变分析规则、缓存身份或首根因统计。
+
+控制台 API 追加上述安全资源字段、global_tree_uss_bytes 与 memory_metric 诊断，并保留原 RSS 字段用于旧客户端。新内存超限提示说明任务独占内存超过服务配置的预算，不宣称机器物理内存已耗尽；旧任务没有口径字段时显示通用预算提示。进程数超限独立记为 process_count，不标成 memory。
+
 1. AnalysisWorkflow 编排工作单元依赖与对象引用，不处理 Trace 数值。不要求所有执行 ID 同步进入下一阶段。
 2. WorkPlanner 以 Trace 和准确业务身份规划，不用无效辅助文件数量充当 parse 分母。双侧基础测量来自权威外部指标、兼容历史资产或本轮检测；按目标问题选择的是深度取证范围，不是全部基线测量范围。
 3. ResourceScheduler 使用部署的全局额度，原子预留解析／CPU／Agent 和驻留资源。不能每个任务各占满额度，也不能按一个固定任务数阻塞所有小任务。内核线程数计入同一 CPU 额度；租约超时不代表资源已经释放。
@@ -141,13 +167,15 @@ TaskRepository 和 ArtifactRepository 在该提交路径是同一 PostgreSQL 提
 
 ## 多源事实与内核
 
-DependencyInvestigator.plan_sleep_chain在Sleep源ABI 1中一次接收共享等待图、原始Sleep行位置、唤醒状态标志、作用域、祖先及预算。C++使用原始事件次序、最后根唤醒、贡献排序和区间合并规则，规划全部上游节点及所需事实区间，返回循环／深度／节点预算终止状态；不回调Python。Sleep源借用等待图，包装持有同一图到源释放，节点计划独立拥有输出并在事实查询前释放。源登记与原不可变事实代际一致；有来源顺序的区间索引保持原始状态位置，不能因排序丢掉source line，也不放宽原状态正时长校验。
+DependencyInvestigator.plan_sleep_chain在Sleep源ABI 2中一次接收共享等待图、原始Sleep行位置、唤醒状态标志、作用域、祖先及预算。C++使用原始事件次序、最后根唤醒、贡献排序和区间合并规则，规划全部上游节点及所需事实区间，返回循环／深度／节点预算终止状态；不回调Python。元数据列依次为节点六列、剩余预算、请求五列(node,tid,start,end,profile)及节点请求范围(first,count)。profile 0至4对应固定五状态，5表示all；存在Sleep时请求all，主导状态仍按固定状态顺序稳定选择，单独返回供文字投影使用。Python不再选择请求类型或重建区间范围。Sleep源借用等待图，包装持有同一图到源释放，节点计划独立拥有输出并在事实查询前释放。源登记与原不可变事实代际一致；有来源顺序的区间索引保持原始状态位置，不能因排序丢掉source line，也不放宽原状态正时长校验。
 
-Python把计划中的上游区间按节点及区间原次序交给一个query批次，再恢复函数名称、原证据和递归结果。query能力及参考叶子投影由事实组合入口显式注入，内核客户端不反向导入Trace管线的私有方法。返回数量须与请求数量一致，否则不发布部分链；失败不写回共享预算，成功后写回剩余额度。辅助机制事实仍由共用查询提供，此步骤不等于完整KernelSession一次接管所有机制或三个双帧阶段合一。旧perfsage_sleep_requests回调ABI、ctypes回调和递归打包已删除；不支持域委托原窄事实参考，不重新实现决策。无持久结果字段、分析预算、缓存版本或第一条根因变化。
+Python把计划中的上游区间按节点及区间原次序交给一个query批次，再恢复函数名称、原证据和递归结果。query能力及参考叶子投影由事实组合入口显式注入，内核客户端不反向导入Trace管线的私有方法。返回数量须与请求数量一致，否则不发布部分链；失败不写回共享预算，成功后写回剩余额度。辅助机制事实仍由共用查询提供，此步骤不等于完整KernelSession一次接管所有机制。旧perfsage_sleep_requests回调ABI、ctypes回调和递归打包已删除；不支持域委托原窄事实参考，不重新实现决策。无持久结果字段、分析预算、缓存版本或第一条根因变化。
+
+DifferenceInvestigator.plan_pair_admission_batch通过perfsage_plan_pairs接收每对18列原始头部：双侧墙钟时长、调度覆盖范围、未知时长、排除／身份歧义标志及双侧五状态。策略最小时长和比例显式传入；内核返回13列(status,count,order[5],selected[5],threshold)。固定状态顺序处理相等增量，联合帧覆盖使用total_thread_duration_ns；整批输入验证成功后才发布任何输出。阶段只提交有界头部，不访问函数、资源事实或已发布结论。保持排除、歧义、无劣化、无实质劣化、覆盖不足的原诊断优先级；准入后原始测量及根因仍由共同有界内核处理。此ABI不替代版本级双侧基础测量，目标早停仅限制深度取证。
 
 Python等待链客户端唯一入口为analysis.sleep_source；旧analysis.sleep_requests模块删除，无兼容导出。事实管线直接注入新客户端，薄数字绑定与标签恢复不再经旧模块转发。有效行为测试随新入口维护；历史固定oracle只在本地验证工具中读取，不进入生产导入图。
 
-DifferenceInvestigator.plan_function_candidates通过整帧ABI 8同一次根因请求接收名称组、原始独占Running增量、marker_complete缺失证明和当前阈值，输出原comparison位置的skip／incomplete／work及数值。包装前缀优先于不完整诊断，不完整诊断优先于增量阈值；重复名称、基线独有负增量、名称及候选次序保持。Python只按计划恢复原证据，仍校验全部原应校验的标记，不以最终被选中为过滤条件。候选阈值进入调用内缓存身份，返回数值在批次释放前投影为独立标量。无持久字段、预算、缓存版本或统计口径变化。整帧只认可ABI 8，原ABI 7不作为兼容编码；非原生域保留精确参考，不代表完整源会话已实现。
+DifferenceInvestigator.plan_function_candidates通过整帧ABI 9同一次根因请求接收名称组、原始独占Running增量、marker_complete缺失证明和当前阈值，输出原comparison位置的skip／incomplete／work及数值。包装前缀优先于不完整诊断，不完整诊断优先于增量阈值；重复名称、基线独有负增量、名称及候选次序保持。Python只按计划恢复原证据，仍校验全部原应校验的标记，不以最终被选中为过滤条件。候选阈值进入调用内缓存身份，返回数值在批次释放前投影为独立标量。无持久字段、预算、缓存版本或统计口径变化。整帧只认可ABI 9，原ABI不作为兼容编码；非原生域保留精确参考，不代表完整源会话已实现。
 
 DifferenceInvestigator.reduce_candidate_batch使用裁决ABI 2，候选行携带state、原状态内位置、目标测量及基线上界，返回每个原候选的max(0,target-baseline)、状态证据选择和保守贡献裁决。已量化事实以baseline=0进入同一计算，不是另一种编码版本。signed-int64输入的正差溢出先验证并拒绝，负差不执行溢出减法；整个批次验证通过前不写任何输出，候选输出包括在内。Python只在句柄／数组有效期恢复原证据文字；不支持数值域继续精确参考。只认可ABI 2布局，ABI 1不被识别为当前能力；无预算、缓存版本或结论口径变化。当前等待／供给／GC贡献接通原始量，函数名称过滤及部分候选生成仍在Python，不代表完整KernelSession接管。
 
@@ -474,3 +502,19 @@ VersionInputRelease 对应 workbench/version_release.py 的 release_item(store, 
 归档传输、校验和与文件拷贝原已在事务外，归档进度已有秒级节流；任务删除原已先提交删除标记再清理文件，现在还按排序取得相关数据集文件锁，与上述输入清理共享所有权，等待发生在写事务外。分析任务复用增加 verified_report_paths 只读准备，reusable_job/reusable_job_id 接受可选 verified_paths；提交入口先在线程池检查报告存在性，写事务内只核对仍发布的登记路径，旧只读调用保留兼容路径。离线备份恢复写入独立恢复库，不与运行服务的 writer 竞争，未改变其恢复契约。原子发布改名仍在短写事务内，以保留文件与登记的一致性；不保证异常存储故障或外部持锁进程永不触发 SQLite 锁等待。
 
 Store.initialize 在接收并发任务前幂等安装性能索引：evidence(job_id)、evidence(asset_id)、assets(dataset_id)、assets(storage_path,available)、assets(project_id,available,storage_path)、sessions(user_id)、audit(object_id,action,id)。这些索引避免发布是否已有证据、删除／外键检查、资产容量及会话清理扫描全表。新库和旧库共用安装入口，保持服务 schema 版本、所有行、分析缓存版本与 API 不变；首次建立索引发生在初始化阶段，不在下载或分析事务内创建索引。迁移行为测试保留旧库记录，并核对相关查询使用索引搜索。
+
+## 窗口 Fence 选择与解释覆盖（2026-10-14）
+
+窗口选择、贡献裁剪和覆盖率由 native/fence_chain.cpp 的窄 ABI 计算。select_fence_window 借用六列 int64（盘点索引、完整链索引、端点间隔、实际帧切片范围），C++ 测量与异常间隔重叠的帧耗时，保持原两刷新周期阈值，60 Hz 为 33.333334 ms；严格超过阈值进入异常间隔。存在典型长帧时只对选中链逐阶段根因调查，否则进入已有多帧／连续区间取证路径。未匹配链不占用根因查询，其异常间隔仍保留在分母。单阶段规则与首根因不改变；窗口主结论按 C++ 返回的有效贡献顺序投影。
+
+rank_window_fence_impacts 和 fence_explanation_coverage 借用六列（阶段范围、对应 Fence 间隔、机制实测贡献、支持状态），C++ 限定贡献、排序并去重。分母为异常端点间隔时间并集；无前序端点、缺覆盖和不支持的机制不增加解释量。重叠范围按已使用范围保守扣除，解释量不会超过分母；这是有界机制贡献，不推定未标记函数。报告只读已保存覆盖率，显示未解释时长，未知不转成正常或已充分检查。等待返回是硬件完成上界，缺等待时合成完成只是代理，timestamp_semantics 明确保留，不宣称硬件 Fence 完成时间。
+
+每个窗口固定一个帧页条目和一个观测统计身份；CompThread 数量、帧号、多帧结果和未关联诊断嵌套保存，不按合成帧／线程扩张页面和影响次数。图的顺序固定为应用主线程、RenderThread、SurfaceFlinger、render_service、RSUniRender、CompThread、Present；鸿蒙没有 RenderThread／SurfaceFlinger 泳道。缺少实际线程不创建假泳道。前端对 fence_chain_facts 使用 thread_order，不由根因或唤醒链改序。跨系统时序关系仍非 Buffer 因果证明。
+
+## Binder 调用归属契约（2026-10-14）
+
+高负载口径补充：函数高负载依据独占 Running（目标／基线对比采用 Running 增量），不能以调用墙钟时长或调用次数增加代替。perfsage_select_function 必须同时具有正的实测 Running 与正的解释时长并满足原阈值；阈值为 0 仍不支持零 Running。inclusive/exclusive wall 字段继续作为范围详情，不改变既有排序、接口布局或非零 Running 阈值。调查决策版本为 42-running-load-evidence，已发布报告不自动重写。
+
+FunctionScope 的 calls 第 7 列扩展为事实类型：0 非栈标记、1 业务调用、2 Binder transaction 包装层。perfsage_function_wrapper_abi=1 表明原生库支持该语义，既有结构布局和函数 scope ABI 3 不变。Python 仅编码名称类型；C++ measure_function_scope 跳过包装层、连接同线程有效父子调用并重新计算独占耗时。含包装层的 ABI 3 预计算组由 C++ 判为需重新测量，不能沿用旧 Binder 叶子计量。真实子调用耗时只扣一次。原始函数事实、inclusive 计量和事务证据保留，事务不会贡献独立的根因候选或增加父调用次数。
+
+Sleep blocked_leaf 保留原事务证据索引，责任调用索引向上跳过 Binder 及非栈标记；缺父节点或仅有循环时返回 -1。不跨线程找父节点，不以事务本身兜底根因。普通帧、Fence、启动与操作入口继续共用 analysis 的规则与归属内核；未能确认父调用不构成已支持的函数根因。

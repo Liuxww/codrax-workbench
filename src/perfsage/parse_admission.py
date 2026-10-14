@@ -28,14 +28,9 @@ def _lock(path):
 
 
 def memory_sample(root_pid=None):
-    rss=0
-    try:
-        root=psutil.Process(root_pid or os.getpid())
-        for process in [root]+root.children(recursive=True):
-            try:rss+=process.memory_info().rss
-            except (psutil.NoSuchProcess,psutil.AccessDenied):pass
-    except psutil.NoSuchProcess:pass
-    return rss,psutil.virtual_memory().available
+    from .process_resources import sample_tree
+    observed=sample_tree(root_pid or os.getpid(),include_cpu=False)
+    return observed['uss_bytes'],psutil.virtual_memory().available
 
 
 def settings(directory,config=None,*,workers=None):
@@ -51,9 +46,9 @@ def settings(directory,config=None,*,workers=None):
 def admit(source,policy,*,sample=memory_sample,check=lambda:None):
     """OS-owned slots survive neither crashes nor PID reuse; never unlink locks.
 
-    Reservations deliberately supplement observed RSS: a newly launched tool
-    has not reached its peak yet. This is conservative admission, not an RSS
-    guarantee; the service retains its existing hard memory enforcement.
+    Reservations deliberately supplement observed USS: a newly launched tool
+    has not reached its peak yet. This is conservative admission, not a USS
+    guarantee; the service watchdog enforces the observed private-memory budget.
     """
     slots=policy.get('slots',max(1,os.cpu_count() or 1));budget=policy.get('memory_bytes')
     if isinstance(slots,bool) or not isinstance(slots,int) or slots<1:
@@ -90,12 +85,12 @@ def admit(source,policy,*,sample=memory_sample,check=lambda:None):
                                 reserved+=int(value['reserve'])
                             except (OSError,ValueError,KeyError):reserved+=reserve
                     try:
-                        rss,available=sample(policy.get('root_pid'))
+                        uss,available=sample(policy.get('root_pid'))
                         headroom=available>=reserve
                         if budget is not None:
                             ceiling=budget if active==0 else budget*9//10
-                            headroom=headroom and rss+reserved+reserve<=ceiling
-                        status=dict(active=active,rss=rss,reserved=reserved,
+                            headroom=headroom and uss+reserved+reserve<=ceiling
+                        status=dict(active=active,uss=uss,reserved=reserved,
                                     reason='parser_slots' if free is None else 'memory_headroom')
                         if free is not None and headroom:
                             free.seek(1);free.truncate()
@@ -107,9 +102,9 @@ def admit(source,policy,*,sample=memory_sample,check=lambda:None):
             if permit is None:
                 now=time.monotonic()
                 if now-last_log>=10:
-                    LOG.warning('stage=parse_admission status=waiting current_file=%s slots=%d elapsed_s=%.1f reason=%s active=%s rss_bytes=%s reserved_bytes=%s',
+                    LOG.warning('stage=parse_admission status=waiting current_file=%s slots=%d elapsed_s=%.1f reason=%s active=%s uss_bytes=%s reserved_bytes=%s',
                                 Path(source).name,slots,now-started,status.get('reason','admission_lock'),
-                                status.get('active'),status.get('rss'),status.get('reserved'))
+                                status.get('active'),status.get('uss'),status.get('reserved'))
                     last_log=now
                 time.sleep(.2)
         LOG.warning('stage=parse_admission status=admitted current_file=%s slots=%d wait_s=%.1f reserved_bytes=%d',

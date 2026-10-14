@@ -23,6 +23,13 @@ for(let index=1;index<wakeLabels.length;index++){
   assert(wakeHtml.indexOf('>'+wakeLabels[index-1]+'</tspan>')<wakeHtml.indexOf('>'+wakeLabels[index]+'</tspan>'));
 }
 assert.equal(JSON.stringify(orderedWakeWindow),wakeBefore);
+
+const fenceWindow={...orderedWakeWindow,source_kind:'fence_chain_facts'};
+const fenceHtml=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:fenceWindow}});
+const fenceLabels=['main(tid:0)','early(tid:1)','future(tid:4)','upstream(tid:3)','latest(tid:2)'];
+for(let index=1;index<fenceLabels.length;index++){
+  assert(fenceHtml.indexOf('>'+fenceLabels[index-1]+'</tspan>')<fenceHtml.indexOf('>'+fenceLabels[index]+'</tspan>'));
+}
 const w={duration_ms:10,tracks,relations:[{kind:'wakeup',label:'唤醒',source_thread:'1',target_thread:'0',source_ms:8,target_ms:8,evidence_id:'event:1'}]};
 let html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:w,description:'合成Trace'}});
 assert(html.includes('marker-end='));assert(html.includes('调度唤醒'));assert(html.includes('event:1'));

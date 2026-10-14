@@ -3,7 +3,7 @@
 
 // One complete function-evidence scope. All columns are borrowed for this call;
 // no file names, HTTP objects, Python dictionaries or Trace ownership enter here.
-// Calls: start,end,running,node,parent,call_identity,name,work,eligible (9 columns).
+// Calls: start,end,running,node,parent,call_identity,name,kind,eligible (9 columns).
 // Name and identity codes preserve equality; lexical ranks preserve Unicode order.
 struct PerfsageFunctionScope {
     uint64_t abi_version;
@@ -26,6 +26,8 @@ struct PerfsageFunctionScope {
 };
 PERFSAGE_KERNEL int perfsage_multithread_function_abi();
 PERFSAGE_KERNEL int perfsage_function_scope_abi();
+// Call column 7: 0 marker, 1 work, 2 Binder transport wrapper.
+PERFSAGE_KERNEL int perfsage_function_wrapper_abi();
 struct PerfsageFunctionResult {
     int64_t* groups; // calls,exclusive Running/wall,inclusive Running/wall,leaf calls
     int64_t* order; // populated name codes; unused tail is -1
@@ -36,7 +38,7 @@ PERFSAGE_KERNEL int perfsage_analyze_function_scope(
 
 // Raw measurement, not a verdict: all-row calls/wall/Running plus eligible
 // exclusive Running/wall and eligible call count per name. Includes markers
-// in inclusive accounting; excludes them only from exclusive work.
+// in inclusive accounting; excludes markers and Binder wrappers from exclusive work.
 struct PerfsageFunctionMeasurement {
     const PerfsageFunctionScope* scope;
     int64_t* groups; // six columns per name
@@ -48,7 +50,10 @@ struct PerfsageResourceMeasurement {
     const int64_t* weights;size_t value_count;
     const int64_t* axes;size_t axis_count;
     int64_t* indices;
+    const int64_t* aggregate_rows;size_t aggregate_count; // slot,a,b,operation
+    int64_t* aggregate_totals;size_t aggregate_slots;
 };
+PERFSAGE_KERNEL int perfsage_analysis_measurement_abi();
 struct PerfsageAnalysisMeasurement {
     const PerfsageFunctionMeasurement* functions;size_t function_count;
     const PerfsageResourceMeasurement* resources;

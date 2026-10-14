@@ -9,9 +9,12 @@ struct PerfsageFrameAux {
     const int64_t* d_rows;size_t d_count;
     const int64_t* d_lexical;size_t d_names;
     const int64_t* io;size_t io_count; // group,request,weight,duration,file,start,end,pages known
-    const double* runnable;int64_t low_duration,low_minimum;
-    const int64_t* blocker_states;int64_t priority_duration;
+    const double* runnable;
+    const int64_t* blocker_states;
     double waiting_priority,blocker_priority;const int64_t* priority_flags;
+    const double* target_priorities;size_t target_priority_count; // duration,known,priority
+    const double* blocker_priorities;size_t blocker_priority_count;
+    double low_minimum_ms,low_minimum_ratio;int64_t runnable_duration;
 };
 // Prepared attributed thread scopes, not published hypotheses. Input buffers
 // are borrowed synchronously. Native traversal owns cycle/depth gates and
@@ -44,6 +47,7 @@ struct PerfsageFrameOutput {
     const int64_t* supplementary_columns[4];size_t supplementary_sizes[4];
     const int64_t* scenario_columns[4];size_t scenario_sizes[4];
     const int64_t* pair_functions;size_t pair_function_size; // status (skip/incomplete/work),amount
+    int64_t priority_choices[4]; // target row,blocker row,target duration,target minimum
 };
 PERFSAGE_KERNEL int perfsage_frame_engine_abi();
 

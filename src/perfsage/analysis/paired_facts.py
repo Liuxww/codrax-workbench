@@ -31,8 +31,19 @@ def function_summaries(results):
                          for value,result in zip(native,batch))
 
 
-def _function_summary(result):
-    return function_summaries([result])[0]
+def fact_summaries(results):
+    """Measure functions and resources together in the existing bounded ABI."""
+    from itertools import islice
+    from .core import measure_analysis_scopes
+    iterator=iter(results);functions=[];resources=[]
+    while True:
+        batch=list(islice(iterator,8))
+        if not batch:return functions,resources
+        fn_values,res_values=measure_analysis_scopes(batch)
+        for result,fn_value,res_value in zip(batch,fn_values,res_values):
+            functions.append(fn_value if fn_value is not None else _reference_function_summary(result))
+            resources.append(_resource_summary(result,res_value if res_value is not None else
+                _reference_frequency_medians(result)))
 
 
 def _reference_frequency_medians(result):
@@ -69,6 +80,10 @@ def _resource_summary(result,medians=None):
         medians=frequency_medians([result])[0]
         if medians is None:medians=_reference_frequency_medians(result)
     frequency_median,max_limit_median=medians
+    projected=getattr(medians,'summary',None)
+    if projected is not None:
+        return dict({name:dict(value) if isinstance(value,dict) else value for name,value in projected.items()},
+                    median_cpu_frequency=frequency_median,median_cpu_max_limit=max_limit_median)
     context=result.get('resource_context',{})
     competitors={}
     for row in context.get('top_running_threads',[]):

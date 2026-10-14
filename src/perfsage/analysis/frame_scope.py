@@ -5,21 +5,21 @@ RenderThread. Only a proven direct wait on this frame's renderer is removed.
 """
 from .function_load import canonical_node_key
 from ..aosp_frame_identity import frame_id
+from .call_attribution import is_binder_transaction,is_attributable_call
 
 
 def blocked_call(functions, leaf):
     """Name synchronous Binder waits by the parent, retaining the transaction."""
-    if not leaf or not str(leaf.get('name') or '').lower().startswith(('binder transaction', 'h:binder transaction')):
+    if not leaf or not is_binder_transaction(leaf.get('name')):
         return leaf
-    index = {canonical_node_key(row.get('id')): row for row in functions}
-    from ..trace_markers import is_non_stack_marker
+    index = {canonical_node_key(row.get('id')): row for row in functions if row.get('thread_id')==leaf.get('thread_id')}
     parent = canonical_node_key(leaf.get('parent_id')); seen = set()
     while parent is not None and parent in index and parent not in seen:
         seen.add(parent); row = index[parent]
-        if not is_non_stack_marker(row) and str(row.get('name') or '').strip():
+        if is_attributable_call(row) and str(row.get('name') or '').strip():
             return row
         parent = canonical_node_key(row.get('parent_id'))
-    return leaf
+    return None
 
 
 def linked_renderer(raw, query, main, a, b):

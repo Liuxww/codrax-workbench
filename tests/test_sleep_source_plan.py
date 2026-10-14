@@ -93,6 +93,27 @@ def test_source_chain_queries_all_upstream_intervals_once(monkeypatch):
     assert actual==expected and raw==before
 
 
+@pytest.mark.parametrize('states,profile,dominant',[
+    ([(0,25_000_000,'running'),(25_000_000,50_000_000,'runnable')],'running','running'),
+    ([(0,1_000_000,'sleep'),(1_000_000,50_000_000,'running')],'all','running'),
+    ([(0,50_000_000,'io')],'io','io'),
+])
+def test_native_fact_plan_owns_profile_and_stable_dominant_state(states,profile,dominant):
+    from test_upstream_sleep_investigation import raw_chain
+    from perfsage import trace_pipeline_vnext as pipeline
+    raw=raw_chain();raw['states']['20']=[[a,b,state,1,2,0] for a,b,state in states]
+    raw['wakes'].pop('20')
+    delivered=[]
+    def query(raw,requests,backend):
+        delivered.extend(requests)
+        return pipeline.query_snapshot(raw,requests,backend)
+    actual=sleep_source.drive(raw,10,0,50_000_000,raw['functions']['10'],'numpy',{}, {},pipeline._sleep_scope_facts,query)
+    expected=pipeline._sleep_investigations(raw,10,0,50_000_000,raw['functions']['10'],'python',{}, {})
+    assert actual==expected
+    assert delivered[0]['investigation_profile']==profile
+    assert actual['top_blocker']['dominant_state']==dominant
+
+
 @pytest.mark.parametrize('scopes',[[(0,50_000_000)],[(0,10_000_000),(30_000_000,50_000_000)],
                                  [(0,30_000_000),(20_000_000,50_000_000)]])
 def test_source_plan_preserves_short_sleep_lines_and_disjoint_or_repeated_coverage(scopes):

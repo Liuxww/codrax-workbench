@@ -809,11 +809,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             engine_status=tasks.lookup_task(workspace,row['engine_request_id']) if row['engine_request_id'] else None
             if engine_status:projection.update(analysis_failure_summary(workspace,engine_status))
         result['progress'].update({k:v for k,v in projection.items() if k in ('checked_at','frozen_entries','input_error_count','input_notice')})
-        numeric=('rss_bytes','peak_rss_bytes','cpu_seconds','output_bytes','elapsed_seconds','global_tree_rss_bytes','disk_free_bytes','memory_budget_bytes')
-        result['progress']['resources']={key:value for key,value in projection.get('resources',{}).items() if key in numeric}
-        result['progress']['stage_resources']={phase:{key:value for key,value in values.items() if key in ('peak_rss_bytes','sampled_seconds','cpu_seconds')} for phase,values in projection.get('stage_resources',{}).items()}
+        resource_fields=('uss_bytes','peak_uss_bytes','global_tree_uss_bytes','memory_metric','memory_sample_complete','unmeasured_processes','process_count','rss_bytes','peak_rss_bytes','cpu_seconds','output_bytes','elapsed_seconds','global_tree_rss_bytes','disk_free_bytes','memory_budget_bytes')
+        result['progress']['resources']={key:value for key,value in projection.get('resources',{}).items() if key in resource_fields}
+        result['progress']['stage_resources']={phase:{key:value for key,value in values.items() if key in ('peak_uss_bytes','memory_metric','peak_rss_bytes','sampled_seconds','cpu_seconds')} for phase,values in projection.get('stage_resources',{}).items()}
         result['analysis_diagnostic']={key:value for key,value in projection.items()
-                                      if key in ('analysis_error_code','analysis_coverage','resource_limit_kind','memory_budget_bytes','memory_observed_bytes','time_budget_seconds','time_observed_seconds','resource_limit_value','resource_observed_value')}
+                                      if key in ('analysis_error_code','analysis_coverage','resource_limit_kind','memory_metric','memory_budget_bytes','memory_observed_bytes','time_budget_seconds','time_observed_seconds','resource_limit_value','resource_observed_value')}
         # Bounded service history: no worker paths, command lines or engine owners.
         with store.db() as db:
             attempts=db.execute('SELECT number,phase,status,started,finished,reason FROM attempts WHERE job_id=? ORDER BY number DESC LIMIT 21',(job_id,)).fetchall()

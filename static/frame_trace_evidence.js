@@ -253,7 +253,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       }
     }
     const threadRank=key=>{const index=(w.thread_order||[]).indexOf(key);return index<0?Number.MAX_SAFE_INTEGER:index;};
-    const wakeRanks=w.source_kind==='startup_trace_facts'?new Map():wakeupThreadRanks(w,byThread,displayedRelations);
+    const wakeRanks=['startup_trace_facts','fence_chain_facts'].includes(w.source_kind)?new Map():wakeupThreadRanks(w,byThread,displayedRelations);
     const orderedThreads=[...byThread.entries()].sort((a,b)=>
       (a[0]===String(w.main_thread_key)?-1:0)-(b[0]===String(w.main_thread_key)?-1:0)||
       (wakeRanks.get(String(a[0]))??Number.MAX_SAFE_INTEGER)-(wakeRanks.get(String(b[0]))??Number.MAX_SAFE_INTEGER)||

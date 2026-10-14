@@ -24,7 +24,7 @@ _WIDTHS=(6,4,3,2,2,6,4,3,9,3)
 class MechanismFacts(dict):
     """One analysis invocation; never a durable/mutable-source cache."""
     def __init__(self,result):
-        super().__init__(result);self._mechanism_batches={}
+        super().__init__(result);self._mechanism_batches={};self._gc_batches={}
         if type(result.get('functions')) is list:
             from .columns import InvocationFunctions
             self['functions']=InvocationFunctions(result['functions'])
@@ -35,12 +35,17 @@ class MechanismFacts(dict):
 def analyze(finding,result,policy=None,*,component):
     if not supports('perfsage_analyze_frame_mechanisms'):return None
     if isinstance(result,MechanismFacts):
+        gc_key=(finding.get('thread_id'),finding.get('start_ns'),finding.get('end_ns'),
+                finding.get('supply_judgment_scope'))
+        if component=='gc' and gc_key in result._gc_batches:return result._gc_batches[gc_key]
         key=(finding.get('thread_id'),finding.get('start_ns'),finding.get('end_ns'),
              finding.get('supply_judgment_scope'),(policy or {}).get('network_min_duration_ms',1))
         if key not in result._mechanism_batches:
             result._mechanism_batches[key]=execute(prepare(finding,result,policy))
         value=result._mechanism_batches[key]
-        if value is not None:return value[0 if component=='gc' else 1]
+        if value is not None:
+            result._gc_batches[gc_key]=value[0]
+            return value[0 if component=='gc' else 1]
     value=execute(prepare(finding,result,policy,with_gc=component=='gc',with_network=component=='network'))
     return value[0 if component=='gc' else 1] if value is not None else None
 

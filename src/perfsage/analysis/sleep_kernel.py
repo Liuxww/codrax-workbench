@@ -48,7 +48,9 @@ def blocked_leaf(functions,a,b):
     owner,rows,_,names,ranks,_=columns
     if len(rows)!=len(functions):return None
     named=np.asarray([bool(str(row.get('name') or '').strip()) for row in functions],dtype=np.int64)
-    binder=np.asarray([str(name).lower().startswith(('binder transaction','h:binder transaction')) for name in names],dtype=np.int64)
+    from .call_attribution import is_binder_transaction
+    binder=np.asarray([is_binder_transaction(name) for name in names],dtype=np.int64)
+    if binder.any() and not supports('perfsage_function_wrapper_abi'):return None
     output=np.empty(2,dtype=np.int64)
     from perfsage.interval_ops import native_library
     function=_bound(native_library(),'perfsage_blocked_leaf',(_IP,ctypes.c_size_t,_IP,ctypes.c_size_t,_IP,_IP,

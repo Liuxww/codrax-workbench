@@ -8,13 +8,14 @@ from ..vnext.anomaly import normalize_name
 from .priority import lower_priority as _priority_lower, runnable_dependency_cause
 from .labels import mechanism_label
 from .function_load import aggregate_exclusive_load
+from .call_attribution import is_attributable_call
 from .frequency_effects import frequency_scale, FrequencyIntervalIndex
 from ..trace_markers import is_non_stack_marker
 from .decision_models import (StateAnalyzer, StateEvidence, StateDecision, ObservationAnalyzer,
                               BlockerEvidence, BlockerClassification, IOAllocation, FunctionLoadCandidates)
 
 
-INVESTIGATION_VERSION='deterministic-investigation/40-thread-business-context'
+INVESTIGATION_VERSION='deterministic-investigation/42-running-load-evidence'
 
 STATE_LABELS={'running':'执行负载','runnable':'CPU调度等待','sleep':'同步等待',
               'd':'不可中断等待','io':'IO等待'}
@@ -186,7 +187,7 @@ def _exclusive_function_load(functions,running_intervals=None):
 def exclusive_function_load(functions,running_intervals=None):
     """Shared measured function accounting, independent of cause selection."""
     return aggregate_exclusive_load(functions,running_intervals,_merged_duration,
-                                    is_work=lambda row: not is_non_stack_marker(row),use_encoded=True)
+                                    is_work=is_attributable_call,use_encoded=True)
 
 
 def _leaf_function_load(functions):
@@ -279,7 +280,8 @@ def _select_running_function(loads: FunctionLoadCandidates, comparison, duration
         explanatory_ns = (top['running_delta_ns'] if comparison.get('status') in ('paired', 'cohort')
                           else top['running_ns'])
         share = explanatory_ns/duration if duration else 0.0
-        if (not native_selection[1] if native_selection is not None else explanatory_ns < minimum):
+        if (not native_selection[1] if native_selection is not None else
+                top['running_ns'] <= 0 or explanatory_ns <= 0 or explanatory_ns < minimum):
             mechanism = 'unknown'
             status = 'insufficient'
             candidate_impact_ns = max(0, int(explanatory_ns))
@@ -407,16 +409,19 @@ def _analyze_sleep_blocker(observation, top, constraints, policy,
 
 
 def _classify_blocker_priority(main_context, blocker_context, nested_states,
-                               nested, native=None) -> BlockerClassification:
+                               nested, native=None,priority_choice=None) -> BlockerClassification:
     """Explain an established dependency using relative priority and Runnable dominance."""
     # Compare the established dependency's priorities directly;
     # an absolute low-priority threshold is irrelevant here.
     semantics = main_context.get('priority_semantics')
     main_priority = main_context.get('target_scheduler_priority')
     priority_rows = blocker_context.get('target_runnable_priority_durations') or []
-    known_rows = [row for row in priority_rows if row.get('scheduler_priority') is not None]
-    dominant_priority = max(known_rows, key=lambda row: row.get(
-        'duration_ns', 0)) if known_rows else None
+    if priority_choice is not None:
+        dominant_priority=priority_rows[int(priority_choice)] if priority_choice>=0 else None
+    else:
+        known_rows = [row for row in priority_rows if row.get('scheduler_priority') is not None]
+        dominant_priority = max(known_rows, key=lambda row: row.get(
+            'duration_ns', 0)) if known_rows else None
     blocker_priority = ((dominant_priority or {}).get('scheduler_priority')
                         if dominant_priority else blocker_context.get('target_scheduler_priority'))
     priority_ns = int((dominant_priority or {}).get('duration_ns') or 0)
@@ -551,7 +556,8 @@ def _analyze_sleep(evidence: StateEvidence, initial: StateDecision) -> StateDeci
                 break
         classification = _classify_blocker_priority(waiting_context,
                                                     blocker.result.get('resource_context') or {}, blocker.states, blocker.cause,
-                                                    native=getattr(result,'_frame_blocker_priority',None))
+                                                    native=getattr(result,'_frame_blocker_priority',None),
+                                                    priority_choice=(getattr(result,'_frame_priority_choices',None) or [None,None])[1])
         sleep_detail = _build_sleep_detail(top, blocker, classification, policy)
         if top.get('waiting_thread_id') is not None:
             sleep_detail['waiting_thread_id'] = top['waiting_thread_id']
@@ -614,12 +620,13 @@ def _analyze_runnable(evidence: StateEvidence, initial: StateDecision) -> StateD
     limit_delta = resource_delta.get('median_cpu_max_limit_delta')
     competing_delta = [(name, value) for name, value in resource_delta.get('competing_running_delta_ns', {}).items()
                        if value > 0]
-    dominant_priority = (max(priority_rows, key=lambda row: row.get('duration_ns', 0))
-                         if priority_rows else None)
+    choices=getattr(result,'_frame_priority_choices',None)
+    dominant_priority = (priority_rows[int(choices[0])] if choices[0]>=0 else None) if choices is not None else (
+        max(priority_rows,key=lambda row:row.get('duration_ns',0)) if priority_rows else None)
     target_priority = (dominant_priority or {}).get('scheduler_priority')
-    low_priority_ns = int((dominant_priority or {}).get('duration_ns') or 0)
+    low_priority_ns = int(choices[2]) if choices is not None else int((dominant_priority or {}).get('duration_ns') or 0)
     runnable_ns = int(states.get('runnable', 0) or 0)
-    low_minimum = max(
+    low_minimum = int(choices[3]) if choices is not None else max(
         int(float(policy.get('low_priority_min_duration_ms', 1.0))*1_000_000),
         int(runnable_ns*float(policy.get('low_priority_min_runnable_ratio', 0.5))))
     long_low_priority = low_priority_ns >= low_minimum

@@ -46,7 +46,7 @@ def test_analysis_output_is_not_subject_to_upload_quota(store,monkeypatch,output
         def poll(self):return None
     class Tree:
         process=Process()
-        def sample(self):return dict(rss_bytes=1,peak_rss_bytes=1,cpu_seconds=1,process_count=1,elapsed_seconds=1)
+        def sample(self):return dict(uss_bytes=1,peak_uss_bytes=1,rss_bytes=1,peak_rss_bytes=1,cpu_seconds=1,process_count=1,elapsed_seconds=1)
         def terminate(self):pytest.fail('cancellation grace must be preserved')
     scheduler=Scheduler(store,dict(max_tree_rss_bytes=1024,max_project_bytes=1,max_output_bytes=output_limit))
     scheduler.active['large']=dict(tree=Tree(),kind='analysis',project='p1',user='u1',workers=2)
@@ -267,7 +267,7 @@ def test_server_default_capacity_and_explicit_override(monkeypatch):
 def test_memory_headroom_blocks_new_analysis_only(store):
     job(store,'a')
     scheduler=Scheduler(store,dict(workers=16,max_tree_rss_bytes=100))
-    scheduler.observed_rss=100
+    scheduler.observed_memory=100
     assert scheduler._queue('analysis')==[]
 
 
@@ -316,7 +316,7 @@ def test_resource_excess_requests_cancel_then_confirms_registered_tree_exit(stor
         process=Process()
         killed=False
         closed=False
-        def sample(self):return dict(rss_bytes=100,peak_rss_bytes=100,cpu_seconds=1,process_count=2,elapsed_seconds=1)
+        def sample(self):return dict(uss_bytes=100,peak_uss_bytes=100,rss_bytes=100,peak_rss_bytes=100,cpu_seconds=1,process_count=2,elapsed_seconds=1)
         def terminate(self):self.killed=True;self.process.code=1
         def close(self):self.closed=True
     tree=Tree();scheduler=Scheduler(store,dict(max_tree_rss_bytes=50,stop_grace_seconds=0))
@@ -340,7 +340,7 @@ def test_large_comparison_only_times_out_when_explicitly_configured(store,monkey
         def poll(self):return None
     class Tree:
         process=Process()
-        def sample(self):return dict(rss_bytes=100,peak_rss_bytes=100,cpu_seconds=1,process_count=2,elapsed_seconds=100000)
+        def sample(self):return dict(uss_bytes=100,peak_uss_bytes=100,rss_bytes=100,peak_rss_bytes=100,cpu_seconds=1,process_count=2,elapsed_seconds=100000)
         def terminate(self):pytest.fail('must allow cancellation grace')
     limits=dict(max_tree_rss_bytes=1000)
     if timeout is not None:limits['task_timeout_seconds']=timeout

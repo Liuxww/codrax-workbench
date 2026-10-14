@@ -89,6 +89,8 @@ def _check_native(path):
                 'compact_source_metadata':'perfsage_compact_metadata',
                 'wake_responsibility':'perfsage_wait_rank',
                 'paired_investigation':'perfsage_decide_pairs',
+                'paired_admission':'perfsage_plan_pairs',
+                'analysis_measurement':'perfsage_analysis_measurement_abi',
                 'sleep_investigation':'perfsage_sleep_investigation_plan',
                 'blocker_priority':'perfsage_blocker_priority',
                 'blocked_leaf':'perfsage_blocked_leaf',
@@ -114,7 +116,7 @@ def _check_native(path):
     if hasattr(library,'perfsage_frame_engine_abi'):
         library.perfsage_frame_engine_abi.restype=ctypes.c_int
         frame_abi=int(library.perfsage_frame_engine_abi())
-    capabilities['whole_frame_computation']=capabilities['whole_frame_computation'] and frame_abi==8
+    capabilities['whole_frame_computation']=capabilities['whole_frame_computation'] and frame_abi==9
     measured_frame_abi=None
     if hasattr(library,'perfsage_measured_frames_abi'):
         library.perfsage_measured_frames_abi.restype=ctypes.c_int
@@ -131,8 +133,10 @@ def _check_native(path):
     if hasattr(library,'perfsage_fence_chain_abi'):
         library.perfsage_fence_chain_abi.restype=ctypes.c_int
         fence_chain_abi=int(library.perfsage_fence_chain_abi())
-    capabilities['reverse_fence_chain']=(fence_chain_abi==2 and
-        hasattr(library,'perfsage_reverse_fence_chains') and hasattr(library,'perfsage_rank_fence_impacts'))
+    capabilities['reverse_fence_chain']=(fence_chain_abi==3 and
+        hasattr(library,'perfsage_reverse_fence_chains') and hasattr(library,'perfsage_rank_fence_impacts') and
+        hasattr(library,'perfsage_select_fence_window') and hasattr(library,'perfsage_fence_explanation_coverage') and
+        hasattr(library,'perfsage_rank_window_fence_impacts'))
     investigation_abi=None
     if hasattr(library,'perfsage_investigation_batch_abi'):
         library.perfsage_investigation_batch_abi.restype=ctypes.c_int
@@ -156,6 +160,11 @@ def _check_native(path):
         library.perfsage_function_measurement_abi.restype=ctypes.c_int
         measurement_abi=int(library.perfsage_function_measurement_abi())
     capabilities['raw_function_measurement']=capabilities['raw_function_measurement'] and measurement_abi==3
+    analysis_measurement_abi=None
+    if hasattr(library,'perfsage_analysis_measurement_abi'):
+        library.perfsage_analysis_measurement_abi.restype=ctypes.c_int
+        analysis_measurement_abi=int(library.perfsage_analysis_measurement_abi())
+    capabilities['analysis_measurement']=capabilities['analysis_measurement'] and analysis_measurement_abi==2
     capabilities['measured_function_groups']=function_abi==3
     text_abi=None
     if hasattr(library,'perfsage_text_replacements_abi'):
@@ -183,7 +192,7 @@ def _check_native(path):
     if hasattr(library,'perfsage_sleep_source_abi'):
         library.perfsage_sleep_source_abi.restype=ctypes.c_int
         sleep_abi=int(library.perfsage_sleep_source_abi())
-    capabilities['sleep_request_controller']=(capabilities['sleep_request_controller'] and sleep_abi==1
+    capabilities['sleep_request_controller']=(capabilities['sleep_request_controller'] and sleep_abi==2
         and capabilities['wait_graph_engine'] and all(hasattr(library,'perfsage_sleep_source_'+name)
             for name in ('create','free','view','plan_free')))
     state_source_abi=None
@@ -216,7 +225,7 @@ def _check_native(path):
     capabilities['cross_thread_state']=(capabilities['cross_thread_state'] and running_source_abi==1
         and hasattr(library,'perfsage_running_source_packed'))
     return dict(interval_abi=interval_abi,trace_lexer_abi=trace_abi,whole_frame_abi=frame_abi,measured_frame_abi=measured_frame_abi,paired_frame_abi=paired_frame_abi,trace_context_abi=context_abi,paired_decision_abi=pair_abi,
-                function_scope_abi=function_abi,function_measurement_abi=measurement_abi,
+                function_scope_abi=function_abi,function_measurement_abi=measurement_abi,analysis_measurement_abi=analysis_measurement_abi,
                 text_replacements_abi=text_abi,
                 frequency_summary_abi=frequency_abi,
                 frequency_timeline_abi=timeline_abi,

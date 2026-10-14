@@ -34,6 +34,37 @@ int auxiliary(const PerfsageFrameAux& input,PerfsageFrameOutput& out,
         std::array<std::vector<int64_t>,5>& columns,void*& d_wait) {
     if ((input.java_count&&!input.java) || (input.segment_count&&!input.segments) ||
         (input.io_count&&!input.io) || !input.runnable || !input.blocker_states || !input.priority_flags) return 2;
+    constexpr double maximum=9007199254740991.0;
+    if ((input.target_priority_count&&!input.target_priorities) ||
+            (input.blocker_priority_count&&!input.blocker_priorities) ||
+            input.target_priority_count>SIZE_MAX/3 || input.blocker_priority_count>SIZE_MAX/3 ||
+            !std::isfinite(input.low_minimum_ms) || !std::isfinite(input.low_minimum_ratio)) return 2;
+    auto select_priority=[&](const double* rows,size_t count,bool known_only,int64_t& selected) {
+        selected=-1;
+        for (size_t i=0;i<count;++i) {
+            const auto* row=rows+i*3;
+            for (size_t j=0;j<3;++j) if (!std::isfinite(row[j]) || std::abs(row[j])>maximum) return false;
+            if (known_only&&!row[1]) continue;
+            if (selected<0 || row[0]>rows[static_cast<size_t>(selected)*3]) selected=static_cast<int64_t>(i);
+        }
+        return true;
+    };
+    if (!select_priority(input.target_priorities,input.target_priority_count,false,out.priority_choices[0]) ||
+            !select_priority(input.blocker_priorities,input.blocker_priority_count,true,out.priority_choices[1])) return 2;
+    const auto target=out.priority_choices[0],blocker=out.priority_choices[1];
+    const double ms=input.low_minimum_ms*1e6,ratio=input.runnable_duration*input.low_minimum_ratio;
+    if (!std::isfinite(ms)||!std::isfinite(ratio)||std::abs(ms)>maximum||std::abs(ratio)>maximum) return 2;
+    out.priority_choices[2]=target<0?0:static_cast<int64_t>(input.target_priorities[static_cast<size_t>(target)*3]);
+    out.priority_choices[3]=std::max(static_cast<int64_t>(ms),static_cast<int64_t>(ratio));
+    std::array<double,7> runnable;
+    std::copy_n(input.runnable,7,runnable.begin());
+    runnable[0]=target>=0 && input.target_priorities[static_cast<size_t>(target)*3+1] && input.runnable[0];
+    runnable[1]=target<0?0:input.target_priorities[static_cast<size_t>(target)*3+2];
+    const double blocker_value=blocker<0?input.blocker_priority:input.blocker_priorities[static_cast<size_t>(blocker)*3+2];
+    const auto blocker_duration=blocker<0?(input.priority_flags[1]?input.blocker_states[1]:0):
+        static_cast<int64_t>(input.blocker_priorities[static_cast<size_t>(blocker)*3]);
+    std::array<int64_t,5> flags;std::copy_n(input.priority_flags,5,flags.begin());
+    if (blocker>=0) flags[1]=1;
     int64_t best_rank=-1;std::vector<perfsage::Span> best;
     for (size_t i=0;i<input.java_count;++i) {
         const auto* row=input.java+i*4;std::vector<perfsage::Span> overlap;
@@ -48,10 +79,10 @@ int auxiliary(const PerfsageFrameAux& input,PerfsageFrameOutput& out,
         }
     }
     for (auto [a,b]:best) columns[0].insert(columns[0].end(),{a,b});
-    auto status=perfsage_runnable_branch(input.low_duration,input.low_minimum,input.runnable,&out.runnable_branch);
+    auto status=perfsage_runnable_branch(out.priority_choices[2],out.priority_choices[3],runnable.data(),&out.runnable_branch);
     if (status) return status;
-    status=perfsage_blocker_priority(input.blocker_states,input.priority_duration,input.waiting_priority,
-        input.blocker_priority,input.priority_flags,out.blocker_priority);
+    status=perfsage_blocker_priority(input.blocker_states,blocker_duration,input.waiting_priority,
+        blocker_value,flags.data(),out.blocker_priority);
     if (status) return status;
     status=perfsage_d_wait_scope(input.d_rows,input.d_count,input.d_lexical,input.d_names,&d_wait);
     if (status) return status;
@@ -104,6 +135,7 @@ static int analyze_frame(const PerfsageFrameNode* nodes,size_t count,
             ((node.state_count+node.delta_count)&&!node.states)) return 2;
         out.active=0;out.running_complete=0;
         out.java_index=-1;out.java_impact=0;out.runnable_branch=0;
+        out.priority_choices[0]=-1;out.priority_choices[1]=-1;out.priority_choices[2]=0;out.priority_choices[3]=0;
         std::fill(out.component_choices,out.component_choices+3,-1);
         std::fill(out.running_clue,out.running_clue+3,0);
         std::fill(out.plans,out.plans+24,0);std::fill(out.wait_plan,out.wait_plan+2,0);
@@ -283,7 +315,7 @@ StateWitness state_witness(const PerfsageFrameRequest& frame,size_t index,int64_
         }
     } else if (state==1) {
         result=calculated.runnable_branch==1?
-            StateWitness{5,local.auxiliary->low_duration,true,true}:
+            StateWitness{5,calculated.priority_choices[2],true,true}:
             StateWitness{7,state_amount(local,1),true,true};
     } else if (state==3 && calculated.auxiliary_sizes[1]) {
         const auto impact=calculated.auxiliary_columns[1][1];
@@ -391,7 +423,7 @@ PERFSAGE_KERNEL int perfsage_analyze_paired_frames(const PerfsageAnalysisMeasure
     }
     *handle=owned.release();return 0;
 } catch (...) {return 4;}
-PERFSAGE_KERNEL int perfsage_frame_engine_abi() {return 8;}
+PERFSAGE_KERNEL int perfsage_frame_engine_abi() {return 9;}
 
 namespace {
 struct FrameBatchResult {

@@ -118,6 +118,20 @@ class VersionInputRelease <<module>> {
   +release_item(store, dataset_id, key, job): void
   +pending tombstone / unlink outside writer / retryable finalization
 }
+class ProcessResourceSampler <<module>> {
+  +sample_tree(pid, include_cpu=True): ResourceSnapshot
+  +USS private bytes / diagnostic RSS / CPU / process count
+  +unreadable USS is explicit; no RSS fallback
+}
+class ProcessTree <<service>> {
+  +sample(): USS and RSS peaks / confidence / CPU / count
+  +terminate(): owned process tree
+  +Windows Job: ownership and process count; USS watchdog memory
+}
+class ParserAdmission <<module>> {
+  +memory_sample(root_pid): (tree USS, host available bytes)
+  +admit(source, policy): parser slot and reserved bytes
+}
 AnalysisWorkflow ..> WorkPlanner : bounded stream
 AnalysisWorkflow ..> WorkExecutorPort : dispatch
 AnalysisWorkflow ..> ResourceScheduler : acquire / release
@@ -137,4 +151,7 @@ ArtifactRepository ..> TaskRecord : valid owner / status
 WorkExecutorPort ..> AnalysisWorker : transport boundary
 VersionSourceLifecycle ..> UploadSink : download stream without SQLite write lock
 VersionSourceLifecycle ..> VersionInputRelease : checkpointed asset release
+ResourceScheduler ..> ProcessTree : observe USS / enforce process count
+ProcessTree ..> ProcessResourceSampler : owned tree observation
+ParserAdmission ..> ProcessResourceSampler : same private-memory metric
 @enduml

@@ -326,6 +326,11 @@ def _describe_records(records,facts_by_path,workers,*,completed_records=None,on_
             private=dict(raw)
             for key in ('_query_hydration','_compact_query_records','_official_supply_columns','_explanation_state_index'):
                 private.pop(key,None)
+            # Share completed immutable numeric buffers, never a mutable cache
+            # map or a SQLite connection between independent investigations.
+            supply=raw.get('_official_supply_columns')
+            if supply is not None:
+                private['_official_supply_columns']=(supply[0],dict(supply[1]))
             private['_fact_query_index']=FactQueryIndex()
             facts['_trace_snapshot']=private
         started=perf_counter()

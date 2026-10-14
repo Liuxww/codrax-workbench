@@ -17,7 +17,7 @@ STATES=('running','runnable','sleep','d','io')
 
 @lru_cache(maxsize=8)
 def _engine_available(library):
-    return hasattr(library,'perfsage_frame_engine_abi') and _bound(library,'perfsage_frame_engine_abi',())()==8
+    return hasattr(library,'perfsage_frame_engine_abi') and _bound(library,'perfsage_frame_engine_abi',())()==9
 
 
 def _scope_key(observation,constraints,policy):
@@ -32,9 +32,11 @@ def _scope_key(observation,constraints,policy):
 class _Aux(ctypes.Structure):
     _fields_=[item for name in ('java','segments','d_rows','d_lexical','io')
         for item in ((name,_IP),(name+'_count',ctypes.c_size_t))]+[
-        ('runnable',_DP),('low_duration',ctypes.c_int64),('low_minimum',ctypes.c_int64),
-        ('blocker_states',_IP),('priority_duration',ctypes.c_int64),
-        ('waiting_priority',ctypes.c_double),('blocker_priority',ctypes.c_double),('priority_flags',_IP)]
+        ('runnable',_DP),('blocker_states',_IP),
+        ('waiting_priority',ctypes.c_double),('blocker_priority',ctypes.c_double),('priority_flags',_IP),
+        ('target_priorities',_DP),('target_priority_count',ctypes.c_size_t),
+        ('blocker_priorities',_DP),('blocker_priority_count',ctypes.c_size_t),
+        ('low_minimum_ms',ctypes.c_double),('low_minimum_ratio',ctypes.c_double),('runnable_duration',ctypes.c_int64)]
 
 
 def prepare_aux(result,comparison,policy):
@@ -68,13 +70,10 @@ def prepare_aux(result,comparison,policy):
             name=member['file'];meta=allocation.by_file.get(name) or {}
             io.append((group,member['index'],member['weight'],b-a,codes.get(name,-1),a,b,int(meta.get('has_page_weight',False))))
     context=result.get('resource_context') or {};priorities=context.get('target_runnable_priority_durations') or []
-    dominant=max(priorities,key=lambda row:row.get('duration_ns',0)) if priorities else {}
-    target=dominant.get('scheduler_priority');threshold=low_priority_threshold(policy,context.get('priority_semantics'))
-    amount=int(dominant.get('duration_ns') or 0);runnable=int((result.get('states_ns') or {}).get('runnable') or 0)
-    minimum=max(int(float(policy.get('low_priority_min_duration_ms',1))*1e6),
-                int(runnable*float(policy.get('low_priority_min_runnable_ratio',.5))))
+    threshold=low_priority_threshold(policy,context.get('priority_semantics'))
+    runnable=int((result.get('states_ns') or {}).get('runnable') or 0)
     delta=comparison.get('resource_delta') or {};limit=delta.get('median_cpu_max_limit_delta');frequency=delta.get('median_cpu_frequency_delta')
-    floats=[int(target is not None and threshold is not None),target or 0,threshold or 0,
+    floats=[int(threshold is not None),0,threshold or 0,
             int(limit is not None),limit or 0,int(frequency is not None),frequency or 0]
     columns=[np.asarray(java,dtype=np.int64).reshape(-1,4),np.asarray(segments,dtype=np.int64).reshape(-1,2),
              d[0],d[1],np.asarray(io,dtype=np.int64).reshape(-1,8),np.asarray(floats,dtype=np.float64)]
@@ -84,21 +83,25 @@ def prepare_aux(result,comparison,policy):
         if component.get('thread_id')==top.get('waiting_thread_id'):
             waiting_context=component.get('resource_context') or {};break
     semantics=waiting_context.get('priority_semantics');waiting=waiting_context.get('target_scheduler_priority')
-    priority_rows=[row for row in blocker_context.get('target_runnable_priority_durations') or [] if row.get('scheduler_priority') is not None]
-    priority=max(priority_rows,key=lambda row:row.get('duration_ns',0)) if priority_rows else None
-    blocker_priority=priority.get('scheduler_priority') if priority else blocker_context.get('target_scheduler_priority')
+    priority_rows=blocker_context.get('target_runnable_priority_durations') or []
+    blocker_priority=blocker_context.get('target_scheduler_priority')
     amounts=np.asarray([int((blocker.get('states_ns') or {}).get(state) or 0) for state in STATES],dtype=np.int64)
-    priority_duration=int((priority or {}).get('duration_ns') or 0)
-    if not priority and blocker_priority is not None:priority_duration=int(amounts[1])
+    def priority_columns(rows):
+        return np.asarray([(row.get('duration_ns',0),int(row.get('scheduler_priority') is not None),
+            row.get('scheduler_priority') or 0) for row in rows],dtype=np.float64).reshape(-1,3)
+    target_rows=priority_columns(priorities);blocker_rows=priority_columns(priority_rows)
     direction=1 if semantics in ('linux_sched_lower_number_is_higher','aosp_sched_lower_number_is_higher',
         'harmony_sched_lower_number_is_higher') else 2 if semantics=='higher_number_is_higher' else 0
     flags=np.asarray([waiting is not None,blocker_priority is not None,
         semantics is not None and semantics==blocker_context.get('priority_semantics'),direction,0],dtype=np.int64)
-    if any(column.size and np.max(np.abs(column))>2**53-1 for column in columns) or not np.isfinite(columns[-1]).all():return None
+    if any(column.size and np.max(np.abs(column))>2**53-1 for column in columns+[target_rows,blocker_rows]) or any(
+        not np.isfinite(column).all() for column in (columns[-1],target_rows,blocker_rows)):return None
     ptr=lambda value:value.ctypes.data_as(_IP)
     scope=_Aux(*[v for column in columns[:5] for v in (ptr(column),len(column))],
-               columns[-1].ctypes.data_as(_DP),amount,minimum,ptr(amounts),priority_duration,waiting or 0,blocker_priority or 0,ptr(flags))
-    return dict(scope=scope,columns=columns+[amounts,flags],java=metadata,d_names=d[2],io_names=names,io_metadata=allocation.by_file)
+               columns[-1].ctypes.data_as(_DP),ptr(amounts),waiting or 0,blocker_priority or 0,ptr(flags),
+               target_rows.ctypes.data_as(_DP),len(target_rows),blocker_rows.ctypes.data_as(_DP),len(blocker_rows),
+               float(policy.get('low_priority_min_duration_ms',1)),float(policy.get('low_priority_min_runnable_ratio',.5)),runnable)
+    return dict(scope=scope,columns=columns+[amounts,flags,target_rows,blocker_rows],java=metadata,d_names=d[2],io_names=names,io_metadata=allocation.by_file)
 
 
 def project_aux(packet,out):
@@ -139,7 +142,8 @@ class _Output(ctypes.Structure):
         ('runnable_branch',ctypes.c_int64),('auxiliary_columns',_IP*5),('auxiliary_sizes',ctypes.c_size_t*5),('blocker_priority',ctypes.c_int64*4),
         ('component_choices',ctypes.c_int64*3),('running_clue',ctypes.c_int64*3),
         ('supplementary_columns',_IP*4),('supplementary_sizes',ctypes.c_size_t*4),
-        ('scenario_columns',_IP*4),('scenario_sizes',ctypes.c_size_t*4),('pair_functions',_IP),('pair_function_size',ctypes.c_size_t)]
+        ('scenario_columns',_IP*4),('scenario_sizes',ctypes.c_size_t*4),('pair_functions',_IP),('pair_function_size',ctypes.c_size_t),
+        ('priority_choices',ctypes.c_int64*4)]
 
 
 def analyze(observation,facts,constraints,policy,selected_state,projector):
@@ -321,6 +325,7 @@ def _project(packet,projector):
         result._frame_scope_key=_scope_key(row['observation'],constraints if not i else {
             k:v for k,v in constraints.items() if k!='allowed_thread_ids'},policy)
         result._frame_blocker_priority=list(out.blocker_priority)
+        result._frame_priority_choices=list(out.priority_choices)
         result._frame_running_clue=list(out.running_clue)
         result._frame_components={state:nodes[int(index)]['result'] for state,index in
             zip(('runnable','d','io'),out.component_choices) if index>=0}
@@ -359,6 +364,7 @@ def _project(packet,projector):
             key=(row['tid'],packet.finding.get('start_ns'),packet.finding.get('end_ns'),
                 packet.finding.get('supply_judgment_scope'),policy.get('network_min_duration_ms',1))
             result._mechanism_batches[key]=(mechanism_kernel.project_gc(packet,columns),mechanism_kernel.project_network(packet,columns))
+            result._gc_batches[key[:4]]=result._mechanism_batches[key][0]
         child_constraints={k:v for k,v in constraints.items() if k!='allowed_thread_ids'} if i else constraints
         current=row['observation']
         row['projection']=projector(current,dict(result=result),child_constraints,policy,selected_state if i==0 else None)

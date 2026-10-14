@@ -648,14 +648,15 @@ async function showJob(id) {
   }
   if(job.error_code && job.error_code !== 'analysis_failed') $('job-detail-content').append(node('p',errors[job.error_code] || `任务信息：${job.error_code}`));
   if(detail.analysis_diagnostic?.resource_limit_kind === 'memory') {
-    $('job-detail-content').append(node('p','分析因服务内存不足而停止，请联系平台维护人员。'));
+    const metric=detail.analysis_diagnostic.memory_metric === 'uss' ? '任务进程树独占内存（USS）' : '任务内存';
+    $('job-detail-content').append(node('p',`${metric}超过服务配置的内存预算，分析已停止。`));
   }
   if(detail.analysis_diagnostic?.resource_limit_kind === 'wall_time') {
     const diagnostic=detail.analysis_diagnostic;
     $('job-detail-content').append(node('p',`任务已运行 ${Math.round(diagnostic.time_observed_seconds)} 秒，超过配置的整体运行时限 ${diagnostic.time_budget_seconds} 秒。`));
   }
-  if(['output_size','disk_free','cpu_time'].includes(detail.analysis_diagnostic?.resource_limit_kind)) {
-    const reason={output_size:'分析结果超出服务容量限制',disk_free:'工作区空间不足',cpu_time:'分析超出服务计算限额'}[detail.analysis_diagnostic.resource_limit_kind];
+  if(['output_size','disk_free','cpu_time','process_count'].includes(detail.analysis_diagnostic?.resource_limit_kind)) {
+    const reason={output_size:'分析结果超出服务容量限制',disk_free:'工作区空间不足',cpu_time:'分析超出服务计算限额',process_count:'任务进程数超出服务上限'}[detail.analysis_diagnostic.resource_limit_kind];
     $('job-detail-content').append(node('p',`${reason}，请联系平台维护人员。`));
   }
   if(job.status === 'completed') $('job-detail-content').append(node('p','本轮执行结束；是否充分检查须看报告中的证据、覆盖与预算限制，未知不等于正常或已排除。'));

@@ -28,8 +28,10 @@ class LogAdapter <<adapter>> {
 class FactMaterializer <<service>> {
   +normalize(parsed, semantics): FactRef
   +reconcile_generation(previous, selected): FactView
+  +borrow_supply_columns(source_identity): ImmutableSupplyRows
   +projection_metadata(view, windows): FactView
   +prepare_state_columns(facts, selection): PreparedStateColumns
+  +prepare_cohort_measurements(facts): RawMeasurementBatch
   +validate(facts): QualitySummary
 }
 interface FactStorePort <<interface>> {

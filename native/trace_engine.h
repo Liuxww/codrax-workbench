@@ -50,7 +50,9 @@ PERFSAGE_KERNEL int perfsage_sleep_source_create(const void*,const int64_t*,size
 PERFSAGE_KERNEL void perfsage_sleep_source_free(void*);
 PERFSAGE_KERNEL int perfsage_sleep_source_plan(const void*,int64_t,int64_t,int64_t,
     const int64_t*,size_t,const int64_t*,size_t,int64_t,int64_t,int64_t,int64_t,int64_t,void**);
-// node=-1: metadata; segment=-1: aggregate(kind 0) or extras(kind 1).
+// ABI 2 node=-1 metadata columns: nodes(6), remaining budget(1),
+// fact requests(node,tid,start,end,profile: 0..4 states,5 all), node ranges(first,count).
+// segment=-1: aggregate(kind 0) or extras(kind 1).
 // Otherwise: segment graph(kind 0) or rank(kind 1). Views borrow plan buffers.
 PERFSAGE_KERNEL int perfsage_sleep_source_view(const void*,int64_t,int64_t,int64_t,int64_t,
     const int64_t**,size_t*);

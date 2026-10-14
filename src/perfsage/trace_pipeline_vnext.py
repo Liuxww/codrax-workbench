@@ -633,7 +633,8 @@ def _sleep_scope_facts(raw,tid,start_ns,end_ns,functions,backend,operators,query
             stats=operator.query([(row['start_ns'],row['end_ns']) for row in top['intervals']],backend)
             state_values={name:sum(int(values[index]) for values in stats)
                           for index,name in enumerate(STATES)}
-        blocker_state=max(state_values,key=state_values.get) if any(state_values.values()) else None
+        blocker_state=(prepared['dominant_state'] if prepared is not None else
+                       max(state_values,key=state_values.get) if any(state_values.values()) else None)
         top['states_ns']=state_values;top['dominant_state']=blocker_state
         if blocker_state in ('running','runnable','d','io','sleep'):
             nested=query.get('_sleep_source_facts')
@@ -645,6 +646,11 @@ def _sleep_scope_facts(raw,tid,start_ns,end_ns,functions,backend,operators,query
                     query.get('max_wakeup_nodes',256),query.get('sleep_wakeup_min_duration_us',100))
                 nested=query_snapshot(raw,nested_queries,backend)
             top['result']=_merge_interval_results(nested)
+            if query.get('_native_sleep_delivery'):
+                # Borrow the pre-presentation identity view for the next node.
+                # Running labels are namespaced later; upstream Sleep evidence
+                # must retain the same IDs as recursive reference delivery.
+                query['_sleep_source_child_functions']=top['result'].get('functions',[])
             if state_values.get('sleep',0)>0 and not query.get('_native_sleep_delivery'):
                 intervals=[(row['start_ns'],row['end_ns']) for row in top['intervals']]
                 upstream_query=dict(query,_sleep_investigation_path=path,

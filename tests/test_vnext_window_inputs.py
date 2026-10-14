@@ -68,6 +68,68 @@ def test_xlsx_reads_case_operation_and_report_url_separately(tmp_path):
     assert row['trace_url']=='https://example.invalid/source.sys'
 
 
+def _link_workbook(path, address, mode, column='G', cached='click to download'):
+    from xml.etree import ElementTree as ET
+    _workbook(path, include_scope=True)
+    with ZipFile(path) as archive:
+        files={name:archive.read(name) for name in archive.namelist()}
+    main=window_inputs._MAIN
+    sheet=ET.fromstring(files['xl/worksheets/sheet1.xml'])
+    cell=sheet.find('.//'+main+'c[@r="'+column+'2"]')
+    cell.clear();cell.set('r',column+'2')
+    if mode in ('formula','semicolon','expression'):
+        cell.set('t','str')
+        formula=(address if mode=='expression' else
+                 'HYPERLINK("'+address.replace('"','""')+'"'+(';' if mode=='semicolon' else ',')+'"Download")')
+        ET.SubElement(cell,main+'f').text=formula
+        if cached is not None:ET.SubElement(cell,main+'v').text=cached
+    else:
+        cell.set('t','inlineStr')
+        ET.SubElement(ET.SubElement(cell,main+'is'),main+'t').text=(cached if mode=='metadata' else address)
+    if column=='A':
+        for link in list(sheet.find(main+'hyperlinks')):sheet.find(main+'hyperlinks').remove(link)
+    if mode=='metadata':
+        ET.SubElement(sheet.find(main+'hyperlinks'),main+'hyperlink',
+                      {'ref':column+'2',window_inputs._REL+'id':'rIdReport'})
+        rel_path='xl/worksheets/_rels/sheet1.xml.rels'
+        rels=ET.fromstring(files[rel_path])
+        ET.SubElement(rels,'{http://schemas.openxmlformats.org/package/2006/relationships}Relationship',
+                      Id='rIdReport',Target=address,TargetMode='External')
+        files[rel_path]=ET.tostring(rels)
+    files['xl/worksheets/sheet1.xml']=ET.tostring(sheet)
+    with ZipFile(path,'w') as archive:
+        for name,data in files.items():archive.writestr(name,data)
+
+
+@pytest.mark.parametrize('mode',['plain','metadata','formula','semicolon'])
+@pytest.mark.parametrize('column',['A','G'])
+def test_excel_links_become_plain_addresses_without_changing_query(tmp_path,mode,column):
+    path=tmp_path/'links.xlsx'
+    url='http://example.invalid/capture.sys?token=a%2Fb+z&download=1#section'
+    _link_workbook(path,url,mode,column)
+    original=path.read_bytes()
+    row,=window_inputs.read_windows(path)
+    assert row['trace' if column=='A' else 'trace_url']==url
+    assert path.read_bytes()==original
+
+
+def test_hyperlink_formula_without_cached_value_and_escaped_quotes(tmp_path):
+    path=tmp_path/'links.xlsx'
+    url='http://example.invalid/capture.sys?label="sample"&id=1'
+    _link_workbook(path,url,'formula',cached=None)
+    row,=window_inputs.read_windows(path)
+    assert row['trace_url']==url
+
+
+@pytest.mark.parametrize('formula',['HYPERLINK(A3,"Download")',
+                                  'HYPERLINK("http://example.invalid/"&A3,"Download")'])
+def test_dynamic_hyperlink_reports_row_instead_of_using_display_label(tmp_path,formula):
+    path=tmp_path/'links.xlsx'
+    _link_workbook(path,formula,'expression')
+    with pytest.raises(ValueError,match='Excel row 2: url hyperlink requires a literal address'):
+        window_inputs.read_windows(path)
+
+
 def test_excel_millisecond_fraction_is_preserved(tmp_path):
     path = tmp_path / 'windows.xlsx'
     _workbook(path, start=100.125, end=100.875)

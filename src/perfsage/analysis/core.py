@@ -76,6 +76,7 @@ class FunctionScopePacket:
 def prepare_function_scope(functions, running, comparison, duration, policy):
     """Encode identity/strings and normalize fields; do not select any root."""
     from perfsage.trace_markers import is_non_stack_marker
+    from .call_attribution import is_binder_transaction
     from perfsage.interval_ops import LIMIT
     import numpy as np
     if not isinstance(functions, (list, tuple)) or not isinstance(running, (list, tuple)):
@@ -98,6 +99,16 @@ def prepare_function_scope(functions, running, comparison, duration, policy):
     if encoded is not None:
         owner, calls, scheduler, names, ranks, sources = encoded
         if len(calls) == len(functions):
+            binder_codes=[i for i,name in enumerate(names) if is_binder_transaction(name)]
+            measured_loads=getattr(encoded,'function_loads',None)
+            if binder_codes:
+                from .decision_kernel import supports
+                if not supports('perfsage_function_wrapper_abi'):return None
+                # Encode wrapper facts; C++ owns bypass and remeasurement.
+                calls=calls.copy()
+                wrappers=np.isin(calls[:,6],binder_codes) & (calls[:,7]!=0)
+                calls[wrappers,7]=2
+                calls.flags.writeable=False
             delta_rows = {row.get('function'): row for row in comparison.get('function_deltas', [])}
             deltas = []
             for name in names:
@@ -113,7 +124,7 @@ def prepare_function_scope(functions, running, comparison, duration, policy):
                 tuple(row[1] for row in deltas),comparison.get('status') in ('paired','cohort'),
                 duration,minimum_ms,minimum_ratio,owner,
                 getattr(encoded,'call_threads',None),getattr(encoded,'scheduler_threads',None),
-                getattr(encoded,'function_loads',None))
+                measured_loads)
     names, nodes, identities, records, sources = {}, {None: 0}, {}, [], []
     thread_codes, call_threads, thread_sources = {}, [], {}
     def node(value, tid):
@@ -145,7 +156,10 @@ def prepare_function_scope(functions, running, comparison, duration, policy):
         identity = canonical_node_key(identity)
         if multi: identity=(tid,identity)
         call = identities.setdefault(identity, len(identities))
-        work = not is_non_stack_marker(row)
+        work = 0 if is_non_stack_marker(row) else 2 if is_binder_transaction(name) else 1
+        if work==2:
+            from .decision_kernel import supports
+            if not supports('perfsage_function_wrapper_abi'):return None
         eligible = bool(work and row.get('complete') and
                         row.get('scheduler_coverage_complete', row.get('complete')))
         records.append((a, b, measured, node(row.get('id'),tid), node(row.get('parent_id'),tid),
@@ -283,6 +297,8 @@ class _AnalysisMeasurement(ctypes.Structure):
 def _measurement_available(library):
     from .decision_kernel import _bound
     return (hasattr(library,'perfsage_measure_analysis_scopes') and
+            hasattr(library,'perfsage_analysis_measurement_abi') and
+            _bound(library,'perfsage_analysis_measurement_abi',())()==2 and
             hasattr(library,'perfsage_function_measurement_abi') and
             _bound(library,'perfsage_function_measurement_abi',())()==3)
 

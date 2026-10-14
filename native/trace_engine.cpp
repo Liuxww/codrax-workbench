@@ -478,7 +478,7 @@ PERFSAGE_KERNEL int perfsage_wait_rank(const int64_t* edges,size_t count,int64_t
     *output=result.release();return 0;
 } catch (...) {return 4;}
 
-PERFSAGE_KERNEL int perfsage_sleep_source_abi() {return 1;}
+PERFSAGE_KERNEL int perfsage_sleep_source_abi() {return 2;}
 PERFSAGE_KERNEL int perfsage_sleep_source_create(const void* graph,const int64_t* episodes,size_t n,
         const int64_t* flags,size_t m,void** output) try {
     if (!output) return 2;*output=nullptr;
@@ -518,8 +518,11 @@ PERFSAGE_KERNEL int perfsage_sleep_source_plan(const void* handle,int64_t tid,in
         const int64_t stop=std::find(path.begin(),path.end(),tid)!=path.end()?1:
             path.size()>=static_cast<size_t>(depth)?2:budget<=0?3:0;
         plan->metadata.columns[0].insert(plan->metadata.columns[0].end(),{id,tid,start,end,stop,-1});
+        const auto request_start=static_cast<int64_t>(plan->metadata.columns[2].size()/5);
+        plan->metadata.columns[3].insert(plan->metadata.columns[3].end(),{request_start,0});
         if (parent>=0) plan->metadata.columns[0][static_cast<size_t>(parent)*6+5]=id;
         plan->nodes.emplace_back();auto& node=plan->nodes.back();
+        node.extras.columns[3].push_back(-1);
         if (stop) break;
         --budget;int64_t skipped=0;
         std::vector<int64_t> bounds,aggregate_ranks,aggregate_spans;
@@ -589,6 +592,18 @@ PERFSAGE_KERNEL int perfsage_sleep_source_plan(const void* handle,int64_t tid,in
             }
         }
         node.extras.columns[1].assign(totals.begin(),totals.end());
+        // Investigation selection belongs to the source plan. Stable state
+        // order resolves ties; any Sleep requires the complete upstream facts.
+        const auto dominant=std::max_element(totals.begin(),totals.end());
+        if (*dominant>0) {
+            node.extras.columns[3][0]=std::distance(totals.begin(),dominant);
+            const int64_t profile=totals[2]>0?5:node.extras.columns[3][0];
+            for (size_t i=0;i<intervals.size();i+=2)
+                plan->metadata.columns[2].insert(plan->metadata.columns[2].end(),
+                    {id,next_tid,intervals[i],intervals[i+1],profile});
+            plan->metadata.columns[3][static_cast<size_t>(id)*2+1]=
+                static_cast<int64_t>(intervals.size()/2);
+        }
         if (totals[2]<=0 || intervals.empty()) break;
         path.push_back(tid);tid=next_tid;selected=std::move(intervals);
         start=selected.front();end=selected.back();parent=id;

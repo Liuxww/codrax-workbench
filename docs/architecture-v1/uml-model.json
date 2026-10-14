@@ -298,8 +298,10 @@
       "members": [
         "normalize(parsed, semantics): FactRef",
         "reconcile_generation(previous, selected): FactView",
+        "borrow_supply_columns(source_identity): ImmutableSupplyRows",
         "projection_metadata(view, windows): FactView",
         "prepare_state_columns(facts, selection): PreparedStateColumns",
+        "prepare_cohort_measurements(facts): RawMeasurementBatch",
         "validate(facts): QualitySummary"
       ]
     },
@@ -357,7 +359,7 @@
       "kind": "cpp",
       "members": [
         "query(request): FactView",
-          "resolve_fence_chains(markers, window, platform): DisjointStageScopes",
+        "resolve_fence_chains(markers, window, platform): DisjointStageScopes",
         "analyze_batch(batch, cancel): ResultBatch",
         "close(): void",
         "resident_bytes(): uint64"
@@ -381,7 +383,8 @@
       "kind": "cpp",
       "members": [
         "resolve(selection): ScopeBatch",
-        "joint(main, render, preframe): JointScope"
+        "joint(main, render, preframe): JointScope",
+        "select_fence_window(raw frame bounds, endpoint gaps): WindowPlan"
       ]
     },
     "MatchingEngine": {
@@ -393,7 +396,8 @@
     "RuleEngine": {
       "kind": "cpp",
       "members": [
-        "evaluate(scope, facts, policy): DecisionSet"
+        "evaluate(scope, facts, policy): DecisionSet",
+        "choose_priority_rows(raw_durations, policy): PriorityChoices"
       ]
     },
     "DependencyInvestigator": {
@@ -401,7 +405,8 @@
       "members": [
         "investigate(wait_graph, budget): DependencyResult",
         "investigate_batch(wait_graphs, budgets): DependencyResults",
-        "plan_sleep_chain(source, scope, ancestry, budget): DependencyFactPlan"
+        "plan_sleep_chain(source, scope, ancestry, budget): DependencyFactPlan",
+        "DependencyFactPlan: nodes, requests, request_ranges, remaining_budget"
       ]
     },
     "DifferenceInvestigator": {
@@ -409,6 +414,7 @@
       "members": [
         "compare(pair, facts, budget): DifferenceResult",
         "compare_batch(raw_pairs, policies, budgets): DifferenceResults",
+        "plan_pair_admission_batch(raw_headers, policy): PairAdmissionPlans",
         "measure_and_investigate_batch(raw_scopes, frames): ResultBatch",
         "plan_function_candidates(raw_deltas, marker_completeness, policy): CandidateWorkPlan",
         "reduce_candidate_batch(raw_pairs, raw_candidate_measures): DifferenceDecisions"
@@ -419,8 +425,11 @@
       "members": [
         "project(decisions, accounting): MeasurementBatch",
         "measure_functions(scopes): FunctionMeasurementBatch",
+        "measure_function_scope(kind): Binder caller attribution",
         "measure_resources(scopes): ResourceMeasurementBatch",
-          "rank_fence_impacts(stage_scopes, evidence): StageRanking",
+        "measure_resource_groups(raw_rows, slots): ResourceSummaryBatch",
+        "rank_fence_impacts(stage_scopes, evidence): StageRanking",
+        "measure_fence_explanation_coverage(raw stages, gap union): Coverage",
         "measure_batch(scopes): RawMeasurementBatch",
         "measure_competitors(scopes, resources): ResourceMeasurementBatch"
       ]
@@ -854,6 +863,29 @@
         "release_item(store, dataset_id, key, job): void",
         "pending tombstone / unlink outside writer / retryable finalization"
       ]
+    },
+    "ProcessResourceSampler": {
+      "kind": "module",
+      "members": [
+        "sample_tree(pid, include_cpu=True): ResourceSnapshot",
+        "USS private bytes / diagnostic RSS / CPU / process count",
+        "unreadable USS is explicit; no RSS fallback"
+      ]
+    },
+    "ProcessTree": {
+      "kind": "service",
+      "members": [
+        "sample(): USS and RSS peaks / confidence / CPU / count",
+        "terminate(): owned process tree",
+        "Windows Job: ownership and process count; USS watchdog memory"
+      ]
+    },
+    "ParserAdmission": {
+      "kind": "module",
+      "members": [
+        "memory_sample(root_pid): (tree USS, host available bytes)",
+        "admit(source, policy): parser slot and reserved bytes"
+      ]
     }
   },
   "views": [
@@ -1130,7 +1162,10 @@
         "TaskRepository",
         "TaskRecord",
         "UploadSink",
-        "VersionInputRelease"
+        "VersionInputRelease",
+        "ProcessResourceSampler",
+        "ProcessTree",
+        "ParserAdmission"
       ],
       "edges": [
         [
@@ -1246,6 +1281,24 @@
           "VersionInputRelease",
           "dependency",
           "checkpointed asset release"
+        ],
+        [
+          "ResourceScheduler",
+          "ProcessTree",
+          "dependency",
+          "observe USS / enforce process count"
+        ],
+        [
+          "ProcessTree",
+          "ProcessResourceSampler",
+          "dependency",
+          "owned tree observation"
+        ],
+        [
+          "ParserAdmission",
+          "ProcessResourceSampler",
+          "dependency",
+          "same private-memory metric"
         ]
       ]
     },

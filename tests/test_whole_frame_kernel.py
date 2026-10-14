@@ -37,6 +37,30 @@ def test_random_complete_outputs_equal_existing_path(monkeypatch):
         assert result==before
 
 
+@pytest.mark.parametrize('priorities',[
+    [dict(scheduler_priority=130,duration_ns=60_000_000),dict(scheduler_priority=100,duration_ns=60_000_000)],
+    [dict(scheduler_priority=None,duration_ns=80_000_000),dict(scheduler_priority=130,duration_ns=60_000_000)],
+    [],
+])
+def test_native_priority_selection_preserves_raw_order_and_blocker_fallback(monkeypatch,priorities):
+    context=dict(priority_semantics='aosp_sched_lower_number_is_higher',target_scheduler_priority=110,
+        target_runnable_priority_durations=priorities)
+    result=dict(states_ns={'runnable':100_000_000},functions=[],resource_context=context)
+    observation=dict(observation_id='priority',thread_id=10,start_ns=0,end_ns=100_000_000)
+    policy={'aosp_low_priority_threshold':120}
+    old=frame_kernel.analyze
+    monkeypatch.setattr(frame_kernel,'analyze',lambda *args:None)
+    expected=run(observation,result,policy=policy)
+    waiting=dict(states_ns={'sleep':100_000_000},functions=[],resource_context=dict(
+        priority_semantics='aosp_sched_lower_number_is_higher',target_scheduler_priority=100),
+        sleep_investigation={'top_blocker':dict(thread_id=20,thread_name='worker',
+            contribution_ns=100_000_000,result=result)})
+    expected_wait=run(observation,waiting,policy=policy)
+    monkeypatch.setattr(frame_kernel,'analyze',old)
+    assert run(observation,result,policy=policy)==expected
+    assert run(observation,waiting,policy=policy)==expected_wait
+
+
 def test_complete_wait_chain_is_nonrecursive_projection(monkeypatch):
     ms=1_000_000
     leaf=dict(states_ns={'running':50*ms},functions=[dict(id=1,parent_id=None,name='decode',start_ns=0,

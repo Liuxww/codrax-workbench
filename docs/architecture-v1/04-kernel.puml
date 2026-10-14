@@ -36,21 +36,25 @@ class FactIndex <<C++>> {
 class ScopePlanner <<C++>> {
   +resolve(selection): ScopeBatch
   +joint(main, render, preframe): JointScope
+  +select_fence_window(raw frame bounds, endpoint gaps): WindowPlan
 }
 class MatchingEngine <<C++>> {
   +match(target, baseline, model): MatchBatch
 }
 class RuleEngine <<C++>> {
   +evaluate(scope, facts, policy): DecisionSet
+  +choose_priority_rows(raw_durations, policy): PriorityChoices
 }
 class DependencyInvestigator <<C++>> {
   +investigate(wait_graph, budget): DependencyResult
   +investigate_batch(wait_graphs, budgets): DependencyResults
   +plan_sleep_chain(source, scope, ancestry, budget): DependencyFactPlan
+  +DependencyFactPlan: nodes, requests, request_ranges, remaining_budget
 }
 class DifferenceInvestigator <<C++>> {
   +compare(pair, facts, budget): DifferenceResult
   +compare_batch(raw_pairs, policies, budgets): DifferenceResults
+  +plan_pair_admission_batch(raw_headers, policy): PairAdmissionPlans
   +measure_and_investigate_batch(raw_scopes, frames): ResultBatch
   +plan_function_candidates(raw_deltas, marker_completeness, policy): CandidateWorkPlan
   +reduce_candidate_batch(raw_pairs, raw_candidate_measures): DifferenceDecisions
@@ -58,8 +62,11 @@ class DifferenceInvestigator <<C++>> {
 class StatisticsProjector <<C++>> {
   +project(decisions, accounting): MeasurementBatch
   +measure_functions(scopes): FunctionMeasurementBatch
+  +measure_function_scope(kind): Binder caller attribution
   +measure_resources(scopes): ResourceMeasurementBatch
+  +measure_resource_groups(raw_rows, slots): ResourceSummaryBatch
   +rank_fence_impacts(stage_scopes, evidence): StageRanking
+  +measure_fence_explanation_coverage(raw stages, gap union): Coverage
   +measure_batch(scopes): RawMeasurementBatch
   +measure_competitors(scopes, resources): ResourceMeasurementBatch
 }

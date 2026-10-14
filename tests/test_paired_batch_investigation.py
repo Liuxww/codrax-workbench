@@ -114,6 +114,45 @@ def test_mixed_batch_measures_only_eligible_sides_in_original_order(monkeypatch)
     assert prepared==[['t1','b1','t3','b3']]
 
 
+def test_combined_batch_projects_complete_resources_only_after_native_execution(monkeypatch):
+    from perfsage.analysis import paired_frame_kernel,paired_facts
+    if not paired_frame_kernel.available():pytest.skip('combined native boundary unavailable')
+    values=pairs(3);expected=serial(values)
+    summaries=[];original=paired_facts._resource_summary
+    def summary(result,medians=None):
+        summaries.append(result)
+        return original(result,medians)
+    monkeypatch.setattr(paired_facts,'_resource_summary',summary)
+    assert paired.investigate_pairs(values)==expected
+    assert len(summaries)==6  # One complete projection per side, not two.
+
+
+def test_native_batch_admission_matches_independent_reference_plans(monkeypatch):
+    from perfsage.analysis import paired_kernel
+    from perfsage.analysis.paired_facts import pair_metadata
+    if not supports('perfsage_plan_pairs'):pytest.skip('native admission unavailable')
+    values=pairs(8)
+    values[0][0]['end_ns']=values[0][1]['end_ns']
+    values[1][0]['result']['unknown_ns']=100_000_000
+    values[2][0]['result']['thread_identity']={'status':'multiple_incarnations'}
+    values[3][0]['thread_id']=99
+    values[4][0]['result']['android_frame_scope']={'total_thread_duration_ns':200_000_000}
+    constraints={'allowed_thread_ids':[7]};policy={'mechanism_min_impact_ratio':.2}
+    expected=[paired._plan_pair(t,b,t,dict(pair_metadata(t,b),function_deltas=[],resource_delta={}),
+        constraints=constraints,policy=policy) for t,b in values]
+    bound=paired_kernel._bound;calls=[]
+    def binding(library,name,signature):
+        function=bound(library,name,signature)
+        if name!='perfsage_plan_pairs':return function
+        def invoke(*args):calls.append(int(args[1]));return function(*args)
+        return invoke
+    monkeypatch.setattr(paired_kernel,'_bound',binding)
+    admissions=paired_kernel.plan_many(values,constraints,policy)
+    actual=[paired._plan_pair(t,b,t,dict(pair_metadata(t,b),function_deltas=[],resource_delta={}),
+        constraints=constraints,policy=policy,admission=plan) for (t,b),plan in zip(values,admissions)]
+    assert calls==[8] and actual==expected
+
+
 def test_runtime_pair_payload_uses_same_batch_and_cancel_prevents_submission(monkeypatch):
     values=pairs(4);expected=serial(values);calls=record(monkeypatch)
     payloads=[('pair',t,b,{}, {}) for t,b in values]
@@ -209,7 +248,7 @@ def test_cancellation_between_stages_prevents_next_native_submission(monkeypatch
 def test_native_function_candidate_plan_equals_oracle_without_extra_decision_call(monkeypatch):
     from perfsage.interval_ops import native_library
     from perfsage.analysis.decision_kernel import _bound
-    if _bound(native_library(),'perfsage_frame_engine_abi',())()!=8:
+    if _bound(native_library(),'perfsage_frame_engine_abi',())()!=9:
         pytest.skip('function candidate frame ABI unavailable')
     values=pairs(8)
     names=('doFrame 12','Choreographer#doFrame 123','H:ReceiveVsync anything','H:OnVsyncEvent',
@@ -240,7 +279,7 @@ def test_pair_candidate_threshold_participates_in_invocation_cache_identity(monk
     from perfsage.interval_ops import native_library
     from perfsage.analysis.decision_kernel import _bound
     from perfsage.analysis.rules import _project_observation
-    if _bound(native_library(),'perfsage_frame_engine_abi',())()!=8:
+    if _bound(native_library(),'perfsage_frame_engine_abi',())()!=9:
         pytest.skip('function candidate frame ABI unavailable')
     packet=paired._prepare_pairs(pairs(1))[0]
     view=packet[2];calls=record(monkeypatch)

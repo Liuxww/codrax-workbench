@@ -31,6 +31,9 @@ def runtime_limits(overrides=None):
             not isinstance(result['max_parse_workers'],int) or result['max_parse_workers']<1):
         raise ValueError('max_parse_workers must be positive')
     result['max_parse_workers']=min(result['workers'],result['max_parse_workers'])
+    if 'max_task_processes' in result and (isinstance(result['max_task_processes'],bool) or
+            not isinstance(result['max_task_processes'],int) or result['max_task_processes']<0):
+        raise ValueError('max_task_processes must be nonnegative')
     return result
 
 

@@ -111,7 +111,10 @@ PERFSAGE_KERNEL int perfsage_select_function(const double* rows, size_t n, int64
     std::fill(output,output+8,int64_t(-1));
     if (candidates.empty()) return 0;
     const size_t top=candidates[0]; output[0]=static_cast<int64_t>(top);
-    output[1]=(rows[top*5+(paired?1:0)]>=static_cast<double>(minimum))?1:0;
+    // High load requires observed CPU execution, never elapsed API wall time
+    // or a count-only increase (including a configured zero threshold).
+    const auto explanatory=rows[top*5+(paired?1:0)];
+    output[1]=(rows[top*5]>0 && explanatory>0 && explanatory>=static_cast<double>(minimum))?1:0;
     std::stable_sort(details.begin(),details.end(),[&](size_t a,size_t b){
         if (rows[a*5]!=rows[b*5]) return rows[a*5]>rows[b*5];
         if (rows[a*5+3]!=rows[b*5+3]) return rows[a*5+3]>rows[b*5+3];

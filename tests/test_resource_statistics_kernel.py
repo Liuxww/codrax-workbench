@@ -44,6 +44,26 @@ def test_weighted_exact_half_ties_and_point_arithmetic_keep_original_types():
     assert kernel.frequency_medians([{}])==[(None,None)]
 
 
+def test_full_raw_resource_summaries_keep_aliases_last_value_and_integer_counts():
+    result=dict(resource_context=dict(top_running_threads=[
+        dict(thread_name=' worker ',running_ns=7),dict(thread_name='worker',running_ns=11),
+        dict(thread_id=3,running_ns=-2)],interrupt_totals_ns={1:4,'1':9},cpu_idle_totals_ns={2:3,'2':5}),
+        kernel_wait_context=dict(io_requests=[dict(start_ns=5,end_ns=8),dict(start_ns=10,end_ns=7)],
+            blocked_reasons=[dict(caller=' mutex '),dict(caller='mutex'),dict(caller='')]),
+        binder_context={'pairs':[{},{}]})
+    medians=kernel.frequency_medians([result])[0]
+    assert getattr(medians,'summary',None) is not None
+    actual=paired_facts._resource_summary(result,medians)
+    expected=paired_facts._resource_summary(result,tuple(medians))
+    assert actual==expected
+    assert actual['competing_running_ns']=={'worker':18,'tid:3':-2}
+    assert actual['interrupt_ns']=={'1':9} and actual['cpu_idle_ns']=={'2':5}
+    assert actual['io_duration_ns']==3 and actual['blocked_callers']=={'mutex':2}
+    assert actual['binder_pair_count']==2
+    actual['blocked_callers']['mutex']=0
+    assert paired_facts._resource_summary(result,medians)['blocked_callers']['mutex']==2
+
+
 def test_pair_resources_use_one_batch_and_preserve_summary_delta(monkeypatch):
     left={'resource_context':{'cpu_frequency_points':[{'frequency':10},{'frequency':20}]}}
     right={'resource_context':{'cpu_frequency_points':[{'frequency':2},{'frequency':4}]}}

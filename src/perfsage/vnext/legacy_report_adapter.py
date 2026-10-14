@@ -821,6 +821,14 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         from ..analysis.evidence_dedup import primary_function_evidence
         target['analysis_results'][0].update(primary_function_evidence(finding,hypothesis))
         interval = (finding.get('window_evidence') or {})
+        if interval.get('explanation_coverage'):
+            coverage=interval['explanation_coverage']
+            target['fence_explanation_coverage']=coverage
+            if coverage.get('ratio') is not None:
+                target['analysis_results'][0]['evidence']+='；Fence 异常间隔解释覆盖 %.1f%%，未解释 %.2f ms' % (
+                    coverage['ratio']*100,coverage['unexplained_ns']/1e6)
+            else:
+                target.setdefault('analysis_limitations',[]).append('Fence 间隔覆盖证据不足，不能视为无丢帧或已充分解释。')
         if hypothesis.get('mechanism')=='lock_contention' and (hypothesis.get('wait_detail') or {}).get('lock_kind')=='java_monitor':
             target['analysis_results'][0]['lock_kind']='java_monitor'
             selected_marker=(hypothesis.get('wait_detail') or {}).get('marker')

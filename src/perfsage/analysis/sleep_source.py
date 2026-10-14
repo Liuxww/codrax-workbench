@@ -127,7 +127,7 @@ def drive(raw,tid,start,end,functions,backend,operators,query,fetch,query_facts)
     if index is None:
         raw=dict(raw,_fact_query_index=FactQueryIndex());index=raw['_fact_query_index']
     graph=index.wait_graph(raw)
-    if graph is None or _bound(graph.library,'perfsage_sleep_source_abi',())()!=1:return None
+    if graph is None or _bound(graph.library,'perfsage_sleep_source_abi',())()!=2:return None
     depth=max(0,int(query.get('max_wakeup_depth',8)))
     budget=query.get('_sleep_investigation_budget')
     remaining=int(budget['remaining']) if budget is not None else max(0,int(query.get('max_wakeup_nodes',256)))
@@ -149,42 +149,38 @@ def drive(raw,tid,start,end,functions,backend,operators,query,fetch,query_facts)
     if code:raise RuntimeError('Sleep source planning failed: '+str(code))
     free=_bound(graph.library,'perfsage_sleep_source_plan_free',(_VP,));prepared={}
     try:
-        nodes,left=_read(graph,handle,-1,-1,0,(6,1))
+        nodes,left,requested,ranges=_read(graph,handle,-1,-1,0,(6,1,5,2))
         for node,thread,a,b,status,child in nodes:
             if status:continue
-            skipped,states,episodes=_read(graph,handle,node,-1,1,(1,5,3))
+            skipped,states,episodes,dominant=_read(graph,handle,node,-1,1,(1,5,3,1))
             prepared[int(node)]=dict(graph=graph,thread=int(thread),episodes=episodes,
                 aggregate=_read(graph,handle,node,-1,0,(7,3,2,1)),skipped=int(skipped[0,0]),
                 states=dict(zip(STATES,map(int,states[0]))) if len(states) else dict.fromkeys(STATES,0),
+                dominant_state=STATES[int(dominant[0,0])] if dominant[0,0]>=0 else None,
                 segments=[(_read(graph,handle,node,i,0,(9,6,4,1)),_read(graph,handle,node,i,1,(8,3)))
                           for i in range(len(episodes))])
     finally:free(handle)
     # Numeric selection is complete. All selected upstream intervals are queried
     # together, preserving their original node/interval order; no large Trace copy.
-    requests=[];slices={}
-    for node,thread,a,b,status,child in nodes:
-        if status:continue
-        entry=prepared[int(node)];first=len(requests)
-        if any(entry['states'].values()):
-            dominant=max(entry['states'],key=entry['states'].get)
-            top=entry['aggregate'][0]
-            intervals=[(int(x),int(y)) for group,x,y in entry['aggregate'][1] if group==0]
-            requests.extend(fact_requests(top[0,0],intervals,'all' if entry['states']['sleep']>0 else dominant,
-                depth,query.get('max_wakeup_nodes',256),query.get('sleep_wakeup_min_duration_us',100)))
-        slices[int(node)]=(first,len(requests))
+    requests=[]
+    for node,thread,a,b,profile in requested:
+        requests.extend(fact_requests(thread,[(a,b)],'all' if profile==5 else STATES[int(profile)],
+            depth,query.get('max_wakeup_nodes',256),query.get('sleep_wakeup_min_duration_us',100)))
     facts=query_facts(raw,requests,backend) if requests else []
     if len(facts)!=len(requests):raise RuntimeError('Sleep fact batch returned wrong result count')
-    records={};ancestry_path=path
+    records={};ancestry_path=path;child_functions=functions
     for node,thread,a,b,status,child in nodes.tolist():
         if status:
             records[node]=dict(minimum_duration_us=minimum/1000,segments=[],blocker_ranking=[],top_blocker=None,
                 status={1:'dependency_cycle',2:'depth_budget_exhausted',3:'node_budget_exhausted'}[status],skipped_short_sleep_count=0)
             continue
-        selected_functions=functions if node==0 else ((records[node-1].get('top_blocker') or {}).get('result') or {}).get('functions',[])
-        first,last=slices[node]
+        selected_functions=functions if node==0 else child_functions
+        first,count=map(int,ranges[node]);last=first+count
         current=dict(query,_native_sleep_delivery=True,_sleep_source_plan=prepared[node],
                      _sleep_source_facts=facts[first:last],_sleep_investigation_path=ancestry_path)
         records[node]=fetch(raw,thread,a,b,selected_functions,backend,operators,current)
+        child_functions=current.get('_sleep_source_child_functions',
+            ((records[node].get('top_blocker') or {}).get('result') or {}).get('functions',[]))
         ancestry_path=ancestry_path+(thread,)
     for node,thread,a,b,status,child in reversed(nodes.tolist()):
         if child>=0:records[node]['top_blocker']['result']['sleep_investigation']=records[child]

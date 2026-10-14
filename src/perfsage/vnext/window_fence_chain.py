@@ -1,11 +1,16 @@
 """Compose native composition-anchored scopes with the common fact/root engine."""
-from ..analysis.fence_chain import resolve,impact_order
+from ..analysis.fence_chain import resolve,impact_order,select_window
 from .window_pipeline import WindowSelection
 
 def select(request,trace,base_decision,lookback_ns,fences,swaps_query,facts_query=None):
     platform=trace.raw.get('_analysis_platform',request.frame_platform)
     result=resolve(trace.raw,request.start_ns,request.end_ns,platform)
-    chains=result['chains'];frames=[chain['application'] for chain in chains]
+    window_plan=select_window(result,base_decision['threshold_ns'])
+    selected=set(window_plan['selected_chains'])
+    chains=[chain for i,chain in enumerate(result['chains']) if i in selected]
+    frames=[chain['application'] for chain in chains]
+    for chain in chains:
+        for stage in chain['stages']:stage['fence_gap']=chain['fence_gap']
     # Reuse the established busy-gap admission, not a second root rule.
     # Only admitted work extends the scope; drawing identity remains unchanged.
     if facts_query is not None:
@@ -52,17 +57,18 @@ def select(request,trace,base_decision,lookback_ns,fences,swaps_query,facts_quer
                 '应用未绘制（未观察到绘制任务及对应渲染帧）')
     candidates=[stage for chain in chains for stage in chain['stages']]
     bounds=[(stage['start_ns'],stage['end_ns']) for stage in candidates]
-    decision=dict(base_decision,kind='fence_frame' if chains else 'no_frame',
-        representative=frames[0] if frames else None,candidate_frames=frames,
+    decision=dict(base_decision,kind=('short_frames' if window_plan['selection_mode']=='multi_frame' else 'fence_frame') if chains else 'no_frame',
+        representative=next((frame for frame in frames if frame['chain_index']==window_plan['representative_chain']),frames[0] if frames else None),candidate_frames=frames,
         reverse_chains=chains,chain_diagnostics=result['diagnostics'],
+        composition_inventory=result['composition_inventory'],**window_plan,
         basis='composition_endpoint_reverse_chain',association_status='linked' if chains else 'unattributed')
     interval=None
     if chains:
         left=min(chain['start_ns'] for chain in chains);right=max(chain['end_ns'] for chain in chains)
         interval=dict(start_ns=left,end_ns=right,interval_ns=right-left)
         decision.update(analysis_interval=interval,interval=interval,
-            present_fence_gap=dict(interval,duration_ns=right-left,source='composition_reverse_chain',
-                presentation_status='observed',timestamp_semantics='composition_or_wait_end'))
+            present_fence_gap=dict(interval,duration_ns=window_plan['gap_duration_ns'],source='consecutive_fence_endpoints',
+                presentation_status='observed',timestamp_semantics='wait_return_upper_bound_or_composition_proxy'))
     swaps=swaps_query(trace.raw,min([request.start_ns]+[frame['start_ns'] for frame in frames]),request.end_ns,
         application_thread_ids=[frame['thread_id'] for frame in frames],application_frames=frames)
     queries=[dict(thread_id=frame['thread_id'],start_time_us=a//1000,end_time_us=max(a//1000+1,(b+999)//1000),
@@ -75,13 +81,14 @@ def select(request,trace,base_decision,lookback_ns,fences,swaps_query,facts_quer
     return WindowSelection(interval,bounds,candidates,fences,decision,identities,frames,lookback_ns,frames,
         [],queries,None,swaps,False,None)
 
-def rank(details):
-    clipped,order=impact_order(details)
+def rank(details,decision=None):
+    clipped,order=impact_order(details,restrict_gaps=decision is not None)
     for i,detail in enumerate(details):
         frame=detail['frame'];budget=max(0,frame['end_ns']-frame['start_ns'])/1e6
+        detail['unclipped_impact_ms']=detail['impact_ms']
         detail['impact_ms']=int(clipped[i])/1e6
         detail['chain_contribution_ms']=budget
-        total=(frame['chain_end_ns']-frame['chain_start_ns'])/1e6
+        total=(decision['gap_duration_ns'] if decision is not None else frame['chain_end_ns']-frame['chain_start_ns'])/1e6
         detail['chain_impact_ratio']=detail['impact_ms']/total if total else 0
     return [details[int(index)] for index in order]
 
@@ -90,7 +97,7 @@ def findings(details):
     for detail in details:
         if detail['evidence_status']!='supported':continue
         chain=detail['frame']['chain_index'];primary=chain not in primary_chains;primary_chains.add(chain)
-        if detail['impact_ms']<1 and not primary:continue
+        if detail['impact_ms']<=0 or (detail['impact_ms']<1 and not primary):continue
         title=detail['conclusion'];entry=grouped.setdefault(title,dict(impact_ms=0,chains=set()))
         entry['chains'].add(detail['frame']['chain_index']);entry['impact_ms']+=detail['impact_ms']
     return sorted([dict(conclusion=title,affected_frames=len(entry['chains']),impact_ms=round(entry['impact_ms'],3))

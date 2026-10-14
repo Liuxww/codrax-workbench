@@ -82,7 +82,7 @@ def test_binder_parent_keeps_transaction_evidence():
     parent=function(1,'draw',0,50)
     transaction=function(2,'binder transaction',10,40,1)
     assert blocked_call([parent,transaction],transaction)==parent
-    assert blocked_call([transaction],transaction)==transaction
+    assert blocked_call([transaction],transaction) is None
     # Cached array IDs obey the same identity contract.
     parent['id']=[1,2];transaction['parent_id']=[1,2]
     assert blocked_call([parent,transaction],transaction)==parent

@@ -231,6 +231,11 @@ def project_window_result(selection: WindowSelection, ranked: RankedCandidates, 
         observations=[dict(title='合成帧倒序关联',status='observed' if chains else 'candidate',
             evidence='%d 个 CompThread_ 合成帧已关联应用；%d 个链路未完整关联'%(len(chains),len(frame_decision['chain_diagnostics'])))]
         observations.extend(dict(title='应用绘制与送显核对',status='candidate',evidence=value) for value in diagnostic_conclusions)
+        observations.append(dict(title='Fence 异常间隔',
+            status='observed' if frame_decision.get('anomalous_gap_count') else 'insufficient',
+            evidence='%d 个间隔超过两帧阈值 %.2f ms，异常间隔并集 %.2f ms；等待结束为返回时刻上界，非硬件完成时刻。' % (
+                frame_decision.get('anomalous_gap_count',0),frame_decision['threshold_ns']/1e6,
+                frame_decision.get('gap_duration_ns',0)/1e6)))
     projected = dict(window=window, status='analyzed', conclusion=conclusion,
                 frame_count=in_window_count if kind == 'fence-gap' else len(frames),
                 preceding_frame_count=preceding_count,
@@ -261,6 +266,12 @@ def project_window_result(selection: WindowSelection, ranked: RankedCandidates, 
                 experience_impact=experience,
                 present_signal_capability=bool(present_signal_capability),
                 fence_markers=fence_markers)
+    if frame_decision and 'reverse_chains' in frame_decision:
+        projected['frame_count']=len(frame_decision.get('composition_inventory') or [])
+        projected['explanation_coverage']=frame_decision.get('explanation_coverage')
+        if frame_decision['selection_mode']=='multi_frame':
+            projected['multi_frame_analysis']=dict(conclusion=conclusion,evidence_kind='fence_gap_frame_sequence',
+                frame_ids=frame_ids,frame_count=projected['frame_count'],explanation_coverage=frame_decision.get('explanation_coverage'))
     if service_details:
         projected['presentation_service_details'] = service_details
     if selection.application_selection is not None:

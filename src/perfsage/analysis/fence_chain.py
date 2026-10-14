@@ -40,7 +40,7 @@ def catalogue(raw):
 def resolve(raw,start_ns,end_ns,platform):
     from ..interval_ops import native_library
     library=native_library()
-    if library is None or not hasattr(library,'perfsage_reverse_fence_chains') or _bound(library,'perfsage_fence_chain_abi',())()!=2:
+    if library is None or not hasattr(library,'perfsage_reverse_fence_chains') or _bound(library,'perfsage_fence_chain_abi',())()!=3:
         raise RuntimeError('Fence chain kernel unavailable; rebuild the C++ analysis library')
     rows=catalogue(raw);encoded=[]
     # Source IDs are opaque (some fact providers use textual IDs); intern them
@@ -53,18 +53,21 @@ def resolve(raw,start_ns,end_ns,platform):
         if 'surfaceflinger' in owner.lower():thread='SurfaceFlinger:'+thread
         encoded.append(_Marker(int(row['start_ns']),int(row['end_ns']),row['thread_id'],row['process_id'],
             ids.get(str(row.get('id')),-1),ids.get(str(row.get('parent_id')),-1),name,thread.encode('utf-8')))
-    markers=(_Marker*len(encoded))(*encoded);output=np.empty((len(rows),22),dtype=np.int64);amount=ctypes.c_size_t()
+    markers=(_Marker*len(encoded))(*encoded);output=np.empty((len(rows),24),dtype=np.int64);amount=ctypes.c_size_t()
     ip=ctypes.POINTER(ctypes.c_int64)
     code=_bound(library,'perfsage_reverse_fence_chains',(ctypes.POINTER(_Marker),ctypes.c_size_t,
         ctypes.c_int64,ctypes.c_int64,ctypes.c_int64,ip,ctypes.c_size_t,ctypes.POINTER(ctypes.c_size_t)))(
         markers,len(rows),int(start_ns),int(end_ns),{'harmony':0,'guest':1,'aosp':1,'all':2}[platform],
         output.ctypes.data_as(ip),len(rows),ctypes.byref(amount))
     if code:raise ValueError('Fence chain kernel rejected marker catalogue: %s'%code)
-    chains=[];diagnostics=[]
+    chains=[];diagnostics=[];ledger=[]
     for packed in output[:amount.value]:
         comp,render,rs,app,draw,sf,fence,left,right,status=map(int,packed[:10])
+        gap=dict(start_ns=int(packed[22]),end_ns=int(packed[23]),timestamp_semantics='wait_return_upper_bound' if fence!=comp else 'composition_end')
+        ledger.append(dict(chain_index=len(chains) if not status else -1,composition=rows[comp],fence_gap=gap,
+            observed_hops=[dict(rows[position],role=role) for position,role in [(app,'application'),(draw,'render_thread'),(sf,'aosp_composition'),(rs,'rs_main'),(render,'rs_render'),(comp,'rs_composition'),(fence,'present')] if position>=0 and (role!='present' or fence!=comp)]))
         if status:
-            diagnostics.append(dict(composition=rows[comp],
+            diagnostics.append(dict(composition=rows[comp],fence_gap=gap,
                 rs_main=rows[rs] if rs>=0 else None,
                 previous_application=rows[app] if app>=0 else None,
                 status={1:'rs_chain_unresolved',2:'application_chain_unresolved',3:'chain_order_unresolved',4:'application_presentation_reused'}[status]))
@@ -88,19 +91,66 @@ def resolve(raw,start_ns,end_ns,platform):
                 chain_start_ns=left,chain_end_ns=right))
         if draw>=0 and stages:
             stages[0]['joint_application_render']=True
-        chains.append(dict(application=application,stages=stages,start_ns=left,end_ns=right,
+        chains.append(dict(application=application,fence_gap=gap,stages=stages,start_ns=left,end_ns=right,
             hops=[rows[position] for position,role in path if position>=0],
             composition=rows[comp],fence=rows[fence],association='transaction_flags' if draw<0 else 'rs_vsync_aosp_presentation_order_exact_frame_id',
             timestamp_semantics='wait_return_upper_bound' if fence!=comp else 'composition_end'))
-    return dict(chains=chains,diagnostics=diagnostics)
+    return dict(chains=chains,diagnostics=diagnostics,composition_inventory=ledger)
 
-def impact_order(details):
+def impact_order(details,restrict_gaps=False):
     from ..interval_ops import native_library
-    library=native_library();ip=ctypes.POINTER(ctypes.c_int64)
-    rows=np.asarray([(item['frame']['start_ns'],item['frame']['end_ns'],int(round(item['impact_ms']*1e6)),
-        int(item['evidence_status']=='supported')) for item in details],dtype=np.int64).reshape(-1,4)
+    library=native_library();ip=ctypes.POINTER(ctypes.c_int64);rows=[]
+    for item in details:
+        frame=item['frame'];gap=frame.get('fence_gap') or {}
+        values=(frame['start_ns'],frame['end_ns'])
+        if restrict_gaps:values+=(gap.get('start_ns',-1),gap.get('end_ns',-1))
+        values+=(int(round(item['impact_ms']*1e6)),int(item['evidence_status']=='supported'))
+        if restrict_gaps:values+=(_participants(item),)
+        rows.append(values)
+    packed=np.asarray(rows,dtype=np.int64).reshape(-1,7 if restrict_gaps else 4)
     clipped=np.empty(len(details),dtype=np.int64);order=np.empty(len(details),dtype=np.int64)
-    code=_bound(library,'perfsage_rank_fence_impacts',(ip,ctypes.c_size_t,ip,ip))(
-        rows.ctypes.data_as(ip),len(rows),clipped.ctypes.data_as(ip),order.ctypes.data_as(ip))
+    name='perfsage_rank_window_fence_impacts' if restrict_gaps else 'perfsage_rank_fence_impacts'
+    code=_bound(library,name,(ip,ctypes.c_size_t,ip,ip))(
+        packed.ctypes.data_as(ip),len(details),clipped.ctypes.data_as(ip),order.ctypes.data_as(ip))
     if code:raise ValueError('Fence impact kernel rejected stage evidence')
     return clipped,order
+
+
+def select_window(result,threshold):
+    """Encode the narrow selection request; native kernel selects the path."""
+    from ..interval_ops import native_library
+    chains=result['chains'];ledger=result['composition_inventory'];ip=ctypes.POINTER(ctypes.c_int64)
+    rows=[]
+    for position,item in enumerate(ledger):
+        index=item['chain_index'];gap=item['fence_gap']
+        frames=chains[index]['hops'] if index>=0 else [dict(start_ns=0,end_ns=0)]
+        rows.extend((position,index,gap['start_ns'],gap['end_ns'],frame['start_ns'],frame['end_ns']) for frame in frames)
+    packed=np.asarray(rows,dtype=np.int64).reshape(-1,6);output=np.empty(4+len(ledger),dtype=np.int64)
+    code=_bound(native_library(),'perfsage_select_fence_window',(ip,ctypes.c_size_t,ctypes.c_int64,ip,ctypes.c_size_t))(
+        packed.ctypes.data_as(ip),len(rows),int(threshold),output.ctypes.data_as(ip),len(ledger))
+    if code:raise ValueError('Fence window kernel rejected selection')
+    return dict(representative_chain=int(output[0]),anomalous_gap_count=int(output[1]),
+        gap_duration_ns=int(output[2]),selection_mode={0:'unverified',1:'typical_long_frame',2:'multi_frame'}[int(output[3])],
+        selected_chains=[item['chain_index'] for item,selected in zip(ledger,output[4:]) if selected and item['chain_index']>=0])
+
+
+def explanation_coverage(details,budget):
+    from ..interval_ops import native_library
+    rows=[]
+    for item in details:
+        frame=item['frame'];gap=frame.get('fence_gap') or {};a=gap.get('start_ns',-1)
+        rows.append((frame['start_ns'],frame['end_ns'],a,gap.get('end_ns',-1),int(round(item.get('unclipped_impact_ms',item['impact_ms'])*1e6)),int(item['evidence_status']=='supported'),_participants(item)))
+    packed=np.asarray(rows,dtype=np.int64).reshape(-1,7);output=np.empty(2,dtype=np.int64)
+    ip=ctypes.POINTER(ctypes.c_int64)
+    code=_bound(native_library(),'perfsage_fence_explanation_coverage',(ip,ctypes.c_size_t,ctypes.c_int64,ip))(
+        packed.ctypes.data_as(ip),len(rows),int(budget),output.ctypes.data_as(ip))
+    if code:raise ValueError('Fence coverage kernel rejected contributions')
+    return dict(basis='anomalous_fence_gap_union',total_ns=int(budget),explained_ns=int(output[0]),
+        unexplained_ns=int(output[1]),ratio=float(output[0])/budget if budget else None,
+        status='measured' if budget else 'insufficient')
+
+
+def _participants(item):
+    # Encode participating identities; native owns the outside-scope bound.
+    return max(1,len({row.get('thread_id',item['frame'].get('thread_id'))
+        for row in (item.get('result') or {}).get('functions') or []}))

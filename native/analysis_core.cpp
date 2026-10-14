@@ -149,6 +149,18 @@ static int measure_function_scope(
     const double minimum=std::max(std::trunc(input->minimum_ms*1000000.0),
                                   std::trunc(input->duration*input->minimum_ratio));
     if (!std::isfinite(minimum) || std::abs(minimum)>9007199254740991.0) return 2;
+    // Binder transport scopes retain facts but cannot become causal leaves.
+    // Legacy premeasurements included their load: recompute attribution here.
+    if (input->abi_version==3) {
+        bool wrappers=false;
+        for (size_t i=0;i<count;++i) if (input->calls[i*9+7]==2) {wrappers=true;break;}
+        if (wrappers) {
+            auto scope=*input;
+            scope.abi_version=input->call_threads?2:1;
+            scope.measured_loads=nullptr;
+            return measure_function_scope(&scope,result);
+        }
+    }
     if (input->abi_version==3) {
         if (names&&!input->measured_loads) return 2;
         for (size_t i=0;i<names*6;++i) if (input->measured_loads[i]<0) return 2;
@@ -190,12 +202,12 @@ static int measure_function_scope(
     for (size_t i=0;i<count;++i) {
         const auto* row=input->calls+i*9;
         if (row[0]<0 || row[1]<0 || row[2]<0 || row[3]<0 || row[4]<0 || row[5]<0 ||
-            row[6]<0 || static_cast<size_t>(row[6])>=names || row[7]<0 || row[7]>1 || row[8]<0 || row[8]>1) return 2;
-        if (!row[7] && row[3]) markers[row[3]]=row[4];
+            row[6]<0 || static_cast<size_t>(row[6])>=names || row[7]<0 || row[7]>2 || row[8]<0 || row[8]>1) return 2;
+        if (row[7]!=1 && row[3]) markers[row[3]]=row[4];
     }
     for (size_t i=0;i<count;++i) {
         const auto* row=input->calls+i*9;
-        if (!row[7]) continue;
+        if (row[7]!=1) continue;
         auto parent=row[4]; std::unordered_set<int64_t> seen;
         while (markers.find(parent)!=markers.end() && seen.insert(parent).second) parent=markers.at(parent);
         children[parent].push_back(i);
@@ -203,7 +215,7 @@ static int measure_function_scope(
     std::vector<int64_t> bounds,running,offsets{0},child_bounds,child_running,identities;
     for (size_t i=0;i<count;++i) {
         const auto* row=input->calls+i*9;
-        if (!row[7] || !row[8]) continue;
+        if (row[7]!=1 || !row[8]) continue;
         bounds.insert(bounds.end(),row,row+2);running.push_back(row[2]);
         identities.insert(identities.end(),{row[6],row[5]});
         const auto found=children.find(row[3]);
@@ -251,6 +263,7 @@ PERFSAGE_KERNEL int perfsage_analyze_function_scope(
 } catch (...) {return 4;}
 
 PERFSAGE_KERNEL int perfsage_function_scope_abi() {return 3;}
+PERFSAGE_KERNEL int perfsage_function_wrapper_abi() {return 1;}
 PERFSAGE_KERNEL int perfsage_function_measurement_abi() {return 3;}
 static int measure_function_scopes(const PerfsageFunctionMeasurement* requests,size_t count) try {
     if (count&&!requests) return 2;
@@ -289,9 +302,10 @@ static int measure_function_scopes(const PerfsageFunctionMeasurement* requests,s
     return 0;
 } catch (...) {return 4;}
 
+PERFSAGE_KERNEL int perfsage_analysis_measurement_abi() {return 2;}
 PERFSAGE_KERNEL int perfsage_measure_analysis_scopes(const PerfsageAnalysisMeasurement* request) try {
     if (!request) return 2;
-    std::vector<int64_t> indices;
+    std::vector<int64_t> indices,totals;
     const auto* resource=request->resources;
     if (resource) {
         if ((resource->axis_count&&!resource->indices) ||
@@ -300,12 +314,34 @@ PERFSAGE_KERNEL int perfsage_measure_analysis_scopes(const PerfsageAnalysisMeasu
         const auto code=perfsage_frequency_summaries(resource->values,resource->weights,resource->value_count,
             resource->axes,resource->axis_count,indices.data());
         if (code) return code;
+        if ((resource->aggregate_count&&!resource->aggregate_rows) ||
+                (resource->aggregate_slots&&!resource->aggregate_totals) || resource->aggregate_count>SIZE_MAX/4) return 2;
+        totals.assign(resource->aggregate_slots,0);
+        for (size_t i=0;i<resource->aggregate_count;++i) {
+            const auto* row=resource->aggregate_rows+i*4;
+            if (row[0]<0 || static_cast<size_t>(row[0])>=totals.size() || row[3]<0 || row[3]>2) return 2;
+            auto& total=totals[static_cast<size_t>(row[0])];int64_t value=row[1];
+            if (row[3]==2) {
+                if (row[2]<=row[1]) value=0;
+                else {
+                    if (row[1]<0 && row[2]>std::numeric_limits<int64_t>::max()+row[1]) return 2;
+                    value=row[2]-row[1];
+                }
+            }
+            if (row[3]==1) total=value;
+            else {
+                if ((value>0 && total>std::numeric_limits<int64_t>::max()-value) ||
+                        (value<0 && total<std::numeric_limits<int64_t>::min()-value)) return 2;
+                total+=value;
+            }
+        }
     }
     // Resource indices remain private until all function scopes succeed;
     // the function implementation itself also commits only a complete batch.
     const auto code=measure_function_scopes(request->functions,request->function_count);
     if (code) return code;
     if (resource && !indices.empty()) std::copy(indices.begin(),indices.end(),resource->indices);
+    if (resource && !totals.empty()) std::copy(totals.begin(),totals.end(),resource->aggregate_totals);
     return 0;
 } catch (...) {return 4;}
 
@@ -427,10 +463,11 @@ PERFSAGE_KERNEL int perfsage_blocked_leaf(const int64_t* rows,size_t n,const int
     if (output[0]>=0) {
         const auto* leaf=rows+static_cast<size_t>(output[0])*9;
         if (binder[static_cast<size_t>(leaf[6])]) {
+            output[1]=-1;
             auto parent=leaf[4];std::unordered_set<int64_t> seen;
             while (parent && nodes.count(parent) && seen.insert(parent).second) {
                 const auto index=nodes.at(parent);const auto* row=rows+index*9;
-                if (row[7] && named[index]) {output[1]=static_cast<int64_t>(index);break;}
+                if (row[7] && named[index] && !binder[static_cast<size_t>(row[6])]) {output[1]=static_cast<int64_t>(index);break;}
                 parent=row[4];
             }
         }

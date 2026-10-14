@@ -16,11 +16,15 @@ def _window_finding(row):
     window=row['window'];number=window['row']
     decision=row.get('frame_decision') or {}
     experience=normalize_experience(row.get('experience_impact') or {})
+    coverage=row.get('explanation_coverage') or decision.get('explanation_coverage') or {}
+    gap_supported=('reverse_chains' not in decision or
+                   (coverage.get('ratio') is not None and coverage.get('explained_ns',0)>0))
     reverse_chain=bool(decision.get('reverse_chains'))
     long_frame=(reverse_chain or decision.get('kind')=='long_frame' or
                 (decision.get('kind') is None and bool(decision.get('representative'))))
     details=row.get('details') or []
-    detail=(next((item for item in details if item.get('evidence_status')=='supported'),
+    detail=(next((item for item in details if item.get('evidence_status')=='supported' and
+                 ('reverse_chains' not in decision or item.get('impact_ms',0)>0)),
                  next(iter(details),None)) if long_frame else None)
     selected_frame=decision.get('representative') if long_frame else None
     selected_detail=next((item for item in row.get('details') or []
@@ -51,14 +55,15 @@ def _window_finding(row):
         hypothesis=dict(source='window_observation',mechanism='window_presentation',status=status,
             summary=row.get('conclusion') or '未找到可关联的合成帧',
             reason='CompThread_、同 vsync 的 RS 链或应用关联证据缺失；不能判定为无丢帧。')
-    elif detail and detail.get('evidence_status')=='supported':
-        hypothesis=detail['hypothesis'];status='supported'
+    elif detail and gap_supported and detail.get('evidence_status')=='supported' and ('reverse_chains' not in decision or detail.get('impact_ms',0)>0):
+        hypothesis=(dict(detail['hypothesis'],candidate_impact_ns=int(round(detail['impact_ms']*1e6)))
+                    if 'reverse_chains' in decision else detail['hypothesis']);status='supported'
     elif row.get('conclusion')=='未找到应用帧':
         status='insufficient'
         hypothesis=dict(source='window_observation',mechanism='window_presentation',
             status=status,summary='未找到应用帧',
             reason='在观测区间及前序搜索范围内未找到可关联的应用帧')
-    elif row.get('interval_work'):
+    elif row.get('interval_work') and 'reverse_chains' not in decision:
         work=row['interval_work'][0];status='supported'
         hypothesis=dict(source='window_observation',mechanism='window_investigation',status=status,
             summary=work['root_cause'],reason=work['evidence'],
@@ -72,7 +77,7 @@ def _window_finding(row):
         status='insufficient'
         hypothesis=dict(source='window_observation',mechanism='window_presentation',
             status=status,summary=experience['conclusion'],reason=experience.get('evidence'))
-    elif detail and (detail.get('conclusion')=='D状态增加' or
+    elif detail and gap_supported and (detail.get('conclusion')=='D状态增加' or
                     detail.get('conclusion','').endswith('阻塞线程根因待确认')):
         hypothesis=detail['hypothesis'];status=detail['evidence_status']
     elif long_frame:
@@ -120,6 +125,8 @@ def _window_finding(row):
     end=(int(interval['end_ns']) if interval else
          int(representative['end_ns']) if representative else
          int(round(window['end_ms']*1e6)))
+    if 'reverse_chains' in decision:
+        start=int(round(window['start_ms']*1e6));end=int(round(window['end_ms']*1e6))
     if end<=start:end=start+1
     identifier='window-%s' % number
     if row.get('_chain_index') is not None:identifier+='-chain-%s'%row['_chain_index']
@@ -127,7 +134,7 @@ def _window_finding(row):
         trace_id=Path(window.get('local_trace') or 'trace').stem,side='target',
         thread_id=(int(selected_frame['thread_id']) if selected_frame else
                    int(representative['thread_id']) if representative else 0),
-        metric_id=identifier,metric_kind='jank',count=(row.get('frame_count',0) if 'reverse_chains' in decision else 1),
+        metric_id=identifier,metric_kind='jank',count=1,
         scope=dict(application=window['application_name'],
                    test_case=window.get('test_case_name') or '',
                    operation=window.get('operation_name') or '',
@@ -147,6 +154,8 @@ def _window_finding(row):
         analysis_depth='deep' if long_frame and selected_detail else 'window',
         window_evidence=dict(status=row['status'],frame_count=(None if row['status'] in ('failed','cancelled','outside_trace')
                                                             else row.get('frame_count',0)),
+            explanation_coverage=row.get('explanation_coverage'),selection_mode=decision.get('selection_mode'),
+            composition_inventory=decision.get('composition_inventory'),
             interval_label=_interval_label(window),frame_ids=row.get('frame_ids') or [],
             interval_measurement=(decision.get('basis') if decision.get('kind')=='long_frame'
                                   else 'observation_window'),
@@ -170,21 +179,22 @@ def _window_finding(row):
 
 
 def _report_windows(windows):
-    """Project each linked composition independently; never rerun investigation."""
-    from .window_fence_chain import findings
-    from .window_chain_projection import chart,causes
+    """One observation window owns one report entry, with nested frame evidence."""
+    from .window_chain_projection import window_chart,causes
     for row in windows:
-        chains=(row.get('frame_decision') or {}).get('reverse_chains')
-        if not chains:
+        decision=row.get('frame_decision') or {}
+        if 'reverse_chains' not in decision:
             yield row;continue
-        for index,chain in enumerate(chains):
-            details=[detail for detail in row.get('details') or [] if detail['frame']['chain_index']==index]
-            trace_chart=chart(chain,details)
-            decision=dict(row['frame_decision'],reverse_chains=[chain],representative=chain['application'],
-                analysis_interval=dict(start_ns=chain['start_ns'],end_ns=chain['end_ns'],interval_ns=chain['end_ns']-chain['start_ns']))
-            yield dict(row,_chain_index=index,frame_decision=decision,details=details,frame_count=1,
-                frame_ids=[str(chain['application']['frame_id'])],findings=findings(details),explanations=causes(details),
-                interval_trace_evidence=dict(title='应用至Fence完整链路',target=trace_chart) if trace_chart else None)
+        details=row.get('details') or []
+        coverage=decision.get('explanation_coverage') or dict(status='insufficient',ratio=None)
+        trace_chart=window_chart(decision.get('reverse_chains') or [],details+(decision.get('chart_evidence') or []))
+        if trace_chart:
+            left=row['window']['start_ms']-trace_chart['start_ns']/1e6
+            right=row['window']['end_ms']-trace_chart['start_ns']/1e6
+            trace_chart['focus']=dict(start_ms=left,end_ms=right)
+            trace_chart['interval_regions']=[dict(label='观测区间',start_ms=left,end_ms=right)]
+        yield dict(row,explanations=causes(details),explanation_coverage=coverage,
+            interval_trace_evidence=dict(title='应用至Fence完整链路',target=trace_chart) if trace_chart else None)
 
 
 def build_fence_window_payload(result):
@@ -213,7 +223,7 @@ def build_fence_window_payload(result):
         comparison_contract=dict(method='single_dataset',reasons=[]))
     payload=adapt(native)
     chain_mode=any('reverse_chains' in (row.get('frame_decision') or {}) for row in result['windows'])
-    payload['report_layout'].update(target_metric_label='覆盖合成帧' if chain_mode else '观测区间',impact_unit='帧' if chain_mode else '个区间',
+    payload['report_layout'].update(target_metric_label='观测区间',impact_unit='个区间',
         report_subtitle='PresentFence 观测区间分析')
     return payload
 
