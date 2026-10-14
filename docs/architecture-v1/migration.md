@@ -2,6 +2,12 @@
 
 优先解决 4000 Trace 的端到端处理效率。以现有行为契约为基线，逐步替换职责，不先重写整个工作台，也不将全部 Agent 与演进能力列为上线前置条件。
 
+2026-10-14 增量实现：常见阶段的高负载解释复用 analysis/phase_work.py 的正常帧紧凑统计与单项选择。frame_mechanism_results 共用入口接入；持久报告准备在原 cohort 扫描中汇总并传入 phase_work_references，避免每个目标批重复遍历普通帧。首根因、查询范围、预算、缓存 schema 和暂停的内核迁移保持既有约定；新增补充结论属于明确业务能力变化，通过行为测试验证，不重生成冻结基线。
+
+同日纠正新增策略的实现边界：低函数覆盖的阻塞线程退化及阶段子函数加权选择已进入 native/decision_projection.cpp；analysis/supplementary_decision.py 只提供原生绑定和显式旧库 oracle，sparse_blocker.py / phase_work.py 准备事实并投影选中结果。Python 仍有其他兼容规则与补充策略，不能将本次两个入口称为全部根因迁移完成。独立新库、默认库、Python 3.8／3.12 分别验证，原始首结论不变；没有恢复其他暂停的迁移阶段。
+
+2026-10-14 下载写锁优化：VersionSourceLifecycle 的既有并发 acquire 通过 version_transfer 选择 UploadSink 的只读流容量检查；链接下载复用同一模式。逐块下载不再申请服务 SQLite 写事务，最终 publish 事务重新校验容量及 attempt。直接上传保留原串行约定；没有增加调度器或 C++ IO 编排，保持 Python 负责接入与运行、C++ 负责分析计算的边界。
+
 ## 现有代码到目标边界
 
 | 现有实现 | 目标责任 | 迁移方式 |
@@ -57,6 +63,8 @@ acceptance-cases.json 将评审项映射为实现验收场景。仓库设计一�
 用户已在设计评审后授权以控制台为主分模块执行效率重构。当前进度与每模块替代、验收、旧实现清理见 batch-efficiency-plan.md；不得把计划中的后续能力当作已经实施。
 
 当前P2数值状态组合点为FactQueryIndex.state_source：规范五状态源在C++拥有不可变轴，Running、等待图及后续函数上下文共享同一代际。StateSource包装只装配输入、能力和生命周期，根因及统计仍在原共同模块；跨进程只传事实，不传源句柄。独立Running保留非规范状态声明用途，旧等待源重复状态登记已删除。此步骤消除登记复制，不代表Python事实展开、递归交付或完整KernelSession已迁移。
+
+等待链组合点现为analysis.sleep_source：DependencyInvestigator.plan_sleep_chain通过Sleep源ABI 1在共享等待图上一次规划全链，替代旧递归交付回调。事实管线注入窄query能力，按原节点／区间次序一次交付辅助事实，再恢复标签；计划释放早于查询、共享预算只在成功后提交。此步没有接管辅助机制的所有计算，也没有合并三个双帧计算阶段，不能代替完整KernelSession或跨并发一致性验收。
 
 窗口扩展组合点为fact_generation.reuse_generation及FactQueryIndex.fork_unchanged；仅同一不可变适配器的类型化事实可跨代际保留引用，不迁移调查决策。状态源ABI 2使用perfsage_state_source_update同步复用前代轴及登记变化轴，旧冷登记接口删除；初次也委托此入口。对象来源证明不进入事实字段或持久结果，Python装配和C++共享拥有者边界保持。
 

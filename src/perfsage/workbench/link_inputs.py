@@ -60,7 +60,8 @@ def prepare_link_dataset(store,job,cancelled,progress):
         for part in directory.glob(prefix+'*.part'):
             from .deletion_safety import safe_target
             safe_target(part,store.project_dir(job['project_id'])).unlink(missing_ok=True)
-        sink=UploadSink(store,job['project_id'],data['creator'],link['name'],link['side'],'trace',request['limits'],temporary_prefix=prefix)
+        sink=UploadSink(store,job['project_id'],data['creator'],link['name'],link['side'],'trace',request['limits'],
+                        temporary_prefix=prefix,serialize_stream_writes=False)
         last=[0.0]
         def report(size):
             now=time.monotonic()

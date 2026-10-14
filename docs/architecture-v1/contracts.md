@@ -87,6 +87,8 @@ Ref 后缀不能一律替换为本机 Path。远端对象经基础设施适配�
 
 ### 预算分配与执行顺序
 
+不可变源的窗口查询覆盖记录与事实驻留分别管理。容量驱逐和阶段释放关闭事实列、索引及映射，但保留已成功查询的合并半开区间；再次查询按原覆盖并集重建，保持函数父子身份、成对资源事件和原查询次序。读取失败或取消不扩大已提交覆盖记录。覆盖记录只含小型区间元数据，不保留事实或调查结论，不改变持久缓存版本；不能因部署 workers 不同而丢弃历史覆盖并改变取证结果。
+
 WorkPlanner 按冻结策略、范围和候选集合生成 BudgetLedger，记录 plan_revision、候选摘要、代表选择、排序依据和单元 budget_slice。不得按 Worker 完成顺序临时消耗全任务额度；同一工作单元的重试复用预算身份，原子记录使用量，不能重复扣账或再次获得完整额度。
 
 依赖全局候选的选择必须先得到该集合，或通过稳定语义顺序消费、已验证的有界候选算法形成与参考路径一致的计划。新增等待不能成为无依据的全局屏障；采用哪种算法及与现有有序消费的等价性须回放验证。
@@ -124,6 +126,12 @@ TaskRepository 和 ArtifactRepository 在该提交路径是同一 PostgreSQL 提
 退出码、信号、可用的 OOM／cgroup 事件、监督器原因、租约状态与最后检查点独立记录；无法确定原因标记 worker_lost，不猜测为超时或无效 Trace。检查 systemd／容器运行限制，业务时限、Activity 心跳与节点 watchdog 分开配置。中断只重跑未提交工作，反复失败隔离并按策略上限终止，不无限重试拖住任务。
 
 ## 多源事实与内核
+
+DependencyInvestigator.plan_sleep_chain在Sleep源ABI 1中一次接收共享等待图、原始Sleep行位置、唤醒状态标志、作用域、祖先及预算。C++使用原始事件次序、最后根唤醒、贡献排序和区间合并规则，规划全部上游节点及所需事实区间，返回循环／深度／节点预算终止状态；不回调Python。Sleep源借用等待图，包装持有同一图到源释放，节点计划独立拥有输出并在事实查询前释放。源登记与原不可变事实代际一致；有来源顺序的区间索引保持原始状态位置，不能因排序丢掉source line，也不放宽原状态正时长校验。
+
+Python把计划中的上游区间按节点及区间原次序交给一个query批次，再恢复函数名称、原证据和递归结果。query能力及参考叶子投影由事实组合入口显式注入，内核客户端不反向导入Trace管线的私有方法。返回数量须与请求数量一致，否则不发布部分链；失败不写回共享预算，成功后写回剩余额度。辅助机制事实仍由共用查询提供，此步骤不等于完整KernelSession一次接管所有机制或三个双帧阶段合一。旧perfsage_sleep_requests回调ABI、ctypes回调和递归打包已删除；不支持域委托原窄事实参考，不重新实现决策。无持久结果字段、分析预算、缓存版本或第一条根因变化。
+
+Python等待链客户端唯一入口为analysis.sleep_source；旧analysis.sleep_requests模块删除，无兼容导出。事实管线直接注入新客户端，薄数字绑定与标签恢复不再经旧模块转发。有效行为测试随新入口维护；历史固定oracle只在本地验证工具中读取，不进入生产导入图。
 
 DifferenceInvestigator.plan_function_candidates通过整帧ABI 8同一次根因请求接收名称组、原始独占Running增量、marker_complete缺失证明和当前阈值，输出原comparison位置的skip／incomplete／work及数值。包装前缀优先于不完整诊断，不完整诊断优先于增量阈值；重复名称、基线独有负增量、名称及候选次序保持。Python只按计划恢复原证据，仍校验全部原应校验的标记，不以最终被选中为过滤条件。候选阈值进入调用内缓存身份，返回数值在批次释放前投影为独立标量。无持久字段、预算、缓存版本或统计口径变化。整帧只认可ABI 8，原ABI 7不作为兼容编码；非原生域保留精确参考，不代表完整源会话已实现。
 
@@ -405,4 +413,34 @@ FactQueryIndex 的 tuple timeline 范围查询复用 prior 索引中的时间戳
 
 target_jank_detection 是目标接入的外层计时，包含工作副本、解析、检测和基线选择；日志 step 区分 trace_copy_and_parse、jank_detection、baseline_selection，不能将该计时直接当成检测内核耗时。单源检测另有 jank_detection 计时与文件名。
 
+SYS worker 补充 sys_parse 的 cache_lookup_or_lease、parser_admission（确实调用准入时）、snapshot、cache_store 步骤。official_prepare 包括导出复用／租约；official_execute、official_validate、official_index 分别计时工具执行、导出校验及派生索引，索引日志注明当前索引名。official_discovery 与 fact_records 分别计时事实发现及原生回退事实持久化。均记录文件 basename／worker_pid，不输出 Trace 内容或完整内部路径；stage_cache_lease 等待日志记录 worker_pid、owner_pid、短缓存 key。十秒心跳表示所处步骤仍未返回，不证明有计算进展。既有 timeout_seconds 仍只约束工具 subprocess，不宣称覆盖租约、SQLite 索引、事实加载或缓存发布；不改变租约回收、超时、预算和后端兜底语义。复用已有 PhaseProgress，没有新增组件或修改接口依赖关系。
+
 并行解析每十秒检查一次返回状态；没有结果时仍上报真实 finished/total，不增加完成数。任务进度增加可选 current_file、in_flight、queued、wait_elapsed_s；current_file 仅为本批等待最久的来源文件名，耗时从派发开始，包含资源等待、解析和结果返回，不宣称工具内部仍在推进。in_flight 是已派发但未返回数量，queued 是本批尚未派发的唯一内容任务数量，不包含后续块或内容别名。资源准入日志另外记录文件名与等待原因。原有结果顺序、去重、池失败重试、内存准入、清理、缓存身份及分析输出不变；分块屏障仍存在。本次没有新增组件或改变类图关系。
+
+## 当前实现补充：Java 锁组跨路径去重（2026-10-14）
+
+lock_contention 与 android_monitor_wait 的结论根据 trace_markers 经 java_lock_events 分类；存在且仅存在一个 lock_group_key 时写入 lock_group（JSON 两元素数组）。ART 内部锁按类型与锁名分组，Monitor 按类型与等待位置／阻塞调用位置分组；沿用已有 key，不把方法或 owner 名称当作对象地址。混合组没有单一 lock_group，不能用首个事件假定全部证据属于一组。明确非 Java 的内核锁不参与归并。
+
+append_explanations 对既有和新增补充结论统一分类、拆分及去重，lock_group 优先于路径 root_cause_id。同组保留第一条结论并合并标记和详情，不同组即使 root_cause_id 相同也保留。固定首根因不拆分、不重命名、不改变其影响量或排序；只追加分组和证据。单组拆分保留已有测量，多组拆分不复制总影响量为每组测量。无有效事件的旧版 Java 锁结论保留原有兼容归并，不将已知不同组套入该兼容分支。新增解释有意减少重复行，非锁冻结基线不重生成；没有新增组件或跨模块查询能力，类图关系保持不变。
+
+## 当前实现补充：常见阶段内的特殊函数占用（2026-10-14）
+
+FrameExplanationPipeline 在 supported function_load 首结论命中既有 COMMON 阶段时，追加最多一条 phase_work 解释，不替换首结论。PhaseWorkReferences 只聚合本次已取得的 count=0 的 jank/jank_reference 事实，按平台、应用、用例、操作和线程角色隔离，正常帧重复身份不重复计样。阶段完整、具 Running 事实、至少三个完整参考帧才构成比较依据；缺少、截断或不完整的事实不能用作“没有该函数”的零值。没有足够参考时不追加，不改变既有查询范围或预算。
+
+子函数必须有同线程 parent_id 祖先链连到该阶段，且处于阶段与帧的半开区间内；无关系的邻近调用不归入阶段。复用 exclusive_function_load 的 C++／参考记账，父子 Running 不叠加；非调用栈标记、常见阶段包装及不完整工作不提升为特殊函数。以正常帧均值（包括完整阶段中未出现该子函数的零值）比较本帧调用次数和独占 Running，两种正向相对差异等权乘以本帧实际独占 Running 选取最大项；仍受共用机制影响阈值约束。该分数只用于优先选择，不当成影响时长，测得的 Running 也不宣称全量为新增耗时。
+
+frame_mechanism_results 增加可选 phase_work_references 窄聚合参数；普通内存入口构建本次引用，持久报告准备在既有流式 cohort 扫描时构建，再供八条目标的批处理共用。不保留正常帧调用栈，不增加整 Trace 复制或查询。新结论含 explanation_of_primary、phase_work_detail 与原始子调用标记；次数、耗时、参考样本数和权重只在详情。报告投影继续只读已准备结果；已有解释资产不因展示自动重算，缓存 schema、预算和原首根因统计不变。阶段选择已接入下述 C++ SupplementaryDecision，Python 的正常帧聚合、范围准备与证据投影仍保留。
+
+## 当前实现补充：稀疏阻塞线程与补充选择内核（2026-10-14）
+
+共享 investigate 在已有 Sleep top_blocker 责任区间内追加线程解释；不改最初的阻塞关系、首根因或优化结论。当调度覆盖不低于 95%、未知时长不超过 5%、Running 不低于阻塞贡献的 60%、完整函数独占 Running 总量低于线程 Running 的 10%，且实际 Running 满足补充最小时长时，才可给出阻塞线程高负载。已支持的具体根因、供给不足、主要中断占用、线程身份歧义不使用该退化。沿原有上游链、深度和约束取已有事实，不新增查询或扩大取证范围；没有调用点位也可依据调度事实解释线程执行占用。
+
+点位选择优先已有明确机制标识，其次以实际独占 Running × (1 + log1p(调用次数)) 选择一个非通用阶段调用。点位只作为线索放入详情，单独记录实测占用；不把未打点的 Running 归入该点位。标记被裁剪到既有责任区间，线程层标记只指向实际 Running 调度块，不制造函数事件。sparse_function_clue 的 causal_claim 与 unmarked_running_attributed 均为 False。原因名称不含次数或时长，第一条根因保持不变。
+
+native/decision_projection.cpp 的 perfsage_select_sparse_blocker_work 与 perfsage_select_phase_work 是两个新增窄 C ABI。前者借用五列 int64（机制标识、Running、次数、名称序、非通用阶段标识）及责任／调度／供给标量，返回线程解释许可与点位索引；后者借用五列 int64（本帧 Running、次数、参考 Running 总和、参考次数总和、名称序），在 C++ 计算平均、等权差异与排名，返回选中索引。名称排序的 tie 与参考实现一致，空点位也通过原生入口判定。Python supplementary_decision 负责验证编码和调用，旧库／不可表示输入保留显式参考实现；结果投影不重新排名，不保留输入指针、应用容器或 Trace。doctor 新增两个能力标识，UML 同步实际 C++ 决策与 Python 投影关系。600 组种子数据对照及禁止 Python oracle 的测试证明新库的实际执行路径，而非仅检测导出符号。
+
+## 当前实现补充：下载流的 SQLite 事务边界（2026-10-14）
+
+UploadSink 增加内部关键字参数 serialize_stream_writes，默认 True 保持直接上传的原容量串行校验。version_transfer 与 link_inputs 明确设置 False：write 及工具下载的 check_external 只使用只读元数据连接检查容量，不调用 BEGIN IMMEDIATE、不修改服务表；文件写入、flush、大小限制、校验和、文件身份与取消约定仍保留。下载仍依赖已有用例驻留准入，不新增线程池、配置项或全局下载锁。
+
+finish 在已有发布写事务中，按原账户／文件数／attempt／取消／数据可用性优先顺序校验，再重新校验项目容量后改名与登记资产。并发只读流校验可能同时通过，临时字节存在单块并发窗口；最终容量复核防止发布超出限额的资产，失败清理仅本 Sink 的未发布文件。容量扫描容忍另一下载的 part 完成改名或取消删除，不将短暂不存在误判为 IO 故障。完成登记仍需一个写事务，不宣称消除其他长事务或任务进度持久化的竞争。跨过程契约、原有账号、attempt、内容校验及恢复行为不变，UML 同步 UploadSink 与应用／版本生命周期的关系。

@@ -21,7 +21,8 @@ def acquire_item(store,job,dataset,request,provider,group,item,context,kind,canc
             raise WorkbenchError('version_content_changed',409)
         return dict(asset)
     from .version_lifecycle import temporary_prefix
-    sink=UploadSink(store,job['project_id'],dataset['creator'],item['name'],group['side'],kind,request['limits'],temporary_prefix=temporary_prefix(dataset['id']))
+    sink=UploadSink(store,job['project_id'],dataset['creator'],item['name'],group['side'],kind,request['limits'],
+                    temporary_prefix=temporary_prefix(dataset['id']),serialize_stream_writes=False)
     try:
         direct=provider.settings.get('download')
         if direct:

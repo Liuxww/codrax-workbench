@@ -145,6 +145,7 @@ def _export(source, digest, directory, config=None, max_bytes=None):
 
 
 def _export_admitted(source, digest, directory, config=None, max_bytes=None):
+    from .vnext.phase_progress import PhaseProgress
     config = config or {}
     tool = executable(config)
     if tool is None:
@@ -179,9 +180,11 @@ def _export_admitted(source, digest, directory, config=None, max_bytes=None):
     try:
         with log.open('wb') as output:
             try:
-                subprocess.run(command,
-                               cwd=str(tool.parent), stdout=output, stderr=subprocess.STDOUT,
-                               timeout=timeout, check=True)
+                with PhaseProgress('official_execute',current_file=source.name,worker_pid=os.getpid(),
+                                   timeout_seconds=timeout):
+                    subprocess.run(command,
+                                   cwd=str(tool.parent), stdout=output, stderr=subprocess.STDOUT,
+                                   timeout=timeout, check=True)
             except subprocess.CalledProcessError as exc:
                 output.flush()
                 raise _execution_error('Trace Streamer failed (exit %s)'%exc.returncode,log,command,started,'execute',exc) from exc
@@ -192,12 +195,13 @@ def _export_admitted(source, digest, directory, config=None, max_bytes=None):
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise ValueError('Trace changed during official parsing')
         try:
-            with TraceStreamerIndex(temporary):
-                pass
+            with PhaseProgress('official_validate',current_file=source.name,worker_pid=os.getpid()):
+                with TraceStreamerIndex(temporary):
+                    pass
         except (ValueError, sqlite3.Error) as exc:
             raise _execution_error('Trace Streamer export is invalid',log,command,started,'validate_export',exc) from exc
         # Derived indexes only; official rows and identifiers remain untouched.
-        with closing(sqlite3.connect(str(temporary))) as database:
+        with PhaseProgress('official_index',current_file=source.name,worker_pid=os.getpid()) as progress, closing(sqlite3.connect(str(temporary))) as database:
             database.execute('BEGIN')
             for statement in (
                 'CREATE INDEX ps_callstack_time ON callstack(ts)',
@@ -208,6 +212,7 @@ def _export_admitted(source, digest, directory, config=None, max_bytes=None):
                 'CREATE INDEX ps_args_set ON args(argset)',
                 'CREATE INDEX ps_instant_time ON instant(ts)',
                 'CREATE INDEX ps_thread_itid ON thread(itid)'):
+                progress.update(index=statement.split()[2])
                 database.execute(statement)
             database.commit()
         os.replace(str(temporary), str(path))

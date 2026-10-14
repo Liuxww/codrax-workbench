@@ -94,9 +94,11 @@ def _check_native(path):
                 'blocked_leaf':'perfsage_blocked_leaf',
                 'kernel_wait_scope':'perfsage_d_wait_scope',
                 'sparse_running_clue':'perfsage_sparse_running_clue',
+                'sparse_blocker_work':'perfsage_select_sparse_blocker_work',
+                'phase_work_decision':'perfsage_select_phase_work',
                 'thread_business_context':'perfsage_thread_business',
                 'frame_mechanism_investigation':'perfsage_analyze_frame_mechanisms',
-                'sleep_request_controller':'perfsage_sleep_requests',
+                'sleep_request_controller':'perfsage_sleep_source_plan',
                 'sleep_scope_aggregation':'perfsage_sleep_aggregate',
                 'whole_frame_computation':'perfsage_analyze_frames',
                 'supplementary_work_attribution':'perfsage_analyze_supplementary_work',
@@ -159,6 +161,13 @@ def _check_native(path):
         library.perfsage_wait_graph_source_abi.restype=ctypes.c_int
         wait_abi=int(library.perfsage_wait_graph_source_abi())
     capabilities['wait_graph_engine']=capabilities['wait_graph_engine'] and wait_abi==2
+    sleep_abi=None
+    if hasattr(library,'perfsage_sleep_source_abi'):
+        library.perfsage_sleep_source_abi.restype=ctypes.c_int
+        sleep_abi=int(library.perfsage_sleep_source_abi())
+    capabilities['sleep_request_controller']=(capabilities['sleep_request_controller'] and sleep_abi==1
+        and capabilities['wait_graph_engine'] and all(hasattr(library,'perfsage_sleep_source_'+name)
+            for name in ('create','free','view','plan_free')))
     state_source_abi=None
     if hasattr(library,'perfsage_state_source_abi'):
         library.perfsage_state_source_abi.restype=ctypes.c_int
@@ -193,7 +202,8 @@ def _check_native(path):
                 text_replacements_abi=text_abi,
                 frequency_summary_abi=frequency_abi,
                 frequency_timeline_abi=timeline_abi,
-                wait_graph_source_abi=wait_abi,state_source_abi=state_source_abi,prepare_state_abi=prepare_state_abi,
+                wait_graph_source_abi=wait_abi,sleep_source_abi=sleep_abi,
+                state_source_abi=state_source_abi,prepare_state_abi=prepare_state_abi,
                 compact_metadata_abi=metadata_abi,
                 competitor_supply_abi=competitor_abi,
                 running_source_abi=running_source_abi,

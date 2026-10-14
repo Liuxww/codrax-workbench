@@ -598,16 +598,26 @@ def _parse_source(args):
         validation=dict(value_validator=cached_snapshot_valid) if source.get('format')=='openharmony_sys' else {}
         path=Path(source['path']);stage=StageCache(cache,**validation)
         version=_parse_version(limits,source.get('format'))
+        progress=None
         def snapshot():
             options=limits
             if admission and source.get('format')=='openharmony_sys':
                 from ..parse_admission import admit
+                if progress is not None:progress.update(step='parser_admission')
                 options=dict(limits,trace_streamer=dict(limits.get('trace_streamer') or {},
                                                        _parse_admission=dict(admission,_held=True)))
                 with admit(source['path'],admission):
-                    return _snapshot_source(source,cache,options)
-            return _snapshot_source(source,cache,options)
-        fact=stage.run('parse',version,dict(sha256=source['sha256'],format=source['format'],limits=limits),snapshot)
+                    if progress is not None:progress.update(step='snapshot')
+                    raw=_snapshot_source(source,cache,options)
+            else:
+                if progress is not None:progress.update(step='snapshot')
+                raw=_snapshot_source(source,cache,options)
+            if progress is not None:progress.update(step='cache_store')
+            return raw
+        telemetry=(PhaseProgress('sys_parse',current_file=path.name,worker_pid=os.getpid(),
+                   step='cache_lookup_or_lease') if source.get('format')=='openharmony_sys' else nullcontext())
+        with telemetry as progress:
+            fact=stage.run('parse',version,dict(sha256=source['sha256'],format=source['format'],limits=limits),snapshot)
         parsed_source=_source_with_conversion(source,fact.value)
         return parsed_source,fact.value,dict(stage='parse',status='succeeded',cache_hit=fact.cache_hit,
             cache_reason=fact.cache_reason,elapsed_ms=round((perf_counter()-started)*1000,3))
@@ -655,7 +665,8 @@ def _reference_parse_result(args, result):
         # The semantic key already includes source and budgets. Avoid nesting
         # two full digests: SQLite on Windows cannot open long temp paths.
         path = Path(cache).parent/'fact-records'/(key+'.'+representation+'.sqlite')
-        return source, write_snapshot(path, raw, checksum), measurement
+        with PhaseProgress('fact_records',current_file=Path(source['path']).name,worker_pid=os.getpid()):
+            return source, write_snapshot(path, raw, checksum), measurement
     except (OSError, ValueError, TypeError, KeyError, OverflowError, sqlite3.Error) as exc:
         LOG.warning('stage=fact_records status=fallback reason=%s', type(exc).__name__)
         return result
@@ -716,10 +727,12 @@ def _snapshot_source(source,cache,limits):
         from ..trace_streamer import executable,prepare,discovery,TraceStreamerError
         if executable(official_config) is not None:
             try:
-                database=prepare(path,digest,Path(cache).resolve().parent/'official-traces',
-                                 official_config,parse_limits.get('max_bytes',256*1024*1024))
+                with PhaseProgress('official_prepare',current_file=path.name,worker_pid=os.getpid()):
+                    database=prepare(path,digest,Path(cache).resolve().parent/'official-traces',
+                                     official_config,parse_limits.get('max_bytes',256*1024*1024))
                 try:
-                    raw=discovery(database,candidate_policy)
+                    with PhaseProgress('official_discovery',current_file=path.name,worker_pid=os.getpid()):
+                        raw=discovery(database,candidate_policy)
                 except (ValueError, sqlite3.Error) as exc:
                     raise TraceStreamerError('Trace Streamer fact discovery failed') from exc
             except TraceStreamerError as exc:
@@ -729,6 +742,8 @@ def _snapshot_source(source,cache,limits):
                     raise ValueError('trace event budget exceeded (official received events)')
                 if identity:validate_identity(source['path'],identity)
                 return raw
+    if source.get('format')=='openharmony_sys':
+        LOG.warning('stage=parse backend=perfsage_native status=running current_file=%s worker_pid=%d',path.name,os.getpid())
     if source.get('format')=='external_binary':
         root=Path(cache).resolve().parent/'converted-traces'
         metadata=convert_trace(path,digest,conversion,root,parse_limits.get('max_bytes',256*1024*1024))

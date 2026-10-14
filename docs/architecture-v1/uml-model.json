@@ -399,15 +399,16 @@
       "kind": "cpp",
       "members": [
         "investigate(wait_graph, budget): DependencyResult",
-        "investigate_batch(wait_graphs, budgets): DependencyResults"
+        "investigate_batch(wait_graphs, budgets): DependencyResults",
+        "plan_sleep_chain(source, scope, ancestry, budget): DependencyFactPlan"
       ]
     },
     "DifferenceInvestigator": {
       "kind": "cpp",
       "members": [
-          "compare(pair, facts, budget): DifferenceResult",
-          "compare_batch(raw_pairs, policies, budgets): DifferenceResults",
-          "plan_function_candidates(raw_deltas, marker_completeness, policy): CandidateWorkPlan",
+        "compare(pair, facts, budget): DifferenceResult",
+        "compare_batch(raw_pairs, policies, budgets): DifferenceResults",
+        "plan_function_candidates(raw_deltas, marker_completeness, policy): CandidateWorkPlan",
         "reduce_candidate_batch(raw_pairs, raw_candidate_measures): DifferenceDecisions"
       ]
     },
@@ -417,8 +418,8 @@
         "project(decisions, accounting): MeasurementBatch",
         "measure_functions(scopes): FunctionMeasurementBatch",
         "measure_resources(scopes): ResourceMeasurementBatch",
-          "measure_batch(scopes): RawMeasurementBatch",
-          "measure_competitors(scopes, resources): ResourceMeasurementBatch"
+        "measure_batch(scopes): RawMeasurementBatch",
+        "measure_competitors(scopes, resources): ResourceMeasurementBatch"
       ]
     },
     "AnalysisBatch": {
@@ -801,6 +802,48 @@
         "assistantRunMutation(generation, action): Promise",
         "runAssistantAnalysis(generation): Promise"
       ]
+    },
+    "FrameExplanationPipeline": {
+      "kind": "module",
+      "members": [
+        "frame_mechanism_results(findings, phase_work_references?): supplementary decisions"
+      ]
+    },
+    "PhaseWorkReferences": {
+      "kind": "entity",
+      "members": [
+        "observe(normal_frame): void",
+        "groups: scoped phase sums (calls / exclusive Running / frames)"
+      ]
+    },
+    "PhaseWorkExplanation": {
+      "kind": "module",
+      "members": [
+        "phase_work_explanations(finding, references, policy): encode / project selected cause"
+      ]
+    },
+    "SupplementaryDecision": {
+      "kind": "cpp",
+      "members": [
+        "select_sparse_blocker_work(rows, scheduler facts): promote / point index",
+        "select_phase_work(rows, reference frames, minimum): index"
+      ]
+    },
+    "SparseBlockerExplanation": {
+      "kind": "module",
+      "members": [
+        "sparse_blocker_explanations(finding, policy): encode / project supplementary causes"
+      ]
+    },
+    "UploadSink": {
+      "kind": "service",
+      "members": [
+        "serialize_stream_writes: bool (uploads true; downloads false)",
+        "write(bytes): capacity check / file / hash",
+        "check_external(expected_size): monitor owned part",
+        "finish(context?): write fence / quota / asset publication",
+        "abort(): remove owned unpublished part"
+      ]
     }
   },
   "views": [
@@ -924,7 +967,8 @@
         "LinkInputAcquisition",
         "ConsoleIntentRouter",
         "ConsoleCommand",
-        "ConsoleActionExecutor"
+        "ConsoleActionExecutor",
+        "UploadSink"
       ],
       "edges": [
         [
@@ -1046,6 +1090,12 @@
           "ActorContext",
           "dependency",
           "session and conversation fence"
+        ],
+        [
+          "AnalysisApplication",
+          "UploadSink",
+          "dependency",
+          "direct upload admission"
         ]
       ]
     },
@@ -1068,7 +1118,8 @@
         "ArtifactStorePort",
         "RetentionService",
         "TaskRepository",
-        "TaskRecord"
+        "TaskRecord",
+        "UploadSink"
       ],
       "edges": [
         [
@@ -1172,6 +1223,12 @@
           "AnalysisWorker",
           "dependency",
           "transport boundary"
+        ],
+        [
+          "VersionSourceLifecycle",
+          "UploadSink",
+          "dependency",
+          "download stream without SQLite write lock"
         ]
       ]
     },
@@ -1277,7 +1334,8 @@
         "StatisticsProjector",
         "AnalysisBatch",
         "ResultBatch",
-        "CancellationView"
+        "CancellationView",
+        "SupplementaryDecision"
       ],
       "edges": [
         [
@@ -1369,6 +1427,12 @@
           "FactIndex",
           "dependency",
           "original facts"
+        ],
+        [
+          "LocalKernelClient",
+          "SupplementaryDecision",
+          "dependency",
+          "numeric supplementary selection"
         ]
       ]
     },
@@ -1581,7 +1645,13 @@
         "ReportProjector",
         "PreparedReportFrames",
         "HistoryComputePort",
-        "LocalHistoryComputeClient"
+        "LocalHistoryComputeClient",
+        "PublicationService",
+        "FrameExplanationPipeline",
+        "PhaseWorkReferences",
+        "PhaseWorkExplanation",
+        "SparseBlockerExplanation",
+        "SupplementaryDecision"
       ],
       "edges": [
         [
@@ -1679,6 +1749,48 @@
           "HistoryComputePort",
           "dependency",
           "numeric differences"
+        ],
+        [
+          "PublicationService",
+          "FrameExplanationPipeline",
+          "dependency",
+          "prepare supplementary decisions"
+        ],
+        [
+          "FrameExplanationPipeline",
+          "PhaseWorkReferences",
+          "dependency",
+          "complete normal-frame cohort"
+        ],
+        [
+          "FrameExplanationPipeline",
+          "PhaseWorkExplanation",
+          "dependency",
+          "append measured child work"
+        ],
+        [
+          "PhaseWorkExplanation",
+          "PhaseWorkReferences",
+          "dependency",
+          "scoped measured averages"
+        ],
+        [
+          "FrameExplanationPipeline",
+          "SparseBlockerExplanation",
+          "dependency",
+          "shared blocker explanation"
+        ],
+        [
+          "SparseBlockerExplanation",
+          "SupplementaryDecision",
+          "dependency",
+          "native gates and point selection"
+        ],
+        [
+          "PhaseWorkExplanation",
+          "SupplementaryDecision",
+          "dependency",
+          "native weighted ranking"
         ]
       ]
     }

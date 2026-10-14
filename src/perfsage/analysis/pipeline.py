@@ -136,7 +136,8 @@ def observation_hypotheses_many(inputs,check=lambda:None):
     return results
 
 
-def frame_mechanism_results(findings, *, eligible_ids=None, audit_out=None, marker_history=None, context=None,candidate_cache=None):
+def frame_mechanism_results(findings, *, eligible_ids=None, audit_out=None, marker_history=None, context=None,candidate_cache=None,
+                            phase_work_references=None):
     """Analyze supplementary mechanisms once, before report projection.
 
     Recurrence uses the complete analyzed cohort as before; only requested
@@ -145,6 +146,8 @@ def frame_mechanism_results(findings, *, eligible_ids=None, audit_out=None, mark
     by_id={row['observation_id']:row for row in findings}
     candidates={} if candidate_cache is None else candidate_cache
     if context is None:context=build_frame_mechanism_context(findings,candidates)
+    from .phase_work import build_phase_work_references,phase_work_explanations
+    if phase_work_references is None:phase_work_references=build_phase_work_references(findings)
     output={}
     for finding,investigation in _frame_investigations(findings,eligible_ids):
         identity=finding['observation_id']
@@ -162,6 +165,7 @@ def frame_mechanism_results(findings, *, eligible_ids=None, audit_out=None, mark
         output[identity]=append_explanations(output[identity],scheduler_state_explanations(finding),preserve_primary=False)
         from .rare_marker_work import rare_marker_work
         output[identity]=append_explanations(output[identity],rare_marker_work(finding,marker_history or {},policy),preserve_primary=False)
+        output[identity]=append_explanations(output[identity],phase_work_explanations(finding,phase_work_references,policy),preserve_primary=False)
         from .evidence_dedup import primary_function_evidence, repeats_primary_evidence
         from .results import _display_hypothesis
         primary_evidence=primary_function_evidence(finding,_display_hypothesis(finding))

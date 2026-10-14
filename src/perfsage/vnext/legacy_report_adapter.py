@@ -827,6 +827,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             target['analysis_results'][0]['trace_markers']=[dict(name=selected_marker,thread_id=row.get('thread_id',finding.get('thread_id')),
                 start_ns=max(finding['start_ns'],row['start_ns']),end_ns=min(finding['end_ns'],row['end_ns']))
                 for row in (finding.get('result') or {}).get('functions') or [] if row.get('name')==selected_marker]
+            from ..analysis.lock_owners import classify_java_lock_cause
+            target['analysis_results'][0]=classify_java_lock_cause(target['analysis_results'][0])
         candidates=llm_candidates(finding)
         if candidates:target['llm_candidates']=candidates
         audit = list(explanation_audit.get(finding['observation_id']) or [

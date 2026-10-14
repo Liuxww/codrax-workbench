@@ -1,16 +1,6 @@
 #pragma once
 #include "kernel_api.h"
 
-// A delivery callback supplies facts, not root decisions. The controller owns
-// request traversal, shared budget, ancestry and termination.
-struct PerfsageSleepNext {
-    int64_t thread_id,sleep_ns,has_result;
-    const int64_t* intervals;size_t interval_count;
-};
-using PerfsageSleepFetch=int (*)(void*,int64_t,int64_t,int64_t,int64_t,
-    const int64_t*,size_t,const int64_t*,size_t,PerfsageSleepNext*);
-PERFSAGE_KERNEL int perfsage_sleep_requests(int64_t,int64_t,int64_t,const int64_t*,size_t,
-    const int64_t*,size_t,int64_t,int64_t,PerfsageSleepFetch,void*,void**);
 PERFSAGE_KERNEL int perfsage_sleep_aggregate(const int64_t*,size_t,const int64_t*,size_t,
     const int64_t*,size_t,void**);
 

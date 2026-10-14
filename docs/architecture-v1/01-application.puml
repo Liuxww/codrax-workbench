@@ -91,6 +91,13 @@ class ConsoleActionExecutor <<module>> {
   +assistantRunMutation(generation, action): Promise
   +runAssistantAnalysis(generation): Promise
 }
+class UploadSink <<service>> {
+  +serialize_stream_writes: bool (uploads true; downloads false)
+  +write(bytes): capacity check / file / hash
+  +check_external(expected_size): monitor owned part
+  +finish(context?): write fence / quota / asset publication
+  +abort(): remove owned unpublished part
+}
 AnalysisApplication ..> AuthorizationPort : check
 AnalysisApplication ..> InputPreparationPort : prepare
 AnalysisApplication ..> TaskRepository : submit / cancel
@@ -111,4 +118,5 @@ ConsoleActionExecutor ..> ConsoleCommand : validated intent only
 ConsoleActionExecutor ..> AnalysisApplication : existing submit and task APIs
 ConsoleActionExecutor ..> InputPreparationPort : existing input admission APIs
 ConsoleActionExecutor ..> ActorContext : session and conversation fence
+AnalysisApplication ..> UploadSink : direct upload admission
 @enduml

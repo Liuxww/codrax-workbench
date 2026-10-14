@@ -107,6 +107,13 @@ class TaskRecord <<entity>> {
   +cancel_revision: uint64?
   +published_commit_ref: CommitRef?
 }
+class UploadSink <<service>> {
+  +serialize_stream_writes: bool (uploads true; downloads false)
+  +write(bytes): capacity check / file / hash
+  +check_external(expected_size): monitor owned part
+  +finish(context?): write fence / quota / asset publication
+  +abort(): remove owned unpublished part
+}
 AnalysisWorkflow ..> WorkPlanner : bounded stream
 AnalysisWorkflow ..> WorkExecutorPort : dispatch
 AnalysisWorkflow ..> ResourceScheduler : acquire / release
@@ -124,4 +131,5 @@ PublicationService ..> ArtifactStorePort : immutable artifacts
 RetentionService ..> ArtifactStorePort : managed objects only
 ArtifactRepository ..> TaskRecord : valid owner / status
 WorkExecutorPort ..> AnalysisWorker : transport boundary
+VersionSourceLifecycle ..> UploadSink : download stream without SQLite write lock
 @enduml

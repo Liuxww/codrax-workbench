@@ -20,7 +20,9 @@ def lock_group_title(key):
 
 
 def split_java_lock_cause(cause):
-    if cause.get('root_cause_id')!='android_monitor_wait':return [cause]
+    cause=classify_java_lock_cause(cause)
+    if cause.get('root_cause_id') not in ('android_monitor_wait','lock_contention'):return [cause]
+    if cause.get('root_cause_id')=='lock_contention' and cause.get('lock_kind') not in JAVA_LOCK_KINDS:return [cause]
     groups={}
     for event in java_lock_events(cause.get('trace_markers') or []):
         key=lock_group_key(event)
@@ -28,9 +30,11 @@ def split_java_lock_cause(cause):
                     marker.get('start_ns')==event['start_ns'] and marker.get('end_ns')==event['end_ns'])
         groups.setdefault(key,[]).append(dict(source))
     if not groups:return [cause]
-    return [dict(cause,root_cause_id='java_lock_'+lock_group_id(key),root_cause=lock_group_title(key),
-                 lock_kind=key[0],lock_group=list(key),trace_markers=markers,impact_duration_ms=None,
-                 evidence='锁等待：%s；观测到 %s 个等待片段，位置及持锁线程见关键证据' % (key[1],len(markers)))
+    if len(groups)==1 and cause.get('root_cause_id')=='lock_contention':return [cause]
+    return [classify_java_lock_cause(dict(cause,root_cause_id='java_lock_'+lock_group_id(key),root_cause=lock_group_title(key),
+                 lock_kind=key[0],lock_group=list(key),trace_markers=markers,
+                 impact_duration_ms=cause.get('impact_duration_ms') if len(groups)==1 else None,
+                 evidence='锁等待：%s；观测到 %s 个等待片段，位置及持锁线程见关键证据' % (key[1],len(markers))))
             for key,markers in groups.items()]
 
 
@@ -70,14 +74,36 @@ def classify_java_lock_cause(cause):
     if (cause.get('root_cause_id') not in ('lock_contention', 'android_monitor_wait') and
             not str(cause.get('root_cause_id') or '').startswith(('scheduler_repeated_','java_lock_'))):
         return cause
-    if (cause.get('root_cause_id') == 'lock_contention' and
+    if (cause.get('root_cause_id') == 'lock_contention' and cause.get('lock_kind') and
             cause.get('lock_kind') not in JAVA_LOCK_KINDS):
         return cause
     events = java_lock_events(cause.get('trace_markers') or [])
     if not events:return cause
     kinds = {event['lock_kind'] for event in events}
-    return dict(cause, lock_events=events,
-                lock_kind=next(iter(kinds)) if len(kinds)==1 else 'mixed_java_locks')
+    classified=dict(cause, lock_events=events,
+                    lock_kind=next(iter(kinds)) if len(kinds)==1 else 'mixed_java_locks')
+    groups=list(dict.fromkeys(lock_group_key(event) for event in events))
+    if len(groups)==1:classified['lock_group']=list(groups[0])
+    else:classified.pop('lock_group',None)
+    return classified
+
+
+def merge_java_lock_causes(first,extra,*,preserve_impact=False):
+    """Combine a proven group without replacing its root identity or rank."""
+    merged=dict(first)
+    detail=extra.get('evidence') or ''
+    if detail and detail not in (first.get('evidence') or ''):
+        merged['evidence']=(first.get('evidence') or '')+'；补充锁事件：'+detail
+    markers=list(first.get('trace_markers') or [])
+    for marker in extra.get('trace_markers') or []:
+        if marker not in markers:markers.append(marker)
+    merged['trace_markers']=markers
+    if extra.get('lock_wait_event_count') is not None:
+        for field in ('lock_wait_event_count','wait_intervals_ns','markers_truncated'):
+            if field in extra:merged[field]=extra[field]
+        if not preserve_impact and 'impact_duration_ms' in extra:
+            merged['impact_duration_ms']=extra['impact_duration_ms']
+    return classify_java_lock_cause(merged)
 
 
 def java_lock_owners(finding, markers):

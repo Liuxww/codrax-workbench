@@ -1,6 +1,7 @@
 """Bounded wake traversal over registered facts; labels remain projections."""
 import ctypes
 import weakref
+from threading import Lock
 import numpy as np
 from .decision_kernel import _bound,supports
 from .trace_context import _BufferOwner,_BorrowedColumn
@@ -14,6 +15,8 @@ class WaitGraph:
     def __init__(self,library,handle,events,names):
         self.library,self.handle,self.events,self.names=library,handle,events,names
         self._release=weakref.finalize(self,library.perfsage_wait_graph_free,handle)
+        self._sleep_source=None
+        self._sleep_lock=Lock()
 
     def query(self,tid,a,b,depth,nodes,prior,latest):
         frontier=([(tid,a,b,0)] if not prior else
@@ -38,6 +41,9 @@ class WaitGraph:
             if view(handle,index,ctypes.byref(pointer),ctypes.byref(count)):raise RuntimeError('invalid wait graph output')
             array=(np.ctypeslib.as_array(pointer,shape=(count.value,)) if count.value else np.empty(0,dtype=np.int64)).reshape(-1,width).view(_BorrowedColumn)
             array._owner=owner;array.flags.writeable=False;columns.append(array)
+        return self.project(columns,prior)
+
+    def project(self,columns,prior=None):
         output_nodes=[dict(row) for row in (prior or {}).get('nodes',[])]
         edges=[dict(row) for row in (prior or {}).get('edges',[])]
         for row in columns[0]:
@@ -101,6 +107,10 @@ def rank(graph,root,names):
         if view(handle,index,ctypes.byref(pointer),ctypes.byref(count)):raise RuntimeError('invalid wake rank result')
         array=(np.ctypeslib.as_array(pointer,shape=(count.value,)) if count.value else np.empty(0,dtype=np.int64)).reshape(-1,width).view(_BorrowedColumn)
         array._owner=owner;columns.append(array)
+    return project_rank(columns,names)
+
+
+def project_rank(columns,names):
     result=[]
     for thread,depth,direct,responsibility,delegated,contribution,a,b in columns[0]:
         result.append(dict(thread_id=int(thread),thread_name=names.get(str(int(thread)),''),

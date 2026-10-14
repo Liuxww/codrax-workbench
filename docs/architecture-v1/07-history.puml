@@ -90,6 +90,28 @@ class LocalHistoryComputeClient <<adapter>> {
   +estimate(cohort_refs, findings): ImpactRange
   +compare(cohort_refs): RegressionCandidates
 }
+class PublicationService <<service>> {
+  +commit(completion, lease, request_revision): ResultSetRef
+  +finalize_if_current(task, request_revision): ArtifactRefs
+  +export_review(result_ref, privacy_scope): ArtifactRef
+}
+class FrameExplanationPipeline <<module>> {
+  +frame_mechanism_results(findings, phase_work_references?): supplementary decisions
+}
+class PhaseWorkReferences <<entity>> {
+  +observe(normal_frame): void
+  +groups: scoped phase sums (calls / exclusive Running / frames)
+}
+class PhaseWorkExplanation <<module>> {
+  +phase_work_explanations(finding, references, policy): encode / project selected cause
+}
+class SparseBlockerExplanation <<module>> {
+  +sparse_blocker_explanations(finding, policy): encode / project supplementary causes
+}
+class SupplementaryDecision <<C++>> {
+  +select_sparse_blocker_work(rows, scheduler facts): promote / point index
+  +select_phase_work(rows, reference frames, minimum): index
+}
 HistoryAnalysisService ..|> HistoryQueryPort : implements
 HistoryAnalysisService ..> HistoryQuerySpec : accept
 HistoryAnalysisService ..> ComparabilityPolicy : comparable cohorts
@@ -106,4 +128,11 @@ LocalHistoryComputeClient ..|> HistoryComputePort : implements
 LocalHistoryComputeClient ..> AggregateProjector : C ABI / columns
 LocalHistoryComputeClient ..> ImpactRangeEstimator : effective contribution
 RegressionInvestigator ..> HistoryComputePort : numeric differences
+PublicationService ..> FrameExplanationPipeline : prepare supplementary decisions
+FrameExplanationPipeline ..> PhaseWorkReferences : complete normal-frame cohort
+FrameExplanationPipeline ..> PhaseWorkExplanation : append measured child work
+PhaseWorkExplanation ..> PhaseWorkReferences : scoped measured averages
+FrameExplanationPipeline ..> SparseBlockerExplanation : shared blocker explanation
+SparseBlockerExplanation ..> SupplementaryDecision : native gates and point selection
+PhaseWorkExplanation ..> SupplementaryDecision : native weighted ranking
 @enduml

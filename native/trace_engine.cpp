@@ -44,8 +44,8 @@ struct Thread {
 };
 struct Result {std::array<std::vector<int64_t>,7> columns;};
 struct ThreadHandle {std::shared_ptr<const Thread> thread;};
-struct WakeIndex {
-    std::vector<std::array<int64_t,6>> rows;
+template<size_t Width> struct SpanIndex {
+    std::vector<std::array<int64_t,Width>> rows;
     std::vector<int64_t> maxima;
     size_t tree_size=1;
     void build() {
@@ -57,7 +57,7 @@ struct WakeIndex {
         for (size_t i=tree_size-1;i>0;--i) maxima[i]=std::max(maxima[i*2],maxima[i*2+1]);
     }
     void select(size_t node,size_t lo,size_t hi,size_t stop,int64_t a,
-                std::vector<const std::array<int64_t,6>*>& selected) const {
+                std::vector<const std::array<int64_t,Width>*>& selected) const {
         if (lo>=stop || maxima[node]<=a) return;
         if (node>=tree_size) {
             for (size_t i=lo;i<std::min(stop,hi);++i) if (rows[i][2]>a) selected.push_back(&rows[i]);
@@ -68,14 +68,15 @@ struct WakeIndex {
         select(node*2+1,mid,hi,stop,a,selected);
     }
 };
+using WakeIndex=SpanIndex<6>;
 struct Graph {
     std::unordered_map<int64_t,std::shared_ptr<const Thread>> threads;
     std::unordered_map<int64_t,WakeIndex> wakes;
 };
 struct SleepSource {
     const Graph* graph;
-    std::unordered_map<int64_t,std::vector<std::array<int64_t,3>>> episodes;
-    std::unordered_map<int64_t,int64_t> flags;
+    std::unordered_map<int64_t,SpanIndex<3>> episodes;
+    std::vector<int64_t> flags;
 };
 struct SleepNode {
     Result extras;
@@ -350,38 +351,6 @@ PERFSAGE_KERNEL int perfsage_sleep_aggregate(const int64_t* segments,size_t n,
     *output=result.release();return 0;
 } catch (...) {return 4;}
 
-PERFSAGE_KERNEL int perfsage_sleep_requests(int64_t tid,int64_t start,int64_t end,
-        const int64_t* scopes,size_t count,const int64_t* ancestry,size_t ancestors,
-        int64_t depth,int64_t budget,PerfsageSleepFetch fetch,void* user,void** output) try {
-    if (!output || !fetch || end<=start || depth<0 || (count&&!scopes) || (ancestors&&!ancestry) ||
-        count>std::numeric_limits<size_t>::max()/2 || start<-limit || end>limit) return 2;
-    for (size_t i=0;i<count;++i) if (scopes[i*2]<-limit || scopes[i*2+1]>limit || scopes[i*2+1]<=scopes[i*2]) return 2;
-    *output=nullptr;auto result=std::make_unique<Result>();std::vector<int64_t> path;
-    if (ancestors) path.assign(ancestry,ancestry+ancestors);
-    std::vector<int64_t> selected;
-    if (count) selected.assign(scopes,scopes+count*2);else selected={start,end};
-    int64_t parent=-1;
-    for (;;) {
-        const auto id=static_cast<int64_t>(result->columns[0].size()/6);
-        const int64_t stop=(std::find(path.begin(),path.end(),tid)!=path.end()?1:
-            path.size()>=static_cast<size_t>(depth)?2:budget<=0?3:0);
-        result->columns[0].insert(result->columns[0].end(),{id,tid,start,end,stop,-1});
-        if (parent>=0) result->columns[0][static_cast<size_t>(parent)*6+5]=id;
-        for (size_t i=0;i<selected.size();i+=2)
-            result->columns[1].insert(result->columns[1].end(),{id,selected[i],selected[i+1]});
-        if (stop) break;
-        --budget;PerfsageSleepNext next{};
-        if (fetch(user,id,tid,start,end,selected.data(),selected.size()/2,path.data(),path.size(),&next)) return 3;
-        if (!next.has_result || next.sleep_ns<=0 || !next.interval_count) break;
-        if (!next.intervals || next.interval_count>std::numeric_limits<size_t>::max()/2) return 3;
-        selected.assign(next.intervals,next.intervals+next.interval_count*2);
-        for (size_t i=0;i<selected.size();i+=2)
-            if (selected[i]<-limit || selected[i+1]>limit || selected[i+1]<=selected[i]) return 3;
-        path.push_back(tid);tid=next.thread_id;start=selected.front();end=selected.back();parent=id;
-    }
-    result->columns[2].push_back(budget);*output=result.release();return 0;
-} catch (...) {return 4;}
-
 PERFSAGE_KERNEL int perfsage_wait_graph_source_abi() {return 2;}
 PERFSAGE_KERNEL int perfsage_wait_graph_from_source(const void* source,const int64_t* wakes,size_t n,void** output) try {
     if (!output) return 2;
@@ -518,11 +487,14 @@ PERFSAGE_KERNEL int perfsage_sleep_source_create(const void* graph,const int64_t
     for (size_t i=0;i<n;++i) {
         const auto* row=episodes+i*4;
         if (row[1]<0 || row[2]<0 || row[3]<row[2] || row[3]>limit) return 2;
-        source->episodes[row[0]].push_back({row[1],row[2],row[3]});
+        source->episodes[row[0]].rows.push_back({row[1],row[2],row[3]});
     }
+    for (auto& entry:source->episodes) entry.second.build();
+    source->flags.assign(m,-1);
     for (size_t i=0;i<m;++i) {
-        if (flags[i*2]<0 || flags[i*2+1]<0 || flags[i*2+1]>1 ||
-                !source->flags.emplace(flags[i*2],flags[i*2+1]).second) return 2;
+        if (flags[i*2]<0 || static_cast<size_t>(flags[i*2])>=m || flags[i*2+1]<0 || flags[i*2+1]>1 ||
+                source->flags[static_cast<size_t>(flags[i*2])]!=-1) return 2;
+        source->flags[static_cast<size_t>(flags[i*2])]=flags[i*2+1];
     }
     *output=source.release();return 0;
 } catch (...) {return 4;}
@@ -552,8 +524,16 @@ PERFSAGE_KERNEL int perfsage_sleep_source_plan(const void* handle,int64_t tid,in
         --budget;int64_t skipped=0;
         std::vector<int64_t> bounds,aggregate_ranks,aggregate_spans;
         const auto found=source.episodes.find(tid);
-        if (found!=source.episodes.end()) for (const auto& row:found->second) {
-            if (row[1]>=end || row[2]<=start) continue;
+        std::vector<const std::array<int64_t,3>*> episodes;
+        if (found!=source.episodes.end()) {
+            const auto& index=found->second;
+            const auto stop=std::lower_bound(index.rows.begin(),index.rows.end(),end,
+                [](const auto& row,int64_t value){return row[1]<value;});
+            index.select(1,0,index.tree_size*64,static_cast<size_t>(stop-index.rows.begin()),start,episodes);
+            std::sort(episodes.begin(),episodes.end(),[](const auto* a,const auto* b){return (*a)[0]<(*b)[0];});
+        }
+        for (const auto* episode:episodes) {
+            const auto& row=*episode;
             for (size_t i=0;i<selected.size();i+=2) {
                 if (row[1]>=selected[i+1] || row[2]<=selected[i]) continue;
                 const auto a=std::max({start,row[1],selected[i]}),b=std::min({end,row[2],selected[i+1]});
@@ -569,9 +549,8 @@ PERFSAGE_KERNEL int perfsage_sleep_source_plan(const void* handle,int64_t tid,in
                 auto graph=std::unique_ptr<Result>(static_cast<Result*>(value));std::vector<int64_t> edges;
                 for (size_t j=0;j<graph->columns[1].size();j+=6) {
                     const auto* edge=graph->columns[1].data()+j;
-                    const auto flag=source.flags.find(edge[0]);
-                    if (flag==source.flags.end()) return 2;
-                    edges.insert(edges.end(),{edge[2],edge[1],edge[3],edge[4],edge[5],flag->second});
+                    if (edge[0]<0 || static_cast<size_t>(edge[0])>=source.flags.size()) return 2;
+                    edges.insert(edges.end(),{edge[2],edge[1],edge[3],edge[4],edge[5],source.flags[static_cast<size_t>(edge[0])]});
                 }
                 value=nullptr;code=perfsage_wait_rank(edges.data(),edges.size()/6,tid,&value);
                 if (code) return code;

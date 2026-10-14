@@ -85,6 +85,54 @@ def test_incremental_union_equals_full_scan_and_decodes_each_record_once(tmp_pat
     assert restored.metadata is None and not any(restored.records.values())
 
 
+@pytest.mark.parametrize('workers',[1,2,4])
+def test_residency_eviction_preserves_query_history_and_fact_identity(tmp_path,workers):
+    from perfsage.query_runtime import SourceQueryRuntime
+    path=index_file(tmp_path,extra_events=(
+        (25000,7,'cpu_idle','state=1 cpu_id=0'),
+        (95000,7,'cpu_idle','state=-1 cpu_id=0'),
+        (25000,7,'cpu_frequency_limits','cpu_id=0 min=100 max=200'),
+        (85000,7,'cpu_frequency_limits','cpu_id=0 min=100 max=300')))
+    def query(raw,scopes,backend):
+        return pipeline._hydrate_query_facts(raw,[dict(thread_id=7,
+            start_time_us=a,end_time_us=b) for a,b in scopes])
+    first={'_compact_index_path':str(path)}
+    other={'_compact_index_path':str(path)}
+    reference={'_compact_index_path':str(path)}
+    with SourceQueryRuntime(workers,query) as runtime:
+        for scopes in ([(20,40)],[(80,100)],[(20,40)]):
+            expected=query(reference,scopes,'numpy')
+            actual=runtime.query(first,scopes,'numpy')
+            assert {key:value for key,value in actual.items() if key!='_fact_query_index'}=={
+                key:value for key,value in expected.items() if key!='_fact_query_index'}
+            runtime.query(other,[(20,40)],'numpy')
+            # Exercise both capacity eviction and explicit stage release.
+            if scopes==[(80,100)]:
+                assert runtime.release_idle()>0
+                assert '_query_hydration' not in first
+                assert '_compact_query_records' not in first
+                assert first['_query_coverage']==[[20000,40000],[80000,100000]]
+    assert actual['functions']['7'][-1]['id']==2
+    assert actual['functions']['7'][-1]['parent_id']==0
+    assert actual['cpu_idle_intervals'][0]['end_ns']==95000
+    assert actual['cpu_frequency_limits']['0']==[(25000,100,200,15),(85000,100,300,16)]
+
+
+def test_failed_rehydration_does_not_expand_committed_query_coverage(tmp_path):
+    from perfsage.query_runtime import SourceQueryRuntime
+    raw={'_compact_index_path':str(index_file(tmp_path))}
+    queries=[dict(thread_id=7,start_time_us=20,end_time_us=40)]
+    pipeline._hydrate_query_facts(raw,queries)
+    SourceQueryRuntime._release(raw)
+    def failed(*args):raise RuntimeError('read cancelled')
+    with pytest.raises(RuntimeError,match='read cancelled'):
+        pipeline._hydrate_query_facts(raw,[dict(thread_id=7,start_time_us=80,end_time_us=100)],reader=failed)
+    assert raw['_query_coverage']==[[20000,40000]]
+    assert '_query_hydration' not in raw
+    facts=pipeline._hydrate_query_facts(raw,queries)
+    assert raw['_query_hydration']['facts'] is facts
+
+
 def test_numeric_selection_matches_unsorted_interval_oracle(tmp_path):
     np = pytest.importorskip('numpy')
     random.seed(53)

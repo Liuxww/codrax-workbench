@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import gzip
 import hashlib
 import json
+import logging
 import os
 import socket
 import uuid
@@ -11,6 +12,8 @@ from pathlib import Path
 from time import perf_counter,time,sleep
 
 from .analysis_state import AnalysisState, fingerprint, encode
+
+LOG=logging.getLogger('perfsage.pipeline')
 
 
 def _native_path(path):
@@ -69,6 +72,7 @@ class StageCache:
         self.lease_dir.mkdir(parents=True,exist_ok=True);path=self._lease_path(key)
         token=uuid.uuid4().hex;payload=dict(token=token,pid=os.getpid(),host=socket.gethostname(),created=time())
         deadline=time()+self.lease_wait_seconds
+        started=perf_counter();last_log=started-10
         while True:
             try:
                 descriptor=os.open(str(path),os.O_CREAT|os.O_EXCL|os.O_WRONLY)
@@ -81,6 +85,13 @@ class StageCache:
                     except FileNotFoundError:pass
                     continue
                 if time()>=deadline:raise TimeoutError('stage cache lease wait timed out for '+key)
+                now=perf_counter()
+                if now-last_log>=10:
+                    try:owner=json.loads(path.read_text(encoding='utf-8')).get('pid')
+                    except (OSError,ValueError,AttributeError):owner=None
+                    LOG.warning('stage=stage_cache_lease status=waiting worker_pid=%d owner_pid=%s cache_key=%s elapsed_s=%.1f',
+                                os.getpid(),owner,key[:16],now-started)
+                    last_log=now
                 sleep(0.05)
 
     @staticmethod

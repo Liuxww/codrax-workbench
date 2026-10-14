@@ -439,7 +439,8 @@ def frame_mechanism_hypotheses(finding, *, baseline=None, context=None, limit=2,
             impact_duration_ms=duration_ms,source='trace_mechanism',
             trace_markers=row.get('trace_markers') or []))
         if len(chosen)>=limit:break
-    return chosen
+    from .lock_owners import classify_java_lock_cause
+    return [classify_java_lock_cause(cause) for cause in chosen]
 
 
 def startup_cost_title(name, path, state):

@@ -45,6 +45,7 @@ class RuleEngine <<C++>> {
 class DependencyInvestigator <<C++>> {
   +investigate(wait_graph, budget): DependencyResult
   +investigate_batch(wait_graphs, budgets): DependencyResults
+  +plan_sleep_chain(source, scope, ancestry, budget): DependencyFactPlan
 }
 class DifferenceInvestigator <<C++>> {
   +compare(pair, facts, budget): DifferenceResult
@@ -77,6 +78,10 @@ class CancellationView <<C++>> {
   +cancelled(): bool
   +deadline_reached(): bool
 }
+class SupplementaryDecision <<C++>> {
+  +select_sparse_blocker_work(rows, scheduler facts): promote / point index
+  +select_phase_work(rows, reference frames, minimum): index
+}
 LocalKernelClient ..|> KernelClientPort : implements
 LocalKernelClient ..> KernelSession : C ABI / borrowed buffers
 KernelSession *-- FactIndex : 1 index
@@ -92,4 +97,5 @@ KernelSession ..> CancellationView : bounded checks
 RuleEngine ..> DependencyInvestigator : causal investigation
 DifferenceInvestigator ..> RuleEngine : shared mechanisms
 MatchingEngine ..> FactIndex : original facts
+LocalKernelClient ..> SupplementaryDecision : numeric supplementary selection
 @enduml

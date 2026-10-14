@@ -63,10 +63,13 @@ def prepare(path,*,frame_rows=None):
                 source_sha256=_digest(reader),findings=generated.iter_findings()))
         return asset_path(path)
     metadata=reader.read_metadata();summaries=[];positions={};targets={};candidates={}
+    from ..analysis.phase_work import PhaseWorkReferences
+    phase_work_references=PhaseWorkReferences()
     def cohort():
         fields=_COHORT_FIELDS if existing is None else _DISPLAY_FIELDS
         for position,row in enumerate(reader.iter_findings(result_fields=fields)):
             row=separate_llm_candidates(row)
+            if existing is None:phase_work_references.observe(row)
             identity=row['observation_id'];positions[identity]=position
             if row.get('side')=='target' and row.get('metric_kind')=='jank':targets[identity]=position
             facts=row.get('result') or {}
@@ -122,7 +125,8 @@ def prepare(path,*,frame_rows=None):
             audit={}
             if existing is None:
                 values=frame_mechanism_results(list(findings.values()),eligible_ids=ids,audit_out=audit,
-                    marker_history=history,context=context,candidate_cache=candidates)
+                    marker_history=history,context=context,candidate_cache=candidates,
+                    phase_work_references=phase_work_references)
             else:
                 values={}
                 for identity in ids:

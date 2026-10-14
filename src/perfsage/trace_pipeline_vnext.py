@@ -559,8 +559,8 @@ def _merge_interval_results(results):
 
 
 def _sleep_investigations(raw,tid,start_ns,end_ns,functions,backend,operators,query):
-    from .analysis.sleep_requests import drive
-    native=drive(raw,tid,start_ns,end_ns,functions,backend,operators,query,_sleep_scope_facts)
+    from .analysis.sleep_source import drive
+    native=drive(raw,tid,start_ns,end_ns,functions,backend,operators,query,_sleep_scope_facts,query_snapshot)
     return native if native is not None else _sleep_scope_facts(raw,tid,start_ns,end_ns,functions,backend,operators,query)
 
 
@@ -578,9 +578,10 @@ def _sleep_scope_facts(raw,tid,start_ns,end_ns,functions,backend,operators,query
     if not query.get('_native_sleep_delivery'):budget['remaining']-=1
     path=path+(tid,)
     segments=[];skipped=0
-    state_rows=raw.get('states',{}).get(str(tid),[])
+    prepared=query.get('_sleep_source_plan')
+    state_rows=[] if prepared is not None else raw.get('states',{}).get(str(tid),[])
     fact_index=raw.get('_fact_query_index')
-    if fact_index is not None:
+    if fact_index is not None and prepared is None:
         state_rows=fact_index.span_rows(('scheduler',str(tid)),state_rows,str(tid),start_ns,end_ns,
             threads=lambda row:(str(tid),),bounds=lambda row:(row[0],row[1]))
     scope=query.get('_sleep_scope_intervals') or [(start_ns,end_ns)]
@@ -609,36 +610,40 @@ def _sleep_scope_facts(raw,tid,start_ns,end_ns,functions,backend,operators,query
             blocked_evidence_function_id=(leaf or {}).get('id'),wakeup_source_graph=graph,
             blocker_ranking=ranking,top_blocker=top)
         segments.append(segment)
-    from .analysis.sleep_requests import aggregate as aggregate_sleep
-    native_aggregate=aggregate_sleep(segments) if backend in ('numpy','cpp') else None
+    from .analysis.sleep_source import aggregate as aggregate_sleep
+    if prepared is not None:
+        from .analysis.sleep_source import project_segments
+        from .analysis.sleep_source import project_aggregate
+        segments,skipped=project_segments(raw,functions,prepared,_blocked_leaf)
+        native_aggregate=project_aggregate(segments,prepared['aggregate'])
+    else:
+        native_aggregate=aggregate_sleep(segments) if backend in ('numpy','cpp') else None
     if native_aggregate is None:
         ranking,segments=_aggregate_sleep_segments(segments)
     else:ranking,segments=native_aggregate
     top=ranking[0] if ranking else None
     if top and top['intervals']:
-        operator_key=str(top['thread_id'])
-        if operator_key not in operators:
-            operators[operator_key]=StateDurationOperator(raw.get('states',{}).get(operator_key,[]),STATES)
-        operator=operators[operator_key]
-        stats=operator.query([(row['start_ns'],row['end_ns']) for row in top['intervals']],backend)
-        state_values={name:sum(int(values[index]) for values in stats)
-                      for index,name in enumerate(STATES)}
+        if prepared is not None:
+            state_values=prepared['states']
+        else:
+            operator_key=str(top['thread_id'])
+            if operator_key not in operators:
+                operators[operator_key]=StateDurationOperator(raw.get('states',{}).get(operator_key,[]),STATES)
+            operator=operators[operator_key]
+            stats=operator.query([(row['start_ns'],row['end_ns']) for row in top['intervals']],backend)
+            state_values={name:sum(int(values[index]) for values in stats)
+                          for index,name in enumerate(STATES)}
         blocker_state=max(state_values,key=state_values.get) if any(state_values.values()) else None
         top['states_ns']=state_values;top['dominant_state']=blocker_state
         if blocker_state in ('running','runnable','d','io','sleep'):
-            nested_queries=[]
-            for interval in top['intervals']:
-                nested_query=dict(thread_id=top['thread_id'],start_time_us=interval['start_ns']/1000,
-                    end_time_us=max(interval['start_ns']//1000+1,(interval['end_ns']+999)//1000),analysis_depth='deep',
-                    investigation_profile='all' if state_values.get('sleep',0)>0 else blocker_state,
-                    max_wakeup_depth=depth_limit,max_wakeup_nodes=query.get('max_wakeup_nodes',256),
-                    _skip_sleep_investigation=True,
-                    _attributed_interval_ns=(interval['start_ns'],interval['end_ns']),
-                    sleep_wakeup_min_duration_us=query.get('sleep_wakeup_min_duration_us',100))
-                nested_query['start_time_us']=interval['start_ns']//1000
-                nested_query.pop('investigation_profiles',None)
-                nested_queries.append(nested_query)
-            nested=query_snapshot(raw,nested_queries,backend)
+            nested=query.get('_sleep_source_facts')
+            if nested is None:
+                from .analysis.sleep_source import fact_requests
+                intervals=[(row['start_ns'],row['end_ns']) for row in top['intervals']]
+                nested_queries=fact_requests(top['thread_id'],intervals,
+                    'all' if state_values.get('sleep',0)>0 else blocker_state,depth_limit,
+                    query.get('max_wakeup_nodes',256),query.get('sleep_wakeup_min_duration_us',100))
+                nested=query_snapshot(raw,nested_queries,backend)
             top['result']=_merge_interval_results(nested)
             if state_values.get('sleep',0)>0 and not query.get('_native_sleep_delivery'):
                 intervals=[(row['start_ns'],row['end_ns']) for row in top['intervals']]
@@ -1160,7 +1165,7 @@ def _plan_query_hydration(windows, cached) -> HydrationPlan:
             # Preserve compatibility for caller-supplied overlapping or
             # unordered coverage; normal materialized coverage is merged.
             covered=all(any(left<=a and b<=right for left,right in coverage) for a,b in windows)
-        if covered:
+        if covered and cached.get('facts') is not None:
             return HydrationPlan(coverage,cached['facts'],True)
     coverage = _merged_intervals((cached['windows'] if cached else [])+windows)
     return HydrationPlan(coverage)
@@ -1225,7 +1230,13 @@ def _hydrate_query_facts(raw, queries, *, reader: Optional[CompactFactsReader] =
             raise ValueError('end must exceed start')
         windows.append((a, b))
     windows=list(dict.fromkeys(windows))
-    plan = _plan_query_hydration(windows, raw.get('_query_hydration'))
+    cached=raw.get('_query_hydration')
+    if cached is None and raw.get('_query_coverage'):
+        # Residency eviction releases columns, not the source's ordered query
+        # history. Reconstruct the same union that an unevicted source would
+        # use, including parent identities and paired resource endpoints.
+        cached=dict(windows=raw['_query_coverage'])
+    plan = _plan_query_hydration(windows, cached)
     requested=prepare_states and any(EvidencePolicy.for_query(query).need_idle for query in queries)
     if plan.reuse:
         if raw.get('_analysis_platform'):plan.cached_facts['_analysis_platform']=raw['_analysis_platform']
@@ -1255,6 +1266,7 @@ def _hydrate_query_facts(raw, queries, *, reader: Optional[CompactFactsReader] =
     if raw.get('scenario_records'):
         selected['scenario_records'] = raw['scenario_records']
     raw['_query_hydration'] = dict(windows=plan.coverage, facts=selected)
+    raw['_query_coverage'] = plan.coverage
     return selected
 
 

@@ -54,6 +54,12 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_releases_owned
     barrier=Barrier(2);release=Event();lock=Lock();active=0;peak=0;released=[]
     original_acquire=VersionSourceLifecycle._acquire
     original_release=VersionSourceLifecycle.release
+    from perfsage.workbench.inputs import UploadSink
+    original_write=UploadSink.write
+    def download_write(sink,block):
+        assert sink.serialize_stream_writes is False
+        return original_write(sink,block)
+    monkeypatch.setattr(UploadSink,'write',download_write)
     def acquire(self,row,provider,check):
         nonlocal active,peak
         with lock:active+=1;peak=max(active,peak)

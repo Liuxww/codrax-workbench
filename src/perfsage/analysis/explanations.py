@@ -283,6 +283,9 @@ def _investigate_scope(finding,policy=None, *, include_existing=True, depth=0):
                 impact_duration_ms=row['impact_ns']/1e6,trace_markers=row['trace_markers']))
     gc_causes,gc_diagnostics=gc_explanations(finding)
     causes.extend(gc_causes);diagnostics.extend(gc_diagnostics)
+    if depth==0:
+        from .sparse_blocker import sparse_blocker_explanations
+        causes.extend(sparse_blocker_explanations(finding,policy))
     for blocker in result.get('causal_dependency_functions') or []:
         contribution=int(blocker.get('contribution_ns') or 0)
         if contribution>=mechanism_impact_threshold(start,end,policy) and not blocker.get('functions'):
@@ -584,43 +587,37 @@ def is_unresolved_placeholder(title):
 
 def append_explanations(existing,causes, *, preserve_primary=True):
     """Preserve concrete primary causes; omit unknown placeholders when explained."""
-    from .lock_owners import JAVA_LOCK_KINDS, classify_java_lock_cause, split_java_lock_cause, java_lock_events, lock_group_key
+    from .lock_owners import JAVA_LOCK_KINDS, classify_java_lock_cause, split_java_lock_cause, merge_java_lock_causes
     from .impact import prioritize_conclusions
     from .evidence_dedup import repeats_primary_evidence
-    output=list(existing);seen={item.get('root_cause_id') for item in output}
+    output=[]
+    existing_groups=[group for index,item in enumerate(existing)
+                     for group in ([classify_java_lock_cause(item)] if preserve_primary and index==0
+                                   else split_java_lock_cause(item))]
+    for item in existing_groups:
+        position=next((index for index,row in enumerate(output) if item.get('lock_group') and
+                       row.get('lock_group')==item['lock_group']),None)
+        if position is None:output.append(item)
+        else:output[position]=merge_java_lock_causes(output[position],item,
+                               preserve_impact=preserve_primary and position==0)
+    seen={item.get('root_cause_id') for item in output}
     for cause in [group for cause in prioritize_conclusions(causes,preserve_primary=False)
                   for group in split_java_lock_cause(cause)]:
         if existing and preserve_primary and repeats_primary_evidence(existing[0],cause):
             continue
-        java_lock=next((item for item in output if item.get('root_cause_id')=='lock_contention'
-                       and item.get('lock_kind') in JAVA_LOCK_KINDS),None)
-        selected_events=java_lock_events((java_lock or {}).get('trace_markers') or [])
-        same_lock=bool(selected_events and cause.get('lock_group') and
-                       list(lock_group_key(selected_events[0]))==cause['lock_group'])
-        if java_lock is not None and (same_lock or cause['root_cause_id']=='android_monitor_wait'):
-            position=output.index(java_lock)
-            java_lock=dict(java_lock)
-            output[position]=java_lock
-            detail=cause.get('evidence') or ''
-            if detail and detail not in (java_lock.get('evidence') or ''):
-                java_lock['evidence']=(java_lock.get('evidence') or '')+'；补充锁事件：'+detail
-            java_lock['trace_markers']=list(java_lock.get('trace_markers') or [])+[
-                marker for marker in cause.get('trace_markers') or []
-                if marker not in (java_lock.get('trace_markers') or [])]
-            continue
         same_group=next((item for item in output if cause.get('lock_group') and
                          item.get('lock_group')==cause['lock_group']),None)
+        # Compatibility for old Java conclusions whose markers have no
+        # parseable grouping evidence. Never use this fallback for known groups.
+        if same_group is None and not cause.get('lock_group') and cause['root_cause_id']=='android_monitor_wait':
+            same_group=next((item for item in output if item.get('root_cause_id')=='lock_contention'
+                            and item.get('lock_kind') in JAVA_LOCK_KINDS and not item.get('lock_group')),None)
         if same_group is not None:
             position=output.index(same_group)
-            merged=dict(same_group)
-            if cause.get('lock_wait_event_count') is not None:
-                for field in ('evidence','impact_duration_ms','lock_wait_event_count','wait_intervals_ns','markers_truncated'):
-                    if field in cause:merged[field]=cause[field]
-            merged['trace_markers']=list(same_group.get('trace_markers') or [])+[
-                marker for marker in cause.get('trace_markers') or [] if marker not in (same_group.get('trace_markers') or [])]
-            output[position]=merged
+            output[position]=merge_java_lock_causes(same_group,cause,
+                                preserve_impact=preserve_primary and position==0)
             continue
-        if cause['root_cause_id'] in seen:continue
+        if cause['root_cause_id'] in seen and not cause.get('lock_group'):continue
         seen.add(cause['root_cause_id']);output.append(dict(cause,rank=len(output)+1))
     output=[classify_java_lock_cause(item) for item in output]
     output=prioritize_conclusions(output, preserve_primary=bool(existing) and preserve_primary)

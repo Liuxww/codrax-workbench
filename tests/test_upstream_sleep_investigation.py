@@ -99,13 +99,14 @@ def test_disjoint_intervals_retain_upstream_facts_from_both_windows():
     assert len(top['intervals'])==2 and raw==original
 
 
-def test_sub_microsecond_scope_is_not_expanded_into_other_states():
+@pytest.mark.parametrize('backend',['python','numpy'])
+def test_sub_microsecond_scope_is_not_expanded_into_other_states(backend):
     raw=raw_chain()
     raw['states']['20']=[[0,50*MS+900,'sleep',3,4,0]]
     raw['states']['30']=[[0,900,'d',7,8,0],[900,50*MS+100,'running',5,6,0],
                          [50*MS+100,50*MS+900,'d',9,10,0]]
     raw['wakes']['20'][0]['timestamp_ns']=50*MS+100
-    analysis=_sleep_investigations(raw,20,900,50*MS+100,raw['functions']['20'],'python',{}, {})
+    analysis=_sleep_investigations(raw,20,900,50*MS+100,raw['functions']['20'],backend,{}, {})
     facts=analysis['top_blocker']['result']
     assert facts['states_ns']['d']==0
     assert facts['states_ns']['running']==50*MS-800

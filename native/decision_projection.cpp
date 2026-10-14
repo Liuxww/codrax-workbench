@@ -1,6 +1,7 @@
 #include "kernel_api.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <set>
 #include <unordered_set>
@@ -8,6 +9,59 @@
 
 extern "C" int perfsage_exclusive_load(const int64_t*,const int64_t*,size_t,
     const int64_t*,const int64_t*,const int64_t*,const int64_t*,size_t,int64_t*);
+
+// Sparse blocker rows: recognized mechanism, exclusive Running, calls,
+// Unicode name rank, non-common-stage flag. Output: promote thread, point index.
+PERFSAGE_KERNEL int perfsage_select_sparse_blocker_work(const int64_t* rows,size_t n,
+    int64_t contribution,int64_t running,int64_t known,int64_t unknown,int64_t interrupt,
+    int64_t minimum,int64_t supply_insufficient,int64_t already_supported,int64_t identity_valid,
+    int64_t* output) {
+    if ((!rows && n) || !output) return 2;
+    for(auto value:{contribution,running,known,unknown,interrupt,minimum})
+        if(value<0 || value>9007199254740991LL)return 2;
+    output[0]=0;output[1]=-1;int64_t covered=0;
+    for(size_t i=0;i<n;++i) {
+        const auto* row=rows+i*5;
+        for(size_t j=0;j<5;++j)if(row[j]<0 || row[j]>9007199254740991LL)return 2;
+        covered+=std::min(row[1],running-covered);
+    }
+    if(!contribution || known*100<contribution*95 || known*100>contribution*105 ||
+       unknown*100>contribution*5 || running*10<contribution*6 || running<minimum ||
+       covered*10>=running || supply_insufficient || already_supported || !identity_valid ||
+       interrupt>std::max(running/2,int64_t(1000000)))return 0;
+    output[0]=1;double best=-1;int64_t recognized=-1,rank=-1;
+    for(size_t i=0;i<n;++i) {
+        const auto* row=rows+i*5;
+        if(!row[1] || !row[4])continue;
+        double score=double(row[1])*(1+std::log1p(double(row[2])));
+        if(row[0]>recognized || (row[0]==recognized && (score>best || (score==best && row[3]>rank)))) {
+            recognized=row[0];best=score;rank=row[3];output[1]=int64_t(i);
+        }
+    }
+    return 0;
+}
+
+// Phase rows: exclusive Running, calls, reference Running/call sums, name rank.
+// Population means and weighted deviation ranking belong to this kernel.
+PERFSAGE_KERNEL int perfsage_select_phase_work(const int64_t* rows,size_t n,
+    int64_t reference_frames,int64_t minimum,int64_t* output) {
+    if((!rows && n) || !output || reference_frames<0 || minimum<0)return 2;
+    output[0]=-1;double best=-1;int64_t best_running=-1,best_rank=-1;
+    for(size_t i=0;i<n;++i) {
+        const auto* row=rows+i*5;
+        for(size_t j=0;j<5;++j)if(row[j]<0 || row[j]>9007199254740991LL)return 2;
+        if(reference_frames<3 || row[0]<minimum || !row[1])continue;
+        double time=double(row[2])/double(reference_frames),calls=double(row[3])/double(reference_frames);
+        double dt=std::max(0.0,double(row[0])-time)/std::max({double(row[0]),time,1.0});
+        double dc=std::max(0.0,double(row[1])-calls)/std::max({double(row[1]),calls,1.0});
+        double score=double(row[0])*(dt+dc)/2;
+        if(score<=0)continue;
+        if(score>best || (score==best && (row[0]>best_running || (row[0]==best_running && row[4]>best_rank)))) {
+            best=score;best_running=row[0];best_rank=row[4];output[0]=int64_t(i);
+        }
+    }
+    return 0;
+}
 
 // Policy codes are private ABI values. Presentation and evidence remain callers'
 // responsibility; all order ties use caller-provided Unicode lexical ranks.

@@ -148,7 +148,8 @@ def reuse_upload(store,project_id,creator,name,sha256,size,side='target',kind='t
 
 class UploadSink:
     """An unfinished upload has no dataset or asset record and cannot execute."""
-    def __init__(self, store, project_id, creator, name, side='target', kind='trace', limits=None, temporary_prefix=''):
+    def __init__(self, store, project_id, creator, name, side='target', kind='trace', limits=None, temporary_prefix='',
+                 *, serialize_stream_writes=True):
         _selection(side, kind)
         if not isinstance(name, str) or not name or len(name) > 255 or any(c in name for c in '/\\:\x00'):
             raise WorkbenchError('invalid_upload_name')
@@ -157,6 +158,9 @@ class UploadSink:
         self.store, self.project_id, self.creator = store, project_id, creator
         self.name, self.side, self.kind = name, side, kind
         self.limits = _limits(limits)
+        if not isinstance(serialize_stream_writes,bool):
+            raise ValueError('serialize_stream_writes must be boolean')
+        self.serialize_stream_writes=serialize_stream_writes
         self.size, self.digest, self.closed = 0, hashlib.sha256(), False
         self.dataset_id, self.asset_id = identity('dataset'), identity('asset')
         self.directory = store.project_dir(project_id) / 'uploads'
@@ -179,8 +183,11 @@ class UploadSink:
         try:
             if self.size + len(block) > self.limits['max_upload_bytes']:
                 raise WorkbenchError('upload_too_large', 507)
-            # The service write transaction serializes concurrent capacity checks.
-            with self.store.db(write=True) as db:
+            # Downloads have case residency admission and must not queue a
+            # service write transaction for every response block. Read checks
+            # bound temporary bytes; publication rechecks under the write fence.
+            # Direct uploads retain their existing serialized admission.
+            with self.store.db(write=self.serialize_stream_writes) as db:
                 self._check_capacity(db,len(block))
                 self.stream.write(block)
                 self.stream.flush()
@@ -194,7 +201,15 @@ class UploadSink:
             raise
 
     def _check_capacity(self,db,extra=0):
-        disk=sum(path.stat().st_size for path in self.directory.iterdir() if path.is_file())
+        disk=0
+        for path in self.directory.iterdir():
+            try:
+                info=path.stat()
+                if stat.S_ISREG(info.st_mode):disk+=info.st_size
+            except FileNotFoundError:
+                # Another download can publish or abort its owned part while
+                # a read-only streaming capacity check scans this directory.
+                continue
         referenced=sum(size for path,size in _project_asset_sizes(db,self.project_id).items()
                        if Path(path).parent!=self.directory)
         if disk+referenced+extra>self.limits['max_project_bytes']:
@@ -208,7 +223,7 @@ class UploadSink:
             raise WorkbenchError('input_changed',409)
         if info.st_size>expected_size:raise WorkbenchError('version_content_changed',409)
         if expected_size>self.limits['max_upload_bytes']:raise WorkbenchError('upload_too_large',507)
-        with self.store.db(write=True) as db:self._check_capacity(db)
+        with self.store.db(write=self.serialize_stream_writes) as db:self._check_capacity(db)
 
     def accept_external(self,cancelled):
         """Hash completed tool bytes in place; publication still goes through finish."""
@@ -250,6 +265,7 @@ class UploadSink:
                     from .dataset_deletion import require_available
                     require_available(db,{},dataset_id)
                     self.dataset_id=dataset_id
+                self._check_capacity(db)
                 os.replace(self.temporary, self.destination)
                 request = dict(sources=[dict(asset_id=self.asset_id, side=self.side, kind=self.kind)], limits=self.limits)
                 if context and len(context)>4:
