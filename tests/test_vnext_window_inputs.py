@@ -191,3 +191,32 @@ def test_local_acquisition_obeys_byte_budget_and_cancellation(tmp_path):
         window_inputs.acquire_traces(rows,tmp_path/'cache',max_total_bytes=3)
     with pytest.raises(CancelledError):
         window_inputs.acquire_traces(rows,tmp_path/'cache',cancelled=lambda:True)
+
+
+def test_configured_32_downloads_really_overlap_and_duplicate_urls_stay_single(tmp_path,monkeypatch):
+    from threading import Barrier,Lock
+    rendezvous=Barrier(32);guard=Lock();calls=[]
+    class Response:
+        def __init__(self,payload):self.stream=BytesIO(payload);self.headers=Message()
+        def __enter__(self):return self
+        def __exit__(self,*args):self.stream.close()
+        def read(self,size):return self.stream.read(size)
+    def download(request,timeout):
+        with guard:calls.append(request.full_url)
+        # All 32 must enter before any can finish: a hidden 16-worker clamp
+        # would fail this test, rather than merely pass an executor argument.
+        rendezvous.wait(timeout=15)
+        return Response(request.full_url.encode('ascii'))
+    monkeypatch.setattr(window_inputs,'urlopen',download)
+    rows=[dict(row=i,trace='https://example.invalid/%s.ftrace'%i) for i in range(32)]
+    result=window_inputs.acquire_traces(rows+[rows[0]],tmp_path/'cache',workers=32)
+    assert len(calls)==len(set(calls))==32
+    assert len(result)==33 and result[0]['local_trace']==result[-1]['local_trace']
+    assert len({row['local_trace'] for row in result})==32
+
+
+@pytest.mark.parametrize('workers',[0,-1])
+def test_download_worker_count_must_remain_positive(tmp_path,workers):
+    with pytest.raises(ValueError,match='workers must be positive'):
+        window_inputs.acquire_traces([dict(trace='https://example.invalid/trace.sys')],
+                                     tmp_path/'cache',workers=workers)

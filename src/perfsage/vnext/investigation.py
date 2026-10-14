@@ -12,9 +12,7 @@ from ..analysis.rules import (
     _THREAD_INSTANCE_RULES,
     normalize_caller_symbol,
     normalize_thread_name,
-    _sleep_java_lock,
     plan_evidence_query,
-    _running_supply,
     _merged_duration,
     _exclusive_function_load,
     _root_cause_label

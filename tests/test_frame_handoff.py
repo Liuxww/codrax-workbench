@@ -6,7 +6,7 @@ import pytest
 
 from test_android_joint_frame import MS, function, query, raw_fixture
 from perfsage.analysis.frame_handoff_kernel import handoff_plan
-from perfsage.analysis.paired import _coverage
+from perfsage.analysis.paired_kernel import plan_many
 from perfsage.analysis.rules import analyze_observation, exclusive_function_load
 
 
@@ -72,7 +72,9 @@ def test_missing_render_scheduler_remains_unknown_not_main_sleep_or_normal():
     assert result['states_ns']['sleep']==0
     assert result['unknown_ns']==30*MS
     assert result['frame_display_unknown_ns']==0
-    assert not _coverage(dict(start_ns=0,end_ns=80*MS,result=result))
+    baseline=dict(thread_id=10,start_ns=0,end_ns=MS,result=dict(states_ns={'running':MS},unknown_ns=0))
+    admission=plan_many([(dict(thread_id=10,start_ns=0,end_ns=80*MS,result=result),baseline)])[0]
+    assert admission is not None and admission[0]==5  # incomplete_scheduler_coverage
 
 
 def test_marker_handoff_does_not_require_complete_wakeup_records():

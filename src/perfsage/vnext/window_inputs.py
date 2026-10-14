@@ -248,8 +248,9 @@ def acquire_traces(rows, cache_root, *, workers=4, timeout_seconds=120,
             total_bytes+=size
             if max_total_bytes is not None and total_bytes>max_total_bytes:
                 raise ValueError('Trace inputs exceed max_total_bytes')
-    if not 1 <= int(workers) <= 16:
-        raise ValueError('download workers must be between 1 and 16')
+    workers=int(workers)
+    if workers < 1:
+        raise ValueError('download workers must be positive')
 
     def obtain(location):
         from perfsage.startup_checkpoint import check_cancelled

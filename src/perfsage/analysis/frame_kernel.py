@@ -159,7 +159,8 @@ def analyze(observation,facts,constraints,policy,selected_state,projector):
 def _prepare(observation,facts,constraints,policy,selected_state):
     if not supports('perfsage_frame_engine_abi'):return None
     from perfsage.interval_ops import native_library
-    if not _engine_available(native_library()):return None
+    if not _engine_available(native_library()):
+        raise RuntimeError('investigation kernel ABI mismatch; rebuild the native kernel')
     result=facts.get('result') or facts
     invocation=_scope_key(observation,constraints,policy)
     if getattr(result,'_frame_computed',False) and getattr(result,'_frame_scope_key',None)==invocation:
@@ -245,9 +246,11 @@ def _prepare(observation,facts,constraints,policy,selected_state):
         if components:owner['result']['frame_thread_facts']=components
     inputs=(_Node*len(nodes))();outputs=(_Output*len(nodes))()
     ptr=lambda value:value.ctypes.data_as(_IP)
-    from .paired_kernel import MECHANISMS
+    from .mechanism_kernel import NETWORK_NAMES
+    mechanisms=('function_load','cpu_supply','lock_contention','sleep_dependency','io_blocking',
+        'priority_insufficiency','gc_completion_wait','cpu_scheduling_delay','interrupt_pressure','priority_inversion')+NETWORK_NAMES
     excluded=set(constraints.get('exclude_mechanisms') or [])
-    exclusions=np.asarray([int(name in excluded) for name in MECHANISMS],dtype=np.int64)
+    exclusions=np.asarray([int(name in excluded) for name in mechanisms],dtype=np.int64)
     for i,row in enumerate(nodes):
         row['excluded_mechanisms']=exclusions
         running=row['running'];mechanisms=row['mechanisms']
