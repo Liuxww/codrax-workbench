@@ -7,7 +7,7 @@ import time
 from .contracts import runtime_limits,WorkbenchError
 from .storage import encode,identity
 from .processes import DispatcherLock,ProcessTree,worker_command,process_alive
-from .worker import authorized,execution_workspace,reconcile_mapping,save_projection,validate_request,input_summary
+from .worker import authorized,execution_workspace,reconcile_mapping,save_projection,validate_request,optional_input_summary
 from ..vnext import tasks
 from .worker_capacity import allocated_workers,worker_demand,preparation_demand
 
@@ -75,15 +75,20 @@ class Scheduler:
                         db.execute("UPDATE jobs SET status='running' WHERE id=? AND attempt=? AND cancel_requested=0",
                                    (job['id'],job['attempt']))
                     publish_job(self.store,job['id'],status,attempt=job['attempt'])
-                    summary=input_summary(self.store,validate_request(job))
+                    summary=optional_input_summary(self.store,validate_request(job))
                     save_projection(self.store,job['id'],job['attempt'],'analysis',**summary)
-                    state='partial' if summary['input_error_count'] else status['status']
+                    state='partial' if summary.get('input_error_count') else status['status']
                 else:state='cancelled'
             elif job['cancel_requested']:state='cancelled'
             elif job['status'] in ('running','preparing','stopping'):state='recovery_required'
             else:continue
+            from .job_progress import read_progress
+            progress=read_progress(self.store.root,job['id'],job['attempt'])
             with self.store.db(write=True) as db:
-                db.execute('UPDATE jobs SET status=?,updated=? WHERE id=?',(state,time.time(),job['id']))
+                current=db.execute('SELECT projection FROM jobs WHERE id=? AND attempt=?',(job['id'],job['attempt'])).fetchone()
+                if not current:continue
+                projection=json.loads(current[0] or '{}');projection.update(progress)
+                db.execute('UPDATE jobs SET status=?,updated=?,projection=? WHERE id=? AND attempt=?',(state,time.time(),encode(projection),job['id'],job['attempt']))
                 if not alive:
                     db.execute("UPDATE attempts SET status='worker_lost',finished=?,reason='service_restart' "
                                "WHERE job_id=? AND finished IS NULL",(time.time(),job['id']))

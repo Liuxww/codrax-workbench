@@ -37,7 +37,7 @@ def available():
     library=native_library()
     return (frame_kernel._engine_available(library) and core._measurement_available(library) and
             _bound(library,'perfsage_measured_frames_abi',())()==4 and
-            _bound(library,'perfsage_paired_frames_abi',())()==3)
+            _bound(library,'perfsage_paired_frames_abi',())()==4)
 
 
 def execute(raw_pairs,packets,*,constraints,policy,check,projector):
@@ -111,9 +111,10 @@ def execute(raw_pairs,packets,*,constraints,policy,check,projector):
                            for f in (target,base) for state in STATES],dtype=np.int64)
         flags=np.asarray([0,0,1,1],dtype=np.int64)
         excluded=set((constraints or {}).get('exclude_mechanisms') or [])
+        from .mechanism_kernel import NETWORK_NAMES
         mask=np.asarray([name in excluded for name in ('function_load','cpu_supply','lock_contention',
             'sleep_dependency','io_blocking','priority_insufficiency','gc_completion_wait',
-            'cpu_scheduling_delay','interrupt_pressure')],dtype=np.int64)
+            'cpu_scheduling_delay','interrupt_pressure','priority_inversion')+NETWORK_NAMES],dtype=np.int64)
         rows=np.empty((len(links)+6,4),dtype=np.int64)
         amounts=np.empty(len(rows),dtype=np.int64)
         plan=np.empty(12,dtype=np.int64);witnesses=np.empty((5,3),dtype=np.int64);final=np.empty(9,dtype=np.int64)

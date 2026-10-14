@@ -234,6 +234,31 @@ def test_combined_resource_slot_links_match_independent_measurements_without_rep
     assert [packet[3] for packet in actual]==expected
 
 
+@pytest.mark.parametrize('excluded',[[],['network_dns']])
+def test_network_wait_in_blocker_is_decided_inside_original_pair_call(monkeypatch,excluded):
+    from perfsage.analysis import paired_frame_kernel,paired_kernel
+    if not paired_frame_kernel.available():pytest.skip('native network witness unavailable')
+    values=pairs(1);target,baseline=values[0]
+    target['result']['states_ns']={'running':0,'sleep':100_000_000}
+    target['result']['functions']=[]
+    target['result']['resource_context']={'target_running_intervals':[]}
+    child={'thread_name':'network-worker','start_time_us':0,'end_time_us':100000,
+        'states_ns':{'running':30_000_000,'sleep':70_000_000},
+        'unknown_ns':0,'resource_context':{},'functions':[dict(id='dns',thread_id=10,name='getaddrinfo',
+            start_ns=0,end_ns=70_000_000,complete=True,scheduler_coverage_complete=True,
+            states_ns={'sleep':60_000_000},state_intervals_ns={'sleep':[[0,60_000_000]]})]}
+    target['result']['sleep_investigation']={'segments':[{'start_ns':0,'end_ns':100_000_000}],
+        'top_blocker':{'thread_id':10,'thread_name':'network-worker','contribution_ns':100_000_000,
+            'segment_contributions':[{'start_ns':0,'end_ns':100_000_000}],
+            'representative_segment':{'blocked_function':'awaitNetwork'},'result':child}}
+    constraints={'exclude_mechanisms':excluded};expected=serial(values,constraints)
+    if not excluded:
+        assert expected[0]['causes'] and 'DNS' in expected[0]['causes'][0]['evidence']
+    def forbidden(*args):raise AssertionError('network witness must not require another native decision')
+    monkeypatch.setattr(paired_kernel,'decide_many',forbidden)
+    assert paired.investigate_pairs(values,constraints=constraints)==expected
+
+
 def test_measurement_batch_preserves_pair_side_order_and_independent_outputs():
     from perfsage.analysis.paired_facts import measure_pair,measure_pairs
     values=pairs(19)

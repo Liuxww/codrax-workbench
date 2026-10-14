@@ -302,6 +302,14 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     return tasks.submit_window_task(workspace,job['engine_request_id'],rows,kind=kind,configuration=config)
 
 
+def optional_input_summary(store,request):
+    try:return input_summary(store,request)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).warning('stage=input_summary status=unavailable')
+        return {'input_notice':{'statistics_unavailable':True}}
+
+
 def execute_job(store,job_id,attempt):
     with store.db() as db:job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
     if not job or job['attempt']!=attempt:return
@@ -382,11 +390,7 @@ def execute_job(store,job_id,attempt):
                 print('报告发布：分析已完成，正在校验并登记报告',flush=True)
                 progress('publication',execution_progress=dict(stage='publication',finished=0,total=1,unit='reports'))
                 publish_job(store,job_id,result,attempt=attempt)
-                try:summary=input_summary(store,request)
-                except Exception:
-                    import logging
-                    logging.getLogger(__name__).warning('stage=input_summary status=unavailable')
-                    summary={'input_notice':{'statistics_unavailable':True}}
+                summary=optional_input_summary(store,request)
                 progress('publication',execution_progress=dict(stage='publication',finished=1,total=1,unit='reports'),**summary)
                 if summary.get('input_error_count'):status='partial'
         complete(status,error_code)

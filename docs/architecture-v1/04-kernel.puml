@@ -60,6 +60,7 @@ class DifferenceInvestigator <<C++>> {
   +plan_pair_admission_batch(raw_headers, policy): PairAdmissionPlans
   +measure_and_investigate_batch(raw_scopes, frames): ResultBatch
   +plan_function_candidates(raw_deltas, marker_completeness, policy): CandidateWorkPlan
+  +select_blocker_network_witness(raw_mechanisms, exclusions): StateWitness
   +reduce_candidate_batch(raw_pairs, raw_candidate_measures): DifferenceDecisions
 }
 class StatisticsProjector <<C++>> {
@@ -72,7 +73,7 @@ class StatisticsProjector <<C++>> {
   +measure_fence_explanation_coverage(raw stages, gap union): Coverage
   +measure_batch(scopes): RawMeasurementBatch
   +measure_pair_differences(raw_summaries): PairMeasurementBatch
-  +borrow_pair_comparison_columns(measured_frame_batch): PairMeasurementBatch
+  +borrow_pair_comparison_columns(functions, resource slots): PairMeasurementBatch
   +measure_competitors(scopes, resources): ResourceMeasurementBatch
 }
 class AnalysisBatch <<value>> {

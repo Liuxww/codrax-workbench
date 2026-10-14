@@ -128,7 +128,7 @@ def _check_native(path):
     if hasattr(library,'perfsage_paired_frames_abi'):
         library.perfsage_paired_frames_abi.restype=ctypes.c_int
         paired_frame_abi=int(library.perfsage_paired_frames_abi())
-    capabilities['paired_frame_computation']=(paired_frame_abi==3 and
+    capabilities['paired_frame_computation']=(paired_frame_abi==4 and
         capabilities['measured_frame_computation'] and hasattr(library,'perfsage_analyze_paired_frames'))
     fence_chain_abi=None
     if hasattr(library,'perfsage_fence_chain_abi'):

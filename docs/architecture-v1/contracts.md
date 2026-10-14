@@ -24,7 +24,9 @@ Python fact_summaries作为群组测量的窄装配入口，输入事实作用�
 
 core.measure_analysis_scopes默认保持原两列标签结果。仅内部双帧调用选择with_columns时追加不可变函数测量列，并延迟新作用域的函数字典投影；此时对应函数标签结果可为None，由测量列恢复最终比较字段。列的拥有者随Prepared作用域／NumPy数组保留，不产生跨进程句柄。合并帧直接借用既有同批测量列，普通测量借用同一个measurement_columns组合点；删除重复列提取包装及逐对投影回调，不先展开函数字典再编码。
 
-测量帧绑定ABI 4包含comparison_rows、comparison_deltas及comparison_order三个调用方缓冲，按原links名称顺序返回目标／基线四轴、差值及影响排序。resource_links／resource_count映射双侧已测量汇总槽位，-1表示该侧无该键且使用原零基值；resource_differences返回有溢出检查的整数差值。合并双帧ABI 3在同次测量／根因调用内完成这些输出，最终函数见证复用comparison_order，不再单独排序。Python只恢复函数和资源比较字段，不重新拼装数值、提交差值或建立中间双侧资源字典。无调查分支及既定不支持数值域仍委托独立完整测量，不改变双侧基础统计。只有整个原生调用成功才消费缓冲，失败或取消不得发布部分比较；旧绑定库不按新布局调用，部署必须重编译。这是已支持原始双帧范围的同次比较，不表示所有递归事实交付已迁移。
+测量帧绑定ABI 4包含comparison_rows、comparison_deltas及comparison_order三个调用方缓冲，按原links名称顺序返回目标／基线四轴、差值及影响排序。resource_links／resource_count映射双侧已测量汇总槽位，-1表示该侧无该键且使用原零基值；resource_differences返回有溢出检查的整数差值。合并双帧ABI 4在同次测量／根因调用内完成这些输出，最终函数见证复用comparison_order，不再单独排序。Python只恢复函数和资源比较字段，不重新拼装数值、提交差值或建立中间双侧资源字典。无调查分支及既定不支持数值域仍委托独立完整测量，不改变双侧基础统计。只有整个原生调用成功才消费缓冲，失败或取消不得发布部分比较；旧绑定库不按新布局调用，部署必须重编译。这是已支持原始双帧范围的同次比较，不表示所有递归事实交付已迁移。
+
+合并双帧ABI 4的excluded轴为17项：原九项机制、priority_inversion，以及NETWORK_NAMES顺序的七项网络机制。阻塞线程主结论不足且未受身份／调度守卫排除时，C++读取同次网络机制输出，按原投影次序选择首个未被排除的支持项；不得以耗时重新排序或覆盖有效主结论。该网络贡献沿原等待依赖逐级取min，再按对应基线状态总量上界做保守差异裁决。网络标签、源行和区间由原投影恢复；无新查询、预算或缓存版本，旧ABI不按17项轴调用。
 
 统一分析测量ABI 2的ResourceMeasurement追加aggregate_rows四列(slot,a,b,operation)、aggregate_count、aggregate_totals和aggregate_slots。operation 0累加a，1按来源顺序赋值a，2累加max(0,b-a)。竞争线程及阻塞调用按原文本身份合并，中断／空闲字段保持字符串键归一化后的后值覆盖；I/O保留原逐条时长求和口径。整数运算使用有溢出检查的int64，无法安全编码的输入委托既定精确参考域。资源总量及频率下标先在内核私有存储完成，全部函数测量成功后才写入调用方数组；Python只恢复标签和原频率标量类型，不新增逐帧统计调用。资源摘要仅附着本次测量的频率二元组，不进入持久事实或缓存身份；每次公开投影拥有自己的字典。
 
@@ -128,7 +130,7 @@ workbench.job_progress.ProgressWriter(root, job_id, attempt, channel) 只依赖�
 
 运行资源监控属于 Python runtime／infrastructure，不是 Trace 计算或根因内核。process_resources.sample_tree(pid, include_cpu=True) 共用于 ProcessTree.sample 和 parse_admission.memory_sample：逐进程调用 psutil.memory_full_info().uss，按 PID 去重并覆盖全部后代；USS 为独占驻留内存，RSS 保留为诊断量，不参与取消或准入。定义依据：[psutil 官方文档](https://psutil.readthedocs.io/en/stable/#psutil.Process.memory_full_info)。进程身份、已退出进程处理和所属进程树终止约定继续保留。
 
-资源快照新增 uss_bytes、peak_uss_bytes、memory_metric='uss'、memory_sample_complete、unmeasured_processes；Scheduler 汇总 global_tree_uss_bytes，并以 USS 执行既有全局内存预算及新任务准入。stage_resources 单独追加 peak_uss_bytes 和 memory_metric，不将旧的 RSS 峰值改名或当成 USS。USS 无法读取时标记不完整，仍统计已知进程数和 CPU；不以 RSS 或虚拟／提交字节静默替代。此时 USS 是已测量下界，已知部分超过预算仍可证明超限，不能把不完整快照解释为零内存。解析准入的返回对仍为 (observed_bytes, available_bytes)，前者改为 USS；解析槽位、预留估算、系统可用内存判断和取消约定不变。
+资源快照新增 uss_bytes、peak_uss_bytes、memory_metric='uss'、memory_sample_complete、unmeasured_processes；Scheduler 汇总 global_tree_uss_bytes，并以 USS 执行既有全局内存预算及新任务准入。stage_resources 单独追加 peak_uss_bytes 和 memory_metric，不将旧的 RSS 峰值改名或当成 USS。USS 无法读取时标记不完整，仍统计已知进程数和 CPU；不以 RSS 或虚拟／提交字节静默替代。此时 USS 是已测量下界，已知部分超过预算仍可证明超限，不能把不完整快照解释为零内存。解析准入的返回对仍为 (observed_bytes, available_bytes)，前者改为 USS。随后 workers 容量统一改造取消了预留估算与额外比例上限，解析槽位统一为 limits.workers；系统可用内存判断与取消约定保留，详见上节。
 
 旧部署字段 max_tree_rss_bytes 保留以兼容现有配置，其运行预算口径现在为进程树 USS，默认值不变。进程数继续覆盖 root 和全部后代：既有 max_task_processes 或 workers + max_parse_workers + 6，显式 0 继续表示不启用此限额，非整数／负数拒绝。Scheduler 在各平台按 process_count 执行取消与宽限期；Windows Job 继续约束进程数、禁止脱离并在关闭时终止所属树，去掉与 USS 不同口径的 Job 提交内存硬限制，内存统一由 USS watchdog 判断。未新增部署参数，不采用只看父进程的计量，不改变分析规则、缓存身份或首根因统计。
 

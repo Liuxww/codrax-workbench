@@ -421,6 +421,7 @@
         "plan_pair_admission_batch(raw_headers, policy): PairAdmissionPlans",
         "measure_and_investigate_batch(raw_scopes, frames): ResultBatch",
         "plan_function_candidates(raw_deltas, marker_completeness, policy): CandidateWorkPlan",
+          "select_blocker_network_witness(raw_mechanisms, exclusions): StateWitness",
         "reduce_candidate_batch(raw_pairs, raw_candidate_measures): DifferenceDecisions"
       ]
     },

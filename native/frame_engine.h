@@ -85,7 +85,8 @@ PERFSAGE_KERNEL int perfsage_analyze_measured_frames(const PerfsageAnalysisMeasu
 struct PerfsagePairedFrameRequest {
     size_t frame,binding;
     PerfsagePairRequest* decision;
-    const int64_t* excluded; // function,supply,lock,dependency,IO,priority,GC,scheduling,interrupt
+    const int64_t* excluded; // 17 flags: function,supply,lock,dependency,IO,priority,GC,scheduling,interrupt,
+                            // priority inversion, seven ordered network mechanisms
     const PerfsageRunningScope* baseline_supply;
     PerfsageRunningResult* baseline_output;
     const int64_t* baseline_loads;

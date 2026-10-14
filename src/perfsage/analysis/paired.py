@@ -120,7 +120,7 @@ def _investigate_pair_batch(pairs, *, constraints=None, policy=None, check=lambd
             else:
                 positions.append(position);decision_requests.append(_decision_request(packet,groups))
     check()
-    decisions.update(zip(positions,decide_many(decision_requests)))
+    if decision_requests:decisions.update(zip(positions,decide_many(decision_requests)))
     check()
     outputs=[]
     for position,packet in enumerate(packets):

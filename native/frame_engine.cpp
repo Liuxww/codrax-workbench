@@ -331,10 +331,19 @@ StateWitness state_witness(const PerfsageFrameRequest& frame,size_t index,int64_
             if (!out.wait_plan[1] && frame.output[child].active) {
                 const auto branch=frame.output[child].plans[0];
                 nested=state_witness(frame,child,branch,excluded,depth+1);
-                // A supported supplementary network mechanism may replace an
-                // insufficient primary inside a dependency. Keep that domain
-                // on the exact existing projection until its identity is mapped.
-                if (!nested.supported && frame.output[child].mechanism_sizes[5]) nested.known=false;
+                // Projection selects the first supported, non-excluded network
+                // explanation only when the child's primary is insufficient.
+                // Reuse the same ordered raw mechanism rows, not its text.
+                if (!nested.supported && !frame.nodes[child].guard) {
+                    const auto& network=frame.output[child];
+                    for(size_t k=0;k<network.mechanism_sizes[5];k+=5) {
+                        const auto kind=network.mechanism_columns[5][k];
+                        if(kind<0||kind>=7) {nested.known=false;break;}
+                        if(!excluded[10+kind]) {
+                            nested={10+kind,network.mechanism_columns[5][k+3],true,true};break;
+                        }
+                    }
+                }
             }
             if (out.blocker_priority[0]==1) nested={9,state_amount(frame.nodes[child],1),true,true};
             else if (out.blocker_priority[0]==2) nested={7,state_amount(frame.nodes[child],1),true,true};
@@ -342,12 +351,12 @@ StateWitness state_witness(const PerfsageFrameRequest& frame,size_t index,int64_
             else if (nested.supported) result={3,std::min(node.wait_facts[4],nested.impact),true,true};
         }
     }
-    if (result.mechanism>=0 && result.mechanism<9 && excluded[result.mechanism]) result.supported=false;
+    if (result.mechanism>=0 && result.mechanism<17 && excluded[result.mechanism]) result.supported=false;
     return result;
 }
 }
 
-PERFSAGE_KERNEL int perfsage_paired_frames_abi() {return 3;}
+PERFSAGE_KERNEL int perfsage_paired_frames_abi() {return 4;}
 PERFSAGE_KERNEL int perfsage_analyze_paired_frames(const PerfsageAnalysisMeasurement* measurement,
     const PerfsageFrameRequest* frames,size_t count,const PerfsageFrameMeasurementBinding* bindings,
     size_t binding_count,const PerfsagePairedFrameRequest* pairs,size_t pair_count,void** handle) try {
