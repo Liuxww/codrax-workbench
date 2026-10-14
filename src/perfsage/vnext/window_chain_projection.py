@@ -70,7 +70,8 @@ def _ordered_tracks(tracks,chain):
     # Presentation order is independent of root ranking and dictionary order.
     order={}
     for value in chain if isinstance(chain,list) else [chain]:
-        roles=[0,3,4,5] if value['association']=='transaction_flags' else [0,1,2,3,4,5]
+        roles=([0,3,4,5] if value['association']=='transaction_flags' else
+            [0,1,2,5] if value['association']=='comp_aosp_presentation_order_exact_frame_id' else [0,1,2,3,4,5])
         order.update((str(row['thread_id']),role) for row,role in zip(value['hops'],roles))
         if value['fence']['thread_id']!=value['composition']['thread_id']:order[str(value['fence']['thread_id'])]=6
     return sorted(tracks,key=lambda row:(order.get(str(row['thread_key']),99),str(row['thread_key']),row['kind']))

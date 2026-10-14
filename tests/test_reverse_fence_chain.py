@@ -40,7 +40,8 @@ def test_reverse_chain_membership_and_exact_frame_identity(platform):
     chain=result['chains'][0]
     assert str(chain['application']['frame_id'])=='45'
     assert chain['start_ns']==10 and chain['end_ns']==250
-    assert [s['role'] for s in chain['stages']]==(['application','aosp_composition'] if platform=='guest' else ['application'])+['rs_main','rs_render','rs_composition']
+    assert [s['role'] for s in chain['stages']]==(['application','aosp_composition','rs_composition'] if platform=='guest'
+        else ['application','rs_main','rs_render','rs_composition'])
     assert all(a['end_ns']<=b['start_ns'] for a,b in zip(chain['stages'],chain['stages'][1:]))
     assert sum(s['end_ns']-s['start_ns'] for s in chain['stages'])==240
     assert resolve(raw,231,250,platform)['chains']==[]  # completion lies before window
@@ -82,12 +83,27 @@ def test_kernel_batch_roots_and_report_keep_application_id(monkeypatch):
     monkeypatch.setattr(pipeline,'observation_hypotheses_many',analyze)
     analyzed=window_analysis._analyze_window_candidates(request,selection,
         lambda raw,queries,backend:[{} for query in queries],window_analysis.analyze_observation,trace,lambda *args:None)
-    assert batches==[5] and len(analyzed.details)==5
+    assert batches==[3] and len(analyzed.details)==3
 
 
-def test_unmatched_comp_vsync_not_substituted_by_nearby_render():
+def test_guest_comp_does_not_depend_on_rs_render_vsync():
     raw=fixture();raw['functions']['31'][0]['name']='H:Render vsyncId:100'
-    assert not resolve(raw,220,231,'guest')['chains']
+    assert resolve(raw,220,231,'guest')['chains']
+
+
+def test_guest_direct_chain_queries_no_rs_threads_when_rs_is_absent():
+    from perfsage.vnext.window_fence_chain import select
+    from perfsage.vnext.window_pipeline import WindowRequest,WindowTrace,TraceBounds
+    raw=fixture();raw['_analysis_platform']='guest'
+    raw['functions'].pop('30');raw['functions'].pop('31')
+    result=resolve(raw,220,231,'guest')
+    assert result['chains'][0]['association']=='comp_aosp_presentation_order_exact_frame_id'
+    assert not result['diagnostics']
+    request=WindowRequest({},'fence-gap','numpy','aosp',220,231,60,{})
+    selection=select(request,WindowTrace('unused',{},raw,{},TraceBounds(0,1000)),
+        dict(refresh_period_ns=16,threshold_ns=32),100,[],lambda *a,**kw:{})
+    assert {q['thread_id'] for q in selection.queries}=={10,20,32}
+    assert all(s['role'] not in ('rs_main','rs_render') for s in result['chains'][0]['stages'])
 
 
 def test_full_chain_ranking_includes_rs_and_caps_stage_budget():
@@ -108,10 +124,10 @@ def test_window_queries_all_stages_without_joint_renderer_double_count():
     trace=WindowTrace('unused',{},raw,{},TraceBounds(0,1000))
     selection=select(request,trace,dict(refresh_period_ns=16,threshold_ns=32),100,[],lambda *a,**kw:{})
     assert selection.frame_ids==['45']
-    assert len(selection.queries)==5
+    assert len(selection.queries)==3
     assert selection.queries[0]['frame_vsync_id']==45 and not selection.queries[0]['_single_thread_scope']
     assert all(query['_single_thread_scope'] for query in selection.queries[1:])
-    assert selection.bounds==[(10,100),(100,120),(120,160),(160,210),(210,250)]
+    assert selection.bounds==[(10,100),(100,210),(210,250)]
 
 
 def test_legacy_fallback_does_not_replace_reverse_chain_conclusion(tmp_path):

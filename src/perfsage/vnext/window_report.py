@@ -154,6 +154,7 @@ def _window_finding(row):
         analysis_depth='deep' if long_frame and selected_detail else 'window',
         window_evidence=dict(status=row['status'],frame_count=(None if row['status'] in ('failed','cancelled','outside_trace')
                                                             else row.get('frame_count',0)),
+            frame_search_status=decision.get('frame_search_status'),frame_search_source=decision.get('frame_search_source'),
             explanation_coverage=row.get('explanation_coverage'),selection_mode=decision.get('selection_mode'),
             composition_inventory=decision.get('composition_inventory'),
             interval_label=_interval_label(window),frame_ids=row.get('frame_ids') or [],

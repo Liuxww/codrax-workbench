@@ -236,6 +236,10 @@ def project_window_result(selection: WindowSelection, ranked: RankedCandidates, 
             evidence='%d 个间隔超过两帧阈值 %.2f ms，异常间隔并集 %.2f ms；等待结束为返回时刻上界，非硬件完成时刻。' % (
                 frame_decision.get('anomalous_gap_count',0),frame_decision['threshold_ns']/1e6,
                 frame_decision.get('gap_duration_ns',0)/1e6)))
+    if frame_decision and frame_decision.get('frame_search_status')=='found':
+        observations.append(dict(title='窗口找帧',status='observed',evidence=(
+            '已找到分析帧（原有帧查找）' if frame_decision.get('frame_search_source')=='application_marker_fallback'
+            else '已找到分析帧（合成链路查找）')))
     projected = dict(window=window, status='analyzed', conclusion=conclusion,
                 frame_count=in_window_count if kind == 'fence-gap' else len(frames),
                 preceding_frame_count=preceding_count,

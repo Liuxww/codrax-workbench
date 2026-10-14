@@ -37,6 +37,8 @@ class ScopePlanner <<C++>> {
   +resolve(selection): ScopeBatch
   +joint(main, render, preframe): JointScope
   +select_fence_window(raw frame bounds, endpoint gaps): WindowPlan
+  +select_fence_thread_intervals(previous/current markers): ThreadScopes
+  +select_application_window(raw frame markers): WindowPlan
 }
 class MatchingEngine <<C++>> {
   +match(target, baseline, model): MatchBatch

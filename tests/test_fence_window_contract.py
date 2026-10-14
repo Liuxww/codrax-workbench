@@ -8,10 +8,72 @@ from perfsage.vnext.window_pipeline import WindowRequest,WindowTrace,TraceBounds
 from test_reverse_fence_chain import fixture
 
 
+@pytest.mark.parametrize('duration,kind',[(70_000_000,'long_frame'),(10_000_000,'short_frames')])
+def test_original_finder_is_a_successful_window_scope(duration,kind):
+    from perfsage.vnext.window_analysis import _select_window_scope
+    raw=dict(thread_names={'10':'com.example.app'},thread_process_ids={'10':10},functions={'10':[
+        dict(id=1,name='Choreographer#doFrame 45',start_ns=10_000_000,end_ns=10_000_000+duration)]})
+    trace=WindowTrace(Path('synthetic'),{},raw,{},TraceBounds(0,100_000_000))
+    request=WindowRequest(dict(row=2),'fence-gap','numpy','aosp',0,100_000_000,60,{})
+    selection=_select_window_scope(request,trace)
+    assert selection.frame_decision['frame_search_status']=='found'
+    assert selection.frame_decision['frame_search_source']=='application_marker_fallback'
+    assert selection.frame_decision['kind']==kind
+    assert selection.frames
+    assert bool(selection.candidates)==bool(selection.queries)==(kind=='long_frame')
+    assert 'reverse_chains' not in selection.frame_decision
+    assert 'explanation_coverage' not in selection.frame_decision
+
+
+def test_fallback_supported_root_is_not_downgraded_in_report():
+    from perfsage.vnext import window_analysis as windows
+    from perfsage.vnext.window_report import _window_finding
+    raw=dict(thread_names={'10':'com.example.app'},thread_process_ids={'10':10},functions={'10':[
+        dict(id=1,name='Choreographer#doFrame 45',start_ns=10_000_000,end_ns=80_000_000)]})
+    trace=WindowTrace(Path('synthetic'),{},raw,{},TraceBounds(0,100_000_000))
+    def query(raw,requests,backend):
+        return [dict(states_ns={'running':(q['end_time_us']-q['start_time_us'])*1000},unknown_ns=0,
+            functions=[]) for q in requests]
+    def analyze(*args,**kwargs):
+        return [dict(status='supported',mechanism='function_load',function='OriginalWork',
+            candidate_impact_ns=70_000_000)],[],None
+    result,=windows._analyze_one_trace('synthetic',[dict(row=2,start_ms=0,end_ms=100,
+        local_trace='synthetic',application_name='com.example.app')],'fence-gap',{},'numpy','aosp',
+        trace_loader=lambda *a:trace,facts_query=query,frame_analyzer=analyze,chart_projector=lambda *a:None)
+    assert result['frame_decision']['frame_search_status']=='found'
+    assert any(o['title']=='窗口找帧' and o['status']=='observed' for o in result['observations'])
+    finding,status=_window_finding(result)
+    assert status=='supported'
+    assert finding['hypotheses'][0]['function']=='OriginalWork'
+    assert finding['window_evidence']['frame_search_status']=='found'
+
+
+def test_native_original_finder_matches_existing_oracle():
+    import random
+    from perfsage.vnext.window_analysis import _window_frame_decision,_window_frame_decision_oracle
+    rng=random.Random(91)
+    for _ in range(100):
+        frames=[]
+        for tid in range(3):
+            for i in range(5):
+                start=i*40_000_000+tid*123+rng.randrange(5_000_000)
+                end=start+rng.randrange(1,90_000_000)
+                frames.append(dict(thread_id=tid,start_ns=start,end_ns=end,marker_complete=i%4!=0,
+                    relation='prior' if end<=100_000_000 else 'overlap',
+                    overlap_ns=max(0,min(end,220_000_000)-max(start,100_000_000))))
+        assert _window_frame_decision(frames,100_000_000,220_000_000,60)==_window_frame_decision_oracle(
+            frames,100_000_000,220_000_000,60)
+
+
 def population(platform='guest',short=False):
     raw=fixture(platform)
     # Build this population's own predecessor, omitting the helper's lead-in.
     for tid in ('32','33'):raw['functions'][tid]=[row for row in raw['functions'][tid] if row['end_ns']>5]
+    if platform=='guest' and not short:
+        # Keep each SF presentation before its own composition, so the next
+        # presentation cannot already be consumed by the preceding CompThread.
+        raw['functions']['20'][0]['end_ns']=150
+        raw['functions']['32'][0]['start_ns']=180
     if short:
         bounds={10:[(10,20),(15,18)],11:[(15,25),(20,25)],20:[(30,35)],
                 30:[(40,50),(45,48)],31:[(60,70)],32:[(80,90),(85,86)],33:[(88,100)]}
@@ -60,12 +122,37 @@ def test_cpp_selects_long_or_multi_path_from_real_frame_work(short,mode):
 
 
 def test_missing_link_does_not_erase_anomalous_gap():
-    raw=population();raw['functions']['31'][-1]['name']='H:Render vsyncId:777'
+    raw=population();raw['functions']['11'][-2]['name']='DrawFrames 777'
     result=resolve(raw,330_000_000,331_000_000,'guest')
     assert not result['chains'] and result['diagnostics']
     plan=select_window(result,33_333_334)
     assert plan['gap_duration_ns']==100_000_000 and plan['selection_mode']=='multi_frame'
     assert plan['selected_chains']==[]
+
+
+def test_guest_queries_each_thread_between_its_own_endpoints_outside_window():
+    from perfsage.vnext.window_analysis import _select_window_scope
+    raw=population();raw['_analysis_platform']='guest'
+    request=WindowRequest(dict(row=2),'fence-gap','numpy','aosp',250_000_000,350_000_000,60,{})
+    trace=WindowTrace(Path('synthetic'),{},raw,{},TraceBounds(0,500_000_000))
+    selection=_select_window_scope(request,trace)
+    scopes={q['thread_id']:(q['frame_start_ns'],q['frame_end_ns']) for q in selection.queries}
+    assert scopes=={10:(80_000_000,180_000_000),11:(90_000_000,190_000_000),
+        20:(150_000_000,250_000_000),32:(230_000_000,330_000_000)}
+    assert all(q['_single_thread_scope'] for q in selection.queries)
+    assert not {30,31}.intersection(scopes)
+    assert selection.frame_decision['frame_search_status']=='found'
+
+
+def test_typical_frame_does_not_discard_other_anomalous_intervals():
+    result=dict(chains=[dict(hops=[dict(start_ns=0,end_ns=70)]),
+        dict(hops=[dict(start_ns=110,end_ns=120)])],composition_inventory=[
+        dict(chain_index=0,fence_gap=dict(start_ns=0,end_ns=100)),
+        dict(chain_index=1,fence_gap=dict(start_ns=100,end_ns=200))])
+    plan=select_window(result,33)
+    assert plan['selection_mode']=='typical_long_frame'
+    assert plan['representative_chain']==0
+    assert plan['selected_chains']==[0,1]
 
 
 def test_exact_threshold_and_missing_predecessor_are_not_proven_gaps():
@@ -112,6 +199,15 @@ def test_partial_scope_does_not_assign_outside_running_to_gap():
     assert explanation_coverage([detail],50)['explained_ns']==0
 
 
+def test_proven_thread_endpoint_interval_is_not_clipped_to_fence_wall_times():
+    detail=dict(frame=dict(start_ns=80,end_ns=180,endpoint_interval=True,
+        fence_gap=dict(start_ns=250,end_ns=350)),evidence_status='supported',impact_ms=70/1e6)
+    assert explanation_coverage([detail],100)['explained_ns']==70
+    # Finding a frame alone does not supply endpoint association evidence.
+    detail['frame']['endpoint_interval']=False
+    assert explanation_coverage([detail],100)['explained_ns']==0
+
+
 def test_one_window_remains_one_report_entry_with_nested_frames():
     from perfsage.vnext.window_report import _report_windows,_window_finding
     raw=population(short=True);result=resolve(raw,0,500_000_000,'guest')
@@ -139,7 +235,7 @@ def test_old_stage_support_without_gap_coverage_is_not_confirmed_window_impact()
 
 
 @pytest.mark.parametrize('platform,expected',[
-    ('guest',['10','11','20','30','31','32','33']),('harmony',['10','30','31','32','33'])])
+    ('guest',['10','11','20','32','33']),('harmony',['10','30','31','32','33'])])
 def test_chart_lanes_follow_pipeline_not_root_ranking(platform,expected):
     from perfsage.vnext.window_chain_projection import chart
     chain=resolve(population(platform),0,500_000_000,platform)['chains'][0]
@@ -182,7 +278,7 @@ def test_actual_window_flow_and_single_report_entry(short):
     assert len(payload['frame']['items'])==1
     assert payload['frame']['items'][0]['target']['fence_explanation_coverage']==result['explanation_coverage']
     chart=payload['frame']['items'][0]['trace_evidence']['target']
-    assert chart['thread_order']==['10','11','20','30','31','32','33']
+    assert chart['thread_order']==['10','11','20','32','33']
     assert chart['focus']==dict(start_ms=0,end_ms=500)
     from perfsage.reporting import ReportRenderer
     assert 'html' in ReportRenderer().render(payload).lower()

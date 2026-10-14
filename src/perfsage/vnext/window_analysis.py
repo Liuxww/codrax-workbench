@@ -59,10 +59,23 @@ _FRAME_DRAW_WORK = re.compile(
 def _candidate_frames(raw, start_ns, end_ns, limit=256, frame_platform='all'):
     rows = []
     processes=raw.get('thread_process_ids') or {}
+    functions=raw.get('functions') or {}
+    if raw.get('_compact_index_path') and not raw.get('_compact_hydrated'):
+        functions=raw.get('_window_application_frame_catalog')
+        if functions is None:
+            from ..trace_streamer import open_fact_index
+            with open_fact_index(raw,text_index_factory=CompactTraceIndex) as index:
+                offsets={row['name_offset'] for row in index.function_catalog() if
+                    _DOFRAME.search(row['name']) or _HM_FRAME.search(row['name']) or HM_RECEIVE_VSYNC.match(row['name'])}
+                spans=index.select_functions(offsets) if offsets else []
+            functions=defaultdict(list)
+            for span in spans:
+                functions[str(span['owner_tid'])].append(dict(span,name=span['function_name']))
+            raw['_window_application_frame_catalog']=functions
     collect_received=(frame_platform in ('all','harmony') and
                       '_window_received_vsync' not in raw)
     received=raw.get('_window_received_vsync') or {}
-    for tid, spans in (raw.get('functions') or {}).items():
+    for tid, spans in functions.items():
         name = (raw.get('thread_names') or {}).get(str(tid), '')
         if excluded_jank_thread(name):
             continue
@@ -378,6 +391,26 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
 
 
 def _window_frame_decision(frames,start_ns,end_ns,refresh_hz):
+    from ..analysis.fence_chain import application_window_indices
+    period=int(round(1e9/float(refresh_hz or 60)));threshold=2*period
+    span,p,c,prior=application_window_indices(frames,start_ns,end_ns,threshold)
+    decision=dict(kind='short_frames' if frames else 'no_frame',representative=None,
+        threshold_ns=threshold,refresh_period_ns=period)
+    if span>=0:
+        frame=frames[span];left=frames[prior]['end_ns'] if prior>=0 else frame['start_ns']
+        decision.update(kind='long_frame',basis='frame_duration',representative=frame,
+            analysis_interval=dict(start_ns=left,end_ns=frame['end_ns'],interval_ns=frame['end_ns']-left,
+                basis='previous_frame_end_to_current_frame_end' if prior>=0 else 'frame_duration'),
+            interval=dict(start_ns=frame['start_ns'],end_ns=frame['end_ns'],
+                interval_ns=frame['end_ns']-frame['start_ns'],observation_overlap_ns=frame.get('overlap_ns',0)))
+    elif p>=0:
+        a=frames[p]['start_ns'];b=frames[c]['start_ns']
+        decision.update(basis='frame_interval',interval=dict(previous=frames[p],current=frames[c],
+            start_ns=a,end_ns=b,interval_ns=b-a,observation_overlap_ns=_overlap(a,b,start_ns,end_ns)))
+    return decision
+
+
+def _window_frame_decision_oracle(frames,start_ns,end_ns,refresh_hz):
     """Prefer a closed frame-start gap; retain a complete long-frame fallback."""
     period_ns=int(round(1e9/float(refresh_hz or 60)))
     # Discovery may look back 200 ms or more for evidence, but that entire
@@ -700,7 +733,35 @@ def _select_window_scope(request: WindowRequest, trace: WindowTrace, *, facts_qu
     if request.kind=='fence-gap':
         from .window_fence_chain import select
         base=_window_frame_decision([],start_ns,end_ns,request.refresh_hz)
-        return select(request,trace,base,lookback_ns,_fence_markers(raw,start_ns,end_ns),_renderthread_swaps,facts_query)
+        selection=select(request,trace,base,lookback_ns,_fence_markers(raw,start_ns,end_ns),_renderthread_swaps,facts_query)
+        if selection.candidates:
+            selection.frame_decision.update(frame_search_status='found',frame_search_source='reverse_chain')
+            return selection
+        frames,truncated=_relevant_frames(raw,start_ns,end_ns,lookback_ns=max(lookback_ns,200_000_000),
+            frame_platform=request.frame_platform)
+        if not frames:
+            selection.frame_decision.update(frame_search_status='not_found',frame_search_source='both')
+            return selection
+        decision=_window_frame_decision(frames,start_ns,end_ns,request.refresh_hz)
+        if facts_query is not None:
+            from .window_gap_scope import extend_busy_gap
+            decision=extend_busy_gap(raw,frames,decision,facts_query,request.backend)
+        decision.update(frame_search_status='found',frame_search_source='application_marker_fallback',
+            chain_diagnostics=selection.frame_decision.get('chain_diagnostics',[]),
+            unlinked_composition_inventory=selection.frame_decision.get('composition_inventory',[]))
+        interval=decision.get('analysis_interval')
+        candidates=[decision['representative']] if decision['kind']=='long_frame' else []
+        bounds=[(interval['start_ns'],interval['end_ns'])] if interval else [
+            (max(start_ns,r['start_ns']),min(end_ns,r['end_ns'])) for r in candidates]
+        active=[(r,(a,b)) for r,(a,b) in zip(candidates,bounds) if b>a]
+        candidates=[r for r,_ in active];bounds=[bound for _,bound in active]
+        queries=[dict(thread_id=r['thread_id'],start_time_us=a//1000,end_time_us=max(a//1000+1,(b+999)//1000),
+            frame_start_ns=a,frame_end_ns=b,analysis_depth='deep',max_wakeup_depth=8,max_wakeup_nodes=256,
+            include_scheduler_transitions=True,include_frame_trace=True) for r,(a,b) in active]
+        swaps=_renderthread_swaps(raw,start_ns,end_ns,application_thread_ids=[r['thread_id'] for r in frames],
+            application_frames=frames)
+        return WindowSelection(interval,bounds,candidates,selection.fence_markers,decision,
+            _window_frame_ids(frames,decision),frames,lookback_ns,frames,[],queries,None,swaps,truncated)
     frames,truncated=_candidate_frames(raw,start_ns,end_ns,frame_platform=request.frame_platform)
     candidates=frames or (_fallback_threads(raw,start_ns,end_ns) if request.frame_platform!='aosp' else [])
     bounds=[(max(frame['start_ns'],start_ns),min(frame['end_ns'],end_ns)) for frame in candidates]

@@ -2,7 +2,7 @@
 
 Fence 窗口在帧分析页固定占一个条目。按 CompThread 合成帧结束时间盘点 `[开始,结束)` 内的帧，并查其前一个 Fence 端点（可在窗口外）。超过两刷新周期的间隔是解释对象，60 Hz 阈值保持 33.333334 ms。有能解释该间隔的典型长帧时优先调查；否则复用多帧和连续区间取证。条目内保留帧数量、帧号及未关联诊断，展示异常间隔解释覆盖和未解释时长。关联失败不表示无丢帧，等待返回也不等于硬件 Fence 完成。
 
-图从上到下为应用主线程、RenderThread、SurfaceFlinger、render_service、RSUniRender、CompThread、Present；鸿蒙省去 RenderThread 和 SurfaceFlinger，未观测线程不凭空补画。
+卓易通图从上到下为应用主线程、RenderThread、SurfaceFlinger、CompThread、Present，不经过 render_service 和 RSUniRender；鸿蒙为应用主线程、render_service、RSUniRender、CompThread、Present。前后点各自关联应用帧，每个线程按自己前后关联切片结束时间之间的范围分析；应用侧超出观测窗口属于正常取证。未观测线程不凭空补画。
 
 丢帧区间和应用启动使用两份独立的 `.xlsx`。两份表至少使用相同的三列：
 `--kind fence-gap` 与 `--kind startup` 走同一个 Excel 读取器，表头、单位、
@@ -132,3 +132,6 @@ PresentFence 间隔、帧长和帧内根因不等于用户一定看到了卡顿�
 以后若能取得可靠的窗口可见性、遮挡、屏幕状态和内容更新证据，才可增加后台/被遮挡/静态内容等低影响规则；不能仅靠生命周期或应用名猜测。
 
 依据：[Android FrameMetrics 首绘帧说明](https://developer.android.com/reference/android/view/FrameMetrics)、[Perfetto FrameTimeline 中 PredictionError 与 BufferStuffing 的说明](https://perfetto.dev/docs/data-sources/frametimeline)。其中 BufferStuffing 虽可能保持画面流畅，但会增加输入延迟，不能归为“无体验影响”。
+# 窗口找帧兼容说明（2026-10-14）
+
+新合成链路未定位到可分析帧时，继续使用原应用帧查找，按长帧或多帧分析。两种方式找到的帧都属于有效命中，报告中的“窗口找帧”显示已找到，仅注明来源；不会因使用兜底而标为缺少或不充分。根因支持状态仍由共用分析规则根据事实输出。两种都未找到时才输出未找到。每个窗口仍只占一个帧页条目。

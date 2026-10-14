@@ -6,6 +6,8 @@
 
 ### 统一资源测量
 
+InvestigationRuntime的分发视图只移除展示／恢复对象frame_trace、frame_trace_window、frame_timeline及continuation；分析事实保持原字段和值，不深复制函数／资源列。该视图只供计算分发使用，不替换父进程观察记录、报告证据或缓存身份。普通根因、双帧目标和基线使用同一过滤边界；可序列化性不是删减分析证据的理由。
+
 Python fact_summaries作为群组测量的窄装配入口，输入事实作用域迭代器，返回按同一输入次序对应的函数摘要及资源摘要两列。每批最多8个作用域，函数与资源共用一次既有统一测量调用；异常域仍使用既定参考计算，不引入另一套规则、预算或持久版本。群组后续统计保持原口径，不把此测量合并宣称为全部群组统计已经迁入内核。
 
 统一分析测量ABI 2的ResourceMeasurement追加aggregate_rows四列(slot,a,b,operation)、aggregate_count、aggregate_totals和aggregate_slots。operation 0累加a，1按来源顺序赋值a，2累加max(0,b-a)。竞争线程及阻塞调用按原文本身份合并，中断／空闲字段保持字符串键归一化后的后值覆盖；I/O保留原逐条时长求和口径。整数运算使用有溢出检查的int64，无法安全编码的输入委托既定精确参考域。资源总量及频率下标先在内核私有存储完成，全部函数测量成功后才写入调用方数组；Python只恢复标签和原频率标量类型，不新增逐帧统计调用。资源摘要仅附着本次测量的频率二元组，不进入持久事实或缓存身份；每次公开投影拥有自己的字典。
@@ -28,7 +30,9 @@ select_functions 的输出保持原始记录字段、SQLite行ID、父身份、�
 
 这是用户指定的分析范围变更，不是输出不变的结构重构。窗口采用半开区间，CompThread_ 按 CommitLayers 的结束时间是否落在 `[start,end)` 盘点，不以开始时间或重叠代替；未关联帧也保留在盘点中。关联出的应用帧可早于窗口开始，关联的 Fence 等待返回可晚于窗口结束；它们仍决定完整链路取证范围。缺少关联保留异常间隔及诊断，不用最近应用帧代替，不把没有覆盖证据写成无丢帧。
 
-Fence Chain ABI 3 同步借用精简标记目录（原始行身份、父身份、纳秒范围、TID/PID、原始名称），每行返回 24 列：原有目录位置及六段不重叠作用域，末两列为该 CompThread 的前一 Fence 端点和本次端点。前序端点从完整目录中获取，允许位于窗口之外；无前序或逆序端点保留未验证。CompThread_ 的 CommitLayers、RSUniRenderThre 的 Render、render_service 的 ReceiveVsync 必须同进程、同 vsyncId。鸿蒙应用通过本次 RS 回调内消费的 transactionFlag 精确关联；卓易通通过该 RS 帧之前完成的 SurfaceFlinger 送显与提交顺序回溯，再以同进程 DrawFrames/doFrame 的相同帧号关联。跨系统时间顺序边不宣称为 buffer 身份证明；相同时间的多归属和缺失帧号保留未确认。
+Fence Chain ABI 6 同步借用精简标记目录（原始行身份、父身份、纳秒范围、TID/PID、原始名称），每行返回 24 列：原有目录位置及六线程作用域，末两列为该 CompThread 的前一 Fence 端点和本次端点。前序端点从完整目录中获取，允许位于窗口之外；无前序或逆序端点保留未验证。鸿蒙的 CommitLayers、RSUniRenderThre Render、render_service ReceiveVsync 必须同进程、同 vsyncId，应用通过本次 RS 回调消费的 transactionFlag 精确关联。卓易通（platform=3）从 CompThread 直接回溯此前完成的 SurfaceFlinger 送显和提交，再以同进程 DrawFrames/doFrame 相同帧号关联；不依赖、不查询 render_service 和 RSUniRender。跨系统时间顺序边不宣称为 buffer 身份证明；相同时间的多归属和缺失帧号保留未确认。
+
+相邻 CompThread 记录分别关联前后应用帧。关联点完整且属于同一物理线程时，C++ 为每个线程返回前一关联切片结束到当前关联切片结束的连续范围：主线程、RenderThread、SurfaceFlinger 和 CompThread 范围各自不同。应用側范围可早于 Fence 观测窗口，查询不裁剪到观测窗口；中间所有绘制及非绘制工作进入共用事实／根因引擎。RenderThread 在此路径独立查询，主线程不再重复联合同一渲染范围。典型长帧仅选重点代表，其他异常间隔仍全部取证；未证明前驱时保留已有链范围并使用原找帧兼容路径，不伪造前驱。取证范围与异常间隔分母独立保存，范围较早不是取证不足的理由。
 
 同一 SurfaceFlinger 送显或同一应用 DrawFrame 被不同 RS vsync 回溯命中时，后续 RS 帧不再复用它作为新应用帧。重复使用检查覆盖窗口之外的先前记录，不能因窗口缩短而漏检。旧送显只保留为上下文；通过已有绘制、同帧号 RenderThread 与 Buffer 提交查询核对其后的应用工作，分别保留未绘制、未送显及提交后 RS 消费未确认的观测诊断，不伪造新的完整应用链。绘帧前忙碌间隔沿用已有准入；纯 Sleep 不扩大范围。
 
@@ -505,9 +509,11 @@ Store.initialize 在接收并发任务前幂等安装性能索引：evidence(job
 
 ## 窗口 Fence 选择与解释覆盖（2026-10-14）
 
-窗口选择、贡献裁剪和覆盖率由 native/fence_chain.cpp 的窄 ABI 计算。select_fence_window 借用六列 int64（盘点索引、完整链索引、端点间隔、实际帧切片范围），C++ 测量与异常间隔重叠的帧耗时，保持原两刷新周期阈值，60 Hz 为 33.333334 ms；严格超过阈值进入异常间隔。存在典型长帧时只对选中链逐阶段根因调查，否则进入已有多帧／连续区间取证路径。未匹配链不占用根因查询，其异常间隔仍保留在分母。单阶段规则与首根因不改变；窗口主结论按 C++ 返回的有效贡献顺序投影。
+窗口选择、贡献裁剪和覆盖率由 native/fence_chain.cpp 的窄 ABI 计算。select_fence_window 借用六列 int64（盘点索引、完整链索引、端点间隔、实际帧切片范围），C++ 测量与异常间隔重叠的帧耗时，保持原两刷新周期阈值，60 Hz 为 33.333334 ms；严格超过阈值进入异常间隔。典型长帧作为重点代表，所有命中异常间隔仍逐线程连续取证；没有典型长帧则进入已有多帧／连续区间取证路径。未匹配链不占用根因查询，其异常间隔仍保留在分母。单阶段规则与首根因不改变；窗口主结论按 C++ 返回的有效贡献顺序投影。
 
-rank_window_fence_impacts 和 fence_explanation_coverage 借用六列（阶段范围、对应 Fence 间隔、机制实测贡献、支持状态），C++ 限定贡献、排序并去重。分母为异常端点间隔时间并集；无前序端点、缺覆盖和不支持的机制不增加解释量。重叠范围按已使用范围保守扣除，解释量不会超过分母；这是有界机制贡献，不推定未标记函数。报告只读已保存覆盖率，显示未解释时长，未知不转成正常或已充分检查。等待返回是硬件完成上界，缺等待时合成完成只是代理，timestamp_semantics 明确保留，不宣称硬件 Fence 完成时间。
+rank_window_fence_impacts 和 fence_explanation_coverage 借用八列（阶段范围、对应 Fence 间隔、机制实测贡献、支持状态、参与线程数、完整线程端点关联标志）。原链分段证据按区间外墙钟时长乘参与线程数保守扣除可能在范围外的贡献。完整前后链同线程、正时长端点范围由 C++ status=5 标记，映射到对应 Fence 间隔预算，不能因上游物理时间较早扣掉贡献；数值不超过实测贡献、线程区间和 Fence 预算。按已排序的支持贡献保守去重，重叠端点区间不累加多个线程，未支持机制不贡献解释量。分母为异常端点间隔时间并集；无前序端点、缺覆盖和不支持的机制不增加解释量。报告只读已保存覆盖率，显示未解释时长，未知不转成正常或已充分检查。等待返回是硬件完成上界，缺等待时合成完成只是代理，timestamp_semantics 明确保留，不宣称硬件 Fence 完成时间。
+
+新链路没有返回可分析帧时，委托原应用帧标记查找。perfsage_select_application_window 借用六列（线程、开始、结束、前序标志、完整标志、窗口重叠），输出长帧、前后帧间隔和前驱索引；保留原三帧前序选择、两周期阈值及稳定优先级。Python 只装配范围并调用共用根因规则。紧凑索引只加载帧及 ReceiveVsync 标记，并按 Trace 复用目录。两种找帧路径均登记 frame_search_status=found，来源为 reverse_chain 或 application_marker_fallback；不因兜底身份标缺少帧或降低取证状态。只有两种都未找到才登记 not_found。找帧成功与机制支持分别记录；不能以命中帧替代根因证据。此处为用户指定业务兜底，原生库缺失或 ABI 不匹配仍报错要求重建。
 
 每个窗口固定一个帧页条目和一个观测统计身份；CompThread 数量、帧号、多帧结果和未关联诊断嵌套保存，不按合成帧／线程扩张页面和影响次数。图的顺序固定为应用主线程、RenderThread、SurfaceFlinger、render_service、RSUniRender、CompThread、Present；鸿蒙没有 RenderThread／SurfaceFlinger 泳道。缺少实际线程不创建假泳道。前端对 fence_chain_facts 使用 thread_order，不由根因或唤醒链改序。跨系统时序关系仍非 Buffer 因果证明。
 

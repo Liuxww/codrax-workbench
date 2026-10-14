@@ -1,8 +1,7 @@
 """Bounded pure root calculations; publication and budgets remain in the parent."""
 from collections import OrderedDict
-from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from dataclasses import dataclass
-from multiprocessing import get_context
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -11,7 +10,7 @@ def window_input(observation):
     """Exclude presentation/resume payloads, retain every analytical fact."""
     result=observation.get('result') or {}
     return dict(observation,result={key:value for key,value in result.items()
-                                   if key not in ('frame_trace','continuation')})
+                                   if key not in ('frame_trace','frame_trace_window','frame_timeline','continuation')})
 
 
 def evaluate(kind,observation,baseline,constraints,policy):
@@ -84,9 +83,9 @@ class InvestigationRuntime:
         jobs=list(jobs);groups=OrderedDict()
         for position,job in enumerate(jobs):
             groups.setdefault(job.observation['source_id'],[]).append((position,job))
-        # Large sources must not become a single huge serialized task. Pure
-        # window investigations are independent even within one Trace; keep
-        # small sources together to amortize process dispatch overhead.
+        # Borrow bounded, immutable facts in this process. Native calculations
+        # release the GIL; publication and investigation budgets stay here.
+        # Each invocation owns its derived caches, not another Trace copy.
         batches=[members[offset:offset+8] for members in groups.values()
                  for offset in range(0,len(members),8)]
         if self._capacity==1 or len(batches)<2:
@@ -103,7 +102,7 @@ class InvestigationRuntime:
             yield from results
             return
         if self.pool is None:
-            self.pool=ProcessPoolExecutor(max_workers=self.workers,mp_context=get_context('spawn'))
+            self.pool=ThreadPoolExecutor(max_workers=self.workers,thread_name_prefix='root-investigation')
         pending=[];iterator=iter(batches);results=[None]*len(jobs)
         def submit():
             self.check()

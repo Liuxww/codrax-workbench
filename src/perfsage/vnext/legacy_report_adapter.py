@@ -726,7 +726,10 @@ def _project_frame_trace(finding, hypothesis, target, baseline, interval):
     from ..analysis.explanations import mark_explanations
     target_window = _marked_frame_trace_window(finding, hypothesis)
     extra_causes = target['analysis_results'][1:]
-    if target_window is None and (extra_causes or baseline) and (finding.get('result') or {}).get('frame_trace_window'):
+    primary=target['analysis_results'][0] if target['analysis_results'] else {}
+    primary_markers=(primary.get('trace_markers') if primary.get('root_cause') not in
+                     (None,'','原因待确认','原因未明确') else None)
+    if target_window is None and (extra_causes or baseline or primary_markers) and (finding.get('result') or {}).get('frame_trace_window'):
         target_window = deepcopy(finding['result']['frame_trace_window'])
         target_window['main_thread_key'] = str(finding.get('thread_id') or '')
     target_window = _mark_supplementary_frame_causes(target_window, finding, extra_causes)

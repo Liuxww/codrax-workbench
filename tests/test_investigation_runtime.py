@@ -19,22 +19,63 @@ def observations():
     return rows
 
 
-def test_spawn_root_and_pair_outputs_match_serial_in_input_order():
+def test_thread_root_and_pair_outputs_match_serial_in_input_order():
     pairs=observations()
     jobs=[InvestigationJob(target,{}, {}) for target,_ in pairs]
     original=deepcopy(pairs)
     with InvestigationRuntime(1) as serial:
         expected=list(serial.compute_many(jobs))
         expected_pairs=list(serial.pairs(pairs,{},{}))
-    # Presentation payload cannot be serialized and must never reach children.
-    for target,_ in pairs:
-        target['result']['frame_trace']=lambda:None
-        target['result']['continuation']=lambda:None
+    # Presentation payload must never reach calculation workers.
+    for pair in pairs:
+        for row in pair:
+            for field in ('frame_trace','frame_trace_window','frame_timeline','continuation'):
+                row['result'][field]=lambda:None
     with InvestigationRuntime(2) as parallel:
         assert list(parallel.pairs(pairs,{},{}))==expected_pairs
         assert list(parallel.compute_many(jobs))==expected
     for (target,_),(before,_) in zip(pairs,original):
         assert window_input(target)==before
+
+
+def test_workers_borrow_facts_in_process_without_serialization(monkeypatch):
+    from perfsage.vnext import investigation_runtime as module
+    from concurrent.futures import ThreadPoolExecutor
+    jobs=[InvestigationJob(target,{}, {}) for target,_ in observations()]
+    objects={job.observation['source_id']:job.observation['result']['functions'] for job in jobs}
+    def evaluate(payloads,cancel_path):
+        return [observation['result']['functions'] is objects[observation['source_id']]
+                for _,observation,_,_,_ in payloads]
+    monkeypatch.setattr(module,'evaluate_source',evaluate)
+    with InvestigationRuntime(2) as runtime:
+        assert list(runtime.compute_many(jobs))==[True,True]
+        assert isinstance(runtime.pool,ThreadPoolExecutor)
+
+
+def test_invocations_isolate_descriptor_replacement_but_borrow_numeric_columns():
+    from perfsage.analysis.trace_context import FunctionRows
+    from perfsage.analysis.mechanism_kernel import MechanismFacts
+    rows=FunctionRows([{'name':'function'}]);columns=object();rows._native_scope=columns
+    first=MechanismFacts({'functions':rows});second=MechanismFacts({'functions':rows})
+    assert first['functions'] is not rows and second['functions'] is not first['functions']
+    assert first['functions'][0] is rows[0]
+    assert first['functions']._native_scope is columns
+    first['functions']._native_scope=object()
+    assert second['functions']._native_scope is columns and rows._native_scope is columns
+
+
+def test_transport_excludes_real_chart_fields_without_copying_or_mutating_facts():
+    target=observations()[0][0]
+    chart={'payload':'x'*(2*1024*1024)}
+    timeline=[{'timestamp_ns':1}]
+    target['result'].update(frame_trace_window=chart,frame_timeline=timeline)
+    projected=window_input(target)
+    assert 'frame_trace_window' not in projected['result']
+    assert 'frame_timeline' not in projected['result']
+    assert projected['result']['functions'] is target['result']['functions']
+    assert projected['result']['resource_context'] is target['result']['resource_context']
+    assert target['result']['frame_trace_window'] is chart
+    assert target['result']['frame_timeline'] is timeline
 
 
 def test_single_source_uses_parent_and_cancellation_is_checked():

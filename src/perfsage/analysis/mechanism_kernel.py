@@ -28,6 +28,15 @@ class MechanismFacts(dict):
         if type(result.get('functions')) is list:
             from .columns import InvocationFunctions
             self['functions']=InvocationFunctions(result['functions'])
+        else:
+            from .trace_context import FunctionRows
+            if isinstance(result.get('functions'),FunctionRows):
+                # Numeric columns/records are immutable and borrowed; replacing
+                # a measurement descriptor must remain invocation-local.
+                functions=FunctionRows(result['functions'])
+                columns=getattr(result['functions'],'_native_scope',None)
+                if columns is not None:functions._native_scope=columns
+                self['functions']=functions
 
     def __reduce_ex__(self,protocol):return dict,(dict(self),)
 

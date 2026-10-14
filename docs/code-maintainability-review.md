@@ -1,5 +1,27 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-14 窗口 Fence 端点区间、卓易通直连与原找帧兼容
+
+用户指定的业务变化：窗口只占一个帧页条目；CompThread 按完成时间半开盘点。卓易通从 CompThread 直接回溯 AOSP 的 SurfaceFlinger、RenderThread 和应用同帧号，不经 render_service／RSUniRender。前后关联点完整时，每个物理线程按自己的前一切片结束到当前切片结束连续取证，应用侧可早于观测窗口；短帧、长帧和非绘制工作共同保留。典型帧仅作为重点，不能丢掉其他异常间隔。时间顺序关联不升级为 Buffer 身份证明，等待返回仍为硬件完成上界。
+
+新链无可分析范围时调用原应用帧查找。原选择职责局部迁入 C++，Python 原规则仅保留为显式对照 oracle，紧凑索引按 Trace 缓存帧标记。两种命中均为 found，报告只记录来源，不以兜底身份降低状态；没有命中才 not_found。找帧与机制支持仍分开，首根因由共用规则产生。Fence Chain ABI 6 保持 24 列输出，status=5 表示完整逐线程端点范围；八列贡献 ABI 区分该范围与旧分段范围。完整上游关联范围贡献不因墙钟位置早于观测窗口被裁掉，解释量受实测贡献、线程区间和 Fence 间隔预算限制，重叠线程贡献保守去重，未支持机制不增加解释量。
+
+Windows 10、Python 3.8.3、项目 LLVM 构建通过，产物为 outputs/fence-endpoint-coverage-20261014/perfsage_vnext.dll。相关原生、共同根因及报告行为 86 项通过（verified.xml）；12 个窗口相关文件 104 通过、47 失败（regression.xml），失败身份均已存在于此前 HEAD 基线，不更新冻结输出消除失败。JS 图证据测试通过，UML 104 类／8 视图校验通过。尚未进行本次 Linux 部署、商用 Trace 或完整 4000 Trace 端到端验收，未自动打开报告或重启服务。
+
+复现构建：`PYTHONPATH=src python -m perfsage.vnext.build_native --output outputs/fence-endpoint-coverage-20261014/perfsage_vnext.dll`；测试使用 `PYTHONPATH=src;tests`（Linux 为冒号）及 PERFSAGE_NATIVE_LIBRARY 指定上述新库，执行 `python -m pytest tests/test_fence_window_contract.py tests/test_reverse_fence_chain.py tests/test_window_failed_reporting.py tests/test_running_load_semantics.py tests/test_binder_caller_attribution.py tests/test_window_pre_frame.py tests/test_analysis_core.py tests/test_unified_analysis_core.py -q`。图证据：`node tests/frame_trace_evidence.test.cjs`。合成性能脚本 outputs/fence-window-fallback-20261014/benchmark.py 仅测紧凑编码和原生帧选择，4000 标记冷约 8.91 ms、暖均约 9.99 ms，不等于 4000 份 Trace 的解析或端到端性能。部署需 update 重建原生库，已发布报告不自动重写。
+
+## 2026-10-14 分发载荷与报告数据分离
+
+InvestigationRuntime.window_input在实际分发载荷中剔除frame_trace_window和frame_timeline，补齐旧frame_trace／continuation过滤之外遗漏的实际展示字段。根因与双帧策略不读取这两项，函数、资源、等待和身份事实仍借用原对象；父进程保留完整报告数据。原缓存任务及缓存身份不变，未增加结果版本、调查规则或取消／预算变化。
+
+分发边界9项通过，覆盖真实spawn、单双侧载荷、返回顺序、取消、池复用、缓存命中及不可序列化展示对象。donghu.ftrace的doFrame 641493实际事实载荷pickle为31444→24830字节，完整根因决策一致；这是一个帧的传输量对照，不外推整任务耗时。并行Fence接口继续更新，本次真实数据验证直接使用应用绘帧事实，不回退或覆盖其新源码。默认库和服务未替换，原Trace未修改。
+
+## 2026-10-14 网络证据展示与旧窗口测试修订
+
+按已批准的业务要求，合成报告用例不再要求明确DNS证据与“原因待确认”同时存在；缺少合成帧链路的Fence用例不再从附近doFrame和网络调用推断“多帧已绘制”。网络影响比例过滤拆为独立事实调查测试，仍覆盖低比例拒绝和达到比例准入。没有重生成真实Trace冻结报告或分析基线，此为明确业务契约维护，不是结构重构自动改变预期。
+
+测试发现DNS从补充结论提升为首条后，空的补充列表使旧展示条件丢掉已有Trace窗口。报告适配器现在允许带明确标记的已知首条结论借用该窗口并恢复证据标记；未知占位不因此改变展示策略。图证据行为测试通过。窗口联合复测期间，并行修改新增C++应用窗口选择入口，原验证库缺少该符号；保留并行源码并重建当前库，相关三个窗口用例全部通过。此结果限定所复测的失败项，不宣称所有并行新增用例已验收。默认库和服务未替换。
+
 ## 2026-10-14 群组统计测量合并与引用清理
 
 工作台cohort通过fact_summaries将函数及资源事实按8个作用域的有界批次一起交给既有统一测量ABI 2，保留输入次序、频率标量类型和参考域，不再分别调用函数批次及每行资源测量。17项相关测试通过，19作用域原生调用为8／8／3，函数及资源输出与原路径一致。旧_function_summary单作用域包装以及engine中的旧导入别名删除，src／tests／scripts引用审计未留下调用。

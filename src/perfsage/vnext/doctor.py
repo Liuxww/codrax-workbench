@@ -133,7 +133,7 @@ def _check_native(path):
     if hasattr(library,'perfsage_fence_chain_abi'):
         library.perfsage_fence_chain_abi.restype=ctypes.c_int
         fence_chain_abi=int(library.perfsage_fence_chain_abi())
-    capabilities['reverse_fence_chain']=(fence_chain_abi==3 and
+    capabilities['reverse_fence_chain']=(fence_chain_abi==6 and
         hasattr(library,'perfsage_reverse_fence_chains') and hasattr(library,'perfsage_rank_fence_impacts') and
         hasattr(library,'perfsage_select_fence_window') and hasattr(library,'perfsage_fence_explanation_coverage') and
         hasattr(library,'perfsage_rank_window_fence_impacts'))
