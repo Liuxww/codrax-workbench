@@ -29,8 +29,9 @@ def staged_trace(run,path,config,cancelled):
 def stage_sources(run, batch_id, sources, validate, cancelled):
     run_root = Path(run).resolve()
     root = run_root / 'case-inputs' / batch_id
-    if (run_root / 'case-inputs').exists():
-        _owned_files(run_root, run_root / 'case-inputs')
+    # Other source namespaces may be removed concurrently. Validate only our
+    # subtree and its resolved ancestry, never enumerate another worker's tree.
+    _owned_files(run_root, root)
     staged = []
     for source in sources:
         cancelled()

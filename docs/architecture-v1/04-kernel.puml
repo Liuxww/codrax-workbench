@@ -18,6 +18,7 @@ class LocalKernelClient <<adapter>> {
 class KernelSession <<C++>> {
   +query(request): FactView
   +resolve_fence_chains(markers, window, platform): DisjointStageScopes
+  +partition_frame_handoff(exact_frame, markers): ResponsibilityIntervals
   +analyze_batch(batch, cancel): ResultBatch
   +close(): void
   +resident_bytes(): uint64
@@ -30,6 +31,8 @@ class FactIndex <<C++>> {
   +prepare_state_axes(columns): PreparedStateColumns
   +register_wait_source(state_source, wakes): WaitSourceView
   +register_running_source(state_source): RunningSourceView
+  +open_query_session(thread_indexes): QuerySessionHandle
+  +query_source_batch(session, windows): OwnedFactColumns
   +observed_threads(columns): ThreadObservationBatch
   +capabilities(): CapabilitySet
 }
@@ -54,17 +57,18 @@ class DependencyInvestigator <<C++>> {
   +investigate(wait_graph, budget): DependencyResult
   +investigate_batch(wait_graphs, budgets): DependencyResults
   +plan_sleep_chain(source, scope, ancestry, budget): DependencyFactPlan
+  +locate_blocked_calls(scope, intervals): BlockedCallPositions
   +DependencyFactPlan: nodes, requests, request_ranges, remaining_budget
 }
 class DifferenceInvestigator <<C++>> {
   +compare(pair, facts, budget): DifferenceResult
   +compare_batch(raw_pairs, policies, budgets): DifferenceResults
-  +plan_pair_admission_batch(raw_headers, policy): PairAdmissionPlans
+  +plan_pair_admission_batch(raw endpoints, states, policy): Plans and header measurements
   +measure_and_investigate_batch(raw_scopes, frames): ResultBatch
   +bind_running_interrupt_delta(measured slots): RunningScope
   +plan_function_candidates(raw_deltas, marker_completeness, policy): CandidateWorkPlan
   +select_blocker_network_witness(raw_mechanisms, exclusions): StateWitness
-  +reduce_candidate_batch(raw_pairs, raw_candidate_measures): DifferenceDecisions
+  +reduce_candidate_batch(raw_pairs, raw_candidate_measures): Decisions and source codes
 }
 class StatisticsProjector <<C++>> {
   +project(decisions, accounting): MeasurementBatch

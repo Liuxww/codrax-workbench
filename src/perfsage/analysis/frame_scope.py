@@ -1,7 +1,7 @@
 """Compose exact-ID Android frame facts; reuse the existing bounded queries.
 
-The scope is thread time, not elapsed wall time. Harmony RS is not an app
-RenderThread. Only a proven direct wait on this frame's renderer is removed.
+Complete postAndWait hands responsibility to the exact frame's RenderThread.
+Display facts remain unchanged. Scopes without this marker retain legacy behavior.
 """
 from .function_load import canonical_node_key
 from ..aosp_frame_identity import frame_id
@@ -83,13 +83,29 @@ def _part_node(index, identity):
     return 'frame-part:%s:%s' % (index,identity) if identity is not None else None
 
 
+def _scope_binder(parts):
+    binder = dict(events=[],pairs=[],ambiguous=[],pairing_claim=False,wait_owner_claim=False)
+    for key in ('events','pairs','ambiguous'):
+        seen=set()
+        for part in parts:
+            for row in (part.get('binder_context') or {}).get(key) or []:
+                # Bounded queries borrow source records; do not recount one
+                # transaction which intersects several responsibility slices.
+                if id(row) not in seen:
+                    seen.add(id(row));binder[key].append(row)
+    binder['pairing_claim']=bool(binder['pairs'])
+    return binder
+
+
 def compose_frame_scope(raw, query, main, a, b, query_facts, merge_results, subtract):
     linked = linked_renderer(raw, query, main, a, b)
     if linked is None: return main
     render_tid, left, right, identity = linked
     main_tid = int(query['thread_id'])
+    from .frame_handoff_kernel import handoff_plan
+    plan = handoff_plan(main.get('functions') or [], a, b, identity)
     excluded = []
-    for segment in (main.get('sleep_investigation') or {}).get('segments') or []:
+    for segment in ([] if plan else (main.get('sleep_investigation') or {}).get('segments') or []):
         direct = [row for row in (segment.get('wakeup_source_graph') or {}).get('edges') or []
                   if row.get('waker_tid') == render_tid and row.get('wakee_tid') == main_tid]
         # Attribute only the explicitly observed dependency intervals, not the
@@ -98,6 +114,8 @@ def compose_frame_scope(raw, query, main, a, b, query_facts, merge_results, subt
             x = max(a, left, int(segment['start_ns']), int(interval['start_ns']))
             y = min(b, right, int(segment['end_ns']), int(interval['end_ns']))
             if y > x: excluded.append((x, y))
+    if plan:
+        excluded = [(x,y) for owner,x,y in plan if owner==1]
     kept = subtract([(a, b)], excluded)
     def request(tid, x, y):
         item = dict(query, thread_id=tid, start_time_us=x//1000, end_time_us=(y+999)//1000,
@@ -107,15 +125,17 @@ def compose_frame_scope(raw, query, main, a, b, query_facts, merge_results, subt
             item['investigation_profile'] = 'all'
             item.pop('investigation_profiles', None)
         return item
-    requests = [request(render_tid, left, right)]
+    render_ranges = excluded if plan else [(left,right)]
+    requests = [request(render_tid,x,y) for x,y in render_ranges]
     if excluded: requests.extend(request(main_tid, x, y) for x, y in kept)
     facts = query_facts(raw, requests)
-    renderer = facts[0]
-    main_parts = facts[1:] if excluded else [main]
+    render_parts = facts[:len(render_ranges)]
+    main_parts = facts[len(render_ranges):] if excluded else [main]
     # Split markers keep one call identity even when a removed wait divided
     # their measured interval. Their tree IDs remain piece-local.
     parts = []
-    for tid, source in [(main_tid, row) for row in main_parts]+[(render_tid, renderer)]:
+    sources = [(main_tid, row) for row in main_parts]+[(render_tid,row) for row in render_parts]
+    for tid, source in sources:
         parts.append(_tag(source, tid))
     merged = merge_results(parts)
     # Restore per-thread namespace after the generic disjoint-interval merger.
@@ -126,8 +146,8 @@ def compose_frame_scope(raw, query, main, a, b, query_facts, merge_results, subt
         row['id'] = _part_node(*row['id'])
         if row.get('parent_id') is not None: row['parent_id'] = _part_node(*row['parent_id'])
     from .columns import combine
-    original_parts=main_parts+[renderer]
-    all_functions=combine(original_parts,all_functions,[main_tid]*len(main_parts)+[render_tid],
+    original_parts=main_parts+render_parts
+    all_functions=combine(original_parts,all_functions,[tid for tid,_ in sources],
         lambda index,tid,value:_part_node(index,_thread_node(tid,value)))
     sleep = dict(segments=[], blocker_ranking=[], top_blocker=None)
     for index, part in enumerate(parts):
@@ -155,21 +175,39 @@ def compose_frame_scope(raw, query, main, a, b, query_facts, merge_results, subt
         association='vsync_linked_render_thread',
         thread_name=(raw.get('thread_names') or {}).get(str(render_tid),''))
         for row in all_functions if row.get('thread_id')==render_tid]
-    output['android_frame_scope'] = dict(version=1, frame_vsync_id=identity,
+    if plan:
+        output['frame_display_states_ns'] = dict(main.get('states_ns') or {})
+        output['frame_display_unknown_ns'] = main.get('unknown_ns',0)
+        # Additional mechanisms must consume the owned slices as well, never
+        # the main's discarded full-window scenario/network records.
+        for key in ('scenario_evidence','network_requests','network_scope_ns'):
+            output.pop(key,None)
+            if key in merged: output[key]=merged[key]
+        output['binder_context']=_scope_binder([part for _,part in sources])
+    output['android_frame_scope'] = dict(version=2 if plan else 1, frame_vsync_id=identity,
         main_thread_id=main_tid, render_thread_id=render_tid, start_ns=a, end_ns=b,
         render_start_ns=left, render_end_ns=right,
         excluded_main_render_wait_ns=(b-a)-sum(y-x for x,y in kept),
-        total_thread_duration_ns=sum(y-x for x,y in kept)+(right-left),
-        excluded_intervals_ns=excluded, accounting='cumulative_thread_time',
+        total_thread_duration_ns=sum(y-x for x,y in kept)+sum(y-x for x,y in render_ranges),
+        excluded_intervals_ns=excluded, accounting='responsibility_path' if plan else 'cumulative_thread_time',
         thread_states=[dict(thread_id=tid, states_ns=part.get('states_ns') or {},
                            unknown_ns=part.get('unknown_ns', 0))
-                       for tid,part in [(main_tid,row) for row in main_parts]+[(render_tid,renderer)]])
+                       for tid,part in sources])
     # State-specific decisions need per-thread priority and kernel facts, not
     # duplicate charts, call trees or recursively collected Sleep payloads.
+    components = sources
+    if plan:
+        output['android_frame_scope']['ownership_intervals'] = [
+            dict(thread_id=main_tid if owner==0 else render_tid,start_ns=x,end_ns=y) for owner,x,y in plan]
+        components = []
+        for tid in (main_tid,render_tid):
+            local=[part for owner,part in sources if owner==tid]
+            if local:
+                components.append((tid,dict(merge_results(local),thread_id=tid,binder_context=_scope_binder(local))))
     output['frame_thread_facts'] = [
         {key:part[key] for key in ('thread_id','states_ns','unknown_ns','resource_context',
                                   'kernel_wait_context','binder_context','thread_business_context') if key in part}
-        for part in parts]
+        for _,part in components]
     # Shared device frequency facts must not be counted once per participant.
     for key in ('cpu_frequency_points', 'cpu_frequency_intervals', 'cpu_frequency_limit_intervals'):
         # The main query covers the full analysis window on all CPUs. Its

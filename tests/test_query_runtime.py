@@ -63,12 +63,12 @@ def test_bounded_queue_preserves_order_and_cancels_on_failure():
             return future
     pool = Pool()
     results = bounded_results(pool, lambda i: i*2, range(10), 2)
-    assert next(results) == 0 and len(pool.futures) == 2
-    assert next(results) == 2 and len(pool.futures) == 3
+    assert next(results) == 0 and len(pool.futures) == 4
+    assert next(results) == 2 and len(pool.futures) == 4
     assert next(results) == 4 and len(pool.futures) == 4
     with pytest.raises(ValueError, match='failure'):
         next(results)
-    assert len(pool.futures) == 5 and pool.futures[-1].cancelled()
+    assert all(future.done() or future.cancelled() for future in pool.futures)
 
 
 def test_independent_sources_overlap_but_aliases_never_race():

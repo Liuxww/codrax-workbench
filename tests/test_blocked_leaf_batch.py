@@ -32,10 +32,13 @@ def test_batch_matches_independent_oracle_and_submits_once(monkeypatch):
         functions=encoded(rows);before=len(calls)
         outputs=sleep_kernel.blocked_leaves_many(functions,scopes)
         assert calls[before:]==[30]
+        raw=sleep_kernel.blocked_leaves_many(rows,scopes)
+        assert calls[before:]==[30,30]
         for (a,b),output in zip(scopes,outputs):
             leaf=_blocked_leaf(rows,a,b);parent=blocked_call(rows,leaf)
             assert (functions[int(output[0])] if output[0]>=0 else None)==leaf
             assert (functions[int(output[1])] if output[1]>=0 else None)==parent
+        assert [v.tolist() for v in raw]==[v.tolist() for v in outputs]
 
 
 def test_unsupported_window_does_not_disable_valid_siblings():
@@ -46,3 +49,32 @@ def test_unsupported_window_does_not_disable_valid_siblings():
     assert values[0].tolist()==[0,0] and values[1:3]==[None,None]
     assert values[3].tolist()==[-1,-1]
     assert sleep_kernel.blocked_leaves_many(functions,[])==[]
+
+
+def test_ambiguous_raw_identity_retains_reference_domain():
+    if not supports('perfsage_blocked_leaves_many'):pytest.skip('batched leaf unavailable')
+    row=dict(id=1,name='work',parent_id=None,start_ns=0,end_ns=100)
+    for rows in ([dict(row,id=None)],[row,row],[row,dict(row,id=2,thread_id=2)],
+                 [dict(row,start_ns=.5)],[dict(row,name=' work ')]):
+        assert sleep_kernel.blocked_leaves_many(rows,[(0,50)])==[None]
+
+
+def test_recursive_fact_delivery_batches_selected_episodes_without_changing_scope(monkeypatch):
+    from perfsage import trace_pipeline_vnext as pipeline
+    from copy import deepcopy
+    raw=dict(states={'7':[[0,100,'sleep',1,2,0],[100,120,'running',2,3,0],
+                          [120,220,'sleep',3,4,0],[220,230,'sleep',4,5,0]]},
+             wakes={},thread_names={},functions={})
+    functions=[dict(id=1,parent_id=None,name='wait',start_ns=0,end_ns=230)]
+    query={'sleep_wakeup_min_duration_us':.05}
+    original=sleep_kernel.blocked_leaves_many;calls=[]
+    monkeypatch.setattr(sleep_kernel,'blocked_leaves_many',lambda f,w:[None]*len(w))
+    expected=pipeline._sleep_scope_facts(deepcopy(raw),7,0,230,functions,'python',{},query)
+    def batch(rows,windows):
+        calls.append(windows)
+        return original(rows,windows)
+    monkeypatch.setattr(sleep_kernel,'blocked_leaves_many',batch)
+    actual=pipeline._sleep_scope_facts(deepcopy(raw),7,0,230,functions,'python',{},query)
+    assert actual==expected
+    assert calls==[[(0,100),(120,220)]]
+    assert actual['skipped_short_sleep_count']==1

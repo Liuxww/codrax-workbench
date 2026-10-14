@@ -35,6 +35,7 @@ struct PerfsageFrameNode {
     const PerfsageScenarioScope* scenarios;
     const int64_t* pair_functions;size_t pair_function_count; // name group,raw delta,incomplete marker
     int64_t pair_minimum;
+    const int64_t* excluded_mechanisms; // 17 mechanism flags, identity supplied by adapter
 };
 struct PerfsageFrameOutput {
     int64_t* plans; // six (automatic + five forced) rows of four
@@ -50,6 +51,7 @@ struct PerfsageFrameOutput {
     const int64_t* pair_functions;size_t pair_function_size; // status (skip/incomplete/work),amount
     int64_t priority_choices[4]; // target row,blocker row,target duration,target minimum
     int64_t function_counts[2],known_state_total;
+    int64_t verdicts[20]; // five states: mechanism,measured impact,supported,known
 };
 PERFSAGE_KERNEL int perfsage_frame_engine_abi();
 
@@ -95,6 +97,7 @@ struct PerfsagePairedFrameRequest {
     int64_t* available;
     int64_t* candidate_rows;size_t candidate_capacity;size_t* candidate_count;
     int64_t* baseline_ready;
+    int64_t* primary_mechanisms; // five state witness codes; -1 insufficient, -2 not investigated
 };
 PERFSAGE_KERNEL int perfsage_paired_frames_abi();
 PERFSAGE_KERNEL int perfsage_analyze_paired_frames(const PerfsageAnalysisMeasurement*,

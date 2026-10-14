@@ -33,6 +33,8 @@ class Scheduler:
         self.wake_event=Event()
         self.guard=RLock();self.started=False;self.last_project=None;self.last_user={}
         self.observed_memory=0
+        from .output_sampler import OutputSizeSampler
+        self.output_sampler=OutputSizeSampler(self.limits['workers'],lambda roots:_output_size(roots))
         self.process_limit=self.limits.get('max_task_processes',
             self.limits['workers']+self.limits['max_parse_workers']+6)
         from .result_cleanup import ResultCleanup
@@ -117,12 +119,13 @@ class Scheduler:
             sample['memory_budget_bytes']=self.limits['max_tree_rss_bytes']
             sample['disk_free_bytes']=shutil.disk_usage(self.store.root).free
             output_limit=self.limits.get('max_output_bytes')
-            if output_limit is not None and time.monotonic()-item.get('last_output_check',0)>5:
+            if output_limit is not None:
                 workspace=execution_workspace(self.store,job)
                 run=job['engine_run_id']
                 roots=[workspace/run,workspace/'e'/run] if run else []
-                item['output_bytes']=_output_size(roots)
-                item['last_output_check']=time.monotonic()
+                observed=self.output_sampler.sample((job_id,job['attempt']),roots)
+                if observed is not None:item['output_bytes']=observed
+                sample['output_sample_complete']=observed is not None
             sample['output_bytes']=item.get('output_bytes',0)
             from .job_progress import ProgressWriter,with_progress,read_progress
             job=with_progress(self.store.root,job)
@@ -210,6 +213,7 @@ class Scheduler:
                                'WHERE job_id=? AND number=?',(state,time.time(),'exit_'+str(code),job_id,job['attempt']))
                     if progress.get('phase'):
                         db.execute('UPDATE attempts SET phase=? WHERE job_id=? AND number=?',(progress['phase'],job_id,job['attempt']))
+                self.output_sampler.discard((job_id,job['attempt']))
                 tree.close();del self.active[job_id]
     def _queue(self,kind):
         with self.store.db() as db:
@@ -365,7 +369,10 @@ class Scheduler:
                     if free<=0:break
                     demand=(preparation_demand(self.store,chosen,self.limits['workers']) if kind=='prepare' else
                             worker_demand(self.store,chosen,validate_request(chosen),self.limits['workers']))
-                    share=max(1,free//len(rows))
+                    # Preparation includes slow directory/metadata IO. Share
+                    # its capacity across independent paths; ready analysis
+                    # uses available compute capacity without a queue divisor.
+                    share=max(1,free//len(rows)) if kind=='prepare' else free
                     allocation=demand if chosen['engine_run_id'] else min(demand,free,share)
                     self._launch(chosen,allocation)
     def stop(self):
@@ -385,4 +392,4 @@ class Scheduler:
         while self.active and time.monotonic()<deadline:self.tick();time.sleep(.1)
         with self.guard:
             for item in self.active.values():item['tree'].terminate()
-            self._poll();self.result_cleanup.close();self.lock.close();self.started=False
+            self._poll();self.result_cleanup.close();self.output_sampler.close();self.lock.close();self.started=False

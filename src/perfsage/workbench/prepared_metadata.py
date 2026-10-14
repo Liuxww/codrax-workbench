@@ -1,9 +1,12 @@
 """Dataset-owned auxiliary facts, independent of parser/analysis versions."""
 import json
 import os
+import logging
 from pathlib import Path
 from .contracts import WorkbenchError, request_digest
 from ..vnext.artifact_io import write_json
+
+LOG=logging.getLogger(__name__)
 
 
 def contexts(entries):
@@ -41,7 +44,11 @@ def qualify_sources(sources,identities):
         if identity:source.update(identity)
 
 
-def prepare(store,dataset,request,manifest,cancelled,progress=None):
+def _check_metadata_cancel(cancelled):
+    if cancelled():raise WorkbenchError('cancelled',409)
+
+
+def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=None):
     """No Trace reading: invoke existing auxiliary adapters before publication."""
     entries=manifest['entries']
     if not request.get('version_groups') and not any(row.get('root_id') for row in entries):
@@ -75,6 +82,9 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None):
                     path=item.get('file_path') or item['name'],**context))
     io_config=io_converter_config(tool_dir)
     identities=source_identities(request)
+    from .version_units import capture_name
+    capture_names={(group['side'],item['id']):capture_name(item) for group in request.get('version_groups',[])
+                   for item in group['items'] if item['kind']=='trace'}
     qualify_sources(sources,identities)
     # Retry must feed the original inode inputs to the adapter, never its
     # previous normalized result (which may have a different input schema).
@@ -95,21 +105,22 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None):
     if old and old.get('identity')==identity:
         # Validate derived map presence; missing artifacts are regenerated.
         if all(Path(row['path']).is_file() and file_digest(row['path'])==row.get('sha256') for row in old.get('maps',[])):
-                return attach(manifest,old,grouped,aliases,identities)
+                return attach(manifest,old,grouped,aliases,identities,capture_names)
     if cancelled():raise WorkbenchError('cancelled',409)
     # A compact project-owned location also works with Windows MAX_PATH.
     root=store.project_dir(dataset['project_id'])/'metadata'/request_digest([dataset['id'],identity])[:32]
     if progress:progress('operation_sequence',operations=0)
-    local=collect(root,sources,'frame_duration',tool_dir)
+    local=collect(root,sources,'frame_duration',tool_dir,workers=workers)
     if cancelled():raise WorkbenchError('cancelled',409)
     local['scopes']=directory_scopes(local['scopes'],sources)
     maps=[]
     if progress:progress('inode_mapping',directories=0)
     unique={source['data_directory']:source for source in sources}
-    for position,(directory,source) in enumerate(sorted(unique.items())):
+    def convert(item):
+        position,(directory,source)=item
         if cancelled():raise WorkbenchError('cancelled',409)
         files=source.get('io_map_files',[])
-        if not files:continue
+        if not files:return None
         if io_config is None:raise WorkbenchError('inode_preparation_failed',message='inode 映射工具未安装，请检查内部工具。')
         query=dict(schema=MAP_REQUEST_SCHEMA,data_directory=directory,
                    semantic_version=io_config['semantic_version'],io_map_files=files)
@@ -117,7 +128,15 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None):
         try:result=_execute(root/str(position),query,io_config,validator=_validate_directory_map)
         except Exception as exc:raise WorkbenchError('inode_preparation_failed',message='inode 映射生成失败，请检查内部工具后重新准备数据。') from exc
         path=root/('inode-%d.json'%position);write_json(path,result['records'])
-        maps.append(dict(data_directory=directory,path=str(path),sha256=file_digest(path)))
+        return dict(data_directory=directory,path=str(path),sha256=file_digest(path))
+    from concurrent.futures import ThreadPoolExecutor
+    from ..query_runtime import bounded_results
+    jobs=list(enumerate(sorted(unique.items())))
+    capacity=max(1,int(workers or 1))
+    if capacity>1 and len(jobs)>1:
+        with ThreadPoolExecutor(max_workers=min(capacity,len(jobs))) as pool:
+            maps=[row for row in bounded_results(pool,convert,jobs,capacity,lambda:_check_metadata_cancel(cancelled)) if row is not None]
+    else:maps=[row for row in map(convert,jobs) if row is not None]
     metadata=dict(schema='perfsage-prepared-metadata/1',identity=identity,
                   directories=list(dict.fromkeys((old or {}).get('directories',[])+[str(root)])),
                   scopes=local['scopes'],status=local['status'],maps=maps,
@@ -133,7 +152,7 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None):
     if cancelled():raise WorkbenchError('cancelled',409)
     write_json(root/'metadata.json',metadata)
     if progress:progress('auxiliary_ready',operations=len(local['scopes']),inode_directories=len(maps))
-    return attach(manifest,metadata,grouped,aliases,identities)
+    return attach(manifest,metadata,grouped,aliases,identities,capture_names)
 
 
 def attach_prepared_map(context,by_directory):
@@ -144,7 +163,7 @@ def attach_prepared_map(context,by_directory):
     return context
 
 
-def attach(manifest,metadata,grouped,aliases,identities):
+def attach(manifest,metadata,grouped,aliases,identities,capture_names=None):
     by_directory={row['data_directory']:row['path'] for row in metadata['maps']}
     for row in manifest['entries']:
         if row['kind']!='trace':continue
@@ -153,6 +172,8 @@ def attach(manifest,metadata,grouped,aliases,identities):
         if context:
             context=dict(context)
             context['prepared_source_id']=aliases.get(row['asset_id'],row['asset_id'])
+            name=(capture_names or {}).get((row['side'],context['prepared_source_id']))
+            if name:context['capture_name']=name
             descriptors=[dict(context,path=row['path'],side=row['side'],source_id=context['prepared_source_id'])]
             qualify_sources(descriptors,identities)
             context.update({key:descriptors[0][key] for key in ('business_identity_required','case_directory') if key in descriptors[0]})
@@ -180,5 +201,13 @@ def for_analysis(store,request):
                 verified.add(identity)
         role=(request.get('dataset_roles') or {}).get(dataset_id)
         scopes.extend(dict(value,side=role or value['side']) for value in metadata.get('scopes',[]))
-        coverage.extend(dict(value,side=role or value['side']) for value in metadata.get('coverage',[]))
+        catalog=metadata.get('status',{}).get('scope_catalog',{})
+        statuses={(value['side'],str(Path(value['data_directory']).resolve())):value['status']
+                  for value in catalog.get('sources',[])}
+        for value in metadata.get('coverage',[]):
+            status=statuses.get((value['side'],str(Path(value['data_directory']).resolve())),
+                                catalog.get('status','succeeded'))
+            coverage.append(dict(value,side=role or value['side'],status=status))
+        LOG.warning('stage=operation_prepared dataset_id=%s scopes=%d coverage=%d catalog_status=%s',
+                    dataset_id,len(metadata.get('scopes',[])),len(metadata.get('coverage',[])),catalog.get('status','unavailable'))
     return dict(scopes=scopes,coverage=coverage) if coverage else None

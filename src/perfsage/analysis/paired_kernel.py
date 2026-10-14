@@ -30,6 +30,10 @@ def plan_many(pairs,constraints=None,policy=None):
     """Submit raw frame headers once; native owns admission and state ordering."""
     pairs=list(pairs);output=[None]*len(pairs)
     if not pairs or not supports('perfsage_plan_pairs'):return output
+    if not supports('perfsage_pair_admission_abi'):return output
+    from perfsage.interval_ops import native_library
+    library=native_library()
+    if _bound(library,'perfsage_pair_admission_abi',())()!=2:return output
     import math
     policy=policy or {};minimum=float(policy.get('mechanism_min_impact_ms',1))
     ratio=float(policy.get('mechanism_min_impact_ratio',.10))
@@ -39,21 +43,22 @@ def plan_many(pairs,constraints=None,policy=None):
     rows=[];positions=[]
     for position,(target,baseline) in enumerate(pairs):
         durations=[f['end_ns']-f['start_ns'] for f in (target,baseline)]
+        endpoints=[f[field] for f in (target,baseline) for field in ('start_ns','end_ns')]
+        if any(not isinstance(v,int) or abs(v)>2**53-1 for v in endpoints):continue
         results=[f.get('result') or {} for f in (target,baseline)]
-        extents=[(r.get('android_frame_scope') or {}).get('total_thread_duration_ns') or max(0,d)
-                 for r,d in zip(results,durations)]
+        extents=[(r.get('android_frame_scope') or {}).get('total_thread_duration_ns') or -1 for r in results]
+        if any(not isinstance(v,int) or not -1<=v<=2**53-1 for v in extents):continue
+        if any(((r.get('android_frame_scope') or {}).get('total_thread_duration_ns',0) or 0)<0 for r in results):continue
         unknown=[r.get('unknown_ns',0) for r in results]
         flags=[int(allowed is not None and target.get('thread_id') not in allowed),
                int(any((r.get('thread_identity') or {}).get('status')=='multiple_incarnations' for r in results))]
         states=[r.get('states_ns',{}).get(state,0) for r in results for state in STATES]
-        row=durations+extents+unknown+flags+states
-        if any(not isinstance(v,int) or not 0<=v<=2**53-1 for v in row):continue
+        if any(not isinstance(v,int) or not 0<=v<=2**53-1 for v in durations+unknown+flags+states):continue
         if any(sum(states[i:i+5])>2**53-1 for i in (0,5)):continue
-        rows.append(row);positions.append(position)
+        rows.append(endpoints+extents+unknown+flags+states);positions.append(position)
     if not rows:return output
-    columns=np.asarray(rows,dtype=np.int64);plans=np.empty((len(rows),13),dtype=np.int64)
-    from perfsage.interval_ops import native_library
-    invoke=_bound(native_library(),'perfsage_plan_pairs',(_IP,ctypes.c_size_t,ctypes.c_double,ctypes.c_double,_IP))
+    columns=np.asarray(rows,dtype=np.int64);plans=np.empty((len(rows),21),dtype=np.int64)
+    invoke=_bound(library,'perfsage_plan_pairs',(_IP,ctypes.c_size_t,ctypes.c_double,ctypes.c_double,_IP))
     code=invoke(columns.ctypes.data_as(_IP),len(rows),minimum,ratio,plans.ctypes.data_as(_IP))
     if code==2:return output
     if code:raise RuntimeError('native pair admission rejected')

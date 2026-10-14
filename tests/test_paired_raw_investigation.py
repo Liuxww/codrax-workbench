@@ -87,6 +87,11 @@ def test_pair_investigates_largest_state_delta_first_not_fixed_state_order(monke
         visited.append(kwargs['selected_state'])
         return original(*args,**kwargs)
     monkeypatch.setattr(paired,'analyze_observation',analyze)
+    project=paired._project_pair_observation
+    def project_root(observation,facts,constraints,policy,selected_state):
+        if observation.get('_pair_candidate_threshold') is not None:visited.append(selected_state)
+        return project(observation,facts,constraints,policy,selected_state)
+    monkeypatch.setattr(paired,'_project_pair_observation',project_root)
     outcome=paired.investigate_pair(target,baseline)
     assert visited==['sleep','running']
     assert outcome['investigation_order']==visited
@@ -107,11 +112,14 @@ def test_root_candidate_does_not_hide_concrete_running_difference():
 
 def test_supply_delta_compares_measured_baseline_supply_not_all_running(monkeypatch):
     import perfsage.analysis.paired as paired
+    from perfsage.analysis import rules
     target=finding('t',100_000_000,100_000_000)
     baseline=finding('b',50_000_000,50_000_000)
-    monkeypatch.setattr(paired,'analyze_observation',lambda *args,**kwargs:([
+    projection=lambda *args,**kwargs:([
         dict(mechanism='cpu_supply',status='supported',state='running',
-             supply_counterfactual={'impact_duration_ns':30_000_000})],[],None))
+             supply_counterfactual={'impact_duration_ns':30_000_000})],[],None)
+    monkeypatch.setattr(paired,'analyze_observation',projection)
+    monkeypatch.setattr(rules,'_project_observation',projection)
     monkeypatch.setattr(paired,'_observe_running_supply',lambda *args,**kwargs:
         dict(coverage_ratio=1,impact_duration_ns=2_000_000))
     cause=paired.investigate_pair(target,baseline)['causes'][0]

@@ -6,7 +6,7 @@ from threading import Event,Lock
 from .contracts import WorkbenchError,request_digest
 from .storage import encode
 from .version_provider import create_provider
-from .version_units import execution_identity
+from .version_units import execution_identity,capture_name
 from .input_inventory import input_kind
 from .prepared_metadata import contexts,attach_prepared_map
 from .version_transfer import acquire_item
@@ -96,7 +96,7 @@ class VersionSourceLifecycle:
                         item['revision'],item.get('file_path'),item['size'],item.get('sha256')])
                     source_id=stable_id('version-source',[data['id'],key,side,acquisition_identity])
                     folder=Path((identity or {}).get('case_directory','unidentified')).name
-                    planned=self.store.project_dir(data['project_id'])/'planned-version'/source_id/folder/'hitrace'/Path(item['name']).name
+                    planned=self.store.project_dir(data['project_id'])/'planned-version'/source_id/folder/'hitrace'/capture_name(item)
                     auxiliary=dict(grouped.get(context) or {})
                     auxiliary.update(next((row.get('prepared_context') or {} for row in manifest.get('entries',[]) if row.get('context_key')==context),{}))
                     auxiliary=attach_prepared_map(auxiliary,prepared_maps)
@@ -105,7 +105,7 @@ class VersionSourceLifecycle:
                         max_size_bytes=frozen['limits']['max_upload_bytes'],
                         acquisition_ref=ref,business_identity_required=True)
                     row['acquisition_identity']=acquisition_identity
-                    row.update(auxiliary,prepared_source_id=item['id'],capture_name=Path(item['name']).name)
+                    row.update(auxiliary,prepared_source_id=item['id'],capture_name=capture_name(item))
                     if identity:row.update(identity)
                     row['plan_identity']=stable_id('source-plan',row)
                     self.objects[ref]=dict(dataset=data,request=frozen,group=group,item=item,context=context,source=row)

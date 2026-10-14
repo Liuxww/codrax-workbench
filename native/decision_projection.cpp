@@ -7,6 +7,56 @@
 #include <set>
 #include <unordered_set>
 #include <vector>
+#include <string>
+
+// Exact-frame association is established by the caller. Partition the frame's
+// responsibility path, replacing main-thread postAndWait by renderer time.
+// Input rows: start,end,marker complete,exact main frame. Output rows: owner (0 main/1 render),
+// start,end. Empty output means no complete handoff, retaining the old scope.
+PERFSAGE_KERNEL int perfsage_frame_handoff(const int64_t* rows,
+        const char* const* names,const size_t* sizes,size_t n,int64_t a,int64_t b,
+        int64_t* out,size_t capacity,size_t* count) try {
+    if(!count||a<0||b<=a||(n&&(!rows||!names||!sizes))||!out)return 2;
+    *count=0;std::vector<std::pair<int64_t,int64_t>> waits,frames;
+    for(size_t i=0;i<n;++i) {
+        const auto r=rows+i*4;
+        if(r[0]<0||r[1]<r[0]||r[2]<0||r[2]>1||r[3]<0||r[3]>1)return 2;
+        if(r[2]&&r[3])frames.emplace_back(r[0],r[1]);
+    }
+    if(frames.size()!=1)return 0;
+    for(size_t i=0;i<n;++i) {
+        const auto r=rows+i*4;
+        if(r[0]<0||r[1]<r[0]||(!names[i]&&sizes[i]))return 2;
+        const std::string name(names[i]?names[i]:"",sizes[i]);
+        // Accept the traced method and its qualified spelling, not arbitrary
+        // functions whose name merely contains the token.
+        const auto p=name.find("postAndWait");
+        if(p==std::string::npos||!r[2])continue;
+        if(r[0]<frames[0].first||r[1]>frames[0].second)continue;
+        const auto word=[](char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||
+            (c>='0'&&c<='9')||c=='_';};
+        if((p&&word(name[p-1]))||(p+11<name.size()&&word(name[p+11])))continue;
+        const auto x=std::max(a,r[0]),y=std::min(b,r[1]);
+        if(y>x)waits.emplace_back(x,y);
+    }
+    if(waits.empty())return 0;
+    std::sort(waits.begin(),waits.end());
+    std::vector<std::pair<int64_t,int64_t>> joined;
+    for(auto s:waits) {
+        if(!joined.empty()&&s.first<=joined.back().second)
+            joined.back().second=std::max(joined.back().second,s.second);
+        else joined.push_back(s);
+    }
+    std::vector<std::array<int64_t,3>> plan;int64_t cursor=a;
+    for(auto s:joined) {
+        if(cursor<s.first)plan.push_back({0,cursor,s.first});
+        plan.push_back({1,s.first,s.second});cursor=s.second;
+    }
+    if(cursor<b)plan.push_back({0,cursor,b});
+    if(plan.size()>capacity)return 3;
+    for(size_t i=0;i<plan.size();++i)std::copy(plan[i].begin(),plan[i].end(),out+i*3);
+    *count=plan.size();return 0;
+} catch(...) {return 1;}
 
 extern "C" int perfsage_exclusive_load(const int64_t*,const int64_t*,size_t,
     const int64_t*,const int64_t*,const int64_t*,const int64_t*,size_t,int64_t*);

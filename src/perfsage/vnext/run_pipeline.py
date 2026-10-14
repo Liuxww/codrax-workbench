@@ -44,6 +44,16 @@ class ParseExecution(Protocol):
 
 
 @dataclass(frozen=True)
+class RootCalculations:
+    """Borrow completed pure calculations; no publication or external budget."""
+    observations: List[Dict[str, Any]]
+    results: List[Any]
+    cache: 'StageCache'
+    policy: Dict[str, Any]
+    support_source_ids: Set[str]
+
+
+@dataclass(frozen=True)
 class AnalysisContext:
     """Run identity, imported configuration snapshot and orchestration resources."""
     run: Path
@@ -59,6 +69,7 @@ class AnalysisContext:
     investigation_runtime: Optional[InvestigationExecution] = None
     source_lifecycle: Optional['BatchSourceLifecycle'] = None
     parse_executor: Optional[ParseExecution] = None
+    root_calculations: Optional[RootCalculations] = None
 
 
 @dataclass(frozen=True)

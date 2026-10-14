@@ -29,6 +29,22 @@ PERFSAGE_KERNEL int perfsage_source_scope_query(const void*,const void*,int64_t,
 PERFSAGE_KERNEL int perfsage_trace_result_view(const void*,int64_t,const int64_t**,size_t*);
 PERFSAGE_KERNEL void perfsage_trace_result_free(void*);
 
+// Source-session fact module. Registration shares immutable thread indexes;
+// closing their adapter handles does not invalidate the session. Query results
+// own all numeric columns, independently of the session. Batch publication is
+// atomic: one invalid request leaves every output pointer null.
+struct PerfsageSourceQuery {
+    size_t thread;
+    const void* running_source;
+    int64_t excluded;
+    const int64_t* scopes;size_t count;
+};
+PERFSAGE_KERNEL int perfsage_query_session_abi();
+PERFSAGE_KERNEL int perfsage_query_session_open(const void* const*,size_t,void**);
+PERFSAGE_KERNEL void perfsage_query_session_free(void*);
+PERFSAGE_KERNEL int perfsage_query_session_execute(const void*,
+    const PerfsageSourceQuery*,size_t,void**);
+
 // Wake columns: wakee,wait_start,timestamp,waker,source_line,source_index.
 // One source registration borrows five-state packed axes synchronously and
 // owns its validated numeric indexes. No per-thread empty function contexts.

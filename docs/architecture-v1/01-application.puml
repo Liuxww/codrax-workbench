@@ -44,6 +44,7 @@ class MetadataPreparation <<service>> {
   +prepare(selection, actor): ManifestRef
   +prepare_inventory(selection): ManifestRef
   +collect_operations(manifest): CaseMetadataRef
+  +operation_coverage(manifest): DirectoryPreparationStatus
 }
 class InputProgress <<service>> {
   +report(stage, finished, total, current_file, force): void
@@ -97,6 +98,7 @@ class UploadSink <<service>> {
   +check_external(expected_size): read-only owned part monitor
   +finish(context?): scan outside SQL / atomic quota and asset fence
   +abort(): remove owned unpublished part
+  +reserve(expected bytes): one filesystem quota promise; parallel lock-free known-size stream
 }
 class JobProgressSnapshot <<module>> {
   +read_progress(root, job_id, attempt): current telemetry

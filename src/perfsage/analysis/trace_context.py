@@ -138,6 +138,58 @@ class RegisteredThread:
         return QueryBatch(self.library, handle, self)
 
 
+class SourceQuerySession:
+    """One immutable source query module; Python transports labels, not plans."""
+    def __init__(self,contexts):
+        self.contexts=tuple(contexts)
+        if not self.contexts:raise ValueError('source session requires thread contexts')
+        self.library=self.contexts[0].library
+        if any(context.library is not self.library for context in self.contexts):
+            raise ValueError('source contexts must use the same native library')
+        handles=(_VP*len(self.contexts))(*(context.handle for context in self.contexts))
+        handle=_VP()
+        function=_bound(self.library,'perfsage_query_session_open',
+                        (ctypes.POINTER(_VP),ctypes.c_size_t,ctypes.POINTER(_VP)))
+        if function(handles,len(handles),ctypes.byref(handle)):
+            raise RuntimeError('source session registration failed')
+        self.handle=handle
+        self._release=weakref.finalize(self,self.library.perfsage_query_session_free,handle)
+
+    def query(self,requests):
+        """Requests are (context position, windows, source, tid, flags)."""
+        requests=list(requests)
+        columns=[];inputs=[]
+        for position,windows,source,tid,flags in requests:
+            if not 0<=position<len(self.contexts):raise ValueError('invalid source context position')
+            windows=list(windows);flags=list(flags)
+            if len(flags)!=len(windows):raise ValueError('scope policy count mismatch')
+            if not self.contexts[position].accepts(windows):raise ValueError('invalid source query windows')
+            packed=np.asarray([(a,b,int(flag)) for (a,b),flag in zip(windows,flags)],dtype=np.int64).reshape(-1,3)
+            columns.append(packed)
+            inputs.append(_SourceQuery(position,source.handle if source is not None else None,
+                source.positions.get(tid,-1) if source is not None else -1,
+                packed.ctypes.data_as(_IP),len(packed)))
+        requests_array=(_SourceQuery*len(inputs))(*inputs);outputs=(_VP*len(inputs))()
+        function=_bound(self.library,'perfsage_query_session_execute',
+            (_VP,ctypes.POINTER(_SourceQuery),ctypes.c_size_t,ctypes.POINTER(_VP)))
+        if function(self.handle,requests_array,len(inputs),outputs):
+            raise RuntimeError('source session execution failed')
+        results=[]
+        try:
+            for index,(position,*_) in enumerate(requests):
+                handle=_VP(outputs[index]);outputs[index]=None
+                results.append(QueryBatch(self.library,handle,self.contexts[position]))
+            return results
+        finally:
+            for handle in outputs:
+                if handle:self.library.perfsage_trace_result_free(_VP(handle))
+
+
+class _SourceQuery(ctypes.Structure):
+    _fields_=[('thread',ctypes.c_size_t),('running_source',_VP),('excluded',ctypes.c_int64),
+              ('scopes',_IP),('count',ctypes.c_size_t)]
+
+
 def register(functions, operator,*,source=None):
     """Encode a thread once; unsupported legacy identities use existing path."""
     if not supports('perfsage_trace_context_abi') or not hasattr(operator,'_packed') or tuple(getattr(operator,'states',())) != (

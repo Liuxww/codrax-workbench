@@ -47,6 +47,24 @@ def test_complete_merge_is_equal_and_never_runs_reference_arithmetic(monkeypatch
     assert _merge_interval_results(results)==expected and results==before
 
 
+def test_prepared_function_view_is_borrowed_without_intermediate_tree_copy():
+    from collections.abc import Mapping
+    from perfsage.trace_pipeline_vnext import _prepare_blocker_functions
+    results=pieces(8);before=deepcopy(results)
+    prepared=_prepare_blocker_functions(results,20)
+    expected=_merge_interval_results(results);expected['functions']=prepared
+    class UncopyableFunction(Mapping):
+        def __init__(self,row):self.row=row
+        def __getitem__(self,key):return self.row[key]
+        def __len__(self):return len(self.row)
+        def __iter__(self):raise AssertionError('discarded intermediate function copy')
+    for result in results:result['functions']=[UncopyableFunction(row) for row in result['functions']]
+    actual=_merge_interval_results(results,prepared_functions=prepared)
+    assert actual==expected and actual['functions'] is prepared
+    assert [dict(row.row) for result in results for row in result['functions']]==[
+        row for result in before for row in result['functions']]
+
+
 def test_unbounded_integer_keeps_exact_reference_domain():
     results=pieces(1);results[0]['states_ns']['running']=2**100
     assert fact_aggregation.merge_numbers(results,STATES) is None

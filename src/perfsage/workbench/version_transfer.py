@@ -29,6 +29,7 @@ def acquire_item(store,job,dataset,request,provider,group,item,context,kind,canc
     sink=UploadSink(store,job['project_id'],dataset['creator'],item['name'],group['side'],kind,request['limits'],
                     temporary_prefix=temporary_prefix(dataset['id']),serialize_stream_writes=False)
     try:
+        if item.get('size'):sink.reserve(item['size'])
         direct=provider.settings.get('download')
         if direct:
             from .version_path_downloads import download_path

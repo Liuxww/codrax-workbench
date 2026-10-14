@@ -17,7 +17,6 @@ from ..analysis.rules import (
     _running_supply,
     _merged_duration,
     _exclusive_function_load,
-    _leaf_function_load,
     _root_cause_label
 )
 from ..analysis.pipeline import analyze_observation, plan_evidence_query

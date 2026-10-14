@@ -44,6 +44,7 @@ struct Thread {
 };
 struct Result {std::array<std::vector<int64_t>,7> columns;};
 struct ThreadHandle {std::shared_ptr<const Thread> thread;};
+struct QuerySession {std::vector<ThreadHandle> threads;};
 template<size_t Width> struct SpanIndex {
     std::vector<std::array<int64_t,Width>> rows;
     std::vector<int64_t> maxima;
@@ -298,6 +299,41 @@ PERFSAGE_KERNEL int perfsage_trace_result_view(const void* handle,int64_t column
     *output=rows.data();*count=rows.size();return 0;
 }
 PERFSAGE_KERNEL void perfsage_trace_result_free(void* handle) {delete static_cast<Result*>(handle);}
+
+PERFSAGE_KERNEL int perfsage_query_session_abi() {return 1;}
+PERFSAGE_KERNEL int perfsage_query_session_open(const void* const* handles,size_t count,void** output) try {
+    if (!output) return 2;
+    *output=nullptr;
+    if (count&&!handles) return 2;
+    auto session=std::make_unique<QuerySession>();
+    session->threads.reserve(count);
+    for (size_t i=0;i<count;++i) {
+        if (!handles[i]) return 2;
+        session->threads.push_back(*static_cast<const ThreadHandle*>(handles[i]));
+    }
+    *output=session.release();return 0;
+} catch (...) {return 4;}
+PERFSAGE_KERNEL void perfsage_query_session_free(void* handle) {delete static_cast<QuerySession*>(handle);}
+PERFSAGE_KERNEL int perfsage_query_session_execute(const void* handle,
+        const PerfsageSourceQuery* requests,size_t count,void** output) try {
+    if ((count&&!output)) return 2;
+    for (size_t i=0;i<count;++i) output[i]=nullptr;
+    if (!handle || (count&&!requests)) return 2;
+    const auto& session=*static_cast<const QuerySession*>(handle);
+    std::vector<std::unique_ptr<Result>> results;
+    results.reserve(count);
+    for (size_t i=0;i<count;++i) {
+        const auto& request=requests[i];
+        if (request.thread>=session.threads.size()) return 2;
+        void* result=nullptr;
+        const auto code=perfsage_source_scope_query(&session.threads[request.thread],
+            request.running_source,request.excluded,request.scopes,request.count,&result);
+        if (code) return code;
+        results.emplace_back(static_cast<Result*>(result));
+    }
+    for (size_t i=0;i<count;++i) output[i]=results[i].release();
+    return 0;
+} catch (...) {return 4;}
 
 PERFSAGE_KERNEL int perfsage_sleep_aggregate(const int64_t* segments,size_t n,
         const int64_t* ranks,size_t m,const int64_t* spans,size_t k,void** output) try {

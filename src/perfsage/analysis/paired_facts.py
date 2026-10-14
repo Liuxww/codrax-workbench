@@ -162,37 +162,45 @@ def measure_pair(target,baseline):
     return measure_pairs([(target,baseline)])[0]
 
 
-def measure_pairs(pairs):
+def measure_pairs(pairs,*,metadata=None):
     """Bounded dual-side raw measurements; restore pair and side positions."""
     from itertools import islice
-    iterator=iter(pairs);output=[]
+    iterator=iter(pairs);output=[];headers=None if metadata is None else iter(metadata)
     while True:
         batch=list(islice(iterator,8))
-        if not batch:return output
-        output.extend(_measure_pair_batch(batch))
+        if not batch:
+            missing=object()
+            if headers is not None and next(headers,missing) is not missing:raise ValueError('pair metadata count mismatch')
+            return output
+        selected=None if headers is None else list(islice(headers,len(batch)))
+        if selected is not None and len(selected)!=len(batch):raise ValueError('pair metadata count mismatch')
+        output.extend(_measure_pair_batch(batch,metadata=selected))
 
 
-def _measure_pair_batch(pairs):
+def _measure_pair_batch(pairs,*,metadata=None):
     from .core import measure_analysis_scopes
     raw_results=[finding['result'] for pair in pairs for finding in pair]
     function_values,resource_values,columns=measure_analysis_scopes(raw_results,with_columns=True)
-    return _project_pair_measurements(pairs,function_values,resource_values,measured_columns=columns)
+    return _project_pair_measurements(pairs,function_values,resource_values,measured_columns=columns,metadata=metadata)
 
 
-def pair_metadata(target,baseline):
+def pair_metadata(target,baseline,*,admission=None):
     """Identity/state projection for admission, without traversing work facts."""
     target_states=target['result'].get('states_ns',{});base_states=baseline['result'].get('states_ns',{})
     return dict(status='paired',baseline_observation_id=baseline['observation_id'],
-        duration_delta_ns=(target['end_ns']-target['start_ns'])-(baseline['end_ns']-baseline['start_ns']),
+        duration_delta_ns=(int(admission[13]) if admission is not None else
+            (target['end_ns']-target['start_ns'])-(baseline['end_ns']-baseline['start_ns'])),
         metric_delta=((target.get('measurement') or {}).get('value')-(baseline.get('measurement') or {}).get('value')
             if isinstance((target.get('measurement') or {}).get('value'),(int,float)) and
                isinstance((baseline.get('measurement') or {}).get('value'),(int,float))
             else target.get('count',0)-baseline.get('count',0)),
-        state_delta_ns={name:target_states.get(name,0)-base_states.get(name,0)
+        state_delta_ns={name:(int(admission[14+('running','runnable','sleep','d','io').index(name)])
+            if admission is not None and name in ('running','runnable','sleep','d','io') else
+            target_states.get(name,0)-base_states.get(name,0))
             for name in sorted(set(target_states)|set(base_states))})
 
 
-def _project_pair_measurements(pairs,function_values,resource_values,*,measured_columns=None):
+def _project_pair_measurements(pairs,function_values,resource_values,*,measured_columns=None,metadata=None):
     """One bounded projection call for functions and integer resources of all pairs."""
     from .paired_kernel import measurement_deltas
     import numpy as np
@@ -244,7 +252,7 @@ def _project_pair_measurements(pairs,function_values,resource_values,*,measured_
     raw=rows.tolist() if measured_columns is not None else rows
     for target,baseline,tf,bf,resources,names,start,resource_start,layout in packets:
         functions=_project_function_deltas(names,raw,deltas,order[start:start+len(names)],start)
-        output.append(dict(pair_metadata(target,baseline),function_deltas=functions,
+        output.append(dict(metadata[len(output)] if metadata is not None else pair_metadata(target,baseline),function_deltas=functions,
             resource_delta=_project_resource_delta(*resources,layout,deltas[resource_start:resource_start+len(layout)])))
     return output
 
@@ -261,7 +269,7 @@ def _project_function_deltas(names,rows,deltas,order,offset=0):
     return functions
 
 
-def _project_precomputed_pair_measurements(pairs,columns,resource_values,*,resource_columns):
+def _project_precomputed_pair_measurements(pairs,columns,resource_values,*,resource_columns,metadata=None):
     """Restore the comparisons already calculated by the combined frame kernel."""
     output=[]
     for i,((target,baseline),(names,raw,deltas,order),(layout,differences)) in enumerate(zip(pairs,columns,resource_columns)):
@@ -270,7 +278,7 @@ def _project_precomputed_pair_measurements(pairs,columns,resource_values,*,resou
             frequency,limit=(value if value is not None else _reference_frequency_medians(finding['result']))
             resources.append(dict(median_cpu_frequency=frequency,median_cpu_max_limit=limit))
         resource_delta=_project_resource_delta(*resources,layout,differences)
-        output.append(dict(pair_metadata(target,baseline),
+        output.append(dict(metadata[i] if metadata is not None else pair_metadata(target,baseline),
             function_deltas=_project_function_deltas(names,raw.tolist(),deltas.tolist(),order.tolist()),
             resource_delta=resource_delta))
     return output

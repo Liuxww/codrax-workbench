@@ -14,3 +14,8 @@
 PERFSAGE_KERNEL int perfsage_select_sparse_blocker_work(const int64_t*,size_t,
     int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t*);
 PERFSAGE_KERNEL int perfsage_select_phase_work(const int64_t*,size_t,int64_t,int64_t,int64_t*);
+// Complete exact-frame postAndWait responsibility partition. Rows are
+// start,end,complete,exact-main-frame; output owner,start,end. Status 3 means
+// insufficient output capacity; no borrowed pointers survive the call.
+PERFSAGE_KERNEL int perfsage_frame_handoff(const int64_t*,const char* const*,
+    const size_t*,size_t,int64_t,int64_t,int64_t*,size_t,size_t*);

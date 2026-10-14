@@ -1,5 +1,27 @@
 # Codrax 内部版本数据工具适配指南
 
+## 按版本报告没有逐帧操作：诊断入口（2026-10-14）
+
+更新后重新创建分析任务，查看任务日志中的 `stage=operation_`。不需要上传真实 Trace 来定位阶段；先提供以下五阶段日志即可。完整操作目录为空、读取失败或帧跨越操作边界时，平台仍保留帧分析，不补造操作名称。
+
+| 阶段 | 核对项 |
+| --- | --- |
+| `operation_download` | 操作目录是否 acquired；404 会记录 object_unavailable，已缓存的缺失记录为 unavailable_cached；不会记录下载凭证 |
+| `operation_prepared` | 该数据集 scopes、coverage 和 catalog_status；失败或未安装的目录不能当成功准备结果复用 |
+| `operation_catalog` | operation_files、raw_records、retained_records、filtered_records、time_domains；原始记录大于零但过滤后为零，检查用例名、执行 ID、目标／基线、source_id 是否与请求一致 |
+| `operation_alignment` | observations、matched、unmatched 和 reasons；来源匹配后还需正确的时钟及完整区间覆盖。observations=0 时先检查 jank_detection／输入失败阶段，不能直接认定操作工具没返回 |
+| `operation_report` | frames 与 operation_frames；前一阶段已匹配而这里为空，定位结果保存／报告投影 |
+
+`operation_alignment` 的主要未匹配原因：`operation_catalog_empty`（没有操作记录）、`operation_source_mismatch`（来源／用例／执行 ID 不一致）、`case_identity_unavailable`（原目录不符合身份约定）、`clock_anchor_unavailable`（无法转换北京时间）、`frame_outside_operation_intervals`（不在操作内）、`frame_crosses_operation_boundary`（跨多个操作）、`clock_uncertainty_exceeds_operation`（时钟误差导致无法确认全帧覆盖）、`ambiguous_operation`（相同区间指向多个操作）。逐帧诊断保存在 analysis.json 的 finding.operation_alignment，并传递到报告数据。
+
+数据库 `file_path` 必须保留原始 Trace 文件名。`name` 可以是显示名，不能依赖它提供采集北京时间；下载后本地哈希文件名也不代表采集时刻。`scope_catalog.py` 的 start_us/end_us 是微秒，必须标明 time_domain 为 trace 或 unix；不得将秒或毫秒未经换算作为微秒返回。未知或候选操作不会进入已确认的操作统计。
+
+Linux 可从任务日志筛选（将路径替换成实际工作区）：
+
+```bash
+grep 'stage=operation_' '<工作区>/logs/<job-id>-<attempt>.log'
+```
+
 更新日期：2026-10-08。面向内部数据服务开发人员和工作台接入人员。
 
 如由内部 Agent 实现 PerfSage 的 `local_tools/version_source.py`，优先使用 [本地工具完整适配指南](internal-agent-version-local-tools-guide.md)。该指南明确脚本、集中配置、workspace 下成品/临时路径、文件式调用和实施验收。本地文件传输现已接通，推荐只启动工作台；HTTP 传输保留兼容。

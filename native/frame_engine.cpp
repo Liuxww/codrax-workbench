@@ -332,7 +332,7 @@ StateWitness state_witness(const PerfsageFrameRequest& frame,size_t index,int64_
         }
     } else if (state==1) {
         result=calculated.runnable_branch==1?
-            StateWitness{5,calculated.priority_choices[2],true,true}:
+            StateWitness{5,depth?0:calculated.priority_choices[2],true,true}:
             StateWitness{7,state_amount(local,1),true,true};
     } else if (state==3 && calculated.auxiliary_sizes[1]) {
         const auto impact=calculated.auxiliary_columns[1][1];
@@ -364,7 +364,13 @@ StateWitness state_witness(const PerfsageFrameRequest& frame,size_t index,int64_
             if (out.blocker_priority[0]==1) nested={9,state_amount(frame.nodes[child],1),true,true};
             else if (out.blocker_priority[0]==2) nested={7,state_amount(frame.nodes[child],1),true,true};
             if (!nested.known) result.known=false;
-            else if (nested.supported) result={3,std::min(node.wait_facts[4],nested.impact),true,true};
+            else if (nested.supported) {
+                // Preserve wait_impact's zero-contribution fallback to the
+                // selected branch's observed amount. Nested priority-only
+                // hypotheses intentionally have no measured wait impact.
+                const auto contribution=node.wait_facts[4]?node.wait_facts[4]:out.plans[(state+1)*4+1];
+                result={3,std::min(contribution,nested.impact),true,true};
+            }
         }
     }
     if (result.mechanism>=0 && result.mechanism<17 && excluded[result.mechanism]) result.supported=false;
@@ -372,7 +378,7 @@ StateWitness state_witness(const PerfsageFrameRequest& frame,size_t index,int64_
 }
 }
 
-PERFSAGE_KERNEL int perfsage_paired_frames_abi() {return 5;}
+PERFSAGE_KERNEL int perfsage_paired_frames_abi() {return 6;}
 PERFSAGE_KERNEL int perfsage_analyze_paired_frames(const PerfsageAnalysisMeasurement* measurement,
     const PerfsageFrameRequest* frames,size_t count,const PerfsageFrameMeasurementBinding* bindings,
     size_t binding_count,const PerfsagePairedFrameRequest* pairs,size_t pair_count,void** handle) try {
@@ -381,7 +387,7 @@ PERFSAGE_KERNEL int perfsage_analyze_paired_frames(const PerfsageAnalysisMeasure
     for (size_t i=0;i<pair_count;++i) {
         const auto& p=pairs[i];
         if (p.frame>=count || p.binding>=binding_count || bindings[p.binding].frame!=p.frame ||
-            !p.decision || !p.excluded || !p.available || !p.candidate_count || !p.baseline_ready ||
+            !p.decision || !p.excluded || !p.available || !p.candidate_count || !p.baseline_ready || !p.primary_mechanisms ||
             (p.candidate_capacity&&(!p.candidate_rows||!p.decision->candidate_amounts))) return 2;
         *p.available=0;*p.candidate_count=0;*p.baseline_ready=0;
     }
@@ -394,9 +400,11 @@ PERFSAGE_KERNEL int perfsage_analyze_paired_frames(const PerfsageAnalysisMeasure
         auto q=*p.decision;q.candidates=nullptr;q.candidate_count=0;
         if (perfsage_decide_pairs(&q,1)) return 2;
         std::vector<int64_t> rows;bool complete=true;
+        std::array<int64_t,5> primary{{-2,-2,-2,-2,-2}};
         for (int64_t step=0;step<q.plan[1];++step) {
             const auto state=q.plan[7+step];auto witness=state_witness(frame,0,state,p.excluded);
             if (!witness.known) {complete=false;break;}
+            primary[static_cast<size_t>(state)]=witness.supported?witness.mechanism:-1;
             int64_t position=0;
             const auto append=[&](int64_t measured,int64_t bound) {
                 rows.insert(rows.end(),{state,position++,measured,bound});
@@ -439,11 +447,12 @@ PERFSAGE_KERNEL int perfsage_analyze_paired_frames(const PerfsageAnalysisMeasure
         if (!rows.empty()) std::copy(rows.begin(),rows.end(),p.candidate_rows);
         q.candidates=p.candidate_rows;q.candidate_count=rows.size()/4;
         if (perfsage_decide_pairs(&q,1)) return 2;
+        std::copy(primary.begin(),primary.end(),p.primary_mechanisms);
         *p.candidate_count=q.candidate_count;*p.available=1;
     }
     *handle=owned.release();return 0;
 } catch (...) {return 4;}
-PERFSAGE_KERNEL int perfsage_frame_engine_abi() {return 10;}
+PERFSAGE_KERNEL int perfsage_frame_engine_abi() {return 11;}
 
 namespace {
 struct FrameBatchResult {
@@ -463,6 +472,19 @@ PERFSAGE_KERNEL int perfsage_analyze_frames(const PerfsageFrameRequest* requests
             request.initial,request.initial_count,request.output,request.postorder,
             request.postorder_count,&result->frames[i]);
         if (code) return code;
+        // The kernel owns final state/dependency decisions. The adapter only
+        // restores source labels in the already computed postorder.
+        for (size_t node=0;node<request.count;++node) {
+            const auto* excluded=request.nodes[node].excluded_mechanisms;
+            if (!excluded) return 2;
+            for (size_t k=0;k<17;++k) if (excluded[k]!=0 && excluded[k]!=1) return 2;
+            for (int64_t state=0;state<5;++state) {
+                const auto verdict=state_witness(request,node,state,excluded);
+                auto* row=request.output[node].verdicts+state*4;
+                row[0]=verdict.mechanism;row[1]=verdict.impact;
+                row[2]=verdict.supported;row[3]=verdict.known;
+            }
+        }
     }
     *handle=result.release();return 0;
 } catch (...) {return 4;}

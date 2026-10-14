@@ -48,9 +48,29 @@ def blocked_leaf(functions,a,b):
 def blocked_leaves_many(functions,windows):
     windows=list(windows);results=[None]*len(windows)
     columns=getattr(functions,'_native_scope',None)
-    if columns is None or not supports('perfsage_blocked_leaves_many'):return results
+    if not supports('perfsage_blocked_leaves_many'):return results
     positions=[i for i,(a,b) in enumerate(windows) if isinstance(a,int) and isinstance(b,int) and 0<=a<=b<=2**53-1]
     if not positions:return results
+    if columns is None:
+        # Merged upstream facts retain disjoint identities but have no source
+        # column owner. Decode once for the whole plan, never per episode.
+        if not isinstance(functions,(list,tuple)) or any(not isinstance(row,dict) for row in functions):return results
+        from .function_load import canonical_node_key
+        try:
+            identities=[canonical_node_key(row.get('id')) for row in functions]
+            tids={row.get('thread_id') for row in functions}
+            if (any(identity is None for identity in identities) or len(set(identities))!=len(identities) or
+                len(tids)>1 or any(tid is not None and not isinstance(tid,int) for tid in tids) or
+                any(not isinstance(row.get('name'),str) or row['name']!=row['name'].strip() or
+                    not isinstance(row.get('start_ns'),(int,np.integer)) or
+                    not isinstance(row.get('end_ns'),(int,np.integer)) or
+                    not 0<=row['start_ns']<=row['end_ns']<=2**53-1 for row in functions)):return results
+        except (TypeError,ValueError):return results
+        from .core import prepare_function_scope
+        from .columns import ScopeColumns
+        packet=prepare_function_scope(functions,[],{},0,{})
+        if packet is None:return results
+        columns=ScopeColumns(packet.owner,packet.calls,packet.scheduler,packet.names,packet.ranks,packet.source_ids)
     owner,rows,_,names,ranks,_=columns
     if len(rows)!=len(functions):return results
     named=np.asarray([bool(str(row.get('name') or '').strip()) for row in functions],dtype=np.int64)

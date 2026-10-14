@@ -53,7 +53,7 @@ def test_shared_preparation_submission_parse_and_resume_without_full_hash(tmp_pa
     job=dict(id='job',project_id=mount['project_id'],attempt=1,engine_request_id='request')
     monkeypatch.setattr('perfsage.workbench.worker.frozen_inputs',lambda *args:[entry])
     monkeypatch.setattr('perfsage.workbench.worker.cancellation_requested',lambda *args:False)
-    submitted=submit_analysis(store,job,dict(configuration=config,kind='trace'))
+    submitted=submit_analysis(store,job,dict(dataset_ids=['data'],configuration=config,kind='trace'))
     assert detected==[]
     from perfsage.workbench.worker import execution_workspace
     workspace=execution_workspace(store,job)

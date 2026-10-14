@@ -12,6 +12,7 @@ import sys
 import hashlib
 import math
 from bisect import bisect_right
+from collections import Counter
 from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor
 
@@ -146,7 +147,7 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepa
     scope_jobs=[]
     reused=[]
     ready={(row['side'],str(Path(row['data_directory']).resolve())) for row in
-           (prepared or {}).get('coverage',[])}
+           (prepared or {}).get('coverage',[]) if row.get('status','succeeded')=='succeeded'}
     selected={(side,root) for side,root in scope_groups if (side,root) in ready}
     facts['scopes']=[dict(row) for row in (prepared or {}).get('scopes',[])
                      if (row['side'],str(Path(row['data_directory']).resolve())) in selected]
@@ -193,10 +194,17 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepa
                'succeeded' if states=={'succeeded'} else
                'failed' if states=={'failed'} else 'partial')
     facts['scopes']=_ordered_scopes(facts['scopes'])
+    raw_count=len(facts['scopes'])
     if scope_sources and all(source.get('business_identity_required') for source in scope_sources):
         facts['scopes']=directory_scopes(facts['scopes'],scope_sources)
     facts['status']['scope_catalog']=dict(status=aggregate,records=len(facts['scopes']),
-                                          sources=per_source)
+        sources=per_source,raw_records=raw_count,filtered_records=raw_count-len(facts['scopes']),
+        operation_files=len({path for source in scope_sources for path in source.get('operation_files',[])}),
+        reused_directories=len(reused),time_domains=dict(Counter(row.get('time_domain','trace') for row in facts['scopes'])))
+    LOG.warning('stage=operation_catalog raw_records=%d retained_records=%d filtered_records=%d operation_files=%d '
+                'reused_directories=%d queried_directories=%d time_domains=%s',raw_count,len(facts['scopes']),
+                raw_count-len(facts['scopes']),facts['status']['scope_catalog']['operation_files'],len(reused),
+                len(scope_jobs),json.dumps(facts['status']['scope_catalog']['time_domains'],sort_keys=True))
     LOG.warning('stage=operation_sequence tool=scope_catalog status=%s jobs=%d succeeded=%d failed=%d not_installed=%d operations=%d target_operations=%d baseline_operations=%d elapsed_ms=%.3f',
                 aggregate,len(scope_jobs),sum(item['status']=='succeeded' for item in per_source),
                 sum(item['status']=='failed' for item in per_source),
@@ -338,9 +346,17 @@ def apply_scopes(observations, sources, records, *, include_bounds=False):
     interval_indexes={key:_disjoint_scope_index(rows) for key,rows in by_source.items()}
     fields = ('application_name', 'test_case_name', 'test_case_execution_id',
               'operation_name', 'operation_index', 'operation_type')
+    counts=Counter()
+    diagnose=any(row.get('business_identity_required') or row.get('operation_files') for row in sources)
+    def diagnostic(observation,reason,**detail):
+        counts[reason]+=1
+        if diagnose:
+            observation['operation_alignment']=dict(status='matched' if reason=='matched' else 'unmatched',
+                                                    reason=reason,**detail)
     for observation in observations:
         source = by_id.get(observation.get('source_id'))
         if source is None:
+            diagnostic(observation,'source_unavailable')
             continue
         if source.get('business_identity_required'):
             identity=identities[source['source_id']]
@@ -350,9 +366,12 @@ def apply_scopes(observations, sources, records, *, include_bounds=False):
                 scope.pop(field,None)
             if identity:
                 scope.update({key:identity[key] for key in ('test_case_name','test_case_execution_id')})
-            else:continue
+            else:
+                diagnostic(observation,'case_identity_unavailable')
+                continue
         start = observation.get('start_ns')
         if start is None:
+            diagnostic(observation,'frame_time_unavailable')
             continue
         timestamp_us = float(start) / 1000
         end_us=float(observation.get('end_ns',start))/1000
@@ -362,6 +381,10 @@ def apply_scopes(observations, sources, records, *, include_bounds=False):
         estimated=None
         alignment=source.get('clock_alignment') or {}
         scope_rows=by_source.get(observation.get('source_id'), ())
+        if not scope_rows:
+            diagnostic(observation,'operation_catalog_empty' if not records else 'operation_source_mismatch')
+            continue
+        missing_reason='frame_outside_operation_intervals'
         interval_index=interval_indexes.get(observation.get('source_id'))
         if interval_index:
             left,right=timestamp_us,end_us
@@ -369,6 +392,7 @@ def apply_scopes(observations, sources, records, *, include_bounds=False):
                 try:
                     absolute_bounds=epoch_bounds(start,observation.get('end_ns',start),alignment)
                     if absolute_bounds is None:
+                        missing_reason='clock_anchor_unavailable'
                         estimated=epoch_bounds(start,observation.get('end_ns',start),alignment,allow_estimate=True)
                     clock_checked=True
                     bounds=absolute_bounds if absolute_bounds is not None else estimated
@@ -389,6 +413,7 @@ def apply_scopes(observations, sources, records, *, include_bounds=False):
                             estimated=epoch_bounds(start,observation.get('end_ns',start),alignment,allow_estimate=True)
                         clock_checked=True
                     if absolute_bounds is None:
+                        missing_reason='clock_anchor_unavailable'
                         observation['scope_alignment']=dict(status=alignment.get('status','wall_clock_anchor_missing'),
                             origin=alignment.get('origin'),capture_start_delay_ns=alignment.get('capture_start_delay_ns'))
                         if estimated is not None:
@@ -407,15 +432,24 @@ def apply_scopes(observations, sources, records, *, include_bounds=False):
                         uncertainty_us=alignment.get('uncertainty_ns',0)/1000)
                 if float(row['start_us']) <= left < float(row['end_us']) and right<=float(row['end_us']):
                     candidates.append(row)
+                elif float(row['start_us'])<=left<float(row['end_us']) and right>float(row['end_us']):
+                    missing_reason='frame_crosses_operation_boundary'
+                    if domain=='unix' and alignment.get('uncertainty_ns',0)>0:
+                        exact_end=(int(observation.get('end_ns',start))+int(alignment['offset_ns']))/1000
+                        if exact_end<=float(row['end_us']):missing_reason='clock_uncertainty_exceeds_operation'
             except (KeyError, TypeError, ValueError):
+                missing_reason='invalid_clock_or_operation'
                 continue
         if not candidates:
+            diagnostic(observation,missing_reason,clock_status=alignment.get('status','wall_clock_anchor_missing'))
             continue
         candidates.sort(key=lambda row: (float(row['end_us']) - float(row['start_us']),
                                          -float(row['start_us'])))
         best=candidates[0]
         ties=[row for row in candidates if (row['start_us'],row['end_us'])==(best['start_us'],best['end_us'])]
-        if len({tuple(row.get(field) for field in fields) for row in ties})>1:continue
+        if len({tuple(row.get(field) for field in fields) for row in ties})>1:
+            diagnostic(observation,'ambiguous_operation',candidates=len(ties))
+            continue
         scope = observation.setdefault('scope', {})
         if include_bounds:
             # Keep the chart in Trace coordinates even for wall-clock catalogs.
@@ -429,4 +463,10 @@ def apply_scopes(observations, sources, records, *, include_bounds=False):
                 scope[field] = value
         if scope.get('application_name') and not scope.get('application'):
             scope['application'] = scope['application_name']
+        diagnostic(observation,'matched' if scope.get('operation_name') else 'operation_name_unavailable',
+                   time_domain=best.get('time_domain','unix' if float(best['start_us'])>=UNIX_MIN_US else 'trace'))
+    LOG.warning('stage=operation_alignment observations=%d sources=%d catalog_records=%d sources_with_scopes=%d '
+                'matched=%d unmatched=%d reasons=%s',len(observations),len(sources),len(records),
+                sum(bool(rows) for rows in by_source.values()),counts['matched'],
+                len(observations)-counts['matched'],json.dumps(dict(counts),sort_keys=True))
     return observations

@@ -59,6 +59,41 @@ def test_bounded_pairs_execute_roots_once_per_batch_and_equal_serial(monkeypatch
     assert values==before
 
 
+@pytest.mark.parametrize('combined',[True,False])
+def test_pair_consumes_original_root_projection_without_reentering_analysis(monkeypatch,combined):
+    from perfsage.analysis import paired_frame_kernel
+    if combined and not paired_frame_kernel.available():pytest.skip('combined native boundary unavailable')
+    values=pairs(3)
+    for target,_ in values:target['result']['states_ns']={'running':100_000_000};target['end_ns']=100_000_000
+    before=deepcopy(values);expected=serial(values)
+    if not combined:monkeypatch.setattr(paired_frame_kernel,'available',lambda:False)
+    def forbidden(*args,**kwargs):raise AssertionError('pair root projection repeated')
+    monkeypatch.setattr(paired,'analyze_observation',forbidden)
+    assert paired.investigate_pairs(values)==expected
+    assert values==before
+
+
+def test_pair_projection_keeps_other_delta_branches_and_invocations_independent(monkeypatch):
+    values=pairs(1);expected=serial(values)
+    calls=[];original=paired.analyze_observation
+    def observe(*args,**kwargs):
+        calls.append(kwargs['selected_state']);return original(*args,**kwargs)
+    monkeypatch.setattr(paired,'analyze_observation',observe)
+    assert paired.investigate_pairs(values)==expected
+    assert calls==['running']  # Sleep was projected by the original root batch.
+    values[0][0]['result']['states_ns']={'running':100_000_000}
+    calls.clear();expected=serial(values);calls.clear()
+    assert paired.investigate_pairs(values)==expected and calls==[]
+
+
+def test_pair_root_projection_does_not_bypass_changed_constraints():
+    values=pairs(1)
+    values[0][0]['result']['states_ns']={'running':100_000_000}
+    packet=paired._prepare_pairs(values,prepare_roots=True)[0]
+    groups=paired._collect_pair_candidates(packet,constraints={'allowed_thread_ids':[99]})
+    assert all(not candidates for _,_,candidates,_ in groups)
+
+
 def test_early_gates_do_not_enter_root_batch_and_duplicates_remain_independent(monkeypatch):
     values=pairs(4)
     values[0][0]['end_ns']=1_000_000  # no regression
@@ -130,7 +165,7 @@ def test_combined_batch_projects_complete_resources_only_after_native_execution(
 def test_native_batch_admission_matches_independent_reference_plans(monkeypatch):
     from perfsage.analysis import paired_kernel
     from perfsage.analysis.paired_facts import pair_metadata
-    if not supports('perfsage_plan_pairs'):pytest.skip('native admission unavailable')
+    if not supports('perfsage_pair_admission_abi'):pytest.skip('native admission unavailable')
     values=pairs(8)
     values[0][0]['end_ns']=values[0][1]['end_ns']
     values[1][0]['result']['unknown_ns']=100_000_000
@@ -150,7 +185,56 @@ def test_native_batch_admission_matches_independent_reference_plans(monkeypatch)
     admissions=paired_kernel.plan_many(values,constraints,policy)
     actual=[paired._plan_pair(t,b,t,dict(pair_metadata(t,b),function_deltas=[],resource_delta={}),
         constraints=constraints,policy=policy,admission=plan) for (t,b),plan in zip(values,admissions)]
+    for (t,b),packet in zip(values,actual):
+        if not isinstance(packet,dict):
+            assert packet[2].pop('_pair_durations')==(t['end_ns']-t['start_ns'],b['end_ns']-b['start_ns'])
     assert calls==[8] and actual==expected
+
+
+def test_native_header_differences_are_projected_once_and_reused(monkeypatch):
+    from perfsage.analysis import paired_facts,paired_frame_kernel
+    if not paired_frame_kernel.available() or not supports('perfsage_pair_admission_abi'):
+        pytest.skip('native header admission unavailable')
+    values=pairs(4);expected=serial(values);calls=[];original=paired_facts.pair_metadata
+    def metadata(target,baseline,**kwargs):
+        admission=kwargs.get('admission')
+        assert admission is not None and len(admission)==21
+        value=original(target,baseline,**kwargs)
+        assert value==original(target,baseline)
+        calls.append(target['observation_id']);return value
+    monkeypatch.setattr(paired_facts,'pair_metadata',metadata)
+    assert paired.investigate_pairs(values)==expected
+    assert calls==['t0','t1','t2','t3']
+
+
+def test_native_header_validation_publishes_no_partial_siblings():
+    import ctypes
+    import numpy as np
+    from perfsage.analysis.decision_kernel import _bound
+    from perfsage.interval_ops import native_library
+    if not supports('perfsage_pair_admission_abi'):pytest.skip('native header admission unavailable')
+    ptr=ctypes.POINTER(ctypes.c_int64)
+    invoke=_bound(native_library(),'perfsage_plan_pairs',(ptr,ctypes.c_size_t,ctypes.c_double,ctypes.c_double,ptr))
+    raw=np.asarray([[0,100,0,25,-1,-1,0,0,0,0,100,0,0,0,0,25,0,0,0,0]]*2,dtype=np.int64)
+    output=np.full((2,21),17,dtype=np.int64)
+    def call():return invoke(raw.ctypes.data_as(ptr),2,0.,0.,output.ctypes.data_as(ptr))
+    raw[1,1]=-1
+    assert call()==2 and np.all(output==17)
+    raw[1,1]=100
+    assert call()==0
+    assert output[:,13:21].tolist()==[[75,75,0,0,0,0,100,25]]*2
+
+
+def test_header_unsupported_sibling_preserves_other_plans_and_exact_metadata():
+    from perfsage.analysis import paired_kernel,paired_facts
+    if not supports('perfsage_pair_admission_abi'):pytest.skip('native header admission unavailable')
+    values=pairs(3)
+    for row in values[0]:row['start_ns']-=200_000_000;row['end_ns']-=200_000_000
+    for row in values[1]:row['start_ns']+=2**60;row['end_ns']+=2**60
+    plans=paired_kernel.plan_many(values)
+    assert plans[0] is not None and plans[1] is None and plans[2] is not None
+    for (target,baseline),plan in zip(values,plans):
+        assert paired_facts.pair_metadata(target,baseline,admission=plan)==paired_facts.pair_metadata(target,baseline)
 
 
 def test_runtime_pair_payload_uses_same_batch_and_cancel_prevents_submission(monkeypatch):
@@ -256,7 +340,71 @@ def test_network_wait_in_blocker_is_decided_inside_original_pair_call(monkeypatc
         assert expected[0]['causes'] and 'DNS' in expected[0]['causes'][0]['evidence']
     def forbidden(*args):raise AssertionError('network witness must not require another native decision')
     monkeypatch.setattr(paired_kernel,'decide_many',forbidden)
+    monkeypatch.setattr(paired,'wait_impact_ns',forbidden)
     assert paired.investigate_pairs(values,constraints=constraints)==expected
+
+
+def test_native_candidate_slots_do_not_require_numeric_repacking(monkeypatch):
+    from perfsage.analysis import paired_frame_kernel,paired_kernel
+    if not paired_frame_kernel.available():pytest.skip('native candidate provenance unavailable')
+    values=pairs(3);expected=serial(values)
+    def forbidden(*args,**kwargs):raise AssertionError('candidate contribution repacked or resubmitted')
+    monkeypatch.setattr(paired,'_decision_request',forbidden)
+    monkeypatch.setattr(paired_kernel,'decide_many',forbidden)
+    assert paired.investigate_pairs(values)==expected
+
+
+def test_native_gc_candidate_uses_exact_slot_not_milliseconds_roundtrip(monkeypatch):
+    from perfsage.analysis import paired_frame_kernel
+    if not paired_frame_kernel.available():pytest.skip('native candidate provenance unavailable')
+    target=finding('t',200_000_000,10_000_000,'GC: Wait For Completion Alloc')
+    baseline=finding('b',5_000_000,3_000_000)
+    target['result']['functions'][0]['state_intervals_ns']={'sleep':[(10_000_000,200_000_000)]}
+    values=[(target,baseline)];expected=serial(values);gc=paired.gc_explanations
+    class ProjectionOnly(float):
+        def __mul__(self,value):raise AssertionError('GC candidate contribution recomputed')
+    def project(*args,**kwargs):
+        causes,diagnostics=gc(*args,**kwargs)
+        return [dict(cause,impact_duration_ms=ProjectionOnly(cause['impact_duration_ms'])) for cause in causes],diagnostics
+    monkeypatch.setattr(paired,'gc_explanations',project)
+    assert paired.investigate_pairs(values)==expected
+
+
+@pytest.mark.parametrize('zero_contribution',[True,False])
+def test_direct_native_dependency_slots_keep_original_boundary_impacts(zero_contribution):
+    from perfsage.analysis import paired_frame_kernel
+    if not paired_frame_kernel.available():pytest.skip('native candidate provenance unavailable')
+    target=finding('t',100_000_000,0);baseline=finding('b',5_000_000,5_000_000)
+    target['result']['functions']=[];target['result']['resource_context']={'target_running_intervals':[]}
+    child={'states_ns':({'running':100_000_000} if zero_contribution else
+                       {'runnable':50_000_000,'running':50_000_000}),
+        'unknown_ns':0,'functions':[dict(id='worker',thread_id=10,name='work',start_ns=0,end_ns=100_000_000,
+            complete=True,scheduler_coverage_complete=True,states_ns={'running':100_000_000 if zero_contribution else 50_000_000})],
+        'resource_context':{'target_running_intervals':[{'start_ns':0,'end_ns':100_000_000 if zero_contribution else 50_000_000}],
+            'priority_semantics':'aosp_sched_lower_number_is_higher',
+            'target_runnable_priority_durations':[{'scheduler_priority':130,'duration_ns':50_000_000}]}}
+    target['result']['sleep_investigation']={'segments':[{'start_ns':0,'end_ns':100_000_000}],
+        'top_blocker':{'thread_id':10,'thread_name':'worker','contribution_ns':0 if zero_contribution else 100_000_000,
+            'representative_segment':{'blocked_function':'awaitWorker'},'result':child}}
+    values=[(target,baseline)];policy={'low_priority_threshold':120}
+    expected=serial(values,policy=policy)
+    assert paired.investigate_pairs(values,policy=policy)==expected
+    assert bool(expected[0]['causes'])==zero_contribution
+
+
+def test_inconsistent_candidate_provenance_retains_complete_reference_projection(monkeypatch):
+    from perfsage.analysis import paired_frame_kernel
+    if not paired_frame_kernel.available():pytest.skip('native candidate provenance unavailable')
+    values=pairs(1);expected=serial(values);execute=paired_frame_kernel.execute
+    def partial(*args,**kwargs):
+        packets=execute(*args,**kwargs)
+        for packet in packets:
+            if not isinstance(packet,dict):
+                native=packet[2].get('_pair_native_decision')
+                if native is not None:native['rows_by_state']['running']=native['rows_by_state']['running'][:0]
+        return packets
+    monkeypatch.setattr(paired_frame_kernel,'execute',partial)
+    assert paired.investigate_pairs(values)==expected
 
 
 def test_measurement_batch_preserves_pair_side_order_and_independent_outputs():

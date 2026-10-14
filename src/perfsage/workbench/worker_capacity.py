@@ -51,7 +51,7 @@ def worker_demand(store,job,request,deployment_workers=None):
 
 
 def preparation_demand(store,job,capacity):
-    """Known independent input operations; shared-directory discovery is one job."""
+    """Known independent input operations; a directory has an unknown file count."""
     with store.db() as db:
         row=db.execute('SELECT request FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone()
     frozen=json.loads(row[0]) if row else {}
@@ -62,5 +62,10 @@ def preparation_demand(store,job,capacity):
             items=group.get('items',[])
             count+=sum(item.get('kind') in ('operations','io_map') or not metadata_only for item in items)
             count+=2*len({item['path_prefix'] for item in items if item.get('path_prefix')})
-    else:count=len(frozen.get('download_links') or frozen.get('sources') or [])
+    else:
+        from pathlib import Path
+        sources=frozen.get('sources') or []
+        if any(source.get('root_id') and Path(source.get('relative_path','')).suffix.lower() not in ('.sys','.ftrace','.systrace','.trace','.zip','.json','.xlsx','.csv','.txt') for source in sources):
+            return capacity
+        count=len(frozen.get('download_links') or sources)
     return min(capacity,max(1,count))

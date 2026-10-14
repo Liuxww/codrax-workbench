@@ -17,7 +17,7 @@ STATES=('running','runnable','sleep','d','io')
 
 @lru_cache(maxsize=8)
 def _engine_available(library):
-    return hasattr(library,'perfsage_frame_engine_abi') and _bound(library,'perfsage_frame_engine_abi',())()==10
+    return hasattr(library,'perfsage_frame_engine_abi') and _bound(library,'perfsage_frame_engine_abi',())()==11
 
 
 def _scope_key(observation,constraints,policy):
@@ -137,7 +137,7 @@ class _Node(ctypes.Structure):
         ('mechanisms',ctypes.POINTER(mechanism_kernel._Scope)),('auxiliary',ctypes.POINTER(_Aux)),('independent',ctypes.c_int64),
         ('names',ctypes.POINTER(ctypes.c_char_p)),('name_sizes',ctypes.POINTER(ctypes.c_size_t)),
         ('supplementary',ctypes.POINTER(supplementary_kernel._Scope)),('scenarios',ctypes.POINTER(scenario_kernel._Scope)),
-        ('pair_functions',_IP),('pair_function_count',ctypes.c_size_t),('pair_minimum',ctypes.c_int64)]
+        ('pair_functions',_IP),('pair_function_count',ctypes.c_size_t),('pair_minimum',ctypes.c_int64),('excluded_mechanisms',_IP)]
 
 
 class _Output(ctypes.Structure):
@@ -148,7 +148,8 @@ class _Output(ctypes.Structure):
         ('component_choices',ctypes.c_int64*3),('running_clue',ctypes.c_int64*3),
         ('supplementary_columns',_IP*4),('supplementary_sizes',ctypes.c_size_t*4),
         ('scenario_columns',_IP*4),('scenario_sizes',ctypes.c_size_t*4),('pair_functions',_IP),('pair_function_size',ctypes.c_size_t),
-        ('priority_choices',ctypes.c_int64*4),('function_counts',ctypes.c_int64*2),('known_state_total',ctypes.c_int64)]
+        ('priority_choices',ctypes.c_int64*4),('function_counts',ctypes.c_int64*2),('known_state_total',ctypes.c_int64),
+        ('verdicts',ctypes.c_int64*20)]
 
 
 def analyze(observation,facts,constraints,policy,selected_state,projector):
@@ -244,7 +245,11 @@ def _prepare(observation,facts,constraints,policy,selected_state):
         if components:owner['result']['frame_thread_facts']=components
     inputs=(_Node*len(nodes))();outputs=(_Output*len(nodes))()
     ptr=lambda value:value.ctypes.data_as(_IP)
+    from .paired_kernel import MECHANISMS
+    excluded=set(constraints.get('exclude_mechanisms') or [])
+    exclusions=np.asarray([int(name in excluded) for name in MECHANISMS],dtype=np.int64)
     for i,row in enumerate(nodes):
+        row['excluded_mechanisms']=exclusions
         running=row['running'];mechanisms=row['mechanisms']
         names=[name.encode('utf8') for name in running[2].names] if running else []
         row['names']=names;row['name_pointers']=(ctypes.c_char_p*len(names))(*names)
@@ -266,7 +271,7 @@ def _prepare(observation,facts,constraints,policy,selected_state):
             ctypes.pointer(mechanisms.scope) if mechanisms else None,ctypes.pointer(row['auxiliary']['scope']),row['independent'],
             row['name_pointers'],row['name_sizes'],ctypes.pointer(row['supplementary'].scope) if row['supplementary'] else None,
             ctypes.pointer(row['scenarios'].scope) if row['scenarios'] else None,
-            ptr(row['pair_functions']),len(row['pair_functions']),minimum)
+            ptr(row['pair_functions']),len(row['pair_functions']),minimum,ptr(exclusions))
         outputs[i]=_Output(ptr(row['plans']),ptr(row['wait_plan']))
     ancestry=np.asarray(initial,dtype=np.int64);order=np.empty(len(nodes),dtype=np.int64);count=ctypes.c_size_t()
     return dict(cached=False,nodes=nodes,inputs=inputs,outputs=outputs,ancestry=ancestry,
@@ -329,6 +334,7 @@ def _project(packet,projector):
         result._frame_computed=True;result._frame_plans=row['plans'];result._frame_wait=row['wait_plan']
         result._frame_function_counts=tuple(map(int,out.function_counts))
         result._frame_known_state_total=int(out.known_state_total)
+        result._frame_verdicts=np.asarray(list(out.verdicts),dtype=np.int64).reshape(5,4)
         result._frame_scope_key=_scope_key(row['observation'],constraints if not i else {
             k:v for k,v in constraints.items() if k!='allowed_thread_ids'},policy)
         result._frame_blocker_priority=list(out.blocker_priority)

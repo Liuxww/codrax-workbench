@@ -1,11 +1,14 @@
 """Download frozen selections in the existing prepare worker, then use common preparation."""
 import json
+import logging
 from .contracts import WorkbenchError,request_digest
 from .inputs import prepare_dataset
 from .version_provider import create_provider
 from .storage import encode
 from .version_registration import is_deferred_version
 from .input_inventory import input_kind
+
+LOG=logging.getLogger(__name__)
 
 
 def acquire_analysis_inputs(store,job,request,cancelled,progress):
@@ -100,7 +103,13 @@ def prepare_version_dataset(store,job,cancelled,progress):
         from .version_transfer import acquire_item
         try:
             if key not in unavailable:acquire_item(store,job,dataset,request,provider,group,item,context,admitted_kind,stopped)
+            if admitted_kind=='operations':
+                LOG.warning('stage=operation_download selection_id=%s status=%s',group['selection_id'],
+                            'unavailable_cached' if key in unavailable else 'acquired')
         except WorkbenchError as exc:
+            if admitted_kind=='operations':
+                LOG.warning('stage=operation_download selection_id=%s status=failed error_code=%s retryable=%s',
+                            group['selection_id'],exc.code,exc.retryable)
             if admitted_kind!='operations' or exc.code!='object_unavailable':raise
             with store.db(write=True) as db:
                 saved=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone()[0])
@@ -137,7 +146,7 @@ def prepare_version_dataset(store,job,cancelled,progress):
     with store.db(write=True) as db:
         db.execute('UPDATE datasets SET manifest=?,request=? WHERE id=?',
                    (encode(proposed),encode(frozen),job['dataset_id']))
-    manifest=prepare_dataset(store,job['dataset_id'],cancelled,progress=progress)
+    manifest=prepare_dataset(store,job['dataset_id'],cancelled,progress=progress,workers=max(1,int(allocation)))
     # A complete test selection cannot silently degrade to a partial selection.
     if manifest.get('errors'):
         with store.db(write=True) as db:

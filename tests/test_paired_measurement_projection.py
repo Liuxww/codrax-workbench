@@ -13,6 +13,14 @@ def require_native():
     if not supports('perfsage_pair_measurement_deltas'):pytest.skip('native paired projection unavailable')
 
 
+def test_precomputed_header_count_must_match_pairs():
+    from test_paired_raw_investigation import finding
+    pair=(finding('t',100,100),finding('b',25,25))
+    for metadata in ([],[{},None]):
+        with pytest.raises(ValueError,match='metadata count mismatch'):
+            paired_facts.measure_pairs([pair],metadata=metadata)
+
+
 def test_random_differences_and_independent_stable_order():
     rng=random.Random(741)
     for count in (0,1,2,31,79):

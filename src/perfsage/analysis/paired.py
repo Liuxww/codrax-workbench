@@ -93,7 +93,6 @@ def investigate_pairs(pairs, *, constraints=None, policy=None, check=lambda:None
 def _investigate_pair_batch(pairs, *, constraints=None, policy=None, check=lambda:None):
     """Prepare independent raw pairs, submit roots once, preserve decision order."""
     from .frame_kernel import analyze_many
-    from .rules import _project_observation
     packets=_prepare_pairs(pairs,constraints=constraints,policy=policy,check=check,prepare_roots=True)
     requests=[]
     for packet in packets:
@@ -105,7 +104,7 @@ def _investigate_pair_batch(pairs, *, constraints=None, policy=None, check=lambd
     # All state plans and numeric mechanisms are computed by the frame kernel.
     # Their invocation-local views are reused when projecting each delta branch;
     # unsupported encodings use the existing complete rule path below.
-    analyze_many(requests,_project_observation)
+    if requests:analyze_many(requests,_project_pair_observation)
     check()
     from .paired_kernel import decide_many
     candidate_groups=[];decision_requests=[];positions=[];decisions={}
@@ -115,7 +114,7 @@ def _investigate_pair_batch(pairs, *, constraints=None, policy=None, check=lambd
         candidate_groups.append(groups)
         if groups is not None:
             native=packet[2].get('_pair_native_decision')
-            if native is not None and _same_candidate_rows(groups,native['rows']):
+            if native is not None and packet[2].get('_pair_projection_matches'):
                 decisions[position]=native
             else:
                 positions.append(position);decision_requests.append(_decision_request(packet,groups))
@@ -130,17 +129,18 @@ def _investigate_pair_batch(pairs, *, constraints=None, policy=None, check=lambd
     return outputs
 
 
-def _same_candidate_rows(groups,rows):
-    """Validate the numeric/label projection boundary, not rank candidates."""
-    import numpy as np
-    expected=[]
-    for state,_,candidates,_ in groups:
-        for position,candidate in enumerate(candidates):
-            value=candidate.get('measurement',candidate.get('amount'))
-            measured,bound=value if isinstance(value,(list,tuple)) else (value,0)
-            expected.append((STATES.index(state),position,measured,bound))
-    try:return np.array_equal(np.asarray(expected,dtype=np.int64).reshape(-1,4),rows)
-    except (TypeError,ValueError,OverflowError):return False
+def _project_pair_observation(observation,facts,constraints,policy,selected_state):
+    """Retain the root projection already made by the shared native batch.
+
+    Dependency nodes still require their complete projection. Only the private
+    pair view owns this result; public observations and persisted facts do not.
+    """
+    from .rules import _project_observation
+    value=_project_observation(observation,facts,constraints,policy,selected_state)
+    if observation.get('_pair_candidate_threshold') is not None:
+        from .frame_kernel import _scope_key
+        observation['_pair_root_hypothesis']=(selected_state,_scope_key(observation,constraints,policy),value[0][0])
+    return value
 
 
 def _prepare_pairs(pairs, *, constraints=None, policy=None, check=lambda:None,prepare_roots=False):
@@ -150,7 +150,7 @@ def _prepare_pairs(pairs, *, constraints=None, policy=None, check=lambda:None,pr
     from .paired_facts import pair_metadata
     from .paired_kernel import plan_many
     admissions=plan_many(pairs,constraints,policy)
-    planned=[_plan_pair(t,b,raw_target,dict(pair_metadata(raw_target,raw_baseline),
+    planned=[_plan_pair(t,b,raw_target,dict(pair_metadata(raw_target,raw_baseline,admission=admission),
         function_deltas=[],resource_delta={}),constraints=constraints,policy=policy,admission=admission)
         for (t,b),(raw_target,raw_baseline),admission in zip(pairs,raw_pairs,admissions)]
     eligible=[position for position,packet in enumerate(planned) if not isinstance(packet,dict)]
@@ -165,15 +165,15 @@ def _prepare_pairs(pairs, *, constraints=None, policy=None, check=lambda:None,pr
         planned[position][2]['result']=raw_target['result']
     if prepare_roots:
         from . import paired_frame_kernel
-        from .rules import _project_observation
         if paired_frame_kernel.available():
             computed=paired_frame_kernel.execute(raw_pairs,planned,check=check,
-                constraints=constraints,policy=policy,projector=_project_observation)
+                constraints=constraints,policy=policy,projector=_project_pair_observation)
             if computed is not None:
                 for packet in computed:
                     if not isinstance(packet,dict):packet[2]['_pair_kernel_ready']=True
                 return computed
-    comparisons=measure_pairs([raw_pairs[position] for position in eligible])
+    comparisons=measure_pairs([raw_pairs[position] for position in eligible],
+        metadata=[planned[position][3] for position in eligible])
     check()
     for position,comparison in zip(eligible,comparisons):
         planned[position][3].clear();planned[position][3].update(comparison)
@@ -184,9 +184,10 @@ def _plan_pair(target,baseline,raw_target,comparison, *, constraints=None, polic
     # This investigation view owns fresh raw measurements. Stored conclusions
     # and stale/incomplete comparison projections cannot choose a branch.
     investigation_target=dict(raw_target,comparison=comparison)
-    delta = (target['end_ns'] - target['start_ns']) - (baseline['end_ns'] - baseline['start_ns'])
+    delta = int(admission[13]) if admission is not None else comparison['duration_delta_ns']
     threshold = int(admission[12]) if admission is not None else mechanism_impact_threshold(0, max(0, delta), policy)
     investigation_target['_pair_candidate_threshold']=threshold
+    if admission is not None:investigation_target['_pair_durations']=tuple(map(int,admission[19:21]))
     output = dict(version=VERSION, status='unexplained', causes=[], diagnostics=[],
                   duration_delta_ns=delta, explained_ns=0, unexplained_ns=max(0, delta))
     ts=(target.get('result') or {}).get('states_ns') or {}
@@ -201,7 +202,7 @@ def _plan_pair(target,baseline,raw_target,comparison, *, constraints=None, polic
     branches = ([STATES[int(i)] for i in native_plan[:len(STATES)]] if native_plan is not None else
                 sorted(STATES,key=lambda state:-(ts.get(state,0)-bs.get(state,0))))
     output['state_comparison']=[dict(state=state,target_ns=ts.get(state,0),
-        baseline_ns=bs.get(state,0),delta_ns=ts.get(state,0)-bs.get(state,0)) for state in branches]
+        baseline_ns=bs.get(state,0),delta_ns=comparison['state_delta_ns'].get(state,0)) for state in branches]
     output['investigation_plan']=([STATES[int(i)] for i in native_plan[len(STATES)+1:len(STATES)+1+int(native_plan[len(STATES)])]]
         if native_plan is not None else [state for state in branches if ts.get(state,0)-bs.get(state,0)>=threshold])
     output['investigation_order']=[]
@@ -230,19 +231,33 @@ def _plan_pair(target,baseline,raw_target,comparison, *, constraints=None, polic
     return (target,baseline,investigation_target,comparison,threshold,output,ts,bs,delta,excluded,ambiguous)
 
 
-def _collect_pair_candidates(packet, *, constraints=None, policy=None):
+def _collect_pair_candidates(packet, *, constraints=None, policy=None,_native_projection=True):
     target,baseline,investigation_target,comparison,threshold,output,ts,bs,delta,excluded,ambiguous=packet
     candidate_groups=[]
+    native=investigation_target.get('_pair_native_decision') if _native_projection else None
+    investigation_target['_pair_projection_matches']=native is not None
+    order_start=len(output['investigation_order']);diagnostics_start=len(output['diagnostics'])
+    mechanism_codes={'function_load':0,'cpu_supply':1,'lock_contention':2,'sleep_dependency':3,
+        'io_blocking':4,'priority_insufficiency':5,'cpu_scheduling_delay':7,'interrupt_pressure':8,
+        'priority_inversion':9}
     for state in output['investigation_plan']:
         diagnostic_start=len(output['diagnostics'])
-        increase = ts.get(state, 0) - bs.get(state, 0)
+        increase = comparison['state_delta_ns'].get(state,0)
         output['investigation_order'].append(state)
         # Shared investigation starts from the pair's raw delta, not a target
         # absolute conclusion (nor a baseline conclusion).
-        hypothesis = analyze_observation(investigation_target, investigation_target,
-                                        constraints, policy, selected_state=state)[0][0]
+        projected=investigation_target.get('_pair_root_hypothesis')
+        from .frame_kernel import _scope_key
+        hypothesis=(projected[2] if projected is not None and projected[:2]==(
+                        state,_scope_key(investigation_target,constraints or {},policy or {})) else
+                    analyze_observation(investigation_target, investigation_target,
+                                        constraints, policy, selected_state=state)[0][0])
         candidates = []
         mechanism = hypothesis.get('mechanism')
+        primary=mechanism_codes.get(mechanism,-3) if hypothesis.get('status')=='supported' else -1
+        rows=(native['rows_by_state'].get(state) if native is not None and
+              native['primary_mechanisms'][STATES.index(state)]==primary else None)
+        if rows is None:investigation_target['_pair_projection_matches']=False
         if hypothesis.get('status') == 'supported':
             if mechanism == 'function_load':
                 target_functions,incomplete=_function_evidence(target['result'].get('functions') or [])
@@ -255,6 +270,7 @@ def _collect_pair_candidates(packet, *, constraints=None, policy=None):
                     if status==1:
                         output['diagnostics'].append(dict(state=state,reason='incomplete_work_marker',function=name))
                         continue
+                    if rows is not None and len(candidates)<len(rows):amount=int(rows[len(candidates),2])
                     evidence = ('%s：独占 Running 目标 %.2f ms / %d 次，基线 %.2f ms / %d 次；'
                                 '执行增量 %.2f ms。新增工作量与 CPU 供给的进一步区分以资源证据为准。') % (
                         name, detail.get('target_exclusive_running_ns', 0)/1e6, detail.get('target_calls', 0),
@@ -266,8 +282,10 @@ def _collect_pair_candidates(packet, *, constraints=None, policy=None):
             elif mechanism in ('sleep_dependency', 'lock_contention', 'io_blocking', 'cpu_supply', 'priority_insufficiency'):
                 # Subtract ALL baseline time in this state, not just sampled
                 # baseline markers. This avoids treating missing facts as zero.
-                measured = (int((hypothesis.get('priority_detail') or {}).get('low_priority_duration_ns') or 0)
-                            if mechanism == 'priority_insufficiency' else wait_impact_ns(hypothesis))
+                if rows is not None and len(rows):measured=int(rows[0,2])
+                else:
+                    measured=(int((hypothesis.get('priority_detail') or {}).get('low_priority_duration_ns') or 0)
+                        if mechanism=='priority_insufficiency' else wait_impact_ns(hypothesis))
                 baseline_bound=bs.get(state,0)
                 baseline_basis='对应状态总量上界'
                 if mechanism=='cpu_supply':
@@ -281,6 +299,8 @@ def _collect_pair_candidates(packet, *, constraints=None, policy=None):
                         baseline_basis='供给不足反事实影响'
                     elif not bs.get('running',0):
                         baseline_bound=0
+                if rows is not None and len(rows):
+                    measured,baseline_bound=map(int,rows[0,2:4])
                 candidates.append(dict(root_cause=_root_cause_label(hypothesis)+'加重', measurement=(measured,baseline_bound),
                     _evidence_prefix=wait_evidence_text(hypothesis)+'；目标机制贡献 %.2f ms，基线%s %.2f ms，保守增量 ' % (
                         measured/1e6, baseline_basis, baseline_bound/1e6),
@@ -295,14 +315,22 @@ def _collect_pair_candidates(packet, *, constraints=None, policy=None):
             for cause in gc:
                 if cause['root_cause_id'] != 'gc_completion_wait':
                     continue
-                measured = int(cause['impact_duration_ms'] * 1e6)
+                measured = (int(rows[len(candidates),2]) if rows is not None and len(candidates)<len(rows) else
+                            int(cause['impact_duration_ms'] * 1e6))
                 candidates.append(dict(root_cause='GC完成等待增加', measurement=(measured,bs.get(state,0)),
                     _evidence_prefix=cause['evidence']+'；基线区间 Sleep %.2f ms，GC等待保守增量 ' % (
                         bs.get(state, 0)/1e6), trace_markers=cause['trace_markers'],
                     baseline_trace_markers=[], investigation_detail=cause['investigation_detail']))
         diagnostics=output['diagnostics'][diagnostic_start:]
         del output['diagnostics'][diagnostic_start:]
+        if rows is not None and len(candidates)!=len(rows):investigation_target['_pair_projection_matches']=False
         candidate_groups.append((state,increase,candidates,diagnostics))
+    if native is not None and not investigation_target['_pair_projection_matches']:
+        # Never let partially corresponding numeric slots change the existing
+        # unsupported projection. Restore bookkeeping before the complete path.
+        del output['investigation_order'][order_start:]
+        del output['diagnostics'][diagnostics_start:]
+        return _collect_pair_candidates(packet,constraints=constraints,policy=policy,_native_projection=False)
     return candidate_groups
 
 

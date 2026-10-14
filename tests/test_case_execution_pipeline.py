@@ -139,7 +139,7 @@ def test_copy_preserves_import_identity_and_detects_local_mutation(tmp_path):
     assert original.read_bytes()==b'original'
 
 
-def test_batch_copy_checks_only_current_subtree_after_full_preflight(tmp_path,monkeypatch):
+def test_batch_copy_checks_only_owned_subtree_and_ancestry(tmp_path,monkeypatch):
     import hashlib
     from perfsage.vnext import case_working_set
     original=tmp_path/'external';original.mkdir()
@@ -156,7 +156,7 @@ def test_batch_copy_checks_only_current_subtree_after_full_preflight(tmp_path,mo
         paths=owned(root,target);checks.append((target,len(paths)));return paths
     monkeypatch.setattr(case_working_set,'_owned_files',check)
     copied=stage_sources(run,'batch',sources,lambda source:None,lambda:None)
-    assert checks[0][0]==run/'case-inputs'
+    assert checks[0][0]==run/'case-inputs'/'batch'
     assert [target for target,_ in checks[1:]]==[run/'case-inputs'/'batch'/str(i) for i in range(24)]
     assert sum(size for _,size in checks[1:])==24
     assert all(Path(row['path']).read_bytes()==b'original' for row in copied)

@@ -82,7 +82,8 @@ def test_upload_hash_reports_current_file_before_read_and_reaches_public_job(env
         assert event['execution_progress']==dict(stage='input_hash',finished=0,total=1,unit='files')
         assert event['current_file']=='upload.ftrace'
         with store.db() as db:job=dict(db.execute("SELECT * FROM jobs WHERE id='job'").fetchone())
-        assert public_job(job)['progress']['current_file']=='upload.ftrace'
+        from perfsage.workbench.job_progress import with_progress
+        assert public_job(with_progress(store.root,job))['progress']['current_file']=='upload.ftrace'
         return original(path,expected,cancelled)
     monkeypatch.setattr(inputs,'_hash',observed)
     inputs.prepare_dataset(store,dataset,progress=progress)

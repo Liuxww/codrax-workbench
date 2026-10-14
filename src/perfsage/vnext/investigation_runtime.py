@@ -62,8 +62,9 @@ def evaluate_source(payloads,cancel_path):
 
 
 class InvestigationRuntime:
-    def __init__(self,workers,check=lambda:None,cancel_path=None):
-        self.workers=max(1,int(workers));self.check=check;self.cancel_path=cancel_path;self.pool=None
+    def __init__(self,workers,check=lambda:None,cancel_path=None,executor=None):
+        self.workers=max(1,int(workers));self.check=check;self.cancel_path=cancel_path;self.pool=executor
+        self.owns_pool=executor is None
         self._capacity=self.workers
 
     @contextmanager
@@ -77,7 +78,7 @@ class InvestigationRuntime:
     def __enter__(self):return self
 
     def __exit__(self,*_):
-        if self.pool is not None:self.pool.shutdown(wait=True)
+        if self.pool is not None and self.owns_pool:self.pool.shutdown(wait=True)
 
     def compute_many(self,jobs):
         jobs=list(jobs);groups=OrderedDict()

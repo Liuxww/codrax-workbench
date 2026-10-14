@@ -11,6 +11,9 @@ class AnalysisWorkflow <<service>> {
   +resume(checkpoint): void
   +freeze_plan(candidates_digest, plan_revision): BudgetLedgerRef
   +own_parse_pool(workers): spawn; reuse across cases; drain producers before shutdown
+  +prefetch_batches(free slots, trace count): refill regardless of case identity count; ordered consume
+  +completion-driven case compute leases; residency held until ordered release
+  +per-source acquisition/copy/parse; shared spawn pool; pure roots prepared concurrently
 }
 class WorkPlanner <<service>> {
   +plan(manifest, scope): WorkUnitStream
@@ -115,6 +118,7 @@ class UploadSink <<service>> {
   +check_external(expected_size): read-only owned part monitor
   +finish(context?): scan outside SQL / atomic quota and asset fence
   +abort(): remove owned unpublished part
+  +reserve(expected bytes): one filesystem quota promise; parallel lock-free known-size stream
 }
 class VersionInputRelease <<module>> {
   +release_item(store, dataset_id, key, job): void
@@ -148,6 +152,16 @@ class JobProgressSnapshot <<module>> {
 interface ParseExecution <<interface>> {
   +submit(function, small_task): Future (borrowed run-owned spawn pool)
 }
+class RootCalculations <<value>> {
+  +observations/results: borrowed per-case native calculation outputs
+  +cache/policy/support_source_ids: existing calculation identity
+  +no external budgets or publication
+}
+class OutputSizeSampler <<service>> {
+  +sample(attempt, roots): last known bytes or unknown; nonblocking
+  +discard(attempt): release observation state
+  +close(): cancel queued observations; never block dispatcher
+}
 AnalysisWorkflow ..> WorkPlanner : bounded stream
 AnalysisWorkflow ..> WorkExecutorPort : dispatch
 AnalysisWorkflow ..> ResourceScheduler : acquire / release
@@ -176,4 +190,6 @@ ResourceScheduler ..> JobProgressSnapshot : merge runtime telemetry
 AnalysisWorker ..> JobProgressSnapshot : final status snapshot
 AnalysisWorkflow ..> ParseExecution : run-owned spawn pool
 AnalysisWorker ..> ParseExecution : case slot bounded submissions
+AnalysisWorker ..> RootCalculations : prepare pure roots; ordered external decisions
+ResourceScheduler ..> OutputSizeSampler : optional scan outside dispatcher
 @enduml

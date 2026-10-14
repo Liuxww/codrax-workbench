@@ -28,7 +28,8 @@ class _Pair(ctypes.Structure):
         ('decision',ctypes.POINTER(_DecisionRequest)),('excluded',_IP),
         ('baseline_supply',ctypes.POINTER(core._RunningScope)),('baseline_output',ctypes.POINTER(core._RunningResult)),
         ('baseline_loads',_IP),('available',_IP),('candidate_rows',_IP),
-        ('candidate_capacity',ctypes.c_size_t),('candidate_count',ctypes.POINTER(ctypes.c_size_t)),('baseline_ready',_IP)]
+        ('candidate_capacity',ctypes.c_size_t),('candidate_count',ctypes.POINTER(ctypes.c_size_t)),('baseline_ready',_IP),
+        ('primary_mechanisms',_IP)]
 
 
 def available():
@@ -37,7 +38,7 @@ def available():
     library=native_library()
     return (frame_kernel._engine_available(library) and core._measurement_available(library) and
             _bound(library,'perfsage_measured_frames_abi',())()==5 and
-            _bound(library,'perfsage_paired_frames_abi',())()==5)
+            _bound(library,'perfsage_paired_frames_abi',())()==6)
 
 
 def execute(raw_pairs,packets,*,constraints,policy,check,projector):
@@ -119,8 +120,10 @@ def execute(raw_pairs,packets,*,constraints,policy,check,projector):
         amounts=np.empty(len(rows),dtype=np.int64)
         plan=np.empty(12,dtype=np.int64);witnesses=np.empty((5,3),dtype=np.int64);final=np.empty(9,dtype=np.int64)
         active=np.zeros(1,dtype=np.int64);baseline_ready=np.zeros(1,dtype=np.int64);count=ctypes.c_size_t()
-        decision=_DecisionRequest(ptr(states),target['end_ns']-target['start_ns'],
-            base['end_ns']-base['start_ns'],packet[4],ptr(flags),ptr(rows),0,ptr(plan),
+        primary=np.full(5,-2,dtype=np.int64)
+        durations=packet[2].get('_pair_durations')
+        if durations is None:durations=(target['end_ns']-target['start_ns'],base['end_ns']-base['start_ns'])
+        decision=_DecisionRequest(ptr(states),*durations,packet[4],ptr(flags),ptr(rows),0,ptr(plan),
             ptr(witnesses),ptr(final),ptr(amounts))
         supply_facts=target['result'].get('resource_context') or {}
         # Without a frequency reference and intervals there is no supply
@@ -133,9 +136,9 @@ def execute(raw_pairs,packets,*,constraints,policy,check,projector):
         baseline_loads=columns[measurement_position*2+1][2]
         pair_requests.append(_Pair(frame_position,len(bindings)-1,ctypes.pointer(decision),ptr(mask),
             ctypes.pointer(baseline[0]) if baseline else None,ctypes.pointer(baseline[1]) if baseline else None,
-            ptr(baseline_loads),ptr(active),ptr(rows),len(rows),ctypes.pointer(count),ptr(baseline_ready)))
+            ptr(baseline_loads),ptr(active),ptr(rows),len(rows),ctypes.pointer(count),ptr(baseline_ready),ptr(primary)))
         pair_outputs.append((position,decision,states,flags,mask,rows,amounts,plan,witnesses,final,
-            active,count,baseline,baseline_loads,baseline_ready))
+            active,count,baseline,baseline_loads,baseline_ready,primary))
     request=measured.request or core._AnalysisMeasurement(None,0,None)
     batch=(_Binding*len(bindings))(*bindings)
     from perfsage.interval_ops import native_library
@@ -161,13 +164,15 @@ def execute(raw_pairs,packets,*,constraints,policy,check,projector):
             [raw_pairs[position] for position in complete],
             [comparison_columns[position] for position in complete],
             [resources[indices[position]*2+side] for position in complete for side in (0,1)],
-            resource_columns=[resource_columns[position][:2] for position in complete])))
+            resource_columns=[resource_columns[position][:2] for position in complete],
+            metadata=[packets[position][3] for position in complete])))
         remaining=[position for position in eligible if position not in comparison_columns]
         if remaining:
             comparisons.update(zip(remaining,_project_pair_measurements([raw_pairs[position] for position in remaining],
                 [functions[indices[position]*2+side] for position in remaining for side in (0,1)],
                 [resources[indices[position]*2+side] for position in remaining for side in (0,1)],
-                measured_columns=[columns[indices[position]*2+side] for position in remaining for side in (0,1)])))
+                measured_columns=[columns[indices[position]*2+side] for position in remaining for side in (0,1)],
+                metadata=[packets[position][3] for position in remaining])))
         for position,packet in enumerate(packets):
             if not isinstance(packet,dict):
                 # Keep the same descriptor object used by the prepared scopes.
@@ -179,13 +184,15 @@ def execute(raw_pairs,packets,*,constraints,policy,check,projector):
             running[2]=replace(running[2],deltas=deltas,call_deltas=tuple(int(v) for v in deltas[:,1]))
             row['running']=tuple(running);row['pair_names']=names
         frame_kernel.project_frames(frames,projector)
-        for position,_,_,_,_,rows,amounts,plan,witnesses,final,active,count,baseline,_,ready in pair_outputs:
+        for position,_,_,_,_,rows,amounts,plan,witnesses,final,active,count,baseline,_,ready,primary in pair_outputs:
             if not active[0]:continue
             view=packets[position][2];values=rows[:count.value].copy()
+            values.flags.writeable=False
             by_state={state:[] for state in packets[position][5]['investigation_plan']}
             for row,amount in zip(values,amounts[:count.value]):by_state[STATES[int(row[0])]].append(int(amount))
             view['_pair_native_decision']=dict(rows=values,plan=plan.copy(),witnesses=witnesses.copy(),
-                final=final.copy(),candidate_amounts=by_state)
+                final=final.copy(),candidate_amounts=by_state,primary_mechanisms=tuple(map(int,primary)),
+                rows_by_state={state:values[values[:,0]==STATES.index(state)] for state in by_state})
             if ready[0]:view['_pair_baseline_supply']=core.project_running_scope(baseline).supply
             elif not raw_pairs[position][1]['result'].get('states_ns',{}).get('running',0):
                 view['_pair_baseline_supply']=dict(coverage_ratio=0,impact_duration_ns=0)

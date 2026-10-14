@@ -54,6 +54,9 @@ def test_analysis_output_is_not_subject_to_upload_quota(store,monkeypatch,output
     monkeypatch.setattr('perfsage.workbench.scheduler._output_size',lambda roots:4*1024**3)
     monkeypatch.setattr(tasks,'cancel_task',lambda *args:None)
     scheduler._poll()
+    if output_limit is not None:
+        scheduler.output_sampler.pending[('large',1)].result(timeout=5)
+        scheduler._poll()
     row=get_job(store,'large')
     assert bool(row['cancel_requested'])==cancelled
     if cancelled:assert json.loads(row['projection'])['resource_limit_kind']=='output_size'

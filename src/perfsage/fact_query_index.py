@@ -1,7 +1,8 @@
 """Lazy indexes owned by one immutable, materialized fact generation."""
 from bisect import bisect_left, bisect_right
 from collections import defaultdict,OrderedDict
-from threading import Lock
+from threading import Lock,local
+from contextlib import contextmanager
 
 
 class FactQueryIndex:
@@ -23,6 +24,37 @@ class FactQueryIndex:
         self._frequency_timelines = None
         self._thread_contexts=OrderedDict()
         self._thread_context_lock=Lock()
+        self._query_scope=local()
+        self._source_query_session=None
+
+    def query_session(self,contexts):
+        """Own one native source module for these immutable thread generations."""
+        contexts=tuple(contexts)
+        entry=self._source_query_session
+        if entry is None or len(entry[0])!=len(contexts) or any(a is not b for a,b in zip(entry[0],contexts)):
+            from .analysis.trace_context import SourceQuerySession
+            entry=(contexts,SourceQuerySession(contexts));self._source_query_session=entry
+        return entry[1]
+
+    @contextmanager
+    def query_scope(self):
+        """Borrow one immutable query generation; never cache its validation forever."""
+        previous=getattr(self._query_scope,'signatures',None)
+        self._query_scope.signatures={}
+        try:yield
+        finally:
+            if previous is None:del self._query_scope.signatures
+            else:self._query_scope.signatures=previous
+
+    def _source_signature(self,*mappings):
+        cache=getattr(self._query_scope,'signatures',None)
+        key=tuple(map(id,mappings))
+        entry=cache.get(key) if cache is not None else None
+        if entry is not None and all(a is b for a,b in zip(entry[0],mappings)):return entry[1]
+        signature=(tuple((tid,id(rows),len(rows)) for tid,rows in mappings[0].items()) if len(mappings)==1 else
+            tuple((kind,tid,id(rows),len(rows)) for kind,mapping in enumerate(mappings) for tid,rows in mapping.items()))
+        if cache is not None:cache[key]=(mappings,signature)
+        return signature
 
     def thread_business_context(self,name,owner,*,process_id=None,status='resolved',source=None):
         """Memoize name semantics, not root decisions or window ownership."""
@@ -39,8 +71,7 @@ class FactQueryIndex:
     def wait_graph(self,raw):
         entry=self._native_wait_graph
         states,wakes=raw.get('states'),raw.get('wakes')
-        signature=tuple((kind,tid,id(rows),len(rows)) for kind,mapping in enumerate((states or {},wakes or {}))
-                        for tid,rows in mapping.items())
+        signature=self._source_signature(states or {},wakes or {})
         if entry is None or entry[0] is not states or entry[1] is not wakes or entry[2]!=signature:
             from .analysis.wait_graph_kernel import build
             entry=(states,wakes,signature,build(raw,self));self._native_wait_graph=entry
@@ -59,7 +90,7 @@ class FactQueryIndex:
         return entry[2]
 
     def state_source(self,states,operator):
-        signature=tuple((tid,id(rows),len(rows)) for tid,rows in states.items())
+        signature=self._source_signature(states)
         entry=self._state_source
         if entry is None or entry[0] is not states or entry[1]!=signature:
             from .analysis.state_source import register
@@ -97,7 +128,7 @@ class FactQueryIndex:
 
     def running_source(self,states,operator,backend):
         if backend=='python':return None
-        signature=tuple((tid,id(rows),len(rows)) for tid,rows in states.items())
+        signature=self._source_signature(states)
         entry=self._running_source
         if entry is None or entry[0] is not states or entry[1]!=signature:
             from .analysis.state_batch_kernel import register
@@ -116,8 +147,7 @@ class FactQueryIndex:
         return self._frame_functions
 
     def maximum_frequency(self,frequencies,limits):
-        signature=tuple((kind,key,id(rows),len(rows)) for kind,mapping in
-                        enumerate((frequencies,limits)) for key,rows in mapping.items())
+        signature=self._source_signature(frequencies,limits)
         entry=self._frequency_maximum
         if entry is None or entry[0] is not frequencies or entry[1] is not limits or entry[2]!=signature:
             from .analysis.frequency_kernel import reference_maximum
@@ -127,8 +157,7 @@ class FactQueryIndex:
 
     def frequency_timelines(self,frequencies,limits,backend):
         if backend=='python':return None
-        signature=tuple((kind,key,id(rows),len(rows)) for kind,mapping in
-                        enumerate((frequencies,limits)) for key,rows in mapping.items())
+        signature=self._source_signature(frequencies,limits)
         entry=self._frequency_timelines
         if entry is None or entry[0] is not frequencies or entry[1] is not limits or entry[2]!=signature:
             from .analysis.frequency_timeline import register

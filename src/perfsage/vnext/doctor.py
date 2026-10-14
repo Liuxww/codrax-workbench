@@ -64,6 +64,7 @@ def _check_native(path):
              'weighted_sequence':'perfsage_weighted_lcs',
              'ordered_matching':'perfsage_ordered_pairs',
              'state_decision':'perfsage_select_states',
+             'frame_handoff':'perfsage_frame_handoff',
              'running_decision':'perfsage_running_branch',
              'function_decision':'perfsage_select_function',
              'load_projection':'perfsage_project_loads',
@@ -115,10 +116,16 @@ def _check_native(path):
         library.perfsage_trace_context_abi.restype=ctypes.c_int
         context_abi=int(library.perfsage_trace_context_abi())
     capabilities['registered_trace_context']=(context_abi==3 and hasattr(library,'perfsage_source_scope_query'))
+    session_abi=None
+    if hasattr(library,'perfsage_query_session_abi'):
+        library.perfsage_query_session_abi.restype=ctypes.c_int
+        session_abi=int(library.perfsage_query_session_abi())
+    capabilities['source_query_session']=(session_abi==1 and all(hasattr(library,'perfsage_query_session_'+name)
+        for name in ('open','execute','free')))
     if hasattr(library,'perfsage_frame_engine_abi'):
         library.perfsage_frame_engine_abi.restype=ctypes.c_int
         frame_abi=int(library.perfsage_frame_engine_abi())
-    capabilities['whole_frame_computation']=capabilities['whole_frame_computation'] and frame_abi==10
+    capabilities['whole_frame_computation']=capabilities['whole_frame_computation'] and frame_abi==11
     measured_frame_abi=None
     if hasattr(library,'perfsage_measured_frames_abi'):
         library.perfsage_measured_frames_abi.restype=ctypes.c_int
@@ -129,7 +136,7 @@ def _check_native(path):
     if hasattr(library,'perfsage_paired_frames_abi'):
         library.perfsage_paired_frames_abi.restype=ctypes.c_int
         paired_frame_abi=int(library.perfsage_paired_frames_abi())
-    capabilities['paired_frame_computation']=(paired_frame_abi==5 and
+    capabilities['paired_frame_computation']=(paired_frame_abi==6 and
         capabilities['measured_frame_computation'] and hasattr(library,'perfsage_analyze_paired_frames'))
     fence_chain_abi=None
     if hasattr(library,'perfsage_fence_chain_abi'):
@@ -156,6 +163,11 @@ def _check_native(path):
         library.perfsage_pair_decision_abi.restype=ctypes.c_int
         pair_abi=int(library.perfsage_pair_decision_abi())
     capabilities['paired_investigation']=capabilities['paired_investigation'] and pair_abi==2
+    admission_abi=None
+    if hasattr(library,'perfsage_pair_admission_abi'):
+        library.perfsage_pair_admission_abi.restype=ctypes.c_int
+        admission_abi=int(library.perfsage_pair_admission_abi())
+    capabilities['paired_admission']=capabilities['paired_admission'] and admission_abi==2
     function_abi=None;measurement_abi=None
     if hasattr(library,'perfsage_function_scope_abi'):
         library.perfsage_function_scope_abi.restype=ctypes.c_int
@@ -233,7 +245,7 @@ def _check_native(path):
                 text_replacements_abi=text_abi,
                 frequency_summary_abi=frequency_abi,
                 frequency_timeline_abi=timeline_abi,
-                wait_graph_source_abi=wait_abi,sleep_source_abi=sleep_abi,
+                wait_graph_source_abi=wait_abi,sleep_source_abi=sleep_abi,query_session_abi=session_abi,
                 state_source_abi=state_source_abi,prepare_state_abi=prepare_state_abi,
                 compact_metadata_abi=metadata_abi,
                 competitor_supply_abi=competitor_abi,

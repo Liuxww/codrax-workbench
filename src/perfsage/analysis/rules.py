@@ -190,11 +190,6 @@ def exclusive_function_load(functions,running_intervals=None):
                                     is_work=is_attributable_call,use_encoded=True)
 
 
-def _leaf_function_load(functions):
-    """Compatibility alias; ranking now uses exclusive Running for all nodes."""
-    return _exclusive_function_load(functions)
-
-
 def _root_cause_label(hypothesis):
     mechanism=hypothesis.get('mechanism')
     if mechanism=='sleep_dependency':

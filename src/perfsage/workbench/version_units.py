@@ -10,6 +10,12 @@ from .version_path_downloads import logical_path
 from ..vnext.case_identity import from_trace_path
 
 
+def capture_name(item):
+    """Original Trace basename, independent of the catalog's display label."""
+    locator=item.get('file_path') or item.get('trace_path') or item['name']
+    return PurePosixPath(str(locator).replace('\\','/')).name
+
+
 def execution_identity(item):
     """Use the original locator, never a downloaded hash name or version label."""
     if item.get('file_path') and item.get('path_prefix'):

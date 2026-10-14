@@ -73,4 +73,4 @@ def prepare_link_dataset(store,job,cancelled,progress):
             sink.finish(dataset_context=(job['dataset_id'],job['id'],job['attempt'],key))
         except BaseException:sink.abort();raise
     progress('download',downloaded_files=total,total_files=total)
-    return prepare_dataset(store,job['dataset_id'],cancelled,progress)
+    return prepare_dataset(store,job['dataset_id'],cancelled,progress,workers=json.loads(job['projection'] or '{}').get('allocated_workers'))

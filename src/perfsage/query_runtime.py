@@ -14,87 +14,46 @@ class QueryExecution(Protocol):
 
 
 def bounded_results(pool, function, items, limit, check=lambda: None, source_key=None):
-    """Submit at most limit items; yield in input order and cancel queued work."""
-    if source_key is not None:
-        yield from _bounded_source_results(pool, function, items, limit, check, source_key)
-        return
-    iterator = iter(items)
-    pending = []
-    def submit():
-        check()
-        try:
-            item = next(iterator)
-        except StopIteration:
-            return False
-        pending.append(pool.submit(function, item))
+    """Refill on completion, yield in input order, serialize same-source borrowers."""
+    if limit <= 0:return
+    iterator=iter(items);entries=OrderedDict();running={};owners=set()
+    exhausted=False;position=0
+    def launch(index):
+        item,key,_=entries[index]
+        if key is not None and key in owners:return False
+        check();future=pool.submit(function,item)
+        entries[index][2]=future;running[future]=(index,key)
+        if key is not None:owners.add(key)
         return True
+    def refill():
+        nonlocal exhausted,position
+        for index in list(entries):
+            if len(running)>=limit:break
+            if entries[index][2] is None:launch(index)
+        while not exhausted and len(running)<limit:
+            check()
+            try:item=next(iterator)
+            except StopIteration:exhausted=True;break
+            entries[position]=[item,source_key(item) if source_key else None,None]
+            launch(position);position+=1
     try:
-        for _ in range(limit):
-            if not submit():
-                break
-        while pending:
+        refill()
+        while entries or running or not exhausted:
             check()
-            future = pending.pop(0)
-            yield future.result()
-            submit()
-    finally:
-        for future in pending:
-            future.cancel()
-
-
-def _bounded_source_results(pool, function, items, limit, check, source_key):
-    """Keep alias ordering in the coordinator, not in blocked pool workers.
-
-    The accepted window includes queued aliases and completed values. It is
-    bounded even if the earliest source is slow, and output stays positional.
-    """
-    iterator = iter(items)
-    entries = OrderedDict()
-    running = {}
-    owners = set()
-    exhausted = False
-    position = 0
-    def fill():
-        nonlocal exhausted, position
-        while not exhausted and len(entries) < limit:
-            check()
-            try: item = next(iterator)
-            except StopIteration:
-                exhausted = True
-                break
-            entries[position] = [item, source_key(item), None]
-            position += 1
-    def dispatch():
-        for index, (item, key, future) in entries.items():
-            if future is not None or (key is not None and key in owners):
-                continue
-            check()
-            future = pool.submit(function, item)
-            entries[index][2] = future
-            running[future] = key
-            if key is not None: owners.add(key)
-    try:
-        fill()
-        while entries:
-            dispatch()
-            check()
-            done, _ = wait(running, timeout=.1, return_when=FIRST_COMPLETED)
+            done,_=wait(running,timeout=.1,return_when=FIRST_COMPLETED)
             for future in done:
-                key = running.pop(future)
-                if key is not None: owners.remove(key)
-                # Surface failures promptly; queued aliases must not run after
-                # a failed predecessor, even when output is blocked elsewhere.
-                future.result()
+                _,key=running.pop(future)
+                if key is not None:owners.remove(key)
+                if source_key is not None:future.result()
+            refill()
             while entries:
-                index = next(iter(entries))
-                future = entries[index][2]
-                if future is None or not future.done(): break
+                index=next(iter(entries));future=entries[index][2]
+                if future is None or not future.done():break
                 entries.pop(index)
                 yield future.result()
-                fill()
     finally:
-        for _, _, future in entries.values():
-            if future is not None: future.cancel()
+        for _,_,future in entries.values():
+            if future is not None:future.cancel()
 
 
 def bounded_completed_results(pool,function,items,limit,check=lambda:None):

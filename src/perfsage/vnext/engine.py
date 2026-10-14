@@ -1,5 +1,5 @@
 """Isolated vNext orchestration: import, analyze, render, resume and compare."""
-from concurrent.futures import ProcessPoolExecutor, as_completed, wait, FIRST_COMPLETED
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed, wait, FIRST_COMPLETED
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import replace
 from contextlib import nullcontext
@@ -39,7 +39,7 @@ from .configuration import load_configuration
 from .run_pipeline import (AnalysisContext, ParsedSources, PreparedFacts, DeepEvidence,
                            InvestigationResults, ValidatedAnalysis, ContinuedEvidence,
                            MetricAuthority, SourceFactInventory, ShallowQueryJobs, BatchStageCache,
-                           PopulationValidation, GroupedFindings, RunAssessment, DeepQueryPlan)
+                           PopulationValidation, GroupedFindings, RunAssessment, DeepQueryPlan, RootCalculations)
 from typing import Any, Dict
 from .contracts import stable_id,validate_constraints
 from .jank_detection import (validate_config as validate_jank_detection, detect as detect_jank,
@@ -1381,10 +1381,11 @@ def _prepare_case_execution(context,job,workers):
             return result
         job['saved']=None
     if context.source_lifecycle is not None:
-        sources=context.source_lifecycle.acquire(batch['sources'],lambda:_raise_if_cancelled(context.run,'source_acquisition'))
-        batch_manifest=dict(batch_manifest,sources=sources)
-        batch_context=replace(batch_context,manifest=batch_manifest)
+        context.source_lifecycle.validate(batch['sources'])
     parsed=_parse_problem_sources(batch_context)
+    actual={row[0]['source_id']:row[0] for row in parsed.parsed}
+    batch_manifest=dict(batch_manifest,sources=[actual.get(row['source_id'],row) for row in batch_manifest['sources']])
+    batch_context=replace(batch_context,manifest=batch_manifest)
     runtime=SourceQueryRuntime(workers,query_snapshot,
         lambda:_raise_if_cancelled(context.run,'fact_query'))
     runtime.__enter__()
@@ -1393,7 +1394,8 @@ def _prepare_case_execution(context,job,workers):
         facts=_prepare_run_facts(batch_context,parsed)
         evidence=_extract_run_evidence(batch_context,parsed,facts)
         runtime.release_idle()
-        return dict(context=batch_context,runtime=runtime,parsed=parsed,facts=facts,evidence=evidence)
+        roots=_calculate_run_roots(batch_context,facts)
+        return dict(context=replace(batch_context,root_calculations=roots),runtime=runtime,parsed=parsed,facts=facts,evidence=evidence)
     except BaseException:
         runtime.__exit__(None,None,None)
         raise
@@ -1403,6 +1405,15 @@ def _close_case_execution(prepared):
     if prepared['runtime'] is not None:
         prepared['runtime'].__exit__(None,None,None)
         prepared['runtime']=None
+
+
+def _case_memory_headroom(context):
+    from ..parse_admission import settings,memory_sample
+    policy=settings(context.run.parent,workers=context.workers)
+    budget=policy.get('memory_bytes')
+    if budget is None:return True
+    used,available=memory_sample(policy.get('root_pid'))
+    return available>0 and used<budget
 
 
 def _analyze_case_batches(context,batches,excluded,*,resume=False):
@@ -1442,11 +1453,14 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
     # submissions under their existing slot leases, never create nested pools.
     parser_pool=(ProcessPoolExecutor(max_workers=context.workers,
         mp_context=multiprocessing.get_context('spawn')) if context.workers>1 else nullcontext(None))
-    with parser_pool as parse_executor, prepared_batches(jobs,context.workers,
-            lambda job,slots:_prepare_case_execution(replace(context,parse_executor=parse_executor),job,slots),_close_case_execution,
+    with parser_pool as parse_executor, ThreadPoolExecutor(max_workers=context.workers,thread_name_prefix='case-roots') as root_executor, prepared_batches(jobs,context.workers,
+            lambda job,slots:_prepare_case_execution(replace(context,parse_executor=parse_executor,
+                investigation_runtime=InvestigationRuntime(slots,lambda:_raise_if_cancelled(context.run,'investigate'),
+                    str(context.run/CANCEL_FILE),executor=root_executor)),job,slots),_close_case_execution,
             lambda:_raise_if_cancelled(context.run,'case_batch'),
             parallel=manifest.get('cache_scope')=='run',
-            byte_capacity=context.source_lifecycle.residency_limit if context.source_lifecycle is not None else None) as prepared, InvestigationRuntime(
+            byte_capacity=context.source_lifecycle.residency_limit if context.source_lifecycle is not None else None,
+            can_admit=lambda:_case_memory_headroom(context)) as prepared, InvestigationRuntime(
                 context.workers,lambda:_raise_if_cancelled(context.run,'investigate'),
                 str(context.run/CANCEL_FILE)) as root_runtime:
         for job,working in prepared:
@@ -1588,7 +1602,7 @@ def _parse_problem_sources(context):
         for source,raw,_ in parsed.parsed:
             source['analysis_platform']=source_platform(context.config,source)
         progress.update(step='jank_detection')
-        authority=_resolve_run_metric_authority(target_manifest,context.config,parsed.parsed)
+        authority=_resolve_run_metric_authority(target_manifest,context.config,parsed.parsed,workers=context.workers)
         progress.update(step='baseline_selection')
         admission=plan(parsed.parsed,authority.metrics,manifest['sources'],
                        manifest.get('local_scopes') or [],authority.jank_config['mode'])
@@ -1607,7 +1621,7 @@ def _parse_problem_sources(context):
         baseline=_parse_source_batch(replace(context,manifest=baseline_manifest))
         # Detection counters are cheap support statistics, not independent
         # baseline root investigations. Deep evidence remains match-driven.
-        baseline_authority=_resolve_run_metric_authority(baseline_manifest,context.config,baseline.parsed)
+        baseline_authority=_resolve_run_metric_authority(baseline_manifest,context.config,baseline.parsed,workers=context.workers)
         for source,raw,measurement in baseline.parsed:
             source['analysis_role']='baseline_support'
             if raw is not None:
@@ -1640,10 +1654,46 @@ def _parse_problem_sources(context):
     return replace(parsed,parsed=rows,metric_authority=replace(authority,metrics=metrics))
 
 
+def _parse_pipelined_sources(context,force_records):
+    """Each completed copy/parse releases a slot for the next source."""
+    from .case_working_set import stage_sources,remove_owned,restore_sources
+    from ..query_runtime import bounded_completed_results
+    sources=context.manifest['sources'];results=[];last=None
+    workers=min(context.workers,len(sources))
+    executor=(nullcontext(context.parse_executor) if context.parse_executor is not None else
+        ProcessPoolExecutor(max_workers=workers,mp_context=multiprocessing.get_context('spawn')) if workers>1 else nullcontext(None))
+    with executor as parse_executor, ThreadPoolExecutor(max_workers=workers,thread_name_prefix='trace-stage') as staging:
+        def execute(source):
+            _raise_if_cancelled(context.run,'trace_copy')
+            if source.get('acquisition_ref'):
+                source=context.source_lifecycle.acquire([source],lambda:_raise_if_cancelled(context.run,'source_acquisition'))[0]
+            batch_id=stable_id('copy-batch',[context.analysis_fingerprint,[source['source_id']]])
+            try:
+                with PhaseProgress('trace_copy',run_id=context.manifest['run_id'],sources=1,current_file=Path(source['path']).name):
+                    staged=stage_sources(context.run,batch_id,[source],_source_snapshot_error,
+                        lambda:_raise_if_cancelled(context.run,'trace_copy'))
+                batch_context=replace(context,workers=1,parse_executor=parse_executor,
+                    manifest=dict(context.manifest,sources=staged,_parse_progress_quiet=True))
+                parsed=_parse_staged_source_batch(batch_context,force_records=force_records)
+                restore_sources([row[0] for row in parsed.parsed])
+                return parsed
+            finally:remove_owned(context.run,context.run/'case-inputs'/batch_id)
+        for last in bounded_completed_results(staging,execute,sources,workers,
+                lambda:_raise_if_cancelled(context.run,'parse')):
+            results.extend(last.parsed)
+            append_event(context.run,run_id=context.manifest['run_id'],stage='parse',
+                status='completed' if len(results)==len(sources) else 'running',finished=len(results),total=len(sources))
+    order={source['source_id']:i for i,source in enumerate(sources)}
+    results.sort(key=lambda row:order[row[0]['source_id']])
+    return replace(last,parsed=results)
+
+
 def _parse_source_batch(context: AnalysisContext, *, force_records=False) -> ParsedSources:
     """Bound raw local residency by worker slots, without splitting comparison scope."""
     from .case_working_set import stage_sources,remove_owned,restore_sources
     sources=context.manifest['sources'];results=[];last=None
+    if sources and (context.workers>1 or any(row.get('acquisition_ref') for row in sources)):
+        return _parse_pipelined_sources(context,force_records)
     from ..parse_admission import settings
     chunk_size=context.workers
     if any(Path(row.get('path','')).suffix.lower()=='.sys' for row in sources):
@@ -1729,6 +1779,7 @@ def _parse_staged_source_batch(context: AnalysisContext, *, force_records=False)
                           if use_records else cached)
     ordered={source['source_id']:position for position,source in enumerate(analysis_sources)}
     def publish_parse(finished,status='running',**extra):
+        if manifest.get('_parse_progress_quiet'):return
         finished+=manifest.get('_parse_progress_offset',0)
         total=manifest.get('_parse_progress_total',len(tasks))
         if status=='completed' and finished<total:status='running'
@@ -1831,7 +1882,7 @@ def _parse_staged_source_batch(context: AnalysisContext, *, force_records=False)
     )
 
 
-def _resolve_run_metric_authority(manifest, config, parsed):
+def _resolve_run_metric_authority(manifest, config, parsed, *, workers=1):
     """Choose the sole jank authority and resolve/exclude external frame identities."""
     metrics=list(manifest['metrics'])
     jank_config=validate_jank_detection(config.get('jank_detection'))
@@ -1848,30 +1899,39 @@ def _resolve_run_metric_authority(manifest, config, parsed):
                         sum(raw is not None for _,raw,_ in parsed))
     else:
         metrics=[row for row in metrics if row['metric_kind']!='jank']
-        for source,raw,_ in parsed:
-            if raw is None:continue
-            detection_details={}
+        from ..query_runtime import bounded_results
+        valid=[(source,raw) for source,raw,_ in parsed if raw is not None]
+        def detect_one(item):
+            source,raw=item;details={}
             with PhaseProgress('jank_detection',run_id=manifest['run_id'],
                                current_file=Path(source['path']).name,source_id=source['source_id']):
-                detected=detect_jank(raw,source,jank_config,diagnostics=detection_details)
-            metrics.extend(detected)
-            if jank_config['mode'] in ('present_fence','trace_marker','jank_event_sync'):
-                source['jank_detection']=dict(mode=jank_config['mode'],detected_frames=len(detected),
-                                              **detection_details)
-            if not detected:
-                if jank_config['mode']=='present_fence':
-                    reason=('no_completed_present_fence_waits' if not detection_details['signal_count']
-                            else 'no_continuous_present_fence_pairs' if not detection_details['continuous_pairs']
-                            else 'no_gap_misses_more_than_two' if not detection_details['qualifying_gaps']
-                            else 'no_unique_application_frame_in_qualifying_gap')
-                else:
-                    reason='no_matching_jank_events'
-                source.setdefault('jank_detection',{}).update(mode=jank_config['mode'],
-                                                               detected_frames=0,reason=reason)
-                if jank_config['mode'] in ('trace_marker','jank_event_sync'):
-                    source['jank_detection'].update(detection_details)
-                LOG.warning('run_id=%s stage=jank_detection status=%s path=%s mode=%s details=%s',
-                            manifest['run_id'],reason,source['path'],jank_config['mode'],detection_details)
+                detected=detect_jank(raw,source,jank_config,diagnostics=details)
+            return source,detected,details
+        pool=ThreadPoolExecutor(max_workers=min(workers,len(valid))) if workers>1 and len(valid)>1 else None
+        try:
+            detections=(bounded_results(pool,detect_one,valid,workers,source_key=lambda item:id(item[1]))
+                        if pool is not None else map(detect_one,valid))
+            for source,detected,detection_details in detections:
+                metrics.extend(detected)
+                if jank_config['mode'] in ('present_fence','trace_marker','jank_event_sync'):
+                    source['jank_detection']=dict(mode=jank_config['mode'],detected_frames=len(detected),
+                                                  **detection_details)
+                if not detected:
+                    if jank_config['mode']=='present_fence':
+                        reason=('no_completed_present_fence_waits' if not detection_details['signal_count']
+                                else 'no_continuous_present_fence_pairs' if not detection_details['continuous_pairs']
+                                else 'no_gap_misses_more_than_two' if not detection_details['qualifying_gaps']
+                                else 'no_unique_application_frame_in_qualifying_gap')
+                    else:
+                        reason='no_matching_jank_events'
+                    source.setdefault('jank_detection',{}).update(mode=jank_config['mode'],
+                                                                   detected_frames=0,reason=reason)
+                    if jank_config['mode'] in ('trace_marker','jank_event_sync'):
+                        source['jank_detection'].update(detection_details)
+                    LOG.warning('run_id=%s stage=jank_detection status=%s path=%s mode=%s details=%s',
+                                manifest['run_id'],reason,source['path'],jank_config['mode'],detection_details)
+        finally:
+            if pool is not None:pool.shutdown(wait=True)
     metrics,excluded_jank=_without_excluded_jank_threads(metrics,parsed)
     external_frame_resolution=(resolve_external_frames(metrics,parsed)
                                if jank_config['mode']=='external' else [])
@@ -2104,7 +2164,7 @@ def _prepare_run_facts(
             raw['_analysis_platform']=source_platform(config,source)
             source['analysis_platform']=raw['_analysis_platform']
             recover_frame_thread_names(raw,source.get('path'))
-    authority = parsed_sources.metric_authority or _resolve_run_metric_authority(manifest, config, parsed_sources.parsed)
+    authority = parsed_sources.metric_authority or _resolve_run_metric_authority(manifest, config, parsed_sources.parsed,workers=context.workers)
     metrics = authority.metrics
     jank_config = authority.jank_config
     if jank_config['mode']!='external':
@@ -2458,18 +2518,12 @@ def _observation_hypotheses(observation, constraints, policy):
     return observation_hypotheses(observation,constraints,policy)
 
 
-def _investigate_run_evidence(context: AnalysisContext, facts: PreparedFacts) -> InvestigationResults:
-    """Apply shared root rules and optional external explanations to concrete facts."""
-    config = context.config
-    contract = facts.contract
-    manifest = context.manifest
-    observations = facts.observations
-    run = context.run
-    sources = facts.sources
-    findings=[];decisions=[];optimizations=[]
+def _calculate_run_roots(context, facts):
+    """Pure per-case calculations; external budgets and publication stay ordered."""
+    config=context.config;manifest=context.manifest;run=context.run
+    observations=facts.observations;sources=facts.sources
     investigation_cache=StageCache(cache_home(run,manifest)/'analysis-cache.sqlite')
     investigation_version=[investigation_module.INVESTIGATION_VERSION,'absolute-validation-hypotheses/1']
-    source_index=load_index(config.get('source_index'))
     # Matched baseline frames are comparison evidence, not independent issues.
     # Keep them available to reports and target-side deltas without generating
     # decisions, mechanisms, Codrax tasks or standalone findings for them.
@@ -2498,6 +2552,24 @@ def _investigate_run_evidence(context: AnalysisContext, facts: PreparedFacts) ->
             try:
                 investigation_results=investigation_cache.run_many('investigate',investigation_version,investigation_jobs)
             finally:investigation_cache.compute_many=None
+    return RootCalculations(investigation_observations,investigation_results,investigation_cache,resolved_policy,support_ids)
+
+
+def _investigate_run_evidence(context: AnalysisContext, facts: PreparedFacts) -> InvestigationResults:
+    """Apply shared root rules and optional external explanations to concrete facts."""
+    config = context.config
+    contract = facts.contract
+    manifest = context.manifest
+    observations = facts.observations
+    run = context.run
+    sources = facts.sources
+    findings=[];decisions=[];optimizations=[]
+    calculations=context.root_calculations or _calculate_run_roots(context,facts)
+    investigation_observations=calculations.observations;investigation_results=calculations.results
+    investigation_cache=calculations.cache;resolved_policy=calculations.policy;support_ids=calculations.support_source_ids
+    total_observations=len(investigation_observations)
+    progress_step=max(1,(total_observations+9)//10) if total_observations else 1
+    constraints=config.get('constraints',{});source_index=load_index(config.get('source_index'))
     for position,(observation,cached) in enumerate(zip(investigation_observations,investigation_results),1):
         _raise_if_cancelled(run,'investigate')
         hypotheses=cached.value['hypotheses'];records=cached.value['records'];candidate=cached.value['candidate']

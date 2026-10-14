@@ -168,7 +168,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
         raise ValueError('跨平台对比需要目标和基线 Trace')
     from ..analysis_intensity import apply_intensity
     config=apply_intensity(request['configuration'],request.get('analysis_intensity','medium'))
-    allocation=json.loads(job['projection'] or '{}').get('allocated_workers')
+    allocation=json.loads((job['projection'] if 'projection' in job.keys() else '{}') or '{}').get('allocated_workers')
     if allocation is not None:
         config['workers']=int(allocation)
         print('分析并发：当前分配 %s 个 Trace workers' % allocation,flush=True)
@@ -187,9 +187,6 @@ def submit_analysis(store,job,request,*,planned_sources=None):
             if row['kind']=='trace':contexts[row['path']]=dict(context,capture_name=Path(row['name']).name)
     if contexts:
         config['source_contexts']=contexts
-        with store.db() as db:provider=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
-        settings=json.loads(provider[0]) if provider else {}
-        if settings.get('transport')=='local':config['local_tool_directory']=str(Path(settings['script']).parent)
     for entry in entries:
         if entry.get('prepared_context') and entry['kind']=='trace':
             contexts.setdefault(entry['path'],{}).update(entry['prepared_context'])
@@ -203,6 +200,10 @@ def submit_analysis(store,job,request,*,planned_sources=None):
         for source in planned_sources:
             contexts[source['path']]={key:source[key] for key in ('data_directory','operation_files','io_map_files','io_map_file','io_map_prepared','prepared_source_id','capture_name','case_directory','business_identity_required') if key in source}
         config['source_contexts']=contexts
+    if contexts:
+        with store.db() as db:provider=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
+        settings=json.loads(provider[0]) if provider else {}
+        if settings.get('transport')=='local':config['local_tool_directory']=str(Path(settings['script']).parent)
     from .prepared_metadata import for_analysis
     prepared=for_analysis(store,request)
     if prepared is not None and request.get('test_case_name'):
@@ -338,7 +339,7 @@ def execute_job(store,job_id,attempt):
                     progress)
             else:
                 manifest=prepare_dataset(store,job['dataset_id'],lambda:cancellation_requested(store,job_id,attempt),
-                    progress=progress)
+                    progress=progress,workers=json.loads(job['projection'] or '{}').get('allocated_workers',1))
             errors=manifest.get('errors',[])
             progress('prepare',input_error_count=len(errors),
                             input_errors=[dict(name=error.get('name'),error_code=error.get('error_code'),message=error.get('message')) for error in errors])

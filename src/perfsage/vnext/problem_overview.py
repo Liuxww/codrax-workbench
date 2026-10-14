@@ -38,6 +38,7 @@ def cause_summary(finding,target,primary):
         elif not index and primary.get('status')!='supported':continue
         identity=cause.get('root_cause_id') or cause.get('mechanism') or ''
         canonical=identified_mechanism(identity,cause.get('function') or (cause.get('function_detail') or {}).get('name') or cause.get('primary_function'))
+        if canonical in ('','unknown','window_investigation'):continue
         label=mechanism_label(canonical)
         if label:
             key=canonical

@@ -170,6 +170,8 @@ class UploadSink:
             raise WorkbenchError('invalid_upload_name')
         self.temporary = self.directory / (temporary_prefix + self.asset_id + '.part')
         self.destination = self.directory / (self.asset_id + Path(name).suffix.lower())
+        self.reservation = self.temporary.with_name(self.temporary.name+'.capacity.json')
+        self.reserved_size = None
         try:
             self.stream = self.temporary.open('xb')
         except OSError as exc:
@@ -187,9 +189,12 @@ class UploadSink:
             # service write transaction for every response block. Read checks
             # bound temporary bytes; publication rechecks under the write fence.
             # Project byte admission is independent of the service SQL writer.
-            if not self.serialize_stream_writes:
+            if self.reserved_size is not None and self.size+len(block)>self.reserved_size:
+                raise WorkbenchError('version_content_changed',409)
+            if not self.serialize_stream_writes and self.reserved_size is None:
                 with self.store.db() as db:self._check_capacity(db,len(block))
-            with self._capacity_guard():
+            from contextlib import nullcontext
+            with (self._capacity_guard() if self.reserved_size is None else nullcontext()):
                 if self.serialize_stream_writes:
                     with self.store.db() as db:self._check_capacity(db,len(block))
                 self.stream.write(block)
@@ -207,16 +212,49 @@ class UploadSink:
         from ..vnext.task_publication import PublicationGate
         return PublicationGate(self.store.root/'upload-capacity',self.project_id).hold()
 
+    def _clear_reservation(self):
+        try:self.reservation.unlink(missing_ok=True)
+        except OSError:
+            import logging
+            logging.getLogger(__name__).warning('stage=download_capacity status=cleanup_pending')
+
+    def reserve(self, expected_size):
+        """Known download bytes reserve quota once; streaming owns no shared lock."""
+        if self.closed:raise WorkbenchError('upload_closed',409)
+        if self.serialize_stream_writes:raise ValueError('reservations require a download sink')
+        if isinstance(expected_size,bool) or not isinstance(expected_size,int) or expected_size<1:
+            raise ValueError('reservation size must be positive')
+        if self.reserved_size is not None:raise ValueError('download already reserved')
+        if expected_size>self.limits['max_upload_bytes']:raise WorkbenchError('upload_too_large',507)
+        temporary=self.reservation.with_suffix('.writing')
+        try:
+            with self._capacity_guard():
+                with self.store.db() as db:self._check_capacity(db,expected_size-self.size)
+                temporary.write_text(str(expected_size),encoding='ascii')
+                os.replace(temporary,self.reservation)
+                self.reserved_size=expected_size
+        finally:temporary.unlink(missing_ok=True)
+
     def _disk_usage(self):
-        disk=0
+        disk=0;parts={};reservations=[]
         for path in self.directory.iterdir():
+            if path.name.endswith('.capacity.json'):
+                reservations.append(path);continue
+            if path.name.endswith('.capacity.writing'):continue
             try:
                 info=path.stat()
-                if stat.S_ISREG(info.st_mode):disk+=info.st_size
+                if stat.S_ISREG(info.st_mode):disk+=info.st_size;parts[path.name]=info.st_size
             except FileNotFoundError:
                 # Another download can publish or abort its owned part while
                 # a read-only streaming capacity check scans this directory.
                 continue
+        for path in reservations:
+            part=path.name[:-len('.capacity.json')]
+            if part not in parts:continue  # Published/aborted/crash-cleaned owner.
+            try:promised=int(path.read_text(encoding='ascii'))
+            except FileNotFoundError:continue
+            if promised<1:raise ValueError('invalid download capacity reservation')
+            disk+=max(0,promised-parts[part])
         return disk
 
     def _check_capacity(self,db,extra=0):
@@ -236,6 +274,9 @@ class UploadSink:
             raise WorkbenchError('input_changed',409)
         if info.st_size>expected_size:raise WorkbenchError('version_content_changed',409)
         if expected_size>self.limits['max_upload_bytes']:raise WorkbenchError('upload_too_large',507)
+        if self.reserved_size is not None:
+            if info.st_size>self.reserved_size:raise WorkbenchError('version_content_changed',409)
+            return
         with self._capacity_guard():
             with self.store.db() as db:self._check_capacity(db)
 
@@ -299,6 +340,7 @@ class UploadSink:
                                (self.asset_id, self.dataset_id, self.project_id, self.name, str(self.destination), self.digest.hexdigest(), self.size, self.side, self.kind))
                     audit(db, self.creator, 'upload.completed', self.asset_id, self.project_id, dict(size=self.size))
             self.closed = True
+            self._clear_reservation()
             return dict(id=self.dataset_id, asset_id=self.asset_id, status='accepted')
         except OSError as exc:
             self.abort()
@@ -314,6 +356,7 @@ class UploadSink:
             self.closed = True
             self.stream.close()
             self.temporary.unlink(missing_ok=True)
+            self._clear_reservation()
 
 
 def _check_cancel(cancelled):
@@ -559,7 +602,62 @@ def validate_manifest_entry(store, project_id, entry, cancelled=lambda: False):
     return path
 
 
-def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None):
+def _prepare_candidate(store,dataset,candidate,limits,cancelled):
+    _check_cancel(cancelled)
+    try:
+        path, _ = _authorized_path(store, dataset['project_id'], candidate)
+        if candidate.get('immutable_source'):
+            from ..source_identity import immutable_identity
+            candidate=dict(candidate,file_identity=immutable_identity(path,
+                [candidate['root_id'],candidate.get('root_revision'),candidate['side']],candidate['fingerprint']))
+        sha256 = _entry_identity(path, candidate, cancelled)
+        if candidate.get('expected_sha256') and sha256 != candidate['expected_sha256']:
+            raise WorkbenchError('input_changed', 409)
+        # Immutable raw Trace discovery is metadata-only. The parser
+        # validates the container/text format when this file is used.
+        if candidate.get('immutable_source') and path.suffix.lower() in ('.sys','.ftrace','.systrace'):
+            detected='unverified_trace'
+        else:detected = _format(path, candidate['kind'],dict(limits,
+            max_upload_bytes=max(limits['max_upload_bytes'],candidate['size']))
+            if candidate.get('root_id') else limits)
+        if _fingerprint(path.stat()) != candidate['fingerprint']:
+            raise WorkbenchError('input_changed', 409)
+        return dict(candidate,sha256=sha256,format=detected),None
+    except WorkbenchError as exc:
+        if exc.code=='input_unavailable':raise WorkbenchError('input_unavailable',503,retryable=True) from None
+        if exc.code in ('cancelled', 'input_changed','input_unavailable'):
+            raise
+        return None,dict(asset_id=candidate['asset_id'],name=candidate['name'],error_code=exc.code,
+            message=exc.message if exc.code=='invalid_windows' else exc.code)
+    except OSError:
+        if candidate.get('root_id'):raise WorkbenchError('input_unavailable',503,retryable=True) from None
+        return None,dict(asset_id=candidate['asset_id'],name=candidate['name'],error_code='input_unavailable')
+
+
+def _check_prepared_entry(store,dataset,entry,cancelled):
+    try:
+        path,_=_authorized_path(store,dataset['project_id'],entry)
+        if _entry_identity(path,entry,cancelled)!=entry['sha256']:raise WorkbenchError('input_changed',409)
+    except OSError:raise WorkbenchError('input_unavailable',503,retryable=True) from None
+    except WorkbenchError as exc:
+        if exc.code=='input_unavailable':raise WorkbenchError('input_unavailable',503,retryable=True) from None
+        raise
+
+
+def _input_results(values,check,workers,cancelled):
+    """Parallel metadata/identity IO; preserve manifest order and atomic publish."""
+    from concurrent.futures import ThreadPoolExecutor
+    from ..query_runtime import bounded_results
+    workers=max(1,int(workers or 1))
+    if workers<=1 or len(values)<2:
+        for value in values:_check_cancel(cancelled);yield value,check(value)
+    else:
+        with ThreadPoolExecutor(max_workers=min(workers,len(values))) as pool:
+            yield from bounded_results(pool,lambda value:(value,check(value)),values,workers,
+                                       lambda:_check_cancel(cancelled))
+
+
+def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *, workers=None):
     """Freeze a selection once, then hash/check its exact files on every retry."""
     with store.db() as db:
         dataset = db.execute('SELECT * FROM datasets WHERE id=?', (dataset_id,)).fetchone()
@@ -575,22 +673,13 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None):
     if manifest and manifest.get('complete'):
         _check_cancel(cancelled)
         # No re-enumeration or changed digest on retries after publication.
-        for position,entry in enumerate(manifest['entries'],1):
+        checked=_input_results(manifest['entries'],lambda entry:_check_prepared_entry(store,dataset,entry,cancelled),workers,cancelled)
+        for position,(entry,_) in enumerate(checked,1):
             stage='input_identity' if entry.get('file_identity') else 'input_hash'
-            reporter.report(stage,position-1,len(manifest['entries']),entry['name'],force=stage=='input_hash')
-            try:
-                path, _ = _authorized_path(store, dataset['project_id'], entry)
-                if _entry_identity(path, entry, cancelled) != entry['sha256']:
-                    raise WorkbenchError('input_changed', 409)
-            except OSError:
-                raise WorkbenchError('input_unavailable',503,retryable=True) from None
-            except WorkbenchError as exc:
-                if exc.code=='input_unavailable':raise WorkbenchError('input_unavailable',503,retryable=True) from None
-                raise
             reporter.report(stage,position,len(manifest['entries']),entry['name'],force=position==len(manifest['entries']))
         from .prepared_metadata import prepare
         try:
-            updated=prepare(store,dataset,request,manifest,cancelled,progress)
+            updated=prepare(store,dataset,request,manifest,cancelled,progress,workers=workers)
             _check_cancel(cancelled)
         except WorkbenchError as exc:
             if exc.code in ('operation_preparation_failed','inode_preparation_failed'):
@@ -618,44 +707,20 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None):
                     manifest = proposed
                     db.execute('UPDATE datasets SET manifest=?,status=? WHERE id=?', (encode(manifest), 'preparing', dataset_id))
         entries, errors = [], list(manifest['errors'])
-        for position,candidate in enumerate(manifest['candidates'],1):
-            _check_cancel(cancelled)
+        candidates=manifest['candidates']
+        if candidates:
+            reporter.report('input_identity' if candidates[0].get('immutable_source') else 'input_hash',0,len(candidates),candidates[0]['name'],force=True)
+        checked=_input_results(candidates,lambda candidate:_prepare_candidate(store,dataset,candidate,limits,cancelled),workers,cancelled)
+        for position,(candidate,(entry,error)) in enumerate(checked,1):
+            if entry is not None:entries.append(entry)
+            if error is not None:errors.append(error)
             stage='input_identity' if candidate.get('immutable_source') else 'input_hash'
-            reporter.report(stage,position-1,len(manifest['candidates']),candidate['name'],force=stage=='input_hash')
-            try:
-                path, _ = _authorized_path(store, dataset['project_id'], candidate)
-                if candidate.get('immutable_source'):
-                    from ..source_identity import immutable_identity
-                    candidate=dict(candidate,file_identity=immutable_identity(path,
-                        [candidate['root_id'],candidate.get('root_revision'),candidate['side']],candidate['fingerprint']))
-                sha256 = _entry_identity(path, candidate, cancelled)
-                if candidate.get('expected_sha256') and sha256 != candidate['expected_sha256']:
-                    raise WorkbenchError('input_changed', 409)
-                # Immutable raw Trace discovery is metadata-only. The parser
-                # validates the container/text format when this file is used.
-                if candidate.get('immutable_source') and path.suffix.lower() in ('.sys','.ftrace','.systrace'):
-                    detected='unverified_trace'
-                else:detected = _format(path, candidate['kind'],dict(limits,
-                    max_upload_bytes=max(limits['max_upload_bytes'],candidate['size']))
-                    if candidate.get('root_id') else limits)
-                if _fingerprint(path.stat()) != candidate['fingerprint']:
-                    raise WorkbenchError('input_changed', 409)
-                entries.append(dict(candidate, sha256=sha256, format=detected))
-            except WorkbenchError as exc:
-                if exc.code=='input_unavailable':raise WorkbenchError('input_unavailable',503,retryable=True) from None
-                if exc.code in ('cancelled', 'input_changed','input_unavailable'):
-                    raise
-                errors.append(dict(asset_id=candidate['asset_id'], name=candidate['name'], error_code=exc.code,
-                                   message=exc.message if exc.code=='invalid_windows' else exc.code))
-            except OSError:
-                if candidate.get('root_id'):raise WorkbenchError('input_unavailable',503,retryable=True) from None
-                errors.append(dict(asset_id=candidate['asset_id'], name=candidate['name'], error_code='input_unavailable'))
-            reporter.report(stage,position,len(manifest['candidates']),candidate['name'],force=position==len(manifest['candidates']))
+            reporter.report(stage,position,len(candidates),candidate['name'],force=position==len(candidates))
         _check_cancel(cancelled)
         from .input_inventory import attach_inventory
         manifest = dict(manifest, entries=attach_inventory(entries), errors=errors, complete=True)
         from .prepared_metadata import prepare
-        manifest=prepare(store,dataset,request,manifest,cancelled,progress)
+        manifest=prepare(store,dataset,request,manifest,cancelled,progress,workers=workers)
         with store.db(write=True) as db:
             # A concurrent retry cannot replace an already published manifest.
             prior = json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset_id,)).fetchone()[0])

@@ -5,6 +5,7 @@ presentation adapter so the existing product navigation, cards, filters,
 tables and timelines remain the single visual language.
 """
 from collections import defaultdict
+import logging
 from copy import deepcopy
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -19,6 +20,8 @@ from ..analysis.model_candidates import is_llm_candidate, llm_candidates, separa
 from .experience_impact import normalize_experience
 from .trace_display_names import resolve_frame_trace_names,recover_application_labels
 from ..analysis.lock_owners import JAVA_LOCK_KINDS, java_lock_owners
+
+LOG=logging.getLogger(__name__)
 
 
 def _scope(finding):
@@ -802,7 +805,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         high_load_threads = _runnable_high_load_threads(hypothesis)
         io_other_files = _io_other_files(hypothesis)
         other_functions = _other_running_functions(hypothesis)
-        target_states = finding.get('result', {}).get('states_ns', {})
+        result = finding.get('result') or {}
+        target_states = result.get('frame_display_states_ns', result.get('states_ns', {}))
         target = dict(vsync_id=_frame_vsync(finding),
                       function_name=finding.get('top_function') or (
             'thread '+str(finding.get('thread_id') or 'unknown')),
@@ -819,7 +823,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                    priority_competitors=[])])
         target['frame_display_name']=_frame_display_name(finding)
         if (finding.get('result') or {}).get('android_frame_scope'):
-            target['scheduler_accounting']='joint_thread_time'
+            target['scheduler_accounting']=('main_thread_time' if 'frame_display_states_ns' in result
+                                            else 'joint_thread_time')
             target['scheduler_threads']=_scheduler_threads(finding)
         from ..analysis.evidence_dedup import primary_function_evidence
         target['analysis_results'][0].update(primary_function_evidence(finding,hypothesis))
@@ -921,7 +926,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             lock_cause['lock_owners']=java_lock_owners(finding,markers)
         baseline_data = None
         if baseline:
-            baseline_states = baseline.get('result', {}).get('states_ns', {})
+            baseline_result = baseline.get('result') or {}
+            baseline_states = baseline_result.get('frame_display_states_ns', baseline_result.get('states_ns', {}))
             match_status = comparison.get('frame_match_status')
             match_reasons = comparison.get('frame_match_reasons') or []
             from ..frame_match_reason import match_reason
@@ -942,7 +948,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                           for name, value in baseline_states.items()],
                                  scheduler_states=[dict(name=name, duration_ms=value/1e6) for name, value in baseline_states.items()])
             if (baseline.get('result') or {}).get('android_frame_scope'):
-                baseline_data['scheduler_accounting']='joint_thread_time'
+                baseline_data['scheduler_accounting']=('main_thread_time' if 'frame_display_states_ns' in baseline_result
+                                                       else 'joint_thread_time')
                 baseline_data['scheduler_threads']=_scheduler_threads(baseline)
         trace_evidence = _project_frame_trace(finding, hypothesis, target, baseline, interval)
         from .paired_frame_report import project_difference, project_causes, conclusion_mode
@@ -972,7 +979,18 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                          if high_load_threads or io_other_files or other_functions else []),
                            trace_evidence=trace_evidence,
                            comparison_summary='', comparison_evidence=[]))
+        if finding.get('operation_alignment'):
+            frames[-1]['operation_alignment']=dict(finding['operation_alignment'])
+        if baseline and baseline.get('operation_alignment'):
+            frames[-1]['baseline_operation_alignment']=dict(baseline['operation_alignment'])
 
+    present=sum(bool(frame.get('atom_scene_operation')) for frame in frames)
+    reasons=defaultdict(int)
+    for frame in frames:
+        if not frame.get('atom_scene_operation'):
+            reasons[(frame.get('operation_alignment') or {}).get('reason','alignment_diagnostic_unavailable')]+=1
+    LOG.warning('stage=operation_report frames=%d operation_frames=%d missing_operations=%d reasons=%s',
+                len(frames),present,len(frames)-present,dict(reasons))
     return frames
 
 

@@ -26,6 +26,29 @@ def raw_chain():
         quality=[],first_ns=0,last_ns=50*MS)
 
 
+@pytest.mark.parametrize('mixed',[False,True])
+def test_running_blocker_skips_only_unused_intermediate_function_tree(monkeypatch,mixed):
+    from perfsage import trace_pipeline_vnext as pipeline
+    raw=raw_chain()
+    if mixed:raw['states']['30']=[[0,25*MS,'running',5,6,0],[25*MS,50*MS,'sleep',6,7,0]]
+    merge=pipeline._merge_interval_results
+    def former(results,*,prepared_functions=None):
+        result=merge(results)
+        if prepared_functions is not None:result['functions']=prepared_functions
+        return result
+    monkeypatch.setattr(pipeline,'_merge_interval_results',former)
+    query=dict(thread_id=10,start_time_us=0,end_time_us=50000,investigation_profile='sleep')
+    expected=pipeline.query_snapshot(deepcopy(raw),[query],'numpy')[0]
+    calls=[]
+    def current(results,*,prepared_functions=None):
+        calls.append(prepared_functions is not None)
+        return merge(results,prepared_functions=prepared_functions)
+    monkeypatch.setattr(pipeline,'_merge_interval_results',current)
+    actual=pipeline.query_snapshot(deepcopy(raw),[query],'numpy')[0]
+    assert actual==expected
+    assert calls==([False,False] if mixed else [False,True])
+
+
 def investigate(raw,**query):
     facts,=query_snapshot(raw,[dict(thread_id=10,start_time_us=0,end_time_us=50000,
                                   investigation_profile='sleep',**query)],'python')
