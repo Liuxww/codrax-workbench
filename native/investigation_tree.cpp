@@ -5,6 +5,7 @@
 #include <set>
 #include <algorithm>
 #include <limits>
+#include <unordered_map>
 namespace {
 struct Result {
     std::vector<void*> mechanisms,work,scenarios;
@@ -15,7 +16,7 @@ struct Result {
     }
 };
 }
-PERFSAGE_KERNEL int perfsage_analyze_investigation_tree(const PerfsageInvestigationNode* nodes,size_t count,
+static int analyze_tree(const PerfsageInvestigationNode* nodes,size_t count,
     const int64_t* edges,size_t edge_count,PerfsageInvestigationOutput* outputs,
     int64_t* order,size_t* order_count,void** handle) try {
     if (!nodes || !count || !outputs || !order || !order_count || !handle ||
@@ -40,6 +41,12 @@ PERFSAGE_KERNEL int perfsage_analyze_investigation_tree(const PerfsageInvestigat
     }
     auto result=std::make_unique<Result>();result->mechanisms.resize(count,nullptr);
     result->work.resize(count,nullptr);result->scenarios.resize(count,nullptr);
+    // Only identical borrowed scope objects may share numeric results. Node
+    // traversal, depth gates and postorder remain independent. A cached
+    // handle has exactly one owning vector entry, preventing double free.
+    std::unordered_map<const PerfsageMechanismScope*,void*> mechanisms;
+    std::unordered_map<const PerfsageSupplementaryScope*,void*> work;
+    std::unordered_map<const PerfsageScenarioScope*,void*> scenarios;
     std::vector<unsigned char> visited(count,0);
     std::vector<std::pair<size_t,bool>> stack{{0,false}};
     while (!stack.empty()) {
@@ -53,16 +60,28 @@ PERFSAGE_KERNEL int perfsage_analyze_investigation_tree(const PerfsageInvestigat
         std::set<int64_t> workers;
         if (!node.guard) {
             if (node.mechanisms) {
-                const auto status=perfsage_analyze_frame_mechanisms(node.mechanisms,&result->mechanisms[index]);if (status) return status;
-                if (perfsage_mechanism_result_columns(result->mechanisms[index],output.mechanisms,output.mechanism_sizes)) return 2;
+                auto found=mechanisms.find(node.mechanisms);
+                if (found==mechanisms.end()) {
+                    const auto status=perfsage_analyze_frame_mechanisms(node.mechanisms,&result->mechanisms[index]);if (status) return status;
+                    found=mechanisms.emplace(node.mechanisms,result->mechanisms[index]).first;
+                }
+                if (perfsage_mechanism_result_columns(found->second,output.mechanisms,output.mechanism_sizes)) return 2;
             }
             if (node.work) {
-                const auto status=perfsage_analyze_supplementary_work(node.work,&result->work[index]);if (status) return status;
-                if (perfsage_supplementary_columns(result->work[index],output.work,output.work_sizes)) return 2;
+                auto found=work.find(node.work);
+                if (found==work.end()) {
+                    const auto status=perfsage_analyze_supplementary_work(node.work,&result->work[index]);if (status) return status;
+                    found=work.emplace(node.work,result->work[index]).first;
+                }
+                if (perfsage_supplementary_columns(found->second,output.work,output.work_sizes)) return 2;
             }
             if (node.scenarios) {
-                const auto status=perfsage_analyze_scenarios(node.scenarios,&result->scenarios[index]);if (status) return status;
-                if (perfsage_scenario_columns(result->scenarios[index],output.scenarios,output.scenario_sizes)) return 2;
+                auto found=scenarios.find(node.scenarios);
+                if (found==scenarios.end()) {
+                    const auto status=perfsage_analyze_scenarios(node.scenarios,&result->scenarios[index]);if (status) return status;
+                    found=scenarios.emplace(node.scenarios,result->scenarios[index]).first;
+                }
+                if (perfsage_scenario_columns(found->second,output.scenarios,output.scenario_sizes)) return 2;
                 for (size_t k=0;k<output.scenario_sizes[3];++k) workers.insert(output.scenarios[3][k]);
             }
         }
@@ -80,4 +99,24 @@ PERFSAGE_KERNEL int perfsage_analyze_investigation_tree(const PerfsageInvestigat
     }
     *handle=result.release();return 0;
 } catch (...) {return 4;}
-PERFSAGE_KERNEL void perfsage_investigation_tree_free(void* handle) {delete static_cast<Result*>(handle);}
+namespace {
+struct BatchResult {
+    std::vector<void*> trees;
+    ~BatchResult() {for (auto* tree:trees) delete static_cast<Result*>(tree);}
+};
+}
+PERFSAGE_KERNEL int perfsage_investigation_batch_abi() {return 1;}
+PERFSAGE_KERNEL int perfsage_analyze_investigations(const PerfsageInvestigationRequest* requests,
+    size_t count,int* statuses,void** handle) try {
+    if (!handle) return 2;
+    *handle=nullptr;
+    if ((count && (!requests || !statuses)) || count>std::numeric_limits<size_t>::max()/sizeof(PerfsageInvestigationRequest)) return 2;
+    auto result=std::make_unique<BatchResult>();result->trees.resize(count,nullptr);
+    for (size_t i=0;i<count;++i) {
+        const auto& request=requests[i];
+        statuses[i]=analyze_tree(request.nodes,request.node_count,request.edges,request.edge_count,
+            request.outputs,request.order,request.order_count,&result->trees[i]);
+    }
+    *handle=result.release();return 0;
+} catch (...) {return 4;}
+PERFSAGE_KERNEL void perfsage_investigations_free(void* handle) {delete static_cast<BatchResult*>(handle);}

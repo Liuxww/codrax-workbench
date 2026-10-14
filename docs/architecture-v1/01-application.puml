@@ -19,6 +19,7 @@ class AnalysisRequest <<value>> {
   +request_id: RequestId
   +inputs: InputSelection
   +scope: ScopeSelection
+  +test_case_name: string? (exact case; all executions)
   +comparison: ComparisonSpec
   +configuration: ConfigSnapshot
 }
@@ -43,6 +44,9 @@ class MetadataPreparation <<service>> {
   +prepare(selection, actor): ManifestRef
   +prepare_inventory(selection): ManifestRef
   +collect_operations(manifest): CaseMetadataRef
+}
+class InputProgress <<service>> {
+  +report(stage, finished, total, current_file, force): void
 }
 interface MetadataProviderPort <<interface>> {
   +operations(manifest): OperationListRef
@@ -73,6 +77,20 @@ class LinkInputAcquisition <<service>> {
   +validate_links(links, limits): FrozenLinks
   +prepare_link_dataset(store, job, cancel, progress): InputManifest
 }
+class ConsoleIntentRouter <<module>> {
+  +command_plan(message, metadata): ConsoleCommand?
+  +execution_mode(command, message, metadata): auto | review
+}
+class ConsoleCommand <<value>> {
+  +action: registered console action
+  +parameters: grounded resource references
+  +execution: server-owned auto | review
+}
+class ConsoleActionExecutor <<module>> {
+  +applyAssistantPlan(command, generation): Promise
+  +assistantRunMutation(generation, action): Promise
+  +runAssistantAnalysis(generation): Promise
+}
 AnalysisApplication ..> AuthorizationPort : check
 AnalysisApplication ..> InputPreparationPort : prepare
 AnalysisApplication ..> TaskRepository : submit / cancel
@@ -81,10 +99,16 @@ AnalysisApplication ..> AnalysisRequest : accept
 AnalysisRequest *-- ConfigSnapshot : 1 snapshot
 MetadataPreparation ..|> InputPreparationPort : implements
 MetadataPreparation ..> MetadataProviderPort : before parse
+MetadataPreparation ..> InputProgress : bounded preparation progress
 MetadataPreparation ..> InputManifest : produces
 TaskRepository --> TaskRecord : 0..* records
 AnalysisApplication ..> ActorContext : authorization context
 AnalysisApplication ..> LinkInputAcquisition : admit HTTP links
 LinkInputAcquisition ..> MetadataPreparation : common prepare after download
 LinkInputAcquisition ..> InputManifest : produces
+ConsoleIntentRouter ..> ConsoleCommand : ground explicit command
+ConsoleActionExecutor ..> ConsoleCommand : validated intent only
+ConsoleActionExecutor ..> AnalysisApplication : existing submit and task APIs
+ConsoleActionExecutor ..> InputPreparationPort : existing input admission APIs
+ConsoleActionExecutor ..> ActorContext : session and conversation fence
 @enduml

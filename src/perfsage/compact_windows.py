@@ -48,7 +48,7 @@ def _overlap(left, right, starts, ends, np):
     return (positions < len(starts)) & (starts[np.minimum(positions, len(starts)-1)] < right)
 
 
-def selected_positions(index, family, windows, np, blocks=None):
+def selected_positions(index, family, windows, np, blocks=None, *, extent=None, ignored_kinds=()):
     """Preserve original record order and the existing overlap predicates."""
     starts = [a for a, _ in windows]
     ends = [b for _, b in windows]
@@ -76,6 +76,14 @@ def selected_positions(index, family, windows, np, blocks=None):
                 mask = _overlap(rows['stamp'], rows['stamp']+1, starts, ends, np)
                 if family == 'wake':
                     mask |= (rows['wait'] >= 0) & _overlap(rows['wait'], rows['stamp'], starts, ends, np)
+            if extent is not None and family != 'wake':
+                selected=rows[mask]
+                if family=='event':
+                    for kind in ignored_kinds:selected=selected[selected['kind']!=kind]
+                    if len(selected):_extend(extent,int(selected['stamp'].min()),int(selected['stamp'].max()))
+                elif len(selected):
+                    _extend(extent,min(int(selected['start'].min()),int(selected['end'].min())),
+                            max(int(selected['start'].max()),int(selected['end'].max())))
             for position in np.flatnonzero(mask):
                 yield base + int(position)
     else:
@@ -90,7 +98,15 @@ def selected_positions(index, family, windows, np, blocks=None):
             if family == 'wake':
                 hit = hit or (row[3] >= 0 and overlap(row[3], row[0]))
             if hit:
+                if extent is not None and family!='wake':
+                    if family!='event':_extend(extent,min(row[0],row[1]),max(row[0],row[1]))
+                    elif row[3] not in ignored_kinds:_extend(extent,row[0],row[0])
                 yield position
+
+
+def _extend(extent,left,right):
+    extent[0]=left if extent[0] is None else min(extent[0],left)
+    extent[1]=right if extent[1] is None else max(extent[1],right)
 
 
 def source_metadata(index, np):
@@ -118,17 +134,25 @@ def source_metadata(index, np):
             stamp_key = 'stamp' if family == 'event' else 'start'
             line_key = 'line' if family == 'event' else 'first'
             for _, rows in _chunks(index, family, np):
-                tids, inverse = np.unique(rows['tid'], return_inverse=True)
-                stamps = np.full(len(tids), np.iinfo(np.int64).max, dtype=np.int64)
-                np.minimum.at(stamps, inverse, rows[stamp_key])
-                lines = np.full(len(tids), np.iinfo(np.int64).max, dtype=np.int64)
-                np.minimum.at(lines, inverse, np.where(rows[stamp_key] == stamps[inverse],
-                                                       rows[line_key], np.iinfo(np.int64).max))
-                for tid, stamp, line in zip(tids, stamps, lines):
+                from .compact_metadata import reduce_chunk
+                reduced=reduce_chunk(rows,stamp_key,line_key,family=='event')
+                if reduced is None:
+                    tids, inverse = np.unique(rows['tid'], return_inverse=True)
+                    stamps = np.full(len(tids), np.iinfo(np.int64).max, dtype=np.int64)
+                    np.minimum.at(stamps, inverse, rows[stamp_key])
+                    lines = np.full(len(tids), np.iinfo(np.int64).max, dtype=np.int64)
+                    np.minimum.at(lines, inverse, np.where(rows[stamp_key] == stamps[inverse],
+                                                           rows[line_key].astype(np.int64), np.iinfo(np.int64).max))
+                    observations=zip(tids,stamps,lines)
+                else:observations=reduced[0]
+                for tid, stamp, line in observations:
                     observe(int(tid), int(stamp), int(line))
                 if family == 'event':
-                    offsets, first = np.unique(rows['kind'], return_index=True)
-                    for offset, position in zip(offsets, first):
+                    if reduced is None:
+                        offsets, first = np.unique(rows['kind'], return_index=True)
+                        event_kinds=zip(offsets,first)
+                    else:event_kinds=reduced[1]
+                    for offset, position in event_kinds:
                         offset = int(offset)
                         if offset not in kinds:
                             kinds[offset] = index._string(offset, int(rows[position]['kind_length']))
@@ -136,7 +160,7 @@ def source_metadata(index, np):
                             for row in rows[rows['kind'] == offset]:
                                 body = index._string(int(row['body']), int(row['body_length']))
                                 processes.setdefault(str(int(row['tid'])), set()).add(int(body.split('=', 1)[1]))
-    return dict(observed=observed, names=index.thread_names(),
+    return dict(observed=observed, names=index.thread_names(), kinds=kinds,
                 processes={tid: next(iter(pids)) for tid, pids in processes.items() if len(pids) == 1})
 
 
@@ -146,6 +170,7 @@ class CompactWindowRecords:
         self.identity = identity
         self.metadata = None
         self.records = {family: {} for family in _SECTIONS}
+        self.unscoped_events=set()
 
     def __getstate__(self):
         return {'identity': self.identity}
@@ -157,10 +182,14 @@ class CompactWindowRecords:
         np = _numpy()
         if self.metadata is None:
             self.metadata = source_metadata(index, np)
+        selected={};extent=[None,None]
+        ignored=tuple(offset for offset,kind in self.metadata['kinds'].items()
+                      if kind in ('trace_event_clock_sync','sched_switch','__sched_next_info'))
         for family, records in self.records.items():
             blocks=self.metadata.setdefault('_window_blocks',{}).setdefault(family,{})
-            missing = [position for position in selected_positions(index, family, windows, np,blocks)
-                       if position not in records]
+            selected[family]=tuple(selected_positions(index,family,windows,np,blocks,
+                extent=extent,ignored_kinds=ignored))
+            missing = [position for position in selected[family] if position not in records]
             if family == 'state':
                 record = native_trace._COMPACT_STATE
                 for position in missing:
@@ -168,17 +197,31 @@ class CompactWindowRecords:
             else:
                 iterator = getattr(index, 'iter_'+{'wake': 'wakes', 'function': 'functions', 'event': 'resource_events'}[family])
                 records.update(zip(missing, iterator(positions=missing)))
-        return CompactWindowView(index, self)
+                if family=='event':
+                    self.unscoped_events.update(position for position in missing if records[position]['event']
+                        in ('trace_event_clock_sync','sched_switch','__sched_next_info'))
+                    if self.unscoped_events:
+                        selected[family]=tuple(sorted(set(selected[family])|self.unscoped_events))
+        return CompactWindowView(index,self,selected,tuple(windows),tuple(extent))
 
 
 class CompactWindowView:
-    def __init__(self, index, cache):
+    def __init__(self,index,cache,selected,windows,extent):
         self.cache = cache
+        self.selected=selected;self.windows=windows;self.extent=extent
         for name in ('quality_issues', 'parsed_lines', 'parsed_events'):
             setattr(self, name, getattr(index, name))
 
     def observed_threads(self):
         return dict(self.cache.metadata['observed'])
+
+    def projection_metadata(self,windows):
+        """Proof only for this exact selection; pairing remains the projector's job."""
+        if windows is None or tuple(windows)!=self.windows:return None
+        return dict(observed=self.observed_threads(),first_ns=self.extent[0],last_ns=self.extent[1],
+            states=(self.cache.records['state'][position] for position in self.selected['state']),
+            functions=self._rows('function',self.selected['function']),
+            wakes=self._rows('wake',self.selected['wake']),events=self._rows('event',self.selected['event']))
 
     def thread_names(self):
         return dict(self.cache.metadata['names'])
@@ -190,9 +233,10 @@ class CompactWindowView:
         records = self.cache.records['state']
         return (records[position] for position in sorted(records))
 
-    def _rows(self, family):
+    def _rows(self, family,positions=None):
         records = self.cache.records[family]
-        return (dict(records[position]) for position in sorted(records))
+        if positions is None:positions=sorted(records)
+        return (dict(records[position]) for position in positions)
 
     def iter_functions(self):
         return self._rows('function')

@@ -49,6 +49,12 @@ def evaluate_source(payloads,cancel_path):
         from ..analysis.pipeline import observation_hypotheses_many
         return observation_hypotheses_many(
             [(observation,constraints,policy) for _,observation,_,constraints,policy in payloads],check)
+    if payloads and all(payload[0]=='pair' for payload in payloads):
+        first=payloads[0]
+        if all(payload[3]==first[3] and payload[4]==first[4] for payload in payloads):
+            from ..analysis.paired import investigate_pairs
+            return investigate_pairs([(observation,baseline) for _,observation,baseline,_,_ in payloads],
+                constraints=first[3],policy=first[4],check=check)
     results=[]
     for payload in payloads:
         check()

@@ -70,8 +70,15 @@ class HistoryComparison <<value>> {
   +measurement_coverage: CoverageSummary
 }
 class ReportProjector <<service>> {
-  +project(result_refs, snapshot_ref, viewer): ReportView
+  +project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView
   +render(view): ArtifactRef
+}
+class PreparedReportFrames <<resource>> {
+  +source_identity: ArtifactGeneration?
+  +add(position, frames): void
+  +bind(identity): void
+  +get(position, identity): FrameView?
+  +close(): void
 }
 interface HistoryComputePort <<interface>> {
   +aggregate(cohort_refs, query): AggregateResult
@@ -92,6 +99,7 @@ HistoryAnalysisService ..> ArchivePort : hydrate only if needed
 HistoryAnalysisService ..> HistoryComparison : result
 HistoryStorePort --> ResultAsset : 0..* immutable assets
 ReportProjector ..> ResultAsset : read only projections
+ReportProjector ..> PreparedReportFrames : generation bound display handoff
 ReportProjector ..> HistoryComparison : read only projections
 HistoryAnalysisService ..> HistoryComputePort : bounded computation
 LocalHistoryComputeClient ..|> HistoryComputePort : implements

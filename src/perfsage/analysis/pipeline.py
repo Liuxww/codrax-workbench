@@ -8,7 +8,7 @@ from .rules import state_fact_families
 from .state_mix import select_scheduler_states, core_switching_wait_states
 from .scheduler_explanations import scheduler_state_explanations
 from .network import interval_network_hypotheses
-from .explanations import investigate, append_explanations
+from .explanations import investigate, investigate_many, append_explanations
 from .mechanisms import (build_frame_mechanism_context, frame_mechanism_hypotheses,
                          interval_image_work_hypotheses)
 
@@ -84,9 +84,14 @@ def analysis_policy(config, path='frame'):
 
 def observation_hypotheses(observation, constraints, policy):
     """Shared relative/absolute root computation; no IO or publication."""
+    from .mechanism_kernel import MechanismFacts
+    flat=not bool(observation.get('result'))
+    observation=dict(observation,result=MechanismFacts(observation.get('result') or observation))
     hypotheses,records,candidate=analyze_observation(observation,observation,constraints,policy)
     if observation.get('comparison'):
-        absolute=dict(observation,comparison={})
+        absolute_facts=MechanismFacts(observation['result'])
+        if flat:absolute_facts['comparison']={}
+        absolute=dict(observation,comparison={},result=absolute_facts)
         validation=analyze_observation(absolute,absolute,constraints,policy)[0]
     else:
         # Without a comparison the absolute investigation is identical. Keep
@@ -111,7 +116,7 @@ def observation_hypotheses_many(inputs,check=lambda:None):
         absolute_position=None
         if observation.get('comparison'):
             absolute_position=len(requests)
-            absolute=dict(observation,comparison={},result=MechanismFacts(observation.get('result') or observation))
+            absolute=dict(observation,comparison={},result=MechanismFacts(relative['result']))
             requests.append((absolute,absolute,constraints,policy,None))
         positions.append((position,absolute_position))
     check()
@@ -141,7 +146,7 @@ def frame_mechanism_results(findings, *, eligible_ids=None, audit_out=None, mark
     candidates={} if candidate_cache is None else candidate_cache
     if context is None:context=build_frame_mechanism_context(findings,candidates)
     output={}
-    for finding in findings:
+    for finding,investigation in _frame_investigations(findings,eligible_ids):
         identity=finding['observation_id']
         if finding.get('side')!='target' or finding.get('metric_kind')!='jank':continue
         if eligible_ids is not None and identity not in eligible_ids:continue
@@ -151,7 +156,6 @@ def frame_mechanism_results(findings, *, eligible_ids=None, audit_out=None, mark
             context=context,limit=2,candidate_cache=candidates,policy=policy)
         # Existing slots retain their order. New investigations only append.
         if (finding.get('hypotheses') or [{}])[0].get('mechanism')=='excluded_by_constraint':continue
-        investigation=investigate(finding,policy,include_existing=False)
         if audit_out is not None and investigation['diagnostics']:
             audit_out[identity]=investigation['diagnostics']
         output[identity]=append_explanations(output[identity],investigation['causes'],preserve_primary=False)
@@ -165,3 +169,19 @@ def frame_mechanism_results(findings, *, eligible_ids=None, audit_out=None, mark
         # Supplementary entries follow the primary, even when no old mechanism exists.
         output[identity]=[dict(row,rank=index+2) for index,row in enumerate(output[identity])]
     return output
+
+
+def _frame_investigations(findings,eligible_ids):
+    """Bound temporary facts to eight roots; restore original projection order."""
+    from itertools import islice
+    selected=(row for row in findings if row.get('side')=='target' and row.get('metric_kind')=='jank'
+              and (eligible_ids is None or row['observation_id'] in eligible_ids))
+    while True:
+        batch=list(islice(selected,8))
+        if not batch:return
+        jobs=[(row,row.get('supplementary_policy') or row.get('frequency_policy'),False,0)
+              for row in batch if (row.get('hypotheses') or [{}])[0].get('mechanism')!='excluded_by_constraint']
+        values=iter(investigate_many(jobs))
+        for row in batch:
+            excluded=(row.get('hypotheses') or [{}])[0].get('mechanism')=='excluded_by_constraint'
+            yield row,None if excluded else next(values)

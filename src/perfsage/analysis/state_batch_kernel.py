@@ -12,7 +12,7 @@ def eligible(operator,backend):
     """Keep backend/type capability checks out of evidence-selection policy."""
     from perfsage.interval_ops import StateDurationOperator,native_library
     if backend=='python' or type(operator) is not StateDurationOperator:return False
-    try:return hasattr(native_library(),'perfsage_running_source_create')
+    try:return hasattr(native_library(),'perfsage_running_source_packed')
     except (RuntimeError,OSError):return False
 
 
@@ -45,21 +45,28 @@ class RunningSource:
         finally:free(handle)
 
 
-def register(states,operator,backend):
+def register(states,operator,backend,*,source=None):
     from perfsage.interval_ops import StateDurationOperator,native_library
     if backend=='python':return None
     try:library=native_library()
     except (RuntimeError,OSError):return None
-    if not hasattr(library,'perfsage_running_source_create'):return None
+    if not hasattr(library,'perfsage_running_source_packed'):return None
+    if _bound(library,'perfsage_running_source_abi',())()!=1:return None
+    if source is not None:
+        handle=_VP()
+        create=_bound(library,'perfsage_running_source_from_states',(_VP,ctypes.POINTER(_VP)))
+        code=create(source.handle,ctypes.byref(handle))
+        if code:raise RuntimeError('native shared Running source rejected inputs: '+str(code))
+        return RunningSource(library,handle,source.threads,())
     threads=tuple(states);operators=[operator(tid) for tid in threads]
     if not all(type(value) is StateDurationOperator for value in operators):return None
-    buffers=[value.selected_buffers('running') for value in operators]
+    buffers=[np.frombuffer(value._packed,dtype=np.int64) for value in operators]
     pointer=lambda value:value.ctypes.data_as(_IP)
-    columns=[(_IP*len(buffers))(*(pointer(row[i]) for row in buffers)) for i in range(3)]
-    lengths=(ctypes.c_size_t*len(buffers))(*(len(row[0]) for row in buffers));handle=_VP()
-    create=_bound(library,'perfsage_running_source_create',
-        (ctypes.POINTER(_IP),ctypes.POINTER(_IP),ctypes.POINTER(_IP),ctypes.POINTER(ctypes.c_size_t),
-         ctypes.c_size_t,ctypes.POINTER(_VP)))
-    code=create(*columns,lengths,len(buffers),ctypes.byref(handle))
+    columns=(_IP*len(buffers))(*(pointer(row) for row in buffers))
+    lengths=(ctypes.c_size_t*len(buffers))(*(len(row)//3 for row in buffers));handle=_VP()
+    codes=np.asarray([value.states.index('running') for value in operators],dtype=np.int64)
+    create=_bound(library,'perfsage_running_source_packed',
+        (ctypes.POINTER(_IP),ctypes.POINTER(ctypes.c_size_t),_IP,ctypes.c_size_t,ctypes.POINTER(_VP)))
+    code=create(columns,lengths,pointer(codes),len(buffers),ctypes.byref(handle))
     if code:raise RuntimeError('native Running source rejected inputs: '+str(code))
-    return RunningSource(library,handle,threads,buffers)
+    return RunningSource(library,handle,threads,())

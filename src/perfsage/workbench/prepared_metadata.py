@@ -136,6 +136,14 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None):
     return attach(manifest,metadata,grouped,aliases,identities)
 
 
+def attach_prepared_map(context,by_directory):
+    """Attach an already normalized map without invoking its adapter again."""
+    context=dict(context)
+    if context.get('data_directory') in by_directory:
+        context.update(io_map_file=by_directory[context['data_directory']],io_map_prepared=True)
+    return context
+
+
 def attach(manifest,metadata,grouped,aliases,identities):
     by_directory={row['data_directory']:row['path'] for row in metadata['maps']}
     for row in manifest['entries']:
@@ -148,9 +156,7 @@ def attach(manifest,metadata,grouped,aliases,identities):
             descriptors=[dict(context,path=row['path'],side=row['side'],source_id=context['prepared_source_id'])]
             qualify_sources(descriptors,identities)
             context.update({key:descriptors[0][key] for key in ('business_identity_required','case_directory') if key in descriptors[0]})
-            if context['data_directory'] in by_directory:
-                context.update(io_map_file=by_directory[context['data_directory']],io_map_prepared=True)
-            row['prepared_context']=context
+            row['prepared_context']=attach_prepared_map(context,by_directory)
     return dict(manifest,prepared_metadata=metadata)
 
 

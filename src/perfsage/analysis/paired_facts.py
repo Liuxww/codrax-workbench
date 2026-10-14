@@ -35,7 +35,7 @@ def _function_summary(result):
     return function_summaries([result])[0]
 
 
-def _resource_summary(result):
+def _reference_frequency_medians(result):
     context=result.get('resource_context',{})
     weighted=[]
     for row in context.get('cpu_frequency_intervals',[]):
@@ -60,6 +60,16 @@ def _resource_summary(result):
             acc+=duration
             if acc>=half:max_limit_median=maximum;break
     else:max_limit_median=None
+    return frequency_median,max_limit_median
+
+
+def _resource_summary(result,medians=None):
+    if medians is None:
+        from .resource_statistics import frequency_medians
+        medians=frequency_medians([result])[0]
+        if medians is None:medians=_reference_frequency_medians(result)
+    frequency_median,max_limit_median=medians
+    context=result.get('resource_context',{})
     competitors={}
     for row in context.get('top_running_threads',[]):
         key=(row.get('thread_name') or ('tid:'+str(row.get('thread_id')))).strip()
@@ -80,7 +90,10 @@ def _resource_summary(result):
 
 
 def _resource_delta(target,baseline):
-    return _resource_summary_delta(_resource_summary(target),_resource_summary(baseline))
+    from .resource_statistics import frequency_medians
+    values=[_resource_summary(result,medians if medians is not None else _reference_frequency_medians(result))
+            for result,medians in zip((target,baseline),frequency_medians((target,baseline)))]
+    return _resource_summary_delta(*values)
 
 
 def _resource_summary_delta(target,baseline):
@@ -103,8 +116,34 @@ def _resource_summary_delta(target,baseline):
 
 def measure_pair(target,baseline):
     """Measure both raw fact records without reading or mutating conclusions."""
+    return measure_pairs([(target,baseline)])[0]
+
+
+def measure_pairs(pairs):
+    """Bounded dual-side raw measurements; restore pair and side positions."""
+    from itertools import islice
+    iterator=iter(pairs);output=[]
+    while True:
+        batch=list(islice(iterator,8))
+        if not batch:return output
+        output.extend(_measure_pair_batch(batch))
+
+
+def _measure_pair_batch(pairs):
+    from .core import measure_analysis_scopes
+    raw_results=[finding['result'] for pair in pairs for finding in pair]
+    function_values,resource_values=measure_analysis_scopes(raw_results)
+    return [_project_pair_measurement(target,baseline,function_values[i*2:i*2+2],resource_values[i*2:i*2+2])
+            for i,(target,baseline) in enumerate(pairs)]
+
+
+def _project_pair_measurement(target,baseline,function_values,resource_values):
     target_states=target['result'].get('states_ns',{});base_states=baseline['result'].get('states_ns',{})
-    tf,bf=function_summaries([target['result'],baseline['result']])
+    raw_results=[target['result'],baseline['result']]
+    tf,bf=[value if value is not None else _reference_function_summary(result)
+           for value,result in zip(function_values,raw_results)]
+    resources=[_resource_summary(result,value if value is not None else _reference_frequency_medians(result))
+               for value,result in zip(resource_values,raw_results)]
     names=sorted(set(tf)|set(bf));functions=[]
     for name in names:
         t=tf.get(name,{});b=bf.get(name,{})
@@ -125,7 +164,7 @@ def measure_pair(target,baseline):
         state_delta_ns={name:target_states.get(name,0)-base_states.get(name,0)
                         for name in sorted(set(target_states)|set(base_states))},
         function_deltas=sorted(functions,key=lambda x:(-max(x['running_delta_ns'],x['wall_delta_ns']),x['function'])),
-        resource_delta=_resource_delta(target['result'],baseline['result']))
+        resource_delta=_resource_summary_delta(*resources))
     return comparison
 
 

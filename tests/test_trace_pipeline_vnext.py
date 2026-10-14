@@ -479,11 +479,19 @@ def test_d_and_io_wait_facts_remain_separate_intervals():
 
 
 def test_competitor_frequency_weighting_keeps_actual_time_and_uncovered_runtime():
-    from perfsage.trace_pipeline_vnext import _competitor_supply
-    result=_competitor_supply({'running_ns':100_000},
-        [[0,100_000,'running',1,2,0]], [{'start_ns':0,'end_ns':100_000}],
-        [{'cpu':0,'start_ns':0,'end_ns':40_000,'frequency':500},
-         {'cpu':0,'start_ns':40_000,'end_ns':80_000,'frequency':1000}],2000)
+    from types import SimpleNamespace
+    from perfsage.trace_pipeline_vnext import _collect_runnable_supply
+    from perfsage.fact_query_index import FactQueryIndex
+    raw={'states':{'2':[[0,100_000,'running',1,2,0]]},
+         'cpu_frequency_limits':{'0':[(0,0,2000,1)]}}
+    window=SimpleNamespace(runtime=SimpleNamespace(raw=raw,fact_index=FactQueryIndex()),
+        thread=SimpleNamespace(runnable_competing_by_local={0:{2:{'thread_id':2,'running_ns':100_000}}}),
+        local=0,start_ns=0,end_ns=100_000)
+    evidence=SimpleNamespace(resource_context={'target_runnable_intervals':[{'start_ns':0,'end_ns':100_000}],
+        'cpu_frequency_intervals':[{'cpu':0,'start_ns':0,'end_ns':40_000,'frequency':500},
+         {'cpu':0,'start_ns':40_000,'end_ns':80_000,'frequency':1000}]})
+    _collect_runnable_supply(window,evidence)
+    result=evidence.resource_context['runnable_running_threads'][0]
     assert result['running_ns']==100_000
     assert result['equivalent_running_ns']==50_000
     assert result['cpu_load']==0.05

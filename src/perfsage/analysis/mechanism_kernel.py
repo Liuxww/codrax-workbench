@@ -7,6 +7,7 @@ import ctypes
 from dataclasses import dataclass
 import numpy as np
 from .decision_kernel import _bound,supports
+from .columns import borrowed_i64
 
 _IP=ctypes.POINTER(ctypes.c_int64)
 _VP=ctypes.c_void_p
@@ -24,6 +25,9 @@ class MechanismFacts(dict):
     """One analysis invocation; never a durable/mutable-source cache."""
     def __init__(self,result):
         super().__init__(result);self._mechanism_batches={}
+        if type(result.get('functions')) is list:
+            from .columns import InvocationFunctions
+            self['functions']=InvocationFunctions(result['functions'])
 
     def __reduce_ex__(self,protocol):return dict,(dict(self),)
 
@@ -66,15 +70,17 @@ def prepare(finding,result,policy=None,*,with_gc=True,with_network=True):
     from ..trace_markers import is_non_stack_marker,is_counter_event
     policy=policy or {};start=finding.get('start_ns',0);end=finding.get('end_ns',0)
     if not isinstance(start,int) or not isinstance(end,int) or end<=start:return None
-    tid=finding.get('thread_id');values=[[] for _ in _FIELDS];metadata=[];workers=[];names={}
+    tid=finding.get('thread_id');values=[[] for _ in _FIELDS];metadata=[];workers=[];names={};gc_kinds={}
     def code(name):return names.setdefault(name,len(names))
     def add_functions(rows,group,owner):
         for row in rows:
             if is_non_stack_marker(row) or row.get('complete') is False or row.get('marker_complete') is False:continue
             if owner is not None and row.get('thread_id') is not None and str(row['thread_id'])!=str(owner):continue
             name=str(row.get('name') or '')
-            kind=next((index for index,pattern in enumerate((gc.GC_COMPLETION_WAIT,gc.GC_COLLECTION,gc.GC_PHASE))
-                       if pattern.search(name)),None)
+            if name not in gc_kinds:
+                gc_kinds[name]=next((index for index,pattern in enumerate((gc.GC_COMPLETION_WAIT,gc.GC_COLLECTION,gc.GC_PHASE))
+                                    if pattern.search(name)),None)
+            kind=gc_kinds[name]
             if kind is None:continue
             a=int(row.get('start_ns') or 0);b=int(row.get('end_ns') or 0)
             if min(end,b)<=max(start,a):continue
@@ -128,11 +134,15 @@ def prepare(finding,result,policy=None,*,with_gc=True,with_network=True):
                     except (ValueError,KeyError,TypeError,OverflowError,AttributeError) as exc:
                         flags=[0]*6;meta['error']=str(exc)
                 values[5].append(flags)
+            network_kinds={}
             for row in result.get('functions') or []:
                 if is_counter_event(row):continue
-                name=str(row.get('name') or '');kind=network.network_function_kind(name)
-                position=len(functions);functions.append(row)
+                name=str(row.get('name') or '')
+                if name not in network_kinds:network_kinds[name]=network.network_function_kind(name)
+                kind=network_kinds[name]
                 async_http=bool(row.get('async_marker') and network.re.match(r'^(?:H:)?HttpRequest_',name))
+                if not kind and not async_http:continue
+                position=len(functions);functions.append(row)
                 nonstack=is_non_stack_marker(row);incomplete=row.get('marker_complete') is False
                 matched=row.get('thread_id') is None or row['thread_id']==tid
                 complete=bool(row.get('scheduler_coverage_complete',row.get('complete',False)))
@@ -172,8 +182,7 @@ def execute(packet):
         for index,width in enumerate((3,3,3,1,1,5,3,2,3)):
             pointer,count=_IP(),ctypes.c_size_t()
             if view(handle,index,ctypes.byref(pointer),ctypes.byref(count)):raise RuntimeError('invalid mechanism output')
-            columns.append((np.ctypeslib.as_array(pointer,shape=(count.value,)).copy() if count.value else
-                            np.empty(0,dtype=np.int64)).reshape(-1,width))
+            columns.append(borrowed_i64(pointer,count.value,width))
         return project_gc(packet,columns),project_network(packet,columns)
     finally:free(handle)
 

@@ -69,14 +69,16 @@ def pending_name_refs(frames,findings,sources):
     return pending
 
 
-def resolve_frame_trace_names(frames, findings, sources, name_cache=None):
+def resolve_frame_trace_names(frames, findings, sources, name_cache=None,*,allow_recovery=True):
     pending=pending_name_refs(frames,findings,sources)
     # One source scan for all missing labels, including repeated frame tracks.
     for path, tracks in pending.items():
         requested={tid for tid,_ in tracks}
         cached=dict((name_cache or {}).get(path,{}))
         missing=requested-cached.keys()
-        if missing:cached.update(recover_thread_names(path,missing,{}))
+        if missing:
+            if not allow_recovery:raise ValueError('prepared thread names are incomplete')
+            cached.update(recover_thread_names(path,missing,{}))
         if name_cache is not None:name_cache[path]=cached
         names={tid:cached[tid] for tid in requested}
         for tid, track in tracks:

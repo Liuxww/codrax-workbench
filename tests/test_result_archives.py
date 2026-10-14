@@ -50,6 +50,103 @@ def wait(manager,store):
         time.sleep(.02)
 
 
+def test_archive_carries_internal_snapshot_and_restore_does_not_reinvestigate(service,tmp_path,monkeypatch):
+    from perfsage.vnext.frame_explanation_assets import prepare,asset_path,open_asset
+    from perfsage.vnext.result_store import ResultReader
+    from perfsage.analysis import pipeline
+    from perfsage.workbench.result_artifact_names import FRAME_EXPLANATIONS
+    store,result,remote,manager,job,actor=setup_archive(service,tmp_path,indexed=True)
+    path=Path(result['artifacts']['analysis.json']);prepare(path)
+    snapshot=asset_path(path);expected=snapshot.read_bytes()
+    try:
+        manager.submit(job,'archive',actor);assert wait(manager,store)=='archived'
+        assert not path.exists() and not snapshot.exists()
+        with store.db() as db:
+            row=dict(db.execute('SELECT * FROM artifacts WHERE job_id=? AND name=?',(job['id'],FRAME_EXPLANATIONS)).fetchone())
+            assert row['access']=='internal' and row['state']=='archived'
+        manager.submit(job,'load-results',actor);assert wait(manager,store)=='local'
+        assert snapshot.read_bytes()==expected and open_asset(ResultReader(path)) is not None
+        def forbidden(*args,**kwargs):raise AssertionError('restored snapshot caused investigation')
+        monkeypatch.setattr(pipeline,'frame_mechanism_results',forbidden)
+        prepare(path)
+        _,client,_,_,_=service
+        items=client.get('/api/workbench/v1/jobs/job/artifacts').json()['items']
+        assert not any(item['name']==FRAME_EXPLANATIONS for item in items)
+        for operation in ('online','download'):
+            assert client.get('/api/workbench/v1/artifacts/'+row['id']+'/'+operation).status_code==404
+    finally:manager.pool.shutdown(wait=True)
+
+
+def test_unbound_legacy_snapshot_does_not_archive_or_delete_files(service,tmp_path):
+    from perfsage.vnext.frame_explanation_assets import prepare
+    from perfsage.vnext.result_store import write_result
+    store,result,_,manager,job,actor=setup_archive(service,tmp_path,indexed=True)
+    path=Path(result['artifacts']['analysis.json']);snapshot=prepare(path)
+    write_result(snapshot,dict(schema='codrax-frame-explanations/1',source_identity=[],source_sha256='wrong',findings=[]))
+    original=path.read_bytes()
+    try:
+        manager.submit(job,'archive',actor);assert wait(manager,store)=='archive_failed'
+        assert path.read_bytes()==original and snapshot.is_file()
+        with store.db() as db:
+            assert db.execute('SELECT COUNT(*) FROM artifacts WHERE state=\'archived\'').fetchone()[0]==0
+    finally:manager.pool.shutdown(wait=True)
+
+
+def test_registered_v1_upgrade_receipt_allows_safe_archive(service,tmp_path):
+    from perfsage.vnext.frame_explanation_assets import prepare
+    from perfsage.vnext.result_store import ResultReader,write_result
+    from perfsage.workbench.artifacts import _digest
+    from perfsage.workbench.result_artifact_names import FRAME_EXPLANATIONS
+    store,result,_,manager,job,actor=setup_archive(service,tmp_path,indexed=True)
+    path=Path(result['artifacts']['analysis.json']);snapshot=prepare(path)
+    reader=ResultReader(snapshot);header=reader.read_metadata();records=list(reader.iter_findings())
+    write_result(snapshot,dict(schema='codrax-frame-explanations/1',source_identity=header['source_identity'],
+        source_sha256=header['source_sha256'],findings=records))
+    old_digest=_digest(snapshot)
+    try:
+        manager._register_explanations(job,actor)
+        prepare(path)
+        assert ResultReader(snapshot).read_metadata()['supersedes_sha256']==old_digest
+        manager.submit(job,'archive',actor);assert wait(manager,store)=='archived'
+        manager.submit(job,'load-results',actor);assert wait(manager,store)=='local'
+        with store.db() as db:
+            assert db.execute('SELECT sha256 FROM artifacts WHERE name=?',(FRAME_EXPLANATIONS,)).fetchone()[0]==_digest(snapshot)
+        assert list(ResultReader(snapshot).iter_findings())==records
+    finally:manager.pool.shutdown(wait=True)
+
+
+def test_existing_result_snapshot_round_trip(service,tmp_path,monkeypatch):
+    """Optional local derived-result validation; never ships a private fixture."""
+    import os
+    import shutil
+    from perfsage.vnext.frame_explanation_assets import asset_path,prepare
+    from perfsage.workbench.artifacts import _digest
+    from perfsage.analysis import pipeline
+    source=os.environ.get('PERFSAGE_ARCHIVE_RESULT')
+    if not source:pytest.skip('no local derived result supplied')
+    source=Path(source)
+    store,result=registered(service);path=Path(result['artifacts']['analysis.json'])
+    shutil.copyfile(source,path);shutil.copyfile(asset_path(source),asset_path(path))
+    from perfsage.workbench.result_artifact_names import FRAME_EXPLANATIONS
+    result['artifacts'][FRAME_EXPLANATIONS]=str(asset_path(path))
+    publish_job(store,'job',result,attempt=1)
+    remote=tmp_path.parent/(tmp_path.name+'-capacity-server');remote.mkdir();manager=ResultArchives(store,str(remote))
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET status='completed' WHERE id='job'")
+        job=dict(db.execute("SELECT * FROM jobs WHERE id='job'").fetchone())
+        actor=dict(db.execute('SELECT * FROM users WHERE id=?',(job['creator'],)).fetchone())
+    expected=(_digest(path),_digest(asset_path(path)))
+    def forbidden(*args,**kwargs):raise AssertionError('archive triggered analysis')
+    monkeypatch.setattr(pipeline,'frame_mechanism_results',forbidden)
+    try:
+        manager.submit(job,'archive',actor);assert wait(manager,store)=='archived'
+        manager.submit(job,'load-results',actor);assert wait(manager,store)=='local'
+        assert (_digest(path),_digest(asset_path(path)))==expected
+        prepare(path)
+        assert source.is_file() and asset_path(source).is_file()
+    finally:manager.pool.shutdown(wait=True)
+
+
 def test_round_trip_reuses_archive_and_preserves_source(service,tmp_path):
     store,result,remote,manager,job,actor=setup_archive(service,tmp_path)
     original=Path(result['artifacts']['analysis.json']).read_bytes()

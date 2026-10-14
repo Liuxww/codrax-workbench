@@ -80,3 +80,48 @@ def test_large_integer_scope_retains_original_path():
                                   state_intervals_ns={'sleep':[(start,start+80_000_000)]})]))
     assert mechanism_kernel.prepare(finding,finding['result']) is None
     assert gc.gc_explanations(finding)==gc._gc_explanations_oracle(finding)
+
+
+def test_sparse_network_packet_preserves_original_identities_and_facts(monkeypatch):
+    finding=dict(thread_id=10,start_ns=0,end_ns=100_000_000)
+    ordinary=[dict(id=i,name='measure',start_ns=0,end_ns=10) for i in range(100)]
+    relevant=[dict(id=501,name='getaddrinfo',thread_id=10,start_ns=0,end_ns=20_000_000,
+                   complete=True,states_ns={'sleep':20_000_000}),
+              dict(id=777,cookie=88,name='HttpRequest_88',async_marker=True),
+              dict(id=888,name='SSL_connect',thread_id=20,complete=True)]
+    result=dict(functions=ordinary+relevant+deepcopy(ordinary))
+    before=deepcopy(result);calls=[];classify=network.network_function_kind
+    def counted(name):
+        calls.append(name)
+        return classify(name)
+    monkeypatch.setattr(network,'network_function_kind',counted)
+    packet=mechanism_kernel.prepare(finding,result,with_gc=False)
+    assert packet is not None
+    assert packet.functions==relevant
+    assert packet.scope.network_functions_count==3
+    assert calls==['measure','getaddrinfo','HttpRequest_88','SSL_connect']
+    actual=mechanism_kernel.execute(packet)
+    assert actual[1]==network._network_analysis_oracle(finding,result)
+    assert result==before
+
+
+def test_gc_classification_is_reused_across_main_and_worker(monkeypatch):
+    calls=[]
+    class CountedPattern:
+        def __init__(self,pattern):self.pattern=pattern
+        def search(self,name):
+            calls.append(name)
+            return self.pattern.search(name)
+    for name in ('GC_COMPLETION_WAIT','GC_COLLECTION','GC_PHASE'):
+        monkeypatch.setattr(gc,name,CountedPattern(getattr(gc,name)))
+    row=dict(name='GC: Wait For Completion Alloc',start_ns=0,end_ns=80,
+             state_intervals_ns={'sleep':[(0,80)]})
+    result=dict(functions=[deepcopy(row) for _ in range(100)],
+                causal_dependency_functions=[dict(thread_id=20,contribution_ns=50,
+                    functions=[deepcopy(row) for _ in range(100)])])
+    finding=dict(thread_id=10,start_ns=0,end_ns=100)
+    packet=mechanism_kernel.prepare(finding,result,with_network=False)
+    assert packet is not None and len(packet.gc_metadata)==200
+    assert calls==['GC: Wait For Completion Alloc']
+    actual=mechanism_kernel.execute(packet)
+    assert actual[0]==gc._gc_explanations_oracle(dict(finding,result=result))

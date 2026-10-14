@@ -12,11 +12,12 @@ import uuid
 import zipfile
 
 from .contracts import WorkbenchError
-from .storage import audit,encode
+from .storage import audit,encode,identity
 from .artifacts import _controlled,_digest
 from ..vnext.task_publication import PublicationGate
+from .result_artifact_names import RESULT_NAMES,FRAME_EXPLANATIONS
 
-NAMES={'report.html','analysis.json','result.json'}
+NAMES=RESULT_NAMES
 ACTIVE={'archiving','restoring'}
 
 
@@ -114,6 +115,7 @@ class ResultArchives:
         if not authorized(db,current):raise WorkbenchError('forbidden',403)
 
     def archive(self,job,actor):
+        self._register_explanations(job,actor)
         with self.store.db() as db:
             self._authorized(db,job,actor)
             rows=[dict(row) for row in db.execute("SELECT * FROM artifacts WHERE job_id=? AND state IN ('published','archived') ORDER BY name",(job['id'],))]
@@ -160,6 +162,44 @@ class ResultArchives:
             self._finish_archive(job,actor,rows,key,manifest)
         finally:
             if temporary.exists():temporary.unlink()
+
+    def _register_explanations(self,job,actor):
+        """Adopt an older task's valid internal snapshot, never create analysis."""
+        with self.store.db() as db:
+            self._authorized(db,job,actor)
+            previous=db.execute('SELECT * FROM artifacts WHERE job_id=? AND name=?',(job['id'],FRAME_EXPLANATIONS)).fetchone()
+            previous=dict(previous) if previous else None
+            if previous and previous['state']!='published':return
+            source=db.execute("SELECT * FROM artifacts WHERE job_id=? AND name='analysis.json' AND state='published'",(job['id'],)).fetchone()
+            if source is None:return
+            source=dict(source)
+        from ..vnext.frame_explanation_assets import asset_path,open_asset
+        from ..vnext.result_store import ResultReader
+        path=_controlled(self.store,job['project_id'],source['path'])
+        if not asset_path(path).is_file():return
+        snapshot=_controlled(self.store,job['project_id'],asset_path(path))
+        digest=_digest(snapshot)
+        if previous:
+            if previous['path']!=str(snapshot):raise WorkbenchError('artifact_changed',409)
+            if previous['sha256']==digest:return
+        asset=open_asset(ResultReader(path))
+        if _digest(path)!=source['sha256'] or asset is None:
+            raise WorkbenchError('artifact_changed',409)
+        if previous and asset.read_metadata().get('supersedes_sha256')!=previous['sha256']:
+            raise WorkbenchError('artifact_changed',409)
+        with self.store.db(write=True) as db:
+            self._authorized(db,job,actor)
+            current=db.execute("SELECT * FROM artifacts WHERE id=? AND state='published'",(source['id'],)).fetchone()
+            if current is None or dict(current)!=source:raise WorkbenchError('artifact_changed',409)
+            if previous:
+                current=db.execute('SELECT * FROM artifacts WHERE id=?',(previous['id'],)).fetchone()
+                if current is None or dict(current)!=previous:raise WorkbenchError('artifact_changed',409)
+                db.execute('UPDATE artifacts SET sha256=? WHERE id=?',(digest,previous['id']))
+                audit(db,actor['id'],'result.snapshot_refreshed',job['id'],job['project_id'],
+                    dict(previous_sha256=previous['sha256'],sha256=digest))
+            else:
+                db.execute('INSERT OR IGNORE INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',
+                    (identity('art'),job['id'],job['project_id'],FRAME_EXPLANATIONS,str(snapshot),'application/json','internal',digest))
 
     def _finish_archive(self,job,actor,rows,key,manifest):
         total=sum(item['size'] for item in manifest['files'])

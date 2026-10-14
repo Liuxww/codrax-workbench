@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 import pytest
-from test_workbench_version_flow import service,group,internal_tool,run_prepare
+from test_workbench_version_flow import service,group,internal_tool,run_prepare,TRACE
 from perfsage.workbench import worker
 from perfsage.workbench.version_lifecycle import cleanup_finished
 
@@ -26,11 +26,17 @@ def submit(app,client,headers,base,ids,key='analysis'):
 def fake_engine(monkeypatch):
     submitted=[]
     monkeypatch.setattr(worker,'reconcile_mapping',lambda *args:None)
-    def handoff(store,job,request):
-        submitted.extend(worker.frozen_inputs(store,job,request))
+    def handoff(store,job,request,*,planned_sources=None):
+        if planned_sources is None:submitted.extend(worker.frozen_inputs(store,job,request))
         return dict(run_id='synthetic-engine')
     monkeypatch.setattr(worker,'submit_analysis',handoff)
-    monkeypatch.setattr(worker.tasks,'execute_task',lambda *args,**kwargs:dict(run_id='synthetic-engine',status='completed'))
+    def execute(*args,source_lifecycle=None,**kwargs):
+        if source_lifecycle is not None:
+            sources=source_lifecycle.acquire(source_lifecycle.sources,lambda:None)
+            submitted.extend(sources)
+            source_lifecycle.release(sources)
+        return dict(run_id='synthetic-engine',status='completed')
+    monkeypatch.setattr(worker.tasks,'execute_task',execute)
     monkeypatch.setattr(worker.tasks,'task_status',lambda *args,**kwargs:dict(run_id='synthetic-engine',status='completed'))
     from perfsage.workbench import artifacts
     monkeypatch.setattr(artifacts,'publish_job',lambda *args,**kwargs:None)
@@ -72,6 +78,23 @@ def test_registration_replay_conflict_and_release_without_any_job(tmp_path,inter
     assert not any(call['action']=='download' for call in state['calls'])
 
 
+def test_selection_total_is_not_resident_quota_but_oversized_case_is_rejected(tmp_path,internal_tool,monkeypatch):
+    from perfsage.workbench import app as api
+    from perfsage.vnext.configuration import load_configuration
+    state,config=internal_tool;state['pages']=True
+    quota=api.runtime_limits();quota.update(max_upload_bytes=len(TRACE)+1,max_project_bytes=len(TRACE)+1)
+    monkeypatch.setattr(api,'runtime_limits',lambda _:quota)
+    app,client,headers,base=service(tmp_path,config)
+    dataset=register(client,headers,base,[group(client,headers,base)])
+    profile=load_configuration();profile.update(workers=1,backend='python')
+    with app.state.store.db(write=True) as db:
+        db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('test-profile','test',json.dumps(profile)))
+    job=submit(app,client,headers,base,[dataset])
+    result=run_prepare(app,job)
+    assert result['status']=='failed' and result['error_code']=='capacity_exceeded',result
+    assert not any(call['action']=='download' for call in state['calls'])
+
+
 def test_failed_analysis_download_resumes_completed_files(tmp_path,internal_tool,fake_engine):
     state,config=internal_tool;state['pages']=True
     app,client,headers,base=service(tmp_path,config)
@@ -82,7 +105,7 @@ def test_failed_analysis_download_resumes_completed_files(tmp_path,internal_tool
     assert not fake_engine
     with app.state.store.db() as db:
         data=db.execute('SELECT status,request FROM datasets WHERE id=?',(dataset,)).fetchone()
-        assert data['status']=='failed' and len(json.loads(data['request'])['version_completed'])==1
+    assert data['status']=='registered' and len(json.loads(data['request'])['version_completed'])==1
     state['fail_candidate']=None
     assert run_prepare(app,job)['status']=='completed'
     downloads=[call['candidate_id'] for call in state['calls'] if call['action']=='download']

@@ -1,4 +1,4 @@
-"""Bounded model intent selection. No model output executes an operation."""
+"""Bounded dialogue routing with server-grounded console execution decisions."""
 import json
 import re
 import logging
@@ -105,18 +105,14 @@ def common_plan(message, context=None):
 def directory_analysis_draft(message,context):
     """Literal named allowlisted root and relative path; no filesystem discovery."""
     if re.search(r'不要|取消|停止|为什么|如何|是否',message):return None
-    match=re.search(r'(?:分析\s*)?([^\s/\\，,]+?)\s*目录(?:下|中|的)?\s*[`“"]?([^\s`”"，,]+)',message)
+    match=re.search(r'(?:分析\s*)?([^\s/\\，,]+?)\s*目录(?:下|中|的)?\s*(?:[`“"]([^`”"]+)[`”"]|([^\s`“”"，,]+))',message)
     if match:
-        label,path=match.groups()
+        label=match.group(1);path=match.group(2) or match.group(3)
     else:
         # Accept host\share\path, UNC and slash spellings, grounded in a
         # registered root label/ID. Never create an arbitrary network mount.
-        candidates=[]
-        for root in (context or {}).get('roots',[]):
-            for label in {root['id'],root.get('label','')} - {''}:
-                found=re.search(r'(?<![A-Za-z0-9_.])(?:\\\\|//)?'+re.escape(label)+r'[/\\]([^\s`“”"，,。]+)',message)
-                if found:candidates.append((label,found.group(1)))
-        candidates=list(dict.fromkeys(candidates))
+        from .assistant_intents import directory_candidates
+        candidates=[(label,path) for _,label,path,_ in directory_candidates(message,(context or {}).get('roots',[]))]
         if len(candidates)>1:return dict(action='chat',reply='检测到多个共享路径，请一次指定一个来源目录。')
         if not candidates:
             if re.search(r'(?:\d{1,3}\.){3}\d{1,3}[/\\]\S+',message):
@@ -124,7 +120,7 @@ def directory_analysis_draft(message,context):
             return None
         label,path=candidates[0]
     path=re.split(r'(?:中|里|内)(?:的)?(?:丢帧|启动|问题|Trace|trace)|的丢帧|的启动',path,maxsplit=1)[0]
-    roots=[row for row in (context or {}).get('roots',[]) if row.get('label')==label or row['id']==label]
+    roots=[row for row in (context or {}).get('roots',[]) if row.get('label')==label or row['id']==label or label in row.get('aliases',[])]
     if len(roots)!=1:
         return dict(action='chat',reply='请指定已登记的共享目录名称及其相对路径；无法唯一匹配该数据来源。')
     parameters=dict(root_id=roots[0]['id'],relative_path=path,side='target',
@@ -138,9 +134,14 @@ def directory_analysis_draft(message,context):
 def version_analysis_draft(message,context):
     """Resolve only literal version text; provider choices are verified by UI."""
     if re.search(r'不要|取消|停止|为什么|如何|是否',message):return None
-    if not any(word in message for word in ('分析','丢帧','启动')):return None
+    prefixed=re.fullmatch(r'\s*版本(?:号)?\s*[:：]?\s*[`“"]?([^\s`”"，,]+)[`”"]?\s*',message)
+    bare=bool(prefixed or re.fullmatch(r'\s*(?:[A-Za-z0-9]+(?:[._@+\-][A-Za-z0-9]+)+|\d{4,}|[A-Za-z]+\d[A-Za-z0-9_.@+\-]*)\s*(?:版本)?\s*',message))
+    if re.search(r'\.(?:sys|ftrace|systrace|zip|xlsx)\s*$',message,re.I) and not prefixed:bare=False
+    if not bare and not any(word in message for word in ('分析','丢帧','启动')):return None
     matches=re.findall(r'版本(?:号)?\s*[:：]?\s*[`“"]?([A-Za-z0-9][A-Za-z0-9_.@+\-]*)|([A-Za-z0-9][A-Za-z0-9_.@+\-]*)\s*版本',message)
     names=list(dict.fromkeys(left or right for left,right in matches))
+    if prefixed:names=[prefixed.group(1)]
+    elif bare and not names:names=[re.sub(r'^版本(?:号)?\s*[:：]?\s*|\s*版本$','',message.strip())]
     if not names:return None
     if len(names)!=1:return dict(action='chat',reply='检测到多个版本，请先明确本次分析的目标版本；版本对比可在数据接入中分别选择目标和基线。')
     parameters=dict(version_name=names[0],analysis_kind='startup' if '启动' in message else 'trace')
@@ -155,11 +156,13 @@ def version_analysis_draft(message,context):
 def requested_time_range(message):
     """Explicit Trace-axis seconds only; never infer missing bounds."""
     from decimal import Decimal
-    pattern=r'(?<![a-zA-Z0-9.\-])([0-9]+(?:\.[0-9]+)?)\s*(?:s|秒)\s*(?:到|至|~|～|—|-)\s*([0-9]+(?:\.[0-9]+)?)\s*(?:s|秒)(?![a-z])'
+    pattern=r'(?<![a-zA-Z0-9.\-])([0-9]+(?:\.[0-9]+)?)\s*(ms|毫秒|s|秒)?\s*(?:到|至|~|～|—|-)\s*([0-9]+(?:\.[0-9]+)?)\s*(ms|毫秒|s|秒)(?![a-z])'
     matches=list(re.finditer(pattern,message,re.I))
     if not matches:return None
     if len(matches)!=1:raise ValueError('请一次指定一个明确的分析时间窗。')
-    start,end=(Decimal(value)*1000 for value in matches[0].groups())
+    left,left_unit,right,right_unit=matches[0].groups()
+    scale=lambda unit:1 if unit.lower() in ('ms','毫秒') else 1000
+    start,end=Decimal(left)*scale(left_unit or right_unit),Decimal(right)*scale(right_unit)
     if end<=start:raise ValueError('时间窗结束时间必须晚于开始时间。')
     return dict(start_ms=float(start),end_ms=float(end))
 
@@ -229,10 +232,15 @@ def validate_plan(value, message, context=None):
         raise ValueError('filters only apply to jobs')
     result = dict(action=action, status=status, query=query, job_id=job_id)
     parameters = validate_parameters(action, value.get('parameters', {}), message, context)
-    if action in ('analysis','submit_analysis','import_directory','import_version'):
+    if action in ('analysis','submit_analysis','import_directory','import_version','import_links','source_comparison'):
         platform=requested_frame_platform(message)
         if platform:parameters=dict(parameters,frame_platform=platform)
-        import re
+        for mode,words in (('present_fence',('fence','送显间隔')),('frame_interval',('帧间隔',)),('jank_event_sync',('雷达',)),('frame_duration',('帧耗时','帧时长'))):
+            if any(word in message.lower() for word in words):parameters=dict(parameters,mode=mode)
+        for intensity,words in (('low',('快速','轻量','低强度')),('high',('深入','详细分析','全面分析','高强度')),('medium',('中强度','标准分析'))):
+            if any(word in message for word in words):parameters=dict(parameters,analysis_intensity=intensity)
+        case=re.search(r'(?:只分析|仅分析|只跑|仅跑)\s*(?:测试)?用例\s*[:：]?\s*[`“"]?([^\s`”"，。]+)',message)
+        if case:parameters=dict(parameters,test_case_name=case.group(1))
         threshold=re.search(r'(?:帧长|帧耗时|帧时长|阈值)[^\d\n]{0,12}(\d+(?:\.\d+)?)\s*(?:ms|毫秒)',message,re.I)
         if threshold:
             from .contracts import duration_threshold
@@ -309,7 +317,8 @@ def ask_action(endpoint, message, timeout, context=None, emit=None):
             'Support frame_platform all/aosp/harmony/guest when explicitly requested; 卓易通应用 means guest (Harmony desktop plus AOSP application). Cross-platform frame comparison supports frame_platform_by_side {target:guest,baseline:aosp} or the reverse; keep dataset target/baseline roles explicit. Do not confuse assistant dialogue with the Codrax analysis engine. '
              'For dropped-frame analysis, 东湖丢帧, AOSP丢帧 and 双框架丢帧 are business aliases for frame_platform aosp, not all. '
              'An explicit range such as 1.2s到3.4s selects window analysis. Do not invent time parameters; the server extracts bounds. '
-             'No credentials, arbitrary files, URLs or code in parameters. Submit, import, logout and mutations require UI confirmation. '
+             'No credentials, arbitrary files or code in parameters. URLs must be literal user-supplied HTTP/HTTPS sources. '
+             'Return grounded intent only; the server decides automatic execution or clarification, not model confidence. '
              'For accounts/password only open their existing forms. Never claim that an operation has executed.'+
              (EXPERT_INSTRUCTIONS if knowledge else '')+
              (' This is a general performance question: use action chat, not task navigation or submission.' if is_mechanism_question(message,(context or {}).get('conversation',())) else '')),
@@ -381,8 +390,44 @@ def validate_history(history):
 
 
 def plan(config, message, call=ask_action, context=None, history=None, emit=None):
-    if not isinstance(message, str) or not 1 <= len(message.strip()) <= 256:
-        raise WorkbenchError('invalid_assistant_message', message='请输入 1 至 256 个字符。')
+    # Run the same validation before builtin routing, including credentials and
+    # history limits. Model output cannot set confidence or execution fields.
+    if not isinstance(message,str) or not 1<=len(message.strip())<=4096:
+        raise WorkbenchError('invalid_assistant_message',message='请输入 1 至 4096 个字符。')
+    if re.search(r'(?:密码|api_key|token|密钥)\s*[:：=]\s*\S+',message,re.I):
+        raise WorkbenchError('assistant_sensitive_input',message='请在表单中填写凭据，不要发送给对话模型。')
+    conversation=validate_history(history)
+    model_context=context
+    context=dict(context or {},**({'conversation':conversation} if conversation else {}))
+    from .assistant_intents import command_plan,execution_mode
+    command=None if context.get('report') else command_plan(message,context)
+    result=dict(source='builtin',plan=command) if command else _plan(config,message,call,model_context,history,emit)
+    mode=execution_mode(result['plan'],message,context)
+    result['execution']=mode
+    result['confidence']='high' if mode=='auto' else 'review'
+    if mode=='auto':result['message']='已识别明确操作，将按描述和控制台默认设置执行。'
+    if result['plan'].get('action')=='model_info':
+        endpoints=(config.get('llm') or {}).get('endpoints') or []
+        result['message']='当前助手模型：'+str(endpoints[0].get('model','未配置')) if endpoints else '当前未配置对话模型，明确的控制台命令仍可使用。'
+    return result
+
+
+def is_source_operation(message,context):
+    """New-source analysis must not be mistaken for a published-report question."""
+    from .assistant_intents import command_plan,explicit_request
+    if not isinstance(message,str) or not explicit_request(message):return False
+    if re.search(r'报告中|这个报告|该报告|现有报告|旧报告|对报告',message) and not re.search(r'重新分析|新建|再跑',message):return False
+    command=command_plan(message,context)
+    if command and command.get('action') in ('submit_analysis','source_comparison','import_links'):return True
+    for resolve in (directory_analysis_draft,version_analysis_draft):
+        candidate=resolve(message,context)
+        if candidate and candidate.get('action') in ('import_directory','import_version'):return True
+    return bool(re.search(r'附件|trace|数据|这份|这些|两份',message,re.I) and attachment_draft(message,context))
+
+
+def _plan(config, message, call=ask_action, context=None, history=None, emit=None):
+    if not isinstance(message, str) or not 1 <= len(message.strip()) <= 4096:
+        raise WorkbenchError('invalid_assistant_message', message='请输入 1 至 4096 个字符。')
     if re.search(r'(?:密码|api_key|token|密钥)\s*[:：=]\s*\S+', message, re.IGNORECASE):
         raise WorkbenchError('assistant_sensitive_input', message='请在账号表单或部署配置中填写凭据，不要发送给对话模型。')
     conversation=validate_history(history)

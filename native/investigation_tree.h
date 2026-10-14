@@ -18,6 +18,15 @@ struct PerfsageInvestigationOutput {
 // scenario record index, original ordinal, attributed contribution.
 // Native controls traversal; the application receives only a postorder for
 // source/label projection, not a request to recursively decide dependencies.
-PERFSAGE_KERNEL int perfsage_analyze_investigation_tree(const PerfsageInvestigationNode*,size_t,
-    const int64_t*,size_t,PerfsageInvestigationOutput*,int64_t*,size_t*,void**);
-PERFSAGE_KERNEL void perfsage_investigation_tree_free(void*);
+struct PerfsageInvestigationRequest {
+    const PerfsageInvestigationNode* nodes;size_t node_count;
+    const int64_t* edges;size_t edge_count;
+    PerfsageInvestigationOutput* outputs;
+    int64_t* order;size_t* order_count;
+};
+// Each request owns an independent dependency graph and budget. Per-request
+// status allows unsupported siblings to use the reference path without
+// repeating successful computations. Borrowed outputs live until batch free.
+PERFSAGE_KERNEL int perfsage_investigation_batch_abi();
+PERFSAGE_KERNEL int perfsage_analyze_investigations(const PerfsageInvestigationRequest*,size_t,int*,void**);
+PERFSAGE_KERNEL void perfsage_investigations_free(void*);

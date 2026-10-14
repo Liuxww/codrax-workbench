@@ -3,6 +3,7 @@ import ctypes
 from dataclasses import dataclass
 import numpy as np
 from .decision_kernel import _bound,supports
+from .columns import borrowed_i64
 
 _IP=ctypes.POINTER(ctypes.c_int64)
 _DP=ctypes.POINTER(ctypes.c_double)
@@ -135,8 +136,7 @@ def execute(packet):
         pointers=(_IP*4)();sizes=(ctypes.c_size_t*4)()
         view=_bound(library,'perfsage_scenario_columns',(_VP,ctypes.POINTER(_IP),ctypes.POINTER(ctypes.c_size_t)))
         if view(handle,pointers,sizes):raise RuntimeError('invalid scenario result')
-        columns=[(np.ctypeslib.as_array(pointers[i],shape=(sizes[i],)).copy() if sizes[i] else np.empty(0,dtype=np.int64)).reshape(-1,width)
-                 for i,width in enumerate((7,3,2,1))]
+        columns=[borrowed_i64(pointers[i],sizes[i],width) for i,width in enumerate((7,3,2,1))]
         return project(packet,columns)
     finally:free(handle)
 

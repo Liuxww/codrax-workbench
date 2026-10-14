@@ -1,0 +1,252 @@
+"""Ground explicit console commands in resource metadata, not model confidence."""
+import re
+
+
+JOB_WORDS = (
+    ('cancel',r'取消|停止|停掉|终止|别再跑|不要再跑|\bcancel\b|\bstop\b'),
+    ('resume',r'恢复|继续执行|接着跑|\bresume\b'),
+    ('rerun',r'重跑|重新分析|重新跑|再跑一次|再分析一次|\brerun\b'),
+    ('archive',r'归档'),('load-results',r'加载.*结果|恢复.*归档'),
+    ('delete_job',r'删除.*(?:任务|job-)'),('download',r'下载.*报告|导出.*报告'),
+    ('reports',r'查看.*报告|打开.*报告|看看.*报告'),
+    ('evidence',r'查看.*证据'),('job',r'查看.*任务|看看.*任务|任务.*进度'))
+
+
+def directory_candidates(message,roots):
+    """One tokenizer for bare, quoted, UNC and registered physical paths."""
+    labels={label for root in roots for label in
+            ({root['id'],root.get('label','')} | set(root.get('aliases',[])))-{''}}
+    text=re.sub(r'(?:和|与|vs)(?=(?:\\\\|//)?(?:'+ '|'.join(re.escape(label) for label in labels)+r')[/\\])',' ',message) if labels else message
+    found={}
+    for root in roots:
+        for label in labels & ({root['id'],root.get('label','')} | set(root.get('aliases',[]))):
+            if text.strip()==label and label in root.get('aliases',[]):
+                found[(root['id'],'.')]=(0,label,'.',root['id']);continue
+            pattern=r'(?<![A-Za-z0-9_.])(?:\\\\|//)?'+re.escape(label)+r'[/\\]'
+            for match in re.finditer(pattern,text):
+                before=text[:match.start()]
+                if before.split() and before.split()[-1].startswith(('http://','https://')):continue
+                quote=before[-1:] if before[-1:] in ('`','“','"') else ''
+                tail=text[match.end():]
+                if quote:
+                    end=tail.find('”' if quote=='“' else quote)
+                    if end<0:continue
+                    path=tail[:end]
+                else:
+                    path=re.split(r'[\s`“”"，,。]',tail,maxsplit=1)[0]
+                path=re.split(r'(?:中|里|内)(?:的)?(?:丢帧|启动|问题|Trace|trace)|的丢帧|的启动',path,maxsplit=1)[0]
+                if path:
+                    separators=list(re.finditer(r'[\s`“”"，,。]',before))
+                    token_start=separators[-1].end() if separators else 0
+                    key=(root['id'],token_start)
+                    previous=found.get(key)
+                    # A user-supplied physical prefix and its shorter registered
+                    # label describe one path. Prefer the most specific prefix.
+                    if previous is None or len(label)>len(previous[1]):
+                        found[key]=(match.start(),label,path,root['id'])
+    return sorted(found.values(),key=lambda item:item[0])
+
+
+def explicit_request(message):
+    """Questions and negated instructions must not become side effects."""
+    if re.search(r'为什么|为何|怎么回事|如何|怎么(?:操作|取消|恢复|分析|删除)|是否|是不是|会不会',message):return False
+    if '能否' in message and '帮我' not in message:return False
+    text=re.sub(r'能不能|可不可以','',message)
+    if re.search(r'不要(?!再跑)|别(?!再跑)|不用(?!历史)|不需要|暂不|先不|不能',text):return False
+    return True
+
+
+def named_datasets(message,context):
+    rows=context.get('datasets',[])
+    found=[]
+    for row in rows:
+        names=[row['id']]+row.get('files',[])+([row['name']] if row.get('name') else [])
+        for version in row.get('versions',[]):
+            if (re.search(r'版本|对比|比较|\bvs\b',message) or message.strip()==version['version_id']) and ('产品' not in message or version['product_id'] in message):
+                names.append(version['version_id'])
+        offsets=[message.find(name) for name in names if name and literal_named(name,message)]
+        if offsets:found.append((min(offsets),row))
+    attachments=context.get('attachments',[])
+    if not found and len(attachments)==1 and re.search(r'这个(?:trace|Trace|文件|附件|数据)|这份(?:trace|Trace|数据|附件)|当前附件|刚才那份',message):
+        row=next((row for row in rows if row['id']==attachments[0]['id']),attachments[0]);found=[(0,row)]
+    if not found and re.search(r'刚(?:刚|才)?(?:上传|导入)|最新.*数据',message) and rows:
+        candidates=[row for row in rows if row.get('status') not in ('deleted','deleting') and
+                    ('上传' not in message or row.get('source_type','upload')=='upload')]
+        if candidates:found=[(0,candidates[0])]
+    return [row for _,row in sorted(found,key=lambda item:item[0])]
+
+
+def literal_named(name,message):
+    """Do not turn tester2, dataset-ab or a longer filename into tester/a."""
+    return bool(re.search(r'(?<![A-Za-z0-9_.@+\-])'+re.escape(name)+r'(?![A-Za-z0-9_.@+\-])',message))
+
+
+def account_named(row,message):
+    if literal_named(row['id'],message):return True
+    name=row.get('username')
+    if not name:return False
+    quoted=re.escape(name)
+    end=r'(?=[^\w.@+\-]|$|的密码)'
+    return bool(re.search(r'(?<![\w.@+\-])'+quoted+end,message) or
+                re.search(r'(?:账号|账户|用户|禁用|重置)\s*[`“"]?'+quoted+end,message) or
+                re.search(r'(?:把|将)\s*'+quoted+r'\s*(?:禁用|重置)(?:\s|[，。]|$)',message))
+
+
+def command_plan(message,context):
+    """Return one validated command, or defer dialogue/ambiguous requests."""
+    from .assistant import validate_plan
+    from .assistant_actions import resolve_job
+    if not explicit_request(message):return None
+    text=message.lower(); context=context or {}
+    if re.search(r'浏览|列出.*目录|打开.*(?:目录|文件夹)',message):
+        from .assistant import directory_analysis_draft
+        draft=directory_analysis_draft(message,context)
+        if draft and draft.get('action')=='import_directory':
+            parameters={key:value for key,value in draft['parameters'].items() if key in ('root_id','relative_path')}
+            return validate_plan(dict(action='browse_directory',parameters=parameters),message,context)
+    if re.search(r'参考历史|历史.*分析|分析.*历史',message):return validate_plan(dict(action='history'),message,context)
+    if re.search(r'新建|创建|另开',message) and '对话' in message:
+        return validate_plan(dict(action='new_conversation'),message,context)
+    if re.search(r'当前对话|这个对话|本次对话',message):
+        for action,verb in (('archive_conversation','归档'),('delete_conversation','删除')):
+            if verb in message:return validate_plan(dict(action=action),message,context)
+        rename=re.search(r'(?:改名为|重命名为)\s*[`“"]?([^`”"，。]+)',message)
+        if rename:return validate_plan(dict(action='rename_conversation',parameters=dict(name=rename.group(1).strip())),message,context)
+    if re.search(r'对比|比较|\bvs\b',text):
+        sources=[]
+        for offset,label,path,root in directory_candidates(message,context.get('roots',[])):
+            sources.append((offset,dict(source_kind='directory',root_id=root,relative_path=path,side='target')))
+        versions=re.finditer(r'版本(?:号)?\s*[:：]?\s*[`“"]?([A-Za-z0-9][A-Za-z0-9_.@+\-]*)|([A-Za-z0-9][A-Za-z0-9_.@+\-]*)\s*版本',message)
+        for match in versions:
+            sources.append((match.start(),dict(source_kind='version',version_name=match.group(1) or match.group(2),side='target')))
+        if not sources:
+            for match in re.finditer(r'(?<![A-Za-z0-9_.])\d+(?:[._-]\d+){2,}(?![A-Za-z0-9_.])',message):
+                sources.append((match.start(),dict(source_kind='version',version_name=match.group(),side='target')))
+        for row in named_datasets(message,context):
+            version_ids={version['version_id'] for version in row.get('versions',[])}
+            sources=[item for item in sources if item[1].get('version_name') not in version_ids]
+            names=[row['id']]+row.get('files',[])+[version['version_id'] for version in row.get('versions',[])]+([row['name']] if row.get('name') else [])
+            offset=min((message.find(name) for name in names if name in message),default=0)
+            sources.append((offset,dict(source_kind='dataset',dataset_id=row['id'],side='target')))
+        if len(sources)==2 and any(item[1]['source_kind']!='dataset' for item in sources):
+            sources.sort(key=lambda item:item[0]);values=[item[1] for item in sources]
+            values[1]['side']='baseline'
+            products=list(re.finditer(r'产品\s*[:：]?\s*[`“"]?([^\s`”"，,]+?)(?:\s|的?版本)',message))
+            declared={}
+            for index,(offset,value) in enumerate(sources):
+                if value['source_kind']=='version':
+                    choices=[match for match in products if match.start()<=offset]
+                    product=choices[-1] if choices else products[0] if len(products)==1 else None
+                    if product:value['product_name']=product.group(1)
+                    labels=[value['version_name']]
+                elif value['source_kind']=='directory':labels=[value['relative_path']]
+                else:
+                    row=next(row for row in context['datasets'] if row['id']==value['dataset_id'])
+                    labels=[row['id']]+row.get('files',[])+[version['version_id'] for version in row.get('versions',[])]
+                for side,words in (('baseline','基线|参考'),('target','目标')):
+                    prefix=r'(?:'+words+r')\s*(?:是|为)?\s*(?:来源|版本|目录|文件|数据)?\s*[:：]?\s*$'
+                    ordinal='前者|第一份|第一个' if index==0 else '后者|第二份|第二个'
+                    if re.search(prefix,message[:offset]) or any(re.search(re.escape(label)+r'\s*(?:作为|做|作|为)\s*(?:'+words+')',message) for label in labels) or re.search(r'(?:'+ordinal+r')\s*(?:作为|做|作|为|是)\s*(?:'+words+')',message):declared[index]=side
+            if len(declared)==1:
+                index,side=next(iter(declared.items()));declared[1-index]='target' if side=='baseline' else 'baseline'
+            if declared:
+                for index,side in declared.items():values[index]['side']=side
+                if {value['side'] for value in values}!={'target','baseline'}:return dict(action='chat',reply='请分别明确一份目标来源和一份基线来源。')
+            return validate_plan(dict(action='source_comparison',parameters=dict(sources=values,
+                analysis_kind='startup' if '启动' in message else 'trace')),message,context)
+        if sources and len(sources)!=2 and any(item[1]['source_kind']!='dataset' for item in sources):
+            return dict(action='chat',reply='请明确目标和基线的两份来源，可以指定目录、版本号或已接入的数据。')
+    # Multiple operations need an explicit sequence instead of silently picking one.
+    job_actions=[action for action,pattern in JOB_WORDS if re.search(pattern,message,re.I)]
+    if 'resume' in job_actions and 'load-results' in job_actions:job_actions.remove('resume')
+    if 'archive' in job_actions and 'load-results' in job_actions:job_actions.remove('archive')
+    if 'delete_job' in job_actions and 'job' in job_actions:job_actions.remove('job')
+    if len(job_actions)>1:return None
+    if job_actions:
+        action=job_actions[0]
+        job=resolve_job('',message,context)
+        if job:return validate_plan(dict(action=action,job_id=job),message,context)
+        # Preserve list filtering for commands such as 查看失败的任务.
+        if action=='job':return None
+        if action in ('cancel','resume','rerun','archive','load-results','delete_job'):
+            return None
+    datasets=named_datasets(message,context)
+    urls=re.findall(r'https?://[^\s<>`“”"，。]+',message)
+    if urls and re.search(r'下载|接入|导入|分析',message):
+        parameters=dict(urls=urls)
+        if '分析' in message:parameters['analysis_kind']='startup' if '启动' in message else 'trace'
+        return validate_plan(dict(action='import_links',parameters=parameters),message,context)
+    for action,verb in (('disable_account','禁用'),('reset_account','重置')):
+        if verb in message and re.search(r'账号|账户|密码',message):
+            accounts=[row for row in context.get('accounts',[]) if account_named(row,message)]
+            if len(accounts)==1:return validate_plan(dict(action=action,parameters=dict(account_id=accounts[0]['id'])),message,context)
+            return dict(action='chat',reply='请提供唯一的账号 ID 或完整用户名。')
+    for action,pattern in (('delete_dataset',r'删除.*(?:数据|附件|trace|ftrace|sys)'),
+                           ('release_version',r'释放.*版本|清理.*版本.*下载'),
+                           ('dataset_files',r'下载.*(?:原始|数据|trace|ftrace|sys)|查看.*文件')):
+        if re.search(pattern,text):
+            if len(datasets)==1:return validate_plan(dict(action=action,parameters=dict(dataset_ids=[datasets[0]['id']])),message,context)
+            return dict(action='chat',reply='请指定一份数据的名称或数据 ID；同名数据请使用 ID 区分。')
+    if re.search(r'分析|对比|比较|检查.*(?:丢帧|启动)|跑|\banaly[sz]e\b|\bcompare\b|\bvs\b',text) and datasets:
+        ids=[row['id'] for row in datasets]
+        # A filename collision is not permission to select every matching dataset.
+        for name in {name for row in datasets for name in row.get('files',[]) if name in message}:
+            if sum(name in row.get('files',[]) for row in datasets)>1 and not all(row['id'] in message for row in datasets):
+                return dict(action='chat',reply='文件名对应多份数据，请提供目标数据和基线数据的 ID。')
+        parameters=dict(dataset_ids=ids,analysis_kind='startup' if '启动' in message else 'trace')
+        if '批量' in message:parameters['dataset_roles']={identity:'target' for identity in ids}
+        else:
+            roles={}
+            for row in datasets:
+                names=[row['id']]+row.get('files',[])
+                for name in names:
+                    if name and re.search(r'(?:基线|参考)[：:\s]*'+re.escape(name)+'|'+re.escape(name)+r'\s*(?:作为|做|作|为)\s*(?:基线|参考)',message):roles[row['id']]='baseline'
+                    if name and re.search(r'目标[：:\s]*'+re.escape(name)+'|'+re.escape(name)+r'\s*(?:作为|做|作|为)\s*目标',message):roles[row['id']]='target'
+            if roles:parameters['dataset_roles']={identity:roles.get(identity,'target') for identity in ids}
+        from .assistant import requested_side_platforms
+        cross=requested_side_platforms(message)
+        if cross:parameters['frame_platform_by_side']=cross
+        return validate_plan(dict(action='submit_analysis',parameters=parameters),message,context)
+    if len(datasets)==1 and any(message.strip()==version['version_id'] for version in datasets[0].get('versions',[])):
+        return validate_plan(dict(action='submit_analysis',parameters=dict(dataset_ids=[datasets[0]['id']],analysis_kind='trace')),message,context)
+    for action,pattern in (
+        ('history',r'历史.*(?:任务|分析|结果)|参考历史'),
+        ('window_template',r'下载.*(?:时间窗|excel|模板)'),
+        ('model_info',r'(?:什么|哪个|当前).*模型|模型.*名称'),
+        ('logout',r'退出登录|登出'),('account',r'我的(?:账号|账户|id)'),
+        ('accounts',r'账号管理|账户管理'),('password',r'修改.*密码|改密码'),
+        ('resources',r'服务状态|资源限制|队列统计|cpu|内存'),
+        ('audit',r'操作记录|审计记录'),('profiles',r'配置列表|可用.*配置'),
+        ('roots',r'来源根|登记.*目录'),('datasets',r'数据列表|数据集列表|已上传|已导入'),
+        ('more_jobs',r'更多任务|下一页.*任务'),('more_datasets',r'更多数据|下一页.*数据'),
+        ('refresh',r'刷新'),('agents',r'agent|槽位|集群|速度'),
+        ('upload',r'上传'),('version',r'选择.*版本|版本列表'),
+        ('projects',r'项目列表|项目管理'),('create_account',r'创建.*账号|新建.*账户')):
+        if re.search(pattern,text):return validate_plan(dict(action=action),message,context)
+    project=re.search(r'(?:创建|新建)\s*项目\s*[：:]?\s*[`“"]?([^\s`”"，。]+)',message)
+    if project:return validate_plan(dict(action='create_project',parameters=dict(name=project.group(1))),message,context)
+    return None
+
+
+def execution_mode(value,message,context):
+    """Server-owned authorization decision, never accepted from model output."""
+    action=value.get('action'); parameters=value.get('parameters') or {}
+    if not explicit_request(message):return 'review'
+    if action in ('job','reports','download','evidence','datasets','dataset_files','profiles','roots',
+                  'resources','audit','accounts','account','agents','refresh','more_jobs','more_datasets',
+                  'window_template','history','projects','model_info','browse_directory'):return 'auto'
+    if action=='submit_analysis' and parameters.get('dataset_ids') and (re.search(r'分析|对比|比较|跑|检查|\banaly[sz]e\b|\bcompare\b|\bvs\b',message,re.I) or any(message.strip()==version['version_id'] for row in (context or {}).get('datasets',[]) for version in row.get('versions',[]))):
+        if re.search(r'对比|比较|compare',message,re.I) and len(parameters['dataset_ids'])>2 and 'baseline' not in parameters.get('dataset_roles',{}).values():return 'review'
+        return 'auto'
+    if action=='import_directory' and parameters.get('root_id') and parameters.get('relative_path'):return 'auto'
+    if action=='import_version' and parameters.get('version_name'):return 'auto'
+    if action=='source_comparison' and len(parameters.get('sources',[]))==2:return 'auto'
+    if action in ('new_conversation','archive_conversation','delete_conversation','rename_conversation'):return 'auto'
+    if action=='import_links' and parameters.get('urls'):return 'auto'
+    if action in ('cancel','resume','rerun','archive','load-results','delete_job') and value.get('job_id'):
+        if any(name==action and re.search(pattern,message,re.I) for name,pattern in JOB_WORDS):return 'auto'
+    if action in ('delete_dataset','release_version') and len(parameters.get('dataset_ids',[]))==1:return 'auto'
+    if action in ('disable_account','reset_account','logout','create_project'):
+        verbs={'disable_account':'禁用','reset_account':'重置','logout':'退出登录|登出','create_project':'创建|新建'}
+        if re.search(verbs[action],message):return 'auto'
+    return 'review'

@@ -20,6 +20,7 @@
         "request_id: RequestId",
         "inputs: InputSelection",
         "scope: ScopeSelection",
+        "test_case_name: string? (exact case; all executions)",
         "comparison: ComparisonSpec",
         "configuration: ConfigSnapshot"
       ]
@@ -85,6 +86,12 @@
         "prepare(selection, actor): ManifestRef",
         "prepare_inventory(selection): ManifestRef",
         "collect_operations(manifest): CaseMetadataRef"
+      ]
+    },
+    "InputProgress": {
+      "kind": "service",
+      "members": [
+        "report(stage, finished, total, current_file, force): void"
       ]
     },
     "MetadataProviderPort": {
@@ -183,6 +190,25 @@
         "resident_manifest(): ResidentManifest"
       ]
     },
+    "BatchSourceLifecycle": {
+      "kind": "interface",
+      "members": [
+        "residency_limit: int",
+        "validate(sources): void",
+        "acquire(sources, check): SourceList",
+        "release(sources): void"
+      ]
+    },
+    "VersionSourceLifecycle": {
+      "kind": "service",
+      "members": [
+        "residency_limit: int",
+        "validate(sources): void",
+        "acquire(sources, check): SourceList",
+        "release(sources): void",
+        "close(): void"
+      ]
+    },
     "PublicationService": {
       "kind": "service",
       "members": [
@@ -243,7 +269,8 @@
       "kind": "adapter",
       "members": [
         "probe(source): CapabilitySet",
-        "parse(source, options): ParsedArtifactRef"
+        "parse(source, options): ParsedArtifactRef",
+        "iter_fact_events(index): FactEventStream"
       ]
     },
     "NativeTraceAdapter": {
@@ -270,6 +297,9 @@
       "kind": "service",
       "members": [
         "normalize(parsed, semantics): FactRef",
+        "reconcile_generation(previous, selected): FactView",
+        "projection_metadata(view, windows): FactView",
+        "prepare_state_columns(facts, selection): PreparedStateColumns",
         "validate(facts): QualitySummary"
       ]
     },
@@ -336,6 +366,13 @@
       "kind": "cpp",
       "members": [
         "view(scope, families): FactView",
+        "resource_windows(requests): ResourceTimelineBatch",
+        "register_state_source(state_axes): StateSourceView",
+        "extend_state_source(previous, state_axes): StateSourceView",
+        "prepare_state_axes(columns): PreparedStateColumns",
+        "register_wait_source(state_source, wakes): WaitSourceView",
+        "register_running_source(state_source): RunningSourceView",
+        "observed_threads(columns): ThreadObservationBatch",
         "capabilities(): CapabilitySet"
       ]
     },
@@ -361,21 +398,26 @@
     "DependencyInvestigator": {
       "kind": "cpp",
       "members": [
-        "investigate(wait_graph, budget): DependencyResult"
+        "investigate(wait_graph, budget): DependencyResult",
+        "investigate_batch(wait_graphs, budgets): DependencyResults"
       ]
     },
     "DifferenceInvestigator": {
       "kind": "cpp",
       "members": [
-        "compare(pair, facts, budget): DifferenceResult",
-        "reduce_candidate_batch(raw_pairs, candidates): DifferenceDecisions"
+          "compare(pair, facts, budget): DifferenceResult",
+          "compare_batch(raw_pairs, policies, budgets): DifferenceResults",
+        "reduce_candidate_batch(raw_pairs, raw_candidate_measures): DifferenceDecisions"
       ]
     },
     "StatisticsProjector": {
       "kind": "cpp",
       "members": [
         "project(decisions, accounting): MeasurementBatch",
-        "measure_functions(scopes): FunctionMeasurementBatch"
+        "measure_functions(scopes): FunctionMeasurementBatch",
+        "measure_resources(scopes): ResourceMeasurementBatch",
+          "measure_batch(scopes): RawMeasurementBatch",
+          "measure_competitors(scopes, resources): ResourceMeasurementBatch"
       ]
     },
     "AnalysisBatch": {
@@ -699,8 +741,18 @@
     "ReportProjector": {
       "kind": "service",
       "members": [
-        "project(result_refs, snapshot_ref, viewer): ReportView",
+        "project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView",
         "render(view): ArtifactRef"
+      ]
+    },
+    "PreparedReportFrames": {
+      "kind": "resource",
+      "members": [
+        "source_identity: ArtifactGeneration?",
+        "add(position, frames): void",
+        "bind(identity): void",
+        "get(position, identity): FrameView?",
+        "close(): void"
       ]
     },
     "HistoryComputePort": {
@@ -724,6 +776,29 @@
       "members": [
         "validate_links(links, limits): FrozenLinks",
         "prepare_link_dataset(store, job, cancel, progress): InputManifest"
+      ]
+    },
+    "ConsoleIntentRouter": {
+      "kind": "module",
+      "members": [
+        "command_plan(message, metadata): ConsoleCommand?",
+        "execution_mode(command, message, metadata): auto | review"
+      ]
+    },
+    "ConsoleCommand": {
+      "kind": "value",
+      "members": [
+        "action: registered console action",
+        "parameters: grounded resource references",
+        "execution: server-owned auto | review"
+      ]
+    },
+    "ConsoleActionExecutor": {
+      "kind": "module",
+      "members": [
+        "applyAssistantPlan(command, generation): Promise",
+        "assistantRunMutation(generation, action): Promise",
+        "runAssistantAnalysis(generation): Promise"
       ]
     }
   },
@@ -840,11 +915,15 @@
         "InputPreparationPort",
         "InputManifest",
         "MetadataPreparation",
+        "InputProgress",
         "MetadataProviderPort",
         "WorkflowPort",
         "TaskRepository",
         "TaskRecord",
-        "LinkInputAcquisition"
+        "LinkInputAcquisition",
+        "ConsoleIntentRouter",
+        "ConsoleCommand",
+        "ConsoleActionExecutor"
       ],
       "edges": [
         [
@@ -897,6 +976,12 @@
         ],
         [
           "MetadataPreparation",
+          "InputProgress",
+          "dependency",
+          "bounded preparation progress"
+        ],
+        [
+          "MetadataPreparation",
           "InputManifest",
           "dependency",
           "produces"
@@ -930,6 +1015,36 @@
           "InputManifest",
           "dependency",
           "produces"
+        ],
+        [
+          "ConsoleIntentRouter",
+          "ConsoleCommand",
+          "dependency",
+          "ground explicit command"
+        ],
+        [
+          "ConsoleActionExecutor",
+          "ConsoleCommand",
+          "dependency",
+          "validated intent only"
+        ],
+        [
+          "ConsoleActionExecutor",
+          "AnalysisApplication",
+          "dependency",
+          "existing submit and task APIs"
+        ],
+        [
+          "ConsoleActionExecutor",
+          "InputPreparationPort",
+          "dependency",
+          "existing input admission APIs"
+        ],
+        [
+          "ConsoleActionExecutor",
+          "ActorContext",
+          "dependency",
+          "session and conversation fence"
         ]
       ]
     },
@@ -945,6 +1060,8 @@
         "WorkLease",
         "WorkExecutorPort",
         "AnalysisWorker",
+        "BatchSourceLifecycle",
+        "VersionSourceLifecycle",
         "PublicationService",
         "ArtifactRepository",
         "ArtifactStorePort",
@@ -1006,6 +1123,18 @@
           "WorkLease",
           "dependency",
           "heartbeat / ownership"
+        ],
+        [
+          "AnalysisWorker",
+          "BatchSourceLifecycle",
+          "dependency",
+          "case admission / committed release"
+        ],
+        [
+          "VersionSourceLifecycle",
+          "BatchSourceLifecycle",
+          "realization",
+          "implements"
         ],
         [
           "AnalysisWorkflow",
@@ -1449,6 +1578,7 @@
         "ArchivePort",
         "HistoryComparison",
         "ReportProjector",
+        "PreparedReportFrames",
         "HistoryComputePort",
         "LocalHistoryComputeClient"
       ],
@@ -1506,6 +1636,12 @@
           "ResultAsset",
           "dependency",
           "read only projections"
+        ],
+        [
+          "ReportProjector",
+          "PreparedReportFrames",
+          "dependency",
+          "generation bound display handoff"
         ],
         [
           "ReportProjector",

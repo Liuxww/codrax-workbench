@@ -55,3 +55,32 @@ def test_reference_allowlist_and_installed_location(monkeypatch, tmp_path):
     for invalid in ('deployment.json', '../service.sqlite', 'private.md'):
         with pytest.raises(WorkbenchError):
             reference_document(invalid)
+
+
+def test_published_natural_language_examples_open_supported_drafts_without_model():
+    from perfsage.workbench.assistant import plan
+    source=Path(__file__).resolve().parents[1]/'docs/codrax-console-user-guide.md'
+    examples=re.findall(r'```text\n(.*?)\n```',source.read_text(encoding='utf-8'),re.S)[:10]
+    assert len(examples)==10
+    context=dict(datasets=[dict(id='one'),dict(id='two')],
+                 roots=[dict(id='shared',label='测试共享')])
+    drafts=[]
+    for message in examples:
+        attachments=[dict(id='one'),dict(id='two')] if '两份' in message else [dict(id='one')]
+        result=plan({},message,context=dict(context,attachments=attachments))
+        assert result['source']=='builtin',message
+        assert result['plan']['action'] in ('submit_analysis','import_directory','import_version'),message
+        drafts.append(result['plan']['parameters'])
+    assert drafts[0]['mode']=='frame_duration' and drafts[0]['duration_threshold_ms']==50
+    assert drafts[2]['analysis_kind']=='startup'
+    assert drafts[3]['time_range']==dict(start_ms=12000,end_ms=18000)
+    assert drafts[5]['frame_platform_by_side']==dict(target='guest',baseline='aosp')
+    assert drafts[6]['relative_path']=='music_01/hitrace'
+    assert drafts[8]['product_name']=='示例手机' and drafts[8]['version_name']=='build-20261014'
+
+
+def test_guide_navigation_targets_existing_headings():
+    _,_,assets=load_ui();html=assets['user-guide.html'].decode('utf-8')
+    links=re.findall(r'href="#([^"]+)"',html)
+    ids=set(re.findall(r'id="([^"]+)"',html))
+    assert len(links)>=10 and set(links)<=ids

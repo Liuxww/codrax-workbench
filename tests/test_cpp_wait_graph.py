@@ -8,7 +8,7 @@ from perfsage.trace_pipeline_vnext import wakeup_graph,_rank_wakeup_blockers
 
 
 def test_random_graphs_keep_order_budget_resume_and_latest_semantics():
-    if not supports('perfsage_wait_graph_register'):pytest.skip('wait graph kernel unavailable')
+    if not supports('perfsage_wait_graph_from_source'):pytest.skip('wait graph kernel unavailable')
     rng=random.Random(927)
     for _ in range(20):
         raw=dict(states={str(t):[(i*1000,(i+1)*1000,rng.choice(('running','runnable','sleep','d','io')))
@@ -35,8 +35,8 @@ def test_random_graphs_keep_order_budget_resume_and_latest_semantics():
                         prior=actual,latest_root_only=latest,backend='numpy')==expected
 
 
-def test_registered_graph_is_concurrent_and_retains_shared_state_axes():
-    if not supports('perfsage_wait_graph_register'):pytest.skip('wait graph kernel unavailable')
+def test_registered_graph_is_concurrent_and_retains_owned_state_axes():
+    if not supports('perfsage_wait_graph_from_source'):pytest.skip('wait graph kernel unavailable')
     raw=dict(states={'1':[(0,100,'sleep')],'2':[(0,100,'running')]},
         wakes={'1':[dict(wait_start_ns=0,timestamp_ns=100,waker_tid=2,source_line=3)]},thread_names={})
     index=FactQueryIndex();context=index.wait_graph(raw)
@@ -47,7 +47,7 @@ def test_registered_graph_is_concurrent_and_retains_shared_state_axes():
 
 
 def test_late_window_keeps_old_long_wait_and_half_open_boundaries():
-    if not supports('perfsage_wait_graph_register'):pytest.skip('wait graph kernel unavailable')
+    if not supports('perfsage_wait_graph_from_source'):pytest.skip('wait graph kernel unavailable')
     wakes=[dict(wait_start_ns=i*100,timestamp_ns=i*100+50,waker_tid=2,source_line=i)
            for i in range(5000)]
     wakes += [dict(wait_start_ns=0,timestamp_ns=500000,waker_tid=3,source_line=5001),
@@ -75,3 +75,50 @@ def test_exclusive_wake_responsibility_matches_existing_rule(monkeypatch):
         expected=_rank_wakeup_blockers(graph,1,{'2':'worker'})
         monkeypatch.setattr(wait_graph_kernel,'rank',original)
         assert _rank_wakeup_blockers(graph,1,{'2':'worker'})==expected
+
+
+def test_source_registration_uses_one_call_without_thread_contexts(monkeypatch):
+    if not supports('perfsage_wait_graph_from_source'):pytest.skip('wait graph source unavailable')
+    from perfsage.analysis import wait_graph_kernel,trace_context
+    from perfsage.interval_ops import native_library
+    library=native_library()
+    assert not hasattr(library,'perfsage_wait_graph_register')
+    assert not hasattr(library,'perfsage_wait_graph_states_register')
+    raw=dict(states={str(t):[(0,100,'sleep' if t==1 else 'running')] for t in range(1,1001)},
+        wakes={'1':[dict(wait_start_ns=0,timestamp_ns=100,waker_tid=2,source_line=3)]},thread_names={})
+    original=wait_graph_kernel._bound;calls=[]
+    def tracked(lib,name,args):
+        function=original(lib,name,args)
+        if name=='perfsage_wait_graph_from_source':
+            def register(*values):calls.append(values[2]);return function(*values)
+            return register
+        return function
+    monkeypatch.setattr(wait_graph_kernel,'_bound',tracked)
+    def forbidden(*args,**kwargs):raise AssertionError('registered per-thread function context')
+    monkeypatch.setattr(trace_context,'register',forbidden)
+    index=FactQueryIndex();graph=index.wait_graph(raw)
+    assert calls==[1]
+    assert len(index._state_source[2].threads)==1000
+    expected=wakeup_graph(raw,1,0,100,backend='python')
+    assert graph.query(1,0,100,8,256,None,False)==expected
+    # Source buffers and runtime indexes can disappear after synchronous
+    # registration: the graph must own the data used by its later queries.
+    for entry in index._operators.values():entry[4]._packed[2]=0
+    index._operators.clear()
+    assert graph.query(1,0,100,8,256,None,False)==expected
+
+
+def test_invalid_late_axis_publishes_no_partial_graph():
+    if not supports('perfsage_state_source_update'):pytest.skip('shared state source unavailable')
+    import ctypes
+    from perfsage.analysis.wait_graph_kernel import _bound,_IP,_VP
+    from perfsage.interval_ops import native_library
+    library=native_library()
+    function=_bound(library,'perfsage_state_source_update',(_VP,_IP,ctypes.POINTER(_IP),
+        ctypes.POINTER(ctypes.c_size_t),_IP,ctypes.c_size_t,ctypes.POINTER(_VP)))
+    tids=(ctypes.c_int64*2)(1,2);first=(ctypes.c_int64*3)(0,100,0)
+    second=(ctypes.c_int64*3)(5,4,1)
+    axes=(_IP*2)(first,second);lengths=(ctypes.c_size_t*2)(1,1);output=_VP(123)
+    positions=(ctypes.c_int64*2)(-1,-1)
+    assert function(None,tids,axes,lengths,positions,2,ctypes.byref(output))==2
+    assert output.value is None

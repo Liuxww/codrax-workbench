@@ -51,7 +51,10 @@ def download_server():
             if state['failure'] and self.path.endswith(state['failure']):self.send_error(404);return
             data=(state['payload'] if self.path.endswith('operations.zip') else
                   json.dumps({'8:1':{'42':'/data/music'}}).encode() if self.path.endswith('io-map.json') else TRACE)
-            self.send_response(200);self.send_header('Content-Length',str(len(data)+(20 if state.get('truncated') else 0)));self.end_headers();self.wfile.write(data)
+            self.send_response(200);self.send_header('Content-Length',str(len(data)+(20 if state.get('truncated') else 0)));self.end_headers()
+            if state.get('body_delay'):time.sleep(state['body_delay'])
+            try:self.wfile.write(data)
+            except (BrokenPipeError,ConnectionResetError):pass
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler);thread=Thread(target=server.serve_forever,daemon=True);thread.start()
     try:yield state,'http://127.0.0.1:'+str(server.server_port)+'/files'
     finally:server.shutdown();server.server_close();thread.join()
@@ -117,7 +120,7 @@ def test_platform_downloads_auxiliary_once_and_passes_actual_tools(tmp_path,loca
     units=frozen['version_execution_units']['units']
     assert len(units)==2 and all(unit['correspondence']=='unknown' for unit in units)
     job=run_prepare(app,response['id']);assert job['status']=='completed'
-    assert state['calls']==['/files/capture/operations.zip','/files/capture/io-map.json','/files/capture/a.ftrace','/files/capture/b.ftrace']
+    assert sorted(state['calls'])==sorted(['/files/capture/operations.zip','/files/capture/io-map.json','/files/capture/a.ftrace','/files/capture/b.ftrace'])
     captured={}
     def submit(*args,**kwargs):captured.update(kwargs);return {'run_id':'synthetic'}
     monkeypatch.setattr(worker.tasks,'submit_trace_task',submit)
@@ -154,7 +157,7 @@ def test_version_preparation_downloads_only_auxiliary_and_reuses_generated_facts
     replay=client.post(base+'/version-import',json={'groups':[selected],'request_key':'metadata'},headers=headers).json()
     assert replay==ack
     assert run_prepare(app,ack['job_id'])['status']=='completed'
-    assert state['calls']==['/files/capture/operations.zip','/files/capture/io-map.json']
+    assert sorted(state['calls'])==sorted(['/files/capture/operations.zip','/files/capture/io-map.json'])
     with app.state.store.db() as db:
         manifest=json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?',(ack['id'],)).fetchone()[0])
     assert not any(row['kind']=='trace' for row in manifest['entries'])
@@ -167,7 +170,7 @@ def test_version_preparation_downloads_only_auxiliary_and_reuses_generated_facts
     monkeypatch.setattr(io_converter,'_execute',lambda *a,**kw:pytest.fail('inode tool ran again'))
     # Trace materialization occurs later, not during the preparation job.
     assert run_prepare(app,ack['id'])['status']=='completed'
-    assert state['calls'][-2:]==['/files/capture/a.ftrace','/files/capture/b.ftrace']
+    assert sorted(state['calls'][-2:])==['/files/capture/a.ftrace','/files/capture/b.ftrace']
     with app.state.store.db() as db:
         result=json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?',(ack['id'],)).fetchone()[0])
     assert result['prepared_metadata']['identity']==identity

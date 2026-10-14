@@ -168,6 +168,18 @@ def test_assistant_attachment_context_is_server_verified(service, monkeypatch):
     assert response.status_code==422 and len(captured)==1
 
 
+def test_explicit_trace_problem_request_is_not_routed_to_old_report(service):
+    app,client,headers,project,_=service
+    base='/api/workbench/v1/projects/'+project['id']
+    dataset=client.post(base+'/uploads',params={'name':'target.ftrace'},content=b'synthetic',headers=headers).json()['id']
+    profile=client.get(base+'/profiles').json()['items'][0]['id']
+    response=client.post('/api/workbench/v1/assistant/plan',json=dict(message='分析这个Trace的核心问题',profile_id=profile,attachment_ids=[dataset]),headers=headers)
+    assert response.status_code==200
+    result=response.json()
+    assert result['plan']['action']=='submit_analysis' and result['execution']=='auto'
+    assert result['plan']['parameters']['dataset_ids']==[dataset]
+
+
 @pytest.fixture
 def service(tmp_path):
     app=create_app(tmp_path,hosts=('testserver',),origins=('http://testserver',))

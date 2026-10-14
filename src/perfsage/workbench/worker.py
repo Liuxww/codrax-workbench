@@ -36,6 +36,9 @@ def validate_request(job):
         return request
     if job['kind']!='analysis' or request.get('kind','trace') not in TASK_KINDS:
         raise WorkbenchError('invalid_frozen_request')
+    if 'test_case_name' in request:
+        from .case_selection import validate
+        validate(request['test_case_name'])
     configuration=request.get('configuration');datasets=request.get('dataset_ids')
     from ..analysis_intensity import validate_intensity
     validate_intensity(request.get('analysis_intensity','medium'))
@@ -96,16 +99,25 @@ def reconcile_mapping(store,job):
     return status
 
 
-def frozen_inputs(store,job,request):
+def frozen_inputs(store,job,request,*,auxiliary_only=False):
     entries=[];dataset_ids=[]
     with store.db() as db:
         for dataset_id in request['dataset_ids']:
             row=db.execute('SELECT * FROM datasets WHERE id=? AND project_id=?',(dataset_id,job['project_id'])).fetchone()
+            if auxiliary_only and row:
+                frozen=json.loads(row['request'])
+                if frozen.get('version_groups'):
+                    manifest=json.loads(row['manifest'] or '{}')
+                    selected=[dict(entry) for entry in manifest.get('entries',[]) if entry['kind']!='trace']
+                    entries.extend(selected);dataset_ids.extend([dataset_id]*len(selected));continue
             if not row or row['status']!='ready' or not row['manifest']:raise ValueError('dataset_not_ready')
             manifest=json.loads(row['manifest'])
             if not manifest.get('complete') or not manifest.get('entries'):raise ValueError('dataset_not_ready')
-            entries.extend(dict(entry) for entry in manifest['entries'])
-            dataset_ids.extend([dataset_id]*len(manifest['entries']))
+            selected=[dict(entry) for entry in manifest['entries']]
+            if request.get('test_case_name'):
+                from .case_selection import select_entries
+                selected=select_entries(selected,json.loads(row['request']),request['test_case_name'])
+            entries.extend(selected);dataset_ids.extend([dataset_id]*len(selected))
     # Recheck content and authorization immediately before task submission.
     from .inputs import validate_manifest_entry
     for index,entry in enumerate(entries):
@@ -152,10 +164,13 @@ def analysis_failure_summary(workspace,result):
     return summary
 
 
-def submit_analysis(store,job,request):
-    workspace=execution_workspace(store,job);entries=frozen_inputs(store,job,request)
-    if request.get('frame_platform_by_side') and not {'target','baseline'}.issubset(
-            {entry.get('side') for entry in entries if entry.get('kind')=='trace'}):
+def submit_analysis(store,job,request,*,planned_sources=None):
+    workspace=execution_workspace(store,job)
+    entries=(frozen_inputs(store,job,request,auxiliary_only=True) if planned_sources is not None
+             else frozen_inputs(store,job,request))
+    sides=({source.get('side') for source in planned_sources} if planned_sources is not None
+           else {entry.get('side') for entry in entries if entry.get('kind')=='trace'})
+    if request.get('frame_platform_by_side') and not {'target','baseline'}.issubset(sides):
         raise ValueError('跨平台对比需要目标和基线 Trace')
     from ..analysis_intensity import apply_intensity
     config=apply_intensity(request['configuration'],request.get('analysis_intensity','medium'))
@@ -190,8 +205,14 @@ def submit_analysis(store,job,request):
             context['file_identity']=entry['file_identity']
             context['prepared_format']=entry.get('format')
     if contexts:config['source_contexts']=contexts
+    if planned_sources is not None:
+        for source in planned_sources:
+            contexts[source['path']]={key:source[key] for key in ('data_directory','operation_files','io_map_files','io_map_file','io_map_prepared','prepared_source_id','capture_name','case_directory','business_identity_required') if key in source}
+        config['source_contexts']=contexts
     from .prepared_metadata import for_analysis
     prepared=for_analysis(store,request)
+    if prepared is not None and request.get('test_case_name'):
+        prepared=dict(prepared,scopes=[scope for scope in prepared.get('scopes',[]) if scope.get('test_case_name')==request['test_case_name']])
     if prepared is not None:config['prepared_local_tools']=prepared
     if any(context.get('io_map_prepared') for context in contexts.values()) and not (config.get('io_conversion') or {}).get('enabled'):
         config['io_conversion']=dict(enabled=True,mode='directory_map',
@@ -217,6 +238,11 @@ def submit_analysis(store,job,request):
         config['history_runs']=history
     save_projection(store,job['id'],job['attempt'],'submit',frozen_entries=len(entries))
     if cancellation_requested(store,job['id'],job['attempt']):return None
+    if planned_sources is not None:
+        metrics=[entry['path'] for entry in entries if entry.get('kind')=='metrics']
+        if len(metrics)>1:raise ValueError('multiple_metric_files')
+        return tasks.submit_source_plan(workspace,job['engine_request_id'],planned_sources,configuration=config,
+                                       metrics=metrics[0] if metrics else None)
     kind=request.get('kind','trace')
     if kind=='startup' and not request.get('windows') and not any(entry.get('kind')=='windows' for entry in entries):
         traces=[entry for entry in entries if entry.get('kind')=='trace']
@@ -236,6 +262,7 @@ def submit_analysis(store,job,request):
     declared=request.get('windows',[])
     for window in declared:
         row=dict(window);asset=row.pop('asset_id',None)
+        if request.get('test_case_name') and asset not in by_id:continue
         if asset not in by_id:raise ValueError('window_asset_unavailable')
         row['trace']=by_id[asset]['path'];row['side']=by_id[asset]['side'];rows.append(row)
     if not declared:
@@ -246,6 +273,7 @@ def submit_analysis(store,job,request):
         for entry in entries:
             if entry.get('kind')!='windows':continue
             for window in decode_windows(entry['path'],request.get('application_name'),allow_trace_sources=True):
+                if request.get('test_case_name') and window.get('test_case_name') and window['test_case_name']!=request['test_case_name']:continue
                 reference=str(window['trace']).replace('\\','/')
                 matches=[trace for trace in traces if reference in
                          {str(trace.get(field,'')).replace('\\','/') for field in ('path','name','relative_path')}]
@@ -253,6 +281,7 @@ def submit_analysis(store,job,request):
                 if matches:
                     rows.append(dict(window,trace=matches[0]['path'],side=matches[0]['side']))
                 else:
+                    if request.get('test_case_name'):continue
                     # The workbook is the window input catalog. Delegate local
                     # paths and URL acquisition to the original window adapter.
                     from urllib.parse import urlsplit
@@ -282,6 +311,7 @@ def submit_analysis(store,job,request):
 def execute_job(store,job_id,attempt):
     with store.db() as db:job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
     if not job or job['attempt']!=attempt:return
+    source_lifecycle=None
     try:
         request=validate_request(job)
         error_code=None
@@ -309,13 +339,21 @@ def execute_job(store,job_id,attempt):
                     'failed' if not manifest.get('entries') else 'partial' if errors else 'completed')
             if status=='failed':error_code='no_supported_inputs'
         else:
-            status=reconcile_mapping(store,job)
-            if status is None:
-                from .version_downloads import acquire_analysis_inputs
-                acquire_analysis_inputs(store,job,request,
+            from .version_source_lifecycle import owns_versions,VersionSourceLifecycle
+            if request.get('kind','trace')=='trace' and owns_versions(store,request):
+                source_lifecycle=VersionSourceLifecycle(store,job,request,
                     lambda:cancellation_requested(store,job_id,attempt),
                     lambda phase,**values:save_projection(store,job_id,attempt,phase,**values))
-                status=submit_analysis(store,job,request)
+            status=reconcile_mapping(store,job)
+            if status is None:
+                if source_lifecycle is not None:
+                    status=submit_analysis(store,job,request,planned_sources=source_lifecycle.sources)
+                else:
+                    from .version_downloads import acquire_analysis_inputs
+                    acquire_analysis_inputs(store,job,request,
+                        lambda:cancellation_requested(store,job_id,attempt),
+                        lambda phase,**values:save_projection(store,job_id,attempt,phase,**values))
+                    status=submit_analysis(store,job,request)
             if status is None:finish(store,job_id,attempt,'cancelled');return
             with store.db(write=True) as db:
                 db.execute('UPDATE jobs SET engine_run_id=? WHERE id=? AND attempt=?',(status['run_id'],job_id,attempt))
@@ -323,7 +361,8 @@ def execute_job(store,job_id,attempt):
             if cancellation_requested(store,job_id,attempt):
                 tasks.cancel_task(workspace,status['run_id']);finish(store,job_id,attempt,'cancelled');return
             save_projection(store,job_id,attempt,'analysis')
-            result=tasks.execute_task(workspace,status['run_id'],resume=bool(job['explicit_resume']),defer_retention=True)
+            options=dict(source_lifecycle=source_lifecycle) if source_lifecycle is not None else {}
+            result=tasks.execute_task(workspace,status['run_id'],resume=bool(job['explicit_resume']),defer_retention=True,**options)
             if result['status'] in ('completed','partial','failed'):
                 # The facade may return a minimal ack. Read its authoritative
                 # artifacts for failures as well as for successful publication.
@@ -360,6 +399,8 @@ def execute_job(store,job_id,attempt):
         if isinstance(exc,ValueError) and str(exc)=='window_reference_ambiguous_or_unregistered':
             error_code='window_reference_ambiguous_or_unregistered'
         finish(store,job_id,attempt,'cancelled' if cancellation_requested(store,job_id,attempt) else 'failed',error_code)
+    finally:
+        if source_lifecycle is not None:source_lifecycle.close()
 
 
 def finish(store,job_id,attempt,status,error_code=None):

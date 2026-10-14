@@ -1,6 +1,7 @@
 """Frequency counterfactual numeric adapter, preserving original sum order."""
 import ctypes
 import math
+from functools import lru_cache
 
 
 def reference_maximum(frequencies,limits):
@@ -63,37 +64,59 @@ def running_supply(running,frequencies,reference):
     return out.value,covered.value
 
 
-def competitor_supply(states,windows,frequencies,reference):
-    """Same ordered sum, with clipping and frequency investigation in C++."""
-    if not all(isinstance(rows,(list,tuple)) for rows in (states,windows,frequencies)):return None
-    if len(states)*len(windows)*len(frequencies)<16384:return None
-    if not _finite(reference) or reference<=0:return None
+@lru_cache(maxsize=8)
+def _competitors_available(library):
+    from .decision_kernel import _bound
+    return (hasattr(library,'perfsage_competitor_supplies') and
+            hasattr(library,'perfsage_competitor_supply_abi') and
+            _bound(library,'perfsage_competitor_supply_abi',())()==1)
+
+
+def competitor_supplies(groups,windows,frequencies,reference):
+    """One shared frequency/window index for a caller-bounded thread cohort."""
+    groups=list(groups);output=[None]*len(groups)
+    if not groups:return output
+    if not all(isinstance(rows,(list,tuple)) for rows in (windows,frequencies)):return output
+    if not _finite(reference) or reference<=0:return output
     from perfsage.interval_ops import native_library,LIMIT
     try:library=native_library()
-    except (RuntimeError,OSError):return None
-    if not hasattr(library,'perfsage_competitor_supply'):return None
-    running=[dict(start_ns=row[0],end_ns=row[1],cpu=row[5]) for row in states
-             if row[2]=='running' and len(row)>=6]
-    cpus={};first,second=_encode(running,cpus),_encode(frequencies,cpus)
-    if first is None or second is None:return None
+    except (RuntimeError,OSError):return output
+    if not _competitors_available(library):return output
+    cpus={};second=_encode(frequencies,cpus)
+    if second is None:return output
     bounds=[]
     for window in windows:
         a,b=window['start_ns'],window['end_ns']
-        if not (type(a) is int and type(b) is int and 0<=a<=b<=LIMIT):return None
+        if not (type(a) is int and type(b) is int and 0<=a<=b<=LIMIT):return output
         bounds.extend((a,b))
     values=[row.get('frequency') for row in frequencies]
-    if any(not _finite(value) for value in values):return None
+    if any(not _finite(value) for value in values):return output
+    first=[[],[]];axes=[];positions=[]
+    for position,states in enumerate(groups):
+        if not isinstance(states,(list,tuple)):continue
+        running=[dict(start_ns=row[0],end_ns=row[1],cpu=row[5]) for row in states
+                 if row[2]=='running' and len(row)>=6]
+        packed=_encode(running,cpus)
+        if packed is None:continue
+        axes.append((len(first[1]),len(packed[1])));positions.append(position)
+        first[0].extend(packed[0]);first[1].extend(packed[1])
+    if not positions:return output
     import numpy as np
-    arrays=[np.asarray(value,dtype=np.int64) for value in first+second]
+    arrays=[np.asarray(value,dtype=np.int64) for value in tuple(first)+second]
     bounds=np.asarray(bounds,dtype=np.int64);values=np.asarray(values,dtype=np.float64)
     ip=ctypes.POINTER(ctypes.c_int64);dp=ctypes.POINTER(ctypes.c_double)
-    function=library.perfsage_competitor_supply
-    function.argtypes=[ip,ip,ctypes.c_size_t,ip,ctypes.c_size_t,ip,ip,dp,ctypes.c_size_t,ctypes.c_double,dp,ip]
+    function=library.perfsage_competitor_supplies
+    codes=ctypes.POINTER(ctypes.c_int)
+    function.argtypes=[ip,ip,ctypes.c_size_t,ip,ctypes.c_size_t,ip,ctypes.c_size_t,ip,ip,dp,ctypes.c_size_t,ctypes.c_double,dp,ip,codes]
     function.restype=ctypes.c_int
     pointer=lambda value:value.ctypes.data_as(ip)
-    equivalent=ctypes.c_double();covered=ctypes.c_int64()
-    code=function(pointer(arrays[0]),pointer(arrays[1]),len(running),pointer(bounds),len(windows),
+    axes=np.asarray(axes,dtype=np.int64);count=len(positions)
+    equivalent=np.empty(count,dtype=np.float64);covered=np.empty(count,dtype=np.int64)
+    statuses=np.empty(count,dtype=np.int32)
+    code=function(pointer(arrays[0]),pointer(arrays[1]),len(first[1]),pointer(axes),count,pointer(bounds),len(windows),
         pointer(arrays[2]),pointer(arrays[3]),values.ctypes.data_as(dp),len(frequencies),reference,
-        ctypes.byref(equivalent),ctypes.byref(covered))
-    if code:return None
-    return equivalent.value,covered.value
+        equivalent.ctypes.data_as(dp),pointer(covered),statuses.ctypes.data_as(codes))
+    if code:return output
+    for local,position in enumerate(positions):
+        if not statuses[local]:output[position]=(float(equivalent[local]),int(covered[local]))
+    return output

@@ -25,11 +25,23 @@ def worker_demand(store,job,request,deployment_workers=None):
     if windows:
         return min(requested,max(1,len(windows)))
     with store.db() as db:
-        rows=[db.execute('SELECT manifest FROM datasets WHERE id=?',(key,)).fetchone()
+        rows=[db.execute('SELECT manifest,request FROM datasets WHERE id=?',(key,)).fetchone()
               for key in request['dataset_ids']]
     traces=set();unknown=False
     for row in rows:
         manifest=json.loads(row['manifest'] or '{}') if row else {}
+        if request.get('test_case_name') and row:
+            from .case_selection import item_case,entry_case,asset_cases
+            frozen=json.loads(row['request'])
+            if frozen.get('version_groups'):
+                for group in frozen['version_groups']:
+                    for item in group['items']:
+                        if item['kind']=='trace' and item_case(item)==request['test_case_name']:
+                            traces.add((group['selection_id'],item['id']))
+                continue
+            assets=asset_cases(frozen)
+            manifest=dict(manifest,entries=[entry for entry in manifest.get('entries',[])
+                if entry.get('kind')=='trace' and entry_case(entry,assets)==request['test_case_name']])
         if not manifest.get('complete'):unknown=True
         for entry in manifest.get('entries',[]):
             if entry.get('kind','trace')=='trace':

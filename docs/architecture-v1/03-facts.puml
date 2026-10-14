@@ -15,6 +15,7 @@ interface InputAdapter <<interface>> {
 class TraceStreamerAdapter <<adapter>> {
   +probe(source): CapabilitySet
   +parse(source, options): ParsedArtifactRef
+  +iter_fact_events(index): FactEventStream
 }
 class NativeTraceAdapter <<adapter>> {
   +probe(source): CapabilitySet
@@ -26,6 +27,9 @@ class LogAdapter <<adapter>> {
 }
 class FactMaterializer <<service>> {
   +normalize(parsed, semantics): FactRef
+  +reconcile_generation(previous, selected): FactView
+  +projection_metadata(view, windows): FactView
+  +prepare_state_columns(facts, selection): PreparedStateColumns
   +validate(facts): QualitySummary
 }
 interface FactStorePort <<interface>> {

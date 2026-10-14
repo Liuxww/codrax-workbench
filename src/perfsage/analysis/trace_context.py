@@ -59,6 +59,10 @@ class QueryBatch:
             column.flags.writeable = False
             columns.append(column)
         self.totals, self.keys, self.calls, self.states, self.running, self.names, self.competitors = columns
+        # Native query_thread emits each scope contiguously in input order.
+        # Build boundaries once, not one full-column mask per attachment.
+        self._running_offsets = _scope_offsets(self.running)
+        self._name_offsets = _scope_offsets(self.names)
         self.selected, self.values = defaultdict(list), {}
         self.offsets = {}
         for index, (local, source) in enumerate(self.keys):
@@ -75,9 +79,11 @@ class QueryBatch:
             return rows
         import numpy as np
         left, right = self.offsets.get(local, (0, 0))
-        scheduler = np.ascontiguousarray(self.running[self.running[:, 0] == local, 1:])
+        run_left, run_right = self._running_offsets.get(local, (0, 0))
+        scheduler = np.ascontiguousarray(self.running[run_left:run_right, 1:])
         scheduler.flags.writeable = False
-        global_names = self.names[self.names[:,0] == local,1]
+        name_left, name_right = self._name_offsets.get(local, (0, 0))
+        global_names = self.names[name_left:name_right,1]
         names = tuple(self.context.names[int(group)] for group in global_names)
         ranks = np.ascontiguousarray(self.context.ranks[global_names])
         ranks.flags.writeable = False
@@ -89,6 +95,15 @@ class QueryBatch:
         from .columns import ScopeColumns
         result._native_scope = ScopeColumns(self,self.calls[left:right],scheduler,names,ranks,tuple(sources))
         return result
+
+
+def _scope_offsets(column):
+    """Boundaries of the native scope-ordered projection, including sparse scopes."""
+    if not len(column): return {}
+    starts = np.concatenate((np.zeros(1, dtype=np.intp),
+                             np.flatnonzero(column[1:, 0] != column[:-1, 0])+1))
+    ends = np.concatenate((starts[1:], np.asarray([len(column)], dtype=np.intp)))
+    return {int(column[left, 0]): (int(left), int(right)) for left, right in zip(starts, ends)}
 
 
 class RegisteredThread:
@@ -123,7 +138,7 @@ class RegisteredThread:
         return QueryBatch(self.library, handle, self)
 
 
-def register(functions, operator):
+def register(functions, operator,*,source=None):
     """Encode a thread once; unsupported legacy identities use existing path."""
     if not supports('perfsage_trace_context_abi') or not hasattr(operator,'_packed') or tuple(getattr(operator,'states',())) != (
             'running', 'runnable', 'sleep', 'd', 'io'):
@@ -155,14 +170,19 @@ def register(functions, operator):
     states = np.frombuffer(operator._packed, dtype=np.int64).reshape(-1, 3)
     if len(states) and (np.any(states[:, :2] < 0) or np.any(states[:, :2] > 2**53-1)):
         return None
-    create = _bound(library, 'perfsage_trace_thread_register',
-        (_IP, ctypes.c_size_t, _IP, ctypes.c_size_t, ctypes.POINTER(_VP)))
     for name in ('perfsage_trace_thread_free', 'perfsage_trace_result_free'):
         function = getattr(library, name)
         function.argtypes, function.restype = (_VP,), None
     handle = _VP()
-    status = create(calls.ctypes.data_as(_IP), len(calls), states.ctypes.data_as(_IP),
-                    len(states), ctypes.byref(handle))
+    if source is None:
+        create=_bound(library,'perfsage_trace_thread_register',
+            (_IP,ctypes.c_size_t,_IP,ctypes.c_size_t,ctypes.POINTER(_VP)))
+        status=create(calls.ctypes.data_as(_IP),len(calls),states.ctypes.data_as(_IP),len(states),ctypes.byref(handle))
+    else:
+        shared,position=source
+        create=_bound(library,'perfsage_trace_thread_from_source',
+            (_IP,ctypes.c_size_t,_VP,ctypes.c_size_t,ctypes.POINTER(_VP)))
+        status=create(calls.ctypes.data_as(_IP),len(calls),shared.handle,position,ctypes.byref(handle))
     if status:
         raise RuntimeError('registered Trace facts rejected: '+str(status))
     lexical = {name: index for index, name in enumerate(sorted(names))}

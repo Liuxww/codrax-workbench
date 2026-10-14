@@ -1,9 +1,12 @@
 """Configured URL/path acquisition; database tools do not download these bytes."""
 import time
+import socket
 from urllib.parse import urlsplit,quote,unquote
 from urllib.request import Request,build_opener,HTTPRedirectHandler,ProxyHandler
 from urllib.error import HTTPError,URLError
 from .contracts import WorkbenchError,fields
+
+BODY_IDLE_SECONDS=60
 
 
 def logical_path(value):
@@ -54,18 +57,31 @@ def download_url(url,sink,cancelled,seconds,expected_size=0,expected_sha256=None
         opener=build_opener(ProxyHandler({}),NoRedirect())
         # urllib applies this to response-header/body waits as well as connect.
         # Auxiliary endpoints can generate their operation/inode data for 30s.
-        with opener.open(Request(url,headers=headers),timeout=min(60,seconds)) as response:
+        with opener.open(Request(url,headers=headers),timeout=min(BODY_IDLE_SECONDS,seconds)) as response:
             declared=response.headers.get('Content-Length')
             if declared is not None:
                 if not declared.isdigit():raise WorkbenchError('version_content_changed',409)
                 declared=int(declared)
                 if declared>sink.limits['max_upload_bytes']:raise WorkbenchError('upload_too_large',507)
                 if expected_size and declared!=expected_size:raise WorkbenchError('version_content_changed',409)
+            last_body_progress=time.monotonic()
+            def check_body_deadline():
+                now=time.monotonic()
+                if now>=deadline:raise WorkbenchError('timeout',504,retryable=True)
+                if now-last_body_progress>=BODY_IDLE_SECONDS:
+                    raise WorkbenchError('timeout',504,message='下载响应体超过空闲时限未收到数据。',retryable=True)
+                return now
             while True:
                 if cancelled():raise WorkbenchError('cancelled',409)
-                if time.monotonic()>=deadline:raise WorkbenchError('timeout',504,retryable=True)
-                block=response.read1(1024*1024)
+                check_body_deadline()
+                try:block=response.read1(1024*1024)
+                except (TimeoutError,socket.timeout):
+                    check_body_deadline()
+                    raise WorkbenchError('timeout',504,message='下载响应体超过空闲时限未收到数据。',retryable=True) from None
+                received_at=check_body_deadline()
+                if cancelled():raise WorkbenchError('cancelled',409)
                 if not block:break
+                last_body_progress=received_at
                 if expected_size and sink.size+len(block)>expected_size:raise WorkbenchError('version_content_changed',409)
                 sink.write(block)
                 if progress:progress(sink.size)
@@ -76,8 +92,8 @@ def download_url(url,sink,cancelled,seconds,expected_size=0,expected_sha256=None
     except HTTPError as exc:
         code={401:'authentication_failed',403:'authentication_failed',404:'object_unavailable'}.get(exc.code,'provider_unavailable')
         raise WorkbenchError(code,503,retryable=exc.code in (429,500,502,503,504)) from None
-    except TimeoutError:raise WorkbenchError('timeout',504,retryable=True) from None
+    except (TimeoutError,socket.timeout):raise WorkbenchError('timeout',504,retryable=True) from None
     except URLError as exc:
-        if isinstance(exc.reason,TimeoutError):raise WorkbenchError('timeout',504,retryable=True) from None
+        if isinstance(exc.reason,(TimeoutError,socket.timeout)):raise WorkbenchError('timeout',504,retryable=True) from None
         raise WorkbenchError('provider_unavailable',503,retryable=True) from None
     except OSError:raise WorkbenchError('provider_unavailable',503,retryable=True) from None

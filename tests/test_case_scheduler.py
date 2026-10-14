@@ -79,3 +79,26 @@ def test_case_cleanup_does_not_delete_other_active_cache_or_external_inputs(tmp_
     assert (source_cache_root(run,b)/'one.sqlite').read_bytes()==b'db'
     assert original.read_bytes()==b'original'
     with pytest.raises(ValueError):cache_home(run,dict(cache_scope='run',_case_cache_namespace='../outside'))
+
+
+@pytest.mark.parametrize('known',[False,True])
+def test_resident_byte_budget_holds_ready_batches_until_consumption(known):
+    planned=jobs(3,size=1);started=[];released=[]
+    for job in planned:
+        job['batch']['sources']=[dict(acquisition_ref=str(job['id']),size_bytes=6 if known else None,max_size_bytes=6)]
+    def prepare(job,slots):
+        started.append(job['id']);return job['id']
+    with prepared_batches(planned,3,prepare,released.append,lambda:None,byte_capacity=10) as batches:
+        for _,result in batches:
+            assert started==list(range(result+1))
+    assert released==[0,1,2]
+
+
+def test_oversized_known_case_is_rejected_before_acquisition():
+    planned=jobs(1,size=1);started=[]
+    planned[0]['batch']['sources']=[dict(acquisition_ref='one',size_bytes=11)]
+    with pytest.raises(ValueError,match='resident storage budget'):
+        with prepared_batches(planned,3,lambda *args:started.append(args),lambda _:None,
+                              lambda:None,byte_capacity=10) as batches:
+            list(batches)
+    assert not started

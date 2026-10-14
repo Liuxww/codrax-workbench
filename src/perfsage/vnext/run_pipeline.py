@@ -15,6 +15,7 @@ from perfsage.query_runtime import QueryExecution
 
 if TYPE_CHECKING:
     from perfsage.stage_cache_vnext import StageCache
+    from .source_lifecycle import BatchSourceLifecycle
 
 
 class RunCatalog(Protocol):
@@ -51,6 +52,7 @@ class AnalysisContext:
     query_runtime: Optional[QueryExecution] = None
     publication_guard: Callable = nullcontext
     investigation_runtime: Optional[InvestigationExecution] = None
+    source_lifecycle: Optional['BatchSourceLifecycle'] = None
 
 
 @dataclass(frozen=True)

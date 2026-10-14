@@ -1,10 +1,8 @@
 """Download frozen selections in the existing prepare worker, then use common preparation."""
 import json
-from pathlib import Path
 from .contracts import WorkbenchError,request_digest
-from .inputs import UploadSink, prepare_dataset, _hash, _fingerprint
+from .inputs import prepare_dataset
 from .version_provider import create_provider
-from .version_source_contract import download_request
 from .storage import encode
 from .version_registration import is_deferred_version
 from .input_inventory import input_kind
@@ -22,7 +20,10 @@ def acquire_analysis_inputs(store,job,request,cancelled,progress):
         if not is_deferred_version(frozen):continue
         if frozen.get('version_abandoned') or frozen.get('version_cleanup',{}).get('status') in ('cleaning','failed','released'):
             raise WorkbenchError('version_data_cleaned',410)
-        if data['status']=='ready' and data['manifest'] and json.loads(data['manifest']).get('complete') and not frozen.get('version_metadata_only'):continue
+        materialized=frozen.get('version_materialized_cases')
+        case=request.get('test_case_name')
+        case_ready=materialized is None or (case is not None and case in materialized)
+        if data['status']=='ready' and data['manifest'] and json.loads(data['manifest']).get('complete') and not frozen.get('version_metadata_only') and case_ready:continue
         with store.db(write=True) as db:
             current=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job['id'],)).fetchone()
             if not current or current['attempt']!=job['attempt'] or current['cancel_requested']:
@@ -45,11 +46,11 @@ def prepare_version_dataset(store,job,cancelled,progress):
         provider_row=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
     request=json.loads(dataset['request'])
     metadata_only=json.loads(job['request']).get('metadata_only',False)
+    selected_case=json.loads(job['request']).get('test_case_name') if not metadata_only else None
     if not provider_row:raise WorkbenchError('provider_unavailable',503)
     provider=create_provider(json.loads(provider_row[0]),store.root)
     if request['version_provider']!=[provider.settings['id'],provider.settings['revision']]:
         raise WorkbenchError('snapshot_expired',409)
-    completed=request.get('version_completed',{})
     unavailable=request.get('version_unavailable_auxiliary',{})
     downloads=[]
     direct=provider.settings.get('download')
@@ -58,6 +59,9 @@ def prepare_version_dataset(store,job,cancelled,progress):
     for group in request['version_groups']:
         prefixes=set()
         for item in group['items']:
+            if selected_case and item['kind']=='trace':
+                from .case_selection import item_case
+                if input_kind(item.get('file_path') or item['name'])=='trace' and item_case(item)!=selected_case:continue
             admitted_kind=item['kind']
             if item['kind']=='trace':
                 role=input_kind(item.get('file_path') or item['name'])
@@ -83,51 +87,41 @@ def prepare_version_dataset(store,job,cancelled,progress):
     total=len(downloads)
     done=0
     progress('download',downloaded_files=0,total_files=total)
-    for group,item,context,admitted_kind in downloads:
-        if cancelled():raise WorkbenchError('cancelled',409)
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event,Lock
+    from ..query_runtime import bounded_results
+    stop=Event();guard=Lock()
+    def stopped():return stop.is_set() or cancelled()
+    def download_one(value):
+        nonlocal done
+        group,item,context,admitted_kind=value
+        if stopped():raise WorkbenchError('cancelled',409)
         key=encode([group['selection_id'],item['id']])
-        if key in unavailable:
+        from .version_transfer import acquire_item
+        try:
+            if key not in unavailable:acquire_item(store,job,dataset,request,provider,group,item,context,admitted_kind,stopped)
+        except WorkbenchError as exc:
+            if admitted_kind!='operations' or exc.code!='object_unavailable':raise
+            with store.db(write=True) as db:
+                saved=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone()[0])
+                saved.setdefault('version_unavailable_auxiliary',{})[key]=exc.code
+                db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(saved),job['dataset_id']))
+        with guard:
             done+=1;progress('download',downloaded_files=done,total_files=total,selection_id=group['selection_id'])
-            continue
-        if key in completed:
-            with store.db() as db:asset=db.execute('SELECT * FROM assets WHERE id=? AND dataset_id=?',(completed[key],job['dataset_id'])).fetchone()
-            if not asset:raise WorkbenchError('input_changed',409)
-            path=Path(asset['storage_path'])
-            if (path.stat().st_size!=asset['size'] or _hash(path,_fingerprint(path.stat()),cancelled)!=asset['sha256']
-                or (item['size'] and asset['size']!=item['size']) or (item['sha256'] and asset['sha256']!=item['sha256'])):
-                raise WorkbenchError('version_content_changed',409)
-        else:
-            from .version_lifecycle import temporary_prefix
-            sink=UploadSink(store,job['project_id'],dataset['creator'],item['name'],group['side'],admitted_kind,request['limits'],temporary_prefix=temporary_prefix(job['dataset_id']))
-            try:
-                if direct:
-                    from .version_path_downloads import download_path
-                    download_path(direct,item['file_path'],sink,cancelled,provider.settings['download_seconds'],item['size'],item['sha256'])
-                else:
-                    result=dict(schema='perfsage-version-source/1',status='found',snapshot_id=group['snapshot_id'],
-                                version_id=group['version_id'],items=[item],next_cursor=None)
-                    provider.transfer(download_request(result,item['id']),sink,cancelled)
-                if cancelled():raise WorkbenchError('cancelled',409)
-                verification=('expected_content_verified' if item['size'] and item['sha256'] else 'download_observed_only')
-                sink.finish(version_context=(job['dataset_id'],job['id'],job['attempt'],key,context,verification))
-            except WorkbenchError as exc:
-                sink.abort()
-                if admitted_kind!='operations' or exc.code!='object_unavailable':raise
-                # A missing operation catalog removes a comparison layer,
-                # not the Trace facts. Authentication/integrity errors still fail.
-                unavailable[key]=exc.code
-                with store.db(write=True) as db:
-                    saved=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone()[0])
-                    saved['version_unavailable_auxiliary']=unavailable
-                    db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(saved),job['dataset_id']))
-            except BaseException:sink.abort();raise
-        done+=1;progress('download',downloaded_files=done,total_files=total,selection_id=group['selection_id'])
+    with ThreadPoolExecutor(max_workers=min(8,max(1,len(downloads)))) as pool:
+        try:
+            for _ in bounded_results(pool,download_one,downloads,min(8,max(1,len(downloads)))):pass
+        finally:stop.set()
     # Metadata preparation and later Trace materialization use the same
     # auxiliary identity. Re-discover newly acquired entries, never discard
     # the already generated operation catalog/maps.
     with store.db() as db:
         current=db.execute('SELECT manifest,request FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone()
     frozen=json.loads(current['request']);frozen['version_metadata_only']=metadata_only
+    if not metadata_only:
+        previous=frozen.get('version_materialized_cases')
+        was_full=not request.get('version_metadata_only',True) and previous is None
+        frozen['version_materialized_cases']=None if not selected_case or was_full else sorted(set(previous or [])|{selected_case})
     old=json.loads(current['manifest']) if current['manifest'] else {}
     from .inputs import _discover,_limits
     from .zip_uploads import expand

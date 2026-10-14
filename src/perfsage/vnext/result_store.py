@@ -48,6 +48,7 @@ class ResultReader:
         self._index=None
         self._blobs=OrderedDict();self._blob_bytes=0
         self._finding_positions=None;self._finding_paths=None
+        self._position_paths=None
 
     @staticmethod
     def _identity(stat):
@@ -193,9 +194,10 @@ class ResultReader:
         for key in RESERVED:result.pop(key,None)
         return result
 
-    def iter_findings(self,observation_ids=None):
+    def iter_findings(self,observation_ids=None,*,result_fields=None):
         """Decode only selected observations; output order is the stored order."""
         selected=None if observation_ids is None else set(observation_ids)
+        fields=self._result_fields(result_fields)
         if selected==set():return
         if self.index_start is not None and 'findings' in self._record_index():
             index=self._record_index()
@@ -205,13 +207,15 @@ class ResultReader:
                 for path in index['paths']:
                     if len(path)>2 and path[0]=='findings':
                         self._finding_paths.setdefault(path[1],[]).append(['finding']+path[2:])
+                self._position_paths=None
             positions=range(len(index['findings'])) if selected is None else sorted(
                 self._finding_positions[identity] for identity in selected if identity in self._finding_positions)
             with self._open() as stream:
                 for position in positions:
                     identity,start,length=index['findings'][position]
                     row=self._read_span(stream,(start,length))
-                    if position in self._finding_paths:self._hydrate({'finding':row},self._finding_paths[position])
+                    paths=self._project_finding(row,self._finding_paths.get(position,[]),fields)
+                    if paths:self._hydrate({'finding':row},paths)
                     yield row
                     if selected is not None:
                         selected.discard(identity)
@@ -220,7 +224,8 @@ class ResultReader:
         try:import ijson
         except ImportError:
             for row in self.read().get('findings',[]):
-                if selected is None or row.get('observation_id') in selected:yield row
+                if selected is None or row.get('observation_id') in selected:
+                    self._project_finding(row,[],fields);yield row
             return
         metadata=self._skeleton((STORAGE,)).get(STORAGE)
         by_position={}
@@ -240,7 +245,8 @@ class ResultReader:
                     yield item
             for position,row in enumerate(ijson.items(bounded_events(),'findings.item')):
                 if selected is not None and row.get('observation_id') not in selected:continue
-                if position in by_position:self._hydrate({'finding':row},by_position[position])
+                paths=self._project_finding(row,by_position.get(position,[]),fields)
+                if paths:self._hydrate({'finding':row},paths)
                 yield row
                 if selected is not None:
                     selected.discard(row.get('observation_id'))
@@ -255,14 +261,35 @@ class ResultReader:
         # Legacy indexed files need the ordinary expanded metadata projection.
         return self.read(result.keys())
 
-    def finding_at(self,position):
+    @staticmethod
+    def _result_fields(fields):
+        if fields is None:return None
+        if isinstance(fields,str):raise ValueError('result fields must be a collection of names')
+        fields=tuple(fields)
+        if any(not isinstance(field,str) for field in fields):raise ValueError('result fields must be names')
+        return frozenset(fields)
+
+    @staticmethod
+    def _project_finding(row,paths,fields):
+        if fields is None or not isinstance(row.get('result'),dict):return paths
+        row['result']={key:value for key,value in row['result'].items() if key in fields}
+        return [path for path in paths if not (len(path)>2 and path[1]=='result' and path[2] not in fields)]
+
+    def finding_at(self,position,*,result_fields=None):
         """Read a stored position, retaining duplicate-ID semantics explicitly."""
         index=self._record_index()
         identity,start,length=index['findings'][position]
         with self._open() as stream:row=self._read_span(stream,(start,length))
         if self._finding_paths is None:
-            paths=[['finding']+path[2:] for path in index['paths'] if len(path)>2 and path[:2]==['findings',position]]
+            if self._position_paths is None:
+                self._position_paths={}
+                for path in index['paths']:
+                    if len(path)>2 and path[0]=='findings':
+                        try:self._position_paths.setdefault(path[1],[]).append(['finding']+path[2:])
+                        except TypeError:pass  # Such a key cannot match a stored scalar position.
+            paths=self._position_paths.get(position,[])
         else:paths=self._finding_paths.get(position,[])
+        paths=self._project_finding(row,paths,self._result_fields(result_fields))
         if paths:self._hydrate({'finding':row},paths)
         return row
 

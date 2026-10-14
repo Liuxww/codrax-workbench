@@ -9,7 +9,7 @@ from perfsage import compact_windows as windows
 from perfsage import trace_pipeline_vnext as pipeline
 
 
-def index_file(tmp_path):
+def index_file(tmp_path,extra_events=()):
     strings = bytearray()
     def string(value):
         data = value.encode('utf-8')
@@ -36,7 +36,7 @@ def index_file(tmp_path):
             (82000, 8, 'binder_transaction_received', 'transaction=1'),
             (85000, 8, 'block_rq_complete', 'dev=1:2 sector=10 nr_sector=1'),
             (95000, 9, 'sched_process_exit', 'pid=9'),
-            (110000, 9, '__thread_process', 'pid=90')]:
+            (110000, 9, '__thread_process', 'pid=90')]+list(extra_events):
         ko, kl = string(kind)
         bo, bl = string(body)
         events.append((stamp, tid, 0, ko, bo, kl, bl, len(events)+1, 0))
@@ -112,6 +112,18 @@ def test_numeric_selection_matches_unsorted_interval_oracle(tmp_path):
         assert list(windows.selected_positions(index, 'state', coverage, None)) == expected
 
 
+def test_startup_window_preserves_whole_source_resource_context(tmp_path):
+    path=index_file(tmp_path)
+    with native.CompactTraceIndex(path) as index:
+        full=pipeline.compact_snapshot(index)
+        selected=pipeline.compact_snapshot(index,windows=[(20000,30000)],retain_resource_context=True)
+    for key in ('priorities','cpu_frequencies','cpu_frequency_limits','binder_events',
+                'filemap_events','io_intervals','thread_lifecycles','clock_sync_points'):
+        assert selected.get(key)==full.get(key)
+    assert selected['priorities']==full['priorities'] and selected['priorities']
+    assert len(selected['functions']['7'])<len(full['functions']['7'])
+
+
 def test_block_ranges_skip_disjoint_records_but_keep_wait_spanning_windows(tmp_path,monkeypatch):
     np=pytest.importorskip('numpy')
     path=index_file(tmp_path)
@@ -154,3 +166,86 @@ def test_global_metadata_survives_residency_eviction(tmp_path, monkeypatch):
         runtime.query_facts = query
         assert runtime.query(raw, [(20000, 40000)], 'numpy') == first
     assert len(calls) == 1
+
+
+def test_native_metadata_matches_numpy_and_scalar_without_sorting_all_records(tmp_path,monkeypatch):
+    from perfsage import compact_metadata
+    from perfsage.analysis.decision_kernel import supports
+    np=pytest.importorskip('numpy')
+    if not supports('perfsage_compact_metadata'):pytest.skip('metadata kernel unavailable')
+    path=index_file(tmp_path);original=compact_metadata.reduce_chunk
+    monkeypatch.setattr(windows,'_CHUNK',2)
+    with native.CompactTraceIndex(path) as index:
+        monkeypatch.setattr(compact_metadata,'reduce_chunk',lambda *args:None)
+        expected=windows.source_metadata(index,np)
+        scalar=windows.source_metadata(index,None)
+        assert expected==scalar
+        monkeypatch.setattr(compact_metadata,'reduce_chunk',original)
+        def forbidden(*args,**kwargs):raise AssertionError('metadata repeated full NumPy sort')
+        monkeypatch.setattr(np,'unique',forbidden)
+        actual=windows.source_metadata(index,np)
+        assert actual==expected
+        assert list(actual['observed'])==list(expected['observed'])
+
+
+@pytest.mark.parametrize('numpy',[False,True])
+def test_selection_proof_matches_legacy_projection_even_after_shrinking(tmp_path,monkeypatch,numpy):
+    if not numpy:monkeypatch.setattr(windows,'_numpy',lambda:None)
+    path=index_file(tmp_path);cache=windows.CompactWindowRecords(('test',))
+    with native.CompactTraceIndex(path) as index:
+        for coverage in ([(0,120000)],[(20000,30000)],[(80000,100000)],[(40000,40001)]):
+            view=cache.view(index,coverage)
+            metadata=view.projection_metadata(coverage)
+            assert metadata is not None
+            assert view.projection_metadata([(123,456)]) is None
+            actual=pipeline.compact_snapshot(view,windows=coverage)
+            with monkeypatch.context() as guard:
+                guard.setattr(view,'projection_metadata',lambda windows:None)
+                expected=pipeline.compact_snapshot(view,windows=coverage)
+            assert actual==expected
+            # Full resource retention cannot trust the narrow extent or hide
+            # previously decoded resources, even on the same view object.
+            retained=pipeline.compact_snapshot(view,windows=coverage,retain_resource_context=True)
+            with monkeypatch.context() as guard:
+                guard.setattr(view,'projection_metadata',lambda windows:None)
+                assert retained==pipeline.compact_snapshot(view,windows=coverage,retain_resource_context=True)
+
+
+def test_selection_extent_excludes_clock_and_policy_but_retains_cached_events(tmp_path):
+    path=index_file(tmp_path,extra_events=(
+        (-20,7,'trace_event_clock_sync','parent_ts=123'),
+        (-10,7,'sched_switch','next_pid=7 next_info=3fff,4,3,0,0,14')))
+    cache=windows.CompactWindowRecords(('test',))
+    with native.CompactTraceIndex(path) as index:
+        # Existing iterators retain source order and all resident records.
+        broad=cache.view(index,[(-30,120000)])
+        narrow=cache.view(index,[(20000,30000)])
+        assert len(list(narrow.iter_functions()))==len(list(broad.iter_functions()))
+        projection=narrow.projection_metadata([(20000,30000)])
+        assert len(list(projection['functions']))<len(list(narrow.iter_functions()))
+        assert (projection['first_ns'],projection['last_ns'])==(0,100000)
+        facts=pipeline.compact_snapshot(narrow,windows=[(20000,30000)])
+        assert facts['next_info']['7']==[(-10,'3fff,4,3,0,0,14',14)]
+        with pytest.MonkeyPatch.context() as guard:
+            guard.setattr(narrow,'projection_metadata',lambda windows:None)
+            assert facts==pipeline.compact_snapshot(narrow,windows=[(20000,30000)])
+
+
+@pytest.mark.parametrize('numpy',[False,True])
+def test_random_regressed_negative_and_zero_state_extents_match_projection(tmp_path,monkeypatch,numpy):
+    if not numpy:monkeypatch.setattr(windows,'_numpy',lambda:None)
+    path=index_file(tmp_path);rng=random.Random(194)
+    rows=[(rng.randrange(-50,200),rng.randrange(-50,200),rng.randrange(-2,3),-1,
+        rng.randrange(7),i,i) for i in range(1000)]
+    with native.CompactTraceIndex(path) as index:
+        data=bytearray(index._map);header=list(native._COMPACT_HEADER.unpack_from(data))
+    offset=len(data);data.extend(b''.join(native._COMPACT_STATE.pack(*row) for row in rows))
+    header[4:6]=[offset,len(rows)];native._COMPACT_HEADER.pack_into(data,0,*header)
+    path.write_bytes(data)
+    coverage=[(-30,20),(40,60),(100,130)]
+    with native.CompactTraceIndex(path) as index:
+        view=windows.CompactWindowRecords(('test',)).view(index,coverage)
+        actual=pipeline.compact_snapshot(view,windows=coverage)
+        with monkeypatch.context() as guard:
+            guard.setattr(view,'projection_metadata',lambda windows:None)
+            assert actual==pipeline.compact_snapshot(view,windows=coverage)

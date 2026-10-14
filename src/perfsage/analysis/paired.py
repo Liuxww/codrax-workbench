@@ -10,7 +10,7 @@ from .rules import analyze_observation, _root_cause_label, _observe_running_supp
 from .results import wait_evidence_text, wait_impact_ns
 from .gc import gc_explanations
 from .impact import mechanism_impact_threshold
-from .paired_facts import measure_pair
+from .paired_facts import measure_pairs
 
 VERSION = 'paired-raw-investigation/2'
 STATES = ('running', 'runnable', 'sleep', 'd', 'io')
@@ -34,7 +34,7 @@ def attach_pair_investigations(observations, *, constraints=None, policy=None, c
                 continue
             pairs.append((target,baseline))
     results=(compute_pairs(pairs,constraints,policy) if compute_pairs is not None else
-             (investigate_pair(target,baseline,constraints=constraints,policy=policy) for target,baseline in pairs))
+             investigate_pairs(pairs,constraints=constraints,policy=policy,check=check_cancel or (lambda:None)))
     results=iter(results)
     for target,_ in pairs:
         try:result=next(results)
@@ -54,8 +54,8 @@ def _coverage(finding):
     return duration > 0 and known >= duration * .95 and result.get('unknown_ns', 0) <= duration * .05
 
 
-def _markers(finding, hypothesis):
-    functions = (finding.get('result') or {}).get('functions') or []
+def _markers(finding, hypothesis, *, functions=None):
+    if functions is None:functions = (finding.get('result') or {}).get('functions') or []
     name = hypothesis.get('function') or (hypothesis.get('sleep_detail') or {}).get('blocked_function')
     if not name:
         name = ((hypothesis.get('wait_detail') or {}).get('marker'))
@@ -66,17 +66,84 @@ def _markers(finding, hypothesis):
             and f['start_ns'] < finding['end_ns'] and f['end_ns'] > finding['start_ns']][:32]
 
 
-def investigate_pair(target, baseline, *, constraints=None, policy=None):
-    """Investigate positive raw deltas while retaining the established root rules.
+def _function_evidence(functions):
+    """Preserve raw name identity and source order; no causal selection."""
+    by_name={};incomplete=set()
+    for row in functions:
+        name=row.get('name');by_name.setdefault(name,[]).append(row)
+        if row.get('marker_complete') is False:incomplete.add(name)
+    return by_name,incomplete
 
-No hypotheses/analysis_results on either input are read. The returned causal
-rows are new explanations only; the original statistical primary stays intact.
-"""
-    comparison = measure_pair(target,baseline)
+
+def investigate_pair(target, baseline, *, constraints=None, policy=None):
+    """Single-pair entry delegates the same bounded raw-pair investigation."""
+    return investigate_pairs([(target, baseline)], constraints=constraints, policy=policy)[0]
+
+
+def investigate_pairs(pairs, *, constraints=None, policy=None, check=lambda:None):
+    from itertools import islice
+    iterator=iter(pairs);outputs=[]
+    while True:
+        check()
+        batch=list(islice(iterator,8))
+        if not batch:return outputs
+        outputs.extend(_investigate_pair_batch(batch,constraints=constraints,policy=policy,check=check))
+
+
+def _investigate_pair_batch(pairs, *, constraints=None, policy=None, check=lambda:None):
+    """Prepare independent raw pairs, submit roots once, preserve decision order."""
+    from .frame_kernel import analyze_many
+    from .rules import _project_observation
+    packets=_prepare_pairs(pairs,constraints=constraints,policy=policy,check=check)
+    requests=[]
+    for packet in packets:
+        if isinstance(packet,dict):continue
+        view=packet[2];plan=packet[5]['investigation_plan']
+        if plan:
+            requests.append((view,view,constraints or {},policy or {},plan[0]))
+    check()
+    # All state plans and numeric mechanisms are computed by the frame kernel.
+    # Their invocation-local views are reused when projecting each delta branch;
+    # unsupported encodings use the existing complete rule path below.
+    analyze_many(requests,_project_observation)
+    check()
+    from .paired_kernel import decide_many
+    candidate_groups=[];decision_requests=[];positions=[]
+    for position,packet in enumerate(packets):
+        check()
+        groups=None if isinstance(packet,dict) else _collect_pair_candidates(packet,constraints=constraints,policy=policy)
+        candidate_groups.append(groups)
+        if groups is not None:
+            positions.append(position);decision_requests.append(_decision_request(packet,groups))
+    check()
+    decisions=dict(zip(positions,decide_many(decision_requests)))
+    check()
+    outputs=[]
+    for position,packet in enumerate(packets):
+        check()
+        outputs.append(packet if isinstance(packet,dict) else
+                       _project_pair_candidates(packet,candidate_groups[position],decisions[position]))
+    return outputs
+
+
+def _prepare_pairs(pairs, *, constraints=None, policy=None, check=lambda:None):
+    from .mechanism_kernel import MechanismFacts
+    raw_pairs=[]
+    for target,baseline in pairs:
+        check()
+        raw_pairs.append((dict(target,result=MechanismFacts(target.get('result') or {})),
+                          dict(baseline,result=MechanismFacts(baseline.get('result') or {}))))
+    check()
+    comparisons=measure_pairs(raw_pairs)
+    check()
+    return [_plan_pair(target,baseline,raw_target,comparison,constraints=constraints,policy=policy)
+            for (target,baseline),(raw_target,_),comparison in zip(pairs,raw_pairs,comparisons)]
+
+
+def _plan_pair(target,baseline,raw_target,comparison, *, constraints=None, policy=None):
     # This investigation view owns fresh raw measurements. Stored conclusions
     # and stale/incomplete comparison projections cannot choose a branch.
-    from .mechanism_kernel import MechanismFacts
-    investigation_target=dict(target,comparison=comparison,result=MechanismFacts(target.get('result') or {}))
+    investigation_target=dict(raw_target,comparison=comparison)
     delta = (target['end_ns'] - target['start_ns']) - (baseline['end_ns'] - baseline['start_ns'])
     threshold = mechanism_impact_threshold(0, max(0, delta), policy)
     output = dict(version=VERSION, status='unexplained', causes=[], diagnostics=[],
@@ -87,7 +154,7 @@ rows are new explanations only; the original statistical primary stays intact.
     excluded=allowed is not None and target.get('thread_id') not in {int(t) for t in allowed}
     ambiguous=any(((f.get('result') or {}).get('thread_identity') or {}).get('status')=='multiple_incarnations'
                   for f in (target,baseline))
-    from .decision_kernel import pair_state_plan, pair_witness
+    from .decision_kernel import pair_state_plan
     native_plan = pair_state_plan([ts.get(state,0)-bs.get(state,0) for state in STATES],threshold)
     branches = ([STATES[int(i)] for i in native_plan[:len(STATES)]] if native_plan is not None else
                 sorted(STATES,key=lambda state:-(ts.get(state,0)-bs.get(state,0))))
@@ -109,6 +176,11 @@ rows are new explanations only; the original statistical primary stays intact.
     if not _coverage(target) or not _coverage(baseline):
         output['diagnostics'].append(dict(reason='incomplete_scheduler_coverage'))
         return output
+    return (target,baseline,investigation_target,comparison,threshold,output,ts,bs,delta,excluded,ambiguous)
+
+
+def _collect_pair_candidates(packet, *, constraints=None, policy=None):
+    target,baseline,investigation_target,comparison,threshold,output,ts,bs,delta,excluded,ambiguous=packet
     candidate_groups=[]
     for state in output['investigation_plan']:
         diagnostic_start=len(output['diagnostics'])
@@ -122,12 +194,13 @@ rows are new explanations only; the original statistical primary stays intact.
         mechanism = hypothesis.get('mechanism')
         if hypothesis.get('status') == 'supported':
             if mechanism == 'function_load':
+                target_functions,incomplete=_function_evidence(target['result'].get('functions') or [])
+                baseline_functions,_=_function_evidence(baseline['result'].get('functions') or [])
                 for detail in comparison.get('function_deltas') or []:
                     name=detail['function']
                     if str(name or '').startswith(('doFrame ', 'Choreographer#doFrame', 'H:ReceiveVsync', 'H:OnVsyncEvent')):
                         continue
-                    if any(f.get('marker_complete') is False for f in target['result'].get('functions') or []
-                           if f.get('name') == name):
+                    if name in incomplete:
                         output['diagnostics'].append(dict(state=state,reason='incomplete_work_marker',function=name))
                         continue
                     amount = max(0, detail.get('exclusive_running_delta_ns', 0))
@@ -138,7 +211,8 @@ rows are new explanations only; the original statistical primary stays intact.
                         detail.get('baseline_exclusive_running_ns', 0)/1e6, detail.get('baseline_calls', 0), amount/1e6)
                     witness=dict(function=name)
                     candidates.append(dict(root_cause=name+'执行增加', amount=amount, evidence=evidence,
-                                           trace_markers=_markers(target, witness), baseline_trace_markers=_markers(baseline, witness)))
+                                           trace_markers=_markers(target,witness,functions=target_functions.get(name,[])),
+                                           baseline_trace_markers=_markers(baseline,witness,functions=baseline_functions.get(name,[]))))
             elif mechanism in ('sleep_dependency', 'lock_contention', 'io_blocking', 'cpu_supply', 'priority_insufficiency'):
                 # Subtract ALL baseline time in this state, not just sampled
                 # baseline markers. This avoids treating missing facts as zero.
@@ -156,10 +230,9 @@ rows are new explanations only; the original statistical primary stays intact.
                         baseline_basis='供给不足反事实影响'
                     elif not bs.get('running',0):
                         baseline_bound=0
-                amount = max(0, measured - baseline_bound)
-                candidates.append(dict(root_cause=_root_cause_label(hypothesis)+'加重', amount=amount,
-                    evidence=wait_evidence_text(hypothesis)+'；目标机制贡献 %.2f ms，基线%s %.2f ms，保守增量 %.2f ms。' % (
-                        measured/1e6, baseline_basis, baseline_bound/1e6, amount/1e6),
+                candidates.append(dict(root_cause=_root_cause_label(hypothesis)+'加重', measurement=(measured,baseline_bound),
+                    _evidence_prefix=wait_evidence_text(hypothesis)+'；目标机制贡献 %.2f ms，基线%s %.2f ms，保守增量 ' % (
+                        measured/1e6, baseline_basis, baseline_bound/1e6),
                     trace_markers=_markers(target, hypothesis), baseline_trace_markers=_markers(baseline, hypothesis),
                     investigation_detail={key:hypothesis[key] for key in (
                         'sleep_detail','wait_detail','io_detail','priority_detail','supply_counterfactual') if hypothesis.get(key)}))
@@ -172,20 +245,34 @@ rows are new explanations only; the original statistical primary stays intact.
                 if cause['root_cause_id'] != 'gc_completion_wait':
                     continue
                 measured = int(cause['impact_duration_ms'] * 1e6)
-                amount = max(0, measured - bs.get(state, 0))
-                candidates.append(dict(root_cause='GC完成等待增加', amount=amount,
-                    evidence=cause['evidence']+'；基线区间 Sleep %.2f ms，GC等待保守增量 %.2f ms。' % (
-                        bs.get(state, 0)/1e6, amount/1e6), trace_markers=cause['trace_markers'],
+                candidates.append(dict(root_cause='GC完成等待增加', measurement=(measured,bs.get(state,0)),
+                    _evidence_prefix=cause['evidence']+'；基线区间 Sleep %.2f ms，GC等待保守增量 ' % (
+                        bs.get(state, 0)/1e6), trace_markers=cause['trace_markers'],
                     baseline_trace_markers=[], investigation_detail=cause['investigation_detail']))
         diagnostics=output['diagnostics'][diagnostic_start:]
         del output['diagnostics'][diagnostic_start:]
         candidate_groups.append((state,increase,candidates,diagnostics))
+    return candidate_groups
+
+
+def _decision_request(packet,candidate_groups):
+    target,baseline,_,_,threshold,_,_,_,_,excluded,ambiguous=packet
+    return (target,baseline,threshold,[excluded,ambiguous,True,True],
+            {state:[c.get('measurement',c.get('amount')) for c in candidates] for state,_,candidates,_ in candidate_groups})
+
+
+def _project_pair_candidates(packet,candidate_groups,decision):
+    target,baseline,_,_,threshold,output,_,_,delta,_,_=packet
+    from .decision_kernel import pair_witness
     # Complete independent candidates are sent once; the native reducer owns
     # priority, accepted contribution caps and stable final ordering.
-    from .paired_kernel import decide
-    decision=decide(target,baseline,threshold,[excluded,ambiguous,True,True],
-                    {state:[c['amount'] for c in candidates] for state,_,candidates,_ in candidate_groups})
     for state,increase,candidates,diagnostics in candidate_groups:
+        for i,candidate in enumerate(candidates):
+            if 'measurement' in candidate:
+                measured,bound=candidate.pop('measurement')
+                amount=(decision['candidate_amounts'][state][i] if decision is not None else max(0,measured-bound))
+                candidate['amount']=amount
+                candidate['evidence']=candidate.pop('_evidence_prefix')+'%.2f ms。'%(amount/1e6)
         output['diagnostics'].extend(diagnostics)
         native_witness=(decision['witnesses'][STATES.index(state)] if decision is not None else
                         pair_witness([c['amount'] for c in candidates],threshold,increase,delta-output['explained_ns']))

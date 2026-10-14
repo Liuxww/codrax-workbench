@@ -3,7 +3,7 @@ import ctypes
 import weakref
 import numpy as np
 from .decision_kernel import _bound,supports
-from .trace_context import register,_BufferOwner,_BorrowedColumn
+from .trace_context import _BufferOwner,_BorrowedColumn
 
 _IP=ctypes.POINTER(ctypes.c_int64)
 _VP=ctypes.c_void_p
@@ -56,14 +56,14 @@ class WaitGraph:
 
 
 def build(raw,index):
-    if not supports('perfsage_wait_graph_register'):return None
+    if not supports('perfsage_wait_graph_from_source'):return None
     from perfsage.interval_ops import native_library,StateDurationOperator
-    contexts=[];tids=[]
-    for tid,states in raw.get('states',{}).items():
-        operator=index.state_operator(tid,states,STATES,StateDurationOperator)
-        context=register((),operator)
-        if context is None:return None
-        contexts.append(context);tids.append(int(tid))
+    library=native_library()
+    if _bound(library,'perfsage_wait_graph_source_abi',())()!=2:return None
+    states=raw.get('states',{})
+    source=index.state_source(states,lambda tid:index.state_operator(tid,states[tid],STATES,StateDurationOperator))
+    if source is None:return None
+    if not source.narrow:raise RuntimeError('native wait registration failed')
     events=[];rows=[]
     for tid,wakes in raw.get('wakes',{}).items():
         for event in wakes:
@@ -72,13 +72,11 @@ def build(raw,index):
             if not isinstance(low,int) or not isinstance(high,int) or not 0<=low<=high<=2**53-1:return None
             rows.append((int(tid),low,high,int(waker),int(event.get('source_line') or 0),len(events)))
             events.append(event)
-    owners=(_VP*len(contexts))(*(context.handle for context in contexts))
-    threads=np.asarray(tids,dtype=np.int64);packed=np.asarray(rows,dtype=np.int64).reshape(-1,6)
-    library=native_library();handle=_VP()
-    create=_bound(library,'perfsage_wait_graph_register',(_IP,ctypes.POINTER(_VP),ctypes.c_size_t,
-        _IP,ctypes.c_size_t,ctypes.POINTER(_VP)))
+    packed=np.asarray(rows,dtype=np.int64).reshape(-1,6)
+    handle=_VP()
+    create=_bound(library,'perfsage_wait_graph_from_source',(_VP,_IP,ctypes.c_size_t,ctypes.POINTER(_VP)))
     library.perfsage_wait_graph_free.argtypes=(_VP,);library.perfsage_wait_graph_free.restype=None
-    if create(threads.ctypes.data_as(_IP),owners,len(owners),packed.ctypes.data_as(_IP),len(packed),ctypes.byref(handle)):
+    if create(source.handle,packed.ctypes.data_as(_IP),len(packed),ctypes.byref(handle)):
         raise RuntimeError('native wait registration failed')
     return WaitGraph(library,handle,events,raw.get('thread_names',{}))
 

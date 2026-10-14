@@ -4,10 +4,16 @@ import pytest
 from perfsage.vnext.result_store import ResultReader,read_result,write_result
 from perfsage.vnext.result_writer import update_fields
 from perfsage.vnext.external_rows import JsonRows,encode_rows
-from perfsage.vnext.external_report import project_report
+from perfsage.vnext.external_report import project_report as _project_report
+from perfsage.vnext.frame_explanation_assets import prepare
 from test_result_store import fixture
 from test_report_adapter_contracts import input_cases
 from perfsage.vnext.legacy_report_adapter import adapt
+
+
+def project_report(path):
+    prepare(path)
+    return _project_report(path)
 
 
 def test_stream_writer_consumes_findings_once_and_keeps_pool_external(tmp_path):
@@ -111,10 +117,33 @@ def test_duplicate_identity_preserves_last_explanation_but_each_primary(tmp_path
         assert actual==adapt(value)
 
 
+def test_external_report_batches_independent_roots_and_preserves_projection(tmp_path,monkeypatch):
+    from perfsage.analysis import pipeline
+    value=deepcopy(input_cases()['chart/aosp'])
+    template=next(row for row in value['findings'] if row.get('side')=='target')
+    rows=[]
+    for i in range(19):
+        row=deepcopy(template);row['observation_id']='independent-'+str(i);rows.append(row)
+    value['findings']=rows
+    for group in value['groups']:group['members']=[row['observation_id'] for row in rows]
+    path=tmp_path/'analysis.json';write_result(path,value)
+    expected=adapt(value)
+    original=pipeline.investigate_many;calls=[]
+    def tracked(jobs):
+        calls.append(len(jobs));return original(jobs)
+    monkeypatch.setattr(pipeline,'investigate_many',tracked)
+    with project_report(path) as (actual,_):
+        actual['frame']['items']=list(actual['frame']['items'])
+        assert actual==expected and len(actual['frame']['items'])==19
+    assert calls==[8,8,3]
+
+
 def test_large_external_report_matches_complete_offline_html(tmp_path):
-    from perfsage.vnext.report import render_chunks,render_saved_chunks
+    from report_oracle import render_chunks
+    from perfsage.vnext.report import render_saved_chunks
     value=deepcopy(input_cases()['chart/aosp'])
     value['findings']=value['findings']*300
     path=tmp_path/'analysis.json';write_result(path,value)
+    prepare(path)
     assert ''.join(render_saved_chunks(path))==''.join(render_chunks(value))
     assert not list(tmp_path.glob('codrax-result-*'))

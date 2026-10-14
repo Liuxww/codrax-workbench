@@ -3,6 +3,7 @@ import ctypes
 from dataclasses import dataclass
 import numpy as np
 from .decision_kernel import _bound,supports
+from .columns import borrowed_i64
 
 _IP=ctypes.POINTER(ctypes.c_int64)
 _VP=ctypes.c_void_p
@@ -29,25 +30,36 @@ def prepare(finding,result,policy):
     from ..trace_markers import is_non_stack_marker
     start=finding.get('start_ns',0);end=finding.get('end_ns',0);tid=finding.get('thread_id')
     if not isinstance(start,int) or not isinstance(end,int) or end<=start:return None
+    if not supports('perfsage_supplementary_work_abi'):return None
+    from perfsage.interval_ops import native_library
+    if _bound(native_library(),'perfsage_supplementary_work_abi',())()!=2:return None
     rows=[];intervals=[];functions=result.get('functions') or []
     pairs=(result.get('scenario_evidence') or {}).get('endpoint_pairs') or []
     try:
         minimum=max(1,int(float((policy or {}).get('explanation_min_duration_ms',1))*1e6))
         selectors=[1 if state=='running' else 28 if state=='wait' else 31 for _,_,_,state,_ in FUNCTION_RULES]
+        classifications={}
         for index,function in enumerate(functions):
-            name=str(function.get('name') or '');work=not is_non_stack_marker(function)
-            mask=sum(1<<i for i,(_,_,pattern,_,_) in enumerate(FUNCTION_RULES) if pattern.search(name))
+            name=str(function.get('name') or '')
+            classification=classifications.get(name)
+            if classification is None:
+                classification=(sum(1<<i for i,(_,_,pattern,_,_) in enumerate(FUNCTION_RULES) if pattern.search(name)),
+                                bool(TRIGGERS[1][1].search(name)))
+                classifications[name]=classification
+            mask,ipc_name=classification
+            if not mask and not ipc_name:continue
+            work=not is_non_stack_marker(function)
             eligible=work and function.get('marker_complete') is not False and (
                 function.get('thread_id') is None or function['thread_id']==tid)
-            ipc=work and bool(TRIGGERS[1][1].search(name))
-            # Nonmatching markers did not require endpoints in the old rule.
-            a=int(function['start_ns']) if (mask and eligible or ipc) else 0
-            b=int(function['end_ns']) if (mask and eligible or ipc) else 0
+            ipc=work and ipc_name
+            if not (mask and eligible or ipc):continue
+            # Only participating records require endpoints, as before.
+            a=int(function['start_ns']);b=int(function['end_ns'])
+            position=len(rows)
             rows.append((index,a,b,mask,int(eligible),int(ipc)))
-            if mask and eligible or ipc:
-                for state,spans in (function.get('state_intervals_ns') or {}).items():
-                    if state in STATES:
-                        intervals.extend((index,STATES.index(state),a,b) for a,b in spans)
+            for state,spans in (function.get('state_intervals_ns') or {}).items():
+                if state in STATES:
+                    intervals.extend((position,STATES.index(state),a,b) for a,b in spans)
         endpoints=[(pair['start_ns'],pair['end_ns']) for pair in pairs]
         values=(rows,intervals,[(v,) for v in selectors],endpoints)
         if any(not isinstance(v,(int,np.integer)) or abs(int(v))>2**53-1 for batch in values for row in batch for v in row):return None
@@ -55,7 +67,7 @@ def prepare(finding,result,policy):
         columns=[np.ascontiguousarray(batch,dtype=np.int64).reshape(-1,width)
                  for batch,width in zip((rows,intervals,selectors,endpoints),(6,4,1,2))]
     except (ValueError,KeyError,TypeError,OverflowError):return None
-    args=[1,start,end,minimum]
+    args=[2,start,end,minimum]
     for column in columns:
         column.flags.writeable=False;args.extend((column.ctypes.data_as(_IP),len(column)))
     return Prepared(finding,functions,pairs,_Scope(*args),columns)
@@ -99,8 +111,7 @@ def execute(packet):
         pointers=(_IP*4)();sizes=(ctypes.c_size_t*4)()
         view=_bound(library,'perfsage_supplementary_columns',(_VP,ctypes.POINTER(_IP),ctypes.POINTER(ctypes.c_size_t)))
         if view(handle,pointers,sizes):raise RuntimeError('invalid supplementary work output')
-        columns=[(np.ctypeslib.as_array(pointers[i],shape=(sizes[i],)).copy() if sizes[i] else np.empty(0,dtype=np.int64)).reshape(-1,width)
-                 for i,width in enumerate((3,3,2,2))]
+        columns=[borrowed_i64(pointers[i],sizes[i],width) for i,width in enumerate((3,3,2,2))]
         return project(packet,columns)
     finally:free(handle)
 

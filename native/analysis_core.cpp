@@ -9,6 +9,7 @@
 #include <array>
 #include <string>
 #include <string_view>
+#include <limits>
 
 extern "C" int perfsage_exclusive_projection(const int64_t*,const int64_t*,size_t,
     const int64_t*,const int64_t*,const int64_t*,const int64_t*,size_t,
@@ -250,8 +251,8 @@ PERFSAGE_KERNEL int perfsage_analyze_function_scope(
 } catch (...) {return 4;}
 
 PERFSAGE_KERNEL int perfsage_function_scope_abi() {return 3;}
-PERFSAGE_KERNEL int perfsage_function_measurement_abi() {return 2;}
-PERFSAGE_KERNEL int perfsage_measure_function_scopes(const PerfsageFunctionMeasurement* requests,size_t count) try {
+PERFSAGE_KERNEL int perfsage_function_measurement_abi() {return 3;}
+static int measure_function_scopes(const PerfsageFunctionMeasurement* requests,size_t count) try {
     if (count&&!requests) return 2;
     std::vector<std::vector<int64_t>> measurements;
     std::vector<std::vector<int64_t>> loads;
@@ -288,7 +289,27 @@ PERFSAGE_KERNEL int perfsage_measure_function_scopes(const PerfsageFunctionMeasu
     return 0;
 } catch (...) {return 4;}
 
-PERFSAGE_KERNEL int perfsage_pair_decision_abi() {return 1;}
+PERFSAGE_KERNEL int perfsage_measure_analysis_scopes(const PerfsageAnalysisMeasurement* request) try {
+    if (!request) return 2;
+    std::vector<int64_t> indices;
+    const auto* resource=request->resources;
+    if (resource) {
+        if ((resource->axis_count&&!resource->indices) ||
+            resource->axis_count>std::numeric_limits<size_t>::max()/3) return 2;
+        indices.resize(resource->axis_count*2);
+        const auto code=perfsage_frequency_summaries(resource->values,resource->weights,resource->value_count,
+            resource->axes,resource->axis_count,indices.data());
+        if (code) return code;
+    }
+    // Resource indices remain private until all function scopes succeed;
+    // the function implementation itself also commits only a complete batch.
+    const auto code=measure_function_scopes(request->functions,request->function_count);
+    if (code) return code;
+    if (resource && !indices.empty()) std::copy(indices.begin(),indices.end(),resource->indices);
+    return 0;
+} catch (...) {return 4;}
+
+PERFSAGE_KERNEL int perfsage_pair_decision_abi() {return 2;}
 PERFSAGE_KERNEL int perfsage_decide_pairs(const PerfsagePairRequest* requests,size_t count) try {
     constexpr int64_t limit=9007199254740991LL;
     if (count&&!requests) return 2;
@@ -296,16 +317,23 @@ PERFSAGE_KERNEL int perfsage_decide_pairs(const PerfsagePairRequest* requests,si
     for (size_t k=0;k<count;++k) {
         const auto& q=requests[k];
         if (!q.states || !q.flags || !q.plan || !q.witnesses || !q.final ||
-            (q.candidate_count&&!q.candidates) || q.target<0 || q.baseline<0 ||
+            (q.candidate_count&&(!q.candidates||!q.candidate_amounts)) || q.target<0 || q.baseline<0 ||
             q.target>limit || q.baseline>limit || q.threshold<1 || q.threshold>limit) return 2;
         for (size_t i=0;i<10;++i) if (q.states[i]<0 || q.states[i]>limit) return 2;
         for (size_t i=0;i<q.candidate_count;++i) {
-            const auto* row=q.candidates+i*3;
-            if (row[0]<0 || row[0]>=5 || row[1]<0 || row[2]<0) return 2;
+            const auto* row=q.candidates+i*4;
+            if (row[0]<0 || row[0]>=5 || row[1]<0) return 2;
+            // Subtraction is only required for positive differences. Reject
+            // overflow before publishing any batch output, including amounts.
+            if (row[2]>row[3] && row[3]<0 && row[2]>std::numeric_limits<int64_t>::max()+row[3]) return 2;
         }
     }
     for (size_t k=0;k<count;++k) {
         const auto& q=requests[k];
+        for (size_t i=0;i<q.candidate_count;++i) {
+            const auto* row=q.candidates+i*4;
+            q.candidate_amounts[i]=row[2]>row[3]?row[2]-row[3]:0;
+        }
         std::array<int64_t,5> increases{},order{},best{},amounts{};
         best.fill(-1);
         const auto delta=q.target-q.baseline;
@@ -317,8 +345,9 @@ PERFSAGE_KERNEL int perfsage_decide_pairs(const PerfsagePairRequest* requests,si
         for (auto state:order) if (increases[static_cast<size_t>(state)]>=q.threshold) q.plan[7+q.plan[1]++]=state;
         for (size_t i=0;i<5;++i) {q.witnesses[i*3]=-1;q.witnesses[i*3+1]=0;q.witnesses[i*3+2]=0;}
         if (!status) for (size_t i=0;i<q.candidate_count;++i) {
-            const auto* row=q.candidates+i*3;const auto s=static_cast<size_t>(row[0]);
-            if (row[2]>=q.threshold && (best[s]<0 || row[2]>amounts[s])) {best[s]=row[1];amounts[s]=row[2];}
+            const auto* row=q.candidates+i*4;const auto s=static_cast<size_t>(row[0]);
+            const auto amount=q.candidate_amounts[i];
+            if (amount>=q.threshold && (best[s]<0 || amount>amounts[s])) {best[s]=row[1];amounts[s]=amount;}
         }
         int64_t explained=0;std::vector<int64_t> impacts;
         if (!status) for (int64_t i=0;i<q.plan[1];++i) {

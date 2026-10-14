@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from .contracts import WorkbenchError
 from .storage import identity, encode
+from .result_artifact_names import RESULT_NAMES,INTERNAL_NAMES,FRAME_EXPLANATIONS
 
 
 def _scopes(value,entry):
@@ -87,7 +88,7 @@ def publish_job(store,job_id,engine_status,*,attempt):
     # File reads, hashing and result traversal must never hold the catalog writer.
     prepared=[]
     for name,path in engine_status.get('artifacts',{}).items():
-        if name not in ('result.json','analysis.json','report.html'):continue
+        if name not in RESULT_NAMES:continue
         candidate=_controlled(store,job['project_id'],path)
         prepared.append((name,str(candidate),'text/html' if name.endswith('.html') else 'application/json',_digest(candidate)))
     entries=[entry for entry in entries if entry.get('kind')=='trace']
@@ -105,9 +106,9 @@ def publish_job(store,job_id,engine_status,*,attempt):
         if current['attempt']!=attempt or current['status']!='running' or current['engine_run_id']!=engine_status['run_id']:return
         if current['request']!=job['request']:return
         for name,path,media,digest in prepared:
-            if name not in ('result.json','analysis.json','report.html'):continue
+            if name not in RESULT_NAMES:continue
             db.execute('INSERT OR IGNORE INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',
-                (identity('art'),job_id,job['project_id'],name,path,media,'report',digest))
+                (identity('art'),job_id,job['project_id'],name,path,media,'internal' if name==FRAME_EXPLANATIONS else 'report',digest))
         if not db.execute('SELECT 1 FROM evidence WHERE job_id=?',(job_id,)).fetchone():
             for entry in entries:
                 scopes=scopes_by_path.get(entry['path']) or [dict(range_status='not_registered')]
@@ -147,7 +148,7 @@ def _project(value,*,label=False):
 
 def public_artifact(job,row):
     # Internal analytical facts remain available to rendering, statistics and QA.
-    if row['name']=='analysis.json':return False
+    if row['name'] in INTERNAL_NAMES:return False
     return not (json.loads(job['request']).get('kind')=='startup' and row['name']=='result.json')
 
 
@@ -172,16 +173,19 @@ def artifact_response(store,row,operation,load_id=None):
         candidates=db.execute("SELECT * FROM artifacts WHERE job_id=? AND name IN ('analysis.json','result.json') ORDER BY name",(row['job_id'],)).fetchall()
     if not candidates:raise WorkbenchError('report_projection_unavailable',409)
     source=_controlled(store,row['project_id'],candidates[0]['path'])
-    from ..vnext.result_store import read_result
-    data=_project(read_result(source))
     kind=json.loads(job['request']).get('kind','trace')
     if kind=='trace':
-        from ..vnext.report import render
-        html=render(data)
-    elif kind=='fence-gap':
-        from ..vnext.window_report import render_fence_window_report as render
-        html=render(data)
+        from ..vnext.frame_explanation_assets import prepare
+        from ..vnext.report import render_saved_chunks
+        prepare(source)
+        html=''.join(render_saved_chunks(source,projection=_project))
     else:
-        from ..startup_report import render_startup_report
-        html=render_startup_report(data)
+        from ..vnext.result_store import read_result
+        data=_project(read_result(source))
+        if kind=='fence-gap':
+            from ..vnext.window_report import render_fence_window_report as render
+            html=render(data)
+        else:
+            from ..startup_report import render_startup_report
+            html=render_startup_report(data)
     return HTMLResponse(html,headers={'Content-Security-Policy':"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",'Cache-Control':'private, no-store'})

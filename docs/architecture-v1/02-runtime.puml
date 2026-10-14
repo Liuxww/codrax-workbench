@@ -58,6 +58,19 @@ class AnalysisWorker <<service>> {
   +self_stop(lease, grace): StopReceipt
   +resident_manifest(): ResidentManifest
 }
+interface BatchSourceLifecycle <<interface>> {
+  +residency_limit: int
+  +validate(sources): void
+  +acquire(sources, check): SourceList
+  +release(sources): void
+}
+class VersionSourceLifecycle <<service>> {
+  +residency_limit: int
+  +validate(sources): void
+  +acquire(sources, check): SourceList
+  +release(sources): void
+  +close(): void
+}
 class PublicationService <<service>> {
   +commit(completion, lease, request_revision): ResultSetRef
   +finalize_if_current(task, request_revision): ArtifactRefs
@@ -103,6 +116,8 @@ ResourceScheduler ..> ResourceBudgetPort : atomic reserve
 ResourceScheduler ..> WorkLease : grants
 AnalysisWorker ..> WorkUnit : execute
 AnalysisWorker ..> WorkLease : heartbeat / ownership
+AnalysisWorker ..> BatchSourceLifecycle : case admission / committed release
+VersionSourceLifecycle ..|> BatchSourceLifecycle : implements
 AnalysisWorkflow ..> PublicationService : publish
 PublicationService ..> ArtifactRepository : CAS owner / revision / cancel
 PublicationService ..> ArtifactStorePort : immutable artifacts

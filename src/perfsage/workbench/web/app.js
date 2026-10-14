@@ -131,7 +131,8 @@ $('version-download').addEventListener('click',()=>guarded(async()=>{
 async function resolveAssistantVersion(parameters,checkCurrent) {
   checkCurrent();
   const capacity=await request('/version-capacity');checkCurrent();
-  if(capacity.active || (capacity.blocked_sides ? capacity.blocked_sides.includes('target') : capacity.dataset_id))
+  const side=parameters.side || 'target';
+  if(capacity.active || (capacity.blocked_sides ? capacity.blocked_sides.includes(side) : capacity.dataset_id))
     throw new Error('已有目标版本数据占用工作区，请先在数据接入中清理或复用该数据。');
   const products=await request(versionQueryPath()+'products',{method:'POST',body:{}});checkCurrent();
   const choices=(products.items || []).filter(item=>!parameters.product_name || item.id===parameters.product_name || item.name===parameters.product_name);
@@ -150,12 +151,12 @@ async function resolveAssistantVersion(parameters,checkCurrent) {
   const match=matches[0];checkCurrent();
   const summary=await request(versionQueryPath()+'summary',{method:'POST',body:{parent_query_id:match.query,selected_id:match.version.id}});checkCurrent();
   if(!summary.file_count || summary.status==='ambiguous') throw new Error('该版本没有可用数据，或数据存在歧义，请重新选择。');
-  return [{selection_id:'target-1',side:'target',product_id:match.product.id,version_id:match.version.id,query_id:summary.query_id}];
+  return [{selection_id:side+'-1',side,product_id:match.product.id,version_id:match.version.id,query_id:summary.query_id}];
 }
 
-async function prepareAssistantSourceAnalysis(parameters,generation,initial,prepare) {
+async function prepareAssistantSourceAnalysis(parameters,generation,initial,prepare,execution='review') {
   const conversation=state.assistantConversation;
-  const checkCurrent=()=>{if(generation!==state.generation || conversation!==state.assistantConversation) throw new Error('会话状态已改变，请重新提交分析。');};
+  const checkCurrent=()=>assertAssistantContext(generation,conversation);
   if(state.assistantExecuting) tab('assistant');
   const answer=assistantMessage(initial);
   answer.dataset.task='analysis';answer.children[1].hidden=true;
@@ -166,8 +167,13 @@ async function prepareAssistantSourceAnalysis(parameters,generation,initial,prep
     checkCurrent();
     await fillAssistantAnalysis({...parameters,mode:parameters.mode || 'frame_duration',dataset_ids:[admitted.id]});checkCurrent();
     if(state.assistantExecuting) tab('assistant');
-    renderChatText(answer.children[0],'数据已准备完成，请在弹窗中确认分析设置。');
-    openAnalysisDialog(generation);
+    if(execution==='auto') {
+      renderChatText(answer.children[0],'数据已准备完成，正在提交分析。');
+      await runAssistantAnalysis(generation,conversation);
+    } else {
+      renderChatText(answer.children[0],'数据已准备完成，请在弹窗中确认分析设置。');
+      openAnalysisDialog(generation);
+    }
   } catch(error) {
     renderChatText(answer.children[0],error.message || '数据准备未完成，请重试。');throw error;
   } finally {
@@ -180,6 +186,7 @@ const labels = {accepted:'已接受',queued:'排队中',preparing:'准备中',re
 Object.assign(labels,{succeeded:'已完成',started:'已开始',loading:'加载中',loaded:'已加载',skipped:'已跳过',unsupported:'不支持',budget_exhausted:'预算已耗尽'});
 const stageLabels = {prepare:'校验输入',download:'下载输入',submit:'引擎交接',launch:'启动进程',analysis:'分析执行',parse:'解析 Trace',investigate:'根因分析',deep_evidence:'提取证据',deep_representatives:'代表帧深度分析',deep_query:'深度取证',shallow_observations:'识别帧与初步筛查',startup:'启动分析',startup_discovery:'识别启动窗口',windows:'区间分析',cross_frame_discovery:'跨帧分析',render:'生成报告',report_render:'生成报告',publication:'校验并发布报告',scope_catalog:'获取用例和操作',operation_sequence:'生成操作序列',inode_mapping:'生成 inode 映射',auxiliary_ready:'辅助数据准备完成',case_batch:'按用例分批分析',scan:'扫描输入',import:'接入数据',cleanup:'清理过程数据',verification:'校验分析结果',validation:'校验分析结果',matching:'匹配目标与基线帧',codrax:'深入分析'};
 Object.assign(stageLabels,{target_jank_detection:'目标丢帧检测',target_admission:'筛选问题操作与基线',baseline_admission:'按需接入基线'});
+Object.assign(stageLabels,{input_discovery:'扫描输入',input_identity:'校验文件身份',input_hash:'正在哈希'});
 Object.assign(labels,{not_analyzed:'未分析'});
 function stageLabel(stage,empty='等待执行') {
   if(!stage) return empty;
@@ -189,6 +196,7 @@ function stageLabel(stage,empty='等待执行') {
 const errors = {unauthenticated:'登录已失效，请重新登录。',invalid_credentials:'用户名或密码不正确。',password_change_required:'请先修改一次性密码。',not_found:'资源不存在或当前账号无权访问。',revision_conflict:'成员修订已变化，请重新读取后修改。',last_project_admin:'项目须保留至少一位有效管理员。',last_platform_admin:'平台须保留至少一位有效管理员。',login_rate_limited:'登录尝试过于频繁，请稍后再试。',csrf_rejected:'会话校验失败，请刷新后重新登录。',capacity_exceeded:'工作区容量不足。',upload_too_large:'文件超出上传限制。',input_changed:'输入内容已变化，请重新导入。'};
 Object.assign(errors,{provider_unavailable:'内部数据工具不可用，请检查 version_source 配置与服务连接。',snapshot_expired:'查询快照已变化，请重新选择产品和版本。',version_query_expired:'查询已过期，请重新加载产品和版本。',version_data_not_ready:'版本数据尚未全部准备成功，请查看下载准备任务。',version_content_changed:'下载内容与选择时的文件身份不符，已停止准备。',version_preparation_failed:'所选版本数据包含不能准备的文件，未作为完整测试发布。'});
 Object.assign(errors,{analysis_memory_exhausted:'解析内存分配失败；可能触及任务进程树内存上限。请检查解析后端与服务内存预算后重试，未完成的输入不视为正常。',analysis_budget_exhausted:'分析取证预算耗尽；未完成的输入不视为正常或已排除。',analysis_failed:'分析未完成，请查看任务详情与诊断。',resource_limit:'任务触及服务资源上限，停止请求已保存。'});
+Object.assign(errors,{input_unavailable:'输入文件暂时不可用，请检查共享目录连接后重试。'});
 let noticeTimer;
 function notice(message = '') {
   clearTimeout(noticeTimer);
@@ -430,7 +438,10 @@ async function loadDatasets(more = false, generation = state.generation, poll = 
   const suffix = more && state.datasetCursor ? '&cursor=' + encodeURIComponent(state.datasetCursor) : '';
   const result = await request(`/datasets?limit=20${suffix}`);
   if (generation !== state.generation) return;
-  const items = rows(result,'datasets').filter(item=>!state.deletedDatasetIds?.has(item.id)); state.datasets = more ? merge(items,state.datasets) : poll ? merge(state.datasets,items) : items;
+  const items = rows(result,'datasets').filter(item=>!state.deletedDatasetIds?.has(item.id));
+  // A tab refresh must not discard older datasets already loaded by pagination.
+  // Incoming records own current status, including completed version preparation.
+  state.datasets = merge(state.datasets,items);
   if (!poll) state.datasetCursor = result.next_cursor || null;
   renderDatasets();
 }
@@ -465,6 +476,17 @@ function renderDatasetManager() {
     return ['ready','completed'].includes(data.status) ||
       (data.download_on_analysis && !data.auxiliary_preparation_required && ['registered','failed','cancelled'].includes(data.status));
   }
+  function updateTestCases(){
+    const select=$('analysis-test-case'),previous=select.value;
+    const ids=[...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value);
+    const datasets=ids.map(id=>state.datasets.find(data=>data.id===id));
+    const cases=datasets.length?[...new Set(datasets[0]?.test_cases || [])].filter(name=>datasets.every(data=>(data?.test_cases || []).includes(name))).sort():[];
+    select.replaceChildren();const all=node('option','全部用例');all.value='';select.append(all);
+    for(const name of cases){const option=node('option',name);option.value=name;select.append(option);}
+    select.value=cases.includes(previous)?previous:'';select.disabled=!cases.length;
+    $('analysis-test-case-help').textContent=!ids.length?'选择数据后，可仅分析其中一个测试用例的全部执行。':
+      cases.length?'选一个用例，仅下载并分析该用例；多份数据展示共同用例。':'当前数据未提供共同的用例身份，按全部用例分析。';
+  }
   function datasetName(data) {
     return data.name || (data.assets || []).slice(0,3).map(asset=>asset.name).join('；') || data.id;
   }
@@ -476,7 +498,7 @@ function renderDatasetManager() {
     const data=state.datasets.find(item=>item.id===id);
     if(!data || !datasetCanAnalyze(data)) throw new Error('数据尚未准备完成，请先查看准备任务。');
     for(const input of $('dataset-selection').querySelectorAll('input')) input.checked=input.value===id;
-    submissionProject();updateProfiles();tab('analysis');notice('已选择：'+datasetName(data)+'。可再勾选需要对比的基线数据。');
+    submissionProject();updateProfiles();updateTestCases();tab('analysis');notice('已选择：'+datasetName(data)+'。可再勾选需要对比的基线数据。');
   }
   function renderDatasets() {
   renderDatasetManager();
@@ -489,7 +511,7 @@ function renderDatasetManager() {
   state.datasetPage=Math.min(state.datasetPage || 0,Math.max(0,Math.ceil(ready.length/pageSize)-1));
   for (const [index,data] of ready.entries()) {
     const label = node('label',undefined,'check'); const input = node('input'); input.type = 'checkbox'; input.value = data.id; input.checked = selected.has(data.id);
-    input.addEventListener('change',() => guarded(async () => {submissionProject(); updateProfiles();}));
+    input.addEventListener('change',() => guarded(async () => {submissionProject(); updateProfiles();updateTestCases();}));
     label.hidden=Math.floor(index/pageSize)!==state.datasetPage;
     const role=node('select');role.dataset.id=data.id;role.setAttribute('aria-label',datasetName(data)+'在本次分析中的角色');
     for(const [value,title] of [['target','目标'],['baseline','基线']]) {const option=node('option',title);option.value=value;role.append(option);}
@@ -505,6 +527,7 @@ function renderDatasetManager() {
     state.datasetPage=nextPage;renderDatasets();
   });next.disabled=(state.datasetPage+1)*pageSize>=ready.length && !state.datasetCursor;
   pager.append(previous,node('span',`第 ${state.datasetPage+1} 页 · 已加载 ${ready.length} 份数据`),next);$('dataset-selection').append(pager);
+  updateTestCases();
   updateProfiles();
 }
 async function loadJobs(more = false, generation = state.generation, poll = false) {
@@ -567,11 +590,12 @@ function progressNode(job) {
   const stage=execution.stage || progress.phase;
   const done=execution.finished ?? (progress.phase==='prepare' ? progress.prepared_files : progress.downloaded_files);
   const total=execution.total ?? (progress.phase==='prepare' ? progress.prepare_total : progress.total_files);
-  const unit=execution.unit==='startups' ? ' 次启动' : execution.unit==='windows' ? ' 个窗口' : execution.unit==='traces' || stage==='parse' ? ' 份 Trace' : ['investigate','deep_evidence'].includes(stage) ? ' 帧' : '';
+  const unit=execution.unit==='files' ? ' 个文件' : execution.unit==='startups' ? ' 次启动' : execution.unit==='windows' ? ' 个窗口' : execution.unit==='traces' || stage==='parse' ? ' 份 Trace' : ['investigate','deep_evidence'].includes(stage) ? ' 帧' : '';
   const box=node('div',undefined,'task-progress');
   const terminal=['completed','partial','failed','cancelled','recovery_required'].includes(job.status);
   box.append(node('span',`${stageLabel(stage)}${Number.isFinite(done) ? ` · ${done}${Number.isFinite(total) ? '/'+total : ''}${unit}` : ''}`));
   if(stage==='download' && progress.current_file)box.append(node('span',`${progress.current_file}${Number.isFinite(progress.downloaded_bytes)?' · '+(progress.downloaded_bytes/1048576).toFixed(1)+' MiB':''}`));
+  if(['input_discovery','input_identity','input_hash'].includes(stage) && progress.current_file)box.append(node('span',progress.current_file));
   if(!terminal && Number.isFinite(total) && total>0 && Number.isFinite(done)) {const bar=node('progress');bar.max=total;bar.value=Math.min(done,total);bar.setAttribute('aria-label','当前阶段进度');box.append(bar);}
   return box;
 }
@@ -616,7 +640,7 @@ async function showJob(id) {
   $('job-detail-content').append(progressNode({...job,progress:detail.progress || job.progress}));
   if(detail.progress) {
     const progress = detail.progress, resources = progress.resources || {};
-    $('job-detail-content').append(node('p',`当前阶段：${stageLabel(progress.execution_progress?.stage || progress.phase,'尚未开始')}`));
+    $('job-detail-content').append(progressNode(detail));
     if(Number.isFinite(resources.elapsed_seconds)) $('job-detail-content').append(node('p',`本次执行已用 ${resources.elapsed_seconds.toFixed(1)} 秒`));
     for(const error of progress.input_errors || []) $('job-detail-content').append(node('p',
       `${error.name || '输入文件'}：${error.message || errors[error.error_code] || error.error_code}`));
@@ -760,7 +784,83 @@ function openAssistant(open) {
 }
 async function applyAssistantPlan(plan, generation) {
   if(generation !== state.generation || !state.user) return;
+  const originConversation=state.assistantConversation;
+  const runMutation=perform=>assistantRunMutation(generation,perform,originConversation);
   const {action,status = '',query = '',job_id = ''} = plan;
+  const execute=plan.execution==='auto';
+  if(action==='model_info') return;
+  if(action==='browse_directory') {await fillAssistantDirectory(plan.parameters);await browseDirectory(plan.parameters.relative_path);assistantMessage('已打开指定目录。');return;}
+  if(action==='new_conversation') {newAssistantConversation();return;}
+  if(['archive_conversation','delete_conversation','rename_conversation'].includes(action)) {
+    const item=assistantConversations.find(value=>value.id===state.assistantConversation);
+    if(!item) throw new Error('请先打开要操作的对话。');
+    const perform=async()=>{
+      saveAssistantConversation(false);clearTimeout(item.saveTimer);await persistConversation(item);
+      if(action==='delete_conversation') {
+        await request('/conversations/'+encodeURIComponent(item.id),{method:'DELETE',body:{revision:item.revision}});
+        item.deleted=true;assistantConversations.splice(assistantConversations.indexOf(item),1);
+        state.assistantConversation=null;$('assistant-messages').replaceChildren();
+      } else if(action==='archive_conversation') {
+        const result=await request('/conversations/'+encodeURIComponent(item.id),{method:'PATCH',body:{revision:item.revision,archived:true}});
+        Object.assign(item,{archived:true,revision:result.revision});
+      } else {item.title=plan.parameters.name;await persistConversation(item);}
+      renderConversationList();
+    };
+    if(execute) await runMutation(perform);else assistantConfirm(assistantMessage('操作当前对话'),'确认对话操作',generation,perform);return;
+  }
+  if(action==='source_comparison') {
+    if(!Array.isArray(plan.parameters?.sources) || plan.parameters.sources.length!==2) {assistantMessage('请明确目标和基线的两份来源。');return;}
+    const conversation=state.assistantConversation,ids=[],roles={};
+    const check=()=>{assertAssistantContext(generation,conversation);if(generation!==state.generation || conversation!==state.assistantConversation) throw new Error('会话已改变，停止提交分析。');};
+    assistantMessage('正在准备对比来源；未指定目标和基线时，第一份为目标，第二份为基线。');
+    for(const source of plan.parameters.sources) {
+      check();let admitted;
+      if(source.source_kind==='directory') {
+        admitted=await request(`/projects/${encodeURIComponent(state.project.id)}/datasets`,{method:'POST',body:{sources:[{root_id:source.root_id,relative_path:source.relative_path,side:source.side,kind:'trace'}]}});
+      } else if(source.source_kind==='dataset') {
+        admitted={id:source.dataset_id};
+      } else {
+        const groups=await resolveAssistantVersion(source,check);check();
+        admitted=await submitVersionSelection(groups,generation);
+      }
+      check();ids.push(admitted.id);roles[admitted.id]=source.side;
+      await uploadAssistantAttachments(generation,[{id:admitted.id}],text=>assistantMessage(text),()=>conversation!==state.assistantConversation);
+    }
+    check();await fillAssistantAnalysis({...plan.parameters,dataset_ids:ids,dataset_roles:roles});check();
+    if(execute) await runAssistantAnalysis(generation,originConversation);else openAnalysisDialog(generation);return;
+  }
+  if(action==='import_links') {
+    if(!plan.parameters?.urls?.length) {assistantMessage('请提供需要接入的 HTTP 或 HTTPS 下载链接。');return;}
+    const parameters=plan.parameters,prepare=async()=>{
+      const links=parameters.urls.map(url=>({url,side:parameters.side || 'target'}));
+      const draft=JSON.stringify(links);state.assistantLinkKeys ||= new Map();
+      if(!state.assistantLinkKeys.has(draft)) state.assistantLinkKeys.set(draft,randomId());
+      return request(`/projects/${encodeURIComponent(state.project.id)}/download-links`,{method:'POST',body:{links,request_key:state.assistantLinkKeys.get(draft)}});
+    };
+    if(parameters.analysis_kind) await prepareAssistantSourceAnalysis(parameters,generation,'正在下载链接数据并准备分析…',prepare,plan.execution);
+    else if(execute) await runMutation(async()=>{await prepare();await loadDatasets();await loadJobs();assistantMessage('已提交链接下载准备任务。');});
+    else assistantConfirm(assistantMessage('准备下载所选链接。'),'下载数据',generation,prepare);
+    return;
+  }
+  if(action==='delete_dataset' || action==='release_version') {
+    const id=plan.parameters.dataset_ids[0],perform=async()=>{
+      if(action==='delete_dataset') {
+        await request(`/datasets/${encodeURIComponent(id)}`,{method:'DELETE'});
+        state.deletedDatasetIds ||= new Set();state.deletedDatasetIds.add(id);
+        state.datasets=state.datasets.filter(item=>item.id!==id);delete state.datasetRoles?.[id];
+      } else await request(`/datasets/${encodeURIComponent(id)}/release-version`,{method:'POST',body:{}});
+      await loadDatasets();await loadVersionCapacity();assistantMessage('数据操作已提交。');
+    };
+    if(execute) await runMutation(perform);else assistantConfirm(assistantMessage(`操作数据 ${id}`),'确认数据操作',generation,perform);return;
+  }
+  if(action==='window_template') {const answer=assistantMessage('时间窗模板：'),link=node('a','下载 Excel 模板');link.href=API+'/templates/windows.xlsx';link.setAttribute('download','');answer.append(link);return;}
+  if(action==='history') {tab('analysis');$('history-review').open=true;await loadHistoryChoices();assistantMessage('已展示可用于分析对比的历史任务。');return;}
+  if(action==='projects') {const answer=assistantMessage('项目列表：');for(const project of rows(await request('/projects'),'projects'))answer.append(node('p',`${project.name} · ${project.id}`));return;}
+  if(action==='create_project') {
+    const perform=async()=>{await request('/projects',{method:'POST',body:{name:plan.parameters.name}});await enter({user:state.user,csrf:state.csrf});};
+    if(execute) await runMutation(perform);else assistantConfirm(assistantMessage(`创建项目 ${plan.parameters.name}`),'创建项目',generation,perform);return;
+  }
+  if(action==='create_account') {await loadUsers();$('users-dialog').showModal();$('user-name').focus();assistantMessage('已打开账号创建表单，请在表单中填写用户名与密码。');return;}
   if(action==='statistics') {
     const data=plan.statistics,answer=assistantMessage(`${data.group_label}统计 · ${data.observation_count} 条已分析记录`);
     renderStatistics(answer,data);return;
@@ -794,18 +894,21 @@ async function applyAssistantPlan(plan, generation) {
       answer.append(row);
     }return;
   }
-  if(['cancel','resume','rerun','job','archive','load-results'].includes(action)) {
+  if(['cancel','resume','rerun','job','archive','load-results','delete_job'].includes(action)) {
     const detail = await request(`/jobs/${encodeURIComponent(job_id)}`);
     if(generation !== state.generation) return;
     const job = detail.job || detail;
     tab('jobs');
     if(action === 'job') {await showJob(job.id);const answer=assistantMessage(`${job.id} · ${jobStatus(job)} · ${jobTitle(job)}`);answer.append(progressNode(job),button('打开任务详情',()=>openAssistantJob(job.id)));return;}
     const message = assistantMessage(`任务 ${job.id} 当前${jobStatus(job)}。${action === 'rerun' ? '重新分析会创建新任务。' : ''}`);
-    if(!(job.allowed_actions || []).includes(action)) {message.append(node('p','当前状态不支持该操作，请刷新任务详情。'));return;}
-    assistantConfirm(message,({cancel:'确认请求取消',resume:'确认恢复',rerun:'确认重新分析',archive:'确认归档结果','load-results':'确认加载结果'})[action],generation,async()=>{
-      const result=await submitJobAction(job,action);
+    if(!(job.allowed_actions || []).includes(action==='delete_job'?'delete':action)) {message.append(node('p','当前状态不支持该操作，请刷新任务详情。'));return;}
+    const perform=async()=>{
+      const result=action==='delete_job' ? await request(`/jobs/${encodeURIComponent(job.id)}`,{method:'DELETE'}) : await submitJobAction(job,action);
       await loadJobs();assistantMessage(`${action==='rerun' ? result.id : job.id}：请求已接受。`);
-    });return;
+    };
+    if(execute) await runMutation(perform);
+    else assistantConfirm(message,({cancel:'确认请求取消',resume:'确认恢复',rerun:'确认重新分析',archive:'确认归档结果','load-results':'确认加载结果',delete_job:'确认删除任务'})[action],generation,perform);
+    return;
   }
   if(action === 'jobs') {
     state.assistantJobScope = plan.period || plan.kind ? {period:plan.period || '',kind:plan.kind || '',time_basis:plan.time_basis || 'created'} : null;
@@ -828,28 +931,37 @@ async function applyAssistantPlan(plan, generation) {
     answer.append(button('打开 Agent 监控',()=>tab('codrax')));return;
   }
   if(action === 'analysis' || action === 'submit_analysis') {
+    if(execute && plan.parameters?.dataset_ids?.length) {
+      await uploadAssistantAttachments(generation,plan.parameters.dataset_ids.map(id=>({id})),text=>assistantMessage(text),()=>{
+        const current=assistantConversations.find(item=>item.id===originConversation);
+        return originConversation!==state.assistantConversation || !!current?.cancelled;
+      });
+    }
     await fillAssistantAnalysis(plan.parameters || {});
     if(generation !== state.generation) return;
-    openAnalysisDialog(generation);return;
+    assertAssistantContext(generation,originConversation);
+    if(execute) await runAssistantAnalysis(generation,originConversation);else openAnalysisDialog(generation);return;
   }
   if(action === 'import_directory') {
     await fillAssistantDirectory(plan.parameters || {});if(generation !== state.generation) return;
+    assertAssistantContext(generation,originConversation);
     if(plan.parameters?.analysis_kind) {
       const draft=directoryDraft();
       await prepareAssistantSourceAnalysis(plan.parameters,generation,'正在加载目录并准备分析配置…',async()=>{
         if(JSON.stringify(directoryDraft())!==JSON.stringify(draft)) throw new Error('目录选择已改变，请重新确认。');
         return submitDirectory();
-      });
+      },plan.execution);
       return;
     }
     const draft=directoryDraft(), answer=assistantMessage('确认从登记目录导入以下数据：');answer.append(node('pre',JSON.stringify(draft,null,2)));
-    assistantConfirm(answer,'确认导入',generation,() => {if($('directory-form').dataset.busy) throw new Error('目录表单正在提交，请等待结果。');if(JSON.stringify(directoryDraft()) !== JSON.stringify(draft)) throw new Error('目录表单已改变，请重新确认。');return submitDirectory();});return;
+    const perform=() => {if($('directory-form').dataset.busy) throw new Error('目录表单正在提交，请等待结果。');if(JSON.stringify(directoryDraft()) !== JSON.stringify(draft)) throw new Error('目录表单已改变，请重新确认。');return submitDirectory();};
+    if(execute) await runMutation(perform);else assistantConfirm(answer,'确认导入',generation,perform);return;
   }
   if(action === 'import_version') {
     await prepareAssistantSourceAnalysis(plan.parameters || {},generation,'正在查找版本并准备分析配置…',async checkCurrent=>{
       const groups=await resolveAssistantVersion(plan.parameters || {},checkCurrent);checkCurrent();
       return submitVersionSelection(groups,generation);
-    });return;
+    },plan.execution);return;
   }
   if(['upload','directory','version'].includes(action)) {
     tab('datasets');$('source-select').value = action;$('source-select').dispatchEvent(new Event('change'));
@@ -885,20 +997,24 @@ async function applyAssistantPlan(plan, generation) {
     const users=rows(await request('/admin/users'),'users');if(generation !== state.generation) return;
     const account=users.find(x=>x.id===id);if(!account) throw new Error('指定账号不存在。');
     const answer=assistantMessage(action === 'disable_account' ? `确认禁用 ${account.username}（${id}）？其会话将失效，后台任务会请求取消。` : `重置 ${account.username}（${id}）的密码。请在下方密码框填写，不会发送给对话模型。`);
-    if(action === 'disable_account') assistantConfirm(answer,'确认禁用账号',generation,async () => {await request(`/admin/users/${encodeURIComponent(id)}/disable`,{method:'POST',body:{}});if(id===state.user?.id) signedOut();});
+    if(action === 'disable_account') {
+      const perform=async()=>{await request(`/admin/users/${encodeURIComponent(id)}/disable`,{method:'POST',body:{}});if(id===state.user?.id) signedOut();};
+      if(execute) await runMutation(perform);else assistantConfirm(answer,'确认禁用账号',generation,perform);
+    }
     else {
       const label=node('label','新密码'), input=node('input');input.type='password';input.autocomplete='new-password';input.minLength=12;input.maxLength=1024;label.append(input);answer.append(label);
       assistantConfirm(answer,'确认重置密码',generation,async () => {if(input.value.length<12) throw new Error('密码至少 12 个字符。');await request(`/admin/users/${encodeURIComponent(id)}/reset`,{method:'POST',body:{password:input.value}});input.value='';if(id===state.user?.id) signedOut();});
     }return;
   }
   if(action === 'account') {assistantMessage(`当前登录账号：${state.user.username || state.user.id} · ${state.user.id}`);return;}
-  if(action === 'logout') {const answer=assistantMessage('退出后需要重新登录，后台任务继续执行。');assistantConfirm(answer,'确认退出登录',generation,async () => {await request('/logout',{method:'POST',body:{}});signedOut();});return;}
+  if(action === 'logout') {const answer=assistantMessage('退出后需要重新登录，后台任务继续执行。'),perform=async()=>{await request('/logout',{method:'POST',body:{}});signedOut();};if(execute) await runMutation(perform);else assistantConfirm(answer,'确认退出登录',generation,perform);return;}
   if(action === 'refresh') {await Promise.all([loadJobs(),loadDatasets(),loadCodraxSlots()]);if(generation === state.generation) assistantMessage('任务、数据和 Agent 状态已刷新。');return;}
   if(action === 'model_info') return;
   assistantMessage(plan.target_required ? '请提供任务 ID，或先打开任务详情后明确说“这个任务”。多个结果请先查询并选择。' : '支持任务查询、详情、报告与证据、终止/恢复/重跑、数据接入、分析表单填写与提交确认、Agent、服务状态、操作记录和账号入口。修改任务需先明确目标；历史只使用你显式选择的 ID。');
 }
 function assistantAnalysisSummary(draft) {
   const lines=['将按以下设置分析，点击“确认提交分析”后提交：'];
+  if(draft.test_case_name)lines.push(`测试用例：${draft.test_case_name}（全部执行）`);
   lines.push(`分析强度：${{low:'低',medium:'中（推荐）',high:'高'}[draft.analysis_intensity || 'medium']}；强度越高，分析速度可能越慢`);
   if(draft.scheduled_at) lines.push(`预约执行：${new Date(draft.scheduled_at).toLocaleString()}（${Intl.DateTimeFormat().resolvedOptions().timeZone}），未到时间不会开始分析`);
   for(const [index,id] of draft.dataset_ids.entries()) {
@@ -915,16 +1031,45 @@ function assistantAnalysisSummary(draft) {
   const profile=state.profiles.find(item=>item.id===draft.profile_id);
   if(profile?.name) lines.push(`分析配置：${profileDisplayName(profile)}`);
   if(draft.history_ids.length) lines.push(`历史结果：对照 ${draft.history_ids.length} 份已选择的结果`);
+  lines.push(`分析强度：${{low:'低',medium:'中',high:'高'}[draft.analysis_intensity || 'medium']}`);
+  if(draft.mode==='frame_duration' && draft.duration_threshold_ms)lines.push(`帧耗时阈值：${draft.duration_threshold_ms} ms`);
+  if(draft.test_case_name)lines.push(`仅分析用例：${draft.test_case_name}`);
+  if(draft.scheduled_at)lines.push(`预约执行：${new Date(draft.scheduled_at).toLocaleString()}`);
   return lines.join('\n');
 }
 function assistantConfirm(answer,label,generation,action,acknowledge=true) {
   const conversation=state.assistantConversation;
   const control=node('button',label);control.type='button';control.addEventListener('click',async () => {
-    if(control.disabled || state.assistantMutationBusy) return;control.disabled=true;state.assistantMutationBusy=true;
-    try {if(generation !== state.generation || !state.user || conversation!==state.assistantConversation) throw new Error('登录或会话状态已改变，请重新发起操作。');state.assistantExecuting=state.activeTab==='assistant';await action();if(generation === state.generation) {if(acknowledge) assistantMessage('操作已提交，实际结果请查看工作台状态。');saveAssistantConversation();}}
+    if(control.disabled || state.assistantMutationBusy) return;control.disabled=true;
+    try {state.assistantExecuting=state.activeTab==='assistant';await assistantRunMutation(generation,action,conversation);if(generation === state.generation) {if(acknowledge) assistantMessage('操作已提交，实际结果请查看工作台状态。');saveAssistantConversation();}}
     catch(error) {if(generation === state.generation) {assistantMessage(error.message);control.disabled=false;}}
-    finally {state.assistantExecuting=false;state.assistantMutationBusy=false;}
+    finally {state.assistantExecuting=false;}
   });answer.append(control);
+}
+function assertAssistantContext(generation,conversation) {
+  if(generation!==state.generation || !state.user || conversation!==state.assistantConversation || assistantConversations.find(item=>item.id===conversation)?.cancelled)throw new Error('登录、会话或等待状态已改变，请重新发起操作。');
+}
+async function assistantRunMutation(generation,action,conversation=state.assistantConversation) {
+  if(state.assistantMutationBusy) throw new Error('已有操作正在提交，请等待结果。');
+  assertAssistantContext(generation,conversation);
+  state.assistantMutationBusy=true;
+  try {
+    assertAssistantContext(generation,conversation);
+    return await action();
+  } finally {state.assistantMutationBusy=false;}
+}
+async function runAssistantAnalysis(generation,conversation=state.assistantConversation) {
+  assertAssistantContext(generation,conversation);
+  assistantMessage(assistantAnalysisSummary(analysisDraft()));
+  await assistantRunMutation(generation,async()=>{
+    const job=await submitAnalysis();
+    if(generation===state.generation && conversation===state.assistantConversation) {
+      state.selectedJob=job.id;tab('assistant',true);
+      const answer=assistantMessage(`${jobTitle(job)} · ${job.reused?'已关联相同任务':'分析已提交'}`);answer.dataset.task='analysis';
+      if(job.reused && job.status==='completed') await appendReportCard(answer,job.id,generation);
+      else answer.append(assistantJobProgress(job));
+    }
+  },conversation);
 }
 async function fillAssistantAnalysis(parameters) {
   const generation=state.generation;
@@ -933,7 +1078,7 @@ async function fillAssistantAnalysis(parameters) {
   if(parameters.dataset_ids) {
     const selected=new Set(parameters.dataset_ids);
     const traceNames=state.datasets.filter(d=>selected.has(d.id)).flatMap(d=>d.assets || []).filter(a=>a.kind==='trace').map(a=>a.name || '');
-    $('platform-select').value=traceNames.length && traceNames.every(name=>/\.sys$/i.test(name)) ? 'harmony' : 'aosp';
+    $('platform-select').value=traceNames.length && traceNames.every(name=>/\.sys$/i.test(name)) ? 'harmony' : traceNames.length && traceNames.every(name=>/\.(?:ftrace|systrace)$/i.test(name)) ? 'aosp' : 'all';
     $('mode-select').value='frame_duration';$('kind-select').value='trace';
   }
   if(parameters.duration_threshold_ms) setDurationThreshold(parameters.duration_threshold_ms);
@@ -946,13 +1091,16 @@ async function fillAssistantAnalysis(parameters) {
   if(parameters.dataset_ids) {
     await loadAssistantDatasets(parameters.dataset_ids);const wanted=new Set(parameters.dataset_ids);
     if(generation !== state.generation || !state.user) throw new Error('登录状态已改变。');
+    const traceNames=state.datasets.filter(data=>wanted.has(data.id)).flatMap(data=>data.assets || []).filter(asset=>asset.kind==='trace').map(asset=>asset.name || '');
+    $('platform-select').value=traceNames.length && traceNames.every(name=>/\.sys$/i.test(name)) ? 'harmony' : traceNames.length && traceNames.every(name=>/\.(?:ftrace|systrace)$/i.test(name)) ? 'aosp' : 'all';
     const inputs=[...$('dataset-selection').querySelectorAll('input')];
     if([...wanted].some(id=>!inputs.some(input=>input.value===id))) throw new Error('指定数据未准备完成或不在当前加载范围，请先选择数据。');
     for(const input of inputs) input.checked=wanted.has(input.value);
     state.datasetRoles ||= {};
     for(const [index,id] of parameters.dataset_ids.entries()) state.datasetRoles[id]=parameters.dataset_roles?.[id] || (parameters.dataset_ids.length===2 && index===1 ? 'baseline' : 'target');
     for(const select of $('dataset-selection').querySelectorAll('select')) select.value=state.datasetRoles[select.dataset.id] || 'target';
-    updateProfiles();
+    updateProfiles();$('analysis-test-case').value='';updateTestCases();
+    if(!parameters.history_ids) {state.historySelected=new Map();renderHistoryChoices();}
   }
   if(parameters.profile_id) {if(![...$('profile-select').options].some(x=>x.value===parameters.profile_id)) throw new Error('分析配置不适用于所选数据。');$('profile-select').value=parameters.profile_id;}
   if(parameters.dataset_ids) state.analysisTimeRange=null;
@@ -966,6 +1114,10 @@ async function fillAssistantAnalysis(parameters) {
   if(parameters.history_ids) {state.historySelected=new Map(parameters.history_ids.map(id=>[id,state.jobs.find(job=>job.id===id) || {id,kind:'analysis'}]));renderHistoryChoices();}
   if(parameters.frame_platform) $('platform-select').value=parameters.frame_platform;
   if(parameters.frame_platform_by_side) $('platform-select').value=parameters.frame_platform_by_side.target==='guest' ? 'guest_vs_aosp' : 'aosp_vs_guest';
+  if(parameters.test_case_name) {
+    if(![...$('analysis-test-case').options].some(option=>option.value===parameters.test_case_name))throw new Error('指定用例不在所选数据中，请核对用例名称。');
+    $('analysis-test-case').value=parameters.test_case_name;
+  }
   updateAnalysisRanges();
 }
 async function loadAssistantDatasets(ids) {
@@ -1025,7 +1177,7 @@ async function sendAssistant(message, shortcut) {
       if(state.assistantConversation!==conversation.id) {conversation.pendingResult=result;activity.update('请求已处理，返回此对话查看操作建议。');return;}
       state.assistantHistory=conversation.history;state.assistantExecuting=true;
       if(result.message && result.plan?.action!=='submit_analysis') assistantMessage(result.message);
-      if(result.plan) await applyAssistantPlan(result.plan,generation);
+      if(result.plan) await applyAssistantPlan({...result.plan,execution:result.execution},generation);
     } catch(error) {activity.update(error.message);}
     finally {if(previewFrame!==null) cancelAnimationFrame(previewFrame);if(preview) preview.hidden=true;state.assistantExecuting=false;conversation.busy=false;activity.finish();if(state.assistantConversation===conversation.id) {saveAssistantConversation();updateAssistantComposer();}else guarded(()=>persistConversation(conversation));}
 }
@@ -1185,10 +1337,10 @@ function scheduleConversationSave(item) {
   clearTimeout(item.saveTimer);item.saveTimer=setTimeout(()=>{if(state.assistantConversation===item.id) saveAssistantConversation(false);guarded(()=>persistConversation(item));},600);
 }
 async function persistConversation(item) {
-  if(!state.user || item.owner!==state.user.id || item.unloaded || item.conflict) return;
+  if(!state.user || item.owner!==state.user.id || item.unloaded || item.conflict || item.deleted) return;
   const generation=state.generation,snapshot=conversationSnapshot(item);
   item.saveQueue=(item.saveQueue || Promise.resolve()).catch(()=>{}).then(async()=>{
-    if(generation!==state.generation || !state.user || item.conflict) return;
+    if(generation!==state.generation || !state.user || item.conflict || item.deleted) return;
     try {const result=await request('/conversations/'+encodeURIComponent(item.id),{method:'PUT',body:{revision:item.revision || 0,snapshot}});if(generation===state.generation) {item.revision=result.revision;item.updated=Date.now()/1000;}}
     catch(error) {if(error.code==='conversation_changed') item.conflict=true;throw error;}
   });return item.saveQueue;
@@ -1298,7 +1450,7 @@ function selectAssistantConversation(id) {
   updateConversationPresentation();
   renderConversationList();
   renderAssistantAttachments();openAssistant(true);updateAssistantComposer();
-  if(conversation.pendingResult) {const result=conversation.pendingResult;delete conversation.pendingResult;guarded(async()=>{state.assistantExecuting=true;try {if(result.message && result.plan?.action!=='submit_analysis') assistantMessage(result.message);if(result.plan) await applyAssistantPlan(result.plan,state.generation);}finally {state.assistantExecuting=false;saveAssistantConversation();}});}
+  if(conversation.pendingResult) {const result=conversation.pendingResult;delete conversation.pendingResult;guarded(async()=>{state.assistantExecuting=true;try {if(result.message && result.plan?.action!=='submit_analysis') assistantMessage(result.message);if(result.plan) await applyAssistantPlan({...result.plan,execution:result.execution},state.generation);}finally {state.assistantExecuting=false;saveAssistantConversation();}});}
 }
 function renderAssistantAttachments() {
   const list=$('assistant-attachments');list.replaceChildren();
@@ -1345,7 +1497,7 @@ async function uploadAssistantAttachments(generation,attachments=state.assistant
     if(cancelled()) throw new Error('已停止等待。');
     if(generation!==state.generation || !state.project) throw new Error('登录状态已改变，停止上传。');
     if(item.file.size>state.inputLimits.max_upload_bytes) throw new Error(`${item.file.name} 超出上传上限。`);
-    const data=await admitAttachment(item.file,state.project.id,'target',/\.xlsx$/i.test(item.file.name)?'windows':'trace',generation,update,cancelled);
+    const data=await admitAttachment(item.file,state.project.id,item.side || 'target',/\.xlsx$/i.test(item.file.name)?'windows':'trace',generation,update,cancelled);
     if(generation!==state.generation) return;
     item.id=data.id;if(!state.recentDatasetIds) state.recentDatasetIds=new Set();state.recentDatasetIds.add(data.id);renderAssistantAttachments();
     update(`附件已接入：${item.file.name}。正在等待后台准备…`);
@@ -1573,6 +1725,11 @@ function analysisDraft() {
   const kind=$('kind-select').value==='startup' ? 'startup' : hasExcel || range ? 'fence-gap' : 'trace';
   const payload = {dataset_ids,profile_id:$('profile-select').value,kind,windows:[],history_ids:[...(state.historySelected || new Map()).keys()]};
   payload.dataset_roles=Object.fromEntries(dataset_ids.map(id=>[id,state.datasetRoles?.[id] || 'target']));
+  if($('analysis-test-case').value){
+    const name=$('analysis-test-case').value;
+    if(!dataset_ids.every(id=>(state.datasets.find(data=>data.id===id)?.test_cases || []).includes(name)))throw new Error('所选用例已不属于当前数据，请重新选择。');
+    payload.test_case_name=name;
+  }
   payload.analysis_intensity=$('analysis-intensity').value || 'medium';
   if(!['low','medium','high'].includes(payload.analysis_intensity)) throw new Error('请选择低、中或高分析强度。');
   if($('analysis-scheduled-at').value) {

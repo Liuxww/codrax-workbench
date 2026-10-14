@@ -1,6 +1,7 @@
 #include "trace_engine.h"
 #include "interval_sets.h"
 #include "state_queries.h"
+#include "state_source.h"
 #include <algorithm>
 #include <array>
 #include <memory>
@@ -11,24 +12,15 @@
 #include <set>
 #include <tuple>
 #include <limits>
+#include <cstring>
 
 namespace {
 constexpr int64_t limit=9007199254740991LL;
-struct Axis {
-    std::vector<int64_t> starts,ends,prefix{0};
-    int64_t before(int64_t t) const {
-        const auto it=std::upper_bound(starts.begin(),starts.end(),t);
-        if (it==starts.begin()) return 0;
-        const auto i=static_cast<size_t>(it-starts.begin()-1);
-        return prefix[i]+std::min(t,ends[i])-starts[i];
-    }
-    int64_t measure(int64_t a,int64_t b) const {return before(b)-before(a);}
-};
 struct Thread {
     std::vector<std::array<int64_t,8>> calls;
     std::vector<size_t> order;
     std::vector<int64_t> starts,maxima;
-    std::array<Axis,5> axes;
+    std::shared_ptr<const perfsage::StateAxes> axes;
     size_t tree_size=1;
     void select(size_t node,size_t lo,size_t hi,size_t stop,int64_t a,
                 std::vector<size_t>& selected) const {
@@ -46,7 +38,7 @@ struct Thread {
     std::array<int64_t,6> measure(int64_t a,int64_t b) const {
         std::array<int64_t,6> value{};
         value[5]=b-a;
-        for (size_t s=0;s<5;++s) {value[s]=axes[s].measure(a,b);value[5]-=value[s];}
+        for (size_t s=0;s<5;++s) {value[s]=(*axes)[s].measure(a,b);value[5]-=value[s];}
         return value;
     }
 };
@@ -80,11 +72,32 @@ struct Graph {
     std::unordered_map<int64_t,std::shared_ptr<const Thread>> threads;
     std::unordered_map<int64_t,WakeIndex> wakes;
 };
+int register_states(perfsage::StateAxes& axes,const int64_t* states,size_t count,int64_t maximum) {
+    if ((count&&!states) || count>std::numeric_limits<size_t>::max()/3) return 2;
+    std::array<size_t,5> counts{};
+    for (size_t i=0;i<count;++i) {
+        const auto* row=states+i*3;
+        if (row[0]<0 || row[1]<=row[0] || row[1]>maximum || row[2]<0 || row[2]>=5 ||
+                (i&&row[0]<states[i*3-2])) return 2;
+        ++counts[static_cast<size_t>(row[2])];
+    }
+    for (size_t state=0;state<5;++state) {
+        auto& axis=axes[state];
+        axis.starts.reserve(counts[state]);axis.ends.reserve(counts[state]);axis.prefix.reserve(counts[state]+1);
+    }
+    for (size_t i=0;i<count;++i) {
+        const auto* row=states+i*3;
+        auto& axis=axes[static_cast<size_t>(row[2])];
+        axis.starts.push_back(row[0]);axis.ends.push_back(row[1]);
+        axis.prefix.push_back(axis.prefix.back()+(row[1]-row[0]));
+    }
+    return 0;
+}
 }
 
-PERFSAGE_KERNEL int perfsage_trace_thread_register(const int64_t* calls,size_t n,
-        const int64_t* states,size_t m,void** output) try {
-    if (!output || (n&&!calls) || (m&&!states)) return 2;
+static int register_thread(const int64_t* calls,size_t n,
+        std::shared_ptr<const perfsage::StateAxes> axes,void** output) {
+    if (!output || (n&&!calls) || n>std::numeric_limits<size_t>::max()/8) return 2;
     *output=nullptr;
     auto thread=std::make_shared<Thread>();
     thread->calls.resize(n);thread->order.resize(n);
@@ -106,19 +119,102 @@ PERFSAGE_KERNEL int perfsage_trace_thread_register(const int64_t* calls,size_t n
     }
     for (size_t i=thread->tree_size;i-->1;)
         thread->maxima[i]=std::max(thread->maxima[i*2],thread->maxima[i*2+1]);
-    for (size_t i=0;i<m;++i) {
-        const auto* row=states+i*3;
-        if (row[0]<0 || row[1]<=row[0] || row[1]>limit || row[2]<0 || row[2]>=5 ||
-                (i&&row[0]<states[i*3-2])) return 2;
-        auto& axis=thread->axes[static_cast<size_t>(row[2])];
-        axis.starts.push_back(row[0]);axis.ends.push_back(row[1]);
-        axis.prefix.push_back(axis.prefix.back()+row[1]-row[0]);
-    }
+    thread->axes=std::move(axes);
     *output=new ThreadHandle{thread};return 0;
+}
+PERFSAGE_KERNEL int perfsage_trace_thread_register(const int64_t* calls,size_t n,
+        const int64_t* states,size_t m,void** output) try {
+    if (!output) return 2;
+    *output=nullptr;
+    auto axes=std::make_shared<perfsage::StateAxes>();
+    if (register_states(*axes,states,m,limit)) return 2;
+    return register_thread(calls,n,std::move(axes),output);
 } catch (...) {return 4;}
+PERFSAGE_KERNEL int perfsage_trace_thread_from_source(const int64_t* calls,size_t n,
+        const void* source,size_t position,void** output) try {
+    if (!output) return 2;
+    *output=nullptr;
+    if (!source) return 2;
+    const auto& owned=*static_cast<const perfsage::StateSourceHandle*>(source);
+    if (!owned || !owned->narrow || position>=owned->axes.size()) return 2;
+    return register_thread(calls,n,owned->axes[position],output);
+} catch (...) {return 4;}
+
+PERFSAGE_KERNEL int perfsage_state_source_abi() {return 2;}
+PERFSAGE_KERNEL int perfsage_state_source_update(const void* previous,const int64_t* tids,const int64_t* const* states,
+        const size_t* lengths,const int64_t* positions,size_t count,void** output) try {
+    if (!output) return 2;
+    *output=nullptr;
+    if (count&&(!tids||!states||!lengths||!positions)) return 2;
+    perfsage::StateSourceHandle prior;
+    if (previous) prior=*static_cast<const perfsage::StateSourceHandle*>(previous);
+    auto source=std::make_shared<perfsage::StateSource>();
+    source->tids.reserve(count);source->axes.reserve(count);
+    for (size_t i=0;i<count;++i) {
+        std::shared_ptr<const perfsage::StateAxes> axes;
+        if (positions[i]>=0) {
+            const auto position=static_cast<size_t>(positions[i]);
+            if (!prior || position>=prior->axes.size() || prior->tids[position]!=tids[i] || states[i] || lengths[i]) return 2;
+            axes=prior->axes[position];
+        } else {
+            if (positions[i]!=-1) return 2;
+            auto fresh=std::make_shared<perfsage::StateAxes>();
+            if (register_states(*fresh,states[i],lengths[i],std::numeric_limits<int64_t>::max())) return 2;
+            axes=std::move(fresh);
+        }
+        for (const auto& axis:*axes) if (!axis.ends.empty() && axis.ends.back()>limit) source->narrow=false;
+        source->tids.push_back(tids[i]);source->axes.push_back(std::move(axes));
+    }
+    *output=new perfsage::StateSourceHandle(std::move(source));return 0;
+} catch (...) {return 4;}
+PERFSAGE_KERNEL void perfsage_state_source_free(void* source) {
+    delete static_cast<perfsage::StateSourceHandle*>(source);
+}
 
 PERFSAGE_KERNEL void perfsage_trace_thread_free(void* handle) {delete static_cast<ThreadHandle*>(handle);}
 PERFSAGE_KERNEL int perfsage_trace_context_abi() {return 3;}
+
+PERFSAGE_KERNEL int perfsage_compact_metadata_abi() {return 1;}
+PERFSAGE_KERNEL int perfsage_compact_metadata(const void* buffer,size_t count,size_t stride,
+        size_t tid_offset,size_t stamp_offset,size_t line_offset,size_t kind_offset,void** output) try {
+    if (!output) return 2;
+    *output=nullptr;
+    if (!stride || (count&&!buffer) || count>std::numeric_limits<size_t>::max()/stride ||
+        stride<8 || tid_offset>stride-8 || stamp_offset>stride-8 || line_offset>stride-4 ||
+        (kind_offset!=stride && kind_offset>stride-8)) return 2;
+    std::unordered_map<int64_t,std::pair<int64_t,int64_t>> observed;
+    std::unordered_map<int64_t,int64_t> kinds;
+    const auto* source=static_cast<const unsigned char*>(buffer);
+    for (size_t i=0;i<count;++i) {
+        const auto* row=source+i*stride;
+        int64_t tid,stamp;uint32_t line;
+        std::memcpy(&tid,row+tid_offset,8);std::memcpy(&stamp,row+stamp_offset,8);
+        std::memcpy(&line,row+line_offset,4);
+        if (tid) {
+            const auto value=std::make_pair(stamp,static_cast<int64_t>(line));
+            const auto inserted=observed.emplace(tid,value);
+            if (!inserted.second && value<inserted.first->second) inserted.first->second=value;
+        }
+        if (kind_offset!=stride) {
+            uint64_t kind;std::memcpy(&kind,row+kind_offset,8);
+            if (kind>static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) return 2;
+            kinds.emplace(static_cast<int64_t>(kind),static_cast<int64_t>(i));
+        }
+    }
+    auto result=std::make_unique<Result>();
+    std::vector<int64_t> order;order.reserve(observed.size());
+    for (const auto& item:observed) order.push_back(item.first);
+    std::sort(order.begin(),order.end());
+    for (const auto tid:order) {
+        const auto& value=observed.at(tid);
+        result->columns[0].insert(result->columns[0].end(),{tid,value.first,value.second});
+    }
+    order.clear();order.reserve(kinds.size());
+    for (const auto& item:kinds) order.push_back(item.first);
+    std::sort(order.begin(),order.end());
+    for (const auto kind:order) result->columns[1].insert(result->columns[1].end(),{kind,kinds.at(kind)});
+    *output=result.release();return 0;
+} catch (...) {return 4;}
 
 static int query_thread(const void* handle,const int64_t* windows,
         size_t count,void** output) try {
@@ -146,7 +242,7 @@ static int query_thread(const void* handle,const int64_t* windows,
             calls.insert(calls.end(),{x,y,states[0],row[2],row[3],row[4],inserted.first->second,row[6],states[5]==0?int64_t(1):int64_t(0)});
             result->columns[3].insert(result->columns[3].end(),states.begin(),states.end());
         }
-        const auto& running=thread.axes[0];
+        const auto& running=(*thread.axes)[0];
         auto lo=static_cast<size_t>(std::upper_bound(running.ends.begin(),running.ends.end(),a)-running.ends.begin());
         for (;lo<running.starts.size() && running.starts[lo]<b;++lo)
             result->columns[4].insert(result->columns[4].end(),{static_cast<int64_t>(q),
@@ -160,7 +256,7 @@ PERFSAGE_KERNEL int perfsage_source_scope_query(const void* handle,const void* s
     if (!handle || !output || (count&&!scopes)) return 2;
     *output=nullptr;std::vector<int64_t> windows,competing;
     const auto& thread=*static_cast<const ThreadHandle*>(handle)->thread;
-    const auto& runnable=thread.axes[1];
+    const auto& runnable=(*thread.axes)[1];
     for (size_t q=0;q<count;++q) {
         const auto a=scopes[q*3],b=scopes[q*3+1],deep=scopes[q*3+2];
         if (a<0 || b<a || b>limit || deep<0 || deep>1) return 2;
@@ -275,13 +371,19 @@ PERFSAGE_KERNEL int perfsage_sleep_requests(int64_t tid,int64_t start,int64_t en
     result->columns[2].push_back(budget);*output=result.release();return 0;
 } catch (...) {return 4;}
 
-PERFSAGE_KERNEL int perfsage_wait_graph_register(const int64_t* tids,const void* const* threads,
-        size_t count,const int64_t* wakes,size_t n,void** output) try {
-    if (!output || (count&&(!tids||!threads)) || (n&&!wakes)) return 2;
-    *output=nullptr;auto graph=std::make_unique<Graph>();
-    for (size_t i=0;i<count;++i) {
-        if (!threads[i]) return 2;
-        graph->threads[tids[i]]=static_cast<const ThreadHandle*>(threads[i])->thread;
+PERFSAGE_KERNEL int perfsage_wait_graph_source_abi() {return 2;}
+PERFSAGE_KERNEL int perfsage_wait_graph_from_source(const void* source,const int64_t* wakes,size_t n,void** output) try {
+    if (!output) return 2;
+    *output=nullptr;
+    if (!source || (n&&!wakes) ||
+        n>std::numeric_limits<size_t>::max()/6) return 2;
+    const auto& owned=*static_cast<const perfsage::StateSourceHandle*>(source);
+    if (!owned || !owned->narrow) return 2;
+    auto graph=std::make_unique<Graph>();
+    for (size_t i=0;i<owned->axes.size();++i) {
+        auto thread=std::make_shared<Thread>();
+        thread->axes=owned->axes[i];
+        graph->threads[owned->tids[i]]=std::move(thread);
     }
     for (size_t i=0;i<n;++i) {
         std::array<int64_t,6> row{};std::copy(wakes+i*6,wakes+(i+1)*6,row.begin());

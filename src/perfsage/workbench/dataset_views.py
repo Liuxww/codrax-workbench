@@ -10,6 +10,11 @@ def public_dataset(db, row):
     value['comparison_capabilities']=metadata.get('comparison_capabilities')
     value['preparation_warnings']=metadata.get('warnings',[])
     request=json.loads(value.pop('request', None) or '{}')
+    from .case_selection import choices
+    if not value.get('manifest'):
+        saved=db.execute('SELECT manifest FROM datasets WHERE id=?',(row['id'],)).fetchone()
+        manifest=json.loads(saved[0] or '{}') if saved else {}
+    value['test_cases']=choices(request,manifest)
     sources=request.get('sources', [])
     assets=[dict(asset) for asset in db.execute(
         'SELECT id,name,side,kind,available FROM assets WHERE dataset_id=? ORDER BY id LIMIT 20', (row['id'],))]

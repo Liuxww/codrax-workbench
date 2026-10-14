@@ -81,6 +81,8 @@ def prepare_function_scope(functions, running, comparison, duration, policy):
     if not isinstance(functions, (list, tuple)) or not isinstance(running, (list, tuple)):
         return None
     encoded = getattr(functions, '_native_scope', None)
+    from .columns import InvocationFunctions
+    if isinstance(functions,InvocationFunctions) and not functions.accepts_running(running):encoded=None
     threads = {row.get('thread_id') for row in functions} if encoded is None else ()
     multi = len(threads)>1
     if multi:
@@ -178,9 +180,15 @@ def prepare_function_scope(functions, running, comparison, duration, policy):
     if multi:
         sources = [sum((thread_sources.get((tid,group),[]) for tid in thread_codes),[])
                    for group in range(len(names))]
-    return FunctionScopePacket(*arrays, tuple(names), tuple(sources), tuple(row[1] for row in deltas),
+    packet=FunctionScopePacket(*arrays, tuple(names), tuple(sources), tuple(row[1] for row in deltas),
         comparison.get('status') in ('paired', 'cohort'), duration, minimum_ms, minimum_ratio,
         call_threads=codes[0],scheduler_threads=codes[1])
+    if isinstance(functions,InvocationFunctions):
+        from .columns import ScopeColumns
+        functions._native_scope=ScopeColumns(None,packet.calls,packet.scheduler,packet.names,packet.ranks,
+            packet.source_ids,packet.call_threads,packet.scheduler_threads)
+        functions._native_running=running
+    return packet
 
 
 @lru_cache(maxsize=8)
@@ -264,6 +272,19 @@ def analyze_function_scope(functions, running, comparison, duration, policy):
 class _Measurement(ctypes.Structure):
     _fields_=[('scope',ctypes.POINTER(_Scope)),('groups',_IP),('loads',_IP)]
 
+from .resource_statistics import _Scope as _ResourceScope
+
+class _AnalysisMeasurement(ctypes.Structure):
+    _fields_=[('functions',ctypes.POINTER(_Measurement)),('function_count',ctypes.c_size_t),
+              ('resources',ctypes.POINTER(_ResourceScope))]
+
+
+@lru_cache(maxsize=8)
+def _measurement_available(library):
+    from .decision_kernel import _bound
+    return (hasattr(library,'perfsage_measure_analysis_scopes') and
+            hasattr(library,'perfsage_function_measurement_abi') and
+            _bound(library,'perfsage_function_measurement_abi',())()==3)
 
 def _project_measurement(names,groups):
     """Each consumer owns its label dictionaries; numerical facts stay read-only."""
@@ -276,15 +297,18 @@ def _project_measurement(names,groups):
     return summary
 
 
-def measure_function_scopes(results):
-    """Batch raw inclusive/exclusive facts; no comparison or cause selection."""
-    from .decision_kernel import supports,_bound
+def _prepare_measurements(results):
+    """Encode independent function scopes and retain immutable cached groups."""
+    from .decision_kernel import supports
     results=list(results);output=[None]*len(results)
     packets=[];positions=[];native_ok=None
     for position,result in enumerate(results):
         functions=result.get('functions',[])
         encoded=getattr(functions,'_native_scope',None)
         cached=getattr(encoded,'measurements',None)
+        from .columns import InvocationFunctions
+        if (isinstance(functions,InvocationFunctions) and not functions.accepts_running(
+                (result.get('resource_context') or {}).get('target_running_intervals') or [])):cached=None
         if cached is not None and len(encoded.calls)==len(functions):
             import numpy as np
             if (not isinstance(cached,np.ndarray) or cached.dtype!=np.int64 or
@@ -295,8 +319,7 @@ def measure_function_scopes(results):
         if native_ok is None:
             from perfsage.interval_ops import native_library
             library=native_library()
-            native_ok=(supports('perfsage_function_measurement_abi') and
-                       _bound(library,'perfsage_function_measurement_abi',())()==2)
+            native_ok=supports('perfsage_measure_analysis_scopes') and _measurement_available(library)
         if not native_ok:continue
         # Inclusive accounting preserves raw keys and arithmetic. The narrow
         # native scope must not normalize empty names or truncate fractions.
@@ -307,17 +330,15 @@ def measure_function_scopes(results):
         packet=prepare_function_scope(functions,(result.get('resource_context') or {}).get('target_running_intervals') or [],
             {},0,dict(function_load_min_duration_ms=0,function_load_min_running_ratio=0))
         if packet is None:continue
+        encoded=getattr(functions,'_native_scope',None)
         buffers=_function_buffers(packet)
         import numpy as np
         loads=np.empty((len(packet.names),6),dtype=np.int64)
         packets.append((packet,buffers,functions,encoded,loads));positions.append(position)
-    if not packets:return output
-    requests=(_Measurement*len(packets))(*[_Measurement(ctypes.pointer(buffers[0]),
-        buffers[2].ctypes.data_as(_IP),loads.ctypes.data_as(_IP)) for packet,buffers,_,_,loads in packets])
-    from perfsage.interval_ops import native_library
-    function=_bound(native_library(),'perfsage_measure_function_scopes',
-                    (ctypes.POINTER(_Measurement),ctypes.c_size_t))
-    if function(requests,len(requests)):return output
+    return output,packets,positions
+
+
+def _project_measurements(output,packets,positions):
     from .columns import ScopeColumns
     from dataclasses import replace
     for position,(packet,buffers,functions,encoded,loads) in zip(positions,packets):
@@ -332,6 +353,34 @@ def measure_function_scopes(results):
             functions._native_scope=replace(encoded,measurements=groups,function_loads=loads)
         output[position]=_project_measurement(packet.names,groups)
     return output
+
+
+def measure_analysis_scopes(results,*,include_functions=True,include_resources=True):
+    """One synchronous boundary for both function and raw resource facts."""
+    from .decision_kernel import supports,_bound
+    from . import resource_statistics
+    results=list(results)
+    if include_functions:output,packets,positions=_prepare_measurements(results)
+    else:output,packets,positions=[None]*len(results),[],[]
+    resource=resource_statistics.prepare(results) if include_resources else None
+    medians=resource.output if resource is not None else [None]*len(results)
+    if not packets and (resource is None or resource.scope is None):return output,medians
+    from perfsage.interval_ops import native_library
+    library=native_library()
+    if not supports('perfsage_measure_analysis_scopes') or not _measurement_available(library):return output,medians
+    requests=(_Measurement*len(packets))(*[_Measurement(ctypes.pointer(buffers[0]),
+        buffers[2].ctypes.data_as(_IP),loads.ctypes.data_as(_IP)) for packet,buffers,_,_,loads in packets])
+    request=_AnalysisMeasurement(requests,len(packets),ctypes.pointer(resource.scope)
+                                 if resource is not None and resource.scope is not None else None)
+    function=_bound(library,'perfsage_measure_analysis_scopes',(ctypes.POINTER(_AnalysisMeasurement),))
+    if function(ctypes.byref(request)):return output,medians
+    if packets:_project_measurements(output,packets,positions)
+    if resource is not None and resource.scope is not None:medians=resource_statistics.project(resource)
+    return output,medians
+
+
+def measure_function_scopes(results):
+    return measure_analysis_scopes(results,include_resources=False)[0]
 
 
 def prepare_running_scope(observation, result, comparison, duration, policy):

@@ -135,7 +135,7 @@ def test_default_duration_threshold_excludes_frames_up_to_33_3ms(refresh):
 @pytest.mark.parametrize('with_event',[False,True])
 def test_event_sync_zero_does_not_fall_back_to_generic_fragments(tmp_path,with_event):
     from perfsage.vnext.legacy_report_adapter import adapt
-    from perfsage.vnext.report import render
+    from report_oracle import render
     trace=tmp_path/'normal.ftrace'
     lines=[
         'reader-10 ( 10) [001] .... 100.000000: tracing_mark_write: B|10|Choreographer#doFrame 42',

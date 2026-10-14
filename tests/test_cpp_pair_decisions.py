@@ -1,12 +1,19 @@
 import random
 import pytest
-from perfsage.analysis.paired_kernel import decide,decide_many,STATES
+from perfsage.analysis.paired_kernel import decide_many,STATES
 from perfsage.analysis.decision_kernel import supports
+
+
+def decide(*request):
+    return decide_many([request])[0]
 
 
 @pytest.fixture(autouse=True)
 def native_pair():
     if not supports('perfsage_decide_pairs'):pytest.skip('pair decision unavailable')
+    from perfsage.interval_ops import native_library
+    from perfsage.analysis.decision_kernel import _bound
+    if _bound(native_library(),'perfsage_pair_decision_abi',())()!=2:pytest.skip('raw candidate ABI unavailable')
 
 
 def test_raw_pair_decision_preserves_conservative_budget_and_ties():
@@ -64,7 +71,8 @@ def test_batch_one_call_and_unsupported_siblings(monkeypatch):
     assert [result['final'][1] for result in results if result is not None]==[90]*3
 
 
-def test_invalid_later_request_leaves_complete_batch_outputs_untouched():
+@pytest.mark.parametrize('invalid',['threshold','contribution_overflow'])
+def test_invalid_later_request_leaves_complete_batch_outputs_untouched(invalid):
     import ctypes
     import numpy as np
     from perfsage.interval_ops import native_library
@@ -72,11 +80,12 @@ def test_invalid_later_request_leaves_complete_batch_outputs_untouched():
     from perfsage.analysis.decision_kernel import _bound
     states=np.asarray([100]*5+[10]*5,dtype=np.int64)
     flags=np.asarray([0,0,1,1],dtype=np.int64)
-    candidates=np.asarray([[0,0,2**63-1]],dtype=np.int64)
-    outputs=[np.full(n,99,dtype=np.int64) for n in (12,15,9,12,15,9)]
+    candidates=[np.asarray([[0,0,2**63-1,-1 if i==1 and invalid=='contribution_overflow' else 0]],dtype=np.int64)
+                for i in range(2)]
+    outputs=[np.full(n,99,dtype=np.int64) for n in (12,15,9,1,12,15,9,1)]
     ptr=lambda x:x.ctypes.data_as(_IP)
-    requests=(_Request*2)(*[_Request(ptr(states),500,50,2 if i==0 else 0,
-        ptr(flags),ptr(candidates),1,*[ptr(x) for x in outputs[i*3:i*3+3]]) for i in range(2)])
+    requests=(_Request*2)(*[_Request(ptr(states),500,50,0 if i==1 and invalid=='threshold' else 2,
+        ptr(flags),ptr(candidates[i]),1,*[ptr(x) for x in outputs[i*4:i*4+4]]) for i in range(2)])
     function=_bound(native_library(),'perfsage_decide_pairs',(ctypes.POINTER(_Request),ctypes.c_size_t))
     assert function(requests,2)==2
     assert all((x==99).all() for x in outputs)
@@ -88,3 +97,18 @@ def test_maximum_candidate_contribution_is_clipped_without_overflow():
     result=decide(a,b,2,[0,0,1,1],{'running':[2**63-1]})
     assert result['witnesses'][0].tolist()==[0,90,1]
     assert result['final'][1:3].tolist()==[90,0]
+
+
+def test_raw_dual_measurements_match_quantified_oracle_and_guard_overflow():
+    rng=random.Random(425)
+    a=dict(start_ns=0,end_ns=100,result={'states_ns':{'running':100}})
+    b=dict(start_ns=0,end_ns=10,result={'states_ns':{'running':10}})
+    for _ in range(100):
+        values=[(rng.randrange(-200,200),rng.randrange(-200,200)) for _ in range(12)]
+        expected=[max(0,left-right) for left,right in values]
+        raw=decide(a,b,2,[0,0,1,1],{'running':values})
+        quantified=decide(a,b,2,[0,0,1,1],{'running':expected})
+        assert raw['candidate_amounts']['running']==expected
+        for key in ('plan','witnesses','final'):assert (raw[key]==quantified[key]).all()
+    assert decide(a,b,2,[0,0,1,1],{'running':[(2**63-1,-1)]}) is None
+    assert decide(a,b,2,[0,0,1,1],{'running':[(-2**63,2**63-1)]})['candidate_amounts']['running']==[0]

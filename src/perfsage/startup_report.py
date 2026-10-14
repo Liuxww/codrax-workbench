@@ -25,6 +25,34 @@ def fmt(value, unit=''):
     return '—' if value is None else ('%.2f' % value).rstrip('0').rstrip('.')+unit
 
 
+def latency_comparison_html(label, comparison):
+    """Emphasize material changes without changing analysis or its evidence."""
+    entries=sorted((item for item in comparison['entries'] if abs(item['delta_ms'])>=2),
+                   key=lambda item:-abs(item['delta_ms']))
+    if not entries:return ''
+    direction=-1 if comparison['delta_ms']<0 else 1
+    changes=[item for item in entries if item['delta_ms']*direction>0]
+    minimum=max(2,abs(comparison['delta_ms'])*.05)
+    primary=[item for item in changes if abs(item['delta_ms'])>=minimum][:3]
+    # Near-cancelling increases/decreases still need a visible main change.
+    if not primary and changes:primary=changes[:1]
+    offsets=[item for item in entries if item['delta_ms']*direction<0
+             and abs(item['delta_ms'])>=max(2,abs(comparison['delta_ms'])*.1)]
+    if offsets:primary.append(offsets[0])
+    selected={id(item) for item in primary}
+    remaining=[item for item in entries if id(item) not in selected]
+    def render(items):
+        return table(['耗时片段','阶段','本次目标','基线均值','差值'],[
+            [e(item['label'])+(' · <b class="bad">目标新增</b>' if item.get('change_kind')=='target_only' else ''),
+             LABELS[item['phase']],fmt(item['target_ms'],' ms'),fmt(item['baseline_ms'],' ms'),
+             '<b class="bad">'+fmt(item['delta_ms'],' ms')+'</b>' if item['delta_ms']>0 else fmt(item['delta_ms'],' ms')]
+            for item in items])
+    return ('<h3>'+e(label)+'耗时差异 '+fmt(comparison['delta_ms'],' ms')+'</h3>'+
+            '<div class="startup-latency-focus">'+render(primary)+'</div>'+
+            ('<details class="startup-latency-details"><summary>其他差异明细</summary>'+render(remaining)+'</details>'
+             if remaining else ''))
+
+
 def supplementary_evidence(row):
     from .analysis.impact import prioritize_conclusions
     causes=prioritize_conclusions([classify_java_lock_cause(cause)
@@ -384,15 +412,9 @@ def render_startup_report(result):
             fmt(item['duration_ms'],' ms')] for item in flow])) if flow else ''
         budgets = []
         for comparison in row.get('latency_comparisons', []):
-            entries = [item for item in comparison['entries'] if abs(item['delta_ms']) >= 2]
-            budgets.append('<h3>'+(first_label if comparison['endpoint']=='first_frame_us' else
+            budgets.append(latency_comparison_html(first_label if comparison['endpoint']=='first_frame_us' else
                                   '观察区间' if (row.get('milestone_evidence') or {}).get('complete')=='external_Excel_interval_end'
-                                  else '启动完成')+
-                '耗时差异 '+fmt(comparison['delta_ms'],' ms')+'</h3>'+
-                table(['耗时片段','阶段','本次目标','基线均值','差值'],[
-                    [e(item['label'])+(' · <b class="bad">目标新增</b>' if item.get('change_kind')=='target_only' else ''),LABELS[item['phase']],fmt(item['target_ms'],' ms'),fmt(item['baseline_ms'],' ms'),
-                     '<b class="bad">'+fmt(item['delta_ms'],' ms')+'</b>' if item['delta_ms']>0 else fmt(item['delta_ms'],' ms')]
-                    for item in entries]) if entries else '')
+                                  else '启动完成',comparison))
         fs = [f for f in result['findings'] if f['application_name']==row['application_name'] and any(a['startup_id']==row['startup_id'] and a['trace_id']==row['trace_id'] for a in f['affected'])]
         paired=row.get('startup_comparison')
         ref = (next((b for b in baselines if b['trace_id']==paired.get('baseline_trace_id')

@@ -7,7 +7,7 @@ from perfsage.analysis.decision_kernel import supports
 
 @pytest.fixture(autouse=True)
 def native_measurements():
-    if not supports('perfsage_function_measurement_abi'):pytest.skip('raw measurement batch ABI unavailable')
+    if not supports('perfsage_measure_analysis_scopes'):pytest.skip('unified raw measurement batch ABI unavailable')
 
 
 def fact(seed=1):
@@ -37,13 +37,71 @@ def test_both_sides_cross_native_boundary_once(monkeypatch):
     bound=decision_kernel._bound;calls=[]
     def record(library,name,signature):
         function=bound(library,name,signature)
-        if name!='perfsage_measure_function_scopes':return function
-        def execute(*args):calls.append(int(args[1]));return function(*args)
+        if name!='perfsage_measure_analysis_scopes':return function
+        def execute(*args):
+            import ctypes
+            calls.append(ctypes.cast(args[0],ctypes.POINTER(core._AnalysisMeasurement)).contents.function_count)
+            return function(*args)
         return execute
     monkeypatch.setattr(decision_kernel,'_bound',record)
     monkeypatch.setattr(paired_facts,'_reference_function_summary',lambda *a:pytest.fail('supported measurement used oracle'))
     assert paired_facts.function_summaries(values)==expected
     assert calls==[2]
+
+
+def test_pair_functions_and_resources_share_one_computation_boundary(monkeypatch):
+    import ctypes
+    from perfsage.analysis import decision_kernel
+    left=fact(5);right=fact(6)
+    for result,frequency in ((left,10),(right,4)):
+        result['resource_context']['cpu_frequency_points']=[{'frequency':frequency}]
+    a=dict(observation_id='target',start_ns=0,end_ns=1000,result=left)
+    b=dict(observation_id='baseline',start_ns=0,end_ns=900,result=right)
+    expected=paired_facts.measure_pair(a,b);calls=[];bound=decision_kernel._bound
+    def tracked(library,name,args):
+        function=bound(library,name,args)
+        if name!='perfsage_measure_analysis_scopes':return function
+        def execute(*values):
+            request=ctypes.cast(values[0],ctypes.POINTER(core._AnalysisMeasurement)).contents
+            calls.append((request.function_count,request.resources.contents.axis_count))
+            return function(*values)
+        return execute
+    monkeypatch.setattr(decision_kernel,'_bound',tracked)
+    def forbidden(*args):pytest.fail('combined pair measurement invoked a reference calculation')
+    monkeypatch.setattr(paired_facts,'_reference_function_summary',forbidden)
+    monkeypatch.setattr(paired_facts,'_reference_frequency_medians',forbidden)
+    assert paired_facts.measure_pair(a,b)==expected
+    assert calls==[(2,4)]
+
+
+def test_retired_function_only_export_is_not_present():
+    from perfsage.interval_ops import native_library
+    library=native_library()
+    assert library.perfsage_function_measurement_abi()==3
+    assert not hasattr(library,'perfsage_measure_function_scopes')
+
+
+@pytest.mark.parametrize('invalid',['functions','resources'])
+def test_combined_invalid_component_keeps_all_outputs_untouched(invalid):
+    import ctypes
+    import numpy as np
+    from perfsage.interval_ops import native_library
+    from perfsage.analysis import resource_statistics
+    from perfsage.analysis.decision_kernel import _bound
+    result=fact();packet=core.prepare_function_scope(result['functions'],
+        result['resource_context']['target_running_intervals'],{},0,{})
+    buffers=core._function_buffers(packet)
+    buffers[2].fill(99);loads=np.full((len(packet.names),6),99,dtype=np.int64)
+    functions=(core._Measurement*1)(core._Measurement(ctypes.pointer(buffers[0]),
+        buffers[2].ctypes.data_as(core._IP),loads.ctypes.data_as(core._IP)))
+    resources=resource_statistics.prepare([{'resource_context':{'cpu_frequency_points':[{'frequency':7}]}}])
+    resources.columns[-1].fill(99)
+    if invalid=='resources':resources.scope.axes[1]=100
+    else:functions[0].groups=None
+    request=core._AnalysisMeasurement(functions,1,ctypes.pointer(resources.scope))
+    function=_bound(native_library(),'perfsage_measure_analysis_scopes',(ctypes.POINTER(core._AnalysisMeasurement),))
+    assert function(ctypes.byref(request))==2
+    assert np.all(buffers[2]==99) and np.all(loads==99) and np.all(resources.columns[-1]==99)
 
 
 def test_unsupported_names_and_fractions_do_not_change_arithmetic_or_siblings():

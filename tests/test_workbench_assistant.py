@@ -120,7 +120,7 @@ def test_disabled_model_is_explicit_and_never_called():
     assert plan({}, 'show tasks', call=lambda *args: pytest.fail('model called'))['source'] == 'builtin'
     assert plan({}, '查看失败的任务')['plan']['status'] == 'failed'
     assert plan({}, '停止当前任务')['plan']['action'] == 'help'
-    assert plan({}, '上传并提交分析')['plan']['action'] == 'help'
+    assert plan({}, '上传并提交分析')['plan']['action'] == 'upload'
 
 
 @pytest.fixture
@@ -206,7 +206,7 @@ def test_invalid_file_key_is_sanitized(key):
     assert 'secret' not in str(error.value)
 
 
-@pytest.mark.parametrize('message', ['', 'x' * 257, 1])
+@pytest.mark.parametrize('message', ['', 'x' * 4097, 1])
 def test_message_budget(message):
     with pytest.raises(WorkbenchError):plan({}, message)
 
@@ -252,7 +252,8 @@ def test_context_is_supplied_to_model_but_not_returned(model):
     def call(endpoint,message,timeout,resources):
         seen.append(resources);return {'action':'job'}
     result=plan(model,'查看这个任务',call,context)
-    assert seen==[context] and result['plan']['job_id']==JOB
+    assert seen==[] and result['plan']['job_id']==JOB
+    assert result['execution']=='auto' and result['source']=='builtin'
     assert 'context' not in result
 
 

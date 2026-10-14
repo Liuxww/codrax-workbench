@@ -56,9 +56,21 @@ acceptance-cases.json 将评审项映射为实现验收场景。仓库设计一�
 
 用户已在设计评审后授权以控制台为主分模块执行效率重构。当前进度与每模块替代、验收、旧实现清理见 batch-efficiency-plan.md；不得把计划中的后续能力当作已经实施。
 
+当前P2数值状态组合点为FactQueryIndex.state_source：规范五状态源在C++拥有不可变轴，Running、等待图及后续函数上下文共享同一代际。StateSource包装只装配输入、能力和生命周期，根因及统计仍在原共同模块；跨进程只传事实，不传源句柄。独立Running保留非规范状态声明用途，旧等待源重复状态登记已删除。此步骤消除登记复制，不代表Python事实展开、递归交付或完整KernelSession已迁移。
+
+窗口扩展组合点为fact_generation.reuse_generation及FactQueryIndex.fork_unchanged；仅同一不可变适配器的类型化事实可跨代际保留引用，不迁移调查决策。状态源ABI 2使用perfsage_state_source_update同步复用前代轴及登记变化轴，旧冷登记接口删除；初次也委托此入口。对象来源证明不进入事实字段或持久结果，Python装配和C++共享拥有者边界保持。
+
+首次状态列组合点为prepared_states.StateColumnsBuilder：NumPy收集已装配数值，C++准备ABI 1验证并交付独立只读轴，PreparedStateTarget只提供存在性及原子安装。interval_ops的私有预备构造借用该轴，公开构造继续完整验证；state_buffer_kernel支持只读输入。只接管状态列准备，不表示字典事实装配、函数／事件编码或完整整帧调查已迁移。
+
 ### HTTP 直链接入的当前组合点
 
 workbench/link_inputs.py 对应类图 LinkInputAcquisition，app.download-links 仅验证/登记，worker 的 prepare 分支执行下载后委托 common preparation；version_path_downloads.download_url 与 UploadSink.finish(dataset_context=...) 是共用传输和带 attempt 栅栏的发布接口。未将 HTTP 下载加入分析决策，也未改变普通 Trace、窗口或确定性规则。已有版本下载保留 version_context 兼容接口，普通上传和共享目录无需迁移；新增字段存于原 request，无新增数据库表。
 ### 当前结果保留实现
 
+共享目录发现/准备继续位于 workbench.inputs，共用 source_identity 的 immutable_shared/1：新准备的已注册兼容根原始 Trace 也走现有元数据身份分支，不重新定义文件身份。InputProgress 只负责节流和进度投影，worker 的既有 save_projection/公开 execution_progress 对接控制台列表与详情；CIFS 返回的 OSError 归为可重试输入不可用，不发布不完整发现清单。旧已发布内容身份与取消/恢复约定保留；内核 D 状态不能由 Python 异常转换解除。
+
+丢帧版本任务已将输入获取接入既有 case_scheduler/engine 用例执行组合点：window_tasks.submit_source_plan 冻结小型源计划，run_pipeline.AnalysisContext 注入 BatchSourceLifecycle，workbench.VersionSourceLifecycle 拥有下载与原始资产回收。调度器预留 worker/驻留字节，检查点提交并关闭查询后再释放原始资产；旧版本准备继续委托同一 version_transfer.acquire_item。只接通 Trace 丢帧入口，不代表启动、独立窗口或分布式资源租约改造已完成。
+
 result_retention.working_targets/clean_completed_run 是各入口共用的独占文件规则；workbench/result_cleanup_plan.py 只提供所有权与完成证明，result_cleanup.py 负责重新验证、共享派生数据脱离和后台回收，Scheduler 只触发独立维护线程。类图 RetentionService 同步计划/执行边界。任务执行 facade 的可选 defer_retention 用于宿主最终状态，未引入配置系统或不同分析规则。迁移旧共享缓存采用证明后回收，未知/未完成消费者继续保留，不能直接把整个工作区当作可删除缓存。
+
+对话控制台实现映射：ConsoleIntentRouter = workbench/assistant_intents.py，资源绑定与字段契约保持在 assistant_actions.py，assistant.py 组合 builtin / model 回答；ConsoleActionExecutor = web/app.js 的 applyAssistantPlan / assistantRunMutation / runAssistantAnalysis。自动执行只移除已明确指令的二次 UI 确认，继续委托原分析、输入、任务与账号 API。01-application 类图同步逻辑值与模块，未为图中的名称增加包装类。模型声明不得授权执行，根因规则、取证、预算与缓存版本无迁移；任务操作、来源解析、取消/会话与 API 权限行为测试是上线门禁。

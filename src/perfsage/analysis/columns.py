@@ -3,6 +3,27 @@ from dataclasses import dataclass
 import numpy as np
 
 
+class InvocationFunctions(list):
+    """Borrow records within one immutable invocation, not a source cache."""
+    def __reduce_ex__(self,protocol):return list,(list(self),)
+
+    def accepts_running(self,rows):
+        previous=getattr(self,'_native_running',None)
+        return previous is rows or (previous is not None and not previous and not rows)
+
+
+def borrowed_i64(pointer, count, width):
+    """Read-only result view; consume before the owning native handle is freed.
+
+    Projectors must materialize public scalars/containers, not retain this view.
+    No numeric result is copied merely to restore its Python labels.
+    """
+    column = (np.ctypeslib.as_array(pointer, shape=(count,)) if count else
+              np.empty(0, dtype=np.int64)).reshape(-1, width)
+    column.flags.writeable = False
+    return column
+
+
 @dataclass(frozen=True)
 class ScopeColumns:
     owner: object

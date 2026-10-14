@@ -97,8 +97,8 @@ def test_explicit_short_id_resolves_beyond_recent_tasks():
     from types import SimpleNamespace
     from perfsage.workbench.assistant_actions import resource_context,resolve_job
     connection=sqlite3.connect(':memory:');connection.row_factory=sqlite3.Row
-    for sql in ('CREATE TABLE jobs(id,kind,status,created)', 'CREATE TABLE datasets(id,status,created)',
-                'CREATE TABLE profiles(id,name)','CREATE TABLE import_roots(id,label)',
+    for sql in ('CREATE TABLE jobs(id,kind,status,created)', 'CREATE TABLE datasets(id,status,created,request)',
+                'CREATE TABLE profiles(id,name)','CREATE TABLE import_roots(id,label,path)',
                 'CREATE TABLE users(id,username,enabled)'):
         connection.execute(sql)
     old='job-293b8307aea644db81416b1518f710f5'

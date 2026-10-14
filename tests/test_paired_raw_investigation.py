@@ -50,6 +50,24 @@ def test_pair_recomputes_raw_deltas_when_comparison_is_absent_or_stale():
         assert target==original
 
 
+def test_pair_raw_measurements_and_root_investigation_share_only_fact_columns(monkeypatch):
+    from perfsage.analysis import core
+    from perfsage.analysis.decision_kernel import supports
+    import pytest
+    if not supports('perfsage_measure_analysis_scopes'):pytest.skip('native measurement unavailable')
+    target=finding('t',100_000_000,100_000_000);baseline=finding('b',5_000_000,5_000_000)
+    before=deepcopy((target,baseline));packets=[];original=core._function_buffers
+    def tracked(packet):packets.append(packet);return original(packet)
+    monkeypatch.setattr(core,'_function_buffers',tracked)
+    result=investigate_pair(target,baseline)
+    assert result['status']=='explained' and result['explained_ns']==95_000_000
+    assert (target,baseline)==before and type(target['result']['functions']) is list
+    measured=[packet for packet in packets if packet.measured_loads is None]
+    investigated=[packet for packet in packets if packet.measured_loads is not None]
+    assert len(measured)==2 and investigated
+    assert any(packet.calls is measured[0].calls and packet.measured_loads is not None for packet in investigated)
+
+
 def test_pair_investigates_largest_state_delta_first_not_fixed_state_order(monkeypatch):
     import perfsage.analysis.paired as paired
     target=finding('t',100_000_000,30_000_000)

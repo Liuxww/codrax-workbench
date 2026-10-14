@@ -7,6 +7,13 @@
 namespace {
 using Spans=std::vector<perfsage::Span>;
 struct Result {std::array<std::vector<int64_t>,4> columns;};
+size_t first_rule(uint64_t mask) {
+    size_t index=0;
+    for (const auto shift:{32U,16U,8U,4U,2U,1U}) {
+        if (!(mask & ((uint64_t(1)<<shift)-1))) {mask>>=shift;index+=shift;}
+    }
+    return index;
+}
 Spans intersect(int64_t a,int64_t b,const Spans& spans) {
     Spans output;
     for (auto [left,right]:spans) {
@@ -28,9 +35,10 @@ bool emit(Result& result,int64_t code,Spans spans,const std::vector<int64_t>& ma
     return true;
 }
 }
+PERFSAGE_KERNEL int perfsage_supplementary_work_abi() {return 2;}
 PERFSAGE_KERNEL int perfsage_analyze_supplementary_work(const PerfsageSupplementaryScope* input,void** output) try {
     if (!output) return 2;*output=nullptr;
-    if (!input || input->abi_version!=1 || input->end<=input->start || input->minimum<1 || input->rule_count>62) return 2;
+    if (!input || input->abi_version!=2 || input->end<=input->start || input->minimum<1 || input->rule_count>62) return 2;
     for (const auto value:{input->start,input->end,input->minimum})
         if (value<-9007199254740991LL || value>9007199254740991LL) return 2;
     const std::array<std::pair<const int64_t*,size_t>,4> columns{{{input->functions,input->function_count},
@@ -49,33 +57,66 @@ PERFSAGE_KERNEL int perfsage_analyze_supplementary_work(const PerfsageSupplement
         states[static_cast<size_t>(row[0])][static_cast<size_t>(row[1])].emplace_back(row[2],row[3]);
     }
     auto result=std::make_unique<Result>();
-    for (size_t rule=0;rule<input->rule_count;++rule) {
-        const auto flags=input->rules[rule];if (flags<0 || flags>31) return 2;
-        Spans combined;std::vector<int64_t> markers;
-        for (size_t i=0;i<input->function_count;++i) {
-            const auto* row=input->functions+i*6;
-            if (row[0]!=static_cast<int64_t>(i) || row[3]<0) return 2;
-            if (!row[4] || !(row[3] & (int64_t(1)<<rule))) continue;
-            const auto a=std::max(input->start,row[1]),b=std::min(input->end,row[2]);
-            if (b<=a) continue;
+    for (size_t rule=0;rule<input->rule_count;++rule)
+        if (input->rules[rule]<0 || input->rules[rule]>31) return 2;
+    if (!input->function_count) {*output=result.release();return 0;}
+    std::vector<Spans> combined(input->rule_count);
+    std::vector<std::vector<int64_t>> markers(input->rule_count),missing(input->rule_count);
+    std::vector<size_t> ipc;
+    const auto allowed=(uint64_t(1)<<input->rule_count)-1;
+    for (size_t i=0;i<input->function_count;++i) {
+        const auto* row=input->functions+i*6;
+        // The old rule loop validated these fields only when rules existed.
+        if (input->rule_count && (row[0]<0 || row[3]<0)) return 2;
+        if (row[5]) ipc.push_back(i);
+        if (!row[4]) continue;
+        auto mask=static_cast<uint64_t>(row[3]) & allowed;
+        if (!mask) continue;
+        const auto a=std::max(input->start,row[1]),b=std::min(input->end,row[2]);
+        if (b<=a) continue;
+        // Different rules often request the same state set. Compute its
+        // clipped union once for this function, not once for every rule.
+        auto measure=[&](size_t flags) {
             Spans selected;
-            for (size_t k=0;k<5;++k) if (flags & (int64_t(1)<<k))
+            for (size_t k=0;k<5;++k) if (flags & (size_t(1)<<k))
                 selected.insert(selected.end(),states[i][k].begin(),states[i][k].end());
-            auto exact=intersect(a,b,selected);
-            if (exact.empty()) result->columns[3].insert(result->columns[3].end(),{static_cast<int64_t>(rule),static_cast<int64_t>(i)});
+            return intersect(a,b,selected);
+        };
+        auto record=[&](size_t rule,const Spans& exact) {
+            if (exact.empty()) missing[rule].push_back(row[0]);
             else {
-                markers.push_back(static_cast<int64_t>(i));combined.insert(combined.end(),exact.begin(),exact.end());
+                markers[rule].push_back(row[0]);
+                combined[rule].insert(combined[rule].end(),exact.begin(),exact.end());
             }
+        };
+        if (!(mask & (mask-1))) {
+            const auto rule=first_rule(mask);
+            record(rule,measure(static_cast<size_t>(input->rules[rule])));
+            continue;
         }
-        if (!emit(*result,static_cast<int64_t>(rule),std::move(combined),markers,input->minimum)) return 2;
+        std::array<Spans,32> exact;uint32_t measured=0;
+        while (mask) {
+            const auto rule=first_rule(mask);mask&=mask-1;
+            const auto flags=static_cast<size_t>(input->rules[rule]);
+            const auto bit=uint32_t(1)<<flags;
+            if (!(measured & bit)) {
+                exact[flags]=measure(flags);measured|=bit;
+            }
+            record(rule,exact[flags]);
+        }
+    }
+    // Projection order remains rule-major, with original function order.
+    for (size_t rule=0;rule<input->rule_count;++rule) {
+        for (auto index:missing[rule]) result->columns[3].insert(result->columns[3].end(),{static_cast<int64_t>(rule),index});
+        if (!emit(*result,static_cast<int64_t>(rule),std::move(combined[rule]),markers[rule],input->minimum)) return 2;
     }
     for (size_t pair=0;pair<input->endpoint_count;++pair) {
         const auto a=input->endpoints[pair*2],b=input->endpoints[pair*2+1];
         Spans waits;std::vector<int64_t> markers;
-        for (size_t i=0;i<input->function_count;++i) {
+        for (auto i:ipc) {
             const auto* row=input->functions+i*6;
-            if (!row[5] || !(row[1]<=a && a<row[2])) continue;
-            markers.push_back(static_cast<int64_t>(i));
+            if (!(row[1]<=a && a<row[2])) continue;
+            markers.push_back(row[0]);
             for (size_t state=2;state<5;++state) waits.insert(waits.end(),states[i][state].begin(),states[i][state].end());
         }
         if (!emit(*result,static_cast<int64_t>(input->rule_count+pair),

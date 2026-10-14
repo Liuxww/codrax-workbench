@@ -152,6 +152,8 @@ body:has(#workspace:not([hidden]))>.account-menu .account-actions{top:auto;botto
 #duration-threshold-field[hidden]{display:none!important}
 /* Upload is role-neutral; legacy controls retain API compatibility only. */
 label:has(>#upload-side),label:has(>#directory-side){display:none}
+#directory-browse{margin-right:12px}
+#directory-submit{margin-top:16px}
 #dataset-selection .check{display:flex;align-items:center;gap:12px;padding:10px 0}
 #dataset-selection .check[hidden]{display:none!important}
 #dataset-selection .check>span{flex:1;min-width:0;overflow-wrap:anywhere}

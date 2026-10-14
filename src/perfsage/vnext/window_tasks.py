@@ -74,6 +74,32 @@ def submit_startup_task(workspace,request_id,inputs,*,configuration,baseline=Non
     return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,kind='startup')
 
 
+def submit_source_plan(workspace,request_id,sources,*,configuration,metrics=None):
+    """Freeze immutable locators; the owning worker acquires bytes per execution."""
+    from .source_lifecycle import validate_plan
+    if not isinstance(configuration,dict):raise ValueError('configuration must be an object')
+    sources=validate_plan(sources)
+    if not any(row['side']=='target' for row in sources):raise ValueError('source plan needs target inputs')
+    snapshots={}
+    for context in (configuration.get('source_contexts') or {}).values():
+        for path in list(context.get('operation_files',[]))+list(context.get('io_map_files',[]))+([context['io_map_file']] if context.get('io_map_file') else []):
+            snapshots[str(Path(path).resolve())]=digest(path)
+    for row in sources:
+        if not row.get('acquisition_ref'):snapshots[row['path']]=_input_identity(row['path'],configuration)
+    if configuration.get('local_tool_directory'):
+        for name in ('scope_catalog.py','io_file_map.py'):
+            path=Path(configuration['local_tool_directory'])/name
+            if path.is_file():snapshots[str(path.resolve())]=digest(path)
+    if metrics is not None:
+        metrics=str(Path(metrics).resolve())
+        if not Path(metrics).is_file():raise ValueError('metric file missing')
+        snapshots[metrics]=digest(metrics)
+    request=dict(schema=VERSION,kind='trace',metrics=metrics,inputs=[row['path'] for row in sources if row['side']=='target'],
+        baseline=[row['path'] for row in sources if row['side']=='baseline'],planned_sources=sources,
+        configuration=configuration,sources=snapshots,engine_revision=_engine_revision())
+    return _submit(workspace,request_id,request)
+
+
 def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,kind):
     """Freeze an explicit Trace file set, not a mutable directory glob."""
     from .importer import _directory_candidates,_trace_candidate
@@ -175,7 +201,7 @@ def cancel_window_task(workspace,run_id):
     return window_task_status(workspace,run_id)
 
 
-def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False):
+def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,source_lifecycle=None):
     """External queue calls this synchronously; leases prevent duplicate workers.
 
     Fence checkpoints are committed per source, with successful rows retained.
@@ -246,11 +272,15 @@ def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False):
                 else:
                     execution.mkdir(parents=True)
                     atomic_text(marker,json.dumps(dict(identity=initialization)))
+                options=dict(planned_sources=request['planned_sources']) if request.get('planned_sources') else {}
+                if options and source_lifecycle is None:raise ValueError('source plan requires acquisition owner')
                 create_run(request['inputs'],Path(workspace).resolve()/'e',run_id=run_id,baseline=request['baseline'],
-                    metrics=request.get('metrics'),analysis_config=request['configuration'],tool_dir=request['configuration'].get('local_tool_directory') or run/'tools',resume_import=True)
+                    metrics=request.get('metrics'),analysis_config=request['configuration'],tool_dir=request['configuration'].get('local_tool_directory') or run/'tools',resume_import=True,**options)
             if is_cancelled():
                 result={'status':'cancelled'}
-            else:result=analyze_run(execution,resume=resume,publication_guard=publication_guard)
+            else:
+                options=dict(source_lifecycle=source_lifecycle) if request.get('planned_sources') else {}
+                result=analyze_run(execution,resume=resume,publication_guard=publication_guard,**options)
         elif request['kind']=='startup':
             append_event(run,stage='startup',finished=0,unit='startups')
             from ..startup_checkpoint import startup_identity,encode_decision,decode_decision

@@ -1,23 +1,19 @@
 """Render vnext analysis through the shared report projection."""
 
 
-def render(result):
-    return ''.join(render_chunks(result))
-
-
-def render_chunks(result, transform=None):
-    """Render vNext data with the established six-page product UI."""
-    from perfsage.reporting import ReportRenderer
-    from .legacy_report_adapter import adapt
-    data=adapt(result)
-    yield from _render_projected(data,result,transform)
-
-
-def render_saved_chunks(path,transform=None):
+def render_saved_chunks(path,transform=None,projection=None,*,frame_rows=None):
     from pathlib import Path
     from .external_report import project_report
-    with project_report(path) as (data,result):
-        yield from _render_projected(data,result,transform,scratch_dir=Path(path).parent)
+    with project_report(path,frame_rows=frame_rows) as (data,result):
+        if projection is None:
+            yield from _render_projected(data,result,transform,scratch_dir=Path(path).parent)
+        else:
+            from .external_rows import JsonRows
+            with JsonRows(directory=Path(path).parent) as frames:
+                for row in data.get('frame',{}).get('items') or []:frames.append_row(projection(row))
+                shell=dict(data,frame=dict(data['frame'],items=[]))
+                clean=projection(shell);clean['frame']['items']=frames
+                yield from _render_projected(clean,projection(result),transform,scratch_dir=Path(path).parent)
 
 
 def _render_projected(data,result,transform,scratch_dir=None):

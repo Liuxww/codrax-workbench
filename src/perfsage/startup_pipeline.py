@@ -25,7 +25,8 @@ from .diagnostics import PipelineDiagnostics
 LOG = logging.getLogger('perfsage.pipeline')
 
 
-def _parse_cached(path, cache, windows_us=None, *, immutable_identity=None, trace_streamer_config=None, prepared_source=None):
+def _parse_cached(path, cache, windows_us=None, *, immutable_identity=None, trace_streamer_config=None, prepared_source=None,
+                  retain_resource_context=False):
     source = Path(path).resolve()
     source_row=prepared_source if prepared_source is not None else scan([source],max_bytes=1024*1024*1024,workers=1,
                     immutable_sources={str(source):immutable_identity} if immutable_identity else None)[0].to_dict()
@@ -53,7 +54,8 @@ def _parse_cached(path, cache, windows_us=None, *, immutable_identity=None, trac
         from .trace_streamer import open_fact_index
         with open_fact_index(raw, windows or None) as index:
             metadata=raw
-            raw=compact_snapshot(index,raw.get('source_format','text_ftrace'),windows=windows or None)
+            raw=compact_snapshot(index,raw.get('source_format','text_ftrace'),windows=windows or None,
+                                 retain_resource_context=retain_resource_context)
             if metadata.get('_fact_index_kind')=='trace_streamer':
                 raw.update(extractor_backend='official_trace_streamer',scheduler_backend='official_sqlite_windowed',
                            marker_backend='official_sqlite_windowed',adapter_caveats=metadata['adapter_caveats'],

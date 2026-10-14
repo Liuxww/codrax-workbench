@@ -105,7 +105,8 @@ class StageCache:
 
     @staticmethod
     def _canonical_fragments(value):
-        return json.JSONEncoder(ensure_ascii=False,sort_keys=True,allow_nan=False).iterencode(value)
+        from .canonical_json import fragments
+        return fragments(value)
 
     @classmethod
     def _canonical_bytes(cls,value):

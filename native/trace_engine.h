@@ -19,8 +19,14 @@ PERFSAGE_KERNEL int perfsage_sleep_aggregate(const int64_t*,size_t,const int64_t
 // Scheduler columns: start,end,state (five states; exited is omitted by adapter).
 PERFSAGE_KERNEL int perfsage_trace_thread_register(const int64_t*,size_t,
     const int64_t*,size_t,void**);
+PERFSAGE_KERNEL int perfsage_trace_thread_from_source(const int64_t*,size_t,const void*,size_t,void**);
 PERFSAGE_KERNEL void perfsage_trace_thread_free(void*);
 PERFSAGE_KERNEL int perfsage_trace_context_abi();
+// Synchronous strided mmap reduction, preserving per-chunk ascending TID and
+// event-kind order. Output 0: tid,min timestamp,min line at that timestamp;
+// output 1: kind offset,first original position. kind_offset==stride disables it.
+PERFSAGE_KERNEL int perfsage_compact_metadata_abi();
+PERFSAGE_KERNEL int perfsage_compact_metadata(const void*,size_t,size_t,size_t,size_t,size_t,size_t,void**);
 // One call selects functions, clips them, measures five states and builds the
 // downstream decision packet. Results own their buffers independently of context.
 // Scope columns: start,end,need_competitors. Optional source shares registered
@@ -34,10 +40,10 @@ PERFSAGE_KERNEL int perfsage_trace_result_view(const void*,int64_t,const int64_t
 PERFSAGE_KERNEL void perfsage_trace_result_free(void*);
 
 // Wake columns: wakee,wait_start,timestamp,waker,source_line,source_index.
-// The graph shares immutable thread contexts; freeing a registration handle
-// does not invalidate a graph holding those axes.
-PERFSAGE_KERNEL int perfsage_wait_graph_register(const int64_t*,const void* const*,size_t,
-    const int64_t*,size_t,void**);
+// One source registration borrows five-state packed axes synchronously and
+// owns its validated numeric indexes. No per-thread empty function contexts.
+PERFSAGE_KERNEL int perfsage_wait_graph_source_abi();
+PERFSAGE_KERNEL int perfsage_wait_graph_from_source(const void*,const int64_t*,size_t,void**);
 PERFSAGE_KERNEL void perfsage_wait_graph_free(void*);
 // Frontier columns: tid,start,end,depth; seen columns: tid,start,end.
 // Output views: nodes[9], edges[6], frontier[4], truncated[1].

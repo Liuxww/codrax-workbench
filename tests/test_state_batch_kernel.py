@@ -60,6 +60,36 @@ def test_generation_registration_is_reused_and_numeric_buffers_remain_owned():
     assert source.query('2',plan).tolist()==[[0,0,0,10]]
 
 
+def test_source_registration_does_not_build_individual_selected_columns(monkeypatch):
+    from perfsage.interval_ops import native_library
+    library=native_library()
+    if not hasattr(library,'perfsage_running_source_packed'):pytest.skip('packed source kernel unavailable')
+    assert not hasattr(library,'perfsage_running_source_create')
+    operators={str(tid):StateDurationOperator([(0,10,'sleep'),(10,20,'running')],['sleep','running'])
+               for tid in range(1000)}
+    def forbidden(*args):raise AssertionError('repeated selected-state preparation')
+    monkeypatch.setattr(StateDurationOperator,'selected_buffers',forbidden)
+    source=register(operators,operators.__getitem__,'numpy')
+    assert source is not None and not source.buffers
+    assert all(not operator._selected_arrays for operator in operators.values())
+    plan=SimpleNamespace(locals=[0],windows=[(0,20)],runnable_owners=[],runnable_windows=[])
+    assert len(source.query('0',plan))==999
+
+
+def test_invalid_late_packed_axis_is_atomic():
+    import ctypes
+    from perfsage.interval_ops import native_library
+    from perfsage.analysis.state_batch_kernel import _bound,_IP,_VP
+    library=native_library()
+    if not hasattr(library,'perfsage_running_source_packed'):pytest.skip('packed source kernel unavailable')
+    function=_bound(library,'perfsage_running_source_packed',(ctypes.POINTER(_IP),
+        ctypes.POINTER(ctypes.c_size_t),_IP,ctypes.c_size_t,ctypes.POINTER(_VP)))
+    good=(ctypes.c_int64*3)(0,10,0);bad=(ctypes.c_int64*3)(10,9,0)
+    axes=(_IP*2)(good,bad);lengths=(ctypes.c_size_t*2)(1,1);codes=(ctypes.c_int64*2)(0,0)
+    handle=_VP(123)
+    assert function(axes,lengths,codes,2,ctypes.byref(handle))==2 and handle.value is None
+
+
 def test_replaced_thread_rows_rebuild_source_without_using_stale_axes():
     from perfsage import trace_pipeline_vnext as pipeline
     states={'1':[(0,10,'sleep')],'2':[(0,10,'running')]}
@@ -123,3 +153,16 @@ def test_overflow_projection_preserves_unbounded_reference_sum():
                          runnable_windows=[(0,LIMIT),(0,LIMIT)])
     result=pipeline._measure_competitors(raw,'1',plan,[(0,10)],'numpy',operators.__getitem__,FactQueryIndex())
     assert result[1][0][2]['running_ns']==2*LIMIT
+
+
+def test_repeated_windows_keep_distinct_scope_rows_and_every_owner_contribution():
+    operators={'empty':StateDurationOperator([],['running']),
+               'work':StateDurationOperator([(0,10,'running'),(10,20,'sleep'),(20,30,'running')],['running','sleep'])}
+    source=register(operators,operators.__getitem__,'numpy')
+    if source is None:pytest.skip('registered source kernel not installed')
+    plan=SimpleNamespace(locals=[3,8,3,0],windows=[(0,30),(0,30),(0,30),(10,20)],
+        runnable_owners=[9,2,9,2,7],runnable_windows=[(0,30),(0,30),(0,30),(0,30),(10,20)])
+    assert source.query('other',plan).tolist()==[
+        [1,0,3,20],[1,0,8,20],[1,0,3,20],[1,1,9,40],[1,1,2,40]]
+    plan=SimpleNamespace(locals=[],windows=[],runnable_owners=[],runnable_windows=[])
+    assert source.query('other',plan).tolist()==[]

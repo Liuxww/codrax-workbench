@@ -1312,7 +1312,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     explanation_audit = {}
     source = frame_mechanism_results if explanation_source is None else explanation_source
     kwargs=dict(eligible_ids=frame_members,audit_out=explanation_audit)
-    if source is frame_mechanism_results:
+    if frame_projector is None and source is frame_mechanism_results:
         from ..frame_marker_statistics import FrameMarkerStatistics, default_statistics_path
         kwargs['marker_history']=FrameMarkerStatistics(default_statistics_path()).snapshot_applications(
             str((row.get('scope') or {}).get('application') or (row.get('result') or {}).get('process_name') or '') for row in findings)

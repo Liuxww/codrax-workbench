@@ -1,5 +1,5 @@
 from perfsage.vnext.legacy_report_adapter import adapt
-from perfsage.vnext.report import render
+from report_oracle import render
 
 
 def _result():

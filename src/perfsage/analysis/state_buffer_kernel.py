@@ -22,9 +22,10 @@ def build(packed,code):
     function.restype=ctypes.c_int
     library.perfsage_selected_state_index_free.argtypes=[ip]
     library.perfsage_selected_state_index_free.restype=None
-    source=(ctypes.c_int64*len(packed)).from_buffer(packed)
+    import numpy as np
+    source=np.frombuffer(packed,dtype=np.int64)
     output=ip();count=ctypes.c_size_t()
-    status=function(source,len(packed)//3,code,ctypes.byref(output),ctypes.byref(count))
+    status=function(source.ctypes.data_as(ip),len(packed)//3,code,ctypes.byref(output),ctypes.byref(count))
     if status==4:raise MemoryError('native selected column allocation failed')
     if status:raise RuntimeError('native selected columns rejected validated input: '+str(status))
     owner=_ColumnsOwner(library,output)

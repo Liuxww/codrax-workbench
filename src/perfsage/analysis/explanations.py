@@ -209,6 +209,16 @@ def investigate(finding,policy=None, *, include_existing=True, depth=0):
     return value if value is not None else _investigate_scope(finding,policy,include_existing=include_existing,depth=depth)
 
 
+def investigate_many(jobs):
+    """Batch independent scopes; unsupported siblings retain their own oracle."""
+    from .investigation_tree import analyze_many
+    jobs=list(jobs)
+    values=analyze_many(jobs,_investigate_scope)
+    return [value if value is not None else _investigate_scope(finding,policy,
+                include_existing=include_existing,depth=depth)
+            for (finding,policy,include_existing,depth),value in zip(jobs,values)]
+
+
 def _dependent_investigation(result,key,finding,policy,*,include_existing=True,depth=0):
     prepared=getattr(result,'_investigation_children',None)
     if prepared is not None and prepared.get(key) is not None:return prepared[key]

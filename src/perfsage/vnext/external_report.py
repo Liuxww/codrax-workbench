@@ -6,13 +6,15 @@ from .result_store import ResultReader
 
 
 @contextmanager
-def project_report(path):
+def project_report(path,*,frame_rows=None):
     from .legacy_report_adapter import adapt,_project_frames
-    from .trace_display_names import resolve_frame_trace_names,pending_name_refs
+    from .trace_display_names import resolve_frame_trace_names
     from ..analysis.model_candidates import separate_llm_candidates
-    from ..analysis.mechanisms import build_frame_mechanism_context
-    from ..analysis.pipeline import frame_mechanism_results
+    from .frame_explanation_assets import open_asset
     reader=ResultReader(path)
+    asset=open_asset(reader,require_display=True)
+    if asset is None:raise ValueError('frame explanations must be prepared before report projection')
+    asset_positions={row[0]:position for position,row in enumerate(asset._record_index()['findings'])}
     if reader.index_start is None or 'findings' not in reader._record_index():
         import tempfile
         from .result_store import write_result
@@ -20,55 +22,59 @@ def project_report(path):
             converted=Path(scratch)/'analysis.json'
             value=reader.read_metadata();value['findings']=reader.iter_findings()
             write_result(converted,value)
+            # Reuse the prepared snapshot; do not investigate the converted file.
+            from .frame_explanation_assets import asset_path,SCHEMA,_digest
+            write_result(asset_path(converted),dict(asset.read_metadata(),source_identity=list(ResultReader(converted).identity),
+                source_sha256=_digest(ResultReader(converted)),findings=asset.iter_findings()))
             with project_report(converted) as projected:yield projected
         return
-    result=reader.read_metadata();summaries=[]
+    result=reader.read_metadata();summaries=[];display=asset.read_metadata()
     # Keep cohort identity, scope, hypotheses and accounting; charts and raw
     # functions are loaded only for the active pair, never all report frames.
-    def cohort():
-        for row in reader.iter_findings():
-            facts=row.get('result') or {}
-            small={key:facts[key] for key in ('status','process_name','thread_name','states_ns') if key in facts}
-            tracks=(facts.get('frame_trace_window') or {}).get('tracks') or []
-            if tracks:small['frame_trace_window']={'tracks':[{key:track.get(key) for key in ('thread_key','thread_name')} for track in tracks]}
-            summaries.append(dict(row,result=small))
-            yield separate_llm_candidates(row)
-    candidates={}
-    context=build_frame_mechanism_context(cohort(),candidates)
+    for position,row in enumerate(reader.iter_findings(result_fields=('status','process_name','thread_name','states_ns'))):
+        facts=row.get('result') or {}
+        small={key:facts[key] for key in ('status','process_name','thread_name','states_ns') if key in facts}
+        summaries.append(dict(row,result=small,scope=display['display_scopes'][position]))
     result['findings']=summaries
     positions={row['observation_id']:position for position,row in enumerate(summaries)}
-    explanation_positions={row['observation_id']:position for position,row in enumerate(summaries)
-        if row.get('side')=='target' and row.get('metric_kind')=='jank'}
-    from ..trace_thread_names import recover_thread_names
     with JsonRows(summary=_frame_summary,directory=Path(path).parent) as frames,JsonRows(directory=Path(path).parent) as raw_frames:
         def project(findings,by_id,members,profile,unmatched,history):
-            name_ids={}
+            batch=[]
+            def flush():
+                audit={};mechanisms={}
+                for target,_ in batch:
+                    identity=target['observation_id']
+                    if identity not in asset_positions:raise ValueError('frame explanation snapshot is incomplete')
+                    stored=asset.finding_at(asset_positions[identity])
+                    mechanisms[identity]=stored['causes']
+                    if stored['audit']:audit[identity]=stored['audit']
+                for target,pair in batch:
+                    # Display recovery does not alter original analysis identity.
+                    projected={key:dict(row,scope=by_id[key].get('scope') or {}) if key in by_id else row
+                               for key,row in pair.items()}
+                    items=_project_frames([target],projected,members,profile,unmatched,mechanisms,audit)
+                    for item in items:raw_frames.append_row(item)
+                batch.clear()
             for position,summary in enumerate(findings):
                 identity=summary['observation_id']
                 if summary.get('side')!='target' or summary.get('metric_kind')!='jank' or identity not in members:continue
+                prepared=frame_rows.get(position,reader.identity) if frame_rows is not None and frame_rows.identity is not None else None
+                if prepared is not None:
+                    # Flush preceding uncached positions before replay so that
+                    # physical finding order and duplicate identities remain exact.
+                    if batch:flush()
+                    for item in prepared:raw_frames.append_row(item)
+                    continue
                 baseline_id=(summary.get('comparison') or {}).get('baseline_observation_id')
                 target=separate_llm_candidates(reader.finding_at(position));pair={identity:target}
                 if baseline_id in positions:pair[baseline_id]=separate_llm_candidates(reader.finding_at(positions[baseline_id]))
-                explanation_target=target if explanation_positions[identity]==position else separate_llm_candidates(
-                    reader.finding_at(explanation_positions[identity]))
-                explanation_pair={identity:explanation_target}
-                explanation_baseline=(explanation_target.get('comparison') or {}).get('baseline_observation_id')
-                if explanation_baseline in positions:
-                    explanation_pair[explanation_baseline]=pair.get(explanation_baseline) or separate_llm_candidates(
-                        reader.finding_at(positions[explanation_baseline]))
-                audit={}
-                mechanisms=frame_mechanism_results(list(explanation_pair.values()),eligible_ids={identity},audit_out=audit,
-                    marker_history=history,context=context,candidate_cache=candidates)
-                # Preserve display recovery separately from original analysis identity.
-                projected={key:dict(row,scope=by_id[key].get('scope') or {}) if key in by_id else row for key,row in pair.items()}
                 display_target=dict(target,scope=summary.get('scope') or {})
-                items=_project_frames([display_target],projected,members,profile,unmatched,mechanisms,audit)
-                pending=pending_name_refs(items,projected,result.get('sources') or [])
-                for path,refs in pending.items():name_ids.setdefault(path,set()).update(tid for tid,_ in refs)
-                for item in items:raw_frames.append_row(item)
-            name_cache={path:recover_thread_names(path,tids,{}) for path,tids in name_ids.items()}
+                batch.append((display_target,pair))
+                if len(batch)==8:flush()
+            if batch:flush()
+            name_cache={path:{int(tid):name for tid,name in names} for path,names in display['thread_names']}
             for item in raw_frames:
-                resolve_frame_trace_names([item],by_id,result.get('sources') or [],name_cache=name_cache)
+                resolve_frame_trace_names([item],by_id,result.get('sources') or [],name_cache=name_cache,allow_recovery=False)
                 frames.append_row(item)
             return frames
         yield adapt(result,frame_projector=project),result

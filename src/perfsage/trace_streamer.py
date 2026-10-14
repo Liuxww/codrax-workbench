@@ -252,6 +252,9 @@ class TraceStreamerIndex:
         self.windows = windows
         self._window_union_input = None
         self._window_union = ()
+        self._supply_columns={}
+        self._closed=False
+        self._supply_queries={}
         # Names repeat across slices and queries, but dynamic names must not
         # grow a cache proportional to the entire Trace.
         self._semantic_name = lru_cache(maxsize=4096)(_function_name)
@@ -285,7 +288,10 @@ class TraceStreamerIndex:
 
     def __enter__(self): return self
     def __exit__(self, *args): self.close()
-    def close(self): self.db.close()
+    def close(self):
+        self.db.close()
+        self._closed=True
+        self._supply_columns.clear()
     def thread_names(self): return {str(tid): (name or '').strip() for _,tid,name,_ in self._threads}
     def thread_process_ids(self):
         return {str(tid): self._processes.get(ipid) for _,tid,_,ipid in self._threads}
@@ -408,7 +414,71 @@ class TraceStreamerIndex:
                        source_line=prior[0] if prior else 0,wait_start_line=prior[0] if prior else None,
                        event_kind='sched_wakeup',emitter_context='task_or_interrupt_unresolved',causal_claim=False)
 
-    def iter_resource_events(self, kinds=None):
+    def _supply_query(self,query,values=()):
+        """Avoid building a full measure auto-index for sparse supply filters.
+
+        Only replace the known outer-filter/automatic-measure layout. Restore
+        its source tie order explicitly; other layouts keep their own ordering.
+        The small filter table, not the whole measure table, gets an auto-index.
+        """
+        key=(query,tuple(values))
+        if key in self._supply_queries:return self._supply_queries[key]
+        result=query
+        plan=[row[3] for row in self.db.execute('EXPLAIN QUERY PLAN '+query,values)]
+        measure=any(('SEARCH m USING AUTOMATIC COVERING INDEX' in row or
+                     'SEARCH TABLE measure AS m USING AUTOMATIC COVERING INDEX' in row)
+                    and '(filter_id=?)' in row for row in plan)
+        filters=any(row=='SCAN f' or row=='SCAN TABLE cpu_measure_filter AS f' for row in plan)
+        if measure and filters:
+            columns={str(row[1]).lower() for table in ('cpu_measure_filter','measure')
+                     for row in self.db.execute('PRAGMA table_info('+table+')')}
+            if not columns.intersection(('rowid','_rowid_','oid')):
+                try:self.db.execute('SELECT rowid FROM cpu_measure_filter LIMIT 0')
+                except sqlite3.OperationalError:pass  # WITHOUT ROWID is not this layout.
+                else:
+                    result=query.replace('FROM measure m','FROM measure m NOT INDEXED')
+                    result+=',f.rowid' if 'm.rowid' in query.split('ORDER BY')[-1] else ',f.rowid,m.value,m.rowid'
+        self._supply_queries[key]=result
+        return result
+
+    def _supply_rows(self,kind):
+        """Immutable numeric rows scoped to this open official database only."""
+        if 'measure' not in self.tables or 'cpu_measure_filter' not in self.tables:return
+        cached=self._supply_columns.get(kind)
+        if cached is not None:
+            self.db.execute('SELECT 1')  # Keep SQLite owner/thread validation.
+            for row in cached:
+                if self._closed:raise sqlite3.ProgrammingError('Cannot operate on a closed database.')
+                yield row
+            return
+        rows=[]
+        def formatted_integer(value):
+            # Match the public %d event serializer, including float truncation
+            # and rejection of text/NULL, rather than accepting numeric strings.
+            return int(value) if isinstance(value,(int,float)) else int('%d'%value)
+        if kind=='cpu_frequency':
+            query="SELECT m.rowid,m.ts,f.cpu,m.value FROM measure m JOIN cpu_measure_filter f ON f.id=m.filter_id WHERE f.name=? ORDER BY m.ts"
+            for row_id,stamp,cpu,value in self.db.execute(self._supply_query(query,(kind,)),(kind,)):
+                row=(row_id,stamp,cpu,formatted_integer(cpu),formatted_integer(value))
+                rows.append(row);yield row
+        else:
+            limits={}
+            query=("SELECT m.rowid,m.ts,f.cpu,f.name,m.value FROM measure m JOIN cpu_measure_filter f ON f.id=m.filter_id "
+                   "WHERE f.name IN ('cpu_frequency_limits_max','cpu_frequency_limits_min') ORDER BY m.ts,m.rowid")
+            for row_id,stamp,cpu,label,value in self.db.execute(self._supply_query(query)):
+                current=limits.setdefault(cpu,{})
+                current['max' if label.endswith('_max') else 'min']=int(value)
+                if len(current)==2:
+                    row=(row_id,stamp,cpu,formatted_integer(cpu),current['min'],current['max'])
+                    rows.append(row);yield row
+        # A stopped or failed generator never publishes partial source columns.
+        self._supply_columns[kind]=rows
+
+    def iter_fact_events(self,kinds=None):
+        """Internal typed payloads; public raw event bodies remain unchanged."""
+        return self.iter_resource_events(kinds,_typed_supply=True)
+
+    def iter_resource_events(self, kinds=None, *, _typed_supply=False):
         allowed=lambda kind: kinds is None or kind in kinds
         def event(row_id,stamp,tid,cpu,kind,body):
             return dict(source_line=row_id,timestamp_ns=stamp,emitter_tid=tid,cpu=cpu,event=kind,body=body)
@@ -424,23 +494,17 @@ class TraceStreamerIndex:
                     "JOIN data_dict k ON k.id=a.key JOIN data_dict d ON d.id=a.value "
                     "WHERE k.data='caller' AND a.datatype=1 AND s.dur>0 AND s.state IN ('D','D-IO','D-NIO')"+clause+' ORDER BY s.ts',values):
                 yield event(row_id,stamp,tid,-1,'sched_blocked_reason','pid=%d iowait=%d caller=%s'%(tid,state=='D-IO',caller))
-        if 'measure' in self.tables and 'cpu_measure_filter' in self.tables:
-            for kind,label in [('cpu_frequency','cpu_frequency')]:
-                if not allowed(kind): continue
-                # Include the sample immediately preceding a selected window.
-                for row_id,stamp,cpu,value in self.db.execute(
-                        "SELECT m.rowid,m.ts,f.cpu,m.value FROM measure m JOIN cpu_measure_filter f ON f.id=m.filter_id WHERE f.name=? ORDER BY m.ts",(label,)):
-                    yield event(row_id,stamp,0,cpu,kind,'cpu_id=%d state=%d'%(cpu,value))
-            if allowed('cpu_frequency_limits'):
-                limits={}
-                for row_id,stamp,cpu,label,value in self.db.execute(
-                        "SELECT m.rowid,m.ts,f.cpu,f.name,m.value FROM measure m JOIN cpu_measure_filter f ON f.id=m.filter_id "
-                        "WHERE f.name IN ('cpu_frequency_limits_max','cpu_frequency_limits_min') ORDER BY m.ts,m.rowid"):
-                    current=limits.setdefault(cpu,{})
-                    current['max' if label.endswith('_max') else 'min']=int(value)
-                    if len(current)==2:
-                        yield event(row_id,stamp,0,cpu,'cpu_frequency_limits',
-                                    'cpu_id=%d min=%d max=%d'%(cpu,current['min'],current['max']))
+        for kind in ('cpu_frequency','cpu_frequency_limits'):
+            if not allowed(kind):continue
+            for row in self._supply_rows(kind):
+                row_id,stamp,cpu=row[:3]
+                if _typed_supply:
+                    yield dict(source_line=row_id,timestamp_ns=stamp,emitter_tid=0,cpu=cpu,
+                        event=kind,_supply_row=row[3:])
+                else:
+                    body=('cpu_id=%d state=%d'%row[3:] if kind=='cpu_frequency' else
+                          'cpu_id=%d min=%d max=%d'%row[3:])
+                    yield event(row_id,stamp,0,cpu,kind,body)
         if allowed('binder_transaction') or allowed('binder_transaction_received'):
             clause,values=self._range('c.ts','CASE WHEN c.dur>0 THEN c.dur ELSE 1 END')
             query=("SELECT c.id,c.ts,t.tid,c.name,k.data,a.datatype,a.value,d.data,receiver.id,receiver.ts,rt.tid FROM callstack c "
@@ -493,15 +557,10 @@ class TraceStreamerIndex:
 
     def supply_context(self):
         """Carry forward frequency state; point samples are not duration spans."""
-        from .native_trace import parsed_fields
         frequency={}; limits={}
-        for event in self.iter_resource_events(kinds=['cpu_frequency','cpu_frequency_limits']):
-            fields=parsed_fields(event['body']);cpu=str(int(fields['cpu_id'][0]))
-            stamp=event['timestamp_ns'];reference=event['source_line']
-            if event['event']=='cpu_frequency':
-                frequency.setdefault(cpu,[]).append((stamp,int(fields['state'][0]),reference))
-            else:
-                limits.setdefault(cpu,[]).append((stamp,int(fields['min'][0]),int(fields['max'][0]),reference))
+        for kind,mapping in (('cpu_frequency',frequency),('cpu_frequency_limits',limits)):
+            for row in self._supply_rows(kind):
+                mapping.setdefault(str(row[3]),[]).append((row[1],*row[4:],row[0]))
         def retained(rows):
             if not self.windows:return rows
             stamps=[r[0] for r in rows];selected=set()

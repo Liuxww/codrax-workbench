@@ -141,6 +141,20 @@ async function main() {
   assert.notEqual(generated,run('randomId()'));
   route=async path=>({body:path==='/workspace'?{id:'p',allowed_actions:['analyze']}:path==='/capabilities'?{}:{items:[]}});
   await run("enter({user:{id:'u',username:'synthetic'},csrf:'csrf'})");
+  const previousDatasetRoute=route;
+  const newestDatasets=Array.from({length:20},(_,i)=>({id:'recent-'+i,project_id:'p',status:'ready',created:100+i,name:'Recent '+i}));
+  run("state.datasets=[{id:'older-version',project_id:'p',source_type:'version',status:'ready',auxiliary_preparation_required:true,download_on_analysis:true,created:1,name:'Prepared version'}];state.datasetPage=0");
+  route=async()=>({body:{items:newestDatasets,next_cursor:'older'}});
+  await run('loadDatasets()');
+  assert.equal(run("state.datasets.some(data=>data.id==='older-version')"),true);
+  assert(get('dataset-selection').querySelectorAll('input').some(input=>input.value==='older-version'));
+  run("chooseDatasetForAnalysis('older-version')");
+  assert.equal(get('dataset-selection').querySelectorAll('input:checked')[0].value,'older-version');
+  route=async()=>({body:{items:[{id:'older-version',project_id:'p',source_type:'version',status:'preparing',created:1,name:'Prepared version'}],next_cursor:'next'}});
+  await run('loadDatasets(true)');
+  assert.equal(run("state.datasets.find(data=>data.id==='older-version').status"),'preparing');
+  assert(!get('dataset-selection').querySelectorAll('input').some(input=>input.value==='older-version'));
+  run("state.datasets=[];state.datasetCursor=null;state.datasetPage=0;tab('jobs')");route=previousDatasetRoute;
   run("state.datasets=[{id:'registered-version',project_id:'p',status:'registered',download_on_analysis:true,sides:['target'],name:'Version'}];renderDatasets()");
   assert.equal(get('dataset-selection').children.filter(x=>x.className==='check').length,1);
   assert.equal(get('dataset-selection').children.filter(x=>x.className==='row').length,1);
@@ -199,6 +213,17 @@ async function main() {
   run("chooseDatasetForAnalysis('data-new')");
   assert.deepEqual(get('dataset-selection').querySelectorAll('input:checked').map(x=>x.value),['data-new']);
   assert.equal(get('tab-analysis').hidden,false);assert.throws(()=>run("chooseDatasetForAnalysis('data-pending')"),/尚未准备/);
+  run("state.datasets.find(data=>data.id==='data-new').test_cases=['music','camera'];state.datasets.find(data=>data.id==='data-old').test_cases=['music'];renderDatasets()");
+  assert.deepEqual(get('analysis-test-case').children.map(option=>option.value),['','camera','music']);
+  get('analysis-test-case').value='music';get('profile-select').value='profile';get('kind-select').value='startup';
+  assert.equal(run('analysisDraft().test_case_name'),'music');
+  run("document.getElementById('dataset-selection').querySelectorAll('input').find(input=>input.value==='data-old').checked=true;updateTestCases()");
+  assert.deepEqual(get('analysis-test-case').children.map(option=>option.value),['','music']);
+  assert.equal(get('analysis-test-case').value,'music');
+  run("state.datasets.find(data=>data.id==='data-old').test_cases=['other'];updateTestCases()");
+  assert.equal(get('analysis-test-case').value,'');assert.equal(get('analysis-test-case').disabled,true);
+  assert.equal(run('analysisDraft().test_case_name'),undefined);
+  run("chooseDatasetForAnalysis('data-new')");get('kind-select').value='trace';
   assert.equal(get('kind-select').children.length,2);
   run("state.datasets.push({id:'data-excel',name:'windows.xlsx',project_id:'p',status:'ready',has_excel_windows:true,assets:[]});renderDatasets();chooseDatasetForAnalysis('data-excel')");
   assert.equal(get('kind-select').children.length,2);
@@ -221,6 +246,8 @@ async function main() {
   assert.match(text(run("progressNode({status:'running',progress:{execution_progress:{stage:'deep_representatives',finished:1,total:3}}})")),/代表帧深度分析.*1\/3/);
   assert.equal(run("stageLabel('deep_population_validation_round_2')"),'全量深度校验 · 第 2 轮');
   assert.equal(run("stageLabel('future_internal_stage')"),'处理中');
+  assert.match(text(run("progressNode({status:'running',progress:{phase:'prepare',current_file:'sample.ftrace',execution_progress:{stage:'input_hash',finished:2,total:5,unit:'files'}}})")),/正在哈希.*2\/5 个文件.*sample.ftrace/);
+  assert.match(text(run("progressNode({status:'running',progress:{phase:'prepare',current_file:'sample.sys',execution_progress:{stage:'input_identity',finished:0,total:1,unit:'files'}}})")),/校验文件身份.*0\/1 个文件.*sample.sys/);
   assert.equal(run("jobStatus({status:'future_internal_status'})"),'状态待确认');
   const taskProgress=run('progressNode(progressJob)');assert.match(text(taskProgress),/3\/10 份 Trace/);
     assert.equal(taskProgress.children[1].tag,'progress');assert.equal(taskProgress.children[1].value,3);
@@ -546,7 +573,8 @@ async function main() {
   await run('uploadAssistantAttachments(state.generation)');await run('uploadAssistantAttachments(state.generation)');
   assert.equal(admitted,2); // Retry does not upload accepted files again.
   const selectedUploads=calls.filter(x=>x.path.startsWith('/projects/p/uploads?'));
-  assert(selectedUploads.every(x=>x.path.includes('side=target'))); // Roles are selected in the analysis dialog, not upload.
+  assert(selectedUploads.at(-2).path.includes('side=target'));
+  assert(selectedUploads.at(-1).path.includes('side=baseline')); // Preserve the attachment roles through preparation.
   run("state.assistantAttachments=[]");
   // Requests do not lock navigation, new conversations or destroy the next draft.
   let finishPlan;
@@ -609,6 +637,45 @@ async function main() {
   assert.equal(run('state.historySelected.size'),1);assert.match(get('history-selected').textContent,/已选择 1/);
   route=async()=>({body:{items:[],next_cursor:null}});await run('loadHistoryChoices(true)');assert.equal(run('state.historySelected.size'),1);
   get('history-clear').dispatchEvent({type:'click'});assert.equal(run('state.historySelected.size'),0);
+  // Server-grounded commands submit through the normal API without a second
+  // confirmation. Stale sessions and unavailable actions still never mutate.
+  const autoBefore=calls.length,originalFill=run('fillAssistantAnalysis'),originalDraft=run('analysisDraft');
+  context.autoFill=async()=>{};
+  context.autoDraft=()=>({projectId:'p',dataset_ids:['auto-data'],dataset_roles:{'auto-data':'target'},profile_id:'profile',kind:'trace',frame_platform:'aosp',windows:[],history_ids:[]});
+  run("fillAssistantAnalysis=autoFill;analysisDraft=autoDraft;state.user={id:'u'};state.project={id:'p'};state.assistantMutationBusy=false");
+  get('analysis-dialog').open=false;
+  route=async(path,options)=>path==='/projects/p/jobs' && options.method==='POST' ? {body:{id:'auto-job',kind:'analysis',status:'queued'}} : {body:{items:path.includes('/datasets')?[{id:'auto-data',project_id:'p',status:'ready',assets:[]}]:[]}};
+  await run("applyAssistantPlan({action:'submit_analysis',execution:'auto',parameters:{dataset_ids:['auto-data']}},state.generation)");
+  assert(calls.slice(autoBefore).some(item=>item.path==='/projects/p/jobs' && item.method==='POST'));
+  assert.equal(get('analysis-dialog').open,false);assert.equal(run('state.assistantMutationBusy'),false);
+  const cancelBefore=calls.length;
+  route=async(path)=>path==='/jobs/auto-job' ? {body:{id:'auto-job',status:'running',allowed_actions:['cancel']}} : {body:{items:[]}};
+  await run("applyAssistantPlan({action:'cancel',execution:'auto',job_id:'auto-job'},state.generation)");
+  assert(calls.slice(cancelBefore).some(item=>item.path==='/jobs/auto-job/cancel' && item.method==='POST'));
+  const staleBefore=calls.length;
+  await run("applyAssistantPlan({action:'cancel',execution:'auto',job_id:'auto-job'},state.generation-1)");
+  assert.equal(calls.length,staleBefore);
+  route=async(path)=>path==='/jobs/auto-job' ? {body:{id:'auto-job',status:'completed',allowed_actions:[]}} : {body:{items:[]}};
+  await run("applyAssistantPlan({action:'cancel',execution:'auto',job_id:'auto-job'},state.generation)");
+  assert(!calls.slice(staleBefore).some(item=>item.method==='POST'));
+  let finishDetail;
+  route=async path=>path==='/jobs/auto-job' ? await new Promise(resolve=>{finishDetail=resolve;}) : {body:{items:[]}};
+  const switching=run("applyAssistantPlan({action:'cancel',execution:'auto',job_id:'auto-job'},state.generation)");
+  await new Promise(resolve=>setImmediate(resolve));run('newAssistantConversation()');
+  const switchedBefore=calls.length;
+  finishDetail({body:{id:'auto-job',status:'running',allowed_actions:['cancel']}});
+  await assert.rejects(switching,/会话/);
+  assert(!calls.slice(switchedBefore).some(item=>item.method==='POST'));
+  assert.equal(run('state.assistantMutationBusy'),false);
+  context.originalFill=originalFill;context.originalDraft=originalDraft;
+  run('fillAssistantAnalysis=originalFill;analysisDraft=originalDraft');
+  // Preparing a baseline version checks the baseline slot, even when the
+  // target slot is already occupied. Provider matching stays exact.
+  route=async path=>({body:path==='/version-capacity' ? {blocked_sides:['target']} :
+    path.endsWith('/products') ? {query_id:'products',items:[{id:'prod',name:'Phone'}]} :
+    path.endsWith('/versions') ? {query_id:'versions',items:[{id:'v',name:'1.2.3'}]} : {query_id:'summary',file_count:1}});
+  const baselineGroups=await run("resolveAssistantVersion({version_name:'1.2.3',side:'baseline'},()=>{})");
+  assert.equal(baselineGroups[0].side,'baseline');
   route=async()=>({invalidJson:true});await assert.rejects(run("request('/jobs')"),error=>error.code==='invalid_response');
   serverRelease='new-release';before=calls.length;await run('poll()');
   assert.deepEqual(calls.slice(before).map(x=>x.path),['/status']);assert.match(get('notice').textContent,/服务已更新/);

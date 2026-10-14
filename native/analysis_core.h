@@ -43,7 +43,18 @@ struct PerfsageFunctionMeasurement {
     int64_t* loads; // complete eligible load groups, six columns per name
 };
 PERFSAGE_KERNEL int perfsage_function_measurement_abi();
-PERFSAGE_KERNEL int perfsage_measure_function_scopes(const PerfsageFunctionMeasurement*,size_t);
+struct PerfsageResourceMeasurement {
+    const double* values;
+    const int64_t* weights;size_t value_count;
+    const int64_t* axes;size_t axis_count;
+    int64_t* indices;
+};
+struct PerfsageAnalysisMeasurement {
+    const PerfsageFunctionMeasurement* functions;size_t function_count;
+    const PerfsageResourceMeasurement* resources;
+};
+PERFSAGE_KERNEL int perfsage_frequency_summaries(const double*,const int64_t*,size_t,const int64_t*,size_t,int64_t*);
+PERFSAGE_KERNEL int perfsage_measure_analysis_scopes(const PerfsageAnalysisMeasurement*);
 
 struct PerfsageRunningScope {
     uint64_t abi_version;
@@ -76,7 +87,7 @@ PERFSAGE_KERNEL int perfsage_analyze_running_scope(
     const PerfsageRunningScope*, PerfsageRunningResult*);
 
 // Each bounded raw-pair decision is synchronous and independent. Candidate
-// rows: state code, local candidate index, contribution. No published verdict
+// rows: state code, local candidate index, target measure, baseline bound. No published verdict
 // enters the kernel. Witnesses are indexed by state; final order indexes only
 // accepted witnesses in investigation order.
 struct PerfsagePairRequest {
@@ -87,6 +98,7 @@ struct PerfsagePairRequest {
     int64_t* plan; // status,count,ordered states[5],selected states[5]
     int64_t* witnesses; // five rows: candidate index,clipped amount,accepted
     int64_t* final; // status,explained,unexplained,count,accepted order[5]
+    int64_t* candidate_amounts; // max(0,target measure-baseline bound), original row order
 };
 PERFSAGE_KERNEL int perfsage_pair_decision_abi();
 PERFSAGE_KERNEL int perfsage_decide_pairs(const PerfsagePairRequest*,size_t);

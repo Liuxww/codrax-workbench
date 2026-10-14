@@ -54,7 +54,9 @@ def _check_native(path):
              'selected_state_columns':'perfsage_selected_state_index',
              'exclusive_function_load':'perfsage_exclusive_load',
              'frequency_supply':'perfsage_running_supply',
-             'competitor_supply':'perfsage_competitor_supply',
+             'frequency_summary':'perfsage_frequency_summaries',
+             'registered_frequency_timelines':'perfsage_frequency_timeline_create',
+             'competitor_supply':'perfsage_competitor_supplies',
              'interval_union':'perfsage_interval_union',
              'scheduler_names':'perfsage_thread_names',
              'byte_line_selection':'perfsage_line_filter_create',
@@ -77,11 +79,14 @@ def _check_native(path):
              'paired_witness_decision':'perfsage_pair_witness',
               'fused_load_projection':'perfsage_exclusive_projection',
               'function_scope_core':'perfsage_analyze_function_scope',
-              'raw_function_measurement':'perfsage_measure_function_scopes',
+              'raw_function_measurement':'perfsage_measure_analysis_scopes',
               'running_scope_core':'perfsage_analyze_running_scope',
               'registered_trace_context':'perfsage_trace_context_abi',
                 'multi_thread_function_scope':'perfsage_multithread_function_abi',
-                'wait_graph_engine':'perfsage_wait_graph_register',
+                'wait_graph_engine':'perfsage_wait_graph_from_source',
+                'shared_state_source':'perfsage_state_source_update',
+                'prepared_state_columns':'perfsage_prepare_state_axes',
+                'compact_source_metadata':'perfsage_compact_metadata',
                 'wake_responsibility':'perfsage_wait_rank',
                 'paired_investigation':'perfsage_decide_pairs',
                 'sleep_investigation':'perfsage_sleep_investigation_plan',
@@ -96,7 +101,7 @@ def _check_native(path):
                 'whole_frame_computation':'perfsage_analyze_frames',
                 'supplementary_work_attribution':'perfsage_analyze_supplementary_work',
                 'scenario_lifecycle_investigation':'perfsage_analyze_scenarios',
-                'nonrecursive_investigation_tree':'perfsage_analyze_investigation_tree'}
+                'nonrecursive_investigation_tree':'perfsage_analyze_investigations'}
     capabilities={name:hasattr(library,symbol) for name,symbol in kernels.items()}
     frame_abi=None
     context_abi=None
@@ -108,11 +113,21 @@ def _check_native(path):
         library.perfsage_frame_engine_abi.restype=ctypes.c_int
         frame_abi=int(library.perfsage_frame_engine_abi())
     capabilities['whole_frame_computation']=capabilities['whole_frame_computation'] and frame_abi==7
+    investigation_abi=None
+    if hasattr(library,'perfsage_investigation_batch_abi'):
+        library.perfsage_investigation_batch_abi.restype=ctypes.c_int
+        investigation_abi=int(library.perfsage_investigation_batch_abi())
+    capabilities['nonrecursive_investigation_tree']=capabilities['nonrecursive_investigation_tree'] and investigation_abi==1
+    supplementary_abi=None
+    if hasattr(library,'perfsage_supplementary_work_abi'):
+        library.perfsage_supplementary_work_abi.restype=ctypes.c_int
+        supplementary_abi=int(library.perfsage_supplementary_work_abi())
+    capabilities['supplementary_work_attribution']=capabilities['supplementary_work_attribution'] and supplementary_abi==2
     pair_abi=None
     if hasattr(library,'perfsage_pair_decision_abi'):
         library.perfsage_pair_decision_abi.restype=ctypes.c_int
         pair_abi=int(library.perfsage_pair_decision_abi())
-    capabilities['paired_investigation']=capabilities['paired_investigation'] and pair_abi==1
+    capabilities['paired_investigation']=capabilities['paired_investigation'] and pair_abi==2
     function_abi=None;measurement_abi=None
     if hasattr(library,'perfsage_function_scope_abi'):
         library.perfsage_function_scope_abi.restype=ctypes.c_int
@@ -120,16 +135,70 @@ def _check_native(path):
     if hasattr(library,'perfsage_function_measurement_abi'):
         library.perfsage_function_measurement_abi.restype=ctypes.c_int
         measurement_abi=int(library.perfsage_function_measurement_abi())
-    capabilities['raw_function_measurement']=capabilities['raw_function_measurement'] and measurement_abi==2
+    capabilities['raw_function_measurement']=capabilities['raw_function_measurement'] and measurement_abi==3
     capabilities['measured_function_groups']=function_abi==3
     text_abi=None
     if hasattr(library,'perfsage_text_replacements_abi'):
         library.perfsage_text_replacements_abi.restype=ctypes.c_int
         text_abi=int(library.perfsage_text_replacements_abi())
     capabilities['literal_replacements']=text_abi==1
+    frequency_abi=None
+    if hasattr(library,'perfsage_frequency_summary_abi'):
+        library.perfsage_frequency_summary_abi.restype=ctypes.c_int
+        frequency_abi=int(library.perfsage_frequency_summary_abi())
+    capabilities['frequency_summary']=(capabilities['frequency_summary'] and frequency_abi==1 and
+                                       capabilities['raw_function_measurement'])
+    timeline_abi=None
+    if hasattr(library,'perfsage_frequency_timeline_abi'):
+        library.perfsage_frequency_timeline_abi.restype=ctypes.c_int
+        timeline_abi=int(library.perfsage_frequency_timeline_abi())
+    capabilities['registered_frequency_timelines']=(timeline_abi==1 and all(hasattr(library,
+        'perfsage_frequency_timeline_'+name) for name in ('create','query','view','free','result_free')))
+    wait_abi=None
+    if hasattr(library,'perfsage_wait_graph_source_abi'):
+        library.perfsage_wait_graph_source_abi.restype=ctypes.c_int
+        wait_abi=int(library.perfsage_wait_graph_source_abi())
+    capabilities['wait_graph_engine']=capabilities['wait_graph_engine'] and wait_abi==2
+    state_source_abi=None
+    if hasattr(library,'perfsage_state_source_abi'):
+        library.perfsage_state_source_abi.restype=ctypes.c_int
+        state_source_abi=int(library.perfsage_state_source_abi())
+    capabilities['shared_state_source']=(capabilities['shared_state_source'] and state_source_abi==2
+        and hasattr(library,'perfsage_running_source_from_states')
+        and hasattr(library,'perfsage_trace_thread_from_source'))
+    prepare_state_abi=None
+    if hasattr(library,'perfsage_prepare_state_abi'):
+        library.perfsage_prepare_state_abi.restype=ctypes.c_int
+        prepare_state_abi=int(library.perfsage_prepare_state_abi())
+    capabilities['prepared_state_columns']=(capabilities['prepared_state_columns'] and prepare_state_abi==1
+        and hasattr(library,'perfsage_prepared_state_free'))
+    metadata_abi=None
+    if hasattr(library,'perfsage_compact_metadata_abi'):
+        library.perfsage_compact_metadata_abi.restype=ctypes.c_int
+        metadata_abi=int(library.perfsage_compact_metadata_abi())
+    capabilities['compact_source_metadata']=capabilities['compact_source_metadata'] and metadata_abi==1
+    competitor_abi=None
+    if hasattr(library,'perfsage_competitor_supply_abi'):
+        library.perfsage_competitor_supply_abi.restype=ctypes.c_int
+        competitor_abi=int(library.perfsage_competitor_supply_abi())
+    capabilities['competitor_supply']=capabilities['competitor_supply'] and competitor_abi==1
+    running_source_abi=None
+    if hasattr(library,'perfsage_running_source_abi'):
+        library.perfsage_running_source_abi.restype=ctypes.c_int
+        running_source_abi=int(library.perfsage_running_source_abi())
+    capabilities['cross_thread_state']=(capabilities['cross_thread_state'] and running_source_abi==1
+        and hasattr(library,'perfsage_running_source_packed'))
     return dict(interval_abi=interval_abi,trace_lexer_abi=trace_abi,whole_frame_abi=frame_abi,trace_context_abi=context_abi,paired_decision_abi=pair_abi,
                 function_scope_abi=function_abi,function_measurement_abi=measurement_abi,
                 text_replacements_abi=text_abi,
+                frequency_summary_abi=frequency_abi,
+                frequency_timeline_abi=timeline_abi,
+                wait_graph_source_abi=wait_abi,state_source_abi=state_source_abi,prepare_state_abi=prepare_state_abi,
+                compact_metadata_abi=metadata_abi,
+                competitor_supply_abi=competitor_abi,
+                running_source_abi=running_source_abi,
+                investigation_batch_abi=investigation_abi,
+                supplementary_work_abi=supplementary_abi,
                 numeric_kernels=capabilities)
 
 

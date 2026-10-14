@@ -147,6 +147,41 @@ def test_internal_report_projection_preserves_path_like_root_labels_and_order(se
     assert json.loads(Path(result['artifacts']['analysis.json']).read_text(encoding='utf-8'))==payload
 
 
+def test_online_trace_report_uses_snapshot_without_full_result_read(service,monkeypatch):
+    from pathlib import Path
+    from perfsage.vnext.frame_explanation_assets import prepare
+    from perfsage.vnext import result_store
+    from perfsage.analysis import pipeline
+    store,result=registered(service);publish_job(store,'job',result,attempt=1)
+    prepare(Path(result['artifacts']['analysis.json']))
+    def forbidden(*args,**kwargs):raise AssertionError('online report repeated investigation or complete evidence read')
+    monkeypatch.setattr(pipeline,'frame_mechanism_results',forbidden)
+    monkeypatch.setattr(result_store,'read_result',forbidden)
+    _,client,_,_,_=service
+    items=client.get('/api/workbench/v1/jobs/job/artifacts').json()['items']
+    report=next(row for row in items if row['name']=='codrax-report.html')
+    assert client.get('/api/workbench/v1/artifacts/'+report['id']+'/online').status_code==200
+    assert not any('frame-explanations' in row['name'] for row in items)
+
+
+def test_publication_registers_internal_frame_snapshot_without_download(service):
+    from pathlib import Path
+    from perfsage.vnext.frame_explanation_assets import prepare
+    from perfsage.workbench.result_artifact_names import FRAME_EXPLANATIONS
+    store,result=registered(service)
+    snapshot=prepare(Path(result['artifacts']['analysis.json']))
+    result['artifacts'][FRAME_EXPLANATIONS]=str(snapshot)
+    publish_job(store,'job',result,attempt=1)
+    with store.db() as db:
+        row=dict(db.execute('SELECT * FROM artifacts WHERE name=?',(FRAME_EXPLANATIONS,)).fetchone())
+        assert row['access']=='internal'
+    _,client,_,_,_=service
+    items=client.get('/api/workbench/v1/jobs/job/artifacts').json()['items']
+    assert not any(item['name']==FRAME_EXPLANATIONS for item in items)
+    for operation in ('download','online'):
+        assert client.get('/api/workbench/v1/artifacts/'+row['id']+'/'+operation).status_code==404
+
+
 def test_report_projection_keeps_http_trace_viewers_only():
     from perfsage.workbench.artifacts import _project
     url='https://example.invalid/view/trace?one=1&two=2'

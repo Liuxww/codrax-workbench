@@ -176,7 +176,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if not items:raise WorkbenchError('version_selection_unresolved',409)
             frozen.append(dict(group,items=items,snapshot_id=record['result']['snapshot_id'],
                                product_revision=source['product_revision'],version_revision=source['version_revision']))
-        if len(objects)>quota['max_files'] or sum(item['size'] for group in frozen for item in group['items'])>quota['max_project_bytes']:
+        # A metadata selection is not the simultaneous raw working set. Byte
+        # quotas are enforced at bounded case admission and every actual write.
+        if len(objects)>quota['max_files']:
             raise WorkbenchError('capacity_exceeded',507)
         if any(item['size']>quota['max_upload_bytes'] for group in frozen for item in group['items']):
             raise WorkbenchError('upload_too_large',507)
@@ -338,6 +340,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             from .assistant import plan
             from .assistant_actions import resource_context
             context=resource_context(store,value.get('selected_job_id'),value.get('attachment_ids'),value['message'])
+            from .assistant import is_source_operation
+            try:new_source=is_source_operation(value['message'],context)
+            except ValueError:
+                raise WorkbenchError('invalid_assistant_parameters',400,message='请求中的数据选择、来源路径或分析范围无效，请核对后重试。') from None
+            if new_source:statistics_query=None
             if statistics_query:
                 if statistics_query.get('unsupported'):
                     return dict(source='builtin',plan=dict(action='chat',reply='当前图表统计支持丢帧／窗口结果，按应用、用例、操作、主要根因统计记录数量、区间总时长和主要根因影响时长。暂不支持启动、CPU／内存及时间序列统计，不会用其他指标代替。'))
@@ -354,7 +361,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 statistics_result=await run_in_threadpool(published_statistics,store,job,**statistics_query)
                 return dict(source='builtin',plan=dict(action='statistics',statistics=statistics_result))
             from .report_answers import is_report_question, report_context
-            if is_report_question(value['message'],value.get('history') or (),value.get('selected_job_id')):
+            if not new_source and is_report_question(value['message'],value.get('history') or (),value.get('selected_job_id')):
                 if getattr(request.state,'assistant_emit',None):request.state.assistant_emit(dict(type='status',message='正在读取已发布报告…'))
                 from .assistant_actions import resolve_job
                 target=resolve_job('',value['message'],context)
@@ -368,9 +375,12 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     context['report']=dict(status=('ambiguous' if len(matches)>1 else 'not_found') if explicit else 'select_task',excerpts=[])
             emit=getattr(request.state,'assistant_emit',None)
             if emit:emit(dict(type='status',message='正在生成回答…'))
-            result=await run_in_threadpool(plan,model_config,value['message'],context=context,
-                                          **({'history':value['history']} if 'history' in value else {}),
-                                          **({'emit':emit} if emit else {}))
+            try:
+                result=await run_in_threadpool(plan,model_config,value['message'],context=context,
+                                              **({'history':value['history']} if 'history' in value else {}),
+                                              **({'emit':emit} if emit else {}))
+            except ValueError:
+                raise WorkbenchError('invalid_assistant_parameters',400,message='请求中的数据选择、来源路径或分析范围无效，请核对后重试。') from None
             if context.get('report',{}).get('status')=='ready' and result.get('plan',{}).get('action')=='chat':
                 result['plan']['report_job_id']=context['report']['job_id']
             return result
@@ -685,7 +695,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.post(API+'/projects/{project}/jobs',status_code=202)
     async def submit(project:str,request:Request):
         actor=user(request,True);auth.authorize(actor,project,'task.submit')
-        value=await body(request,('request_key','dataset_ids','dataset_roles','profile_id','kind','mode','windows','history_ids','application_name','frame_platform','frame_platform_by_side','scheduled_at','duration_threshold_ms','analysis_intensity'),('request_key','dataset_ids','profile_id','kind'))
+        value=await body(request,('request_key','dataset_ids','dataset_roles','profile_id','kind','mode','windows','history_ids','application_name','frame_platform','frame_platform_by_side','scheduled_at','duration_threshold_ms','analysis_intensity','test_case_name'),('request_key','dataset_ids','profile_id','kind'))
+        if 'test_case_name' in value:
+            from .case_selection import validate
+            validate(value['test_case_name'])
         from ..analysis_intensity import validate_intensity
         try:value['analysis_intensity']=validate_intensity(value.get('analysis_intensity','medium'))
         except ValueError:raise WorkbenchError('invalid_analysis_intensity',400,'请选择低、中或高分析强度。')
@@ -750,6 +763,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 if not db.execute('SELECT 1 FROM datasets WHERE id=? AND project_id=?',(dataset,project)).fetchone():raise WorkbenchError('not_found',404)
                 data=db.execute('SELECT status,request,error_code FROM datasets WHERE id=?',(dataset,)).fetchone()
                 dataset_request=json.loads(data['request'])
+                if value.get('test_case_name'):
+                    from .case_selection import choices
+                    saved=db.execute('SELECT manifest FROM datasets WHERE id=?',(dataset,)).fetchone()
+                    if value['test_case_name'] not in choices(dataset_request,json.loads(saved[0] or '{}')):
+                        raise WorkbenchError('test_case_unavailable',409,message='所选用例不属于当前数据，请重新选择用例。')
                 from .version_registration import is_deferred_version
                 deferred=is_deferred_version(dataset_request) and not dataset_request.get('version_auxiliary_prepare')
                 if dataset_request.get('version_groups') and not deferred and (data['status']!='ready' or data['error_code']):

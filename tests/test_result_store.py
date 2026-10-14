@@ -42,6 +42,39 @@ def test_metadata_projection_does_not_open_evidence_index(tmp_path,monkeypatch):
     assert read_result(path,('status','coverage'))=={'status':'succeeded','coverage':{'sources':2}}
 
 
+@pytest.mark.parametrize('indexed',[True,False])
+def test_result_field_projection_preserves_rows_duplicates_and_unselected_evidence(tmp_path,indexed,monkeypatch):
+    value=fixture();value['findings'].append(deepcopy(value['findings'][0]))
+    for row in value['findings']:
+        row['result']['status']='ok';row['outside']={'events':[{'name':'keep me'}]}
+    path=tmp_path/'analysis.json'
+    if indexed:write_result(path,value)
+    else:path.write_text(json.dumps(value),encoding='utf8')
+    expected=[dict(row,result={'status':'ok'}) for row in value['findings']]
+    original=ResultReader._hydrate;seen=[]
+    def record(self,data,paths):
+        seen.extend(paths);return original(self,data,paths)
+    monkeypatch.setattr(ResultReader,'_hydrate',record)
+    reader=ResultReader(path)
+    assert list(reader.iter_findings(result_fields=['status']))==expected
+    assert not any(path[1]=='result' for path in seen)
+    if indexed:
+        assert reader.finding_at(5,result_fields=['status'])==expected[5]
+        assert reader.finding_at(0)==value['findings'][0]
+    assert list(ResultReader(path).iter_findings())==value['findings']
+
+
+def test_empty_result_projection_does_not_load_pool(tmp_path,monkeypatch):
+    path=tmp_path/'analysis.json';write_result(path,fixture())
+    def forbidden(*args):raise AssertionError('unrequested evidence was hydrated')
+    monkeypatch.setattr(ResultReader,'_hydrate',forbidden)
+    rows=list(ResultReader(path).iter_findings(result_fields=[]))
+    assert [row['observation_id'] for row in rows]==[str(i) for i in range(5)]
+    assert all(row['result']=={} for row in rows)
+    with pytest.raises(ValueError):list(ResultReader(path).iter_findings(result_fields='status'))
+    with pytest.raises(ValueError):ResultReader(path).finding_at(0,result_fields=[1])
+
+
 def test_selected_finding_reads_only_its_evidence_and_preserves_order(tmp_path,monkeypatch):
     path=tmp_path/'analysis.json';value=fixture();write_result(path,value)
     original=ResultReader._hydrate;paths=[]

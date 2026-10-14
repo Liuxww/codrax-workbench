@@ -107,6 +107,7 @@ def read_json(path):
 def _source_snapshot_error(source):
     """Verify that a mutable external path still matches its imported snapshot."""
     if source.get('status') not in ('observed','discovered'):return None
+    if source.get('acquisition_ref'):return None  # Validated frozen plan; checked bytes at batch admission.
     path=Path(source.get('path',''))
     if not path.is_file():return 'imported source is no longer available: '+str(path)
     if source.get('local_copy_identity'):
@@ -254,16 +255,16 @@ def _configuration(path=None):
     return load_configuration(path, module_path=__file__)
 
 
-def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,provider=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False):
+def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,provider=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None):
     with PhaseProgress('import_prepare',run_id=run_id or 'pending',message='初始化导入任务',
                        target_inputs=len(inputs),baseline_inputs=len(baseline or [])):
         return _create_run(inputs,workspace,baseline=baseline,metrics=metrics,refresh_hz=refresh_hz,
             run_id=run_id,backend=backend,workers=workers,config_path=config_path,source_index=source_index,
             history_runs=history_runs,jank_mode=jank_mode,jank_marker=jank_marker,provider=provider,
-            tool_dir=tool_dir,analysis_config=analysis_config,resume_import=resume_import,immutable_local=immutable_local)
+            tool_dir=tool_dir,analysis_config=analysis_config,resume_import=resume_import,immutable_local=immutable_local,planned_sources=planned_sources)
 
 
-def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,provider=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False):
+def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,provider=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None):
     workspace=Path(workspace).resolve();workspace.mkdir(parents=True,exist_ok=True)
     if resume_import and (analysis_config is None or run_id is None):
         raise ValueError('import resume requires an explicit run and frozen configuration')
@@ -355,7 +356,11 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
     sides={str(Path(p).resolve()):'target' for p in inputs}
     all_inputs=list(inputs)
     for path in baseline or []:sides[str(Path(path).resolve())]='baseline';all_inputs.append(path)
-    sources=[s.to_dict() for s in scan(all_inputs,sides,
+    if planned_sources is not None:
+        from .source_lifecycle import validate_plan
+        sources=[dict(row) for row in validate_plan(planned_sources)]
+    else:
+        sources=[s.to_dict() for s in scan(all_inputs,sides,
         event_names=fence_config['adapter'].get('event_names',[]),max_bytes=max_trace_bytes,
         trace_conversion=config['trace_conversion'],workers=min(int(config.get('workers',8)),8),
         immutable_sources={path:context['file_identity'] for path,context in (config.get('source_contexts') or {}).items()
@@ -1247,11 +1252,14 @@ def comparison_highlight(comparison):
     return dict(kind='none')
 
 
-def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext):
+def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None):
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json');config=manifest['config']
     _raise_if_cancelled(run,'analysis_start')
     workers=config.get('workers',8) if workers is None else workers;backend=backend or config.get('backend','numpy')
     if workers<1 or workers>64:raise ValueError('workers must be between 1 and 64')
+    if any(row.get('acquisition_ref') for row in manifest['sources']):
+        if source_lifecycle is None:raise ValueError('deferred sources require their acquisition owner')
+        source_lifecycle.validate(manifest['sources'])
     analysis_fingerprint=_analysis_fingerprint(manifest,backend)
     snapshot_errors={}
     with PhaseProgress('source_validation',run_id=manifest['run_id'],finished=0,total=len(manifest.get('sources',[]))) as progress:
@@ -1292,6 +1300,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
         catalog=catalog,
         started=started,
         publication_guard=publication_guard,
+        source_lifecycle=source_lifecycle,
     )
     LOG.warning('run_id=%s stage=scope_catalog status=loaded cases=%d operations=%d origin=import_snapshot',
                 manifest['run_id'],len({row.get('test_case_name') for row in manifest.get('local_scopes') or []}),
@@ -1308,7 +1317,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
             if not batch['case_identities']] + [batch for batch in batches if batch['case_identities']]
         order={row['source_id']:index for index,row in enumerate(admitted)}
         batches.sort(key=lambda batch:min(order[row['source_id']] for row in batch['sources']))
-    if any(batch['case_identities'] for batch in batches) or len(batches)>1:
+    if source_lifecycle is not None or any(batch['case_identities'] for batch in batches) or len(batches)>1:
         return _analyze_case_batches(context,batches,excluded,resume=resume)
     # Unidentified captures cannot be split by execution, but still must not
     # be parsed in-place on a shared directory.
@@ -1356,6 +1365,10 @@ def _prepare_case_execution(context,job,workers):
         if not any(_source_snapshot_error(row) for row in batch['sources']):
             return result
         job['saved']=None
+    if context.source_lifecycle is not None:
+        sources=context.source_lifecycle.acquire(batch['sources'],lambda:_raise_if_cancelled(context.run,'source_acquisition'))
+        batch_manifest=dict(batch_manifest,sources=sources)
+        batch_context=replace(batch_context,manifest=batch_manifest)
     parsed=_parse_problem_sources(batch_context)
     runtime=SourceQueryRuntime(workers,query_snapshot,
         lambda:_raise_if_cancelled(context.run,'fact_query'))
@@ -1413,7 +1426,8 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
     with prepared_batches(jobs,context.workers,
             lambda job,slots:_prepare_case_execution(context,job,slots),_close_case_execution,
             lambda:_raise_if_cancelled(context.run,'case_batch'),
-            parallel=manifest.get('cache_scope')=='run') as prepared, InvestigationRuntime(
+            parallel=manifest.get('cache_scope')=='run',
+            byte_capacity=context.source_lifecycle.residency_limit if context.source_lifecycle is not None else None) as prepared, InvestigationRuntime(
                 context.workers,lambda:_raise_if_cancelled(context.run,'investigate'),
                 str(context.run/CANCEL_FILE)) as root_runtime:
         for job,working in prepared:
@@ -1445,6 +1459,8 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
                 del parsed,facts,evidence,investigation,validated
             _close_case_execution(working)
             release_batch(context.run,batch_id,batch['sources'],batch_context.manifest)
+            if context.source_lifecycle is not None:
+                context.source_lifecycle.release(batch_context.manifest['sources'])
             working.clear();working['runtime']=None
             _log_current_case_batch(manifest['run_id'],'completed',payload)
             append_event(context.run,run_id=manifest['run_id'],stage='case_batch',status='completed',
@@ -2862,13 +2878,13 @@ def _persist_run_analysis(context: AnalysisContext, validated: ValidatedAnalysis
     return result
 
 
-def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext):
+def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None):
     """Run analysis and durably record terminal failures without caching them."""
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json')
     catalog=Catalog(run.parent/'catalog.sqlite')
     if resume:_clear_cancellation(run,manifest['run_id'])
     try:
-        result=_analyze_run(run,workers=workers,backend=backend,resume=resume,publication_guard=publication_guard)
+        result=_analyze_run(run,workers=workers,backend=backend,resume=resume,publication_guard=publication_guard,source_lifecycle=source_lifecycle)
         clean_completed_run(run,result['status'])
         return result
     except AnalysisCancelled as exc:
@@ -3173,18 +3189,24 @@ def render_run(run_dir):
     from .result_store import ResultReader
     reader=ResultReader(run/'analysis.json')
     result=reader.read_metadata()
+    changed=False
     for node in result.get('task_graph',{}).get('nodes',[]):
-        if node.get('kind')=='render':node['status']='succeeded'
+        if node.get('kind')=='render' and node.get('status')!='succeeded':
+            node['status']='succeeded';changed=True
     from .result_writer import update_fields
-    update_fields(run/'analysis.json',{'task_graph':result.get('task_graph',{})})
+    if changed:update_fields(run/'analysis.json',{'task_graph':result.get('task_graph',{})})
+    from .frame_explanation_assets import prepare
     from ..output_branding import write_report
     from ..trace_validity import annotate_report,save_notice
     invalid=result.get('coverage',{}).get('invalid_traces',0)
     save_notice(run,invalid)
     from .artifact_io import write_text_chunks
     from .report import render_saved_chunks
-    path=write_report(run/'report.html',lambda:render_saved_chunks(run/'analysis.json',
-        transform=lambda html:annotate_report(html,invalid)),write_text_chunks)
+    from .prepared_report_frames import PreparedReportFrames
+    with PreparedReportFrames(run) as frame_rows:
+        prepare(run/'analysis.json',frame_rows=frame_rows)
+        path=write_report(run/'report.html',lambda:render_saved_chunks(run/'analysis.json',
+            transform=lambda html:annotate_report(html,invalid),frame_rows=frame_rows),write_text_chunks)
     Catalog(run.parent/'catalog.sqlite').stage(result['run_id'],'render','succeeded',str(path),elapsed_ms=round((perf_counter()-started)*1000,3))
     Catalog(run.parent/'catalog.sqlite').stage(result['run_id'],'complete',result['status'],str(path))
     append_event(run,run_id=result['run_id'],stage='render',status='succeeded',artifact=str(path))
@@ -3250,4 +3272,4 @@ def run_status(run_dir):
                    misses=sum(item['misses'] for item in by_stage.values()),by_stage=by_stage,
                    analysis_fingerprint=analysis.get('analysis_fingerprint'),
                    reuse_rule='same content/parser version reuses parse, shallow and deep facts; same observation/constraints/rule digest reuses investigation; failed stages never count as success'),
-        artifacts={name:str(run/name) for name in ('import.json','analysis.json','reconciliation.json','report.html','events.jsonl') if (run/name).is_file()})
+        artifacts={name:str(run/name) for name in ('import.json','analysis.json','analysis-frame-explanations.json','reconciliation.json','report.html','events.jsonl') if (run/name).is_file()})

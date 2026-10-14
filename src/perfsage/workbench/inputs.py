@@ -15,6 +15,7 @@ from zipfile import BadZipFile, LargeZipFile, ZipFile
 
 from .contracts import LIMITS, WorkbenchError, runtime_limits
 from .storage import audit, encode, identity
+from ..source_identity import fingerprint as _fingerprint
 
 
 def _limits(overrides):
@@ -283,10 +284,6 @@ class UploadSink:
             self.temporary.unlink(missing_ok=True)
 
 
-def _fingerprint(info):
-    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
-
-
 def _check_cancel(cancelled):
     if cancelled():
         raise WorkbenchError('cancelled', 409, retryable=True)
@@ -321,7 +318,8 @@ def _entry_identity(path,entry,cancelled):
         if not entry.get('root_id') or entry.get('kind')!='trace' or _linked(path):
             raise WorkbenchError('input_changed',409)
         try:return validate_identity(path,identity)
-        except (ValueError,OSError):raise WorkbenchError('input_changed',409) from None
+        except OSError:raise WorkbenchError('input_unavailable',503,retryable=True) from None
+        except ValueError:raise WorkbenchError('input_changed',409) from None
     return _hash(path,entry['fingerprint'],cancelled)
 
 
@@ -411,14 +409,17 @@ def _authorized_path(store, project_id, item):
     return resolve_relative(managed, relative), None
 
 
-def _discover(store, dataset, request, cancelled, limits):
+def _discover(store, dataset, request, cancelled, limits, progress=None):
     sources = request.get('sources')
     if not isinstance(sources, list) or not sources:
         raise WorkbenchError('invalid_input_sources')
     candidates, errors, total = [], [], 0
     with store.db() as db:
         setting=db.execute("SELECT value FROM settings WHERE key='shared-directory-allowlist'").fetchone()
-    immutable_roots=set(json.loads(setting[0])) if setting else set()
+        registered_roots=[row[0] for row in db.execute('SELECT id FROM import_roots WHERE project_id=?',(dataset['project_id'],))] if not setting else []
+    immutable_roots=set(json.loads(setting[0])) if setting else set(registered_roots)
+    from .input_progress import InputProgress
+    reporter=InputProgress(progress)
     from perfsage.vnext.importer import IGNORED, IGNORED_FILES, directory_trace_candidate
     from .input_inventory import input_kind
     for source in sources:
@@ -429,6 +430,7 @@ def _discover(store, dataset, request, cancelled, limits):
         _selection(side, kind)
         filter_trace_entries=kind=='trace'
         try:
+            reporter.report('input_discovery',len(candidates),current_file=Path(source.get('relative_path') or source.get('name') or '输入').name,force=True)
             path, revision = _authorized_path(store, dataset['project_id'], source)
             directory_input=path.is_dir()
             root_path=None
@@ -440,6 +442,7 @@ def _discover(store, dataset, request, cancelled, limits):
             while paths:
                 _check_cancel(cancelled)
                 current = paths.pop()
+                reporter.report('input_discovery',len(candidates),current_file=current.name)
                 if _linked(current):
                     errors.append(dict(name=current.name, error_code='path_alias_forbidden'))
                     continue
@@ -493,12 +496,17 @@ def _discover(store, dataset, request, cancelled, limits):
                     item['expected_sha256'] = upload['sha256']
                 if item['root_id']:
                     item['relative_path'] = str(current.relative_to(root_path))
-                    if item['root_id'] in immutable_roots and selected_kind=='trace':item['immutable_source']=True
+                    if (item['root_id'] in immutable_roots and selected_kind=='trace'
+                            and (setting is not None or current.suffix.lower() in ('.sys','.ftrace','.systrace'))):item['immutable_source']=True
                 candidates.append(item)
         except WorkbenchError as exc:
+            if exc.code=='input_unavailable':raise WorkbenchError('input_unavailable',503,retryable=True) from None
             if exc.code in ('cancelled', 'capacity_exceeded', 'file_limit_exceeded', 'input_changed'):
                 raise
             errors.append(dict(name=source.get('relative_path', 'upload'), error_code=exc.code))
+        except OSError:
+            raise WorkbenchError('input_unavailable',503,retryable=True) from None
+    reporter.report('input_discovery',len(candidates),len(candidates),force=True)
     return dict(schema=1, frozen=True, complete=False, entries=[], candidates=candidates, errors=errors)
 
 
@@ -530,13 +538,24 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None):
     request = json.loads(dataset['request'])
     limits = _limits(request.get('limits'))
     manifest = json.loads(dataset['manifest']) if dataset['manifest'] else None
+    from .input_progress import InputProgress
+    reporter=InputProgress(progress)
     if manifest and manifest.get('complete'):
         _check_cancel(cancelled)
         # No re-enumeration or changed digest on retries after publication.
-        for entry in manifest['entries']:
-            path, _ = _authorized_path(store, dataset['project_id'], entry)
-            if _entry_identity(path, entry, cancelled) != entry['sha256']:
-                raise WorkbenchError('input_changed', 409)
+        for position,entry in enumerate(manifest['entries'],1):
+            stage='input_identity' if entry.get('file_identity') else 'input_hash'
+            reporter.report(stage,position-1,len(manifest['entries']),entry['name'],force=stage=='input_hash')
+            try:
+                path, _ = _authorized_path(store, dataset['project_id'], entry)
+                if _entry_identity(path, entry, cancelled) != entry['sha256']:
+                    raise WorkbenchError('input_changed', 409)
+            except OSError:
+                raise WorkbenchError('input_unavailable',503,retryable=True) from None
+            except WorkbenchError as exc:
+                if exc.code=='input_unavailable':raise WorkbenchError('input_unavailable',503,retryable=True) from None
+                raise
+            reporter.report(stage,position,len(manifest['entries']),entry['name'],force=position==len(manifest['entries']))
         from .prepared_metadata import prepare
         try:
             updated=prepare(store,dataset,request,manifest,cancelled,progress)
@@ -558,7 +577,7 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None):
         if manifest is None:
             from .zip_uploads import expand
             sources=expand(store,dataset,request.get('sources',[]),limits,cancelled)
-            proposed = _discover(store, dataset, dict(request,sources=sources), cancelled, limits)
+            proposed = _discover(store, dataset, dict(request,sources=sources), cancelled, limits,progress=progress)
             with store.db(write=True) as db:
                 prior = db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset_id,)).fetchone()[0]
                 if prior:
@@ -567,10 +586,10 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None):
                     manifest = proposed
                     db.execute('UPDATE datasets SET manifest=?,status=? WHERE id=?', (encode(manifest), 'preparing', dataset_id))
         entries, errors = [], list(manifest['errors'])
-        if progress:progress('prepare',prepared_files=0,prepare_total=len(manifest['candidates']))
-        last_progress=time.monotonic()
         for position,candidate in enumerate(manifest['candidates'],1):
             _check_cancel(cancelled)
+            stage='input_identity' if candidate.get('immutable_source') else 'input_hash'
+            reporter.report(stage,position-1,len(manifest['candidates']),candidate['name'],force=stage=='input_hash')
             try:
                 path, _ = _authorized_path(store, dataset['project_id'], candidate)
                 if candidate.get('immutable_source'):
@@ -591,15 +610,15 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None):
                     raise WorkbenchError('input_changed', 409)
                 entries.append(dict(candidate, sha256=sha256, format=detected))
             except WorkbenchError as exc:
-                if exc.code in ('cancelled', 'input_changed'):
+                if exc.code=='input_unavailable':raise WorkbenchError('input_unavailable',503,retryable=True) from None
+                if exc.code in ('cancelled', 'input_changed','input_unavailable'):
                     raise
                 errors.append(dict(asset_id=candidate['asset_id'], name=candidate['name'], error_code=exc.code,
                                    message=exc.message if exc.code=='invalid_windows' else exc.code))
             except OSError:
+                if candidate.get('root_id'):raise WorkbenchError('input_unavailable',503,retryable=True) from None
                 errors.append(dict(asset_id=candidate['asset_id'], name=candidate['name'], error_code='input_unavailable'))
-            if progress and (position==len(manifest['candidates']) or time.monotonic()-last_progress>=.5):
-                progress('prepare',prepared_files=position,prepare_total=len(manifest['candidates']))
-                last_progress=time.monotonic()
+            reporter.report(stage,position,len(manifest['candidates']),candidate['name'],force=position==len(manifest['candidates']))
         _check_cancel(cancelled)
         from .input_inventory import attach_inventory
         manifest = dict(manifest, entries=attach_inventory(entries), errors=errors, complete=True)

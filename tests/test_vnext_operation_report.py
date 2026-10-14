@@ -85,7 +85,7 @@ def test_local_catalog_aliases_reach_report_scope():
 
 def test_engine_preserves_operation_frames_through_report(tmp_path):
     from perfsage.vnext.engine import create_run, analyze_run
-    from perfsage.vnext.report import render
+    from report_oracle import render
     trace=tmp_path/'a.ftrace'
     trace.write_text(
         'main-10 ( 100) [000] .... 1.000000: sched_switch: prev_pid=20 prev_state=R ==> next_pid=10\n'

@@ -163,6 +163,15 @@ def integer(value):
 
 
 class StateDurationOperator:
+    @classmethod
+    def _from_prepared(cls,states,prepared):
+        errors={1:'expected nonnegative signed-int64 nanoseconds',2:'state intervals must have positive duration',
+                3:'state intervals must be sorted and nonoverlapping',4:'tuple.index(x): x not in tuple'}
+        if prepared.status:raise ValueError(errors[prepared.status])
+        value=cls.__new__(cls);value.states=tuple(states);value._packed=prepared.buffer
+        value._arrays=None;value._selected_arrays={};value._library=None
+        return value
+
     def __init__(self, rows, states):
         self.states = tuple(states)
         if not self.states or len(set(self.states))!=len(self.states):

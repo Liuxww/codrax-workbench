@@ -153,12 +153,13 @@ def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,
     association_config=association_config or load_association_config()
     records=[];preloaded={}
     cache=Path(trace_cache) if trace_cache else Path(output)/'trace_cache'
-    def parse_cached(key):
+    def parse_cached(key,windows_us=None):
         identity=(((analysis_config or {}).get('source_contexts') or {}).get(key) or {}).get('file_identity')
         options=(dict(trace_streamer_config=analysis_config['trace_streamer'])
                  if (analysis_config or {}).get('trace_streamer') is not None else {})
-        if identity:return _parse_cached(key,cache,immutable_identity=identity,**options)
-        return _parse_cached(key,cache,**options)
+        if windows_us is not None:options['retain_resource_context']=True
+        if identity:return _parse_cached(key,cache,windows_us,immutable_identity=identity,**options)
+        return _parse_cached(key,cache,windows_us,**options)
     sys_paths=list(dict.fromkeys(str(Path(path).resolve()) for path in list(targets)+list(baselines)
                                 if Path(path).suffix.lower()=='.sys'))
     if workers==1 or len(sys_paths)<2:
@@ -201,7 +202,12 @@ def run_startup_traces(targets,output,*,baselines=(),application=None,workers=4,
         for index,row in enumerate(records):
             check_cancelled(cancelled)
             key=str(Path(row['trace_path']).resolve())
-            if key not in preloaded:preloaded[key]=parse_cached(key)
+            if key not in preloaded:
+                # Match the resolver's existing upper bound for every startup
+                # in this source, including cross-thread presentation links.
+                windows=[(r['start_us'],r.get('complete_us') or r['first_frame_us']+2_000_000)
+                         for r in records if str(Path(r['trace_path']).resolve())==key]
+                preloaded[key]=parse_cached(key,windows)
             row=resolve_startup_presentation(row,preloaded[key][0])
             first=row.get('first_frame_us')
             if first is None or first<=row['start_us']:

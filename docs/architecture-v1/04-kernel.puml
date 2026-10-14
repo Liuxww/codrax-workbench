@@ -23,6 +23,13 @@ class KernelSession <<C++>> {
 }
 class FactIndex <<C++>> {
   +view(scope, families): FactView
+  +resource_windows(requests): ResourceTimelineBatch
+  +register_state_source(state_axes): StateSourceView
+  +extend_state_source(previous, state_axes): StateSourceView
+  +prepare_state_axes(columns): PreparedStateColumns
+  +register_wait_source(state_source, wakes): WaitSourceView
+  +register_running_source(state_source): RunningSourceView
+  +observed_threads(columns): ThreadObservationBatch
   +capabilities(): CapabilitySet
 }
 class ScopePlanner <<C++>> {
@@ -37,14 +44,19 @@ class RuleEngine <<C++>> {
 }
 class DependencyInvestigator <<C++>> {
   +investigate(wait_graph, budget): DependencyResult
+  +investigate_batch(wait_graphs, budgets): DependencyResults
 }
 class DifferenceInvestigator <<C++>> {
   +compare(pair, facts, budget): DifferenceResult
-  +reduce_candidate_batch(raw_pairs, candidates): DifferenceDecisions
+  +compare_batch(raw_pairs, policies, budgets): DifferenceResults
+  +reduce_candidate_batch(raw_pairs, raw_candidate_measures): DifferenceDecisions
 }
 class StatisticsProjector <<C++>> {
   +project(decisions, accounting): MeasurementBatch
   +measure_functions(scopes): FunctionMeasurementBatch
+  +measure_resources(scopes): ResourceMeasurementBatch
+  +measure_batch(scopes): RawMeasurementBatch
+  +measure_competitors(scopes, resources): ResourceMeasurementBatch
 }
 class AnalysisBatch <<value>> {
   +scope_requests: ScopeRequests

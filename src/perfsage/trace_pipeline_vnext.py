@@ -86,12 +86,7 @@ def _reference_competitor_supply(state_rows,windows,frequencies,maximum):
     return equivalent,covered
 
 
-def _competitor_supply(row,state_rows,windows,frequencies,maximum):
-    """Frequency-only equivalent work; uncovered runtime stays unchanged."""
-    from .analysis.frequency_kernel import competitor_supply
-    numeric=competitor_supply(state_rows,windows,frequencies,maximum)
-    equivalent,covered=(numeric if numeric is not None else
-                       _reference_competitor_supply(state_rows,windows,frequencies,maximum))
+def _project_supply(row,equivalent,covered,maximum):
     running=int(row['running_ns'])
     estimated=int(round(equivalent+max(0,running-covered)))
     return dict(row,equivalent_running_ns=estimated,cpu_load=estimated/1e6,
@@ -769,46 +764,57 @@ def snapshot(path,expected_digest,limits=None,*,immutable_identity=None):
         marker_backend=session.marker_backend)
 
 
-def compact_snapshot(index,source_format='text_ftrace',windows=None):
+def compact_snapshot(index,source_format='text_ftrace',windows=None,*,retain_resource_context=False):
     """Materialize the existing fact model from a ``psidx/2`` mmap.
 
     Only compact records are visited; the source Trace is not reopened.  This
     keeps every downstream query/root-cause rule unchanged while replacing
     the expensive Python physical-line scan.
+
+    Startup first-frame execution can retain the original full resource
+    context while selecting only overlapping scheduler/function records.
+    Priority carry-in, frequency maxima and crossing resource pairs then keep
+    the same evidence as the former whole-source materialization.
     """
     merged_windows=_merged_intervals(windows or []) if windows else None
     window_starts=[row[0] for row in merged_windows] if merged_windows else []
     window_ends=[row[1] for row in merged_windows] if merged_windows else []
+    metadata=(index.projection_metadata(merged_windows)
+              if not retain_resource_context and hasattr(index,'projection_metadata') else None)
     def overlaps(left,right):
         if merged_windows is None:return True
         position=bisect_right(window_ends,left)
         return position<len(window_starts) and window_starts[position]<right
     def contains(stamp):return overlaps(stamp,stamp+1)
     states=defaultdict(list)
-    observed_first=index.observed_threads() if hasattr(index,'observed_threads') else {}
+    observed_first=(metadata['observed'] if metadata is not None else
+                    index.observed_threads() if hasattr(index,'observed_threads') else {})
     def observe_thread(tid,stamp,line):
         if not tid:return
         observed_first[tid]=min(observed_first.get(tid,(stamp,line)),(stamp,line))
     # Read fixed records directly once to retain O(N), not O(T*N).
-    for row in index.iter_state_records():
+    for row in (metadata['states'] if metadata is not None else index.iter_state_records()):
         left,right,tid,cpu,state,first,last=row
-        observe_thread(tid,left,first)
-        if not overlaps(left,right):continue
+        if metadata is None:
+            observe_thread(tid,left,first)
+            if not overlaps(left,right):continue
         state_name=(index.state_name(state) if hasattr(index,'state_name') else
                     native_trace._COMPACT_STATES.get(state,'unknown'))
-        states[str(tid)].append([left,right,state_name,
+        owner=str(tid)
+        states[owner].append([left,right,state_name,
                                  first,last,None if cpu<0 else cpu])
     wakes=defaultdict(list)
-    for row in index.iter_wakes():
+    for row in (metadata['wakes'] if metadata is not None else index.iter_wakes()):
         wait_start=row.get('wait_start_ns')
-        if not (contains(row['timestamp_ns']) or
+        if metadata is None and not (contains(row['timestamp_ns']) or
                 (wait_start is not None and overlaps(wait_start,row['timestamp_ns']))):continue
         wakes[str(row['wakee_tid'])].append(row)
     functions=defaultdict(list)
     thread_process_ids=index.thread_process_ids()
-    for row in index.iter_functions():
-        observe_thread(row['owner_tid'],row['start_ns'],row['begin_line'])
-        if not overlaps(row['start_ns'],row['end_ns']):continue
+    for row in (metadata['functions'] if metadata is not None else index.iter_functions()):
+        if metadata is None:
+            observe_thread(row['owner_tid'],row['start_ns'],row['begin_line'])
+            if not overlaps(row['start_ns'],row['end_ns']):continue
         owner=str(row.pop('owner_tid'));name=row.pop('function_name')
         if not row.get('process_id'):row['_process_identity_fallback']=True
         row.update(name=name,source_lines=[row.pop('begin_line'),row.pop('end_line')],
@@ -856,22 +862,26 @@ def compact_snapshot(index,source_format='text_ftrace',windows=None):
         if item is None:issue(line,'thread_lifecycle_end_without_observed_start');return
         if stamp<item['start_ns']:issue(line,'thread_lifecycle_clock_regression');return
         item.update(end_ns=stamp,end_line=line,end_authority=authority)
-    first_ns=None;last_ns=None
+    first_ns=metadata['first_ns'] if metadata is not None else None
+    last_ns=metadata['last_ns'] if metadata is not None else None
     clock_sync_points=[]
     def observe_time(stamp):
         nonlocal first_ns,last_ns
         first_ns=stamp if first_ns is None else min(first_ns,stamp)
         last_ns=stamp if last_ns is None else max(last_ns,stamp)
-    for rows in states.values():
-        for row in rows:observe_time(row[0]);observe_time(row[1])
-    for rows in functions.values():
-        for row in rows:observe_time(row['start_ns']);observe_time(row['end_ns'])
-    for event in index.iter_resource_events():
+    if metadata is None:
+        for rows in states.values():
+            for row in rows:observe_time(row[0]);observe_time(row[1])
+        for rows in functions.values():
+            for row in rows:observe_time(row['start_ns']);observe_time(row['end_ns'])
+    events=(metadata['events'] if metadata is not None else
+            getattr(index,'iter_fact_events',index.iter_resource_events)())
+    for event in events:
         stamp=int(event['timestamp_ns']);tid=int(event['emitter_tid']);cpu=int(event['cpu'])
         if event['event']=='trace_event_clock_sync':
             remember_clock_sync(clock_sync_points,realtime_sync_point(stamp,event['body']))
             continue
-        observe_thread(tid,stamp,event['source_line'])
+        if metadata is None:observe_thread(tid,stamp,event['source_line'])
         if event['event'] in ('sched_switch','__sched_next_info'):
             policy_fields=fields_for(event['body'])
             owners=policy_fields.get('next_pid',[])
@@ -881,9 +891,24 @@ def compact_snapshot(index,source_format='text_ftrace',windows=None):
             # Both bracketing snapshots may be outside the selected window.
             # Keep their identity, without widening scheduler/function scope.
             continue
-        if not contains(stamp):continue
-        observe_time(stamp)
-        kind=event['event'];body=event['body'];line=int(event['source_line'])
+        if metadata is None:
+            if not retain_resource_context and not contains(stamp):continue
+            observe_time(stamp)
+        kind=event['event'];line=int(event['source_line'])
+        supply=event.get('_supply_row')
+        if supply is not None:
+            names=('cpu_id','state') if kind=='cpu_frequency' else ('cpu_id','min','max')
+            mapping=cpu_frequencies if kind=='cpu_frequency' else cpu_frequency_limits
+            # Original defaultdict subscription occurs after CPU validation,
+            # before value validation, retaining an empty key on bad values.
+            if supply[0]>=0:rows=mapping[str(supply[0])]
+            invalid=next((name for name,value in zip(names,supply) if value<0),None)
+            if invalid is not None:
+                issue(line,'missing, duplicate or invalid '+invalid)
+                continue
+            rows.append((stamp,*supply[1:],line))
+            continue
+        body=event['body']
         fields=fields_for(body)
         try:
             if kind=='__sched_priority':
@@ -1145,13 +1170,23 @@ def _read_compact_query_facts(raw, coverage):
     """Default adapter owns the compact index lifetime, not the coverage policy."""
     from .trace_streamer import open_fact_index
     with open_fact_index(raw, coverage) as index:
+        from .prepared_states import StateColumnsBuilder
+        columns=StateColumnsBuilder.create() if raw.get('_prepare_state_columns') else None
+        def typed_generation(result,identity):
+            from .fact_generation import AdapterFacts
+            value=AdapterFacts(result,(identity,raw.get('_fact_index_kind'),result.get('source_format')))
+            value.state_columns=columns
+            return value
+        def materialize(view,source_format):
+            return compact_snapshot(view,source_format,windows=coverage)
         if raw.get('_fact_index_kind') == 'trace_streamer':
-            result=compact_snapshot(index,raw.get('source_format','openharmony_sys'),windows=coverage)
+            result=materialize(index,raw.get('source_format','openharmony_sys'))
             result['adapter_caveats']=list(raw.get('adapter_caveats',[]))
             result['fact_capabilities']=dict(raw.get('fact_capabilities',{}))
             result['cpu_frequencies'],result['cpu_frequency_limits']=index.supply_context()
             result['extractor_backend']='official_trace_streamer'
-            return result
+            stat=index.path.stat()
+            return typed_generation(result,(str(index.path),stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns))
         # Caller-provided test/read adapters retain their original narrow contract.
         if not coverage or not hasattr(index,'iter_state_records'):
             return compact_snapshot(index,raw.get('source_format','text_ftrace'),windows=coverage)
@@ -1165,7 +1200,7 @@ def _read_compact_query_facts(raw, coverage):
                 records.metadata=metadata[1]
             raw['_compact_query_records']=records
         view=records.view(index,coverage)
-        return compact_snapshot(view, raw.get('source_format', 'text_ftrace'), windows=coverage)
+        return typed_generation(materialize(view,raw.get('source_format','text_ftrace')),identity)
 
 
 def _query_bounds_ns(query):
@@ -1182,7 +1217,7 @@ def _query_bounds_ns(query):
     return a,b
 
 
-def _hydrate_query_facts(raw, queries, *, reader: Optional[CompactFactsReader] = None):
+def _hydrate_query_facts(raw, queries, *, reader: Optional[CompactFactsReader] = None,prepare_states=False):
     windows = []
     for query in queries:
         a,b = _query_bounds_ns(query)
@@ -1191,17 +1226,30 @@ def _hydrate_query_facts(raw, queries, *, reader: Optional[CompactFactsReader] =
         windows.append((a, b))
     windows=list(dict.fromkeys(windows))
     plan = _plan_query_hydration(windows, raw.get('_query_hydration'))
+    requested=prepare_states and any(EvidencePolicy.for_query(query).need_idle for query in queries)
     if plan.reuse:
         if raw.get('_analysis_platform'):plan.cached_facts['_analysis_platform']=raw['_analysis_platform']
+        if requested:
+            from .prepared_states import prepare_existing
+            prepare_existing(plan.cached_facts)
         return plan.cached_facts
     read = _read_compact_query_facts if reader is None else reader
-    selected = read(raw, plan.coverage)
+    if requested:raw['_prepare_state_columns']=True
+    try:selected=read(raw,plan.coverage)
+    finally:raw.pop('_prepare_state_columns',None)
     if raw.get('process_names') and not selected.get('process_names'):selected['process_names']=raw['process_names']
     if raw.get('_thread_process_aliases') and not selected.get('_thread_process_aliases'):
         selected['_thread_process_aliases']=raw['_thread_process_aliases']
     if raw.get('_analysis_platform'):selected['_analysis_platform']=raw['_analysis_platform']
     selected['_compact_hydrated'] = True
-    selected['_fact_query_index'] = FactQueryIndex()
+    from .fact_generation import reuse_generation
+    cached=raw.get('_query_hydration') or {}
+    selected['_fact_query_index'] = reuse_generation(selected,cached.get('facts'))
+    columns=getattr(selected,'state_columns',None)
+    if columns is not None:
+        try:
+            columns.finish(selected['states'],selected['_fact_query_index']);selected.state_columns_prepared=True
+        finally:selected.state_columns=None
     if raw.get('network_requests'):
         selected['network_requests'] = raw['network_requests']
     if raw.get('scenario_records'):
@@ -1548,6 +1596,12 @@ def _collect_frequency_evidence(window: QueryWindow, evidence: CollectedEvidence
     need_supply = window.policy.need_supply
     raw = window.runtime.raw
     index=getattr(window.runtime,'fact_index',None) or FactQueryIndex()
+    if need_supply:
+        timelines=index.frequency_timelines(raw.get('cpu_frequencies',{}),raw.get('cpu_frequency_limits',{}),window.runtime.backend)
+        native=timelines.query([(a,b)]) if timelines is not None else None
+        if native is not None:
+            evidence.resource_context.update(native[0])
+            return
     frequency_points=[]
     frequency_intervals=[]
     for cpu,points in (raw.get('cpu_frequencies',{}).items() if need_supply else []):
@@ -1752,8 +1806,12 @@ def _collect_runnable_supply(window: QueryWindow, evidence: CollectedEvidence) -
     maximum_frequency=index.maximum_frequency(raw.get('cpu_frequencies',{}),raw.get('cpu_frequency_limits',{}))
     runnable_threads=sorted(runnable_competing_by_local.get(local,{}).values(),
         key=lambda item:(-item['running_ns'],item['thread_id']))[:20]
-    runnable_threads=[_competitor_supply(item,state_rows_in_window(raw,item['thread_id'],window.start_ns,window.end_ns),
-        target_runnable_intervals,frequency_intervals,maximum_frequency) for item in runnable_threads]
+    from .analysis.frequency_kernel import competitor_supplies
+    states=[state_rows_in_window(raw,item['thread_id'],window.start_ns,window.end_ns) for item in runnable_threads]
+    numeric=competitor_supplies(states,target_runnable_intervals,frequency_intervals,maximum_frequency)
+    runnable_threads=[_project_supply(item,*(value if value is not None else
+        _reference_competitor_supply(rows,target_runnable_intervals,frequency_intervals,maximum_frequency)),maximum_frequency)
+        for item,rows,value in zip(runnable_threads,states,numeric)]
     evidence.resource_context.update(
         runnable_running_threads=runnable_threads,max_observed_cpu_frequency=maximum_frequency)
 
@@ -1994,7 +2052,7 @@ def query_snapshot(raw, queries, backend):
     if raw.get('_compact_index_path') and not raw.get('_compact_hydrated'):
         if not queries:
             return []
-        return query_snapshot(_hydrate_query_facts(raw, queries), queries, backend)
+        return query_snapshot(_hydrate_query_facts(raw, queries,prepare_states=backend in ('cpp','numpy')), queries, backend)
     from .aosp_frame_identity import frame_id
     def android_frame_query(query):
         if (not (query.get('include_frame_trace') or query.get('frame_vsync_id') is not None)
