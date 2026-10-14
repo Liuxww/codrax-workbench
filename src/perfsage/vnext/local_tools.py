@@ -125,7 +125,7 @@ def _collect_scope_job(context,directory,request,output_dir,timeout_seconds,stem
     return rows,status
 
 
-def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepared=None):
+def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepared=None,workers=None):
     """Run installed import tools; return validated optional facts and status."""
     directory = (Path(tool_dir) if tool_dir else
                  Path(__file__).resolve().parents[3] / 'local_tools').resolve()
@@ -175,7 +175,9 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepa
     sequence_started=perf_counter()
     LOG.warning('stage=operation_sequence tool=scope_catalog status=running jobs=%d sources=%d message=从stepinfo生成操作序列',
                 len(scope_jobs),len(scope_sources))
-    with ThreadPoolExecutor(max_workers=min(8,max(1,len(scope_jobs)+(mode=='external')))) as pool:
+    capacity=min(max(1,int(workers)) if workers is not None else max(1,len(scope_jobs)+(mode=='external')),
+                 max(1,len(scope_jobs)+(mode=='external')))
+    with ThreadPoolExecutor(max_workers=capacity) as pool:
         scope_futures=[pool.submit(_collect_scope_job,context,directory,scope_request,
             output_dir,timeout_seconds,stem) for context,scope_request,stem in scope_jobs]
         jank_future=(pool.submit(_run_one,'external_jank',directory,request_path,

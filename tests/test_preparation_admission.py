@@ -44,7 +44,8 @@ def test_live_recovery_keeps_path_busy_and_memory_admission_is_bounded(store,mon
     with store.db(write=True) as db:
         db.execute("UPDATE jobs SET status='recovery_required',pid=123,start_identity='live' WHERE id='lost'")
     monkeypatch.setattr('perfsage.workbench.scheduler.process_alive',lambda *args:True)
-    scheduler=Scheduler(store,dict(workers=1,max_tree_rss_bytes=100))
+    assert Scheduler(store,dict(workers=1,max_tree_rss_bytes=100))._queue('prepare')==[]
+    scheduler=Scheduler(store,dict(workers=2,max_tree_rss_bytes=100))
     assert [row['id'] for row in scheduler._queue('prepare')]==['file']
     scheduler.observed_memory=100
     assert scheduler._queue('prepare')==[]
@@ -62,7 +63,7 @@ def test_tick_launches_independent_preparations_without_waiting_for_shared_tools
     def launch(row,workers=None):
         launched.append(row['id'])
         with store.db(write=True) as db:db.execute("UPDATE jobs SET status='preparing' WHERE id=?",(row['id'],))
-        scheduler.active[row['id']]=dict(kind='prepare',workers=0)
+        scheduler.active[row['id']]=dict(kind='prepare',workers=workers)
     monkeypatch.setattr(scheduler,'_launch',launch)
     scheduler.tick()
     assert set(launched)=={'directory','file','other'}

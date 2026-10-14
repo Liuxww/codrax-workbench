@@ -46,18 +46,17 @@ def settings(directory,config=None,*,workers=None):
 def admit(source,policy,*,sample=memory_sample,check=lambda:None):
     """OS-owned slots survive neither crashes nor PID reuse; never unlink locks.
 
-    Reservations deliberately supplement observed USS: a newly launched tool
-    has not reached its peak yet. This is conservative admission, not a USS
-    guarantee; the service watchdog enforces the observed private-memory budget.
+    Observed USS and host available memory enforce the configured budget.
+    Trace-size predictions do not reserve a second hidden concurrency budget.
     """
     slots=policy.get('slots',max(1,os.cpu_count() or 1));budget=policy.get('memory_bytes')
     if isinstance(slots,bool) or not isinstance(slots,int) or slots<1:
         raise ValueError('parse admission slots must be positive')
     if budget is not None and (isinstance(budget,bool) or not isinstance(budget,int) or budget<1):
         raise ValueError('parse admission memory budget must be positive')
-    reserve=max(1024**3,Path(source).stat().st_size*16)
-    if budget is not None and reserve>budget:
-        raise ValueError('estimated parser memory exceeds deployment budget')
+    # Slot capacity is authoritative. Do not turn file-size estimates into
+    # extra worker ceilings or fail valid traces before their parser starts.
+    Path(source).stat()  # Preserve input existence/error validation, not a size budget.
     directory=Path(policy['directory']);directory.mkdir(parents=True,exist_ok=True)
     permit=None;started=time.monotonic();last_log=started-10
     status={}
@@ -69,7 +68,7 @@ def admit(source,policy,*,sample=memory_sample,check=lambda:None):
             coordinator=_lock(directory/'coordinator.lock')
             if coordinator is not None:
                 try:
-                    reserved=0;active=0;free=None
+                    active=0;free=None
                     for index in range(slots):
                         path=directory/('%d.lock'%index)
                         candidate=_lock(path)
@@ -78,23 +77,16 @@ def admit(source,policy,*,sample=memory_sample,check=lambda:None):
                             else:candidate.close()
                         else:
                             active+=1
-                            try:
-                                with path.open('rb') as metadata:
-                                    metadata.seek(1)
-                                    value=json.loads(metadata.read().decode('utf8'))
-                                reserved+=int(value['reserve'])
-                            except (OSError,ValueError,KeyError):reserved+=reserve
                     try:
                         uss,available=sample(policy.get('root_pid'))
-                        headroom=available>=reserve
+                        headroom=available>0
                         if budget is not None:
-                            ceiling=budget if active==0 else budget*9//10
-                            headroom=headroom and uss+reserved+reserve<=ceiling
-                        status=dict(active=active,uss=uss,reserved=reserved,
+                            headroom=headroom and uss<budget
+                        status=dict(active=active,uss=uss,
                                     reason='parser_slots' if free is None else 'memory_headroom')
                         if free is not None and headroom:
                             free.seek(1);free.truncate()
-                            free.write(json.dumps(dict(pid=os.getpid(),reserve=reserve)).encode('utf8'))
+                            free.write(json.dumps(dict(pid=os.getpid())).encode('utf8'))
                             free.flush();permit=free;free=None
                     finally:
                         if free is not None:free.close()
@@ -102,13 +94,13 @@ def admit(source,policy,*,sample=memory_sample,check=lambda:None):
             if permit is None:
                 now=time.monotonic()
                 if now-last_log>=10:
-                    LOG.warning('stage=parse_admission status=waiting current_file=%s slots=%d elapsed_s=%.1f reason=%s active=%s uss_bytes=%s reserved_bytes=%s',
+                    LOG.warning('stage=parse_admission status=waiting current_file=%s slots=%d elapsed_s=%.1f reason=%s active=%s uss_bytes=%s',
                                 Path(source).name,slots,now-started,status.get('reason','admission_lock'),
-                                status.get('active'),status.get('uss'),status.get('reserved'))
+                                status.get('active'),status.get('uss'))
                     last_log=now
                 time.sleep(.2)
-        LOG.warning('stage=parse_admission status=admitted current_file=%s slots=%d wait_s=%.1f reserved_bytes=%d',
-                    Path(source).name,slots,time.monotonic()-started,reserve)
+        LOG.warning('stage=parse_admission status=admitted current_file=%s slots=%d wait_s=%.1f',
+                    Path(source).name,slots,time.monotonic()-started)
         yield
     finally:
         if permit is not None:permit.close()

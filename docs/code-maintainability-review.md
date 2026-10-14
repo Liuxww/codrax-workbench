@@ -1,5 +1,39 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-14 合并双帧函数比较复用
+
+测量帧绑定ABI 3新增函数比较原始四轴、差值及排序缓冲，合并双帧ABI 2在同次原生测量／调查调用内交付。最终函数见证直接复用该排序，删除内核第二次函数排序。Python从这些已完成列恢复比较字段，不重新拼列后提交函数差值；资源整数投影仍独立有界，普通独立测量入口继续共用既有批量投影。旧ABI不按新布局调用，部署需重编译；不改变首根因、优先级、缓存身份或取证范围。
+
+build/perfsage-pair-single-function-20261014.dll独立构建成功；双帧批次、测量投影、原始调查、启动对比及运行时集中61项通过。新增多函数测试要求合并路径第二次投影只含资源、不含函数排序范围，并与独立完整调查一致。现有5组Trace双帧事实完整根因输出相等，七轮独立测量／帧／决策中位数38.99ms、合并36.20ms；仍有波动和单轮退化，此样本只支持该组合点减少重复函数计算，不证明4000份吞吐或整任务稳定提速。
+
+契约、doctor能力和UML权威源同步，04-kernel单独重绘，106类／8视图通过。没有修改原始Trace、替换默认库或重启服务；四个主文件的其他计算职责及集成清理仍按原范围收尾。
+
+## 2026-10-14 后续修正：恢复应用帧主分析，关联线程仅追加
+
+用户要求撤销新端点链路主导分析，恢复主线程＋RenderThread 的原长帧／多短帧逻辑。Fence 倒序链路仅定位应用范围；匹配失败继续原应用标记找帧，found 不降级。原生 perfsage_match_application_frames 以同 Trace 的 TID、实际帧起止匹配已选帧，拒绝错线程、相邻时间及重复选择身份。新增匹配接口实际接入窗口组合入口，doctor 验证符号；ABI 6 原布局不变，必须重新编译原生库。
+
+长帧基础查询明确传入当前帧号，复用原精确 ID 的主线程／RenderThread 联合事实与根因引擎。其他已关联线程只查询其实际标记范围，结果由 AnalyzedCandidates.related_details 单独借用并发布为 related_thread_analysis；短帧只取浅层图证据，不调用单短帧根因分析。报告把这些线程合并到一个帧页并追加解释，原第一条根因和统计不变；原首条未明确也不被附加线程解释替换。重复报告按追加解释身份去重。旧逆链端点选择、排行及覆盖率不再控制当前主分析，但保留旧结果与内核能力兼容，不据此更新冻结基线。
+
+Windows 10、Python 3.8.3、项目 LLVM 构建通过，outputs/fence-application-first-20261014/perfsage_vnext.dll。106 项相关原生／共同根因／报告测试通过，final.xml 及 final.log 保存结果；其中实际 query_snapshot 管线确认主线程＋RenderThread 联合事实及同一帧内附加线程图，并测试原首条明确／未知、无关联、错帧、重复生成和短帧路径。扩大窗口回归 106 通过、45 失败，初次 regression.xml 与前一版本 47 个失败身份对照没有新增失败；没有更新冻结输出基线。JS 图证据测试通过；UML 106 类、8 视图校验通过。Linux 部署与商用 Trace 效果待验证；服务与默认原生库没有替换，已完成报告不自动重写。
+
+复现：按前节构建命令将输出目录换为 outputs/fence-application-first-20261014，并指定其 PERFSAGE_NATIVE_LIBRARY；以 `PYTHONPATH=src;tests` 执行 `python -m pytest tests/test_application_fence_enrichment.py tests/test_android_joint_frame.py tests/test_fence_window_contract.py tests/test_reverse_fence_chain.py tests/test_window_failed_reporting.py tests/test_running_load_semantics.py tests/test_binder_caller_attribution.py tests/test_window_pre_frame.py tests/test_analysis_core.py tests/test_unified_analysis_core.py -q`。Linux PYTHONPATH 分隔符为冒号。outputs/fence-application-first-20261014/benchmark.py 仅测紧凑编码与原生匹配，4000 对身份冷约 13.24 ms、暖均约 11.10 ms；不代表 Trace 导入或端到端速度。更新需运行 update 重编译、重启并重新创建分析任务。
+
+## 2026-10-14 双帧测量差值和排序迁移
+
+paired_facts 的函数整数增量、影响排序和资源整数增量接入 perfsage_pair_measurement_deltas。C++ 校验全部减法溢出和互不重叠排序范围后才发布，影响相等保留名称次序；Python只装配身份并恢复标签。普通双帧与合并帧直接借用同一个 measurement_columns。删除合并帧重复列提取函数、逐对投影回调参数和生产路径的函数差值算术／排序；旧完整比较仅为不支持数值域的既定参考。core 默认两列返回保持，内部 with_columns 调用延迟函数字典投影。
+
+首版重新编码已展开函数字典，实际5组双帧显示明显变慢，因此替换为直接借用已完成测量列，并禁止生产路径的中间函数字典投影。独立库 build/perfsage-pair-projection-20261014.dll 构建成功。投影、函数测量、双帧调查及运行时集中60项通过；补充禁止中间字典测试后专项5项通过。现有5组双帧的完整测量结果与原参考一致；最终测量加投影10轮中位数原参考71.66ms、新路径75.91ms，仍未证明稳定加速。仅此事实投影样本，不包含重新解析或完整报告，不外推4000份任务收益。
+
+契约、迁移说明、doctor能力及UML权威源同步，04-kernel图单独更新，模型106类／8视图校验通过。频率标量、帧头差值、部分候选组织和递归事实交付仍按原收尾清单未完成，不把此项称为全部四个文件替换完成。没有重启服务、替换默认库、修改事实缓存版本或重生成冻结基线。
+
+## 2026-10-14 调查计算同进程有界分发
+
+InvestigationRuntime 删除 spawn 计算池，复用运行所有者的有界线程池。源分组、每批8个窗口、执行capacity、输入顺序、缓存由调用方提交及取消检查保持原约定；不改解析工具的进程管理。C++ 经CDLL执行数值计算，事实与只读列不再为调查跨进程序列化。MechanismFacts 对 FunctionRows 只建立调用私有列表头和测量描述符，源记录与数值列保持借用，防止并行测量替换源描述符。
+
+独立原生库 build/perfsage-investigation-thread-20261014.dll 构建成功。调查运行时11项、机制与原始双帧调查22项通过，覆盖线程借用身份、描述符隔离、结果顺序、容量恢复、池复用、缓存命中及取消。现有24条已保存Trace事实的完整根因对照一致：两进程2.260秒，同进程两线程1.144秒。这个测量只包含调查分发和计算，不含解析与报告，不用于声称整任务或4000份规模已达标。默认库与服务未替换，原始Trace未修改。
+
+本轮收尾不增加优化项。此前“六个文件”的描述混合了计算、编排和投影职责；当前仍有待收敛计算职责的四个主文件是 trace_pipeline_vnext.py、analysis/rules.py、analysis/paired.py、analysis/paired_facts.py。GC／网络主要数值计算已接入共用内核，保留的输入解码、文字投影和既定参考域不作为重新整体替换的理由。四个主文件之外的原生实现／绑定属于对应模块交付；集成验证和无引用旧路径清理仍是原任务要求，不新增性能探索作为收尾前置条件。
+
 ## 2026-10-14 窗口 Fence 端点区间、卓易通直连与原找帧兼容
 
 用户指定的业务变化：窗口只占一个帧页条目；CompThread 按完成时间半开盘点。卓易通从 CompThread 直接回溯 AOSP 的 SurfaceFlinger、RenderThread 和应用同帧号，不经 render_service／RSUniRender。前后关联点完整时，每个物理线程按自己的前一切片结束到当前切片结束连续取证，应用侧可早于观测窗口；短帧、长帧和非绘制工作共同保留。典型帧仅作为重点，不能丢掉其他异常间隔。时间顺序关联不升级为 Buffer 身份证明，等待返回仍为硬件完成上界。
@@ -3541,3 +3575,12 @@ assistant_model.endpoints 支持 api_key 字符串，部署示例和文档改为
 - AccessDenied、无 USS 字段或平台不支持时标记采样不完整、未测量进程数；不回退到 RSS。内存读取失败仍统计已知进程数和 CPU，根进程权限失败也不让整轮监控崩溃。已测量 USS 是下界；超过预算仍可证明超限，不把未知解释为无内存。Windows Job 保留所有权、禁止脱离、关闭终止和进程数限制，去掉非 USS 口径的提交内存硬上限，由 watchdog 统一判断内存。Linux 同步执行既有进程数限额和取消宽限期，进程数超限独立诊断。
 - 控制台 API 安全字段追加 USS、口径和完整性；超限提示说明进程树独占内存超过服务预算，避免混同物理内存耗尽。测试覆盖 RSS 很大但 USS 在预算内不取消、真正 USS 超限、后代进程数超限、权限拒绝、缺失 USS、PID 去重、解析共用口径、API 字段与敏感信息隔离，并保留原调度／解析缓存／取消回归。
 - 本机服务 Python 3.8 真实创建持有同一 16 MiB 映射的进程树（包含 venv 重定向器共 7 个进程），RSS 125337600 字节、USS 30830592 字节，三次采样 28.13／29.16／24.01 ms；树已终止、临时文件由测试回收。这是合成运行资源验证，不是实际 Trace 性能基线。Python 3.12 调度、解析、准备与应用组合 117 passed；服务 Python 3.8 首次调度、准入、架构和前端组合 89 passed，补充 API 与根权限失败测试后最终 91 passed。真实 Node UI 行为通过；契约、迁移和 UML 同步（104 classes / 8 views）。未改变分析输出、缓存版本、部署参数或重启服务。
+
+### 2026-10-14 辅助进度不写库，workers 统一为部署容量
+
+- 剩余高频写库是链接下载的半秒进度回调和 Scheduler 每半秒资源投影。ProgressWriter 仅接收目录、任务身份和 channel，按 attempt 隔离 worker／monitor 原子文件快照，在内存合并、同阶段每秒发布；下载字节流、实时进度与资源采样均无 SQLite 写事务。IO／编码错误保留待刷新值、节流告警，不传播为分析失败。控制台只读合并白名单进度；权限、请求、分配和取消仍取权威元数据，旧 attempt、迟到终态和旧分析进度不能覆盖当前发布结果。
+- finish 和确认进程退出时，在已有状态事务中合并最终快照并记录 attempt 阶段；取消和超限意图可靠登记，避免停止宽限期内反复写同一停止状态。下载文件完成后仍发布一次资产和可恢复引用，未把可靠检查点当作辅助遥测省略。Stage 资源累计保存在本次运行对象中，不因快照节流丢失中间采样。
+- 用户要求 limits.workers 为唯一 worker 权威：移除下载固定 8、扫描固定 8、Excel 下载固定 16 和本地工具固定 8 上限。prepare 与 analysis 共用总 worker 分配，按输入工作量、空闲额度和原公平顺序分配。max_parse_workers 仅接受旧输入并归一为 workers；解析取消 Trace 大小乘 16、预留与实测的双重叠加、额外 90% 上限，按实际 USS／系统可用内存和 limits 内存预算准入，保留输入存在性验证。属于明确授权的运行策略变化，未修改分析根因、事实范围、输出基线或缓存版本。
+- 两路各 200 MiB 实际合成字节下载并上报进度，另一个连接全程持有 BEGIN IMMEDIATE：流与遥测写事务零次，两个文件最终各发布一次。1／16／32 线程 barrier 验证实际版本 acquire 可用满分配容量并保持返回源顺序；验证坏进度快照、IO／编码故障、恢复身份、终态保护、真实 USS 和 API 投影。Python 3.8 进度／调度／容量／准备／解析／架构组合 84 passed；进度与版本流水线组合 75 passed，去掉额外估算后的组合 65 passed。Node 控制台行为通过，UML 106 classes / 8 views，契约与迁移同步。
+- 本地工具、预生成元数据、版本恢复与实际用例流水线组合 50 passed、1 failed。失败是既有外部 jank 的 operation_frame_observations 行缺失；隔离用 HEAD 的 engine.py 和 local_tools.py 执行同一测试，原样复现（1 failed）。未修改该断言或根因规则。旧版本恢复测试原错误地固定并行 HTTP 到达顺序，现在核对同样的下载次数及最后补下载，返回源顺序另有 barrier 验证；没有重生成冻结基线。
+- 日志追加实际 trace_workers／download_workers／resident_bytes／sources，便于区分容量、输入量、磁盘预算与计算瓶颈。没有真实 4000 Trace 的 16／32 端到端对照，不能承诺速度翻倍；没有部署、重启服务或恢复无关 C++ 改造。本次属于 Python runtime／输入 IO 编排，不重新实现已迁入 C++ 的计算规则。

@@ -15,12 +15,15 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from .auth import Auth
-from .contracts import API_PREFIX as API, LIMITS, MODES, TASK_KINDS, WorkbenchError, fields, public_job, request_digest, runtime_limits
+from .contracts import API_PREFIX as API, LIMITS, MODES, TASK_KINDS, WorkbenchError, fields, public_job as base_public_job, request_digest, runtime_limits
 from .storage import Store, audit, encode, identity
 
 
 def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None, shared_directories=None, result_archive_root=None):
     store=Store(workspace).initialize(); quota=runtime_limits(limits)
+    from .job_progress import with_progress
+    def public_job(row,allowed_actions=()):
+        return base_public_job(with_progress(store.root,row),allowed_actions)
     auth=Auth(store,on_revoke=scheduler.notify_revocation if scheduler else None)
     from .shared_directories import configure,public_roots,browse,require_allowed
     configure(store,shared_directories)
@@ -794,6 +797,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.get(API+'/jobs/{job_id}')
     def job_get(job_id:str,request:Request):
         actor,row=resource(request,'jobs',job_id)
+        row=with_progress(store.root,row)
         result=public_job(row,job_actions(row,actions(actor,row['project_id']),actor))
         with store.db() as db:
             result['result_storage']=archive_summary(db,job_id)

@@ -18,7 +18,9 @@ _VP=ctypes.c_void_p
 class _Binding(ctypes.Structure):
     _fields_=[('frame',ctypes.c_size_t),('target_groups',_IP),('target_loads',_IP),
         ('target_names',ctypes.c_size_t),('baseline_groups',_IP),('baseline_names',ctypes.c_size_t),
-        ('links',_IP),('link_count',ctypes.c_size_t),('deltas',_DP),('delta_count',ctypes.c_size_t),('resource_axes',_IP)]
+        ('links',_IP),('link_count',ctypes.c_size_t),('deltas',_DP),('delta_count',ctypes.c_size_t),('resource_axes',_IP),
+        ('comparison_rows',_IP),('comparison_deltas',_IP),('comparison_order',_IP),
+        ('resource_links',_IP),('resource_count',ctypes.c_size_t),('resource_differences',_IP)]
 
 
 class _Pair(ctypes.Structure):
@@ -34,36 +36,26 @@ def available():
     from perfsage.interval_ops import native_library
     library=native_library()
     return (frame_kernel._engine_available(library) and core._measurement_available(library) and
-            _bound(library,'perfsage_measured_frames_abi',())()==2 and
-            _bound(library,'perfsage_paired_frames_abi',())()==1)
+            _bound(library,'perfsage_measured_frames_abi',())()==4 and
+            _bound(library,'perfsage_paired_frames_abi',())()==3)
 
 
-def _measurement_columns(prepared,results):
-    packets=dict(zip(prepared.positions,prepared.packets));columns=[]
-    for position,result in enumerate(results):
-        if position in packets:
-            packet,buffers,_,_,loads=packets[position]
-            columns.append((packet.names,buffers[2].reshape(-1,6),loads))
-        elif prepared.output[position] is None:
-            return None
-        elif not result.get('functions'):
-            columns.append(((),np.empty((0,6),dtype=np.int64),np.empty((0,6),dtype=np.int64)))
-        else:
-            encoded=getattr(result['functions'],'_native_scope',None)
-            if encoded is None or encoded.measurements is None or encoded.function_loads is None:return None
-            columns.append((encoded.names,encoded.measurements,encoded.function_loads))
-    return columns
-
-
-def execute(raw_pairs,packets,*,constraints,policy,check,projector,project_measurement):
+def execute(raw_pairs,packets,*,constraints,policy,check,projector):
     """Return None before execution for unsupported input; never partial projection."""
     if not available():return None
     eligible=[position for position,packet in enumerate(packets) if not isinstance(packet,dict)]
     measurement_positions={position:i for i,position in enumerate(eligible)}
     results=[finding['result'] for position in eligible for finding in raw_pairs[position]]
     measured=core.prepare_analysis_scopes(results)
-    columns=_measurement_columns(measured,results)
+    columns=core.measurement_columns(measured,results)
     if columns is None:return None
+    # Decode resource identities once; C++ reads the already measured totals.
+    summary_metadata=measured.resource.summary_metadata if measured.resource else None
+    if summary_metadata is None or any(labels is None for labels in summary_metadata):return None
+    summary_slots=[];offset=0
+    for labels in summary_metadata:
+        summary_slots.append({label:offset+i for i,label in enumerate(labels)})
+        offset+=len(labels)
     resource_positions={position:i*2 for i,position in enumerate(measured.resource.positions)} if measured.resource else {}
     if measured.resource and any(value is None and position not in resource_positions
                                 for position,value in enumerate(measured.resource.output)):return None
@@ -76,7 +68,7 @@ def execute(raw_pairs,packets,*,constraints,policy,check,projector,project_measu
     frames=frame_kernel.prepare_frames(requests)
     if any(packet is None or packet['cached'] for packet in frames[0]):return None
     ptr=lambda value:value.ctypes.data_as(_IP)
-    bindings=[];retained=[];pair_requests=[];pair_outputs=[]
+    bindings=[];retained=[];pair_requests=[];pair_outputs=[];comparison_columns={};resource_columns={}
     for frame_position,(position,frame) in enumerate(zip(positions,frames[0])):
         row=frame['nodes'][0];running=row['running']
         measurement_position=measurement_positions[position]
@@ -92,8 +84,26 @@ def execute(raw_pairs,packets,*,constraints,policy,check,projector,project_measu
         deltas=np.empty((len(root_codes),2),dtype=np.float64)
         ta=resource_positions.get(measurement_position*2,-1);ba=resource_positions.get(measurement_position*2+1,-1)
         axes=np.asarray([ta,ba,ta+1 if ta>=0 else -1,ba+1 if ba>=0 else -1],dtype=np.int64)
+        comparison_rows=np.empty((len(names),8),dtype=np.int64)
+        comparison_deltas=np.empty((len(names),4),dtype=np.int64)
+        comparison_order=np.empty(len(names),dtype=np.int64)
+        comparison_columns[position]=(names,comparison_rows,comparison_deltas,comparison_order)
+        target_slots,base_slots=summary_slots[measurement_position*2:measurement_position*2+2]
+        layout=[];resource_rows=[]
+        for kind,field in (('competing_running_ns','competing_running_delta_ns'),('interrupt_ns','interrupt_delta_ns'),
+                           ('cpu_idle_ns','cpu_idle_delta_ns'),('blocked_callers','blocked_caller_delta')):
+            labels=sorted({name for group in (target_slots,base_slots) for category,name in group if category==kind})
+            for name in labels:
+                layout.append((field,name));resource_rows.append((target_slots.get((kind,name),-1),base_slots.get((kind,name),-1)))
+        for kind,field in (('io_duration_ns','io_duration_delta_ns'),('binder_pair_count','binder_pair_count_delta')):
+            layout.append((field,None));resource_rows.append((target_slots.get((kind,None),-1),base_slots.get((kind,None),-1)))
+        resource_links=np.asarray(resource_rows,dtype=np.int64).reshape(-1,2)
+        resource_differences=np.empty((len(layout),1),dtype=np.int64)
+        resource_columns[position]=(layout,resource_differences,resource_links)
         bindings.append(_Binding(frame_position,ptr(tg),ptr(tl),len(tn),ptr(bg),len(bn),
-            ptr(links),len(links),deltas.ctypes.data_as(_DP),len(root_codes),ptr(axes)))
+            ptr(links),len(links),deltas.ctypes.data_as(_DP),len(root_codes),ptr(axes),
+            ptr(comparison_rows),ptr(comparison_deltas),ptr(comparison_order),
+            ptr(resource_links),len(layout),ptr(resource_differences)))
         retained.append((row,names,links,deltas,axes))
         from .paired_kernel import STATES
         target,base=raw_pairs[position];packet=packets[position]
@@ -141,9 +151,22 @@ def execute(raw_pairs,packets,*,constraints,policy,check,projector,project_measu
     free=_bound(library,'perfsage_frames_result_free',(_VP,));free.restype=None
     try:
         check()
-        functions,resources=core.project_analysis_scopes(measured)
-        comparisons={position:project_measurement(*raw_pairs[position],functions[i*2:i*2+2],resources[i*2:i*2+2])
-                     for i,position in enumerate(eligible)}
+        functions,resources=core.project_analysis_scopes(measured,include_function_projection=False,
+            include_resource_summaries=False)
+        from .paired_facts import _project_pair_measurements,_project_precomputed_pair_measurements
+        complete=[position for position in eligible if position in comparison_columns]
+        indices={position:i for i,position in enumerate(eligible)}
+        comparisons=dict(zip(complete,_project_precomputed_pair_measurements(
+            [raw_pairs[position] for position in complete],
+            [comparison_columns[position] for position in complete],
+            [resources[indices[position]*2+side] for position in complete for side in (0,1)],
+            resource_columns=[resource_columns[position][:2] for position in complete])))
+        remaining=[position for position in eligible if position not in comparison_columns]
+        if remaining:
+            comparisons.update(zip(remaining,_project_pair_measurements([raw_pairs[position] for position in remaining],
+                [functions[indices[position]*2+side] for position in remaining for side in (0,1)],
+                [resources[indices[position]*2+side] for position in remaining for side in (0,1)],
+                measured_columns=[columns[indices[position]*2+side] for position in remaining for side in (0,1)])))
         for position,packet in enumerate(packets):
             if not isinstance(packet,dict):
                 # Keep the same descriptor object used by the prepared scopes.

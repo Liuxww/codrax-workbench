@@ -36,7 +36,8 @@ def job(store,name,project='p1',creator='u1',kind='analysis',status='queued',**f
 
 
 def get_job(store,name):
-    with store.db() as db:return dict(db.execute('SELECT * FROM jobs WHERE id=?',(name,)).fetchone())
+    from perfsage.workbench.job_progress import with_progress
+    with store.db() as db:return with_progress(store.root,db.execute('SELECT * FROM jobs WHERE id=?',(name,)).fetchone())
 
 
 @pytest.mark.parametrize('output_limit,cancelled',[(None,False),(1024,True)])

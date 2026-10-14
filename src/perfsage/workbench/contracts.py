@@ -22,15 +22,13 @@ def runtime_limits(overrides=None):
     if result['workers'] is None:
         import os
         result['workers']=min(16,max(1,(os.cpu_count() or 4)//4))
+    if isinstance(result['workers'],bool) or not isinstance(result['workers'],int) or result['workers']<1:
+        raise ValueError('workers must be positive')
     if result['max_tree_rss_bytes'] is None:
         from .memory_budget import default_memory_budget
         result['max_tree_rss_bytes']=default_memory_budget()
-    if result['max_parse_workers'] is None:
-        result['max_parse_workers']=result['workers']
-    if (isinstance(result['max_parse_workers'],bool) or
-            not isinstance(result['max_parse_workers'],int) or result['max_parse_workers']<1):
-        raise ValueError('max_parse_workers must be positive')
-    result['max_parse_workers']=min(result['workers'],result['max_parse_workers'])
+    # Legacy input remains accepted; it cannot impose a second worker ceiling.
+    result['max_parse_workers']=result['workers']
     if 'max_task_processes' in result and (isinstance(result['max_task_processes'],bool) or
             not isinstance(result['max_task_processes'],int) or result['max_task_processes']<0):
         raise ValueError('max_task_processes must be nonnegative')

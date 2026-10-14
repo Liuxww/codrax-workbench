@@ -53,6 +53,21 @@ def application_window_indices(frames,start,end,threshold):
     return [int(value) for value in output]
 
 
+def match_application_frames(frames,chains):
+    """Optional association to the original selected frame, decided natively."""
+    from ..interval_ops import native_library
+    library=native_library();pointer=ctypes.POINTER(ctypes.c_int64)
+    if library is None or not hasattr(library,'perfsage_match_application_frames'):
+        raise RuntimeError('Application chain matcher unavailable; rebuild the C++ analysis library')
+    def encode(rows):
+        return np.asarray([(r['thread_id'],r['start_ns'],r['end_ns']) for r in rows],dtype=np.int64).reshape((-1,3))
+    selected=encode(frames);apps=encode([c['application'] for c in chains]);output=np.full(len(chains),-1,dtype=np.int64)
+    call=_bound(library,'perfsage_match_application_frames',(pointer,ctypes.c_size_t,pointer,ctypes.c_size_t,pointer))
+    if call(selected.ctypes.data_as(pointer),len(selected),apps.ctypes.data_as(pointer),len(apps),output.ctypes.data_as(pointer)):
+        raise ValueError('Invalid application chain association')
+    return [(i,int(owner)) for i,owner in enumerate(output) if owner>=0]
+
+
 def resolve(raw,start_ns,end_ns,platform):
     from ..interval_ops import native_library
     library=native_library()

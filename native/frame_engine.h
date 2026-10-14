@@ -72,6 +72,11 @@ struct PerfsageFrameMeasurementBinding {
     const int64_t* links;size_t link_count;
     double* deltas;size_t delta_count;
     const int64_t* resource_axes; // target/base frequency,target/base max limit; -1 absent
+    int64_t* comparison_rows; // link_count rows, target/base calls,Running,wall,exclusive Running
+    int64_t* comparison_deltas; // link_count rows of four differences
+    int64_t* comparison_order; // stable descending max(Running,wall) difference
+    const int64_t* resource_links;size_t resource_count; // target/base aggregate slots; -1 absent
+    int64_t* resource_differences;
 };
 PERFSAGE_KERNEL int perfsage_measured_frames_abi();
 PERFSAGE_KERNEL int perfsage_analyze_measured_frames(const PerfsageAnalysisMeasurement*,

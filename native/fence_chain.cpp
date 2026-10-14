@@ -308,8 +308,29 @@ PERFSAGE_KERNEL int perfsage_rank_window_fence_impacts(const int64_t* rows,size_
     return perfsage_rank_fence_impacts(bounded.data(),n,clipped,order);
 } catch(...) {return 4;}
 
-// Original application-marker window selection, used when reverse association
-// yields no scope. Rows: tid,start,end,prior,complete,observation overlap.
+// Match optional chains to already selected application frames. Never admit a
+// different frame by nearest time, name, or matching numeric ID on another tid.
+PERFSAGE_KERNEL int perfsage_match_application_frames(const int64_t* frames,size_t n,
+        const int64_t* apps,size_t m,int64_t* owners) try {
+    if((n&&!frames)||(m&&(!apps||!owners)))return 2;
+    std::map<std::tuple<int64_t,int64_t,int64_t>,int64_t> identities;
+    for(size_t i=0;i<n;++i) {
+        auto r=frames+3*i;if(r[2]<=r[1])return 2;
+        auto key=std::make_tuple(r[0],r[1],r[2]);
+        auto found=identities.find(key);
+        if(found==identities.end())identities.emplace(key,static_cast<int64_t>(i));
+        else found->second=-1;
+    }
+    for(size_t i=0;i<m;++i) {
+        auto r=apps+3*i;if(r[2]<=r[1])return 2;
+        auto found=identities.find(std::make_tuple(r[0],r[1],r[2]));
+        owners[i]=found==identities.end()?-1:found->second;
+    }
+    return 0;
+} catch(...) {return 4;}
+
+// Established application-marker long/multi selection.
+// Rows: tid,start,end,prior,complete,observation overlap.
 PERFSAGE_KERNEL int perfsage_select_application_window(const int64_t* rows,size_t n,
         int64_t start,int64_t end,int64_t threshold,int64_t* out) try {
     if((n&&!rows)||!out||end<=start||threshold<=0)return 2;

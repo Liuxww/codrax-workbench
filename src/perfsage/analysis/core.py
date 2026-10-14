@@ -354,7 +354,7 @@ def _prepare_measurements(results):
     return output,packets,positions
 
 
-def _project_measurements(output,packets,positions):
+def _project_measurements(output,packets,positions,*,project=True):
     from .columns import ScopeColumns
     from dataclasses import replace
     for position,(packet,buffers,functions,encoded,loads) in zip(positions,packets):
@@ -367,7 +367,7 @@ def _project_measurements(output,packets,positions):
         if (isinstance(encoded,ScopeColumns) and packet.calls is encoded.calls and
                 getattr(functions,'_native_scope',None) is encoded):
             functions._native_scope=replace(encoded,measurements=groups,function_loads=loads)
-        output[position]=_project_measurement(packet.names,groups)
+        if project:output[position]=_project_measurement(packet.names,groups)
     return output
 
 
@@ -400,28 +400,53 @@ def prepare_analysis_scopes(results,*,include_functions=True,include_resources=T
     return prepared
 
 
-def project_analysis_scopes(prepared):
+def project_analysis_scopes(prepared,*,include_function_projection=True,include_resource_summaries=True):
     """Restore measurement labels only after the complete native call succeeds."""
     from . import resource_statistics
     output,packets,positions=prepared.output,prepared.packets,prepared.positions
-    if packets:_project_measurements(output,packets,positions)
+    if packets:_project_measurements(output,packets,positions,project=include_function_projection)
     resource=prepared.resource
-    medians=(resource_statistics.project(resource) if resource is not None and resource.scope is not None
+    medians=(resource_statistics.project(resource,include_summaries=include_resource_summaries) if resource is not None and resource.scope is not None
              else resource.output if resource is not None else [None]*len(output))
     return output,medians
 
 
-def measure_analysis_scopes(results,*,include_functions=True,include_resources=True):
+def measure_analysis_scopes(results,*,include_functions=True,include_resources=True,with_columns=False):
     """One synchronous boundary for both function and raw resource facts."""
     from .decision_kernel import _bound
+    results=list(results)
     prepared=prepare_analysis_scopes(results,include_functions=include_functions,include_resources=include_resources)
     medians=prepared.resource.output if prepared.resource is not None else [None]*len(prepared.output)
-    if prepared.request is None:return prepared.output,medians
+    if prepared.request is None:
+        values=(prepared.output,medians)
+        return values+(measurement_columns(prepared,results),) if with_columns else values
     from perfsage.interval_ops import native_library
     library=native_library()
     function=_bound(library,'perfsage_measure_analysis_scopes',(ctypes.POINTER(_AnalysisMeasurement),))
-    if function(ctypes.byref(prepared.request)):return prepared.output,medians
-    return project_analysis_scopes(prepared)
+    if function(ctypes.byref(prepared.request)):
+        values=(prepared.output,medians)
+        return values+(None,) if with_columns else values
+    columns=measurement_columns(prepared,results) if with_columns else None
+    values=project_analysis_scopes(prepared,include_function_projection=columns is None)
+    return values+(columns,) if with_columns else values
+
+
+def measurement_columns(prepared,results):
+    """Borrow the completed numeric measurements before dictionary projection."""
+    import numpy as np
+    packets=dict(zip(prepared.positions,prepared.packets));columns=[]
+    for position,result in enumerate(results):
+        if position in packets:
+            packet,buffers,_,_,loads=packets[position]
+            columns.append((packet.names,buffers[2].reshape(-1,6),loads))
+        elif prepared.output[position] is None:return None
+        elif not result.get('functions'):
+            columns.append(((),np.empty((0,6),dtype=np.int64),np.empty((0,6),dtype=np.int64)))
+        else:
+            encoded=getattr(result['functions'],'_native_scope',None)
+            if encoded is None or encoded.measurements is None or encoded.function_loads is None:return None
+            columns.append((encoded.names,encoded.measurements,encoded.function_loads))
+    return columns
 
 
 def measure_function_scopes(results):

@@ -4,3 +4,8 @@
 // excluded/ambiguous flags, target states[5], baseline states[5].
 // Plans (13): status,count,order[5],selected[5],threshold_ns.
 PERFSAGE_KERNEL int perfsage_plan_pairs(const int64_t*,size_t,double,double,int64_t*);
+// Raw measured rows: target calls/Running/wall/exclusive Running, baseline
+// same four axes. Ranges are independent function groups (start,count).
+// Output differences and stable descending max(Running,wall) row order.
+PERFSAGE_KERNEL int perfsage_pair_measurement_deltas(const int64_t*,size_t,
+    const int64_t*,size_t,int64_t*,int64_t*);

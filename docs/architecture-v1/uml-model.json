@@ -206,7 +206,8 @@
         "validate(sources): void",
         "acquire(sources, check): SourceList",
         "release(sources): void",
-        "close(): void"
+        "close(): void",
+        "download_workers: allocated Trace workers (no fixed cap)"
       ]
     },
     "PublicationService": {
@@ -386,7 +387,8 @@
         "joint(main, render, preframe): JointScope",
         "select_fence_window(raw frame bounds, endpoint gaps): WindowPlan",
         "select_fence_thread_intervals(previous/current markers): ThreadScopes",
-        "select_application_window(raw frame markers): WindowPlan"
+        "select_application_window(raw frame markers): WindowPlan",
+        "match_application_frames(selected frames, optional chains): Associations"
       ]
     },
     "MatchingEngine": {
@@ -433,6 +435,8 @@
         "rank_fence_impacts(stage_scopes, evidence): StageRanking",
         "measure_fence_explanation_coverage(raw stages, gap union): Coverage",
         "measure_batch(scopes): RawMeasurementBatch",
+        "measure_pair_differences(raw_summaries): PairMeasurementBatch",
+          "borrow_pair_comparison_columns(functions, resource slots): PairMeasurementBatch",
         "measure_competitors(scopes, resources): ResourceMeasurementBatch"
       ]
     },
@@ -886,7 +890,24 @@
       "kind": "module",
       "members": [
         "memory_sample(root_pid): (tree USS, host available bytes)",
-        "admit(source, policy): parser slot and reserved bytes"
+        "admit(source, policy): slots from limits.workers; actual memory budget"
+      ]
+    },
+    "ProgressWriter": {
+      "kind": "service",
+      "members": [
+        "root / job_id / attempt / worker or monitor channel",
+        "report(phase, values): coalesce latest scalars",
+        "flush(): atomic snapshot; nonfatal IO / encoding failure",
+        "no SQLite dependency or writes"
+      ]
+    },
+    "JobProgressSnapshot": {
+      "kind": "module",
+      "members": [
+        "read_progress(root, job_id, attempt): current telemetry",
+        "with_progress(root, row): safe live projection",
+        "terminal snapshot persisted in status transaction"
       ]
     }
   },
@@ -1012,7 +1033,8 @@
         "ConsoleIntentRouter",
         "ConsoleCommand",
         "ConsoleActionExecutor",
-        "UploadSink"
+        "UploadSink",
+        "JobProgressSnapshot"
       ],
       "edges": [
         [
@@ -1140,6 +1162,12 @@
           "UploadSink",
           "dependency",
           "direct upload admission"
+        ],
+        [
+          "AnalysisApplication",
+          "JobProgressSnapshot",
+          "dependency",
+          "live progress read only"
         ]
       ]
     },
@@ -1167,7 +1195,9 @@
         "VersionInputRelease",
         "ProcessResourceSampler",
         "ProcessTree",
-        "ParserAdmission"
+        "ParserAdmission",
+        "ProgressWriter",
+        "JobProgressSnapshot"
       ],
       "edges": [
         [
@@ -1301,6 +1331,30 @@
           "ProcessResourceSampler",
           "dependency",
           "same private-memory metric"
+        ],
+        [
+          "ResourceScheduler",
+          "ProgressWriter",
+          "dependency",
+          "monitor without SQLite writes"
+        ],
+        [
+          "AnalysisWorker",
+          "ProgressWriter",
+          "dependency",
+          "worker progress without SQLite writes"
+        ],
+        [
+          "ResourceScheduler",
+          "JobProgressSnapshot",
+          "dependency",
+          "merge runtime telemetry"
+        ],
+        [
+          "AnalysisWorker",
+          "JobProgressSnapshot",
+          "dependency",
+          "final status snapshot"
         ]
       ]
     },

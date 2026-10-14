@@ -124,7 +124,7 @@ def test_combined_batch_projects_complete_resources_only_after_native_execution(
         return original(result,medians)
     monkeypatch.setattr(paired_facts,'_resource_summary',summary)
     assert paired.investigate_pairs(values)==expected
-    assert len(summaries)==6  # One complete projection per side, not two.
+    assert len(summaries)==0  # Direct native resource differences need no side dictionaries.
 
 
 def test_native_batch_admission_matches_independent_reference_plans(monkeypatch):
@@ -193,6 +193,45 @@ def test_measurement_root_and_final_decision_each_use_one_call_per_bounded_batch
     assert measured==([] if paired_frame_kernel.available() else [16,16,6])
     assert calls==[8,8,3]
     assert decided==([] if paired_frame_kernel.available() else [8,8,3])
+
+
+def test_combined_pair_reuses_function_differences_and_order_without_second_submission(monkeypatch):
+    from perfsage.analysis import paired_frame_kernel,paired_kernel
+    if not paired_frame_kernel.available():pytest.skip('combined projection ABI unavailable')
+    values=pairs(4)
+    for target,baseline in values:
+        for side,finding in enumerate((target,baseline)):
+            finding['result']['functions']=[dict(id=name,name=name,start_ns=0,end_ns=duration,
+                complete=True,states_ns={'running':duration})
+                for name,duration in (('z_work',45_000_000 if side==0 else 1_000_000),
+                                      ('a_work',25_000_000 if side==0 else 1_000_000))]
+    expected=serial(values);calls=[];original=paired_kernel.measurement_deltas
+    def record(rows,ranges):
+        calls.append((len(rows),list(ranges)));return original(rows,ranges)
+    monkeypatch.setattr(paired_kernel,'measurement_deltas',record)
+    assert paired.investigate_pairs(values)==expected
+    assert calls==[]  # Function and resource differences are both in the original call.
+
+
+def test_combined_resource_slot_links_match_independent_measurements_without_repacking(monkeypatch):
+    from perfsage.analysis import paired_frame_kernel,paired_kernel
+    from perfsage.analysis.paired_facts import measure_pairs
+    if not paired_frame_kernel.available():pytest.skip('combined resource comparison ABI unavailable')
+    values=pairs(4)
+    for i,(target,baseline) in enumerate(values):
+        for side,row in enumerate((target,baseline)):
+            row['result']['resource_context'].update(
+                top_running_threads=[{'thread_name':' worker%d '%side,'running_ns':100+i-side}],
+                interrupt_totals_ns={7:4,'7':2,'irq':i+side},cpu_idle_totals_ns={'idle%d'%side:i+side})
+            row['result']['kernel_wait_context']={
+                'io_requests':[{'start_ns':5,'end_ns':10+i},{'start_ns':6,'end_ns':1}],
+                'blocked_reasons':[{'caller':' ipc '},{'caller':'ipc'}]*side}
+            row['result']['binder_context']={'pairs':[{}]*(i+side)}
+    expected=measure_pairs(values)
+    def forbidden(*args):raise AssertionError('second numeric projection submission')
+    monkeypatch.setattr(paired_kernel,'measurement_deltas',forbidden)
+    actual=paired._prepare_pairs(values,prepare_roots=True)
+    assert [packet[3] for packet in actual]==expected
 
 
 def test_measurement_batch_preserves_pair_side_order_and_independent_outputs():

@@ -1,8 +1,8 @@
 # 外部时间区间分析输入
 
-Fence 窗口在帧分析页固定占一个条目。按 CompThread 合成帧结束时间盘点 `[开始,结束)` 内的帧，并查其前一个 Fence 端点（可在窗口外）。超过两刷新周期的间隔是解释对象，60 Hz 阈值保持 33.333334 ms。有能解释该间隔的典型长帧时优先调查；否则复用多帧和连续区间取证。条目内保留帧数量、帧号及未关联诊断，展示异常间隔解释覆盖和未解释时长。关联失败不表示无丢帧，等待返回也不等于硬件 Fence 完成。
+Fence 窗口在帧分析页固定占一个条目。Fence 倒序链路用于定位应用帧范围，然后调用原长帧／多短帧分析，阈值保持两刷新周期（60 Hz 为 33.333334 ms）。没有链路时继续原应用标记查找，找到同样有效。主线程＋RenderThread 是分析基础；与已选应用帧身份一致的其他线程追加到同一帧的证据和解释，不覆盖第一条根因，也不增加确认影响数。短帧保留原区间分析，不能因关联成功改为单帧深度分析。
 
-卓易通图从上到下为应用主线程、RenderThread、SurfaceFlinger、CompThread、Present，不经过 render_service 和 RSUniRender；鸿蒙为应用主线程、render_service、RSUniRender、CompThread、Present。前后点各自关联应用帧，每个线程按自己前后关联切片结束时间之间的范围分析；应用侧超出观测窗口属于正常取证。未观测线程不凭空补画。
+卓易通图从上到下为应用主线程、RenderThread、SurfaceFlinger、CompThread、Present，不经过 render_service 和 RSUniRender；鸿蒙为应用主线程、render_service、RSUniRender、CompThread、Present。只画实际关联线程，不凭空补画；应用侧超出观测窗口属于正常取证。其他线程证据使用关联标记的实际范围，不再以连续端点方案替换主线程＋RenderThread 的分析范围。
 
 丢帧区间和应用启动使用两份独立的 `.xlsx`。两份表至少使用相同的三列：
 `--kind fence-gap` 与 `--kind startup` 走同一个 Excel 读取器，表头、单位、
@@ -134,4 +134,4 @@ PresentFence 间隔、帧长和帧内根因不等于用户一定看到了卡顿�
 依据：[Android FrameMetrics 首绘帧说明](https://developer.android.com/reference/android/view/FrameMetrics)、[Perfetto FrameTimeline 中 PredictionError 与 BufferStuffing 的说明](https://perfetto.dev/docs/data-sources/frametimeline)。其中 BufferStuffing 虽可能保持画面流畅，但会增加输入延迟，不能归为“无体验影响”。
 # 窗口找帧兼容说明（2026-10-14）
 
-新合成链路未定位到可分析帧时，继续使用原应用帧查找，按长帧或多帧分析。两种方式找到的帧都属于有效命中，报告中的“窗口找帧”显示已找到，仅注明来源；不会因使用兜底而标为缺少或不充分。根因支持状态仍由共用分析规则根据事实输出。两种都未找到时才输出未找到。每个窗口仍只占一个帧页条目。
+应用帧可以由 Fence 倒序链路定位，也可以由原应用标记查找；均进入同一长帧／多短帧分析。找到帧就显示已找到，不因附加链路缺失而标为取证不足。根因支持状态由共用规则根据事实输出，关联线程只能追加解释；每个窗口仍只占一个帧页条目。

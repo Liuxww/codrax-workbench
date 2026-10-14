@@ -901,9 +901,16 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                                        high_load_threads=[], priority_competitors=[]))
         from ..analysis.explanations import append_explanations
         interval_ids = {work['root_cause_id'] for work in interval.get('interval_work') or []}
+        associated=[cause for cause in interval.get('explanations') or [] if cause.get('source')=='associated_thread']
         target['analysis_results'] = append_explanations(target['analysis_results'],
                                                          list(mechanism_results.get(finding['observation_id'], []))+[
-            cause for cause in interval.get('explanations') or [] if cause['root_cause_id'] not in interval_ids])
+            cause for cause in interval.get('explanations') or [] if cause['root_cause_id'] not in interval_ids
+            and cause.get('source')!='associated_thread'])
+        seen_associated={cause.get('root_cause_id') for cause in target['analysis_results']}
+        for cause in associated:
+            if cause['root_cause_id'] in seen_associated:continue
+            seen_associated.add(cause['root_cause_id'])
+            target['analysis_results'].append(dict(cause,rank=len(target['analysis_results'])+1))
         primary=target['analysis_results'][0]
         from ..analysis.explanations import is_unresolved_placeholder
         if is_unresolved_placeholder(target.get('root_cause')):

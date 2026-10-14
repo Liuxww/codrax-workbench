@@ -70,6 +70,7 @@ class VersionSourceLifecycle <<service>> {
   +acquire(sources, check): SourceList
   +release(sources): void
   +close(): void
+  +download_workers: allocated Trace workers (no fixed cap)
 }
 class PublicationService <<service>> {
   +commit(completion, lease, request_revision): ResultSetRef
@@ -130,7 +131,18 @@ class ProcessTree <<service>> {
 }
 class ParserAdmission <<module>> {
   +memory_sample(root_pid): (tree USS, host available bytes)
-  +admit(source, policy): parser slot and reserved bytes
+  +admit(source, policy): slots from limits.workers; actual memory budget
+}
+class ProgressWriter <<service>> {
+  +root / job_id / attempt / worker or monitor channel
+  +report(phase, values): coalesce latest scalars
+  +flush(): atomic snapshot; nonfatal IO / encoding failure
+  +no SQLite dependency or writes
+}
+class JobProgressSnapshot <<module>> {
+  +read_progress(root, job_id, attempt): current telemetry
+  +with_progress(root, row): safe live projection
+  +terminal snapshot persisted in status transaction
 }
 AnalysisWorkflow ..> WorkPlanner : bounded stream
 AnalysisWorkflow ..> WorkExecutorPort : dispatch
@@ -154,4 +166,8 @@ VersionSourceLifecycle ..> VersionInputRelease : checkpointed asset release
 ResourceScheduler ..> ProcessTree : observe USS / enforce process count
 ProcessTree ..> ProcessResourceSampler : owned tree observation
 ParserAdmission ..> ProcessResourceSampler : same private-memory metric
+ResourceScheduler ..> ProgressWriter : monitor without SQLite writes
+AnalysisWorker ..> ProgressWriter : worker progress without SQLite writes
+ResourceScheduler ..> JobProgressSnapshot : merge runtime telemetry
+AnalysisWorker ..> JobProgressSnapshot : final status snapshot
 @enduml

@@ -1,4 +1,5 @@
 #include "frame_engine.h"
+#include "pair_admission.h"
 #include <array>
 #include <vector>
 #include <memory>
@@ -346,7 +347,7 @@ StateWitness state_witness(const PerfsageFrameRequest& frame,size_t index,int64_
 }
 }
 
-PERFSAGE_KERNEL int perfsage_paired_frames_abi() {return 1;}
+PERFSAGE_KERNEL int perfsage_paired_frames_abi() {return 3;}
 PERFSAGE_KERNEL int perfsage_analyze_paired_frames(const PerfsageAnalysisMeasurement* measurement,
     const PerfsageFrameRequest* frames,size_t count,const PerfsageFrameMeasurementBinding* bindings,
     size_t binding_count,const PerfsagePairedFrameRequest* pairs,size_t pair_count,void** handle) try {
@@ -376,18 +377,12 @@ PERFSAGE_KERNEL int perfsage_analyze_paired_frames(const PerfsageAnalysisMeasure
                 rows.insert(rows.end(),{state,position++,measured,bound});
             };
             if (witness.supported && witness.mechanism==0) {
-                std::vector<size_t> order(binding.link_count);
-                for (size_t j=0;j<order.size();++j) order[j]=j;
-                const auto score=[&](size_t j) {
-                    const auto* link=binding.links+j*4;
-                    const auto* t=link[1]>=0?binding.target_groups+link[1]*6:nullptr;
-                    const auto* b=link[2]>=0?binding.baseline_groups+link[2]*6:nullptr;
-                    return std::max((t?t[2]:0)-(b?b[2]:0),(t?t[1]:0)-(b?b[1]:0));
-                };
-                std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){return score(a)>score(b);});
                 const auto& root=frame.output[0];
                 if (root.pair_function_size!=binding.link_count*2) {complete=false;break;}
-                for (auto j:order) if (root.pair_functions[j*2]==2) append(root.pair_functions[j*2+1],0);
+                for (size_t k=0;k<binding.link_count;++k) {
+                    const auto j=binding.comparison_order[k];
+                    if (root.pair_functions[j*2]==2) append(root.pair_functions[j*2+1],0);
+                }
             } else if (witness.supported && witness.mechanism>=1 && witness.mechanism<=5) {
                 int64_t baseline=q.states[state+5];
                 if (witness.mechanism==1) {
@@ -450,7 +445,7 @@ PERFSAGE_KERNEL void perfsage_frames_result_free(void* handle) {
     delete static_cast<FrameBatchResult*>(handle);
 }
 
-PERFSAGE_KERNEL int perfsage_measured_frames_abi() {return 2;}
+PERFSAGE_KERNEL int perfsage_measured_frames_abi() {return 4;}
 PERFSAGE_KERNEL int perfsage_analyze_measured_frames(const PerfsageAnalysisMeasurement* measurement,
     const PerfsageFrameRequest* requests,size_t count,const PerfsageFrameMeasurementBinding* bindings,
     size_t binding_count,void** handle) try {
@@ -464,7 +459,14 @@ PERFSAGE_KERNEL int perfsage_analyze_measured_frames(const PerfsageAnalysisMeasu
         if (b.frame>=count || linked[b.frame] || !requests[b.frame].count || !requests[b.frame].nodes ||
             (b.target_names&&(!b.target_groups||!b.target_loads)) ||
             (b.baseline_names&&!b.baseline_groups) || (b.link_count&&!b.links) ||
-            (b.delta_count&&!b.deltas) || !b.resource_axes) return 2;
+            (b.delta_count&&!b.deltas) || !b.resource_axes ||
+            (b.link_count&&(!b.comparison_rows||!b.comparison_deltas||!b.comparison_order)) ||
+            b.resource_count>SIZE_MAX/2 ||
+            (b.resource_count&&(!b.resource_links||!b.resource_differences||!measurement->resources))) return 2;
+        for(size_t i=0;i<b.resource_count*2;++i) {
+            const auto slot=b.resource_links[i];
+            if(slot<-1 || (slot>=0 && static_cast<uint64_t>(slot)>=measurement->resources->aggregate_slots)) return 2;
+        }
         linked[b.frame]=true;
         const auto* running=requests[b.frame].nodes[0].running;
         if ((running && (!running->functions || b.delta_count!=running->functions->name_count)) ||
@@ -493,6 +495,28 @@ PERFSAGE_KERNEL int perfsage_analyze_measured_frames(const PerfsageAnalysisMeasu
     std::vector<std::vector<int64_t>> loads(binding_count),candidates(binding_count);
     for (size_t k=0;k<binding_count;++k) {
         const auto& b=bindings[k];const auto& original=requests[b.frame];
+        constexpr size_t axes[4]={0,2,1,3};
+        for(size_t i=0;i<b.link_count;++i) {
+            const auto* link=b.links+i*4;
+            const auto* target=link[1]>=0?b.target_groups+link[1]*6:nullptr;
+            const auto* baseline=link[2]>=0?b.baseline_groups+link[2]*6:nullptr;
+            for(size_t axis=0;axis<4;++axis) {
+                b.comparison_rows[i*8+axis]=target?target[axes[axis]]:0;
+                b.comparison_rows[i*8+4+axis]=baseline?baseline[axes[axis]]:0;
+            }
+        }
+        if(b.link_count>static_cast<size_t>(std::numeric_limits<int64_t>::max())) return 2;
+        const int64_t range[2]={0,static_cast<int64_t>(b.link_count)};
+        if(perfsage_pair_measurement_deltas(b.comparison_rows,b.link_count,range,1,
+                b.comparison_deltas,b.comparison_order)) return 2;
+        for(size_t i=0;i<b.resource_count;++i) {
+            const auto target_slot=b.resource_links[i*2],base_slot=b.resource_links[i*2+1];
+            const auto target=target_slot>=0?measurement->resources->aggregate_totals[target_slot]:0;
+            const auto baseline=base_slot>=0?measurement->resources->aggregate_totals[base_slot]:0;
+            const auto low=std::numeric_limits<int64_t>::min(),high=std::numeric_limits<int64_t>::max();
+            if((baseline>0&&target<low+baseline)||(baseline<0&&target>high+baseline)) return 2;
+            b.resource_differences[i]=target-baseline;
+        }
         nodes[k].assign(original.nodes,original.nodes+original.count);
         auto& root=nodes[k][0];
         auxiliary_scopes[k].resize(nodes[k].size());runnable[k].resize(nodes[k].size());

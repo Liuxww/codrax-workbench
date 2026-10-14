@@ -98,6 +98,11 @@ class UploadSink <<service>> {
   +finish(context?): scan outside SQL / atomic quota and asset fence
   +abort(): remove owned unpublished part
 }
+class JobProgressSnapshot <<module>> {
+  +read_progress(root, job_id, attempt): current telemetry
+  +with_progress(root, row): safe live projection
+  +terminal snapshot persisted in status transaction
+}
 AnalysisApplication ..> AuthorizationPort : check
 AnalysisApplication ..> InputPreparationPort : prepare
 AnalysisApplication ..> TaskRepository : submit / cancel
@@ -119,4 +124,5 @@ ConsoleActionExecutor ..> AnalysisApplication : existing submit and task APIs
 ConsoleActionExecutor ..> InputPreparationPort : existing input admission APIs
 ConsoleActionExecutor ..> ActorContext : session and conversation fence
 AnalysisApplication ..> UploadSink : direct upload admission
+AnalysisApplication ..> JobProgressSnapshot : live progress read only
 @enduml

@@ -1,5 +1,9 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-14 后续修正：恢复应用侧主分析
+
+用户撤销端点链路主导分析方案。当前入口由 Fence 倒序定位应用范围，之后恢复原长帧／多短帧分析。主线程＋RenderThread 联合事实与首根因保留；能匹配同一应用帧的其他线程作为附加证据合并到这一帧，未匹配则不关联、不降低状态。下节端点方案只保留已实现内核／旧结果兼容说明，不再描述当前主入口。新增窄 C++ 匹配接口，无 Python 近邻匹配决策；部署需重编译。已完成报告需新任务重新生成，冻结基线不更新。
+
 ## 2026-10-14 窗口 Fence 业务修正
 
 Fence Chain ABI 由 2 升为 6（输出 22→24 列），部署必须重新编译原生库；旧库明确报告需重编译，不增加 Python 静默替代。新增原生窗口选择、间隔贡献排名和解释覆盖率入口，Python 仅装配事实、安排共用根因查询和投影报告。CompThread 改为结束时间落入半开窗口，报告改为每窗口一个条目；未关联帧及窗口外前序 Fence 端点仍保留。卓易通改为 CompThread 直接回溯 AOSP，不经 RS 两线程；前后关联点完整时，各线程按自身前后切片结束时间连续取证，不裁剪到观测窗口。典型长帧为重点代表，不能丢弃中间其他短帧、长帧及非绘制工作。原找帧兜底命中同样为 found，不降级。共用根因组合点不建立另一套规则。
@@ -15,6 +19,12 @@ Fence Chain ABI 由 2 升为 6（输出 22→24 列），部署必须重新编�
 2026-10-14 下载写锁优化：VersionSourceLifecycle 的既有并发 acquire 通过 version_transfer 选择 UploadSink 的只读流容量检查；链接下载复用同一模式。逐块下载不再申请服务 SQLite 写事务，最终 publish 事务重新校验容量及 attempt。直接上传保留原串行约定；没有增加调度器或 C++ IO 编排，保持 Python 负责接入与运行、C++ 负责分析计算的边界。
 
 ## 现有代码到目标边界
+
+2026-10-14 合并双帧复用函数比较：测量绑定ABI 3／合并双帧ABI 2直接交付四轴、差值和排序，Python不再重新提交函数差值，最终函数见证也复用同一排序。完整资源投影仍单独有界，不称为全部一次调用。部署需重编译；缓存身份、输入顺序、预算和取消边界不变。
+
+2026-10-14 进度与容量收敛：ProgressWriter 与 JobProgressSnapshot 对应 workbench/job_progress.py，运行进度以 attempt 隔离的 worker／monitor 文件快照接入 worker、Scheduler 和控制台投影；不再写服务数据库，最终快照合入状态事务。IO／编码失败是非致命遥测告警。02-runtime、01-application 同步该实际窄组合点，组件仅接收目录及任务身份。容量以 limits.workers 为唯一 worker 权威，prepare／analysis 共享额度，下载／扫描／解析／本地工具去除独立固定 8／16 上限；max_parse_workers 只保留兼容别名。解析去掉 Trace 大小预测预留和额外百分比上限，继续依据真实 USS 与配置预算。上述均属 Python runtime／输入 IO 编排，不涉及 C++ Trace 计算责任；输出规则、取证和缓存身份不变，运行策略有意变更单独验证。旧并行下载的 HTTP 到达顺序不属于返回顺序契约，恢复测试核对次数和最后补下载；acquire 返回源顺序仍保留。
+
+2026-10-14 双帧测量投影收尾：paired_facts 的函数整数增量和影响排序、资源整数增量迁入 pair_admission.cpp 的批量投影。普通测量与合并帧均直接借用共用 measurement_columns，不先生成中间函数字典；异常数值保留既定精确参考。删除重复列提取包装和旧逐对投影回调参数。频率标量及帧头差值、候选组织和递归事实交付仍未全部迁完，不将该步称为四个主文件全部完成。
 
 2026-10-14 进程树内存修复：按本节 workbench/scheduler.py 与 worker.py 的 runtime／infrastructure 归属，保留 Python OS 观测与运行策略，不迁入 Trace 的 C++ 计算内核。ProcessResourceSampler 对应 process_resources.sample_tree，ProcessTree 和 ParserAdmission 共用 USS 观测；Scheduler 的预算取消、新任务准入和解析准入同步切换，RSS 不再用于判定。旧 max_tree_rss_bytes 字段及 RSS 诊断保留兼容，新增 USS 峰值与采样完整性；Windows Job 保留所有权和进程数限制，提交内存硬限制退出，由 USS watchdog 共用口径。02-runtime 类图同步实际共享组合点，行为测试覆盖共享映射、真实 USS 超限、子进程数、读取权限和取消宽限期。
 

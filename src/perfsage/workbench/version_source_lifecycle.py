@@ -26,10 +26,16 @@ class VersionSourceLifecycle:
         self.cancelled,self.progress=cancelled,progress
         self.stop=Event();self.lock=Lock();self.done=0;self.completed=0
         allocation=json.loads(job['projection'] or '{}').get('allocated_workers',request['configuration'].get('workers',2))
-        self.pool=ThreadPoolExecutor(max_workers=min(8,max(2,int(allocation))))
+        self.download_workers=max(1,int(allocation))
+        self.pool=ThreadPoolExecutor(max_workers=self.download_workers)
         self.objects={};self.sources=[]
         self.residency_limit=0
-        try:self._plan()
+        try:
+            self._plan()
+            import logging
+            logging.getLogger(__name__).warning(
+                'stage=version_case_pipeline trace_workers=%s download_workers=%s resident_bytes=%s sources=%s',
+                allocation,self.download_workers,self.residency_limit,len(self.sources))
         except BaseException:self.close();raise
 
     def close(self):

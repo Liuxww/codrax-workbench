@@ -109,7 +109,8 @@ def test_failed_analysis_download_resumes_completed_files(tmp_path,internal_tool
     state['fail_candidate']=None
     assert run_prepare(app,job)['status']=='completed'
     downloads=[call['candidate_id'] for call in state['calls'] if call['action']=='download']
-    assert downloads==['o1','o2','o2']
+    # Parallel HTTP arrival order is not the ordered returned source list.
+    assert sorted(downloads)==['o1','o2','o2'] and downloads[-1]=='o2'
 
 
 def test_cancel_during_analysis_download_does_not_publish_or_start_engine(tmp_path,internal_tool,fake_engine):

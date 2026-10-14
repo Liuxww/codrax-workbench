@@ -17,7 +17,8 @@ def test_original_finder_is_a_successful_window_scope(duration,kind):
     request=WindowRequest(dict(row=2),'fence-gap','numpy','aosp',0,100_000_000,60,{})
     selection=_select_window_scope(request,trace)
     assert selection.frame_decision['frame_search_status']=='found'
-    assert selection.frame_decision['frame_search_source']=='application_marker_fallback'
+    assert selection.frame_decision['frame_search_source']=='application_frames'
+    assert selection.frame_decision['frame_location_source']=='application_markers'
     assert selection.frame_decision['kind']==kind
     assert selection.frames
     assert bool(selection.candidates)==bool(selection.queries)==(kind=='long_frame')
@@ -131,17 +132,19 @@ def test_missing_link_does_not_erase_anomalous_gap():
 
 
 def test_guest_queries_each_thread_between_its_own_endpoints_outside_window():
-    from perfsage.vnext.window_analysis import _select_window_scope
+    # The optional native endpoint planner still exposes its bounded scopes;
+    # it no longer replaces the application-first runtime selection.
     raw=population();raw['_analysis_platform']='guest'
     request=WindowRequest(dict(row=2),'fence-gap','numpy','aosp',250_000_000,350_000_000,60,{})
     trace=WindowTrace(Path('synthetic'),{},raw,{},TraceBounds(0,500_000_000))
-    selection=_select_window_scope(request,trace)
+    selection=select(request,trace,dict(refresh_period_ns=16_666_667,threshold_ns=33_333_334),
+        50_000_000,[],lambda *a,**kw:{})
     scopes={q['thread_id']:(q['frame_start_ns'],q['frame_end_ns']) for q in selection.queries}
     assert scopes=={10:(80_000_000,180_000_000),11:(90_000_000,190_000_000),
         20:(150_000_000,250_000_000),32:(230_000_000,330_000_000)}
     assert all(q['_single_thread_scope'] for q in selection.queries)
     assert not {30,31}.intersection(scopes)
-    assert selection.frame_decision['frame_search_status']=='found'
+    assert selection.frame_decision['reverse_chains']
 
 
 def test_typical_frame_does_not_discard_other_anomalous_intervals():
@@ -262,24 +265,28 @@ def test_actual_window_flow_and_single_report_entry(short):
                     tracks=[dict(thread_key=str(tid),thread_name=raw['thread_names'][str(tid)],kind='state',
                         events=[dict(id='state:%s:%s'%(tid,a),name='Running',start_ms=0,end_ms=(b-a)/1e6,
                                      duration_ms=(b-a)/1e6,depth=0)])])))
+            if short and request.get('analysis_depth')=='shallow' and not request.get('include_frame_trace'):
+                facts[-1]['states_ns']={'sleep':b-a}
+                facts[-1]['functions']=[]
+                facts[-1]['resource_context']={}
         return facts
     trace=WindowTrace(Path('synthetic'),{},raw,{},TraceBounds(0,500_000_000))
     row=dict(row=2,local_trace='synthetic',start_ms=0,end_ms=500,application_name='app')
     result,=windows._analyze_one_trace(Path('synthetic'),[row],'fence-gap',{},'numpy','guest',
         trace_loader=lambda *a:trace,facts_query=query,chart_projector=lambda obs,h:obs['result'].get('frame_trace_window'))
     assert result['frame_count']==2
-    assert result['frame_decision']['selection_mode']==('multi_frame' if short else 'typical_long_frame')
-    assert bool(result['multi_frame_analysis'])==short
-    assert any(q['thread_id']==33 and q.get('investigation_profile')=='none' for q in calls)
+    assert result['frame_decision']['kind']==('short_frames' if short else 'long_frame')
+    assert result['frame_decision']['frame_search_source']=='application_frames'
+    assert any(q['thread_id']==33 for q in calls)
     if short:
         assert any(q.get('analysis_depth')=='shallow' and not q.get('include_frame_trace') for q in calls)
-    assert 0<=result['explanation_coverage']['ratio']<=1
+    assert 'explanation_coverage' not in result
+    assert result['related_thread_analysis']
     payload=build_fence_window_payload(dict(windows=[result],trace_count=1))
     assert len(payload['frame']['items'])==1
-    assert payload['frame']['items'][0]['target']['fence_explanation_coverage']==result['explanation_coverage']
     chart=payload['frame']['items'][0]['trace_evidence']['target']
-    assert chart['thread_order']==['10','11','20','32','33']
-    assert chart['focus']==dict(start_ms=0,end_ms=500)
+    assert set(chart['thread_order'])==({ '10','11','20','32','33'} if short else {'10','20','32','33'})
+    assert chart['focus']['end_ms']-chart['focus']['start_ms']==500
     from perfsage.reporting import ReportRenderer
     assert 'html' in ReportRenderer().render(payload).lower()
 

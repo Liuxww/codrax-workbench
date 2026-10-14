@@ -136,7 +136,7 @@ def prepare(results):
                     summary_metadata,aggregate_totals)
 
 
-def project(packet):
+def project(packet,*,include_summaries=True):
     for pair,position in enumerate(packet.positions):
         medians=[]
         for a,b in packet.columns[3][pair*2:pair*2+2]:
@@ -144,6 +144,7 @@ def project(packet):
         packet.output[position]=tuple(medians)
     offset=0
     if packet.summary_totals is not None:packet.summary_totals.flags.writeable=False
+    if not include_summaries:return packet.output
     for position,labels in enumerate(packet.summary_metadata):
         if labels is None:continue
         summary=dict(competing_running_ns={},interrupt_ns={},cpu_idle_ns={},blocked_callers={},io_duration_ns=0,binder_pair_count=0)

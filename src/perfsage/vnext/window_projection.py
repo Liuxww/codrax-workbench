@@ -238,6 +238,7 @@ def project_window_result(selection: WindowSelection, ranked: RankedCandidates, 
                 frame_decision.get('gap_duration_ns',0)/1e6)))
     if frame_decision and frame_decision.get('frame_search_status')=='found':
         observations.append(dict(title='窗口找帧',status='observed',evidence=(
+            '已找到应用分析帧' if frame_decision.get('frame_search_source')=='application_frames' else
             '已找到分析帧（原有帧查找）' if frame_decision.get('frame_search_source')=='application_marker_fallback'
             else '已找到分析帧（合成链路查找）')))
     projected = dict(window=window, status='analyzed', conclusion=conclusion,
@@ -283,6 +284,18 @@ def project_window_result(selection: WindowSelection, ranked: RankedCandidates, 
         if selection.application_selection['status']=='unresolved':
             projected['conclusion']='目标应用待确认'
             projected['findings']=[]
+    if frame_decision and 'associated_chains' in frame_decision:
+        from .legacy_report_adapter import _hypothesis_detail
+        related=analyzed.related_details
+        projected['related_thread_analysis']=related
+        for item in related:
+            if item['evidence_status']!='supported':continue
+            scope=item['frame']
+            projected['explanations'].append(dict(root_cause=item['conclusion'],
+                root_cause_id='associated_thread:%s:%s:%s'%(scope['role'],scope['thread_id'],scope['start_ns']),
+                source='associated_thread',supplementary=True,thread_id=scope['thread_id'],
+                start_ns=scope['start_ns'],end_ns=scope['end_ns'],
+                evidence=_hypothesis_detail(item['hypothesis'])))
     return projected
 
 

@@ -108,9 +108,14 @@ def prepare_version_dataset(store,job,cancelled,progress):
                 db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(saved),job['dataset_id']))
         with guard:
             done+=1;progress('download',downloaded_files=done,total_files=total,selection_id=group['selection_id'])
-    with ThreadPoolExecutor(max_workers=min(8,max(1,len(downloads)))) as pool:
+    allocation=json.loads(job['projection'] or '{}').get('allocated_workers')
+    if allocation is None:
+        from .contracts import runtime_limits
+        allocation=json.loads(job['request']).get('configuration',{}).get('workers') or request['limits'].get('workers') or runtime_limits()['workers']
+    capacity=min(max(1,int(allocation)),max(1,len(downloads)))
+    with ThreadPoolExecutor(max_workers=capacity) as pool:
         try:
-            for _ in bounded_results(pool,download_one,downloads,min(8,max(1,len(downloads)))):pass
+            for _ in bounded_results(pool,download_one,downloads,capacity):pass
         finally:stop.set()
     # Metadata preparation and later Trace materialization use the same
     # auxiliary identity. Re-discover newly acquired entries, never discard

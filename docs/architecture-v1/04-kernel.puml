@@ -39,6 +39,7 @@ class ScopePlanner <<C++>> {
   +select_fence_window(raw frame bounds, endpoint gaps): WindowPlan
   +select_fence_thread_intervals(previous/current markers): ThreadScopes
   +select_application_window(raw frame markers): WindowPlan
+  +match_application_frames(selected frames, optional chains): Associations
 }
 class MatchingEngine <<C++>> {
   +match(target, baseline, model): MatchBatch
@@ -70,6 +71,8 @@ class StatisticsProjector <<C++>> {
   +rank_fence_impacts(stage_scopes, evidence): StageRanking
   +measure_fence_explanation_coverage(raw stages, gap union): Coverage
   +measure_batch(scopes): RawMeasurementBatch
+  +measure_pair_differences(raw_summaries): PairMeasurementBatch
+  +borrow_pair_comparison_columns(measured_frame_batch): PairMeasurementBatch
   +measure_competitors(scopes, resources): ResourceMeasurementBatch
 }
 class AnalysisBatch <<value>> {

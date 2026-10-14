@@ -7,6 +7,25 @@ _IP=ctypes.POINTER(ctypes.c_int64)
 STATES=('running','runnable','sleep','d','io')
 
 
+def measurement_deltas(rows,ranges):
+    """Decode raw measured columns; native owns difference arithmetic/ranking."""
+    if not supports('perfsage_pair_measurement_deltas'):return None
+    columns=np.asarray(rows)
+    if columns.size and columns.dtype.kind not in ('i','u'):return None
+    if columns.dtype.kind=='u' and columns.size and int(columns.max())>2**63-1:return None
+    columns=columns.astype(np.int64,copy=False).reshape(-1,8)
+    groups=np.asarray(ranges,dtype=np.int64).reshape(-1,2)
+    deltas=np.empty((len(columns),4),dtype=np.int64);order=np.empty(len(columns),dtype=np.int64)
+    from perfsage.interval_ops import native_library
+    invoke=_bound(native_library(),'perfsage_pair_measurement_deltas',
+        (_IP,ctypes.c_size_t,_IP,ctypes.c_size_t,_IP,_IP))
+    ptr=lambda array:array.ctypes.data_as(_IP)
+    code=invoke(ptr(columns),len(columns),ptr(groups),len(groups),ptr(deltas),ptr(order))
+    if code==2:return None
+    if code:raise RuntimeError('native paired measurement projection rejected')
+    return deltas,order
+
+
 def plan_many(pairs,constraints=None,policy=None):
     """Submit raw frame headers once; native owns admission and state ordering."""
     pairs=list(pairs);output=[None]*len(pairs)

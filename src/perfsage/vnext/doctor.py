@@ -90,6 +90,7 @@ def _check_native(path):
                 'wake_responsibility':'perfsage_wait_rank',
                 'paired_investigation':'perfsage_decide_pairs',
                 'paired_admission':'perfsage_plan_pairs',
+                'paired_measurement_projection':'perfsage_pair_measurement_deltas',
                 'analysis_measurement':'perfsage_analysis_measurement_abi',
                 'sleep_investigation':'perfsage_sleep_investigation_plan',
                 'blocker_priority':'perfsage_blocker_priority',
@@ -121,13 +122,13 @@ def _check_native(path):
     if hasattr(library,'perfsage_measured_frames_abi'):
         library.perfsage_measured_frames_abi.restype=ctypes.c_int
         measured_frame_abi=int(library.perfsage_measured_frames_abi())
-    capabilities['measured_frame_computation']=(measured_frame_abi==2 and
+    capabilities['measured_frame_computation']=(measured_frame_abi==4 and
         capabilities['whole_frame_computation'] and hasattr(library,'perfsage_analyze_measured_frames'))
     paired_frame_abi=None
     if hasattr(library,'perfsage_paired_frames_abi'):
         library.perfsage_paired_frames_abi.restype=ctypes.c_int
         paired_frame_abi=int(library.perfsage_paired_frames_abi())
-    capabilities['paired_frame_computation']=(paired_frame_abi==1 and
+    capabilities['paired_frame_computation']=(paired_frame_abi==3 and
         capabilities['measured_frame_computation'] and hasattr(library,'perfsage_analyze_paired_frames'))
     fence_chain_abi=None
     if hasattr(library,'perfsage_fence_chain_abi'):
@@ -136,7 +137,7 @@ def _check_native(path):
     capabilities['reverse_fence_chain']=(fence_chain_abi==6 and
         hasattr(library,'perfsage_reverse_fence_chains') and hasattr(library,'perfsage_rank_fence_impacts') and
         hasattr(library,'perfsage_select_fence_window') and hasattr(library,'perfsage_fence_explanation_coverage') and
-        hasattr(library,'perfsage_rank_window_fence_impacts'))
+        hasattr(library,'perfsage_rank_window_fence_impacts') and hasattr(library,'perfsage_match_application_frames'))
     investigation_abi=None
     if hasattr(library,'perfsage_investigation_batch_abi'):
         library.perfsage_investigation_batch_abi.restype=ctypes.c_int

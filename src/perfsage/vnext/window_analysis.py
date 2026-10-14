@@ -731,37 +731,9 @@ def _select_window_scope(request: WindowRequest, trace: WindowTrace, *, facts_qu
     raw=trace.raw;start_ns=request.start_ns;end_ns=request.end_ns
     lookback_ns=3*int(round(1e9/float(request.refresh_hz)))
     if request.kind=='fence-gap':
-        from .window_fence_chain import select
-        base=_window_frame_decision([],start_ns,end_ns,request.refresh_hz)
-        selection=select(request,trace,base,lookback_ns,_fence_markers(raw,start_ns,end_ns),_renderthread_swaps,facts_query)
-        if selection.candidates:
-            selection.frame_decision.update(frame_search_status='found',frame_search_source='reverse_chain')
-            return selection
-        frames,truncated=_relevant_frames(raw,start_ns,end_ns,lookback_ns=max(lookback_ns,200_000_000),
-            frame_platform=request.frame_platform)
-        if not frames:
-            selection.frame_decision.update(frame_search_status='not_found',frame_search_source='both')
-            return selection
-        decision=_window_frame_decision(frames,start_ns,end_ns,request.refresh_hz)
-        if facts_query is not None:
-            from .window_gap_scope import extend_busy_gap
-            decision=extend_busy_gap(raw,frames,decision,facts_query,request.backend)
-        decision.update(frame_search_status='found',frame_search_source='application_marker_fallback',
-            chain_diagnostics=selection.frame_decision.get('chain_diagnostics',[]),
-            unlinked_composition_inventory=selection.frame_decision.get('composition_inventory',[]))
-        interval=decision.get('analysis_interval')
-        candidates=[decision['representative']] if decision['kind']=='long_frame' else []
-        bounds=[(interval['start_ns'],interval['end_ns'])] if interval else [
-            (max(start_ns,r['start_ns']),min(end_ns,r['end_ns'])) for r in candidates]
-        active=[(r,(a,b)) for r,(a,b) in zip(candidates,bounds) if b>a]
-        candidates=[r for r,_ in active];bounds=[bound for _,bound in active]
-        queries=[dict(thread_id=r['thread_id'],start_time_us=a//1000,end_time_us=max(a//1000+1,(b+999)//1000),
-            frame_start_ns=a,frame_end_ns=b,analysis_depth='deep',max_wakeup_depth=8,max_wakeup_nodes=256,
-            include_scheduler_transitions=True,include_frame_trace=True) for r,(a,b) in active]
-        swaps=_renderthread_swaps(raw,start_ns,end_ns,application_thread_ids=[r['thread_id'] for r in frames],
-            application_frames=frames)
-        return WindowSelection(interval,bounds,candidates,selection.fence_markers,decision,
-            _window_frame_ids(frames,decision),frames,lookback_ns,frames,[],queries,None,swaps,truncated)
+        from .window_fence_chain import select_application
+        return select_application(request,trace,lookback_ns,_fence_markers(raw,start_ns,end_ns),
+            _renderthread_swaps,facts_query)
     frames,truncated=_candidate_frames(raw,start_ns,end_ns,frame_platform=request.frame_platform)
     candidates=frames or (_fallback_threads(raw,start_ns,end_ns) if request.frame_platform!='aosp' else [])
     bounds=[(max(frame['start_ns'],start_ns),min(frame['end_ns'],end_ns)) for frame in candidates]
@@ -809,6 +781,10 @@ def _analyze_window_candidates(request: WindowRequest, selection: WindowSelectio
                     frame_analyzer(observation,fact,policy=window_policy)[0])
         hypothesis = hypotheses[0] if hypotheses else {}
         details.append(project_frame_detail(frame, fact, hypothesis, observation, chart_projector))
+    related=[]
+    if frame_decision and 'associated_chains' in frame_decision:
+        from .window_fence_chain import analyze_related
+        related=analyze_related(request,trace,selection,facts_query,frame_analyzer,chart_projector)
     unresolved_diagnostics = [dict(thread_id=item['frame']['thread_id'],
                                    thread_name=item['frame'].get('thread_name'),
                                    start_ns=item['frame']['start_ns'], end_ns=item['frame']['end_ns'],
@@ -819,6 +795,7 @@ def _analyze_window_candidates(request: WindowRequest, selection: WindowSelectio
     return AnalyzedCandidates(
         details=details,
         unresolved_diagnostics=unresolved_diagnostics,
+        related_details=related,
     )
 
 
@@ -927,7 +904,7 @@ def _collect_window_interval(request: WindowRequest, facts_query: FactsQuery, se
         if decision['selection_mode']!='multi_frame':
             return IntervalEvidence([],[],None,len(decision['composition_inventory']),None,[],0)
     backend = request.backend
-    end_ns = request.end_ns
+    end_ns = ((selection.frame_decision or {}).get('application_discovery_interval') or {}).get('end_ns',request.end_ns)
     frame_decision = selection.frame_decision
     frames = selection.frames
     kind = request.kind
@@ -935,7 +912,7 @@ def _collect_window_interval(request: WindowRequest, facts_query: FactsQuery, se
     ownership_frames = selection.ownership_frames
     policy = trace.policy
     raw = trace.raw
-    start_ns = request.start_ns
+    start_ns = ((selection.frame_decision or {}).get('application_discovery_interval') or {}).get('start_ns',request.start_ns)
     swaps = selection.swaps
     gap_analysis = None
     in_window_count = sum(frame.get('relation') == 'overlap' for frame in frames)
@@ -996,12 +973,12 @@ def _collect_window_interval(request: WindowRequest, facts_query: FactsQuery, se
 def _classify_window_experience(request: WindowRequest, selection: WindowSelection, trace: WindowTrace) -> WindowExperience:
     if selection.frame_decision and 'reverse_chains' in selection.frame_decision and selection.frame_decision['selection_mode']!='multi_frame':
         return WindowExperience(None,dict(code='composition_reverse_chain',conclusion='合成帧反向关联取证'))
-    end_ns = request.end_ns
+    end_ns = ((selection.frame_decision or {}).get('application_discovery_interval') or {}).get('end_ns',request.end_ns)
     frame_decision = selection.frame_decision
     frames = selection.frames
     kind = request.kind
     raw = trace.raw
-    start_ns = request.start_ns
+    start_ns = ((selection.frame_decision or {}).get('application_discovery_interval') or {}).get('start_ns',request.start_ns)
     swaps = selection.swaps
     window = request.window
     # Compact discovery retains only selected marker names. The interval

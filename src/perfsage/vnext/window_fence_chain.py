@@ -2,6 +2,55 @@
 from ..analysis.fence_chain import resolve,impact_order,select_window
 from .window_pipeline import WindowSelection
 
+
+def select_application(request,trace,lookback_ns,fences,swaps_query,facts_query=None):
+    """Locate application bounds; the established long/multi pipeline owns analysis."""
+    from ..analysis.fence_chain import match_application_frames
+    from .window_analysis import _relevant_frames,_window_frame_decision,_window_frame_ids
+    raw=trace.raw;platform=raw.get('_analysis_platform',request.frame_platform)
+    linked=resolve(raw,request.start_ns,request.end_ns,platform)
+    applications=[c['application'] for c in linked['chains']]
+    left=min([r['start_ns'] for r in applications],default=request.start_ns)
+    right=max([r['end_ns'] for r in applications],default=request.end_ns)
+    frames,truncated=_relevant_frames(raw,left,right,lookback_ns=max(lookback_ns,200_000_000),
+        frame_platform='aosp' if request.frame_platform=='guest' else request.frame_platform)
+    if not frames and applications:
+        frames=[dict(r,relation='overlap',overlap_ns=r['end_ns']-r['start_ns']) for r in applications]
+    decision=_window_frame_decision(frames,left,right,request.refresh_hz)
+    if facts_query is not None:
+        from .window_gap_scope import extend_busy_gap
+        decision=extend_busy_gap(raw,frames,decision,facts_query,request.backend)
+    selected=[decision['representative']] if decision['kind']=='long_frame' else frames
+    matches=match_application_frames(selected,linked['chains'])
+    chains=[linked['chains'][i] for i,_ in matches]
+    decision.update(frame_search_status='found' if frames else 'not_found',
+        frame_search_source='application_frames',frame_location_source='fence_reverse' if applications else 'application_markers',
+        associated_chains=chains,chain_diagnostics=linked['diagnostics'],
+        composition_inventory=linked['composition_inventory'],
+        application_discovery_interval=dict(start_ns=left,end_ns=right))
+    interval=decision.get('analysis_interval')
+    candidates=selected if decision['kind']=='long_frame' else []
+    bounds=[(interval['start_ns'],interval['end_ns'])] if candidates else []
+    queries=[dict(thread_id=r['thread_id'],start_time_us=a//1000,end_time_us=max(a//1000+1,(b+999)//1000),
+        frame_start_ns=a,frame_end_ns=b,frame_vsync_id=r.get('do_frame_vsync_id'),analysis_depth='deep',
+        max_wakeup_depth=8,max_wakeup_nodes=256,include_scheduler_transitions=True,include_frame_trace=True)
+        for r,(a,b) in zip(candidates,bounds)]
+    related=[];seen=set()
+    for index,chain in enumerate(chains):
+        index=chain['application']['chain_index']
+        for stage in chain['stages']:
+            if stage['role'] in ('application','render_thread'):continue
+            a=stage['marker_start_ns'];b=stage['marker_end_ns'];key=(stage['thread_id'],a,b)
+            if key in seen or b<=a:continue
+            seen.add(key);related.append(dict(stage,start_ns=a,end_ns=b,chain_index=index))
+        fence=chain['fence'];key=(fence['thread_id'],fence['start_ns'],fence['end_ns'])
+        if fence['thread_id']!=chain['composition']['thread_id'] and key not in seen:
+            seen.add(key);related.append(dict(fence,role='present',chain_index=index,platform=chain['application']['platform']))
+    decision['related_thread_scopes']=related
+    swaps=swaps_query(raw,left,right,application_thread_ids=[r['thread_id'] for r in frames],application_frames=frames)
+    return WindowSelection(interval,bounds,candidates,fences,decision,_window_frame_ids(frames,decision),
+        frames,lookback_ns,frames,[],queries,None,swaps,truncated)
+
 def select(request,trace,base_decision,lookback_ns,fences,swaps_query,facts_query=None):
     platform=trace.raw.get('_analysis_platform',request.frame_platform)
     result=resolve(trace.raw,request.start_ns,request.end_ns,platform)
@@ -80,6 +129,29 @@ def select(request,trace,base_decision,lookback_ns,fences,swaps_query,facts_quer
     identities=list(dict.fromkeys(str(frame['frame_id']) for frame in frames))
     return WindowSelection(interval,bounds,candidates,fences,decision,identities,frames,lookback_ns,frames,
         [],queries,None,swaps,False,None)
+
+
+def analyze_related(request,trace,selection,query,analyzer,projector):
+    """Append bounded related-thread evidence without replacing main-frame roots."""
+    from .window_projection import project_frame_detail
+    scopes=selection.frame_decision.get('related_thread_scopes') or []
+    long_frame=selection.frame_decision['kind']=='long_frame'
+    requests=[dict(thread_id=r['thread_id'],start_time_us=r['start_ns']//1000,
+        end_time_us=max(r['start_ns']//1000+1,(r['end_ns']+999)//1000),
+        frame_start_ns=r['start_ns'],frame_end_ns=r['end_ns'],include_frame_trace=True,
+        analysis_depth='deep' if long_frame else 'shallow',_single_thread_scope=True,
+        max_wakeup_depth=8,max_wakeup_nodes=256,
+        **({} if long_frame else dict(investigation_profile='none'))) for r in scopes]
+    facts=query(trace.raw,requests,request.backend) if requests else []
+    details=[]
+    for scope,fact in zip(scopes,facts):
+        observation=dict(thread_id=scope['thread_id'],start_ns=scope['start_ns'],end_ns=scope['end_ns'],
+            result=fact,scope=dict(platform=scope.get('platform')),
+            observation_id='%s:related:%s:%s'%(request.window['row'],scope['thread_id'],scope['start_ns']))
+        hypotheses=analyzer(observation,fact,policy=trace.policy)[0] if long_frame else []
+        detail=project_frame_detail(scope,fact,hypotheses[0] if hypotheses else {},observation,projector)
+        detail['supplementary']=True;details.append(detail)
+    return details
 
 def rank(details,decision=None):
     clipped,order=impact_order(details,restrict_gaps=decision is not None)

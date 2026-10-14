@@ -4,7 +4,7 @@ Trace arrays and frame dictionaries cross boundaries by reference. A selection's
 frame decision retains the existing mutations when a supported candidate is
 ranked first. Containers are not a claim of deep immutability.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass,field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol, Tuple
 
@@ -97,6 +97,7 @@ class WindowSelection:
 class AnalyzedCandidates:
     details: List[Dict[str, Any]]
     unresolved_diagnostics: List[Dict[str, Any]]
+    related_details: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

@@ -96,8 +96,7 @@ def test_failure_releases_slot_and_invalid_budget_is_explicit(tmp_path):
     with pytest.raises(ValueError,match='failure'):
         with admit(source,policy,sample=lambda root:(0,100*1024**3)):raise ValueError('failure')
     with admit(source,policy,sample=lambda root:(0,100*1024**3)):pass
-    with pytest.raises(ValueError,match='exceeds deployment budget'):
-        with admit(source,dict(policy,memory_bytes=10)):pytest.fail('oversized parser admitted')
+    with admit(source,dict(policy,memory_bytes=10),sample=lambda root:(0,100*1024**3)):pass
 
 
 def test_runtime_admission_does_not_change_parse_cache_identity(tmp_path,monkeypatch):

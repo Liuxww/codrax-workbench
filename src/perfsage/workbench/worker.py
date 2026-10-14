@@ -75,15 +75,9 @@ def cancellation_requested(store,job_id,attempt):
 
 
 def save_projection(store,job_id,attempt,phase,**values):
-    with store.db(write=True) as db:
-        row=db.execute('SELECT projection FROM jobs WHERE id=? AND attempt=?',(job_id,attempt)).fetchone()
-        if not row:return
-        projection=json.loads(row[0] or '{}');projection.update(values)
-        if phase is not None:projection['phase']=phase
-        projection['checked_at']=time.time()
-        db.execute('UPDATE jobs SET projection=?,updated=? WHERE id=? AND attempt=?',
-                   (encode(projection),time.time(),job_id,attempt))
-        if phase is not None:db.execute('UPDATE attempts SET phase=? WHERE job_id=? AND number=?',(phase,job_id,attempt))
+    from .job_progress import ProgressWriter
+    writer=ProgressWriter(store.root,job_id,attempt)
+    writer(phase,**values);writer.flush()
 
 
 def reconcile_mapping(store,job):
@@ -298,7 +292,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
             if len({rows[index]['trace'] for index in unresolved})>max_files:raise WorkbenchError('file_limit_exceeded')
             try:
                 acquired=acquire_traces([rows[index] for index in unresolved],Path(workspace)/'excel-trace-downloads',
-                    workers=min(config.get('workers',2),16),max_bytes=config.get('budgets',{}).get('max_trace_bytes',1073741824),
+                    workers=config.get('workers',2),max_bytes=config.get('budgets',{}).get('max_trace_bytes',1073741824),
                     max_total_bytes=min(limit.get('max_project_bytes',LIMITS['max_project_bytes']) for limit in limits),
                     cancelled=lambda:cancellation_requested(store,job['id'],job['attempt']))
             except FileNotFoundError:
@@ -311,29 +305,34 @@ def submit_analysis(store,job,request,*,planned_sources=None):
 def execute_job(store,job_id,attempt):
     with store.db() as db:job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
     if not job or job['attempt']!=attempt:return
+    from .job_progress import ProgressWriter
+    progress=ProgressWriter(store.root,job_id,attempt)
+    def complete(status,error_code=None):
+        progress.flush()
+        finish(store,job_id,attempt,status,error_code)
     source_lifecycle=None
     try:
         request=validate_request(job)
         error_code=None
-        if cancellation_requested(store,job_id,attempt):finish(store,job_id,attempt,'cancelled');return
+        if cancellation_requested(store,job_id,attempt):complete('cancelled');return
         if job['kind']=='prepare':
             from .inputs import prepare_dataset
-            save_projection(store,job_id,attempt,'prepare')
+            progress('prepare')
             with store.db() as db:dataset_request=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone()[0])
             if dataset_request.get('version_groups'):
                 from .version_downloads import prepare_version_dataset
                 with store.db(write=True) as db:db.execute("UPDATE datasets SET status='preparing',error_code=NULL WHERE id=?",(job['dataset_id'],))
                 manifest=prepare_version_dataset(store,job,lambda:cancellation_requested(store,job_id,attempt),
-                    lambda phase,**values:save_projection(store,job_id,attempt,phase,**values))
+                    progress)
             elif dataset_request.get('download_links'):
                 from .link_inputs import prepare_link_dataset
                 manifest=prepare_link_dataset(store,job,lambda:cancellation_requested(store,job_id,attempt),
-                    lambda phase,**values:save_projection(store,job_id,attempt,phase,**values))
+                    progress)
             else:
                 manifest=prepare_dataset(store,job['dataset_id'],lambda:cancellation_requested(store,job_id,attempt),
-                    progress=lambda phase,**values:save_projection(store,job_id,attempt,phase,**values))
+                    progress=progress)
             errors=manifest.get('errors',[])
-            save_projection(store,job_id,attempt,'prepare',input_error_count=len(errors),
+            progress('prepare',input_error_count=len(errors),
                             input_errors=[dict(name=error.get('name'),error_code=error.get('error_code'),message=error.get('message')) for error in errors])
             status=('cancelled' if cancellation_requested(store,job_id,attempt) else
                     'failed' if not manifest.get('entries') else 'partial' if errors else 'completed')
@@ -343,24 +342,26 @@ def execute_job(store,job_id,attempt):
             if request.get('kind','trace')=='trace' and owns_versions(store,request):
                 source_lifecycle=VersionSourceLifecycle(store,job,request,
                     lambda:cancellation_requested(store,job_id,attempt),
-                    lambda phase,**values:save_projection(store,job_id,attempt,phase,**values))
+                    progress)
             status=reconcile_mapping(store,job)
             if status is None:
                 if source_lifecycle is not None:
+                    progress.flush()
                     status=submit_analysis(store,job,request,planned_sources=source_lifecycle.sources)
                 else:
                     from .version_downloads import acquire_analysis_inputs
                     acquire_analysis_inputs(store,job,request,
                         lambda:cancellation_requested(store,job_id,attempt),
-                        lambda phase,**values:save_projection(store,job_id,attempt,phase,**values))
+                        progress)
+                    progress.flush()
                     status=submit_analysis(store,job,request)
-            if status is None:finish(store,job_id,attempt,'cancelled');return
+            if status is None:complete('cancelled');return
             with store.db(write=True) as db:
                 db.execute('UPDATE jobs SET engine_run_id=? WHERE id=? AND attempt=?',(status['run_id'],job_id,attempt))
             workspace=execution_workspace(store,job)
             if cancellation_requested(store,job_id,attempt):
-                tasks.cancel_task(workspace,status['run_id']);finish(store,job_id,attempt,'cancelled');return
-            save_projection(store,job_id,attempt,'analysis')
+                tasks.cancel_task(workspace,status['run_id']);complete('cancelled');return
+            progress('analysis')
             options=dict(source_lifecycle=source_lifecycle) if source_lifecycle is not None else {}
             result=tasks.execute_task(workspace,status['run_id'],resume=bool(job['explicit_resume']),defer_retention=True,**options)
             if result['status'] in ('completed','partial','failed'):
@@ -370,21 +371,25 @@ def execute_job(store,job_id,attempt):
             status=result['status']
             failure=analysis_failure_summary(workspace,result)
             if result.get('input_notice',{}).get('invalid_traces'):
-                save_projection(store,job_id,attempt,'analysis',input_notice=result['input_notice'])
+                progress('analysis',input_notice=result['input_notice'])
             if failure:
-                save_projection(store,job_id,attempt,'analysis',**failure)
+                progress('analysis',**failure)
                 if status=='failed':error_code=failure['analysis_error_code']
             if cancellation_requested(store,job_id,attempt):
                 tasks.cancel_task(workspace,result['run_id']);status='cancelled'
             elif status in ('completed','partial'):
                 from .artifacts import publish_job
                 print('报告发布：分析已完成，正在校验并登记报告',flush=True)
-                save_projection(store,job_id,attempt,'publication',execution_progress=dict(stage='publication',finished=0,total=1,unit='reports'))
+                progress('publication',execution_progress=dict(stage='publication',finished=0,total=1,unit='reports'))
                 publish_job(store,job_id,result,attempt=attempt)
-                summary=input_summary(store,request)
-                save_projection(store,job_id,attempt,'publication',execution_progress=dict(stage='publication',finished=1,total=1,unit='reports'),**summary)
-                if summary['input_error_count']:status='partial'
-        finish(store,job_id,attempt,status,error_code)
+                try:summary=input_summary(store,request)
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).warning('stage=input_summary status=unavailable')
+                    summary={'input_notice':{'statistics_unavailable':True}}
+                progress('publication',execution_progress=dict(stage='publication',finished=1,total=1,unit='reports'),**summary)
+                if summary.get('input_error_count'):status='partial'
+        complete(status,error_code)
     except Exception as exc:
         # Only a stable classification is public; diagnostic stack stays in registered log.
         import traceback
@@ -398,18 +403,24 @@ def execute_job(store,job_id,attempt):
         error_code=getattr(exc,'code','worker_failed')
         if isinstance(exc,ValueError) and str(exc)=='window_reference_ambiguous_or_unregistered':
             error_code='window_reference_ambiguous_or_unregistered'
-        finish(store,job_id,attempt,'cancelled' if cancellation_requested(store,job_id,attempt) else 'failed',error_code)
+        complete('cancelled' if cancellation_requested(store,job_id,attempt) else 'failed',error_code)
     finally:
         if source_lifecycle is not None:source_lifecycle.close()
 
 
 def finish(store,job_id,attempt,status,error_code=None):
+    from .job_progress import read_progress
+    progress=read_progress(store.root,job_id,attempt)
     with store.db(write=True) as db:
         row=db.execute('SELECT * FROM jobs WHERE id=? AND attempt=?',(job_id,attempt)).fetchone()
         if not row:return
         if row['cancel_requested']:status='cancelled'
+        projection=json.loads(row['projection'] or '{}');projection.update(progress)
+        db.execute('UPDATE jobs SET projection=? WHERE id=? AND attempt=?',(encode(projection),job_id,attempt))
         db.execute('UPDATE jobs SET status=?,error_code=?,explicit_resume=0,updated=? WHERE id=? AND attempt=?',
                    (status,error_code,time.time(),job_id,attempt))
+        if progress.get('phase'):
+            db.execute('UPDATE attempts SET phase=? WHERE job_id=? AND number=?',(progress['phase'],job_id,attempt))
         db.execute('UPDATE attempts SET status=?,finished=?,reason=? WHERE job_id=? AND number=?',
                    (status,time.time(),error_code,job_id,attempt))
 

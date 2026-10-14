@@ -155,6 +155,7 @@ def _window_finding(row):
         window_evidence=dict(status=row['status'],frame_count=(None if row['status'] in ('failed','cancelled','outside_trace')
                                                             else row.get('frame_count',0)),
             frame_search_status=decision.get('frame_search_status'),frame_search_source=decision.get('frame_search_source'),
+            frame_location_source=decision.get('frame_location_source'),associated_chains=decision.get('associated_chains'),
             explanation_coverage=row.get('explanation_coverage'),selection_mode=decision.get('selection_mode'),
             composition_inventory=decision.get('composition_inventory'),
             interval_label=_interval_label(window),frame_ids=row.get('frame_ids') or [],
@@ -184,6 +185,29 @@ def _report_windows(windows):
     from .window_chain_projection import window_chart,causes
     for row in windows:
         decision=row.get('frame_decision') or {}
+        if decision.get('associated_chains'):
+            chains=decision['associated_chains'];views=list(row.get('related_thread_analysis') or [])
+            for index,chain in enumerate(chains):
+                index=chain['application']['chain_index']
+                for item in row.get('details') or []:
+                    if item['frame']['thread_id']!=chain['application']['thread_id']:continue
+                    view=(item.get('trace_evidence') or {}).get('target') or item['result'].get('frame_trace_window') or {}
+                    extent=decision.get('analysis_interval') or item['frame']
+                    views.append(dict(item,frame=dict(item['frame'],chain_index=index,
+                        start_ns=view.get('start_ns',extent['start_ns']),end_ns=view.get('end_ns',extent['end_ns']))))
+                if not row.get('details') and row.get('interval_trace_evidence'):
+                    view=row['interval_trace_evidence']['target']
+                    views.append(dict(frame=dict(chain['application'],chain_index=index,
+                        start_ns=view['start_ns'],end_ns=view['end_ns']),result=dict(frame_trace_window=view),chart_only=True))
+            trace_chart=window_chart(chains,views)
+            if trace_chart:
+                left=row['window']['start_ms']-trace_chart['start_ns']/1e6
+                right=row['window']['end_ms']-trace_chart['start_ns']/1e6
+                trace_chart['focus']=dict(start_ms=left,end_ms=right)
+                trace_chart['interval_regions']=[dict(label='观测区间',start_ms=left,end_ms=right)]
+                yield dict(row,interval_trace_evidence=dict(title='应用帧及关联线程',target=trace_chart))
+            else:yield row
+            continue
         if 'reverse_chains' not in decision:
             yield row;continue
         details=row.get('details') or []

@@ -7,6 +7,7 @@ def allocated_workers(job, deployment_workers=None):
     projection=json.loads(job['projection'] or '{}')
     if projection.get('allocated_workers') is not None:
         return max(1,int(projection['allocated_workers']))
+    if job['kind']=='prepare':return 1  # Legacy serial discovery has no persisted grant.
     # Legacy running engines must reserve their actual frozen process budget.
     # A queued task's profile is not a capacity authority.
     if job['engine_run_id']:
@@ -47,3 +48,19 @@ def worker_demand(store,job,request,deployment_workers=None):
             if entry.get('kind','trace')=='trace':
                 traces.add(entry.get('asset_id') or entry.get('path') or str(entry))
     return requested if unknown or not traces else min(requested,len(traces))
+
+
+def preparation_demand(store,job,capacity):
+    """Known independent input operations; shared-directory discovery is one job."""
+    with store.db() as db:
+        row=db.execute('SELECT request FROM datasets WHERE id=?',(job['dataset_id'],)).fetchone()
+    frozen=json.loads(row[0]) if row else {}
+    if frozen.get('version_groups'):
+        metadata_only=json.loads(job['request']).get('metadata_only',False)
+        count=0
+        for group in frozen['version_groups']:
+            items=group.get('items',[])
+            count+=sum(item.get('kind') in ('operations','io_map') or not metadata_only for item in items)
+            count+=2*len({item['path_prefix'] for item in items if item.get('path_prefix')})
+    else:count=len(frozen.get('download_links') or frozen.get('sources') or [])
+    return min(capacity,max(1,count))

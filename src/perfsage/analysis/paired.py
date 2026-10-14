@@ -147,7 +147,7 @@ def _prepare_pairs(pairs, *, constraints=None, policy=None, check=lambda:None,pr
     from .mechanism_kernel import MechanismFacts
     pairs=list(pairs);raw_pairs=list(pairs)
     check()
-    from .paired_facts import pair_metadata,_project_pair_measurement
+    from .paired_facts import pair_metadata
     from .paired_kernel import plan_many
     admissions=plan_many(pairs,constraints,policy)
     planned=[_plan_pair(t,b,raw_target,dict(pair_metadata(raw_target,raw_baseline),
@@ -178,8 +178,7 @@ def _prepare_pairs(pairs, *, constraints=None, policy=None, check=lambda:None,pr
                     name:interrupts[0].get(name,0)-interrupts[1].get(name,0)
                     for name in sorted(set(interrupts[0])|set(interrupts[1]))}}
             computed=paired_frame_kernel.execute(raw_pairs,planned,check=check,
-                constraints=constraints,policy=policy,projector=_project_observation,
-                project_measurement=_project_pair_measurement)
+                constraints=constraints,policy=policy,projector=_project_observation)
             if computed is not None:
                 for packet in computed:
                     if not isinstance(packet,dict):packet[2]['_pair_kernel_ready']=True

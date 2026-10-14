@@ -362,7 +362,7 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
     else:
         sources=[s.to_dict() for s in scan(all_inputs,sides,
         event_names=fence_config['adapter'].get('event_names',[]),max_bytes=max_trace_bytes,
-        trace_conversion=config['trace_conversion'],workers=min(int(config.get('workers',8)),8),
+        trace_conversion=config['trace_conversion'],workers=int(config.get('workers',8)),
         immutable_sources={path:context['file_identity'] for path,context in (config.get('source_contexts') or {}).items()
                            if context.get('file_identity')},
         prepared_formats={path:context.get('prepared_format') for path,context in (config.get('source_contexts') or {}).items()
@@ -408,7 +408,7 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
     scope_started=perf_counter()
     with PhaseProgress('scope_catalog',run_id=run_id,sources=len(sources),message='获取用例和操作'):
         prepared=config.get('prepared_local_tools')
-        local=collect_local_tools(run,sources,config['jank_detection']['mode'],tool_dir,
+        local=collect_local_tools(run,sources,config['jank_detection']['mode'],tool_dir,workers=int(config.get('workers',8)),
                                   **({'prepared':prepared} if prepared is not None else {}))
     scope_status=(local['status'].get('scope_catalog') or {}).get('status','not_installed')
     case_count=len({row['test_case_name'] for row in local['scopes']})
@@ -495,7 +495,7 @@ def probe_inputs(inputs, output=None, config_path=None, metrics=None):
                 function_candidate_policy=config.get('function_candidate_policy'))
     scan_started=perf_counter()
     scanned=scan(inputs,event_names=adapter.get('event_names',[]),max_bytes=limits['max_bytes'],
-                 trace_conversion=config['trace_conversion'],workers=min(int(config.get('workers',8)),8))
+                 trace_conversion=config['trace_conversion'],workers=int(config.get('workers',8)))
     scan_elapsed=round((perf_counter()-scan_started)*1000,3)
     rows=[];parse_elapsed=0
     from .evidence_capabilities import source_capabilities
