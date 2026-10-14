@@ -115,6 +115,24 @@ def _check_native(path):
         library.perfsage_frame_engine_abi.restype=ctypes.c_int
         frame_abi=int(library.perfsage_frame_engine_abi())
     capabilities['whole_frame_computation']=capabilities['whole_frame_computation'] and frame_abi==8
+    measured_frame_abi=None
+    if hasattr(library,'perfsage_measured_frames_abi'):
+        library.perfsage_measured_frames_abi.restype=ctypes.c_int
+        measured_frame_abi=int(library.perfsage_measured_frames_abi())
+    capabilities['measured_frame_computation']=(measured_frame_abi==2 and
+        capabilities['whole_frame_computation'] and hasattr(library,'perfsage_analyze_measured_frames'))
+    paired_frame_abi=None
+    if hasattr(library,'perfsage_paired_frames_abi'):
+        library.perfsage_paired_frames_abi.restype=ctypes.c_int
+        paired_frame_abi=int(library.perfsage_paired_frames_abi())
+    capabilities['paired_frame_computation']=(paired_frame_abi==1 and
+        capabilities['measured_frame_computation'] and hasattr(library,'perfsage_analyze_paired_frames'))
+    fence_chain_abi=None
+    if hasattr(library,'perfsage_fence_chain_abi'):
+        library.perfsage_fence_chain_abi.restype=ctypes.c_int
+        fence_chain_abi=int(library.perfsage_fence_chain_abi())
+    capabilities['reverse_fence_chain']=(fence_chain_abi==2 and
+        hasattr(library,'perfsage_reverse_fence_chains') and hasattr(library,'perfsage_rank_fence_impacts'))
     investigation_abi=None
     if hasattr(library,'perfsage_investigation_batch_abi'):
         library.perfsage_investigation_batch_abi.restype=ctypes.c_int
@@ -197,7 +215,7 @@ def _check_native(path):
         running_source_abi=int(library.perfsage_running_source_abi())
     capabilities['cross_thread_state']=(capabilities['cross_thread_state'] and running_source_abi==1
         and hasattr(library,'perfsage_running_source_packed'))
-    return dict(interval_abi=interval_abi,trace_lexer_abi=trace_abi,whole_frame_abi=frame_abi,trace_context_abi=context_abi,paired_decision_abi=pair_abi,
+    return dict(interval_abi=interval_abi,trace_lexer_abi=trace_abi,whole_frame_abi=frame_abi,measured_frame_abi=measured_frame_abi,paired_frame_abi=paired_frame_abi,trace_context_abi=context_abi,paired_decision_abi=pair_abi,
                 function_scope_abi=function_abi,function_measurement_abi=measurement_abi,
                 text_replacements_abi=text_abi,
                 frequency_summary_abi=frequency_abi,

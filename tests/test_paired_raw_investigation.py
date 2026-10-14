@@ -62,10 +62,19 @@ def test_pair_raw_measurements_and_root_investigation_share_only_fact_columns(mo
     result=investigate_pair(target,baseline)
     assert result['status']=='explained' and result['explained_ns']==95_000_000
     assert (target,baseline)==before and type(target['result']['functions']) is list
-    measured=[packet for packet in packets if packet.measured_loads is None]
-    investigated=[packet for packet in packets if packet.measured_loads is not None]
-    assert len(measured)==2 and investigated
-    assert any(packet.calls is measured[0].calls and packet.measured_loads is not None for packet in investigated)
+    from perfsage.analysis import paired_frame_kernel
+    if paired_frame_kernel.available():
+        # Measurements have not returned while root inputs are prepared. The
+        # C++ entry binds their eligible groups internally; Python still borrows
+        # the exact same immutable call and scheduler columns, not a repack.
+        assert len(packets)==3
+        assert packets[2].calls is packets[0].calls
+        assert packets[2].scheduler is packets[0].scheduler
+    else:
+        measured=[packet for packet in packets if packet.measured_loads is None]
+        investigated=[packet for packet in packets if packet.measured_loads is not None]
+        assert len(measured)==2 and investigated
+        assert any(packet.calls is measured[0].calls and packet.measured_loads is not None for packet in investigated)
 
 
 def test_pair_investigates_largest_state_delta_first_not_fixed_state_order(monkeypatch):

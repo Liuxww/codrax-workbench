@@ -271,32 +271,41 @@ class _Request(ctypes.Structure):
         ('postorder',_IP),('postorder_count',ctypes.POINTER(ctypes.c_size_t))]
 
 
-def analyze_many(requests,projector):
-    """Prepare bounded views, execute once, project in original request order."""
+def prepare_frames(requests):
+    """Prepare borrowed inputs for a frame-only or combined measurement batch."""
     requests=list(requests)
     packets=[_prepare(*request) for request in requests]
     active=[packet for packet in packets if packet is not None and not packet['cached']]
-    if not active:
-        return [projector(packet['observation'],packet['facts'],packet['constraints'],
-                          packet['policy'],packet['selected_state']) if packet else None for packet in packets]
-    from perfsage.interval_ops import native_library
-    library=native_library()
-    if not hasattr(library,'perfsage_analyze_frames'):
-        # An incomplete native installation must not pretend to execute batches.
-        return [None]*len(requests)
     ptr=lambda value:value.ctypes.data_as(_IP)
     batch=(_Request*len(active))(*[_Request(packet['inputs'],len(packet['nodes']),
         ptr(packet['ancestry']),len(packet['ancestry']),packet['outputs'],ptr(packet['order']),
         ctypes.pointer(packet['count'])) for packet in active])
+    return packets,active,batch
+
+
+def project_frames(prepared,projector):
+    """Project while the native batch owns all result views."""
+    return [_project(packet,projector) if packet else None for packet in prepared[0]]
+
+
+def analyze_many(requests,projector):
+    """Prepare bounded views, execute once, project in original request order."""
+    prepared=prepare_frames(requests)
+    packets,active,batch=prepared
+    if not active:return project_frames(prepared,projector)
+    from perfsage.interval_ops import native_library
+    library=native_library()
+    if not hasattr(library,'perfsage_analyze_frames'):
+        return [None]*len(packets)
     function=_bound(library,'perfsage_analyze_frames',
                     (ctypes.POINTER(_Request),ctypes.c_size_t,ctypes.POINTER(_VP)))
     handle=_VP()
     code=function(batch,len(batch),ctypes.byref(handle))
-    if code:return [None]*len(requests)
+    if code:return [None]*len(packets)
     free=_bound(library,'perfsage_frames_result_free',(_VP,))
     free.restype=None
     try:
-        return [_project(packet,projector) if packet else None for packet in packets]
+        return project_frames(prepared,projector)
     finally:free(handle)
 
 
@@ -321,7 +330,12 @@ def _project(packet,projector):
         if row['independent']:continue
         result._frame_running=core.project_running_scope(row['running']) if out.running_complete else None
         if row['observation'].get('_pair_candidate_threshold') and row['running'] is not None:
-            result._frame_function_candidates=_project_function_candidates(out)
+            choices=_project_function_candidates(out)
+            if row.get('pair_names') is not None:
+                by_name=dict(zip(row['pair_names'],choices))
+                choices=[by_name[detail['function']] for detail in
+                         row['observation']['comparison'].get('function_deltas') or []]
+            result._frame_function_candidates=choices
         if row['supplementary'] is not None:
             columns=[(np.ctypeslib.as_array(out.supplementary_columns[k],shape=(out.supplementary_sizes[k],)).copy()
                 if out.supplementary_sizes[k] else np.empty(0,dtype=np.int64)).reshape(-1,width)

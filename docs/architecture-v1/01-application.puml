@@ -92,10 +92,10 @@ class ConsoleActionExecutor <<module>> {
   +runAssistantAnalysis(generation): Promise
 }
 class UploadSink <<service>> {
-  +serialize_stream_writes: bool (uploads true; downloads false)
-  +write(bytes): capacity check / file / hash
-  +check_external(expected_size): monitor owned part
-  +finish(context?): write fence / quota / asset publication
+  +serialize_stream_writes: bool (quota admission policy)
+  +write(bytes): project byte gate / read quota / file / hash
+  +check_external(expected_size): read-only owned part monitor
+  +finish(context?): scan outside SQL / atomic quota and asset fence
   +abort(): remove owned unpublished part
 }
 AnalysisApplication ..> AuthorizationPort : check

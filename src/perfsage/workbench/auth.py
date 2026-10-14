@@ -372,12 +372,17 @@ class Auth:
             except RuntimeError:
                 raise WorkbenchError('service_must_be_stopped', 409,
                                      message='请先停止工作台服务，再执行本机管理员恢复') from None
+            with self.store.db() as db:
+                target = db.execute('SELECT * FROM users WHERE username=?',(username.strip(),)).fetchone()
+                if not target or not target['enabled']:
+                    raise WorkbenchError('admin_recovery_unavailable',404,
+                                         message='只可恢复已经存在且有效的账号')
+            hashed = self.hasher.hash(password)
             with self.store.db(write=True) as db:
                 target = db.execute('SELECT * FROM users WHERE username=?', (username.strip(),)).fetchone()
                 if not target or not target['enabled']:
                     raise WorkbenchError('admin_recovery_unavailable', 404,
                                          message='只可恢复已经存在且有效的账号')
-                hashed = self.hasher.hash(password)
                 db.execute('UPDATE users SET password_hash=?,revision=revision+1 WHERE id=?',
                            (hashed, target['id']))
                 db.execute('DELETE FROM sessions WHERE user_id=?', (target['id'],))

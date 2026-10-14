@@ -96,6 +96,7 @@ def _codrax_request(row,trace_path):
 def apply_fallbacks(rows,config,workspace,kind='fence-gap'):
     """Use one LLM pool for unresolved windows; Codrax remains frame-only."""
     unresolved=[row for row in rows if row.get('status')=='analyzed' and
+        not (kind=='fence-gap' and 'reverse_chains' in (row.get('frame_decision') or {})) and
         not (kind=='fence-gap' and row.get('conclusion')=='未找到应用帧') and
         not (kind=='fence-gap' and (row.get('frame_decision') or {}).get('kind') in ('short_frames','fence_frame')) and
         not row.get('findings') and (row.get('frame_decision') or kind=='startup') and
@@ -131,7 +132,7 @@ def apply_fallbacks(rows,config,workspace,kind='fence-gap'):
         # Keep them in the evidence even for results produced by older builds.
         return '原因未明确'
     for row in rows:
-        if kind=='fence-gap' and (row.get('frame_decision') or {}).get('kind') in ('short_frames','fence_frame'):
+        if kind=='fence-gap' and 'reverse_chains' not in (row.get('frame_decision') or {}) and (row.get('frame_decision') or {}).get('kind') in ('short_frames','fence_frame'):
             row['conclusion']=unresolved_label(row)
             row.pop('fallback',None)
     for row in unresolved:row['analysis_kind']=kind

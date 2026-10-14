@@ -137,8 +137,20 @@ def _measure_pair_batch(pairs):
             for i,(target,baseline) in enumerate(pairs)]
 
 
-def _project_pair_measurement(target,baseline,function_values,resource_values):
+def pair_metadata(target,baseline):
+    """Identity/state projection for admission, without traversing work facts."""
     target_states=target['result'].get('states_ns',{});base_states=baseline['result'].get('states_ns',{})
+    return dict(status='paired',baseline_observation_id=baseline['observation_id'],
+        duration_delta_ns=(target['end_ns']-target['start_ns'])-(baseline['end_ns']-baseline['start_ns']),
+        metric_delta=((target.get('measurement') or {}).get('value')-(baseline.get('measurement') or {}).get('value')
+            if isinstance((target.get('measurement') or {}).get('value'),(int,float)) and
+               isinstance((baseline.get('measurement') or {}).get('value'),(int,float))
+            else target.get('count',0)-baseline.get('count',0)),
+        state_delta_ns={name:target_states.get(name,0)-base_states.get(name,0)
+            for name in sorted(set(target_states)|set(base_states))})
+
+
+def _project_pair_measurement(target,baseline,function_values,resource_values):
     raw_results=[target['result'],baseline['result']]
     tf,bf=[value if value is not None else _reference_function_summary(result)
            for value,result in zip(function_values,raw_results)]
@@ -155,14 +167,7 @@ def _project_pair_measurement(target,baseline,function_values,resource_values):
             target_exclusive_running_ns=t.get('exclusive_running_ns',0),
             baseline_exclusive_running_ns=b.get('exclusive_running_ns',0),
             exclusive_running_delta_ns=t.get('exclusive_running_ns',0)-b.get('exclusive_running_ns',0)))
-    comparison=dict(status='paired',baseline_observation_id=baseline['observation_id'],
-        duration_delta_ns=(target['end_ns']-target['start_ns'])-(baseline['end_ns']-baseline['start_ns']),
-        metric_delta=((target.get('measurement') or {}).get('value')-(baseline.get('measurement') or {}).get('value')
-                      if isinstance((target.get('measurement') or {}).get('value'),(int,float)) and
-                         isinstance((baseline.get('measurement') or {}).get('value'),(int,float))
-                      else target.get('count',0)-baseline.get('count',0)),
-        state_delta_ns={name:target_states.get(name,0)-base_states.get(name,0)
-                        for name in sorted(set(target_states)|set(base_states))},
+    comparison=dict(pair_metadata(target,baseline),
         function_deltas=sorted(functions,key=lambda x:(-max(x['running_delta_ns'],x['wall_delta_ns']),x['function'])),
         resource_delta=_resource_summary_delta(*resources))
     return comparison

@@ -355,28 +355,57 @@ def _project_measurements(output,packets,positions):
     return output
 
 
-def measure_analysis_scopes(results,*,include_functions=True,include_resources=True):
-    """One synchronous boundary for both function and raw resource facts."""
-    from .decision_kernel import supports,_bound
+@dataclass
+class PreparedAnalysisMeasurement:
+    output: list
+    packets: list
+    positions: list
+    resource: object
+    request: object
+
+
+def prepare_analysis_scopes(results,*,include_functions=True,include_resources=True):
+    """Borrow numeric inputs; a frame batch can consume measurements in-kernel."""
+    from .decision_kernel import supports
     from . import resource_statistics
     results=list(results)
     if include_functions:output,packets,positions=_prepare_measurements(results)
     else:output,packets,positions=[None]*len(results),[],[]
     resource=resource_statistics.prepare(results) if include_resources else None
-    medians=resource.output if resource is not None else [None]*len(results)
-    if not packets and (resource is None or resource.scope is None):return output,medians
+    prepared=PreparedAnalysisMeasurement(output,packets,positions,resource,None)
+    if not packets and (resource is None or resource.scope is None):return prepared
     from perfsage.interval_ops import native_library
     library=native_library()
-    if not supports('perfsage_measure_analysis_scopes') or not _measurement_available(library):return output,medians
+    if not supports('perfsage_measure_analysis_scopes') or not _measurement_available(library):return prepared
     requests=(_Measurement*len(packets))(*[_Measurement(ctypes.pointer(buffers[0]),
         buffers[2].ctypes.data_as(_IP),loads.ctypes.data_as(_IP)) for packet,buffers,_,_,loads in packets])
-    request=_AnalysisMeasurement(requests,len(packets),ctypes.pointer(resource.scope)
+    prepared.request=_AnalysisMeasurement(requests,len(packets),ctypes.pointer(resource.scope)
                                  if resource is not None and resource.scope is not None else None)
-    function=_bound(library,'perfsage_measure_analysis_scopes',(ctypes.POINTER(_AnalysisMeasurement),))
-    if function(ctypes.byref(request)):return output,medians
+    return prepared
+
+
+def project_analysis_scopes(prepared):
+    """Restore measurement labels only after the complete native call succeeds."""
+    from . import resource_statistics
+    output,packets,positions=prepared.output,prepared.packets,prepared.positions
     if packets:_project_measurements(output,packets,positions)
-    if resource is not None and resource.scope is not None:medians=resource_statistics.project(resource)
+    resource=prepared.resource
+    medians=(resource_statistics.project(resource) if resource is not None and resource.scope is not None
+             else resource.output if resource is not None else [None]*len(output))
     return output,medians
+
+
+def measure_analysis_scopes(results,*,include_functions=True,include_resources=True):
+    """One synchronous boundary for both function and raw resource facts."""
+    from .decision_kernel import _bound
+    prepared=prepare_analysis_scopes(results,include_functions=include_functions,include_resources=include_resources)
+    medians=prepared.resource.output if prepared.resource is not None else [None]*len(prepared.output)
+    if prepared.request is None:return prepared.output,medians
+    from perfsage.interval_ops import native_library
+    library=native_library()
+    function=_bound(library,'perfsage_measure_analysis_scopes',(ctypes.POINTER(_AnalysisMeasurement),))
+    if function(ctypes.byref(prepared.request)):return prepared.output,medians
+    return project_analysis_scopes(prepared)
 
 
 def measure_function_scopes(results):

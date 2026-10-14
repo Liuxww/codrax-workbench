@@ -223,6 +223,14 @@ def project_window_result(selection: WindowSelection, ranked: RankedCandidates, 
     if no_application_frame:
         conclusion='未找到应用帧'
         findings=[]
+    if frame_decision and 'reverse_chains' in frame_decision:
+        chains=frame_decision['reverse_chains']
+        diagnostic_conclusions=[item['conclusion'] for item in frame_decision['chain_diagnostics'] if item.get('conclusion')]
+        conclusion=findings[0]['conclusion'] if findings else ('链路根因待确认' if chains else
+            diagnostic_conclusions[0] if diagnostic_conclusions else '未找到可关联的合成帧')
+        observations=[dict(title='合成帧倒序关联',status='observed' if chains else 'candidate',
+            evidence='%d 个 CompThread_ 合成帧已关联应用；%d 个链路未完整关联'%(len(chains),len(frame_decision['chain_diagnostics'])))]
+        observations.extend(dict(title='应用绘制与送显核对',status='candidate',evidence=value) for value in diagnostic_conclusions)
     projected = dict(window=window, status='analyzed', conclusion=conclusion,
                 frame_count=in_window_count if kind == 'fence-gap' else len(frames),
                 preceding_frame_count=preceding_count,

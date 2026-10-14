@@ -10,6 +10,8 @@
 
 ## 现有代码到目标边界
 
+当前M04组合点为analysis.paired_frame_kernel：配对整帧ABI 1一次执行双侧测量、整帧、候选贡献及最终裁决，测量绑定沿用ABI 2资源轴。core和frame_kernel提供共用的准备／投影接口；Python恢复文字和证据位置，支持域不再提交一次最终裁决，也不保留过渡的测量整帧分支。原准入前移，排除配对不再复制函数列表或测量明细，混合批只编码通过准入的双侧事实。不修改版本级双侧基础统计。该步没有增加服务或公共配置；未支持调查域、递归源事实和完整KernelSession仍按原计划收敛。
+
 | 现有实现 | 目标责任 | 迁移方式 |
 | --- | --- | --- |
 | workbench/app.py、operations.py、assistant.py | presentation／application | Web 与自然语言共用 AnalysisApplication，分离理解与副作用 |
@@ -82,3 +84,9 @@ workbench/link_inputs.py 对应类图 LinkInputAcquisition，app.download-links 
 result_retention.working_targets/clean_completed_run 是各入口共用的独占文件规则；workbench/result_cleanup_plan.py 只提供所有权与完成证明，result_cleanup.py 负责重新验证、共享派生数据脱离和后台回收，Scheduler 只触发独立维护线程。类图 RetentionService 同步计划/执行边界。任务执行 facade 的可选 defer_retention 用于宿主最终状态，未引入配置系统或不同分析规则。迁移旧共享缓存采用证明后回收，未知/未完成消费者继续保留，不能直接把整个工作区当作可删除缓存。
 
 对话控制台实现映射：ConsoleIntentRouter = workbench/assistant_intents.py，资源绑定与字段契约保持在 assistant_actions.py，assistant.py 组合 builtin / model 回答；ConsoleActionExecutor = web/app.js 的 applyAssistantPlan / assistantRunMutation / runAssistantAnalysis。自动执行只移除已明确指令的二次 UI 确认，继续委托原分析、输入、任务与账号 API。01-application 类图同步逻辑值与模块，未为图中的名称增加包装类。模型声明不得授权执行，根因规则、取证、预算与缓存版本无迁移；任务操作、来源解析、取消/会话与 API 权限行为测试是上线门禁。
+
+### 服务写事务边界审计（2026-10-14）
+
+UploadSink 的项目容量串行化改用独立文件锁，字节写入与目录扫描退出服务写事务。dataset_deletion 与 version_lifecycle 共享数据集文件锁，按快照复核、不可用标记、事务外清理和短事务结果登记执行。VersionInputRelease 模块共用于用例释放和 acquire_item 的中断释放恢复；类图 02-runtime 同步该真实组合点。共享缓存先取得引擎锁并验证文件，服务事务只复核登记快照和原子脱离；报告证据的编码移到事务外并批量发布。未接管分析决策或改变冻结输出，未新增表、部署参数、线程池或延长数据库等待时限。
+
+并发行为验证通过主动暂停 unlink、flush、目录扫描与共享所有权证明，要求另一个服务写事务在暂停期间完成；同时覆盖不可用标记、中断释放后的重新获取、清理失败重试、共享别名以及恢复／新输入登记时放弃旧清理计划。清理未完成的展开资产继续计入容量是独立的可靠性修复，使用既有配额回归验证，不重生成冻结分析基线。

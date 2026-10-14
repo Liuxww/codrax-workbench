@@ -33,18 +33,27 @@ def _remove_detached(store):
         except (OSError,ValueError):LOG.warning('stage=result_retention status=detached_cleanup_pending')
 
 
+def _catalog_snapshot(db,project):
+    # All paths can be aliases. Fence their registration as well as project jobs.
+    return tuple([tuple(row) for row in db.execute(query,args)] for query,args in (
+        ('SELECT id,status,attempt,engine_run_id,pid,start_identity FROM jobs WHERE project_id=? ORDER BY id',(project,)),
+        ('SELECT id,storage_path,available FROM assets ORDER BY id',()),
+        ('SELECT id,path,state FROM artifacts ORDER BY id',())))
+
+
 def _detach_verified_shared(store,plan):
     candidate=shared_cache_plan(store,plan)
     if not candidate:return
     parent=candidate['parent']
     # Service submission/resume and both engine catalogs are fenced only for
     # final verification and atomic rename, never for the actual recursive delete.
-    with store.db(write=True) as db,ExitStack() as stack:
+    with ExitStack() as stack:
         for directory in (parent,parent.parent):
             path=safe_target(directory/'catalog.sqlite',store.root)
             if not path.is_file():continue
             catalog=stack.enter_context(closing(sqlite3.connect(str(path),timeout=.1)))
             catalog.execute('BEGIN IMMEDIATE')
+        with store.db() as db:snapshot=_catalog_snapshot(db,plan['project_id'])
         current=next((item for item in completed_run_plans(store,plan['job_id']) if item['run']==plan['run']),None)
         if not current:return
         verified=shared_cache_plan(store,current)
@@ -52,13 +61,16 @@ def _detach_verified_shared(store,plan):
         trash=safe_target(store.root/'tmp'/'result-retention',store.root)
         trash.mkdir(parents=True,exist_ok=True)
         destination=trash/uuid4().hex;destination.mkdir()
-        detached=[]
-        for target in verified['targets']:
-            safe_target(target,store.root)
-            os.replace(target,destination/target.name)
-            detached.append(target.name)
-        audit(db,None,'results.derived_work_detached',current['job_id'],current['project_id'],
-              dict(parent=str(parent.relative_to(store.root)),removed=detached))
+        # Expensive ownership proof and catalog lock admission precede the
+        # service writer. A SQL-only comparison rejects stale plans atomically.
+        with store.db(write=True) as db:
+            if _catalog_snapshot(db,plan['project_id'])!=snapshot:return
+            detached=[]
+            for target in verified['targets']:
+                os.replace(target,destination/target.name)
+                detached.append(target.name)
+            audit(db,None,'results.derived_work_detached',current['job_id'],current['project_id'],
+                  dict(parent=str(parent.relative_to(store.root)),removed=detached))
     _remove_detached(store)
 
 

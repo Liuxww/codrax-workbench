@@ -39,6 +39,15 @@ def record(monkeypatch):
         def execute(*args):calls.append(int(args[1]));return function(*args)
         return execute
     monkeypatch.setattr(frame_kernel,'_bound',bound)
+    from perfsage.analysis import paired_frame_kernel
+    if paired_frame_kernel.available():
+        original_pair=paired_frame_kernel._bound
+        def paired_bound(library,name,signature):
+            function=original_pair(library,name,signature)
+            if name!='perfsage_analyze_paired_frames':return function
+            def execute(*args):calls.append(int(args[2]));return function(*args)
+            return execute
+        monkeypatch.setattr(paired_frame_kernel,'_bound',paired_bound)
     return calls
 
 
@@ -61,6 +70,48 @@ def test_early_gates_do_not_enter_root_batch_and_duplicates_remain_independent(m
     assert actual==expected and calls==[2]
     actual[3]['diagnostics'].append({'changed':True})
     assert actual[4]==expected[4]
+
+
+def test_early_gate_never_encodes_or_measures_work_facts(monkeypatch):
+    from perfsage.analysis import core,paired_frame_kernel,paired_facts
+    values=pairs(4)
+    values[0][0]['end_ns']=values[0][1]['end_ns']
+    values[1][0]['result']['unknown_ns']=100_000_000
+    values[2][0]['result']['thread_identity']={'status':'multiple_incarnations'}
+    values[3][0]['thread_id']=99
+    constraints={'allowed_thread_ids':[7]}
+    expected=serial(values,constraints)
+    def forbidden(*args,**kwargs):raise AssertionError('ineligible facts were traversed')
+    class UnreadableWork(list):
+        def __iter__(self):return forbidden()
+    for pair in values:
+        for row in pair:
+            row['result']['functions']=UnreadableWork(row['result']['functions'])
+            row['result']['resource_context']['top_running_threads']=UnreadableWork([{'running_ns':1}])
+    monkeypatch.setattr(core,'prepare_analysis_scopes',forbidden)
+    monkeypatch.setattr(paired_facts,'_resource_summary',forbidden)
+    monkeypatch.setattr(paired_frame_kernel,'execute',forbidden)
+    assert paired.investigate_pairs(values,constraints=constraints)==expected
+
+
+def test_mixed_batch_measures_only_eligible_sides_in_original_order(monkeypatch):
+    from perfsage.analysis import core,paired_frame_kernel
+    if not paired_frame_kernel.available():pytest.skip('combined native boundary unavailable')
+    values=pairs(5)
+    for position,pair in enumerate(values):
+        for side,row in zip(('t','b'),pair):
+            row['result']['functions'][0].update(id='%s%d'%(side,position),name='work%d'%position)
+    values[0][0]['end_ns']=values[0][1]['end_ns']
+    values[2][0]['result']['unknown_ns']=100_000_000
+    values[4][0]['result']['thread_identity']={'status':'multiple_incarnations'}
+    expected=serial(values)
+    prepared=[];original=core.prepare_analysis_scopes
+    def prepare(results):
+        prepared.append([row['functions'][0]['id'] for row in results])
+        return original(results)
+    monkeypatch.setattr(core,'prepare_analysis_scopes',prepare)
+    assert paired.investigate_pairs(values)==expected
+    assert prepared==[['t1','b1','t3','b3']]
 
 
 def test_runtime_pair_payload_uses_same_batch_and_cancel_prevents_submission(monkeypatch):
@@ -99,7 +150,10 @@ def test_measurement_root_and_final_decision_each_use_one_call_per_bounded_batch
     track(decision_kernel,'perfsage_measure_analysis_scopes',measured,lambda args:int(args[0]._obj.function_count))
     track(paired_kernel,'perfsage_decide_pairs',decided,lambda args:int(args[1]))
     assert paired.investigate_pairs(values)==expected
-    assert measured==[16,16,6] and calls==[8,8,3] and decided==[8,8,3]
+    from perfsage.analysis import paired_frame_kernel
+    assert measured==([] if paired_frame_kernel.available() else [16,16,6])
+    assert calls==[8,8,3]
+    assert decided==([] if paired_frame_kernel.available() else [8,8,3])
 
 
 def test_measurement_batch_preserves_pair_side_order_and_independent_outputs():
@@ -116,19 +170,39 @@ def test_measurement_batch_preserves_pair_side_order_and_independent_outputs():
     assert duplicate[1]==expected[0]
 
 
+def test_combined_runnable_scope_receives_measured_frequency_and_limit_delta():
+    from perfsage.analysis import paired_frame_kernel
+    if not paired_frame_kernel.available():pytest.skip('combined frame ABI unavailable')
+    values=pairs(1)
+    for finding,frequency,maximum in ((values[0][0],100,200),(values[0][1],200,400)):
+        finding['result']['states_ns']={'runnable':finding['end_ns']-finding['start_ns']}
+        context=finding['result']['resource_context']
+        context['cpu_frequency_points']=[{'frequency':frequency}]
+        context['cpu_frequency_limit_intervals']=[dict(start_ns=0,end_ns=1000000,max_frequency=maximum)]
+    packet=paired._prepare_pairs(values,prepare_roots=True)[0]
+    assert packet[3]['resource_delta']['median_cpu_max_limit_delta']==-200
+    assert packet[2]['result']._frame_runnable==2
+    assert paired.investigate_pairs(values)==serial(values)
+
+
 @pytest.mark.parametrize('stage',['measurement','candidates'])
 def test_cancellation_between_stages_prevents_next_native_submission(monkeypatch,stage):
     values=pairs(2);before=deepcopy(values);cancelled=[False];calls=record(monkeypatch)
-    name='measure_pairs' if stage=='measurement' else '_collect_pair_candidates'
-    original=getattr(paired,name)
+    from perfsage.analysis import paired_frame_kernel
+    module=paired
+    combined=paired_frame_kernel.available()
+    if stage=='measurement' and combined:
+        module=paired_frame_kernel;name='execute'
+    else:name='measure_pairs' if stage=='measurement' else '_collect_pair_candidates'
+    original=getattr(module,name)
     def execute(*args,**kwargs):
         result=original(*args,**kwargs);cancelled[0]=True;return result
-    monkeypatch.setattr(paired,name,execute)
+    monkeypatch.setattr(module,name,execute)
     def check():
         if cancelled[0]:raise RuntimeError('cancelled')
     with pytest.raises(RuntimeError,match='cancelled'):
         paired.investigate_pairs(values,check=check)
-    assert calls==([] if stage=='measurement' else [2])
+    assert calls==([] if stage=='measurement' and not combined else [2])
     assert values==before
 
 
@@ -146,21 +220,17 @@ def test_native_function_candidate_plan_equals_oracle_without_extra_decision_cal
         if i in (0,4):target['result']['functions'][0]['marker_complete']=False
         target['result']['functions'].append(dict(id='tiny',parent_id='t',name='tiny',
             start_ns=0,end_ns=1000,complete=True,scheduler_coverage_complete=True,states_ns={'running':1000}))
-    oracle=paired._reference_function_candidate;captured=[];seen=set();execute=frame_kernel.analyze_many
-    def analyze(requests,projector):
-        output=execute(requests,projector)
-        for observation,_,_,_,_ in requests:
-            if id(observation) in seen:continue
-            seen.add(id(observation))
-            result=observation['result']
-            incomplete={row.get('name') for row in result['functions'] if row.get('marker_complete') is False}
-            expected=[oracle(row['function'],row,incomplete,observation['_pair_candidate_threshold'])
-                      for row in observation['comparison']['function_deltas']]
-            assert result._frame_function_candidates==expected
-            captured.append(expected)
-        return output
+    oracle=paired._reference_function_candidate;captured=[];execute=paired._collect_pair_candidates
+    def collect(packet,**kwargs):
+        observation=packet[2];result=observation['result']
+        incomplete={row.get('name') for row in result['functions'] if row.get('marker_complete') is False}
+        expected=[oracle(row['function'],row,incomplete,observation['_pair_candidate_threshold'])
+                  for row in observation['comparison']['function_deltas']]
+        assert result._frame_function_candidates==expected
+        captured.append(expected)
+        return execute(packet,**kwargs)
     def unexpected(*args):raise AssertionError('native function plan must not re-run Python selection')
-    monkeypatch.setattr(frame_kernel,'analyze_many',analyze)
+    monkeypatch.setattr(paired,'_collect_pair_candidates',collect)
     monkeypatch.setattr(paired,'_reference_function_candidate',unexpected)
     result=paired.investigate_pairs(values)
     assert len(result)==8 and len(captured)==8

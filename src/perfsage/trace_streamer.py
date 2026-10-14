@@ -224,11 +224,20 @@ def _export_admitted(source, digest, directory, config=None, max_bytes=None):
         if sidecar.exists():sidecar.unlink()
 
 
-def open_fact_index(raw, windows=None, *, text_index_factory=None):
+def open_fact_index(raw, windows=None, *, text_index_factory=None, reuse_supply=False):
     if raw.get('_fact_index_kind') == 'trace_streamer':
         if not cached_snapshot_valid(raw):
             raise ValueError('official SQLite dependency is missing or changed')
-        return TraceStreamerIndex(raw['_compact_index_path'], windows)
+        columns=None
+        if reuse_supply:
+            path=Path(raw['_compact_index_path']).resolve();stat=path.stat()
+            identity=(str(path),stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
+            cached=raw.get('_official_supply_columns')
+            if cached is None or cached[0]!=identity:
+                cached=(identity,{})
+                raw['_official_supply_columns']=cached
+            columns=cached[1]
+        return TraceStreamerIndex(raw['_compact_index_path'], windows,supply_columns=columns)
     from .native_trace import CompactTraceIndex
     return (text_index_factory or CompactTraceIndex)(raw['_compact_index_path'])
 
@@ -252,12 +261,13 @@ def _valid_export_cached(path,size,modified):
 
 class TraceStreamerIndex:
     """Narrow index contract shared with the compact text reader."""
-    def __init__(self, path, windows=None):
+    def __init__(self, path, windows=None, *, supply_columns=None):
         self.path = Path(path).resolve()
         self.windows = windows
         self._window_union_input = None
         self._window_union = ()
-        self._supply_columns={}
+        self._supply_columns={} if supply_columns is None else supply_columns
+        self._owns_supply_columns=supply_columns is None
         self._closed=False
         self._supply_queries={}
         # Names repeat across slices and queries, but dynamic names must not
@@ -296,7 +306,7 @@ class TraceStreamerIndex:
     def close(self):
         self.db.close()
         self._closed=True
-        self._supply_columns.clear()
+        if self._owns_supply_columns:self._supply_columns.clear()
     def thread_names(self): return {str(tid): (name or '').strip() for _,tid,name,_ in self._threads}
     def thread_process_ids(self):
         return {str(tid): self._processes.get(ipid) for _,tid,_,ipid in self._threads}
@@ -341,12 +351,13 @@ class TraceStreamerIndex:
                     'SELECT name,count(*),sum(dur),max(dur),min(ts),max(ts+dur) FROM callstack '
                     'WHERE dur>0 AND dur<9223372036854775807 GROUP BY name')]
 
-    def _functions(self, names=None, limit=None):
+    def _functions(self, names=None, limit=None, *, selector=None):
         clause, values = self._range('c.ts','c.dur')
         if names is not None:
             if not names: return
             clause += ' AND c.name IN ('+','.join('?' for _ in names)+')'; values.extend(names)
-        query = ('SELECT c.id,c.parent_id,c.name,c.ts,c.dur,t.tid,c.cookie,t.ipid FROM callstack c '
+        if selector:clause+=' AND c.name IN (SELECT name FROM temp.'+selector+')'
+        query = ('SELECT c.id,c.parent_id,c.name,c.ts,c.dur,t.tid,c.cookie,t.ipid FROM callstack c '+
                  'JOIN thread t ON t.itid=c.callid WHERE c.dur>0 AND c.dur<9223372036854775807'+
                  clause+' ORDER BY c.ts,c.id')
         if limit is not None: query += ' LIMIT '+str(int(limit))
@@ -360,9 +371,36 @@ class TraceStreamerIndex:
     def select_functions(self, names, fallback_limit=0):
         names = sorted(names)
         if not names: return list(self._functions(limit=fallback_limit)) if fallback_limit else []
-        rows=[]
-        for offset in range(0,len(names),400): rows.extend(self._functions(names[offset:offset+400]))
-        return sorted(rows,key=lambda row:(row['start_ns'],row['id']))
+        if len(names)<=400:return list(self._functions(names))
+        legacy_keys=any(not isinstance(name,str) for name in names) or len(set(names))!=len(names)
+        indexed=False
+        if not legacy_keys:
+            plan=list(self.db.execute('EXPLAIN QUERY PLAN SELECT id FROM callstack WHERE dur>0 AND dur<9223372036854775807 AND name=?',(names[0],)))
+            indexed=any('SEARCH' in row[3].upper() and 'NAME=?' in row[3].upper() for row in plan)
+            if not indexed:
+                schema=self.db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='callstack'").fetchone()
+                legacy_keys=bool(schema and 'COLLATE' in str(schema[0]).upper())
+        if indexed or legacy_keys:
+            # Indexed exports already avoid full scans. Preserve their faster
+            # grouped lookup rather than paying for another selector table.
+            return sorted([row for offset in range(0,len(names),400)
+                           for row in self._functions(names[offset:offset+400])],
+                          key=lambda row:(row['start_ns'],row['id']))
+        # The exported DB stays read-only. A private selector in this connection
+        # removes repeated full scans and SQLite's parameter-count limit.
+        # Repeated input keys retain the original IN-bucket semantics above.
+        selector='perfsage_functions_'+uuid.uuid4().hex
+        self.db.execute('SAVEPOINT '+selector)
+        try:
+            self.db.execute('CREATE TEMP TABLE '+selector+'(name PRIMARY KEY) WITHOUT ROWID')
+            self.db.executemany('INSERT INTO temp.'+selector+' VALUES(?)',((name,) for name in names))
+            rows=list(self._functions(selector=selector))
+            self.db.execute('DROP TABLE temp.'+selector)
+            return rows
+        except BaseException:
+            self.db.execute('ROLLBACK TO '+selector)
+            raise
+        finally:self.db.execute('RELEASE '+selector)
     def iter_functions(self): return self._functions()
 
     def iter_state_records(self):
@@ -477,7 +515,7 @@ class TraceStreamerIndex:
                     row=(row_id,stamp,cpu,formatted_integer(cpu),current['min'],current['max'])
                     rows.append(row);yield row
         # A stopped or failed generator never publishes partial source columns.
-        self._supply_columns[kind]=rows
+        self._supply_columns[kind]=tuple(rows)
 
     def iter_fact_events(self,kinds=None):
         """Internal typed payloads; public raw event bodies remain unchanged."""

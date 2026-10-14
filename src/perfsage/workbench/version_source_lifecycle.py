@@ -151,31 +151,8 @@ class VersionSourceLifecycle:
             ref=source.get('acquired_ref') or source.get('acquisition_ref')
             if not ref:continue
             entry=self.objects[ref];key=encode([entry['group']['selection_id'],entry['item']['id']])
-            with self.store.db(write=True) as db:
-                current=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(self.job['id'],)).fetchone()
-                if not current or current['attempt']!=self.job['attempt'] or current['cancel_requested']:raise WorkbenchError('cancelled',409)
-                data=db.execute('SELECT request,manifest FROM datasets WHERE id=?',(entry['dataset']['id'],)).fetchone()
-                frozen=json.loads(data[0]);asset_id=frozen.get('version_completed',{}).get(key)
-                asset=db.execute('SELECT * FROM assets WHERE id=? AND dataset_id=?',(asset_id,entry['dataset']['id'])).fetchone() if asset_id else None
-                if not asset:continue
-                path=Path(asset['storage_path']).absolute();root=(self.store.project_dir(self.job['project_id'])/'uploads').absolute()
-                relative=path.relative_to(root)
-                if path.exists():
-                    from .inputs import resolve_relative
-                    resolve_relative(root,str(relative))
-                if path.is_symlink():raise WorkbenchError('path_alias_forbidden',409)
-                # The checkpoint has committed and query borrowers have closed.
-                # Unlink before dropping the owned reference; crashes can retry.
-                path.unlink(missing_ok=True)
-                db.execute('UPDATE assets SET available=0 WHERE id=?',(asset_id,))
-                frozen.setdefault('version_observed_content',{})[key]=[asset['size'],asset['sha256']]
-                frozen['version_completed'].pop(key,None)
-                frozen['version_metadata_only']=True
-                frozen['sources']=[row for row in frozen.get('sources',[]) if row.get('asset_id')!=asset_id]
-                manifest=json.loads(data['manifest'] or '{}')
-                if manifest.get('entries'):
-                    manifest['entries']=[row for row in manifest['entries'] if row.get('asset_id')!=asset_id]
-                db.execute('UPDATE datasets SET request=?,manifest=? WHERE id=?',(encode(frozen),encode(manifest),entry['dataset']['id']))
+            from .version_release import release_item
+            release_item(self.store,entry['dataset']['id'],key,self.job)
         with self.lock:
             self.completed+=1
             self.progress('analysis',released_case_batches=self.completed,execution_progress=dict(stage='case_release',finished=self.completed,unit='cases'))

@@ -57,3 +57,34 @@ struct PerfsageFrameRequest {
 // own dependency ancestry, guards and output storage; no budget is shared.
 PERFSAGE_KERNEL int perfsage_analyze_frames(const PerfsageFrameRequest*,size_t,void**);
 PERFSAGE_KERNEL void perfsage_frames_result_free(void*);
+
+// Raw paired measurement feeds the existing frame engine without a Python
+// numerical round trip. Links: frame name,target group,baseline group,incomplete.
+// Group buffers contain six raw measurement columns; loads retain eligible work.
+struct PerfsageFrameMeasurementBinding {
+    size_t frame;
+    const int64_t* target_groups;const int64_t* target_loads;size_t target_names;
+    const int64_t* baseline_groups;size_t baseline_names;
+    const int64_t* links;size_t link_count;
+    double* deltas;size_t delta_count;
+    const int64_t* resource_axes; // target/base frequency,target/base max limit; -1 absent
+};
+PERFSAGE_KERNEL int perfsage_measured_frames_abi();
+PERFSAGE_KERNEL int perfsage_analyze_measured_frames(const PerfsageAnalysisMeasurement*,
+    const PerfsageFrameRequest*,size_t,const PerfsageFrameMeasurementBinding*,size_t,void**);
+
+struct PerfsagePairedFrameRequest {
+    size_t frame,binding;
+    PerfsagePairRequest* decision;
+    const int64_t* excluded; // function,supply,lock,dependency,IO,priority,GC,scheduling,interrupt
+    const PerfsageRunningScope* baseline_supply;
+    PerfsageRunningResult* baseline_output;
+    const int64_t* baseline_loads;
+    int64_t* available;
+    int64_t* candidate_rows;size_t candidate_capacity;size_t* candidate_count;
+    int64_t* baseline_ready;
+};
+PERFSAGE_KERNEL int perfsage_paired_frames_abi();
+PERFSAGE_KERNEL int perfsage_analyze_paired_frames(const PerfsageAnalysisMeasurement*,
+    const PerfsageFrameRequest*,size_t,const PerfsageFrameMeasurementBinding*,size_t,
+    const PerfsagePairedFrameRequest*,size_t,void**);

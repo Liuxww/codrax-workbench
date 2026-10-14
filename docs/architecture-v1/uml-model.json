@@ -357,6 +357,7 @@
       "kind": "cpp",
       "members": [
         "query(request): FactView",
+          "resolve_fence_chains(markers, window, platform): DisjointStageScopes",
         "analyze_batch(batch, cancel): ResultBatch",
         "close(): void",
         "resident_bytes(): uint64"
@@ -408,6 +409,7 @@
       "members": [
         "compare(pair, facts, budget): DifferenceResult",
         "compare_batch(raw_pairs, policies, budgets): DifferenceResults",
+        "measure_and_investigate_batch(raw_scopes, frames): ResultBatch",
         "plan_function_candidates(raw_deltas, marker_completeness, policy): CandidateWorkPlan",
         "reduce_candidate_batch(raw_pairs, raw_candidate_measures): DifferenceDecisions"
       ]
@@ -418,6 +420,7 @@
         "project(decisions, accounting): MeasurementBatch",
         "measure_functions(scopes): FunctionMeasurementBatch",
         "measure_resources(scopes): ResourceMeasurementBatch",
+          "rank_fence_impacts(stage_scopes, evidence): StageRanking",
         "measure_batch(scopes): RawMeasurementBatch",
         "measure_competitors(scopes, resources): ResourceMeasurementBatch"
       ]
@@ -838,11 +841,18 @@
     "UploadSink": {
       "kind": "service",
       "members": [
-        "serialize_stream_writes: bool (uploads true; downloads false)",
-        "write(bytes): capacity check / file / hash",
-        "check_external(expected_size): monitor owned part",
-        "finish(context?): write fence / quota / asset publication",
+        "serialize_stream_writes: bool (quota admission policy)",
+        "write(bytes): project byte gate / read quota / file / hash",
+        "check_external(expected_size): read-only owned part monitor",
+        "finish(context?): scan outside SQL / atomic quota and asset fence",
         "abort(): remove owned unpublished part"
+      ]
+    },
+    "VersionInputRelease": {
+      "kind": "module",
+      "members": [
+        "release_item(store, dataset_id, key, job): void",
+        "pending tombstone / unlink outside writer / retryable finalization"
       ]
     }
   },
@@ -1119,7 +1129,8 @@
         "RetentionService",
         "TaskRepository",
         "TaskRecord",
-        "UploadSink"
+        "UploadSink",
+        "VersionInputRelease"
       ],
       "edges": [
         [
@@ -1229,6 +1240,12 @@
           "UploadSink",
           "dependency",
           "download stream without SQLite write lock"
+        ],
+        [
+          "VersionSourceLifecycle",
+          "VersionInputRelease",
+          "dependency",
+          "checkpointed asset release"
         ]
       ]
     },

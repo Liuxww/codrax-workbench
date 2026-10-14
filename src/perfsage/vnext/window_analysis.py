@@ -458,83 +458,6 @@ def _window_frame_ids(frames, decision):
     return identities
 
 
-def _fence_frame_decision(raw, frames, start_ns, end_ns, lookback_ns, decision):
-    """Investigate the nearest preceding frame even when all frames are short.
-
-    Wait return times are upper bounds, never hardware signal timestamps. Keep display/thread streams
-    separate and, where IDs exist, require consecutive fences. This remains
-    a temporal association, rather than a buffer identity match.
-    """
-    if decision['kind']=='long_frame':return decision
-    groups=defaultdict(list)
-    gaps=[]
-    # Presentation follows drawing. The next fence can lie just beyond a
-    # narrow user window even though its long gap intersects that window.
-    fence_end_ns=end_ns+2*decision['refresh_period_ns']
-    for marker in _fence_markers(raw,max(0,start_ns-lookback_ns),fence_end_ns):
-        match=PRESENT_WAIT.match(marker['name'])
-        groups[(marker['thread_id'],match.group(1) if match else None)].append(
-            dict(marker,fence_id=int(match.group(2)) if match else None))
-    for markers in groups.values():
-        ordered=sorted(markers,key=lambda item:item['end_ns'])
-        fence_starts=sorted(set(marker['start_ns'] for marker in ordered))
-        for previous,current in zip(ordered,ordered[1:]):
-            if (current['fence_id'] is not None and
-                    current['fence_id']!=previous['fence_id']+1):continue
-            gaps.append(dict(start_ns=previous['end_ns'],end_ns=current['end_ns'],
-                anchor_ns=current['start_ns'],source='present_fence_wait_returns',
-                timestamp_semantics='wait_return_upper_bound',presentation_status='candidate',
-                thread_id=current['thread_id'],fence_starts=fence_starts))
-        for marker in ordered:
-            gaps.append(dict(start_ns=marker['start_ns'],end_ns=marker['end_ns'],
-                anchor_ns=marker['start_ns'],source='present_fence_wait',
-                timestamp_semantics='wait_slice',presentation_status='candidate',
-                thread_id=marker['thread_id'],fence_starts=fence_starts))
-    signals=defaultdict(list)
-    for signal in raw.get('present_signals') or []:
-        if (signal.get('virtual_display') or signal.get('fence_kind','present')!='present' or
-                signal.get('sequence_id') is None):continue
-        signals[(signal.get('thread_id'),signal.get('display_id'))].append(signal)
-    for stream in signals.values():
-        ordered=sorted(stream,key=lambda s:int(s['signal_ns']))
-        stamps=sorted(set(int(s['signal_ns']) for s in ordered))
-        for previous,current in zip(ordered,ordered[1:]):
-            if (current['sequence_id']!=previous['sequence_id']+1 or
-                    current.get('refresh_hz')!=previous.get('refresh_hz') or
-                    any(s.get('active_range_known') is False or s.get('idle') or
-                        s.get('intentional_frame_limit') for s in (previous,current))):continue
-            gaps.append(dict(start_ns=int(previous['signal_ns']),end_ns=int(current['signal_ns']),
-                             anchor_ns=int(current['signal_ns']),source='present_fence_signals',
-                             timestamp_semantics='signal_time',presentation_status='observed',fence_starts=stamps))
-    gaps=[dict(gap,duration_ns=gap['end_ns']-gap['start_ns']) for gap in gaps
-          if gap['end_ns']-gap['start_ns']>decision['threshold_ns'] and
-          _overlap(gap['start_ns'],gap['end_ns'],start_ns,end_ns)]
-    for gap in sorted(gaps,key=lambda item:(
-            _overlap(item['start_ns'],item['end_ns'],start_ns,end_ns),
-            item['duration_ns'],item['end_ns']),reverse=True):
-        preceding=[frame for frame in frames if frame.get('marker_complete',True) and
-                   frame['end_ns']<=gap['anchor_ns'] and
-                   gap['fence_starts'][bisect_left(gap['fence_starts'],frame['end_ns'])]==gap['anchor_ns']]
-        if not preceding:continue
-        selected=max(preceding,key=lambda frame:(frame['end_ns'],frame['start_ns']))
-        # Equal-time frames from distinct application threads are ambiguous.
-        if len({frame['thread_id'] for frame in preceding
-                if frame['end_ns']==selected['end_ns']})>1:continue
-        prior=sorted((frame for frame in preceding if frame['thread_id']==selected['thread_id']
-                      and frame['end_ns']<=start_ns),key=lambda frame:frame['start_ns'])[-2:]
-        candidates=[selected]+[frame for frame in prior if frame is not selected]
-        gap={key:value for key,value in gap.items() if key!='fence_starts'}
-        return dict(decision,kind='fence_frame',basis='present_fence_gap',
-            representative=selected,present_fence_gap=gap,
-            association='next_present_fence_after_application_frame',
-            association_status='temporal_default',candidate_frames=candidates,
-            interval=dict(start_ns=selected['start_ns'],end_ns=selected['end_ns'],
-                          interval_ns=selected['end_ns']-selected['start_ns']))
-    if gaps:
-        gap={key:value for key,value in max(gaps,key=lambda g:g['duration_ns']).items() if key!='fence_starts'}
-        return dict(decision,present_fence_gap=gap,association_status='unattributed',
-                    presentation_status=gap['presentation_status'])
-    return decision
 
 
 def _largest_submission_gap(swaps,start_ns,end_ns):
@@ -771,100 +694,23 @@ def _discover_window_frames(request,raw,lookback_ns):
             _candidate_frames(raw,request.start_ns,request.end_ns,frame_platform=request.frame_platform))
 
 
-def _select_window_scope(request: WindowRequest, trace: WindowTrace, application_scope=None, *, decision_override=None) -> WindowSelection:
-    end_ns = request.end_ns
-    frame_platform = request.frame_platform
-    kind = request.kind
-    raw = trace.raw
-    start_ns = request.start_ns
-    lookback_ns = (3*int(round(1e9/float(request.refresh_hz)))
-                   if kind == 'fence-gap' else min(1_000_000_000, max(200_000_000, 2*(end_ns-start_ns))))
-    if application_scope is None:
-        frames,truncated=_discover_window_frames(request,raw,lookback_ns)
-        application_selection=None
-    else:frames,truncated,application_selection=application_scope
-    fence_markers = _fence_markers(raw, start_ns, end_ns)
-    present_signals = [signal for signal in raw.get('present_signals') or []
-                       if start_ns <= int(signal['signal_ns']) < end_ns]
-    frame_decision = decision_override or (_window_frame_decision(frames, start_ns, end_ns,
-                                             request.refresh_hz) if kind == 'fence-gap' else None)
-    if kind == 'fence-gap':
-        if decision_override is None:
-            frame_decision = _fence_frame_decision(
-                raw, frames, start_ns, end_ns, lookback_ns, frame_decision)
-        if frame_decision['kind'] == 'long_frame':
-            analysis_interval = frame_decision['analysis_interval']
-            # Lookback bounds preceding context, never the selected frame's
-            # own facts: a long frame can begin before that context window.
-            context_start=min(start_ns-lookback_ns,frame_decision['representative']['start_ns'])
-            if not frame_decision.get('gap_scope'):
-                analysis_interval['start_ns'] = max(analysis_interval['start_ns'], context_start)
-            analysis_interval['interval_ns'] = analysis_interval['end_ns'] - \
-                analysis_interval['start_ns']
-    frame_ids = _window_frame_ids(frames, frame_decision) if kind == 'fence-gap' else []
-    ownership_frames = ((frame_decision or {}).get('candidate_frames') or
-                        ([frame_decision['representative']] if frame_decision and
-                         frame_decision['kind']=='long_frame' else []) or
-                        [frame for frame in frames if frame.get('relation') == 'overlap'] or frames[-1:])
-    submission_end=max(end_ns,frame_decision['representative']['end_ns']) if frame_decision and frame_decision.get('gap_scope') else end_ns
-    swaps = (_renderthread_swaps(raw, min([start_ns]+[frame['start_ns'] for frame in frames]), submission_end,
-                                 application_thread_ids=[frame['thread_id']
-                                                         for frame in ownership_frames],
-                                 application_frames=ownership_frames)
-             if kind == 'fence-gap' else None)
-    submission_sequence = (_preceding_unsubmitted_frames(frames, swaps, start_ns, end_ns)
-                           if kind == 'fence-gap' and frame_decision['kind'] in ('short_frames', 'fence_frame') else None)
-    if kind=='fence-gap':
-        candidates=([frame_decision['representative']] if frame_decision['kind']=='long_frame' else
-                    frame_decision.get('candidate_frames') or ownership_frames or
-                    [frame for frame in frames if frame.get('relation')=='overlap']
-                    if frame_decision['kind'] in ('fence_frame','short_frames') else [])
-    else:
-        candidates=frames or (_fallback_threads(raw,start_ns,end_ns) if frame_platform!='aosp' else [])
-    # Short frames linked to a long fence gap still need sequence analysis.
-    analysis_interval = ((frame_decision.get('analysis_interval') or frame_decision.get('interval'))
-                         if frame_decision else None)
-    # Exact-ID app rendering is part of the main frame's shared query scope.
-    # Do not analyze it again as a separate overlapping-window candidate.
-    if kind=='fence-gap' and frame_platform=='aosp':
-        existing={frame['thread_id'] for frame in candidates}
-        for tid,name in (raw.get('thread_names') or {}).items():
-            if int(tid) in existing or not re.search(r'^(?:RSMainThread|RenderService|SurfaceFlinger)$',str(name),re.I):continue
-            candidates.append(dict(thread_id=int(tid),thread_name=name,name=name,platform='aosp',
-                                   start_ns=start_ns,end_ns=end_ns,role='presentation_service'))
-    bounds = [(frame['start_ns'],frame['end_ns']) if frame_decision and frame_decision.get('gap_scope')
-              and frame.get('role')=='render_thread' else
-              (analysis_interval['start_ns'], analysis_interval['end_ns'])
-              if kind == 'fence-gap' and (frame_decision['kind'] == 'long_frame' or
-                                          frame.get('role') == 'render_thread') else
-              (frame['start_ns'], frame['end_ns']) if kind == 'fence-gap' else
-              (max(frame['start_ns'], start_ns), min(frame['end_ns'], end_ns))
-              for frame in candidates]
-    queries = [dict(thread_id=frame['thread_id'],
-                    start_time_us=left // 1000,
-                    end_time_us=max(left // 1000 + 1, (right + 999) // 1000),
-                    analysis_depth='deep', max_wakeup_depth=8, max_wakeup_nodes=256,
-                    include_scheduler_transitions=True,include_frame_trace=index < 8 and kind == 'fence-gap',
-                    frame_start_ns=left, frame_end_ns=right,
-                    frame_vsync_id=frame.get('do_frame_vsync_id'))
-               for index, (frame, (left, right)) in enumerate(zip(candidates, bounds))]
-    return WindowSelection(
-        analysis_interval=analysis_interval,
-        bounds=bounds,
-        candidates=candidates,
-        fence_markers=fence_markers,
-        frame_decision=frame_decision,
-        frame_ids=frame_ids,
-        frames=frames,
-        lookback_ns=lookback_ns,
-        ownership_frames=ownership_frames,
-        present_signals=present_signals,
-        queries=queries,
-        submission_sequence=submission_sequence,
-        swaps=swaps,
-        truncated=truncated,
-        application_selection=application_selection,
-    )
+def _select_window_scope(request: WindowRequest, trace: WindowTrace, *, facts_query=None) -> WindowSelection:
+    raw=trace.raw;start_ns=request.start_ns;end_ns=request.end_ns
+    lookback_ns=3*int(round(1e9/float(request.refresh_hz)))
+    if request.kind=='fence-gap':
+        from .window_fence_chain import select
+        base=_window_frame_decision([],start_ns,end_ns,request.refresh_hz)
+        return select(request,trace,base,lookback_ns,_fence_markers(raw,start_ns,end_ns),_renderthread_swaps,facts_query)
+    frames,truncated=_candidate_frames(raw,start_ns,end_ns,frame_platform=request.frame_platform)
+    candidates=frames or (_fallback_threads(raw,start_ns,end_ns) if request.frame_platform!='aosp' else [])
+    bounds=[(max(frame['start_ns'],start_ns),min(frame['end_ns'],end_ns)) for frame in candidates]
+    queries=[dict(thread_id=frame['thread_id'],start_time_us=a//1000,
+        end_time_us=max(a//1000+1,(b+999)//1000),analysis_depth='deep',
+        max_wakeup_depth=8,max_wakeup_nodes=256,include_scheduler_transitions=True,
+        include_frame_trace=False,frame_start_ns=a,frame_end_ns=b)
+        for frame,(a,b) in zip(candidates,bounds)]
+    return WindowSelection(None,bounds,candidates,_fence_markers(raw,start_ns,end_ns),None,[],frames,
+        lookback_ns,[],[],queries,None,None,truncated)
 
 
 def _analyze_window_candidates(request: WindowRequest, selection: WindowSelection, facts_query: FactsQuery, frame_analyzer: FrameAnalyzer, trace: WindowTrace,
@@ -880,6 +726,7 @@ def _analyze_window_candidates(request: WindowRequest, selection: WindowSelectio
     window = request.window
     facts = facts_query(raw, queries, backend) if queries else []
     details = []
+    inputs=[]
     for frame, (left, right), fact in zip(candidates, bounds, facts):
         observation = dict(thread_id=frame['thread_id'],
                            start_ns=left, end_ns=right, result=fact,
@@ -890,7 +737,15 @@ def _analyze_window_candidates(request: WindowRequest, selection: WindowSelectio
         if kind == 'fence-gap' and frame_decision['kind'] in ('long_frame', 'fence_frame'):
             window_policy = dict(policy, supply_threshold_ms=2 *
                                  frame_decision['refresh_period_ns']/1_000_000)
-        hypotheses, _, _ = frame_analyzer(observation, fact, policy=window_policy)
+        inputs.append((frame,fact,observation,window_policy))
+    batch=None
+    if frame_decision and 'reverse_chains' in frame_decision and frame_analyzer is analyze_observation:
+        from ..analysis.pipeline import observation_hypotheses_many
+        batch=observation_hypotheses_many([(observation,request.constraints,policy)
+            for frame,fact,observation,policy in inputs])
+    for index,(frame,fact,observation,window_policy) in enumerate(inputs):
+        hypotheses=(batch[index]['hypotheses'] if batch is not None else
+                    frame_analyzer(observation,fact,policy=window_policy)[0])
         hypothesis = hypotheses[0] if hypotheses else {}
         details.append(project_frame_detail(frame, fact, hypothesis, observation, chart_projector))
     unresolved_diagnostics = [dict(thread_id=item['frame']['thread_id'],
@@ -913,6 +768,9 @@ def _rank_window_candidates(selection: WindowSelection, analyzed: AnalyzedCandid
     frame_ids = selection.frame_ids
     frames = selection.frames
     kind = request.kind
+    if frame_decision and 'reverse_chains' in frame_decision:
+        from .window_fence_chain import rank
+        return RankedCandidates(rank(details),frame_ids,None)
     if kind == 'fence-gap' and frame_decision['kind'] == 'fence_frame':
         supported_main = [item for item in details if item['evidence_status'] == 'supported'
                           and item['frame'].get('role') not in ('render_thread', 'presentation_service')]
@@ -954,6 +812,9 @@ def _rank_window_candidates(selection: WindowSelection, analyzed: AnalyzedCandid
 
 
 def _group_window_findings(ranked: RankedCandidates, selection: WindowSelection, request: WindowRequest):
+    if selection.frame_decision and 'reverse_chains' in selection.frame_decision:
+        from .window_fence_chain import findings
+        return findings(ranked.details)
     details = [detail for detail in ranked.details
                if detail['frame'].get('role') != 'presentation_service']
     frame_decision = selection.frame_decision
@@ -976,6 +837,8 @@ def _group_window_findings(ranked: RankedCandidates, selection: WindowSelection,
 
 
 def _collect_window_interval(request: WindowRequest, facts_query: FactsQuery, selection: WindowSelection, trace: WindowTrace) -> IntervalEvidence:
+    if selection.frame_decision and 'reverse_chains' in selection.frame_decision:
+        return IntervalEvidence([],[],None,len(selection.frame_decision['reverse_chains']),None,[],0)
     backend = request.backend
     end_ns = request.end_ns
     frame_decision = selection.frame_decision
@@ -1044,6 +907,8 @@ def _collect_window_interval(request: WindowRequest, facts_query: FactsQuery, se
 
 
 def _classify_window_experience(request: WindowRequest, selection: WindowSelection, trace: WindowTrace) -> WindowExperience:
+    if selection.frame_decision and 'reverse_chains' in selection.frame_decision:
+        return WindowExperience(None,dict(code='composition_reverse_chain',conclusion='合成帧反向关联取证'))
     end_ns = request.end_ns
     frame_decision = selection.frame_decision
     frames = selection.frames
@@ -1118,26 +983,7 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all', 
         if outside is not None:
             results.append(outside)
             continue
-        application_scope=None
-        if kind=='fence-gap':
-            from .window_application import select_application_frames
-            discovered,truncated=_discover_window_frames(request,trace.raw,3*int(round(1e9/float(request.refresh_hz))))
-            selected,attribution=select_application_frames(trace.raw,discovered,request.start_ns,request.end_ns,
-                backend,facts_query)
-            application_scope=(selected,truncated,attribution)
-        selection = _select_window_scope(request, trace, application_scope)
-        if kind=='fence-gap':
-            from .window_gap_scope import extend_busy_gap
-            gap_frames=selection.frames
-            if selection.frame_decision['kind']=='short_frames' and gap_frames:
-                following,_=_candidate_frames(trace.raw,request.end_ns,request.end_ns+selection.lookback_ns,
-                    frame_platform=request.frame_platform)
-                tids={frame['thread_id'] for frame in gap_frames}
-                gap_frames=gap_frames+[dict(frame,relation='following') for frame in following
-                    if frame['start_ns']>=request.end_ns and frame['thread_id'] in tids]
-            refined=extend_busy_gap(trace.raw,gap_frames,selection.frame_decision,facts_query,backend)
-            if refined is not selection.frame_decision:
-                selection=_select_window_scope(request,trace,application_scope,decision_override=refined)
+        selection = _select_window_scope(request, trace,facts_query=facts_query)
         analyzed = _analyze_window_candidates(
             request, selection, facts_query, frame_analyzer, trace, chart_projector)
         ranked = _rank_window_candidates(selection, analyzed, request)

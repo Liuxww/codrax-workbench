@@ -157,22 +157,22 @@
 <!-- UploadSink -->
 <g id="node18" class="node">
 <title>UploadSink</title>
-<polygon fill="#f3f4f6" stroke="none" points="1108.13,-546.2 1108.13,-587.2 1533.18,-587.2 1533.18,-546.2 1108.13,-546.2"/>
+<polygon fill="#f3f4f6" stroke="none" points="1094.93,-546.2 1094.93,-587.2 1546.38,-587.2 1546.38,-546.2 1094.93,-546.2"/>
 <text xml:space="preserve" text-anchor="start" x="1292.68" y="-570.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
 <text xml:space="preserve" text-anchor="start" x="1285.25" y="-556.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">UploadSink</text>
-<text xml:space="preserve" text-anchor="start" x="1116.13" y="-526.2" font-family="Consolas" font-size="12.00">+serialize_stream_writes: bool (uploads true; downloads false)</text>
-<text xml:space="preserve" text-anchor="start" x="1116.13" y="-495.8" font-family="Consolas" font-size="12.00">+write(bytes): capacity check / file / hash</text>
-<text xml:space="preserve" text-anchor="start" x="1116.13" y="-465.4" font-family="Consolas" font-size="12.00">+check_external(expected_size): monitor owned part</text>
-<text xml:space="preserve" text-anchor="start" x="1116.13" y="-435" font-family="Consolas" font-size="12.00">+finish(context?): write fence / quota / asset publication</text>
-<text xml:space="preserve" text-anchor="start" x="1116.13" y="-404.6" font-family="Consolas" font-size="12.00">+abort(): remove owned unpublished part</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="1107.13,-546.2 1107.13,-546.2 1534.18,-546.2 1534.18,-546.2 1107.13,-546.2"/>
-<polygon fill="none" stroke="#9ca3af" points="1107.13,-393.2 1107.13,-588.2 1534.18,-588.2 1534.18,-393.2 1107.13,-393.2"/>
+<text xml:space="preserve" text-anchor="start" x="1102.93" y="-526.2" font-family="Consolas" font-size="12.00">+serialize_stream_writes: bool (quota admission policy)</text>
+<text xml:space="preserve" text-anchor="start" x="1102.93" y="-495.8" font-family="Consolas" font-size="12.00">+write(bytes): project byte gate / read quota / file / hash</text>
+<text xml:space="preserve" text-anchor="start" x="1102.93" y="-465.4" font-family="Consolas" font-size="12.00">+check_external(expected_size): read&#45;only owned part monitor</text>
+<text xml:space="preserve" text-anchor="start" x="1102.93" y="-435" font-family="Consolas" font-size="12.00">+finish(context?): scan outside SQL / atomic quota and asset fence</text>
+<text xml:space="preserve" text-anchor="start" x="1102.93" y="-404.6" font-family="Consolas" font-size="12.00">+abort(): remove owned unpublished part</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="1093.93,-546.2 1093.93,-546.2 1547.38,-546.2 1547.38,-546.2 1093.93,-546.2"/>
+<polygon fill="none" stroke="#9ca3af" points="1093.93,-393.2 1093.93,-588.2 1547.38,-588.2 1547.38,-393.2 1093.93,-393.2"/>
 </g>
 <!-- AnalysisApplication&#45;&gt;UploadSink -->
 <g id="edge21" class="edge">
 <title>AnalysisApplication&#45;&gt;UploadSink</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M858.94,-871.7C875.22,-862.27 886.56,-855.7 886.56,-855.7 886.56,-855.7 919.56,-599.5 919.56,-599.5 919.56,-599.5 1005.88,-576.02 1098.34,-550.88"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="1098.86,-553.64 1105.84,-548.84 1097.39,-548.24 1098.86,-553.64"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M858.94,-871.7C875.22,-862.27 886.56,-855.7 886.56,-855.7 886.56,-855.7 919.56,-599.5 919.56,-599.5 919.56,-599.5 997.84,-578.21 1085.15,-554.47"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="1085.73,-557.21 1092.71,-552.41 1084.26,-551.81 1085.73,-557.21"/>
 <text xml:space="preserve" text-anchor="middle" x="972.1" y="-602.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">direct upload admission</text>
 </g>
 <!-- ConfigSnapshot -->

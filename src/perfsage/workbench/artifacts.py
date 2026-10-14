@@ -100,21 +100,24 @@ def publish_job(store,job_id,engine_status,*,attempt):
             payload=read_result(_controlled(store,job['project_id'],engine_status['artifacts'][name]))
             scopes_by_path=_scope_index(payload,{entry['path'] for entry in entries})
             del payload
+    artifact_rows=[(identity('art'),job_id,job['project_id'],name,path,media,
+                    'internal' if name==FRAME_EXPLANATIONS else 'report',digest)
+                   for name,path,media,digest in prepared]
+    evidence_rows=[]
+    for entry in entries:
+        for saved in scopes_by_path.get(entry['path']) or [dict(range_status='not_registered')]:
+            scope=dict(saved,capture_id=entry['asset_id'],side=entry['side'])
+            evidence_rows.append((identity('ev'),job_id,job['project_id'],entry['asset_id'],
+                                  saved.get('source_id'),encode(scope),entry['name']))
     with store.db(write=True) as db:
         current=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
         if not current or current['cancel_requested'] or not authorized(db,current):return
         if current['attempt']!=attempt or current['status']!='running' or current['engine_run_id']!=engine_status['run_id']:return
         if current['request']!=job['request']:return
-        for name,path,media,digest in prepared:
-            if name not in RESULT_NAMES:continue
-            db.execute('INSERT OR IGNORE INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',
-                (identity('art'),job_id,job['project_id'],name,path,media,'internal' if name==FRAME_EXPLANATIONS else 'report',digest))
+        db.executemany('INSERT OR IGNORE INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',artifact_rows)
         if not db.execute('SELECT 1 FROM evidence WHERE job_id=?',(job_id,)).fetchone():
-            for entry in entries:
-                scopes=scopes_by_path.get(entry['path']) or [dict(range_status='not_registered')]
-                for saved in scopes:
-                    scope=dict(saved,capture_id=entry['asset_id'],side=entry['side'])
-                    db.execute('INSERT INTO evidence VALUES(?,?,?,?,?,?,?)',(identity('ev'),job_id,job['project_id'],entry['asset_id'],saved.get('source_id'),encode(scope),entry['name']))
+            db.executemany('INSERT INTO evidence VALUES(?,?,?,?,?,?,?)',evidence_rows)
+
 
 
 def _http_link(value):

@@ -735,8 +735,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             try:normalized=validate_window_rows([dict(window,trace=window['asset_id']) for window in value['windows']])
             except ValueError:raise WorkbenchError('invalid_windows') from None
             value['windows']=[dict(asset_id=original['asset_id'],**{key:item for key,item in row.items() if key not in ('trace','trace_url','asset_id')}) for original,row in zip(value['windows'],normalized)]
-        from .analysis_reuse import submission_identity,reusable_job,reusable_job_id,remember_job
+        from .analysis_reuse import submission_identity,reusable_job,reusable_job_id,remember_job,verified_report_paths
         reuse_config,reuse_key,historical_job=await run_in_threadpool(submission_identity,store,project,value,analysis_revision,workers=quota['workers']) if schedule_value is None else (None,None,None)
+        verified_paths=await run_in_threadpool(verified_report_paths,store,reuse_key,historical_job)
         with store.db(write=True) as db:
             profile=db.execute('SELECT * FROM profiles WHERE id=? AND (project_id=? OR project_id IS NULL)',(value['profile_id'],project)).fetchone()
             if not profile:raise WorkbenchError('not_found',404)
@@ -779,7 +780,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 if archive_summary(db,prior)['state'] not in ('local','archive_failed'):raise WorkbenchError('history_results_archived',409)
             if old and old['request_digest']!=digest:raise WorkbenchError('idempotency_conflict',409)
             if reuse_config!=frozen['configuration']:reuse_key=None;historical_job=None
-            job=(reusable_job_id(db,historical_job) if historical_job else None) or reusable_job(db,reuse_key)
+            job=(reusable_job_id(db,historical_job,verified_paths=verified_paths) if historical_job else None) or reusable_job(db,reuse_key,verified_paths=verified_paths)
             reused=job is not None
             if not reused:
                 job=queued(db,actor,project,'analysis',frozen,key,scheduled_at=scheduled_at)

@@ -137,19 +137,28 @@ def cleanup_finished(store):
 
 
 def _cleanup_finished_dataset(store,dataset_id):
+    from ..vnext.task_publication import PublicationGate
+    # Dataset deletion and automatic reclamation share the same filesystem owner.
+    with PublicationGate(store.root/'dataset-deletions',dataset_id).hold():
+        _cleanup_dataset(store,dataset_id)
+
+
+def _related_jobs(db,dataset_id):
+    return [dict(row) for row in db.execute(
+        "SELECT * FROM jobs WHERE dataset_id=? OR (kind='analysis' AND request LIKE ?) ORDER BY created,id",
+        (dataset_id,'%'+encode(dataset_id)+'%'))
+        if row['dataset_id']==dataset_id or dataset_id in json.loads(row['request']).get('dataset_ids',[])]
+
+
+def _cleanup_dataset(store,dataset_id):
     """Dispatcher only: reclaim after a confirmed successful analysis or cancellation."""
     from .processes import process_alive
-    with store.db(write=True) as db:
+    with store.db() as db:
         data = db.execute('SELECT * FROM datasets WHERE id=?', (dataset_id,)).fetchone()
         request = json.loads(data['request'])
         abandoned = request.get('version_abandoned') is True
         if request.get('deletion'):return
-        related = []
-        for job in db.execute("SELECT * FROM jobs WHERE dataset_id=? OR (kind='analysis' AND request LIKE ?) ORDER BY created,id",
-                              (dataset_id, '%' + encode(dataset_id) + '%')):
-            job_request = json.loads(job['request'])
-            if job['dataset_id'] == dataset_id or dataset_id in job_request.get('dataset_ids', []):
-                related.append(job)
+        related = _related_jobs(db,dataset_id)
         if (not related and not abandoned) or any(job['status'] not in TERMINAL or
                               (job['pid'] and (not job['start_identity'] or process_alive(job['pid'], job['start_identity']))) for job in related):
             return
@@ -171,46 +180,50 @@ def _cleanup_finished_dataset(store,dataset_id):
         # partially removed inputs eligible for a new analysis or raw download.
         request['version_cleanup'] = {'status': 'cleaning', 'job_id': last['id'], 'at': time.time(),
                                       'error_logged': request.get('version_cleanup', {}).get('error_logged', False)}
+    with store.db(write=True) as db:
+        current=db.execute('SELECT * FROM datasets WHERE id=?',(dataset_id,)).fetchone()
+        if not current or dict(current)!=dict(data) or _related_jobs(db,dataset_id)!=related:return
         db.execute('UPDATE datasets SET status=?,request=? WHERE id=?', ('cleanup_pending', encode(request), dataset_id))
         db.execute('UPDATE assets SET available=0 WHERE dataset_id=?', (dataset_id,))
-    with store.db(write=True) as db:
+    with store.db() as db:
         data = db.execute('SELECT * FROM datasets WHERE id=?', (dataset_id,)).fetchone()
         request = json.loads(data['request'])
         assets = db.execute('SELECT * FROM assets WHERE dataset_id=?', (dataset_id,)).fetchall()
         if request.get('deletion'):return
+        protected={row[0] for row in db.execute('SELECT storage_path FROM assets WHERE dataset_id!=? AND available=1',(dataset_id,))}
+    paths = []
+    try:
         root = (store.root / 'projects' / data['project_id'] / 'uploads').resolve()
-        paths = []
-        try:
-            # Verify every absolute target before deleting any file. Never traverse external roots.
-            expected_root = store.root / 'projects' / data['project_id'] / 'uploads'
-            if root != expected_root.absolute():
-                raise ValueError('managed root changed')
-            for asset in assets:
-                path = Path(asset['storage_path'])
-                target = path.resolve()
-                target.relative_to(root)
-                if asset['root_id'] or target != path.absolute() or path.is_symlink() or (path.exists() and not path.is_file()):
-                    raise ValueError('unmanaged input')
-                if db.execute('SELECT 1 FROM assets WHERE storage_path=? AND dataset_id!=? AND available=1',
-                              (asset['storage_path'], dataset_id)).fetchone():
-                    raise ValueError('shared input')
-                paths.append((asset, target))
-            for asset, path in paths:
-                if path.exists():
-                    path.unlink()
-                db.execute('UPDATE assets SET available=0 WHERE id=?', (asset['id'],))
-            for path in root.glob(temporary_prefix(dataset_id) + '*.part'):
-                if path.is_symlink() or path.resolve() != path.absolute() or not path.is_file():
-                    raise ValueError('unmanaged temporary input')
+        # Verify every absolute target before deleting any file. Never traverse external roots.
+        expected_root = store.root / 'projects' / data['project_id'] / 'uploads'
+        if root != expected_root.absolute():
+            raise ValueError('managed root changed')
+        for asset in assets:
+            path = Path(asset['storage_path'])
+            target = path.resolve()
+            target.relative_to(root)
+            if asset['root_id'] or target != path.absolute() or path.is_symlink() or (path.exists() and not path.is_file()):
+                raise ValueError('unmanaged input')
+            if asset['storage_path'] in protected:
+                raise ValueError('shared input')
+            paths.append((asset, target))
+        for asset, path in paths:
+            if path.exists():
                 path.unlink()
+        for path in root.glob(temporary_prefix(dataset_id) + '*.part'):
+            if path.is_symlink() or path.resolve() != path.absolute() or not path.is_file():
+                raise ValueError('unmanaged temporary input')
+            path.unlink()
+        with store.db(write=True) as db:
             request['version_cleanup'] = {'status': 'released', 'job_id': last['id'], 'at': time.time()}
             db.execute('UPDATE datasets SET status=?,request=?,revision=revision+1 WHERE id=?',
                        ('cleaned', encode(request), dataset_id))
             db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)', (LEASE, encode({'dataset_id': retained_owner(db)})))
             audit(db, None, 'version.inputs_cleaned', dataset_id, data['project_id'], {'job_id': last['id']})
-        except (OSError, ValueError) as exc:
-            # Partial deletion is recorded; the next tick retries, keeping the lease occupied.
-            if not request.get('version_cleanup', {}).get('error_logged'):
-                logging.getLogger(__name__).warning('stage=version_cleanup dataset=%s status=failed error_type=%s', dataset_id, type(exc).__name__)
-            request['version_cleanup'] = {'status': 'failed', 'job_id': last['id'], 'at': time.time(), 'error_type': type(exc).__name__, 'error_logged': True}
+    except (OSError, ValueError) as exc:
+        # Partial deletion is recorded; the next tick retries, keeping the lease occupied.
+        if not request.get('version_cleanup', {}).get('error_logged'):
+            logging.getLogger(__name__).warning('stage=version_cleanup dataset=%s status=failed error_type=%s', dataset_id, type(exc).__name__)
+        request['version_cleanup'] = {'status': 'failed', 'job_id': last['id'], 'at': time.time(), 'error_type': type(exc).__name__, 'error_logged': True}
+        with store.db(write=True) as db:
             db.execute('UPDATE datasets SET request=? WHERE id=?', (encode(request), dataset_id))

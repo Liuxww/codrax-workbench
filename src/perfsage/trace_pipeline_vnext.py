@@ -1174,7 +1174,7 @@ def _plan_query_hydration(windows, cached) -> HydrationPlan:
 def _read_compact_query_facts(raw, coverage):
     """Default adapter owns the compact index lifetime, not the coverage policy."""
     from .trace_streamer import open_fact_index
-    with open_fact_index(raw, coverage) as index:
+    with open_fact_index(raw, coverage,reuse_supply=True) as index:
         from .prepared_states import StateColumnsBuilder
         columns=StateColumnsBuilder.create() if raw.get('_prepare_state_columns') else None
         def typed_generation(result,identity):

@@ -16,7 +16,8 @@ def _window_finding(row):
     window=row['window'];number=window['row']
     decision=row.get('frame_decision') or {}
     experience=normalize_experience(row.get('experience_impact') or {})
-    long_frame=(decision.get('kind')=='long_frame' or
+    reverse_chain=bool(decision.get('reverse_chains'))
+    long_frame=(reverse_chain or decision.get('kind')=='long_frame' or
                 (decision.get('kind') is None and bool(decision.get('representative'))))
     details=row.get('details') or []
     detail=(next((item for item in details if item.get('evidence_status')=='supported'),
@@ -24,6 +25,7 @@ def _window_finding(row):
     selected_frame=decision.get('representative') if long_frame else None
     selected_detail=next((item for item in row.get('details') or []
         if item.get('frame') is selected_frame or
+        (reverse_chain and item.get('frame',{}).get('role')=='application') or
         (selected_frame and item.get('frame',{}).get('thread_id')==selected_frame.get('thread_id')
          and item.get('frame',{}).get('start_ns')==selected_frame.get('start_ns'))),None)
     # Ordinary short-frame windows cannot inherit single-frame causes from
@@ -44,6 +46,11 @@ def _window_finding(row):
             reason+='Trace 范围：%s～%s ms。' % tuple(bounds)
         hypothesis=dict(source='window_execution',mechanism='window_investigation',status=status,
             summary='时间区间不在 Trace 内',reason=reason)
+    elif 'reverse_chains' in decision and not reverse_chain:
+        status='insufficient'
+        hypothesis=dict(source='window_observation',mechanism='window_presentation',status=status,
+            summary=row.get('conclusion') or '未找到可关联的合成帧',
+            reason='CompThread_、同 vsync 的 RS 链或应用关联证据缺失；不能判定为无丢帧。')
     elif detail and detail.get('evidence_status')=='supported':
         hypothesis=detail['hypothesis'];status='supported'
     elif row.get('conclusion')=='未找到应用帧':
@@ -105,7 +112,7 @@ def _window_finding(row):
                                        not submission.get('frame_id_link_available')) else
                                    '原因未明确'),
             reason=evidence)
-    interval=((decision.get('analysis_interval') if decision.get('gap_scope') else
+    interval=((decision.get('analysis_interval') if decision.get('gap_scope') or reverse_chain else
                decision.get('interval')) or {}) if long_frame else {}
     start=(int(interval['start_ns']) if interval else
            int(representative['start_ns']) if representative else
@@ -115,11 +122,12 @@ def _window_finding(row):
          int(round(window['end_ms']*1e6)))
     if end<=start:end=start+1
     identifier='window-%s' % number
+    if row.get('_chain_index') is not None:identifier+='-chain-%s'%row['_chain_index']
     return dict(observation_id=identifier,source_id=str(window.get('local_trace') or ''),
         trace_id=Path(window.get('local_trace') or 'trace').stem,side='target',
         thread_id=(int(selected_frame['thread_id']) if selected_frame else
                    int(representative['thread_id']) if representative else 0),
-        metric_id=identifier,metric_kind='jank',count=1,
+        metric_id=identifier,metric_kind='jank',count=(row.get('frame_count',0) if 'reverse_chains' in decision else 1),
         scope=dict(application=window['application_name'],
                    test_case=window.get('test_case_name') or '',
                    operation=window.get('operation_name') or '',
@@ -147,7 +155,8 @@ def _window_finding(row):
             interval_work=row.get('interval_work') or [],
             explanations=row.get('explanations') or [],
             explanation_diagnostics=row.get('explanation_diagnostics') or [],
-            frame_association=decision.get('association'),
+            frame_association=decision.get('association',decision.get('basis')),
+            reverse_chains=decision.get('reverse_chains'),chain_diagnostics=decision.get('chain_diagnostics'),
             frame_association_status=decision.get('association_status'),
             candidate_frames=decision.get('candidate_frames') or [],
             thread_interaction=row.get('thread_interaction'),
@@ -160,19 +169,37 @@ def _window_finding(row):
             **({'drawing_duration_ms':decision['drawing_duration_ns']/1e6} if decision.get('gap_scope') else {}))),status
 
 
+def _report_windows(windows):
+    """Project each linked composition independently; never rerun investigation."""
+    from .window_fence_chain import findings
+    from .window_chain_projection import chart,causes
+    for row in windows:
+        chains=(row.get('frame_decision') or {}).get('reverse_chains')
+        if not chains:
+            yield row;continue
+        for index,chain in enumerate(chains):
+            details=[detail for detail in row.get('details') or [] if detail['frame']['chain_index']==index]
+            trace_chart=chart(chain,details)
+            decision=dict(row['frame_decision'],reverse_chains=[chain],representative=chain['application'],
+                analysis_interval=dict(start_ns=chain['start_ns'],end_ns=chain['end_ns'],interval_ns=chain['end_ns']-chain['start_ns']))
+            yield dict(row,_chain_index=index,frame_decision=decision,details=details,frame_count=1,
+                frame_ids=[str(chain['application']['frame_id'])],findings=findings(details),explanations=causes(details),
+                interval_trace_evidence=dict(title='应用至Fence完整链路',target=trace_chart) if trace_chart else None)
+
+
 def build_fence_window_payload(result):
     """Project interval findings onto the established report data contract."""
     findings=[];groups=[];metrics=[]
-    for row in result['windows']:
+    for row in _report_windows(result['windows']):
         if row.get('skipped_invalid'):continue
         finding,status=_window_finding(row)
         identity=finding['observation_id'];findings.append(finding)
         groups.append(dict(id='group-'+identity,status=status,members=[identity],
             mechanism=finding['hypotheses'][0]['mechanism'],independent_observations=1,
-            independent_sources=1,affected_metric_count=1))
-        metrics.append(dict(metric_id=identity,metric_kind='jank',count=1,
+            independent_sources=1,affected_metric_count=finding['count']))
+        metrics.append(dict(metric_id=identity,metric_kind='jank',count=finding['count'],
             side='target',scope=finding['scope']))
-    count=len(findings)
+    count=sum(finding['count'] for finding in findings)
     native=dict(schema='perfsage-vnext-analysis/1',analysis_mode='single_dataset',
         findings=findings,groups=groups,metrics=metrics,
         sources=[dict(source_id=str(index),side='target',status='observed')
@@ -185,7 +212,8 @@ def build_fence_window_payload(result):
             by_metric_kind=dict(jank=dict(target=count,baseline=0))),
         comparison_contract=dict(method='single_dataset',reasons=[]))
     payload=adapt(native)
-    payload['report_layout'].update(target_metric_label='观测区间',impact_unit='个区间',
+    chain_mode=any('reverse_chains' in (row.get('frame_decision') or {}) for row in result['windows'])
+    payload['report_layout'].update(target_metric_label='覆盖合成帧' if chain_mode else '观测区间',impact_unit='帧' if chain_mode else '个区间',
         report_subtitle='PresentFence 观测区间分析')
     return payload
 

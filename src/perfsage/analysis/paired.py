@@ -94,12 +94,12 @@ def _investigate_pair_batch(pairs, *, constraints=None, policy=None, check=lambd
     """Prepare independent raw pairs, submit roots once, preserve decision order."""
     from .frame_kernel import analyze_many
     from .rules import _project_observation
-    packets=_prepare_pairs(pairs,constraints=constraints,policy=policy,check=check)
+    packets=_prepare_pairs(pairs,constraints=constraints,policy=policy,check=check,prepare_roots=True)
     requests=[]
     for packet in packets:
         if isinstance(packet,dict):continue
         view=packet[2];plan=packet[5]['investigation_plan']
-        if plan:
+        if plan and not view.get('_pair_kernel_ready'):
             requests.append((view,view,constraints or {},policy or {},plan[0]))
     check()
     # All state plans and numeric mechanisms are computed by the frame kernel.
@@ -108,15 +108,19 @@ def _investigate_pair_batch(pairs, *, constraints=None, policy=None, check=lambd
     analyze_many(requests,_project_observation)
     check()
     from .paired_kernel import decide_many
-    candidate_groups=[];decision_requests=[];positions=[]
+    candidate_groups=[];decision_requests=[];positions=[];decisions={}
     for position,packet in enumerate(packets):
         check()
         groups=None if isinstance(packet,dict) else _collect_pair_candidates(packet,constraints=constraints,policy=policy)
         candidate_groups.append(groups)
         if groups is not None:
-            positions.append(position);decision_requests.append(_decision_request(packet,groups))
+            native=packet[2].get('_pair_native_decision')
+            if native is not None and _same_candidate_rows(groups,native['rows']):
+                decisions[position]=native
+            else:
+                positions.append(position);decision_requests.append(_decision_request(packet,groups))
     check()
-    decisions=dict(zip(positions,decide_many(decision_requests)))
+    decisions.update(zip(positions,decide_many(decision_requests)))
     check()
     outputs=[]
     for position,packet in enumerate(packets):
@@ -126,18 +130,56 @@ def _investigate_pair_batch(pairs, *, constraints=None, policy=None, check=lambd
     return outputs
 
 
-def _prepare_pairs(pairs, *, constraints=None, policy=None, check=lambda:None):
+def _same_candidate_rows(groups,rows):
+    """Validate the numeric/label projection boundary, not rank candidates."""
+    import numpy as np
+    expected=[]
+    for state,_,candidates,_ in groups:
+        for position,candidate in enumerate(candidates):
+            value=candidate.get('measurement',candidate.get('amount'))
+            measured,bound=value if isinstance(value,(list,tuple)) else (value,0)
+            expected.append((STATES.index(state),position,measured,bound))
+    try:return np.array_equal(np.asarray(expected,dtype=np.int64).reshape(-1,4),rows)
+    except (TypeError,ValueError,OverflowError):return False
+
+
+def _prepare_pairs(pairs, *, constraints=None, policy=None, check=lambda:None,prepare_roots=False):
     from .mechanism_kernel import MechanismFacts
-    raw_pairs=[]
-    for target,baseline in pairs:
+    pairs=list(pairs);raw_pairs=list(pairs)
+    check()
+    from .paired_facts import pair_metadata,_project_pair_measurement
+    planned=[_plan_pair(t,b,raw_target,dict(pair_metadata(raw_target,raw_baseline),
+        function_deltas=[],resource_delta={}),constraints=constraints,policy=policy)
+        for (t,b),(raw_target,raw_baseline) in zip(pairs,raw_pairs)]
+    eligible=[position for position,packet in enumerate(planned) if not isinstance(packet,dict)]
+    check()
+    if not eligible:return planned
+    for position in eligible:
         check()
-        raw_pairs.append((dict(target,result=MechanismFacts(target.get('result') or {})),
-                          dict(baseline,result=MechanismFacts(baseline.get('result') or {}))))
+        target,baseline=pairs[position]
+        raw_target=dict(target,result=MechanismFacts(target.get('result') or {}))
+        raw_baseline=dict(baseline,result=MechanismFacts(baseline.get('result') or {}))
+        raw_pairs[position]=(raw_target,raw_baseline)
+        planned[position][2]['result']=raw_target['result']
+    if prepare_roots:
+        from . import paired_frame_kernel
+        from .rules import _project_observation
+        if paired_frame_kernel.available():
+            for position in eligible:
+                comparison=_project_pair_measurement(*raw_pairs[position],[{},{}],[(None,None),(None,None)])
+                planned[position][3].clear();planned[position][3].update(comparison)
+            computed=paired_frame_kernel.execute(raw_pairs,planned,check=check,
+                constraints=constraints,policy=policy,projector=_project_observation,
+                project_measurement=_project_pair_measurement)
+            if computed is not None:
+                for packet in computed:
+                    if not isinstance(packet,dict):packet[2]['_pair_kernel_ready']=True
+                return computed
+    comparisons=measure_pairs([raw_pairs[position] for position in eligible])
     check()
-    comparisons=measure_pairs(raw_pairs)
-    check()
-    return [_plan_pair(target,baseline,raw_target,comparison,constraints=constraints,policy=policy)
-            for (target,baseline),(raw_target,_),comparison in zip(pairs,raw_pairs,comparisons)]
+    for position,comparison in zip(eligible,comparisons):
+        planned[position][3].clear();planned[position][3].update(comparison)
+    return planned
 
 
 def _plan_pair(target,baseline,raw_target,comparison, *, constraints=None, policy=None):
@@ -222,7 +264,8 @@ def _collect_pair_candidates(packet, *, constraints=None, policy=None):
                 baseline_basis='对应状态总量上界'
                 if mechanism=='cpu_supply':
                     baseline_result=baseline.get('result') or {}
-                    baseline_supply=_observe_running_supply(baseline,bs,
+                    baseline_supply=investigation_target.get('_pair_baseline_supply')
+                    if baseline_supply is None:baseline_supply=_observe_running_supply(baseline,bs,
                         baseline_result.get('unknown_ns',0),
                         baseline_result.get('resource_context') or {},policy or {})
                     if baseline_supply.get('coverage_ratio',0)>=.8:

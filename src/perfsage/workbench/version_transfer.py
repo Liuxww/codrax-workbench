@@ -11,6 +11,11 @@ def acquire_item(store,job,dataset,request,provider,group,item,context,kind,canc
     key=encode([group['selection_id'],item['id']])
     with store.db() as db:
         frozen=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(dataset['id'],)).fetchone()[0])
+    if key in frozen.get('version_release_pending',{}):
+        from .version_release import release_item
+        release_item(store,dataset['id'],key,job)
+    with store.db() as db:
+        frozen=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(dataset['id'],)).fetchone()[0])
         asset_id=frozen.get('version_completed',{}).get(key)
         asset=db.execute('SELECT * FROM assets WHERE id=? AND dataset_id=? AND available=1',(asset_id,dataset['id'])).fetchone() if asset_id else None
     if asset_id and not asset:raise WorkbenchError('input_changed',409)

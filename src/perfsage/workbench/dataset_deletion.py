@@ -20,15 +20,30 @@ def require_available(db,request,dataset_id=None):
         if row and row['status'] in UNAVAILABLE:raise WorkbenchError('dataset_deleted',409)
 
 
-def _check_users(store,db,dataset_id):
-    rows=db.execute("SELECT * FROM jobs WHERE dataset_id=? OR EXISTS "
+def _users(db,dataset_id):
+    return [dict(row) for row in db.execute("SELECT * FROM jobs WHERE dataset_id=? OR EXISTS "
         "(SELECT 1 FROM json_each(jobs.request,'$.dataset_ids') WHERE value=?) OR EXISTS "
         "(SELECT 1 FROM evidence e JOIN assets a ON a.id=e.asset_id WHERE e.job_id=jobs.id AND a.dataset_id=?)",
-        (dataset_id,dataset_id,dataset_id)).fetchall()
+        (dataset_id,dataset_id,dataset_id)).fetchall()]
+
+
+def _check_users(store,db,dataset_id):
+    rows=_users(db,dataset_id)
     for row in rows:
         if row['status'] not in STOPPED or row['pid'] and (not row['start_identity'] or process_alive(row['pid'],row['start_identity'])):
             raise WorkbenchError('dataset_in_use',409)
         require_engine_stopped(store,dict(row))
+    return rows
+
+
+def _protected_targets(paths):
+    # A registered file protects itself and every containing directory.
+    # Index ancestors once instead of comparing every deletion to every asset.
+    protected=set()
+    for value in paths:
+        path=Path(value).absolute()
+        protected.update((path,*path.parents))
+    return protected
 
 
 def _plan(store,db,data):
@@ -52,8 +67,9 @@ def _plan(store,db,data):
     protected=[Path(row[0]).absolute() for row in db.execute(
         'SELECT storage_path FROM assets WHERE dataset_id!=? AND available=1',(data['id'],))]
     protected.extend(Path(row[0]).absolute() for row in db.execute('SELECT path FROM artifacts') if row[0])
-    retained=sum(any(path==value or path in value.parents for value in protected) for path in targets)
-    targets=set(path for path in targets if not any(path==value or path in value.parents for value in protected))
+    protected=_protected_targets(protected)
+    retained=sum(path in protected for path in targets)
+    targets=set(path for path in targets if path not in protected)
     targets=[path for path in targets if not any(parent in targets for parent in path.parents)]
     return dict(workspace=str(store.root),root=str(project),targets=sorted(str(path) for path in targets),retained=retained)
 
@@ -62,34 +78,43 @@ def delete_dataset(store,dataset_id,actor):
     from ..vnext.task_publication import PublicationGate
     if not re.fullmatch('[A-Za-z0-9_-]+',dataset_id):raise WorkbenchError('not_found',404)
     with PublicationGate(store.root/'dataset-deletions',dataset_id).hold():
-        with store.db(write=True) as db:
+        with store.db() as db:
             data=db.execute('SELECT * FROM datasets WHERE id=?',(dataset_id,)).fetchone()
             if not data:raise WorkbenchError('not_found',404)
             if data['status']=='deleted':return dict(id=dataset_id,deleted=True)
-            _check_users(store,db,dataset_id)
+            users=_check_users(store,db,dataset_id)
             request=json.loads(data['request'])
             plan=(request.get('deletion') or {}).get('plan')
             if not plan or plan.get('workspace')!=str(store.root):plan=_plan(store,db,data)
             root=safe_target(store.project_dir(data['project_id']),store.root)
             if Path(plan['root'])!=root:raise WorkbenchError('unsafe_deletion_path',409)
             for target in plan['targets']:safe_target(target,root)
+            assets=[dict(row) for row in db.execute('SELECT * FROM assets WHERE dataset_id=?',(dataset_id,))]
+        with store.db(write=True) as db:
+            current=db.execute('SELECT * FROM datasets WHERE id=?',(dataset_id,)).fetchone()
+            if (not current or dict(current)!=dict(data) or _users(db,dataset_id)!=users or
+                    [dict(row) for row in db.execute('SELECT * FROM assets WHERE dataset_id=?',(dataset_id,))]!=assets):
+                raise WorkbenchError('dataset_in_use',409)
+            # Once unavailable, reuse/publication cannot acquire a new alias.
+            protected=[Path(row[0]).absolute() for row in db.execute(
+                'SELECT storage_path FROM assets WHERE dataset_id!=? AND available=1',(dataset_id,))]
+            protected.extend(Path(row[0]).absolute() for row in db.execute('SELECT path FROM artifacts') if row[0])
+            protected=_protected_targets(protected)
+            targets=[target for target in plan['targets'] if Path(target) not in protected]
+            plan=dict(plan,targets=targets,retained=plan['retained']+len(plan['targets'])-len(targets))
             request['deletion']=dict(plan=plan,actor=actor['id'],at=time.time())
             if request.get('version_groups'):request['version_abandoned']=True
             db.execute("UPDATE datasets SET status='deleting',request=?,revision=revision+1 WHERE id=?",(encode(request),dataset_id))
             db.execute('UPDATE assets SET available=0 WHERE dataset_id=?',(dataset_id,))
             audit(db,actor['id'],'dataset.delete_requested',dataset_id,data['project_id'])
         try:
-            # Recheck physical aliases while holding the write transaction so a
-            # simultaneous upload reuse cannot claim an input being removed.
+            # The committed tombstone fences submissions and upload reuse.
+            # Slow directory deletion must not own the service catalog writer.
+            for target in plan['targets']:
+                path=safe_target(target,root)
+                if path.is_dir():shutil.rmtree(path)
+                else:path.unlink(missing_ok=True)
             with store.db(write=True) as db:
-                _check_users(store,db,dataset_id)
-                protected={row[0] for row in db.execute('SELECT storage_path FROM assets WHERE dataset_id!=? AND available=1',(dataset_id,))}
-                protected.update(row[0] for row in db.execute('SELECT path FROM artifacts') if row[0])
-                for target in plan['targets']:
-                    path=safe_target(target,root)
-                    if any(path==Path(value).absolute() or path in Path(value).absolute().parents for value in protected):continue
-                    if path.is_dir():shutil.rmtree(path)
-                    else:path.unlink(missing_ok=True)
                 request['deletion']=dict(status='completed',at=time.time(),actor=actor['id'])
                 if request.get('version_groups'):
                     from .version_lifecycle import LEASE,retained_owner

@@ -324,7 +324,7 @@ def _describe_records(records,facts_by_path,workers,*,completed_records=None,on_
         raw=original.get('_trace_snapshot')
         if raw is not None:
             private=dict(raw)
-            for key in ('_query_hydration','_compact_query_records','_explanation_state_index'):
+            for key in ('_query_hydration','_compact_query_records','_official_supply_columns','_explanation_state_index'):
                 private.pop(key,None)
             private['_fact_query_index']=FactQueryIndex()
             facts['_trace_snapshot']=private

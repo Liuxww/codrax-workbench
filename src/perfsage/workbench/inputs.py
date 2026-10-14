@@ -82,7 +82,7 @@ def _project_asset_sizes(db, project_id):
     return {row['storage_path']: row['size'] for row in db.execute(
         "SELECT a.storage_path,MAX(a.size) AS size FROM assets a "
         "JOIN datasets d ON d.id=a.dataset_id "
-        "WHERE a.project_id=? AND (a.available=1 OR d.status IN ('deleting','deletion_failed')) "
+        "WHERE a.project_id=? AND (a.available=1 OR d.status IN ('deleting','deletion_failed','cleanup_pending')) "
         "AND a.root_id IS NULL AND d.status!='cleaned' "
         "GROUP BY a.storage_path", (project_id,))}
 
@@ -186,9 +186,12 @@ class UploadSink:
             # Downloads have case residency admission and must not queue a
             # service write transaction for every response block. Read checks
             # bound temporary bytes; publication rechecks under the write fence.
-            # Direct uploads retain their existing serialized admission.
-            with self.store.db(write=self.serialize_stream_writes) as db:
-                self._check_capacity(db,len(block))
+            # Project byte admission is independent of the service SQL writer.
+            if not self.serialize_stream_writes:
+                with self.store.db() as db:self._check_capacity(db,len(block))
+            with self._capacity_guard():
+                if self.serialize_stream_writes:
+                    with self.store.db() as db:self._check_capacity(db,len(block))
                 self.stream.write(block)
                 self.stream.flush()
             self.size += len(block)
@@ -200,7 +203,11 @@ class UploadSink:
             self.abort()
             raise
 
-    def _check_capacity(self,db,extra=0):
+    def _capacity_guard(self):
+        from ..vnext.task_publication import PublicationGate
+        return PublicationGate(self.store.root/'upload-capacity',self.project_id).hold()
+
+    def _disk_usage(self):
         disk=0
         for path in self.directory.iterdir():
             try:
@@ -210,6 +217,12 @@ class UploadSink:
                 # Another download can publish or abort its owned part while
                 # a read-only streaming capacity check scans this directory.
                 continue
+        return disk
+
+    def _check_capacity(self,db,extra=0):
+        self._check_stored_capacity(db,self._disk_usage(),extra)
+
+    def _check_stored_capacity(self,db,disk,extra=0):
         referenced=sum(size for path,size in _project_asset_sizes(db,self.project_id).items()
                        if Path(path).parent!=self.directory)
         if disk+referenced+extra>self.limits['max_project_bytes']:
@@ -223,7 +236,8 @@ class UploadSink:
             raise WorkbenchError('input_changed',409)
         if info.st_size>expected_size:raise WorkbenchError('version_content_changed',409)
         if expected_size>self.limits['max_upload_bytes']:raise WorkbenchError('upload_too_large',507)
-        with self.store.db(write=self.serialize_stream_writes) as db:self._check_capacity(db)
+        with self._capacity_guard():
+            with self.store.db() as db:self._check_capacity(db)
 
     def accept_external(self,cancelled):
         """Hash completed tool bytes in place; publication still goes through finish."""
@@ -249,39 +263,41 @@ class UploadSink:
             self.stream.flush()
             os.fsync(self.stream.fileno())
             self.stream.close()
-            with self.store.db(write=True) as db:
-                account = db.execute('SELECT enabled FROM users WHERE id=?', (self.creator,)).fetchone()
-                if not account or not account['enabled']:
-                    raise WorkbenchError('resource_not_found', 404)
-                count = db.execute('SELECT COUNT(*) FROM assets WHERE project_id=? AND available=1', (self.project_id,)).fetchone()[0]
-                if count >= self.limits['max_files']:
-                    raise WorkbenchError('file_limit_exceeded', 507)
-                if context:
-                    dataset_id,job_id,attempt,object_key=context[:4]
-                    job=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job_id,)).fetchone()
-                    dataset=db.execute('SELECT * FROM datasets WHERE id=? AND project_id=?',(dataset_id,self.project_id)).fetchone()
-                    if not job or job['attempt']!=attempt or job['cancel_requested'] or not dataset:
-                        raise WorkbenchError('cancelled',409)
-                    from .dataset_deletion import require_available
-                    require_available(db,{},dataset_id)
-                    self.dataset_id=dataset_id
-                self._check_capacity(db)
-                os.replace(self.temporary, self.destination)
-                request = dict(sources=[dict(asset_id=self.asset_id, side=self.side, kind=self.kind)], limits=self.limits)
-                if context and len(context)>4:
-                    request['sources'][0]['context_key']=context[4]
-                if context:
-                    prior=json.loads(dataset['request']);prior.setdefault('sources',[]).extend(request['sources'])
-                    prior.setdefault('version_completed' if version_context else 'link_completed',{})[object_key]=self.asset_id
-                    if version_context and len(version_context)>5:
-                        prior.setdefault('version_verification',{})[object_key]=version_context[5]
-                    db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(prior),self.dataset_id))
-                else:
-                    db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
-                               (self.dataset_id, self.project_id, self.creator, 'accepted', encode(request), time.time()))
-                db.execute('INSERT INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind) VALUES(?,?,?,?,?,?,?,?,?)',
-                           (self.asset_id, self.dataset_id, self.project_id, self.name, str(self.destination), self.digest.hexdigest(), self.size, self.side, self.kind))
-                audit(db, self.creator, 'upload.completed', self.asset_id, self.project_id, dict(size=self.size))
+            with self._capacity_guard():
+                disk=self._disk_usage()
+                with self.store.db(write=True) as db:
+                    account = db.execute('SELECT enabled FROM users WHERE id=?', (self.creator,)).fetchone()
+                    if not account or not account['enabled']:
+                        raise WorkbenchError('resource_not_found', 404)
+                    count = db.execute('SELECT COUNT(*) FROM assets WHERE project_id=? AND available=1', (self.project_id,)).fetchone()[0]
+                    if count >= self.limits['max_files']:
+                        raise WorkbenchError('file_limit_exceeded', 507)
+                    if context:
+                        dataset_id,job_id,attempt,object_key=context[:4]
+                        job=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job_id,)).fetchone()
+                        dataset=db.execute('SELECT * FROM datasets WHERE id=? AND project_id=?',(dataset_id,self.project_id)).fetchone()
+                        if not job or job['attempt']!=attempt or job['cancel_requested'] or not dataset:
+                            raise WorkbenchError('cancelled',409)
+                        from .dataset_deletion import require_available
+                        require_available(db,{},dataset_id)
+                        self.dataset_id=dataset_id
+                    self._check_stored_capacity(db,disk)
+                    os.replace(self.temporary, self.destination)
+                    request = dict(sources=[dict(asset_id=self.asset_id, side=self.side, kind=self.kind)], limits=self.limits)
+                    if context and len(context)>4:
+                        request['sources'][0]['context_key']=context[4]
+                    if context:
+                        prior=json.loads(dataset['request']);prior.setdefault('sources',[]).extend(request['sources'])
+                        prior.setdefault('version_completed' if version_context else 'link_completed',{})[object_key]=self.asset_id
+                        if version_context and len(version_context)>5:
+                            prior.setdefault('version_verification',{})[object_key]=version_context[5]
+                        db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(prior),self.dataset_id))
+                    else:
+                        db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
+                                   (self.dataset_id, self.project_id, self.creator, 'accepted', encode(request), time.time()))
+                    db.execute('INSERT INTO assets(id,dataset_id,project_id,name,storage_path,sha256,size,side,kind) VALUES(?,?,?,?,?,?,?,?,?)',
+                               (self.asset_id, self.dataset_id, self.project_id, self.name, str(self.destination), self.digest.hexdigest(), self.size, self.side, self.kind))
+                    audit(db, self.creator, 'upload.completed', self.asset_id, self.project_id, dict(size=self.size))
             self.closed = True
             return dict(id=self.dataset_id, asset_id=self.asset_id, status='accepted')
         except OSError as exc:

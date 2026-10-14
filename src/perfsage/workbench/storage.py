@@ -50,6 +50,18 @@ TABLES = [
 'CREATE INDEX audit_project ON audit(project_id,id)',
 ]
 
+# Performance-only, backwards-compatible indexes. Install before the service
+# admits concurrent work; never build them in upload or analysis transactions.
+WRITE_INDEXES = (
+    'CREATE INDEX IF NOT EXISTS evidence_job ON evidence(job_id)',
+    'CREATE INDEX IF NOT EXISTS evidence_asset ON evidence(asset_id)',
+    'CREATE INDEX IF NOT EXISTS assets_dataset ON assets(dataset_id)',
+    'CREATE INDEX IF NOT EXISTS assets_storage_available ON assets(storage_path,available)',
+    'CREATE INDEX IF NOT EXISTS assets_project_available_path ON assets(project_id,available,storage_path)',
+    'CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)',
+    'CREATE INDEX IF NOT EXISTS audit_object_action ON audit(object_id,action,id)',
+)
+
 
 def identity(prefix):
     return prefix + '-' + uuid.uuid4().hex
@@ -91,6 +103,7 @@ class Store:
                 if 'scheduled_at' not in columns:
                     db.execute('ALTER TABLE jobs ADD COLUMN scheduled_at REAL')
                 db.execute('PRAGMA user_version=4')
+            for statement in WRITE_INDEXES:db.execute(statement)
         return self
 
     @contextmanager

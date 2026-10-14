@@ -1,4 +1,5 @@
 """Delete stopped tasks and exclusively owned bytes, never external inputs."""
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -120,7 +121,7 @@ def delete_job(store,job_id,actor,archives):
     """Reserve cleanup under a short SQL transaction; retry failed filesystem work."""
     from ..vnext.task_publication import PublicationGate
     if not re.fullmatch(r'[A-Za-z0-9_-]+',job_id):raise WorkbenchError('not_found',404)
-    with PublicationGate(store.root/'task-deletions',job_id).hold():
+    with PublicationGate(store.root/'task-deletions',job_id).hold(),ExitStack() as gates:
         with store.db() as db:
             row=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
             if not row:raise WorkbenchError('not_found',404)
@@ -130,6 +131,12 @@ def delete_job(store,job_id,actor,archives):
                 raise WorkbenchError('task_must_stop_before_delete',409)
             if job['pid'] and (not job['start_identity'] or process_alive(job['pid'],job['start_identity'])):
                 raise WorkbenchError('task_must_stop_before_delete',409)
+            # Share dataset filesystem ownership with explicit deletion,
+            # automatic cleanup and version case release. Wait outside writers.
+            for dataset_id in sorted(_ids(job)):
+                if not re.fullmatch('[A-Za-z0-9_-]+',dataset_id):
+                    raise WorkbenchError('unsafe_deletion_path',409)
+                gates.enter_context(PublicationGate(store.root/'dataset-deletions',dataset_id).hold())
             projection=json.loads(job['projection'] or '{}')
             plan=projection.get('deletion_plan') or _plan(store,db,job,archives)
         _validate_plan(store,job,archives,plan)

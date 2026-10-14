@@ -108,11 +108,15 @@ class TaskRecord <<entity>> {
   +published_commit_ref: CommitRef?
 }
 class UploadSink <<service>> {
-  +serialize_stream_writes: bool (uploads true; downloads false)
-  +write(bytes): capacity check / file / hash
-  +check_external(expected_size): monitor owned part
-  +finish(context?): write fence / quota / asset publication
+  +serialize_stream_writes: bool (quota admission policy)
+  +write(bytes): project byte gate / read quota / file / hash
+  +check_external(expected_size): read-only owned part monitor
+  +finish(context?): scan outside SQL / atomic quota and asset fence
   +abort(): remove owned unpublished part
+}
+class VersionInputRelease <<module>> {
+  +release_item(store, dataset_id, key, job): void
+  +pending tombstone / unlink outside writer / retryable finalization
 }
 AnalysisWorkflow ..> WorkPlanner : bounded stream
 AnalysisWorkflow ..> WorkExecutorPort : dispatch
@@ -132,4 +136,5 @@ RetentionService ..> ArtifactStorePort : managed objects only
 ArtifactRepository ..> TaskRecord : valid owner / status
 WorkExecutorPort ..> AnalysisWorker : transport boundary
 VersionSourceLifecycle ..> UploadSink : download stream without SQLite write lock
+VersionSourceLifecycle ..> VersionInputRelease : checkpointed asset release
 @enduml

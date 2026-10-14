@@ -108,16 +108,26 @@ def analysis_identity(db, project, request, engine_revision):
     return 'analysis-reuse:' + project + ':' + request_digest(semantic)
 
 
-def reusable_job(db, key):
+def verified_report_paths(store,key,historical_job):
+    ids={historical_job} if historical_job else set()
+    with store.db() as db:
+        index=db.execute('SELECT value FROM settings WHERE key=?',(key,)).fetchone() if key else None
+        if index:ids.add(json.loads(index['value']))
+        rows=[row['path'] for value in ids for row in db.execute(
+            "SELECT path FROM artifacts WHERE job_id=? AND name='report.html' AND state='published'",(value,))]
+    return frozenset(path for path in rows if Path(path).is_file())
+
+
+def reusable_job(db, key, *, verified_paths=None):
     if not key:
         return None
     index = db.execute('SELECT value FROM settings WHERE key=?', (key,)).fetchone()
     if not index:
         return None
-    return reusable_job_id(db, json.loads(index['value']))
+    return reusable_job_id(db, json.loads(index['value']),verified_paths=verified_paths)
 
 
-def reusable_job_id(db, job_id):
+def reusable_job_id(db, job_id, *, verified_paths=None):
     row = db.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone()
     if not row or row['cancel_requested']:
         return None
@@ -125,7 +135,7 @@ def reusable_job_id(db, job_id):
         return dict(row)
     if row['status'] == 'completed':
         reports = db.execute("SELECT path FROM artifacts WHERE job_id=? AND name='report.html' AND state='published'", (row['id'],))
-        if any(Path(report['path']).is_file() for report in reports):
+        if any(report['path'] in verified_paths if verified_paths is not None else Path(report['path']).is_file() for report in reports):
             return dict(row)
     return None
 

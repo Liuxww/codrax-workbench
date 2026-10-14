@@ -150,6 +150,7 @@ class SourceQueryRuntime:
     @staticmethod
     def _release(raw):
         raw.pop('_query_hydration', None)
+        raw.pop('_official_supply_columns',None)
         if raw.get('_query_index_owned'):
             raw.pop('_fact_query_index',None)
             raw.pop('_explanation_state_index',None)
