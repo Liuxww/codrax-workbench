@@ -67,6 +67,8 @@ def test_full_raw_resource_summaries_keep_aliases_last_value_and_integer_counts(
 def test_pair_resources_use_one_batch_and_preserve_summary_delta(monkeypatch):
     left={'resource_context':{'cpu_frequency_points':[{'frequency':10},{'frequency':20}]}}
     right={'resource_context':{'cpu_frequency_points':[{'frequency':2},{'frequency':4}]}}
+    observations=[dict(observation_id=identity,start_ns=0,end_ns=1,result=result)
+                  for identity,result in (('target',left),('baseline',right))]
     from perfsage.analysis import core,decision_kernel
     bound=decision_kernel._bound;calls=[]
     def tracked(library,name,args):
@@ -78,14 +80,14 @@ def test_pair_resources_use_one_batch_and_preserve_summary_delta(monkeypatch):
             return function(*values)
         return execute
     monkeypatch.setattr(decision_kernel,'_bound',tracked)
-    actual=paired_facts._resource_delta(left,right)
+    actual=paired_facts.measure_pair(*observations)['resource_delta']
     assert calls==[4] and actual['median_cpu_frequency_delta']==12
     expected=paired_facts._resource_summary_delta(*[
         paired_facts._resource_summary(row,paired_facts._reference_frequency_medians(row)) for row in (left,right)])
     assert actual==expected
     def forbidden(*args):raise AssertionError('finite native resource scope repeated Python sorting')
     monkeypatch.setattr(paired_facts,'_reference_frequency_medians',forbidden)
-    assert paired_facts._resource_delta(left,right)==expected
+    assert paired_facts.measure_pair(*observations)['resource_delta']==expected
 
 
 def test_unsupported_arithmetic_does_not_reject_valid_sibling():

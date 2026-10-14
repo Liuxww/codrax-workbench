@@ -381,7 +381,7 @@ def _analyze_running(evidence: StateEvidence, initial: StateDecision) -> StateDe
                          supply=supply,
                          candidate_impact_ns=candidate_impact_ns)
 def _analyze_sleep_blocker(observation, top, constraints, policy,
-                           analyzer: ObservationAnalyzer, gate=None, projection=None) -> BlockerEvidence:
+                           analyzer: ObservationAnalyzer, gate=None, projection=None,function_counts=None) -> BlockerEvidence:
     """Recurse on attributed evidence, including upstream waits of the blocker."""
     nested_result = top['result']
     nested_result = dict(nested_result)
@@ -392,7 +392,7 @@ def _analyze_sleep_blocker(observation, top, constraints, policy,
     if (gate in (1,2) if gate is not None else top.get('thread_id') in path or len(path)>int(policy.get('max_wakeup_depth',8))):
         reason='等待链出现线程循环' if (gate==1 if gate is not None else top.get('thread_id') in path) else '等待链调查深度预算耗尽'
         return BlockerEvidence(nested_result,nested_states,
-            dict(mechanism='synchronous_wait',status='insufficient',reason=reason))
+            dict(mechanism='synchronous_wait',status='insufficient',reason=reason),function_counts)
     nested_observation = dict(observation_id=stable_id('sleep-blocker', [
         observation.get('observation_id'), top.get('thread_id')]),
         thread_id=top.get('thread_id'), start_ns=0, end_ns=int(top.get('contribution_ns') or 0),
@@ -405,7 +405,7 @@ def _analyze_sleep_blocker(observation, top, constraints, policy,
         analyzer(nested_observation, nested_observation,nested_constraints,policy))
     nested = next((row for row in nested_hypotheses if row.get('status') == 'supported'),
                   nested_hypotheses[0] if nested_hypotheses else None)
-    return BlockerEvidence(nested_result, nested_states, nested)
+    return BlockerEvidence(nested_result, nested_states, nested,function_counts)
 
 
 def _classify_blocker_priority(main_context, blocker_context, nested_states,
@@ -478,7 +478,11 @@ def _build_sleep_detail(top, blocker: BlockerEvidence,
     result, states = blocker.result, blocker.states
     cause = classification.cause
     representative = top.get('representative_segment') or {}
-    functions = [row for row in (result.get('functions') or []) if not is_non_stack_marker(row)]
+    counts=blocker.function_counts
+    if counts is None:
+        functions=[row for row in (result.get('functions') or []) if not is_non_stack_marker(row)]
+        counts=(len(functions),sum(bool(row.get('complete') and row.get('scheduler_coverage_complete',row.get('complete')))
+                                   for row in functions))
     blocked_function = representative.get('blocked_function')
     if is_non_stack_marker({'name':blocked_function}):
         blocked_function = None
@@ -488,10 +492,7 @@ def _build_sleep_detail(top, blocker: BlockerEvidence,
         mechanism=(cause or {}).get('mechanism'), reason=classification.reason,
         states_ns=states,
         excluded_sleep_ns=0,
-        unknown_ns=int(result.get('unknown_ns') or 0), function_count=len(functions),
-        complete_function_count=sum(bool(function.get('complete') and
-            function.get('scheduler_coverage_complete', function.get('complete')))
-            for function in functions),
+        unknown_ns=int(result.get('unknown_ns') or 0), function_count=counts[0],complete_function_count=counts[1],
         priority_comparison=classification.priority_comparison,
         function_load_min_duration_ms=float(policy.get('function_load_min_duration_ms', 1.0)),
         function_load_min_running_ratio=float(policy.get('function_load_min_running_ratio', 0.10)))
@@ -548,7 +549,8 @@ def _analyze_sleep(evidence: StateEvidence, initial: StateDecision) -> StateDeci
                                if top.get('waiting_thread_id') is not None else observation)
         blocker = _analyze_sleep_blocker(waiting_observation, top, constraints, policy, analyze_observation,
                                        gate=int(native[1]) if native is not None else None,
-                                       projection=getattr(result,'_frame_nested',None))
+                                       projection=getattr(result,'_frame_nested',None),
+                                       function_counts=getattr(result,'_frame_nested_counts',None))
         waiting_context = result.get('resource_context') or {}
         for component in result.get('frame_thread_facts') or []:
             if component.get('thread_id') == top.get('waiting_thread_id'):
@@ -980,7 +982,7 @@ def _project_observation(observation, facts, constraints=None, policy=None, sele
             ('running', 'runnable', 'sleep', 'd', 'io') or states.get(selected_state, 0) <= 0):
         raise ValueError('selected state must have positive scheduler evidence')
     unknown = result.get('unknown_ns', 0)
-    known = sum(states.values())
+    known = result._frame_known_state_total if getattr(result,'_frame_computed',False) else sum(states.values())
     comparison = observation.get('comparison', {})
     state_deltas = comparison.get('state_delta_ns', {}) if comparison.get(
         'status') in ('paired', 'cohort') else {}

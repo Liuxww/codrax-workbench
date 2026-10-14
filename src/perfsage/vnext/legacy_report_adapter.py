@@ -949,6 +949,10 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
         measurements = project_difference(finding, baseline, trace_evidence) if baseline else []
         differences = project_causes(finding, trace_evidence) if baseline else []
         mode = conclusion_mode(differences)
+        if profile.get('problem_overview_enabled'):
+            from .problem_overview import cause_summary,normalize_supplementary
+            target['problem_causes']=cause_summary(finding,target,hypothesis)
+            target['analysis_results']=normalize_supplementary(target['analysis_results'])
         frames.append(dict(frame_key=finding['observation_id'], **scope, target=target, baseline=baseline_data,
                            interval_label=interval.get('interval_label') if interval else None,
                            baseline_match=(dict(matched=bool(baseline),
@@ -1310,6 +1314,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     findings = recover_application_labels(findings,result.get('sources') or [])
     by_id = {row['observation_id']: row for row in findings}
     profile = _report_profile(result, findings)
+    if result.get('problem_aggregation_version')=='supported-mechanism-overview/1':profile['problem_overview_enabled']=True
     formal_groups = result.get('formal_groups') or []
     groups = formal_groups or [group for group in result.get('groups', [])
                                if group.get('status') == 'supported' and group.get('members')]
@@ -1372,6 +1377,15 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     report = _assemble_report(result=result, profile=profile, comparison_summary=comparison_summary,
                             totals=totals, frames=frames, group_cases=group_cases, roots=roots, pattern_cases=pattern_cases,
                             accounting=accounting, pending_compat=pending_compat)
+    if profile['metric_kind']=='jank' and profile.get('problem_overview_enabled'):
+        from .problem_overview import aggregate
+        core,distribution=aggregate(frames,by_id,target_total)
+        report['overview']['primary_core_issues']=report['overview']['core_issues']
+        report['overview']['primary_root_cause_distribution']=report['overview']['root_cause_distribution']
+        report['overview']['core_issues']=core
+        report['overview']['root_cause_distribution']=distribution
+        report['overview']['problem_aggregation_basis']='all_supported_mechanisms'
+        report['overview']['problem_aggregation_version']='supported-mechanism-overview/1'
     if profile['metric_kind']=='jank':
         from .page_distribution import page_distribution
         pages=page_distribution(result.get('metrics') or [],findings)

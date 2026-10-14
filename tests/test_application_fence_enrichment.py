@@ -35,7 +35,7 @@ def run(raw,analyzer,queries=None):
     def facts(raw,requests,backend):
         if queries is not None:queries.extend(requests)
         return query(raw,requests,backend)
-    row=dict(row=2,start_ms=220,end_ms=231,local_trace='synthetic',application_name='com.test.app')
+    row=dict(row=2,start_ms=60,end_ms=75,local_trace='synthetic',application_name='com.test.app')
     result,=_analyze_one_trace('synthetic',[row],'fence-gap',{'_scheduler_platform':'guest'},'numpy','aosp',
         trace_loader=lambda *a:trace,facts_query=facts,frame_analyzer=analyzer,
         chart_projector=lambda obs,h:obs['result'].get('frame_trace_window'))
@@ -43,7 +43,7 @@ def run(raw,analyzer,queries=None):
 
 
 @pytest.mark.parametrize('supported',[True,False])
-def test_related_threads_append_without_replacing_primary_or_confirmed_statistics(supported):
+def test_rollback_retains_primary_and_confirmed_statistics_without_related_threads(supported):
     raw=trace_raw();baseline=deepcopy(raw)
     baseline['functions'].pop('32');baseline['functions'].pop('33')
     def analyzer(obs,fact,**kw):
@@ -60,12 +60,12 @@ def test_related_threads_append_without_replacing_primary_or_confirmed_statistic
     assert target['analysis_results'][0]==original['analysis_results'][0]
     assert target['root_cause']==original['root_cause']
     extras=[r for r in target['analysis_results'] if r.get('source')=='associated_thread']
-    assert extras and all(r['supplementary'] for r in extras)
-    assert {r['frame']['thread_id'] for r in after['related_thread_analysis']}=={20,32,33}
+    assert not extras
+    assert not after.get('related_thread_analysis')
     main=next(q for q in calls if q['thread_id']==10 and q.get('analysis_depth')=='deep')
     assert main['frame_vsync_id']==45 and not main.get('_single_thread_scope')
     assert len(payload['frame']['items'])==len(before_payload['frame']['items'])==1
-    assert payload['frame']['items'][0]['trace_evidence']['target']['thread_order']==['10','11','20','32','33']
+    assert not {30,31,32}.intersection(q['thread_id'] for q in calls)
     repeated=build_fence_window_payload(dict(windows=[after],trace_count=1))
     assert repeated['frame']['items'][0]['target']['analysis_results']==target['analysis_results']
 
@@ -85,8 +85,8 @@ def test_unmatched_chain_keeps_application_analysis_and_has_no_related_threads()
     result,payload=run(raw,analyzer)
     assert result['frame_decision']['kind']=='long_frame'
     assert result['frame_decision']['frame_search_status']=='found'
-    assert not result['frame_decision']['associated_chains']
-    assert not result['related_thread_analysis']
+    assert not result['frame_decision'].get('associated_chains')
+    assert not result.get('related_thread_analysis')
     assert result['details'][0]['conclusion']=='OriginalPaint高负载'
 
 
@@ -96,8 +96,8 @@ def test_short_frame_chain_does_not_enter_single_frame_root_analysis():
     def forbidden(*a,**kw):raise AssertionError('short frames use the original interval pipeline')
     result,payload=run(raw,forbidden)
     assert result['frame_decision']['kind']=='short_frames'
-    assert result['details']==[]
-    assert result['related_thread_analysis']
+    assert all(d['evidence_status']=='insufficient' for d in result['details'])
+    assert not result.get('related_thread_analysis')
     assert len(payload['frame']['items'])==1
 
 
@@ -111,7 +111,7 @@ def test_actual_fact_pipeline_keeps_joint_main_renderer_and_adds_related_threads
     raw['functions']['11'].append(dict(id=901,parent_id=raw['functions']['11'][0]['id'],
         name='RenderBusiness',start_ns=42_000_000,end_ns=85_000_000))
     trace=WindowTrace(Path('synthetic'),{},raw,{},TraceBounds(0,500_000_000))
-    result,=_analyze_one_trace('synthetic',[dict(row=2,start_ms=220,end_ms=231,local_trace='synthetic',
+    result,=_analyze_one_trace('synthetic',[dict(row=2,start_ms=60,end_ms=75,local_trace='synthetic',
         application_name='com.test.app')],'fence-gap',{'_scheduler_platform':'guest'},'numpy','aosp',
         trace_loader=lambda *a:trace)
     assert result['frame_decision']['kind']=='long_frame'
@@ -119,7 +119,8 @@ def test_actual_fact_pipeline_keeps_joint_main_renderer_and_adds_related_threads
     primary=result['details'][0]['result']
     assert 'android_frame_scope' in primary
     assert {f['thread_id'] for f in primary['functions']}=={10,11}
-    assert {r['frame']['thread_id'] for r in result['related_thread_analysis']}=={20,32,33}
+    assert not result.get('related_thread_analysis')
     payload=build_fence_window_payload(dict(windows=[result],trace_count=1))
     assert len(payload['frame']['items'])==1
-    assert payload['frame']['items'][0]['trace_evidence']['target']['thread_order']==['10','11','20','32','33']
+    assert set(payload['frame']['items'][0]['trace_evidence']['target'].get('thread_order',
+        [t['thread_key'] for t in payload['frame']['items'][0]['trace_evidence']['target']['tracks']]))=={'10','11'}

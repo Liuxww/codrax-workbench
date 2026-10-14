@@ -6,6 +6,7 @@ entry points remain unchanged and do not depend on it.
 from collections import defaultdict, deque
 from copy import copy
 from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
 from bisect import bisect_right
 import heapq
 import hashlib
@@ -486,7 +487,10 @@ def _blocked_leaf(functions,start_ns,end_ns):
 
 def _merge_interval_results(results):
     if not results:return None
-    merged=dict(results[0]);merged['states_ns']={state:0 for state in STATES};merged['unknown_ns']=0
+    from .analysis.fact_aggregation import merge_numbers
+    numeric=merge_numbers(results,STATES)
+    if numeric is None:numeric=_reference_merge_interval_numbers(results)
+    merged=dict(results[0]);merged['states_ns']=numeric['states_ns'];merged['unknown_ns']=numeric['unknown_ns']
     from .analysis.thread_business import merge_contexts
     context=merge_contexts(results)
     if context is not None:merged['thread_business_context']=context
@@ -500,26 +504,17 @@ def _merge_interval_results(results):
     resource['interrupt_totals_ns']={};resource['cpu_idle_totals_ns']={}
     kernel=dict(blocked_reasons=[],io_requests=[],d_intervals=[],io_intervals=[])
     for batch,result in enumerate(results):
-        for state,value in (result.get('states_ns') or {}).items():
-            merged['states_ns'][state]=merged['states_ns'].get(state,0)+int(value or 0)
-        merged['unknown_ns']+=int(result.get('unknown_ns') or 0)
         id_map={row.get('id'):(batch,row.get('id')) for row in result.get('functions',[])}
         for row in result.get('functions',[]):
             copy=dict(row);copy['id']=id_map.get(row.get('id'))
             copy['parent_id']=id_map.get(row.get('parent_id'))
             merged['functions'].append(copy)
         context=result.get('resource_context') or {}
-        for key in ('top_running_threads','target_runnable_intervals','target_runnable_priority_durations',
-                    'runnable_running_threads','target_running_intervals','cpu_frequency_points',
+        for key in ('top_running_threads','target_runnable_intervals',
+                    'target_running_intervals','cpu_frequency_points',
                     'cpu_frequency_intervals','cpu_frequency_limit_intervals','interrupt_intervals',
                     'cpu_idle_intervals'):
             resource[key].extend(context.get(key) or [])
-        for key in ('interrupt_totals_ns','cpu_idle_totals_ns'):
-            for name,value in (context.get(key) or {}).items():
-                resource[key][name]=resource[key].get(name,0)+int(value or 0)
-        resource['max_observed_cpu_frequency']=max(
-            int(resource.get('max_observed_cpu_frequency') or 0),
-            int(context.get('max_observed_cpu_frequency') or 0))
         for key in ('blocked_reasons','io_requests','d_intervals','io_intervals'):
             kernel[key].extend((result.get('kernel_wait_context') or {}).get(key) or [])
     merged['resource_context']=resource;merged['kernel_wait_context']=kernel
@@ -538,24 +533,36 @@ def _merge_interval_results(results):
                     requests[key]=dict(request,relationship=dict(request.get('relationship') or {},intervals=[]))
                 requests[key]['relationship']['intervals'].extend((request.get('relationship') or {}).get('intervals') or [])
         if requests:merged['network_requests']=list(requests.values())
-    priority_totals=defaultdict(int)
-    for row in resource['target_runnable_priority_durations']:
-        priority_totals[row.get('scheduler_priority')]+=int(row.get('duration_ns') or 0)
-    resource['target_runnable_priority_durations']=[
-        dict(scheduler_priority=priority,duration_ns=duration)
-        for priority,duration in sorted(priority_totals.items(),key=lambda item:(-item[1],str(item[0])))]
-    competitor_totals={}
-    for row in resource['runnable_running_threads']:
-        item=competitor_totals.setdefault(row.get('thread_id'),dict(row,running_ns=0,
-            equivalent_running_ns=0,frequency_covered_running_ns=0))
-        item['running_ns']+=int(row.get('running_ns') or 0)
-        item['equivalent_running_ns']+=int(row.get('equivalent_running_ns',row.get('running_ns')) or 0)
-        item['frequency_covered_running_ns']+=int(row.get('frequency_covered_running_ns') or 0)
-        item['cpu_load']=item['equivalent_running_ns']/1e6
-    resource['runnable_running_threads']=sorted(competitor_totals.values(),
-        key=lambda row:(-row['running_ns'],row.get('thread_id') or 0))
+    for key in ('interrupt_totals_ns','cpu_idle_totals_ns','max_observed_cpu_frequency',
+                'target_runnable_priority_durations','runnable_running_threads'):resource[key]=numeric[key]
     merged['aggregation']='disjoint_sleep_blocker_intervals'
     return merged
+
+
+def _reference_merge_interval_numbers(results):
+    """Exact unsupported-number domain; native scopes do not use this arithmetic."""
+    output=dict(states_ns=dict.fromkeys(STATES,0),unknown_ns=0,interrupt_totals_ns={},cpu_idle_totals_ns={},
+        max_observed_cpu_frequency=int((results[0].get('resource_context') or {}).get('max_observed_cpu_frequency') or 0))
+    priorities=defaultdict(int);competitors={}
+    for result in results:
+        for state,value in (result.get('states_ns') or {}).items():
+            output['states_ns'][state]=output['states_ns'].get(state,0)+int(value or 0)
+        output['unknown_ns']+=int(result.get('unknown_ns') or 0)
+        context=result.get('resource_context') or {}
+        for field in ('interrupt_totals_ns','cpu_idle_totals_ns'):
+            for name,value in (context.get(field) or {}).items():output[field][name]=output[field].get(name,0)+int(value or 0)
+        output['max_observed_cpu_frequency']=max(output['max_observed_cpu_frequency'],int(context.get('max_observed_cpu_frequency') or 0))
+        for row in context.get('target_runnable_priority_durations') or []:priorities[row.get('scheduler_priority')]+=int(row.get('duration_ns') or 0)
+        for row in context.get('runnable_running_threads') or []:
+            item=competitors.setdefault(row.get('thread_id'),dict(row,running_ns=0,equivalent_running_ns=0,frequency_covered_running_ns=0))
+            item['running_ns']+=int(row.get('running_ns') or 0)
+            item['equivalent_running_ns']+=int(row.get('equivalent_running_ns',row.get('running_ns')) or 0)
+            item['frequency_covered_running_ns']+=int(row.get('frequency_covered_running_ns') or 0)
+            item['cpu_load']=item['equivalent_running_ns']/1e6
+    output['target_runnable_priority_durations']=[dict(scheduler_priority=priority,duration_ns=duration)
+        for priority,duration in sorted(priorities.items(),key=lambda item:(-item[1],str(item[0])))]
+    output['runnable_running_threads']=sorted(competitors.values(),key=lambda row:(-row['running_ns'],row.get('thread_id') or 0))
+    return output
 
 
 def _sleep_investigations(raw,tid,start_ns,end_ns,functions,backend,operators,query):
@@ -2185,7 +2192,7 @@ def run_manifest(manifest,cache_path,backend='numpy',workers=1,analysis_version=
         result=list(map(_worker,tasks))
     else:
         # One Trace per process task: preserve ordering within each Trace.
-        with ProcessPoolExecutor(max_workers=workers) as pool:
+        with ProcessPoolExecutor(max_workers=workers,mp_context=get_context('spawn')) as pool:
             result=list(pool.map(_worker,tasks,chunksize=1))
     return dict(schema='trace-vnext-results/1',synthetic=data.get('synthetic',False),
         backend=backend,workers=workers,elapsed_ms=round((perf_counter()-started)*1000,3),

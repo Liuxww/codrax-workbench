@@ -16,6 +16,35 @@ def run(observation,result,**kwargs):
     return rules.analyze_observation(observation,dict(result=result),**kwargs)
 
 
+def test_wait_diagnostic_counts_are_native_and_do_not_rescan_blocker_functions(monkeypatch):
+    ms=1_000_000
+    leaf=dict(states_ns={'running':50*ms},unknown_ns=0,functions=[
+        dict(id=1,name='decode',start_ns=0,end_ns=50*ms,complete=True,
+            scheduler_coverage_complete=True,states_ns={'running':50*ms}),
+        dict(id=2,name='incomplete',start_ns=0,end_ns=ms,complete=False,states_ns={'running':0}),
+        dict(id=3,name='trace_counter',marker_type='C',start_ns=0,end_ns=0,complete=True)],
+        resource_context={'target_running_intervals':[dict(start_ns=0,end_ns=50*ms)]})
+    root=dict(states_ns={'sleep':50*ms},functions=[],sleep_investigation={'top_blocker':dict(
+        thread_id=20,thread_name='worker',contribution_ns=50*ms,result=leaf)})
+    observation=dict(observation_id='counts',thread_id=10,start_ns=0,end_ns=50*ms)
+    native=frame_kernel.analyze
+    monkeypatch.setattr(frame_kernel,'analyze',lambda *args:None)
+    expected=run(observation,root)
+    monkeypatch.setattr(frame_kernel,'analyze',native)
+    original=rules._build_sleep_detail;seen=[]
+    def project(top,blocker,classification,policy):
+        assert blocker.function_counts is not None
+        seen.append(blocker.function_counts)
+        class Unreadable(list):
+            def __iter__(self):raise AssertionError('blocker functions rescanned for diagnostic counts')
+        blocked=rules.BlockerEvidence(dict(blocker.result,functions=Unreadable()),blocker.states,
+            blocker.cause,blocker.function_counts)
+        return original(top,blocked,classification,policy)
+    monkeypatch.setattr(rules,'_build_sleep_detail',project)
+    assert run(observation,root)==expected
+    assert seen==[(2,1)]
+
+
 def test_random_complete_outputs_equal_existing_path(monkeypatch):
     rng=random.Random(470);native=frame_kernel.analyze
     for _ in range(120):

@@ -716,10 +716,11 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   }
 
   function getFrameRootCauses(item){
+    const problems=(item?.target?.problem_causes||[]).map(x=>x.label).filter(Boolean);
     if(item?.baseline_match?.matched){
-      return (item.difference_results||[]).slice(0,3).map(x=>x.root_cause).filter(Boolean);
+      return [...new Set([...(item.difference_results||[]).slice(0,3).map(x=>x.root_cause).filter(Boolean),...problems])];
     }
-    return (item?.target?.analysis_results||[]).slice(0,3).map(x=>x.root_cause).filter(Boolean);
+    return [...new Set([...(item?.target?.analysis_results||[]).slice(0,3).map(x=>x.root_cause).filter(Boolean),...problems])];
   }
 
 
@@ -842,6 +843,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
 
             <div class="core-impact-badge">
               影响 ${esc(issue.affected_frames ?? 0)} 帧（${esc(issue.total_frame_ratio ?? 0)}%）
+              ${issue.aggregation_basis==='all_supported_mechanisms'?`<br>${issue.measured_impact_ms==null?'影响时长待量化':`已量化 ${issue.impact_exact?'':'至少 '}${esc(displayNumber(issue.measured_impact_ms))} ms`}`:''}
             </div>
           </div>
 

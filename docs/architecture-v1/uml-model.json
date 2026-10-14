@@ -119,7 +119,8 @@
         "run(task, manifest): ResultSetRef",
         "on_cancel(reason): void",
         "resume(checkpoint): void",
-        "freeze_plan(candidates_digest, plan_revision): BudgetLedgerRef"
+        "freeze_plan(candidates_digest, plan_revision): BudgetLedgerRef",
+        "own_parse_pool(workers): spawn; reuse across cases; drain producers before shutdown"
       ]
     },
     "WorkPlanner": {
@@ -303,6 +304,7 @@
         "projection_metadata(view, windows): FactView",
         "prepare_state_columns(facts, selection): PreparedStateColumns",
         "prepare_cohort_measurements(facts): RawMeasurementBatch",
+        "merge_disjoint_scope_numbers(facts): MergedFactHeaders",
         "validate(facts): QualitySummary"
       ]
     },
@@ -388,6 +390,7 @@
         "select_fence_window(raw frame bounds, endpoint gaps): WindowPlan",
         "select_fence_thread_intervals(previous/current markers): ThreadScopes",
         "select_application_window(raw frame markers): WindowPlan",
+        "select_legacy_fence(application frames, endpoint streams): WindowPlan",
         "match_application_frames(selected frames, optional chains): Associations"
       ]
     },
@@ -401,7 +404,8 @@
       "kind": "cpp",
       "members": [
         "evaluate(scope, facts, policy): DecisionSet",
-        "choose_priority_rows(raw_durations, policy): PriorityChoices"
+        "choose_priority_rows(raw_durations, policy): PriorityChoices",
+        "measure_scope_diagnostics(stack flags, states): DiagnosticCounts"
       ]
     },
     "DependencyInvestigator": {
@@ -410,6 +414,7 @@
         "investigate(wait_graph, budget): DependencyResult",
         "investigate_batch(wait_graphs, budgets): DependencyResults",
         "plan_sleep_chain(source, scope, ancestry, budget): DependencyFactPlan",
+          "locate_blocked_calls(scope, intervals): BlockedCallPositions",
         "DependencyFactPlan: nodes, requests, request_ranges, remaining_budget"
       ]
     },
@@ -420,8 +425,9 @@
         "compare_batch(raw_pairs, policies, budgets): DifferenceResults",
         "plan_pair_admission_batch(raw_headers, policy): PairAdmissionPlans",
         "measure_and_investigate_batch(raw_scopes, frames): ResultBatch",
+        "bind_running_interrupt_delta(measured slots): RunningScope",
         "plan_function_candidates(raw_deltas, marker_completeness, policy): CandidateWorkPlan",
-          "select_blocker_network_witness(raw_mechanisms, exclusions): StateWitness",
+        "select_blocker_network_witness(raw_mechanisms, exclusions): StateWitness",
         "reduce_candidate_batch(raw_pairs, raw_candidate_measures): DifferenceDecisions"
       ]
     },
@@ -435,9 +441,11 @@
         "measure_resource_groups(raw_rows, slots): ResourceSummaryBatch",
         "rank_fence_impacts(stage_scopes, evidence): StageRanking",
         "measure_fence_explanation_coverage(raw stages, gap union): Coverage",
+        "problem_impacts(compact verified contributions): ProblemMeasurements",
+        "problem_totals(observation memberships): RankedProblems",
         "measure_batch(scopes): RawMeasurementBatch",
         "measure_pair_differences(raw_summaries): PairMeasurementBatch",
-          "borrow_pair_comparison_columns(functions, resource slots): PairMeasurementBatch",
+        "borrow_pair_comparison_columns(functions, resource slots): PairMeasurementBatch",
         "measure_competitors(scopes, resources): ResourceMeasurementBatch"
       ]
     },
@@ -910,6 +918,12 @@
         "with_progress(root, row): safe live projection",
         "terminal snapshot persisted in status transaction"
       ]
+    },
+    "ParseExecution": {
+      "kind": "interface",
+      "members": [
+        "submit(function, small_task): Future (borrowed run-owned spawn pool)"
+      ]
     }
   },
   "views": [
@@ -1198,7 +1212,8 @@
         "ProcessTree",
         "ParserAdmission",
         "ProgressWriter",
-        "JobProgressSnapshot"
+        "JobProgressSnapshot",
+        "ParseExecution"
       ],
       "edges": [
         [
@@ -1356,6 +1371,18 @@
           "JobProgressSnapshot",
           "dependency",
           "final status snapshot"
+        ],
+        [
+          "AnalysisWorkflow",
+          "ParseExecution",
+          "dependency",
+          "run-owned spawn pool"
+        ],
+        [
+          "AnalysisWorker",
+          "ParseExecution",
+          "dependency",
+          "case slot bounded submissions"
         ]
       ]
     },

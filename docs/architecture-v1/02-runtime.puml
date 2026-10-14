@@ -10,6 +10,7 @@ class AnalysisWorkflow <<service>> {
   +on_cancel(reason): void
   +resume(checkpoint): void
   +freeze_plan(candidates_digest, plan_revision): BudgetLedgerRef
+  +own_parse_pool(workers): spawn; reuse across cases; drain producers before shutdown
 }
 class WorkPlanner <<service>> {
   +plan(manifest, scope): WorkUnitStream
@@ -144,6 +145,9 @@ class JobProgressSnapshot <<module>> {
   +with_progress(root, row): safe live projection
   +terminal snapshot persisted in status transaction
 }
+interface ParseExecution <<interface>> {
+  +submit(function, small_task): Future (borrowed run-owned spawn pool)
+}
 AnalysisWorkflow ..> WorkPlanner : bounded stream
 AnalysisWorkflow ..> WorkExecutorPort : dispatch
 AnalysisWorkflow ..> ResourceScheduler : acquire / release
@@ -170,4 +174,6 @@ ResourceScheduler ..> ProgressWriter : monitor without SQLite writes
 AnalysisWorker ..> ProgressWriter : worker progress without SQLite writes
 ResourceScheduler ..> JobProgressSnapshot : merge runtime telemetry
 AnalysisWorker ..> JobProgressSnapshot : final status snapshot
+AnalysisWorkflow ..> ParseExecution : run-owned spawn pool
+AnalysisWorker ..> ParseExecution : case slot bounded submissions
 @enduml

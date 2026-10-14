@@ -288,6 +288,31 @@ def test_combined_runnable_scope_receives_measured_frequency_and_limit_delta():
     assert paired.investigate_pairs(values)==serial(values)
 
 
+@pytest.mark.parametrize('baseline_irq',[0,60_000_000,80_000_000])
+def test_interrupt_delta_is_bound_from_measured_slots_without_python_precomputation(monkeypatch,baseline_irq):
+    from perfsage.analysis import paired_frame_kernel,core,rules
+    if not paired_frame_kernel.available():pytest.skip('interrupt slot binding unavailable')
+    values=pairs(1);target,baseline=values[0]
+    target['result']['states_ns']={'running':100_000_000}
+    target['result']['functions'][0]['states_ns']={'running':100_000_000}
+    target['result']['resource_context']['interrupt_totals_ns']={'irq':60_000_000}
+    baseline['result']['resource_context']['interrupt_totals_ns']={'irq':baseline_irq}
+    expected=serial(values)
+    serial_packet=paired._prepare_pairs(values)[0]
+    reference=rules.analyze_observation(serial_packet[2],serial_packet[2],{}, {},'running')[0][0]
+    original=core.prepare_running_scope;seen=[]
+    def prepare(observation,result,comparison,*args,**kwargs):
+        seen.append(dict(comparison.get('resource_delta') or {}))
+        return original(observation,result,comparison,*args,**kwargs)
+    monkeypatch.setattr(core,'prepare_running_scope',prepare)
+    packet=paired._prepare_pairs(values,prepare_roots=True)[0]
+    assert seen and all(not row for row in seen)
+    assert packet[3]['resource_delta']['interrupt_delta_ns']=={'irq':60_000_000-baseline_irq}
+    actual=rules.analyze_observation(packet[2],packet[2],{}, {},'running')[0][0]
+    assert actual==reference
+    assert paired.investigate_pairs(values)==expected
+
+
 @pytest.mark.parametrize('stage',['measurement','candidates'])
 def test_cancellation_between_stages_prevents_next_native_submission(monkeypatch,stage):
     values=pairs(2);before=deepcopy(values);cancelled=[False];calls=record(monkeypatch)
@@ -312,7 +337,7 @@ def test_cancellation_between_stages_prevents_next_native_submission(monkeypatch
 def test_native_function_candidate_plan_equals_oracle_without_extra_decision_call(monkeypatch):
     from perfsage.interval_ops import native_library
     from perfsage.analysis.decision_kernel import _bound
-    if _bound(native_library(),'perfsage_frame_engine_abi',())()!=9:
+    if _bound(native_library(),'perfsage_frame_engine_abi',())()!=10:
         pytest.skip('function candidate frame ABI unavailable')
     values=pairs(8)
     names=('doFrame 12','Choreographer#doFrame 123','H:ReceiveVsync anything','H:OnVsyncEvent',
@@ -343,7 +368,7 @@ def test_pair_candidate_threshold_participates_in_invocation_cache_identity(monk
     from perfsage.interval_ops import native_library
     from perfsage.analysis.decision_kernel import _bound
     from perfsage.analysis.rules import _project_observation
-    if _bound(native_library(),'perfsage_frame_engine_abi',())()!=9:
+    if _bound(native_library(),'perfsage_frame_engine_abi',())()!=10:
         pytest.skip('function candidate frame ABI unavailable')
     packet=paired._prepare_pairs(pairs(1))[0]
     view=packet[2];calls=record(monkeypatch)

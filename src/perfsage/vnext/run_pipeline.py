@@ -38,6 +38,11 @@ class InvestigationExecution(Protocol):
     def pairs(self, pairs, constraints, policy): ...
 
 
+class ParseExecution(Protocol):
+    """Submit small parser jobs; pool lifetime belongs to the run owner."""
+    def submit(self, function, task): ...
+
+
 @dataclass(frozen=True)
 class AnalysisContext:
     """Run identity, imported configuration snapshot and orchestration resources."""
@@ -53,6 +58,7 @@ class AnalysisContext:
     publication_guard: Callable = nullcontext
     investigation_runtime: Optional[InvestigationExecution] = None
     source_lifecycle: Optional['BatchSourceLifecycle'] = None
+    parse_executor: Optional[ParseExecution] = None
 
 
 @dataclass(frozen=True)

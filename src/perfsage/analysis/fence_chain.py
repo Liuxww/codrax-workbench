@@ -53,6 +53,22 @@ def application_window_indices(frames,start,end,threshold):
     return [int(value) for value in output]
 
 
+def legacy_fence_indices(frames,endpoints,start,end,threshold):
+    from ..interval_ops import native_library
+    library=native_library();pointer=ctypes.POINTER(ctypes.c_int64)
+    if not hasattr(library,'perfsage_select_legacy_fence'):
+        raise RuntimeError('Legacy Fence scope kernel unavailable; rebuild the C++ library')
+    encoded=np.asarray([(r['thread_id'],r['start_ns'],r['end_ns'],r.get('marker_complete',True))
+        for r in frames],dtype=np.int64).reshape((-1,4))
+    markers=np.asarray(endpoints,dtype=np.int64).reshape((-1,8));output=np.full(8,-1,dtype=np.int64)
+    call=_bound(library,'perfsage_select_legacy_fence',(pointer,ctypes.c_size_t,pointer,ctypes.c_size_t,
+        ctypes.c_int64,ctypes.c_int64,ctypes.c_int64,pointer))
+    if call(encoded.ctypes.data_as(pointer),len(encoded),markers.ctypes.data_as(pointer),len(markers),
+            start,end,threshold,output.ctypes.data_as(pointer)):
+        raise ValueError('Invalid legacy Fence scope facts')
+    return [int(value) for value in output]
+
+
 def match_application_frames(frames,chains):
     """Optional association to the original selected frame, decided natively."""
     from ..interval_ops import native_library

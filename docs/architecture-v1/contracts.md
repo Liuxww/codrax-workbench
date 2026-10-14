@@ -2,6 +2,16 @@
 
 类图提供结构，本契约提供行为。开发和替换实现必须同时遵守二者；性能优化不能以改变第一条根因、取证范围、优先级、预算或冻结基线作为代价。
 
+## 当前修正：Fence 旧路径恢复与机制概览 V1（2026-10-14）
+
+本节覆盖下文前两次 Fence 关联方案的运行入口。窗口恢复 37d6d51 之前的应用侧取证：长帧选择与 PresentFence 等待／信号前序帧关联。局部决策仍在 C++，不退回两套运行规则；perfsage_select_legacy_fence 借用帧四列和端点八列，输出八列（应用帧、间隔、锚点、时间语义、线程与最多两帧前序）。保持线程／显示流、Fence 序号连续性、刷新率变化、静止／主动限帧排除、等时跨线程歧义和信号／等待语义。端点顺序索引每流仅持有一份，Gap 借用索引，避免复制形成平方级内存。长帧继续联合精确帧号 RenderThread，短帧进入原序列和连续查询。不再调用 RS 逆链或主动系统线程扩展；真实阻塞依赖调查保持原规则。
+
+新生成分析和窗口报告带 problem_aggregation_version=supported-mechanism-overview/1。缺标记的旧数据输出保持原契约。新版仅改变报告问题聚合：所有已支持机制进入 compact problem_causes；统一机制 ID 与已知函数证据，不从自由文本或线程名推断同机制。Shader 编译别名归 shader_compile，等待机制保持独立，主结论原名／顺序不改；补充展示原文保存在 original_root_cause。mechanism_key 是报告内类别键，不是持久历史问题身份。
+
+StatisticsProjector 的 perfsage_problem_impacts 接收六列（机制、原因、证据起止、实测量或 -1、精确区间标志），C++ 对相同机制、同一观测的可证明区间取并集并限于观测预算；不具完整区间证明时仅取实测贡献最大值作为保守下界，不累加重叠证据。输出每机制三列（量、精确、已量化）及主要机制位置。perfsage_problem_totals 接收机制／观测／量／精确四列和 exclusive 标志，按观测身份去重、累计、记录未知并排序；exclusive 只保留每观测最大正已量化量，故分布不重复计数。量是机制观测贡献，不代表优化收益或干预证明。
+
+原 core_issues 和 root_cause_distribution 保留在 primary_core_issues／primary_root_cause_distribution；默认概览改用全机制问题和独占已量化主要机制分布。原全局确认、解释和未检查账本不改，未知不转正常。LLM 候选、仅关联线程解释和未支持记录不进入确认量；预测收益不当实测耗时。紧凑报告摘要保留问题量和区间头部，不重新读取全部事实。两项原生统计符号及旧 Fence 符号纳入 doctor；部署需重编译，事实缓存版本不变。
+
 ## 当前窗口 Fence 入口：应用帧为主，链路为附加证据（2026-10-14）
 
 本节覆盖下文历史端点方案的运行入口。Fence 倒序链路只定位应用帧范围；该范围交给原应用标记长帧／多短帧选择（perfsage_select_application_window）和原有忙碌间隔、连续区间查询。没有链路时按原应用标记查找，不以关联失败降低已找到帧的状态。主线程与 RenderThread 继续通过共同精确帧号的联合事实路径分析，已有第一条根因、顺序和统计不变。新链不再决定长短帧模式、不重新按各线程端点间隔排行主根因，也不以新覆盖率门槛否定原结果。
@@ -14,6 +24,12 @@ AnalyzedCandidates.related_details 与主 details 分开借用有界结果，默
 
 ### 统一资源测量
 
+Sleep源计划的所有已选区间通过perfsage_blocked_leaves_many一次定位阻塞函数。相同作用域的节点索引、非栈包装穿透、子区间并集、祖先深度和Binder父节点仅准备一次；每个区间仍按独占覆盖、深度、开始时间和原名称次序选择，完全相同分数保留原行次序。半开边界、不完整调用的原定位语义和缺父节点结果保持。Python只恢复原行ID及标签；blocked_leaf单区间接口委托同一批量实现，旧perfsage_blocked_leaf原生符号删除。不支持区间独立保留原参考，不影响可表示兄弟；无新取证范围或预算，所有输入验证后才交付结果，部署需重编译。
+
+已退役的私有单对包装_project_pair_measurement与_resource_delta不再提供；单对业务委托measure_pair／measure_pairs有界路径，完整预计算结果由共用批量投影恢复，不建立旧名兼容转发。资源统计行为验证使用实际measure_pair入口。仓库构建只保留scripts/build_vnext_native.py直接委托正式build_native模块，旧build_interval_ops.py转发删除；安装构建命令与原参数保持。
+
+不相交阻塞区间的事实合并通过perfsage_merge_fact_numbers一次提交(slot,operation,a,b,c,lexical_rank,order_kind)七列。C++按槽位执行有溢出检查的三轴求和或最大值，优先级按时长降序及原str身份次序、竞争线程按Running降序及原TID次序；相等时保持输入次序，全部验证后才发布。Python负责槽位身份与原函数／父节点重编号、证据列表装配和标签恢复，不重复执行这些求和与数值排序。竞争线程的展示元数据采用第一条原记录；缺字段及等价Running回退口径不变。无法表示的整数或TID类型沿既定精确参考域处理，不截断。此为上游事实准备组合点，不改变等待链查询、区间、预算或缓存版本。
+
 InvestigationRuntime的分发视图只移除展示／恢复对象frame_trace、frame_trace_window、frame_timeline及continuation；分析事实保持原字段和值，不深复制函数／资源列。该视图只供计算分发使用，不替换父进程观察记录、报告证据或缓存身份。普通根因、双帧目标和基线使用同一过滤边界；可序列化性不是删减分析证据的理由。
 
 调查计算使用运行所有者的有界线程池，每批最多8个窗口，活动批数不超过当前执行的capacity。C++数值计算经CDLL释放GIL，帧事实不再跨调查子进程序列化；输出仍按输入位置恢复，缓存提交、预算和发布仍由调用方处理。每次MechanismFacts调用拥有独立函数列表头及测量描述符，借用不可变记录与数值列；不能原地修改源记录、共享列或释放其他调用的拥有者。取消检查、错误传播和运行结束等待计算退出保留，线程池不负责停止外部解析工具。
@@ -24,15 +40,17 @@ Python fact_summaries作为群组测量的窄装配入口，输入事实作用�
 
 core.measure_analysis_scopes默认保持原两列标签结果。仅内部双帧调用选择with_columns时追加不可变函数测量列，并延迟新作用域的函数字典投影；此时对应函数标签结果可为None，由测量列恢复最终比较字段。列的拥有者随Prepared作用域／NumPy数组保留，不产生跨进程句柄。合并帧直接借用既有同批测量列，普通测量借用同一个measurement_columns组合点；删除重复列提取包装及逐对投影回调，不先展开函数字典再编码。
 
-测量帧绑定ABI 4包含comparison_rows、comparison_deltas及comparison_order三个调用方缓冲，按原links名称顺序返回目标／基线四轴、差值及影响排序。resource_links／resource_count映射双侧已测量汇总槽位，-1表示该侧无该键且使用原零基值；resource_differences返回有溢出检查的整数差值。合并双帧ABI 4在同次测量／根因调用内完成这些输出，最终函数见证复用comparison_order，不再单独排序。Python只恢复函数和资源比较字段，不重新拼装数值、提交差值或建立中间双侧资源字典。无调查分支及既定不支持数值域仍委托独立完整测量，不改变双侧基础统计。只有整个原生调用成功才消费缓冲，失败或取消不得发布部分比较；旧绑定库不按新布局调用，部署必须重编译。这是已支持原始双帧范围的同次比较，不表示所有递归事实交付已迁移。
+测量帧绑定ABI 5包含comparison_rows、comparison_deltas及comparison_order三个调用方缓冲，按原links名称顺序返回目标／基线四轴、差值及影响排序。resource_links／resource_count三列映射双侧已测量汇总槽位及中断标记，-1表示该侧无该键且使用原零基值；resource_differences返回有溢出检查的整数差值。C++从中断标记行绑定原Running调查的interrupt_deltas，不在Python预计算；名称归一化后的后值覆盖和原正增量判定不变。合并双帧ABI 5在同次测量／根因调用内完成这些输出，最终函数见证复用comparison_order，不再单独排序。Python只恢复函数和资源比较字段，不重新拼装数值、提交差值或建立中间双侧资源字典。无调查分支及既定不支持数值域仍委托独立完整测量，不改变双侧基础统计。只有整个原生调用成功才消费缓冲，失败或取消不得发布部分比较；旧绑定库不按新布局调用，部署必须重编译。这是已支持原始双帧范围的同次比较，不表示所有递归事实交付已迁移。
 
-合并双帧ABI 4的excluded轴为17项：原九项机制、priority_inversion，以及NETWORK_NAMES顺序的七项网络机制。阻塞线程主结论不足且未受身份／调度守卫排除时，C++读取同次网络机制输出，按原投影次序选择首个未被排除的支持项；不得以耗时重新排序或覆盖有效主结论。该网络贡献沿原等待依赖逐级取min，再按对应基线状态总量上界做保守差异裁决。网络标签、源行和区间由原投影恢复；无新查询、预算或缓存版本，旧ABI不按17项轴调用。
+合并双帧ABI 5的excluded轴为17项：原九项机制、priority_inversion，以及NETWORK_NAMES顺序的七项网络机制。阻塞线程主结论不足且未受身份／调度守卫排除时，C++读取同次网络机制输出，按原投影次序选择首个未被排除的支持项；不得以耗时重新排序或覆盖有效主结论。该网络贡献沿原等待依赖逐级取min，再按对应基线状态总量上界做保守差异裁决。网络标签、源行和区间由原投影恢复；无新查询、预算或缓存版本，旧ABI不按17项轴调用。
 
 统一分析测量ABI 2的ResourceMeasurement追加aggregate_rows四列(slot,a,b,operation)、aggregate_count、aggregate_totals和aggregate_slots。operation 0累加a，1按来源顺序赋值a，2累加max(0,b-a)。竞争线程及阻塞调用按原文本身份合并，中断／空闲字段保持字符串键归一化后的后值覆盖；I/O保留原逐条时长求和口径。整数运算使用有溢出检查的int64，无法安全编码的输入委托既定精确参考域。资源总量及频率下标先在内核私有存储完成，全部函数测量成功后才写入调用方数组；Python只恢复标签和原频率标量类型，不新增逐帧统计调用。资源摘要仅附着本次测量的频率二元组，不进入持久事实或缓存身份；每次公开投影拥有自己的字典。
 
 ### 帧优先级选择
 
-帧根因内核ABI 9的Aux直接借用target_priorities及blocker_priorities三列(duration,known,priority)，显式传入平台已解析的优先级语义和低优先级策略。priority_choices返回目标行、阻塞行、目标时长及最小时长。目标候选包含未知优先级行，阻塞候选只选择已知行；相等时长保留输入次序，阻塞候选为空时使用原target_scheduler_priority回退。目标比例门槛、阻塞贡献分类及双帧见证在同次帧计算中使用这些选择，Python只恢复原行和标签。旧预计算低时长、门槛及阻塞优先级时长字段删除；不以新增C++路径改变线程优先级的平台语义或公开输出。
+帧根因内核ABI 10的Aux直接借用target_priorities及blocker_priorities三列(duration,known,priority)，显式传入平台已解析的优先级语义和低优先级策略。priority_choices返回目标行、阻塞行、目标时长及最小时长。目标候选包含未知优先级行，阻塞候选只选择已知行；相等时长保留输入次序，阻塞候选为空时使用原target_scheduler_priority回退。目标比例门槛、阻塞贡献分类及双帧见证在同次帧计算中使用这些选择，Python只恢复原行和标签。旧预计算低时长、门槛及阻塞优先级时长字段删除；不以新增C++路径改变线程优先级的平台语义或公开输出。
+
+ABI 10的Aux追加diagnostic_functions两列(stack,complete)与行数；完整标记沿用原complete及scheduler_coverage_complete默认语义，计数不去重调用、不排除Binder包装层。每个Output同次返回function_counts(同步栈函数数,完整同步栈函数数)及known_state_total。原计数范围不包含counter／async。BlockerEvidence仅借用已完成子节点的两个计数，展示不重新遍历函数，根因投影不重复求已知状态和；未执行子节点或既定参考域仍保持原完整诊断。原始函数、首根因、范围和预算不变；新增值不进入持久事实或缓存身份，部署需重编译。
 
 ### 官方供给列的源内复用
 
@@ -550,3 +568,9 @@ rank_window_fence_impacts 和 fence_explanation_coverage 借用八列（阶段�
 FunctionScope 的 calls 第 7 列扩展为事实类型：0 非栈标记、1 业务调用、2 Binder transaction 包装层。perfsage_function_wrapper_abi=1 表明原生库支持该语义，既有结构布局和函数 scope ABI 3 不变。Python 仅编码名称类型；C++ measure_function_scope 跳过包装层、连接同线程有效父子调用并重新计算独占耗时。含包装层的 ABI 3 预计算组由 C++ 判为需重新测量，不能沿用旧 Binder 叶子计量。真实子调用耗时只扣一次。原始函数事实、inclusive 计量和事务证据保留，事务不会贡献独立的根因候选或增加父调用次数。
 
 Sleep blocked_leaf 保留原事务证据索引，责任调用索引向上跳过 Binder 及非栈标记；缺父节点或仅有循环时返回 -1。不跨线程找父节点，不以事务本身兜底根因。普通帧、Fence、启动与操作入口继续共用 analysis 的规则与归属内核；未能确认父调用不构成已支持的函数根因。
+
+### 2026-10-14 多线程用例准备的 spawn 解析池
+
+Python 运行编排在进入 prepared_batches 前创建一个显式 spawn 的 ProcessPoolExecutor，容量使用任务已经分配的 workers；AnalysisContext.parse_executor 只暴露 ParseExecution.submit。用例准备线程借用同一池，按原用例槽位预约提交，包含单 Trace 用例；不在这些线程内创建嵌套进程池，不依赖平台默认 fork 或 GIL 锁。池跨用例、解析分块和目标／基线复用，先排空准备线程及查询资源，再关闭解析池。未进入用例流水线的兼容入口也显式 spawn，单 worker 保持原进程内路径。共享池的 SYS 结果使用既有 store reference，避免在队列中序列化完整 Trace。
+
+不增加并发阈值或启动方式配置；不改事实、取证范围、结果顺序、缓存身份、取消检查及既有 BrokenProcessPool 重试约定。故障涉及 Python 进程生命周期，不属于 C++ 根因计算迁移。

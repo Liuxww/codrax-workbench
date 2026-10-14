@@ -50,6 +50,7 @@ class BlockerEvidence:
     result: Dict[str, Any]
     states: Dict[str, Any]
     cause: Optional[Dict[str, Any]]
+    function_counts: Optional[Tuple[int, int]] = None
 
 
 @dataclass(frozen=True)

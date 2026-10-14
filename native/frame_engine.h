@@ -15,6 +15,7 @@ struct PerfsageFrameAux {
     const double* target_priorities;size_t target_priority_count; // duration,known,priority
     const double* blocker_priorities;size_t blocker_priority_count;
     double low_minimum_ms,low_minimum_ratio;int64_t runnable_duration;
+    const int64_t* diagnostic_functions;size_t diagnostic_function_count; // stack,complete flags
 };
 // Prepared attributed thread scopes, not published hypotheses. Input buffers
 // are borrowed synchronously. Native traversal owns cycle/depth gates and
@@ -48,6 +49,7 @@ struct PerfsageFrameOutput {
     const int64_t* scenario_columns[4];size_t scenario_sizes[4];
     const int64_t* pair_functions;size_t pair_function_size; // status (skip/incomplete/work),amount
     int64_t priority_choices[4]; // target row,blocker row,target duration,target minimum
+    int64_t function_counts[2],known_state_total;
 };
 PERFSAGE_KERNEL int perfsage_frame_engine_abi();
 
@@ -75,7 +77,7 @@ struct PerfsageFrameMeasurementBinding {
     int64_t* comparison_rows; // link_count rows, target/base calls,Running,wall,exclusive Running
     int64_t* comparison_deltas; // link_count rows of four differences
     int64_t* comparison_order; // stable descending max(Running,wall) difference
-    const int64_t* resource_links;size_t resource_count; // target/base aggregate slots; -1 absent
+    const int64_t* resource_links;size_t resource_count; // target/base slots,interrupt flag; -1 absent
     int64_t* resource_differences;
 };
 PERFSAGE_KERNEL int perfsage_measured_frames_abi();

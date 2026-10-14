@@ -330,6 +330,68 @@ PERFSAGE_KERNEL int perfsage_match_application_frames(const int64_t* frames,size
 } catch(...) {return 4;}
 
 // Established application-marker long/multi selection.
+// Historic app-side Fence admission. Frame rows tid,start,end,complete;
+// endpoint rows tid,display,serial,start,end,signal,valid,refresh identity.
+PERFSAGE_KERNEL int perfsage_select_legacy_fence(const int64_t* frames,size_t n,
+        const int64_t* endpoints,size_t m,int64_t start,int64_t end,int64_t threshold,int64_t* out) try {
+    if((n&&!frames)||(m&&!endpoints)||!out||end<=start||threshold<=0)return 2;
+    std::fill(out,out+8,int64_t(-1));
+    struct Gap {int64_t a,b,anchor,kind,tid;const std::vector<int64_t>* starts;};
+    std::map<std::tuple<int64_t,int64_t,int64_t>,std::vector<size_t>> streams;
+    std::vector<std::tuple<int64_t,int64_t,int64_t>> stream_order;
+    std::map<std::tuple<int64_t,int64_t,int64_t>,std::vector<int64_t>> stream_starts;
+    for(size_t i=0;i<m;++i){auto r=endpoints+i*8;auto key=std::make_tuple(r[5],r[0],r[1]);
+        if(streams.find(key)==streams.end())stream_order.push_back(key);streams[key].push_back(i);}
+    std::vector<Gap> gaps;
+    auto overlap=[&](int64_t a,int64_t b){return std::max(int64_t(0),std::min(b,end)-std::max(a,start));};
+    auto add=[&](int64_t a,int64_t b,int64_t anchor,int64_t kind,int64_t tid,const std::vector<int64_t>& stamps){
+        if(b-a>threshold&&overlap(a,b)>0)gaps.push_back({a,b,anchor,kind,tid,&stamps});};
+    for(const auto& key:stream_order) {
+        auto& ids=streams[key];
+        std::stable_sort(ids.begin(),ids.end(),[&](size_t a,size_t b){return endpoints[a*8+4]<endpoints[b*8+4];});
+        auto& stamps=stream_starts[key];
+        for(auto i:ids){auto r=endpoints+i*8;stamps.push_back(r[5]?r[4]:r[3]);}
+        std::sort(stamps.begin(),stamps.end());stamps.erase(std::unique(stamps.begin(),stamps.end()),stamps.end());
+        for(size_t j=1;j<ids.size();++j) {
+            auto p=endpoints+ids[j-1]*8,c=endpoints+ids[j]*8;
+            if(c[2]>=0&&c[2]!=p[2]+1)continue;
+            if(c[5]&&(!p[6]||!c[6]||p[7]!=c[7]))continue;
+            add(p[4],c[4],c[5]?c[4]:c[3],c[5]?2:0,c[0],stamps);
+        }
+        for(auto i:ids){auto r=endpoints+i*8;if(!r[5])add(r[3],r[4],r[3],1,r[0],stamps);}
+    }
+    Gap fallback{};
+    if(!gaps.empty())fallback=*std::max_element(gaps.begin(),gaps.end(),[](const Gap& a,const Gap& b){return a.b-a.a<b.b-b.a;});
+    std::stable_sort(gaps.begin(),gaps.end(),[&](const Gap& a,const Gap& b){
+        return std::make_tuple(overlap(a.a,a.b),a.b-a.a,a.b)>std::make_tuple(overlap(b.a,b.b),b.b-b.a,b.b);});
+    auto publish=[&](const Gap& gap){out[1]=gap.a;out[2]=gap.b;out[3]=gap.anchor;out[4]=gap.kind;out[5]=gap.tid;};
+    for(const auto& gap:gaps) {
+        int64_t selected=-1;std::vector<size_t> preceding;
+        for(size_t i=0;i<n;++i) {
+            auto r=frames+i*4;if(!r[3]||r[2]>gap.anchor)continue;
+            auto next=std::lower_bound(gap.starts->begin(),gap.starts->end(),r[2]);
+            if(next==gap.starts->end()||*next!=gap.anchor)continue;
+            preceding.push_back(i);
+            if(selected<0||std::make_pair(r[2],r[1])>std::make_pair(frames[selected*4+2],frames[selected*4+1]))selected=i;
+        }
+        if(selected<0)continue;
+        bool ambiguous=false;
+        for(auto i:preceding)if(frames[i*4+2]==frames[selected*4+2]&&frames[i*4]!=frames[selected*4])ambiguous=true;
+        if(ambiguous)continue;
+        publish(gap);out[0]=selected;
+        std::vector<size_t> prior;
+        for(auto i:preceding)if(frames[i*4]==frames[selected*4]&&frames[i*4+2]<=start)prior.push_back(i);
+        std::stable_sort(prior.begin(),prior.end(),[&](size_t a,size_t b){return frames[a*4+1]<frames[b*4+1];});
+        size_t used=0;
+        for(size_t j=prior.size()>2?prior.size()-2:0;j<prior.size();++j)
+            if(static_cast<int64_t>(prior[j])!=selected&&used<2)out[6+used++]=prior[j];
+        return 0;
+    }
+    if(!gaps.empty())publish(fallback);
+    return 0;
+} catch(...) {return 4;}
+
+// Established application-marker long/multi selection.
 // Rows: tid,start,end,prior,complete,observation overlap.
 PERFSAGE_KERNEL int perfsage_select_application_window(const int64_t* rows,size_t n,
         int64_t start,int64_t end,int64_t threshold,int64_t* out) try {

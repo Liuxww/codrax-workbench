@@ -189,13 +189,13 @@ def drive(raw,tid,start,end,functions,backend,operators,query,fetch,query_facts)
 
 
 def project_segments(raw,functions,entry,reference_leaf):
-    from .sleep_kernel import blocked_leaf
+    from .sleep_kernel import blocked_leaves_many
     from .frame_scope import blocked_call
     segments=[]
-    for (position,a,b),(graph,rank) in zip(entry['episodes'],entry['segments']):
+    leaves=blocked_leaves_many(functions,[(int(a),int(b)) for _,a,b in entry['episodes']])
+    for (position,a,b),(graph,rank),leaf_codes in zip(entry['episodes'],entry['segments'],leaves):
         a,b=int(a),int(b);observed=entry['graph'].project(graph)
         ranking=project_rank(rank,raw.get('thread_names',{}))
-        leaf_codes=blocked_leaf(functions,a,b)
         leaf=(functions[int(leaf_codes[0])] if leaf_codes[0]>=0 else None) if leaf_codes is not None else reference_leaf(functions,a,b)
         blocked=((functions[int(leaf_codes[1])] if leaf_codes[1]>=0 else None) if leaf_codes is not None else blocked_call(functions,leaf))
         thread=entry['thread']

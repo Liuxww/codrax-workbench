@@ -36,8 +36,8 @@ def available():
     from perfsage.interval_ops import native_library
     library=native_library()
     return (frame_kernel._engine_available(library) and core._measurement_available(library) and
-            _bound(library,'perfsage_measured_frames_abi',())()==4 and
-            _bound(library,'perfsage_paired_frames_abi',())()==4)
+            _bound(library,'perfsage_measured_frames_abi',())()==5 and
+            _bound(library,'perfsage_paired_frames_abi',())()==5)
 
 
 def execute(raw_pairs,packets,*,constraints,policy,check,projector):
@@ -94,10 +94,10 @@ def execute(raw_pairs,packets,*,constraints,policy,check,projector):
                            ('cpu_idle_ns','cpu_idle_delta_ns'),('blocked_callers','blocked_caller_delta')):
             labels=sorted({name for group in (target_slots,base_slots) for category,name in group if category==kind})
             for name in labels:
-                layout.append((field,name));resource_rows.append((target_slots.get((kind,name),-1),base_slots.get((kind,name),-1)))
+                layout.append((field,name));resource_rows.append((target_slots.get((kind,name),-1),base_slots.get((kind,name),-1),int(kind=='interrupt_ns')))
         for kind,field in (('io_duration_ns','io_duration_delta_ns'),('binder_pair_count','binder_pair_count_delta')):
-            layout.append((field,None));resource_rows.append((target_slots.get((kind,None),-1),base_slots.get((kind,None),-1)))
-        resource_links=np.asarray(resource_rows,dtype=np.int64).reshape(-1,2)
+            layout.append((field,None));resource_rows.append((target_slots.get((kind,None),-1),base_slots.get((kind,None),-1),0))
+        resource_links=np.asarray(resource_rows,dtype=np.int64).reshape(-1,3)
         resource_differences=np.empty((len(layout),1),dtype=np.int64)
         resource_columns[position]=(layout,resource_differences,resource_links)
         bindings.append(_Binding(frame_position,ptr(tg),ptr(tl),len(tn),ptr(bg),len(bn),

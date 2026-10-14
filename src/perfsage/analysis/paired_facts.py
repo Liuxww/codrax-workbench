@@ -104,13 +104,6 @@ def _resource_summary(result,medians=None):
                 binder_pair_count=len(result.get('binder_context',{}).get('pairs',[])))
 
 
-def _resource_delta(target,baseline):
-    from .resource_statistics import frequency_medians
-    values=[_resource_summary(result,medians if medians is not None else _reference_frequency_medians(result))
-            for result,medians in zip((target,baseline),frequency_medians((target,baseline)))]
-    return _resource_summary_delta(*values)
-
-
 def _resource_summary_delta(target,baseline):
     from .paired_kernel import measurement_deltas
     rows,layout=_resource_delta_rows(target,baseline)
@@ -197,10 +190,6 @@ def pair_metadata(target,baseline):
             else target.get('count',0)-baseline.get('count',0)),
         state_delta_ns={name:target_states.get(name,0)-base_states.get(name,0)
             for name in sorted(set(target_states)|set(base_states))})
-
-
-def _project_pair_measurement(target,baseline,function_values,resource_values):
-    return _project_pair_measurements([(target,baseline)],function_values,resource_values)[0]
 
 
 def _project_pair_measurements(pairs,function_values,resource_values,*,measured_columns=None):

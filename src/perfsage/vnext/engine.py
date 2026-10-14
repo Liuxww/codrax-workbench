@@ -10,6 +10,7 @@ from statistics import median
 import json
 import logging
 import os
+import multiprocessing
 import tempfile
 import uuid
 import sqlite3
@@ -1437,8 +1438,12 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
                          saved=saved if reusable else None))
     # Legacy shared-cache runs retain their layout and serial cleanup contract.
     from .investigation_runtime import InvestigationRuntime
-    with prepared_batches(jobs,context.workers,
-            lambda job,slots:_prepare_case_execution(context,job,slots),_close_case_execution,
+    # Own one spawn pool before starting preparation threads. Cases borrow
+    # submissions under their existing slot leases, never create nested pools.
+    parser_pool=(ProcessPoolExecutor(max_workers=context.workers,
+        mp_context=multiprocessing.get_context('spawn')) if context.workers>1 else nullcontext(None))
+    with parser_pool as parse_executor, prepared_batches(jobs,context.workers,
+            lambda job,slots:_prepare_case_execution(replace(context,parse_executor=parse_executor),job,slots),_close_case_execution,
             lambda:_raise_if_cancelled(context.run,'case_batch'),
             parallel=manifest.get('cache_scope')=='run',
             byte_capacity=context.source_lifecycle.residency_limit if context.source_lifecycle is not None else None) as prepared, InvestigationRuntime(
@@ -1706,9 +1711,11 @@ def _parse_staged_source_batch(context: AnalysisContext, *, force_records=False)
     record_sources=[s for s in analysis_sources
                     if (s.get('format')=='openharmony_sys' and s.get('status')=='observed') or
                        (s.get('status')=='discovered' and Path(s['path']).suffix.lower()=='.sys')]
-    # Small batches already retain no more complete SYS facts than the query
-    # residency bound. Avoid derived-store writes and reloading for those runs.
-    use_records=force_records or len(record_sources)>workers
+    # Process-local small batches can retain facts within the residency bound.
+    # Shared process submissions must return SYS store references even for a
+    # one-source case; never pickle a full Trace into the run-owned queue.
+    use_records=force_records or len(record_sources)>workers or (
+        context.parse_executor is not None and bool(record_sources))
     parse_source=_parse_source_for_worker if use_records else _parse_source
     parsed=[];pending=[];pending_hashes=set()
     for task in tasks:
@@ -1728,7 +1735,7 @@ def _parse_staged_source_batch(context: AnalysisContext, *, force_records=False)
         LOG.warning('run_id=%s stage=parse progress=%d/%d status=%s',manifest['run_id'],finished,total,status)
         append_event(run,run_id=manifest['run_id'],stage='parse',status=status,finished=finished,total=total,**extra)
     publish_parse(len(parsed),cache_hits=len(parsed))
-    if pending and workers==1:
+    if pending and workers==1 and context.parse_executor is None:
         for position,task in enumerate(pending,len(parsed)+1):
             _raise_if_cancelled(run,'parse')
             parsed.append(_open_parse_result(task, parse_source(task)))
@@ -1739,7 +1746,9 @@ def _parse_staged_source_batch(context: AnalysisContext, *, force_records=False)
         parse_workers=min(workers,len(pending))
         if record_sources:parse_workers=min(parse_workers,admission.get('slots',workers))
         try:
-            with ProcessPoolExecutor(max_workers=parse_workers) as pool:
+            executor=(nullcontext(context.parse_executor) if context.parse_executor is not None else
+                ProcessPoolExecutor(max_workers=parse_workers,mp_context=multiprocessing.get_context('spawn')))
+            with executor as pool:
                 queued=iter(pending)
                 futures={}
                 submitted_at={}
@@ -2748,6 +2757,7 @@ def _assemble_run_analysis(context, facts, evidence, investigation, population, 
     limitations=_project_analysis_limitations(config,jank_config,fence_quality,
         fragment_plan['inventory'],observations,io_conversion)
     result=dict(schema='perfsage-vnext-analysis/1',engine=ENGINE_VERSION,report_contract=REPORT_VERSION,
+        problem_aggregation_version='supported-mechanism-overview/1',
         run_id=manifest['run_id'],status=run_status,analysis_fingerprint=analysis_fingerprint,
         analysis_mode='comparison' if has_baseline else 'single_dataset',
         jank_detection=dict(jank_config),

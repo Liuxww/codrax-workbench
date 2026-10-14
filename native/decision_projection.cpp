@@ -3,12 +3,84 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <set>
 #include <unordered_set>
 #include <vector>
 
 extern "C" int perfsage_exclusive_load(const int64_t*,const int64_t*,size_t,
     const int64_t*,const int64_t*,const int64_t*,const int64_t*,size_t,int64_t*);
+
+// Report-only mechanism impact. Rows: problem,cause,span-start,span-end,
+// measured contribution (-1 unknown), exact attribution flag. No root decisions.
+PERFSAGE_KERNEL int perfsage_problem_impacts(const int64_t* rows,size_t n,size_t p,
+        int64_t budget,int64_t* out) try {
+    if((n&&!rows)||!out||budget<0)return 2;
+    struct Cause {int64_t problem=-1,impact=-1;bool exact=true;std::vector<std::pair<int64_t,int64_t>> spans;};
+    std::map<int64_t,Cause> causes;
+    for(size_t i=0;i<n;++i) {
+        auto r=rows+i*6;if(r[0]<0||static_cast<size_t>(r[0])>=p||r[1]<0||r[2]<0||r[3]<r[2]||r[4]<-1)return 2;
+        auto& c=causes[r[1]];
+        if(c.problem>=0&&(c.problem!=r[0]||c.impact!=r[4]))return 2;
+        c.problem=r[0];c.impact=r[4];c.exact=c.exact&&r[5]==1;
+        if(r[3]>r[2])c.spans.emplace_back(r[2],r[3]);
+    }
+    auto duration=[](std::vector<std::pair<int64_t,int64_t>> spans){
+        std::sort(spans.begin(),spans.end());int64_t total=0,a=0,b=0;bool first=true;
+        for(auto s:spans) {if(first){a=s.first;b=s.second;first=false;}
+            else if(s.first<=b)b=std::max(b,s.second);else {total+=b-a;a=s.first;b=s.second;}}
+        return total+(first?0:b-a);
+    };
+    std::vector<int64_t> maximum(p,-1);std::vector<bool> exact(p,true),known(p,false);
+    std::vector<std::vector<std::pair<int64_t,int64_t>>> spans(p);
+    for(auto& entry:causes) {
+        auto& c=entry.second;auto i=static_cast<size_t>(c.problem);
+        if(c.impact<0){exact[i]=false;continue;}
+        known[i]=true;maximum[i]=std::max(maximum[i],c.impact);
+        exact[i]=exact[i]&&c.exact&&duration(c.spans)==c.impact;
+        spans[i].insert(spans[i].end(),c.spans.begin(),c.spans.end());
+    }
+    int64_t dominant=-1,best=-1;
+    for(size_t i=0;i<p;++i) {
+        auto impact=known[i]?std::min(budget,exact[i]?duration(spans[i]):maximum[i]):-1;
+        out[3*i]=impact;out[3*i+1]=known[i]&&exact[i];out[3*i+2]=known[i];
+        if(impact>best){best=impact;dominant=static_cast<int64_t>(i);}
+    }
+    out[3*p]=dominant;return 0;
+} catch(...) {return 4;}
+
+// Deduplicate actual observations per mechanism and rank the portfolio by
+// measured time, then affected observations. Unknown contributions stay unknown.
+PERFSAGE_KERNEL int perfsage_problem_totals(const int64_t* rows,size_t n,size_t p,int exclusive,
+        int64_t* out,int64_t* order) try {
+    if((n&&!rows)||(p&&(!out||!order)))return 2;
+    std::map<std::pair<int64_t,int64_t>,std::pair<int64_t,bool>> members;
+    for(size_t i=0;i<n;++i) {
+        auto r=rows+4*i;if(r[0]<0||static_cast<size_t>(r[0])>=p||r[1]<0||r[2]<-1)return 2;
+        auto key=std::make_pair(r[0],r[1]);auto found=members.find(key);
+        if(found==members.end())members.emplace(key,std::make_pair(r[2],r[3]==1));
+        else {found->second.first=std::max(found->second.first,r[2]);found->second.second=found->second.second&&r[3]==1;}
+    }
+    if(exclusive) {
+        std::map<int64_t,std::pair<std::pair<int64_t,int64_t>,std::pair<int64_t,bool>>> winners;
+        for(const auto& member:members) {
+            if(member.second.first<=0)continue;
+            auto observation=member.first.second;auto found=winners.find(observation);
+            if(found==winners.end()||member.second.first>found->second.second.first)winners[observation]=member;
+        }
+        members.clear();for(const auto& winner:winners)members.insert(winner.second);
+    }
+    std::fill(out,out+4*p,int64_t(0));for(size_t i=0;i<p;++i){out[4*i+3]=1;order[i]=i;}
+    for(auto& member:members) {
+        auto i=member.first.first;auto value=member.second.first;++out[4*i+1];
+        if(value<0){++out[4*i+2];out[4*i+3]=0;}
+        else {if(value>std::numeric_limits<int64_t>::max()-out[4*i])return 2;out[4*i]+=value;
+            if(!member.second.second)out[4*i+3]=0;}
+    }
+    std::stable_sort(order,order+p,[&](int64_t a,int64_t b){
+        if(out[4*a]!=out[4*b])return out[4*a]>out[4*b];return out[4*a+1]>out[4*b+1];});
+    return 0;
+} catch(...) {return 4;}
 
 // Sparse blocker rows: recognized mechanism, exclusive Running, calls,
 // Unicode name rank, non-common-stage flag. Output: promote thread, point index.

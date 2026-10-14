@@ -235,7 +235,7 @@ def build_fence_window_payload(result):
         metrics.append(dict(metric_id=identity,metric_kind='jank',count=finding['count'],
             side='target',scope=finding['scope']))
     count=sum(finding['count'] for finding in findings)
-    native=dict(schema='perfsage-vnext-analysis/1',analysis_mode='single_dataset',
+    native=dict(schema='perfsage-vnext-analysis/1',analysis_mode='single_dataset',problem_aggregation_version='supported-mechanism-overview/1',
         findings=findings,groups=groups,metrics=metrics,
         sources=[dict(source_id=str(index),side='target',status='observed')
                  for index in range(result.get('trace_count',0))],

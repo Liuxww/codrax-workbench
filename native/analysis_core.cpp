@@ -429,10 +429,11 @@ PERFSAGE_KERNEL int perfsage_blocker_priority(const int64_t* states,int64_t dura
     output[3]=!flags[0]?1:!flags[1]?2:!flags[2] || !flags[3]?3:4;return 0;
 }
 
-PERFSAGE_KERNEL int perfsage_blocked_leaf(const int64_t* rows,size_t n,const int64_t* lexical,size_t names,
-        const int64_t* named,const int64_t* binder,int64_t a,int64_t b,int64_t* output) try {
-    if (!output || (n&&(!rows||!named)) || (names&&(!lexical||!binder)) || a<0 || b<a) return 2;
-    output[0]=-1;output[1]=-1;
+PERFSAGE_KERNEL int perfsage_blocked_leaves_many(const int64_t* rows,size_t n,const int64_t* lexical,size_t names,
+        const int64_t* named,const int64_t* binder,const int64_t* windows,size_t count,int64_t* output) try {
+    if ((count&&(!output||!windows)) || (n&&(!rows||!named)) || (names&&(!lexical||!binder)) ||
+            n>SIZE_MAX/9 || count>SIZE_MAX/2) return 2;
+    for(size_t i=0;i<count;++i) if(windows[i*2]<0||windows[i*2+1]<windows[i*2]) return 2;
     std::unordered_map<int64_t,size_t> nodes;
     std::unordered_map<int64_t,std::vector<perfsage::Span>> children;
     for (size_t i=0;i<n;++i) nodes[rows[i*9+3]]=i;
@@ -444,34 +445,46 @@ PERFSAGE_KERNEL int perfsage_blocked_leaf(const int64_t* rows,size_t n,const int
             parent=rows[nodes.at(parent)*9+4];
         if (parent) children[parent].emplace_back(row[0],row[1]);
     }
-    std::tuple<int64_t,int64_t,int64_t,int64_t> best{-1,0,0,0};
+    for(auto& entry:children) entry.second=perfsage::interval_union(std::move(entry.second));
+    std::vector<int64_t> depths(n),parents(n,-1),projected(count*2,-1);
+    for(size_t i=0;i<n;++i) if(named[i]&&rows[i*9+7] &&
+        (rows[i*9+6]<0||static_cast<size_t>(rows[i*9+6])>=names)) return 2;
     for (size_t i=0;i<n;++i) {
         const auto* row=rows+i*9;
         if (!named[i] || !row[7]) continue;
-        if (row[6]<0 || static_cast<size_t>(row[6])>=names) return 2;
-        const auto left=std::max(a,row[0]),right=std::min(b,row[1]);if (right<=left) continue;
-        auto covered=int64_t(0);std::vector<perfsage::Span> spans;
-        for (const auto& child:children[row[3]]) spans.emplace_back(std::max(left,child.first),std::min(right,child.second));
-        for (const auto& span:perfsage::interval_union(std::move(spans))) covered+=span.second-span.first;
-        const auto overlap=right-left-covered;if (!overlap) continue;
         auto parent=row[4],depth=int64_t(0);std::unordered_set<int64_t> seen;
         while (parent && seen.insert(parent).second) {++depth;parent=nodes.count(parent)?rows[nodes.at(parent)*9+4]:0;}
-        const auto score=std::make_tuple(overlap,depth,row[0],lexical[static_cast<size_t>(row[6])]);
-        if (score>best) {best=score;output[0]=static_cast<int64_t>(i);}
-    }
-    output[1]=output[0];
-    if (output[0]>=0) {
-        const auto* leaf=rows+static_cast<size_t>(output[0])*9;
-        if (binder[static_cast<size_t>(leaf[6])]) {
-            output[1]=-1;
-            auto parent=leaf[4];std::unordered_set<int64_t> seen;
+        depths[i]=depth;parents[i]=static_cast<int64_t>(i);
+        if (binder[static_cast<size_t>(row[6])]) {
+            parents[i]=-1;parent=row[4];seen.clear();
             while (parent && nodes.count(parent) && seen.insert(parent).second) {
-                const auto index=nodes.at(parent);const auto* row=rows+index*9;
-                if (row[7] && named[index] && !binder[static_cast<size_t>(row[6])]) {output[1]=static_cast<int64_t>(index);break;}
-                parent=row[4];
+                const auto index=nodes.at(parent);const auto* ancestor=rows+index*9;
+                if (ancestor[7] && named[index] && !binder[static_cast<size_t>(ancestor[6])]) {parents[i]=static_cast<int64_t>(index);break;}
+                parent=ancestor[4];
             }
         }
     }
+    for(size_t window=0;window<count;++window) {
+        const auto a=windows[window*2],b=windows[window*2+1];
+        std::tuple<int64_t,int64_t,int64_t,int64_t> best{-1,0,0,0};
+        for(size_t i=0;i<n;++i) {
+            const auto* row=rows+i*9;
+            if(!named[i]||!row[7]) continue;
+            const auto left=std::max(a,row[0]),right=std::min(b,row[1]);if(right<=left) continue;
+            int64_t covered=0;
+            const auto found=children.find(row[3]);
+            if(found!=children.end()) {
+                const auto& spans=found->second;
+                auto child=std::lower_bound(spans.begin(),spans.end(),left,[](const perfsage::Span& span,int64_t stamp){return span.second<=stamp;});
+                for(;child!=spans.end()&&child->first<right;++child)
+                    covered+=std::max<int64_t>(0,std::min(right,child->second)-std::max(left,child->first));
+            }
+            const auto overlap=right-left-covered;if(!overlap) continue;
+            const auto score=std::make_tuple(overlap,depths[i],row[0],lexical[static_cast<size_t>(row[6])]);
+            if(score>best) {best=score;projected[window*2]=static_cast<int64_t>(i);projected[window*2+1]=parents[i];}
+        }
+    }
+    if(count) std::copy(projected.begin(),projected.end(),output);
     return 0;
 } catch (...) {return 4;}
 

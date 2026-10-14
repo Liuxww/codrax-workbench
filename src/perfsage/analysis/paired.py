@@ -167,16 +167,6 @@ def _prepare_pairs(pairs, *, constraints=None, policy=None, check=lambda:None,pr
         from . import paired_frame_kernel
         from .rules import _project_observation
         if paired_frame_kernel.available():
-            for position in eligible:
-                # Frequency/limit measurements are bound by the combined C++
-                # invocation. Only interrupt deltas are needed before it runs;
-                # do not build the complete public resource projection twice.
-                contexts=[row['result'].get('resource_context') or {} for row in raw_pairs[position]]
-                interrupts=[{str(name):int(value) for name,value in
-                    context.get('interrupt_totals_ns',{}).items()} for context in contexts]
-                planned[position][3]['resource_delta']={'interrupt_delta_ns':{
-                    name:interrupts[0].get(name,0)-interrupts[1].get(name,0)
-                    for name in sorted(set(interrupts[0])|set(interrupts[1]))}}
             computed=paired_frame_kernel.execute(raw_pairs,planned,check=check,
                 constraints=constraints,policy=policy,projector=_project_observation)
             if computed is not None:

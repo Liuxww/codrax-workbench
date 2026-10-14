@@ -29,6 +29,7 @@
       <div>
         <div class="panel-kicker">核心问题</div>
         <h2>本批次主要问题</h2>
+        {% if report_data.overview.problem_aggregation_basis | default("") == "all_supported_mechanisms" %}<p>汇总已支持机制，优先展示已量化影响较大的问题；同一帧可涉及多个问题，问题帧数不可相加。</p>{% endif %}
       </div>
       <div class="core-issue-count">共 <span id="coreIssueCount">0</span> 项</div>
     </div>
@@ -40,7 +41,7 @@
   <section class="distribution-grid">
     {% if layout.show_application_distribution | default(true) %}<article class="panel chart-panel">
       <div class="panel-header">
-        <div><h2>根因分布</h2><p>目标版本问题根因占比，展示前5项及其他</p></div>
+        {% if report_data.overview.problem_aggregation_basis | default("") == "all_supported_mechanisms" %}<div><h2>主要影响问题分布</h2><p>每个观测仅归入影响最大的已量化机制；未量化观测不进入分布，展示前5项及其他</p></div>{% else %}<div><h2>根因分布</h2><p>目标版本问题根因占比，展示前5项及其他</p></div>{% endif %}
       </div>
       <div id="rootCauseChart" class="distribution-donut"></div>
     </article>

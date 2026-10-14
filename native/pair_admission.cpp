@@ -6,6 +6,38 @@
 #include <numeric>
 #include <vector>
 
+PERFSAGE_KERNEL int perfsage_merge_fact_numbers(const int64_t* rows,size_t count,
+        size_t slots,int64_t* output,int64_t* order) try {
+    if ((count&&!rows)||(slots&&(!output||!order)) || count>SIZE_MAX/7 || slots>SIZE_MAX/3 ||
+        slots>static_cast<size_t>(std::numeric_limits<int64_t>::max())) return 2;
+    std::vector<int64_t> totals(slots*3),operations(slots,-1),kinds(slots),ranks(slots),indices(slots);
+    std::iota(indices.begin(),indices.end(),int64_t(0));
+    const auto low=std::numeric_limits<int64_t>::min(),high=std::numeric_limits<int64_t>::max();
+    for(size_t i=0;i<count;++i) {
+        const auto* row=rows+i*7;const auto slot=row[0],op=row[1],kind=row[6];
+        if(slot<0||static_cast<uint64_t>(slot)>=slots||op<0||op>1||kind<0||kind>2) return 2;
+        const bool first=operations[slot]<0;
+        if(!first&&(operations[slot]!=op||kinds[slot]!=kind||ranks[slot]!=row[5])) return 2;
+        operations[slot]=op;kinds[slot]=kind;ranks[slot]=row[5];
+        for(size_t axis=0;axis<3;++axis) {
+            auto& total=totals[slot*3+axis];const auto value=row[2+axis];
+            if(op==1) total=first?value:std::max(total,value);
+            else {
+                if((value>0&&total>high-value)||(value<0&&total<low-value)) return 2;
+                total+=value;
+            }
+        }
+    }
+    std::stable_sort(indices.begin(),indices.end(),[&](int64_t a,int64_t b) {
+        if(kinds[a]!=kinds[b]) return kinds[a]<kinds[b];
+        if(!kinds[a]) return a<b;
+        if(totals[a*3]!=totals[b*3]) return totals[a*3]>totals[b*3];
+        return ranks[a]<ranks[b];
+    });
+    if(slots) {std::copy(totals.begin(),totals.end(),output);std::copy(indices.begin(),indices.end(),order);}
+    return 0;
+} catch (...) {return 4;}
+
 PERFSAGE_KERNEL int perfsage_pair_measurement_deltas(const int64_t* rows,size_t count,
         const int64_t* ranges,size_t range_count,int64_t* differences,int64_t* order) try {
     if ((count&&(!rows||!differences||!order)) || (range_count&&!ranges) ||

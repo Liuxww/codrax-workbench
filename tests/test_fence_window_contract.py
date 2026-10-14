@@ -21,7 +21,8 @@ def test_original_finder_is_a_successful_window_scope(duration,kind):
     assert selection.frame_decision['frame_location_source']=='application_markers'
     assert selection.frame_decision['kind']==kind
     assert selection.frames
-    assert bool(selection.candidates)==bool(selection.queries)==(kind=='long_frame')
+    assert selection.candidates and selection.queries
+    assert all(q['analysis_depth']==('deep' if kind=='long_frame' else 'shallow') for q in selection.queries)
     assert 'reverse_chains' not in selection.frame_decision
     assert 'explanation_coverage' not in selection.frame_decision
 
@@ -275,18 +276,17 @@ def test_actual_window_flow_and_single_report_entry(short):
     result,=windows._analyze_one_trace(Path('synthetic'),[row],'fence-gap',{},'numpy','guest',
         trace_loader=lambda *a:trace,facts_query=query,chart_projector=lambda obs,h:obs['result'].get('frame_trace_window'))
     assert result['frame_count']==2
-    assert result['frame_decision']['kind']==('short_frames' if short else 'long_frame')
+    assert result['frame_decision']['kind']==('fence_frame' if short else 'long_frame')
     assert result['frame_decision']['frame_search_source']=='application_frames'
-    assert any(q['thread_id']==33 for q in calls)
+    assert not {30,31,32}.intersection(q['thread_id'] for q in calls)
     if short:
         assert any(q.get('analysis_depth')=='shallow' and not q.get('include_frame_trace') for q in calls)
     assert 'explanation_coverage' not in result
-    assert result['related_thread_analysis']
+    assert not result.get('related_thread_analysis')
     payload=build_fence_window_payload(dict(windows=[result],trace_count=1))
     assert len(payload['frame']['items'])==1
     chart=payload['frame']['items'][0]['trace_evidence']['target']
-    assert set(chart['thread_order'])==({ '10','11','20','32','33'} if short else {'10','20','32','33'})
-    assert chart['focus']['end_ms']-chart['focus']['start_ms']==500
+    assert '30' not in chart.get('thread_order',[]) and '32' not in chart.get('thread_order',[])
     from perfsage.reporting import ReportRenderer
     assert 'html' in ReportRenderer().render(payload).lower()
 

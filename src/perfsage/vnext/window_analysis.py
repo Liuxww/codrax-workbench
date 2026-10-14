@@ -472,6 +472,39 @@ def _window_frame_decision_oracle(frames,start_ns,end_ns,refresh_hz):
                 threshold_ns=threshold_ns,refresh_period_ns=period_ns)
 
 
+def _fence_frame_decision(raw,frames,start_ns,end_ns,lookback_ns,decision):
+    """Historic app-side association; C++ owns gap and candidate admission."""
+    if decision['kind']=='long_frame':return decision
+    from ..analysis.fence_chain import legacy_fence_indices
+    endpoints=[];displays={};refresh={}
+    for marker in _fence_markers(raw,max(0,start_ns-lookback_ns),end_ns+2*decision['refresh_period_ns']):
+        match=PRESENT_WAIT.match(marker['name']);display=match.group(1) if match else None
+        code=displays.setdefault((0,display),len(displays))
+        endpoints.append((marker['thread_id'],code,int(match.group(2)) if match else -1,
+            marker['start_ns'],marker['end_ns'],0,1,0))
+    for signal in raw.get('present_signals') or []:
+        if signal.get('virtual_display') or signal.get('fence_kind','present')!='present' or signal.get('sequence_id') is None:continue
+        code=displays.setdefault((1,signal.get('display_id')),len(displays))
+        hz=refresh.setdefault(signal.get('refresh_hz'),len(refresh))
+        valid=not(signal.get('active_range_known') is False or signal.get('idle') or signal.get('intentional_frame_limit'))
+        stamp=int(signal['signal_ns'])
+        endpoints.append((signal.get('thread_id') if signal.get('thread_id') is not None else -1,
+            code,int(signal['sequence_id']),stamp,stamp,1,int(valid),hz))
+    selected,a,b,anchor,kind,tid,p1,p2=legacy_fence_indices(frames,endpoints,start_ns,end_ns,decision['threshold_ns'])
+    if a<0:return decision
+    source,semantics=('present_fence_wait_returns','wait_return_upper_bound') if kind==0 else (
+        ('present_fence_wait','wait_slice') if kind==1 else ('present_fence_signals','signal_time'))
+    gap=dict(start_ns=a,end_ns=b,anchor_ns=anchor,duration_ns=b-a,source=source,
+        timestamp_semantics=semantics,presentation_status='observed' if kind==2 else 'candidate')
+    if tid>=0:gap['thread_id']=tid
+    if selected<0:return dict(decision,present_fence_gap=gap,association_status='unattributed',presentation_status=gap['presentation_status'])
+    frame=frames[selected]
+    return dict(decision,kind='fence_frame',basis='present_fence_gap',representative=frame,present_fence_gap=gap,
+        association='next_present_fence_after_application_frame',association_status='temporal_default',
+        candidate_frames=[frame]+[frames[i] for i in (p1,p2) if i>=0],
+        interval=dict(start_ns=frame['start_ns'],end_ns=frame['end_ns'],interval_ns=frame['end_ns']-frame['start_ns']))
+
+
 def _window_frame_ids(frames, decision):
     """Report Trace-backed frame identities, never the Excel row number."""
     overlapping=[row for row in frames if row.get('relation')=='overlap']
@@ -731,9 +764,31 @@ def _select_window_scope(request: WindowRequest, trace: WindowTrace, *, facts_qu
     raw=trace.raw;start_ns=request.start_ns;end_ns=request.end_ns
     lookback_ns=3*int(round(1e9/float(request.refresh_hz)))
     if request.kind=='fence-gap':
-        from .window_fence_chain import select_application
-        return select_application(request,trace,lookback_ns,_fence_markers(raw,start_ns,end_ns),
-            _renderthread_swaps,facts_query)
+        frames,truncated=_relevant_frames(raw,start_ns,end_ns,lookback_ns=lookback_ns,
+            frame_platform='aosp' if request.frame_platform=='guest' else request.frame_platform)
+        decision=_window_frame_decision(frames,start_ns,end_ns,request.refresh_hz)
+        decision=_fence_frame_decision(raw,frames,start_ns,end_ns,lookback_ns,decision)
+        if facts_query is not None:
+            from .window_gap_scope import extend_busy_gap
+            decision=extend_busy_gap(raw,frames,decision,facts_query,request.backend)
+        interval=decision.get('analysis_interval') or decision.get('interval')
+        ownership=decision.get('candidate_frames') or ([decision['representative']] if decision['kind']=='long_frame' else []) or [r for r in frames if r.get('relation')=='overlap'] or frames[-1:]
+        end=max(end_ns,decision['representative']['end_ns']) if decision.get('gap_scope') else end_ns
+        swaps=_renderthread_swaps(raw,min([start_ns]+[r['start_ns'] for r in frames]),end,
+            application_thread_ids=[r['thread_id'] for r in ownership],application_frames=ownership)
+        sequence=_preceding_unsubmitted_frames(frames,swaps,start_ns,end_ns) if decision['kind'] in ('short_frames','fence_frame') else None
+        candidates=[decision['representative']] if decision['kind']=='long_frame' else ownership if decision['kind'] in ('short_frames','fence_frame') else []
+        bounds=[(interval['start_ns'],interval['end_ns']) if decision['kind']=='long_frame' else (r['start_ns'],r['end_ns']) for r in candidates]
+        queries=[dict(thread_id=r['thread_id'],start_time_us=a//1000,end_time_us=max(a//1000+1,(b+999)//1000),
+            frame_start_ns=a,frame_end_ns=b,frame_vsync_id=r.get('do_frame_vsync_id'),
+            analysis_depth='deep' if decision['kind']=='long_frame' else 'shallow',
+            include_scheduler_transitions=True,include_frame_trace=True,max_wakeup_depth=8,max_wakeup_nodes=256,
+            **({} if decision['kind']=='long_frame' else dict(investigation_profile='none'))) for r,(a,b) in zip(candidates,bounds)]
+        decision.update(frame_search_status='found' if frames else 'not_found',frame_search_source='application_frames',
+            frame_location_source='legacy_fence' if decision.get('present_fence_gap') else 'application_markers')
+        return WindowSelection(interval,bounds,candidates,_fence_markers(raw,start_ns,end_ns),decision,
+            _window_frame_ids(frames,decision),frames,lookback_ns,ownership,
+            [s for s in raw.get('present_signals') or [] if start_ns<=int(s['signal_ns'])<end_ns],queries,sequence,swaps,truncated)
     frames,truncated=_candidate_frames(raw,start_ns,end_ns,frame_platform=request.frame_platform)
     candidates=frames or (_fallback_threads(raw,start_ns,end_ns) if request.frame_platform!='aosp' else [])
     bounds=[(max(frame['start_ns'],start_ns),min(frame['end_ns'],end_ns)) for frame in candidates]
@@ -777,8 +832,8 @@ def _analyze_window_candidates(request: WindowRequest, selection: WindowSelectio
         batch=observation_hypotheses_many([(observation,request.constraints,policy)
             for frame,fact,observation,policy in inputs])
     for index,(frame,fact,observation,window_policy) in enumerate(inputs):
-        hypotheses=(batch[index]['hypotheses'] if batch is not None else
-                    frame_analyzer(observation,fact,policy=window_policy)[0])
+        hypotheses=([] if kind=='fence-gap' and frame_decision['kind'] in ('short_frames','fence_frame') else
+                    batch[index]['hypotheses'] if batch is not None else frame_analyzer(observation,fact,policy=window_policy)[0])
         hypothesis = hypotheses[0] if hypotheses else {}
         details.append(project_frame_detail(frame, fact, hypothesis, observation, chart_projector))
     related=[]

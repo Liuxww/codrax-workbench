@@ -42,20 +42,28 @@ def priority(states,duration,waiting,blocker,semantics,blocker_semantics,nested)
 
 
 def blocked_leaf(functions,a,b):
+    return blocked_leaves_many(functions,[(a,b)])[0]
+
+
+def blocked_leaves_many(functions,windows):
+    windows=list(windows);results=[None]*len(windows)
     columns=getattr(functions,'_native_scope',None)
-    if columns is None or not supports('perfsage_blocked_leaf'):return None
-    if not isinstance(a,int) or not isinstance(b,int) or not 0<=a<=b<=2**53-1:return None
+    if columns is None or not supports('perfsage_blocked_leaves_many'):return results
+    positions=[i for i,(a,b) in enumerate(windows) if isinstance(a,int) and isinstance(b,int) and 0<=a<=b<=2**53-1]
+    if not positions:return results
     owner,rows,_,names,ranks,_=columns
-    if len(rows)!=len(functions):return None
+    if len(rows)!=len(functions):return results
     named=np.asarray([bool(str(row.get('name') or '').strip()) for row in functions],dtype=np.int64)
     from .call_attribution import is_binder_transaction
     binder=np.asarray([is_binder_transaction(name) for name in names],dtype=np.int64)
-    if binder.any() and not supports('perfsage_function_wrapper_abi'):return None
-    output=np.empty(2,dtype=np.int64)
+    if binder.any() and not supports('perfsage_function_wrapper_abi'):return results
+    bounds=np.asarray([windows[i] for i in positions],dtype=np.int64).reshape(-1,2)
+    output=np.empty((len(bounds),2),dtype=np.int64)
     from perfsage.interval_ops import native_library
-    function=_bound(native_library(),'perfsage_blocked_leaf',(_IP,ctypes.c_size_t,_IP,ctypes.c_size_t,_IP,_IP,
-        ctypes.c_int64,ctypes.c_int64,_IP))
+    function=_bound(native_library(),'perfsage_blocked_leaves_many',(_IP,ctypes.c_size_t,_IP,ctypes.c_size_t,_IP,_IP,
+        _IP,ctypes.c_size_t,_IP))
     if function(rows.ctypes.data_as(_IP),len(rows),ranks.ctypes.data_as(_IP),len(names),named.ctypes.data_as(_IP),
-        binder.ctypes.data_as(_IP),a,b,output.ctypes.data_as(_IP)):
+        binder.ctypes.data_as(_IP),bounds.ctypes.data_as(_IP),len(bounds),output.ctypes.data_as(_IP)):
         raise RuntimeError('invalid temporal blocked-leaf scope')
-    return output
+    for position,value in zip(positions,output):results[position]=value
+    return results

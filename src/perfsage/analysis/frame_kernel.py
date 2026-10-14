@@ -17,7 +17,7 @@ STATES=('running','runnable','sleep','d','io')
 
 @lru_cache(maxsize=8)
 def _engine_available(library):
-    return hasattr(library,'perfsage_frame_engine_abi') and _bound(library,'perfsage_frame_engine_abi',())()==9
+    return hasattr(library,'perfsage_frame_engine_abi') and _bound(library,'perfsage_frame_engine_abi',())()==10
 
 
 def _scope_key(observation,constraints,policy):
@@ -36,7 +36,8 @@ class _Aux(ctypes.Structure):
         ('waiting_priority',ctypes.c_double),('blocker_priority',ctypes.c_double),('priority_flags',_IP),
         ('target_priorities',_DP),('target_priority_count',ctypes.c_size_t),
         ('blocker_priorities',_DP),('blocker_priority_count',ctypes.c_size_t),
-        ('low_minimum_ms',ctypes.c_double),('low_minimum_ratio',ctypes.c_double),('runnable_duration',ctypes.c_int64)]
+        ('low_minimum_ms',ctypes.c_double),('low_minimum_ratio',ctypes.c_double),('runnable_duration',ctypes.c_int64),
+        ('diagnostic_functions',_IP),('diagnostic_function_count',ctypes.c_size_t)]
 
 
 def prepare_aux(result,comparison,policy):
@@ -97,11 +98,15 @@ def prepare_aux(result,comparison,policy):
     if any(column.size and np.max(np.abs(column))>2**53-1 for column in columns+[target_rows,blocker_rows]) or any(
         not np.isfinite(column).all() for column in (columns[-1],target_rows,blocker_rows)):return None
     ptr=lambda value:value.ctypes.data_as(_IP)
+    diagnostic_functions=np.asarray([(int(not is_non_stack_marker(row)),
+        int(bool(row.get('complete') and row.get('scheduler_coverage_complete',row.get('complete')))))
+        for row in result.get('functions') or []],dtype=np.int64).reshape(-1,2)
     scope=_Aux(*[v for column in columns[:5] for v in (ptr(column),len(column))],
                columns[-1].ctypes.data_as(_DP),ptr(amounts),waiting or 0,blocker_priority or 0,ptr(flags),
                target_rows.ctypes.data_as(_DP),len(target_rows),blocker_rows.ctypes.data_as(_DP),len(blocker_rows),
-               float(policy.get('low_priority_min_duration_ms',1)),float(policy.get('low_priority_min_runnable_ratio',.5)),runnable)
-    return dict(scope=scope,columns=columns+[amounts,flags,target_rows,blocker_rows],java=metadata,d_names=d[2],io_names=names,io_metadata=allocation.by_file)
+               float(policy.get('low_priority_min_duration_ms',1)),float(policy.get('low_priority_min_runnable_ratio',.5)),runnable,
+               ptr(diagnostic_functions),len(diagnostic_functions))
+    return dict(scope=scope,columns=columns+[amounts,flags,target_rows,blocker_rows,diagnostic_functions],java=metadata,d_names=d[2],io_names=names,io_metadata=allocation.by_file)
 
 
 def project_aux(packet,out):
@@ -143,7 +148,7 @@ class _Output(ctypes.Structure):
         ('component_choices',ctypes.c_int64*3),('running_clue',ctypes.c_int64*3),
         ('supplementary_columns',_IP*4),('supplementary_sizes',ctypes.c_size_t*4),
         ('scenario_columns',_IP*4),('scenario_sizes',ctypes.c_size_t*4),('pair_functions',_IP),('pair_function_size',ctypes.c_size_t),
-        ('priority_choices',ctypes.c_int64*4)]
+        ('priority_choices',ctypes.c_int64*4),('function_counts',ctypes.c_int64*2),('known_state_total',ctypes.c_int64)]
 
 
 def analyze(observation,facts,constraints,policy,selected_state,projector):
@@ -322,6 +327,8 @@ def _project(packet,projector):
     for index in order[:count.value]:
         i=int(index);row=nodes[i];result=row['result'];out=outputs[i]
         result._frame_computed=True;result._frame_plans=row['plans'];result._frame_wait=row['wait_plan']
+        result._frame_function_counts=tuple(map(int,out.function_counts))
+        result._frame_known_state_total=int(out.known_state_total)
         result._frame_scope_key=_scope_key(row['observation'],constraints if not i else {
             k:v for k,v in constraints.items() if k!='allowed_thread_ids'},policy)
         result._frame_blocker_priority=list(out.blocker_priority)
@@ -356,6 +363,7 @@ def _project(packet,projector):
         result._scenario_batch=((row['tid'],row['observation'].get('start_ns'),row['observation'].get('end_ns'),
             policy.get('explanation_min_duration_ms',1)),scenario_output)
         child=row['child'];result._frame_nested=nodes[child].get('projection') if child>=0 else None
+        result._frame_nested_counts=getattr(nodes[child]['result'],'_frame_function_counts',None) if child>=0 else None
         if row['mechanisms'] is not None:
             columns=[(np.ctypeslib.as_array(out.mechanism_columns[k],shape=(out.mechanism_sizes[k],)).copy()
                 if out.mechanism_sizes[k] else np.empty(0,dtype=np.int64)).reshape(-1,width)

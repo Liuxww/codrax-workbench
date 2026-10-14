@@ -9,3 +9,6 @@ PERFSAGE_KERNEL int perfsage_plan_pairs(const int64_t*,size_t,double,double,int6
 // Output differences and stable descending max(Running,wall) row order.
 PERFSAGE_KERNEL int perfsage_pair_measurement_deltas(const int64_t*,size_t,
     const int64_t*,size_t,int64_t*,int64_t*);
+// Rows: slot,operation(sum=0,max=1),three values,lexical rank,order kind
+// (plain=0,priority=1,competitor=2). Publish three totals and grouped order.
+PERFSAGE_KERNEL int perfsage_merge_fact_numbers(const int64_t*,size_t,size_t,int64_t*,int64_t*);

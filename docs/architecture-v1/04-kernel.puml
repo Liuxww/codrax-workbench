@@ -39,6 +39,7 @@ class ScopePlanner <<C++>> {
   +select_fence_window(raw frame bounds, endpoint gaps): WindowPlan
   +select_fence_thread_intervals(previous/current markers): ThreadScopes
   +select_application_window(raw frame markers): WindowPlan
+  +select_legacy_fence(application frames, endpoint streams): WindowPlan
   +match_application_frames(selected frames, optional chains): Associations
 }
 class MatchingEngine <<C++>> {
@@ -47,6 +48,7 @@ class MatchingEngine <<C++>> {
 class RuleEngine <<C++>> {
   +evaluate(scope, facts, policy): DecisionSet
   +choose_priority_rows(raw_durations, policy): PriorityChoices
+  +measure_scope_diagnostics(stack flags, states): DiagnosticCounts
 }
 class DependencyInvestigator <<C++>> {
   +investigate(wait_graph, budget): DependencyResult
@@ -59,6 +61,7 @@ class DifferenceInvestigator <<C++>> {
   +compare_batch(raw_pairs, policies, budgets): DifferenceResults
   +plan_pair_admission_batch(raw_headers, policy): PairAdmissionPlans
   +measure_and_investigate_batch(raw_scopes, frames): ResultBatch
+  +bind_running_interrupt_delta(measured slots): RunningScope
   +plan_function_candidates(raw_deltas, marker_completeness, policy): CandidateWorkPlan
   +select_blocker_network_witness(raw_mechanisms, exclusions): StateWitness
   +reduce_candidate_batch(raw_pairs, raw_candidate_measures): DifferenceDecisions
@@ -71,6 +74,8 @@ class StatisticsProjector <<C++>> {
   +measure_resource_groups(raw_rows, slots): ResourceSummaryBatch
   +rank_fence_impacts(stage_scopes, evidence): StageRanking
   +measure_fence_explanation_coverage(raw stages, gap union): Coverage
+  +problem_impacts(compact verified contributions): ProblemMeasurements
+  +problem_totals(observation memberships): RankedProblems
   +measure_batch(scopes): RawMeasurementBatch
   +measure_pair_differences(raw_summaries): PairMeasurementBatch
   +borrow_pair_comparison_columns(functions, resource slots): PairMeasurementBatch

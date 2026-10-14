@@ -35,7 +35,7 @@ def test_sleep_plan_preserves_java_precedence_joint_wait_and_cycle_depth():
 
 
 def test_temporal_leaf_and_binder_parent_use_encoded_tree():
-    if not supports('perfsage_blocked_leaf'):pytest.skip('temporal leaf kernel unavailable')
+    if not supports('perfsage_blocked_leaves_many'):pytest.skip('temporal leaf kernel unavailable')
     from perfsage.analysis.trace_context import register
     from perfsage.interval_ops import StateDurationOperator
     from perfsage.trace_pipeline_vnext import _blocked_leaf

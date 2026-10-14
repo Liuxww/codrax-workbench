@@ -114,8 +114,8 @@ PERFSAGE_KERNEL int perfsage_sleep_investigation_plan(const int64_t*,const int64
 // nested already inversion. Output: projection branch, lower, Runnable dominant, diagnostic code.
 PERFSAGE_KERNEL int perfsage_blocker_priority(const int64_t*,int64_t,double,double,const int64_t*,int64_t*);
 // Select a temporal leaf and Binder parent from the already encoded call tree.
-PERFSAGE_KERNEL int perfsage_blocked_leaf(const int64_t*,size_t,const int64_t*,size_t,
-    const int64_t*,const int64_t*,int64_t,int64_t,int64_t*);
+PERFSAGE_KERNEL int perfsage_blocked_leaves_many(const int64_t*,size_t,const int64_t*,size_t,
+    const int64_t*,const int64_t*,const int64_t*,size_t,int64_t*);
 // Low-coverage names are investigative clues, never quantified attribution.
 // Output: family (0 means none), exclusive covered Running, unexplained Running.
 PERFSAGE_KERNEL int perfsage_sparse_running_clue(const int64_t*,size_t,int64_t,int64_t,

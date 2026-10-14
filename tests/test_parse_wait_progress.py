@@ -21,6 +21,7 @@ def test_wait_heartbeat_keeps_completion_count_and_refills_pool(tmp_path, monkey
     class Pool:
         def __init__(self, **kwargs):
             assert kwargs['max_workers'] == 2
+            assert kwargs['mp_context'].get_start_method() == 'spawn'
         def __enter__(self):
             return self
         def __exit__(self, *args):

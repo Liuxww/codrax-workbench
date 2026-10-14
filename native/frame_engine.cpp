@@ -135,6 +135,17 @@ static int analyze_frame(const PerfsageFrameNode* nodes,size_t count,
             node.child<-1 || node.child>=static_cast<int64_t>(count) || node.maximum<0 ||
             ((node.state_count+node.delta_count)&&!node.states)) return 2;
         out.active=0;out.running_complete=0;
+        out.function_counts[0]=0;out.function_counts[1]=0;out.known_state_total=0;
+        if(node.auxiliary) {
+            const auto& aux=*node.auxiliary;
+            if(aux.diagnostic_function_count>SIZE_MAX/2 ||
+                (aux.diagnostic_function_count&&!aux.diagnostic_functions)) return 2;
+            for(size_t k=0;k<aux.diagnostic_function_count;++k) {
+                const auto stack=aux.diagnostic_functions[k*2],complete=aux.diagnostic_functions[k*2+1];
+                if(stack<0||stack>1||complete<0||complete>1) return 2;
+                out.function_counts[0]+=stack;out.function_counts[1]+=stack&&complete;
+            }
+        }
         out.java_index=-1;out.java_impact=0;out.runnable_branch=0;
         out.priority_choices[0]=-1;out.priority_choices[1]=-1;out.priority_choices[2]=0;out.priority_choices[3]=0;
         std::fill(out.component_choices,out.component_choices+3,-1);
@@ -155,6 +166,11 @@ static int analyze_frame(const PerfsageFrameNode* nodes,size_t count,
         for (size_t k=0;k<node.state_count+node.delta_count;++k) {
             if (node.states[k*2]<0 || node.states[k*2]>4 ||
                 node.states[k*2+1]>9007199254740991LL || node.states[k*2+1]<-9007199254740991LL) return 2;
+            if(k<node.state_count) {
+                const auto value=node.states[k*2+1],low=std::numeric_limits<int64_t>::min(),high=std::numeric_limits<int64_t>::max();
+                if((value>0&&out.known_state_total>high-value)||(value<0&&out.known_state_total<low-value)) return 2;
+                out.known_state_total+=value;
+            }
         }
     }
     auto result=std::make_unique<FrameResult>();result->mechanisms.resize(count,nullptr);
@@ -356,7 +372,7 @@ StateWitness state_witness(const PerfsageFrameRequest& frame,size_t index,int64_
 }
 }
 
-PERFSAGE_KERNEL int perfsage_paired_frames_abi() {return 4;}
+PERFSAGE_KERNEL int perfsage_paired_frames_abi() {return 5;}
 PERFSAGE_KERNEL int perfsage_analyze_paired_frames(const PerfsageAnalysisMeasurement* measurement,
     const PerfsageFrameRequest* frames,size_t count,const PerfsageFrameMeasurementBinding* bindings,
     size_t binding_count,const PerfsagePairedFrameRequest* pairs,size_t pair_count,void** handle) try {
@@ -427,7 +443,7 @@ PERFSAGE_KERNEL int perfsage_analyze_paired_frames(const PerfsageAnalysisMeasure
     }
     *handle=owned.release();return 0;
 } catch (...) {return 4;}
-PERFSAGE_KERNEL int perfsage_frame_engine_abi() {return 9;}
+PERFSAGE_KERNEL int perfsage_frame_engine_abi() {return 10;}
 
 namespace {
 struct FrameBatchResult {
@@ -454,7 +470,7 @@ PERFSAGE_KERNEL void perfsage_frames_result_free(void* handle) {
     delete static_cast<FrameBatchResult*>(handle);
 }
 
-PERFSAGE_KERNEL int perfsage_measured_frames_abi() {return 4;}
+PERFSAGE_KERNEL int perfsage_measured_frames_abi() {return 5;}
 PERFSAGE_KERNEL int perfsage_analyze_measured_frames(const PerfsageAnalysisMeasurement* measurement,
     const PerfsageFrameRequest* requests,size_t count,const PerfsageFrameMeasurementBinding* bindings,
     size_t binding_count,void** handle) try {
@@ -470,11 +486,14 @@ PERFSAGE_KERNEL int perfsage_analyze_measured_frames(const PerfsageAnalysisMeasu
             (b.baseline_names&&!b.baseline_groups) || (b.link_count&&!b.links) ||
             (b.delta_count&&!b.deltas) || !b.resource_axes ||
             (b.link_count&&(!b.comparison_rows||!b.comparison_deltas||!b.comparison_order)) ||
-            b.resource_count>SIZE_MAX/2 ||
+            b.resource_count>SIZE_MAX/3 ||
             (b.resource_count&&(!b.resource_links||!b.resource_differences||!measurement->resources))) return 2;
-        for(size_t i=0;i<b.resource_count*2;++i) {
-            const auto slot=b.resource_links[i];
-            if(slot<-1 || (slot>=0 && static_cast<uint64_t>(slot)>=measurement->resources->aggregate_slots)) return 2;
+        for(size_t i=0;i<b.resource_count;++i) {
+            for(size_t side=0;side<2;++side) {
+                const auto slot=b.resource_links[i*3+side];
+                if(slot<-1 || (slot>=0 && static_cast<uint64_t>(slot)>=measurement->resources->aggregate_slots)) return 2;
+            }
+            if(b.resource_links[i*3+2]<0||b.resource_links[i*3+2]>1) return 2;
         }
         linked[b.frame]=true;
         const auto* running=requests[b.frame].nodes[0].running;
@@ -501,7 +520,7 @@ PERFSAGE_KERNEL int perfsage_analyze_measured_frames(const PerfsageAnalysisMeasu
     std::vector<std::vector<PerfsageFrameAux>> auxiliary_scopes(binding_count);
     std::vector<std::vector<std::array<double,7>>> runnable(binding_count);
     std::vector<std::vector<double>> deltas(binding_count);
-    std::vector<std::vector<int64_t>> loads(binding_count),candidates(binding_count);
+    std::vector<std::vector<int64_t>> loads(binding_count),candidates(binding_count),interrupt_deltas(binding_count);
     for (size_t k=0;k<binding_count;++k) {
         const auto& b=bindings[k];const auto& original=requests[b.frame];
         constexpr size_t axes[4]={0,2,1,3};
@@ -519,12 +538,13 @@ PERFSAGE_KERNEL int perfsage_analyze_measured_frames(const PerfsageAnalysisMeasu
         if(perfsage_pair_measurement_deltas(b.comparison_rows,b.link_count,range,1,
                 b.comparison_deltas,b.comparison_order)) return 2;
         for(size_t i=0;i<b.resource_count;++i) {
-            const auto target_slot=b.resource_links[i*2],base_slot=b.resource_links[i*2+1];
+            const auto target_slot=b.resource_links[i*3],base_slot=b.resource_links[i*3+1];
             const auto target=target_slot>=0?measurement->resources->aggregate_totals[target_slot]:0;
             const auto baseline=base_slot>=0?measurement->resources->aggregate_totals[base_slot]:0;
             const auto low=std::numeric_limits<int64_t>::min(),high=std::numeric_limits<int64_t>::max();
             if((baseline>0&&target<low+baseline)||(baseline<0&&target>high+baseline)) return 2;
             b.resource_differences[i]=target-baseline;
+            if(b.resource_links[i*3+2]) interrupt_deltas[k].push_back(b.resource_differences[i]);
         }
         nodes[k].assign(original.nodes,original.nodes+original.count);
         auto& root=nodes[k][0];
@@ -556,6 +576,8 @@ PERFSAGE_KERNEL int perfsage_analyze_measured_frames(const PerfsageAnalysisMeasu
         prepared[b.frame].nodes=nodes[k].data();
         if (!root.running) continue;
         running[k]=*root.running;functions[k]=*running[k].functions;
+        running[k].interrupt_deltas=interrupt_deltas[k].data();
+        running[k].interrupt_delta_count=interrupt_deltas[k].size();
         deltas[k].assign(b.delta_count*2,0);loads[k].assign(b.delta_count*6,0);
         auto& rows=candidates[k];rows.reserve(b.link_count*3);
         std::vector<bool> seen(b.delta_count,false);
