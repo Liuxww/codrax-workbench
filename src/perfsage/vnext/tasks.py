@@ -19,6 +19,7 @@ def task_progress(workspace,run_id):
                 try:row=json.loads(line)
                 except (ValueError,UnicodeError):continue
                 if isinstance(row,dict) and row.get('stage'):
-                    return {key:row[key] for key in ('stage','finished','total','unit','timestamp') if key in row}
+                    return {key:row[key] for key in ('stage','finished','total','unit','timestamp',
+                        'current_file','in_flight','queued','wait_elapsed_s') if key in row}
         except OSError:continue
     return {}

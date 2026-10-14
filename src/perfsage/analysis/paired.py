@@ -146,6 +146,7 @@ def _plan_pair(target,baseline,raw_target,comparison, *, constraints=None, polic
     investigation_target=dict(raw_target,comparison=comparison)
     delta = (target['end_ns'] - target['start_ns']) - (baseline['end_ns'] - baseline['start_ns'])
     threshold = mechanism_impact_threshold(0, max(0, delta), policy)
+    investigation_target['_pair_candidate_threshold']=threshold
     output = dict(version=VERSION, status='unexplained', causes=[], diagnostics=[],
                   duration_delta_ns=delta, explained_ns=0, unexplained_ns=max(0, delta))
     ts=(target.get('result') or {}).get('states_ns') or {}
@@ -196,15 +197,14 @@ def _collect_pair_candidates(packet, *, constraints=None, policy=None):
             if mechanism == 'function_load':
                 target_functions,incomplete=_function_evidence(target['result'].get('functions') or [])
                 baseline_functions,_=_function_evidence(baseline['result'].get('functions') or [])
-                for detail in comparison.get('function_deltas') or []:
+                encoded=getattr(investigation_target['result'],'_frame_function_candidates',None)
+                for position,detail in enumerate(comparison.get('function_deltas') or []):
                     name=detail['function']
-                    if str(name or '').startswith(('doFrame ', 'Choreographer#doFrame', 'H:ReceiveVsync', 'H:OnVsyncEvent')):
-                        continue
-                    if name in incomplete:
+                    status,amount=(encoded[position] if encoded is not None else _reference_function_candidate(name,detail,incomplete,threshold))
+                    if status==0:continue
+                    if status==1:
                         output['diagnostics'].append(dict(state=state,reason='incomplete_work_marker',function=name))
                         continue
-                    amount = max(0, detail.get('exclusive_running_delta_ns', 0))
-                    if amount<threshold:continue
                     evidence = ('%s：独占 Running 目标 %.2f ms / %d 次，基线 %.2f ms / %d 次；'
                                 '执行增量 %.2f ms。新增工作量与 CPU 供给的进一步区分以资源证据为准。') % (
                         name, detail.get('target_exclusive_running_ns', 0)/1e6, detail.get('target_calls', 0),
@@ -253,6 +253,14 @@ def _collect_pair_candidates(packet, *, constraints=None, policy=None):
         del output['diagnostics'][diagnostic_start:]
         candidate_groups.append((state,increase,candidates,diagnostics))
     return candidate_groups
+
+
+def _reference_function_candidate(name,detail,incomplete,threshold):
+    """Exact unsupported-domain oracle; native scopes use their returned plan."""
+    if str(name or '').startswith(('doFrame ','Choreographer#doFrame','H:ReceiveVsync','H:OnVsyncEvent')):return 0,0
+    if name in incomplete:return 1,0
+    amount=max(0,detail.get('exclusive_running_delta_ns',0))
+    return (2 if amount>=threshold else 0),amount
 
 
 def _decision_request(packet,candidate_groups):

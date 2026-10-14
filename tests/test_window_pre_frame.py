@@ -6,12 +6,12 @@ from perfsage.vnext.window_report import build_fence_window_payload
 def test_preceding_work_outside_lookback_is_queried_and_appended(tmp_path):
     path=tmp_path/'gap.ftrace'
     path.write_text('\n'.join([
-        'app-10 ( 10) [000] .... 100.010000: print: B|10|Choreographer#doFrame 641501',
-        'app-10 ( 10) [000] .... 100.014000: print: E|10',
-        'app-10 ( 10) [000] .... 100.030000: print: B|10|OtherApplicationWork',
-        'app-10 ( 10) [000] .... 100.130000: print: E|10',
-        'app-10 ( 10) [000] .... 100.160000: print: B|10|Choreographer#doFrame 641508',
-        'app-10 ( 10) [000] .... 100.210000: print: E|10',
+        'com.example.app-10 ( 10) [000] .... 100.010000: print: B|10|Choreographer#doFrame 641501',
+        'com.example.app-10 ( 10) [000] .... 100.014000: print: E|10',
+        'com.example.app-10 ( 10) [000] .... 100.030000: print: B|10|OtherApplicationWork',
+        'com.example.app-10 ( 10) [000] .... 100.130000: print: E|10',
+        'com.example.app-10 ( 10) [000] .... 100.160000: print: B|10|Choreographer#doFrame 641508',
+        'com.example.app-10 ( 10) [000] .... 100.210000: print: E|10',
     ])+'\n',encoding='utf-8')
     config=_configuration(None);config['_workspace']=str(tmp_path)
     calls=[]
@@ -19,7 +19,7 @@ def test_preceding_work_outside_lookback_is_queried_and_appended(tmp_path):
         calls.append((observation['start_ns'],observation['end_ns'],fact))
         return ([dict(status='supported',mechanism='function_load',function='OriginalPaint' if
             observation['start_ns']==100160000000 else 'OtherApplicationWork')],[],None)
-    result=windows._analyze_one_trace(path,[dict(row=2,local_trace=str(path),application_name='app',
+    result=windows._analyze_one_trace(path,[dict(row=2,local_trace=str(path),application_name='com.example.app',
         start_ms=100180,end_ms=100200)],'fence-gap',config,'python',frame_analyzer=analyzer)
     row=result[0];pre=row['pre_frame_analysis']
     assert row['details'][0]['conclusion']=='OriginalPaint高负载'

@@ -125,6 +125,8 @@ TaskRepository 和 ArtifactRepository 在该提交路径是同一 PostgreSQL 提
 
 ## 多源事实与内核
 
+DifferenceInvestigator.plan_function_candidates通过整帧ABI 8同一次根因请求接收名称组、原始独占Running增量、marker_complete缺失证明和当前阈值，输出原comparison位置的skip／incomplete／work及数值。包装前缀优先于不完整诊断，不完整诊断优先于增量阈值；重复名称、基线独有负增量、名称及候选次序保持。Python只按计划恢复原证据，仍校验全部原应校验的标记，不以最终被选中为过滤条件。候选阈值进入调用内缓存身份，返回数值在批次释放前投影为独立标量。无持久字段、预算、缓存版本或统计口径变化。整帧只认可ABI 8，原ABI 7不作为兼容编码；非原生域保留精确参考，不代表完整源会话已实现。
+
 DifferenceInvestigator.reduce_candidate_batch使用裁决ABI 2，候选行携带state、原状态内位置、目标测量及基线上界，返回每个原候选的max(0,target-baseline)、状态证据选择和保守贡献裁决。已量化事实以baseline=0进入同一计算，不是另一种编码版本。signed-int64输入的正差溢出先验证并拒绝，负差不执行溢出减法；整个批次验证通过前不写任何输出，候选输出包括在内。Python只在句柄／数组有效期恢复原证据文字；不支持数值域继续精确参考。只认可ABI 2布局，ABI 1不被识别为当前能力；无预算、缓存版本或结论口径变化。当前等待／供给／GC贡献接通原始量，函数名称过滤及部分候选生成仍在Python，不代表完整KernelSession接管。
 
 双帧compare_batch在当前组合点包含三个有界阶段：measure_pairs一次提交每批最多8对的双侧原始作用域，整帧内核一次提交本批可调查根因，decide_many一次提交完整候选的贡献裁决。两侧位置、输入次序、相等值排序、重复输出独立性、覆盖／约束准入和数值回退保持；阶段间检查取消，未取消的已准备事实不等于已发布结果。缺能力或不支持数值域保留同一参考语义，不改变预算、测量口径或缓存版本。候选生成仍在Python，不能将三个批量阶段称为完整一次KernelSession调用。
@@ -398,3 +400,9 @@ assistant.plan 返回经 schema 与资源元数据校验的 plan，以及服务�
 自动启动首帧截止入口在定位记录后，将同一来源全部启动的既有 presentation resolver 区间交给事实接入。上界仍为 complete_us 或 first_frame_us 后两秒；仅 scheduler/function 记录按重叠区间展开，跨界父调用保持原配对。优先级、频率、Binder、IO 和生命周期等资源上下文仍完整保留，维持区间前值、全局频率参考及跨区间配对。没有定位记录的回退及需要整源定位的 sys 接入保留原路径。compact_snapshot 的 retain_resource_context 是内部接入选项，默认 False；既有窗口调用不变，不增加用户配置、分析预算或缓存身份。
 
 FactQueryIndex 的 tuple timeline 范围查询复用 prior 索引中的时间戳和原始位置。参考实现及旧原生库缺少范围 ABI 时，不再建立第二份 owner 分组索引。半开区间、重复点、原始输入顺序和最后输入前值语义不变。新增资源上下文与索引替换行为测试，不重生成冻结基线；没有新增组件或更改依赖关系，类图关系保持不变。
+
+## 当前实现补充：解析等待可观测性（2026-10-14）
+
+target_jank_detection 是目标接入的外层计时，包含工作副本、解析、检测和基线选择；日志 step 区分 trace_copy_and_parse、jank_detection、baseline_selection，不能将该计时直接当成检测内核耗时。单源检测另有 jank_detection 计时与文件名。
+
+并行解析每十秒检查一次返回状态；没有结果时仍上报真实 finished/total，不增加完成数。任务进度增加可选 current_file、in_flight、queued、wait_elapsed_s；current_file 仅为本批等待最久的来源文件名，耗时从派发开始，包含资源等待、解析和结果返回，不宣称工具内部仍在推进。in_flight 是已派发但未返回数量，queued 是本批尚未派发的唯一内容任务数量，不包含后续块或内容别名。资源准入日志另外记录文件名与等待原因。原有结果顺序、去重、池失败重试、内存准入、清理、缓存身份及分析输出不变；分块屏障仍存在。本次没有新增组件或改变类图关系。

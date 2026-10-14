@@ -29,6 +29,8 @@ struct PerfsageFrameNode {
     const char* const* names;const size_t* name_sizes;
     const PerfsageSupplementaryScope* supplementary;
     const PerfsageScenarioScope* scenarios;
+    const int64_t* pair_functions;size_t pair_function_count; // name group,raw delta,incomplete marker
+    int64_t pair_minimum;
 };
 struct PerfsageFrameOutput {
     int64_t* plans; // six (automatic + five forced) rows of four
@@ -41,6 +43,7 @@ struct PerfsageFrameOutput {
     int64_t component_choices[3],running_clue[3];
     const int64_t* supplementary_columns[4];size_t supplementary_sizes[4];
     const int64_t* scenario_columns[4];size_t scenario_sizes[4];
+    const int64_t* pair_functions;size_t pair_function_size; // status (skip/incomplete/work),amount
 };
 PERFSAGE_KERNEL int perfsage_frame_engine_abi();
 

@@ -1,5 +1,5 @@
 """Isolated vNext orchestration: import, analyze, render, resume and compare."""
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, as_completed, wait, FIRST_COMPLETED
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import replace
 from contextlib import nullcontext
@@ -1562,12 +1562,15 @@ def _parse_problem_sources(context):
     target_manifest=dict(manifest,sources=targets,
         metrics=[row for row in manifest.get('metrics',[]) if row.get('side')=='target'])
     target_context=replace(context,manifest=target_manifest)
-    with PhaseProgress('target_jank_detection',run_id=manifest['run_id'],sources=len(targets)):
+    with PhaseProgress('target_jank_detection',run_id=manifest['run_id'],sources=len(targets),
+                       step='trace_copy_and_parse') as progress:
         parsed=_parse_source_batch(target_context)
         from .platform_scope import source_platform
         for source,raw,_ in parsed.parsed:
             source['analysis_platform']=source_platform(context.config,source)
+        progress.update(step='jank_detection')
         authority=_resolve_run_metric_authority(target_manifest,context.config,parsed.parsed)
+        progress.update(step='baseline_selection')
         admission=plan(parsed.parsed,authority.metrics,manifest['sources'],
                        manifest.get('local_scopes') or [],authority.jank_config['mode'])
     rows=[]
@@ -1725,14 +1728,35 @@ def _parse_staged_source_batch(context: AnalysisContext, *, force_records=False)
             with ProcessPoolExecutor(max_workers=parse_workers) as pool:
                 queued=iter(pending)
                 futures={}
+                submitted_at={}
                 def submit_next():
                     _raise_if_cancelled(run,'parse')
                     task=next(queued,None)
-                    if task is not None:futures[pool.submit(parse_source,task)]=task
+                    if task is not None:
+                        future=pool.submit(parse_source,task)
+                        futures[future]=task
+                        submitted_at[future]=perf_counter()
                 for _ in range(parse_workers):submit_next()
                 position=len(completed)
                 while futures:
-                    future=next(as_completed(futures))
+                    ready,_=wait(futures,timeout=10,return_when=FIRST_COMPLETED)
+                    _raise_if_cancelled(run,'parse')
+                    if not ready:
+                        oldest=min(futures,key=lambda item:submitted_at[item])
+                        source=futures[oldest][0]
+                        details=dict(event='heartbeat',in_flight=len(futures),
+                            queued=len(pending)-(position-len(parsed))-len(futures),
+                            current_file=Path(source.get('original_path') or source['path']).name,
+                            source_id=source['source_id'],
+                            wait_elapsed_s=round(perf_counter()-submitted_at[oldest],1))
+                        LOG.warning('stage=parse status=waiting progress=%d/%d in_flight=%d queued=%d current_file=%s wait_elapsed_s=%.1f',
+                            position+manifest.get('_parse_progress_offset',0),
+                            manifest.get('_parse_progress_total',len(tasks)),details['in_flight'],
+                            details['queued'],details['current_file'],details['wait_elapsed_s'])
+                        publish_parse(position,**details)
+                        continue
+                    future=next(as_completed({item:futures[item] for item in futures if item in ready}))
+                    submitted_at.pop(future)
                     task=futures.pop(future)
                     position+=1
                     _raise_if_cancelled(run,'parse')
@@ -1804,7 +1828,9 @@ def _resolve_run_metric_authority(manifest, config, parsed):
         for source,raw,_ in parsed:
             if raw is None:continue
             detection_details={}
-            detected=detect_jank(raw,source,jank_config,diagnostics=detection_details)
+            with PhaseProgress('jank_detection',run_id=manifest['run_id'],
+                               current_file=Path(source['path']).name,source_id=source['source_id']):
+                detected=detect_jank(raw,source,jank_config,diagnostics=detection_details)
             metrics.extend(detected)
             if jank_config['mode'] in ('present_fence','trace_marker','jank_event_sync'):
                 source['jank_detection']=dict(mode=jank_config['mode'],detected_frames=len(detected),

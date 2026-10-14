@@ -112,7 +112,7 @@ def _check_native(path):
     if hasattr(library,'perfsage_frame_engine_abi'):
         library.perfsage_frame_engine_abi.restype=ctypes.c_int
         frame_abi=int(library.perfsage_frame_engine_abi())
-    capabilities['whole_frame_computation']=capabilities['whole_frame_computation'] and frame_abi==7
+    capabilities['whole_frame_computation']=capabilities['whole_frame_computation'] and frame_abi==8
     investigation_abi=None
     if hasattr(library,'perfsage_investigation_batch_abi'):
         library.perfsage_investigation_batch_abi.restype=ctypes.c_int

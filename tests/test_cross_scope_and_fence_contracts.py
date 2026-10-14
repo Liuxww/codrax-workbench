@@ -79,7 +79,7 @@ def test_aosp_requested_fence_queries_app_and_service_only_for_fence():
     from pathlib import Path
     from perfsage.vnext.window_pipeline import WindowRequest,WindowTrace,TraceBounds
     from perfsage.vnext.window_analysis import _select_window_scope
-    raw=dict(thread_names={'10':'app','20':'RSMainThread','30':'harmony'},functions={
+    raw=dict(thread_names={'10':'com.example.app','20':'RSMainThread','30':'harmony'},functions={
         '10':[dict(name='Choreographer#doFrame 1',start_ns=0,end_ns=80_000_000)],
         '30':[dict(name='H:OnVsyncEvent now:1|I39',start_ns=0,end_ns=80_000_000)]})
     trace=WindowTrace(Path('synthetic.trace'),{},raw,{},TraceBounds(0,100_000_000))

@@ -130,3 +130,53 @@ def test_cancellation_between_stages_prevents_next_native_submission(monkeypatch
         paired.investigate_pairs(values,check=check)
     assert calls==([] if stage=='measurement' else [2])
     assert values==before
+
+
+def test_native_function_candidate_plan_equals_oracle_without_extra_decision_call(monkeypatch):
+    from perfsage.interval_ops import native_library
+    from perfsage.analysis.decision_kernel import _bound
+    if _bound(native_library(),'perfsage_frame_engine_abi',())()!=8:
+        pytest.skip('function candidate frame ABI unavailable')
+    values=pairs(8)
+    names=('doFrame 12','Choreographer#doFrame 123','H:ReceiveVsync anything','H:OnVsyncEvent',
+           'work','work','other','short')
+    for i,((target,baseline),name) in enumerate(zip(values,names)):
+        target['result']['functions'][0]['name']=name
+        baseline['result']['functions'][0]['name']=name
+        if i in (0,4):target['result']['functions'][0]['marker_complete']=False
+        target['result']['functions'].append(dict(id='tiny',parent_id='t',name='tiny',
+            start_ns=0,end_ns=1000,complete=True,scheduler_coverage_complete=True,states_ns={'running':1000}))
+    oracle=paired._reference_function_candidate;captured=[];seen=set();execute=frame_kernel.analyze_many
+    def analyze(requests,projector):
+        output=execute(requests,projector)
+        for observation,_,_,_,_ in requests:
+            if id(observation) in seen:continue
+            seen.add(id(observation))
+            result=observation['result']
+            incomplete={row.get('name') for row in result['functions'] if row.get('marker_complete') is False}
+            expected=[oracle(row['function'],row,incomplete,observation['_pair_candidate_threshold'])
+                      for row in observation['comparison']['function_deltas']]
+            assert result._frame_function_candidates==expected
+            captured.append(expected)
+        return output
+    def unexpected(*args):raise AssertionError('native function plan must not re-run Python selection')
+    monkeypatch.setattr(frame_kernel,'analyze_many',analyze)
+    monkeypatch.setattr(paired,'_reference_function_candidate',unexpected)
+    result=paired.investigate_pairs(values)
+    assert len(result)==8 and len(captured)==8
+
+
+def test_pair_candidate_threshold_participates_in_invocation_cache_identity(monkeypatch):
+    from perfsage.interval_ops import native_library
+    from perfsage.analysis.decision_kernel import _bound
+    from perfsage.analysis.rules import _project_observation
+    if _bound(native_library(),'perfsage_frame_engine_abi',())()!=8:
+        pytest.skip('function candidate frame ABI unavailable')
+    packet=paired._prepare_pairs(pairs(1))[0]
+    view=packet[2];calls=record(monkeypatch)
+    frame_kernel.analyze_many([(view,view,{}, {},'running')],_project_observation)
+    assert any(status==2 for status,amount in view['result']._frame_function_candidates)
+    changed=dict(view,_pair_candidate_threshold=200_000_000)
+    frame_kernel.analyze_many([(changed,changed,{}, {},'running')],_project_observation)
+    assert all(status==0 for status,amount in changed['result']._frame_function_candidates)
+    assert calls==[1,1]

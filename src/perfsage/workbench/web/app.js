@@ -185,7 +185,7 @@ const labels = {accepted:'已接受',queued:'排队中',preparing:'准备中',re
   labels.registered='已登记，分析时下载';
 Object.assign(labels,{succeeded:'已完成',started:'已开始',loading:'加载中',loaded:'已加载',skipped:'已跳过',unsupported:'不支持',budget_exhausted:'预算已耗尽'});
 const stageLabels = {prepare:'校验输入',download:'下载输入',submit:'引擎交接',launch:'启动进程',analysis:'分析执行',parse:'解析 Trace',investigate:'根因分析',deep_evidence:'提取证据',deep_representatives:'代表帧深度分析',deep_query:'深度取证',shallow_observations:'识别帧与初步筛查',startup:'启动分析',startup_discovery:'识别启动窗口',windows:'区间分析',cross_frame_discovery:'跨帧分析',render:'生成报告',report_render:'生成报告',publication:'校验并发布报告',scope_catalog:'获取用例和操作',operation_sequence:'生成操作序列',inode_mapping:'生成 inode 映射',auxiliary_ready:'辅助数据准备完成',case_batch:'按用例分批分析',scan:'扫描输入',import:'接入数据',cleanup:'清理过程数据',verification:'校验分析结果',validation:'校验分析结果',matching:'匹配目标与基线帧',codrax:'深入分析'};
-Object.assign(stageLabels,{target_jank_detection:'目标丢帧检测',target_admission:'筛选问题操作与基线',baseline_admission:'按需接入基线'});
+Object.assign(stageLabels,{target_jank_detection:'目标接入与丢帧检测',target_admission:'筛选问题操作与基线',baseline_admission:'按需接入基线'});
 Object.assign(stageLabels,{input_discovery:'扫描输入',input_identity:'校验文件身份',input_hash:'正在哈希'});
 Object.assign(labels,{not_analyzed:'未分析'});
 function stageLabel(stage,empty='等待执行') {
@@ -596,6 +596,7 @@ function progressNode(job) {
   box.append(node('span',`${stageLabel(stage)}${Number.isFinite(done) ? ` · ${done}${Number.isFinite(total) ? '/'+total : ''}${unit}` : ''}`));
   if(stage==='download' && progress.current_file)box.append(node('span',`${progress.current_file}${Number.isFinite(progress.downloaded_bytes)?' · '+(progress.downloaded_bytes/1048576).toFixed(1)+' MiB':''}`));
   if(['input_discovery','input_identity','input_hash'].includes(stage) && progress.current_file)box.append(node('span',progress.current_file));
+  if(!terminal && stage==='parse' && execution.current_file)box.append(node('span',`等待解析返回：${execution.current_file} · ${execution.wait_elapsed_s ?? 0} 秒 · 已派发 ${execution.in_flight ?? 0} 份${execution.queued ? ' · 待派发 '+execution.queued+' 份' : ''}`));
   if(!terminal && Number.isFinite(total) && total>0 && Number.isFinite(done)) {const bar=node('progress');bar.max=total;bar.value=Math.min(done,total);bar.setAttribute('aria-label','当前阶段进度');box.append(bar);}
   return box;
 }

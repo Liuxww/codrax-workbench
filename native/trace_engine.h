@@ -51,5 +51,19 @@ PERFSAGE_KERNEL int perfsage_wait_graph_query(const void*,const int64_t*,size_t,
     const int64_t*,size_t,size_t,int64_t,int64_t,int64_t,void**);
 // Edge columns: waker,wakee,start,end,depth,is_sleep. Output ranking[8], spans[3].
 PERFSAGE_KERNEL int perfsage_wait_rank(const int64_t*,size_t,int64_t,void**);
+// A Sleep source borrows its immutable wait graph; the caller keeps that graph
+// alive until source_free. Episodes: tid,original state position,start,end.
+// Flags: original wake position,is_sleep. No Python delivery callbacks.
+PERFSAGE_KERNEL int perfsage_sleep_source_abi();
+PERFSAGE_KERNEL int perfsage_sleep_source_create(const void*,const int64_t*,size_t,
+    const int64_t*,size_t,void**);
+PERFSAGE_KERNEL void perfsage_sleep_source_free(void*);
+PERFSAGE_KERNEL int perfsage_sleep_source_plan(const void*,int64_t,int64_t,int64_t,
+    const int64_t*,size_t,const int64_t*,size_t,int64_t,int64_t,int64_t,int64_t,int64_t,void**);
+// node=-1: metadata; segment=-1: aggregate(kind 0) or extras(kind 1).
+// Otherwise: segment graph(kind 0) or rank(kind 1). Views borrow plan buffers.
+PERFSAGE_KERNEL int perfsage_sleep_source_view(const void*,int64_t,int64_t,int64_t,int64_t,
+    const int64_t**,size_t*);
+PERFSAGE_KERNEL void perfsage_sleep_source_plan_free(void*);
 // Caller rows: code,start,end,fallback,has_endpoints,state_rejected,is_io.
 PERFSAGE_KERNEL int perfsage_d_wait_scope(const int64_t*,size_t,const int64_t*,size_t,void**);

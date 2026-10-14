@@ -17,13 +17,13 @@ STATES=('running','runnable','sleep','d','io')
 
 @lru_cache(maxsize=8)
 def _engine_available(library):
-    return hasattr(library,'perfsage_frame_engine_abi') and _bound(library,'perfsage_frame_engine_abi',())()==7
+    return hasattr(library,'perfsage_frame_engine_abi') and _bound(library,'perfsage_frame_engine_abi',())()==8
 
 
 def _scope_key(observation,constraints,policy):
     comparison=observation.get('comparison') or {}
     return (observation.get('thread_id'),observation.get('start_ns'),observation.get('end_ns'),
-        observation.get('supply_judgment_scope'),comparison.get('status'),
+        observation.get('supply_judgment_scope'),observation.get('_pair_candidate_threshold'),comparison.get('status'),
         tuple((comparison.get('state_delta_ns') or {}).items()),
         id(comparison.get('function_deltas')),id(comparison.get('resource_delta')),
         repr(constraints),repr(policy))
@@ -128,7 +128,8 @@ class _Node(ctypes.Structure):
         ('running_output',ctypes.POINTER(core._RunningResult)),
         ('mechanisms',ctypes.POINTER(mechanism_kernel._Scope)),('auxiliary',ctypes.POINTER(_Aux)),('independent',ctypes.c_int64),
         ('names',ctypes.POINTER(ctypes.c_char_p)),('name_sizes',ctypes.POINTER(ctypes.c_size_t)),
-        ('supplementary',ctypes.POINTER(supplementary_kernel._Scope)),('scenarios',ctypes.POINTER(scenario_kernel._Scope))]
+        ('supplementary',ctypes.POINTER(supplementary_kernel._Scope)),('scenarios',ctypes.POINTER(scenario_kernel._Scope)),
+        ('pair_functions',_IP),('pair_function_count',ctypes.c_size_t),('pair_minimum',ctypes.c_int64)]
 
 
 class _Output(ctypes.Structure):
@@ -138,7 +139,7 @@ class _Output(ctypes.Structure):
         ('runnable_branch',ctypes.c_int64),('auxiliary_columns',_IP*5),('auxiliary_sizes',ctypes.c_size_t*5),('blocker_priority',ctypes.c_int64*4),
         ('component_choices',ctypes.c_int64*3),('running_clue',ctypes.c_int64*3),
         ('supplementary_columns',_IP*4),('supplementary_sizes',ctypes.c_size_t*4),
-        ('scenario_columns',_IP*4),('scenario_sizes',ctypes.c_size_t*4)]
+        ('scenario_columns',_IP*4),('scenario_sizes',ctypes.c_size_t*4),('pair_functions',_IP),('pair_function_size',ctypes.c_size_t)]
 
 
 def analyze(observation,facts,constraints,policy,selected_state,projector):
@@ -239,13 +240,24 @@ def _prepare(observation,facts,constraints,policy,selected_state):
         names=[name.encode('utf8') for name in running[2].names] if running else []
         row['names']=names;row['name_pointers']=(ctypes.c_char_p*len(names))(*names)
         row['name_sizes']=(ctypes.c_size_t*len(names))(*(len(name) for name in names))
+        pair_rows=[];minimum=row['observation'].get('_pair_candidate_threshold',0)
+        if minimum and running:
+            name_codes={name:position for position,name in enumerate(running[2].names)}
+            incomplete={f.get('name') for f in row['result'].get('functions') or [] if f.get('marker_complete') is False}
+            for detail in (row['observation'].get('comparison') or {}).get('function_deltas') or []:
+                name=detail['function'];delta=detail.get('exclusive_running_delta_ns',0)
+                if not isinstance(delta,int) or not -2**63<=delta<=2**63-1:return None
+                pair_rows.append((name_codes.get(name,-1),delta,int(name in incomplete)))
+        if not isinstance(minimum,int) or not 0<=minimum<=2**53-1:return None
+        row['pair_functions']=np.asarray(pair_rows,dtype=np.int64).reshape(-1,3)
         inputs[i]=_Node(1,ptr(row['states']),*row['counts'],
             int(not row['independent'] and (row['observation'].get('comparison') or {}).get('status') in ('paired','cohort')),
             row['tid'],row['waiting'],row['child'],row['maximum'],row['guard'],ptr(row['wait']),
             ctypes.pointer(running[0]) if running else None,ctypes.pointer(running[1]) if running else None,
             ctypes.pointer(mechanisms.scope) if mechanisms else None,ctypes.pointer(row['auxiliary']['scope']),row['independent'],
             row['name_pointers'],row['name_sizes'],ctypes.pointer(row['supplementary'].scope) if row['supplementary'] else None,
-            ctypes.pointer(row['scenarios'].scope) if row['scenarios'] else None)
+            ctypes.pointer(row['scenarios'].scope) if row['scenarios'] else None,
+            ptr(row['pair_functions']),len(row['pair_functions']),minimum)
         outputs[i]=_Output(ptr(row['plans']),ptr(row['wait_plan']))
     ancestry=np.asarray(initial,dtype=np.int64);order=np.empty(len(nodes),dtype=np.int64);count=ctypes.c_size_t()
     return dict(cached=False,nodes=nodes,inputs=inputs,outputs=outputs,ancestry=ancestry,
@@ -308,6 +320,8 @@ def _project(packet,projector):
         else:result._frame_java=None
         if row['independent']:continue
         result._frame_running=core.project_running_scope(row['running']) if out.running_complete else None
+        if row['observation'].get('_pair_candidate_threshold') and row['running'] is not None:
+            result._frame_function_candidates=_project_function_candidates(out)
         if row['supplementary'] is not None:
             columns=[(np.ctypeslib.as_array(out.supplementary_columns[k],shape=(out.supplementary_sizes[k],)).copy()
                 if out.supplementary_sizes[k] else np.empty(0,dtype=np.int64)).reshape(-1,width)
@@ -341,3 +355,9 @@ def _project(packet,projector):
         if root['result'].get('frame_thread_facts'):
             facts['result']['frame_thread_facts']=root['result']['frame_thread_facts']
     return root['projection']
+
+
+def _project_function_candidates(out):
+    # Only independent Python scalars survive the batch result owner.
+    from .columns import borrowed_i64
+    return [(int(status),int(amount)) for status,amount in borrowed_i64(out.pair_functions,out.pair_function_size,2)]

@@ -107,13 +107,13 @@ def admit(source,policy,*,sample=memory_sample,check=lambda:None):
             if permit is None:
                 now=time.monotonic()
                 if now-last_log>=10:
-                    LOG.warning('stage=parse_admission status=waiting slots=%d elapsed_s=%.1f reason=%s active=%s rss_bytes=%s reserved_bytes=%s',
-                                slots,now-started,status.get('reason','admission_lock'),
+                    LOG.warning('stage=parse_admission status=waiting current_file=%s slots=%d elapsed_s=%.1f reason=%s active=%s rss_bytes=%s reserved_bytes=%s',
+                                Path(source).name,slots,now-started,status.get('reason','admission_lock'),
                                 status.get('active'),status.get('rss'),status.get('reserved'))
                     last_log=now
                 time.sleep(.2)
-        LOG.warning('stage=parse_admission status=admitted slots=%d wait_s=%.1f reserved_bytes=%d',
-                    slots,time.monotonic()-started,reserve)
+        LOG.warning('stage=parse_admission status=admitted current_file=%s slots=%d wait_s=%.1f reserved_bytes=%d',
+                    Path(source).name,slots,time.monotonic()-started,reserve)
         yield
     finally:
         if permit is not None:permit.close()

@@ -48,9 +48,10 @@ def test_busy_gap_goes_through_shared_deep_frame_analysis_and_report_identity():
     raw['functions']['20']=[dict(id=20,parent_id=None,name='DrawFrames 1',start_ns=3_000_000,end_ns=90_000_000),
         dict(id=21,parent_id=None,name='DrawFrames 2',start_ns=101_000_000,end_ns=102_000_000)]
     trace=trace_for(raw);trace.bounds.trace_last=110_000_000
-    calls=[]
+    calls=[];facts=[]
     def analyzer(observation,fact,**kwargs):
         calls.append(observation)
+        facts.append(fact)
         return [dict(status='supported',mechanism='function_load',function='BusinessTask',
                      candidate_impact_ns=90_000_000)],[],None
     window=dict(row(0,105),application_name='com.example.app')
@@ -59,7 +60,11 @@ def test_busy_gap_goes_through_shared_deep_frame_analysis_and_report_identity():
     assert calls[0]['start_ns']==2_000_000 and calls[0]['end_ns']==103_000_000
     assert calls[0]['scope']['do_frame_vsync_id']==2
     render_calls=[call for call in calls if call['thread_id']==20]
-    assert render_calls[0]['start_ns']==101_000_000 and render_calls[0]['end_ns']==102_000_000
+    assert not render_calls  # Exact-ID renderer is investigated with its main frame.
+    joint=facts[0]['android_frame_scope']
+    assert joint['frame_vsync_id']==2 and joint['render_thread_id']==20
+    assert (joint['render_start_ns'],joint['render_end_ns'])==(101_000_000,102_000_000)
+    assert {fn['thread_id'] for fn in facts[0]['functions']}=={10,20}
     assert any(fn['name']=='BusinessTask' for fn in result['details'][0]['result']['functions'])
     finding,status=_window_finding(result)
     assert finding['top_function']=='doFrame 2'

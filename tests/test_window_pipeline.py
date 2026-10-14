@@ -134,6 +134,7 @@ def test_falsey_query_capability_is_used_for_all_window_fact_requests():
     queries = []
     original = windows.query_snapshot
     raw = window_cases()['codec_between_frames'][0]
+    raw['thread_names']['10'] = 'com.example.app'
 
     class Query:
         def __bool__(self):

@@ -9,7 +9,7 @@ from test_window_pipeline import trace_for, window_cases, row
     ('aosp','Choreographer#doFrame 999'),
     ('harmony','H:OnVsyncEvent now:999')])
 def test_dense_window_retains_long_frame_within_candidate_budget(platform,marker):
-    raw=dict(thread_names={'1':'main'},functions={'1':[
+    raw=dict(thread_names={'1':'com.example.app'},functions={'1':[
         dict(name='Choreographer#doFrame %d'%i if platform=='aosp' else
                   'H:OnVsyncEvent now:%d'%i,start_ns=i*1_000_000,
              end_ns=i*1_000_000+100_000) for i in range(300)]})
@@ -24,6 +24,7 @@ def test_dense_window_retains_long_frame_within_candidate_budget(platform,marker
 
 def test_window_inside_long_frame_queries_full_frame_and_shared_analyzer():
     raw=deepcopy(window_cases()['long'][0])
+    raw['thread_names']['10']='com.example.app'
     raw['functions']['10']=[dict(id=1,parent_id=None,name='Choreographer#doFrame 1',
         start_ns=0,end_ns=100_000_000,marker_complete=True)]
     trace=trace_for(raw)

@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <cmath>
+#include <string_view>
 #include "interval_sets.h"
 extern "C" int perfsage_choose_state(const int64_t*,size_t,size_t,int64_t,int64_t,int64_t*);
 extern "C" int perfsage_runnable_branch(int64_t,int64_t,const double*,int64_t*);
@@ -21,6 +22,7 @@ struct FrameResult {
     std::vector<void*> supplementary;
     std::vector<void*> scenarios;
     std::vector<std::array<std::vector<int64_t>,5>> auxiliary;
+    std::vector<std::vector<int64_t>> pair_functions;
     ~FrameResult() {
         for (auto* value:mechanisms) perfsage_mechanism_result_free(value);
         for (auto* value:d_waits) perfsage_trace_result_free(value);
@@ -109,6 +111,14 @@ static int analyze_frame(const PerfsageFrameNode* nodes,size_t count,
         for (size_t k=0;k<5;++k) {out.auxiliary_columns[k]=nullptr;out.auxiliary_sizes[k]=0;}
         for (size_t k=0;k<4;++k) {out.supplementary_columns[k]=nullptr;out.supplementary_sizes[k]=0;}
         for (size_t k=0;k<4;++k) {out.scenario_columns[k]=nullptr;out.scenario_sizes[k]=0;}
+        out.pair_functions=nullptr;out.pair_function_size=0;
+        if ((node.pair_function_count&&!node.pair_functions) || node.pair_minimum<0) return 2;
+        for (size_t k=0;k<node.pair_function_count;++k) {
+            const auto* row=node.pair_functions+k*3;
+            if (!node.running || !node.running->functions || !node.names || !node.name_sizes || row[0]<-1 ||
+                    (row[0]>=0 && static_cast<size_t>(row[0])>=node.running->functions->name_count) ||
+                    row[2]<0 || row[2]>1) return 2;
+        }
         for (size_t k=0;k<node.state_count+node.delta_count;++k) {
             if (node.states[k*2]<0 || node.states[k*2]>4 ||
                 node.states[k*2+1]>9007199254740991LL || node.states[k*2+1]<-9007199254740991LL) return 2;
@@ -118,6 +128,7 @@ static int analyze_frame(const PerfsageFrameNode* nodes,size_t count,
     result->d_waits.resize(count,nullptr);result->auxiliary.resize(count);
     result->supplementary.resize(count,nullptr);
     result->scenarios.resize(count,nullptr);
+    result->pair_functions.resize(count);
     std::vector<bool> seen(count,false);
     // Independent joint-frame thread components are prepared first; their
     // original per-thread priority/caller semantics are not conflated.
@@ -132,6 +143,27 @@ static int analyze_frame(const PerfsageFrameNode* nodes,size_t count,
         const auto index=static_cast<size_t>(cursor);if (seen[index]) return 2;
         seen[index]=true;chain.push_back(cursor);auto& out=output[index];const auto& node=nodes[index];
         out.active=1;
+        auto& work=result->pair_functions[index];
+        for (size_t k=0;k<node.pair_function_count;++k) {
+            const auto* row=node.pair_functions+k*3;int64_t status=0,amount=0;
+            if (row[0]>=0) {
+                const auto name=static_cast<size_t>(row[0]);
+                if (node.name_sizes[name]&&!node.names[name]) return 2;
+                const std::string_view text(node.names[name]?node.names[name]:"",node.name_sizes[name]);
+                bool wrapper=false;
+                for (const auto prefix:{"doFrame ","Choreographer#doFrame","H:ReceiveVsync","H:OnVsyncEvent"})
+                    if (text.compare(0,std::string_view(prefix).size(),prefix)==0) {wrapper=true;break;}
+                if (!wrapper) {
+                    if (row[2]) status=1;
+                    else {
+                        amount=std::max<int64_t>(0,row[1]);
+                        if (amount>=node.pair_minimum) status=2;
+                    }
+                }
+            }
+            work.insert(work.end(),{status,amount});
+        }
+        out.pair_functions=work.data();out.pair_function_size=work.size();
         if (node.state_count) {
             for (int64_t k=0;k<6;++k) {
                 const auto status=perfsage_choose_state(node.states,node.state_count,node.delta_count,node.paired,k-1,out.plans+k*4);
@@ -224,7 +256,7 @@ static int analyze_frame(const PerfsageFrameNode* nodes,size_t count,
     }
     *handle=result.release();return 0;
 } catch (...) {return 4;}
-PERFSAGE_KERNEL int perfsage_frame_engine_abi() {return 7;}
+PERFSAGE_KERNEL int perfsage_frame_engine_abi() {return 8;}
 
 namespace {
 struct FrameBatchResult {

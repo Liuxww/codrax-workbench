@@ -107,19 +107,30 @@ def test_report_failure_keeps_completed_analysis_and_resume_repairs_report(tmp_p
     assert (run / 'report.html').is_file()
 
 
-def test_broken_parse_pool_retries_only_unfinished_content_and_keeps_alias_order(tmp_path, monkeypatch):
+@pytest.mark.parametrize('broken_at', [1, 2])
+def test_broken_parse_pool_retries_only_unfinished_content_and_keeps_alias_order(tmp_path, monkeypatch, broken_at):
     run = tmp_path / 'workspace' / 'run'
     run.mkdir(parents=True)
-    sources = [dict(source_id=name, sha256=digest, status='observed')
-               for name, digest in [('a', 'first'), ('b', 'second'), ('alias-a', 'first')]]
-    context = AnalysisContext(run, dict(run_id='run', sources=sources), {}, 2,
+    from perfsage.vnext.importer import digest
+    paths = {}
+    for name in ('a', 'b'):
+        path = tmp_path / (name + '.ftrace')
+        write_trace(path, 2, 'running', 'target' if name == 'a' else 'baseline')
+        paths[name] = path
+    sources = [dict(source_id=name, path=str(paths[original]),
+                    sha256=digest(paths[original]), status='observed')
+               for name, original in [('a', 'a'), ('b', 'b'), ('alias-a', 'a')]]
+    # All aliases belong to this copy batch; only two distinct digests need
+    # parser workers. Exercise real admission/copy validation, not pathless
+    # entries which are intentionally excluded before pool execution.
+    context = AnalysisContext(run, dict(run_id='run', sources=sources), {}, 3,
                               'python', 'fingerprint', None, perf_counter())
-    submitted, retried = [], []
+    submitted, retried, capacities = [], [], []
     raw = {'threads': {}}
 
     class BrokenPool:
         def __init__(self, **kwargs):
-            pass
+            capacities.append(kwargs['max_workers'])
 
         def __enter__(self):
             return self
@@ -130,10 +141,10 @@ def test_broken_parse_pool_retries_only_unfinished_content_and_keeps_alias_order
         def submit(self, function, task):
             submitted.append(task[0]['source_id'])
             future = Future()
-            if len(submitted) == 1:
-                future.set_result((task[0], raw, dict(stage='parse', cache_hit=False)))
-            else:
+            if len(submitted) == broken_at:
                 future.set_exception(BrokenProcessPool('worker stopped'))
+            else:
+                future.set_result((task[0], raw, dict(stage='parse', cache_hit=False)))
             return future
 
     def retry(task):
@@ -148,11 +159,15 @@ def test_broken_parse_pool_retries_only_unfinished_content_and_keeps_alias_order
     monkeypatch.setattr(engine, '_parse_source', retry)
     parsed = engine._parse_run_sources(context)
     assert submitted == ['a', 'b']
-    assert retried == ['b']
+    assert capacities == [2]
+    assert retried == (['a', 'b'] if broken_at == 1 else ['b'])
     assert [row[0]['source_id'] for row in parsed.parsed] == ['a', 'b', 'alias-a']
     assert parsed.parsed[0][1] is parsed.parsed[2][1]
     assert parsed.parsed[2][2]['shared_content'] is True
     assert parsed.parsed[2][2]['cache_reason'] == 'shared_content_identity'
+    assert [row[0]['path'] for row in parsed.parsed] == [row['path'] for row in sources]
+    assert all(path.is_file() for path in paths.values())
+    assert not list((run / 'case-inputs').glob('*'))
     with pytest.raises(FrozenInstanceError):
         parsed.parsed = []
 

@@ -49,6 +49,7 @@ class DependencyInvestigator <<C++>> {
 class DifferenceInvestigator <<C++>> {
   +compare(pair, facts, budget): DifferenceResult
   +compare_batch(raw_pairs, policies, budgets): DifferenceResults
+  +plan_function_candidates(raw_deltas, marker_completeness, policy): CandidateWorkPlan
   +reduce_candidate_batch(raw_pairs, raw_candidate_measures): DifferenceDecisions
 }
 class StatisticsProjector <<C++>> {
