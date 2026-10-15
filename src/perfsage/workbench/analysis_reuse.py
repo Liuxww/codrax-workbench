@@ -26,7 +26,7 @@ def submission_identity(store, project, value, engine_revision,*,workers=None):
                 request = json.loads(job['request'])
                 if request.get('configuration') != configuration:
                     continue
-                selectors=('kind','application_name','duration_threshold_ms','frame_platform_by_side')
+                selectors=('kind','application_name','duration_threshold_ms','frame_interval_threshold_ms','fence_gap_threshold_ms','frame_platform_by_side')
                 if request.get('analysis_intensity','medium')!=value.get('analysis_intensity','medium'):
                     continue
                 if any(request.get(field)!=value.get(field) for field in selectors):
@@ -99,7 +99,8 @@ def analysis_identity(db, project, request, engine_revision):
             return None
         windows.append(dict(window, asset_id=assets[window['asset_id']]))
     semantic = {key: request.get(key) for key in
-                ('kind', 'application_name', 'duration_threshold_ms', 'configuration','frame_platform_by_side')}
+                ('kind', 'application_name', 'duration_threshold_ms', 'frame_interval_threshold_ms',
+                 'fence_gap_threshold_ms', 'configuration','frame_platform_by_side')}
     semantic.update(mode=request.get('mode', 'frame_duration'),
                     analysis_intensity=request.get('analysis_intensity','medium'),
                     frame_platform=request.get('frame_platform', 'all'),

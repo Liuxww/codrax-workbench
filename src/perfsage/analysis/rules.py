@@ -205,7 +205,7 @@ def _build_sleep_detail(top, blocker: BlockerEvidence,
         scope='attributed_blocking_intervals',
         mechanism=(cause or {}).get('mechanism'), reason=classification.reason,
         states_ns=states,
-        excluded_sleep_ns=0,
+        excluded_sleep_ns=int(((top.get('result') or {}).get('states_ns') or {}).get('sleep') or 0),
         unknown_ns=int(result.get('unknown_ns') or 0), function_count=counts[0],complete_function_count=counts[1],
         priority_comparison=classification.priority_comparison,
         function_load_min_duration_ms=float(policy.get('function_load_min_duration_ms', 1.0)),
@@ -217,14 +217,16 @@ def _build_sleep_detail(top, blocker: BlockerEvidence,
         diagnostic['business_description']=describe(result['thread_business_context'])
     if states.get('sleep'):
         diagnostic['investigated_sleep_ns']=int(states['sleep'])
-    return dict(
+    detail=dict(
         blocked_function=blocked_function or '主线程函数',
-        blocked_function_id=representative.get('blocked_function_id') if blocked_function else None,
         blocker_thread_id=top.get('thread_id'),
         blocker_thread_name=normalize_thread_name(top.get('thread_name')) or '线程%s' % top.get('thread_id'),
         contribution_ns=int(top.get('contribution_ns') or 0),
         sleep_segment_count=len(top.get('segment_contributions') or []),
         intervals=top.get('intervals') or [], root_cause=cause, analysis_diagnostic=diagnostic)
+    if blocked_function and representative.get('blocked_function_id') is not None:
+        detail['blocked_function_id']=representative['blocked_function_id']
+    return detail
 
 
 def _prepare_io_allocation(io_requests) -> IOAllocation:

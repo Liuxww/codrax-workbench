@@ -51,6 +51,7 @@ class WindowRequest:
     end_ns: int
     refresh_hz: Any
     constraints: Dict[str, Any]
+    fence_gap_ms: Any = None
 
 
 class TraceLoader(Protocol):

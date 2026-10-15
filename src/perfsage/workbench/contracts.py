@@ -12,6 +12,16 @@ def duration_threshold(value):
     if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value<33.3:
         raise WorkbenchError('invalid_duration_threshold',message='帧耗时阈值须至少为 33.3ms。')
     return float(value)
+def analysis_threshold(value):
+    """Validate a per-detector millisecond threshold.
+
+    The dropped-frame floor cannot apply here: two refresh periods are 16.7ms at
+    120Hz, so these thresholds only require a finite value of at least 1ms.
+    """
+    import math
+    if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value<1:
+        raise WorkbenchError('invalid_analysis_threshold',message='阈值须为不小于 1ms 的正数。')
+    return float(value)
 LIMITS=dict(max_upload_bytes=1024*1024*1024,max_project_bytes=2*1024*1024*1024,
             max_files=10000,max_http_bytes=1024*1024,max_tasks=1,workers=None,stop_grace_seconds=15,
             max_tree_rss_bytes=None,max_parse_workers=None,task_timeout_seconds=None,max_output_bytes=None)

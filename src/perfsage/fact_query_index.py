@@ -26,6 +26,24 @@ class FactQueryIndex:
         self._thread_context_lock=Lock()
         self._query_scope=local()
         self._source_query_session=None
+        self._investigation_session=None
+        self._investigation_session_lock=Lock()
+        self._empty_source_mapping={}
+
+    def investigation_session(self,states,functions,wakes,graph,factory):
+        """One immutable source registration, independent of the selected thread."""
+        states,functions,wakes=(value if value is not None else self._empty_source_mapping
+                                for value in (states,functions,wakes))
+        signature=self._source_signature(states,functions,wakes)
+        with self._investigation_session_lock:
+            entry=self._investigation_session
+            if (entry is None or any(a is not b for a,b in zip(entry[:4],(states,functions,wakes,graph)))
+                    or entry[4]!=signature):
+                value=factory()
+                if value is None:return None
+                entry=(states,functions,wakes,graph,signature,value)
+                self._investigation_session=entry
+            return entry[5]
 
     def query_session(self,contexts):
         """Own one native source module for these immutable thread generations."""

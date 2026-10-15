@@ -135,7 +135,7 @@ def validate_config(value):
     if isinstance(refresh,bool) or not isinstance(refresh,(int,float)) or not 0<float(refresh)<=1000:
         raise ValueError('jank_detection.refresh_hz must be a positive number')
     value['refresh_hz']=float(refresh)
-    for name in ('frame_duration_ms','frame_interval_ms'):
+    for name in ('frame_duration_ms','frame_interval_ms','fence_gap_ms'):
         threshold=value.get(name)
         if threshold is not None:
             if isinstance(threshold,bool) or not isinstance(threshold,(int,float)) or float(threshold)<=0:

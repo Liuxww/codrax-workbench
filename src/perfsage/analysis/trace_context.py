@@ -140,10 +140,10 @@ class RegisteredThread:
 
 class SourceQuerySession:
     """One immutable source query module; Python transports labels, not plans."""
-    def __init__(self,contexts):
+    def __init__(self,contexts,*,library=None):
         self.contexts=tuple(contexts)
-        if not self.contexts:raise ValueError('source session requires thread contexts')
-        self.library=self.contexts[0].library
+        if not self.contexts and library is None:raise ValueError('source session requires thread contexts or an explicit library')
+        self.library=self.contexts[0].library if self.contexts else library
         if any(context.library is not self.library for context in self.contexts):
             raise ValueError('source contexts must use the same native library')
         handles=(_VP*len(self.contexts))(*(context.handle for context in self.contexts))

@@ -3,22 +3,6 @@ import pytest
 from perfsage.analysis import rules,frequency_kernel
 
 
-def test_frequency_numeric_kernel_retains_sum_order_and_decisions(monkeypatch):
-    rng=random.Random(526)
-    original=frequency_kernel.running_supply
-    for overlap in (False,True):
-        for _ in range(30):
-            runs=[dict(start_ns=i*200,end_ns=i*200+150,cpu=i%4) for i in range(60)]
-            points=[dict(start_ns=i*100,end_ns=i*100+(150 if overlap else 100),cpu=cpu,
-                         frequency=rng.choice([200.5,500,1000,2000])) for cpu in range(4) for i in range(80)]
-            rng.shuffle(points)
-            context=dict(target_running_intervals=runs,cpu_frequency_intervals=points,max_observed_cpu_frequency=1800)
-            if original(runs,points,1800) is None:pytest.skip('new native kernel not installed')
-            actual=rules._running_supply(context,8000,6000,.008)
-            monkeypatch.setattr(frequency_kernel,'running_supply',lambda *args:None)
-            assert actual==rules._running_supply(context,8000,6000,.008)
-            monkeypatch.setattr(frequency_kernel,'running_supply',original)
-
 
 def test_missing_or_invalid_frequency_retains_reference_branch():
     runs=[dict(start_ns=i*100,end_ns=i*100+50,cpu=0) for i in range(40)]

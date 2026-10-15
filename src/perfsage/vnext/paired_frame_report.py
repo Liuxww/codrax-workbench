@@ -9,10 +9,11 @@ def conclusion_mode(differences):
                                for row in differences) else 'target')
 
 
-def project_causes(target, charts):
+def project_causes(target, charts, causes=None):
     """Project the upstream joint investigation; never decide causes in HTML."""
-    investigation = (target.get('comparison') or {}).get('investigation') or {}
-    causes = investigation.get('causes') or []
+    if causes is None:
+        investigation = (target.get('comparison') or {}).get('investigation') or {}
+        causes = investigation.get('causes') or []
     for cause in causes:
         for side, field in (('target', 'trace_markers'), ('baseline', 'baseline_trace_markers')):
             window = (charts or {}).get(side)

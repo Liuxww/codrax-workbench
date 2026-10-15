@@ -31,8 +31,9 @@ def contexts(entries):
 
 
 def source_identities(request):
+    """Key by selection group, never by analysis role: two groups may share an item id."""
     from .version_units import execution_identity
-    return {(group['side'],item['id']):execution_identity(item) for group in request.get('version_groups',[])
+    return {(group['selection_id'],item['id']):execution_identity(item) for group in request.get('version_groups',[])
             for item in group['items'] if item['kind']=='trace'}
 
 
@@ -40,7 +41,7 @@ def qualify_sources(sources,identities):
     from ..vnext.case_identity import from_trace_path
     for source in sources:
         source['business_identity_required']=True
-        identity=identities.get((source['side'],source['source_id'])) or from_trace_path(source['path'],allow_parent=True)
+        identity=identities.get((source.get('selection_id'),source['source_id'])) or from_trace_path(source['path'],allow_parent=True)
         if identity:source.update(identity)
 
 
@@ -60,13 +61,17 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
     settings=json.loads(provider[0]) if provider else {}
     tool_dir=str(Path(settings['script']).parent) if settings.get('transport')=='local' else None
     grouped=contexts(entries)
-    aliases={asset:json.loads(key)[1] for key,asset in request.get('version_completed',{}).items()}
+    # version_completed keys are [selection_id, candidate id]: both are needed for the
+    # source identity, which must not be the analysis role.
+    completed={asset:json.loads(key) for key,asset in request.get('version_completed',{}).items()}
+    aliases={asset:parts[1] for asset,parts in completed.items()}
+    selections={asset:parts[0] for asset,parts in completed.items()}
     sources=[]
     for row in entries:
         if row['kind']!='trace':continue
         context=grouped.get(row.get('context_key'),row.get('prepared_context')) or dict(
             data_directory=str(Path(row['path']).parent),operation_files=[],io_map_files=[])
-        sources.append(dict(source_id=aliases.get(row['asset_id'],row['asset_id']),side=row['side'],path=row['path'],**context))
+        sources.append(dict(source_id=aliases.get(row['asset_id'],row['asset_id']),selection_id=selections.get(row['asset_id']),side=row['side'],path=row['path'],**context))
     # Version metadata preparation has not downloaded raw Trace yet. Its
     # catalog paths only describe scope; collect never opens these files.
     if not sources and request.get('version_groups'):
@@ -78,12 +83,12 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
                 prefix=item.get('path_prefix','')
                 key=encode([group['selection_id'],logical_path(prefix) if prefix else ''])
                 context=grouped.get(key)
-                if context:sources.append(dict(source_id=item['id'],side=group['side'],
+                if context:sources.append(dict(source_id=item['id'],selection_id=group['selection_id'],side=group['side'],
                     path=item.get('file_path') or item['name'],**context))
     io_config=io_converter_config(tool_dir)
     identities=source_identities(request)
     from .version_units import capture_name
-    capture_names={(group['side'],item['id']):capture_name(item) for group in request.get('version_groups',[])
+    capture_names={(group['selection_id'],item['id']):capture_name(item) for group in request.get('version_groups',[])
                    for item in group['items'] if item['kind']=='trace'}
     qualify_sources(sources,identities)
     # Retry must feed the original inode inputs to the adapter, never its
@@ -105,7 +110,7 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
     if old and old.get('identity')==identity:
         # Validate derived map presence; missing artifacts are regenerated.
         if all(Path(row['path']).is_file() and file_digest(row['path'])==row.get('sha256') for row in old.get('maps',[])):
-                return attach(manifest,old,grouped,aliases,identities,capture_names)
+                return attach(manifest,old,grouped,aliases,identities,capture_names,selections)
     if cancelled():raise WorkbenchError('cancelled',409)
     # A compact project-owned location also works with Windows MAX_PATH.
     root=store.project_dir(dataset['project_id'])/'metadata'/request_digest([dataset['id'],identity])[:32]
@@ -152,7 +157,7 @@ def prepare(store,dataset,request,manifest,cancelled,progress=None, *, workers=N
     if cancelled():raise WorkbenchError('cancelled',409)
     write_json(root/'metadata.json',metadata)
     if progress:progress('auxiliary_ready',operations=len(local['scopes']),inode_directories=len(maps))
-    return attach(manifest,metadata,grouped,aliases,identities,capture_names)
+    return attach(manifest,metadata,grouped,aliases,identities,capture_names,selections)
 
 
 def attach_prepared_map(context,by_directory):
@@ -163,7 +168,7 @@ def attach_prepared_map(context,by_directory):
     return context
 
 
-def attach(manifest,metadata,grouped,aliases,identities,capture_names=None):
+def attach(manifest,metadata,grouped,aliases,identities,capture_names=None,selections=None):
     by_directory={row['data_directory']:row['path'] for row in metadata['maps']}
     for row in manifest['entries']:
         if row['kind']!='trace':continue
@@ -172,9 +177,10 @@ def attach(manifest,metadata,grouped,aliases,identities,capture_names=None):
         if context:
             context=dict(context)
             context['prepared_source_id']=aliases.get(row['asset_id'],row['asset_id'])
-            name=(capture_names or {}).get((row['side'],context['prepared_source_id']))
+            selection=(selections or {}).get(row['asset_id'])
+            name=(capture_names or {}).get((selection,context['prepared_source_id']))
             if name:context['capture_name']=name
-            descriptors=[dict(context,path=row['path'],side=row['side'],source_id=context['prepared_source_id'])]
+            descriptors=[dict(context,path=row['path'],side=row['side'],selection_id=selection,source_id=context['prepared_source_id'])]
             qualify_sources(descriptors,identities)
             context.update({key:descriptors[0][key] for key in ('business_identity_required','case_directory') if key in descriptors[0]})
             row['prepared_context']=attach_prepared_map(context,by_directory)

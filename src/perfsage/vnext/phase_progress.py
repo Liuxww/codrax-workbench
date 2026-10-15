@@ -14,7 +14,7 @@ class PhaseProgress:
     def _emit(self,status):
         with self.lock:
             fields=' '.join('%s=%s' % (key,value) for key,value in self.payload.items())
-        LOG.warning('stage=%s status=%s elapsed_s=%.1f %s',self.stage,status,monotonic()-self.started,fields)
+        LOG.warning('stage=%s status=%s elapsed_s=%.3f %s',self.stage,status,monotonic()-self.started,fields)
 
     def update(self,**payload):
         with self.lock:self.payload.update(payload)

@@ -166,11 +166,11 @@ def _prepare(observation,facts,constraints,policy,selected_state):
     if getattr(result,'_frame_computed',False) and getattr(result,'_frame_scope_key',None)==invocation:
         return dict(cached=True,observation=observation,facts=facts,constraints=constraints,
                     policy=policy,selected_state=selected_state)
-    nodes=[];seen={};current=observation;source=result
+    nodes=[];seen={};current=observation;source=result;source_identity=result
     initial=tuple(observation.get('_sleep_dependency_path',()))
     try:
         while True:
-            identity=(id(source),current.get('thread_id'))
+            identity=(id(source_identity),current.get('thread_id'))
             if identity in seen:
                 nodes[-1]['child']=seen[identity];break
             seen[identity]=len(nodes)
@@ -191,7 +191,8 @@ def _prepare(observation,facts,constraints,policy,selected_state):
             if any(not isinstance(v,int) or abs(v)>2**53-1 for v in values+wait+[tid,waiting,maximum]+list(initial)):return None
             allowed=constraints.get('allowed_thread_ids') if not nodes else None
             guard=(allowed is not None and tid not in set(int(v) for v in allowed)) or (
-                prepared.get('thread_identity') or {}).get('status')=='multiple_incarnations' or not sum(states.values())
+                prepared.get('thread_identity') or {}).get('status')=='multiple_incarnations' or (
+                    not sum(states.values()) and not top.get('result'))
             running=core.prepare_running_scope(current,prepared,comparison,0,policy) if states.get('running',0)>0 and not guard else None
             # Unsupported native encodings must delegate the complete old path.
             if states.get('running',0)>0 and not guard and running is None:return None
@@ -217,12 +218,13 @@ def _prepare(observation,facts,constraints,policy,selected_state):
             current=dict(observation_id=stable_id('sleep-blocker',[current.get('observation_id'),top.get('thread_id')]),
                 thread_id=top.get('thread_id'),start_ns=0,end_ns=int(top.get('contribution_ns') or 0),
                 supply_judgment_scope='sleep_blocker',comparison={'status':'single_dataset'})
-            source=top['result']
-            # Existing child contract supplies a zero Sleep key if absent.
-            child_states=dict(source.get('states_ns') or {});child_states.setdefault('sleep',0)
-            # Keep original source identity for cycle encoding; only header changes.
-            if 'sleep' not in (source.get('states_ns') or {}):
-                source=dict(source,states_ns=child_states)
+            source_identity=top['result']
+            child_states=dict(source_identity.get('states_ns') or {})
+            child_states['sleep']=0
+            # The blocker’s own Sleep belongs to the parent dependency edge;
+            # exclude it from the child's root-cause analysis while retaining
+            # the original object identity for cycle detection.
+            source=dict(source_identity,states_ns=child_states)
     except (ValueError,TypeError,KeyError,OverflowError,AttributeError):return None
     for owner_index,owner in enumerate(list(nodes)):
         components=[]

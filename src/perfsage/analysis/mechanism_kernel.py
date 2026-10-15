@@ -108,7 +108,11 @@ def prepare(finding,result,policy=None,*,with_gc=True,with_network=True):
         if with_gc:
             add_functions(result.get('functions') or [],0,tid)
             for row in (result.get('sleep_investigation') or {}).get('segments') or []:
-                values[2].append((code(row.get('blocked_function')),row['start_ns'],row['end_ns']))
+                if not isinstance(row,dict):continue
+                start_segment=row.get('start_ns');end_segment=row.get('end_ns')
+                if (not isinstance(start_segment,int) or not isinstance(end_segment,int) or
+                        end_segment<=start_segment):continue
+                values[2].append((code(row.get('blocked_function')),start_segment,end_segment))
             blockers=result.get('causal_dependency_functions')
             if blockers is None:
                 top=(result.get('sleep_investigation') or {}).get('top_blocker') or {}

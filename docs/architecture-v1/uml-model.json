@@ -62,13 +62,20 @@
     },
     "TaskRepository": {
       "kind": "interface",
+      "implementation": "runtime.repository.DurableTaskRepository verified; production jobs lifecycle/publication use workbench.job_authority with transactional job_intents; durable work-unit controller switch pending",
       "members": [
         "create_idempotent(key, request_ref): TaskRef",
         "transition(task, expected_revision, status): TaskRecord",
         "load(task): TaskRecord",
         "request_cancel(task, expected_revision): CancelReceipt",
         "load_unit_commit(unit_key): CommitRef?",
-        "commit_unit_if_current(unit_key, digest, lease, request_revision): CommitRef"
+        "commit_unit_if_current(unit_key, digest, lease, request_revision): CommitRef",
+        "register_unit(unit): UnitId",
+        "seal_plan(task, request_revision, unit_ids): PlanDigest",
+        "finish_cancel_if_stopped(task): TaskRecord",
+        "execution_snapshot(task, limit, timeout): indexed dependency anti-join; bounded IDs + deployment dispatch_limit",
+        "fail_if_stopped(task, request_revision): TaskRecord",
+        "workbench begin_attempt/bind_process/exit/recover/resume: attempt-fenced transitions"
       ]
     },
     "InputManifest": {
@@ -116,6 +123,7 @@
     },
     "AnalysisWorkflow": {
       "kind": "service",
+      "implementation": "runtime.temporal_workflow.CodraxAnalysisWorkflow: actual SDK/RPC verified; native child separately verified; console composition pending",
       "members": [
         "run(task, manifest): ResultSetRef",
         "on_cancel(reason): void",
@@ -124,22 +132,30 @@
         "own_parse_pool(workers): spawn; reuse across cases; drain producers before shutdown",
         "prefetch_batches(free slots, trace count): refill regardless of case identity count; ordered consume",
         "completion-driven case compute leases; residency held until ordered release",
-        "per-source acquisition/copy/parse; shared spawn pool; pure roots prepared concurrently"
+        "per-source acquisition/copy/parse; shared spawn pool; pure roots prepared concurrently",
+        "Temporal orchestration transports IDs only; database commits arbitrate status",
+        "continue-as-new retains sealed plans and committed units; drains active handles first",
+        "continuous SDK activity refill within deployment dispatch_limit; no whole-page barrier",
+        "cancel/failure waits sibling activity stop proofs; preserve notices arriving during inspect"
       ]
     },
     "WorkPlanner": {
       "kind": "service",
+      "implementation": "runtime.work_planner.WorkPlanner freezes plan/2, pairs case units and adds dependent result-assembly; multi-unit model budget and baseline-only measurement adapters pending",
       "members": [
         "plan(manifest, scope): WorkUnitStream",
         "plan_measurements(manifest, authority): WorkUnitStream",
         "admit_deep_evidence(problem_scopes, coverage): WorkUnitStream",
-        "allocate_investigation(candidates, policy, plan_revision): BudgetLedgerRef"
+        "allocate_investigation(candidates, policy, plan_revision): BudgetLedgerRef",
+        "freeze_request(sources, prepared_ref, configuration, domain, revision): ObjectRef",
+        "runtime plan(task): sealed-input case WorkUnits + dependent unified-result; no Trace reads"
       ]
     },
     "WorkUnit": {
       "kind": "value",
       "members": [
         "unit_id: UnitId",
+        "semantic_key: string; plan_revision: string (identity excludes attempts)",
         "case_execution: CaseIdentity?",
         "stage: Stage",
         "input_refs: ObjectRefs",
@@ -175,24 +191,37 @@
         "fence_epoch: uint64",
         "expires_at: Instant",
         "grant_ref: GrantRef",
+        "workers: uint32 (actual reserved compute grant)",
         "local_stop_deadline: MonotonicDeadline",
         "resident_grant_ref: GrantRef?"
       ]
     },
     "WorkExecutorPort": {
       "kind": "interface",
+      "implementation": "runtime.process_executor.ProcessWorkExecutor + node_workspace.NodeAnalysisCommand: owned process, registered node residency, reference-only completion",
       "members": [
         "dispatch(unit, lease): CompletionRef",
-        "cancel(unit, epoch): void"
+        "cancel(unit, epoch): void",
+        "runtime execute(unit, lease): ArtifactRefs; cancel(lease): StopReceipt"
       ]
     },
     "AnalysisWorker": {
       "kind": "service",
+      "implementation": "runtime.workflow.WorkerActivity + RuntimeActivities + ProcessWorkExecutor; analysis_child delegates native task facade; source_materialization acquires referenced standalone Trace units into grant-exclusive workspaces",
       "members": [
         "execute(unit, lease): CompletionRef",
         "heartbeat(progress): void",
         "self_stop(lease, grace): StopReceipt",
-        "resident_manifest(): ResidentManifest"
+        "resident_manifest(): ResidentManifest",
+        "SDK heartbeat/cancel context propagated to lease renewal thread",
+        "launch gate after process ownership; whole-tree stop proof before resource release",
+        "external engine residency retained until separate storage release proof",
+        "lease workers -> private execution envelope -> execution_workers facade; frozen config unchanged",
+        "codrax-trace-unit/1 references -> streamed verified local inputs; independent grant namespace",
+        "codrax-trace-unit/2 registered source IDs + SHA-256/side binding; no node path in semantic configuration",
+        "codrax-trace-unit/3 prepared-input reference -> existing scope catalog + local normalized inode maps",
+        "CommittedCaseResults reads self-contained committed receipt references in semantic order after node cleanup",
+        "result-assembly reuses publish_case_receipts / C++ statistics; descriptor-digested dependency references"
       ]
     },
     "BatchSourceLifecycle": {
@@ -217,10 +246,13 @@
     },
     "PublicationService": {
       "kind": "service",
+      "implementation": "runtime.workflow.PublicationService verifies reference sets and internal derived case receipts; workbench.artifacts.publish_job atomically registers artifacts and terminal outcome",
       "members": [
         "commit(completion, lease, request_revision): ResultSetRef",
         "finalize_if_current(task, request_revision): ArtifactRefs",
-        "export_review(result_ref, privacy_scope): ArtifactRef"
+        "export_review(result_ref, privacy_scope): ArtifactRef",
+        "runtime commit(lease, request_revision, artifacts): verify IO before SQL",
+        "workbench outcome_status/outcome_progress: artifacts + attempts + jobs in one fenced transaction"
       ]
     },
     "ArtifactRepository": {
@@ -234,16 +266,22 @@
       "kind": "interface",
       "members": [
         "put_immutable(stream): ObjectRef",
-        "open_read(ref): ReadLease"
+        "open_read(ref): ReadLease",
+        "verify(ref): ObjectRef (streaming checksum; outside transaction)"
       ]
     },
     "RetentionService": {
       "kind": "service",
+      "implementation": "workbench result cleanup; node_workspace grant proof; source_lifetime.ManagedSources collects explicitly owned managed source/2 bytes, never legacy or result objects",
       "members": [
         "release_managed(ref, owner): void",
         "collect_unreferenced(policy): CleanupSummary",
         "plan_completed(owner, refs): CleanupPlan",
-        "collect_completed(plan, revision): CleanupSummary"
+        "collect_completed(plan, revision): CleanupSummary",
+        "node reserve(unit, lease): owner-marked workspace before launch",
+        "node release(lease): explicit boolean storage proof after process-tree stop",
+        "managed create/reuse(preparation owner): immutable source ref",
+        "bind sealed unit pins; collect after commits and all stop proofs"
       ]
     },
     "SourceIdentity": {
@@ -384,6 +422,7 @@
         "register_wait_source(state_source, wakes): WaitSourceView",
         "register_running_source(state_source): RunningSourceView",
         "open_query_session(thread_indexes): QuerySessionHandle",
+        "open_investigation_source(wait_source, thread_indexes, running_source, thread_map): InvestigationSourceHandle",
         "query_source_batch(session, windows): OwnedFactColumns",
         "observed_threads(columns): ThreadObservationBatch",
         "capabilities(): CapabilitySet"
@@ -398,6 +437,7 @@
         "select_fence_thread_intervals(previous/current markers): ThreadScopes",
         "select_application_window(raw frame markers): WindowPlan",
         "select_legacy_fence(application frames, endpoint streams): WindowPlan",
+        "select_fence_application_range(marker catalogue, application frames): RangePlan",
         "match_application_frames(selected frames, optional chains): Associations"
       ]
     },
@@ -412,7 +452,8 @@
       "members": [
         "evaluate(scope, facts, policy): DecisionSet",
         "choose_priority_rows(raw_durations, policy): PriorityChoices",
-        "measure_scope_diagnostics(stack flags, states): DiagnosticCounts"
+        "measure_scope_diagnostics(stack flags, states): DiagnosticCounts",
+        "evaluate_state_verdicts(nodes, exclusions): FiveStateVerdicts"
       ]
     },
     "DependencyInvestigator": {
@@ -421,6 +462,8 @@
         "investigate(wait_graph, budget): DependencyResult",
         "investigate_batch(wait_graphs, budgets): DependencyResults",
         "plan_sleep_chain(source, scope, ancestry, budget): DependencyFactPlan",
+        "execute_source_investigation(source_session, scope, ancestry, budget): OwnedDependencyFacts",
+        "take_fact(group): OwnedFactColumns",
         "locate_blocked_calls(scope, intervals): BlockedCallPositions",
         "DependencyFactPlan: nodes, requests, request_ranges, remaining_budget"
       ]
@@ -435,7 +478,8 @@
         "bind_running_interrupt_delta(measured slots): RunningScope",
         "plan_function_candidates(raw_deltas, marker_completeness, policy): CandidateWorkPlan",
         "select_blocker_network_witness(raw_mechanisms, exclusions): StateWitness",
-        "reduce_candidate_batch(raw_pairs, raw_candidate_measures): Decisions and source codes"
+        "reduce_candidate_batch(raw_pairs, raw_candidate_measures): Decisions and source codes",
+        "publish_final_pair_verdict(measurements, witnesses): OrderedDifferenceResult"
       ]
     },
     "StatisticsProjector": {
@@ -450,6 +494,7 @@
         "measure_fence_explanation_coverage(raw stages, gap union): Coverage",
         "problem_impacts(compact verified contributions): ProblemMeasurements",
         "problem_totals(observation memberships): RankedProblems",
+        "diagnostic_counters(decimal integer / ordered float groups): NumericColumns ABI 1",
         "measure_batch(scopes): RawMeasurementBatch",
         "measure_pair_differences(raw_summaries): PairMeasurementBatch",
         "borrow_pair_comparison_columns(functions, resource slots): PairMeasurementBatch",

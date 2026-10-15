@@ -1,6 +1,7 @@
 from copy import deepcopy
 import pytest
-from perfsage.analysis.rules import exclusive_function_load,_rank_running_functions
+from perfsage.analysis.rules import exclusive_function_load
+from perfsage.analysis.core import analyze_function_scope
 from perfsage.analysis.frame_scope import blocked_call
 from perfsage.analysis.call_attribution import is_binder_transaction
 
@@ -61,7 +62,7 @@ def test_incomplete_parent_does_not_get_supported_load_from_complete_transaction
 def test_rank_and_paired_deltas_select_caller_in_shared_decision_path():
     rows=[row(1,'callService'),row(2,'binder transaction',10,90,1)]
     comparison={'status':'paired','function_deltas':[{'function':'callService','exclusive_running_delta_ns':30,'call_delta':0}]}
-    loads=_rank_running_functions(rows,[{'start_ns':0,'end_ns':100}],comparison,100,{'function_load_min_duration_ms':0,'function_load_min_running_ratio':0})
+    loads=analyze_function_scope(rows,[{'start_ns':0,'end_ns':100}],comparison,100,{'function_load_min_duration_ms':0,'function_load_min_running_ratio':0})
     assert loads.candidates[0]['name']=='callService'
     assert loads.candidates[0]['running_delta_ns']==30
 

@@ -3,7 +3,8 @@ from copy import deepcopy
 import pytest
 from perfsage.analysis.decision_kernel import supports
 from perfsage.analysis import sleep_source
-from perfsage.trace_pipeline_vnext import query_snapshot,_aggregate_sleep_segments
+from perfsage.trace_pipeline_vnext import query_snapshot
+from sleep_aggregation_reference import _aggregate_sleep_segments
 
 
 @pytest.fixture(autouse=True)
@@ -58,12 +59,12 @@ def test_native_controller_propagates_delivery_failure_without_swallowing_cancel
 
 def test_controller_owns_shared_budget_and_cycle_guard():
     from test_upstream_sleep_investigation import raw_chain
-    from perfsage.trace_pipeline_vnext import _sleep_scope_facts
+    from perfsage.trace_pipeline_vnext import _project_sleep_facts
     calls=[];budget={'remaining':5}
     raw=raw_chain();raw['wakes']['20'][0]['waker_tid']=10
     def deliver(raw,tid,a,b,functions,backend,operators,query):
         calls.append(tid)
-        return _sleep_scope_facts(raw,tid,a,b,functions,backend,operators,query)
+        return _project_sleep_facts(raw,tid,a,b,functions,backend,operators,query)
     result=sleep_source.drive(raw,10,0,50_000_000,raw['functions']['10'],'numpy',{}, {'_sleep_investigation_budget':budget},deliver,query_snapshot)
     assert calls==[10,20] and budget['remaining']==3
     assert result['top_blocker']['result']['sleep_investigation']['top_blocker']['result']['sleep_investigation']['status']=='dependency_cycle'
@@ -75,18 +76,18 @@ def test_source_chain_queries_all_upstream_intervals_once(monkeypatch):
     from perfsage.analysis import sleep_source
     raw=raw_chain();before=deepcopy(raw);queries=[];plans=[]
     original=pipeline.query_snapshot;bound=sleep_source._bound
-    def query(raw,requests,backend):
+    def query(raw,requests,backend,**kwargs):
         queries.append([(row['thread_id'],row['_attributed_interval_ns']) for row in requests])
-        return original(raw,requests,backend)
+        return original(raw,requests,backend,**kwargs)
     def binding(library,name,args):
         function=bound(library,name,args)
-        if name!='perfsage_sleep_source_plan':return function
+        if name!='perfsage_sleep_source_execute':return function
         def call(*values):
             plans.append(True);return function(*values)
         return call
     monkeypatch.setattr(pipeline,'query_snapshot',query)
     monkeypatch.setattr(sleep_source,'_bound',binding)
-    actual=sleep_source.drive(raw,10,0,50_000_000,raw['functions']['10'],'numpy',{}, {},pipeline._sleep_scope_facts,pipeline.query_snapshot)
+    actual=sleep_source.drive(raw,10,0,50_000_000,raw['functions']['10'],'numpy',{}, {},pipeline._project_sleep_facts,pipeline.query_snapshot)
     assert plans==[True]
     assert queries==[[(20,(0,50_000_000)),(30,(0,50_000_000))]]
     expected=pipeline._sleep_investigations(raw,10,0,50_000_000,raw['functions']['10'],'python',{}, {})
@@ -104,10 +105,10 @@ def test_native_fact_plan_owns_profile_and_stable_dominant_state(states,profile,
     raw=raw_chain();raw['states']['20']=[[a,b,state,1,2,0] for a,b,state in states]
     raw['wakes'].pop('20')
     delivered=[]
-    def query(raw,requests,backend):
+    def query(raw,requests,backend,**kwargs):
         delivered.extend(requests)
-        return pipeline.query_snapshot(raw,requests,backend)
-    actual=sleep_source.drive(raw,10,0,50_000_000,raw['functions']['10'],'numpy',{}, {},pipeline._sleep_scope_facts,query)
+        return pipeline.query_snapshot(raw,requests,backend,**kwargs)
+    actual=sleep_source.drive(raw,10,0,50_000_000,raw['functions']['10'],'numpy',{}, {},pipeline._project_sleep_facts,query)
     expected=pipeline._sleep_investigations(raw,10,0,50_000_000,raw['functions']['10'],'python',{}, {})
     assert actual==expected
     assert delivered[0]['investigation_profile']==profile
@@ -147,7 +148,7 @@ def test_fact_failure_releases_native_plan_before_delivery_and_preserves_budget(
         def free(handle):
             releases.append(True);return function(handle)
         return free
-    def fail(*args):
+    def fail(*args,**kwargs):
         assert releases==[True]
         raise RuntimeError('cancelled while delivering facts')
     monkeypatch.setattr(sleep_source,'_bound',binding)
@@ -155,7 +156,7 @@ def test_fact_failure_releases_native_plan_before_delivery_and_preserves_budget(
     raw=raw_chain()
     with pytest.raises(RuntimeError,match='cancelled while delivering facts'):
         sleep_source.drive(raw,10,0,50_000_000,raw['functions']['10'],'numpy',{},
-                             {'_sleep_investigation_budget':budget},pipeline._sleep_scope_facts,pipeline.query_snapshot)
+                             {'_sleep_investigation_budget':budget},pipeline._project_sleep_facts,pipeline.query_snapshot)
     assert releases==[True] and budget['remaining']==8
 
 
@@ -165,7 +166,7 @@ def test_wrong_fact_batch_length_cannot_publish_partial_chain():
     def forbidden(*args):pytest.fail('partial facts must not reach projection')
     with pytest.raises(RuntimeError,match='wrong result count'):
         sleep_source.drive(raw,10,0,50_000_000,raw['functions']['10'],'numpy',{},
-            {'_sleep_investigation_budget':budget},forbidden,lambda *args:[])
+            {'_sleep_investigation_budget':budget},forbidden,lambda *args,**kwargs:[])
     assert budget['remaining']==8
 
 
@@ -185,3 +186,16 @@ def test_shared_graph_registers_sleep_source_once_under_concurrent_requests(monk
     with ThreadPoolExecutor(max_workers=4) as pool:
         handles=list(pool.map(lambda _:sleep_source._registered(graph,raw),range(16)))
     assert calls==[True] and len({handle.value for handle in handles})==1
+
+
+def test_cpp_delivered_facts_do_not_reenter_python_numeric_query(monkeypatch):
+    from test_upstream_sleep_investigation import raw_chain
+    from perfsage import trace_pipeline_vnext as pipeline
+    def forbidden(*args,**kwargs):
+        pytest.fail('delivered C++ facts must not be measured again')
+    monkeypatch.setattr(pipeline,'_measure_source_queries',forbidden)
+    raw=raw_chain()
+    result=sleep_source.drive(raw,10,0,50_000_000,raw['functions']['10'],'numpy',{}, {},
+        pipeline._project_sleep_facts,pipeline.query_snapshot)
+    assert result['top_blocker']['thread_id']==20
+    assert result['top_blocker']['result']['sleep_investigation']['top_blocker']['thread_id']==30

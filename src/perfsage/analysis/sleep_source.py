@@ -10,6 +10,45 @@ _IP=ctypes.POINTER(ctypes.c_int64)
 _VP=ctypes.c_void_p
 
 
+class _Execution(ctypes.Structure):
+    _fields_=[('source_session',_VP),
+        ('tid',ctypes.c_int64),('start',ctypes.c_int64),('end',ctypes.c_int64),
+        ('scopes',_IP),('scope_count',ctypes.c_size_t),('ancestry',_IP),('ancestry_count',ctypes.c_size_t)]+[
+        (name,ctypes.c_int64) for name in ('depth','budget','minimum','graph_depth','graph_nodes')]
+
+
+class InvestigationSession:
+    """Generation-owned registration; execution never repacks the source map."""
+    def __init__(self,graph,source,query,running,mapping):
+        self.graph=graph;self.query=query;self.running=running
+        self.contexts=query.contexts;handle=_VP()
+        opened=_bound(graph.library,'perfsage_investigation_source_open',
+            (_VP,_VP,_VP,_IP,ctypes.c_size_t,ctypes.POINTER(_VP)))
+        if opened(source,query.handle,running.handle,mapping.ctypes.data_as(_IP),len(mapping),ctypes.byref(handle)):
+            raise RuntimeError('investigation source registration failed')
+        self.handle=handle
+        release=_bound(graph.library,'perfsage_investigation_source_free',(_VP,))
+        self._release=weakref.finalize(self,release,handle)
+
+
+def _open_source_session(raw,index,operators,graph,source):
+    from perfsage.interval_ops import StateDurationOperator
+    from .trace_context import SourceQuerySession
+    keys=[str(key) for key,rows in raw.get('functions',{}).items() if rows]
+    def operator(key):
+        if key not in operators:
+            operators[key]=index.state_operator(key,raw.get('states',{}).get(key,[]),STATES,StateDurationOperator)
+        return operators[key]
+    contexts=[index.native_thread(key,raw.get('functions',{}).get(key,[]),operator(key)) for key in keys]
+    if any(context is None for context in contexts):return None
+    running=index.running_source(raw['states'],operator,'numpy')
+    if running is None:return None
+    slots={key:position for position,key in enumerate(keys)}
+    mapping=np.asarray([(int(key),slots.get(str(key),-1),running.positions.get(key,-1))
+        for key in raw['states']],dtype=np.int64).reshape(-1,3)
+    return InvestigationSession(graph,source,SourceQuerySession(contexts,library=graph.library),running,mapping)
+
+
 def _aggregate_columns(library,handle,widths):
     view=_bound(library,'perfsage_trace_result_view',(_VP,ctypes.c_int64,ctypes.POINTER(_IP),ctypes.POINTER(ctypes.c_size_t)))
     free=_bound(library,'perfsage_trace_result_free',(_VP,))
@@ -120,7 +159,7 @@ def _read(graph,handle,node,segment,kind,widths):
 
 
 def drive(raw,tid,start,end,functions,backend,operators,query,fetch,query_facts):
-    if backend not in ('numpy','cpp') or query.get('_native_sleep_delivery') or not supports('perfsage_sleep_source_plan'):
+    if backend not in ('python','numpy','cpp') or query.get('_native_sleep_delivery') or not supports('perfsage_sleep_source_plan'):
         return None
     from perfsage.fact_query_index import FactQueryIndex
     index=raw.get('_fact_query_index')
@@ -139,17 +178,38 @@ def drive(raw,tid,start,end,functions,backend,operators,query,fetch,query_facts)
     source=_registered(graph,raw)
     if source is None:return None
     bounds=np.asarray(scopes,dtype=np.int64).reshape(-1,2);ancestry=np.asarray(path,dtype=np.int64)
-    plan=_bound(graph.library,'perfsage_sleep_source_plan',(_VP,ctypes.c_int64,ctypes.c_int64,ctypes.c_int64,
-        _IP,ctypes.c_size_t,_IP,ctypes.c_size_t,ctypes.c_int64,ctypes.c_int64,ctypes.c_int64,
-        ctypes.c_int64,ctypes.c_int64,ctypes.POINTER(_VP)))
+    if not hasattr(graph.library,'perfsage_sleep_execution_abi') or _bound(
+            graph.library,'perfsage_sleep_execution_abi',())()!=2:
+        raise RuntimeError('source investigation ABI mismatch; rebuild the native kernel')
+    if not hasattr(graph.library,'perfsage_investigation_source_abi') or _bound(
+            graph.library,'perfsage_investigation_source_abi',())()!=1:
+        raise RuntimeError('investigation source ABI mismatch; rebuild the native kernel')
+    registered=index.investigation_session(raw.get('states'),raw.get('functions'),
+        raw.get('wakes'),graph,lambda:_open_source_session(raw,index,operators,graph,source))
+    if registered is None:return None
+    session=registered;running=registered.running
+    inputs=_Execution(registered.handle,
+        tid,start,end,bounds.ctypes.data_as(_IP),len(bounds),ancestry.ctypes.data_as(_IP),len(ancestry),
+        depth,remaining,minimum,int(query.get('max_wakeup_depth',8)),int(query.get('max_wakeup_nodes',256)))
+    plan=_bound(graph.library,'perfsage_sleep_source_execute',
+        (ctypes.POINTER(_Execution),ctypes.POINTER(_VP)))
     handle=_VP()
-    code=plan(source,tid,start,end,bounds.ctypes.data_as(_IP),len(bounds),ancestry.ctypes.data_as(_IP),len(ancestry),
-        depth,remaining,minimum,int(query.get('max_wakeup_depth',8)),int(query.get('max_wakeup_nodes',256)),ctypes.byref(handle))
+    code=plan(ctypes.byref(inputs),ctypes.byref(handle))
     if code==2:return None
     if code:raise RuntimeError('Sleep source planning failed: '+str(code))
     free=_bound(graph.library,'perfsage_sleep_source_plan_free',(_VP,));prepared={}
+    numeric={}
     try:
         nodes,left,requested,ranges=_read(graph,handle,-1,-1,0,(6,1,5,2))
+        groups,routing=_read(graph,handle,-1,-1,0,(6,1,5,2,2,2))[4:]
+        from .trace_context import QueryBatch
+        from types import SimpleNamespace
+        take=_bound(graph.library,'perfsage_sleep_source_take_fact',(_VP,ctypes.c_size_t,ctypes.POINTER(_VP)))
+        for group,(thread,position) in enumerate(groups):
+            facts=_VP()
+            if take(handle,group,ctypes.byref(facts)):raise RuntimeError('source fact transfer failed')
+            context=session.contexts[int(position)] if position>=0 else SimpleNamespace(names=(),ranks=np.empty(0,dtype=np.int64))
+            numeric[str(int(thread))]=(QueryBatch(graph.library,facts,context),running)
         for node,thread,a,b,status,child in nodes:
             if status:continue
             skipped,states,episodes,dominant=_read(graph,handle,node,-1,1,(1,5,3,1))
@@ -166,7 +226,7 @@ def drive(raw,tid,start,end,functions,backend,operators,query,fetch,query_facts)
     for node,thread,a,b,profile in requested:
         requests.extend(fact_requests(thread,[(a,b)],'all' if profile==5 else STATES[int(profile)],
             depth,query.get('max_wakeup_nodes',256),query.get('sleep_wakeup_min_duration_us',100)))
-    facts=query_facts(raw,requests,backend) if requests else []
+    facts=query_facts(raw,requests,backend,_native_source_batches=numeric) if requests else []
     if len(facts)!=len(requests):raise RuntimeError('Sleep fact batch returned wrong result count')
     records={};ancestry_path=path;child_functions=functions
     for node,thread,a,b,status,child in nodes.tolist():

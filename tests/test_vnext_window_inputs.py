@@ -193,7 +193,8 @@ def test_local_acquisition_obeys_byte_budget_and_cancellation(tmp_path):
         window_inputs.acquire_traces(rows,tmp_path/'cache',cancelled=lambda:True)
 
 
-def test_configured_32_downloads_really_overlap_and_duplicate_urls_stay_single(tmp_path,monkeypatch):
+@pytest.mark.parametrize('same_content',[False,True])
+def test_configured_32_downloads_really_overlap_and_duplicate_urls_stay_single(tmp_path,monkeypatch,same_content):
     from threading import Barrier,Lock
     rendezvous=Barrier(32);guard=Lock();calls=[]
     class Response:
@@ -206,13 +207,14 @@ def test_configured_32_downloads_really_overlap_and_duplicate_urls_stay_single(t
         # All 32 must enter before any can finish: a hidden 16-worker clamp
         # would fail this test, rather than merely pass an executor argument.
         rendezvous.wait(timeout=15)
-        return Response(request.full_url.encode('ascii'))
+        return Response(b'shared trace' if same_content else request.full_url.encode('ascii'))
     monkeypatch.setattr(window_inputs,'urlopen',download)
     rows=[dict(row=i,trace='https://example.invalid/%s.ftrace'%i) for i in range(32)]
     result=window_inputs.acquire_traces(rows+[rows[0]],tmp_path/'cache',workers=32)
     assert len(calls)==len(set(calls))==32
     assert len(result)==33 and result[0]['local_trace']==result[-1]['local_trace']
-    assert len({row['local_trace'] for row in result})==32
+    assert len({row['local_trace'] for row in result})==(1 if same_content else 32)
+    assert not list((tmp_path/'cache').glob('*.part'))
 
 
 @pytest.mark.parametrize('workers',[0,-1])

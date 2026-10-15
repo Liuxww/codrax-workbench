@@ -10,9 +10,8 @@ from .processes import DispatcherLock,ProcessTree,worker_command,process_alive
 from .worker import authorized,execution_workspace,reconcile_mapping,save_projection,validate_request,optional_input_summary
 from ..vnext import tasks
 from .worker_capacity import allocated_workers,worker_demand,preparation_demand
-
-
-TERMINAL={'completed','partial','failed','cancelled'}
+from .job_authority import (TERMINAL,request_cancel,begin_attempt,bind_process,
+    record_process_exit,record_launch_failure,reject_queued,recover_attempt,prepare_recovery_publication)
 
 
 def _output_size(roots):
@@ -39,13 +38,18 @@ class Scheduler:
             self.limits['workers']+self.limits['max_parse_workers']+6)
         from .result_cleanup import ResultCleanup
         self.result_cleanup=ResultCleanup(store)
+        from .job_intents import ControlIntentDelivery
+        self.control_intents=ControlIntentDelivery(store.db,self._send_cancel_intent)
     def start(self,background=True):
         with self.guard:
             if self.started:return self
             self.stop_event.clear()
             self.wake_event.clear()
             self.lock.acquire()
-            try:self._recover()
+            try:
+                self._recover()
+                from .version_lifecycle import mark_unmarked
+                mark_unmarked(self.store)
             except BaseException:self.lock.close();raise
             self.started=True
             if background:
@@ -59,6 +63,12 @@ class Scheduler:
                 logging.getLogger(__name__).exception('workbench dispatch tick failed')
             self.wake_event.wait(.5);self.wake_event.clear()
     def _recover(self):
+        # One startup reconciliation covers legacy registrations and a crash
+        # between the service cancellation and engine submission mapping.
+        from .job_intents import enqueue
+        with self.store.db(write=True) as db:
+            for row in db.execute('SELECT id,control_revision FROM jobs WHERE cancel_requested=1').fetchall():
+                enqueue(db,row['id'],row['control_revision'],'cancel')
         with self.store.db() as db:
             jobs=db.execute("SELECT * FROM jobs WHERE status IN ('running','preparing','stopping','queued','accepted')").fetchall()
         for job in jobs:
@@ -74,12 +84,17 @@ class Scheduler:
                     # Recovery of a confirmed result is a dispatcher action,
                     # fenced by the existing attempt and cancellation intent.
                     with self.store.db(write=True) as db:
-                        db.execute("UPDATE jobs SET status='running' WHERE id=? AND attempt=? AND cancel_requested=0",
-                                   (job['id'],job['attempt']))
-                    publish_job(self.store,job['id'],status,attempt=job['attempt'])
+                        if not prepare_recovery_publication(db,job['id'],job['attempt'],authorized=authorized):continue
                     summary=optional_input_summary(self.store,validate_request(job))
                     save_projection(self.store,job['id'],job['attempt'],'analysis',**summary)
                     state='partial' if summary.get('input_error_count') else status['status']
+                    from .job_progress import read_progress
+                    if publish_job(self.store,job['id'],status,attempt=job['attempt'],outcome_status=state,
+                        outcome_progress=read_progress(self.store.root,job['id'],job['attempt'])):
+                        continue
+                    with self.store.db() as db:
+                        current=db.execute('SELECT * FROM jobs WHERE id=?',(job['id'],)).fetchone()
+                        state='cancelled' if current and (current['cancel_requested'] or not authorized(db,current)) else 'recovery_required'
                 else:state='cancelled'
             elif job['cancel_requested']:state='cancelled'
             elif job['status'] in ('running','preparing','stopping'):state='recovery_required'
@@ -87,13 +102,7 @@ class Scheduler:
             from .job_progress import read_progress
             progress=read_progress(self.store.root,job['id'],job['attempt'])
             with self.store.db(write=True) as db:
-                current=db.execute('SELECT projection FROM jobs WHERE id=? AND attempt=?',(job['id'],job['attempt'])).fetchone()
-                if not current:continue
-                projection=json.loads(current[0] or '{}');projection.update(progress)
-                db.execute('UPDATE jobs SET status=?,updated=?,projection=? WHERE id=? AND attempt=?',(state,time.time(),encode(projection),job['id'],job['attempt']))
-                if not alive:
-                    db.execute("UPDATE attempts SET status='worker_lost',finished=?,reason='service_restart' "
-                               "WHERE job_id=? AND finished IS NULL",(time.time(),job['id']))
+                recover_attempt(db,job['id'],job['attempt'],state,progress,owner_alive=alive)
     def notify_revocation(self,*args,**kwargs):
         # Auth has already committed cancellation intent; next tick projects it.
         self.wake_event.set()
@@ -106,6 +115,15 @@ class Scheduler:
             # Persisted intent is retried; a locked engine cannot block tree exit.
             import logging
             logging.getLogger(__name__).exception('engine cancellation deferred for job %s',job['id'])
+    def _send_cancel_intent(self,job):
+        if job['kind']!='analysis':return True # worker observes the durable service flag
+        workspace=execution_workspace(self.store,job)
+        status=reconcile_mapping(self.store,job) if job['engine_request_id'] else None
+        if not status:
+            return job['status'] not in ('running','preparing','stopping')
+        if status['status'] in ('completed','partial') or status.get('cancel_requested'):return True
+        outcome=tasks.cancel_task(workspace,status['run_id'])
+        return bool(outcome and (outcome.get('cancel_requested') or outcome.get('status') in ('completed','partial')))
     def _poll(self):
         samples={job_id:item['tree'].sample() for job_id,item in self.active.items()}
         total_uss=sum(sample['uss_bytes'] for sample in samples.values())
@@ -114,6 +132,13 @@ class Scheduler:
         for job_id,item in list(self.active.items()):
             tree=item['tree']
             with self.store.db() as db:job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
+            owner_attempt=item.get('attempt',job['attempt'] if job else None)
+            if job is None or job['attempt']!=owner_attempt:
+                # This tree remains ours, but no longer owns the row. Stop only
+                # that registered tree; never project its exit onto a new owner.
+                if tree.process.poll() is None:tree.terminate()
+                tree.close();self.output_sampler.discard((job_id,owner_attempt))
+                del self.active[job_id];continue
             sample=samples[job_id];sample['global_tree_uss_bytes']=total_uss
             sample['global_tree_rss_bytes']=total_rss
             sample['memory_budget_bytes']=self.limits['max_tree_rss_bytes']
@@ -187,9 +212,12 @@ class Scheduler:
                         if current:
                             projection=json.loads(current[0] or '{}');projection.update(diagnostic)
                             db.execute('UPDATE jobs SET projection=? WHERE id=? AND attempt=?',(encode(projection),job_id,job['attempt']))
-                        db.execute("UPDATE jobs SET cancel_requested=1,status=CASE WHEN status IN ('running','preparing') "
-                                   "THEN 'stopping' ELSE status END,error_code=COALESCE(error_code,?),updated=? WHERE id=?",
-                                   ('resource_limit' if exceeded else None,time.time(),job_id))
+                        current=request_cancel(db,job_id,expected_attempt=job['attempt'],stop_running=True,
+                            error_code='resource_limit' if exceeded else None)
+                        if current is None or current['status'] in TERMINAL:continue
+                with self.store.db() as db:
+                    current=db.execute('SELECT status,attempt FROM jobs WHERE id=?',(job_id,)).fetchone()
+                if not current or current['attempt']!=job['attempt'] or current['status'] in TERMINAL:continue
                 if item.get('cancel_begin') is None:
                     item['cancel_begin']=time.monotonic()
                     import logging
@@ -202,17 +230,7 @@ class Scheduler:
                 telemetry.flush()
                 progress=read_progress(self.store.root,job_id,job['attempt'])
                 with self.store.db(write=True) as db:
-                    current=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
-                    projection=json.loads(current['projection'] or '{}');projection.update(progress)
-                    db.execute('UPDATE jobs SET projection=? WHERE id=?',(encode(projection),job_id))
-                    if current['status'] not in TERMINAL:
-                        state='cancelled' if current['cancel_requested'] else 'recovery_required'
-                        db.execute('UPDATE jobs SET status=?,updated=? WHERE id=?',(state,time.time(),job_id))
-                    state='cancelled' if current['cancel_requested'] else current['status'] if current['status'] in TERMINAL else 'worker_lost'
-                    db.execute('UPDATE attempts SET status=?,finished=COALESCE(finished,?),reason=COALESCE(reason,?) '
-                               'WHERE job_id=? AND number=?',(state,time.time(),'exit_'+str(code),job_id,job['attempt']))
-                    if progress.get('phase'):
-                        db.execute('UPDATE attempts SET phase=? WHERE job_id=? AND number=?',(progress['phase'],job_id,job['attempt']))
+                    record_process_exit(db,job_id,job['attempt'],code,progress)
                 self.output_sampler.discard((job_id,job['attempt']))
                 tree.close();del self.active[job_id]
     def _queue(self,kind):
@@ -250,30 +268,30 @@ class Scheduler:
             with self.store.db() as db:permitted=authorized(db,job)
             if job['cancel_requested'] or not permitted:
                 with self.store.db(write=True) as db:
-                    db.execute("UPDATE jobs SET cancel_requested=1,status='cancelled',updated=? WHERE id=?",(time.time(),job['id']))
-                self._cancel_engine(job);continue
+                    rejected=reject_queued(db,job['id'],job['attempt'],'cancelled')
+                if rejected:self._cancel_engine(job)
+                continue
             if job['scheduled_at'] is not None and job['scheduled_at']>time.time():continue
             if job['pid'] and process_alive(job['pid'],job['start_identity']):continue
             if kind=='prepare' and (occupied_preparation|queued_preparation).intersection(preparation_keys.get(job['id'],())):continue
             try:request=validate_request(job)
             except WorkbenchError as exc:
                 with self.store.db(write=True) as db:
-                    db.execute("UPDATE jobs SET status='failed',error_code=?,updated=? WHERE id=?",(exc.code,time.time(),job['id']))
+                    reject_queued(db,job['id'],job['attempt'],'failed',exc.code)
                 continue
-            from .version_lifecycle import owner,version_datasets
+            from .version_lifecycle import version_datasets
             with self.store.db() as db:
                 try:version_ids=version_datasets(db,job['kind'],request,job['dataset_id'])
                 except WorkbenchError as exc:
                     version_ids=None
-                current_version=owner(db) if version_ids else None
                 occupied=False
                 if version_ids:
                     for running in db.execute("SELECT * FROM jobs WHERE status IN ('running','preparing','stopping','recovery_required')"):
                         if running['id']!=job['id'] and set(version_ids).intersection(version_datasets(db,running['kind'],json.loads(running['request']),running['dataset_id'])):occupied=True
             if version_ids is None:
-                with self.store.db(write=True) as db:db.execute("UPDATE jobs SET status='failed',error_code='version_data_cleaned' WHERE id=?",(job['id'],))
+                with self.store.db(write=True) as db:reject_queued(db,job['id'],job['attempt'],'failed','version_data_cleaned')
                 continue
-            if version_ids and (not current_version or occupied):continue
+            if version_ids and occupied:continue
             if job['kind']=='analysis':
                 if job['engine_run_id'] and allocated_workers(job,self.limits['workers'])>free:continue
                 with self.store.db() as db:
@@ -283,13 +301,13 @@ class Scheduler:
                 eager=[row for row in datasets if row and (not is_deferred_version(json.loads(row['request'])) or
                        json.loads(row['request']).get('version_auxiliary_prepare'))]
                 if any(not row for row in datasets) or any(row['status'] in ('failed','cancelled') for row in eager):
-                    with self.store.db(write=True) as db:db.execute("UPDATE jobs SET status='failed',error_code='dataset_unavailable' WHERE id=?",(job['id'],))
+                    with self.store.db(write=True) as db:reject_queued(db,job['id'],job['attempt'],'failed','dataset_unavailable')
                     continue
                 if any(row['status']!='ready' for row in eager):continue
                 status=reconcile_mapping(self.store,job)
                 if status and status.get('lease_active'):continue
                 if status and status['status'] not in ('queued','completed') and not job['explicit_resume']:
-                    with self.store.db(write=True) as db:db.execute("UPDATE jobs SET status='recovery_required' WHERE id=?",(job['id'],))
+                    with self.store.db(write=True) as db:reject_queued(db,job['id'],job['attempt'],'recovery_required')
                     continue
             eligible.append(job)
             if kind=='prepare':queued_preparation.update(preparation_keys.get(job['id'],()))
@@ -305,24 +323,13 @@ class Scheduler:
         job=next(row for row in members if row['creator']==users[0])
         self.last_project=project;self.last_user[project]=job['creator'];return job
     def _launch(self,job,workers=None):
-        attempt=job['attempt']+1;token=identity('gate');now=time.time()
+        token=identity('gate')
         with self.store.db(write=True) as db:
-            current=db.execute('SELECT * FROM jobs WHERE id=?',(job['id'],)).fetchone()
-            if current['cancel_requested'] or not authorized(db,current):return
-            if current['status'] not in ('accepted','queued','ready'):return
-            if current['scheduled_at'] is not None and current['scheduled_at']>now:return
-            projection=json.loads(current['projection'] or '{}')
-            for key in ('execution_progress','downloaded_files','total_files','prepared_files','prepare_total'):projection.pop(key,None)
-            projection['phase']='launch'
-            if workers is not None:projection['allocated_workers']=workers
-            projection['parse_admission']=dict(directory=str(self.store.root/'parse-admission'),
+            admission=dict(directory=str(self.store.root/'parse-admission'),
                 slots=self.limits['max_parse_workers'],memory_bytes=self.limits['max_tree_rss_bytes'],
                 root_pid=os.getpid())
-            db.execute('UPDATE jobs SET projection=? WHERE id=?',(encode(projection),job['id']))
-            db.execute('UPDATE jobs SET status=?,attempt=?,updated=? WHERE id=?',
-                       ('preparing' if job['kind']=='prepare' else 'running',attempt,now,job['id']))
-            db.execute('INSERT INTO attempts(id,job_id,number,status,started,phase) VALUES(?,?,?,?,?,?)',
-                       (identity('attempt'),job['id'],attempt,'running',now,'launch'))
+            attempt=begin_attempt(db,job['id'],job['attempt'],authorized=authorized,workers=workers,parse_admission=admission)
+            if attempt is None:return
         log=self.store.root/'logs';log.mkdir(exist_ok=True)
         try:
             tree=ProcessTree(worker_command(self.store,job['id'],attempt,token),
@@ -330,18 +337,15 @@ class Scheduler:
                              process_limit=self.limits.get('max_task_processes',
                                  self.limits['workers']+self.limits['max_parse_workers']+6))
             with self.store.db(write=True) as db:
-                db.execute('UPDATE jobs SET pid=?,start_identity=? WHERE id=? AND attempt=?',
-                           (tree.pid,tree.identity,job['id'],attempt))
-                db.execute('UPDATE attempts SET pid=?,start_identity=? WHERE job_id=? AND number=?',
-                           (tree.pid,tree.identity,job['id'],attempt))
+                if not bind_process(db,job['id'],attempt,tree.pid,tree.identity,authorized=authorized):
+                    raise RuntimeError('worker launch cancelled or superseded before gate')
             workers=workers if workers is not None else allocated_workers(job,self.limits['workers'])
-            self.active[job['id']]=dict(tree=tree,project=job['project_id'],user=job['creator'],kind=job['kind'],workers=workers)
+            self.active[job['id']]=dict(tree=tree,project=job['project_id'],user=job['creator'],kind=job['kind'],workers=workers,attempt=attempt)
             tree.release(token)
         except Exception:
             if 'tree' in locals():tree.terminate();tree.close();self.active.pop(job['id'],None)
             with self.store.db(write=True) as db:
-                db.execute("UPDATE jobs SET status='recovery_required',error_code='worker_launch_failed' WHERE id=?",(job['id'],))
-                db.execute("UPDATE attempts SET status='failed',finished=?,reason='worker_launch_failed' WHERE job_id=? AND number=?",(time.time(),job['id'],attempt))
+                record_launch_failure(db,job['id'],attempt)
             raise
     def tick(self):
         with self.guard:
@@ -350,12 +354,7 @@ class Scheduler:
             from .version_lifecycle import cleanup_finished
             cleanup_finished(self.store)
             if not self.stop_event.is_set():self.result_cleanup.tick()
-            with self.store.db() as db:
-                cancelled=db.execute("SELECT * FROM jobs WHERE cancel_requested=1 AND kind='analysis' AND engine_request_id IS NOT NULL").fetchall()
-            for job in cancelled:
-                status=tasks.lookup_task(execution_workspace(self.store,job),job['engine_request_id'])
-                if status and not status.get('cancel_requested'):
-                    reconcile_mapping(self.store,job)
+            self.control_intents.deliver_cancellations()
             if self.stop_event.is_set():return
             for kind,capacity in (('prepare',self.limits['workers']),('analysis',self.limits['workers'])):
                 while sum(item['kind']==kind for item in self.active.values())<capacity:
@@ -385,7 +384,7 @@ class Scheduler:
                 with self.store.db(write=True) as db:
                     job=db.execute('SELECT * FROM jobs WHERE id=?',(job_id,)).fetchone()
                     if job['status'] in TERMINAL:continue
-                    db.execute("UPDATE jobs SET cancel_requested=1,status='stopping',updated=? WHERE id=?",(time.time(),job_id))
+                    request_cancel(db,job_id,expected_attempt=job['attempt'],stop_running=True)
                 self._cancel_engine(job)
                 item['cancel_begin']=time.monotonic()
         deadline=time.monotonic()+self.limits['stop_grace_seconds']

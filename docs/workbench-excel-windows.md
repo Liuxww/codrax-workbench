@@ -16,6 +16,8 @@
 
 提交分析时同时选择窗口表和对应的 Trace 数据集，选择 Fence 区间或启动分析，窗口 JSON 保持 `[]`。已有显式窗口 JSON 的优先顺序保持不变。工作台不根据 Excel 链接访问未登记的文件或下载远程 Trace；同名且无法唯一匹配时报告歧义，不选择第一个文件。
 
+时间窗丢帧分析按"相邻两个 Fence 结束时间之差"判定故障，超过阈值即算一条。该阈值默认是两倍刷新周期（60 Hz 下 33.3 ms），现在可以按任务覆盖：请求字段 `fence_gap_threshold_ms`（不小于 1 ms），对应分析配置 `jank_detection.fence_gap_ms`。不传时与改动前完全一致；它只影响这一处比较，帧窗口判定与 Fence 帧选择仍用刷新周期。
+
 模板通过登录后的 `GET /api/workbench/v1/templates/windows.xlsx` 下载，随 wheel 分发。解析继续复用 `vnext.window_inputs`，工作台保留相对引用用于登记资产匹配；CLI 默认仍以 Excel 所在目录解析相对路径。原有 JSON 窗口、历史任务及根因规则不变。
 
 验证命令：

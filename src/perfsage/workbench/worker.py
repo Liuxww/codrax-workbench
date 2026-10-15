@@ -57,10 +57,16 @@ def validate_request(job):
         from ..vnext.platform_scope import validate_side_platforms
         validate_side_platforms(request['frame_platform_by_side'])
         if request.get('kind')!='trace':raise WorkbenchError('invalid_frozen_request')
+    from .contracts import analysis_threshold,duration_threshold
     if 'duration_threshold_ms' in request:
-        from .contracts import duration_threshold
         if request.get('kind','trace')!='trace' or request.get('mode','frame_duration')!='frame_duration':raise WorkbenchError('invalid_frozen_request')
         duration_threshold(request['duration_threshold_ms'])
+    if 'frame_interval_threshold_ms' in request:
+        if request.get('kind','trace')!='trace' or request.get('mode','frame_duration')!='frame_interval':raise WorkbenchError('invalid_frozen_request')
+        analysis_threshold(request['frame_interval_threshold_ms'])
+    if 'fence_gap_threshold_ms' in request:
+        if request.get('kind')!='fence-gap':raise WorkbenchError('invalid_frozen_request')
+        analysis_threshold(request['fence_gap_threshold_ms'])
     windows=request.get('windows',[]);history=request.get('history_ids',[])
     if not isinstance(windows,list) or any(not isinstance(row,dict) for row in windows):raise WorkbenchError('invalid_frozen_request')
     if not isinstance(history,list) or any(not isinstance(value,str) or not value for value in history):
@@ -216,9 +222,13 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     config['history_runs']=[]
     if request.get('mode') and request.get('kind','trace')!='startup':
         config['jank_detection']=dict(config.get('jank_detection',{}),mode=request['mode'])
+    from .contracts import analysis_threshold,duration_threshold
     if 'duration_threshold_ms' in request:
-        from .contracts import duration_threshold
         config['jank_detection']=dict(config.get('jank_detection',{}),frame_duration_ms=duration_threshold(request['duration_threshold_ms']))
+    if 'frame_interval_threshold_ms' in request:
+        config['jank_detection']=dict(config.get('jank_detection',{}),frame_interval_ms=analysis_threshold(request['frame_interval_threshold_ms']))
+    if 'fence_gap_threshold_ms' in request:
+        config['jank_detection']=dict(config.get('jank_detection',{}),fence_gap_ms=analysis_threshold(request['fence_gap_threshold_ms']))
     if request.get('history_ids'):
         history=[]
         with store.db() as db:
@@ -390,10 +400,14 @@ def execute_job(store,job_id,attempt):
                 from .artifacts import publish_job
                 print('报告发布：分析已完成，正在校验并登记报告',flush=True)
                 progress('publication',execution_progress=dict(stage='publication',finished=0,total=1,unit='reports'))
-                publish_job(store,job_id,result,attempt=attempt)
                 summary=optional_input_summary(store,request)
                 progress('publication',execution_progress=dict(stage='publication',finished=1,total=1,unit='reports'),**summary)
                 if summary.get('input_error_count'):status='partial'
+                progress.flush()
+                from .job_progress import read_progress
+                published=publish_job(store,job_id,result,attempt=attempt,outcome_status=status,
+                    outcome_progress=read_progress(store.root,job_id,attempt))
+                if not published:raise WorkbenchError('publication_rejected')
         complete(status,error_code)
     except Exception as exc:
         # Only a stable classification is public; diagnostic stack stays in registered log.
@@ -415,19 +429,10 @@ def execute_job(store,job_id,attempt):
 
 def finish(store,job_id,attempt,status,error_code=None):
     from .job_progress import read_progress
+    from .job_authority import record_worker_outcome
     progress=read_progress(store.root,job_id,attempt)
     with store.db(write=True) as db:
-        row=db.execute('SELECT * FROM jobs WHERE id=? AND attempt=?',(job_id,attempt)).fetchone()
-        if not row:return
-        if row['cancel_requested']:status='cancelled'
-        projection=json.loads(row['projection'] or '{}');projection.update(progress)
-        db.execute('UPDATE jobs SET projection=? WHERE id=? AND attempt=?',(encode(projection),job_id,attempt))
-        db.execute('UPDATE jobs SET status=?,error_code=?,explicit_resume=0,updated=? WHERE id=? AND attempt=?',
-                   (status,error_code,time.time(),job_id,attempt))
-        if progress.get('phase'):
-            db.execute('UPDATE attempts SET phase=? WHERE job_id=? AND number=?',(progress['phase'],job_id,attempt))
-        db.execute('UPDATE attempts SET status=?,finished=?,reason=? WHERE job_id=? AND number=?',
-                   (status,time.time(),error_code,job_id,attempt))
+        return record_worker_outcome(db,job_id,attempt,status,progress,authorized=authorized,error_code=error_code)
 
 
 def main():

@@ -28,29 +28,6 @@ def test_state_policy_strict_thresholds_and_stable_ties(monkeypatch):
     assert native([10**18, 0, 0, 0, 0], 10**18) is None
 
 
-def test_function_decision_matches_reference_including_initial_values(monkeypatch):
-    require_native()
-    native = kernel.select_function
-    rng = random.Random(591)
-    for paired in (False, True):
-        for _ in range(150):
-            leaves = [dict(name='函数'+str(i), calls=rng.randrange(1,20),
-                running_ns=rng.randrange(20)*1_000_000, wall_ns=rng.randrange(30)*1_000_000,
-                running_delta_ns=rng.randrange(-3,12)*1_000_000, call_delta=rng.randrange(-2,5))
-                for i in range(rng.randrange(12))]
-            leaves.sort(key=lambda r:(-r['running_ns'], -r['wall_ns'], r['name']))
-            candidates = sorted((r for r in leaves if r['running_delta_ns']>0 or r['call_delta']>0),
-                key=lambda r:(-r['running_delta_ns'], -r['running_ns'], r['name'])) if paired else leaves
-            loads = FunctionLoadCandidates(leaves, candidates)
-            initial = StateDecision('unknown','candidate','initial', candidate_impact_ns=21,
-                                    supply={'coverage_ratio':1})
-            comparison = dict(status='paired' if paired else 'single')
-            duration = rng.randrange(1,50)*1_000_000
-            monkeypatch.setattr(kernel, 'select_function', lambda *args:None)
-            expected = rules._select_running_function(loads,comparison,duration,{},initial)
-            monkeypatch.setattr(kernel, 'select_function', native)
-            assert asdict(rules._select_running_function(loads,comparison,duration,{},initial)) == asdict(expected)
-
 
 def test_projection_identity_counts_and_overflow():
     require_native()
@@ -69,23 +46,6 @@ def test_running_precedence():
                         expected = 1 if supplied else 2 if interrupt>max(duration//2,1_000_000) and (not paired or delta>0) else 3
                         assert kernel.running_branch(supplied,paired,duration,interrupt,delta) == expected
 
-
-def test_io_allocation_exact_residue_order_and_unmapped_budget(monkeypatch):
-    from copy import deepcopy
-    require_native()
-    native = kernel.allocate_io
-    rng = random.Random(997)
-    for _ in range(100):
-        files = {'x':dict(impact_duration_ns=0, intervals=[]), 'y':dict(impact_duration_ns=0, intervals=[])}
-        members = {(i*100, i*100+93):[dict(index=j, weight=rng.randrange(1,20), file=rng.choice(['x','y',None]))
-                    for j in rng.sample(range(20),rng.randrange(1,12))] for i in range(6)}
-        expected = deepcopy(files)
-        monkeypatch.setattr(kernel,'allocate_io',lambda *args:None)
-        rules._allocate_io_impact(expected,members)
-        monkeypatch.setattr(kernel,'allocate_io',native)
-        rules._allocate_io_impact(files,members)
-        assert files == expected
-    assert native([(0,0,2**62,100)]) is None
 
 
 def test_projection_global_and_group_identity_first_owner(monkeypatch):

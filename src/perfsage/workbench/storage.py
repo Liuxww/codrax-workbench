@@ -6,7 +6,7 @@ import sqlite3
 import time
 import uuid
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 TABLES = [
 '''CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,
  enabled INTEGER NOT NULL DEFAULT 1,admin INTEGER NOT NULL DEFAULT 0,must_change INTEGER NOT NULL DEFAULT 0,
@@ -103,6 +103,20 @@ class Store:
                 if 'scheduled_at' not in columns:
                     db.execute('ALTER TABLE jobs ADD COLUMN scheduled_at REAL')
                 db.execute('PRAGMA user_version=4')
+            if version<5:
+                columns={row['name'] for row in db.execute('PRAGMA table_info(jobs)')}
+                if 'control_revision' not in columns:
+                    db.execute('ALTER TABLE jobs ADD COLUMN control_revision INTEGER NOT NULL DEFAULT 1')
+                db.execute('CREATE TABLE IF NOT EXISTS job_intents(message_id TEXT PRIMARY KEY,job_id TEXT NOT NULL '
+                    'REFERENCES jobs(id) ON DELETE CASCADE,revision INTEGER NOT NULL,action TEXT NOT NULL,'
+                    'delivered INTEGER NOT NULL DEFAULT 0,last_attempt REAL NOT NULL DEFAULT 0,created REAL NOT NULL,UNIQUE(job_id,revision,action))')
+                db.execute('CREATE INDEX IF NOT EXISTS job_intents_pending ON job_intents(action,delivered,last_attempt,created,message_id)')
+                from .job_intents import enqueue
+                for row in db.execute("SELECT id,control_revision,status,cancel_requested FROM jobs WHERE "
+                        "status IN ('accepted','queued','ready') OR cancel_requested=1").fetchall():
+                    if row['cancel_requested']:enqueue(db,row['id'],row['control_revision'],'cancel')
+                    elif row['status'] in ('accepted','queued','ready'):enqueue(db,row['id'],row['control_revision'],'start')
+                db.execute('PRAGMA user_version=5')
             for statement in WRITE_INDEXES:db.execute(statement)
         return self
 

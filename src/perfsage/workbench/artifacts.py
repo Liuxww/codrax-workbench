@@ -69,7 +69,7 @@ def _scope_index(value,paths):
     return {path:list(scopes.values()) for path,scopes in indexed.items()}
 
 
-def publish_job(store,job_id,engine_status,*,attempt):
+def publish_job(store,job_id,engine_status,*,attempt,outcome_status=None,outcome_progress=None):
     """Publication is atomic with cancellation/permission revalidation."""
     from .worker import authorized
     if engine_status.get('status') not in ('completed','partial') or engine_status.get('cancel_requested'):return
@@ -91,6 +91,10 @@ def publish_job(store,job_id,engine_status,*,attempt):
         if name not in RESULT_NAMES:continue
         candidate=_controlled(store,job['project_id'],path)
         prepared.append((name,str(candidate),'text/html' if name.endswith('.html') else 'application/json',_digest(candidate)))
+    if outcome_status is not None:
+        names={row[0] for row in prepared}
+        if 'report.html' not in names or not names.intersection(('analysis.json','result.json')):
+            raise WorkbenchError('publication_incomplete')
     entries=[entry for entry in entries if entry.get('kind')=='trace']
     scopes_by_path={}
     if entries:
@@ -117,6 +121,12 @@ def publish_job(store,job_id,engine_status,*,attempt):
         db.executemany('INSERT OR IGNORE INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',artifact_rows)
         if not db.execute('SELECT 1 FROM evidence WHERE job_id=?',(job_id,)).fetchone():
             db.executemany('INSERT INTO evidence VALUES(?,?,?,?,?,?,?)',evidence_rows)
+        if outcome_status is not None:
+            from .job_authority import record_worker_outcome
+            if outcome_status not in ('completed','partial'):raise ValueError('invalid publication outcome')
+            if not record_worker_outcome(db,job_id,attempt,outcome_status,outcome_progress or {},authorized=authorized):
+                raise RuntimeError('publication owner changed inside transaction')
+    return True
 
 
 

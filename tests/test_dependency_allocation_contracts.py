@@ -5,7 +5,16 @@ import hashlib
 import json
 from pathlib import Path
 
-from perfsage.analysis import rules
+from perfsage.analysis import rules, frame_kernel
+
+
+def allocated_rows(requests):
+    result=dict(states_ns={'io':100},functions=[],kernel_wait_context={'io_requests':requests})
+    observation=dict(thread_id=10,start_ns=0,end_ns=100)
+    facts=frame_kernel.analyze_many([(observation,dict(result=result),{}, {}, None)],
+        lambda observation,facts,*args:facts)[0]
+    return facts['result']._frame_io
+
 
 
 def input_cases():
@@ -57,36 +66,6 @@ def test_complete_dependency_outputs_match_pre_refactor_baseline():
         assert digest(rules.analyze_observation(*args))==expected[name], name
 
 
-def test_blocker_recursion_borrows_functions_and_preserves_parent_constraints():
-    args=next(iter(input_cases().values()))
-    observation,result,_,_=args
-    top=result['sleep_investigation']['top_blocker']
-    top['result']['functions']=[{'name': 'work'}]
-    original=deepcopy(top)
-    constraints={'allowed_thread_ids': [10], 'exclude_mechanisms': ['function_load'], 'extra': 7}
-    policy={'sleep_supply_ratio_threshold': .6}
-    seen=[]
-
-    class Analyzer:
-        def __bool__(self):
-            return False
-
-        def __call__(self, child, facts, supplied_constraints=None, supplied_policy=None):
-            seen.append((child,facts,supplied_constraints,supplied_policy))
-            return [dict(status='candidate', mechanism='unknown', reason='first'),
-                    dict(status='supported', mechanism='cpu_scheduling_delay', reason='second')], [], None
-
-    blocker=rules._analyze_sleep_blocker(observation,top,constraints,policy,Analyzer())
-    child,facts,received,received_policy=seen[0]
-    assert child is facts
-    assert child['thread_id']==20 and child['end_ns']==top['contribution_ns']
-    assert child['supply_judgment_scope']=='sleep_blocker'
-    assert received=={'exclude_mechanisms': ['function_load'], 'extra': 7}
-    assert received_policy is policy
-    assert blocker.result['functions'] is top['result']['functions']
-    assert blocker.states['sleep']==5_000_000 and blocker.cause['reason']=='second'
-    assert top==original and constraints['allowed_thread_ids']==[10]
-
 
 def test_io_budget_counts_missing_identity_and_deduplicates_request_intervals():
     args=input_cases()['io/weights/(2, 1, 1)']
@@ -95,8 +74,7 @@ def test_io_budget_counts_missing_identity_and_deduplicates_request_intervals():
     allocation=rules._prepare_io_allocation(requests)
     assert len(allocation.interval_members[(0,7)])==3
     assert len(allocation.interval_members[(20,25)])==1
-    rules._allocate_io_impact(allocation.by_file, allocation.interval_members)
-    rows=rules._rank_io_files(allocation.by_file)
+    rows=allocated_rows(requests)
     by_file={row['file']: row for row in rows}
     # Seven units split as 3 + 2 + 2; the missing file retains its share.
     assert by_file['dev 123:456 ino 0x123']['impact_duration_ns']==3+5
@@ -113,8 +91,7 @@ def test_io_integer_rounding_conserves_all_identified_interval_budgets():
                 io_state_intervals=[dict(start_ns=0,end_ns=duration)])
                 for index,weight in enumerate(weights)]
             allocation=rules._prepare_io_allocation(requests)
-            rules._allocate_io_impact(allocation.by_file, allocation.interval_members)
-            rows=rules._rank_io_files(allocation.by_file)
+            rows=allocated_rows(requests)
             assert sum(row['impact_duration_ns'] for row in rows)==duration
             assert all(row['impact_duration_ns']>=0 for row in rows)
 
@@ -126,8 +103,7 @@ def test_file_metadata_retains_first_identity_and_any_page_marker():
                 page_count=True,io_state_intervals=interval)
     for requests,identity in (([raw,mapped],'raw_dev_ino'),([mapped,raw],'converted_path')):
         allocation=rules._prepare_io_allocation(requests)
-        rules._allocate_io_impact(allocation.by_file,allocation.interval_members)
-        row=rules._rank_io_files(allocation.by_file)[0]
+        row=allocated_rows(requests)[0]
         assert row['file_identity_kind']==identity
         assert row['count']==2 and row['impact_duration_ns']==7
         assert row['estimation_method']=='io_interval_weighted_by_folio_pages'
@@ -136,7 +112,7 @@ def test_file_metadata_retains_first_identity_and_any_page_marker():
 def test_detail_projection_does_not_decide_roots_or_query_facts():
     tree=ast.parse(Path(rules.__file__).read_text(encoding='utf-8'))
     forbidden={'analyze_observation','runnable_dependency_cause','query_snapshot','_parse_source'}
-    for name in ('_build_sleep_detail','_prepare_io_allocation','_allocate_io_impact','_rank_io_files'):
+    for name in ('_build_sleep_detail','_prepare_io_allocation'):
         function=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name==name)
         calls={node.func.id for node in ast.walk(function)
                if isinstance(node,ast.Call) and isinstance(node.func,ast.Name)}

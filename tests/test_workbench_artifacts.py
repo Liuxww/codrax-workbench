@@ -127,7 +127,11 @@ def test_job_progress_is_shared_by_list_and_detail(service):
     _,client,_,_,_=service
     listed=client.get('/api/workbench/v1/jobs').json()['items'][0]
     detail=client.get('/api/workbench/v1/jobs/job').json()
-    assert listed['progress']['execution_progress']==detail['progress']['execution_progress']==progress
+    # The task step position is derived on read, so both views must agree on it.
+    from perfsage.workbench.task_steps import step_projection
+    steps=step_projection('analysis','trace',progress)
+    assert steps==dict(step_index=3,step_total=6,step_label='逐用例/逐帧分析')
+    assert listed['progress']['execution_progress']==detail['progress']['execution_progress']==dict(progress,**steps)
 
 
 def test_internal_report_projection_preserves_path_like_root_labels_and_order(service):

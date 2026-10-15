@@ -88,10 +88,10 @@ def run_prepare(app,job_id):
     with app.state.store.db(write=True) as db:
         if not db.execute('SELECT 1 FROM jobs WHERE id=?',(job_id,)).fetchone():
             import time
-            from perfsage.workbench.version_lifecycle import claim
+            from perfsage.workbench.version_lifecycle import adopt_for_cleanup
             data=db.execute('SELECT * FROM datasets WHERE id=?',(job_id,)).fetchone()
             assert data is not None
-            claim(db,job_id)
+            adopt_for_cleanup(db,job_id)
             db.execute('INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,dataset_id,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                 (job_id,data['project_id'],data['creator'],'prepare','legacy-test-'+job_id,'test','{}','queued',job_id,time.time(),time.time()))
         db.execute("UPDATE jobs SET attempt=attempt+1,status='running',cancel_requested=0 WHERE id=?",(job_id,))
@@ -145,7 +145,8 @@ def test_separate_baseline_then_target_form_one_comparison_set(tmp_path,internal
         ids=[target['id'],baseline['id']]
         check_job(db,'analysis',{'dataset_ids':ids})
         db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('pair-profile','pair',json.dumps({'workers':1})))
-    pair=client.post(base+'/jobs',headers=headers,json={'request_key':'pair','dataset_ids':ids,'profile_id':'pair-profile','kind':'trace'})
+    pair=client.post(base+'/jobs',headers=headers,json={'request_key':'pair','dataset_ids':ids,
+        'dataset_roles':{target['id']:'target',baseline['id']:'baseline'},'profile_id':'pair-profile','kind':'trace'})
     assert pair.status_code==202,pair.text
     with app.state.store.db(write=True) as db:
         with pytest.raises(Exception,match='version_capacity_busy'):
@@ -157,7 +158,7 @@ def test_separate_baseline_then_target_form_one_comparison_set(tmp_path,internal
     assert client.get('/api/workbench/v1/version-capacity').json()['status']=='idle'
 
 
-def test_workspace_capacity_spans_download_ready_analysis_and_cleanup(tmp_path,internal_tool):
+def test_many_version_datasets_coexist_and_each_cleans_after_its_analysis(tmp_path,internal_tool):
     from perfsage.workbench.version_lifecycle import cleanup_finished
     state,config=internal_tool;app,client,headers,base=service(tmp_path,config)
     selected=group(client,headers,base)
@@ -165,35 +166,40 @@ def test_workspace_capacity_spans_download_ready_analysis_and_cleanup(tmp_path,i
     ack=client.post(base+'/version-import',headers=headers,json=body).json()
     replay=client.post(base+'/version-import',headers=headers,json=body).json()
     assert replay['id']==ack['id'] and replay['job_id'] is None
-    busy=client.post(base+'/version-import',headers=headers,json=dict(body,request_key='second'))
-    assert busy.status_code==409 and busy.json()['error_code']=='version_capacity_busy'
-    assert client.get('/api/workbench/v1/version-capacity').json()['dataset_id']==ack['id']
+    # Registration is no longer workspace-wide: a second, then a third dataset is admitted.
+    second=client.post(base+'/version-import',headers=headers,json=dict(body,request_key='second'))
+    assert second.status_code==202,second.text
     run_prepare(app,ack['id'])
-    assert client.post(base+'/version-import',headers=headers,json=dict(body,request_key='third')).status_code==409
+    third=client.post(base+'/version-import',headers=headers,json=dict(body,request_key='third'))
+    assert third.status_code==202,third.text
+    with app.state.store.db() as db:
+        assert db.execute('SELECT COUNT(*) FROM datasets').fetchone()[0]==3
+        assert len(client.get('/api/workbench/v1/version-datasets').json()['datasets'])==3
+        paths=[Path(row[0]) for row in db.execute('SELECT storage_path FROM assets WHERE dataset_id=?',(ack['id'],))]
     project=base.rsplit('/',1)[-1]
     with app.state.store.db(write=True) as db:
         db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('profile-test','test',json.dumps({'workers':1})))
-        paths=[Path(row[0]) for row in db.execute('SELECT storage_path FROM assets')]
     analysis={'request_key':'analysis','dataset_ids':[ack['id']],'profile_id':'profile-test','kind':'trace'}
     response=client.post(base+'/jobs',headers=headers,json=analysis)
     assert response.status_code==202,response.text
     job_id=response.json()['id']
     assert client.post(base+'/jobs',headers=headers,json=analysis).json()['id']==job_id
-    duplicate=client.post(base+'/jobs',headers=headers,json=dict(analysis,request_key='analysis-2'))
-    assert duplicate.status_code==409 and duplicate.json()['error_code']=='version_capacity_busy'
+    reused=client.post(base+'/jobs',headers=headers,json=dict(analysis,request_key='analysis-2'))
+    assert reused.status_code==202 and reused.json()['id']==job_id  # Same inputs stay one task.
     assert client.post('/api/workbench/v1/datasets/'+ack['id']+'/release-version',headers=headers,json={}).status_code==409
     with app.state.store.db(write=True) as db:db.execute("UPDATE jobs SET status='completed' WHERE id=?",(job_id,))
     cleanup_finished(app.state.store)
     assert all(not path.exists() for path in paths)
-    assert client.get('/api/workbench/v1/version-capacity').json()['dataset_id'] is None
-    assert client.get('/api/workbench/v1/jobs/'+job_id).json()['allowed_actions']==[]
+    # Only the analysed dataset was reclaimed; the others keep their inputs.
+    remaining={row['dataset_id'] for row in client.get('/api/workbench/v1/version-datasets').json()['datasets']}
+    assert ack['id'] not in remaining and {second.json()['id'],third.json()['id']} <= remaining
+    assert 'rerun' not in client.get('/api/workbench/v1/jobs/'+job_id).json()['allowed_actions']
     assert client.post(base+'/jobs',headers=headers,json=analysis).json()['id']==job_id
     cleaned=client.post(base+'/jobs',headers=headers,json=dict(analysis,request_key='new-analysis'))
     assert cleaned.status_code==410 and cleaned.json()['error_code']=='version_data_cleaned'
-    assert client.post(base+'/version-import',headers=headers,json=dict(body,request_key='next')).status_code==202
 
 
-def test_two_users_and_projects_cannot_admit_two_version_downloads(tmp_path,internal_tool):
+def test_two_users_and_projects_admit_version_data_independently(tmp_path,internal_tool):
     from concurrent.futures import ThreadPoolExecutor
     state,config=internal_tool;app,first,first_headers,first_base=service(tmp_path,config)
     with app.state.store.db() as db:actor=dict(db.execute('SELECT * FROM users').fetchone())
@@ -206,12 +212,11 @@ def test_two_users_and_projects_cannot_admit_two_version_downloads(tmp_path,inte
     choices=[group(first,first_headers,first_base),group(second,second_headers,second_base)]
     def submit(index):
         client,headers,base=(first,first_headers,first_base) if index==0 else (second,second_headers,second_base)
-        return client.post(base+'/version-import',headers=headers,json={'groups':[choices[index]],'request_key':'concurrent'})
+        return client.post(base+'/version-import',headers=headers,json={'groups':[choices[index]],'request_key':'concurrent-'+str(index)})
     with ThreadPoolExecutor(2) as pool:results=list(pool.map(submit,[0,1]))
-    assert sorted(result.status_code for result in results)==[202,409]
-    assert next(result for result in results if result.status_code==409).json()['error_code']=='version_capacity_busy'
+    assert sorted(result.status_code for result in results)==[202,202]
     assert not [value for value in state['calls'] if value['action']=='download']
-    with app.state.store.db() as db:assert db.execute('SELECT COUNT(*) FROM datasets').fetchone()[0]==1
+    with app.state.store.db() as db:assert db.execute('SELECT COUNT(*) FROM datasets').fetchone()[0]==2
 
 
 def test_explicit_release_of_ready_version_data_frees_capacity(tmp_path,internal_tool):

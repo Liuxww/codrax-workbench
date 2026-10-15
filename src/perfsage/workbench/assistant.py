@@ -241,10 +241,15 @@ def validate_plan(value, message, context=None):
             if any(word in message for word in words):parameters=dict(parameters,analysis_intensity=intensity)
         case=re.search(r'(?:只分析|仅分析|只跑|仅跑)\s*(?:测试)?用例\s*[:：]?\s*[`“"]?([^\s`”"，。]+)',message)
         if case:parameters=dict(parameters,test_case_name=case.group(1))
-        threshold=re.search(r'(?:帧长|帧耗时|帧时长|阈值)[^\d\n]{0,12}(\d+(?:\.\d+)?)\s*(?:ms|毫秒)',message,re.I)
-        if threshold:
-            from .contracts import duration_threshold
-            parameters=dict(parameters,duration_threshold_ms=duration_threshold(float(threshold.group(1))))
+        from .contracts import analysis_threshold,duration_threshold
+        # Most specific detector first: "帧间隔阈值 50ms" must not become a frame-duration threshold.
+        for field,pattern,validate in (
+                ('frame_interval_threshold_ms',r'帧间隔[^\d\n]{0,12}',analysis_threshold),
+                ('fence_gap_threshold_ms',r'(?:fence|送显|present)[^\d\n]{0,12}(?:间隔|阈值)[^\d\n]{0,8}',analysis_threshold),
+                ('duration_threshold_ms',r'(?:帧长|帧耗时|帧时长|阈值)[^\d\n]{0,12}',duration_threshold)):
+            threshold=re.search(pattern+r'(\d+(?:\.\d+)?)\s*(?:ms|毫秒)',message,re.I)
+            if threshold:
+                parameters=dict(parameters,**{field:validate(float(threshold.group(1)))});break
         interval=requested_time_range(message)
         if interval:
             parameters=dict(parameters,time_range=interval)

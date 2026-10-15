@@ -57,9 +57,15 @@ def creation_choices(db, request, kind, dataset_id=None, profile_name=None, sche
     if request.get('kind')=='startup':add('启动识别方式','时间窗' if windows or has_windows else '雷达')
     else:
         add('故障识别方式',MODES.get(mode,'未记录'))
-        if mode=='frame_duration':
-            threshold=request.get('duration_threshold_ms',(config.get('jank_detection') or {}).get('frame_duration_ms'))
-            add('丢帧帧耗时阈值',str(threshold)+' ms' if threshold is not None else '未记录')
+        jank=config.get('jank_detection') or {}
+        if request.get('kind')=='fence-gap':applicable=('Fence 间隔阈值','fence_gap_threshold_ms','fence_gap_ms')
+        elif mode=='frame_interval':applicable=('帧间隔阈值','frame_interval_threshold_ms','frame_interval_ms')
+        elif mode=='frame_duration':applicable=('丢帧帧耗时阈值','duration_threshold_ms','frame_duration_ms')
+        else:applicable=None
+        if applicable:
+            label,field,key=applicable
+            threshold=request.get(field,jank.get(key))
+            add(label,str(threshold)+' ms' if threshold is not None else '未记录')
     add('分析强度',{'low':'低','medium':'中（推荐）','high':'高'}.get(request.get('analysis_intensity'),'未记录'))
     add('分析配置','默认分析' if profile_name=='基础规则（无模型）' else profile_name or '创建时名称未记录')
     history=request.get('history_ids') or []

@@ -53,7 +53,8 @@ def test_schema_three_migration_keeps_existing_jobs(store):
         db.execute('PRAGMA user_version=3')
     Store(store.root).initialize()
     assert get_job(store,'legacy')['scheduled_at'] is None
-    with store.db() as db:assert db.execute('PRAGMA user_version').fetchone()[0]==4
+    from perfsage.workbench.storage import SCHEMA_VERSION
+    with store.db() as db:assert db.execute('PRAGMA user_version').fetchone()[0]==SCHEMA_VERSION
 
 
 def test_natural_language_reservation_requires_confirmation():

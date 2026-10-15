@@ -65,8 +65,8 @@ def submit_window_task(workspace,request_id,rows,*,kind,configuration):
     return _submit(workspace,request_id,request)
 
 
-def submit_trace_task(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None):
-    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,metrics=metrics,kind='trace')
+def submit_trace_task(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,source_bindings=None,acquisition_metadata=None):
+    return _submit_trace_inputs(workspace,request_id,inputs,configuration=configuration,baseline=baseline,metrics=metrics,kind='trace',source_bindings=source_bindings,acquisition_metadata=acquisition_metadata)
 
 
 def submit_startup_task(workspace,request_id,inputs,*,configuration,baseline=None):
@@ -100,7 +100,7 @@ def submit_source_plan(workspace,request_id,sources,*,configuration,metrics=None
     return _submit(workspace,request_id,request)
 
 
-def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,kind):
+def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=None,metrics=None,kind,source_bindings=None,acquisition_metadata=None):
     """Freeze an explicit Trace file set, not a mutable directory glob."""
     from .importer import _directory_candidates,_trace_candidate
     if not isinstance(configuration,dict):raise ValueError('configuration must be an object')
@@ -118,6 +118,12 @@ def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=No
     targets=expand(inputs);baselines=expand(baseline) if baseline else []
     if set(targets)&set(baselines):raise ValueError('same path cannot be both target and baseline')
     sources={path:_input_identity(path,configuration) for path in targets+baselines}
+    if source_bindings is not None:
+        from .source_bindings import validate_bindings
+        validate_bindings(source_bindings,targets+baselines)
+        for path,row in source_bindings.items():
+            if row['sha256']!=sources[path] or row['side']!=('target' if path in targets else 'baseline'):
+                raise ValueError('registered source content or role changed')
     for context in (configuration.get('source_contexts') or {}).values():
         for path in list(context.get('operation_files',[]))+list(context.get('io_map_files',[]))+([context['io_map_file']] if context.get('io_map_file') else []):
             sources[str(Path(path).resolve())]=digest(path)
@@ -131,6 +137,15 @@ def _submit_trace_inputs(workspace,request_id,inputs,*,configuration,baseline=No
         sources[metrics]=digest(metrics)
     request=dict(schema=VERSION,kind=kind,inputs=targets,baseline=baselines,metrics=metrics,
         configuration=configuration,sources=sources,engine_revision=_engine_revision())
+    if source_bindings is not None:request['source_bindings']=source_bindings
+    if acquisition_metadata is not None:
+        if (not isinstance(acquisition_metadata,dict) or set(acquisition_metadata)!={'source_contexts','prepared_local_tools'}
+                or set(acquisition_metadata['source_contexts'])!=set(targets+baselines)):
+            raise ValueError('acquisition metadata must cover exact input sources')
+        for context in acquisition_metadata['source_contexts'].values():
+            for path in context.get('io_map_files',[])+([context['io_map_file']] if context.get('io_map_file') else []):
+                sources[str(Path(path).resolve())]=digest(path)
+        request['acquisition_metadata']=acquisition_metadata
     return _submit(workspace,request_id,request)
 
 
@@ -191,7 +206,8 @@ def lookup_window_task(workspace,request_id):
 def cancel_window_task(workspace,run_id):
     catalog=_catalog(workspace)
     with PublicationGate(workspace,run_id).hold():
-        with catalog.db(write=False) as db:request,_,_,_=_task(db,run_id)
+        with catalog.db(write=False) as db:request,status,_,_=_task(db,run_id)
+        if status in ('completed','partial'):return window_task_status(workspace,run_id)
         with catalog.db() as db:
             db.execute("UPDATE window_task SET cancel_requested=1,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END WHERE run_id=?",(run_id,))
         execution=Path(workspace).resolve()/'e'/run_id
@@ -201,13 +217,15 @@ def cancel_window_task(workspace,run_id):
     return window_task_status(workspace,run_id)
 
 
-def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,source_lifecycle=None):
+def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,source_lifecycle=None,execution_workers=None):
     """External queue calls this synchronously; leases prevent duplicate workers.
 
     Fence checkpoints are committed per source, with successful rows retained.
     Cancellation is cooperative at source boundaries (not inside native calls).
     Startup decisions are checkpointed individually; failed decisions retry.
     """
+    if execution_workers is not None and (type(execution_workers) is not int or not 1<=execution_workers<=64):
+        raise ValueError('execution_workers must be an integer in 1..64')
     catalog=_catalog(workspace);owner=uuid4().hex
     gate=PublicationGate(workspace,run_id)
     with gate.hold():
@@ -274,12 +292,16 @@ def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,so
                     atomic_text(marker,json.dumps(dict(identity=initialization)))
                 options=dict(planned_sources=request['planned_sources']) if request.get('planned_sources') else {}
                 if options and source_lifecycle is None:raise ValueError('source plan requires acquisition owner')
+                if execution_workers is not None:options['runtime_workers']=execution_workers
+                if request.get('source_bindings') is not None:options['source_bindings']=request['source_bindings']
+                if request.get('acquisition_metadata') is not None:options['acquisition_metadata']=request['acquisition_metadata']
                 create_run(request['inputs'],Path(workspace).resolve()/'e',run_id=run_id,baseline=request['baseline'],
                     metrics=request.get('metrics'),analysis_config=request['configuration'],tool_dir=request['configuration'].get('local_tool_directory') or run/'tools',resume_import=True,**options)
             if is_cancelled():
                 result={'status':'cancelled'}
             else:
                 options=dict(source_lifecycle=source_lifecycle) if request.get('planned_sources') else {}
+                if execution_workers is not None:options['workers']=execution_workers
                 result=analyze_run(execution,resume=resume,publication_guard=publication_guard,**options)
         elif request['kind']=='startup':
             append_event(run,stage='startup',finished=0,unit='startups')
@@ -298,12 +320,14 @@ def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,so
                     if 'inputs' in request:
                         append_event(run,stage='startup',finished=len(prior),unit='startups')
             config=request['configuration']
+            runtime_workers=config.get('workers',2) if execution_workers is None else execution_workers
+            download_options={} if execution_workers is None else dict(download_workers=execution_workers)
             options=dict(analysis_config=config,completed_records=completed,
                 on_record=commit_startup,cancelled=is_cancelled,publication_guard=publication_guard)
             if 'inputs' in request:
                 from ..startup_auto import run_startup_traces
                 run_startup_traces(request['inputs'],run,baselines=request.get('baseline',()),
-                    workers=config.get('workers',2),association_config=config.get('startup_association'),
+                    workers=runtime_workers,association_config=config.get('startup_association'),
                     stop_at_first_frame=True,**options)
                 with publication_guard():
                     atomic_text(run/'result.json',(run/'analysis.json').read_text(encoding='utf-8'))
@@ -311,8 +335,8 @@ def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,so
                 def publish_startup_progress(progress):
                     with publication_guard():
                         append_event(run,**progress)
-                run_startup_rows(request['rows'],run,trace_workers=config.get('workers',2),
-                    on_progress=publish_startup_progress,**options)
+                run_startup_rows(request['rows'],run,trace_workers=runtime_workers,
+                    on_progress=publish_startup_progress,**download_options,**options)
             from .result_store import read_result
             result=read_result(run/'result.json')
         else:
@@ -321,9 +345,11 @@ def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,so
             for path in request['sources'] if (run/('checkpoint-'+stable_id('source',path)+'.json')).is_file()}
             from .window_analysis import run_window_rows
             config=request['configuration']
+            runtime_workers=config.get('workers',2) if execution_workers is None else execution_workers
+            download_options={} if execution_workers is None else dict(download_workers=execution_workers)
             receipt={}
             run_window_rows(request['rows'],run,kind=request['kind'],analysis_config=config,
-                trace_workers=config.get('workers',2),backend=config.get('backend','numpy'),
+                trace_workers=runtime_workers,backend=config.get('backend','numpy'),**download_options,
                 frame_platform=config.get('frame_platform','all'),completed_batches=completed,on_batch=commit,
                 cancelled=is_cancelled,allow_partial=True,publication_guard=publication_guard,on_result=receipt.update)
             from .result_store import read_result

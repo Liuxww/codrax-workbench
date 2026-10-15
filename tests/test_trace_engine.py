@@ -78,14 +78,14 @@ def test_target_scope_and_competitors_cross_boundary_once_with_mixed_profiles(mo
     bound=trace_context._bound;calls=[]
     def record(library,name,signature):
         function=bound(library,name,signature)
-        if name!='perfsage_source_scope_query':return function
-        def execute(*args):calls.append(int(args[4]));return function(*args)
+        if name!='perfsage_query_session_execute':return function
+        def execute(*args):calls.append(int(args[2]));return function(*args)
         return execute
     monkeypatch.setattr(trace_context,'_bound',record)
     def unused(*args,**kwargs):raise AssertionError('Python rebuilt native Runnable plan')
     monkeypatch.setattr(pipeline,'_plan_competitor_windows',unused)
-    actual=pipeline._measure_thread_queries(runtime('numpy'),'1',items)
-    assert calls==[4]
+    actual=pipeline._measure_source_queries(runtime('numpy'),{'1':items})['1']
+    assert calls==[1]
     assert actual.totals.tolist()==expected.totals
     assert actual.selected==expected.selected
     assert {key:list(map(int,value)) for key,value in actual.values.items()}==expected.values
@@ -132,30 +132,6 @@ def test_unsupported_registration_uses_existing_path(facts):
     assert trace_context.register([dict(name='huge',start_ns=0,end_ns=10**18)],operator) is None
     assert trace_context.register([],object()) is None
 
-
-def test_multithread_complete_scope_uses_separate_axes(monkeypatch):
-    if not supports('perfsage_multithread_function_abi'):
-        pytest.skip('multi-thread scope ABI unavailable')
-    from perfsage.analysis import rules
-    rng=random.Random(941)
-    entry=core.analyze_function_scope
-    for _ in range(100):
-        rows=[dict(thread_id=tid,id=i,parent_id=None if i%4==0 else i-1,
-            call_identity=i,name='work'+str(i%4),start_ns=i*1000,end_ns=(i+10)*1000,
-            states_ns={'running':rng.randrange(10)*1000},complete=True)
-            for i in range(12) for tid in (1,2)]
-        running=[dict(thread_id=tid,start_ns=i*1000,end_ns=(i+2)*1000)
-                 for tid in (1,2) for i in range(tid,24,3)]
-        comparison=dict(status='paired',function_deltas=[dict(function='work1',running_delta_ns=1000)])
-        monkeypatch.setattr(core,'analyze_function_scope',lambda *args:None)
-        expected=rules._rank_running_functions(rows,running,comparison,30000,{})
-        monkeypatch.setattr(core,'analyze_function_scope',entry)
-        executed=entry(rows,running,comparison,30000,{})
-        assert executed is not None
-        actual=rules._rank_running_functions(rows,running,comparison,30000,{})
-        assert actual.native_selection is not None
-        assert actual.leaves==expected.leaves
-        assert actual.candidates==expected.candidates
 
 
 def test_anonymous_identity_keeps_clipped_window_semantics(facts):

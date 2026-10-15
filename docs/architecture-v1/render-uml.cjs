@@ -57,7 +57,10 @@ function html() {
 }
 (async()=>{
  validate();const viz=await instance();
- for(const v of model.views) {
+ const selected=process.argv.find(arg=>arg.startsWith('--view='));
+ const views=selected?model.views.filter(v=>v.id===selected.slice(7)):model.views;
+ if(!views.length) throw Error('unknown diagram '+selected);
+ for(const v of views) {
   const s=sources(v), svg=viz.renderString(s.dot,{format:'svg',engine:'dot'});
   if(!svg.includes('<svg')||!svg.includes('</svg>')) throw Error('invalid SVG '+v.id);
   fs.writeFileSync(path.join(root,v.id+'.puml'),s.uml);
@@ -65,6 +68,6 @@ function html() {
   fs.writeFileSync(path.join(root,v.id+'.svg'),svg);
   if(process.argv.includes('--png')) await require('sharp')(Buffer.from(svg)).resize({width:2200,withoutEnlargement:true}).png().toFile(path.join(root,v.id+'.png'));
  }
- fs.writeFileSync(path.join(root,'index.html'),html());
- console.log(JSON.stringify({classes:Object.keys(model.classes).length,views:model.views.length,validation:'passed'}));
+ if(!selected) fs.writeFileSync(path.join(root,'index.html'),html());
+ console.log(JSON.stringify({classes:Object.keys(model.classes).length,views:views.length,validation:'passed'}));
 })().catch(e=>{console.error(e);process.exitCode=1;});

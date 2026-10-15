@@ -1,14 +1,14 @@
-"""Global disk lease, safe managed cleanup and retained recovery inputs."""
+"""Per-dataset version cleanup: bounded work, no workspace-wide lease."""
 import json
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from perfsage.workbench.storage import Store, encode, audit
 from perfsage.workbench.contracts import WorkbenchError
-from perfsage.workbench.version_lifecycle import claim, owner, check_job, cleanup_finished, temporary_prefix
+from perfsage.workbench.version_lifecycle import (
+    adopt_for_cleanup, check_job, cleanup_finished, mark_cleanup_due, mark_unmarked, temporary_prefix)
 
 
 @pytest.fixture
@@ -27,6 +27,7 @@ def dataset(store, name='v1', project='p1', policy=True):
     with store.db(write=True) as db:
         db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
                    (name, project, 'u1', 'ready', encode(request), time.time()))
+        if policy:adopt_for_cleanup(db,name)
 
 
 def job(store, status, kind='analysis', name='j1', dataset_id='v1'):
@@ -34,40 +35,54 @@ def job(store, status, kind='analysis', name='j1', dataset_id='v1'):
     with store.db(write=True) as db:
         db.execute('INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,dataset_id,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                    (name, 'p1', 'u1', kind, name, name, encode(request), status, dataset_id if kind == 'prepare' else None, time.time(), time.time()))
+        mark_cleanup_due(db,name,[dataset_id])
 
 
-def asset(store, name='a1'):
+def asset(store, name='a1', dataset='v1'):
     path = store.root/'projects/p1/uploads'/(name+'.ftrace')
     path.parent.mkdir(parents=True, exist_ok=True);path.write_bytes(b'synthetic')
     with store.db(write=True) as db:
         db.execute('INSERT INTO assets(id,dataset_id,project_id,name,storage_path,size,side) VALUES(?,?,?,?,?,?,?)',
-                   (name, 'v1', 'p1', name, str(path), path.stat().st_size, 'target'))
+                   (name, dataset, 'p1', name, str(path), path.stat().st_size, 'target'))
     return path
 
 
-def test_global_claim_is_atomic_across_projects_and_threads(store):
-    def admit(number):
-        with store.db(write=True) as db:
-            if owner(db):return False
-            db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
-                       ('v'+number, 'p'+number, 'u'+number, 'accepted', encode({'version_groups':[{}]}), time.time()))
-            claim(db, 'v'+number)
-            return True
-    with ThreadPoolExecutor(2) as pool:results=list(pool.map(admit, ('1','2')))
-    assert sorted(results)==[False,True]
-    with store.db() as db:assert db.execute('SELECT COUNT(*) FROM datasets').fetchone()[0]==1
+def cleanup_status(store, dataset='v1'):
+    with store.db() as db:
+        return json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(dataset,)).fetchone()[0]).get('version_cleanup',{})
 
 
-def test_complementary_version_ingestion_does_not_wait_for_analysis(store):
-    dataset(store,'v1');dataset(store,'v2')
+def test_version_datasets_coexist_without_a_global_lease(store):
+    for name in ('v1','v2','v3','v4'):dataset(store,name)
     with store.db(write=True) as db:
-        for name,side in [('v1','target'),('v2','baseline')]:
-            db.execute('UPDATE datasets SET request=? WHERE id=?',(encode({'version_groups':[{'side':side}]}),name))
-        claim(db,'v1')
-    job(store,'running',dataset_id='v1')
+        for name in ('v2','v3','v4'):check_job(db,'prepare',{},dataset_id=name)  # Same side: no cross-dataset refusal.
+    with store.db() as db:assert db.execute('SELECT COUNT(*) FROM datasets').fetchone()[0]==4
+
+
+def test_one_dataset_still_runs_one_job_at_a_time(store):
+    dataset(store);job(store,'queued')
     with store.db(write=True) as db:
-        check_job(db,'prepare',{},dataset_id='v2')
         with pytest.raises(WorkbenchError,match='version_capacity_busy'):check_job(db,'prepare',{},dataset_id='v1')
+
+
+def test_cleanup_only_examines_job_marked_datasets(store):
+    dataset(store,'marked');job(store,'completed',name='j1',dataset_id='marked');marked=asset(store,'a1','marked')
+    dataset(store,'unmarked');unmarked=asset(store,'a2','unmarked')
+    cleanup_finished(store)
+    assert not marked.exists()
+    assert unmarked.exists()
+    assert cleanup_status(store,'unmarked')=={}
+
+
+def test_mark_unmarked_adopts_datasets_whose_jobs_predate_the_marks(store):
+    dataset(store);path=asset(store)
+    with store.db(write=True) as db:
+        db.execute("INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                   ('old','p1','u1','analysis','old','old',encode({'dataset_ids':['v1']}),'completed',time.time(),time.time()))
+    cleanup_finished(store);assert path.exists()  # No job mark: not a cleanup candidate.
+    mark_unmarked(store)
+    cleanup_finished(store)
+    assert not path.exists() and cleanup_status(store)['status']=='released'
 
 
 def test_completed_analysis_cleans_only_owned_inputs_and_retains_history(store):
@@ -78,7 +93,7 @@ def test_completed_analysis_cleans_only_owned_inputs_and_retains_history(store):
     cleanup_finished(store)
     assert not path.exists() and not orphan.exists() and ordinary.exists() and report.exists()
     with store.db() as db:
-        assert owner(db) is None
+        assert cleanup_status(store)['status']=='released'
         assert db.execute('SELECT status FROM datasets').fetchone()[0]=='cleaned'
         assert db.execute('SELECT available FROM assets').fetchone()[0]==0
         assert db.execute('SELECT status FROM jobs').fetchone()[0]=='completed'
@@ -87,16 +102,15 @@ def test_completed_analysis_cleans_only_owned_inputs_and_retains_history(store):
 
 
 @pytest.mark.parametrize('status',['queued','running','stopping','recovery_required','failed','partial'])
-def test_unfinished_and_recoverable_jobs_keep_disk_lease(store,status):
+def test_unfinished_and_recoverable_jobs_keep_their_inputs(store,status):
     dataset(store);job(store,status);path=asset(store)
     cleanup_finished(store)
     assert path.exists()
-    with store.db() as db:assert owner(db)=='v1'
-    with store.db(write=True) as db:
-        with pytest.raises(WorkbenchError):claim(db,'v2')
+    with store.db() as db:
+        assert json.loads(db.execute('SELECT request FROM datasets').fetchone()[0])['version_groups']
 
 
-def test_prepared_data_waiting_for_analysis_still_occupies_capacity(store):
+def test_prepared_data_waiting_for_analysis_keeps_its_inputs(store):
     dataset(store);job(store,'completed',kind='prepare');path=asset(store)
     cleanup_finished(store);assert path.exists()
     with store.db(write=True) as db:
@@ -133,7 +147,7 @@ def test_old_cancel_does_not_discard_resumed_task_after_shutdown(store):
     cleanup_finished(store);assert not path.exists()
 
 
-def test_failed_unlink_keeps_lease_and_retries_missing_files(store,monkeypatch):
+def test_failed_unlink_keeps_inputs_and_retries_missing_files(store,monkeypatch):
     dataset(store);job(store,'completed');first=asset(store);second=asset(store,'a2')
     original=Path.unlink
     def unlink(path,*args,**kwargs):
@@ -142,12 +156,10 @@ def test_failed_unlink_keeps_lease_and_retries_missing_files(store,monkeypatch):
     monkeypatch.setattr(Path,'unlink',unlink)
     cleanup_finished(store)
     assert not first.exists() and second.exists()
-    with store.db() as db:
-        assert owner(db)=='v1'
-        assert json.loads(db.execute('SELECT request FROM datasets').fetchone()[0])['version_cleanup']['status']=='failed'
+    assert cleanup_status(store)['status']=='failed'
     monkeypatch.setattr(Path,'unlink',original)
     cleanup_finished(store);assert not second.exists()
-    with store.db() as db:assert owner(db) is None
+    assert cleanup_status(store)['status']=='released'
 
 
 def test_escape_path_is_never_deleted(store):
@@ -155,7 +167,7 @@ def test_escape_path_is_never_deleted(store):
     outside=store.root/'outside.ftrace';outside.write_bytes(b'keep')
     with store.db(write=True) as db:db.execute('UPDATE assets SET storage_path=?',(str(outside),))
     cleanup_finished(store);assert outside.exists() and path.exists()
-    with store.db() as db:assert owner(db)=='v1'
+    assert cleanup_status(store)['status']=='failed'
 
 
 def test_crash_mid_cleanup_keeps_persistent_tombstone_until_retry(store,monkeypatch):
@@ -168,14 +180,13 @@ def test_crash_mid_cleanup_keeps_persistent_tombstone_until_retry(store,monkeypa
     with pytest.raises(SystemExit):cleanup_finished(store)
     assert not first.exists() and second.exists()
     with store.db(write=True) as db:
-        assert owner(db)=='v1'
         assert db.execute('SELECT status FROM datasets').fetchone()[0]=='cleanup_pending'
         assert all(row[0]==0 for row in db.execute('SELECT available FROM assets'))
         with pytest.raises(WorkbenchError,match='version_data_cleaned'):check_job(db,'analysis',{'dataset_ids':['v1']})
     monkeypatch.setattr(Path,'unlink',original)
     cleanup_finished(store)
     assert not second.exists()
-    with store.db() as db:assert owner(db) is None
+    assert cleanup_status(store)['status']=='released'
 
 
 def test_old_retained_data_requires_explicit_release(store):

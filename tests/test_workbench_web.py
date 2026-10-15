@@ -33,16 +33,15 @@ def test_product_version_choices_and_radar_label():
     assert ids['version-product'][0] == 'select' and ids['version-number'][0] == 'select'
     assert 'disabled' not in ids['version-product'][1]  # Query on demand; missing provider reports unavailable.
     assert '<option value="jank_event_sync">雷达</option>' in html
-    assert '创建数据，运行分析时再下载' in html
     assert ids['platform-select'][0]=='select'
     assert '<option value="aosp">安卓应用</option>' in html and '<option value="harmony">鸿蒙应用</option>' in html
     assert '<option value="guest">卓易通应用</option>' in html
-    assert ids['version-side'][0]=='select'
+    assert not [name for name in ids if name.endswith('-side')]  # Roles are chosen when submitting the analysis.
     assert 'version-baseline-1-product' not in ids
     for prefix in ('version-target-2',):
         assert ids[prefix+'-product'][0] == 'select'
         assert ids[prefix+'-number'][0] == 'select'
-    assert '每次获取一种用途的数据，最多选择 2 组' in html
+    assert '每次最多选择 2 组' in html
 
 
 class Document(HTMLParser):

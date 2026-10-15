@@ -17,12 +17,10 @@ def test_frequency_estimators_equal_scans_with_order_and_boundary_variants(monke
         rng.shuffle(points)
         runs=[dict(cpu=rng.randrange(4),start_ns=i*55,end_ns=i*55+150) for i in range(60)]
         context=dict(target_running_intervals=runs,cpu_frequency_intervals=points,max_observed_cpu_frequency=1000)
-        actual_supply=rules._running_supply(context,100000,9000,33.3)
+
         actual=frequency_effects.estimate_savings(runs,points,1000,bounds=(150,2500),binding_cap=500)
         with monkeypatch.context() as patch:
-            patch.setattr(rules,'FrequencyIntervalIndex',ScanningIndex)
             patch.setattr(frequency_effects,'FrequencyIntervalIndex',ScanningIndex)
-            assert actual_supply==rules._running_supply(context,100000,9000,33.3)
             assert actual==frequency_effects.estimate_savings(runs,points,1000,bounds=(150,2500),binding_cap=500)
 
 

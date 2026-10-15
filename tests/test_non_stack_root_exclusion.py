@@ -50,7 +50,9 @@ def test_marker_only_evidence_is_not_a_function_root_or_java_lock():
     marker=call(1,'print S monitor contention at Reader.java:42')
     assert rules._exclusive_function_load([marker])==[]
     assert _blocked_leaf([marker],0,20_000_000) is None
-    assert rules._sleep_java_lock([marker],[dict(start_ns=0,end_ns=20_000_000)]) is None
+    sleeping=rules.analyze_observation(dict(observation_id='marker-sleep',thread_id=10,start_ns=0,end_ns=20_000_000),
+        dict(states_ns={'sleep':20_000_000},functions=[marker]))[0]
+    assert all(row['mechanism']!='java_lock' for row in sleeping)
     assert not is_non_stack_marker({'name':'print Cache'})
     assert not is_non_stack_marker({'name':'FlushLayoutTask'})
     observation=dict(observation_id='marker-only',thread_id=10,start_ns=0,end_ns=20_000_000)

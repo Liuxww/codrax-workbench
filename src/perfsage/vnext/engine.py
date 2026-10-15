@@ -256,16 +256,18 @@ def _configuration(path=None):
     return load_configuration(path, module_path=__file__)
 
 
-def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,provider=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None):
+def create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,provider=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None,runtime_workers=None,source_bindings=None,acquisition_metadata=None):
+    if runtime_workers is not None and (type(runtime_workers) is not int or not 1<=runtime_workers<=64):
+        raise ValueError('runtime_workers must be an integer in 1..64')
     with PhaseProgress('import_prepare',run_id=run_id or 'pending',message='初始化导入任务',
                        target_inputs=len(inputs),baseline_inputs=len(baseline or [])):
         return _create_run(inputs,workspace,baseline=baseline,metrics=metrics,refresh_hz=refresh_hz,
             run_id=run_id,backend=backend,workers=workers,config_path=config_path,source_index=source_index,
             history_runs=history_runs,jank_mode=jank_mode,jank_marker=jank_marker,provider=provider,
-            tool_dir=tool_dir,analysis_config=analysis_config,resume_import=resume_import,immutable_local=immutable_local,planned_sources=planned_sources)
+            tool_dir=tool_dir,analysis_config=analysis_config,resume_import=resume_import,immutable_local=immutable_local,planned_sources=planned_sources,runtime_workers=runtime_workers,source_bindings=source_bindings,acquisition_metadata=acquisition_metadata)
 
 
-def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,provider=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None):
+def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,run_id=None,backend=None,workers=None,config_path=None,source_index=None,history_runs=None,jank_mode=None,jank_marker=None,provider=None,tool_dir=None,analysis_config=None,resume_import=False,immutable_local=False,planned_sources=None,runtime_workers=None,source_bindings=None,acquisition_metadata=None):
     workspace=Path(workspace).resolve();workspace.mkdir(parents=True,exist_ok=True)
     if resume_import and (analysis_config is None or run_id is None):
         raise ValueError('import resume requires an explicit run and frozen configuration')
@@ -302,7 +304,11 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
             raise ValueError('--jank-marker requires --jank-mode trace_marker')
         jank_config['marker']=dict(jank_config.get('marker') or {},name=jank_marker)
     for name in ('frame_duration_ms','frame_interval_ms'):
-        jank_config[name]=thresholds.get(name)
+        # A configured profile threshold applies only when the task set none:
+        # the task-level override must survive, and an absent profile value must
+        # not erase it.
+        if jank_config.get(name) is None and thresholds.get(name) is not None:
+            jank_config[name]=thresholds.get(name)
     config['jank_detection']=validate_jank_detection(jank_config)
     if jank_config['mode']=='trace_marker':
         policy=dict(config['function_candidate_policy'])
@@ -363,11 +369,14 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
     else:
         sources=[s.to_dict() for s in scan(all_inputs,sides,
         event_names=fence_config['adapter'].get('event_names',[]),max_bytes=max_trace_bytes,
-        trace_conversion=config['trace_conversion'],workers=int(config.get('workers',8)),
+        trace_conversion=config['trace_conversion'],workers=int(config.get('workers',8)) if runtime_workers is None else runtime_workers,
         immutable_sources={path:context['file_identity'] for path,context in (config.get('source_contexts') or {}).items()
                            if context.get('file_identity')},
         prepared_formats={path:context.get('prepared_format') for path,context in (config.get('source_contexts') or {}).items()
                           if context.get('file_identity')},defer_immutable=True,immutable_local=immutable_local)]
+    if source_bindings is not None:
+        from .source_bindings import apply_bindings
+        apply_bindings(sources,source_bindings)
     input_roots=[Path(path).resolve() for path in all_inputs]
     directory_roots=[root for root in input_roots if root.is_dir()]
     for source in sources:
@@ -380,8 +389,12 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
             source.update(case_identity)
             source['data_directory']=case_identity['case_directory']
         context=(config.get('source_contexts') or {}).get(str(trace_path))
+        if acquisition_metadata is not None:
+            context=acquisition_metadata['source_contexts'].get(str(trace_path),context)
         if context:
             source.update({key:context[key] for key in ('data_directory','operation_files','io_map_file','io_map_files','io_map_prepared','prepared_source_id','capture_name','case_directory','business_identity_required') if key in context})
+            if acquisition_metadata is not None:
+                source.update({key:context[key] for key in ('test_case_name','test_case_execution_id') if key in context})
     if not sources:raise ValueError('no input files found after directory filtering')
     config.update(engine=ENGINE_VERSION,
         backend=backend or config.get('backend','numpy'),
@@ -409,7 +422,8 @@ def _create_run(inputs,workspace,*,baseline=None,metrics=None,refresh_hz=None,ru
     scope_started=perf_counter()
     with PhaseProgress('scope_catalog',run_id=run_id,sources=len(sources),message='获取用例和操作'):
         prepared=config.get('prepared_local_tools')
-        local=collect_local_tools(run,sources,config['jank_detection']['mode'],tool_dir,workers=int(config.get('workers',8)),
+        if acquisition_metadata is not None:prepared=acquisition_metadata['prepared_local_tools']
+        local=collect_local_tools(run,sources,config['jank_detection']['mode'],tool_dir,workers=int(config.get('workers',8)) if runtime_workers is None else runtime_workers,
                                   **({'prepared':prepared} if prepared is not None else {}))
     scope_status=(local['status'].get('scope_catalog') or {}).get('status','not_installed')
     case_count=len({row['test_case_name'] for row in local['scopes']})
@@ -1418,7 +1432,7 @@ def _case_memory_headroom(context):
 
 def _analyze_case_batches(context,batches,excluded,*,resume=False):
     """Prefetch within Trace slots; publish ordered independent checkpoints."""
-    from .case_checkpoint import (pack,combine,operation_frames,ReceiptReference,
+    from .case_checkpoint import (pack,ReceiptReference,
                                   write_checkpoint,read_checkpoint_header)
     from .case_working_set import release_batch,restore_sources
     from .case_scheduler import prepared_batches
@@ -1499,28 +1513,45 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
             append_event(context.run,run_id=manifest['run_id'],stage='case_batch',status='completed',
                          finished=len(receipts),total=len(batches),**payload)
     # Global groups and ledgers are rebuilt from all findings/metrics, never TOP lists.
+    return publish_case_receipts(context,(reference.load() for reference in receipts),len(batches),excluded=excluded)
+
+
+def publish_case_receipts(context,receipts,batch_count,*,excluded=()):
+    """Shared derived-population publication; no parser or root investigation."""
+    from .case_checkpoint import combine,operation_frames
+    manifest=context.manifest
     supplements=[]
     def receipt_rows():
-        for reference in receipts:
-            part=reference.load()
+        for part in receipts:
             supplements.append({key:part.get(key) for key in
                 ('cross_frame_patterns','history_reviews','operation_frames')})
             supplements[-1]['contract']=part['facts']['contract']
             yield part
     from .population_evidence import PopulationEvidence
     with PopulationEvidence(context.run) as population_evidence:
-        parsed,facts,evidence,investigation=combine(receipt_rows(),manifest,excluded,
+        parsed,facts,evidence,investigation=combine(receipt_rows(),manifest,list(excluded),
             finding_projector=population_evidence.add)
         validated=_validate_run_findings(context,parsed,investigation,facts,evidence,
             cross_frame_patterns=[row for part in supplements for row in part['cross_frame_patterns']],
             saved_history=[part['history_reviews'] for part in supplements if part.get('history_reviews')])
         frames=operation_frames(supplements,sources=facts.sources)
         if frames is not None:validated.result['operation_frame_observations']=frames
-        validated.result['case_batch_execution']=dict(batches=len(batches),completed=len(receipts),
+        validated.result['case_batch_execution']=dict(batches=batch_count,completed=len(supplements),
             boundary='test_case_name+test_case_execution_id',external_inputs_deleted=False)
         validated.result['case_comparison_contracts']=[part['contract'] for part in supplements]
         del parsed,facts,evidence,investigation
         return _persist_run_analysis(context,validated,finding_reader=population_evidence.iter_expanded)
+
+
+def publish_derived_run(manifest,run,receipts,batch_count,*,workers):
+    """Application facade for committed immutable case shards only."""
+    run=Path(run).resolve();run.mkdir(parents=True,exist_ok=False)
+    config=manifest['config'];catalog=Catalog(run.parent/'catalog.sqlite')
+    catalog.create(manifest['run_id'],config,str(run/'import.json'))
+    write_json(run/'import.json',manifest)
+    context=AnalysisContext(run,manifest,config,workers,config.get('backend','numpy'),
+        _analysis_fingerprint(manifest,config.get('backend','numpy')),catalog,perf_counter())
+    return publish_case_receipts(context,receipts,batch_count)
 
 
 def _parse_run_sources(context: AnalysisContext) -> ParsedSources:

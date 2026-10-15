@@ -18,7 +18,7 @@ def test_guide_link_and_authenticated_online_reading(service):
     assert response.headers['content-type'].startswith('text/html')
     assert '<table>' in response.text and '<h1' in response.text
     assert 'Codrax 控制台用户使用手册' in response.text
-    assert '两组目标对两组基线' in response.text
+    assert '不要拆成四个独立分析任务' in response.text
     for name in REFERENCES:
         assert '/help/reference/' + name in response.text
         download = client.get('/help/reference/' + name)

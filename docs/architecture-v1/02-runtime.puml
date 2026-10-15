@@ -14,15 +14,22 @@ class AnalysisWorkflow <<service>> {
   +prefetch_batches(free slots, trace count): refill regardless of case identity count; ordered consume
   +completion-driven case compute leases; residency held until ordered release
   +per-source acquisition/copy/parse; shared spawn pool; pure roots prepared concurrently
+  +Temporal orchestration transports IDs only; database commits arbitrate status
+  +continue-as-new retains sealed plans and committed units; drains active handles first
+  +continuous SDK activity refill within deployment dispatch_limit; no whole-page barrier
+  +cancel/failure waits sibling activity stop proofs; preserve notices arriving during inspect
 }
 class WorkPlanner <<service>> {
   +plan(manifest, scope): WorkUnitStream
   +plan_measurements(manifest, authority): WorkUnitStream
   +admit_deep_evidence(problem_scopes, coverage): WorkUnitStream
   +allocate_investigation(candidates, policy, plan_revision): BudgetLedgerRef
+  +freeze_request(sources, prepared_ref, configuration, domain, revision): ObjectRef
+  +runtime plan(task): sealed-input case WorkUnits + dependent unified-result; no Trace reads
 }
 class WorkUnit <<value>> {
   +unit_id: UnitId
+  +semantic_key: string; plan_revision: string (identity excludes attempts)
   +case_execution: CaseIdentity?
   +stage: Stage
   +input_refs: ObjectRefs
@@ -49,18 +56,29 @@ class WorkLease <<value>> {
   +fence_epoch: uint64
   +expires_at: Instant
   +grant_ref: GrantRef
+  +workers: uint32 (actual reserved compute grant)
   +local_stop_deadline: MonotonicDeadline
   +resident_grant_ref: GrantRef?
 }
 interface WorkExecutorPort <<interface>> {
   +dispatch(unit, lease): CompletionRef
   +cancel(unit, epoch): void
+  +runtime execute(unit, lease): ArtifactRefs; cancel(lease): StopReceipt
 }
 class AnalysisWorker <<service>> {
   +execute(unit, lease): CompletionRef
   +heartbeat(progress): void
   +self_stop(lease, grace): StopReceipt
   +resident_manifest(): ResidentManifest
+  +SDK heartbeat/cancel context propagated to lease renewal thread
+  +launch gate after process ownership; whole-tree stop proof before resource release
+  +external engine residency retained until separate storage release proof
+  +lease workers -> private execution envelope -> execution_workers facade; frozen config unchanged
+  +codrax-trace-unit/1 references -> streamed verified local inputs; independent grant namespace
+  +codrax-trace-unit/2 registered source IDs + SHA-256/side binding; no node path in semantic configuration
+  +codrax-trace-unit/3 prepared-input reference -> existing scope catalog + local normalized inode maps
+  +CommittedCaseResults reads self-contained committed receipt references in semantic order after node cleanup
+  +result-assembly reuses publish_case_receipts / C++ statistics; descriptor-digested dependency references
 }
 interface BatchSourceLifecycle <<interface>> {
   +residency_limit: int
@@ -80,6 +98,8 @@ class PublicationService <<service>> {
   +commit(completion, lease, request_revision): ResultSetRef
   +finalize_if_current(task, request_revision): ArtifactRefs
   +export_review(result_ref, privacy_scope): ArtifactRef
+  +runtime commit(lease, request_revision, artifacts): verify IO before SQL
+  +workbench outcome_status/outcome_progress: artifacts + attempts + jobs in one fenced transaction
 }
 interface ArtifactRepository <<interface>> {
   +stage_manifest(completion): CommitRef
@@ -88,12 +108,17 @@ interface ArtifactRepository <<interface>> {
 interface ArtifactStorePort <<interface>> {
   +put_immutable(stream): ObjectRef
   +open_read(ref): ReadLease
+  +verify(ref): ObjectRef (streaming checksum; outside transaction)
 }
 class RetentionService <<service>> {
   +release_managed(ref, owner): void
   +collect_unreferenced(policy): CleanupSummary
   +plan_completed(owner, refs): CleanupPlan
   +collect_completed(plan, revision): CleanupSummary
+  +node reserve(unit, lease): owner-marked workspace before launch
+  +node release(lease): explicit boolean storage proof after process-tree stop
+  +managed create/reuse(preparation owner): immutable source ref
+  +bind sealed unit pins; collect after commits and all stop proofs
 }
 interface TaskRepository <<interface>> {
   +create_idempotent(key, request_ref): TaskRef
@@ -102,6 +127,12 @@ interface TaskRepository <<interface>> {
   +request_cancel(task, expected_revision): CancelReceipt
   +load_unit_commit(unit_key): CommitRef?
   +commit_unit_if_current(unit_key, digest, lease, request_revision): CommitRef
+  +register_unit(unit): UnitId
+  +seal_plan(task, request_revision, unit_ids): PlanDigest
+  +finish_cancel_if_stopped(task): TaskRecord
+  +execution_snapshot(task, limit, timeout): indexed dependency anti-join; bounded IDs + deployment dispatch_limit
+  +fail_if_stopped(task, request_revision): TaskRecord
+  +workbench begin_attempt/bind_process/exit/recover/resume: attempt-fenced transitions
 }
 class TaskRecord <<entity>> {
   +task_id: TaskId

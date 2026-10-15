@@ -64,6 +64,12 @@ interface TaskRepository <<interface>> {
   +request_cancel(task, expected_revision): CancelReceipt
   +load_unit_commit(unit_key): CommitRef?
   +commit_unit_if_current(unit_key, digest, lease, request_revision): CommitRef
+  +register_unit(unit): UnitId
+  +seal_plan(task, request_revision, unit_ids): PlanDigest
+  +finish_cancel_if_stopped(task): TaskRecord
+  +execution_snapshot(task, limit, timeout): bounded dispatch descriptors
+  +fail_if_stopped(task, request_revision): TaskRecord
+  +workbench begin_attempt/bind_process/exit/recover/resume: attempt-fenced transitions
 }
 class TaskRecord <<entity>> {
   +task_id: TaskId

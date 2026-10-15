@@ -10,6 +10,7 @@ import time
 from uuid import uuid4
 
 from .storage import encode
+from .task_steps import step_projection
 
 TERMINAL={'completed','partial','failed','cancelled'}
 FIELDS=frozenset(('phase','checked_at','resources','stage_resources','execution_progress',
@@ -48,11 +49,23 @@ def read_progress(root,job_id,attempt):
     return merged
 
 
+def analysis_kind(request):
+    """Submitted analysis kind; the engine may widen it for planned sources."""
+    try:value=json.loads(request or '{}')
+    except (ValueError,TypeError):return None
+    kind=value.get('kind') if isinstance(value,dict) else None
+    return kind if isinstance(kind,str) and kind else None
+
+
 def with_progress(root,row):
     result=dict(row)
     if result['status'] not in TERMINAL:
         projection=json.loads(result['projection'] or '{}')
         projection.update(read_progress(root,result['id'],result['attempt']))
+        execution=projection.get('execution_progress')
+        if isinstance(execution,dict):
+            steps=step_projection(result.get('kind'),analysis_kind(result.get('request')),execution)
+            if steps:projection['execution_progress']=dict(execution,**steps)
         result['projection']=encode(projection)
     return result
 

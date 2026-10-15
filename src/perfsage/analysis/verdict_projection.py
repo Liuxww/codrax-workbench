@@ -106,7 +106,9 @@ def _sleep(evidence,initial,code,supported):
         if gate:
             cause=dict(mechanism='synchronous_wait',status='insufficient',reason=
                 '等待链出现线程循环' if gate==1 else '等待链调查深度预算耗尽')
-        child=top['result'];states=dict(child.get('states_ns') or {});states.setdefault('sleep',0)
+        child=dict(top['result']);states=dict(child.get('states_ns') or {})
+        states['sleep']=0
+        child['states_ns']=states
         waiting=result.get('resource_context') or {}
         for component in result.get('frame_thread_facts') or []:
             if component.get('thread_id')==top.get('waiting_thread_id'):
@@ -121,8 +123,15 @@ def _sleep(evidence,initial,code,supported):
             detail['cause']=label
             return StateDecision('sleep_dependency','supported','%s；累计阻塞贡献 %.2f ms，覆盖 %d 段 Sleep'%(
                 label,detail['contribution_ns']/1e6,len(top.get('segment_contributions') or [])),sleep_detail=detail)
-        return StateDecision('synchronous_wait','insufficient','%s被%s阻塞，阻塞线程根因待确认：%s'%(
-            detail['blocked_function'],detail['blocker_thread_name'],classification.reason),sleep_detail=detail,
+        diagnostic=detail['analysis_diagnostic']
+        from .rules import STATE_LABELS
+        state_summary='、'.join('%s %.2f ms'%(STATE_LABELS.get(state,state),int(states.get(state) or 0)/1e6)
+            for state in ('running','runnable','d','io'))
+        reason=('%s被%s阻塞，阻塞线程根因待确认：%s；阻塞贡献区间内 %s；完整函数 %d/%d，未知时长 %.2f ms，自身 Sleep %.2f ms 已排除'%(
+            detail['blocked_function'],detail['blocker_thread_name'],classification.reason,state_summary,
+            diagnostic['complete_function_count'],diagnostic['function_count'],diagnostic['unknown_ns']/1e6,
+            diagnostic['excluded_sleep_ns']/1e6))
+        return StateDecision('synchronous_wait','insufficient',reason,sleep_detail=detail,
             candidate_impact_ns=int(top.get('contribution_ns') or 0))
     reason=('已检查所有不小于100微秒的Sleep，但唤醒关系不足以定位阻塞线程' if branch==3 else
         {'dependency_cycle':'等待链出现线程循环','depth_budget_exhausted':'等待链调查深度预算耗尽',

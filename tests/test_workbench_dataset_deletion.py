@@ -58,12 +58,11 @@ def test_version_deletion_releases_capacity_without_download(service):
     with store.db(write=True) as db:
         actor=db.execute('SELECT id FROM users LIMIT 1').fetchone()[0]
         db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',('version',project['id'],actor,'registered',encode({'version_groups':[{'side':'target','product_id':'p','version_id':'v'}]}),0))
-        db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('version-dataset-lease',?)",(encode({'dataset_id':'version'}),))
     assert client.delete(API+'/datasets/version',headers=headers).status_code==200
-    from perfsage.workbench.version_lifecycle import owner,cleanup_finished
+    from perfsage.workbench.version_lifecycle import cleanup_finished
     cleanup_finished(store)
     with store.db() as db:
-        assert owner(db) is None
+        assert json.loads(db.execute("SELECT request FROM datasets WHERE id='version'").fetchone()[0])['version_cleanup']['status']=='released'
         assert db.execute("SELECT status FROM datasets WHERE id='version'").fetchone()[0]=='deleted'
 
 def test_cleanup_failure_retry(service,monkeypatch):
@@ -130,19 +129,19 @@ def test_zip_upload_deletes_archive_and_expanded_inputs(service):
     assert all(not path.exists() for path in paths)
 
 
-def test_downloaded_version_cleans_staging_and_releases_lease(service):
+def test_downloaded_version_cleans_staging_and_releases_inputs(service):
     app,client,headers,_,_=service;store=app.state.store
     job,dataset,asset,_=task(service)
-    from perfsage.workbench.version_lifecycle import temporary_prefix,owner
+    from perfsage.workbench.version_lifecycle import temporary_prefix
     stage=asset.parent/(temporary_prefix(dataset)+'download.part');stage.write_bytes(b'synthetic staging')
     with store.db(write=True) as db:
         request=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(dataset,)).fetchone()[0])
         request['version_groups']=[{'side':'target','product_id':'p','version_id':'v'}]
         db.execute('UPDATE datasets SET request=? WHERE id=?',(encode(request),dataset))
-        db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('version-dataset-lease',?)",(encode({'dataset_id':dataset}),))
     assert client.delete(API+'/datasets/'+dataset,headers=headers).status_code==200
     assert not stage.exists() and not asset.exists()
-    with store.db() as db:assert owner(db) is None
+    with store.db() as db:
+        assert json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(dataset,)).fetchone()[0])['version_cleanup']['status']=='released'
 
 
 def test_other_logged_in_user_can_delete_data(service):

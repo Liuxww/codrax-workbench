@@ -111,6 +111,12 @@ def _check_native(path):
                 'nonrecursive_investigation_tree':'perfsage_analyze_investigations'}
     capabilities={name:hasattr(library,symbol) for name,symbol in kernels.items()}
     frame_abi=None
+    counter_abi=None
+    if hasattr(library,'perfsage_diagnostic_counters_abi'):
+        library.perfsage_diagnostic_counters_abi.restype=ctypes.c_int
+        counter_abi=int(library.perfsage_diagnostic_counters_abi())
+    capabilities['diagnostic_counter_reduction']=counter_abi==1 and hasattr(library,'perfsage_diagnostic_counters')
+    capabilities['derived_inventory_counts']=counter_abi==1 and hasattr(library,'perfsage_counter_positive_difference')
     context_abi=None
     if hasattr(library,'perfsage_trace_context_abi'):
         library.perfsage_trace_context_abi.restype=ctypes.c_int
@@ -122,6 +128,17 @@ def _check_native(path):
         session_abi=int(library.perfsage_query_session_abi())
     capabilities['source_query_session']=(session_abi==1 and all(hasattr(library,'perfsage_query_session_'+name)
         for name in ('open','execute','free')))
+    execution_abi=None
+    if hasattr(library,'perfsage_sleep_execution_abi'):
+        library.perfsage_sleep_execution_abi.restype=ctypes.c_int
+        execution_abi=int(library.perfsage_sleep_execution_abi())
+    source_abi=None
+    if hasattr(library,'perfsage_investigation_source_abi'):
+        library.perfsage_investigation_source_abi.restype=ctypes.c_int
+        source_abi=int(library.perfsage_investigation_source_abi())
+    capabilities['source_investigation_execution']=(execution_abi==2 and source_abi==1 and all(hasattr(library,name)
+        for name in ('perfsage_sleep_source_execute','perfsage_sleep_source_take_fact',
+                     'perfsage_investigation_source_open','perfsage_investigation_source_free')))
     if hasattr(library,'perfsage_frame_engine_abi'):
         library.perfsage_frame_engine_abi.restype=ctypes.c_int
         frame_abi=int(library.perfsage_frame_engine_abi())
@@ -147,6 +164,8 @@ def _check_native(path):
         hasattr(library,'perfsage_select_fence_window') and hasattr(library,'perfsage_fence_explanation_coverage') and
         hasattr(library,'perfsage_rank_window_fence_impacts') and hasattr(library,'perfsage_match_application_frames'))
     capabilities['legacy_fence_scope']=hasattr(library,'perfsage_select_legacy_fence')
+    capabilities['fence_application_range']=(fence_chain_abi==6 and
+        hasattr(library,'perfsage_fence_application_range'))
     capabilities['problem_statistics']=all(hasattr(library,name) for name in ('perfsage_problem_impacts','perfsage_problem_totals'))
     investigation_abi=None
     if hasattr(library,'perfsage_investigation_batch_abi'):

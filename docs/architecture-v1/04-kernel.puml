@@ -32,6 +32,7 @@ class FactIndex <<C++>> {
   +register_wait_source(state_source, wakes): WaitSourceView
   +register_running_source(state_source): RunningSourceView
   +open_query_session(thread_indexes): QuerySessionHandle
+  +open_investigation_source(wait_source, thread_indexes, running_source, thread_map): InvestigationSourceHandle
   +query_source_batch(session, windows): OwnedFactColumns
   +observed_threads(columns): ThreadObservationBatch
   +capabilities(): CapabilitySet
@@ -43,6 +44,7 @@ class ScopePlanner <<C++>> {
   +select_fence_thread_intervals(previous/current markers): ThreadScopes
   +select_application_window(raw frame markers): WindowPlan
   +select_legacy_fence(application frames, endpoint streams): WindowPlan
+  +select_fence_application_range(marker catalogue, application frames): RangePlan
   +match_application_frames(selected frames, optional chains): Associations
 }
 class MatchingEngine <<C++>> {
@@ -52,11 +54,14 @@ class RuleEngine <<C++>> {
   +evaluate(scope, facts, policy): DecisionSet
   +choose_priority_rows(raw_durations, policy): PriorityChoices
   +measure_scope_diagnostics(stack flags, states): DiagnosticCounts
+  +evaluate_state_verdicts(nodes, exclusions): FiveStateVerdicts
 }
 class DependencyInvestigator <<C++>> {
   +investigate(wait_graph, budget): DependencyResult
   +investigate_batch(wait_graphs, budgets): DependencyResults
   +plan_sleep_chain(source, scope, ancestry, budget): DependencyFactPlan
+  +execute_source_investigation(source_session, scope, ancestry, budget): OwnedDependencyFacts
+  +take_fact(group): OwnedFactColumns
   +locate_blocked_calls(scope, intervals): BlockedCallPositions
   +DependencyFactPlan: nodes, requests, request_ranges, remaining_budget
 }
@@ -69,6 +74,7 @@ class DifferenceInvestigator <<C++>> {
   +plan_function_candidates(raw_deltas, marker_completeness, policy): CandidateWorkPlan
   +select_blocker_network_witness(raw_mechanisms, exclusions): StateWitness
   +reduce_candidate_batch(raw_pairs, raw_candidate_measures): Decisions and source codes
+  +publish_final_pair_verdict(measurements, witnesses): OrderedDifferenceResult
 }
 class StatisticsProjector <<C++>> {
   +project(decisions, accounting): MeasurementBatch
@@ -80,6 +86,7 @@ class StatisticsProjector <<C++>> {
   +measure_fence_explanation_coverage(raw stages, gap union): Coverage
   +problem_impacts(compact verified contributions): ProblemMeasurements
   +problem_totals(observation memberships): RankedProblems
+  +diagnostic_counters(decimal integer / ordered float groups): NumericColumns ABI 1
   +measure_batch(scopes): RawMeasurementBatch
   +measure_pair_differences(raw_summaries): PairMeasurementBatch
   +borrow_pair_comparison_columns(functions, resource slots): PairMeasurementBatch

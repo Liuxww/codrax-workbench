@@ -79,12 +79,21 @@ struct SleepSource {
     std::unordered_map<int64_t,SpanIndex<3>> episodes;
     std::vector<int64_t> flags;
 };
+struct InvestigationSource {
+    const SleepSource* sleep;
+    QuerySession query;
+    const void* running;
+    std::unordered_map<int64_t,std::pair<int64_t,int64_t>> threads;
+};
 struct SleepNode {
     Result extras;
     std::unique_ptr<Result> aggregate;
     std::vector<std::unique_ptr<Result>> graphs,ranks;
 };
-struct SleepPlan {Result metadata;std::vector<SleepNode> nodes;};
+struct SleepPlan {
+    Result metadata;std::vector<SleepNode> nodes;
+    std::vector<std::unique_ptr<Result>> facts;
+};
 int register_states(perfsage::StateAxes& axes,const int64_t* states,size_t count,int64_t maximum) {
     if ((count&&!states) || count>std::numeric_limits<size_t>::max()/3) return 2;
     std::array<size_t,5> counts{};
@@ -664,6 +673,86 @@ PERFSAGE_KERNEL int perfsage_sleep_source_view(const void* handle,int64_t node,i
     return perfsage_trace_result_view(result,column,values,count);
 }
 PERFSAGE_KERNEL void perfsage_sleep_source_plan_free(void* handle) {delete static_cast<SleepPlan*>(handle);}
+
+PERFSAGE_KERNEL int perfsage_investigation_source_abi() {return 1;}
+PERFSAGE_KERNEL int perfsage_investigation_source_open(const void* sleep,const void* query,
+        const void* running,const int64_t* mapping,size_t count,void** output) try {
+    if (!output) return 2;
+    *output=nullptr;
+    if (!sleep || !query || (count&&!mapping) || count>SIZE_MAX/3) return 2;
+    auto source=std::make_unique<InvestigationSource>();
+    source->sleep=static_cast<const SleepSource*>(sleep);
+    source->query=*static_cast<const QuerySession*>(query);
+    source->running=running;source->threads.reserve(count);
+    for (size_t i=0;i<count;++i) {
+        const auto* row=mapping+i*3;
+        if (row[1]<-1 || (row[1]>=0 && static_cast<uint64_t>(row[1])>=source->query.threads.size()) ||
+                row[2]<-1 || !source->threads.emplace(row[0],std::make_pair(row[1],row[2])).second) return 2;
+    }
+    *output=source.release();return 0;
+} catch (...) {return 4;}
+PERFSAGE_KERNEL void perfsage_investigation_source_free(void* handle) {
+    delete static_cast<InvestigationSource*>(handle);
+}
+PERFSAGE_KERNEL int perfsage_sleep_execution_abi() {return 2;}
+PERFSAGE_KERNEL int perfsage_sleep_source_execute(const PerfsageSleepExecution* input,void** output) try {
+    if (!output) return 2;
+    *output=nullptr;
+    if (!input || !input->source_session) return 2;
+    const auto& registered=*static_cast<const InvestigationSource*>(input->source_session);
+    const auto& session=registered.query;
+    const auto& source=*registered.sleep;
+    const auto& threads=registered.threads;
+    void* handle=nullptr;
+    const auto code=perfsage_sleep_source_plan(registered.sleep,input->tid,input->start,input->end,
+        input->scopes,input->scope_count,input->ancestry,input->ancestry_count,
+        input->depth,input->budget,input->minimum,input->graph_depth,input->graph_nodes,&handle);
+    if (code) return code;
+    auto plan=std::unique_ptr<SleepPlan>(static_cast<SleepPlan*>(handle));
+    std::unordered_map<int64_t,size_t> groups;
+    std::vector<std::vector<int64_t>> windows;
+    const auto& requests=plan->metadata.columns[2];
+    for (size_t i=0;i<requests.size();i+=5) {
+        const auto tid=requests[i+1];
+        const auto found=threads.find(tid);
+        if (found==threads.end()) return 2;
+        auto inserted=groups.emplace(tid,groups.size());
+        if (inserted.second) {
+            windows.emplace_back();
+            plan->metadata.columns[4].insert(plan->metadata.columns[4].end(),{tid,found->second.first});
+        }
+        auto& selected=windows[inserted.first->second];
+        plan->metadata.columns[5].insert(plan->metadata.columns[5].end(),{
+            static_cast<int64_t>(inserted.first->second),static_cast<int64_t>(selected.size()/3)});
+        selected.insert(selected.end(),{requests[i+2],requests[i+3],
+            int64_t(requests[i+4]==1 || requests[i+4]==5)});
+    }
+    for (size_t group=0;group<windows.size();++group) {
+        const auto tid=plan->metadata.columns[4][group*2];
+        const auto spec=threads.at(tid);ThreadHandle state_only;
+        const ThreadHandle* context=nullptr;
+        if (spec.first>=0) context=&session.threads[static_cast<size_t>(spec.first)];
+        else {
+            const auto found=source.graph->threads.find(tid);
+            if (found==source.graph->threads.end()) return 2;
+            state_only.thread=found->second;context=&state_only;
+        }
+        void* facts=nullptr;
+        const auto status=perfsage_source_scope_query(context,registered.running,spec.second,
+            windows[group].data(),windows[group].size()/3,&facts);
+        if (status) return status;
+        plan->facts.emplace_back(static_cast<Result*>(facts));
+    }
+    *output=plan.release();return 0;
+} catch (...) {return 4;}
+PERFSAGE_KERNEL int perfsage_sleep_source_take_fact(void* handle,size_t group,void** output) {
+    if (!output) return 2;
+    *output=nullptr;
+    if (!handle) return 2;
+    auto& plan=*static_cast<SleepPlan*>(handle);
+    if (group>=plan.facts.size() || !plan.facts[group]) return 2;
+    *output=plan.facts[group].release();return 0;
+}
 
 PERFSAGE_KERNEL int perfsage_d_wait_scope(const int64_t* rows,size_t count,const int64_t* lexical,
         size_t names,void** output) try {

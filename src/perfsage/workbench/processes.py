@@ -71,6 +71,20 @@ class WindowsJob:
         if not self.kernel.AssignProcessToJobObject(self.handle,int(process._handle)):
             raise self.ctypes.WinError(self.ctypes.get_last_error())
     def terminate(self):self.kernel.TerminateJobObject(self.handle,1)
+    def active_processes(self):
+        import ctypes
+        from ctypes import wintypes as w
+        class Accounting(ctypes.Structure):
+            _fields_=[('user',ctypes.c_int64),('kernel',ctypes.c_int64),
+                ('period_user',ctypes.c_int64),('period_kernel',ctypes.c_int64),
+                ('faults',w.DWORD),('total',w.DWORD),('active',w.DWORD),('terminated',w.DWORD)]
+        query=self.kernel.QueryInformationJobObject
+        query.argtypes=[w.HANDLE,ctypes.c_int,w.LPVOID,w.DWORD,ctypes.POINTER(w.DWORD)]
+        query.restype=w.BOOL
+        result=Accounting()
+        if not query(self.handle,1,ctypes.byref(result),ctypes.sizeof(result),None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return result.active
     def close(self):
         if self.handle:self.kernel.CloseHandle(self.handle);self.handle=None
 
@@ -146,6 +160,15 @@ class ProcessTree:
         if self.job:self.job.terminate()
         elif process_alive(self.pid,self.identity):os.killpg(self.pid,signal.SIGKILL)
         self.process.wait(timeout=10)
+    def stopped(self):
+        if self.process.poll() is None:return False
+        if self.job:return self.job.active_processes()==0
+        # A vanished root alone does not prove descendants are gone. Do not
+        # signal a potentially reused process group when the owner has exited.
+        try:os.killpg(self.pid,0)
+        except ProcessLookupError:return True
+        except PermissionError:return False
+        return False
     def close(self):
         if self.job:self.job.close();self.job=None
         if getattr(self,'log',None):self.log.close()

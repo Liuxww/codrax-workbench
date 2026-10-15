@@ -20,6 +20,10 @@ def test_restored_window_never_calls_rs_reverse_analysis(monkeypatch):
     assert result['details'][0]['conclusion']=='OriginalPaint高负载'
     assert not {30,31,32}.intersection(q['thread_id'] for q in calls)
     assert 'associated_chains' not in result['frame_decision']
+    # This fixture's only over-threshold gap is anchored at trace start, so it
+    # has no preceding application frame and the established lookback stands.
+    assert result['frame_decision']['frame_scope_source']=='fixed_lookback_fallback'
+    assert result['frame_decision']['frame_scope']['status']==3
 
 
 def test_restored_cpp_fence_admission_retains_wait_semantics_and_ambiguity():

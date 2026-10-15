@@ -1,8 +1,16 @@
 # PerfSage 接口契约与验收 V1
 
+## 当前整模块调查与裁决接口
+
+Frame Engine ABI 11 在同次完整批次计算后返回五状态 Verdict：mechanism、实测贡献、supported、known。节点输入显式携带17类机制排除标志；C++ 决定函数负载、供给、优先级、锁／IO等待和递归依赖支持状态。Python 按原生 postorder 恢复函数、线程、证据、诊断和展示文字，不再次递归分析或选择状态根因。整帧节点与输出布局已改变，更新时必须重新构建 DLL／SO；旧库不能与新绑定混用。测量绑定 ABI 5、双帧 ABI 6 的组合能力还必须通过 Frame ABI 11 校验。
+
+双帧生产路径只消费组合内核的候选贡献、主见证来源、最终排序及解释／未解释总量，不再调用旧分步测量、Python候选重算和二次裁决。主要结果以完整双侧事实为基础。用户授权的精简行为：无法编码的整帧明确输出 unsupported_scope；双帧无法完整提交或证据位置无法恢复时标记原因并沿既有目标帧路径展示，不重新启用旧 Python 求解器。未支持不能计作正常、充分解释或无问题。该行为变化不通过更新冻结基线掩盖。
+
 ## 窗口 Trace 下载并发（2026-10-14）
 
 `window_inputs.acquire_traces` 不再设置独立的 16 workers 上限；接受正值 workers，执行池大小为配置值与去重后 Trace 数量中的较小值。工作台 Excel 下载沿用配置／调度分配值，窗口与启动入口沿用已有参数；不新增配置项，不改变 URL 去重、返回顺序、取消、缓存校验、单文件和总空间预算。此为输入下载的 Python 调度约束修正，不涉及 C++ 计算接口或根因规则。
+
+同次获取中多个 URL 返回相同内容时，共享内容缓存目标的存在检查与发布在短临界区内完成，避免 Windows 并发替换竞争；网络读取与哈希仍并行，不形成下载并发上限。
 
 ## 按版本的帧操作关联诊断（2026-10-14）
 
@@ -26,11 +34,11 @@
 
 本节覆盖下文前两次 Fence 关联方案的运行入口。窗口恢复 37d6d51 之前的应用侧取证：长帧选择与 PresentFence 等待／信号前序帧关联。局部决策仍在 C++，不退回两套运行规则；perfsage_select_legacy_fence 借用帧四列和端点八列，输出八列（应用帧、间隔、锚点、时间语义、线程与最多两帧前序）。保持线程／显示流、Fence 序号连续性、刷新率变化、静止／主动限帧排除、等时跨线程歧义和信号／等待语义。端点顺序索引每流仅持有一份，Gap 借用索引，避免复制形成平方级内存。长帧继续联合精确帧号 RenderThread，短帧进入原序列和连续查询。不再调用 RS 逆链或主动系统线程扩展；真实阻塞依赖调查保持原规则。
 
-新生成分析和窗口报告带 problem_aggregation_version=supported-mechanism-overview/1。缺标记的旧数据输出保持原契约。新版仅改变报告问题聚合：所有已支持机制进入 compact problem_causes；统一机制 ID 与已知函数证据，不从自由文本或线程名推断同机制。Shader 编译别名归 shader_compile，等待机制保持独立，主结论原名／顺序不改；补充展示原文保存在 original_root_cause。mechanism_key 是报告内类别键，不是持久历史问题身份。
+新生成分析和窗口报告带 problem_aggregation_version=supported-mechanism-overview/1。缺标记的旧数据输出保持原契约。新版改变报告问题聚合与帧页结论顺序：所有已支持机制仍进入 compact problem_causes，概览只取每帧首条（该帧影响最大的已准入机制）去重成问题列表，帧页每个结论列表（单帧分析／目标帧根因、差异分析）按已量化影响时长降序并重新编号，帧证据图图例与事件编号同步该顺序；未量化和未确认的解释不提升为首条。统一机制 ID 与已知函数证据，不从自由文本或线程名推断同机制。Shader 编译别名归 shader_compile，等待机制保持独立，确定性首条结论名称不变；补充展示原文保存在 original_root_cause。mechanism_key 是报告内类别键，不是持久历史问题身份。
 
 StatisticsProjector 的 perfsage_problem_impacts 接收六列（机制、原因、证据起止、实测量或 -1、精确区间标志），C++ 对相同机制、同一观测的可证明区间取并集并限于观测预算；不具完整区间证明时仅取实测贡献最大值作为保守下界，不累加重叠证据。输出每机制三列（量、精确、已量化）及主要机制位置。perfsage_problem_totals 接收机制／观测／量／精确四列和 exclusive 标志，按观测身份去重、累计、记录未知并排序；exclusive 只保留每观测最大正已量化量，故分布不重复计数。量是机制观测贡献，不代表优化收益或干预证明。
 
-原 core_issues 和 root_cause_distribution 保留在 primary_core_issues／primary_root_cause_distribution；默认概览改用全机制问题和独占已量化主要机制分布。原全局确认、解释和未检查账本不改，未知不转正常。LLM 候选、仅关联线程解释和未支持记录不进入确认量；预测收益不当实测耗时。紧凑报告摘要保留问题量和区间头部，不重新读取全部事实。两项原生统计符号及旧 Fence 符号纳入 doctor；部署需重编译，事实缓存版本不变。
+原 core_issues 和 root_cause_distribution 保留在 primary_core_issues／primary_root_cause_distribution；默认概览改用每帧首条问题和独占已量化主要机制分布。原全局确认、解释和未检查账本不改，未知不转正常。LLM 候选、仅关联线程解释和未支持记录不进入确认量；预测收益不当实测耗时。紧凑报告摘要保留问题量和区间头部，不重新读取全部事实。两项原生统计符号及旧 Fence 符号纳入 doctor；部署需重编译，事实缓存版本不变。
 
 ## 当前窗口 Fence 入口：应用帧为主，链路为附加证据（2026-10-14）
 
@@ -39,6 +47,12 @@ StatisticsProjector 的 perfsage_problem_impacts 接收六列（机制、原因�
 可选链路通过 perfsage_match_application_frames 关联已经选中的应用帧。输入双方为三列 int64（同一 Trace 内 TID、实际帧开始、实际帧结束），输出每条链所属帧索引；只接受完整身份相等，重复选择身份、错线程和相邻时间均不关联。C++ 负责匹配，Python 只装配查询和证据。卓易通仍从 CompThread 直接关联 AOSP，跳过 RS 两线程；其他平台沿原已证明关系。长帧的其他关联线程在其实际标记范围取证并走共同根因规则；短帧只追加浅层图证据，不触发单短帧根因分析。无关联时不查询额外线程。
 
 AnalyzedCandidates.related_details 与主 details 分开借用有界结果，默认空列表，旧调用兼容；发布为 related_thread_analysis，合并到同一帧页的图和追加解释，不新增观测数或确认影响。associated_thread 解释只追加，报告的原未明确主结论也不被它替换；重复发布按解释身份去重。不复制整个 Trace，不将附加事实重复塞入 frame_decision。原生库新增匹配符号且 doctor 验证，部署须重新编译；ABI 6 原布局保持不变。冻结基线、已发布报告及事实缓存版本不修改。
+
+## 当前修正：Fence 反向定位分析范围（2026-10-15）
+
+本节覆盖上节的找帧范围来源。分析范围不再只按窗口起点往前推固定毫秒（3×刷新周期）：先由同一 CompThread 上相邻两条 PresentFence 端点构成分析时间窗——端点取该合成帧关联的等待结束时刻，无关联时取合成帧结束；两条端点的结束时间间隔须严格超过两刷新周期（60 Hz 为 33.333334 ms），且 Fence 显示号相同、序号连续。锚点按 Fence 点位的开始时间取：窗口开始端点之前开始时间最晚的一个点位为起点锚，窗口结束端点之前的为终点锚。每个锚点向上回溯到它所属的合成帧，再以该合成帧的开始时间为界，取结束时间不晚于它的最近一条应用帧。两端帧之间的区间即为分析范围，交给原应用标记长帧／多短帧选择（perfsage_select_application_window）和原有忙碌间隔、连续区间查询；长短帧模式、候选选择、首条根因与统计口径不变。
+
+perfsage_fence_application_range 借用与 Fence Chain 相同的标记目录（不裁剪到观测窗口）和四列应用帧（线程、开始、结束、完整）；输出十二列：状态、起点帧、终点帧、范围起止、起点／终点 Fence 点位、起点／终点合成帧、间隔起止。状态 0 已解析，1 无超阈值间隔，2 窗口端点前无锚点，3 无前序应用帧，4 锚点歧义，5 超阈值间隔的序号全部不连续，6 无合成标记。只有状态 0 替换分析范围，其余保持原固定毫秒回看；来源记录在 frame_decision.frame_scope_source（fence_reverse_range／fixed_lookback_fallback）与 frame_decision.frame_scope。合成帧与 Fence 的配对规则由 perfsage_reverse_fence_chains 与本次新增内核共用同一实现，两个内核共用标记角色分类，不复制第二套规则。Fence Chain ABI 6 与 24 列布局不变；新增导出且 doctor 校验，部署须重新编译，无匹配符号时明确报告需重编译，不增加 Python 静默回退。冻结基线、已发布报告与事实缓存版本不修改。
 
 ## 公共类型与存储边界
 
@@ -113,6 +127,14 @@ Fence Chain ABI 6 同步借用精简标记目录（原始行身份、父身份�
 新准备的共享目录原始 `.sys/.ftrace/.systrace`，包括未配置 allowlist 的已注册兼容根，沿用 `immutable_shared/1` 文件身份（授权根/修订/side/路径及 stat 指纹），不在准备或提交阶段全文哈希或探测内容。该身份键不同于内容 SHA-256；使用时仍校验指纹和解析格式。原已配置 immutable 分支及已发布清单的校验身份保持，新模式不将旧内容摘要偷偷替换为属性键。辅助文件、普通上传和非原始格式继续原内容校验；根授权、取消、范围和解析预算不放宽。
 
 输入发现和准备向既有任务 projection 上报 `execution_progress`（input_discovery/input_identity/input_hash、finished/total、unit=files）及 `current_file`，未知总数时不伪造百分比。哈希读取前强制更新当前文件，扫描/属性校验批内按0.5秒节流，阶段变更及最终进度必发；重试已发布清单也可观察。控制台列表和详情共用显示。发现/共享文件校验遇到 OSError 或授权路径的 input_unavailable 时以可重试错误终止，不能发布完整或部分成功；已冻结但未完成清单保留供恢复。Python 异常处理不能解除尚未返回的 Linux D 状态系统调用；本项减少准备阶段 CIFS 全文读取，不承诺消除所有挂载阻塞。
+
+### 任务整体步骤投影
+
+控制台把「当前阶段」投影为任务整体步骤：读路径 `job_progress.with_progress` 依 job 的 `request.kind` 与当前 `execution_progress.stage` 选中 `workbench/task_steps.py` 中的有序步骤表，补写 `step_index/step_total/step_label`。该投影只在读路径派生，不落库、不新增加载通道，`ProgressWriter`、`read_progress`、`save_projection` 与既有 `execution_progress` 字段语义不变。
+
+步骤表按流水线家族划分：trace（分批路线把整块逐批工作折叠为一个步骤，避免每批回退）、startup、windows（fence-gap 同）与 prepare。家族以**实际观察到的阶段**判定，因为 `submit_source_plan` 把引擎 request 的 kind 冻结为 `trace`，版本/计划源运行一律走 trace 流水线，提交的分析类型不能代表实际路线；`parse` 被两个家族共用，按提交类型判定。只有报告「已完成 0 且无总数」的起始标记快照（如解析前的 `startup`）不推进步骤；`scope_catalog`/`import` 等不带计数的入口阶段照常定位，未列入任何表的阶段不产生步骤字段，控制台保留原有按阶段显示。
+
+步骤表是静态有序清单：本次未执行的条件阶段会被跳过，分批块把解析到深入取证折叠为一步，因此整体百分比与「约剩」是按步骤数的估算，不是准确比例，也不构成期限。它是显示投影，不参与取证范围、优先级、预算与缓存判定。
 
 ### 丢帧版本任务的按用例输入生命周期
 
@@ -638,3 +660,99 @@ _prepare_case_execution 在取证后执行 _calculate_run_roots，借用运行�
 OutputSizeSampler 将可选报告目录统计移出 dispatcher，按 attempt 隔离、同一任务仅一个扫描在途，使用最后有效值；首次／失败明确未测量，不因辅助 IO 卡住取消及其他任务调度。已配置输出配额在实际观测返回后继续执行。所有本次接口变化只涉及 Python runtime／输入 IO；事实／分析缓存版本、冻结输出及第一条根因口径不变。
 
 补充准入约定：队列长度不再限制新分析任务的计算 grant；准备任务涉及慢目录／工具 IO，仍按独立待办公平共享空闲容量，防止一个目录阻塞其他路径。逐 Trace 拷贝只预检自己的 namespace 和已解析祖先，不递归枚举其他正在释放的 namespace，保持链接拒绝和外部输入保护。
+
+### 2026-10-14 调查事实交付
+
+SleepExecution ABI 1 的 perfsage_sleep_source_execute 接受已注册等待源、共享 QuerySession、Running 源、线程映射、半开窗口、祖先链和调查预算。C++ 一次执行等待链规划及全部选中上游范围的数值事实查询，按原请求顺序输出请求范围和剩余预算。无函数线程通过状态索引提供事实；不凭空创建业务调用栈。事实结果独立拥有列内存，take_fact 只转移一次所有权；异常由 plan_free 回收未转移列，不能发布半条链。
+
+Python query_snapshot 的内部 _native_source_batches 仅接受该次执行交付的线程集合及窗口数量；其职责是补充证据身份与展示标签，不能重新运行数值查询。_project_sleep_facts 不再递归提交事实请求。源身份不可编码时明确返回 native_scope_unsupported，不恢复旧 Python 调查。最终根因与双帧裁决继续通过 Frame ABI 11 批量提交；源调查与最终裁决是两次阶段调用，并非完整 Trace 一次调用。
+
+### 2026-10-15 不可变调查源会话
+
+InvestigationSource ABI 1 在事实代际内登记等待源、共享线程查询索引、Running 源和线程映射。C++ 登记时验证并持有线程映射，共享查询索引；等待及 Running 源借用到会话关闭，Python 拥有者保持它们存活。SleepExecution ABI 2 每次仅接受会话、窗口、祖先链及预算，不再次运输或构建全源线程映射。原 ABI 1 输入布局退役，版本不符须重新构建库。
+
+FactQueryIndex 按 states／functions／wakes 映射身份、线程列表身份及长度和等待图代际登记一次会话；与普通窗口 QuerySession 的缓存独立。更换目标线程、普通查询或预算不改变会话。输入代际变化创建新会话，旧执行和已交付事实仍由独立拥有者保护。并发只共享不可变索引，预算、请求次序、节点及结果为每次执行独立数据。无调用栈源允许空 QuerySession，C++ 从等待图读取状态，不构造虚假的函数记录。会话不进入持久缓存或跨进程数据。
+
+### 2026-10-15 P4 持久执行基础契约
+
+`runtime` 包是持久执行基础模块，不是当前控制台已切换到集群的声明。任务、工作单元、提交和 outbox 同属一个数据库裁决边界；SQLite 用于本地行为验证，PostgreSQL 适配使用绑定参数和行锁。工作单元身份由任务、请求修订、语义键和计划修订生成，不含尝试次数。完整计划封存后才允许 claim／发布；依赖必须同任务、先登记、语义次序靠前，禁止封存后追加单元。预算引用属于冻结描述，不由完成顺序改写。
+
+产物按访问域及内容散列寻址，流式写入和 SHA-256 校验均退出 SQL 事务。WorkerActivity 经 PublicationService 校验后提交，重试先复用已提交单元；相同提交丢确认可以重放，不同内容不能覆盖。请求版本、取消、所有者、epoch、租约有效期及 grant 状态在提交事务中复核。最终结果仅由封存计划的全部单元提交决定，Temporal 运输不裁决成功。
+
+部署总额度与节点额度分别原子检查。租约过期只隔离 grant，不释放计算或驻留容量；StopReceipt 必须明确证明计算、内存、存储各自已释放。节点隔离后不能发布；未解决 grant 阻止节点恢复。取消终态等待所有 grant 释放，不将失联视作进程已死。执行器负责原生计算／工具子进程终止和驻留释放，不能伪造停止收据。本阶段尚未接入实际进程树执行器，也不声称支持跨节点故障恢复验收。
+
+P4 实际工作流补充：CodraxAnalysisWorkflow 只执行确定性推进，inspect／execute／finalize／finish_cancel／fail 都由 Activity 访问提交权威。inspect 返回部署额度限制的单元身份页，不运输 Trace 或完整结果。工作流按历史容量提示 continue-as-new，数据库中的封存计划、预算引用和提交不重建。取消信号只是提示，先复核数据库再取消 Activity；WAIT_CANCELLATION_COMPLETED 和停止收据共同约束取消收尾。失败终态同样要求停止证明，终态后禁止新的 claim／renew／commit。无事件消费者时 outbox 只读取 start／cancel，避免未消费的提交事件阻塞取消通知。
+
+WorkerActivity 的 SDK 心跳和停止检查在复制的 contextvars 上下文中运行，租约更新线程不会丢失 Activity 的取消上下文。PublicationService 在 SQL 外校验全部引用，再原子登记提交。LocalArtifactStore 在 Windows 使用扩展长度文件路径，不因深工作区路径导致写入成功而发布失败。cluster 可选 SDK 的验证环境为 Python 3.12／Temporal Python 1.34／psycopg 3.3；集群运行器需要 Python >=3.10，既有不启用 cluster 的控制台环境不自动升级。
+
+### P4 受控分析子进程与结果集交付
+
+ProcessWorkExecutor 只接收已冻结 WorkUnit／WorkLease，通过服务端 command_for 与 owner_factory 装配，客户端不能提供可执行命令。每个 grant 的私有目录不超过一个执行器；描述和完成收据各限制 64 KiB，不运输完整 Trace。拥有者登记后才打开随机 token 启动门。取消先登记 tombstone，取消早于启动也不能随后开跑；运行超时或失去租约终止自己的进程树，不凭裸 PID 杀死未知进程。
+
+Windows Job 用 ActiveProcesses 计数核对根及后代全部停止；根退出不等于完成停止证明。POSIX 未能证明进程组消失时保持未停止，不对可能复用的 PGID 强行发送信号。本轮实测 Windows 路径，Linux cgroup／进程组真实验收仍待完成。清理只针对登记 grant 的私有 scratch，先确认解析路径、拒绝链接及 junction；不删除外部 Trace、已保存产物或共享引擎工作区。后者需要单独 release_storage 证明，默认不宣称存储释放。
+
+analysis_child 通过单个 `codrax-engine-task/1` 对象接收受控相对 workspace、冻结 run_id、resume 标志；调用既有 tasks.execute_task，并保留现有普通帧／窗口／启动的内核路径，未新增 Python 根因规则。当前支持已经本地获取并冻结的引擎任务；planned_sources 的获取拥有者和跨节点源物化尚未接入，不默认一次下载整版本。引擎结果流式写入对象存储，返回一个 `codrax-engine-result-set/1` 引用；清单成员只包括报告及分析结果，analysis.json 标为 internal。PublicationService 在事务外核对清单、每个成员的内容散列、访问域与可见性，缺少报告或分析结果不能提交。子进程的既有引擎状态是计算检查点，不是对外第二个任务权威；控制台切换仍是独立门禁。
+
+P4 计算额度绑定：WorkLease.workers 由实际 claim 的 ResourceDemand 提供，renew 保留该分配。它进入受控启动 envelope，而非用户提供的分析描述；analysis_child 将其作为 execution_workers 交给 tasks facade。Trace 的导入 scan／local tools 使用独立 runtime_workers，分析使用已有 workers 运行参数；Fence／启动的准备、下载和分析池沿用同一获批额度。普通调用未提供 override 时仍保留原有参数行为。当前引擎执行入口支持每单元 1..64，部署总容量可大于单元容量；窗口不再另设 32 上限。
+
+运行额度不改 request.configuration 或 import.config，预算、策略、源身份及分析 fingerprint 不因分配改变。不能把 grant 写回 profile 或重新生成冻结请求。结果集可记录 execution_workers 作为运行元数据，不参与根因或匹配。此次只接通 runtime 执行器的额度，既有 workbench 调度尚未改用该提交权威。ProcessWorkExecutor 停止后释放进程对象引用，不为每个已完成单元保留原生进程句柄；停止／存储收据仍可重复查询。
+
+### P4 控制台原子发布与终态保护
+
+当前生产控制台仍以 jobs 为唯一任务状态，不同时启用 runtime_task。workbench.job_authority 是当前取消和 worker outcome 的共享裁决实现，worker.finish 的原 SQL 已删除；普通／管理员取消、监控资源取消和停服取消委托同一实现。完成／部分完成后迟到的取消不能写 cancel_requested，旧 attempt 不能修改新尝试；已终态 outcome 重放不改完成时间，不将后到的失败覆盖成功。非终态引擎 ack 进入 recovery_required，不伪造完成。账号启用与项目存在约定沿用当前授权实现，不恢复已退役的 membership 权限逻辑。
+
+publish_job 的 outcome_status／outcome_progress 将产物和证据登记、jobs 终态、attempt 终态合在同一短写事务。文件读取、散列、输入质量摘要及进度读取均在事务外。最后事务复核 attempt、取消、授权、冻结 request、engine_run_id；报告或分析文件缺失不能完成。插入后任一步异常全部回滚。发布明确返回 True 才表示接受，None 表示拒绝；worker 不再忽略拒绝而返回成功。服务恢复同样使用该原子提交，避免完成任务又被标记 worker_lost。Native window_task 的 completed／partial 是计算完成收据，晚到取消不能改写它；服务取消在提交前仍可阻止对外发布。
+
+监控使用的是采样快照，取消前须重新看当前 attempt／终态；即使资源样本先看到 running，期间 worker 完成，也不得再取消已完成引擎。该修复仅改变运行竞态的错误行为，根因、帧统计、取证范围、预算和缓存版本不改。完整 durable work-unit／outbox 控制器替代、全量状态 transition 与节点物化仍是后续门禁，不能据此宣称控制台已切换 Temporal／PostgreSQL。
+
+控制台生命周期进一步收敛：begin_attempt 在短事务内检查排队状态、旧 attempt、取消、授权与预约时间，原子登记下一尝试；bind_process 再检查同一尝试仍有效，之后才打开进程门。进程绑定失败或取消时只停止本调度器持有的树，失败记录同样带 attempt 条件。active 表保存实际启动 attempt，旧树的采样／退出不得使用当前行的新 attempt；更换所有者后清理旧树，不写新尝试。record_process_exit 保留已发布终态与完成时间，未确认成功仅进入恢复状态。队列拒绝、服务恢复、显式 resume 也使用该权威，调度器已删除对应状态写入 SQL。
+
+resume 只允许当前失败／取消／恢复状态，保存服务端 resume_actor，不立刻增加 attempt；下一次 begin_attempt 原子分配。引擎变更不能恢复。已排队的显式恢复拒绝旧 worker 迟到 outcome；恢复发布不能重新打开终态或已取消所有者。此阶段沿用现有 jobs／attempts 表，不新增兼容状态库或修改冻结分析数据。
+
+### P4 控制台持久提交与取消意图
+
+持久调度投影：runtime_unit_schedule 保存冻结 semantic_ordinal，runtime_dependency 保存同任务先序依赖，二者与单元登记同事务；旧计划初始化时仅对缺失投影解码一次，身份、请求、预算和 descriptor 不改。execution_snapshot 用 SQL 计数及依赖 anti-join 按页返回 ready 身份，不读取整计划 descriptor，不向工作流传大型输入。claim 同样以依赖索引核对已提交屏障；已租用、未封存和取消／终态计划不再作为 ready 暴露。此为运行 metadata，不迁入 C++ 计算内核。
+
+持续补位：snapshot.dispatch_limit 是部署给出的工作流在途上限，不是用户 configuration workers。工作流保持稳定身份到 Activity handle 的映射，任一完成即消费并重新查询补位，不等待整页；排队尚未 claim 的身份不重复提交。实际跨节点 CPU／驻留总容量仍由仓库 grant 裁决。取消和失败先取消、等待所有在途 Activity 收尾，再请求有停止证明的终态。continue-as-new 提示到达时停止接纳、排空在途后续接，不丢失活动或重新分配调查预算。调度命令序列改变属于工作流版本变更，正式发布须先排空旧工作流或使用 Temporal Worker versioning；不能对旧历史宣称无条件回放兼容。当前尚未切换生产控制台。
+
+显式受控原始对象生命周期：codrax-trace-source/2 使用独立 managed-inputs 物理命名空间，与旧 source/1 和结果对象隔离，即使字节相同也不共享删除目标。ManagedSources.create 在对象级文件门内登记上传准备 owner、发布字节、标 ready；reuse 给仍 ready 且存在的对象增加新准备 pin，不重复上传，已回收引用明确要求重新接入。Source2 只通过受控生产者创建和认领，不允许未登记使用者绕开 pin 协议。
+
+封存计划后 bind_plan 核对单元 descriptor 摘要，按稳定对象顺序建立 unit pins，再同事务释放原准备 pin。普通 source/1 的行为不变，source/2 任务未装配生命周期时拒绝登记。每个单元提交且该单元全部 grants 已释放后才释放 unit pins；取消／失败任务同样必须完成停止证明。仍有其他单元／任务或准备 owner 的 pin 则不回收。未交接或中断上传的未知准备 owner 保守保留，需要后续准备工作流证明后清理。
+
+collect 有界读取候选，在同一对象门内重新校验 ready／deleting 和活跃 pins，短事务标删除意图后退出 SQL，再只 unlink 精确 Source2 对象。失败意图保留可重试；新上传／复用与回收使用同一门，旧扫描不得删除新 pin 的对象。对象门实现为当前本地／共享挂载文件锁适配，真实跨节点挂载和 PostgreSQL 新表仍需独立验收，不能泛化成任意云对象存储的条件删除。Worker 在提交与停止记账后尝试回收，失败只记维护错误，不撤销成功分析。最终报告不重新读源对象，可在源回收后继续汇总。共享原文件、未知历史对象、结果和派生收据均不删除。
+
+统一报告工作单元：codrax-analysis-plan/2 在全部 trace-analysis 单元之后冻结一个 result-assembly，dependencies 为原语义顺序上的全部用例 ID；旧 plan/1 需重新登记，不向已封存计划追加单元。NodeAnalysisCommand 通过一次数据库查询取得当前依赖提交，8 MiB 以内的 commit 引用集合进入对象存储，启动 envelope 只放 assembly_ref 和完整单元 descriptor 摘要。大 dependencies 列表不运输在 64 KiB envelope 中，节点恢复后须核对摘要及依赖次序。
+
+各用例结果携带校验过的规范化 configuration 引用；汇总核对配置一致、所有源 ID／side／SHA-256 完整且无重复，并使用已保存的 scope 及质量数据。publish_case_receipts 由原单机用例路径和节点汇总共用，仍通过 PopulationEvidence 外存保存展示事实、combine 及已有 C++ 统计投影完成全体分组和报告，不相加 TOP 表、不重新解析或调查。Operation inventory 计数／截断差额交由 DiagnosticCounters C++；旧列表和字段口径不变。原生分析 succeeded 仅在运行边界映射为任务 completed，analysis.json 保留原状态。
+
+全部用例提交并不等于任务完成，最终报告单元提交才可通过原封存计划完成门禁。该单元可独立重试，复用全部父提交；取消／丢失所有者仍经整树停止、发布 fencing 和节点存储释放证明处理。此阶段适用于已准备的确定性用例对比；共享 LLM 调查预算、baseline-only 测量、非法／无检查点输入的通用汇总、中心输入对象生命周期和生产控制台单一权威组合仍需后续门禁。
+
+统一结果的计数归并组合点：DiagnosticCounters ABI 1 接受小型元数据分组、数值类型及十进制字节，C++ 按原次序处理计数和 ineligible_reasons。整数使用任意长度十进制加减，不收窄到 int64／float64；出现浮点后按原逐次 double 加法处理。Python 只装配列并恢复 int／float，不保留第二套计数求和。列表、状态和其他元数据沿原规则投影；coverage_ratio 的原显示舍入仍保持。新接口需要重新构建库，缺能力明确报错，不静默回退。非数值或不可表示的非有限浮点结果被 ABI 明确拒绝。
+
+完整派生事实交付：单批次结果在可选 case_receipts 登记一个 codrax-case-receipt/1 引用、batch_id、fingerprint 和 internal 可见性，不加入用户报告 members。采用原自包含 indexed case-checkpoint/1 字节编码，保留事实、证据、质量及预算，不重新创建 Trace 快照。发布校验散列、访问域、schema、可见性及实际 header 与引用清单一致。旧多批次任务不按 hash 文件名重排。
+
+CommittedCaseResults 按已提交单元 semantic_ordinal 逐 shard 读取，并核对完整 source ID／side／内容散列及次序与冻结输入相同。未提交、缺可聚合收据、源人口变化或非法引用明确拒绝，不当作零或重开 Trace。LocalArtifactStore.local_read_path 是挂载适配器的只读索引文件能力，不跨节点运输内存句柄。当前只交付统一汇总的完整输入，最终统计和报告阶段尚未实现，不能以相加若干分报告的数值代替。
+
+工作单元规划组合点：WorkPlanner.freeze_request 保存 codrax-analysis-plan/1 小描述，其 configuration、plan_revision、codrax-registered-sources/1 和准备产物引用同属不可变请求；plan 只从 TaskRecord.request_ref 读取，不接收调用方事后替换的配置或源列表。全局源清单最大 8 MiB、准备元数据最大 16 MiB，工作流只运输它们的引用。单元继续使用 64 KiB 请求及 1 MiB 准备片段上限，不运输 Trace 字节。
+
+规划复用 case_batches.source_batches 与现有 indexed scope ownership，保留原来源次序、目录优先身份、共享／未知批次及同用例执行 ID 的双侧共同作用域。准备别名只用于候选定位，原 scope 行／时间域／操作索引保持；目录覆盖和 inode maps 建索引后按源集合截取，不逐批扫描全量元数据。semantic_key 由归属、执行身份和有序注册源生成，attempt 不进入身份；ExecutionCoordinator.register_prepared_plan 完成既有登记与封存，可幂等重放。
+
+当前多单元配置启用 llm／codrax 时明确 UnsupportedExecutionPlan，不能把整任务调查额度复制到各个单元；baseline-only 批次同样明确拒绝，不能丢弃必要测量或把它计零。这两项要求专门的全局冻结调查预算和基础测量适配，未静默关闭配置或转走旧路径。此版本可执行已准备的双侧确定性用例单元，但整体结果汇总／报告投影、中心源对象引用保留与回收、生产控制台权威组合仍是独立门禁，不能据多个单元提交宣布生产版本报告已经完成。
+
+节点输入交付补充：`trace-analysis` 单元接受一个 `codrax-trace-unit/1` 引用，描述限制 64 KiB，包含冻结 configuration 与按稳定顺序排列的 inputs（side、原始文件名、codrax-trace-source/1 引用）。当前只适用于独立 Trace／双侧 Trace 单元，不宣称保留正式测试用例、操作、inode 或窗口元数据。正式测试 source plan 在完整元数据物化接入之前不能转换到此入口。
+
+`codrax-trace-unit/2` 在每个输入增加注册 source_id。source_bindings 是任务装配参数，不属于用户 analysis_config：它覆盖准确的物化输入路径集合，每项包含注册 source_id、内容 SHA-256 和 side。提交与导入两处均验证内容及角色，重复注册身份、缺失或额外路径拒绝；全部通过后才修改源身份。不同采集即使内容相同也必须有不同注册 source_id；重试及不同节点使用同一注册 source_id。未提供绑定的原入口保持原身份、配置及缓存口径，不静默替换为内容身份。节点文件路径仍用于读取和检查点，但不写入冻结分析配置。v1 保留为显式未注册输入入口，不承诺跨节点身份一致。
+
+`codrax-trace-unit/3` 增加 metadata_ref（codrax-prepared-inputs/1），只运输已完成准备的单元元数据。描述引用的对象最大 1 MiB，包含按注册 source_id 定位的 contexts、原格式 prepared_local_tools.scopes／coverage 和规范化 inode map 引用。上下文准确覆盖本单元；角色、目录、源别名及成功覆盖一致才接受。用例目录与提供的用例名／执行 ID 不一致时拒绝；空操作列表保留为空，不捏造操作。未成功或缺失元数据不能伪装为可复用的成功准备。
+
+prepared_inputs 复用既有 scope adapter 的字段与时间域验证，不重编号或推断操作。inode map 在同次流式拷贝中校验 SHA-256，多个映射对同一注册源的归属冲突拒绝。acquisition_metadata 通过任务装配参数进入导入，覆盖节点源上下文并将成功操作目录交给原 collect 的 prepared 入口；不修改 analysis_config，不重新扫描原 stepinfo／inode 所在共享目录。规范化 map 的本地路径进入任务 sources 校验集合，运行前修改会被既有任务协议拒绝。计算与时间归属仍走原 C++／既有时钟规则。该契约接通准备产物消费，但不代表版本输入生产、全局工作单元拆分、驻留释放或控制台集群切换已经完成。
+
+analysis_child 从服务端执行器 scratch 的 grant 散列名称派生节点独占工作区，不接受客户端工作目录；不同 grant 不共享可变检查点。物化先验证所有成员身份、访问域和安全文件名，拒绝重复及链接路径，不采用已有目录。输入流式拷贝并在同次读取校验 SHA-256，成功后才登记现有引擎任务，随后沿原 tasks facade／C++ 路径分析。原始采集文件名保留。对象源和共享原文件从不删除，节点工作区的存储额度仍要求单独释放证明，不因子进程结束自动归还。Windows 节点 IO 使用扩展路径，但既有引擎内部深目录路径能力仍是独立门禁，节点部署宜使用短工作根。
+
+节点驻留证明的实际组合点为 NodeAnalysisCommand／NodeWorkspaceStore：仅 trace-analysis 在开门前登记 grant 的 unit、owner、node、epoch、grant_ref，并创建独占工作区及匹配 marker；子进程在物化前核对单元身份。清理回调只在 ProcessWorkExecutor 已证实整个拥有进程树停止后调用。所有权记录和 workspace marker 必须一致，路径及全部后代拒绝 symlink／junction；匹配成功才删除该目录。共享源、内容对象和外部 engine-analysis 工作区不在删除范围。清理结果持久登记为 released，可重查；未知 owner、标记变化或无法证明清理时不虚假释放存储额度。
+
+原生子进程将自包含报告／analysis 资产写入对象存储后才返回引用；节点工作区可在最终发布验证前回收，发布仍校验所有对象和 owner。对象校验失败会拒绝提交，重试从冻结输入对象重新物化，不依赖已经删除的本地副本。小型 ownership 记录作为节点控制元数据保留，不是 Trace 驻留。该证明不清理中心源对象，也未接管跨工作单元预算、整体版本计划、节点失联恢复或控制台集群运行；这些门禁不能因局部存储回收通过而省略。
+
+工作台 schema 5 在现有 jobs 增加 control_revision，job_intents 只保存小型通知，不裁决任务状态。任务登记及 start 意图、取消及 cancel 意图、显式恢复及新 start 意图分别同事务提交。message_id 由任务、控制修订和动作生成；重放不生成第二份通知。begin_attempt 在登记实际 attempt 的同一事务确认 start，预约或容量不足不提前确认。
+
+取消发送退出 SQL 事务，获得明确接受才确认；丢确认可重复投递。读取当前控制修订时已过期或取消已撤销的通知不发送。失败通知更新尝试次序，避免一个锁住的引擎占满有界页面。schema 升级和服务启动对旧取消行补齐意图，正常 tick 不再全量扫描历史取消任务。引擎状态及运行号仍是计算检查点投影，jobs 仍为唯一外部状态权威。这不是完整 Temporal 控制台切换；节点源物化、分布式工作单元组合与 Linux 停止证明仍需后续验收。

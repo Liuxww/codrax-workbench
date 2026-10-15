@@ -89,3 +89,21 @@ def test_monitor_cannot_replace_publication_progress_with_old_analysis_progress(
     progress=read_progress(store.root,'live',1)
     assert progress['phase']=='publication'
     assert progress['execution_progress']['stage']=='publication'
+
+
+def test_task_steps_come_from_the_read_path_and_never_reach_the_projection(store):
+    from perfsage.workbench.job_progress import with_progress
+    job(store,'live',status='running',attempt=1)
+    monitor=ProgressWriter(store.root,'live',1,'monitor')
+    monitor('analysis',execution_progress={'stage':'investigate','finished':3,'total':40,'unit':'frames'})
+    monitor.flush()
+    with store.db() as db:row=db.execute("SELECT * FROM jobs WHERE id='live'").fetchone()
+    execution=json.loads(with_progress(store.root,row)['projection'])['execution_progress']
+    assert (execution['stage'],execution['finished'],execution['total'])==('investigate',3,40)
+    assert (execution['step_index'],execution['step_total'],execution['step_label'])==(3,6,'逐用例/逐帧分析')
+    # Derived on read only: the stored projection keeps the engine's own fields.
+    with store.db() as db:stored=db.execute("SELECT projection FROM jobs WHERE id='live'").fetchone()[0]
+    assert 'step_index' not in (stored or '')
+    finish(store,'live',1,'completed')
+    with store.db() as db:row=db.execute("SELECT * FROM jobs WHERE id='live'").fetchone()
+    assert 'step_index' not in json.loads(with_progress(store.root,row)['projection']).get('execution_progress',{})

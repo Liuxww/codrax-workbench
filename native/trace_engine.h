@@ -73,5 +73,27 @@ PERFSAGE_KERNEL int perfsage_sleep_source_plan(const void*,int64_t,int64_t,int64
 PERFSAGE_KERNEL int perfsage_sleep_source_view(const void*,int64_t,int64_t,int64_t,int64_t,
     const int64_t**,size_t*);
 PERFSAGE_KERNEL void perfsage_sleep_source_plan_free(void*);
+// Register immutable investigation inputs once per fact generation. The session
+// owns the thread map and shares query indexes; sleep/Running sources are borrowed
+// until session_free. Map: tid,query position (-1 state-only),Running position.
+PERFSAGE_KERNEL int perfsage_investigation_source_abi();
+PERFSAGE_KERNEL int perfsage_investigation_source_open(const void*,const void*,const void*,
+    const int64_t*,size_t,void**);
+PERFSAGE_KERNEL void perfsage_investigation_source_free(void*);
+// Full source investigation: per-call input contains only scope and budget.
+// No callback enters Python; each execution owns its independent result columns.
+struct PerfsageSleepExecution {
+    const void* source_session;
+    int64_t tid,start,end;
+    const int64_t* scopes;size_t scope_count;
+    const int64_t* ancestry;size_t ancestry_count;
+    int64_t depth,budget,minimum,graph_depth,graph_nodes;
+};
+PERFSAGE_KERNEL int perfsage_sleep_execution_abi();
+PERFSAGE_KERNEL int perfsage_sleep_source_execute(const PerfsageSleepExecution*,void**);
+// Plan metadata columns 4: tid,session position. Column 5: fact group,local
+// position, in original request order. take_fact transfers one owned result;
+// unclaimed results are reclaimed by the existing plan_free.
+PERFSAGE_KERNEL int perfsage_sleep_source_take_fact(void*,size_t,void**);
 // Caller rows: code,start,end,fallback,has_endpoints,state_rejected,is_io.
 PERFSAGE_KERNEL int perfsage_d_wait_scope(const int64_t*,size_t,const int64_t*,size_t,void**);

@@ -25,6 +25,66 @@ int64_t number(const std::string& s,const std::regex& pattern) {
     std::smatch match;
     return std::regex_search(s,match,pattern)?std::stoll(match[1].str()):-1;
 }
+// One rule set for marker roles. Both fence kernels classify through here so a
+// naming rule cannot drift between the reverse chain and application-range paths.
+Marker classify_marker(const FenceMarker& x,const std::regex& vsync,const std::regex& frame,
+        const std::regex& flag,const std::regex& fence_key) {
+    Marker p;std::string name(x.name),thread(x.thread);
+    p.vsync=number(name,vsync);p.frame=number(name,frame);
+    p.comp=thread.find("CompThread_")==0 && name.find("CommitLayers")!=std::string::npos;
+    p.render=thread.find("RSUniRenderThre")==0 && name.find("Render vsyncId:")!=std::string::npos;
+    p.rs=name.find("ReceiveVsync name:rs")!=std::string::npos;
+    p.app=name.find("ReceiveVsync name:WM_")!=std::string::npos || name.find("doFrame")!=std::string::npos;
+    p.draw=thread.find("RenderThread")==0 && p.frame>=0 && name.find("doFrame")==std::string::npos;
+    p.sf=(thread.find("surfaceflinger")!=std::string::npos || thread.find("SurfaceFlinger")!=std::string::npos) &&
+        (name.find("present")!=std::string::npos || name.find("Present")!=std::string::npos ||
+         name.find("commit")!=std::string::npos || name.find("onMessageRefresh")!=std::string::npos || name.find("postComposition")!=std::string::npos);
+    p.swap=name.find("swapBuffers")!=std::string::npos || name.find("SwapBuffers")!=std::string::npos;
+    p.wait=name.find("Waiting for PresentFence_")!=std::string::npos;
+    std::smatch key;if(std::regex_search(name,key,fence_key)) {p.fence_key=key[1].str()+":"+key[2].str();p.fence_display=std::stoll(key[1].str());p.fence_sequence=std::stoll(key[2].str());}
+    p.transaction=name.find("MarshRSTransactionData")!=std::string::npos;
+    p.command=name.find("RSMainThread::ProcessCommand")!=std::string::npos;
+    std::smatch m;if((p.transaction || p.command) && std::regex_search(name,m,flag)) {
+        p.flag_pid=std::stoll(m[1].str());p.flag_seq=std::stoll(m[2].str());
+    }
+    if(p.command)for(auto it=std::sregex_iterator(name.begin(),name.end(),flag);it!=std::sregex_iterator();++it)
+        p.flags.emplace_back(std::stoll((*it)[1].str()),std::stoll((*it)[2].str()));
+    return p;
+}
+bool marker_ancestor(const FenceMarker* input,const std::unordered_map<int64_t,size_t>& ids,
+        size_t child,size_t parent) {
+    size_t cursor=child;
+    for(int depth=0;depth<64;++depth) {
+        auto found=ids.find(input[cursor].parent);
+        if(found==ids.end() || found->second==cursor)break;
+        cursor=found->second;if(cursor==parent)return true;
+    }
+    return false;
+}
+bool marker_within(const FenceMarker* input,size_t child,size_t parent) {
+    return input[child].tid==input[parent].tid && input[child].start>=input[parent].start &&
+        input[child].end<=input[parent].end;
+}
+struct PresentFenceLink {int64_t fence,endpoint;};
+// Async fence markers and waits can live on different threads. Only an exact
+// display/serial key nested in this composition is usable; the returned endpoint
+// is the fence wait return when one links, the composition end otherwise.
+PresentFenceLink link_present_fence(const FenceMarker* input,const std::vector<Marker>& parsed,
+        const std::unordered_map<int64_t,size_t>& ids,size_t comp,
+        const std::vector<size_t>& fence_markers,
+        const std::unordered_map<std::string,std::vector<size_t>>& waits) {
+    PresentFenceLink link{static_cast<int64_t>(comp),input[comp].end};
+    for(auto i:fence_markers)if(marker_ancestor(input,ids,i,comp) || marker_within(input,i,comp)) {
+        int64_t selected=-1;
+        auto found=waits.find(parsed[i].fence_key);
+        if(found!=waits.end())for(auto wait:found->second)
+            if(input[wait].start>=input[i].start && input[wait].end>=input[comp].end &&
+               input[wait].pid==input[comp].pid && (selected<0 || input[wait].start<input[selected].start))
+                selected=static_cast<int64_t>(wait);
+        if(selected>=0){link.fence=selected;link.endpoint=input[selected].end;}
+    }
+    return link;
+}
 }
 PERFSAGE_KERNEL int perfsage_fence_chain_abi() {return 6;}
 // Output: comp,render,rs,app,draw,sf,fence,scope-start,scope-end,status,
@@ -49,26 +109,7 @@ PERFSAGE_KERNEL int perfsage_reverse_fence_chains(const FenceMarker* input,size_
         for(size_t i=0;i<count;++i) {
             const auto& x=input[i]; if(!x.name || !x.thread || x.end<x.start)return 2;
             if(x.id>=0)ids.emplace(x.id,i);
-            std::string name(x.name),thread(x.thread);auto& p=parsed[i];
-            p.vsync=number(name,vsync);p.frame=number(name,frame);
-            p.comp=thread.find("CompThread_")==0 && name.find("CommitLayers")!=std::string::npos;
-            p.render=thread.find("RSUniRenderThre")==0 && name.find("Render vsyncId:")!=std::string::npos;
-            p.rs=name.find("ReceiveVsync name:rs")!=std::string::npos;
-            p.app=name.find("ReceiveVsync name:WM_")!=std::string::npos || name.find("doFrame")!=std::string::npos;
-            p.draw=thread.find("RenderThread")==0 && p.frame>=0 && name.find("doFrame")==std::string::npos;
-            p.sf=(thread.find("surfaceflinger")!=std::string::npos || thread.find("SurfaceFlinger")!=std::string::npos) &&
-                (name.find("present")!=std::string::npos || name.find("Present")!=std::string::npos ||
-                 name.find("commit")!=std::string::npos || name.find("onMessageRefresh")!=std::string::npos || name.find("postComposition")!=std::string::npos);
-            p.swap=name.find("swapBuffers")!=std::string::npos || name.find("SwapBuffers")!=std::string::npos;
-            p.wait=name.find("Waiting for PresentFence_")!=std::string::npos;
-            std::smatch key;if(std::regex_search(name,key,fence_key)) {p.fence_key=key[1].str()+":"+key[2].str();p.fence_display=std::stoll(key[1].str());p.fence_sequence=std::stoll(key[2].str());}
-            p.transaction=name.find("MarshRSTransactionData")!=std::string::npos;
-            p.command=name.find("RSMainThread::ProcessCommand")!=std::string::npos;
-            std::smatch m;if((p.transaction || p.command) && std::regex_search(name,m,flag)) {
-                p.flag_pid=std::stoll(m[1].str());p.flag_seq=std::stoll(m[2].str());
-            }
-            if(p.command)for(auto it=std::sregex_iterator(name.begin(),name.end(),flag);it!=std::sregex_iterator();++it)
-                p.flags.emplace_back(std::stoll((*it)[1].str()),std::stoll((*it)[2].str()));
+            auto& p=(parsed[i]=classify_marker(x,vsync,frame,flag,fence_key));
             if(p.comp)compositions.push_back(i);
             if(p.render)renders[p.vsync].push_back(i);
             if(p.rs)mains[p.vsync].push_back(i);
@@ -81,18 +122,8 @@ PERFSAGE_KERNEL int perfsage_reverse_fence_chains(const FenceMarker* input,size_
             if(p.command)commands.push_back(i);
             if(p.transaction)transactions[std::to_string(p.flag_pid)+":"+std::to_string(p.flag_seq)].push_back(i);
         }
-        auto ancestor=[&](size_t child,size_t parent) {
-            size_t cursor=child;
-            for(size_t depth=0;depth<64;++depth) {
-                auto found=ids.find(input[cursor].parent);
-                if(found==ids.end() || found->second==cursor)break;
-                cursor=found->second;if(cursor==parent)return true;
-            }
-            return false;
-        };
-        auto within=[&](size_t child,size_t parent) {
-            return input[child].tid==input[parent].tid && input[child].start>=input[parent].start && input[child].end<=input[parent].end;
-        };
+        auto ancestor=[&](size_t child,size_t parent) {return marker_ancestor(input,ids,child,parent);};
+        auto within=[&](size_t child,size_t parent) {return marker_within(input,child,parent);};
         auto unique=[&](const std::vector<size_t>& rows,int64_t pid,int64_t before)->int64_t {
             int64_t best=-1;
             for(auto i:rows)if(input[i].pid==pid && input[i].start<=before) {
@@ -108,12 +139,8 @@ PERFSAGE_KERNEL int perfsage_reverse_fence_chains(const FenceMarker* input,size_
             int64_t fence=static_cast<int64_t>(comp),endpoint=input[comp].end;
             // Async fence markers and waits can live on different threads.
             // Only an exact display/serial key from this CommitLayers is usable.
-            for(auto i:fence_markers)if(ancestor(i,comp) || within(i,comp)) {
-                int64_t selected=-1;
-                for(auto wait:waits[parsed[i].fence_key])if(input[wait].start>=input[i].start && input[wait].end>=input[comp].end &&
-                    input[wait].pid==input[comp].pid && (selected<0 || input[wait].start<input[selected].start))selected=static_cast<int64_t>(wait);
-                if(selected>=0){fence=selected;endpoint=input[selected].end;}
-            }
+            auto link=link_present_fence(input,parsed,ids,comp,fence_markers,waits);
+            fence=link.fence;endpoint=link.endpoint;
             // Composition coverage, never application-frame or wait-end coverage.
             // Upstream application work may precede the user's entire window;
             // its correlated fence can complete after that window as well.
@@ -240,6 +267,118 @@ PERFSAGE_KERNEL int perfsage_reverse_fence_chains(const FenceMarker* input,size_
         return 0;
     } catch(const std::bad_alloc&) {return 4;} catch(...) {return 2;}
 }
+
+// The analysis time window is the gap between two consecutive PresentFence
+// endpoints on one CompThread. Anchors are located by fence start time, the
+// composition behind each anchor is the reverse link, and the analysis frame
+// range comes from the AOSP frame preceding that composition. Python supplies
+// pre-identified application frames; native owns measurement only.
+// Output: status, frame-a, frame-b, range start, range end, anchor-a fence,
+// anchor-b fence, anchor-a composition, anchor-b composition, gap start,
+// gap end, reserved.
+// Status: 0 resolved, 1 no qualifying gap, 2 no anchor point before the window
+// endpoint, 3 no preceding application frame, 4 ambiguous anchor, 5 every
+// over-threshold gap breaks serial continuity, 6 no composition markers.
+PERFSAGE_KERNEL int perfsage_fence_application_range(const FenceMarker* input,size_t count,
+        const int64_t* appframes,size_t appcount,int64_t start,int64_t end,int64_t threshold,
+        int64_t* output,size_t capacity) try {
+    if((count&&!input)||(appcount&&!appframes)||!output||capacity<12||end<=start||threshold<=0)return 2;
+    std::fill(output,output+12,int64_t(-1));
+    const std::regex vsync("vsyncId[:=]([0-9]+)",std::regex::icase);
+    const std::regex frame("(?:doFrame|DrawFrames?|drawFrame)[ (]+([0-9]+)",std::regex::icase);
+    const std::regex flag("(?:transactionFlag:)?\\[([0-9]+),([0-9]+)\\]");
+    const std::regex fence_key("PresentFence_([0-9]+) +([0-9]+)");
+    std::vector<Marker> parsed(count);
+    std::unordered_map<int64_t,size_t> ids;
+    std::unordered_map<std::string,std::vector<size_t>> waits;
+    std::vector<size_t> comps,fence_markers;
+    for(size_t i=0;i<count;++i) {
+        const auto& x=input[i];if(!x.name||!x.thread||x.end<x.start)return 2;
+        if(x.id>=0)ids.emplace(x.id,i);
+        const auto& p=(parsed[i]=classify_marker(x,vsync,frame,flag,fence_key));
+        if(p.comp)comps.push_back(i);
+        if(p.wait)waits[p.fence_key].push_back(i);
+        else if(!p.fence_key.empty())fence_markers.push_back(i);
+    }
+    if(comps.empty()){output[0]=6;return 0;}
+    struct Endpoint {int64_t endpoint,fence,comp,start;};
+    std::map<int64_t,std::vector<Endpoint>> streams;
+    for(auto comp:comps) {
+        auto link=link_present_fence(input,parsed,ids,comp,fence_markers,waits);
+        streams[input[comp].tid].push_back(Endpoint{link.endpoint,link.fence,
+            static_cast<int64_t>(comp),input[link.fence].start});
+    }
+    int64_t best_overlap=-1,best_duration=-1,best_end=-1;
+    const std::vector<Endpoint>* chosen=nullptr;size_t chosen_prev=0,chosen_cur=0;
+    bool broken_continuity=false;
+    for(auto& entry:streams) {
+        auto& rows=entry.second;
+        std::stable_sort(rows.begin(),rows.end(),[](const Endpoint& a,const Endpoint& b){
+            return std::make_pair(a.endpoint,a.comp)<std::make_pair(b.endpoint,b.comp);});
+        for(size_t j=1;j<rows.size();++j) {
+            const auto& previous=rows[j-1];const auto& current=rows[j];
+            auto gap=current.endpoint-previous.endpoint;
+            if(gap<=threshold)continue;
+            auto overlap=std::max(int64_t(0),std::min(current.endpoint,end)-
+                std::max(previous.endpoint,start));
+            if(overlap<=0)continue;
+            const auto& cf=parsed[current.fence];const auto& pf=parsed[previous.fence];
+            if(cf.fence_sequence>=0 && cf.fence_sequence!=pf.fence_sequence+1) {
+                broken_continuity=true;continue;
+            }
+            if(std::make_tuple(overlap,gap,current.endpoint)>
+               std::make_tuple(best_overlap,best_duration,best_end)) {
+                best_overlap=overlap;best_duration=gap;best_end=current.endpoint;
+                chosen=&rows;chosen_prev=j-1;chosen_cur=j;
+            }
+        }
+    }
+    if(chosen==nullptr){output[0]=broken_continuity?5:1;return 0;}
+    // Anchors are located by fence start time, not by endpoint order.
+    auto anchor=[&](const std::vector<Endpoint>& rows,int64_t limit,int64_t* fence,int64_t* comp) {
+        int64_t best_start=-1,best_fence=-1;size_t best=0;bool ambiguous=false;
+        for(size_t j=0;j<rows.size();++j) {
+            if(rows[j].start>=limit)continue;
+            if(rows[j].start>best_start) {
+                best_start=rows[j].start;best=j;best_fence=rows[j].fence;ambiguous=false;
+            } else if(rows[j].start==best_start && rows[j].fence!=best_fence) ambiguous=true;
+        }
+        if(best_start<0)return 2;
+        if(ambiguous)return 4;
+        *fence=rows[best].fence;*comp=rows[best].comp;
+        return 0;
+    };
+    int64_t fence_a=-1,comp_a=-1,fence_b=-1,comp_b=-1;
+    const auto& rows=*chosen;
+    int status=anchor(rows,rows[chosen_prev].endpoint,&fence_a,&comp_a);
+    if(!status)status=anchor(rows,rows[chosen_cur].endpoint,&fence_b,&comp_b);
+    if(status){output[0]=status;return 0;}
+    // The frame is the nearest AOSP frame that ended before its composition
+    // started; overlapping compositions never lend their own frame.
+    auto preceding=[&](int64_t comp)->int64_t {
+        int64_t selected=-1;
+        for(size_t i=0;i<appcount;++i) {
+            const auto* r=appframes+4*i;
+            if(r[2]<r[1])return -2;
+            if(!r[3]||r[2]>input[comp].start)continue;
+            if(selected<0 || std::make_pair(r[2],r[1])>
+               std::make_pair(appframes[4*selected+2],appframes[4*selected+1]))
+                selected=static_cast<int64_t>(i);
+        }
+        return selected;
+    };
+    int64_t frame_a=preceding(comp_a);
+    if(frame_a==-2){output[0]=-1;return 2;}
+    int64_t frame_b=preceding(comp_b);
+    if(frame_b==-2){output[0]=-1;return 2;}
+    if(frame_a<0||frame_b<0){output[0]=3;return 0;}
+    output[0]=0;output[1]=frame_a;output[2]=frame_b;
+    output[3]=std::min(appframes[4*frame_a+1],appframes[4*frame_b+1]);
+    output[4]=std::max(appframes[4*frame_a+2],appframes[4*frame_b+2]);
+    output[5]=fence_a;output[6]=fence_b;output[7]=comp_a;output[8]=comp_b;
+    output[9]=rows[chosen_prev].endpoint;output[10]=rows[chosen_cur].endpoint;
+    return 0;
+} catch(const std::bad_alloc&) {return 4;} catch(...) {return 2;}
 
 // Projection ordering is numeric too: supported roots first, decreasing
 // clipped critical-path impact, stable source order. No rule names cross ABI.

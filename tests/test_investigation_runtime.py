@@ -119,6 +119,58 @@ def test_run_pool_is_reused_across_executions_and_capacity_is_restored():
         assert runtime._capacity==2
 
 
+def test_concurrent_borrowers_keep_independent_capacity_on_one_shared_pool():
+    """Case executions borrow one run-owned pool; slots stay per execution."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    with ThreadPoolExecutor(max_workers=2,thread_name_prefix='shared-roots') as shared:
+        runtime=InvestigationRuntime(4,executor=shared)
+        assert runtime.pool is shared
+        first_entered=Event();second_holding=Event();first_read=Event();observed=[]
+        def first():
+            with runtime.capacity(1):
+                first_entered.set()
+                assert second_holding.wait(timeout=10)
+                observed.append((1,runtime._capacity))
+                first_read.set()
+        def second():
+            assert first_entered.wait(timeout=10)
+            with runtime.capacity(2):
+                second_holding.set()
+                assert first_read.wait(timeout=10)
+                observed.append((2,runtime._capacity))
+        with ThreadPoolExecutor(max_workers=2) as callers:
+            for future in (callers.submit(first),callers.submit(second)):
+                future.result(timeout=10)
+        # Both borrowers hold slots at once, so a shared instance value would
+        # make each observe the other borrower's slots instead of its own.
+        assert sorted(observed)==[(1,1),(2,2)]
+        assert runtime._capacity==4
+
+
+def test_concurrent_first_use_claims_one_pool(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from perfsage.vnext import investigation_runtime as module
+    jobs=[InvestigationJob(target,{}, {}) for target,_ in observations()]
+    monkeypatch.setattr(module,'evaluate_source',lambda payloads,cancel_path:[True for _ in payloads])
+    created=[];real=module.ThreadPoolExecutor
+    def counting(*args,**kwargs):
+        pool=real(*args,**kwargs);created.append(pool);return pool
+    monkeypatch.setattr(module,'ThreadPoolExecutor',counting)
+    runtime=InvestigationRuntime(2);barrier=Barrier(2);used=[]
+    def compute():
+        barrier.wait(timeout=10)
+        assert list(runtime.compute_many(jobs))==[True,True]
+        used.append(runtime.pool)
+    with ThreadPoolExecutor(max_workers=2) as callers:
+        for future in [callers.submit(compute) for _ in range(2)]:
+            future.result(timeout=10)
+    assert len(created)==1
+    assert runtime.pool is created[0] and all(row is created[0] for row in used)
+    runtime.pool.shutdown(wait=True)
+
+
 def test_absolute_only_root_is_computed_once_with_independent_validation(monkeypatch):
     from perfsage.analysis import pipeline
     target=observations()[0][0]

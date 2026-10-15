@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from dataclasses import dataclass
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Lock, local
 
 
 def window_input(observation):
@@ -65,15 +66,31 @@ class InvestigationRuntime:
     def __init__(self,workers,check=lambda:None,cancel_path=None,executor=None):
         self.workers=max(1,int(workers));self.check=check;self.cancel_path=cancel_path;self.pool=executor
         self.owns_pool=executor is None
-        self._capacity=self.workers
+        # Case executions borrow one run-owned pool concurrently, so the slot
+        # budget belongs to each borrowing execution, not to the shared
+        # instance.  Pool creation is claimed once for the same reason.
+        self._capacity_state=local()
+        self._pool_lock=Lock()
+
+    @property
+    def _capacity(self):
+        return getattr(self._capacity_state,'value',self.workers)
 
     @contextmanager
     def capacity(self,workers):
         """Reuse the run-owned pool without exceeding this execution's slots."""
         previous=self._capacity
-        self._capacity=min(self.workers,max(1,int(workers)))
+        self._capacity_state.value=min(self.workers,max(1,int(workers)))
         try:yield self
-        finally:self._capacity=previous
+        finally:self._capacity_state.value=previous
+
+    def _ensure_pool(self):
+        pool=self.pool
+        if pool is not None:return pool
+        with self._pool_lock:
+            if self.pool is None:
+                self.pool=ThreadPoolExecutor(max_workers=self.workers,thread_name_prefix='root-investigation')
+            return self.pool
 
     def __enter__(self):return self
 
@@ -102,14 +119,13 @@ class InvestigationRuntime:
                 for (position,_),value in zip(members,values):results[position]=value
             yield from results
             return
-        if self.pool is None:
-            self.pool=ThreadPoolExecutor(max_workers=self.workers,thread_name_prefix='root-investigation')
+        pool=self._ensure_pool()
         pending=[];iterator=iter(batches);results=[None]*len(jobs)
         def submit():
             self.check()
             try:members=next(iterator)
             except StopIteration:return False
-            future=self.pool.submit(evaluate_source,[job.payload() for _,job in members],self.cancel_path)
+            future=pool.submit(evaluate_source,[job.payload() for _,job in members],self.cancel_path)
             pending.append((members,future));return True
         try:
             for _ in range(self._capacity):

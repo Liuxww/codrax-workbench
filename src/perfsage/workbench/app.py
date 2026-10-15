@@ -48,8 +48,6 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     version_catalog=VersionCatalog(store,version_provider) if version_provider else None
     version_capacity=BoundedSemaphore(2)
     with store.db(write=True) as db:
-        from .version_lifecycle import initialize
-        initialize(db)
         if version_provider:db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('version-provider',?)",(encode(version_provider.settings),))
         else:db.execute("DELETE FROM settings WHERE key='version-provider'")
     if assistant_model is not None:
@@ -125,10 +123,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         job=identity('job');now=time.time()
         db.execute('INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,dataset_id,engine_request_id,created,updated,scheduled_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
                    (job,project,actor['id'],kind,key,digest,encode(request),'queued',dataset,identity('eng') if kind=='analysis' else None,now,now,scheduled_at))
+        from .job_intents import enqueue
+        enqueue(db,job,1,'start')
         from .job_choices import creation_choices
         profile=db.execute('SELECT name FROM profiles WHERE id=? AND revision=?',(request.get('profile_id'),request.get('profile_revision'))).fetchone()
         choices=creation_choices(db,request,kind,dataset,profile['name'] if profile else None,scheduled_at)
         db.execute('UPDATE jobs SET projection=? WHERE id=?',(encode(dict(creation_choices=choices)),job))
+        from .version_lifecycle import mark_cleanup_due
+        mark_cleanup_due(db,job,[dataset] if dataset else request.get('dataset_ids',[]))
         audit(db,actor['id'],'job.submit',job,project,dict(scheduled_at=scheduled_at) if scheduled_at is not None else None)
         return dict(db.execute('SELECT * FROM jobs WHERE id=?',(job,)).fetchone())
 
@@ -173,7 +175,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             items=[]
             for candidate_id in group.get('candidate_ids',by_id):
                 if candidate_id not in by_id:raise WorkbenchError('version_candidate_not_found',404)
-                item=by_id[candidate_id];identity_key=(group['side'],group['version_id'],item['id'],item['revision'])
+                item=by_id[candidate_id];identity_key=(group['side'],group['product_id'],group['version_id'],item['id'],item['revision'])
                 if identity_key in objects:raise WorkbenchError('duplicate_version_candidate')
                 objects.add(identity_key);items.append(item)
             if not items:raise WorkbenchError('version_selection_unresolved',409)
@@ -196,24 +198,29 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         with store.db(write=True) as db:
             old=replay_registration(db,project,actor['id'],key,groups)
             if old:return old
-            from .version_lifecycle import require_import_capacity
-            require_import_capacity(db,project,groups)
             dataset=identity('dataset')
             db.execute('INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES(?,?,?,?,?,?)',
                        (dataset,project,actor['id'],'registered',encode(frozen_request),time.time()))
-            from .version_lifecycle import claim
-            claim(db,dataset)
+            from .version_lifecycle import adopt_for_cleanup
+            adopt_for_cleanup(db,dataset)
             audit(db,actor['id'],'version.selection_registered',dataset,project)
             preparation=(queued(db,actor,project,'prepare',dict(metadata_only=True),key+'-metadata',dataset)
                          if frozen_request['version_auxiliary_prepare'] else None)
         return dict(id=dataset,job_id=preparation['id'] if preparation else None,
                     status='queued' if preparation else 'registered')
 
+    @app.get(API+'/version-datasets')
+    def version_dataset_list(request:Request):
+        user(request)
+        from .version_lifecycle import listing
+        with store.db() as db:return listing(db)
+
     @app.get(API+'/version-capacity')
     def version_capacity_status(request:Request):
+        """Compatibility projection; registration is no longer capacity-gated."""
         user(request)
-        from .version_lifecycle import snapshot
-        with store.db() as db:return snapshot(db)
+        from .version_lifecycle import legacy_capacity
+        with store.db() as db:return legacy_capacity(db)
 
     @app.delete(API+'/datasets/{dataset_id}')
     async def dataset_delete(dataset_id:str,request:Request):
@@ -469,7 +476,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             row=db.execute('SELECT project_id,status FROM jobs WHERE id=?',(job_id,)).fetchone()
             if not row:raise WorkbenchError('not_found',404)
             if row['status'] not in ('accepted','queued','ready','preparing','running','stopping'):raise WorkbenchError('task_not_active',409)
-            db.execute('UPDATE jobs SET cancel_requested=1,updated=? WHERE id=?',(time.time(),job_id))
+            from .job_authority import request_cancel
+            request_cancel(db,job_id)
             audit(db,actor['id'],'admin.task_stop',job_id,row['project_id'],{'reason':value['reason'].strip()})
         if scheduler:scheduler.notify_revocation()
         return {'id':job_id,'cancel_requested':True}
@@ -698,7 +706,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.post(API+'/projects/{project}/jobs',status_code=202)
     async def submit(project:str,request:Request):
         actor=user(request,True);auth.authorize(actor,project,'task.submit')
-        value=await body(request,('request_key','dataset_ids','dataset_roles','profile_id','kind','mode','windows','history_ids','application_name','frame_platform','frame_platform_by_side','scheduled_at','duration_threshold_ms','analysis_intensity','test_case_name'),('request_key','dataset_ids','profile_id','kind'))
+        value=await body(request,('request_key','dataset_ids','dataset_roles','profile_id','kind','mode','windows','history_ids','application_name','frame_platform','frame_platform_by_side','scheduled_at','duration_threshold_ms','frame_interval_threshold_ms','fence_gap_threshold_ms','analysis_intensity','test_case_name'),('request_key','dataset_ids','profile_id','kind'))
         if 'test_case_name' in value:
             from .case_selection import validate
             validate(value['test_case_name'])
@@ -716,9 +724,18 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if value['kind'] not in TASK_KINDS or value.get('mode','frame_duration') not in MODES:raise WorkbenchError('invalid_analysis_kind')
         if value['kind']=='startup':value.pop('mode',None)
         if 'duration_threshold_ms' in value:
-            from .contracts import duration_threshold
+            from .contracts import analysis_threshold,duration_threshold
             if value['kind']!='trace' or value.get('mode','frame_duration')!='frame_duration':raise WorkbenchError('invalid_duration_threshold')
             value['duration_threshold_ms']=duration_threshold(value['duration_threshold_ms'])
+        else:
+            from .contracts import analysis_threshold
+        # Each threshold belongs to exactly one detector; a mismatched pair is rejected.
+        if 'frame_interval_threshold_ms' in value:
+            if value['kind']!='trace' or value.get('mode','frame_duration')!='frame_interval':raise WorkbenchError('invalid_analysis_threshold')
+            value['frame_interval_threshold_ms']=analysis_threshold(value['frame_interval_threshold_ms'])
+        if 'fence_gap_threshold_ms' in value:
+            if value['kind']!='fence-gap':raise WorkbenchError('invalid_analysis_threshold')
+            value['fence_gap_threshold_ms']=analysis_threshold(value['fence_gap_threshold_ms'])
         if not isinstance(value['request_key'],str) or not 1<=len(value['request_key'])<=128:raise WorkbenchError('invalid_request_key')
         if not isinstance(value['dataset_ids'],list) or not value['dataset_ids'] or len(value['dataset_ids'])>100:raise WorkbenchError('invalid_datasets')
         if any(not isinstance(item,str) or not item for item in value['dataset_ids']):raise WorkbenchError('invalid_datasets')
@@ -726,6 +743,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if 'dataset_roles' in value:
             from .dataset_roles import validate_roles
             validate_roles(value['dataset_roles'],value['dataset_ids'])
+        elif len(value['dataset_ids'])>1:
+            # Roles are never defaulted for a comparison: they decide which side
+            # each dataset contributes, and the console always states them.
+            raise WorkbenchError('dataset_roles_required',400,'多份数据必须各自指定目标或基线角色。')
         if not isinstance(value['profile_id'],str) or not value['profile_id']:raise WorkbenchError('invalid_profile')
         if not isinstance(value.get('history_ids',[]),list) or len(value.get('history_ids',[]))>100:raise WorkbenchError('invalid_history_selection')
         if any(not isinstance(item,str) or not item for item in value.get('history_ids',[])):raise WorkbenchError('invalid_history_selection')
@@ -841,12 +862,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if current['status']!=row['status']:raise WorkbenchError('state_conflict',409)
             if action=='rerun':result=queued(db,actor,row['project_id'],row['kind'],json.loads(row['request']),rerun['request_key'],row['dataset_id'])
             elif action=='cancel':
-                db.execute('UPDATE jobs SET cancel_requested=1,updated=? WHERE id=?',(time.time(),job_id));result=dict(current)
+                from .job_authority import request_cancel
+                result=request_cancel(db,job_id,expected_attempt=current['attempt'])
             else:
                 from .version_lifecycle import check_job
                 check_job(db,row['kind'],json.loads(row['request']),row['dataset_id'],ignore_job=job_id)
-                projection=json.loads(row['projection'] or '{}');projection['resume_actor']=actor['id']
-                db.execute("UPDATE jobs SET status='queued',cancel_requested=0,explicit_resume=1,projection=?,updated=? WHERE id=?",(encode(projection),time.time(),job_id));result=dict(current)
+                from .job_authority import request_resume
+                result=request_resume(db,job_id,current['attempt'],current['status'],actor['id'])
+                if result is None:raise WorkbenchError('state_conflict',409)
             audit(db,actor['id'],'job.'+action,job_id,row['project_id'])
         if scheduler:scheduler.notify_revocation()
         return {'id':result['id'],'accepted':True}

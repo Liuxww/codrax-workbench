@@ -51,6 +51,15 @@ def prioritize_conclusions(causes, *, preserve_primary=True):
     return first + [dict(row, rank=index+len(first)+1) for index, (row, _) in enumerate(measured)]
 
 
+def measured_impact_order(causes, impact=None):
+    """Largest measured impact first; unknown impact stays last and keeps order."""
+    read = conclusion_impact_ms if impact is None else impact
+    def key(cause):
+        amount = read(cause)
+        return -(amount if amount is not None else -1)
+    return sorted(causes, key=key)
+
+
 def mechanism_impact_threshold(start,end,policy=None):
     policy=policy or {}
     return max(1,int(float(policy.get('mechanism_min_impact_ms',1))*1e6),

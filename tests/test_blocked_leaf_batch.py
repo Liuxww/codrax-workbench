@@ -69,12 +69,12 @@ def test_recursive_fact_delivery_batches_selected_episodes_without_changing_scop
     query={'sleep_wakeup_min_duration_us':.05}
     original=sleep_kernel.blocked_leaves_many;calls=[]
     monkeypatch.setattr(sleep_kernel,'blocked_leaves_many',lambda f,w:[None]*len(w))
-    expected=pipeline._sleep_scope_facts(deepcopy(raw),7,0,230,functions,'python',{},query)
+    expected=pipeline._sleep_investigations(deepcopy(raw),7,0,230,functions,'python',{},query)
     def batch(rows,windows):
         calls.append(windows)
         return original(rows,windows)
     monkeypatch.setattr(sleep_kernel,'blocked_leaves_many',batch)
-    actual=pipeline._sleep_scope_facts(deepcopy(raw),7,0,230,functions,'python',{},query)
+    actual=pipeline._sleep_investigations(deepcopy(raw),7,0,230,functions,'python',{},query)
     assert actual==expected
     assert calls==[[(0,100),(120,220)]]
     assert actual['skipped_short_sleep_count']==1

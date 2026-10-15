@@ -16,8 +16,11 @@ def register(client,headers,base,selected,key='selection'):
 def submit(app,client,headers,base,ids,key='analysis'):
     with app.state.store.db(write=True) as db:
         db.execute('INSERT OR IGNORE INTO profiles(id,name,config) VALUES(?,?,?)',('test-profile','test',json.dumps({'workers':1})))
+    # A multi-dataset submission always states each dataset's role.
+    roles={dataset:'target' for dataset in ids}
+    if len(ids)>1:roles[ids[1]]='baseline'
     reply=client.post(base+'/jobs',headers=headers,json=dict(
-        request_key=key,dataset_ids=ids,profile_id='test-profile',kind='trace'))
+        request_key=key,dataset_ids=ids,dataset_roles=roles,profile_id='test-profile',kind='trace'))
     assert reply.status_code==202,reply.text
     return reply.json()['id']
 
@@ -39,7 +42,9 @@ def fake_engine(monkeypatch):
     monkeypatch.setattr(worker.tasks,'execute_task',execute)
     monkeypatch.setattr(worker.tasks,'task_status',lambda *args,**kwargs:dict(run_id='synthetic-engine',status='completed'))
     from perfsage.workbench import artifacts
-    monkeypatch.setattr(artifacts,'publish_job',lambda *args,**kwargs:None)
+    # This fixture isolates acquisition, but publication must explicitly ack
+    # acceptance under the atomic terminal-state publication contract.
+    monkeypatch.setattr(artifacts,'publish_job',lambda *args,**kwargs:True)
     return submitted
 
 

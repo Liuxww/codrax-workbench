@@ -423,7 +423,7 @@ def _marked_frame_trace_window(finding,hypothesis):
     return window
 
 
-def _mark_supplementary_frame_causes(window,finding,causes):
+def _mark_supplementary_frame_causes(window,finding,causes,primary_rank=1):
     """Locate each displayed mechanism root in the same frame evidence view."""
     if not window:return None
     frame_start=int(finding.get('start_ns') or 0)
@@ -439,7 +439,7 @@ def _mark_supplementary_frame_causes(window,finding,causes):
         names[str(row.get('thread_id'))]=str(row.get('thread_name') or '')
     causes_with_marks=[]
     if window.get('evidence_events') or window.get('evidence_relations'):
-        causes_with_marks.append(dict(rank=1,title=window.get('evidence_cause') or '确定性根因'))
+        causes_with_marks.append(dict(rank=primary_rank,title=window.get('evidence_cause') or '确定性根因'))
     for cause in causes:
         rank=int(cause.get('rank') or 0)
         matched=False
@@ -724,27 +724,37 @@ def _pattern_title(pattern,has_baseline=True):
 
 
 
-def _project_frame_trace(finding, hypothesis, target, baseline, interval):
+def _stamp_base_evidence_rank(window,rank):
+    """Number the deterministic primary's own marks like its list position."""
+    if rank==1:return window
+    for mark in (window or {}).get('evidence_events') or []:
+        if mark.get('rank') is None:mark['rank']=rank
+    return window
+
+
+def _project_frame_trace(finding, hypothesis, target, baseline, interval, primary_rank=1):
     """Project existing conclusions onto frame and interval charts."""
     from ..analysis.explanations import mark_explanations
     target_window = _marked_frame_trace_window(finding, hypothesis)
-    extra_causes = target['analysis_results'][1:]
-    primary=target['analysis_results'][0] if target['analysis_results'] else {}
+    results=target['analysis_results']
+    primary=next((row for row in results if row.get('rank')==primary_rank),None)
+    if primary is None:primary=results[0] if results else {}
+    extra_causes=[row for row in results if row is not primary]
     primary_markers=(primary.get('trace_markers') if primary.get('root_cause') not in
                      (None,'','原因待确认','原因未明确') else None)
     if target_window is None and (extra_causes or baseline or primary_markers) and (finding.get('result') or {}).get('frame_trace_window'):
         target_window = deepcopy(finding['result']['frame_trace_window'])
         target_window['main_thread_key'] = str(finding.get('thread_id') or '')
-    target_window = _mark_supplementary_frame_causes(target_window, finding, extra_causes)
-    if target_window and target['analysis_results'][0].get('trace_markers'):
-        target_window = _mark_supplementary_frame_causes(target_window, finding, [target['analysis_results'][0]])
+    target_window = _mark_supplementary_frame_causes(target_window, finding, extra_causes, primary_rank)
+    if target_window and primary.get('trace_markers'):
+        target_window = _mark_supplementary_frame_causes(target_window, finding, [primary], primary_rank)
     if target_window and extra_causes:
         target_window = mark_explanations(target_window, int(
             finding['start_ns']), int(finding['end_ns']), extra_causes)
     if hypothesis.get('network_detail') and target_window:
         from ..analysis.network import add_network_tracks
         target_window = _mark_supplementary_frame_causes(
-            target_window, finding, [target['analysis_results'][0]])
+            target_window, finding, [primary], primary_rank)
         target_window = add_network_tracks(target_window, int(
             finding['start_ns']), int(finding['end_ns']), [hypothesis])
     baseline_window = (baseline.get('result', {}).get('frame_trace_window') if baseline else None)
@@ -764,10 +774,20 @@ def _project_frame_trace(finding, hypothesis, target, baseline, interval):
             chart_end = chart.get('end_ns') or chart_start + \
                 int(float(chart.get('duration_ms') or 0)*1e6)
             _mark_supplementary_frame_causes(chart, dict(finding, start_ns=chart_start, end_ns=chart_end),
-                                             [cause for cause in target['analysis_results'] if cause.get('trace_markers')])
+                                             [cause for cause in results if cause.get('trace_markers')], primary_rank)
             trace_evidence['target'] = mark_explanations(
-                chart, chart_start, chart_end, target['analysis_results'])
+                chart, chart_start, chart_end, results)
+    _stamp_base_evidence_rank(trace_evidence.get('target') if trace_evidence else None, primary_rank)
     return trace_evidence
+
+
+def _ordered_difference_causes(finding,profile):
+    """Order measured pair differences by impact for the frame's conclusion list."""
+    if not profile.get('problem_overview_enabled'):return None
+    from ..analysis.impact import measured_impact_order
+    upstream=(finding.get('comparison') or {}).get('investigation') or {}
+    return [dict(cause,rank=index+1) for index,cause in
+            enumerate(measured_impact_order(upstream.get('causes') or []))]
 
 
 def _scheduler_threads(finding):
@@ -924,6 +944,12 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             if lock_cause.get('lock_kind') not in JAVA_LOCK_KINDS:continue
             markers=lock_cause.get('trace_markers') or [dict(name=(hypothesis.get('wait_detail') or {}).get('marker') or '')]
             lock_cause['lock_owners']=java_lock_owners(finding,markers)
+        primary_rank = 1
+        if profile.get('problem_overview_enabled'):
+            from .problem_overview import cause_summary,normalize_supplementary,order_frame_conclusions
+            target['problem_causes']=cause_summary(finding,target,hypothesis)
+            target['analysis_results'],primary_rank=order_frame_conclusions(
+                normalize_supplementary(target['analysis_results']),target['problem_causes'])
         baseline_data = None
         if baseline:
             baseline_result = baseline.get('result') or {}
@@ -951,15 +977,12 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                 baseline_data['scheduler_accounting']=('main_thread_time' if 'frame_display_states_ns' in baseline_result
                                                        else 'joint_thread_time')
                 baseline_data['scheduler_threads']=_scheduler_threads(baseline)
-        trace_evidence = _project_frame_trace(finding, hypothesis, target, baseline, interval)
+        trace_evidence = _project_frame_trace(finding, hypothesis, target, baseline, interval, primary_rank)
         from .paired_frame_report import project_difference, project_causes, conclusion_mode
         measurements = project_difference(finding, baseline, trace_evidence) if baseline else []
-        differences = project_causes(finding, trace_evidence) if baseline else []
+        differences = project_causes(finding, trace_evidence,
+                                     _ordered_difference_causes(finding, profile)) if baseline else []
         mode = conclusion_mode(differences)
-        if profile.get('problem_overview_enabled'):
-            from .problem_overview import cause_summary,normalize_supplementary
-            target['problem_causes']=cause_summary(finding,target,hypothesis)
-            target['analysis_results']=normalize_supplementary(target['analysis_results'])
         frames.append(dict(frame_key=finding['observation_id'], **scope, target=target, baseline=baseline_data,
                            interval_label=interval.get('interval_label') if interval else None,
                            baseline_match=(dict(matched=bool(baseline),
@@ -973,7 +996,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                            comparison_measurements=measurements,
                            difference_investigation=(comparison.get('investigation') or {}),
                            conclusion_mode=mode,
-                           key_evidence=([dict(rank=1, root_cause_id=hypothesis.get('mechanism', 'unknown'),
+                           key_evidence=([dict(rank=primary_rank, root_cause_id=hypothesis.get('mechanism', 'unknown'),
                                                high_load_threads=high_load_threads, io_file=io_other_files,
                                                other_functions=other_functions)]
                                          if high_load_threads or io_other_files or other_functions else []),
@@ -1402,7 +1425,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
         report['overview']['primary_root_cause_distribution']=report['overview']['root_cause_distribution']
         report['overview']['core_issues']=core
         report['overview']['root_cause_distribution']=distribution
-        report['overview']['problem_aggregation_basis']='all_supported_mechanisms'
+        report['overview']['problem_aggregation_basis']='frame_primary_conclusion'
         report['overview']['problem_aggregation_version']='supported-mechanism-overview/1'
     if profile['metric_kind']=='jank':
         from .page_distribution import page_distribution

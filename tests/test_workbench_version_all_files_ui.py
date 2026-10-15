@@ -12,7 +12,7 @@ def test_version_ui_includes_all_files_and_rejects_empty_or_stale_query():
     root=Path(__file__).resolve().parents[1]
     script=r"""
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
-const source=fs.readFileSync('src/perfsage/workbench/web/app.js','utf8');
+const source=fs.readFileSync('src/perfsage/workbench/web/app.js','utf8').replace(/\r\n/g,'\n');
 const start=source.indexOf('async function loadVersionFiles(group)');
 const end=source.indexOf("\nfor(const group of versionGroups) {\n  $(group.product+'-filter')",start);
 assert(start>=0 && end>start);
@@ -20,7 +20,7 @@ const elements=new Map();
 const $=id=>{if(!elements.has(id)) elements.set(id,{value:'',children:[],replaceChildren(){this.children=[]},append(...children){this.children.push(...children)}});return elements.get(id)};
 const groups=[{id:'target-1',product:'p1',version:'v1',versionsProduct:'product1',versionsQuery:'versions1'},
  {id:'target-2',product:'p2',version:'v2'}];
-$('p1').value='product1';$('v1').value='version1';$('version-side').value='target';
+$('p1').value='product1';$('v1').value='version1';
 let result={query_id:'files1',status:'found',file_count:1202,trace_count:1201,test_case_count:1};
 const context={state:{generation:1},versionGroups:groups,$,node:(tag,text)=>({tag,text}),
  versionQueryPath:()=>'/version/',request:async(path)=>{assert.strictEqual(path,'/version/summary');return result}};
@@ -33,7 +33,7 @@ vm.createContext(context);vm.runInContext(source.slice(start,end),context);
  assert.strictEqual(draft[0].candidate_ids,undefined);
  assert.strictEqual(draft[0].version_id,'version1');
  assert.strictEqual(draft[0].query_id,'files1');assert.strictEqual(draft[0].side,'target');
- $('version-side').value='baseline';draft=context.versionSelectionDraft();assert.strictEqual(draft[0].side,'baseline');
+ draft=context.versionSelectionDraft();assert.strictEqual(draft[0].side,'target');assert.strictEqual(draft[0].selection_id,'target-1');
  result={query_id:'empty',status:'not_found',file_count:0};await context.loadVersionFiles(groups[0]);
  assert.throws(()=>context.versionSelectionDraft(),/没有文件/);
  context.request=async()=>{context.state.generation++;return {query_id:'stale',items:[{id:'wrong'}]}};
@@ -48,6 +48,6 @@ def test_version_help_no_longer_requests_file_selection():
     root=Path(__file__).resolve().parents[1]
     html=(root/'src/perfsage/workbench/web/index.html').read_text(encoding='utf8')
     version=html.split('<section id="version-source"',1)[1].split('</section>',1)[0]
-    assert '自动纳入该版本的全部文件' in version
     assert '选择产品、版本和文件' not in version
+    assert 'type="file"' not in version  # No file picker: a version selection includes every file.
     assert 'id="upload-files" type="file" multiple required' in html

@@ -1271,12 +1271,15 @@ def test_running_checks_cpu_supply_before_function_load():
 
 
 def test_supply_impact_is_original_frame_duration_minus_full_supply_duration():
-    from perfsage.vnext.investigation import _running_supply
-    supply=_running_supply({
+    from perfsage.analysis.core import analyze_running_scope
+    resources={
         'target_running_intervals':[{'cpu':0,'start_ns':0,'end_ns':20_000_000}],
         'cpu_frequency_intervals':[{'cpu':0,'start_ns':0,'end_ns':20_000_000,'frequency':500}],
         'max_observed_cpu_frequency':1000,
-    },observed_duration_ns=100_000_000,running_ns=20_000_000,threshold_ms=95)
+    }
+    supply=analyze_running_scope(dict(start_ns=0,end_ns=100_000_000),
+        dict(states_ns={'running':20_000_000},resource_context=resources),{},20_000_000,
+        {'supply_threshold_ms':95}).supply
     assert supply['estimated_full_supply_duration_ns']==90_000_000
     assert supply['impact_duration_ns']==10_000_000
     assert supply['status']=='insufficient'

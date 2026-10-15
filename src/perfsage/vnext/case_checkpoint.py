@@ -101,20 +101,29 @@ COUNTERS = frozenset('eligible submitted succeeded supported candidate unknown f
 
 def _extend_diagnostics(result, rows):
     """Append into an owned accumulator, without copying prior list entries."""
+    additive={}
     for row in rows:
         for key, value in row.items():
             if isinstance(value, list):
                 result.setdefault(key, []).extend(value)
             elif key in COUNTERS and isinstance(value, (int, float)) and not isinstance(value, bool):
-                result[key] = result.get(key, 0) + value
+                values=additive.setdefault((key,None),[result.setdefault(key,0)])
+                values.append(value)
             elif key == 'ineligible_reasons':
                 counts = result.setdefault(key, {})
                 for reason, count in value.items():
-                    counts[reason] = counts.get(reason, 0) + count
+                    values=additive.setdefault((key,reason),[counts.setdefault(reason,0)])
+                    values.append(count)
             elif key == 'status' and key in result and result[key] != value:
                 result[key] = 'partial'
             elif key not in result:
                 result[key] = value
+    if additive:
+        from ..analysis.diagnostic_counters import reduce
+        reduced=reduce(list(additive.values()))
+        for (key,reason),value in zip(additive,reduced):
+            if key=='ineligible_reasons':result[key][reason]=value
+            else:result[key]=value
     return result
 
 
@@ -135,9 +144,10 @@ def operation_frames(receipts, limit=20000, sources=()):
     if sources:
         order = {row['source_id']: index for index, row in enumerate(sources)}
         rows.sort(key=lambda row: order[row['source_id']])
-    return dict(payloads[0], rows=rows[:limit],
-                omitted=sum(row['omitted'] for row in payloads) + max(0, len(rows)-limit),
-                unscoped=sum(row['unscoped'] for row in payloads))
+    from ..analysis.diagnostic_counters import reduce,positive_difference
+    omitted,unscoped=reduce([[row['omitted'] for row in payloads]+[positive_difference(len(rows),limit)],
+                             [row['unscoped'] for row in payloads]])
+    return dict(payloads[0],rows=rows[:limit],omitted=omitted,unscoped=unscoped)
 
 
 def combine(receipts, manifest, excluded, *, finding_projector=None):

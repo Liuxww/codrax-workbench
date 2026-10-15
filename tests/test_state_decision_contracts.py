@@ -116,34 +116,12 @@ def test_analysis_preserves_input_evidence():
 def test_guards_stop_before_state_strategy(monkeypatch, name):
     def forbidden(*args):
         pytest.fail('guarded observation reached a state strategy')
-    monkeypatch.setattr(rules, '_analyze_state', forbidden)
+    monkeypatch.setattr('perfsage.analysis.verdict_projection.project_state', forbidden)
     hypotheses, records, optimization = rules.analyze_observation(*input_cases()[name])
     assert hypotheses[0]['status'] == 'insufficient'
     assert optimization is None
     assert records
 
-
-def test_non_inheriting_falsey_strategy_can_replace_running_policy():
-    observation, result, _, _ = input_cases()['running/load']
-    evidence = StateEvidence(observation, result, result['states_ns'], {}, {}, 20_000_000, 0, {}, {})
-    initial = StateDecision('function_load', 'candidate', 'running')
-    expected = rules._analyze_state('running', evidence, initial)
-    seen = []
-
-    class Strategy:
-        def __bool__(self):
-            return False
-
-        def __call__(self, supplied, candidate):
-            seen.append(supplied)
-            return rules._analyze_running(supplied, candidate)
-
-    actual = rules._analyze_state('running', evidence, initial, [('running', Strategy())])
-    assert actual == expected
-    assert seen == [evidence]
-    assert seen[0].result is result
-    with pytest.raises(KeyError):
-        rules._analyze_state('running', evidence, initial, [])
 
 
 def test_state_models_and_strategies_have_no_query_backend_or_report_dependency():

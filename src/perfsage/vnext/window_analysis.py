@@ -54,6 +54,14 @@ _FRAME_BOOKKEEPING = re.compile(
 _FRAME_DRAW_WORK = re.compile(
     r'(?:^|[#.: ])(?:traversal|performTraversals|draw|measure|layout|recordView|syncAndDrawFrame)(?:$|[ #(])',
     re.I)
+# Upper bound of the reverse frame search, not the analysis scope itself. The
+# scope is whatever the kernel measures inside this band.
+_FENCE_SCOPE_SEARCH_NS = 1_000_000_000
+
+
+def _refresh_threshold_ns(refresh_hz):
+    """Two refresh periods: the one long-frame and fence-gap threshold."""
+    return 2 * int(round(1e9 / float(refresh_hz or 60)))
 
 
 def _candidate_frames(raw, start_ns, end_ns, limit=256, frame_platform='all'):
@@ -392,7 +400,7 @@ def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
 
 def _window_frame_decision(frames,start_ns,end_ns,refresh_hz):
     from ..analysis.fence_chain import application_window_indices
-    period=int(round(1e9/float(refresh_hz or 60)));threshold=2*period
+    period=int(round(1e9/float(refresh_hz or 60)));threshold=_refresh_threshold_ns(refresh_hz)
     span,p,c,prior=application_window_indices(frames,start_ns,end_ns,threshold)
     decision=dict(kind='short_frames' if frames else 'no_frame',representative=None,
         threshold_ns=threshold,refresh_period_ns=period)
@@ -760,13 +768,45 @@ def _discover_window_frames(request,raw,lookback_ns):
             _candidate_frames(raw,request.start_ns,request.end_ns,frame_platform=request.frame_platform))
 
 
+def _fence_application_scope(raw,start_ns,end_ns,threshold_ns,frame_platform):
+    """Ask the kernel which application frames an over-threshold fence gap points back to.
+
+    Discovery inside the search band is broad on purpose; the band only bounds
+    how far the reverse lookup may reach, it never becomes the analysis scope.
+    """
+    from ..analysis.fence_chain import fence_application_range
+    appframes,_=_candidate_frames(raw,max(0,start_ns-_FENCE_SCOPE_SEARCH_NS),end_ns,
+        limit=1_000_000,frame_platform=frame_platform)
+    return fence_application_range(raw,appframes,start_ns,end_ns,threshold_ns)
+
+
+def _frame_scope_record(scope):
+    """Compact JSON-stable audit of where the analysis scope came from."""
+    def identity(row):
+        return None if not row else dict(thread_id=int(row['thread_id']),name=str(row.get('name') or ''),
+            start_ns=int(row['start_ns']),end_ns=int(row['end_ns']))
+    return dict(status=int(scope['status']),range_start_ns=int(scope['range_start_ns']),
+        range_end_ns=int(scope['range_end_ns']),gap_start_ns=int(scope['gap_start_ns']),
+        gap_end_ns=int(scope['gap_end_ns']),frame_a=identity(scope.get('frame_a')),
+        frame_b=identity(scope.get('frame_b')),anchor_a=identity(scope.get('anchor_a')),
+        anchor_b=identity(scope.get('anchor_b')),composition_a=identity(scope.get('composition_a')),
+        composition_b=identity(scope.get('composition_b')))
+
+
 def _select_window_scope(request: WindowRequest, trace: WindowTrace, *, facts_query=None) -> WindowSelection:
     raw=trace.raw;start_ns=request.start_ns;end_ns=request.end_ns
     lookback_ns=3*int(round(1e9/float(request.refresh_hz)))
     if request.kind=='fence-gap':
-        frames,truncated=_relevant_frames(raw,start_ns,end_ns,lookback_ns=lookback_ns,
-            frame_platform='aosp' if request.frame_platform=='guest' else request.frame_platform)
-        decision=_window_frame_decision(frames,start_ns,end_ns,request.refresh_hz)
+        platform='aosp' if request.frame_platform=='guest' else request.frame_platform
+        scope=_fence_application_scope(raw,start_ns,end_ns,_refresh_threshold_ns(request.refresh_hz),platform)
+        # A fence-derived range replaces the fixed lookback; without one the
+        # established lookback stands, and the origin stays explicit.
+        located=scope['status']==0
+        left,right=(int(scope['range_start_ns']),int(scope['range_end_ns'])) if located else (start_ns,end_ns)
+        frames,truncated=_relevant_frames(raw,left,right,lookback_ns=lookback_ns,frame_platform=platform)
+        decision=_window_frame_decision(frames,left,right,request.refresh_hz)
+        decision.update(frame_scope_source='fence_reverse_range' if located else 'fixed_lookback_fallback',
+            frame_scope=_frame_scope_record(scope))
         decision=_fence_frame_decision(raw,frames,start_ns,end_ns,lookback_ns,decision)
         if facts_query is not None:
             from .window_gap_scope import extend_busy_gap
@@ -932,6 +972,16 @@ def _group_window_findings(ranked: RankedCandidates, selection: WindowSelection,
     return findings
 
 
+def _fence_gap_threshold_ns(request, frame_decision):
+    """Task-level fence gap threshold, compared against two consecutive fence end times.
+
+    Only this comparison changes: the frame-window decision and the fence frame
+    selection keep using the refresh-derived period.
+    """
+    value=getattr(request,'fence_gap_ms',None)
+    return frame_decision['threshold_ns'] if value is None else int(round(float(value)*1_000_000))
+
+
 def _collect_window_interval(request: WindowRequest, facts_query: FactsQuery, selection: WindowSelection, trace: WindowTrace) -> IntervalEvidence:
     if selection.frame_decision and 'reverse_chains' in selection.frame_decision:
         decision=selection.frame_decision
@@ -979,7 +1029,9 @@ def _collect_window_interval(request: WindowRequest, facts_query: FactsQuery, se
     if kind == 'fence-gap' and frame_decision['kind'] in ('short_frames', 'fence_frame'):
         context_fences = _fence_markers(raw, max(0, start_ns-lookback_ns), end_ns)
         interval_chart = _interval_trace_chart(raw, frames, swaps, context_fences,
-                                               start_ns, end_ns, lookback_ns, backend, threshold_ns=frame_decision['threshold_ns'], facts_query=facts_query)
+                                               start_ns, end_ns, lookback_ns, backend,
+                                               threshold_ns=_fence_gap_threshold_ns(request,frame_decision),
+                                               facts_query=facts_query)
         if interval_chart:
             interval_trace_evidence = dict(title='区间及前序 Trace 证据',
                                            description='同一时间轴对照应用主线程、同进程 RenderThread 与 PresentFence 线程；浅黄为观测区间。',
@@ -1097,7 +1149,8 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all', 
                                 int(round(window['start_ms'] * 1_000_000)),
                                 int(round(window['end_ms'] * 1_000_000)),
                                 (config.get('jank_detection') or {}).get('refresh_hz', 60),
-                                config.get('constraints') or {})
+                                config.get('constraints') or {},
+                                (config.get('jank_detection') or {}).get('fence_gap_ms'))
         outside = _outside_window_result(trace, request, bounds_reader)
         if outside is not None:
             results.append(outside)
@@ -1366,8 +1419,8 @@ def run_window_rows(input_rows, workspace, *, kind, download_workers=4,trace_wor
         raise ValueError('kind must be fence-gap or startup')
     if frame_platform not in ('all','aosp','harmony','guest'):
         raise ValueError('frame_platform must be all, aosp, harmony or guest')
-    if not 1 <= int(trace_workers) <= 32:
-        raise ValueError('Trace workers must be between 1 and 32')
+    if not 1 <= int(trace_workers) <= 64:
+        raise ValueError('Trace workers must be between 1 and 64')
     if kind == 'startup':
         from .startup_windows import run_startup_rows
         startup_config=dict(analysis_config) if analysis_config is not None else load_configuration(config_path)

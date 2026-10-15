@@ -310,10 +310,13 @@ def acquire_traces(rows, cache_root, *, workers=4, timeout_seconds=120,
                     raise ValueError('Trace URL has no supported file suffix or recognizable .sys payload')
             filename = digest.hexdigest() + suffix
             destination = cache_root / filename
-            if destination.is_file() and destination.stat().st_size == length:
-                temporary.unlink()
-            else:
-                os.replace(str(temporary), str(destination))
+            # Distinct URLs can publish the same content-addressed file.
+            # Only publication is serialized; reads and hashing stay parallel.
+            with budget_lock:
+                if destination.is_file() and destination.stat().st_size == length:
+                    temporary.unlink()
+                else:
+                    os.replace(str(temporary), str(destination))
             return dict(path=str(destination), downloaded=True, cache_hit=False,
                         size_bytes=length, sha256=digest.hexdigest(), key=key, filename=filename)
         except Exception:

@@ -163,7 +163,9 @@ def prepare(path,*,frame_rows=None):
                 collect_name_refs(position,row,baseline_rows,decisions[decision_positions[identity]])
             for source_path,tids in name_records[name_positions[position]]:
                 name_ids.setdefault(source_path,set()).update(tids)
-        names=[[source_path,list(recover_thread_names(source_path,tids,{}).items())] for source_path,tids in name_ids.items()]
+        from .phase_progress import PhaseProgress
+        with PhaseProgress('thread_name_recovery',sources=len(name_ids)):
+            names=[[source_path,list(recover_thread_names(source_path,tids,{}).items())] for source_path,tids in name_ids.items()]
         write_result(asset_path(path),dict(schema=SCHEMA,source_identity=list(reader.identity),
             supersedes_sha256=_digest(existing) if existing is not None else None,
             source_sha256=_digest(reader),display_scopes=[row.get('scope') or {} for row in display_summaries],

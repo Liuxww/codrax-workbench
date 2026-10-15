@@ -255,7 +255,7 @@ grep 'stage=operation_' '<工作区>/logs/<job-id>-<attempt>.log'
 
 1. 在组合入口装配窄 provider 接口：元数据调用和下载流；显式传截止时间及取消能力。协议模块只校验数据，不负责网络、进程或数据库。
 2. 产品/版本/文件查询入口已实现，保存服务端快照与 provider 修订；路径见配置与运行文档。
-3. 前端逐级加载选项，用户明确选择文件及目标/基线，使用服务保存的查询引用提交，禁止信任浏览器修改的 size/hash/revision。
+3. 前端逐级加载选项，用户明确选择文件；接入时不选择目标/基线，由前端按工作台当前占用自动判定空闲侧后随请求提交，使用服务保存的查询引用提交，禁止信任浏览器修改的 size/hash/revision。
 4. 复用现有 prepare 作业和 worker，在受控落盘位置下载，核验后调用共用输入准备流程。不要另建一套取消/恢复状态机。
 5. 冻结请求保存 provider ID/revision、产品/构建 ID/revision、查询快照、文件 ID/revision/size/hash、侧别和 request_key；来源保存在 datasets.request/manifest 和 audit。相同幂等请求复用原作业，新导入保留新观测。
 6. 只有下载、校验、准备完成的登记资产才可进入原分析提交接口。历史仍由用户明确选择。现有普通 Trace、Fence、启动分析继续走共用规则。

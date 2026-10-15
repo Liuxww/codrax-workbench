@@ -568,116 +568,35 @@ def _reference_merge_interval_numbers(results):
 
 def _sleep_investigations(raw,tid,start_ns,end_ns,functions,backend,operators,query):
     from .analysis.sleep_source import drive
-    native=drive(raw,tid,start_ns,end_ns,functions,backend,operators,query,_sleep_scope_facts,query_snapshot)
-    return native if native is not None else _sleep_scope_facts(raw,tid,start_ns,end_ns,functions,backend,operators,query)
+    native=drive(raw,tid,start_ns,end_ns,functions,backend,operators,query,_project_sleep_facts,query_snapshot)
+    return native if native is not None else dict(minimum_duration_us=query.get('sleep_wakeup_min_duration_us',100),
+        segments=[],blocker_ranking=[],top_blocker=None,skipped_short_sleep_count=0,
+        status='native_scope_unsupported',causal_claim=False)
 
 
-def _sleep_scope_facts(raw,tid,start_ns,end_ns,functions,backend,operators,query):
-    minimum_ns=int(float(query.get('sleep_wakeup_min_duration_us',100))*1000)
-    path=tuple(query.get('_sleep_investigation_path',()))
-    depth_limit=max(0,int(query.get('max_wakeup_depth',8)))
-    budget=query.get('_sleep_investigation_budget')
-    if budget is None:budget={'remaining':max(0,int(query.get('max_wakeup_nodes',256)))}
-    stop=(None if query.get('_native_sleep_delivery') else 'dependency_cycle' if tid in path else 'depth_budget_exhausted'
-          if len(path)>=depth_limit else 'node_budget_exhausted' if budget['remaining']<=0 else None)
-    if stop:
-        return dict(minimum_duration_us=minimum_ns/1000,segments=[],blocker_ranking=[],
-                    top_blocker=None,status=stop,skipped_short_sleep_count=0)
-    if not query.get('_native_sleep_delivery'):budget['remaining']-=1
-    path=path+(tid,)
-    segments=[];skipped=0
-    prepared=query.get('_sleep_source_plan')
-    state_rows=[] if prepared is not None else raw.get('states',{}).get(str(tid),[])
-    fact_index=raw.get('_fact_query_index')
-    if fact_index is not None and prepared is None:
-        state_rows=fact_index.span_rows(('scheduler',str(tid)),state_rows,str(tid),start_ns,end_ns,
-            threads=lambda row:(str(tid),),bounds=lambda row:(row[0],row[1]))
-    scope=query.get('_sleep_scope_intervals') or [(start_ns,end_ns)]
-    episodes=((state,max(start_ns,int(state[0]),a),min(end_ns,int(state[1]),b))
-              for state in state_rows if state[2]=='sleep' and state[0]<end_ns and state[1]>start_ns
-              for a,b in scope if state[0]<b and state[1]>a)
-    selected=[]
-    for state,left,right in episodes:
-        if right-left<minimum_ns:skipped+=1
-        else:selected.append((state,left,right))
-    from .analysis.sleep_kernel import blocked_leaves_many
-    leaves=blocked_leaves_many(functions,[(left,right) for _,left,right in selected])
-    for (state,left,right),native_leaf in zip(selected,leaves):
-        graph=wakeup_graph(raw,int(tid),left,right,
-            max_depth=int(query.get('max_wakeup_depth',8)),
-            max_nodes=int(query.get('max_wakeup_nodes',256)),backend=backend,
-            operators=operators,latest_root_only=True)
-        ranking=_rank_wakeup_blockers(graph,tid,raw.get('thread_names',{}))
-        top=ranking[0] if ranking else None
-        leaf=(functions[int(native_leaf[0])] if native_leaf[0]>=0 else None) if native_leaf is not None else _blocked_leaf(functions,left,right)
-        from .analysis.frame_scope import blocked_call
-        blocked=((functions[int(native_leaf[1])] if native_leaf[1]>=0 else None) if native_leaf is not None else blocked_call(functions,leaf))
-        segment=dict(start_ns=left,end_ns=right,duration_ns=right-left,
-            source_lines=[state[3],state[4]],blocked_function=(blocked or {}).get('name'),
-            blocked_function_id=(blocked or {}).get('id'),
-            blocked_evidence_function=(leaf or {}).get('name'),
-            blocked_evidence_function_id=(leaf or {}).get('id'),wakeup_source_graph=graph,
-            blocker_ranking=ranking,top_blocker=top)
-        segments.append(segment)
-    from .analysis.sleep_source import aggregate as aggregate_sleep
-    if prepared is not None:
-        from .analysis.sleep_source import project_segments
-        from .analysis.sleep_source import project_aggregate
-        segments,skipped=project_segments(raw,functions,prepared,_blocked_leaf)
-        native_aggregate=project_aggregate(segments,prepared['aggregate'])
-    else:
-        native_aggregate=aggregate_sleep(segments) if backend in ('numpy','cpp') else None
-    if native_aggregate is None:
-        ranking,segments=_aggregate_sleep_segments(segments)
-    else:ranking,segments=native_aggregate
+def _project_sleep_facts(raw,tid,start_ns,end_ns,functions,backend,operators,query):
+    """Restore one completed native dependency node, without issuing queries."""
+    prepared=query['_sleep_source_plan']
+    from .analysis.sleep_source import project_segments,project_aggregate
+    segments,skipped=project_segments(raw,functions,prepared,_blocked_leaf)
+    ranking,segments=project_aggregate(segments,prepared['aggregate'])
     top=ranking[0] if ranking else None
+    state_values=prepared['states']
     if top and top['intervals']:
-        if prepared is not None:
-            state_values=prepared['states']
-        else:
-            operator_key=str(top['thread_id'])
-            if operator_key not in operators:
-                operators[operator_key]=StateDurationOperator(raw.get('states',{}).get(operator_key,[]),STATES)
-            operator=operators[operator_key]
-            stats=operator.query([(row['start_ns'],row['end_ns']) for row in top['intervals']],backend)
-            state_values={name:sum(int(values[index]) for values in stats)
-                          for index,name in enumerate(STATES)}
-        blocker_state=(prepared['dominant_state'] if prepared is not None else
-                       max(state_values,key=state_values.get) if any(state_values.values()) else None)
-        top['states_ns']=state_values;top['dominant_state']=blocker_state
-        if blocker_state in ('running','runnable','d','io','sleep'):
-            nested=query.get('_sleep_source_facts')
-            if nested is None:
-                from .analysis.sleep_source import fact_requests
-                intervals=[(row['start_ns'],row['end_ns']) for row in top['intervals']]
-                nested_queries=fact_requests(top['thread_id'],intervals,
-                    'all' if state_values.get('sleep',0)>0 else blocker_state,depth_limit,
-                    query.get('max_wakeup_nodes',256),query.get('sleep_wakeup_min_duration_us',100))
-                nested=query_snapshot(raw,nested_queries,backend)
-            # A terminal Running blocker has only the measured identity view.
-            # Do not allocate a complete intermediate function tree which is
-            # overwritten below. Sleep descendants still need their original
-            # pre-presentation identities for the next native request.
+        top['states_ns']=state_values
+        top['dominant_state']=prepared['dominant_state']
+        if prepared['dominant_state'] in STATES:
+            nested=query['_sleep_source_facts']
             measured_functions=(_prepare_blocker_functions(nested,top['thread_id'])
                 if state_values.get('running',0)>0 and not state_values.get('sleep',0) else None)
             top['result']=_merge_interval_results(nested,prepared_functions=measured_functions)
-            if query.get('_native_sleep_delivery') and state_values.get('sleep',0)>0:
-                # Borrow the pre-presentation identity view for the next node.
-                # Running labels are namespaced later; upstream Sleep evidence
-                # must retain the same IDs as recursive reference delivery.
+            if state_values.get('sleep',0)>0:
                 query['_sleep_source_child_functions']=top['result'].get('functions',[])
-            if state_values.get('sleep',0)>0 and not query.get('_native_sleep_delivery'):
-                intervals=[(row['start_ns'],row['end_ns']) for row in top['intervals']]
-                upstream_query=dict(query,_sleep_investigation_path=path,
-                    _sleep_investigation_budget=budget,_sleep_scope_intervals=intervals)
-                upstream=_sleep_investigations(raw,top['thread_id'],intervals[0][0],intervals[-1][1],
-                    top['result'].get('functions',[]),backend,operators,upstream_query)
-                top['result']['sleep_investigation']=upstream
             if state_values.get('running',0)>0 and measured_functions is None:
                 top['result']['functions']=_prepare_blocker_functions(nested,top['thread_id'])
-    return dict(minimum_duration_us=minimum_ns/1000,segments=segments,skipped_short_sleep_count=skipped,
-                blocker_ranking=ranking,top_blocker=top,
-                status='ready' if top and top.get('result') else 'dependency_unresolved')
+    return dict(minimum_duration_us=query.get('sleep_wakeup_min_duration_us',100),
+        segments=segments,skipped_short_sleep_count=skipped,blocker_ranking=ranking,top_blocker=top,
+        status='ready' if top and top.get('result') else 'dependency_unresolved')
 
 
 def _prepare_blocker_functions(parts,thread_id):
@@ -696,32 +615,6 @@ def _prepare_blocker_functions(parts,thread_id):
         lambda index,tid,value:('sleep-blocker',index,value),identity_from_node=True)
 
 
-def _aggregate_sleep_segments(segments):
-    """Independent compatibility oracle for unsupported native scopes."""
-    segments=sorted(segments,key=lambda row:(-row['duration_ns'],row['start_ns']))
-    aggregate={}
-    for segment in segments:
-        for blocker in segment['blocker_ranking']:
-            item=aggregate.setdefault(blocker['thread_id'],dict(thread_id=blocker['thread_id'],
-                thread_name=blocker.get('thread_name',''),depth=blocker.get('depth',1),direct=False,
-                intervals=[],segment_contributions=[],responsibility_ns=0,delegated_ns=0))
-            item['depth']=min(item['depth'],blocker.get('depth',1));item['direct']|=blocker.get('direct',False)
-            item['responsibility_ns']+=int(blocker.get('responsibility_ns') or 0)
-            item['delegated_ns']+=int(blocker.get('delegated_ns') or 0)
-            item['intervals'].extend((row['start_ns'],row['end_ns']) for row in blocker.get('intervals',[]))
-            item['segment_contributions'].append(dict(start_ns=segment['start_ns'],end_ns=segment['end_ns'],
-                contribution_ns=blocker['contribution_ns'],blocked_function=segment.get('blocked_function'),
-                blocked_function_id=segment.get('blocked_function_id')))
-    ranking=[]
-    for item in aggregate.values():
-        merged_intervals=_merged_intervals(item.pop('intervals'))
-        item['intervals']=[dict(start_ns=left,end_ns=right) for left,right in merged_intervals]
-        item['contribution_ns']=sum(right-left for left,right in merged_intervals)
-        item['representative_segment']=max(item['segment_contributions'],
-            key=lambda row:(row['contribution_ns'],row['end_ns']))
-        ranking.append(item)
-    ranking.sort(key=lambda row:(-row['contribution_ns'],row['depth'],row['thread_id']))
-    return ranking,segments
 
 
 def file_digest(path):
@@ -2103,14 +1996,15 @@ _WINDOW_EVIDENCE_COLLECTORS: Tuple[EvidenceCollector, ...] = (
 )
 
 
-def query_snapshot(raw, queries, backend):
+def query_snapshot(raw, queries, backend,*,_native_source_batches=None):
     """Shared query facade: hydrate once, batch intervals, collect and project facts."""
     # A frame participant can have a different dominant state. Collect the
     # existing shared evidence families for both, not just the main's branch.
     if raw.get('_compact_index_path') and not raw.get('_compact_hydrated'):
         if not queries:
             return []
-        return query_snapshot(_hydrate_query_facts(raw, queries,prepare_states=backend in ('cpp','numpy')), queries, backend)
+        return query_snapshot(_hydrate_query_facts(raw, queries,prepare_states=backend in ('cpp','numpy')), queries, backend,
+            _native_source_batches=_native_source_batches)
     from .aosp_frame_identity import frame_id
     def android_frame_query(query):
         if (not (query.get('include_frame_trace') or query.get('frame_vsync_id') is not None)
@@ -2133,10 +2027,10 @@ def query_snapshot(raw, queries, backend):
         raw=dict(raw,_fact_query_index=fact_index)
 
     with fact_index.query_scope():
-        return _query_registered_snapshot(raw,queries,backend,grouped,fact_index)
+        return _query_registered_snapshot(raw,queries,backend,grouped,fact_index,_native_source_batches)
 
 
-def _query_registered_snapshot(raw,queries,backend,grouped,fact_index):
+def _query_registered_snapshot(raw,queries,backend,grouped,fact_index,native_source_batches=None):
     """Query consumers borrow the same validated source within this invocation."""
     results=[None]*len(queries);state_operators={}
 
@@ -2148,7 +2042,18 @@ def _query_registered_snapshot(raw,queries,backend,grouped,fact_index):
         return state_operators[key]
 
     runtime = QueryRuntime(raw, queries, backend, state_operators, state_operator, fact_index)
-    source_measurements=_measure_source_queries(runtime,grouped)
+    if native_source_batches is None:
+        source_measurements=_measure_source_queries(runtime,grouped)
+    else:
+        source_measurements={}
+        if set(native_source_batches)!=set(grouped):raise RuntimeError('source investigation thread delivery mismatch')
+        for tid,items in grouped.items():
+            native,source=native_source_batches[tid]
+            windows=[(a,b) for _,a,b in items]
+            if len(native.totals)!=len(items):raise RuntimeError('source investigation window delivery mismatch')
+            competing,runnable=_project_competitor_rows(raw,source,windows,fact_index,native.competitors)
+            source_measurements[tid]=ThreadMeasurements(tid,items,native.totals,raw['functions'].get(tid,[]),
+                native.selected,native.values,competing,runnable,native)
     for tid, items in grouped.items():
         measured = source_measurements.get(tid)
         if measured is None:measured = _measure_thread_queries(runtime, tid, items)

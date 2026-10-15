@@ -59,8 +59,14 @@ def explicit_request(message):
 def named_datasets(message,context):
     rows=context.get('datasets',[])
     found=[]
+    tail_counts={}
+    for row in rows:tail_counts[row['id'][-8:]]=tail_counts.get(row['id'][-8:],0)+1
     for row in rows:
         names=[row['id']]+row.get('files',[])+([row['name']] if row.get('name') else [])
+        # Accept the 8-hex id tail the console displays for a dataset, but never
+        # when two visible datasets would share it: a collision is not permission
+        # to select either.
+        if tail_counts.get(row['id'][-8:])==1:names.append(row['id'][-8:])
         for version in row.get('versions',[]):
             if (re.search(r'版本|对比|比较|\bvs\b',message) or message.strip()==version['version_id']) and ('产品' not in message or version['product_id'] in message):
                 names.append(version['version_id'])
@@ -193,7 +199,10 @@ def command_plan(message,context):
         for name in {name for row in datasets for name in row.get('files',[]) if name in message}:
             if sum(name in row.get('files',[]) for row in datasets)>1 and not all(row['id'] in message for row in datasets):
                 return dict(action='chat',reply='文件名对应多份数据，请提供目标数据和基线数据的 ID。')
-        parameters=dict(dataset_ids=ids,analysis_kind='startup' if '启动' in message else 'trace')
+        parameters=dict(dataset_ids=ids)
+        # Never invent the analysis type: an unstated one falls back to the form.
+        if '启动' in message:parameters['analysis_kind']='startup'
+        elif re.search(r'丢帧|掉帧|卡顿|\bjank\b',message,re.I):parameters['analysis_kind']='trace'
         if '批量' in message:parameters['dataset_roles']={identity:'target' for identity in ids}
         else:
             roles={}
@@ -208,7 +217,7 @@ def command_plan(message,context):
         if cross:parameters['frame_platform_by_side']=cross
         return validate_plan(dict(action='submit_analysis',parameters=parameters),message,context)
     if len(datasets)==1 and any(message.strip()==version['version_id'] for version in datasets[0].get('versions',[])):
-        return validate_plan(dict(action='submit_analysis',parameters=dict(dataset_ids=[datasets[0]['id']],analysis_kind='trace')),message,context)
+        return validate_plan(dict(action='submit_analysis',parameters=dict(dataset_ids=[datasets[0]['id']])),message,context)
     for action,pattern in (
         ('history',r'历史.*(?:任务|分析|结果)|参考历史'),
         ('window_template',r'下载.*(?:时间窗|excel|模板)'),
@@ -228,6 +237,31 @@ def command_plan(message,context):
     return None
 
 
+ANALYSIS_KINDS = ('trace', 'startup', 'fence-gap')
+ANALYSIS_MODES = ('frame_duration', 'present_fence', 'jank_event_sync', 'frame_interval')
+# Only the detectors that compare against a millisecond threshold carry one;
+# the Fence detector decides by refresh opportunities and a tolerance ratio.
+THRESHOLD_FIELDS = {'frame_duration': 'duration_threshold_ms', 'frame_interval': 'frame_interval_threshold_ms'}
+
+
+def analysis_options_determined(parameters):
+    """Every analysis form option the console would otherwise default must be stated."""
+    if not parameters.get('frame_platform') and not parameters.get('frame_platform_by_side'): return False
+    kind = parameters.get('analysis_kind')
+    if kind not in ANALYSIS_KINDS: return False
+    if kind == 'fence-gap': return bool(parameters.get('fence_gap_threshold_ms'))
+    if kind == 'startup': return True
+    mode = parameters.get('mode')
+    if mode not in ANALYSIS_MODES: return False
+    field = THRESHOLD_FIELDS.get(mode)
+    return not field or bool(parameters.get(field))
+
+
+def analysis_is_determined(parameters):
+    """Automatic submission needs chosen data and every analysis option settled."""
+    return bool(parameters.get('dataset_ids')) and analysis_options_determined(parameters)
+
+
 def execution_mode(value,message,context):
     """Server-owned authorization decision, never accepted from model output."""
     action=value.get('action'); parameters=value.get('parameters') or {}
@@ -237,12 +271,23 @@ def execution_mode(value,message,context):
                   'window_template','history','projects','model_info','browse_directory'):return 'auto'
     if action=='submit_analysis' and parameters.get('dataset_ids') and (re.search(r'分析|对比|比较|跑|检查|\banaly[sz]e\b|\bcompare\b|\bvs\b',message,re.I) or any(message.strip()==version['version_id'] for row in (context or {}).get('datasets',[]) for version in row.get('versions',[]))):
         if re.search(r'对比|比较|compare',message,re.I) and len(parameters['dataset_ids'])>2 and 'baseline' not in parameters.get('dataset_roles',{}).values():return 'review'
+        if not analysis_is_determined(parameters):return 'review'
         return 'auto'
-    if action=='import_directory' and parameters.get('root_id') and parameters.get('relative_path'):return 'auto'
-    if action=='import_version' and parameters.get('version_name'):return 'auto'
-    if action=='source_comparison' and len(parameters.get('sources',[]))==2:return 'auto'
+    if action=='import_directory' and parameters.get('root_id') and parameters.get('relative_path'):
+        # Preparing inputs stays automatic; the analysis it starts is gated.
+        if parameters.get('analysis_kind') and not analysis_options_determined(parameters):return 'review'
+        return 'auto'
+    if action=='import_version' and parameters.get('version_name'):
+        if parameters.get('analysis_kind') and not analysis_options_determined(parameters):return 'review'
+        return 'auto'
+    if action=='source_comparison' and len(parameters.get('sources',[]))==2:
+        if not analysis_options_determined(parameters):return 'review'
+        return 'auto'
     if action in ('new_conversation','archive_conversation','delete_conversation','rename_conversation'):return 'auto'
-    if action=='import_links' and parameters.get('urls'):return 'auto'
+    if action=='import_links' and parameters.get('urls'):
+        # A link import that also starts an analysis is gated like a submission.
+        if parameters.get('analysis_kind') and not analysis_options_determined(parameters):return 'review'
+        return 'auto'
     if action in ('cancel','resume','rerun','archive','load-results','delete_job') and value.get('job_id'):
         if any(name==action and re.search(pattern,message,re.I) for name,pattern in JOB_WORDS):return 'auto'
     if action in ('delete_dataset','release_version') and len(parameters.get('dataset_ids',[]))==1:return 'auto'

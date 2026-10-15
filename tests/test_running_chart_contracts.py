@@ -4,7 +4,7 @@ from copy import deepcopy
 from pathlib import Path
 import re
 
-from perfsage.analysis import rules
+from perfsage.analysis import core
 from perfsage.vnext import window_analysis as windows, window_projection as projection
 
 
@@ -16,8 +16,8 @@ def test_function_candidates_preserve_delta_order_and_input_facts():
         dict(function='large', exclusive_running_delta_ns=1_000_000),
         dict(function='small', exclusive_running_delta_ns=2_000_000)])
     original=deepcopy((functions,comparison))
-    loads=rules._rank_running_functions(functions,None,comparison)
-    assert [row['name'] for row in loads.candidates]==['small','large']
+    loads=core.analyze_function_scope(functions,[],comparison,12_000_000,{})
+    assert loads.leaves[int(loads.native_selection[0])]['name']=='small'
     assert (functions,comparison)==original
 
 

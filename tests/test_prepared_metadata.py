@@ -97,6 +97,19 @@ def test_corrupt_derived_map_is_detected_and_reprepared(environment):
     assert for_analysis(store,dict(dataset_ids=[dataset]))['scopes']
 
 
+def test_version_source_identity_is_scoped_to_the_selection_group(environment):
+    """Two groups may return the same candidate id; the role cannot be the identity."""
+    from perfsage.workbench.prepared_metadata import source_identities
+    item=dict(id='shared-candidate',kind='trace',name='one.ftrace',revision='r',labels={})
+    request=dict(version_groups=[
+        dict(selection_id='target-1',side='target',items=[dict(item)]),
+        dict(selection_id='target-2',side='target',items=[dict(item)]),
+    ])
+    identities=source_identities(request)
+    assert set(identities)=={('target-1','shared-candidate'),('target-2','shared-candidate')}
+    assert len(identities)==2
+
+
 def test_analysis_hashes_shared_maps_once_outside_catalog_connection(environment,monkeypatch):
     from contextlib import contextmanager
     from perfsage import trace_pipeline_vnext

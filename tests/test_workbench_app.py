@@ -176,7 +176,7 @@ def test_explicit_trace_problem_request_is_not_routed_to_old_report(service):
     response=client.post('/api/workbench/v1/assistant/plan',json=dict(message='分析这个Trace的核心问题',profile_id=profile,attachment_ids=[dataset]),headers=headers)
     assert response.status_code==200
     result=response.json()
-    assert result['plan']['action']=='submit_analysis' and result['execution']=='auto'
+    assert result['plan']['action']=='submit_analysis' and result['execution']=='review'  # Analysis options are unstated.
     assert result['plan']['parameters']['dataset_ids']==[dataset]
 
 

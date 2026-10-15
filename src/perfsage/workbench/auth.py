@@ -280,7 +280,8 @@ class Auth:
             actor = projection.get('resume_actor', job['creator']) if isinstance(projection, dict) else job['creator']
             if actor == user_id:
                 revoked.append((time.time(), job['id']))
-        db.executemany('UPDATE jobs SET cancel_requested=1,updated=? WHERE id=?', revoked)
+        from .job_authority import request_cancel
+        for timestamp,job_id in revoked:request_cancel(db,job_id,now=timestamp)
 
     def _notify(self, user_id, project_id=None):
         if self.on_revoke:

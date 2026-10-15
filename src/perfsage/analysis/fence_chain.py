@@ -84,6 +84,47 @@ def match_application_frames(frames,chains):
     return [(i,int(owner)) for i,owner in enumerate(output) if owner>=0]
 
 
+def fence_application_range(raw,appframes,start_ns,end_ns,threshold):
+    """Locate the application frame range an over-threshold fence gap points back to.
+
+    Anchors are taken at fence start time, the composition behind each anchor is
+    the reverse link, and each end of the range is the AOSP frame preceding that
+    composition. Selection stays native; Python only assembles the catalogue.
+    """
+    from ..interval_ops import native_library
+    library=native_library();pointer=ctypes.POINTER(ctypes.c_int64)
+    if library is None or not hasattr(library,'perfsage_fence_application_range'):
+        raise RuntimeError('Fence application range kernel unavailable; rebuild the C++ analysis library')
+    if _bound(library,'perfsage_fence_chain_abi',())()!=6:
+        raise RuntimeError('Fence chain kernel unavailable; rebuild the C++ analysis library')
+    rows=catalogue(raw);names=raw.get('thread_names') or {}
+    ids={str(row['id']):i for i,row in enumerate(rows) if row.get('id') is not None}
+    encoded=[]
+    for row in rows:
+        name=row['name'].encode('utf-8');thread=row['thread_name']
+        owner=str(names.get(str(row['process_id']),names.get(row['process_id'],'')))
+        if 'surfaceflinger' in owner.lower():thread='SurfaceFlinger:'+thread
+        encoded.append(_Marker(int(row['start_ns']),int(row['end_ns']),row['thread_id'],row['process_id'],
+            ids.get(str(row.get('id')),-1),ids.get(str(row.get('parent_id')),-1),name,thread.encode('utf-8')))
+    markers=(_Marker*len(encoded))(*encoded) if encoded else None
+    frames=np.asarray([(r['thread_id'],r['start_ns'],r['end_ns'],r.get('marker_complete',True))
+        for r in appframes],dtype=np.int64).reshape((-1,4))
+    output=np.full(12,-1,dtype=np.int64)
+    call=_bound(library,'perfsage_fence_application_range',(ctypes.POINTER(_Marker),ctypes.c_size_t,
+        pointer,ctypes.c_size_t,ctypes.c_int64,ctypes.c_int64,ctypes.c_int64,pointer,ctypes.c_size_t))
+    if call(markers,len(encoded),frames.ctypes.data_as(pointer) if len(frames) else None,len(frames),
+            int(start_ns),int(end_ns),int(threshold),output.ctypes.data_as(pointer),12):
+        raise ValueError('Fence application range kernel rejected the marker catalogue')
+    value=[int(item) for item in output]
+    catalogue_row=lambda index:rows[index] if index>=0 else None
+    frame=lambda index:appframes[index] if index>=0 else None
+    return dict(status=value[0],frame_a=frame(value[1]),frame_b=frame(value[2]),
+        range_start_ns=value[3],range_end_ns=value[4],
+        anchor_a=catalogue_row(value[5]),anchor_b=catalogue_row(value[6]),
+        composition_a=catalogue_row(value[7]),composition_b=catalogue_row(value[8]),
+        gap_start_ns=value[9],gap_end_ns=value[10])
+
+
 def resolve(raw,start_ns,end_ns,platform):
     from ..interval_ops import native_library
     library=native_library()

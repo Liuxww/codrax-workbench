@@ -117,11 +117,8 @@ def delete_dataset(store,dataset_id,actor):
             with store.db(write=True) as db:
                 request['deletion']=dict(status='completed',at=time.time(),actor=actor['id'])
                 if request.get('version_groups'):
-                    from .version_lifecycle import LEASE,retained_owner
                     request['version_cleanup']=dict(status='released',at=time.time())
                 db.execute("UPDATE datasets SET status='deleted',request=?,error_code=NULL,revision=revision+1 WHERE id=?",(encode(request),dataset_id))
-                if request.get('version_groups'):
-                    db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',(LEASE,encode(dict(dataset_id=retained_owner(db)))))
                 audit(db,actor['id'],'dataset.deleted',dataset_id,data['project_id'],dict(retained_files=plan['retained']))
             return dict(id=dataset_id,deleted=True,retained_files=plan['retained'])
         except (OSError,WorkbenchError) as exc:

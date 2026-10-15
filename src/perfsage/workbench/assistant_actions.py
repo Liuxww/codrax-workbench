@@ -36,6 +36,19 @@ for _action in ('analysis','submit_analysis'):
     PARAMETERS[_action]+=('dataset_roles',)
 
 
+def _job_trace_names(db,job):
+    """Human handle for a task: the filenames it involves, bounded and ordered."""
+    try:frozen=json.loads(job.get('request') or '{}')
+    except (ValueError,TypeError):frozen={}
+    datasets=frozen.get('dataset_ids',[]) if isinstance(frozen,dict) else []
+    datasets=[value for value in datasets[:100] if isinstance(value,str)] if isinstance(datasets,list) else []
+    if isinstance(job.get('dataset_id'),str):datasets.append(job['dataset_id'])
+    if not datasets:return []
+    names=db.execute('SELECT DISTINCT name FROM assets WHERE dataset_id IN ('
+                     +','.join('?' for _ in datasets)+') ORDER BY name LIMIT 3',datasets).fetchall()
+    return [row['name'][:128] for row in names]
+
+
 def resource_context(store, selected_job_id=None, attachment_ids=None, message=''):
     """Bounded metadata only: no Trace, model configuration, credentials or paths."""
     if selected_job_id is not None and (not isinstance(selected_job_id, str) or not re.fullmatch(r'job-[a-f0-9]{32}', selected_job_id)):
@@ -44,16 +57,26 @@ def resource_context(store, selected_job_id=None, attachment_ids=None, message='
     if not isinstance(attachment_ids, list) or len(attachment_ids) > 10 or any(not isinstance(x, str) for x in attachment_ids) or len(set(attachment_ids)) != len(attachment_ids):
         raise WorkbenchError('invalid_assistant_attachments')
     with store.db() as db:
-        jobs = [dict(row) for row in db.execute('SELECT id,kind,status,created FROM jobs ORDER BY created DESC,id DESC LIMIT 20')]
+        jobs = [dict(row) for row in db.execute('SELECT id,kind,status,created,dataset_id,request FROM jobs ORDER BY created DESC,id DESC LIMIT 20')]
         # Explicit task identities must resolve across history, not only the recent page.
         identities=set(re.findall(r'(?<![a-f0-9])(?:job-[a-f0-9]{32}|[a-f0-9]{8})(?![a-f0-9])',message))
         for identity in identities:
-            historical=db.execute('SELECT id,kind,status,created FROM jobs WHERE id=? OR substr(id,-8)=? LIMIT 3',
+            historical=db.execute('SELECT id,kind,status,created,dataset_id,request FROM jobs WHERE id=? OR substr(id,-8)=? LIMIT 3',
                                   (identity,identity)).fetchall()
             jobs.extend(dict(row) for row in historical if not any(job['id']==row['id'] for job in jobs))
+        # A task is named by the files it touches; keep only that human handle in
+        # the dialogue context, never the frozen request or raw dataset identity.
+        for job in jobs:
+            job['trace_names']=_job_trace_names(db,job)
+            job.pop('dataset_id',None);job.pop('request',None)
         if selected_job_id and not db.execute('SELECT 1 FROM jobs WHERE id=?', (selected_job_id,)).fetchone():
             raise WorkbenchError('not_found', 404)
         datasets = [dict(row) for row in db.execute('SELECT id,status,request FROM datasets ORDER BY created DESC,id DESC LIMIT 30')]
+        # The 8-hex handle the console shows for a dataset must resolve as well,
+        # and across history, not only the recent page (mirrors the job lookup above).
+        for identity in identities:
+            for row in db.execute('SELECT id,status,request FROM datasets WHERE id=? OR substr(id,-8)=? LIMIT 3',(identity,identity)):
+                if not any(item['id']==row['id'] for item in datasets):datasets.append(dict(row))
         names=re.findall(r'[^\s`“”"，,]+\.(?:sys|ftrace|systrace|zip|xlsx)',message,re.I)
         if len(set(names))>30:raise WorkbenchError('invalid_assistant_context',message='一次最多指定 30 份数据；整批分析请提供目录或版本号。')
         for name in names:
@@ -104,9 +127,13 @@ def resolve_job(job_id, message, context):
     if selected and any(word in message for word in ('这个任务', '当前任务', '该任务', '当前打开', '这个报告','刚才那个','再跑一次','再分析一次')):
         if not job_id or job_id == selected:return selected
     literal=lambda identity:bool(re.search(r'(?<![a-f0-9])'+re.escape(identity)+r'(?![a-f0-9])',message))
+    named=lambda value:bool(re.search(r'(?<![A-Za-z0-9_.@+\-])'+re.escape(value)+r'(?![A-Za-z0-9_.@+\-])',message))
     if job_id and re.fullmatch(r'job-[a-f0-9]{32}', job_id) and literal(job_id):return job_id
+    # A task also answers to the files it touches, the title the console shows,
+    # not only its id; an ambiguous file must not select one task over another.
     matches = [row['id'] for row in (context or {}).get('jobs', [])
-               if literal(row['id']) or literal(row['id'][-8:])]
+               if literal(row['id']) or literal(row['id'][-8:])
+               or any(named(name) for name in (row.get('trace_names') or []) if name)]
     if len(matches) == 1 and (not job_id or job_id == matches[0]):return matches[0]
     if len(matches)>1:return ''
     if re.search(r'最新|最近|刚刚|刚才提交',message):

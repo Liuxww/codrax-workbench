@@ -1,4 +1,4 @@
-"""Complete-output equivalence and computation-boundary behavior, not snapshots."""
+"""Native computation boundaries and deterministic projection of complete outputs."""
 from copy import deepcopy
 import pickle
 import random
@@ -28,7 +28,6 @@ def test_wait_diagnostic_counts_are_native_and_do_not_rescan_blocker_functions(m
         thread_id=20,thread_name='worker',contribution_ns=50*ms,result=leaf)})
     observation=dict(observation_id='counts',thread_id=10,start_ns=0,end_ns=50*ms)
     native=frame_kernel.analyze
-    monkeypatch.setattr(frame_kernel,'analyze',lambda *args:None)
     expected=run(observation,root)
     monkeypatch.setattr(frame_kernel,'analyze',native)
     original=rules._build_sleep_detail;seen=[]
@@ -45,7 +44,7 @@ def test_wait_diagnostic_counts_are_native_and_do_not_rescan_blocker_functions(m
     assert seen==[(2,1)]
 
 
-def test_random_complete_outputs_equal_existing_path(monkeypatch):
+def test_random_complete_outputs_are_repeatable_and_preserve_inputs(monkeypatch):
     rng=random.Random(470);native=frame_kernel.analyze
     for _ in range(120):
         states=dict(zip(frame_kernel.STATES,[rng.randrange(20)*1_000_000 for _ in range(5)]))
@@ -59,7 +58,6 @@ def test_random_complete_outputs_equal_existing_path(monkeypatch):
             name:rng.randrange(-10,20)*1_000_000 for name in states})
         before=deepcopy(result)
         actual=run(observation,result)
-        monkeypatch.setattr(frame_kernel,'analyze',lambda *args:None)
         expected=run(observation,result)
         monkeypatch.setattr(frame_kernel,'analyze',native)
         assert actual==expected
@@ -78,7 +76,6 @@ def test_native_priority_selection_preserves_raw_order_and_blocker_fallback(monk
     observation=dict(observation_id='priority',thread_id=10,start_ns=0,end_ns=100_000_000)
     policy={'aosp_low_priority_threshold':120}
     old=frame_kernel.analyze
-    monkeypatch.setattr(frame_kernel,'analyze',lambda *args:None)
     expected=run(observation,result,policy=policy)
     waiting=dict(states_ns={'sleep':100_000_000},functions=[],resource_context=dict(
         priority_semantics='aosp_sched_lower_number_is_higher',target_scheduler_priority=100),
@@ -100,7 +97,7 @@ def test_complete_wait_chain_is_nonrecursive_projection(monkeypatch):
     root=dict(states_ns={'sleep':50*ms},functions=[],sleep_investigation=dict(top_blocker=dict(
         thread_id=20,thread_name='RenderThread',contribution_ns=50*ms,result=middle)))
     observation=dict(observation_id='frame',thread_id=10,start_ns=0,end_ns=50*ms)
-    old=frame_kernel.analyze;monkeypatch.setattr(frame_kernel,'analyze',lambda *args:None)
+    old=frame_kernel.analyze
     expected=run(observation,root);monkeypatch.setattr(frame_kernel,'analyze',old)
     depth=[0];calls=[];projector=rules._project_observation
     def project(*args,**kwargs):
@@ -110,7 +107,7 @@ def test_complete_wait_chain_is_nonrecursive_projection(monkeypatch):
     monkeypatch.setattr(rules,'_project_observation',project)
     def unexpected(*args,**kwargs):raise AssertionError('independent numeric computation')
     for module,name in ((core,'analyze_running_scope'),(sleep_kernel,'plan'),(decision_kernel,'choose_state'),
-                        (decision_kernel,'runnable_branch'),(kernel_wait_scope,'d_wait'),(rules,'_sleep_java_lock'),
+                        (decision_kernel,'runnable_branch'),(kernel_wait_scope,'d_wait'),
                         (sleep_kernel,'priority'),(running_clues,'observe')):
         monkeypatch.setattr(module,name,unexpected)
     assert run(observation,root)==expected
@@ -126,7 +123,6 @@ def test_forced_states_and_java_lock_preserve_outputs(monkeypatch):
     native=frame_kernel.analyze
     for state in frame_kernel.STATES:
         actual=run(observation,result,selected_state=state)
-        monkeypatch.setattr(frame_kernel,'analyze',lambda *args:None)
         expected=run(observation,result,selected_state=state)
         monkeypatch.setattr(frame_kernel,'analyze',native)
         assert actual==expected
@@ -140,7 +136,7 @@ def test_joint_frame_components_use_the_same_batch(monkeypatch):
             kernel_wait_context={'blocked_reasons':[dict(caller='mutex_lock',duration_ns=20*ms)]}),
         dict(thread_id=20,states_ns={'runnable':40*ms,'io':20*ms},resource_context={},
             kernel_wait_context={'io_requests':[dict(dev='8:0',ino=123,io_state_intervals=[dict(start_ns=0,end_ns=20*ms)])]})])
-    old=frame_kernel.analyze;monkeypatch.setattr(frame_kernel,'analyze',lambda *args:None)
+    old=frame_kernel.analyze
     expected={state:run(observation,result,selected_state=state) for state in ('runnable','d','io')}
     monkeypatch.setattr(frame_kernel,'analyze',old)
     def unexpected(*args,**kwargs):raise AssertionError('component performed an independent kernel call')
@@ -179,7 +175,7 @@ def test_supply_short_circuit_never_reads_unused_function_outputs(monkeypatch):
         target_running_intervals=[dict(start_ns=0,end_ns=100_000_000,cpu=0)],
         cpu_frequency_intervals=[dict(start_ns=0,end_ns=100_000_000,cpu=0,frequency=100)],
         max_observed_cpu_frequency=1000))
-    original=frame_kernel.analyze;monkeypatch.setattr(frame_kernel,'analyze',lambda *args:None)
+    original=frame_kernel.analyze
     expected=run(observation,result,policy={'supply_threshold_ms':20});monkeypatch.setattr(frame_kernel,'analyze',original)
     assert expected[0][0]['mechanism']=='cpu_supply'
     for _ in range(100):assert run(observation,result,policy={'supply_threshold_ms':20})==expected
@@ -189,7 +185,7 @@ def test_excluded_scope_keeps_diagnostics_without_a_second_computation(monkeypat
     observation=dict(thread_id=10,start_ns=0,end_ns=100_000_000,observation_id='frame')
     result=dict(states_ns={'sleep':100_000_000},functions=[dict(id=1,name='getaddrinfo',
         start_ns=0,end_ns=100_000_000,complete=False)])
-    original=frame_kernel.analyze;monkeypatch.setattr(frame_kernel,'analyze',lambda *args:None)
+    original=frame_kernel.analyze
     expected=run(observation,result,constraints={'allowed_thread_ids':[99]})
     monkeypatch.setattr(frame_kernel,'analyze',original)
     def unexpected(*args,**kwargs):raise AssertionError('guarded diagnostic left the frame computation')

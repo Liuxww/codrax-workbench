@@ -38,28 +38,31 @@ async function main() {
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
   run("state.datasets=[{id:'shared',name:'共享测试',source_type:'shared',status:'ready'},{id:'upload',name:'上传测试',source_type:'upload',status:'deletion_failed'},{id:'version',name:'版本测试',source_type:'version',status:'registered'}];renderDatasetManager()");
   assert.match(text(get('data-manager')),/共享测试.*共享目录.*上传测试.*重试删除.*版本获取/);
-  const oldRequest=run('request'),oldLoad=run('loadDatasets'),oldCapacity=run('loadVersionCapacity');
+  const oldRequest=run('request'),oldLoad=run('loadDatasets'),oldCapacity=run('loadVersionDatasets');
   context.confirm=()=>false;
   await run("deleteDataset(state.datasets[0])");assert.equal(run('state.datasets.length'),3);
   let deletedPath,confirmation;
   context.confirm=message=>{confirmation=message;return true;};
   context.captureDelete=async(path,options)=>{deletedPath=path;assert.equal(options.method,'DELETE');return {deleted:true};};
-  run("request=captureDelete;loadDatasets=async()=>{};loadVersionCapacity=async()=>{};state.datasetRoles={shared:'target'};state.recentDatasetIds=new Set(['shared'])");
+  run("request=captureDelete;loadDatasets=async()=>{};loadVersionDatasets=async()=>{};state.datasetRoles={shared:'target'};state.recentDatasetIds=new Set(['shared'])");
   await run("deleteDataset(state.datasets[0])");
   assert.equal(deletedPath,'/datasets/shared');assert.match(confirmation,/共享目录源文件保持不变/);
   assert.equal(run('state.datasets.length'),2);assert.equal(run("state.recentDatasetIds.has('shared')"),false);
   assert.equal(run("state.datasetRoles.shared"),undefined);
   context.restoreRequest=oldRequest;context.restoreLoad=oldLoad;context.restoreCapacity=oldCapacity;
-  run('request=restoreRequest;loadDatasets=restoreLoad;loadVersionCapacity=restoreCapacity;state.datasets=[]');
+  run('request=restoreRequest;loadDatasets=restoreLoad;loadVersionDatasets=restoreCapacity;state.datasets=[]');
   run("$('source-select').value='link';$('source-select').dispatchEvent(new Event('change'))");
   assert.equal(get('link-form').hidden,false);assert.equal(get('upload-form').hidden,true);assert.equal(get('directory-form').hidden,true);
   const oldJobs=run('loadJobs');const linkRequests=[];
   context.admitLink=async(path,options)=>{linkRequests.push({path,...options});if(linkRequests.length===1)throw Error('temporary');return {id:'link-dataset',job:{id:'link-job'}};};
-  run("request=admitLink;loadDatasets=async()=>{};loadJobs=async()=>{};state.project={id:'p'};$('link-urls').value='http://files/trace.sys';$('link-name').value='';$('link-side').value='baseline'");
+  run("request=admitLink;loadDatasets=async()=>{};loadJobs=async()=>{};state.project={id:'p'};$('link-urls').value='http://files/trace.sys';$('link-name').value=''");
   await assert.rejects(run('submitLinks()'),/temporary/);await run('submitLinks()');
   assert.equal(linkRequests[0].path,'/projects/p/download-links');
   assert.equal(linkRequests[0].body.request_key,linkRequests[1].body.request_key);
-  assert.equal(linkRequests[1].body.links[0].side,'baseline');
+  // Ingestion carries no target/baseline role; the analysis request decides it.
+  assert.equal(linkRequests[1].body.links.length,1);
+  assert.equal(linkRequests[1].body.links[0].url,'http://files/trace.sys');
+  assert.equal(linkRequests[1].body.links[0].side,undefined);
   assert.equal(run("state.recentDatasetIds.has('link-dataset')"),true);
   assert.match(text(run("progressNode({status:'running',progress:{phase:'download',downloaded_files:0,total_files:1,current_file:'trace.sys',downloaded_bytes:1048576}})")),/trace.sys.*1.0 MiB/);
   context.restoreJobs=oldJobs;run('request=restoreRequest;loadDatasets=restoreLoad;loadJobs=restoreJobs;state.project=null');
@@ -229,6 +232,11 @@ async function main() {
   assert.equal(get('kind-select').children.length,2);
   get('profile-select').value='profile';get('mode-select').value='frame_duration';
   get('kind-select').value='trace';assert.equal(run('analysisDraft().kind'),'fence-gap');
+  // Excel windows are analysed as fence gaps, so that threshold is the one offered.
+  assert.equal(get('fence-gap-threshold-field').hidden,false);
+  assert.equal(get('duration-threshold-field').hidden,true);
+  get('fence-gap-threshold-number').value='45';
+  assert.equal(run('analysisDraft().fence_gap_threshold_ms'),45);
   assert.equal(run('analysisDraft().analysis_intensity'),'medium');
   get('analysis-intensity').value='high';assert.equal(run('analysisDraft().analysis_intensity'),'high');
   assert.match(run('assistantAnalysisSummary(analysisDraft())'),/分析强度：高/);
@@ -253,6 +261,21 @@ async function main() {
     assert.equal(taskProgress.children[1].tag,'progress');assert.equal(taskProgress.children[1].value,3);
     assert.match(text(run("progressNode({status:'running',progress:{execution_progress:{stage:'startup_discovery',finished:2,total:5,unit:'windows'}}})")),/识别启动窗口.*2\/5 个窗口/);
     assert.match(text(run("progressNode({status:'running',progress:{execution_progress:{stage:'startup',finished:0,total:5,unit:'startups'}}})")),/启动分析.*0\/5 次启动/);
+  // Backend task steps replace the per-stage bar: the overall position advances
+  // across stage boundaries instead of restarting at each one.
+  const stepJob=run("progressNode({status:'running',elapsed_seconds:252,progress:{execution_progress:{stage:'investigate',finished:3,total:40,unit:'frames',step_index:3,step_total:6,step_label:'逐用例/逐帧分析'}}})");
+  assert.match(text(stepJob),/步骤 3\/6 · 逐用例\/逐帧分析/);
+  assert.match(text(stepJob),/本阶段 · 根因分析 · 3\/40 帧/);
+  assert.match(text(stepJob),/已用 4 分 12 秒 · 约剩 /);
+  const stepBar=stepJob.children.filter(item=>item.tag==='progress');
+  assert.equal(stepBar.length,1);assert.equal(stepBar[0].max,6);assert.equal(stepBar[0].value,3);
+  assert.equal(stepBar[0].attrs['aria-label'],'任务整体进度');
+  const laterStep=run("progressNode({status:'running',progress:{execution_progress:{stage:'analyze',finished:1,total:1,step_index:4,step_total:6,step_label:'汇总分析'}}})");
+  assert.equal(laterStep.children.filter(item=>item.tag==='progress')[0].value,4);
+  // Without a meaningful ratio the estimate stays withheld, and without elapsed
+  // time it is not claimed at all.
+  assert.match(text(run("progressNode({status:'running',elapsed_seconds:20,progress:{execution_progress:{stage:'import',finished:0,total:5,step_index:1,step_total:6,step_label:'接入数据'}}})")),/已用 20 秒 · 估算中/);
+  assert.doesNotMatch(text(run("progressNode({status:'running',progress:{execution_progress:{stage:'import',finished:1,total:5,step_index:2,step_total:6,step_label:'接入数据'}}})")),/估算中|约剩|已用/);
   await run("fillAssistantAnalysis({analysis_kind:'startup'})");assert.equal(run('analysisDraft().kind'),'startup');
   get('kind-select').value='trace';assert.equal(run('analysisDraft().kind'),'trace');
   assert.equal(get('mode-field').hidden,false);assert.equal(get('mode-select').disabled,false);
@@ -377,6 +400,17 @@ async function main() {
   get('duration-threshold').value='50';get('duration-threshold').listeners.input();assert.equal(get('duration-threshold-number').value,'50');
   get('duration-threshold-number').value='2500';get('duration-threshold-number').listeners.input();
   assert.equal(get('duration-threshold').max,'2500');assert.equal(run('analysisDraft().duration_threshold_ms'),2500);
+  // Each detector exposes exactly its own threshold field.
+  get('mode-select').value='frame_interval';get('mode-select').listeners.change();
+  assert.equal(get('frame-interval-threshold-field').hidden,false);
+  assert.equal(get('duration-threshold-field').hidden,true);
+  get('frame-interval-threshold-number').value='40';
+  assert.equal(run('analysisDraft().frame_interval_threshold_ms'),40);
+  assert.equal(run('analysisDraft().duration_threshold_ms'),undefined);
+  get('frame-interval-threshold-number').value='0.5';
+  assert.throws(()=>run('analysisDraft()'),/至少为 1ms/);
+  get('frame-interval-threshold-number').value='40';
+  get('mode-select').value='frame_duration';get('mode-select').listeners.change();
   get('mode-select').value='jank_event_sync';get('mode-select').listeners.change();
   assert.equal(get('duration-threshold-field').hidden,true);assert.equal(run('analysisDraft().duration_threshold_ms'),undefined);
   get('mode-select').value='frame_duration';get('mode-select').listeners.change();
@@ -445,7 +479,7 @@ async function main() {
     openAnalysisDialog=()=>{versionDialogOpened=true;};`);
   let duplicateVersion=false;
   route=async(path,options)=>({body:
-    path==='/version-capacity'?{blocked_sides:[],active:false}:
+    path==='/version-datasets'?{datasets:[]}:
     path.endsWith('/version/products')?{query_id:'vp',items:[{id:'p1',name:'Music'},{id:'p2',name:'Other'}]}:
     path.endsWith('/version/versions')?{query_id:'vv-'+JSON.parse(options.body).selected_id,items:[{id:'v1',name:JSON.parse(options.body).selected_id==='p1' || duplicateVersion?'1.2.3':'2.0'}]}:
     path.endsWith('/version/summary')?{query_id:'vs',status:'found',file_count:1001,trace_count:1000}:
@@ -491,7 +525,7 @@ async function main() {
   assert.equal(JSON.parse(calls.findLast(x=>x.path.endsWith('/reset')).body).password,'synthetic-new-password');
   // Type mismatch rejects the entire batch before any upload.
   run("state.project={id:'p'};state.inputLimits={max_upload_bytes:10000}");
-  get('upload-kind').value='trace';get('upload-side').value='target';
+  get('upload-kind').value='trace';
   get('upload-files').files=[new Blob(['trace']),new Blob(['sheet'])];
   get('upload-files').files[0].name='sample.ftrace';get('upload-files').files[1].name='windows.XLSX';
   route=async()=>({body:{items:[]}});
@@ -527,11 +561,15 @@ async function main() {
   assert.match(text(get('version-target-1-files')),/1001/);
   const versionDraft=JSON.parse(run('JSON.stringify(versionSelectionDraft())'));
   assert.deepEqual(versionDraft,[{selection_id:'target-1',side:'target',product_id:'p1',version_id:'b1',query_id:'files-q'}]);
-  get('version-side').value='baseline';
-  assert.equal(JSON.parse(run('JSON.stringify(versionSelectionDraft())'))[0].side,'baseline');
-  assert.equal(run("versionSideBlocked({dataset_id:'target-data',blocked_sides:['target'],active:false})"),false);
-  assert.equal(run("versionSideBlocked({dataset_id:'target-data',blocked_sides:['target'],active:true})"),true);
-  get('version-side').value='target';
+  // Every registered version dataset is listed with its product/version, and can be released on its own.
+  route=async path=>({body:path==='/version-datasets'?{datasets:[
+    {dataset_id:'version-a',name:'音乐 / 1.2.3',status:'ready',created:2,cleanup:''},
+    {dataset_id:'version-b',name:'音乐 / 2.0',status:'registered',created:1,cleanup:''}]}:{items:[]}});
+  await run('loadVersionDatasets()');
+  assert.equal(get('version-download').disabled,false);
+  assert.match(text(get('version-registered')),/音乐 \/ 1\.2\.3/);
+  assert.match(text(get('version-registered')),/音乐 \/ 2\.0/);
+  assert.match(get('version-capacity-status').textContent,/已登记 2 份版本数据/);
   const postVersions=calls.findLast(x=>x.path.endsWith('/version/versions'));
   assert.deepEqual(JSON.parse(postVersions.body),{parent_query_id:'products-q',selected_id:'p1'});
   // A late file response cannot restore the old selection after product change.
@@ -540,17 +578,16 @@ async function main() {
   get('version-product').value='p2';get('version-product').listeners.change();
   lateFiles({body:{query_id:'late',status:'found',file_count:1,trace_count:1}});await loading;
   assert.equal(get('version-target-1-files').children.length,0);assert.equal(get('version-number').value,'');
-  // Workspace-wide version occupancy and explicit release confirmation.
-  route=async()=>({body:{dataset_id:'version-data',status:'ready',can_release:true}});
-  await run('loadVersionCapacity()');assert.equal(get('version-download').disabled,true);
-  assert.equal(get('version-release').hidden,false);assert.match(get('version-capacity-status').textContent,/已有版本数据/);
+  // Explicit release confirmation for one listed dataset.
+  const releaseButton=get('version-registered').children[0].children[1];
   context.window.confirm=()=>false;let beforeRelease=calls.length;
-  await get('version-release').listeners.click();assert.equal(calls.length,beforeRelease);
+  await releaseButton.listeners.click();assert.equal(calls.length,beforeRelease);
   let released=false;context.window.confirm=()=>true;
-  route=async path=>{if(path.endsWith('/release-version')){released=true;return {body:{accepted:true}};}return {body:released?{dataset_id:null,status:'idle'}:{dataset_id:'version-data',status:'ready',can_release:true}};};
-  await get('version-release').listeners.click();assert(released);
-  assert(calls.some(x=>x.path==='/datasets/version-data/release-version' && x.method==='POST'));
-  assert.equal(get('version-download').disabled,false);assert.equal(get('version-release').hidden,true);
+  route=async path=>{if(path.endsWith('/release-version')){released=true;return {body:{accepted:true}};}return {body:{datasets:[]}};};
+  await releaseButton.listeners.click();assert(released);
+  assert(calls.some(x=>x.path==='/datasets/version-a/release-version' && x.method==='POST'));
+  assert.equal(get('version-download').disabled,false);
+  assert.match(text(get('version-registered')),/尚无版本数据/);
   // Model 503 retains diagnostic text, and dialogue is rendered as text only.
   route=async()=>({status:503,body:{error_code:'assistant_unavailable',message:'模型鉴权失败'}});
   await assert.rejects(run("request('/assistant/plan',{method:'POST',body:{message:'你好'}})"),
@@ -669,13 +706,15 @@ async function main() {
   assert.equal(run('state.assistantMutationBusy'),false);
   context.originalFill=originalFill;context.originalDraft=originalDraft;
   run('fillAssistantAnalysis=originalFill;analysisDraft=originalDraft');
-  // Preparing a baseline version checks the baseline slot, even when the
-  // target slot is already occupied. Provider matching stays exact.
-  route=async path=>({body:path==='/version-capacity' ? {blocked_sides:['target']} :
+  // A version source keeps whatever role the requester states, and registration
+  // is no longer refused because another dataset already occupies a side. Provider matching stays exact.
+  route=async path=>({body:
     path.endsWith('/products') ? {query_id:'products',items:[{id:'prod',name:'Phone'}]} :
     path.endsWith('/versions') ? {query_id:'versions',items:[{id:'v',name:'1.2.3'}]} : {query_id:'summary',file_count:1}});
   const baselineGroups=await run("resolveAssistantVersion({version_name:'1.2.3',side:'baseline'},()=>{})");
   assert.equal(baselineGroups[0].side,'baseline');
+  const autoGroups=await run("resolveAssistantVersion({version_name:'1.2.3'},()=>{})");
+  assert.equal(autoGroups[0].side,'target');
   route=async()=>({invalidJson:true});await assert.rejects(run("request('/jobs')"),error=>error.code==='invalid_response');
   serverRelease='new-release';before=calls.length;await run('poll()');
   assert.deepEqual(calls.slice(before).map(x=>x.path),['/status']);assert.match(get('notice').textContent,/服务已更新/);
