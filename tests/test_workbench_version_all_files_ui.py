@@ -13,16 +13,16 @@ def test_version_ui_includes_all_files_and_rejects_empty_or_stale_query():
     script=r"""
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const source=fs.readFileSync('src/perfsage/workbench/web/app.js','utf8').replace(/\r\n/g,'\n');
-const start=source.indexOf('async function loadVersionFiles(group)');
+const start=source.indexOf('function loadingLine(text)');
 const end=source.indexOf("\nfor(const group of versionGroups) {\n  $(group.product+'-filter')",start);
 assert(start>=0 && end>start);
 const elements=new Map();
-const $=id=>{if(!elements.has(id)) elements.set(id,{value:'',children:[],replaceChildren(){this.children=[]},append(...children){this.children.push(...children)}});return elements.get(id)};
+const $=id=>{if(!elements.has(id)) elements.set(id,{value:'',children:[],attributes:{},replaceChildren(){this.children=[]},append(...children){this.children.push(...children)},setAttribute(key,value){this.attributes[key]=value},removeAttribute(key){delete this.attributes[key]}});return elements.get(id)};
 const groups=[{id:'target-1',product:'p1',version:'v1',versionsProduct:'product1',versionsQuery:'versions1'},
  {id:'target-2',product:'p2',version:'v2'}];
 $('p1').value='product1';$('v1').value='version1';
 let result={query_id:'files1',status:'found',file_count:1202,trace_count:1201,test_case_count:1};
-const context={state:{generation:1},versionGroups:groups,$,node:(tag,text)=>({tag,text}),
+const context={state:{generation:1},versionGroups:groups,$,node:(tag,text,className)=>({tag,text,className}),
  versionQueryPath:()=>'/version/',request:async(path)=>{assert.strictEqual(path,'/version/summary');return result}};
 vm.createContext(context);vm.runInContext(source.slice(start,end),context);
 (async()=>{
@@ -38,14 +38,26 @@ vm.createContext(context);vm.runInContext(source.slice(start,end),context);
  const pending=context.loadVersionFiles(groups[0]);
  await new Promise(resolve=>setImmediate(resolve));
  assert.strictEqual($('version-target-1-files').children[0].tag,'p');
- assert($('version-target-1-files').children[0].text.includes('正在读取该版本的文件清单'));
+ assert($('version-target-1-files').children[0].text.includes('正在加载版本数据'));
+ assert.strictEqual($('version-target-1-files').children[0].className,'loading-line');
+ assert.strictEqual($('version-target-1-files').attributes['aria-busy'],'true');
+ assert.throws(()=>context.versionSelectionDraft(),/请等待数据加载完成后再创建/);
+ assert.throws(()=>context.versionSelectionDraft(),error=>!error.message.includes('target-1'));
  release({query_id:'files2',status:'found',file_count:3,trace_count:3});await pending;
  assert($('version-target-1-files').children[0].text.includes('全部 3 个文件'));
+ assert.strictEqual(groups[0].filesLoading,false);
+ assert.strictEqual($('version-target-1-files').attributes['aria-busy'],undefined);
+ context.request=async()=>result;
  result={query_id:'empty',status:'not_found',file_count:0};await context.loadVersionFiles(groups[0]);
- assert.throws(()=>context.versionSelectionDraft(),/还没有读到文件清单/);
+ assert.throws(()=>context.versionSelectionDraft(),/暂无可用数据/);
+ context.request=async()=>{throw new Error('读取失败')};
+ await assert.rejects(()=>context.loadVersionFiles(groups[0]),/读取失败/);
+ assert.strictEqual(groups[0].filesLoading,false);
+ assert.strictEqual($('version-target-1-files').attributes['aria-busy'],undefined);
+ assert.throws(()=>context.versionSelectionDraft(),/重新选择版本后重试/);
  context.request=async()=>{context.state.generation++;return {query_id:'stale',items:[{id:'wrong'}]}};
  await context.loadVersionFiles(groups[0]);assert.strictEqual(groups[0].files,null);
- assert.throws(()=>context.versionSelectionDraft(),/还没有读到文件清单/);
+ assert.throws(()=>context.versionSelectionDraft(),/请等待数据加载完成后再创建/);
 })().catch(error=>{console.error(error);process.exitCode=1});
 """
     subprocess.run([node,'-'],input=script,text=True,encoding='utf8',cwd=str(root),check=True,timeout=20)

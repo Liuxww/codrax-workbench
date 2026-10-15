@@ -36,12 +36,13 @@ async function releaseVersion(datasetId) {
   await loadVersionDatasets();
 }
 function clearVersionGroup(group, resetProduct=false) {
-  group.revision=(group.revision || 0)+1;group.files=null;group.versionsQuery=null;group.versionsProduct=null;
+  group.revision=(group.revision || 0)+1;group.files=null;group.filesLoading=false;group.versionsQuery=null;group.versionsProduct=null;
   if(resetProduct) {group.productsQuery=null;group.productChoices=[];$(group.product+'-filter').value='';options($(group.product),[{id:'',name:'点击加载产品'}],x=>x.name);$(group.product).value='';}
   group.versionChoices=[];$(group.version+'-filter').value='';$(group.version+'-filter').disabled=!$(group.product).value;
   options($(group.version),[{id:'',name:'请先选择产品'}],x=>x.name);
   $(group.version).value='';$(group.version).disabled=!$(group.product).value;
   $('version-'+group.id+'-files').replaceChildren();
+  $('version-'+group.id+'-files').removeAttribute('aria-busy');
 }
 function versionQueryPath() {if(!state.project) throw new Error('请先登录。');return `/projects/${encodeURIComponent(state.project.id)}/version/`;}
 function filterVersionChoices(group,action) {
@@ -74,20 +75,26 @@ async function loadVersionChoices(group,action) {
 }
 function loadingLine(text) {return node('p',text,'loading-line');}
 async function loadVersionFiles(group) {
-  group.revision=(group.revision || 0)+1;group.files=null;
+  group.revision=(group.revision || 0)+1;group.files=null;group.filesLoading=false;
   const generation=state.generation,revision=group.revision;
   const container=$('version-'+group.id+'-files');container.replaceChildren();
+  container.removeAttribute('aria-busy');
   if(!$(group.version).value) return;
   if(group.versionsProduct!==$(group.product).value) throw new Error('产品已改变，请重新加载版本。');
   // The provider can take seconds: show that the file list is still arriving so the
   // version is not mistaken for ready.
-  container.append(loadingLine(`${group.label} 正在读取该版本的文件清单…`));
+  group.filesLoading=true;container.setAttribute('aria-busy','true');
+  container.append(loadingLine('正在加载版本数据，请稍候…'));
   let result;
   try {
     result=await request(versionQueryPath()+'summary',{method:'POST',body:{parent_query_id:group.versionsQuery,selected_id:$(group.version).value}});
   } catch(error) {
     if(generation===state.generation && revision===group.revision) container.replaceChildren();
     throw error;
+  } finally {
+    if(generation===state.generation && revision===group.revision) {
+      group.filesLoading=false;container.removeAttribute('aria-busy');
+    }
   }
   if(generation!==state.generation || revision!==group.revision) return;
   container.replaceChildren();
@@ -102,7 +109,11 @@ function versionSelectionDraft() {
   for(const group of versionGroups) {
     const product=$(group.product).value,version=$(group.version).value;
     if(!product && !version) continue;
-    if(!product || !version || !group.files?.file_count) throw new Error(`${group.label} 还没有读到文件清单：请选择产品和版本，或等待数据加载完成后再创建。`);
+    const label=group.label || '所选版本';
+    if(!product || !version) throw new Error(`${label}：请先选择产品和版本。`);
+    if(group.filesLoading) throw new Error(`${label}的数据正在加载，请等待数据加载完成后再创建。`);
+    if(!group.files) throw new Error(`${label}的数据尚未加载完成，请重新选择版本后重试。`);
+    if(!group.files.file_count) throw new Error(`${label}暂无可用数据，请重新选择版本。`);
     groups.push({selection_id:group.id,side:'target',product_id:product,version_id:version,query_id:group.files.query_id});
   }
   if(!groups.length) throw new Error('至少选择一组数据。');
