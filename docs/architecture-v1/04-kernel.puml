@@ -60,6 +60,8 @@ class RuleEngine <<C++>> {
   +evaluate_state_verdicts(nodes, exclusions): FiveStateVerdicts
   +conclusion_identity(id, lock_kind, participant, dependency): RootIdScope
   +merge_conclusions(mechanisms, scopes, identities, markers): ConclusionOwnersAndIds
+  +evaluate_public_mechanisms(exact_states, complete_markers, frame_identity): SupplementaryEvidence
+  +verify_pinned_baseline(canonical_digest): ValidationResult
 }
 class DependencyInvestigator <<C++>> {
   +investigate(wait_graph, budget): DependencyResult

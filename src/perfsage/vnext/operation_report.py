@@ -1,4 +1,4 @@
-"""Compact operation frame facts and isolated-capture report timelines."""
+"""Compact operation frame facts and paired logical-operation timelines."""
 from collections import defaultdict
 from html import escape
 
@@ -108,8 +108,8 @@ def previews(result, *, frame_items=()):
     body='<div class="scope-filters"><label>应用 <select id="application-filter">'
     body+=''.join('<option value="%s">%s</option>'%(text(app),text(app)) for app in apps)
     body+='</select></label><label>用例 <select id="case-filter"></select></label><span id="filter-status"></span></div>'
-    body+='<div class="frame-timeline">'
-    body+='<section class="overview"><h2>操作帧耗时时序</h2><p>按执行及采集分别展示；不同 Trace 不拼接、不逐帧配对。图中故障标记沿用当前故障识别方式；非帧耗时模式未关联故障的帧为未确认，不能判为正常。红色为已关联故障，蓝灰为帧耗时规则下非故障帧，黄色为未确认。</p>'
+    body+='<div class="frame-timeline scope-comparison">'
+    body+='<section class="overview"><h2>操作帧耗时时序</h2><p>同应用、用例、执行 ID 和操作的帧汇总展示，按各自操作起点对齐；Trace 只作为来源保留，图中时间对齐不代表已确认逐帧对应。图中故障标记沿用当前故障识别方式；非帧耗时模式未关联故障的帧为未确认，不能判为正常。红色为已关联故障，蓝灰为帧耗时规则下非故障帧，黄色为未确认。</p>'
     body+='<p>未关联帧 %d；超过展示上限省略 %d。无数据不能解释为正常。</p></section>'%(payload['unscoped'],payload['omitted'])
     for (app,case,ordinal,operation),members in sorted(groups.items(),key=lambda pair:str(pair[0])):
         body+='<article data-app="%s" data-case="%s" data-toc-tail="%s"><h2>%s / %s / 第%s步 %s</h2>'%tuple(text(x) for x in (app,case,operation,app,case,ordinal,operation))
@@ -120,27 +120,31 @@ def previews(result, *, frame_items=()):
                 execution=s.get('test_case_execution_id')
                 body+='<section class="operation-finding"><h4>%s</h4><p>执行 %s：目标 %d 帧 / 基线 %d 帧；其中接近或超过 33.3 ms 的帧：目标 %d / 基线 %d。该行为在这些帧内占用至少 1 ms 且占帧耗时至少 10%%；这是新增绘制负担的线索，不等同于已确认触发原因。</p></section>'%(
                     text(finding['title']),text(execution),finding['target_frame_count'],finding['baseline_frame_count'],finding['target_risk_count'],finding['baseline_risk_count'])
-        captures=defaultdict(list)
-        for row in members:captures[(row['scope']['test_case_execution_id'],row['source_id'])].append(row)
-        current_execution=None
-        for (execution,sid),frames in sorted(captures.items()):
-            if execution!=current_execution:
-                if current_execution is not None:body+='</div>'
-                body+='<div class="operation-execution"><h3>执行 %s</h3>'%text(execution)
-                current_execution=execution
-            side=frames[0]['side'];label='目标' if side=='target' else '基线'
-            mapped=[dict(frame_id=index,frame_start_time_us=frame['start_ns']/1000,
-                frame_duration_ms=(frame['end_ns']-frame['start_ns'])/1e6,
-                _operation_start=frame['scope']['operation_start_us'],_operation_end=frame['scope']['operation_end_us'],
-                _jank=frame['is_jank'],function_name=frame['name']) for index,frame in enumerate(frames)]
-            model=build_trial(mapped if side=='target' else [],mapped if side=='baseline' else [])
-            body+='<section class="timeline-trial" data-operation-capture="%s"><h4>%s · %s · %d帧</h4>'%(text(execution),label,text(sources.get(sid,{}).get('capture_name') or sid),len(frames))
+        executions=defaultdict(lambda: {'target':[], 'baseline':[]})
+        for row in members:executions[str(row['scope']['test_case_execution_id'])][row['side']].append(row)
+        for execution,sides in sorted(executions.items()):
+            mapped={}
+            for side,frames in sides.items():
+                mapped[side]=[dict(frame_id=frame['source_id']+':'+str(index),
+                    frame_start_time_us=frame['start_ns']/1000-frame['scope']['operation_start_us'],
+                    frame_duration_ms=(frame['end_ns']-frame['start_ns'])/1e6,
+                    _operation_start=0,_operation_end=frame['scope']['operation_end_us']-frame['scope']['operation_start_us'],
+                    _jank=frame['is_jank'],function_name=frame['name'],trace_id=frame['source_id'])
+                    for index,frame in enumerate(frames)]
+            model=build_trial(mapped['target'],mapped['baseline'])
+            body+='<section class="timeline-trial operation-execution" data-operation-capture="%s"><h3>执行 %s</h3>'%(text(execution),text(execution))
+            body+='<div class="operation-population"><span>目标 <strong>%d</strong> 帧</span><span>基线 <strong>%d</strong> 帧</span><span>同一操作内汇总所有 Trace 片段</span></div>'%(len(mapped['target']),len(mapped['baseline']))
             body+=_overview(model,execution)
+            body+='<details class="operation-sources"><summary>查看来源片段</summary>'
+            for side,frames in sides.items():
+                names=list(dict.fromkeys(sources.get(f['source_id'],{}).get('capture_name') or f['source_id'] for f in frames))
+                body+='<p>%s：%s</p>'%('目标' if side=='target' else '基线',text('、'.join(names)))
+            body+='</details>'
             if model['windows']:
                 body+='<details class="timeline-optional-detail"><summary>放大异常区间</summary><select data-timeline-window aria-label="选择异常区间">'
                 body+=''.join('<option value="%d">区间 %d</option>'%(index,index+1) for index in range(len(model['windows'])))+'</select>'
                 body+=''.join(_detail(window,index) for index,window in enumerate(model['windows']))+'</details>'
             body+='</section>'
-        body+='</div></article>'
+        body+='</article>'
     focus_style='.operation-focus{padding:14px;background:#f8fafc;border:1px solid #dbe3ec;border-radius:8px}.operation-finding{padding:8px 0;border-top:1px solid #e2e8f0}.operation-finding small{font-weight:400;color:#64748b;margin-left:12px}'
     return dict(styles=STYLE+focus_style,pages={'operation':body+'</div>'})

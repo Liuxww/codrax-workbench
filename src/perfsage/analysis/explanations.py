@@ -52,8 +52,9 @@ TRIGGERS=(
 
 
 def needs_state_intervals(name):
+    from .public_mechanisms import needs_states
     name=str(name or '')
-    return bool(re.search(r'\b(?:monitor|lock)\s+contention\b',name,re.I)) or needs_gc_intervals(name) or any(pattern.search(name) for _,_,pattern,_,_ in FUNCTION_RULES) or any(
+    return needs_states(name) or bool(re.search(r'\b(?:monitor|lock)\s+contention\b',name,re.I)) or needs_gc_intervals(name) or any(pattern.search(name) for _,_,pattern,_,_ in FUNCTION_RULES) or any(
         pattern.search(name) for _,pattern,_,_,_ in TRIGGERS)
 
 
@@ -206,7 +207,10 @@ def collect_evidence(raw,tid,start,end,query,backend,query_callback,*,limit_reco
 def investigate(finding,policy=None, *, include_existing=True, depth=0):
     from .investigation_tree import analyze
     value=analyze(finding,policy,include_existing,depth,_investigate_scope)
-    return value if value is not None else _investigate_scope(finding,policy,include_existing=include_existing,depth=depth)
+    value=value if value is not None else _investigate_scope(finding,policy,include_existing=include_existing,depth=depth)
+    from .public_mechanisms import explain
+    if depth==0:value=dict(value,causes=list(value['causes'])+explain(finding,policy))
+    return value
 
 
 def investigate_many(jobs):
@@ -214,9 +218,12 @@ def investigate_many(jobs):
     from .investigation_tree import analyze_many
     jobs=list(jobs)
     values=analyze_many(jobs,_investigate_scope)
-    return [value if value is not None else _investigate_scope(finding,policy,
+    output=[value if value is not None else _investigate_scope(finding,policy,
                 include_existing=include_existing,depth=depth)
             for (finding,policy,include_existing,depth),value in zip(jobs,values)]
+    from .public_mechanisms import explain
+    return [dict(value,causes=list(value['causes'])+explain(finding,policy)) if depth==0 else value
+        for (finding,policy,_,depth),value in zip(jobs,output)]
 
 
 def _dependent_investigation(result,key,finding,policy,*,include_existing=True,depth=0):

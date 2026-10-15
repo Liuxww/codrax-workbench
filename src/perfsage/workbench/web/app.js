@@ -355,14 +355,16 @@ function options(select, items, label, selected) {
   if (selected && items.some(x => x.id === selected)) select.value = selected;
 }
 function tab(name,userInitiated=false) {
+  if(name==='codrax') name='cluster';
   if(!userInitiated && state.assistantExecuting && ['jobs','analysis','codrax'].includes(name)) return;
   if(name !== 'jobs') closeJobDetail();
   state.activeTab=name;
   $('workspace').dataset.page=name;
   for (const item of document.querySelectorAll('[data-tab]')) item.setAttribute('aria-selected', String(item.dataset.tab === name));
-    $('page-title').textContent = {jobs:'任务管理',datasets:'数据接入',analysis:'新建分析',codrax:'Agent监控',assistant:'Codrax'}[name];
+    $('page-title').textContent = {jobs:'任务管理',datasets:'数据接入',analysis:'新建分析',codrax:'Agent监控',cluster:'集群监控',assistant:'Codrax'}[name];
   $('new-analysis').hidden = name === 'analysis' || name === 'assistant';
-    for (const item of ['datasets','analysis','jobs','codrax','assistant']) $('tab-' + item).hidden = item !== name;
+    for (const item of ['datasets','analysis','jobs','cluster','assistant']) $('tab-' + item).hidden = item !== name;
+  if(name==='cluster') {loadClusterNodes();loadClusterPerformance();loadCodraxSlots();}
 }
 function merge(old, incoming) {const seen = new Set(); return [...incoming,...old].filter(x => {if(seen.has(x.id)) return false; seen.add(x.id); return true;}).sort((a,b) => b.created-a.created || b.id.localeCompare(a.id));}
 async function enter(session) {
@@ -504,16 +506,68 @@ function renderDatasetManager() {
     return ['ready','completed'].includes(data.status) ||
       (data.download_on_analysis && !data.auxiliary_preparation_required && ['registered','failed','cancelled'].includes(data.status));
   }
+  let casePickerDraft=null,casePickerContext=null;
+  function testCasePickerContext(ids,names){return JSON.stringify([ids.slice().sort(),names]);}
+  function updateTestCaseSummary(){
+    const select=$('analysis-test-case'),names=[...select.options].filter(option=>option.selected).map(option=>option.value);
+    $('analysis-test-case-count').textContent=names.length ? `已选 ${names.length} 个用例` : '全部用例';
+    $('analysis-test-case-summary').textContent=names.length ? names.slice(0,3).join('、')+(names.length>3 ? ` 等 ${names.length} 个用例` : '') : select.options.length ? `共 ${select.options.length} 个可选用例，默认全部分析` : '选择数据后可指定分析范围';
+    $('analysis-test-case-open').disabled=select.disabled;
+  }
+  function filteredTestCases(){
+    const query=$('case-picker-search').value.trim().toLocaleLowerCase();
+    return [...$('analysis-test-case').options].map(option=>option.value).filter(name=>name.toLocaleLowerCase().includes(query));
+  }
+  function updateCasePickerStatus(){
+    const count=casePickerDraft?.size || 0;
+    $('case-picker-status').textContent=count ? `已选择 ${count} 个用例` : '未选择，分析全部用例';
+  }
+  function renderCasePicker(){
+    if(!casePickerDraft)return;
+    const list=$('case-picker-list'),names=filteredTestCases();list.replaceChildren();
+    for(const name of names){
+      const label=node('label',undefined,'case-picker-option'),input=node('input');
+      input.type='checkbox';input.value=name;input.checked=casePickerDraft.has(name);
+      label.className='case-picker-option'+(input.checked?' is-selected':'');
+      input.addEventListener('change',()=>{
+        if(input.checked)casePickerDraft.add(name);else casePickerDraft.delete(name);
+        label.className='case-picker-option'+(input.checked?' is-selected':'');updateCasePickerStatus();
+      });
+      label.append(input,node('span',name));list.append(label);
+    }
+    if(!names.length)list.append(node('p','没有匹配的用例，试试其他关键词。','case-picker-empty'));
+    $('case-picker-results').textContent=`显示 ${names.length} / ${$('analysis-test-case').options.length} 个`;
+    $('case-picker-all').disabled=!names.length;updateCasePickerStatus();
+  }
+  function openCasePicker(){
+    if($('analysis-test-case').disabled)return;
+    casePickerDraft=new Set([...$('analysis-test-case').options].filter(option=>option.selected).map(option=>option.value));
+    casePickerContext=testCasePickerContext([...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value),[...$('analysis-test-case').options].map(option=>option.value));
+    $('case-picker-search').value='';renderCasePicker();$('case-picker-dialog').showModal();$('case-picker-search').focus();
+  }
+  $('analysis-test-case-open').addEventListener('click',openCasePicker);
+  $('case-picker-search').addEventListener('input',renderCasePicker);
+  $('case-picker-all').addEventListener('click',()=>{if(!casePickerDraft)return;for(const name of filteredTestCases())casePickerDraft.add(name);renderCasePicker();});
+  $('case-picker-clear').addEventListener('click',()=>{if(!casePickerDraft)return;casePickerDraft.clear();renderCasePicker();});
+  for(const id of ['case-picker-close','case-picker-cancel'])$(id).addEventListener('click',()=>$('case-picker-dialog').close());
+  $('case-picker-dialog').addEventListener('close',()=>{casePickerDraft=null;casePickerContext=null;});
+  $('case-picker-confirm').addEventListener('click',()=>{
+    if(!casePickerDraft)return;
+    for(const option of $('analysis-test-case').options)option.selected=casePickerDraft.has(option.value);
+    updateTestCaseSummary();$('case-picker-dialog').close();
+  });
   function updateTestCases(){
     const select=$('analysis-test-case'),previous=[...select.options].filter(option=>option.selected).map(option=>option.value);
     const ids=[...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value);
     const datasets=ids.map(id=>state.datasets.find(data=>data.id===id));
     const cases=datasets.length?[...new Set(datasets[0]?.test_cases || [])].filter(name=>datasets.every(data=>(data?.test_cases || []).includes(name))).sort():[];
+    if($('case-picker-dialog').open && casePickerContext!==testCasePickerContext(ids,cases)){$('case-picker-dialog').close();casePickerDraft=null;casePickerContext=null;}
     select.replaceChildren();
     for(const name of cases){const option=node('option',name);option.value=name;option.selected=previous.includes(name);select.append(option);}
     select.disabled=!cases.length;
-    $('analysis-test-case-help').textContent=!ids.length?'选择数据后可多选用例，不选择时分析全部用例。':
-      cases.length?'不选择时分析全部用例；按住 Ctrl（Mac 为 Command）可多选或取消。版本数据仅下载所选用例；多份数据展示共同用例。':'当前数据未提供共同的用例身份，按全部用例分析。';
+    $('analysis-test-case-help').textContent=!ids.length?'默认分析全部用例，也可点击选择多个用例。':
+      cases.length?'点击选择用例，自由勾选分析范围；多份数据展示共同用例。':'当前数据未提供共同的用例身份，按全部用例分析。';
+    updateTestCaseSummary();
   }
   function datasetName(data) {
     return data.name || (data.assets || []).slice(0,3).map(asset=>asset.name).join('；') || data.id;
@@ -621,7 +675,7 @@ function jobStatus(job) {
   return job.cancel_requested && !['cancelled','completed','partial','failed'].includes(job.status)
     ? '正在停止（尚未确认退出）' : labels[job.status] || '状态待确认';
 }
-function jobTitle(job) {return (job.trace_names || []).join('、') || (job.kind === 'prepare' ? '数据准备' : 'Trace 分析');}
+function jobTitle(job) {return job.display_name || (job.trace_names || []).join('、') || (job.kind === 'prepare' ? '数据准备' : 'Trace 分析');}
 function durationText(seconds) {
   const value=Math.max(0,Math.round(seconds));
   if(value<60) return `${value} 秒`;
@@ -779,6 +833,64 @@ document.addEventListener('workbench-evidence',event => guarded(async () => {
 }));
 function showPassword() {$('workspace').hidden = true; $('password-panel').hidden = false; $('password-current').focus();}
 async function loadUsers() {const users = rows(await request('/admin/users'),'users'); $('users-list').replaceChildren(); for(const user of users) $('users-list').append(node('p',`${user.username} · ${user.enabled ? '有效' : '已禁用'} · ${user.id}`));}
+let clusterCursor='',clusterNext=null,clusterPages=[],clusterPending=false,clusterPerformancePending=false;
+async function loadClusterPerformance(generation=state.generation) {
+  if(clusterPerformancePending) return;clusterPerformancePending=true;
+  try {
+    const value=await request('/cluster/performance');if(generation!==state.generation) return;
+    const box=$('cluster-performance');box.replaceChildren();const local=value.console;
+    const seconds=local.average_execution_seconds;
+    const rows=[['运行中分析',local.running],['等待中分析',local.waiting],['近一小时完成',`${local.jobs_per_hour} 任务/h`],
+      ['平均执行耗时',typeof seconds==='number'?`${seconds.toFixed(1)} 秒`:'未采集'],['Trace 处理速度','未采集']];
+    if(value.cluster) {
+      rows.push(['集群 Worker 占用',value.cluster.workers_reserved]);
+      for(const stage of value.cluster.stages) rows.push([({'trace-analysis':'Trace 工作单元','result-assembly':'报告汇总','frame-deepening':'深入调查'})[stage.stage]||'计算单元',`${stage.per_minute.toFixed(2)} 单元/分钟`]);
+    }
+    for(const [title,text] of rows) {const card=node('div',undefined,'cluster-stat');card.append(node('span',title),node('strong',String(text)));box.append(card);}
+    $('cluster-performance-status').textContent=`控制台分析任务：近一小时部分成功 ${local.partial}、失败 ${local.failed}、取消 ${local.cancelled}。平均执行耗时含重试、不含排队；集群单元速度采用最近五分钟固定窗口。${value.cluster?`旧提交中 ${value.cluster.unrecorded_commits||0} 份缺少时间记录，未纳入速度统计。`:'集群效率指标尚未接入或暂不可读。'}`;
+  } catch(error) {if(generation===state.generation) $('cluster-performance-status').textContent='效率指标读取失败，已有展示可能已过期。';}
+  finally {clusterPerformancePending=false;}
+}
+function clusterBytes(value) {
+  if(typeof value!=='number'||!Number.isFinite(value)||value<0) return '未采集';
+  return value>=1073741824?`${(value/1073741824).toFixed(1)} GiB`:value>=1048576?`${(value/1048576).toFixed(1)} MiB`:`${(value/1024).toFixed(1)} KiB`;
+}
+async function loadClusterNodes(generation=state.generation) {
+  if(clusterPending) return;clusterPending=true;
+  try {
+    const result=await request(`/cluster/nodes?after=${encodeURIComponent(clusterCursor)}&limit=50`);
+    if(generation!==state.generation) return;
+    const box=$('cluster-nodes');box.replaceChildren();$('cluster-summary').replaceChildren();
+    clusterNext=result.next_cursor;
+    $('cluster-prev').disabled=!clusterPages.length;$('cluster-next').disabled=!clusterNext;
+    if(!result.configured) {$('cluster-status').textContent='尚未接入集群控制面。接入后将在这里显示真实节点，不以本机 Agent 槽位替代。';return;}
+    const summary=result.summary;
+    $('cluster-status').textContent=`状态自动刷新 · 节点约 10 秒上报一次 · 更新于 ${new Date(result.checked_at*1000).toLocaleTimeString('zh-CN')}`;
+    for(const [title,value] of [['已注册节点',summary.total],['在线节点',summary.online],['已隔离节点',summary.quarantined],['注册 Worker 总额',summary.workers_total]]) {
+      const card=node('div',undefined,'cluster-stat');card.append(node('span',title),node('strong',String(value)));$('cluster-summary').append(card);
+    }
+    const names={idle:'在线 · 空闲',busy:'在线 · 计算中',offline:'心跳超时',quarantined:'已隔离',unknown:'状态未知'};
+    for(const item of result.items) {
+      const card=node('article',undefined,'cluster-node'),heading=node('div',undefined,'cluster-node-heading');
+      heading.append(node('h2',item.node_id),node('span',names[item.status]||'状态未知','cluster-state'));card.append(heading);
+      const online=['idle','busy'].includes(item.status),metrics=online?item.metrics:{};
+      card.append(node('p',`Worker ${item.workers_reserved} / ${item.workers_total} · ${item.hold_count} 份资源持有记录`));
+      const meter=node('progress');meter.max=Math.max(1,item.workers_total);meter.value=item.workers_reserved;meter.setAttribute('aria-label','Worker 占用');card.append(meter);
+      card.append(node('p',`CPU ${typeof metrics.cpu_percent==='number'?metrics.cpu_percent.toFixed(1)+'%':'未采集'} · 整机内存 ${clusterBytes(metrics.memory_used)} / ${clusterBytes(metrics.memory_total)}`));
+      card.append(node('p',`网络接收 ${clusterBytes(metrics.network_rx_bps)}/s · 发送 ${clusterBytes(metrics.network_tx_bps)}/s`));
+      card.append(node('p',`预约内存 ${clusterBytes(item.memory_reserved)} · 待释放本地存储 ${clusterBytes(item.storage_reserved)}`,'muted'));
+      card.append(node('p',item.last_seen?`最后心跳 ${new Date(item.last_seen*1000).toLocaleString('zh-CN')}`:'尚无心跳','muted'));
+      if(item.work.length) {
+        const list=node('ul');for(const work of item.work) list.append(node('li',`${work.task_id} · ${stageLabels[work.stage]||({'trace-analysis':'Trace 分析','result-assembly':'汇总报告','frame-deepening':'深入调查'})[work.stage]||'计算任务'}${work.lease_expired?' · 租约过期待恢复':''}${!work.workers?' · 等待资源释放':''}`));card.append(list);
+      }
+      box.append(card);
+    }
+    if(!result.items.length) box.append(node('p','暂无已注册计算节点。'));
+  } catch(error) {if(generation===state.generation) $('cluster-status').textContent='集群状态读取失败，当前展示可能已过期。';}
+  finally {clusterPending=false;}
+}
+$('cluster-next').addEventListener('click',()=>{if(clusterNext&&!clusterPending){clusterPages.push(clusterCursor);clusterCursor=clusterNext;loadClusterNodes();}});
+$('cluster-prev').addEventListener('click',()=>{if(clusterPages.length&&!clusterPending){clusterCursor=clusterPages.pop();loadClusterNodes();}});
 async function loadCodraxSlots(generation = state.generation) {
   try {
     const result = await request('/codrax/slots');
@@ -999,7 +1111,7 @@ async function applyAssistantPlan(plan, generation) {
     const answer=assistantMessage(result.configuration_complete ? '当前 Agent 状态：' : '部分配置无法读取，以下状态可能不完整。');
     for(const slot of result.items || []) answer.append(node('p',`${slot.name} · ${{busy:'忙碌',idle:'空闲',disabled:'未启用',unavailable:'不可用',unknown:'未知',discovered:'已发现（未接入分析）'}[slot.status] || '未知'} · ${speedLabel(slot.performance?.throughput_per_minute)}`));
     if(!result.items?.length) answer.append(node('p','没有已配置的 Agent 槽位。'));
-    answer.append(button('打开 Agent 监控',()=>tab('codrax')));return;
+    answer.append(button('打开集群监控',()=>tab('cluster',true)));return;
   }
   if(action === 'analysis' || action === 'submit_analysis') {
     if(execute && plan.parameters?.dataset_ids?.length) {
@@ -1194,6 +1306,7 @@ async function fillAssistantAnalysis(parameters) {
     const options=[...$('analysis-test-case').options];
     if(!names.every(name=>options.some(option=>option.value===name)))throw new Error('指定用例不在所选数据中，请核对用例名称。');
     for(const option of options)option.selected=names.includes(option.value);
+    updateTestCaseSummary();
   }
   updateAnalysisRanges();
 }
@@ -1674,7 +1787,7 @@ async function refreshCurrentPage() {
     switch(state.activeTab) {
       case 'jobs': await loadJobs(); break;
       case 'datasets': await loadDatasets(); break;
-      case 'codrax': await loadCodraxSlots(); break;
+      case 'cluster': await Promise.all([loadClusterNodes(),loadClusterPerformance(),loadCodraxSlots()]); break;
       case 'analysis': await loadDatasets(); break;
     }
   } finally {control.disabled = false;}
@@ -1909,6 +2022,7 @@ async function poll() {
         bootstrapPending=false;
       }
       if(state.user && state.project && !state.user.must_change) {
+        if(state.activeTab==='cluster') await Promise.all([loadClusterNodes(),loadClusterPerformance()]);
         await readBatch([loadJobs(false,state.generation,true),loadDatasets(false,state.generation,true),loadCodraxSlots(),loadVersionDatasets()]);
         if(state.selectedJob) await showJob(state.selectedJob);
         $('poll-status').textContent = `更新于 ${new Date().toLocaleTimeString('zh-CN')}`;

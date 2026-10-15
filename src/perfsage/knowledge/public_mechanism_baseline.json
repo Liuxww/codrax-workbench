@@ -1,0 +1,18 @@
+{
+  "schema": "codrax-public-mechanism-baseline/1",
+  "version": "public-mechanisms/1",
+  "scope": "Reviewed public source reference; not a vendor build mapping or a complete P5/P6 implementation",
+  "sources": {
+    "aosp-hwui": {"repository": "https://github.com/aosp-mirror/platform_frameworks_base.git", "reference": "android-16.0.0_r1", "commit": "99b01a65cc4c104933788b3143285ab6bae65827", "path": "libs/hwui/renderthread/DrawFrameTask.cpp", "blob": "826d00e1f32f5fdc13b827ecfdd31a1c625e6d26", "license": "Apache-2.0", "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/DrawFrameTask.cpp"},
+    "oh-arkui": {"repository": "https://github.com/openharmony/arkui_ace_engine.git", "reference": "OpenHarmony-6.0-Release", "commit": "36e564869291f147d2675c1098dae483eca47ba5", "path": "frameworks/core/pipeline_ng/ui_task_scheduler.cpp", "blob": "76cc96723cdbd48426bfa3a90250425868e9c47c", "license": "Apache-2.0", "url": "https://github.com/openharmony/arkui_ace_engine/blob/36e564869291f147d2675c1098dae483eca47ba5/frameworks/core/pipeline_ng/ui_task_scheduler.cpp"},
+    "oh-rs": {"repository": "https://github.com/openharmony/graphic_graphic_2d.git", "reference": "OpenHarmony-6.0-Release", "commit": "0fa4396a14a9717472a45ca45f184338760f720a", "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp", "blob": "b309501b3aa5739b8b7e5c3e940bec135faa032d", "license": "Apache-2.0", "url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp"}
+  },
+  "mechanisms": [
+    {"id": "aosp_render_sync_wait", "title": "UI与渲染线程同步等待", "source": "aosp-hwui", "symbol": "DrawFrameTask::postAndWait", "boundary": "确认同帧主线程同步等待；不能据此断言GPU慢、等待覆盖整个DrawFrames或已经物理送显。"},
+    {"id": "aosp_render_state_sync", "title": "渲染状态同步CPU执行", "source": "aosp-hwui", "symbol": "DrawFrameTask::syncFrameState", "boundary": "仅计算Running交集；状态同步可能涉及多种工作，不能只据函数名断言GPU或纹理上传。"},
+    {"id": "oh_ui_layout_execution", "title": "应用布局任务CPU执行", "source": "oh-arkui", "symbol": "UITaskScheduler::FlushLayoutTask", "boundary": "需要同线程UITaskScheduler上下文及完整区间；不据此断言节点过多或具体业务触发。"},
+    {"id": "oh_ui_render_task_execution", "title": "应用渲染任务CPU执行", "source": "oh-arkui", "symbol": "UITaskScheduler::FlushRenderTask", "boundary": "应用渲染更新任务不等于应用有独立RenderThread，也不等于RS合成或硬件呈现。"},
+    {"id": "oh_rs_command_execution", "title": "RS事务命令处理CPU执行", "source": "oh-rs", "symbol": "RSMainThread::ProcessCommandForUniRender", "boundary": "ProcessCommandUni处理已取得的事务命令，不把它统称反序列化；没有事务身份链不能归因某个应用。"}
+  ],
+  "verification": {"reviewed_on": "2026-10-15", "evidence": "Pinned Git source bodies and trace macros inspected; native positive/negative tests required for release", "runtime_llm": false}
+}

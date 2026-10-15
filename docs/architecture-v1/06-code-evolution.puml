@@ -8,6 +8,8 @@ left to right direction
 class CodeKnowledgeService <<service>> {
   +lookup_marker(marker, version, actor): CodeEvidenceRef
   +retrieve(query, actor, code_version): KnowledgeBundleRef
+  +inventory_changed_blobs(repository, commit, access_domain): SourceInventory
+  +freeze_research_packet(source_refs, limits): ResearchPacket
 }
 interface KnowledgeReadPort <<interface>> {
   +retrieve(query, actor, code_version): KnowledgeBundleRef
@@ -45,6 +47,9 @@ class EvolutionWorkflow <<service>> {
   +propose(change, counterexamples): StrategyCandidate
   +evaluate(candidate): EvaluationReport
   +request_release(candidate): ReleaseRequest
+  +reserve_offline_research(packet_digest, daily_budget): Reservation
+  +accept_untrusted_luna_proposal(packet, proposal): CandidateRef
+  +review_causal_requirements(candidate, sources, counterexamples): ReviewDecision
 }
 class StrategyCandidate <<entity>> {
   +candidate_id: CandidateId

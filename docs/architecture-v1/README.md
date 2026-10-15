@@ -64,7 +64,7 @@ Python 负责业务、运行和 Agent 编排，C++ 负责主要事实查询、�
 
 ## 规则 机器学习与 LLM
 
-规则提供稳定机制归因；匹配引擎使用事件锚点、行为序列和可版本化的传统机器学习模型；LLM 理解候选点位和代码语义，驱动补充调查。三者共享证据契约，不强行共享同一种决策方式。
+P5/P6 调整为：在线分析使用版本化 C++ 确定性机制；匹配使用事件锚点、行为序列和版本化传统模型。LLM 主要用于离线源码研究、提出可证伪候选和验证计划，不参与普通新任务的根因生成。同输入、配置、内核、知识版本及冻结预算计划应产生一致结论；temperature=0 本身不提供此保证。新任务准入冻结 deterministic-native/1 策略并关闭在线分析模型，不修改已有任务快照和对话助手配置。
 
 DeepeningAgent 可以读取确定性结果；IndependentReviewer 首轮只获得原始范围、质量和事实摘要，不获得主路径结论。独立审查使用自己的状态和预算，ToolGateway 按溯源隔离派生历史摘要、缓存回答和同观测结论；先提交不可变独立判断才允许对照。审查发现分歧形成补充取证，不以模型多数票判真。VerdictValidator 对事实、机制、版本差异和收益分别检查可执行条件；引用真实不等于依赖链成立，未知机制保留候选与验证计划。
 
@@ -77,6 +77,32 @@ Agent 默认不阻塞确定性结果发布。后续深化采用新的结果修�
 RepairAdvisor 只在有必要且证据充分时输出 RepairProposal，包含精确仓库版本、位置、修改方向、风险和验证计划。配置或资源问题不强行转为代码补丁；修改源码、创建 PR 和部署修复需要另行授权。
 
 EvolutionWorkflow 自动提出知识、策略或匹配模型候选，经过固定样本回放、独立验收、影子验证和审批后发布。开发样本与独立验收样本隔离，标签和晋级门槛先冻结；兼容不等于更正确。批准绑定内容摘要、评估与门槛，变更后重新验证。知识更新、规则语义更新和模型更新独立版本化，不以一次更新改写旧分析结果。涉密代码及衍生知识继承访问域。
+
+### P5/P6 首批实现与运行入口
+
+首批公开机制包括 AOSP 16 UI/RenderThread 同步等待、渲染状态同步，以及 OpenHarmony 6 UI 布局、渲染任务、RS 事务命令处理，共五类。依据位于 `src/perfsage/knowledge/public_mechanism_baseline.json`，含源码提交、文件、blob、符号与边界；C++ 绑定其规范化摘要。只追加实测阶段解释，不覆盖原始首条根因。公开上游不能证明商业鸿蒙、卓易通或设备构建版本兼容；ProcessCommandUni 不等于反序列化，postAndWait 不证明整个 GPU/送显阶段都阻塞 UI。
+
+`src/perfsage/evolution` 提供只读 Git 对象增量扫描、待研究队列、可选模型研究、持久预算账本。十二个公开仓库入口是覆盖计划，**不代表已完整研究全部代码**。语法点位盘点不等于控制流证明；内部源码默认禁止发给模型，必须由服务端明确开放 internal 域。
+
+项目根目录运行：
+
+```bash
+bash scripts/run_capability_evolution.sh init
+bash scripts/run_capability_evolution.sh sync-public
+bash scripts/run_capability_evolution.sh once
+```
+
+配置位于 `runtime/capability-evolution/config.json`。按需设置 llm.enabled、endpoint、model 和预算；密钥仅放 CODRAX_RESEARCH_API_KEY 环境变量或权限 600 的环境文件。配置后后台运行：
+
+```bash
+sudo bash scripts/run_capability_evolution.sh start /绝对路径/config.json /绝对路径/credentials.env
+bash scripts/run_capability_evolution.sh status /绝对路径/config.json
+sudo bash scripts/run_capability_evolution.sh stop /绝对路径/config.json
+```
+
+watch 是前台持续模式；start 使用独立 systemd 服务，unit 原文件、队列和账本均在项目 runtime，不修改控制台服务。初次公网同步显式执行；持续更新公开镜像需设置 sync_public=true。未变化 blob 不调用模型，默认每日最多两次研究请求、20,000 预留额度。预留按 UTF-8 字节加输出余量估计，不是任意供应商计费的硬上限。失败和用量未知不退额、不自动重试；报超额后停止当日后续请求。
+
+后台只产出未验证候选，**不自动执行或部署模型补丁**。当前 release 仅为内容绑定的批准记录接口；通用候选编译、独立语料评测、影子晋级与生产部署闭环尚未完成，不能把批准记录当作验证通过。在线普通分析不读取研究 SQLite 或源码 HEAD。
 
 ## 历史比较与结果资产
 

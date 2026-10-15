@@ -748,6 +748,8 @@ def test_run_table_metadata_and_server_side_filters(service):
     row=result[0]
     assert row['id']==submit['id'] and row['creator_name']=='analyst'
     assert row['trace_names']==['music.ftrace'] and row['elapsed_seconds']==12.5
+    assert row['display_name']=='music.ftrace'
+    assert client.get('/api/workbench/v1/jobs/'+submit['id']).json()['display_name']=='music.ftrace'
     assert row['report_artifact_id']=='report-table'
     assert 'configuration' not in row and 'request' not in row
     assert client.get('/api/workbench/v1/jobs?q=analyst&status=completed').json()['items'][0]['id']==submit['id']

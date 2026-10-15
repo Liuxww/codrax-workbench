@@ -7,6 +7,7 @@ skinparam defaultFontName Microsoft YaHei
 left to right direction
 class AnalysisApplication <<service>> {
   +submit(request, actor): TaskRef
+  +job_names.display_name(metadata): source label frozen at submission; read-only legacy projection
   +cancel(task, actor): CancelReceipt
   +resume(task, actor): TaskRef
 }

@@ -70,3 +70,31 @@ def operation_source_pairs(sources, scopes, observations):
                 pairs.append(dict(target_source_id=target_id,baseline_source_id=source['source_id'],
                     basis='exact_case_execution_operation',operation_identity=key,baseline_scope=baseline_scope))
     return pairs
+
+
+def operation_members(observations, source_pairs, raw_by_source):
+    """One population per exact business identity, spanning all source fragments."""
+    from .target_admission import operation_key
+    from .contracts import stable_id
+    groups={}
+    for row in observations:
+        scope=row.get('scope') or {};operation=operation_key(scope)
+        app=scope.get('application') or scope.get('application_name') or scope.get('app_name')
+        if operation is None or not app or row.get('metric_kind')!='jank':continue
+        key=('operation',str(app),operation)
+        members=groups.setdefault(key,dict(targets=[],baselines=[]))
+        if row.get('side') in ('target','baseline'):
+            members['targets' if row['side']=='target' else 'baselines'].append(row)
+    for pair in source_pairs:
+        operation=pair.get('operation_identity')
+        if operation is None:continue
+        for key,members in groups.items():
+            if key[2]!=tuple(operation) or not any(r['source_id']==pair['target_source_id'] for r in members['targets']):continue
+            sid=pair['baseline_source_id']
+            if any(r['source_id']==sid for r in members['baselines']):continue
+            threads=application_frame_threads(raw_by_source.get(sid) or {},key[1])
+            for tid in threads:
+                members['baselines'].append(dict(observation_id=stable_id('frame-population',[sid,tid,key]),
+                    source_id=sid,side='baseline',thread_id=tid,metric_kind='frame_population',
+                    scope=dict(pair.get('baseline_scope') or {},application=key[1])))
+    return {key:members for key,members in groups.items() if members['targets'] and members['baselines']}

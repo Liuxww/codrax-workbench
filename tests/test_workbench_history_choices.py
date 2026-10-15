@@ -23,6 +23,7 @@ def test_history_choices_are_project_local_completed_and_paginated(service):
     assert {item['id'] for item in items}==set(ids[:2])
     assert next_page['next_cursor'] is None
     assert all(item['trace_names']==['music.ftrace'] for item in items)
+    assert all(item['display_name']=='music.ftrace' for item in items)
     assert next(item for item in items if item['id']==ids[0])['available']
     assert not next(item for item in items if item['id']==ids[1])['available']
     assert not client.get(base+'/history-choices?q=absent').json()['items']

@@ -1,9 +1,9 @@
 """Conservative target-driven work admission, not detection or root policy."""
-from .local_tools import apply_scopes, _source_matches
-from ..trace_clock import source_clock_alignment, filename_capture_time, UNIX_MIN_US
+from .local_tools import apply_scopes
+from ..trace_clock import source_clock_alignment
 from .jank_detection import frame_markers, DO_FRAME, excluded_jank_thread
 
-VERSION = 'target-demand/1'
+VERSION = 'target-demand/2'
 
 
 def enabled(config, metrics):
@@ -16,17 +16,6 @@ def operation_key(scope):
     if any(scope.get(key) in (None, '') for key in fields):
         return None
     return tuple(str(scope[key]) for key in fields)
-
-
-def metric_operations(metrics, sources, scopes):
-    probes=[]
-    for metric in metrics:
-        for location in metric.get('locations', []):
-            if location.get('unit') == 'ns':
-                probes.append(dict(metric_id=metric['metric_id'],source_id=metric['source_id'],
-                    start_ns=location['start'],end_ns=location['end'],scope=dict(metric.get('scope') or {})))
-    apply_scopes(probes,sources,scopes)
-    return {row['metric_id']:operation_key(row['scope']) for row in probes}
 
 
 def summary(sources):
@@ -65,10 +54,11 @@ def detection_complete(source, raw, mode):
 
 
 def plan(parsed, metrics, sources, scopes, mode):
-    """Only proven-empty targets and proven-unrelated baselines can be pruned.
+    """Skip healthy target root work, never baseline population detection.
 
-    Per-file operation identities are authoritative. Directory-wide operation
-    lists are not file coverage; unknown coverage conservatively stays admitted.
+    Baseline measurements must cover every selected source/operation, including
+    improvements with no corresponding target jank. Matching and deep root
+    investigation remain separate from this input admission contract.
     """
     by_source = {}
     for metric in metrics:
@@ -93,28 +83,8 @@ def plan(parsed, metrics, sources, scopes, mode):
                     end_ns=location['end'], scope=dict(metric.get('scope') or {})))
     apply_scopes(problems, [row[0] for row in parsed], scopes)
     keys={operation_key(row['scope']) for row in problems}
-    unknown_scope=None in keys
     keys.discard(None)
-    needed=[];skipped=[]
-    for source in sources:
-        if source.get('side') != 'baseline':continue
-        reason=None
-        if not problems and not uncertain:
-            reason='target_no_jank'
-        elif not uncertain and not unknown_scope and keys:
-            rows=[row for row in scopes if not row.get('_unresolved_source') and _source_matches(row, source)]
-            # Only explicit per-file scope provenance permits disjoint pruning.
-            explicit=[row for row in rows if row.get('source_id') == source['source_id']]
-            if explicit and all(operation_key(row) is not None for row in explicit):
-                if not any(operation_key(row) in keys for row in explicit):reason='operation_without_target_jank'
-            elif rows:
-                required=[row for row in rows if operation_key(row) in keys]
-                capture=filename_capture_time(source.get('capture_name') or source['path'])
-                if (required and capture and all(row.get('time_domain', 'unix' if float(row['start_us']) >= UNIX_MIN_US else 'trace') == 'unix'
-                        for row in required) and capture['capture_start_unix_us'] >= max(float(row['end_us']) for row in required)):
-                    reason='capture_after_required_operations'
-        if reason:skipped.append((source, reason))
-        else:needed.append(source)
-    return dict(empty_targets=empty, needed_baselines=needed, skipped_baselines=skipped,
+    needed=[source for source in sources if source.get('side')=='baseline']
+    return dict(empty_targets=empty, needed_baselines=needed, skipped_baselines=[],
                 problem_operations=sorted(keys), uncertain_targets=uncertain,
-                operation_pruning_proven=not uncertain and not unknown_scope,complete_targets=complete)
+                complete_targets=complete)

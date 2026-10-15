@@ -829,6 +829,7 @@ def _source_with_conversion(source,raw,cache_hit=None):
 
 
 def _analysis_fingerprint(manifest,backend):
+    from .target_admission import VERSION as target_admission_version
     return stable_id('analysis-fingerprint',dict(engine=ENGINE_VERSION,backend=backend,
         sources=[(row.get('source_id'),row.get('sha256'),row.get('side'),row.get('status')) for row in manifest['sources']],
         metrics=manifest.get('metrics',[]),present_fences=manifest.get('present_fences',[]),
@@ -837,9 +838,9 @@ def _analysis_fingerprint(manifest,backend):
         comparison_context=manifest.get('comparison_context',{}),config=manifest.get('config',{}),
         implementation=dict(engine=ENGINE_VERSION,
             clock_alignment=CLOCK_ALIGNMENT_VERSION,
-            frame_comparison_scope='explicit-two-trace/1',
+            frame_comparison_scope='exact-operation-population/3',
             case_execution_pipeline='local-working-set/1',
-            target_admission='target-demand/1',
+            target_admission=target_admission_version,
             trace_facts=trace_pipeline_module.TRACE_FACT_VERSION,
             trace_parser=native_trace.TRACE_PARSER_VERSION,
             trace_adapters=trace_adapters_module.TRACE_ADAPTER_VERSION,
@@ -1648,8 +1649,8 @@ def _log_current_case_batch(run_id,status,payload):
 
 
 def _parse_problem_sources(context):
-    """Detect targets before copying baselines; keep parsers/detectors shared."""
-    from .target_admission import enabled, plan, metric_operations
+    """Measure both populations; prune only healthy target root work."""
+    from .target_admission import enabled, plan
     manifest=context.manifest
     targets=[row for row in manifest['sources'] if row.get('side')=='target']
     if not targets or not enabled(context.config,manifest.get('metrics',[])):
@@ -1689,20 +1690,10 @@ def _parse_problem_sources(context):
             if raw is not None:
                 source['clock_alignment']=source_clock_alignment(source.get('capture_name') or source['path'],raw)
             rows.append((source,raw,measurement))
-        operation_ids=metric_operations(baseline_authority.metrics,[row[0] for row in baseline.parsed],
-                                       manifest.get('local_scopes') or [])
-        needed=set(admission['problem_operations'])
-        retained=[metric for metric in baseline_authority.metrics
-            if not admission['operation_pruning_proven'] or not needed or
-               operation_ids.get(metric['metric_id']) is None or operation_ids[metric['metric_id']] in needed]
-        if len(retained)!=len(baseline_authority.metrics):
-            for source,_,_ in baseline.parsed:source['baseline_statistics_partial']=True
-        metrics.extend(retained)
-    for source,reason in admission['skipped_baselines']:
-        skipped=dict(source,status='not_analyzed',analysis_skipped=reason,
-            analysis_role='baseline_support',jank_detection=dict(mode=authority.jank_config['mode'],
-                detected_frames=None,reason='baseline_not_parsed'))
-        rows.append((skipped,None,dict(stage='baseline_admission',status='skipped',reason=reason,elapsed_ms=0)))
+        # Every baseline metric is a population measurement, even when the
+        # target has no problem in that operation. Do not prune statistics to
+        # the target-side deep investigation scope.
+        metrics.extend(baseline_authority.metrics)
     order={row['source_id']:index for index,row in enumerate(manifest['sources'])}
     rows.sort(key=lambda row:order[row[0]['source_id']])
     summary=dict(targets=len(targets),empty_targets=len(admission['empty_targets']),
@@ -2286,9 +2277,8 @@ def _prepare_run_facts(
     if has_baseline:
         from .frame_comparison_scope import explicit_source_pairs, operation_source_pairs
         contract['frame_source_pairs']=explicit_source_pairs(sources,scope_rows)
-        if parsed_sources.metric_authority is not None:
-            contract['frame_source_pairs'].extend(operation_source_pairs(sources,
-                manifest.get('local_scopes') or [],observations))
+        contract['frame_source_pairs'].extend(operation_source_pairs(sources,
+            manifest.get('local_scopes') or [],observations))
         _attach_baseline_frame_references(observations, raw_by_source, source_by_id,
             contract, manifest.get('provider_events'), backend, query_facts)
     # Cross-frame output is built only after concrete per-frame hypotheses are

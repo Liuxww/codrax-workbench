@@ -12,7 +12,7 @@ def normal(path):
     path.write_text(text,encoding='utf-8')
 
 
-def test_empty_target_skips_baseline_copy_parse_query_and_still_publishes(tmp_path,monkeypatch):
+def test_empty_target_still_detects_all_baselines_and_reports_improvement(tmp_path,monkeypatch):
     run,traces=make_run(tmp_path)
     for path in traces:
         if 'target' in path.parts:normal(path)
@@ -24,18 +24,26 @@ def test_empty_target_skips_baseline_copy_parse_query_and_still_publishes(tmp_pa
         parsed.extend(row['side'] for row in context.manifest['sources'])
         return original(context,*args,**kwargs)
     monkeypatch.setattr(engine,'_parse_source_batch',record)
-    def unexpected(*args,**kwargs):pytest.fail('healthy targets require no fact queries')
-    monkeypatch.setattr(engine,'query_snapshot',unexpected)
+    roots=[];calculate=engine._calculate_run_roots
+    def record_roots(context,facts):
+        result=calculate(context,facts)
+        roots.extend(result.observations)
+        return result
+    monkeypatch.setattr(engine,'_calculate_run_roots',record_roots)
     result=engine.analyze_run(run,workers=2,backend='python')
-    assert parsed==['target','target']
+    assert parsed.count('target')==2 and parsed.count('baseline')==2
     assert result['status']=='succeeded'
-    assert result['metrics']==[] and result['findings']==[]
-    assert result['analysis_pruning']['baseline_traces_not_analyzed']==2
+    assert len(result['metrics'])==4 and all(row['side']=='baseline' for row in result['metrics'])
+    assert not roots
+    assert all(not row['hypotheses'] for row in result['findings'])
+    assert result['analysis_pruning']['baseline_traces_not_analyzed']==0
     assert result['analysis_pruning']['target_traces_without_jank']==2
-    skipped=[s for s in result['sources'] if s['side']=='baseline']
-    assert all(s['status']=='not_analyzed' and s['jank_detection']['detected_frames'] is None for s in skipped)
-    assert result['coverage']['baseline_not_analyzed']==2
-    assert result['ledgers']['overall']['delta'] is None
+    assert all(s['status']=='observed' and not s.get('analysis_skipped') for s in result['sources'] if s['side']=='baseline')
+    assert result['coverage']['baseline_not_analyzed']==0
+    baseline=sum(row['count'] for row in result['metrics'])
+    assert baseline>0 and result['ledgers']['overall']['baseline']==baseline
+    assert result['ledgers']['overall']['target']==0 and result['ledgers']['overall']['delta']==-baseline
+    assert result['analysis_pruning']['baseline_statistics_scope']=='complete'
     assert all(path.is_file() for path in traces)
     assert not (run/'case-caches').exists()
     report=(run/'codrax-report.html').read_text(encoding='utf-8')
@@ -43,7 +51,22 @@ def test_empty_target_skips_baseline_copy_parse_query_and_still_publishes(tmp_pa
     assert '检测证据不足，不能据此判定无丢帧' not in report
     from perfsage.vnext.legacy_report_adapter import adapt
     overview=adapt(result)['overview']['version_comparison']
-    assert overview['baseline_analyzed'] is False and overview['frame_count_delta'] is None
+    assert overview.get('baseline_analyzed',True) is True and overview['frame_count_delta']==-baseline
+    from perfsage.vnext.result_store import read_result
+    assert read_result(run/'analysis.json',('metrics',))['metrics']==list(result['metrics'])
+
+
+def test_both_normal_sides_detect_without_fact_queries(tmp_path,monkeypatch):
+    _,traces=make_run(tmp_path)
+    for path in traces:normal(path)
+    run=engine.create_run([tmp_path/'target'],tmp_path/'both-normal',baseline=[tmp_path/'baseline'],
+        workers=1,backend='python',jank_mode='frame_duration')
+    def unexpected(*args,**kwargs):pytest.fail('normal frames need no root fact queries')
+    monkeypatch.setattr(engine,'query_snapshot',unexpected)
+    result=engine.analyze_run(run,workers=1,backend='python')
+    assert result['status']=='succeeded' and result['metrics']==[] and result['findings']==[]
+    assert all(source['status']=='observed' for source in result['sources'])
+    assert result['analysis_pruning']['baseline_traces_not_analyzed']==0
 
 
 def test_unknown_target_does_not_skip_baseline(tmp_path,monkeypatch):
@@ -73,18 +96,57 @@ def scope(identity,side,index,start,end):
                 operation_index=index,operation_name='scroll',start_us=start,end_us=end,time_domain='trace')
 
 
-def test_only_baseline_files_for_problem_operation_are_admitted():
+def test_all_baselines_are_admitted_even_without_target_problem_operations():
     target=source('t','target');a=source('a','baseline');b=source('b','baseline')
     metrics=[dict(source_id='t',side='target',metric_kind='jank',scope={},
                   locations=[dict(unit='ns',start=110000,end=120000)])]
     scopes=[scope('t','target',1,0,100),scope('t','target',2,100,200),
             scope('a','baseline',1,0,100),scope('b','baseline',2,0,100)]
     result=plan([(target,{}, {})],metrics,[target,a,b],scopes,'frame_duration')
-    assert result['needed_baselines']==[b]
-    assert result['skipped_baselines']==[(a,'operation_without_target_jank')]
+    assert result['needed_baselines']==[a,b]
+    assert result['skipped_baselines']==[]
     # Directory-wide operations are not proof of a file's coverage.
     for row in scopes[2:]:row.pop('source_id')
     assert plan([(target,{}, {})],metrics,[target,a,b],scopes,'frame_duration')['needed_baselines']==[a,b]
+
+
+def test_partial_baseline_policy_checkpoint_is_not_reused(monkeypatch):
+    from perfsage.vnext import target_admission
+    manifest=dict(sources=[],metrics=[])
+    current=engine._analysis_fingerprint(manifest,'python')
+    monkeypatch.setattr(target_admission,'VERSION','target-demand/1')
+    assert engine._analysis_fingerprint(manifest,'python')!=current
+
+
+def test_baseline_metrics_outside_target_problem_operation_are_retained(tmp_path):
+    _,traces=make_run(tmp_path)
+    for path in traces:
+        if 'target' not in path.parts:continue
+        def shorten_second(match):
+            stamp=int(match.group(1))*1000000+int(match.group(2))
+            if stamp>=1100000:stamp=1100000+(stamp-1100000)//1000
+            return '%d.%06d:'%divmod(stamp,1000000)
+        path.write_text(re.sub(r'(\d+)\.(\d{6}):',shorten_second,path.read_text(encoding='utf-8')),encoding='utf-8')
+    run=engine.create_run([tmp_path/'target'],tmp_path/'op',baseline=[tmp_path/'baseline'],
+        run_id='op',workers=1,backend='python',jank_mode='frame_duration')
+    manifest=engine.read_json(run/'import.json')
+    manifest['local_scopes']=[dict(source_id=source['source_id'],side=source['side'],
+        test_case_name='启动',test_case_execution_id=source['test_case_execution_id'],
+        operation_index=index,operation_name=name,start_us=start,end_us=end,time_domain='trace')
+        for source in manifest['sources']
+        for index,name,start,end in ((1,'first',1000000,1100000),(2,'second',1100000,1200000))]
+    engine.write_json(run/'import.json',manifest)
+    result=engine.analyze_run(run,workers=1,backend='python')
+    assert len([row for row in result['metrics'] if row['side']=='target'])==2
+    assert len([row for row in result['metrics'] if row['side']=='baseline'])==4
+    second=[row for row in result['findings'] if row.get('scope',{}).get('operation_name')=='second']
+    assert len(second)==2 and all(row['side']=='baseline' for row in second)
+    assert all(not row['hypotheses'] for row in second)
+    assert result['analysis_pruning']['baseline_statistics_scope']=='complete'
+    assert result['ledgers']['overall']['delta']==sum(row['count']*(1 if row['side']=='target' else -1) for row in result['metrics'])
+    from perfsage.vnext.legacy_report_adapter import adapt
+    report=adapt(result)
+    assert sum(row['baseline_count'] for row in report['overview']['application_distribution'])==sum(row['count'] for row in result['metrics'] if row['side']=='baseline')
 
 
 def test_missing_clock_or_unscoped_jank_retains_baseline_and_external_startup_is_unchanged():

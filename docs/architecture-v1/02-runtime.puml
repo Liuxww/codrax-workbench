@@ -5,6 +5,14 @@ skinparam shadowing false
 skinparam classAttributeIconSize 0
 skinparam defaultFontName Microsoft YaHei
 left to right direction
+class ClusterMonitor <<service>> {
+  +snapshot(after, limit): paged node status / reserved grants / bounded work identities
+  +performance(): fixed-window committed work-unit throughput by stage; idempotent timing ledger, legacy gaps explicit
+  +single cluster console: overview efficiency, computing nodes and Agent slots; distinguish jobs, units and calls
+  +node heartbeat every 10s; after 45s show offline, never release grants from liveness alone
+  +whole-host CPU / memory / network telemetry distinct from resource reservations
+  +console optional read-only PostgreSQL attachment; no schema initialization or DSN disclosure
+}
 class AnalysisWorkflow <<service>> {
   +run(task, manifest): ResultSetRef
   +on_cancel(reason): void
@@ -206,6 +214,7 @@ class OutputSizeSampler <<service>> {
   +discard(attempt): release observation state
   +close(): cancel queued observations; never block dispatcher
 }
+ClusterMonitor ..> TaskRepository : read-only node/grant projection
 AnalysisWorkflow ..> WorkPlanner : bounded stream
 AnalysisWorkflow ..> WorkExecutorPort : dispatch
 AnalysisWorkflow ..> ResourceScheduler : acquire / release

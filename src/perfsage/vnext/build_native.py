@@ -79,7 +79,7 @@ def main(argv=None):
         if not args.compiler:parser.error('no C++ compiler found; install MSVC, Clang or GCC or pass --compiler')
     if args.output is None:
         args.output=default_output_path()
-    native=_source_directory();sources=[native/name for name in (
+    native=_source_directory();sources=[native/name for name in ('public_mechanisms.cpp',
         'interval_ops.cpp','interval_sets.cpp','state_queries.cpp','span_queries.cpp','point_queries.cpp','function_tree.cpp','function_load.cpp','frequency_queries.cpp','thread_names.cpp','line_filter.cpp','text_replacements.cpp','sequence_matching.cpp','decision_projection.cpp','diagnostic_counters.cpp','analysis_core.cpp','pair_admission.cpp','trace_engine.cpp','mechanism_investigation.cpp','supplementary_work.cpp','scenario_investigation.cpp','investigation_tree.cpp','frame_engine.cpp','fence_chain.cpp','trace_lexer.cpp','sys_decoder.cpp')]
     if args.reference_decisions:
         sources=[source for source in sources if source.name not in ('decision_projection.cpp','analysis_core.cpp','pair_admission.cpp','trace_engine.cpp','mechanism_investigation.cpp','supplementary_work.cpp','scenario_investigation.cpp','investigation_tree.cpp','frame_engine.cpp')]

@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.15)
 project(perfsage_intervals LANGUAGES CXX)
+set(PERFSAGE_PUBLIC_MECHANISM_SOURCE public_mechanisms.cpp)
 add_library(perfsage_intervals SHARED interval_ops.cpp interval_sets.cpp state_queries.cpp span_queries.cpp point_queries.cpp function_tree.cpp function_load.cpp frequency_queries.cpp thread_names.cpp line_filter.cpp text_replacements.cpp sequence_matching.cpp decision_projection.cpp analysis_core.cpp trace_engine.cpp mechanism_investigation.cpp supplementary_work.cpp scenario_investigation.cpp investigation_tree.cpp frame_engine.cpp trace_lexer.cpp sys_decoder.cpp)
+target_sources(perfsage_intervals PRIVATE ${PERFSAGE_PUBLIC_MECHANISM_SOURCE})
 target_compile_features(perfsage_intervals PRIVATE cxx_std_17)
 if(MSVC)
   target_compile_options(perfsage_intervals PRIVATE /W4 /WX)

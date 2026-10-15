@@ -14,6 +14,10 @@ class ModelCircuitOpen(ValueError):pass
 
 
 SCHEMA=(
+    'CREATE TABLE IF NOT EXISTS runtime_unit_timing(unit_id TEXT PRIMARY KEY,started_at DOUBLE PRECISION,'
+    'finished_at DOUBLE PRECISION,stage TEXT NOT NULL)',
+    'CREATE INDEX IF NOT EXISTS runtime_unit_timing_finish ON runtime_unit_timing(finished_at)',
+    'CREATE TABLE IF NOT EXISTS runtime_node_heartbeat(node_id TEXT PRIMARY KEY,last_seen DOUBLE PRECISION NOT NULL,metrics TEXT NOT NULL)',
     'CREATE TABLE IF NOT EXISTS runtime_task(task_id TEXT PRIMARY KEY,request_key TEXT UNIQUE NOT NULL,'
     'request_ref TEXT NOT NULL,revision BIGINT NOT NULL,request_revision BIGINT NOT NULL,status TEXT NOT NULL,'
     'cancel_revision BIGINT,published_commit_ref TEXT,plan_digest TEXT)',
@@ -208,6 +212,14 @@ class DurableTaskRepository:
                 'ON CONFLICT(node_id) DO UPDATE SET workers=excluded.workers,memory_bytes=excluded.memory_bytes,'
                 'storage_bytes=excluded.storage_bytes',(node_id,demand.workers,demand.memory_bytes,demand.storage_bytes,'healthy'))
 
+    def heartbeat_node(self,node_id,metrics=None):
+        raw=encode(metrics or {})
+        if len(raw.encode())>4096:raise ValueError('node metrics exceed 4 KiB')
+        with self.database.transaction(write=True) as db:
+            if not db.execute('SELECT 1 FROM runtime_node WHERE node_id=?',(node_id,)).fetchone():raise KeyError('unknown node')
+            db.execute('INSERT INTO runtime_node_heartbeat VALUES(?,?,?) ON CONFLICT(node_id) DO UPDATE '
+                'SET last_seen=excluded.last_seen,metrics=excluded.metrics',(node_id,self.clock(),raw))
+
     def configure_quota(self,access_domain,demand):
         """Deployment supplies '*' for the global limit and project domains as needed."""
         with self.database.transaction(write=True) as db:
@@ -249,6 +261,9 @@ class DurableTaskRepository:
                 "COALESCE(SUM(storage_bytes),0) AS storage_bytes FROM runtime_grant WHERE node_id=? AND state!='released'",(node_id,)).fetchone()
             if any(used[field]+getattr(demand,field)>node[field] for field in ('workers','memory_bytes','storage_bytes')):return None
             epoch=unit['fence_epoch']+1;expires=self.clock()+ttl
+            db.execute('INSERT INTO runtime_unit_timing(unit_id,started_at,stage) VALUES(?,?,?) '
+                'ON CONFLICT(unit_id) DO UPDATE SET started_at=excluded.started_at',
+                (unit_id,self.clock(),descriptor['stage']))
             grant='grant-'+content_digest([unit_id,owner_id,epoch])
             db.execute('INSERT INTO runtime_grant VALUES(?,?,?,?,?,?,?,?,?,?)',
                 (grant,unit_id,node_id,owner_id,epoch,domain,demand.workers,demand.memory_bytes,demand.storage_bytes,'active'))
@@ -525,6 +540,9 @@ class DurableTaskRepository:
             db.execute('INSERT INTO runtime_commit VALUES(?,?,?,?)',(commit,lease.unit_id,digest,encode(payload)))
             db.execute("UPDATE runtime_unit SET status='committed' WHERE unit_id=?",(lease.unit_id,))
             self._intent(db,task,'unit_committed:'+lease.unit_id,dict(commit_id=commit,unit_id=lease.unit_id))
+            stage=json.loads(unit['descriptor'])['stage']
+            db.execute('INSERT INTO runtime_unit_timing(unit_id,finished_at,stage) VALUES(?,?,?) '
+                'ON CONFLICT(unit_id) DO UPDATE SET finished_at=excluded.finished_at',(lease.unit_id,self.clock(),stage))
             return CommitRef(commit,lease.unit_id,digest,artifacts)
 
     def record_stop(self,lease,receipt):

@@ -118,6 +118,7 @@ def test_version_summary_and_server_owned_inventory_over_500(tmp_path,internal_t
     with app.state.store.db() as db:
         request=json.loads(db.execute('SELECT request FROM datasets WHERE id=?',(response.json()['id'],)).fetchone()[0])
     assert len(request['version_groups'][0]['items'])==1201
+    assert request['version_groups'][0]['version_name']=='版本1'
     assert request['version_groups'][0]['items'][-1]['id']=='object-1200'
     assert 'candidate_ids' not in request['version_selection'][0]
     assert [call.get('cursor') for call in state['calls'] if call['action']=='lookup']==[None,'500','1000']
@@ -128,6 +129,26 @@ def test_version_summary_and_server_owned_inventory_over_500(tmp_path,internal_t
     selection['version_id']='b2'
     bad=client.post(base+'/version-import',headers=headers,json={'groups':[selection],'request_key':'wrong-version'})
     assert bad.status_code==409
+
+
+def test_version_task_name_is_frozen_and_searchable(tmp_path,internal_tool):
+    _,config=internal_tool;app,client,headers,base=service(tmp_path,config)
+    selected=group(client,headers,base)
+    data=client.post(base+'/version-import',headers=headers,json={'groups':[selected],'request_key':'name-data'}).json()
+    with app.state.store.db(write=True) as db:
+        db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('name-profile','name',json.dumps({'workers':1})))
+    response=client.post(base+'/jobs',headers=headers,json={'request_key':'named-task','dataset_ids':[data['id']],
+        'profile_id':'name-profile','kind':'trace'})
+    assert response.status_code==202,response.text
+    job=response.json()['id']
+    assert response.json()['display_name']=='版本1'
+    with app.state.store.db(write=True) as db:
+        db.execute('UPDATE datasets SET request=? WHERE id=?',('{}',data['id']))
+    detail=client.get('/api/workbench/v1/jobs/'+job).json()
+    assert detail['display_name']=='版本1'
+    rows=client.get('/api/workbench/v1/jobs',params={'q':'版本1'}).json()['items']
+    assert [row['id'] for row in rows]==[job]
+    assert rows[0]['display_name']=='版本1'
 
 
 def test_separate_baseline_then_target_form_one_comparison_set(tmp_path,internal_tool):

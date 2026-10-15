@@ -11,7 +11,7 @@ class Element {
   setAttribute(key,value) {this.attrs[key]=value;}
   removeAttribute(key) {delete this.attrs[key];}
   querySelectorAll(selector) {const inputs=this.children.flatMap(x=>[...(x.tag==='input'?[x]:[]),...x.querySelectorAll('input')]);return selector==='input:checked' ? inputs.filter(x=>x.checked) : selector==='input' ? inputs : this.children.filter(x=>x.tag==='button');}
-  close() {this.open=false;}
+  close() {this.open=false;if(this.listeners.close)this.listeners.close();}
   showModal() {this.open=true;}
   dispatchEvent(event) {if(this.listeners[event.type]) this.listeners[event.type](event);}
   focus() {}
@@ -205,7 +205,7 @@ async function main() {
   // The old side-drawer override must not move the centered panel above the viewport.
   assert.doesNotMatch(css,/body:has\(#workspace:not\(\[hidden\]\)\)\s+\.detail\{top:0\}/);
   get('job-search').value='';get('job-status-filter').value='';
-  run("tab('codrax')");assert.equal(get('tab-codrax').hidden,false);assert.equal(get('tab-jobs').hidden,true);assert.equal(get('page-title').textContent,'Agent监控');run("tab('jobs')");assert.equal(get('tab-codrax').hidden,true);
+  run("tab('codrax')");assert.equal(get('tab-cluster').hidden,false);assert.equal(get('tab-jobs').hidden,true);assert.equal(get('page-title').textContent,'集群监控');run("tab('jobs')");assert.equal(get('tab-cluster').hidden,true);
   for(const source of ['directory','version','upload']) {
     get('source-select').value=source;get('source-select').listeners.change();
     assert.equal(get('upload-form').hidden,source!=='upload');assert.equal(get('directory-form').hidden,source!=='directory');assert.equal(get('version-source').hidden,source!=='version');
@@ -221,7 +221,36 @@ async function main() {
   assert.deepEqual(get('analysis-test-case').children.map(option=>option.value),['camera','music']);
   get('analysis-test-case').children.forEach(option=>option.selected=true);get('profile-select').value='profile';get('kind-select').value='startup';
   assert.deepEqual(Array.from(run('analysisDraft().test_case_names')),['camera','music']);
+  // Checkbox dialog edits are a draft; search/bulk actions need no modifiers.
+  get('analysis-test-case-open').listeners.click();
+  assert.equal(get('case-picker-dialog').open,true);
+  run('updateTestCases()');assert.equal(get('case-picker-dialog').open,true); // unchanged poll must not dismiss edits
+  get('case-picker-clear').listeners.click();
+  run('updateTestCases()');assert.equal(get('case-picker-dialog').open,true);
+  assert.equal(get('case-picker-status').textContent,'未选择，分析全部用例');
+  assert.deepEqual(Array.from(run('analysisDraft().test_case_names')),['camera','music']);
+  get('case-picker-search').value='MUSIC';get('case-picker-search').listeners.input();
+  assert.equal(get('case-picker-list').querySelectorAll('input').length,1);
+  get('case-picker-all').listeners.click();get('case-picker-confirm').listeners.click();
+  assert.deepEqual(Array.from(run('analysisDraft().test_case_names')),['music']);
+  assert.equal(get('analysis-test-case-count').textContent,'已选 1 个用例');
+  get('analysis-test-case-open').listeners.click();
+  const camera=get('case-picker-list').querySelectorAll('input').find(input=>input.value==='camera');
+  camera.checked=true;camera.listeners.change();
+  assert.equal(get('case-picker-status').textContent,'已选择 2 个用例');
+  get('case-picker-cancel').listeners.click();
+  assert.deepEqual(Array.from(run('analysisDraft().test_case_names')),['music']);
+  get('analysis-test-case-open').listeners.click();
+  get('case-picker-search').value='absent';get('case-picker-search').listeners.input();
+  assert.equal(get('case-picker-all').disabled,true);
+  assert.equal(get('case-picker-list').querySelectorAll('input').length,0);
+  get('case-picker-clear').listeners.click();get('case-picker-confirm').listeners.click();
+  assert.equal(run('analysisDraft().test_case_names'),undefined);
+  assert.equal(get('analysis-test-case-count').textContent,'全部用例');
+  get('analysis-test-case-open').listeners.click();get('case-picker-all').listeners.click();get('case-picker-confirm').listeners.click();
+  get('analysis-test-case-open').listeners.click();
   run("document.getElementById('dataset-selection').querySelectorAll('input').find(input=>input.value==='data-old').checked=true;updateTestCases()");
+  assert.equal(get('case-picker-dialog').open,false); // a different dataset invalidates only the draft
   assert.deepEqual(get('analysis-test-case').children.map(option=>option.value),['music']);
   assert.equal(get('analysis-test-case').children[0].selected,true);
   assert.deepEqual(Array.from(run('analysisDraft().test_case_names')),['music']);
@@ -371,6 +400,8 @@ async function main() {
   get('job-search').value='music';get('job-status-filter').value='completed';await run('loadJobs()');
   assert(calls.some(x=>x.path==='/jobs?limit=20&q=music&status=completed'));
   const tableRow=get('jobs-list').children[0];assert.equal(tableRow.tag,'tr');assert.equal(tableRow.children.length,6);assert.match(text(tableRow),/music.ftrace/);assert.match(text(tableRow),/12.5 s/);
+  assert.equal(run("jobTitle({display_name:'版本 20261015',trace_names:['sample.ftrace']})"),'版本 20261015');
+  assert.equal(run("jobTitle({display_name:'滑动测试',kind:'prepare'})"),'滑动测试');
   assert.equal(tableRow.children[5].children.find(x=>x.tag==='a').href,'/api/workbench/v1/artifacts/report-table/download');
   assert.equal(tableRow.children[5].children.find(x=>x.tag==='details').children[1].children.length,1);
   get('job-detail-close').listeners.click();assert.equal(get('job-detail').hidden,true);assert.equal(run('state.selectedJob'),null);

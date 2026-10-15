@@ -1,5 +1,33 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## P5/P6 Luna 提案交接（2026-10-15）
+
+按最新决定暂停继续编写分析功能，先固定研究与实现边界。Codex 负责架构、研究任务包、提案核验与最终 C++ 实现；Luna 只研究版本化公开源码、补充证据和提出可证伪机制，不直接修改生产仓库或自行发布。交接文件为 `p5-p6-luna-research-plan.json`，来源目录为 `src/perfsage/knowledge/public_research_sources.json`。
+
+处理顺序：冻结版本与任务包 → 脚本筛选增量、符号及调用上下文 → Luna 分批返回提案 → Codex 逐项核对源码、事实可得性与反例 → 批准实施范围 → C++ 实现 → 单模块集中行为/性能验证 → 显式发布新版本。自动扫描和提案可以后台持续运行；实现、晋级与部署不是无人值守动作。一次只研究一个机制族，避免全仓反复送模型。
+
+第一批：绘制/送显依赖身份、等待/唤醒与 IPC；第二批：任务执行/FFRT、GC、启动/生命周期；第三批：日志/三方框架及跨版本轻量摘要。每项可独立交付，不等待全量知识完备。P5/P6 不承诺收集到所有商业实现或秘密机制；无法公开证明的部分单列缺口，不猜测补齐。
+
+本次暂停点：首批五种公开机制及薄绑定已写入、v3 原生库已构建；增量研究与预算模块已有初步实现。原生机制、共用调查回归及离线研究合计 59 项集中测试通过；不等于全量真实数据或生产端到端验证。独立发布评测器、通用代码候选编译/晋级、生产 Linux 后台服务实机验证尚未完成，不得标作 P5/P6 完成。在线新任务确定性准入是本轮新增行为，其完整控制台集成仍待验收；服务尚未切换到新库。
+
+## 基线全量检测恢复（2026-10-15）
+
+按用户收敛范围，仅取消基线输入跳过及基线指标按目标问题操作裁剪；不实现跨版本匹配索引或免解析复用。目标正常的深查剪枝与基线支撑角色保留，检测和数值归约继续走现有实现。接纳政策升级 target-demand/2 并进入 analysis fingerprint，拒绝旧部分测量 case 收据误复用。最终指标与报告继续按现有结果存储保留，任务工作缓存仍在成功发布后清理，不改暂停／失败恢复和外部数据所有权。
+
+## 统一集群／Agent 监控及效率统计（2026-10-15）
+
+按用户要求合并两个入口，统一“集群监控”页下展示效率概览、计算节点、Agent 状态。旧 codrax 意图仅做导航归一，不保留重复 UI。新增登录保护的 performance API；工作台仅统计分析任务，最终尝试去重，平均执行耗时包含已结束重试；runtime 新计时投影与 claim／commit 同事务记录，重试或重复确认不重复计数。控制台任务／小时、集群单元／分钟、Agent 调用／分钟明确分离；真实 Trace/h 尚未采集，不做比例猜测。
+
+Python 仅处理运行元数据、SQL 聚合和前端展示，未改分析规则或 C++ ABI。SQLite／HTTP 组合 6 passed（11.30 秒），统一页面 DOM／分页／指标口径和既有完整 UI 行为通过。原 UI 测试期望旧 Agent 页标题导致一次失败，按用户明确的导航变更修改该项断言，其余原断言不变；冻结分析基线未改。PostgreSQL 投影／计时验证另见 outputs/postgres-source-verification-20261015/cluster-efficiency-proof.xml。生产控制台集群切换、真实 Trace 吞吐及五机性能尚未验收，服务未重启。
+
+## P4 集群监控页（2026-10-15）
+
+控制台新增独立集群监控导航／页面和登录保护的 cluster/nodes API；ClusterMonitor 从原 runtime node／grant／unit 只读投影，分页并限制每节点工作明细，不新增第二任务权威。节点心跳单独存储，Temporal run_worker 上下文定期上报 CPU、内存和整机网络吞吐；单纯注册保持未知、超时保持资源占用、心跳不解除隔离。Python 职责为运行监控／SQL／展示，没有分析规则或 C++ ABI 变化。
+
+CLI 可经 PERFSAGE_CLUSTER_MONITOR_DSN 只读接入 P4 PostgreSQL，不初始化表或连接正式库。当前未配置时页面显示尚未接入，不伪装已运行集群。部署需配套 Worker 初始化、只读账号及驱动；没有自动重启服务。用户手册、接口与 110 类权威 UML 已同步。
+
+SQLite 投影测试、HTTP 登录／错误脱敏、前端节点卡片／分页／过期指标测试通过；PostgreSQL 投影与 Temporal SDK 组合 10 passed（11.41 秒），临时数据库已停止；遥测缺失不影响心跳 1 passed（0.88 秒）。证据 outputs/cluster-monitor-proof-v2.xml、cluster-monitor-proof.xml、cluster-heartbeat-proof.xml，以及 outputs/postgres-source-verification-20261015/cluster-monitor-proof.xml。既有完整 UI 行为脚本通过；第一次执行缺少脚本要求的 app.js 参数，修正命令后通过，未修改原断言。首次节点投影测试未声明内存额度导致 claim 拒绝，仅修正 fixture 并断言 claim 成功，未放宽资源契约。仅 DOM 行为验证，未进行真实浏览器视觉验收或真实多机吞吐测试。
+
 ## P4 独立调查执行接通（2026-10-15）
 
 新增 runtime.deepening / deepening_source / deepening_executor / deepening_child：独立任务按方案／授权配置幂等登记，一帧一工作单元；固定观察身份绑定预算。节点只复制选中源，直接索引读取已提交 analysis 的选中帧前置分析，复用已有 Codrax 请求、prompt 与结果适配；不重新解析 Trace。实际受控子进程及模型孙进程沿现有 ProcessWorkExecutor / ProcessTree 运行，取消先停止准备与进程树，再回收私有输入。原 CAS／共享源不删除。

@@ -63,9 +63,9 @@ def _shared_scope(target, baseline, pair_key):
     aliases = {
         "app_name": ("application", "application_name", "app_name"),
         "test_scene_name": ("test_case", "test_case_name", "test_scene_name"),
-        "test_scene_trial_id": ("execution", "execution_id", "test_case_id",
+        "test_scene_trial_id": ("test_case_execution_id", "execution", "execution_id", "test_case_id",
                                 "test_scene_trial_id", "trial_id"),
-        "operation_ordinal": ("operation_ordinal", "operation_id", "operation",
+        "operation_ordinal": ("operation_index", "operation_ordinal", "operation_id", "operation",
                               "operation_name"),
     }
     result = {}
@@ -81,8 +81,8 @@ def _semantic_scope_key(target, baseline):
     right = baseline.get("scope") or {}
     dimensions = (("application", "application_name", "app_name"),
                   ("test_case", "test_case_name", "test_scene_name"),
-                  ("execution", "execution_id", "test_case_id", "test_scene_trial_id", "trial_id"),
-                  ("operation_ordinal", "operation_id", "operation", "operation_name"))
+                  ("test_case_execution_id", "execution", "execution_id", "test_case_id", "test_scene_trial_id", "trial_id"),
+                  ("operation_index", "operation_ordinal", "operation_id", "operation", "operation_name"))
     return tuple((_scope_value(left, names) or _scope_value(right, names) or "")
                  for names in dimensions)
 
@@ -312,6 +312,8 @@ def _annotate_provider_lifecycle(frames, events):
 
 
 def _locate_observation(observation, frames):
+    frames=[row for row in frames if row.get('_vnext_source_id')==observation.get('source_id')
+            and (observation.get('thread_id') is None or int(row['thread_id'])==int(observation['thread_id']))]
     scope = observation.get("scope") or {}
     requested = scope.get("do_frame_vsync_id")
     if requested is not None:
@@ -342,7 +344,7 @@ def _events_for_scope(provider_events, source_id, observation):
     scope = observation.get("scope") or {}
     aliases = {
         "test_case_name": ("test_case", "test_case_name", "test_scene_name"),
-        "test_case_execution_id": ("execution", "execution_id", "test_case_id",
+        "test_case_execution_id": ("test_case_execution_id", "execution", "execution_id", "test_case_id",
                                    "test_scene_trial_id", "trial_id"),
         "operation_ordinal": ("operation_ordinal", "operation_index"),
         "operation_name": ("operation", "operation_name"),
@@ -382,14 +384,16 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
     for row in observations:
         if row.get("metric_id"):
             by_metric[(row.get("side"), row["metric_id"])].append(row)
-    groups = {}
-    paired_target_ids = set()
+    from .frame_comparison_scope import operation_members
+    groups = operation_members(observations,(contract or {}).get('frame_source_pairs',[]),raw_by_source)
+    paired_target_ids = {row['observation_id'] for members in groups.values() for row in members['targets']}
     for pair in _contract_pairs(contract):
         targets = [row for row in by_metric.get(("target", pair.get("target_metric_id")), [])
                    if row.get("metric_kind") == "jank"]
         baselines = [row for row in by_metric.get(("baseline", pair.get("baseline_metric_id")), [])
                      if row.get("metric_kind") == "jank"]
         for target in targets:
+            if target['observation_id'] in paired_target_ids:continue
             paired_target_ids.add(target["observation_id"])
             for baseline in baselines:
                 # One alignment per paired execution/operation, never once per
@@ -462,45 +466,58 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
             trace_events[key] = _trace_event_rows(raw, threads, matching_scope)
         return trace_events[key]
 
-    for group_key, members in groups.items():
-        target_source_id, baseline_source_id, _ = group_key
-        members["targets"] = list({row["observation_id"]: row for row in members["targets"]}.values())
-        members["baselines"] = list({row["observation_id"]: row for row in members["baselines"]}.values())
-        target_raw = raw_by_source.get(target_source_id)
-        baseline_raw = raw_by_source.get(baseline_source_id)
-        target_source = source_by_id.get(target_source_id)
-        baseline_source = source_by_id.get(baseline_source_id)
-        if not target_raw or not baseline_raw or not target_source or not baseline_source:
-            continue
-        pair_key = stable_id("frame-matching-scope", list(group_key))
-        matching_scope = _shared_scope(members["targets"][0], members["baselines"][0], pair_key)
-        target_threads = {int(row["thread_id"]) for row in members["targets"] if row.get("thread_id") is not None}
-        baseline_threads = {int(row["thread_id"]) for row in members["baselines"] if row.get("thread_id") is not None}
-        target_frames = frames_for(target_raw, target_source, target_threads, matching_scope)
-        baseline_frames = frames_for(baseline_raw, baseline_source, baseline_threads, matching_scope)
-        def scoped_frames(frames,scope):
+    def population(members,matching_scope,operation):
+        frames=[];events=[]
+        by_source=defaultdict(list)
+        for member in members:by_source[member['source_id']].append(member)
+        for sid,records in by_source.items():
+            raw=raw_by_source.get(sid);source=source_by_id.get(sid)
+            if not raw or not source:continue
+            threads={int(row['thread_id']) for row in records if row.get('thread_id') is not None}
+            candidates=frames_for(raw,source,threads,matching_scope)
+            scope=records[0].get('scope') or {}
             left=scope.get('operation_start_us');right=scope.get('operation_end_us')
-            if left is None or right is None:return frames
-            return [frame for frame in frames if float(left)*1000<=frame['_vnext_start_ns']
-                    and frame['_vnext_end_ns']<=float(right)*1000]
-        target_frames=scoped_frames(target_frames,members['targets'][0].get('scope') or {})
-        baseline_frames=scoped_frames(baseline_frames,members['baselines'][0].get('scope') or {})
-        target_event_rows = ((events_by_source or {}).get(target_source_id) if events_by_source
-                             else _events_for_scope(provider_events,target_source_id,members["targets"][0]))
-        baseline_event_rows = ((events_by_source or {}).get(baseline_source_id) if events_by_source
-                               else _events_for_scope(provider_events,baseline_source_id,members["baselines"][0]))
-        target_event_rows=_merge_event_rows(target_event_rows,
-            events_for(target_raw,target_source,target_threads,matching_scope))
-        baseline_event_rows=_merge_event_rows(baseline_event_rows,
-            events_for(baseline_raw,baseline_source,baseline_threads,matching_scope))
-        target_events=_provider_events(target_event_rows,matching_scope)
-        baseline_events=_provider_events(baseline_event_rows,matching_scope)
-        if baseline_source_id not in capture_ends:
-            capture_ends[baseline_source_id] = _capture_end_ns(baseline_raw,baseline_source)
-        baseline_capture_end_ns=capture_ends[baseline_source_id]
+            if left is not None and right is not None:
+                candidates=[f for f in candidates if float(left)*1000<=f['_vnext_start_ns'] and f['_vnext_end_ns']<=float(right)*1000]
+            supplied=((events_by_source or {}).get(sid) if events_by_source
+                      else _events_for_scope(provider_events,sid,records[0]))
+            source_events=_provider_events(_merge_event_rows(supplied,events_for(raw,source,threads,matching_scope)),matching_scope)
+            if operation:
+                origin=float(left) if left is not None else 0.
+                for frame in candidates:
+                    frame['kernel_time']-=origin
+                    frame['_operation_offset_us']=frame['kernel_time']
+                    frame['_exact_operation_population']=True
+                source_events=[dict(event,timestamp=event['timestamp']-origin) for event in source_events
+                               if (left is None or event['timestamp']>=float(left)) and
+                                  (right is None or event['timestamp']<float(right))]
+            frames.extend(candidates);events.extend(source_events)
+        # Physical source coordinates remain in _vnext_* for evidence queries.
+        frames.sort(key=lambda f:(f['kernel_time'],f['_vnext_source_id'],f['thread_id']))
+        events=_merge_event_rows(events,[])
+        _annotate_provider_lifecycle(frames,events)
+        for record in members:
+            if record.get('metric_kind')=='jank':
+                frame=_locate_observation(record,frames)
+                if frame is not None:frame['_observed_jank']=True
+        return frames,events
+
+    for group_key, members in groups.items():
+        operation=group_key[0]=='operation'
+        members['targets']=list({r['observation_id']:r for r in members['targets']}.values())
+        members['baselines']=list({r['observation_id']:r for r in members['baselines']}.values())
+        pair_key=stable_id('frame-matching-scope',list(group_key))
+        matching_scope=_shared_scope(members['targets'][0],members['baselines'][0],pair_key)
+        target_frames,target_events=population(members['targets'],matching_scope,operation)
+        baseline_frames,baseline_events=population(members['baselines'],matching_scope,operation)
+        if not target_frames or not baseline_frames:continue
+        baseline_source_id=members['baselines'][0]['source_id']
+        baseline_capture_end_ns=None
+        if not operation:
+            if baseline_source_id not in capture_ends:
+                capture_ends[baseline_source_id]=_capture_end_ns(raw_by_source[baseline_source_id],source_by_id[baseline_source_id])
+            baseline_capture_end_ns=capture_ends[baseline_source_id]
         observed_event_anchors+=len(target_events)+len(baseline_events)
-        _annotate_provider_lifecycle(target_frames,target_events)
-        _annotate_provider_lifecycle(baseline_frames,baseline_events)
         selected_keys = {"%s::%s" % (f['trace_path_id'],f['function_name'])
                          for observation in members['targets']
                          for f in [_locate_observation(observation,target_frames)] if f is not None}
@@ -518,7 +535,7 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
             if row.get('metric_kind')!='jank':continue
             located_baseline = _locate_observation(row, baseline_frames)
             if located_baseline is not None:
-                baseline_jank_frames.add(located_baseline["function_name"])
+                baseline_jank_frames.add(_frame_key(located_baseline))
         for target in members["targets"]:
             located = _locate_observation(target, target_frames)
             if located is None:
@@ -537,9 +554,11 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
                 rows.append(dict(target_observation_id=target["observation_id"], status="unmatched",
                                  reason="frame_matcher_no_reliable_pair",matching_evidence=unmatched_evidence.get(target_key)))
                 continue
+            baseline_source_id=baseline["_vnext_source_id"]
+            baseline_source=source_by_id[baseline_source_id]
             reference_id = stable_id("baseline-frame-reference", [baseline_source_id,
                 baseline["thread_id"], baseline["_vnext_row_id"], baseline["_vnext_start_ns"], baseline["_vnext_end_ns"]])
-            status = "baseline_jank" if baseline["function_name"] in baseline_jank_frames else "baseline_normal"
+            status = "baseline_jank" if _frame_key(baseline) in baseline_jank_frames else "baseline_normal"
             rows.append(dict(target_observation_id=target["observation_id"],
                 baseline_observation_id=reference_id, status=status, score=match.get("score"),
                 quality=match.get("quality"), reasons=list(match.get("reasons") or []),
@@ -574,4 +593,4 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
         counts={name: counts[name] for name in ("baseline_jank", "baseline_normal", "unmatched")},
         target_jank_frames=len(rows), all_target_janks_attempted=True, aligned_groups=scored_groups,
         limitations=(["trace_interaction_lifecycle_anchors_unavailable"] if not observed_event_anchors else []) + [
-                     "candidate_population_is_paired_trace_main_thread"])
+                     "candidate_population_is_exact_operation_or_explicit_source_pair"])

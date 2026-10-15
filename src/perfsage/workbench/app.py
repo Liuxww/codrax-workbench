@@ -17,9 +17,10 @@ from starlette.concurrency import run_in_threadpool
 from .auth import Auth
 from .contracts import API_PREFIX as API, LIMITS, MODES, TASK_KINDS, WorkbenchError, fields, public_job as base_public_job, request_digest, runtime_limits
 from .storage import Store, audit, encode, identity
+from .job_names import display_name, catalog_version_name
 
 
-def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None, shared_directories=None, result_archive_root=None):
+def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None, shared_directories=None, result_archive_root=None, cluster_monitor=None):
     store=Store(workspace).initialize(); quota=runtime_limits(limits)
     from .job_progress import with_progress
     def public_job(row,allowed_actions=()):
@@ -128,7 +129,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         from .job_choices import creation_choices
         profile=db.execute('SELECT name FROM profiles WHERE id=? AND revision=?',(request.get('profile_id'),request.get('profile_revision'))).fetchone()
         choices=creation_choices(db,request,kind,dataset,profile['name'] if profile else None,scheduled_at)
-        db.execute('UPDATE jobs SET projection=? WHERE id=?',(encode(dict(creation_choices=choices)),job))
+        name=display_name(db,dict(kind=kind,request=request,dataset_id=dataset,project_id=project))
+        db.execute('UPDATE jobs SET projection=? WHERE id=?',(encode(dict(creation_choices=choices,display_name=name)),job))
         from .version_lifecycle import mark_cleanup_due
         mark_cleanup_due(db,job,[dataset] if dataset else request.get('dataset_ids',[]))
         audit(db,actor['id'],'job.submit',job,project,dict(scheduled_at=scheduled_at) if scheduled_at is not None else None)
@@ -179,7 +181,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 if identity_key in objects:raise WorkbenchError('duplicate_version_candidate')
                 objects.add(identity_key);items.append(item)
             if not items:raise WorkbenchError('version_selection_unresolved',409)
-            frozen.append(dict(group,items=items,snapshot_id=record['result']['snapshot_id'],
+            with store.db() as db:version_name=catalog_version_name(db,project,record,group['version_id'])
+            frozen.append(dict(group,items=items,version_name=version_name,snapshot_id=record['result']['snapshot_id'],
                                product_revision=source['product_revision'],version_revision=source['version_revision']))
         # A metadata selection is not the simultaneous raw working set. Byte
         # quotas are enforced at bounded case admission and every actual write.
@@ -296,6 +299,24 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         user(request)
         from .codrax_status import snapshot
         return snapshot(store)
+
+    @app.get(API+'/cluster/nodes')
+    def cluster_nodes(request:Request,after:str='',limit:int=50):
+        user(request)
+        if len(after)>256 or not 1<=limit<=100:raise WorkbenchError('invalid_request',400,'节点分页参数无效。')
+        if cluster_monitor is None:return dict(configured=False,items=[],summary=None,next_cursor=None)
+        try:return cluster_monitor.snapshot(after,limit)
+        except Exception:raise WorkbenchError('cluster_unavailable',503,'集群状态暂时无法读取，请稍后刷新。') from None
+
+    @app.get(API+'/cluster/performance')
+    def cluster_performance(request:Request):
+        user(request)
+        from .analysis_performance import snapshot
+        result=dict(console=snapshot(store),cluster=None,cluster_available=cluster_monitor is not None)
+        if cluster_monitor is not None:
+            try:result['cluster']=cluster_monitor.performance()
+            except Exception:result['cluster_available']=False
+        return result
 
     @app.get(API+'/conversations')
     def conversation_list(request:Request, query:str='', archived:bool=False):
@@ -556,8 +577,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if status:where+=' AND j.status=?';args.append(status)
         if query:
             match='%'+query.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%'
-            where+=" AND (j.id LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM assets a WHERE a.project_id=j.project_id AND a.name LIKE ? ESCAPE '\\' AND (a.dataset_id=j.dataset_id OR a.dataset_id IN (SELECT value FROM json_each(CASE WHEN json_valid(j.request) THEN j.request ELSE '{}' END,'$.dataset_ids')))))"
-            args.extend([match]*3)
+            where+=" AND (j.id LIKE ? ESCAPE '\\' OR u.username LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM assets a WHERE a.project_id=j.project_id AND a.name LIKE ? ESCAPE '\\' AND (a.dataset_id=j.dataset_id OR a.dataset_id IN (SELECT value FROM json_each(CASE WHEN json_valid(j.request) THEN j.request ELSE '{}' END,'$.dataset_ids')))) OR json_extract(CASE WHEN json_valid(j.projection) THEN j.projection ELSE '{}' END,'$.display_name') LIKE ? ESCAPE '\\')"
+            args.extend([match]*4)
         with store.db() as db:
             rows=db.execute('SELECT j.*,u.username AS creator_name FROM jobs j LEFT JOIN users u ON u.id=j.creator WHERE '+where+' ORDER BY j.created DESC,j.id DESC LIMIT ?',args+[limit+1]).fetchall()
             result=[]
@@ -574,6 +595,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     item['trace_names']=[name['name'] for name in names]
                 if not item['trace_names'] and isinstance(frozen,dict):
                     item['trace_names']=[link['name'] for link in frozen.get('download_links',[])[:3] if isinstance(link,dict) and isinstance(link.get('name'),str)]
+                item['display_name']=display_name(db,row,item['trace_names'])
                 resources=projection.get('resources',{}) if isinstance(projection,dict) else {}
                 elapsed=resources.get('elapsed_seconds') if isinstance(resources,dict) else None
                 item['elapsed_seconds']=elapsed if isinstance(elapsed,(int,float)) and not isinstance(elapsed,bool) and 0<=elapsed<1e12 else None
@@ -765,9 +787,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         with store.db(write=True) as db:
             profile=db.execute('SELECT * FROM profiles WHERE id=? AND (project_id=? OR project_id IS NULL)',(value['profile_id'],project)).fetchone()
             if not profile:raise WorkbenchError('not_found',404)
-            from .default_codrax import require_default_tool
-            if value['analysis_intensity']!='low':require_default_tool(db,profile)
-            frozen=dict(value);key=frozen.pop('request_key');frozen['configuration']=json.loads(profile['config']);frozen['profile_revision']=profile['revision']
+            from ..analysis_execution_policy import deterministic_configuration
+            frozen=dict(value);key=frozen.pop('request_key');frozen['configuration']=deterministic_configuration(json.loads(profile['config']));frozen['profile_revision']=profile['revision']
+            frozen['execution_policy']='deterministic-native/1'
             frozen['configuration']['workers']=quota['workers']
             old=db.execute('SELECT * FROM jobs WHERE project_id=? AND creator=? AND request_key=?',(project,actor['id'],key)).fetchone()
             # Replays remain valid after the reservation time has passed.
@@ -824,6 +846,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             result['result_storage']=archive_summary(db,job_id)
             from .job_choices import detail_choices
             result['creation_choices']=detail_choices(db,row)
+            result['display_name']=display_name(db,row)
         projection=json.loads(row['projection'] or '{}')
         if row['kind']=='analysis' and row['status'] in ('failed','partial') and not projection.get('analysis_error_code'):
             # Older jobs did not persist the engine's failure classification.

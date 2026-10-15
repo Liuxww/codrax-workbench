@@ -99,7 +99,7 @@ def similarity(a,b,weights,sigma):
     drawing=lambda p:any(n in p for n in ('draw','layout','measure','traversal','RV OnLayout'))
     if drawing(ap) and bp and not drawing(bp): return None
     delta=abs(af.get('_matching_offset_us',af.get('_operation_offset_us',0))-bf.get('_matching_offset_us',bf.get('_operation_offset_us',0)))
-    if delta>max(300000,3*sigma): return None
+    if delta>max(300000,3*sigma) and not af.get('_exact_operation_population'): return None
     components={}
     from .frame_animation_context import animation_similarity
     animation = animation_similarity(af,bf)

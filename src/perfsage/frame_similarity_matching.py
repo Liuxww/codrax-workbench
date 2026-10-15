@@ -41,6 +41,10 @@ def match_population(target,baseline,selected_keys,history):
         coefficients=model['coefficients'];minimum=model['minimum_similarity']
         tau=decay_scale(ts+bs)
         paired_events=paired_event_catalog(ts,bs)
+        operation=bool(ts and bs and all(f.get('_exact_operation_population') for f in ts+bs))
+        if operation:
+            from .operation_frame_matching import operation_anchors,rank_candidates
+            operation_events=operation_anchors(ts,bs,segments['boundaries'],paired_events)
         indices=[i for i,r in enumerate(ts) if _frame_key(r) in selected_keys]
         positions,position_evidence=position_proposals(at,bt,segments,set(indices),weights,coefficients,sigma,tau/8)
         matrix=[];temporal=[];facts=[];candidates=[]
@@ -80,13 +84,28 @@ def match_population(target,baseline,selected_keys,history):
                 components=dict(existing[2]) if existing else dict(identity_score=0.,time=0.)
                 components['position_correspondence']=1.
                 row[position]=(max(.45,existing[0]) if existing else .45,reasons,components)
+            native_admission=None
+            if operation:
+                admission=[bool(v and (v[2]['identity_score']>=minimum or v[2].get('position_correspondence'))) for v in row]
+                compatible=[segments['target_segments'][i]==segments['baseline_segments'][j] and semantic_compatible(ts[i],b) for j,b in enumerate(bs)]
+                decisions,anchor_names=rank_candidates(ts[i],bs,row,admission,compatible,sigma,operation_events)
+                native_admission=[bool(value[1]) for value in decisions]
+                for j,value in enumerate(decisions):
+                    if row[j] is None and not native_admission[j]:continue
+                    existing=row[j];components=dict(existing[2]) if existing else dict(identity_score=0.,time=0.)
+                    components.update(operation_anchor_similarity=value[3],duration_similarity=value[2],baseline_risk_prior=value[4])
+                    reasons=(list(existing[1]) if existing else [])+[
+                        '同用例、执行和操作内跨 Trace 汇总；前后锚点：'+('、'.join(anchor_names) or '未提供'),
+                        '帧长相似度 %.3f；基线丢帧／较长帧仅作辅助，不能单独建立对应关系'%value[2]]
+                    row[j]=(value[0],reasons,components)
             ranked=sorted(((v[0],j,v) for j,v in enumerate(row) if v is not None),key=lambda v:(-v[0],-v[2][2].get('time',0),v[1]))
             segment=segments['target_segments'][i]
             boundary=segments['boundaries'][segment-1] if segment else None
             candidates.append(dict(target_frame_key=_frame_key(ts[i]),event_segment=segment,segment_anchor=boundary['name'] if boundary else None,candidates=[dict(score=round(s,4),baseline_frame_key=_frame_key(bs[j]),reasons=v[1],components=v[2]) for s,j,v in ranked[:5]]))
             # Identical non-rendering candidates have no distinguishing evidence.
             ambiguous=len(ranked)>1 and ranked[0][0]-ranked[1][0]<1e-8 and abs(ranked[0][2][2].get('time',0)-ranked[1][2][2].get('time',0))<1e-8 and not ts[i].get('_render_behavior_profile')
-            matrix.append([v[0] if v and ((not ambiguous and v[2]['identity_score']>=minimum) or v[2].get('position_correspondence')) else None for v in row]);facts.append(row)
+            matrix.append([v[0] if v and ((not ambiguous and native_admission[j]) if native_admission is not None else
+                ((not ambiguous and v[2]['identity_score']>=minimum) or v[2].get('position_correspondence'))) else None for j,v in enumerate(row)]);facts.append(row)
             temporal.append([v[2].get('time',0) if v else 0 for v in row])
         matches=[]
         for k,j in ordered_pairs(matrix,0,temporal):
@@ -101,6 +120,8 @@ def match_population(target,baseline,selected_keys,history):
             from .frame_pair_difference import paired_difference
             match['pair_difference']=paired_difference(ts[i],bs[j])
             match['match_basis']='position_and_behavior' if value[2].get('position_correspondence') and value[2]['identity_score']>=minimum else ('position' if value[2].get('position_correspondence') else 'behavior')
+            if operation and value[2]['identity_score']<minimum and not value[2].get('position_correspondence'):
+                match['match_basis']='operation_anchors'
             if i in position_evidence:match['position_evidence']=position_evidence[i]
             if i in positions and positions[i]!=j:
                 match['position_conflict_baseline_frame_key']=_frame_key(bs[positions[i]])

@@ -116,7 +116,8 @@ def main(argv=None):
         validate_listener(settings,args.listen_ip,args.port)
         scheduler=Scheduler(store,limits=settings['limits']);scheduler.start()
         try:
-            app=create_app(store.root,scheduler=scheduler,**settings)
+            from ..runtime.cluster_monitor import from_environment
+            app=create_app(store.root,scheduler=scheduler,cluster_monitor=from_environment(),**settings)
             uvicorn.run(app,host=args.listen_ip,port=args.port,workers=1,proxy_headers=False,access_log=False)
         finally:scheduler.stop()
 

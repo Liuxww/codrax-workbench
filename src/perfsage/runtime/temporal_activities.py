@@ -56,7 +56,8 @@ async def run_worker(client,task_queue,activities):
     """Explicit composition, sharing the deployment worker allowance."""
     from temporalio.worker import Worker
     from .temporal_workflow import CodraxAnalysisWorkflow
-    with ThreadPoolExecutor(max_workers=activities.workers+1,thread_name_prefix='codrax-runtime') as pool:
+    from .cluster_monitor import NodeHeartbeat
+    with NodeHeartbeat(activities.repository,activities.worker.node_id), ThreadPoolExecutor(max_workers=activities.workers+1,thread_name_prefix='codrax-runtime') as pool:
         async with Worker(client,task_queue=task_queue,workflows=[CodraxAnalysisWorkflow],
             activities=activities.registered(),activity_executor=pool,
             max_concurrent_activities=activities.workers,

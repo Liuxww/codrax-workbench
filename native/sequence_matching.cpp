@@ -3,6 +3,42 @@
 #include <vector>
 #include <utility>
 #include <new>
+#include <cmath>
+#include <limits>
+
+// One row: prior score, identity, prior admission, semantic compatibility,
+// target/baseline duration ms, baseline jank, before distances us (2),
+// after distances us (2), sigma us. NaN denotes an unavailable anchor only.
+// Output: score, admission, duration similarity, anchor similarity, risk prior.
+PERFSAGE_KERNEL int perfsage_operation_candidates(const double* rows,std::size_t count,double* output) {
+    try {
+        if ((count&&(!rows||!output)) || count>SIZE_MAX/12 || count>SIZE_MAX/5) return 2;
+        std::vector<double> result(count*5,0.);
+        for (std::size_t i=0;i<count;++i) {
+            const double* r=rows+i*12;double* out=result.data()+i*5;
+            for (std::size_t j=0;j<12;++j)
+                if (!std::isfinite(r[j]) && !(j>=7&&j<=10&&std::isnan(r[j]))) return 2;
+            if(r[4]<0||r[5]<0||r[11]<=0) return 2;
+            const double duration=std::min(r[4],r[5])/std::max({r[4],r[5],.001});
+            double anchors=0.;int available=0;
+            for(std::size_t j: {std::size_t(7),std::size_t(9)}) {
+                if(std::isnan(r[j])||std::isnan(r[j+1])) continue;
+                // A candidate across this observed event is incompatible.
+                const double delta=(r[j]-r[j+1])/r[11];
+                anchors+=r[j]>=0&&r[j+1]>=0?std::exp(-.5*delta*delta):0.;
+                ++available;
+            }
+            if(available) anchors/=available;
+            const double risk=r[6]>0?1.:std::min(1.,r[5]/std::max(16.667,r[4]*.65));
+            const bool admitted=r[3]>0&&(r[2]>0||(available&&anchors>=.7));
+            // Slow/jank frames are a bounded supporting prior, never admission.
+            const double score=available?.63*r[0]+.25*anchors+.08*duration+.04*risk:
+                                               .88*r[0]+.08*duration+.04*risk;
+            out[0]=score;out[1]=admitted?1.:0.;out[2]=duration;out[3]=anchors;out[4]=risk;
+        }
+        std::copy(result.begin(),result.end(),output);return 0;
+    } catch (const std::bad_alloc&) {return 4;}
+}
 
 PERFSAGE_KERNEL int perfsage_weighted_lcs(const std::int64_t* left,std::size_t n,
     const std::int64_t* right,std::size_t m,const double* weights,double* result) {

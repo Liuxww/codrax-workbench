@@ -131,6 +131,8 @@ def test_indexed_result_remains_readable_after_cache_cleanup(tmp_path):
     from perfsage.vnext.result_store import write_result,read_result,ResultReader
     run=tmp_path/'run';published(run)
     result=dict(status='completed',groups=[dict(group_id='g',cause='known')],
+                metrics=[dict(side='baseline',metric_kind='jank',count=3)],
+                ledgers=dict(overall=dict(target=0,baseline=3,delta=-3)),
                 findings=[dict(observation_id='o',result=dict(evidence=[{'fact':'confirmed','duration_us':123}]))])
     write_result(run/'analysis.json',result)
     cache=run/'compact-indices';cache.mkdir();(cache/'index.psidx').write_bytes(b'regenerable')

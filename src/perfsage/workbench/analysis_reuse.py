@@ -14,7 +14,8 @@ def submission_identity(store, project, value, engine_revision,*,workers=None):
                              (value['profile_id'], project)).fetchone()
         if not profile:
             return None, None, None
-        configuration = json.loads(profile['config'])
+        from ..analysis_execution_policy import deterministic_configuration
+        configuration = deterministic_configuration(json.loads(profile['config']))
         if workers is not None:configuration['workers']=workers
         key = analysis_identity(db, project, dict(value, configuration=configuration), engine_revision)
         historical = None

@@ -53,6 +53,7 @@ TABLES = [
 # Performance-only, backwards-compatible indexes. Install before the service
 # admits concurrent work; never build them in upload or analysis transactions.
 WRITE_INDEXES = (
+    'CREATE INDEX IF NOT EXISTS attempts_finished ON attempts(finished,job_id)',
     'CREATE INDEX IF NOT EXISTS evidence_job ON evidence(job_id)',
     'CREATE INDEX IF NOT EXISTS evidence_asset ON evidence(asset_id)',
     'CREATE INDEX IF NOT EXISTS assets_dataset ON assets(dataset_id)',
