@@ -1,0 +1,470 @@
+{
+  "schema": "codrax-r01-followup-source-manifest/1",
+  "packet_id": "R01-followup",
+  "scope": "targeted additions to R01; not a full repository survey",
+  "repositories": [
+    {
+      "id": "aosp-base",
+      "url": "https://android.googlesource.com/platform/frameworks/base",
+      "cache_remote": "https://github.com/aosp-mirror/platform_frameworks_base.git",
+      "requested_ref": "android-16.0.0_r1",
+      "resolved_commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "version_scope": "frameworks/base",
+      "cache_head_verified": true,
+      "files": [
+        {
+          "path": "core/java/android/view/Choreographer.java",
+          "blob": "3a2ec91b3b2074319673d10fc34047c893f4757d",
+          "symbols": [
+            "Choreographer.doFrame",
+            "Choreographer.FrameData.update(VsyncEventData)",
+            "doCallbacks"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/Choreographer.java"
+        },
+        {
+          "path": "core/java/android/view/ViewRootImpl.java",
+          "blob": "2d62ed8c3ffc485dd4b54460eb461ad1d8e4e872",
+          "symbols": [
+            "scheduleTraversals",
+            "performTraversals",
+            "updateBlastSurfaceIfNeeded"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/ViewRootImpl.java"
+        },
+        {
+          "path": "core/java/android/view/ThreadedRenderer.java",
+          "blob": "ad46f2b6df843749f02f0e9e6f9df1facb582b48",
+          "symbols": [
+            "ThreadedRenderer.draw"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/java/android/view/ThreadedRenderer.java"
+        },
+        {
+          "path": "graphics/java/android/graphics/HardwareRenderer.java",
+          "blob": "3444f84c20af1e241654ec90d9328489aff56e40",
+          "symbols": [
+            "HardwareRenderer.syncAndDrawFrame"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/graphics/java/android/graphics/HardwareRenderer.java"
+        },
+        {
+          "path": "graphics/java/android/graphics/BLASTBufferQueue.java",
+          "blob": "9f605342e378ed8d10e5118f0a6ebe9a4ab9e023",
+          "symbols": [
+            "createSurface",
+            "createSurfaceWithHandle"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/graphics/java/android/graphics/BLASTBufferQueue.java"
+        },
+        {
+          "path": "core/jni/android_graphics_BLASTBufferQueue.cpp",
+          "blob": "1a7490e61873a38e7aa48493a51556dea583acc5",
+          "symbols": [
+            "nativeCreate",
+            "nativeGetSurface"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/core/jni/android_graphics_BLASTBufferQueue.cpp"
+        },
+        {
+          "path": "libs/hwui/renderthread/DrawFrameTask.cpp",
+          "blob": "826d00e1f32f5fdc13b827ecfdd31a1c625e6d26",
+          "symbols": [
+            "drawFrame",
+            "postAndWait",
+            "run",
+            "syncFrameState"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/DrawFrameTask.cpp"
+        },
+        {
+          "path": "libs/hwui/renderthread/DrawFrameTask.h",
+          "blob": "4130d4abe09e6ee00cdc8fa86016cfa68fbf11fc",
+          "symbols": [
+            "DrawFrameTask.frameInfo"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/DrawFrameTask.h"
+        },
+        {
+          "path": "libs/hwui/renderthread/CanvasContext.cpp",
+          "blob": "d5ac99389d877f4b6742e6cbfbcdcdf68dbbeebc",
+          "symbols": [
+            "draw",
+            "waitOnFences",
+            "CanvasContext::getFrameNumber",
+            "CanvasContext::draw frameTimelineInfo",
+            "CanvasContext surface/swap frameNumber reset"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/CanvasContext.cpp"
+        },
+        {
+          "path": "libs/hwui/jni/android_graphics_HardwareRenderer.cpp",
+          "blob": "009974b3c8de1c3850f51f1266ec08b014940e05",
+          "symbols": [
+            "android_view_ThreadedRenderer_syncAndDrawFrame",
+            "nSyncAndDrawFrame registration"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/jni/android_graphics_HardwareRenderer.cpp"
+        },
+        {
+          "path": "libs/hwui/renderthread/RenderProxy.cpp",
+          "blob": "e4be5fa8d39e289fd95742b6cc21666245975892",
+          "symbols": [
+            "RenderProxy.frameInfo",
+            "RenderProxy.syncAndDrawFrame"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/base/+/99b01a65cc4c104933788b3143285ab6bae65827/libs/hwui/renderthread/RenderProxy.cpp"
+        }
+      ]
+    },
+    {
+      "id": "aosp-native",
+      "url": "https://android.googlesource.com/platform/frameworks/native",
+      "cache_remote": "https://android.googlesource.com/platform/frameworks/native",
+      "requested_ref": "android-16.0.0_r1",
+      "resolved_commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+      "version_scope": "frameworks/native",
+      "cache_head_verified": true,
+      "files": [
+        {
+          "path": "libs/gui/Surface.cpp",
+          "blob": "83c6b5728930b1b013ea3e9d6739ac4298282693",
+          "symbols": [
+            "hook_perform",
+            "Surface.perform",
+            "dispatchSetFrameTimelineInfo",
+            "setFrameTimelineInfo",
+            "Surface::perform NATIVE_WINDOW_GET_NEXT_FRAME_ID",
+            "dispatchGetNextFrameId",
+            "getNextFrameNumber",
+            "connect",
+            "onBufferQueuedLocked",
+            "queueBuffer"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/gui/Surface.cpp"
+        },
+        {
+          "path": "libs/nativewindow/include/system/window.h",
+          "blob": "f669f7781e95558c6a4c32cb4adad0d20c9d5aba",
+          "symbols": [
+            "native_window_set_frame_timeline_info",
+            "ANativeWindow_getNextFrameId"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/nativewindow/include/system/window.h"
+        },
+        {
+          "path": "libs/gui/BLASTBufferQueue.cpp",
+          "blob": "5b0f21de917d38ca2429ec132080e4ecd15a6542",
+          "symbols": [
+            "BBQSurface::setFrameTimelineInfo",
+            "BLASTBufferQueue::setFrameTimelineInfo",
+            "acquireNextBufferLocked",
+            "getSurface"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/gui/BLASTBufferQueue.cpp"
+        },
+        {
+          "path": "libs/gui/SurfaceComposerClient.cpp",
+          "blob": "786bc06f64cc4df3aa151f8320feec1197501881",
+          "symbols": [
+            "Transaction::setBuffer",
+            "Transaction::setFrameTimelineInfo"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/gui/SurfaceComposerClient.cpp"
+        },
+        {
+          "path": "libs/gui/BufferQueueProducer.cpp",
+          "blob": "bcf61e45ded7aa4c30dc6c63c7c50113c660bfe9",
+          "symbols": [
+            "BufferQueueProducer::queueBuffer",
+            "BufferQueueProducer::queueBuffer frame counter and BufferItem.frameNumber",
+            "QueueBufferOutput.nextFrameNumber",
+            "BufferQueueProducer::connect nextFrameNumber"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/gui/BufferQueueProducer.cpp"
+        },
+        {
+          "path": "libs/gui/BufferQueueConsumer.cpp",
+          "blob": "4681c9ecbe9a57ec4e270742ff2e6b5e014acc7f",
+          "symbols": [
+            "BufferQueueConsumer::acquireBuffer"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/gui/BufferQueueConsumer.cpp"
+        },
+        {
+          "path": "services/surfaceflinger/SurfaceFlinger.cpp",
+          "blob": "42a77fd84492d8f5ab221c0d20773a0b051f497e",
+          "symbols": [
+            "updateLayerCallbacksAndStats",
+            "composite"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/services/surfaceflinger/SurfaceFlinger.cpp"
+        },
+        {
+          "path": "services/surfaceflinger/Layer.cpp",
+          "blob": "2e312827f2a8ebb001bdf65b57e7f6847f7422ad",
+          "symbols": [
+            "Layer::setBuffer",
+            "setFrameTimelineVsyncForBufferTransaction"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/services/surfaceflinger/Layer.cpp"
+        },
+        {
+          "path": "libs/ui/Fence.cpp",
+          "blob": "4be0a3a9d9752a7b0e48583821c06926909ecf2f",
+          "symbols": [
+            "Fence::wait",
+            "Fence::waitForever",
+            "Fence::getSignalTime"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://android.googlesource.com/platform/frameworks/native/+/2827a4a16b0340ecd07c2d5a6c89991799b362bb/libs/ui/Fence.cpp"
+        }
+      ]
+    },
+    {
+      "id": "oh-graphic",
+      "url": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "cache_remote": "https://github.com/openharmony/graphic_graphic_2d.git",
+      "requested_ref": "OpenHarmony-6.0-Release",
+      "resolved_commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "version_scope": "graphic_graphic_2d",
+      "cache_head_verified": true,
+      "files": [
+        {
+          "path": "rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp",
+          "blob": "b309501b3aa5739b8b7e5c3e940bec135faa032d",
+          "symbols": [
+            "CheckAndUpdateTransactionIndex",
+            "ProcessCommandForUniRender",
+            "OnVsync",
+            "Render",
+            "SetFrameInfo"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/main_thread/rs_main_thread.cpp"
+        },
+        {
+          "path": "rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp",
+          "blob": "8041e3a5d23e656e15c1d7d96cf6ee04428b62e1",
+          "symbols": [
+            "PostDelayTask",
+            "CommitAndReleaseLayers"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/hardware_thread/rs_hardware_thread.cpp"
+        },
+        {
+          "path": "rosen/modules/render_service/core/pipeline/render_thread/rs_uni_render_thread.cpp",
+          "blob": "ec33288ac947f1b5a3cd1050740442b6ab940074",
+          "symbols": [
+            "GetVsyncId"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/render_thread/rs_uni_render_thread.cpp"
+        },
+        {
+          "path": "rosen/modules/render_service/core/pipeline/render_thread/rs_uni_render_composer_adapter.cpp",
+          "blob": "509de2fb89d4cdd70525453ee6059de2bd9d72cd",
+          "symbols": [
+            "Init",
+            "CommitLayers"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/render_thread/rs_uni_render_composer_adapter.cpp"
+        },
+        {
+          "path": "rosen/modules/render_service/core/pipeline/render_thread/rs_physical_screen_processor.cpp",
+          "blob": "ab12fa174f6e9963778a5e80043557016ddd8e61",
+          "symbols": [
+            "PostProcess",
+            "ProcessSurface"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/pipeline/render_thread/rs_physical_screen_processor.cpp"
+        },
+        {
+          "path": "rosen/modules/render_service_client/core/ui/rs_ui_director.cpp",
+          "blob": "99106279ea9961998701c0d497a4ae1a88e85283",
+          "symbols": [
+            "RSUIDirector::SendMessages"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service_client/core/ui/rs_ui_director.cpp"
+        },
+        {
+          "path": "rosen/modules/render_service/core/transaction/rs_unmarshal_thread.cpp",
+          "blob": "fa2acc23992fd10f65d611455cc03f85d5ea53c6",
+          "symbols": [
+            "RSUnmarshalThread::RecvParcel"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service/core/transaction/rs_unmarshal_thread.cpp"
+        },
+        {
+          "path": "rosen/modules/render_service_base/src/transaction/rs_transaction_data.cpp",
+          "blob": "edb6645bc9744a94529f85c3f76ad9c5bb693ae0",
+          "symbols": [
+            "RSTransactionData::UnmarshallingCommand"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service_base/src/transaction/rs_transaction_data.cpp"
+        },
+        {
+          "path": "rosen/modules/render_service_base/include/transaction/rs_transaction_data.h",
+          "blob": "1a721452d502a85299a40a7e0d213d4cd632ddb5",
+          "symbols": [
+            "RSTransactionData",
+            "TransactionDataMap"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://github.com/openharmony/graphic_graphic_2d/blob/0fa4396a14a9717472a45ca45f184338760f720a/rosen/modules/render_service_base/include/transaction/rs_transaction_data.h"
+        }
+      ]
+    },
+    {
+      "id": "oh-arkui",
+      "url": "https://github.com/openharmony/arkui_ace_engine.git",
+      "cache_remote": "https://github.com/openharmony/arkui_ace_engine.git",
+      "requested_ref": "OpenHarmony-6.0-Release",
+      "resolved_commit": "36e564869291f147d2675c1098dae483eca47ba5",
+      "version_scope": "arkui_ace_engine",
+      "cache_head_verified": true,
+      "files": [
+        {
+          "path": "frameworks/core/pipeline_ng/ui_task_scheduler.cpp",
+          "blob": "76cc96723cdbd48426bfa3a90250425868e9c47c",
+          "symbols": [
+            "FlushTask",
+            "FlushLayoutTask",
+            "FlushRenderTask"
+          ],
+          "verification_status": "verified_at_pinned_commit",
+          "official_url": "https://github.com/openharmony/arkui_ace_engine/blob/36e564869291f147d2675c1098dae483eca47ba5/frameworks/core/pipeline_ng/ui_task_scheduler.cpp"
+        }
+      ]
+    }
+  ],
+  "evidence_reuse": {
+    "reused_from_previous_packet": [
+      "Choreographer; ViewRootImpl; ThreadedRenderer; DrawFrameTask; CanvasContext",
+      "BufferQueueProducer; BufferQueueConsumer; SurfaceFlinger; Fence",
+      "ArkUI UITaskScheduler",
+      "RSMainThread; RSUniRenderThread; RSHardwareThread; RSUIDirector; RSUnmarshalThread; RSTransactionData"
+    ],
+    "newly_checked_this_followup": [
+      "ThreadedRenderer/HardwareRenderer Java to JNI, RenderProxy frameInfo storage and DrawFrameTask direct sync/draw dispatch",
+      "ViewRootImpl BLAST creation and Surface transfer",
+      "BLASTBufferQueue Java/JNI and native BBQSurface override",
+      "BLAST pending timeline exact frameNumber match and transaction apply/barrier branch",
+      "SurfaceFlinger Layer storage",
+      "RSPhysicalScreenProcessor per-screen output call",
+      "whole-tracked-path marker searches across the two fixed OH repositories",
+      "CanvasContext::getFrameNumber to ANativeWindow_getNextFrameId, Surface::mNextFrameNumber and BufferQueueProducer queue-local frame counter continuity",
+      "CanvasContext surface/swap frameNumber cache reset and paired frameTimelineInfo(frameNumber, vsyncId) call"
+    ],
+    "cache_note": "Each local cache HEAD matched its pinned resolved commit. Every evidence file path has the commit blob above; exact line ranges and excerpts appear in mechanisms-addendum.json. Previous output files are read-only inputs and remain unchanged."
+  },
+  "search_scopes": [
+    {
+      "repository_id": "aosp-base",
+      "commit": "99b01a65cc4c104933788b3143285ab6bae65827",
+      "scope": "Targeted files listed for this repository only; searched traversal, ThreadedRenderer/HardwareRenderer Java-to-JNI-to-RenderProxy dispatch, DrawFrameTask, CanvasContext, VRI native-window creation, BLAST Surface transfer and FrameTimeline setter callers. No whole-repository absence assertion. Added exact CanvasContext frame-number getter, paired metadata call and reset excerpts; no whole-repository absence assertion."
+    },
+    {
+      "repository_id": "aosp-native",
+      "commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+      "scope": "Targeted files listed for this repository only; searched native-window frame-timeline helper, Surface perform hook/dispatch/overrides, pending FrameTimelineInfo, buffer frameNumber, transaction payload, SF Layer consumption, composite and Fence waits. No whole-repository absence assertion. Added ANativeWindow GET_NEXT_FRAME_ID helper/Surface dispatch and BufferQueue nextFrameNumber/current frameNumber continuity; no whole-repository absence assertion."
+    },
+    {
+      "repository_id": "oh-graphic",
+      "commit": "0fa4396a14a9717472a45ca45f184338760f720a",
+      "scope": "Cited files for call chains. Case-insensitive marker search for ReceiveVsync, MarshRSTransactionData, PresentFence_ and CompThread variants covered every tracked path at this commit and returned no matching source text."
+    },
+    {
+      "repository_id": "oh-arkui",
+      "commit": "36e564869291f147d2675c1098dae483eca47ba5",
+      "scope": "Cited ui_task_scheduler.cpp for UI update path. Case-insensitive marker search for ReceiveVsync, MarshRSTransactionData, PresentFence_ and CompThread variants covered every tracked path at this commit and returned no matching source text."
+    }
+  ],
+  "not_searched_or_not_verified": {
+    "repositories": [
+      "OpenHarmony resourceschedule_ffrt",
+      "communication_ipc",
+      "window_window_manager",
+      "ability_ability_runtime",
+      "arkcompiler_ets_runtime",
+      "OpenHarmony docs source repository",
+      "other OpenHarmony platform repositories"
+    ],
+    "status": "not part of the four cached repositories; no commit or file evidence is claimed",
+    "reason": "The project inventory is a coverage plan, not verified checkout content. An added source dependency must first have its release ref resolved to a concrete commit."
+  },
+  "project_inputs_read": [
+    "luna-r01-render-presentation/codex-review.json",
+    "luna-r01-render-presentation/README.md",
+    "luna-r01-render-presentation/source-manifest.json",
+    "luna-r01-render-presentation/mechanisms.json",
+    "luna-r01-render-presentation/chains.md",
+    "luna-r01-render-presentation/test-vectors.json",
+    "luna-r01-render-presentation/gaps-and-questions.md",
+    "docs/architecture-v1/p5-p6-luna-research-plan.json",
+    "docs/architecture-v1/README.md",
+    "docs/architecture-v1/contracts.md",
+    "docs/architecture-v1/uml-model.json",
+    "src/perfsage/knowledge/public_research_sources.json",
+    "src/perfsage/knowledge/public_mechanism_baseline.json",
+    "AGENTS.md"
+  ],
+  "non_repository_context": [
+    {
+      "path": "docs/architecture-v1/uml-model.json",
+      "use": "CodeVersion, CodeEvidence, CodeKnowledgeService, RepairAdvisor, RepairProposal design"
+    },
+    {
+      "path": "docs/architecture-v1/contracts.md",
+      "use": "version mapping, evidence identity, release gate and first-root-cause preservation"
+    },
+    {
+      "path": "docs/architecture-v1/README.md",
+      "use": "architecture entry point and implementation status constraints"
+    },
+    {
+      "path": "https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-profiler-launch-case",
+      "use": "Trace label/context only; not fixed OH emitter source or commit-level evidence"
+    }
+  ],
+  "supplemental_searches": [
+    {
+      "date": "2026-10-15",
+      "provider": "public web code index",
+      "purpose": "Targeted attempt to locate an official OpenHarmony dependency-repository source for the missing emitter names; no code result was accepted as source evidence.",
+      "queries": [
+        "\"ReceiveVsync\" \"openharmony/graphic_graphic_2d\"",
+        "\"MarshRSTransactionData\" \"openharmony/arkui_ace_engine\"",
+        "\"PresentFence_\" \"openharmony\"",
+        "\"CommitLayers\" \"openharmony/graphic_graphic_2d\""
+      ],
+      "result": "No official source-code result was returned for the quoted owner/repository queries. No additional repository, ref, commit or file was verified. This is not evidence that the symbols do not exist in other repositories or generated/vendor code."
+    }
+  ]
+}

@@ -6,7 +6,9 @@ from .decision_kernel import _bound
 
 _IP=ctypes.POINTER(ctypes.c_int64)
 _DETAILS=('network_detail','gc_detail','wait_detail','investigation_detail','state_hypothesis')
-_RECORD_DETAILS=_DETAILS+('phase_work_detail','sparse_function_clue','function_detail','io_detail','priority_detail','running_clue')
+_RECORD_DETAILS=_DETAILS+('phase_work_detail','sparse_function_clue','function_detail','io_detail','priority_detail','running_clue',
+    'lock_wait_event_count','wait_intervals_ns','markers_truncated','investigation_parent',
+    'code_guidance','code_provenance','transaction_batches','investigation_path')
 _CAUSAL=('network_detail','gc_detail','wait_detail','state_hypothesis','explanation_of_primary')
 _SCOPES=('unresolved','frame_thread','blocking_dependency')
 
@@ -15,7 +17,7 @@ def canonical_identity(identity,lock_kind='',*,participant=False,dependency=Fals
     """Bind the shared native root registry; never derive identity from a title."""
     from perfsage.interval_ops import native_library
     library=native_library()
-    if not hasattr(library,'perfsage_conclusion_identity') or _bound(library,'perfsage_conclusion_merge_abi',())()!=2:
+    if not hasattr(library,'perfsage_conclusion_identity') or _bound(library,'perfsage_conclusion_merge_abi',())()!=3:
         raise RuntimeError('Conclusion identity ABI mismatch; rebuild the C++ analysis library')
     call=_bound(library,'perfsage_conclusion_identity',(ctypes.c_char_p,ctypes.c_char_p,
         ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_void_p,ctypes.c_size_t,ctypes.POINTER(ctypes.c_int)))
@@ -43,6 +45,7 @@ def _participants(context):
 
 def identify_conclusions(causes,context=None,*,normalize=True):
     """Encode actual participant and dependency provenance for native decisions."""
+    from .lock_owners import classify_java_lock_cause
     participants=_participants(context);context=context or {};result=context.get('result') or context
     sleep=result.get('sleep_investigation') or {}
     dependency_rows=list(sleep.get('blocker_ranking') or [])
@@ -51,13 +54,18 @@ def identify_conclusions(causes,context=None,*,normalize=True):
     dependencies={str(row['thread_id']) for row in dependency_rows if row.get('thread_id') is not None}
     output=[]
     for cause in causes:
+        cause=classify_java_lock_cause(cause)
         hypothesis=cause.get('state_hypothesis') or cause
-        identity=hypothesis.get('mechanism') or cause.get('root_cause_id') or ('function_load' if cause.get('primary_function') else '')
-        if identity=='sleep_dependency' and not hypothesis.get('sleep_detail'):
+        identity=cause.get('root_cause_id') or hypothesis.get('mechanism') or ('function_load' if cause.get('primary_function') else '')
+        # State wrappers carry the actual mechanism in their hypothesis. Once
+        # canonicalized, the public ID stays authoritative across repeated merges.
+        if identity.startswith(('scheduler_state_','paired_','fence_stage:','pre_frame:')):
+            identity=hypothesis.get('mechanism') or identity
+        if not cause.get('state_hypothesis') and not hypothesis.get('mechanism'):
             candidate=(context.get('hypotheses') or [{}])[0]
             if candidate.get('mechanism')==identity:hypothesis=candidate
         tid=cause.get('root_cause_thread_id',cause.get('thread_id'));dependency=False
-        while hypothesis.get('mechanism')=='sleep_dependency':
+        while identity=='sleep_dependency' and hypothesis.get('mechanism')=='sleep_dependency':
             detail=hypothesis.get('sleep_detail') or {};nested=detail.get('root_cause') or {}
             if not nested:break
             tid=detail.get('blocker_thread_id',tid);dependency=True;hypothesis=nested
@@ -72,13 +80,17 @@ def identify_conclusions(causes,context=None,*,normalize=True):
         participant=bool(tids) and tids.issubset(participants)
         dependency=dependency or (bool(tids) and tids.issubset(dependencies))
         if cause.get('analysis_context')=='pre_frame':participant=dependency=False
-        canonical,scope=canonical_identity(identity,cause.get('lock_kind',''),participant=participant,dependency=dependency,
+        canonical,scope=canonical_identity(identity,cause.get('lock_kind') or (hypothesis.get('wait_detail') or {}).get('lock_kind',''),participant=participant,dependency=dependency,
             scope=cause.get('root_cause_scope','unresolved'))
         copy=dict(cause)
         if tid is not None and context:copy['root_cause_thread_id']=tid
         if context or scope!='unresolved' or 'root_cause_scope' in cause:copy['root_cause_scope']=scope
         if normalize and canonical!=cause.get('root_cause_id'):
             copy.setdefault('original_root_cause_id',cause.get('root_cause_id'));copy['root_cause_id']=canonical
+        if normalize and copy.get('original_root_cause_id') is not None:
+            originals=list(copy.get('original_root_cause_ids') or [])
+            if copy['original_root_cause_id'] not in originals:originals.insert(0,copy['original_root_cause_id'])
+            copy['original_root_cause_ids']=originals
         output.append(cause if copy==cause else copy)
     return output
 
@@ -91,7 +103,7 @@ def _plan(causes):
     from perfsage.interval_ops import native_library
     from .model_candidates import is_llm_candidate
     library=native_library()
-    if not hasattr(library,'perfsage_conclusion_merge_abi') or _bound(library,'perfsage_conclusion_merge_abi',())()!=2:
+    if not hasattr(library,'perfsage_conclusion_merge_abi') or _bound(library,'perfsage_conclusion_merge_abi',())()!=3:
         raise RuntimeError('Conclusion merge ABI mismatch; rebuild the C++ analysis library')
     codes={}
     def code(value):
@@ -123,13 +135,15 @@ def _plan(causes):
                 valid=False;break
             prepared.append((position,code(str(tid)),code(name),a,b))
         status=cause.get('status') or cause.get('evidence_status') or hypothesis.get('status')
-        eligible=(identity_valid and not is_llm_candidate(cause) and (not cause.get('lock_group') or cause.get('root_cause_scope') in _SCOPES[1:]) and
-            status not in ('candidate','insufficient','unavailable','unchecked') and
-            mechanism not in ('unknown','candidate','excluded_by_constraint') and (valid or not evidence))
+        # Grouping public labels does not assert that different requests, threads
+        # or incomplete markers describe the same event. Their facts stay separate
+        # in merged_explanations; only complete evidence permits coarse suppression.
+        eligible=(not is_llm_candidate(cause) and bool(mechanism) and
+            status!='candidate' and mechanism not in ('candidate','excluded_by_constraint'))
         coarse=cause.get('source') in ('trace_mechanism','deterministic_explanation','trace_interval_work') and not any(
             cause.get(key) for key in _CAUSAL)
         rows.append((code(qualifier) if qualifier else -1,code(cause.get('root_cause') or ''),
-                     int(bool(cause.get('primary_function'))),int(coarse),int(eligible),int(bool(evidence) and valid),
+                     int(bool(cause.get('primary_function'))),int(coarse),int(eligible),int(bool(evidence) and valid and identity_valid),
                      _SCOPES.index(cause.get('root_cause_scope','unresolved'))))
         if valid:markers.extend(prepared)
         identities.extend((position,code(key),code(value)) for key,value in qualifier.items())
@@ -167,17 +181,18 @@ def _merge_details(first,extra):
     for record in extra.get('merged_explanations') or []:
         if record not in records:records.append(record)
     if extra.get('root_cause_id')!=first.get('root_cause_id') or any(
-            extra.get(key) is not None and extra.get(key)!=first.get(key) for key in _RECORD_DETAILS+('impact_duration_ms','root_cause','thread_id','lock_group','request_id')):
+            extra.get(key) is not None and extra.get(key)!=first.get(key) for key in _RECORD_DETAILS+('impact_duration_ms','root_cause','thread_id','lock_group','request_id','root_cause_scope','root_cause_thread_id','analysis_context','source','status')):
         record={key:extra[key] for key in ('root_cause_id','root_cause_scope','root_cause','source','evidence','impact_duration_ms',
-            'thread_id','lock_group','request_id')+_RECORD_DETAILS if key in extra}
+            'thread_id','lock_group','request_id','root_cause_thread_id','analysis_context','status','original_root_cause_id',
+            'trace_markers','primary_function_markers')+_RECORD_DETAILS if key in extra}
         if record not in records:records.append(record)
     if records:merged['merged_explanations']=records
-    for key in ('thread_id','lock_group','request_id'):
+    for key in ('thread_id','lock_group','request_id','root_cause_scope','root_cause_thread_id','original_root_cause_id'):
         values=list(first.get(key+'s') or [])
         for item in (first,extra):
             for value in ([item[key]] if item.get(key) is not None else [])+list(item.get(key+'s') or []):
                 if value not in values:values.append(value)
-        if len(values)>1:merged[key+'s']=values
+        if len(values)>1 or (values and key=='original_root_cause_id'):merged[key+'s']=values
     events=list(first.get('lock_events') or [])
     for event in extra.get('lock_events') or []:
         if event not in events:events.append(event)

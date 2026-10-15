@@ -39,13 +39,14 @@ void emit(Result& out,int64_t record,int64_t stage,int64_t a,int64_t b,const Spa
     for (auto [left,right]:spans) out.columns[1].insert(out.columns[1].end(),{id,left,right});
 }
 }
+PERFSAGE_KERNEL int perfsage_scenarios_abi() {return 2;}
 PERFSAGE_KERNEL int perfsage_analyze_scenarios(const PerfsageScenarioScope* input,void** output) try {
     if (!output) return 2;*output=nullptr;
-    if (!input || input->abi_version!=1 || input->end<=input->start || input->minimum<1 ||
+    if (!input || input->abi_version!=2 || input->end<=input->start || input->minimum<1 ||
         (input->record_count&&(!input->records||!input->priorities))) return 2;
     const std::array<std::pair<const int64_t*,size_t>,3> inputs{{{input->records,input->record_count},
         {input->links,input->link_count},{input->states,input->state_count}}};
-    const std::array<size_t,3> widths{{9,3,4}};
+    const std::array<size_t,3> widths{{10,3,4}};
     for (size_t i=0;i<inputs.size();++i) {
         const auto [data,count]=inputs[i];if ((count&&!data) || count>std::numeric_limits<size_t>::max()/widths[i]) return 2;
         for (size_t k=0;k<count*widths[i];++k) if (data[k]<-9007199254740991LL || data[k]>9007199254740991LL) return 2;
@@ -64,8 +65,18 @@ PERFSAGE_KERNEL int perfsage_analyze_scenarios(const PerfsageScenarioScope* inpu
     }
     auto result=std::make_unique<Result>();
     for (size_t i=0;i<input->record_count;++i) {
-        const auto* row=input->records+i*9;const auto index=static_cast<int64_t>(i);
+        const auto* row=input->records+i*10;const auto index=static_cast<int64_t>(i);
         auto bounds=intersect(links[i],input->start,input->end);if (bounds.empty()) continue;
+        if(row[9]<-1 || row[9]>4294967295LL)return 2;
+        // AOSP16 IBinder.h:79 FLAG_ONEWAY=1; IPCThreadState.cpp:1100-1102.
+        // OH6 BinderInvoker::SendRequest:186-192, OnTransactionComplete:1177-1179
+        // (pinned blobs/excerpts in public_ipc_ffrt_candidates.json).
+        // TF_ONE_WAY can wait for driver completion, but never authorizes
+        // attribution of remote business execution/reply to this caller.
+        // Evaluate before lifecycle completeness: one-way has no business reply.
+        if(row[0]==1 && row[9]>=0 && (row[9]&1)) {
+            result->columns[2].insert(result->columns[2].end(),{index,7});continue;
+        }
         if (!row[1]) {result->columns[2].insert(result->columns[2].end(),{index,0});continue;}
         const auto family=row[0];bool order=row[3]<=row[4]&&row[4]<=row[5]&&row[5]<=row[6];
         if (family==1) order=order&&row[6]<=row[7];

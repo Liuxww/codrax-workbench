@@ -11,15 +11,16 @@ def core_switching_wait_states(summary, selection):
             if shares.get(state, 0) >= MIN_SUPPLEMENTARY_STATE_SHARE]
 
 
-def select_scheduler_states(observation, result):
+def select_scheduler_states(observation, result, *, running_fallback=False):
     states = result.get('states_ns') or {}
     ordered = sorted((s for s in ('running', 'runnable', 'sleep', 'd', 'io')
                       if states.get(s, 0) > 0), key=lambda s: -states[s])
     duration = max(int(observation.get('end_ns') or 0) - int(observation.get('start_ns') or 0),
                    sum(states.values()) + result.get('unknown_ns', 0))
-    from .decision_kernel import select_states
+    from .decision_kernel import select_states, running_fallback_states
     names = ('running', 'runnable', 'sleep', 'd', 'io')
-    native_order = select_states([states.get(s, 0) for s in names], duration)
+    native_order = (running_fallback_states if running_fallback else select_states)(
+        [states.get(s, 0) for s in names], duration)
     if native_order is not None:
         selected = [names[i] for i in native_order]
     else:
@@ -32,6 +33,12 @@ def select_scheduler_states(observation, result):
                 shares={s:states[s]/duration if duration else 0 for s in ordered})
 
 
+def select_attribution_states(observation,result,primary):
+    """Compose the native fallback only after Running attribution has failed."""
+    return select_scheduler_states(observation,result,running_fallback=(
+        primary.get('state')=='running' and primary.get('status')=='insufficient'))
+
+
 def analyze_state_mix(observation, result, policy=None):
     from .pipeline import analyze_observation
     selection = select_scheduler_states(observation, result)
@@ -40,6 +47,8 @@ def analyze_state_mix(observation, result, policy=None):
         return analyze_observation(observation, result, policy=policy)[0][:1], selection
     # Keep all original facts. A branch selector must not erase other states,
     # shrink the call boundary or change the supply counterfactual's scope.
-    hypotheses = [analyze_observation(observation, result, policy=policy,
-                                     selected_state=state)[0][0] for state in selected]
+    first=analyze_observation(observation,result,policy=policy,selected_state=selected[0])[0][0]
+    selection=select_attribution_states(observation,result,first)
+    hypotheses = [first]+[analyze_observation(observation, result, policy=policy,
+                                     selected_state=state)[0][0] for state in selection['selected_states'][1:]]
     return hypotheses, selection

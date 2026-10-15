@@ -5,7 +5,7 @@ primary result is preserved; additional investigations append explanations.
 """
 from .rules import analyze_observation as _analyze_observation, plan_evidence_query as _plan_evidence_query
 from .rules import state_fact_families
-from .state_mix import select_scheduler_states, core_switching_wait_states
+from .state_mix import select_scheduler_states, select_attribution_states, core_switching_wait_states
 from .scheduler_explanations import scheduler_state_explanations
 from .network import interval_network_hypotheses
 from .explanations import investigate, investigate_many, append_explanations
@@ -19,6 +19,9 @@ def plan_evidence_query(observation, constraints=None):
     selection = select_scheduler_states(observation, observation.get('result') or observation)
     profiles = selection['selected_states']+core_switching_wait_states(
         (observation.get('result') or {}).get('scheduler_transitions'), selection)
+    if 'running' in selection['selected_states']:
+        profiles+=select_scheduler_states(observation,observation.get('result') or observation,
+                                           running_fallback=True)['selected_states']
     # Keep the established primary's differential branch available as well.
     profiles = list(dict.fromkeys([plan['profile']]+profiles))
     comparison=observation.get('comparison') or {}
@@ -50,11 +53,11 @@ def _extend_state_analysis(observation,facts,constraints,policy,selected_state,p
     hypotheses,records,optimization=primary_result
     if selected_state is not None:return hypotheses, records, optimization
     result = facts.get('result') or facts
-    selection = select_scheduler_states(observation, result)
     primary = hypotheses[0]
     if primary.get('mechanism') in ('excluded_by_constraint',) or (
             result.get('thread_identity') or {}).get('status')=='multiple_incarnations':
         return hypotheses, records, optimization
+    selection=select_attribution_states(observation,result,primary)
     branches=[]
     switching_states=core_switching_wait_states(result.get('scheduler_transitions'), selection)
     for state in dict.fromkeys(selection['selected_states']+switching_states):

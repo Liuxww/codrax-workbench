@@ -104,6 +104,66 @@ watch 是前台持续模式；start 使用独立 systemd 服务，unit 原文件
 
 后台只产出未验证候选，**不自动执行或部署模型补丁**。当前 release 仅为内容绑定的批准记录接口；通用候选编译、独立语料评测、影子晋级与生产部署闭环尚未完成，不能把批准记录当作验证通过。在线普通分析不读取研究 SQLite 或源码 HEAD。
 
+### Luna 提案交接与离线证据门禁
+
+源码扫描之后可以导出增量研究包，交给 Luna；返回完整提案后使用同一脚本导入。以下第三个参数在 import-proposals 中是 JSON 文件，在 start 中仍是凭据环境文件：
+
+```bash
+bash scripts/run_capability_evolution.sh export-research /绝对路径/config.json
+bash scripts/run_capability_evolution.sh import-proposals /绝对路径/config.json /绝对路径/mechanisms-addendum.json
+bash scripts/run_capability_evolution.sh review-candidates /绝对路径/config.json
+```
+
+导出文件保存在配置 workspace 的 exports，文件名为内容摘要，不覆盖源码。延迟到下日的预算队列仍可导出给人工研究；默认只导出 public 域，不导出模型配置或密钥。导入通过服务端配置的 repositories 定位本地 Git，核对精确 commit、普通文件 blob、原文和行号；禁止用提案给出的本地路径或分支查源码，也不触发 Git 懒拉取。仓库 URL 必须对应配置 url、可信 origin 或服务端 research_url_aliases；内部源默认不读取，确有需要才配置 research_import_domains。research_export_domains 独立控制导出权限，两者不由模型授予。
+
+合格候选标为 source_verified_pending_behavior_review，只表示源码一致；不表示因果成立、行为测试通过或批准发布。错误证据进入 source_rejected，重复导入按内容摘要去重。代码、修改方向和 code_guidance 仍需 Codex 审查，不能从源码核验状态直接装载到在线 C++。在线分析不读取候选库，本入口不改变已发布机制、配置或任务结果。
+
+通用提案包 schema 为 codrax-mechanism-candidates/1，包含 proposals，每项有 mechanism_id 和 source_evidence；同时显式接受已有 Luna R01 初稿和补充包。每条证据必须包含 repository、commit、path、blob、line_range（单一连续起止行）和 exact_excerpt。源码核验不替代原研究任务包中机制条件、反例、测试与建议的人工审查。
+
+### 内外双实例、单一在线内核（P5/P6 实施边界）
+
+公开侧和内部侧使用同一套 evolution 工具，但使用不同配置、源仓库、候选库、预算账本、评测库和发布权限。**不是两套互相覆盖的分析引擎。** 外部主内核承载公开确定性机制；内部扩展只深化获准事实和调查问题，不能重写核心事实、首条聚类根因、任务状态或冻结统计口径。
+
+建议目录分离：`/opt/codrax-core` 为外部发行物，`/srv/codrax-private` 为内部 Git、扩展源码和 Agent 工作区，`/var/lib/codrax-evolution` 为候选与审核账本，独立大容量目录保存 Trace 和结果。外部 ZIP 只更新 core；不覆盖 private、配置、密钥或运行资产。升级采用新目录校验后切换，不在 Agent 正在编译的核心目录原地覆盖。运行任务固定核心和扩展摘要，新发行不改变已开始任务的机制集合。
+
+在线目标调用链：Python 装配引用 → C++ 主分析引擎形成待解释现象 → 按 manifest 的字面点位／事实能力索引选择扩展 → 隔离扩展 Worker 批量处理 IR → 核心验证事实与因果 → 合并追加解释 → 结果投影。一次调用交付一批问题，不为每个函数点位跨语言或远程调用；大型列留在节点本地，IR 只传内容寻址引用。扩展不可用时明确记录未深化原因，主结果仍按既定规则发布，不静默以另一套 Python 规则替代。
+
+只设三个窄组合点：私有事实标准化、批量调查、源码指导查询。内部新增未知业务机制时，使用自身命名空间的 mechanism_id、调查问题 ID、事实引用和关系描述说明解释了什么；外部不必预先枚举业务名称，但必须理解共享事实与关系。遇到核心不能表达的新事实族／因果边，提交接口扩展请求，不能靠自由文本或任意 SQL 绕过验证。
+
+共享边界定义见 [IR schema](../../src/perfsage/evolution/contracts/analysis-ir.schema.json) 和 [扩展 manifest](../../src/perfsage/evolution/contracts/extension-manifest.schema.json)。JSON 是离线与跨进程控制契约，不是逐事件数据格式；同机目标采用只读批量列视图和版本化 C ABI，跨机在 Worker 本地解析相同事实契约。C++ 插件不得传 STL 对象或裸指针跨进程。取消、超时与租约失效必须终止实际子进程并回收会话后再释放资源。
+
+**已实现**：共享 schema 与准入校验、提案源码核验、增量研究队列、预算控制、私有 Agent 任务包和受限验证入口。**尚未实现**：原生扩展 SDK／C ABI、在线 manifest 注册与隔离 Worker 调度、核心因果验证和发布端到端闭环。因此当前内部代码不能仅写好 manifest 就被在线调用；不可将这些定义描述成已接通的插件能力。
+
+### 内部迭代交接流程
+
+1. 在 core 之外初始化 config，设置独立 workspace、repositories 的 internal 域与 private_workspace；两个实例不共用 SQLite。内部实例显式设置 research_import_domains、research_export_domains 和 llm.allowed_domains，缺省不允许内部源码流入模型或导出包。endpoint 只配置批准的内网服务，密钥仅由环境文件引用，不写提案。
+2. `once`／`watch` 确定性扫描变化、按 blob 去重并排队。LLM 只研究变化片段；跨文件机制使用 export-research 包补充上下文，不能把切片扫描当作完整语义分析。Qwen 返回 JSON 提案，不返回可直接执行命令。
+3. `import-proposals` 核验固定版本源码；审查因果条件、可观测事实、反例与建议。`prepare-implementation` 冻结核心快照和维护人员配置的检查命令，生成 private/agent-tasks 交接 JSON，供 DeepSeek Agent 阅读实现。不假定内部 Agent CLI 参数，也不自动调用其执行代码。
+4. Agent 只修改内部仓库的 C++ 计算与薄编排，返回代码、开发测试、机制验证和风险。核心缺少 SDK 能力时返回接口申请；不得造假接口、改主仓、重写预期或自行发布。
+5. `verify-implementation` 只在非 root Linux 验证 Worker 上运行维护人员冻结的 argv。要求 core 只读挂载，部署层另需禁网、无密钥、CPU／内存／磁盘及子进程限制；脚本不是完整沙箱。命令有超时和日志额度，环境不继承模型密钥。Agent、验证器、审批／发布使用不同系统身份；config 与审核 SQLite 不授予 Agent 写权限，冻结 argv 的可执行文件由维护者管理。私有源码构建可能执行构建脚本，仍按不可信代码隔离。Windows 本机不冒充隔离执行通过。
+6. 通过状态仅为 operator_checks_passed，不是独立验收或发布批准。独立验收集由维护者只读提供，Agent 不可编辑；发布须绑定候选、私有产物、核心、IR、语料与门槛摘要。公开／内部各自批准制品，部署方选择允许组合。完整独立评测与发布执行器仍待实现。
+
+```bash
+# 首次配置放在外部发行目录以外；编辑配置后再运行
+bash scripts/run_capability_evolution.sh init /var/lib/codrax-evolution/config.json
+bash scripts/run_capability_evolution.sh once /var/lib/codrax-evolution/config.json
+bash scripts/run_capability_evolution.sh export-research /var/lib/codrax-evolution/config.json
+bash scripts/run_capability_evolution.sh import-proposals /var/lib/codrax-evolution/config.json /绝对路径/proposals.json
+bash scripts/run_capability_evolution.sh prepare-implementation /var/lib/codrax-evolution/config.json 候选ID
+# 在隔离 Linux Worker 上启用 implementation_checks_enabled 后：
+bash scripts/run_capability_evolution.sh verify-implementation /var/lib/codrax-evolution/config.json 任务ID
+bash scripts/run_capability_evolution.sh validate-ir /var/lib/codrax-evolution/config.json /绝对路径/reply.json /绝对路径/request.json
+bash scripts/run_capability_evolution.sh validate-manifest /var/lib/codrax-evolution/config.json /绝对路径/manifest.json
+```
+
+### 外部公开能力基石覆盖计划
+
+当前只完成部分 R01，不足以称为基石完成。公开范围固定为 AOSP 16／OpenHarmony 6.0 及明确列出的三方框架，不承诺“全部开源软件”。[覆盖账本](../../src/perfsage/knowledge/public_foundation_plan.json) 列出 14 个主题、缺口与优先级：绘制送显、IPC、FFRT、GC、锁、调度、启动、输入消息、IO、网络、GPU 媒体、动效匹配、Trace 完整性、三方框架。先完成高频阻塞与关键路径，再扩展其余主题；内部工具链不阻断公开调研。
+
+每个主题交付固定源码位置与 blob、点位产生条件、事实身份、区间语义、机制准入条件、反例和缺证据行为、C++ 决策、独立测试与性能记录、代码建议。扫描完仓库、模型生成提案或源码核验通过都不计为主题完成。不能用新机制强行解释不具备相同观测的旧数据；机制包固定已核验版本，组件版本未知时限制源码定位的确定性。
+
+已补充 [IPC／FFRT 三项研究候选](../../src/perfsage/knowledge/public_ipc_ffrt_candidates.json)：oneway 驱动完成与业务回复区分、FFRT 观测条件、串行队列提交与执行区分；6 处原文按固定 Git 对象核验。原生落地包含 FFRT 执行 Running、单向 IPC 归因拒绝，并以 public_lifecycle ABI 1 从原始 Binder 四端点接通有界上游调查和 FFRT 提交／分段执行关联，见 contracts.md。运行时不读取候选库；驱动完成身份、FFRT ready／terminal 与观测开关证据仍不补造。`foundation-status` 查看覆盖账本，不输出虚假的总体完成百分比。
+
 ## 历史比较与结果资产
 
 ResultAsset 保留样本身份、检测及分析版本、测量、决策、证据摘要和质量；ReportProjector 只读取已提交资产。HistoryAnalysisService 默认不创建 Trace KernelSession，不读取原始 Trace，即可完成统计、范围和变化筛选。历史数值计算通过 HistoryComputePort 和薄 LocalHistoryComputeClient 交给 C++ 聚合与影响估计模块；Python 仅管理可比样本、查询和调查请求。读取历史结果列不等于重新解析 Trace。

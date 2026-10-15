@@ -102,7 +102,7 @@ def _window_finding(row):
             evidence+='；'+', '.join('%s（TID %s，%.3f ms）' % (
                 marker['name'],marker['thread_id'],marker['start_ns']/1e6)
                 for marker in markers[:5])
-        no_swap=(submission.get('attribution')=='same_process' and
+        no_swap=decision.get('submission_classification')=='application_not_submitted' or (submission.get('attribution')=='same_process' and
                  bool(submission.get('thread_ids')) and not markers and not (
                      submission.get('association')=='frame_vsync_id' and
                      not submission.get('frame_id_link_available') and submission.get('window_markers')))

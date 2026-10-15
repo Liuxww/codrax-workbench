@@ -86,6 +86,20 @@ def select_states(states, duration):
     return list(output[:count.value])
 
 
+def running_fallback_states(states,duration):
+    """Native admission of substantial states when Running cannot be attributed."""
+    from perfsage.interval_ops import native_library
+    ptr=ctypes.POINTER(ctypes.c_int64)
+    library=native_library()
+    if not hasattr(library,'perfsage_running_fallback_states'):
+        raise RuntimeError('Running fallback state capability missing; rebuild the C++ analysis library')
+    function=_bound(library,'perfsage_running_fallback_states',(ptr,ctypes.c_int64,ptr,ptr))
+    packed=(ctypes.c_int64*5)(*states);output=(ctypes.c_int64*5)();count=ctypes.c_int64()
+    if function(packed,duration,output,ctypes.byref(count)):
+        raise ValueError('Invalid Running fallback state facts')
+    return list(output[:count.value])
+
+
 def running_branch(insufficient, paired, duration, interrupt, delta):
     # Uniform ABI helper expects an input array, but this scalar decision does not.
     from perfsage.interval_ops import native_library

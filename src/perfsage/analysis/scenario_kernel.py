@@ -45,7 +45,17 @@ def prepare(finding,result,policy):
     from .explanations import _link_intervals,_timestamp
     start=finding.get('start_ns',0);end=finding.get('end_ns',0);tid=finding.get('thread_id')
     if not isinstance(start,int) or not isinstance(end,int) or end<=start:return None
+    from perfsage.interval_ops import native_library
+    library=native_library()
+    if not hasattr(library,'perfsage_scenarios_abi') or _bound(library,'perfsage_scenarios_abi',())()!=2:
+        raise RuntimeError('Scenario kernel ABI 2 required; rebuild the C++ library')
     records=(result.get('scenario_evidence') or {}).get('records') or [];metadata=[];values=[];links=[];states=[];priorities=[]
+    ipc_flags=[]
+    for record in records:
+        flags=record.get('flags',-1) if record.get('family')=='ipc' else -1
+        if isinstance(flags,bool) or not isinstance(flags,int) or not -1<=flags<=4294967295:
+            raise ValueError('IPC flags must be a uint32 or absent')
+        ipc_flags.append(flags)
     try:
         minimum=max(1,int(float((policy or {}).get('explanation_min_duration_ms',1))*1e6))
         for index,record in enumerate(records):
@@ -71,13 +81,16 @@ def prepare(finding,result,policy):
                     except (KeyError,ValueError,TypeError,AttributeError,OverflowError) as exc:
                         if row[1]:row[2]=-1
                         meta['error']=str(exc)
-            values.append(row);priorities.append(priority)
-        if any(not isinstance(v,(int,np.integer)) or abs(int(v))>2**53-1 for batch in (values,links,states) for row in batch for v in row):return None
-        if any(abs(v)>2**53-1 for v in (start,end,minimum)):return None
-        columns=[np.ascontiguousarray(rows,dtype=np.int64).reshape(-1,width) for rows,width in ((values,9),(links,3),(states,4))]
+            values.append(row+[ipc_flags[index]]);priorities.append(priority)
+        if any(not isinstance(v,(int,np.integer)) or abs(int(v))>2**53-1 for batch in (values,links,states) for row in batch for v in row):
+            raise ValueError('scenario columns exceed the native integer contract')
+        if any(abs(v)>2**53-1 for v in (start,end,minimum)):raise ValueError('scenario scope exceeds the native integer contract')
+        columns=[np.ascontiguousarray(rows,dtype=np.int64).reshape(-1,width) for rows,width in ((values,10),(links,3),(states,4))]
         columns.append(np.ascontiguousarray(priorities,dtype=np.float64).reshape(-1,6))
-    except (ValueError,KeyError,TypeError,OverflowError,AttributeError):return None
-    args=[1,start,end,minimum]
+    except (ValueError,KeyError,TypeError,OverflowError,AttributeError):
+        if any(value>=0 for value in ipc_flags):raise
+        return None
+    args=[2,start,end,minimum]
     for column in columns[:3]:args.extend((column.ctypes.data_as(_IP),len(column)))
     args.append(columns[-1].ctypes.data_as(_DP))
     return Prepared(finding,records,metadata,_Scope(*args),columns)
@@ -111,8 +124,24 @@ def project(packet,columns):
             supplementary=True,evidence='%s；影响时长 %.2f ms'%(title,amount/1e6),impact_duration_ms=amount/1e6,
             thread_id=tid,start_ns=start,end_ns=end,source_url=source,trace_markers=[],
             investigation_detail=dict(detail,intervals=spans.get(int(index),[])),semantic_tracks=tracks))
+        if record.get('lifecycle_contract')=='public-lifecycle/1':
+            from .public_mechanisms import baseline
+            spec=baseline();source=spec['lifecycle']['ipc_source'];cause=output[record_index]['causes'][-1]
+            cause['investigation_detail']['ipc_lifecycle']={field:record.get(field) for field in
+                ('sent_ns','received_ns','end_ns','reply_received_ns','source_positions','service_boundary')}
+            cause['code_provenance']=dict(baseline=spec['version'],commit=source['commit'],path=source['path'],
+                applicability='upstream_reference_not_vendor_build_mapping')
+            cause['code_guidance']=dict(status='investigation_direction',code_change_approved=False,
+                device_source_location_verified=False,implementation_locations=[dict(source,line=source['wait_dispatch_line'])],
+                direction='沿已关联事务检查服务端实际执行、嵌套调用与等待；确认关键路径后再考虑减少同步工作，不把收到请求至回包全段当作业务CPU。',
+                verification='核对完整四端点、线程生命周期、调用方实际等待及上游工作区间；缺失或冲突的链不指定修改点。')
     for record_index,code in columns[2]:
         record_index=int(record_index);code=int(code);record=packet.records[record_index]
+        if code==7:
+            output[record_index]['diagnostics'].append(dict(id=record.get('id'),family='ipc',
+                reason='ipc_oneway_not_business_reply_dependency',
+                explanation='单向调用可能等待驱动完成；不能把远端业务执行或回复归因为调用方等待。'))
+            continue
         if code in (0,1,2,5,6):
             detail=packet.metadata[record_index]['error'] if code in (0,6) else {
                 1:'invalid task lifecycle order',2:'invalid IPC lifecycle order',5:'IPC reply identity missing'}[code]
@@ -130,7 +159,11 @@ def execute(packet):
     from perfsage.interval_ops import native_library
     library=native_library();handle=_VP()
     function=_bound(library,'perfsage_analyze_scenarios',(ctypes.POINTER(_Scope),ctypes.POINTER(_VP)))
-    if function(ctypes.byref(packet.scope),ctypes.byref(handle)):return None
+    status=function(ctypes.byref(packet.scope),ctypes.byref(handle))
+    if status:
+        if any(row[9]>=0 for row in packet.columns[0]):
+            raise ValueError('Native IPC scenario rejected facts: '+str(status))
+        return None
     free=_bound(library,'perfsage_scenario_free',(_VP,));free.restype=None
     try:
         pointers=(_IP*4)();sizes=(ctypes.c_size_t*4)()

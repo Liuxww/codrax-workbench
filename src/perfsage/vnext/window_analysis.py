@@ -280,9 +280,9 @@ def _interval_trace_chart(raw, frames, swaps, fence_markers, start_ns, end_ns,
                 selected_events.add(event['id'])
             if (hit_fence and _PRESENT.search(event['name']) and str(track['thread_key'])==str(hit_fence['thread_id']) and
                     event['name']==hit_fence['name'] and b==hit_fence['end_ns']):
-                chart['selection_events'].append(dict(id=event['id'],label='命中PresentFence（鸿蒙VSync交付链）'))
+                chart['selection_events'].append(dict(id=event['id'],label='命中PresentFence'))
     chart['selection_events']=[item for item in chart['selection_events'] if
-        item['label'].startswith('PresentFence') or item['id'] in selected_events]
+        item['label'].startswith(('PresentFence','命中PresentFence')) or item['id'] in selected_events]
     chart['thread_order']=list(map(str,plan.tids))
     if composition_scopes:
         chart['focus']['end_ms']=(end_ns-plan.beginning)/1e6
@@ -605,12 +605,17 @@ def _preceding_unsubmitted_frames(frames,swaps,start_ns,end_ns):
             if index>=0 and stamp<end_ns:
                 submitted.add(index)
     if not submitted:return None
+    from ..analysis.fence_chain import window_submission_status
+    encoded=swaps if swaps.get('frame_submissions') else dict(swaps,frame_submissions=[
+        dict(frame,status='submitted' if index in submitted else 'no_buffer_submission_observed')
+        for index,frame in enumerate(observed)])
+    if window_submission_status(observed,encoded)!='preceding_not_submitted':return None
     first=min(submitted)
-    if first<1:return None
-    earlier=observed[:first]
+    earlier=[frame for index,frame in enumerate(observed[:-1]) if index not in submitted]
+    if not earlier:return None
     if any(not frame.get('marker_complete',True) or
            frame['end_ns']>observed[index+1]['start_ns']
-           for index,frame in enumerate(earlier)):
+           for index,frame in enumerate(observed[:-1])):
         return None
     def identity(frame):
         value=frame.get('do_frame_vsync_id')
@@ -618,6 +623,7 @@ def _preceding_unsubmitted_frames(frames,swaps,start_ns,end_ns):
     return dict(status='preceding_frames_not_submitted',count=len(earlier),
         frame_ids=[identity(frame) for frame in earlier],
         first_submitted_frame_id=identity(observed[first]),
+        last_submitted_frame_id=identity(observed[-1]),
         association=('same_process_renderthread_frame_vsync_id' if
                      swaps.get('association')=='frame_vsync_id' else
                      'same_process_renderthread_temporal_order'))
@@ -818,7 +824,7 @@ def _frame_scope_record(scope):
         gap_end_ns=int(scope['gap_end_ns']),frame_a=identity(scope.get('frame_a')),
         frame_b=identity(scope.get('frame_b')),anchor_a=identity(scope.get('anchor_a')),
         anchor_b=identity(scope.get('anchor_b')),composition_a=identity(scope.get('composition_a')),
-        composition_b=identity(scope.get('composition_b')))
+        composition_b=identity(scope.get('composition_b')),lookback_fence=identity(scope.get('lookback_fence')))
 
 
 def _select_window_scope(request: WindowRequest, trace: WindowTrace, *, facts_query=None) -> WindowSelection:
@@ -836,13 +842,14 @@ def _select_window_scope(request: WindowRequest, trace: WindowTrace, *, facts_qu
         located=scope['status']==0
         left,right=(int(scope['range_start_ns']),int(scope['range_end_ns'])) if located else (start_ns,end_ns)
         frames,truncated=_relevant_frames(raw,left,right,lookback_ns=lookback_ns,frame_platform=platform)
+        if located:
+            frames=[frame for frame in frames if left<=frame['start_ns'] and frame['end_ns']<=right
+                    and frame['thread_id']==scope['frame_b']['thread_id']]
         decision=_window_frame_decision(frames,left,right,request.refresh_hz)
         decision.update(frame_scope_source='fence_reverse_range' if located else 'fixed_lookback_fallback',
             frame_scope=_frame_scope_record(scope))
+        if located:decision['application_discovery_interval']=dict(start_ns=left,end_ns=right)
         decision=_fence_frame_decision(raw,frames,start_ns,end_ns,lookback_ns,decision)
-        if facts_query is not None and not harmony:
-            from .window_gap_scope import extend_busy_gap
-            decision=extend_busy_gap(raw,frames,decision,facts_query,request.backend)
         from ..analysis.fence_chain import composition_scopes,delivery_cycles
         all_compositions=composition_scopes(raw,frames,raw.get('_analysis_platform',request.frame_platform)) if frames else []
         delivery_submissions=_renderthread_swaps(raw,min([start_ns]+[r['start_ns'] for r in frames]),
@@ -869,19 +876,21 @@ def _select_window_scope(request: WindowRequest, trace: WindowTrace, *, facts_qu
                 decision.update(kind='long_frame',representative=frame,interval=extent,analysis_interval=extent,
                                 basis='delivery_cycles',candidate_frames=[frame],drawing_duration_ns=frame['end_ns']-frame['start_ns'])
                 decision.pop('gap_scope',None)
-                if facts_query is not None:
-                    from .window_gap_scope import extend_busy_gap
-                    decision=extend_busy_gap(raw,frames,decision,facts_query,request.backend)
-                    decision['basis']='delivery_cycles'
             else:
                 decision.update(kind='short_frames',representative=None,candidate_frames=frames,basis='harmony_vsync_sequence')
                 decision.pop('gap_scope',None)
+        if facts_query is not None:
+            from .window_gap_scope import extend_busy_gap
+            decision=extend_busy_gap(raw,frames,decision,facts_query,request.backend,
+                lower_bound_ns=left if located else None)
         interval=decision.get('analysis_interval') or decision.get('interval')
         ownership=decision.get('candidate_frames') or ([decision['representative']] if decision['kind']=='long_frame' else []) or [r for r in frames if r.get('relation')=='overlap'] or frames[-1:]
         end=max(end_ns,decision['representative']['end_ns']) if decision.get('gap_scope') else end_ns
         swaps=_renderthread_swaps(raw,min([start_ns]+[r['start_ns'] for r in frames]),end,
             application_thread_ids=[r['thread_id'] for r in ownership],application_frames=ownership)
-        sequence=_preceding_unsubmitted_frames(frames,swaps,start_ns,end_ns) if decision['kind'] in ('short_frames','fence_frame') else None
+        from ..analysis.fence_chain import window_submission_status
+        decision['submission_classification']=window_submission_status(ownership,swaps,long_frame=decision['kind']=='long_frame')
+        sequence=_preceding_unsubmitted_frames(frames,swaps,left,right) if decision['kind'] in ('short_frames','fence_frame') else None
         candidates=[decision['representative']] if decision['kind']=='long_frame' else ownership if decision['kind'] in ('short_frames','fence_frame') else []
         bounds=[(interval['start_ns'],interval['end_ns']) if decision['kind']=='long_frame' else (r['start_ns'],r['end_ns']) for r in candidates]
         queries=[dict(thread_id=r['thread_id'],start_time_us=a//1000,end_time_us=max(a//1000+1,(b+999)//1000),
@@ -891,8 +900,11 @@ def _select_window_scope(request: WindowRequest, trace: WindowTrace, *, facts_qu
             **({} if decision['kind']=='long_frame' else dict(investigation_profile='none'))) for r,(a,b) in zip(candidates,bounds)]
         associated_by_frame={(r['thread_id'],r['start_ns'],r['end_ns']):linked for r,linked in zip(frames,all_compositions)}
         associated=[associated_by_frame.get((r['thread_id'],r['start_ns'],r['end_ns']),[]) for r in candidates]
-        for query,scopes in zip(queries,associated):
-            if scopes:query['_frame_composition_scopes']=scopes
+        submissions={(row['thread_id'],row['start_ns'],row['end_ns']):row for row in swaps.get('frame_submissions') or []}
+        for query,frame,scopes in zip(queries,candidates,associated):
+            submission=submissions.get((frame['thread_id'],frame['start_ns'],frame['end_ns'])) or {}
+            if scopes and submission.get('render_frames'):query['_frame_composition_scopes']=scopes
+            elif not submission.get('render_frames'):query['_single_thread_scope']=True
         decision.update(frame_search_status='found' if frames else 'not_found',frame_search_source='application_frames',
             frame_location_source='legacy_fence' if decision.get('present_fence_gap') else 'application_markers')
         return WindowSelection(interval,bounds,candidates,_fence_markers(raw,start_ns,end_ns),decision,
@@ -1083,7 +1095,7 @@ def _collect_window_interval(request: WindowRequest, facts_query: FactsQuery, se
     frame_decision = selection.frame_decision
     frames = selection.frames
     kind = request.kind
-    lookback_ns = selection.lookback_ns
+    lookback_ns = 0 if (selection.frame_decision or {}).get('frame_scope_source')=='fence_reverse_range' else selection.lookback_ns
     ownership_frames = selection.ownership_frames
     policy = trace.policy
     raw = trace.raw
@@ -1102,14 +1114,15 @@ def _collect_window_interval(request: WindowRequest, facts_query: FactsQuery, se
             for scope in query.get('_frame_composition_scopes') or []:
                 composition_by_owner[query['thread_id']][(scope['thread_id'],scope['start_ns'],scope['end_ns'])]=scope
         compositions=frame_decision.get('chart_composition_scopes') or [scope for scopes in composition_by_owner.values() for scope in scopes.values()]
+        if frame_decision.get('frame_scope_source')=='fence_reverse_range':
+            compositions=[dict(scope,start_ns=max(start_ns,scope['start_ns'])) for scope in compositions if scope['end_ns']>start_ns]
         context_fences = _fence_markers(raw, max(0, start_ns-lookback_ns), end_ns)
         interval_chart = _interval_trace_chart(raw, frames, swaps, context_fences,
                                                start_ns, end_ns, lookback_ns, backend,
                                                threshold_ns=_fence_gap_threshold_ns(request,frame_decision),
                                                facts_query=facts_query,composition_scopes=compositions,
                                                hit_frames=([frame_decision['representative']] if frame_decision['kind']=='long_frame' else ownership_frames),
-                                               hit_fence=((frame_decision.get('frame_scope') or {}).get('anchor_b')
-                                                   if (frame_decision.get('delivery_cycles') or {}).get('selected_frame',-1)>=0 else None))
+                                               hit_fence=(frame_decision.get('frame_scope') or {}).get('anchor_b'))
         if interval_chart:
             interval_trace_evidence = dict(title='区间及前序 Trace 证据',
                                            description='同一时间轴对照应用主线程、同进程 RenderThread 与 PresentFence 线程；浅黄为观测区间。',
@@ -1252,7 +1265,8 @@ def _analyze_one_trace(path, rows, kind, config, backend, frame_platform='all', 
             selection=selection, ranked=ranked, experience_info=experience_info,
             request=request, interval=interval, findings=findings,
             present_signal_capability=bool(trace.raw.get('present_signals')), analyzed=analyzed)
-        if kind=='fence-gap' and selection.frame_decision['kind']=='long_frame':
+        if (kind=='fence-gap' and selection.frame_decision['kind']=='long_frame' and
+                selection.frame_decision.get('frame_scope_source')!='fence_reverse_range'):
             selected=selection.frame_decision['representative']
             marker=_DOFRAME if selected.get('platform')=='android' else _HM_FRAME
             # Locate only the nearest predecessor on this Trace's same thread;

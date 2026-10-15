@@ -32,11 +32,20 @@ def _hypothesis_title(hypothesis):
 
 
 def _display_hypothesis(finding):
-    """Use a supported concrete cause, including absolute validation evidence."""
+    """Retain a confirmed primary; otherwise expose confirmed core-state evidence."""
     hypotheses=[row for row in list(finding.get('hypotheses') or [])+list(finding.get('validation_hypotheses') or [])
         if not row.get('supplementary') and not is_llm_candidate(row)]
-    return next((row for row in hypotheses if row.get('status')=='supported' and
-                 _hypothesis_title(row)!='原因待确认'),hypotheses[0] if hypotheses else {})
+    for row in hypotheses:
+        if row.get('status')=='supported' and _hypothesis_title(row)!='原因待确认':return row
+    for primary in hypotheses:
+        analysis=primary.get('state_analysis') or {}
+        selected=set(analysis.get('selected_states') or [])|set(analysis.get('switching_states') or [])
+        for row in analysis.get('branches') or []:
+            if 'selected_states' in analysis and row.get('state') not in selected:continue
+            if (row.get('status')=='supported' and not is_llm_candidate(row) and
+                    _hypothesis_title(row)!='原因待确认'):
+                return dict(row,state_analysis=analysis)
+    return hypotheses[0] if hypotheses else {}
 
 
 def wait_evidence_text(h):

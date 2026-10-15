@@ -4,7 +4,6 @@ import re
 from ..aosp_frame_identity import DO_FRAME
 
 _HM=re.compile(r'^\s*(?:H:)?OnVsyncEvent(?:\s|$)',re.I)
-_BLOCKED=re.compile(r'lock contention|binder transaction|wait for completion|futex|monitor contention',re.I)
 
 
 def _predecessor(raw,current,marker):
@@ -24,7 +23,7 @@ def _predecessor(raw,current,marker):
     return dict(row,name=row['function_name']) if row else None
 
 
-def extend_busy_gap(raw,frames,decision,query,backend):
+def extend_busy_gap(raw,frames,decision,query,backend,*,lower_bound_ns=None):
     """Promote a short drawing callback only when its preceding gap has work evidence.
 
     Empty/normal sleeping gaps never manufacture a slow drawing callback.
@@ -41,8 +40,9 @@ def extend_busy_gap(raw,frames,decision,query,backend):
     previous=interval.get('previous')
     if previous is None:
         previous=_predecessor(raw,current,marker)
-    if not previous or not previous.get('marker_complete',True):return decision
-    left=int(previous['end_ns']);right=int(current['start_ns'])
+    if previous and not previous.get('marker_complete',True):return decision
+    if previous is None and lower_bound_ns is None:return decision
+    left=max(int(previous['end_ns']) if previous else int(lower_bound_ns),int(lower_bound_ns or 0));right=int(current['start_ns'])
     if right<=left:return decision
     if not already_long and current['end_ns']-left<=decision['threshold_ns']:return decision
     frame_only=dict(decision,analysis_interval=dict(start_ns=current['start_ns'],end_ns=current['end_ns'],
@@ -51,18 +51,16 @@ def extend_busy_gap(raw,frames,decision,query,backend):
         end_time_us=(right+999)//1000,frame_start_ns=left,frame_end_ns=right,
         analysis_depth='shallow',investigation_profile='none',include_scheduler_transitions=True)],backend)
     if not facts:return frame_only
-    fact=facts[0];states=fact.get('states_ns') or {}
-    active=sum(value for key,value in states.items() if key.lower() in
-               ('running','runnable','d','io','uninterruptible','io_wait'))
-    blocked=any(_BLOCKED.search(row.get('name') or row.get('function_name') or '') and
-        min(right,int(row.get('end_ns',right)))-max(left,int(row.get('start_ns',left)))>=1_000_000
-        for row in fact.get('functions') or [])
-    if active<1_000_000 and not blocked:return frame_only
+    from ..analysis.fence_chain import busy_frame_scope
+    admission=busy_frame_scope(current,left,decision['threshold_ns'],already_long,int(lower_bound_ns or 0),facts[0])
+    if not admission['promote']:return frame_only
+    active=admission['active_ns'];blocked=admission['blocking_evidence']
     measured=decision.get('interval') if already_long else dict(start_ns=left,end_ns=current['end_ns'],
         interval_ns=current['end_ns']-left,previous=previous,current=current)
     return dict(decision,kind='long_frame',basis=decision.get('basis') if already_long else 'frame_interval',representative=current,
         interval=measured,
         drawing_duration_ns=current['end_ns']-current['start_ns'],
         analysis_interval=dict(start_ns=left,end_ns=current['end_ns'],
-            interval_ns=current['end_ns']-left,basis='previous_frame_end_to_current_frame_end'),
+            interval_ns=current['end_ns']-left,basis=('fence_lookback_end_to_current_frame_end'
+                if lower_bound_ns is not None and left==lower_bound_ns else 'previous_frame_end_to_current_frame_end')),
         gap_scope=dict(start_ns=left,end_ns=right,active_ns=active,blocking_evidence=blocked))

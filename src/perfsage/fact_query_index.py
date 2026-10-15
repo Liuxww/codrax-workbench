@@ -31,6 +31,23 @@ class FactQueryIndex:
         self._investigation_session=None
         self._investigation_session_lock=Lock()
         self._empty_source_mapping={}
+        self._public_lifecycle_source=None
+        self._public_lifecycle_lock=Lock()
+
+    def public_lifecycle_source(self,raw,factory):
+        """One source-owned lifecycle index, never cached investigation results."""
+        states=raw.get('states') or self._empty_source_mapping
+        functions=raw.get('functions') or self._empty_source_mapping
+        lives=raw.get('thread_lifecycles') or self._empty_source_mapping
+        events=raw.get('binder_events') or ()
+        owners=raw.get('thread_process_ids') or self._empty_source_mapping
+        supplied=raw.get('scenario_records') or ()
+        signature=(id(events),len(events),id(supplied),len(supplied),self._source_signature(states,functions,lives),tuple(owners.items()))
+        with self._public_lifecycle_lock:
+            entry=self._public_lifecycle_source
+            if entry is None or entry[0]!=signature:
+                entry=(signature,factory());self._public_lifecycle_source=entry
+            return entry[1]
 
     def composition_index(self,rows,platform,create):
         """Own native frame associations for one immutable marker generation."""

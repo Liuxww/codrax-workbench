@@ -22,6 +22,8 @@ def initialize(path):
     root=path.parent/'state'
     value=dict(schema='codrax-capability-evolution/1',workspace=str(root),interval_seconds=1800,
         files_per_cycle=24,max_file_bytes=524288,research_input_bytes=6000,sync_public=False,
+        private_workspace='',implementation_checks_enabled=False,implementation_checks=[],
+        implementation_check_timeout_seconds=300,
         repositories=[dict(id=row['id'],path=str(root/'public-mirrors'/(row['id']+'.git')),
             ref='refs/heads/codrax-source',include=row['include'],access_domain='public') for row in public_sources()],
         llm=dict(enabled=False,endpoint='https://YOUR-INTERNAL-MODEL/chat/completions',model='YOUR-MODEL',
@@ -48,6 +50,10 @@ def load(path):
         raise ValueError('invalid repository identities')
     for source in sources:
         if source.get('access_domain') not in ('public','internal'):raise ValueError('explicit source access domain required')
+    for field in ('research_export_domains','research_import_domains'):
+        domains=value.get(field,['public'])
+        if not isinstance(domains,list) or any(domain not in ('public','internal') for domain in domains):
+            raise ValueError('invalid '+field)
     model=value.get('llm') or {}
     for key in ('daily_calls','daily_token_reservations','max_request_reservation','max_output_tokens','timeout_seconds'):
         if key in model and (type(model[key]) is not int or model[key]<1):raise ValueError('invalid model '+key)
@@ -90,11 +96,44 @@ def cycle(settings):
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command',choices=('init','sync-public','once','watch','service-start','service-stop','service-status'))
+    parser.add_argument('command',choices=('init','sync-public','once','watch','service-start','service-stop','service-status',
+        'export-research','import-proposals','review-candidates','foundation-status','validate-ir','validate-manifest','prepare-implementation','verify-implementation'))
     parser.add_argument('--config',required=True);parser.add_argument('--environment-file')
+    parser.add_argument('--proposal',help='local Luna proposal JSON; never executable code')
+    parser.add_argument('--ir');parser.add_argument('--request');parser.add_argument('--candidate-id');parser.add_argument('--task-id')
     args=parser.parse_args(argv)
     if args.command=='init':print(initialize(args.config));return
     settings=load(args.config)
+    if args.command=='foundation-status':
+        with resources.open_text('perfsage.knowledge','public_foundation_plan.json',encoding='utf8') as stream:plan=json.load(stream)
+        print(json.dumps(plan,ensure_ascii=False));return
+    if args.command in ('validate-ir','validate-manifest'):
+        from .review import read_json
+        from .ir import validate,validate_manifest
+        if not args.ir:parser.error(args.command+' requires --ir')
+        if args.command=='validate-manifest':validate_manifest(read_json(args.ir))
+        else:validate(read_json(args.ir),read_json(args.request) if args.request else None)
+        print(json.dumps(dict(status='contract_valid',causal_validation=False,runtime_dispatch=False)));return
+    if args.command in ('prepare-implementation','verify-implementation'):
+        from .implementation import prepare,verify
+        store=EvolutionStore(settings['workspace'])
+        if args.command=='prepare-implementation':
+            if not args.candidate_id:parser.error('prepare-implementation requires --candidate-id')
+            result=prepare(store,settings,args.candidate_id)
+        else:
+            if not args.task_id:parser.error('verify-implementation requires --task-id')
+            result=verify(store,settings,args.task_id)
+        print(json.dumps(result,ensure_ascii=False));return
+    if args.command in ('export-research','import-proposals','review-candidates'):
+        from .review import export_packets,import_proposals
+        store=EvolutionStore(settings['workspace'])
+        if args.command=='export-research':result=export_packets(store,settings)
+        elif args.command=='import-proposals':
+            if not args.proposal:parser.error('import-proposals requires --proposal')
+            result=import_proposals(store,settings,args.proposal)
+        else:result=dict(candidates=[{key:row[key] for key in ('id','mechanism','status','created')}
+            for row in store.candidate_summaries()],publication='not_automatic')
+        print(json.dumps(result,ensure_ascii=False));return
     if args.command.startswith('service-'):
         from .service import control
         control(args.command[8:],args.config,settings,args.environment_file);return

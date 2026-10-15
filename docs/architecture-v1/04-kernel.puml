@@ -34,6 +34,8 @@ class FactIndex <<C++>> {
   +open_query_session(thread_indexes): QuerySessionHandle
   +open_investigation_source(wait_source, thread_indexes, running_source, thread_map): InvestigationSourceHandle
   +query_source_batch(session, windows): OwnedFactColumns
+  +register_public_lifecycles(typed_binder, task_markers, actor_lifetimes): SourceHandle
+  +query_public_lifecycles(source, scope, ancestors, limit): LinkedWaitsAndTaskSegments
   +observed_threads(columns): ThreadObservationBatch
   +capabilities(): CapabilitySet
 }
@@ -44,7 +46,9 @@ class ScopePlanner <<C++>> {
   +select_fence_thread_intervals(previous/current markers): ThreadScopes
   +select_application_window(raw frame markers): WindowPlan
   +select_legacy_fence(application frames, endpoint streams): WindowPlan
-  +select_fence_application_range(marker catalogue, application frames): RangePlan
+  +select_fence_application_range(marker catalogue, application frames): BoundedProducerRange
+  +busy_frame_scope(predecessor, drawing, active states, calls): BusyGapPlan
+  +window_submissions(ordered frame submissions, ownership): PresentationCase
   +delivery_cycles(stages, Harmony RS VSync, present anchors): DeliveryCyclePlan
   +match_application_frames(selected frames, optional chains): Associations
   +register_frame_compositions(marker catalogue, platform): CompositionIndex
@@ -62,13 +66,16 @@ class RuleEngine <<C++>> {
   +measure_scope_diagnostics(stack flags, states): DiagnosticCounts
   +evaluate_state_verdicts(nodes, exclusions): FiveStateVerdicts
   +conclusion_identity(id, lock_kind, participant, dependency): RootIdScope
-  +merge_conclusions(mechanisms, scopes, identities, markers): ConclusionOwnersAndIds
+  +merge_conclusions(frameIds, provenance, markers): UniqueConclusionOwnersAndIds
   +evaluate_public_mechanisms(exact_states, complete_markers, frame_identity): SupplementaryEvidence
+  +measure_ffrt_executor_running(complete_sync_marker, analysis_tid): MeasuredContribution
+  +parse_transaction_batches(names): AtomicPidUint64Members
   +verify_pinned_baseline(canonical_digest): ValidationResult
 }
 class DependencyInvestigator <<C++>> {
   +investigate(wait_graph, budget): DependencyResult
   +investigate_batch(wait_graphs, budgets): DependencyResults
+  +gate_ipc_business_wait(raw_flags, reply_identity): RemoteWaitAdmission
   +plan_sleep_chain(source, scope, ancestry, budget): DependencyFactPlan
   +execute_source_investigation(source_session, scope, ancestry, budget): OwnedDependencyFacts
   +take_fact(group): OwnedFactColumns
@@ -123,6 +130,8 @@ class CancellationView <<C++>> {
   +deadline_reached(): bool
 }
 class SupplementaryDecision <<C++>> {
+  +sparse_running_clue(exclusive loads, observed Running, threshold, marker): non-causal lead
+  +running_fallback_states(state amounts, duration): core states, maximum three
   +select_sparse_blocker_work(rows, scheduler facts): promote / point index
   +select_phase_work(rows, reference frames, minimum): index
 }

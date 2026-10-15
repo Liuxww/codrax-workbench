@@ -50,7 +50,7 @@ def project_state(state,evidence,initial):
             thread_name=local.get('thread_name'))
         return StateDecision('io_blocking','supported','IO文件：%s %d次，影响时长 %.2f ms'%(
             detail['file'],detail['count'],detail['impact_duration_ns']/1e6),io_detail=detail)
-    return StateDecision('io_blocking','candidate','IO状态增加，但没有完成文件映射的IO请求证据')
+    return StateDecision('io_blocking','candidate','IO状态增加，但未提取到可关联IO等待区间的文件请求，缺少原始dev/ino证据')
 
 
 def _running(evidence,initial,code,supported):

@@ -182,3 +182,21 @@ def test_busy_work_before_doframe_is_admitted_but_pure_sleep_is_not(state,active
     assert selection.queries[0]['frame_vsync_id']==45
     assert not selection.queries[0]['_single_thread_scope']
     assert selection.frame_decision['reverse_chains'][0]['start_ns']==expected
+
+
+def test_optional_rate_does_not_drop_predecessor_fence_or_reuse_inventory():
+    raw=fixture()
+    for rows in raw['functions'].values():
+        for row in rows:row['name']=row['name'].replace('rate:60,','')
+    linked=resolve(raw,220,231,'guest')
+    assert linked['chains'][0]['fence_gap']['start_ns']==5
+    assert linked['chains'][0]['fence_gap']['end_ns']==250
+    assert linked['composition_inventory'][0]['composition']['name'].startswith('H:CommitLayers vsyncId:')
+
+
+@pytest.mark.parametrize('name',['H:NotCommitLayers vsyncId:98','H:CommitLayers duration:98',
+    'H:CommitLayers rate:60','H:CommitLayersExtra vsyncId:98'])
+def test_unrelated_or_unidentified_marker_is_not_a_predecessor(name):
+    raw=fixture();raw['functions']['32'][-2]['name']=name
+    linked=resolve(raw,220,231,'guest')
+    assert linked['chains'][0]['fence_gap']['start_ns']==-1

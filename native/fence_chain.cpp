@@ -1,4 +1,5 @@
 #include "kernel_api.h"
+#include "transaction_identity.h"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -18,9 +19,10 @@ struct FenceMarker {
 };
 namespace {
 struct Marker {
-    int64_t vsync=-1,frame=-1,flag_pid=-1,flag_seq=-1,fence_display=-1,fence_sequence=-1;
+    int64_t vsync=-1,frame=-1,flag_pid=-1,fence_display=-1,fence_sequence=-1;
+    uint64_t flag_seq=0;
     std::string fence_key;
-    std::vector<std::pair<int64_t,int64_t>> flags;
+    std::vector<perfsage::TransactionIdentity> flags;
     bool comp=false,render=false,rs=false,app=false,draw=false,sf=false,swap=false,transaction=false,command=false,wait=false;
 };
 int64_t number(const std::string& s,const std::regex& pattern) {
@@ -30,11 +32,14 @@ int64_t number(const std::string& s,const std::regex& pattern) {
 // One rule set for marker roles. Both fence kernels classify through here so a
 // naming rule cannot drift between the reverse chain and application-range paths.
 Marker classify_marker(const FenceMarker& x,const std::regex& vsync,const std::regex& frame,
-        const std::regex& flag,const std::regex& fence_key) {
+        const std::regex& fence_key) {
     Marker p;std::string name(x.name),thread(x.thread);
     p.vsync=number(name,vsync);p.frame=number(name,frame);
-    static const std::regex commit(R"(\bcommitlayers\s+rate\s*:)",std::regex::icase);
-    p.comp=thread.find("CompThread_")==0 && std::regex_search(name,commit);
+    // Refresh rate is optional descriptive metadata, not composition identity.
+    // Older/device emitters can retain only CommitLayers + exact vsyncId.
+    // Dropping those rows loses predecessor fences and old-buffer reuse history.
+    static const std::regex commit(R"((?:^|H:)CommitLayers\s+(?:rate|vsyncId)\s*:)",std::regex::icase);
+    p.comp=thread.find("CompThread_")==0 && p.vsync>=0 && std::regex_search(name,commit);
     p.render=thread.find("RSUniRenderThre")==0 && name.find("Render vsyncId:")!=std::string::npos;
     p.rs=name.find("ReceiveVsync name:rs")!=std::string::npos;
     p.app=name.find("ReceiveVsync name:WM_")!=std::string::npos || name.find("doFrame")!=std::string::npos;
@@ -47,11 +52,10 @@ Marker classify_marker(const FenceMarker& x,const std::regex& vsync,const std::r
     std::smatch key;if(std::regex_search(name,key,fence_key)) {p.fence_key=key[1].str()+":"+key[2].str();p.fence_display=std::stoll(key[1].str());p.fence_sequence=std::stoll(key[2].str());}
     p.transaction=name.find("MarshRSTransactionData")!=std::string::npos;
     p.command=name.find("RSMainThread::ProcessCommand")!=std::string::npos;
-    std::smatch m;if((p.transaction || p.command) && std::regex_search(name,m,flag)) {
-        p.flag_pid=std::stoll(m[1].str());p.flag_seq=std::stoll(m[2].str());
+    if(p.transaction || p.command) {
+        if(!perfsage::transaction_identities(name,p.flags))p.flags.clear();
+        if(p.transaction && p.flags.size()==1){p.flag_pid=p.flags[0].first;p.flag_seq=p.flags[0].second;}
     }
-    if(p.command)for(auto it=std::sregex_iterator(name.begin(),name.end(),flag);it!=std::sregex_iterator();++it)
-        p.flags.emplace_back(std::stoll((*it)[1].str()),std::stoll((*it)[2].str()));
     return p;
 }
 bool marker_ancestor(const FenceMarker* input,const std::unordered_map<int64_t,size_t>& ids,
@@ -168,7 +172,6 @@ PERFSAGE_KERNEL int perfsage_reverse_fence_chains(const FenceMarker* input,size_
     try {
         const std::regex vsync("vsyncId[:=]([0-9]+)",std::regex::icase);
         const std::regex frame("(?:doFrame|DrawFrames?|drawFrame)[ (]+([0-9]+)",std::regex::icase);
-        const std::regex flag("(?:transactionFlag:)?\\[([0-9]+),([0-9]+)\\]");
         const std::regex fence_key("PresentFence_([0-9]+) +([0-9]+)");
         std::vector<Marker> parsed(count);
         std::unordered_map<int64_t,size_t> ids;
@@ -179,7 +182,7 @@ PERFSAGE_KERNEL int perfsage_reverse_fence_chains(const FenceMarker* input,size_
         for(size_t i=0;i<count;++i) {
             const auto& x=input[i]; if(!x.name || !x.thread || x.end<x.start)return 2;
             if(x.id>=0)ids.emplace(x.id,i);
-            auto& p=(parsed[i]=classify_marker(x,vsync,frame,flag,fence_key));
+            auto& p=(parsed[i]=classify_marker(x,vsync,frame,fence_key));
             if(p.comp)compositions.push_back(i);
             if(p.render)renders[p.vsync].push_back(i);
             if(p.rs)mains[p.vsync].push_back(i);
@@ -190,7 +193,7 @@ PERFSAGE_KERNEL int perfsage_reverse_fence_chains(const FenceMarker* input,size_
             if(p.wait)waits[p.fence_key].push_back(i);
             else if(!p.fence_key.empty())fence_markers.push_back(i);
             if(p.command)commands.push_back(i);
-            if(p.transaction)transactions[std::to_string(p.flag_pid)+":"+std::to_string(p.flag_seq)].push_back(i);
+            if(p.transaction && p.flag_pid>0)transactions[std::to_string(p.flag_pid)+":"+std::to_string(p.flag_seq)].push_back(i);
         }
         auto ancestor=[&](size_t child,size_t parent) {return marker_ancestor(input,ids,child,parent);};
         auto within=[&](size_t child,size_t parent) {return marker_within(input,child,parent);};
@@ -345,10 +348,11 @@ PERFSAGE_KERNEL int perfsage_reverse_fence_chains(const FenceMarker* input,size_
 // pre-identified application frames; native owns measurement only.
 // Output: status, frame-a, frame-b, range start, range end, anchor-a fence,
 // anchor-b fence, anchor-a composition, anchor-b composition, gap start,
-// gap end, reserved.
+// gap end, two-predecessor fence (or -1 when unavailable).
 // Status: 0 resolved, 1 no qualifying gap, 2 no anchor point before the window
 // endpoint, 3 no preceding application frame, 4 ambiguous anchor, 5 every
 // over-threshold gap breaks serial continuity, 6 no composition markers.
+PERFSAGE_KERNEL int perfsage_fence_application_range_abi(){return 2;}
 PERFSAGE_KERNEL int perfsage_fence_application_range(const FenceMarker* input,size_t count,
         const int64_t* appframes,size_t appcount,int64_t start,int64_t end,int64_t threshold,
         int64_t* output,size_t capacity) try {
@@ -356,7 +360,6 @@ PERFSAGE_KERNEL int perfsage_fence_application_range(const FenceMarker* input,si
     std::fill(output,output+12,int64_t(-1));
     const std::regex vsync("vsyncId[:=]([0-9]+)",std::regex::icase);
     const std::regex frame("(?:doFrame|DrawFrames?|drawFrame)[ (]+([0-9]+)",std::regex::icase);
-    const std::regex flag("(?:transactionFlag:)?\\[([0-9]+),([0-9]+)\\]");
     const std::regex fence_key("PresentFence_([0-9]+) +([0-9]+)");
     std::vector<Marker> parsed(count);
     std::unordered_map<int64_t,size_t> ids;
@@ -365,7 +368,7 @@ PERFSAGE_KERNEL int perfsage_fence_application_range(const FenceMarker* input,si
     for(size_t i=0;i<count;++i) {
         const auto& x=input[i];if(!x.name||!x.thread||x.end<x.start)return 2;
         if(x.id>=0)ids.emplace(x.id,i);
-        const auto& p=(parsed[i]=classify_marker(x,vsync,frame,flag,fence_key));
+        const auto& p=(parsed[i]=classify_marker(x,vsync,frame,fence_key));
         if(p.comp)comps.push_back(i);
         if(p.wait)waits[p.fence_key].push_back(i);
         else if(!p.fence_key.empty())fence_markers.push_back(i);
@@ -420,35 +423,89 @@ PERFSAGE_KERNEL int perfsage_fence_application_range(const FenceMarker* input,si
     };
     int64_t fence_a=-1,comp_a=-1,fence_b=-1,comp_b=-1;
     const auto& rows=*chosen;
-    int status=anchor(rows,rows[chosen_prev].endpoint,&fence_a,&comp_a);
-    if(!status)status=anchor(rows,rows[chosen_cur].endpoint,&fence_b,&comp_b);
+    int status=anchor(rows,start,&fence_a,&comp_a);
+    if(status==2)status=anchor(rows,rows[chosen_prev].endpoint,&fence_a,&comp_a);
+    if(!status){status=anchor(rows,end,&fence_b,&comp_b);
+        if(status==2)status=anchor(rows,rows[chosen_cur].endpoint,&fence_b,&comp_b);}
     if(status){output[0]=status;return 0;}
-    // The frame is the nearest AOSP frame that ended before its composition
-    // started; overlapping compositions never lend their own frame.
-    auto preceding=[&](int64_t comp)->int64_t {
+    // The latest application start preceding the composition's signal time.
+    // Callback execution may overlap drawing; completion must still precede
+    // the associated presentation return. Do not use the delayed callback as
+    // a replacement for a valid, earlier signal timestamp.
+    size_t anchor_position=0;
+    for(size_t i=0;i<rows.size();++i)if(rows[i].fence==fence_a){anchor_position=i;break;}
+    // Bound producer discovery by two real predecessor presentations. Missing
+    // history never invents a fence or a nominal-rate timestamp.
+    int64_t boundary=anchor_position>=2?rows[anchor_position-2].endpoint:0;
+    int64_t boundary_fence=anchor_position>=2?rows[anchor_position-2].fence:-1;
+    const std::regex signal_time(R"(\bnow\s*:\s*([0-9]+))",std::regex::icase);
+    auto preceding=[&](int64_t comp,int64_t fence,int64_t tid)->int64_t {
+        auto stamp=number(std::string(input[comp].name),signal_time);
+        auto before=stamp>=0&&stamp<=input[comp].start?stamp:input[comp].start;
         int64_t selected=-1;
         for(size_t i=0;i<appcount;++i) {
             const auto* r=appframes+4*i;
             if(r[2]<r[1])return -2;
-            if(!r[3]||r[2]>input[comp].start)continue;
-            if(selected<0 || std::make_pair(r[2],r[1])>
-               std::make_pair(appframes[4*selected+2],appframes[4*selected+1]))
+            if(!r[3]||r[1]>=before||r[2]>input[fence].end||r[1]<boundary||(tid>=0&&r[0]!=tid))continue;
+            if(selected<0 || std::make_pair(r[1],r[2])>
+               std::make_pair(appframes[4*selected+1],appframes[4*selected+2]))
                 selected=static_cast<int64_t>(i);
         }
         return selected;
     };
-    int64_t frame_a=preceding(comp_a);
-    if(frame_a==-2){output[0]=-1;return 2;}
-    int64_t frame_b=preceding(comp_b);
+    int64_t frame_b=preceding(comp_b,fence_b,-1);
     if(frame_b==-2){output[0]=-1;return 2;}
-    if(frame_a<0||frame_b<0){output[0]=3;return 0;}
+    if(frame_b<0){output[0]=3;return 0;}
+    int64_t frame_a=preceding(comp_a,fence_a,appframes[4*frame_b]);
+    if(frame_a==-2){output[0]=-1;return 2;}
+    if(frame_a<0&&boundary_fence<0){output[0]=3;return 0;}
     output[0]=0;output[1]=frame_a;output[2]=frame_b;
-    output[3]=std::min(appframes[4*frame_a+1],appframes[4*frame_b+1]);
-    output[4]=std::max(appframes[4*frame_a+2],appframes[4*frame_b+2]);
+    output[3]=frame_a<0?boundary:std::min(appframes[4*frame_a+1],appframes[4*frame_b+1]);
+    output[4]=appframes[4*frame_b+2];
     output[5]=fence_a;output[6]=fence_b;output[7]=comp_a;output[8]=comp_b;
     output[9]=rows[chosen_prev].endpoint;output[10]=rows[chosen_cur].endpoint;
+    output[11]=boundary_fence;
     return 0;
 } catch(const std::bad_alloc&) {return 4;} catch(...) {return 2;}
+
+// Busy-gap admission is shared by ordinary and fence-derived frame scopes.
+// Bounds: previous end, drawing start/end, threshold, already-long, lower bound.
+// Active state durations and complete clipped function evidence are borrowed.
+// Output: promote, analysis start, active duration, blocking evidence.
+PERFSAGE_KERNEL int perfsage_busy_frame_scope(const int64_t* bounds,const int64_t* states,size_t n,
+        const FenceMarker* functions,size_t m,int64_t* out) try {
+    if(!bounds||!out||(n&&!states)||(m&&!functions))return 2;
+    auto a=std::max(bounds[0],bounds[5]),b=bounds[1],end=bounds[2];
+    if(bounds[0]<0||b<0||end<b||bounds[3]<=0||bounds[4]<0||bounds[4]>1||bounds[5]<0)return 2;
+    int64_t active=0;bool blocked=false;
+    for(size_t i=0;i<n;++i){if(states[i]<0||states[i]>INT64_MAX-active)return 2;active+=states[i];}
+    static const std::regex waiting("lock contention|binder transaction|wait for completion|futex|monitor contention",std::regex::icase);
+    for(size_t i=0;i<m;++i){const auto& f=functions[i];if(!f.name||f.end<f.start)return 2;
+        if(std::min(b,f.end)-std::max(a,f.start)>=1000000&&std::regex_search(f.name,waiting))blocked=true;
+    }
+    const bool promote=b>a&&(bounds[4]||end-a>bounds[3])&&(active>=1000000||blocked);
+    out[0]=promote;out[1]=promote?a:b;out[2]=active;out[3]=blocked;return 0;
+} catch(...){return 4;}
+
+// Submission states: 0 unknown, 1 no submission observed, 2 submitted,
+// 3 ambiguous. Results: 0 unknown, 1 application not submitted, 2 predecessor
+// frames not submitted while the terminal frame is submitted, 3 submitted.
+PERFSAGE_KERNEL int perfsage_window_submissions(const int64_t* states,size_t n,int same_process,
+        int no_renderer,int markers,int long_frame,int64_t* out) try {
+    if(!out||(n&&!states))return 2;
+    for(auto flag:{same_process,no_renderer,markers,long_frame})if(flag<0||flag>1)return 2;
+    for(size_t i=0;i<n;++i)if(states[i]<0||states[i]>3)return 2;
+    int64_t result=0;
+    if(!long_frame&&n){
+        bool unknown=false,submitted=false,missing=false;
+        for(size_t i=0;i<n;++i){unknown=unknown||states[i]==0||states[i]==3;
+            submitted=submitted||states[i]==2;missing=missing||(i+1<n&&states[i]==1);}
+        if(!unknown&&states[n-1]==2&&missing)result=2;
+        else if((same_process&&!unknown&&states[n-1]==1)||(!submitted&&!markers&&no_renderer))result=1;
+        else if(submitted)result=3;
+    }
+    *out=result;return 0;
+} catch(...){return 4;}
 
 // Projection ordering is numeric too: supported roots first, decreasing
 // clipped critical-path impact, stable source order. No rule names cross ABI.

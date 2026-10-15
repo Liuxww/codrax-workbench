@@ -88,24 +88,6 @@ def classify_java_lock_cause(cause):
     return classified
 
 
-def merge_java_lock_causes(first,extra,*,preserve_impact=False):
-    """Combine a proven group without replacing its root identity or rank."""
-    merged=dict(first)
-    detail=extra.get('evidence') or ''
-    if detail and detail not in (first.get('evidence') or ''):
-        merged['evidence']=(first.get('evidence') or '')+'；补充锁事件：'+detail
-    markers=list(first.get('trace_markers') or [])
-    for marker in extra.get('trace_markers') or []:
-        if marker not in markers:markers.append(marker)
-    merged['trace_markers']=markers
-    if extra.get('lock_wait_event_count') is not None:
-        for field in ('lock_wait_event_count','wait_intervals_ns','markers_truncated'):
-            if field in extra:merged[field]=extra[field]
-        if not preserve_impact and 'impact_duration_ms' in extra:
-            merged['impact_duration_ms']=extra['impact_duration_ms']
-    return classify_java_lock_cause(merged)
-
-
 def java_lock_owners(finding, markers):
     segments = ((finding.get('result') or {}).get('sleep_investigation') or {}).get('segments') or []
     owners = []

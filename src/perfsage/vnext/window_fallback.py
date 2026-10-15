@@ -121,6 +121,8 @@ def apply_fallbacks(rows,config,workspace,kind='fence-gap'):
         sequence=row.get('submission_sequence') or {}
         if kind=='fence-gap' and sequence.get('count'):
             return '前序帧未送显'
+        if kind=='fence-gap' and (row.get('frame_decision') or {}).get('submission_classification')=='application_not_submitted':
+            return '应用未送显'
         submission=row.get('renderthread_submission') or {}
         if (submission.get('association')=='frame_vsync_id' and
                 not submission.get('frame_id_link_available') and submission.get('window_markers')):

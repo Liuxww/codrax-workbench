@@ -251,11 +251,15 @@ def _prepare_io_allocation(io_requests) -> IOAllocation:
             raw = request.get('raw_identity') or {}
             dev = request.get('dev') or raw.get('dev')
             ino = request.get('ino') if request.get('ino') is not None else raw.get('ino')
+            ino_text = request.get('ino_text') or raw.get('ino_text')
+            if ino_text is not None and ino is None:
+                ino = ino_text
             if dev and ino is not None:
-                try:
-                    ino_text = hex(int(ino))
-                except (TypeError, ValueError):
-                    ino_text = str(ino)
+                if ino_text is None:
+                    try:
+                        ino_text = hex(int(ino))
+                    except (TypeError, ValueError):
+                        ino_text = str(ino)
                 file_name = 'dev %s ino %s' % (dev, ino_text)
                 identity_kind = 'raw_dev_ino'
             else:

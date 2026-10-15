@@ -1,0 +1,284 @@
+#include "public_lifecycle.h"
+#include "interval_sets.h"
+#include "ffrt_markers.h"
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <map>
+#include <memory>
+#include <set>
+#include <string_view>
+#include <tuple>
+#include <vector>
+
+namespace {
+constexpr int64_t bound=9007199254740991LL;
+using Actor=std::pair<int64_t,int64_t>;
+using Span=perfsage::Span;
+struct Call {
+    PerfsageBinderEvent sent,received{},reply{},done{};
+    bool valid=true,has_receive=false,has_reply=false,complete=false;
+    int64_t id=-1;
+};
+struct Task {int64_t pid,epoch;uint64_t gid;std::vector<size_t> submissions,runs,wakes;};
+struct Source {
+    std::vector<Call> calls;std::map<int64_t,std::vector<size_t>> callers;
+    std::map<int64_t,std::vector<int64_t>> caller_ends,state_ends,worker_ends;
+    std::map<int64_t,std::vector<std::array<int64_t,4>>> states;
+    std::vector<PerfsageLifecycleFunction> functions;
+    std::vector<Task> tasks;std::map<int64_t,std::vector<std::pair<size_t,size_t>>> workers;
+    std::map<size_t,std::array<int64_t,5>> task_context;
+    std::map<int64_t,std::vector<std::pair<int64_t,int64_t>>> diagnostics;
+};
+struct Result {std::array<std::vector<int64_t>,4> columns;std::vector<int64_t> task_context;};
+bool actor(const PerfsageBinderEvent& e) {return e.tid>0 && e.incarnation>0;}
+Actor identity(const PerfsageBinderEvent& e) {return {e.tid,e.incarnation};}
+bool destination(const PerfsageBinderEvent& send,const PerfsageBinderEvent& receive) {
+    return actor(send)&&actor(receive) && send.tid!=receive.tid &&
+        (send.dest_tid<=0 || send.dest_tid==receive.tid) &&
+        (send.dest_pid<=0 || receive.pid<=0 || send.dest_pid==receive.pid);
+}
+void resolve_binder(Source& out,const PerfsageBinderEvent* events,size_t count) {
+    std::vector<size_t> order(count);for(size_t i=0;i<count;++i)order[i]=i;
+    std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){
+        return std::tie(events[a].time,events[a].ordinal,events[a].receive)<
+            std::tie(events[b].time,events[b].ordinal,events[b].receive);});
+    struct Pending {size_t event;int64_t call;};
+    std::map<uint64_t,std::vector<Pending>> pending;
+    std::map<Actor,std::vector<size_t>> incoming,outgoing;
+    std::map<Actor,std::vector<int64_t>> damage;
+    auto damaged=[&](const PerfsageBinderEvent& e) {
+        // Retain a sorted damage timeline rather than repeatedly walking an
+        // arbitrarily deep active stack in incomplete captures (quadratic).
+        damage[identity(e)].push_back(e.time);
+    };
+    for(const auto position:order) {
+        const auto& e=events[position];
+        if(!actor(e)) {if(!e.receive)out.diagnostics[e.tid].emplace_back(e.time,3);continue;}
+        if(!e.receive) {
+            int64_t call=-1;
+            if(e.reply==0 && e.flags>=0 && !(e.flags&1)) {
+                call=static_cast<int64_t>(out.calls.size());
+                out.calls.push_back(Call{e});auto& requests=outgoing[identity(e)];
+                // Nested calls are valid only inside an observed inbound callback.
+                if(!requests.empty() && (incoming[identity(e)].empty() ||
+                    out.calls[incoming[identity(e)].back()].received.time<out.calls[requests.back()].sent.time)) {
+                    out.calls.back().valid=false;damaged(e);
+                }
+                requests.push_back(static_cast<size_t>(call));
+            } else if(e.reply==1) {
+                auto& stack=incoming[identity(e)];
+                if(!stack.empty()) {
+                    auto& candidate=out.calls[stack.back()];
+                    const auto& requests=outgoing[identity(e)];
+                    const bool no_child_request=requests.empty() || out.calls[requests.back()].sent.time<candidate.received.time;
+                    if(candidate.sent.tid==e.dest_tid && no_child_request) {
+                        call=static_cast<int64_t>(stack.back());stack.pop_back();
+                        candidate.reply=e;candidate.has_reply=true;
+                    } else {candidate.valid=false;stack.pop_back();}
+                }
+            }
+            if(e.reply==0&&e.flags<0)out.diagnostics[e.tid].emplace_back(e.time,4);
+            pending[e.transaction].push_back({position,call});continue;
+        }
+        auto found=pending.find(e.transaction);if(found==pending.end()){damaged(e);continue;}
+        auto candidates=std::move(found->second);pending.erase(found);
+        if(candidates.size()!=1) {
+            for(const auto& p:candidates)if(p.call>=0)out.calls[static_cast<size_t>(p.call)].valid=false;
+            damaged(e);
+            continue;
+        }
+        const auto& p=candidates.front();
+        if(p.call<0) {
+            const auto& sent=events[p.event];
+            if(sent.reply!=0||sent.flags<0||!(sent.flags&1))damaged(e);
+            continue;
+        }
+        auto& call=out.calls[static_cast<size_t>(p.call)];const auto& send=events[p.event];
+        if(send.time>e.time || !destination(send,e)) {call.valid=false;damaged(e);continue;}
+        if(send.reply==0) {
+            call.received=e;call.has_receive=true;
+            incoming[identity(e)].push_back(static_cast<size_t>(p.call));
+        } else {
+            auto& requests=outgoing[identity(e)];
+            if(identity(e)!=identity(call.sent) || requests.empty() || requests.back()!=static_cast<size_t>(p.call))
+                call.valid=false;
+            else requests.pop_back();
+            call.done=e;call.complete=true;
+        }
+    }
+    for(size_t i=0;i<out.calls.size();++i) {
+        auto& call=out.calls[i];call.id=static_cast<int64_t>(i);
+        auto intact=[&](const PerfsageBinderEvent& actor_event,int64_t first,int64_t last) {
+            const auto found=damage.find(identity(actor_event));if(found==damage.end())return true;
+            const auto it=std::lower_bound(found->second.begin(),found->second.end(),first);
+            return it==found->second.end()||*it>last;
+        };
+        if(call.complete&&call.has_receive&&call.has_reply &&
+            (!intact(call.sent,call.sent.time,call.done.time)||!intact(call.received,call.received.time,call.reply.time)))call.valid=false;
+        if(call.valid&&call.complete&&call.has_receive&&call.has_reply)
+            out.callers[call.sent.tid].push_back(i);
+        else out.diagnostics[call.sent.tid].emplace_back(call.sent.time,5);
+    }
+    for(auto& entry:out.callers)std::stable_sort(entry.second.begin(),entry.second.end(),[&](size_t a,size_t b){
+        return std::tie(out.calls[a].sent.time,out.calls[a].id)<std::tie(out.calls[b].sent.time,out.calls[b].id);});
+}
+}
+
+PERFSAGE_KERNEL int perfsage_public_lifecycle_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_public_lifecycle_create(const PerfsageBinderEvent* events,size_t event_count,
+    const PerfsageLifecycleFunction* functions,size_t function_count,const int64_t* states,size_t state_count,
+    const int64_t* explicit_ipc,size_t explicit_count,void** handle) try {
+    if(!handle || (event_count&&!events)||(function_count&&!functions)||(state_count&&!states)||
+        state_count>static_cast<size_t>(bound)/5||(explicit_count&&!explicit_ipc)||explicit_count>static_cast<size_t>(bound)/9)return 2;
+    *handle=nullptr;auto source=std::make_unique<Source>();
+    for(size_t i=0;i<event_count;++i) {
+        const auto& e=events[i];
+        if(e.time<0||e.time>bound||e.ordinal<0||e.flags<-1||e.flags>4294967295LL||
+            e.reply<-1||e.reply>1||e.receive<0||e.receive>1)return 2;
+    }
+    resolve_binder(*source,events,event_count);
+    // Prefer a compatible explicit service lifecycle over reconstructing the
+    // same request again. Identity matching and ordering stay in the kernel.
+    using Explicit=std::tuple<int64_t,int64_t,int64_t,int64_t,int64_t,int64_t,int64_t>;
+    std::set<Explicit> supplied;
+    for(size_t i=0;i<explicit_count;++i) {
+        const auto* row=explicit_ipc+i*9;
+        if(row[8] && row[2]<=row[3]&&row[3]<=row[4]&&row[4]<=row[5]&&row[5]<=row[6])
+            supplied.emplace(row[0],row[1],row[2],row[3],row[5],row[6],row[7]);
+    }
+    for(auto& entry:source->callers) {
+        auto& rows=entry.second;
+        rows.erase(std::remove_if(rows.begin(),rows.end(),[&](size_t i){const auto& c=source->calls[i];
+            return supplied.count(Explicit{c.sent.tid,c.received.tid,c.sent.time,c.received.time,c.reply.time,c.done.time,c.sent.flags}) ||
+                supplied.count(Explicit{c.sent.tid,c.received.tid,c.sent.time,c.received.time,c.reply.time,c.done.time,-1});}),rows.end());
+    }
+    // Compact scheduler rows: tid, incarnation, state(0..4), start, end.
+    for(size_t i=0;i<state_count;++i) {
+        const auto* row=states+5*i;
+        if(row[0]<=0||row[1]<=0||row[2]<0||row[2]>4||row[3]<0||row[4]<row[3]||row[4]>bound)return 2;
+        if(row[2]>=2&&source->callers.count(row[0]))source->states[row[0]].push_back({row[1],row[2],row[3],row[4]});
+    }
+    for(const auto& entry:source->callers) {
+        int64_t end=0;auto& ends=source->caller_ends[entry.first];
+        for(const auto id:entry.second){end=std::max(end,source->calls[id].done.time);ends.push_back(end);}
+    }
+    for(auto& entry:source->states) {
+        auto& rows=entry.second;
+        std::stable_sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){return a[2]<b[2];});
+        int64_t end=0;auto& ends=source->state_ends[entry.first];
+        for(const auto& row:rows){end=std::max(end,row[3]);ends.push_back(end);}
+    }
+    if(function_count)source->functions.assign(functions,functions+function_count);
+    std::map<std::tuple<int64_t,int64_t,uint64_t>,size_t> tasks;
+    for(size_t i=0;i<function_count;++i) {
+        const auto& f=functions[i];if(!f.name||f.start<0||f.end<f.start||f.end>bound)return 2;
+        if(!f.complete||f.pid<=0||f.process_incarnation<=0||f.tid<=0)continue;
+        uint64_t gid=0;const auto kind=perfsage::ffrt_marker(f.name,gid);
+        if(kind==perfsage::FfrtMarker::none)continue;
+        auto key=std::make_tuple(f.pid,f.process_incarnation,gid);auto found=tasks.find(key);
+        if(found==tasks.end()) {
+            const auto index=source->tasks.size();source->tasks.push_back(Task{f.pid,f.process_incarnation,gid,{},{},{}});
+            found=tasks.emplace(key,index).first;
+        }
+        auto& task=source->tasks[found->second];
+        (kind==perfsage::FfrtMarker::submission?task.submissions:
+            kind==perfsage::FfrtMarker::execution?task.runs:task.wakes).push_back(i);
+    }
+    std::stable_sort(source->tasks.begin(),source->tasks.end(),[](const auto& a,const auto& b){
+        return std::tie(a.pid,a.epoch,a.gid)<std::tie(b.pid,b.epoch,b.gid);});
+    for(size_t i=0;i<source->tasks.size();++i) {
+        auto& task=source->tasks[i];
+        std::stable_sort(task.runs.begin(),task.runs.end(),[&](size_t a,size_t b){return source->functions[a].start<source->functions[b].start;});
+        bool valid=task.submissions.size()==1 && !task.runs.empty();
+        if(valid) {
+            valid=source->functions[task.submissions[0]].start<=source->functions[task.runs[0]].start;
+            for(size_t j=1;j<task.runs.size();++j)if(source->functions[task.runs[j]].start<source->functions[task.runs[j-1]].end)valid=false;
+        }
+        if(valid) {
+            std::stable_sort(task.wakes.begin(),task.wakes.end(),[&](size_t a,size_t b){return source->functions[a].start<source->functions[b].start;});
+            for(size_t j=0;j<task.runs.size();++j) {
+                const auto run=task.runs[j];
+                source->workers[source->functions[run].tid].emplace_back(i,run);
+                const auto previous=j?static_cast<int64_t>(task.runs[j-1]):-1;
+                const auto left=j?source->functions[task.runs[j-1]].end:source->functions[task.submissions[0]].start;
+                const auto right=source->functions[run].start;
+                const auto first=std::lower_bound(task.wakes.begin(),task.wakes.end(),left,[&](size_t id,int64_t stamp){return source->functions[id].start<stamp;});
+                const auto last=std::upper_bound(first,task.wakes.end(),right,[&](int64_t stamp,size_t id){return stamp<source->functions[id].start;});
+                const auto count=static_cast<int64_t>(last-first);
+                // CoWake emits before Ready()/TransferTask(); the fast path
+                // emits without a queue transition at all. Retain observations
+                // only, never reinterpret this timestamp as ready/enqueue.
+                source->task_context.emplace(run,std::array<int64_t,5>{previous,
+                    count==1?static_cast<int64_t>(*first):-1,count,task.pid,task.epoch});
+            }
+        }
+        else for(const auto run:task.runs)source->diagnostics[source->functions[run].tid].emplace_back(source->functions[run].start,6);
+    }
+    for(auto& entry:source->workers) {
+        std::stable_sort(entry.second.begin(),entry.second.end(),[&](const auto& a,const auto& b){
+            return source->functions[a.second].start<source->functions[b.second].start;});
+        int64_t end=0;auto& ends=source->worker_ends[entry.first];
+        for(const auto& row:entry.second){end=std::max(end,source->functions[row.second].end);ends.push_back(end);}
+    }
+    for(auto& entry:source->diagnostics)std::sort(entry.second.begin(),entry.second.end());
+    *handle=source.release();return 0;
+} catch(const std::bad_alloc&){return 4;}catch(...){return 2;}
+
+PERFSAGE_KERNEL int perfsage_public_lifecycle_query(void* handle,int64_t tid,int64_t start,int64_t end,
+    const int64_t* excluded,size_t excluded_count,size_t limit,void** result) try {
+    if(!handle||!result||tid<=0||start<0||end<=start||end>bound||(excluded_count&&!excluded)||limit>256)return 2;
+    *result=nullptr;const auto& source=*static_cast<Source*>(handle);auto output=std::make_unique<Result>();
+    std::set<int64_t> omit;if(excluded_count)omit.insert(excluded,excluded+excluded_count);
+    const auto entry=source.callers.find(tid);size_t selected=0;
+    if(entry!=source.callers.end())for(size_t k=static_cast<size_t>(std::upper_bound(source.caller_ends.at(tid).begin(),
+        source.caller_ends.at(tid).end(),start)-source.caller_ends.at(tid).begin());k<entry->second.size();++k) {
+        const auto index=entry->second[k];
+        const auto& call=source.calls[index];if(call.sent.time>=end)break;
+        if(call.done.time<=start||omit.count(call.id))continue;
+        std::vector<Span> waits;const auto rows=source.states.find(tid);
+        if(rows!=source.states.end())for(size_t j=static_cast<size_t>(std::upper_bound(source.state_ends.at(tid).begin(),
+            source.state_ends.at(tid).end(),std::max(start,call.sent.time))-source.state_ends.at(tid).begin());j<rows->second.size();++j) {
+            const auto& row=rows->second[j];if(row[2]>=std::min(end,call.done.time))break;
+            if(row[0]!=call.sent.incarnation||row[1]<2)continue;
+            const auto a=std::max({start,call.sent.time,row[2]}),b=std::min({end,call.done.time,row[3]});
+            if(b>a)waits.emplace_back(a,b);
+        }
+        waits=perfsage::interval_union(std::move(waits));if(waits.empty())continue;
+        if(selected++>=limit) {output->columns[3].push_back(1);break;}
+        output->columns[0].insert(output->columns[0].end(),{call.id,call.sent.tid,call.received.tid,
+            call.sent.time,call.received.time,call.reply.time,call.done.time,call.sent.flags,
+            call.sent.ordinal,call.received.ordinal,call.reply.ordinal,call.done.ordinal});
+        for(const auto& span:waits)output->columns[1].insert(output->columns[1].end(),{call.id,span.first,span.second});
+    }
+    const auto tasks=source.workers.find(tid);size_t emitted=0;
+    if(tasks!=source.workers.end())for(size_t k=static_cast<size_t>(std::upper_bound(source.worker_ends.at(tid).begin(),
+        source.worker_ends.at(tid).end(),start)-source.worker_ends.at(tid).begin());k<tasks->second.size();++k) {
+        const auto [task_id,run_id]=tasks->second[k];
+        const auto& run=source.functions[run_id];if(run.start>=end)break;if(run.end<=start)continue;
+        if(emitted++>=limit){output->columns[3].push_back(2);break;}
+        const auto& task=source.tasks[task_id];const auto submit=task.submissions[0];
+        output->columns[2].insert(output->columns[2].end(),{static_cast<int64_t>(task_id),static_cast<int64_t>(submit),
+            static_cast<int64_t>(run_id),source.functions[submit].start,run.start,run.end});
+        const auto& context=source.task_context.at(run_id);
+        output->task_context.push_back(static_cast<int64_t>(run_id));
+        output->task_context.insert(output->task_context.end(),context.begin(),context.end());
+    }
+    const auto diagnostics=source.diagnostics.find(tid);std::set<int64_t> reasons;
+    if(diagnostics!=source.diagnostics.end())for(auto it=std::lower_bound(diagnostics->second.begin(),diagnostics->second.end(),
+        std::make_pair(start,int64_t(0)));it!=diagnostics->second.end()&&it->first<end;++it)reasons.insert(it->second);
+    output->columns[3].insert(output->columns[3].end(),reasons.begin(),reasons.end());
+    *result=output.release();return 0;
+}catch(const std::bad_alloc&){return 4;}catch(...){return 2;}
+PERFSAGE_KERNEL int perfsage_public_lifecycle_columns(void* result,const int64_t** data,size_t* sizes) {
+    if(!result||!data||!sizes)return 2;const auto& rows=static_cast<Result*>(result)->columns;
+    for(size_t i=0;i<4;++i){data[i]=rows[i].data();sizes[i]=rows[i].size();}return 0;
+}
+PERFSAGE_KERNEL void perfsage_public_lifecycle_result_free(void* result){delete static_cast<Result*>(result);}
+PERFSAGE_KERNEL void perfsage_public_lifecycle_free(void* handle){delete static_cast<Source*>(handle);}
+PERFSAGE_KERNEL int perfsage_public_lifecycle_task_context_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_public_lifecycle_task_context_columns(void* result,const int64_t** data,size_t* size) {
+    if(!result||!data||!size)return 2;
+    const auto& values=static_cast<Result*>(result)->task_context;
+    *data=values.data();*size=values.size();return 0;
+}

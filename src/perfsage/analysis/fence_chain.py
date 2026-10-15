@@ -10,6 +10,7 @@ import numpy as np
 from .decision_kernel import _bound
 
 _MARKERS=re.compile(r'ReceiveVsync|CommitLayers|Render vsyncId|MarshRSTransactionData|RSMainThread::ProcessCommand|PresentFence_|doFrame|DrawFrames?|drawFrame|swapBuffers|presentAndGet(?:Frame|Release)Fences|setSfPresent|postComposition|onMessageRefresh|^commit$',re.I)
+ASSOCIATION_VERSION='fence-association/3-bounded-producer-range'
 
 
 def delivery_cycles(raw,frames,compositions,scope,submissions,period):
@@ -173,6 +174,8 @@ def fence_application_range(raw,appframes,start_ns,end_ns,threshold):
     library=native_library();pointer=ctypes.POINTER(ctypes.c_int64)
     if library is None or not hasattr(library,'perfsage_fence_application_range'):
         raise RuntimeError('Fence application range kernel unavailable; rebuild the C++ analysis library')
+    if not hasattr(library,'perfsage_fence_application_range_abi') or _bound(library,'perfsage_fence_application_range_abi',())()!=2:
+        raise RuntimeError('Fence application range ABI mismatch; rebuild the C++ analysis library')
     if _bound(library,'perfsage_fence_chain_abi',())()!=6:
         raise RuntimeError('Fence chain kernel unavailable; rebuild the C++ analysis library')
     rows=catalogue(raw);names=raw.get('thread_names') or {}
@@ -200,7 +203,42 @@ def fence_application_range(raw,appframes,start_ns,end_ns,threshold):
         range_start_ns=value[3],range_end_ns=value[4],
         anchor_a=catalogue_row(value[5]),anchor_b=catalogue_row(value[6]),
         composition_a=catalogue_row(value[7]),composition_b=catalogue_row(value[8]),
-        gap_start_ns=value[9],gap_end_ns=value[10])
+        gap_start_ns=value[9],gap_end_ns=value[10],lookback_fence=catalogue_row(value[11]))
+
+
+def busy_frame_scope(frame,previous_end,threshold,already_long,lower_bound,fact):
+    """Transport measured gap facts to the shared native admission rule."""
+    from ..interval_ops import native_library
+    library=native_library();pointer=ctypes.POINTER(ctypes.c_int64)
+    bounds=np.asarray([previous_end,frame['start_ns'],frame['end_ns'],threshold,already_long,lower_bound],dtype=np.int64)
+    states=np.asarray([value for key,value in (fact.get('states_ns') or {}).items()
+        if key.lower() in ('running','runnable','d','io','uninterruptible','io_wait')],dtype=np.int64)
+    rows=[_Marker(int(r.get('start_ns',previous_end)),int(r.get('end_ns',frame['start_ns'])),
+        int(frame['thread_id']),-1,-1,-1,str(r.get('name') or r.get('function_name') or '').encode(),b'')
+        for r in fact.get('functions') or []]
+    functions=(_Marker*len(rows))(*rows);out=np.empty(4,dtype=np.int64)
+    if not hasattr(library,'perfsage_busy_frame_scope'):
+        raise RuntimeError('Busy frame scope kernel unavailable; rebuild the C++ analysis library')
+    call=_bound(library,'perfsage_busy_frame_scope',(pointer,pointer,ctypes.c_size_t,ctypes.POINTER(_Marker),ctypes.c_size_t,pointer))
+    if call(bounds.ctypes.data_as(pointer),states.ctypes.data_as(pointer),len(states),functions,len(rows),out.ctypes.data_as(pointer)):
+        raise ValueError('Invalid busy frame scope facts')
+    return dict(promote=bool(out[0]),start_ns=int(out[1]),active_ns=int(out[2]),blocking_evidence=bool(out[3]))
+
+
+def window_submission_status(frames,swaps,*,long_frame=False):
+    """Encode exact application-frame submission facts; native decides the case."""
+    from ..interval_ops import native_library
+    frames=sorted(frames,key=lambda row:(row['start_ns'],row['end_ns'],row['thread_id']))
+    key=lambda row:(row['thread_id'],row['start_ns'],row['end_ns'])
+    submissions={key(row):row for row in swaps.get('frame_submissions') or []}
+    codes={'submitted':2,'render_frame_not_observed':1,'no_buffer_submission_observed':1,'render_identity_ambiguous':3}
+    rows=np.asarray([codes.get((submissions.get(key(frame)) or {}).get('status'),0) for frame in frames],dtype=np.int64)
+    out=ctypes.c_int64();pointer=ctypes.POINTER(ctypes.c_int64)
+    call=_bound(native_library(),'perfsage_window_submissions',(pointer,ctypes.c_size_t,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_int,pointer))
+    if call(rows.ctypes.data_as(pointer),len(rows),int(swaps.get('attribution')=='same_process'),
+            int(swaps.get('status')=='no_matching_render_thread'),int(bool(swaps.get('markers'))),int(long_frame),ctypes.byref(out)):
+        raise ValueError('Invalid frame submission facts')
+    return {0:'unknown',1:'application_not_submitted',2:'preceding_not_submitted',3:'submitted'}[out.value]
 
 
 def _encode_catalogue(raw):

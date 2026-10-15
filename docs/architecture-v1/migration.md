@@ -1,5 +1,55 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## FFRT 分段执行与唤醒观察上下文（2026-10-15）
+
+沿覆盖账本 F03 增加原生任务上下文访问器，不扩大为通用扩展加载或全量迁移。FFWK 解析与执行标记共用 C++ 解析器，源注册计算进程内任务的上一执行段及片段间观察标记；Python 只投影，实际共用查询和 public CPU 解释携带该信息。多个标记保留计数而不指定一个，既有输入与第一根因不变。分析机制版本升为 5，解析缓存不变；部署需重建内核。
+
+尚不能证明逐任务 Ready、最终完成及等待对象。补充研究交接见 luna-r03-lifecycle-addendum.json，已列明提供给 Luna 的文件、源码版本、问题和四份交付物；等待研究不阻止其他已核验公开机制继续实施，不自动运行模型或发布新库。
+
+## 核心 IO 分支及文件折算明细可见性（2026-10-15）
+
+保留已在 C++ 计算的 IO 文件分摊，修复原 Running 待确认遮蔽 supported IO 分支的报告选择。results._display_hypothesis 统一普通／窗口／启动的已确认分支展示，已确认原主根因始终优先；窗口保存 original_hypothesis 审计并恢复 IO 已计贡献。scheduler_state_explanations 和主根因投影把既有 io_detail 传到每条结论，前端只显示路径／原始身份、次数及折算影响，不再因补充身份丢失其他文件表。仅业务结果投影和证据展示改变，未增加 Python 根因规则、未重算原生数值、未更改 ABI／事实缓存，也不重生成冻结输出。
+
+## IPC 等待链与 FFRT 生命周期源索引（2026-10-15）
+
+新增 public_lifecycle C++ 模块，不要求外部工具预先生成 IPC scenario_records：从已有 Binder 原始事件推导可证明的四端点与等待交集，再复用现有 scenario 调查和根因规则。FFRT 点位识别提取到共用 ffrt_markers.h，普通／executor 执行与生命周期采用同一身份解析。Python 新增仅为源字段装配、句柄生命周期、结果投影和预算内查询队列；删除 collect_evidence 中两套重复的 worker 查询装配，复用单一物化 helper。
+
+本次属于新的追加调查业务能力，不改变第一条根因、旧显式记录次序或总查询预算；分析身份升级 public-mechanisms/4-lifecycle，解析缓存不变。FFRT ready／terminal 点、缺失 actor 生命周期和驱动完成事件仍不推测补齐。不恢复无关迁移，也不自动更换运行服务。
+
+## R02/R03 原生落地（2026-10-15）
+
+将 FFRT 执行 Running 贡献追加到现有 C++ public mechanisms，把 IPC 原始 flags 交给 scenario ABI 2 裁决，不在 Python 实现单向位判定。继续使用现有批量调查树，首条根因与既有无 flags 行为保留。内部实现任务包同步写入实际 ABI 及 schema 资源名，仍明确 private SDK 未实现，不能将公共数值 ABI 当作可动态加载插件接口。
+
+验证采用正向、反向、缺失证据、原生整帧调用和显式旧库数值对照；现有两份 Trace 的有界 32 范围仅验证原六类机制保持一致，不代表完整报告或新机制真实命中。原生测量采用 scripts/verify_public_native_regression.py；不重写冻结答案、不自动切换运行服务。公开覆盖账本按子机制记录交付，不把整个 IPC／FFRT 主题标为完成。
+
+## P5/P6 公开基石优先与内部交接（2026-10-15）
+
+不恢复无关全量迁移。公开与内部演进使用同框架、隔离实例，线上仍是单一主内核加获准扩展。公开覆盖账本 public_foundation_plan.json 的 14 个主题作为有限可审计范围，不能以一轮 R01 宣称完成。
+
+实施次序：先持续补全公开高频关键路径（送显、IPC、FFRT、锁、启动、完整性），每项完成源码、观测、反例、原生决策与验收；并行提供内部交接脚本、命名空间和 IR 约束。之后实现原生扩展 SDK、隔离宿主及批准制品注册，验证确定性和故障隔离；最后接独立验收与受控激活。未经接通验证的 manifest 不能进入线上。
+
+本轮交付了离线 IR 准入、私有实现任务包、Linux 验证入口、覆盖账本以及三项 IPC/FFRT 固定源码候选。运行检查尚不是独立验收；SDK／在线加载／发布闭环未完成。内部 Agent 在该阶段可审核提案和开发独立模块，不能假装已能从线上核心调用。公开候选与内部候选分别记录，不修改冻结输出，不把内部源码放入外部发行包。
+
+## Fence 有界生产者范围与帧前根因（2026-10-15）
+
+按 donghu 场景将 Fence 范围推进为 ABI 2：起始锚前两个真实 Fence 结束是回溯下限，未找到起点应用帧仍保留终点帧；禁止越界候选及帧前补查。已有忙碌间隔准入局部迁入 C++ perfsage_busy_frame_scope，鸿蒙交付周期不足以归因时仍调查范围内明确忙碌帧前工作，不被多短帧降级。RenderThread 需精确匹配才联合 CompThread 根因；无匹配时主线程独立分析。多短帧的终端／前序未提交分类迁入 perfsage_window_submissions，Python 统一消费并投影证据。此为用户指定的范围、长帧优先和解释分类业务变化，不重生成冻结基线、不扩大非窗口业务或恢复演进任务。
+
+## 离线研究交接门禁落地（2026-10-15）
+
+研究增量可导出给 Luna，完整提案可通过 CLI 导入服务端配置的仓库进行固定源码与原文行号核验；合格候选等待人工因果/行为审查，不进入在线内核。Python IO/编排实现复用 EvolutionStore，不新增并行知识服务。18 项测试通过，R01 4 项/80 条证据实际导入和重复去重通过，无模型调用/发布；入口用法见 README 的“Luna 提案交接与离线证据门禁”。下一门禁仍是独立行为测试和批准，不是把 source_verified 当作机制已验证。本轮不展开版本管理，不自动部署或启动后台。
+
+## 原 9 项 Fence 回归的收尾（2026-10-15）
+
+已在共用 C++ marker 分类器取消对 rate 必填的错误假设，保留 exact CommitLayers/vsyncId 和 CompThread_ 约束。由遗漏前驱造成的 8 项窗口/帧前工作断言以及 1 项旧内容复用断言恢复，原有测试未改；新增 5 项反例与缺 rate 用例。reverse_fence_chain 共 22 项通过。扩大统一验证 154/156 通过，剩余两项旧问题及修复前库对照记录见 code-maintainability-review 同日章节，不宣称全量通过。分析收据使用 fence-association/2-optional-rate；服务尚未切换。
+
+## R01 调研交付与接入（2026-10-15）
+
+首批与补充研究的可验证部分已接入共用原生机制路径：共享事务批次严格解析、RS 硬件提交阶段 CPU 测量、离线源码定位和条件化调查指导。无需在线即时调研，保留既有设备格式和第一根因。源码核验 30 文件/80 摘录吻合；新库 105 项集中回归通过。已有 Fence 套件的 9 项失败在旧库对照也存在，不据此扩大本轮或宣称全链路验收完成。详见 code-maintainability-review 同日记录及补充目录中的 codex-implementation.json。服务未切换。
+
+## 单帧结论按统一 ID 收敛（2026-10-15）
+
+按用户最新要求将原 `(scope, root_cause_id)` 改为单帧内 `root_cause_id` 唯一。ConclusionMerge ABI 3 在 C++ 内跨归属、请求、锁组和不完整 marker 收敛同 ID；通用根因升级后再次闭包归并并扁平化 owner。Python 仅装配公共 ID、恢复证据和多来源详情，移除 Java 锁及窗口报告的独立预合并／过滤规则。公开根因别名继续由同一原生注册表维护，规范化结果不能被旧 state_hypothesis 覆盖。固定首根因名称、顺序及已计影响不变，不累加重叠测量，不重生成冻结输出；本次按 ID 减少行数为显式业务变化。模型候选仍单列，来源归属保留为详情，不据标签合并推断新增因果关系。部署须重新构建原生库，旧 ABI 明确拒绝。
+
 ## 2026-10-15 工作台大小分析队列
 
 `analysis_queues` 为 Python 调度准入策略；`worker_capacity.analysis_trace_count` 只统计冻结输入观测。Scheduler 沿现有 jobs、启动门与 allocated_workers 装配两个逻辑队列，不新增服务或配置。阈值为部署 workers 两倍；小任务优先但保留大任务推进容量。运行中的分配及恢复契约不变，未知输入保守归大队列。具体份额和旧满额任务限制见 contracts.md 同日章节。不涉及 C++ 内核迁移或冻结分析输出变化。
@@ -498,3 +548,7 @@ OutputSizeSampler 将可选报告目录统计移出 dispatcher，按 attempt 隔
 ### 2026-10-15 版本接入取消工作台级占用
 
 workbench.version_lifecycle 的全局数据集租约（settings 的 version-dataset-lease）删除：登记不再互斥，任意多份版本数据集并存；claim 收敛为 adopt_for_cleanup 只保留清理策略，check_job 保留逐数据集可用性、同一数据集不得并发两个未终态任务，以及一次分析最多引用两份。逐数据集清理生命周期（PublicationGate、写事务内状态复核、共享路径保护）与按用例下载／释放链路不变；contracts.md 的 BatchSourceLifecycle／VersionSourceLifecycle 与租约无关，uml-model 不需要改动，只更新 workbench-version-source-runtime.md 的接口与容量描述。清理扫描改为任务创建时写 version_cleanup.awaiting_job 标记、每轮有界处理、启动时对无标记数据一次性对账。prepared_metadata 的来源身份由 (side,item_id) 改为 (selection_id,item_id)，角色不再充当来源身份；coverage／statuses 的 (side,directory) 键与分析投影不变。version_group_selection 的 1–4 组契约未收紧，控制台新建固定以 side='target' 作为兼容默认值。未新增数据库迁移、表、部署参数或并发配置，未修改冻结分析输出。
+
+2026-10-15 局部业务变更：Running 高负载函数不足门槛时，原生 sparse clue 扩展为具体特殊点位补充解释，不再只支持覆盖率不超过 1% 的有限 API。复用现有 whole-frame 原生调用和三列结果，未新增 Python 决策或默认回退。普通帧、窗口、启动共用 scheduler_state_explanations；补充解释不覆盖其他状态的确定性根因。该规则为有意业务变化，不更新冻结输出基线。
+
+补齐 Top1 Running 超过 60% 时的关联取证：查询计划预取占比至少 10% 的其他核心状态证据，Running 无充分函数归因才启用原生备用状态选择；最多三个状态，不提升占比约 2% 的 Runnable。新增原生 capability 为必需构建能力，不能只用旧 DLL 验证 Python。已有明确 Running 根因的选态行为保留。

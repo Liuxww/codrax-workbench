@@ -60,12 +60,12 @@ def test_existing_duplicate_groups_are_collapsed_without_new_causes():
     assert append_explanations(output,[])==output
 
 
-def test_distinct_groups_with_same_root_id_are_not_dropped():
+def test_distinct_groups_share_public_root_id_and_keep_all_lock_events():
     primary=cause('lock_contention',[marker()])
     extra=cause('lock_contention',[marker('thread list')])
     output=append_explanations([primary],[extra])
-    assert len(output)==2
-    assert output[0]['lock_group']!=output[1]['lock_group']
+    assert len(output)==1 and output[0]['root_cause_id']=='art_runtime_lock'
+    assert len(output[0]['lock_groups'])==2 and len(output[0]['lock_events'])==2
     assert append_explanations(output,[extra])==output
 
 
@@ -93,8 +93,8 @@ def test_existing_mixed_supplementary_path_and_new_path_share_groups():
     old=cause('android_monitor_wait',[marker(),marker('thread list')])
     extra=cause('android_monitor_wait',[marker()])
     output=append_explanations([old],[extra],preserve_primary=False)
-    assert len(output)==2
-    assert len({tuple(row['lock_group']) for row in output})==2
+    assert len(output)==1 and len(output[0]['lock_groups'])==2
+    assert len(output[0]['lock_events'])==2
     assert append_explanations(output,[extra],preserve_primary=False)==output
 
 

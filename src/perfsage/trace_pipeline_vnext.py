@@ -1798,9 +1798,9 @@ def _collect_scenario_evidence(window: QueryWindow, evidence: CollectedEvidence)
     if query.get('_skip_scenario_evidence'):return
     from .analysis.explanations import collect_evidence,frequency_limit_records
     limits=frequency_limit_records(raw,int(tid),a,b) if raw.get('cpu_frequency_limits') else []
-    if raw.get('scenario_records') or limits or any(needs_state_intervals(call.get('name')) for call in calls):
+    if raw.get('scenario_records') or raw.get('binder_events') or limits or any(needs_state_intervals(call.get('name')) for call in calls):
         scenario=collect_evidence(raw,int(tid),a,b,query,backend,query_snapshot,limit_records=limits)
-        if scenario['records'] or scenario['audit'] or scenario['endpoint_pairs']:
+        if scenario['records'] or scenario['audit'] or scenario['endpoint_pairs'] or scenario.get('task_lifecycles'):
             evidence.additional['scenario_evidence']=scenario
 
 

@@ -21,6 +21,8 @@ class EvolutionStore:
             db.execute('CREATE INDEX IF NOT EXISTS research_day ON research(day)')
             db.execute('CREATE TABLE IF NOT EXISTS releases(id TEXT PRIMARY KEY,candidate TEXT,artifacts TEXT,evaluation TEXT,actor TEXT,created REAL)')
             db.execute('CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY,payload TEXT,status TEXT,next_at REAL)')
+            db.execute('CREATE TABLE IF NOT EXISTS candidates(id TEXT PRIMARY KEY,mechanism TEXT,status TEXT,payload TEXT,review TEXT,created REAL)')
+            db.execute('CREATE TABLE IF NOT EXISTS implementation_tasks(id TEXT PRIMARY KEY,payload TEXT,created REAL)')
 
     @contextmanager
     def db(self,write=False):
@@ -72,6 +74,41 @@ class EvolutionStore:
             changed=db.execute("UPDATE research SET status=?,payload=? WHERE id=? AND status='reserved'",
                 (status,json.dumps(payload,ensure_ascii=False),identity)).rowcount
             if changed!=1:raise ValueError('research outcome already recorded')
+
+    def save_candidate(self,proposal,review):
+        identity=digest(proposal)
+        with self.db(write=True) as db:
+            db.execute('INSERT INTO candidates VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET '
+                'status=excluded.status,review=excluded.review',
+                (identity,proposal['mechanism_id'],review['status'],json.dumps(proposal,ensure_ascii=False),
+                 json.dumps(review,ensure_ascii=False),time.time()))
+        return identity
+
+    def candidate_summaries(self):
+        with self.db() as db:return [dict(row) for row in db.execute(
+            'SELECT id,mechanism,status,review,created FROM candidates ORDER BY mechanism,id')]
+
+    def candidate(self,identity):
+        with self.db() as db:
+            row=db.execute('SELECT * FROM candidates WHERE id=?',(identity,)).fetchone()
+        if row is None:raise ValueError('unknown candidate')
+        return dict(row)
+
+    def save_implementation_task(self,task):
+        identity=digest(task)
+        with self.db(write=True) as db:db.execute('INSERT INTO implementation_tasks VALUES(?,?,?) ON CONFLICT(id) DO NOTHING',
+            (identity,json.dumps(task,ensure_ascii=False),time.time()))
+        return identity
+
+    def implementation_task(self,identity):
+        with self.db() as db:row=db.execute('SELECT payload FROM implementation_tasks WHERE id=?',(identity,)).fetchone()
+        if row is None:raise ValueError('unknown implementation task')
+        return json.loads(row[0])
+
+    def pending_export(self,limit=24):
+        # Include delayed items, so model budgets do not block manual research.
+        with self.db() as db:return [dict(row) for row in db.execute(
+            "SELECT id,payload FROM pending WHERE status='pending' ORDER BY next_at,id LIMIT ?",(limit,))]
 
     def publish(self,candidate,artifacts,evaluation,actor):
         if not actor or evaluation.get('candidate_digest')!=digest(candidate) or evaluation.get('status')!='passed':

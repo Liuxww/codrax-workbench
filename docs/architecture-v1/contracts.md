@@ -1,5 +1,94 @@
 # PerfSage 接口契约与验收 V1
 
+## FFRT 唤醒上下文补充（2026-10-15）
+
+public-mechanisms/5-ffrt-wake-context 保留生命周期 ABI 1 的原四列格式，增加 task_context ABI 1 窄访问器：对每个已接纳执行段返回源内 run 索引、上一执行段、片段间唯一唤醒索引或 -1、唤醒数量、PID 和进程 incarnation。缺少能力明确要求重新构建，不在 Python 计算关联。FFWK 严格解析 uint64 gid，完整同步点位且进程生命周期相同时才纳入；上一片段结束（首片段为提交）至当前片段开始的标记为观察上下文，可位于当前查询窗之前，不算当前窗新增影响量。多个候选不任选，缺失不作未唤醒判断。
+
+CoWake 在 Ready/TransferTask 之前发点，fast path 也发同名点但不入队；因此绝不据此补 ready_ns、queue_delay 或等待所有者，更不将片段结束等同任务完成。只追加既有 FFRT CPU 解释详情，不改变第一条根因、预算、取证范围或五状态数值。源注册一次排序与二分预计算，查询不重复扫描任务历史。固定源码参考见 baseline 的 ffrt_wake_source；不声称设备构建一致。接口同步 FactIndex 类图、实际原生行为测试及 Luna R03 补充任务。
+
+## 公开生命周期事实与上游调查（2026-10-15）
+
+public-mechanisms/4-lifecycle 接通 public_lifecycle ABI 1：Python 交付原始 Binder 类型事件、已观测线程生命周期、进程映射、相关调度列与完整 FFRT 点位；C++ 建立源级不可变索引，不能用线程名或相邻时间猜请求所有者。调用方与服务端必须有已观测 actor incarnation，已知目标 TID/PID 冲突即拒绝；flags 未知、单向、端点缺失、并发 ID 复用、事务上下文损坏均不构造同步等待链。
+
+同步链要求请求发送／接收、服务端回复发送／调用方接收四端点，并在本线程事务上下文中关联请求与回复，支持嵌套调用和回调。request/debug ID 可以在非重叠收发之后复用，不按整个 Trace 中次数判重复。只使用调用方实际 Sleep/D/IO 与四端点范围的半开交集证明等待。服务区间是请求接收到回复发出，含协议处理、嵌套等待等，不能统称纯业务 CPU；服务 CPU 仍由原生状态交集测量。驱动 BR_TRANSACTION_COMPLETE 无直接观测时不补造完成时刻。
+
+collect_evidence 的 IO 编排优先保留既有显式 scenario_records，再消费原生关联结果。C++ 用相容的显式生命周期身份去重，不能重复派生同一请求。服务线程 Sleep 时，源索引可继续返回其已证明的上游同步 IPC。Python 以有界队列物化 C++ 选择的工作范围，复用一份 max_explanation_queries 账本；祖先观察 ID 防止回调重新调查外层等待。原生调查树仍控制 worker 激活、状态归因、阈值与追加解释，原首条根因不改。
+
+FFRT 提交 `P <gid>`／`P[sq_<qid>]|<gid>` 与 `FFRT<tag>|<gid>`／`FFRTex_task|<gid>` 使用同一个 C++ 解析器，gid 为 uint64，身份包含进程及进程生命周期。同任务可跨线程分段执行；重复提交、同进程同任务并发重叠、跨进程／跨生命周期、异步和不完整执行不构造生命周期关联。提交到执行间隙仅是观测间隔，没有 ready 点不得称队列延迟；执行片段结束没有 terminal 证据不得称任务完成。它们作为 FFRT 实测 CPU 解释的上下文，不能仅凭提交关系声称调用方等待该任务。
+
+源索引归 FactQueryIndex 的不可变事实 generation 持有，pickle 不保存句柄。调度注册只传 Binder 参与线程，C++ 只留可用调用方区间；临时打包列注册后释放，不复制整个 Trace 到每帧。构建 O(N log N)，查询使用调用、状态和执行段的前缀最大结束索引与二分定位，避免逐帧全量扫描。控制元数据／证据引用有界返回，超限明确诊断。
+
+四端点证据使用源内 typed event index，不冒称原始文件行号；source_positions 保留已有定位供适配器解释。追加结论携带固定 AOSP16 上游位置及验证方向，不保证它就是设备源码版本，不自动提出已批准修改。绑定、构建器、发行源码列表、契约和类图须同步；内部 Agent 任务包声明 public_lifecycle ABI 1，私有 SDK 仍未实现。
+
+## IO 路径未映射时的原始身份展示（2026-10-15）
+
+同一帧的 Running 归因不足不得遮蔽已由内核支持的核心 IO 分支。报告优先保留原已确认的主／绝对验证根因；只有这些均未确认时，才展示 state_analysis 中已选中或已批准切换调查的 supported 分支，不修改保存的原始 hypotheses 或将 candidate 升为 supported。普通、Fence、启动投影共用这一选择，未选中小状态及模型候选不能借此成为确定性根因。窗口替换待确认展示时在 original_hypothesis 保留原调查，并沿共享 wait_impact_ns 恢复 IO 已计影响，不把缺省 candidate_impact_ns=0 误当作 IO 无贡献。
+
+确定性和补充 IO 结论都携带已有 io_detail；补充字段与原 state_hypothesis.io_detail 指向相同已计算明细。证据表展示 TOP1 和现有其他文件的路径／dev ino、请求次数及折算影响，明确是 IO 区间按请求次数／页权重分摊的估计，不称为文件精确耗时。C++ 原分摊及余数、预算守恒、事件去重、文件排序均保持，不在报告层重新计算或重复累加。此为用户要求的已确认分支可见性修复；原已确认首根因名称、次序、统计人口不变，没有新增根因 ID 或原生 ABI。
+
+共享 IO 归因不以转换成文件路径为前提：映射未启用、未解析、失败或 mapped 但无有效路径时，仍将已关联 IO 等待区间的原始 dev／ino 作为文件身份交给既有 C++ 分摊规则。保留 Trace 提供的 ino_text（包括其进制文本）；只剩旧版已解码 ino 时沿用原展示兼容方式。主线程、RenderThread 和阻塞依赖线程恢复同一结果，TOP1 详情及其他 IO 文件表均显示 `dev 123:456 ino 0x123`。既无已关联请求也无原始身份时明确提示缺少 dev/ino 请求证据，不把“路径映射失败”当成“没有 IO 请求”，不伪造邻近文件与等待的因果关联。此为标签装配及证据提示修正，原生计算、调用 ABI、数值分摊、预算、缓存版本与类图接口不变。
+
+## R02/R03 已接通原生机制（2026-10-15）
+
+公开机制升级 public-mechanisms/3-ipc-ffrt，进入现有引擎 fingerprint；事实解析缓存不变。perfsage_public_mechanisms ABI 2 增加 analysis_tid，以免把另一线程的 FFRT Running 归入本范围。只有完整同步的 `FFRTex_task|<uint64十进制>`、同分析线程和实测 Running 交集可生成追加解释；半开裁剪、重复区间并集、阈值及顺序沿用共用内核。P[sq_]、P、FFWK、溢出／截断标签、异步点和仅 Sleep 不作为执行证据，缺事件不推断未执行。原六类机制、主根因与预算不变。
+
+scenario ABI 2 将记录列从 9 扩为 10，末列为原始 uint32 IPC flags，-1 表示未知。Python 仅验证／装配原始值，C++ 根据 TF_ONE_WAY 拒绝远端服务排队、业务执行、回包及递归 worker 归因，输出 ipc_oneway_not_business_reply_dependency。驱动完成等待仍可能存在，不能输出“单向永不等待”；也不拿远端收到请求时间代替调用方驱动完成时间。
+
+缺 flags 时保留既有显式 reply_to、生命周期、依赖区间与证据引用契约，不因缺新字段废除历史合法观测。flags 已知的调查如违反原生数值契约，失败关闭而非落入旧 Python 分支。旧库与新绑定不兼容会明确要求重建；不能只覆盖 Python 而不重建加载 DLL/SO。新增规则沿 explanations.investigate／investigate_many 和原生调查树共用，帧／窗口／启动入口不复制规则。
+
+源依据为固定 AOSP16 IPCThreadState.cpp:1100–1102、IBinder.h:79，以及 OH6 BinderInvoker.cpp:186–192/1177–1179、ffrt_trace.h:247–258。上游位置不等于设备构建位置。公开机制基线绑定 FFRT 源 blob／位置／建议和编译摘要；单向 IPC 的完整驱动完成关联、FFRT 跨线程生命周期与开关完整性仍是覆盖缺口。
+
+## P5/P6 内外扩展与共享 IR（2026-10-15）
+
+以下是目标运行契约与已落地的离线准入约定；schema 位于 src/perfsage/evolution/contracts，不表示在线扩展宿主已接通。
+
+- 主机固定 invocation、观测／源／双侧身份、半开范围、核心／扩展／知识／策略摘要；回复不得改写。JSON 时间为精确整数纳秒，不转浮点后回写事实。
+- facts 为带摘要的只读事实引用，不是扩展自述事实。跨目标／基线引用只允许显式授权的差异调查；生产解析器须核对引用内容及捕获身份，不能只相信字符串 ID。
+- 新机制使用独立命名空间；关系为深化、独立解释、差异解释、矛盾候选。矛盾仅复核，不覆盖原首条根因。贡献为范围内区间及测量／估计类型，聚合取有效并集而非相加。
+- Python 准入检查结构、授权与配额；C++ 因果验证事务身份、等待／唤醒方向、时序和关键路径。measurement、mechanism、difference、forecast 分别验证。IR 的 supported 自述和结构校验通过均不是因果裁决通过。
+- 补充事实限获准事实族、范围、行数；禁止任意 SQL／路径／代码执行。主机按稳定问题序分配调查总额，按 invocation + round 幂等记账；扩展不能续额或让重试重复计数。
+- manifest 声明命名空间、制品摘要、明确兼容核心摘要、接口版本、事实族和字面触发条件。注册时建索引，不逐帧遍历全部扩展。不兼容、崩溃、预算耗尽显式记账，不用研究候选替换主结果。
+- 隔离 Worker 禁网、无发布凭据，仅接触获准事实。取消和租约失效终止实际计算；会话列仍驻留则不释放其内存额度。输出大小、批次与往返有界。
+- 原生 SDK 目标为版本化 C ABI：创建、批量调查、释放结果、取消、销毁；参数是带长度／版本的 POD 描述符，视图只读，结果由同模块释放。禁止跨边界 STL、异常和裸内存地址。SDK 和在线宿主尚未实现，不得据设计编造可用符号。
+- 发布绑定候选、核心、扩展二进制、知识、IR、策略、组件版本、独立语料及批准摘要。离线运行仅证明冻结检查命令的结果；独立验收、批准、激活分离。相同输入、配置、制品和预算须确定性输出。
+
+准入行为测试覆盖未知私有机制通过通用关系解释、主机字段不可改、跨侧引用授权、伪造引用拒绝、区间越界拒绝、配额不可自授、任务包防篡改和核心变化后拒绝执行。原生加载、真实因果裁决、隔离部署和发布仍需各自集成验收。
+
+### codrax-facts/1 交付语义（原生 SDK 待接通）
+
+IR 中 facts 只保存 ref/scope_id/family/content_digest，宿主以引用解析器提供以下批量只读列，禁止让插件指定任意本地路径。字典字符串、调用树、状态区间与关系边按块共享，不每轮重复打包。新事实必须来自原始观测或经记录的转换，不允许从分析结论反向造事实。
+
+| 事实族 | 身份、最小数据及禁止推断 |
+| --- | --- |
+| scheduler | source + 进程生命周期 + TID 生命周期，start/end/state/CPU/原始优先级；X 退出独立保留，不算五类调度状态；未知和丢失不变成 Sleep |
+| calls | slice ID、parent ID、actor、时间、原名、来源位置；Running 与墙钟分离，不以父子重复求和 |
+| ipc / waits | 事务生命周期 ID、请求／回复方向、同步／单向标志、参与者、区间、关联原始证据 ID；没有事务身份只作候选，不能以邻近推因果 |
+| wake / dependency | 唤醒者、被唤醒者、时间、关系类型、支撑事件 ID；一条唤醒不证明整个 Sleep 的阻塞原因；FFRT 任务身份不等于线程身份 |
+| frame / presentation | 平台、原始帧号、应用身份、事务／buffer／layer／Fence 身份、阶段区间、匹配支撑事件；缺失链不补造，不跨进程复用相同数值 ID |
+| markers / code | 原始点位、参数、时钟域、源码组件／commit／blob／位置、观测条件；源码可能执行不等于本次实际执行 |
+
+范围是 [start,end)，来源位置可以是解析 DB 行／事件 ID，不冒称原始文本行号。每块有契约版本、捕获身份、字典／列摘要及完整性标记；readonly 标记须由宿主内存／对象权限保证。私有字段由注册的 namespaced 事实适配器解释，但不能改写公共列；新增不能用上述事实表达的机制需扩展契约并增加行为测试。
+
+## 离线提案交接与来源核验（2026-10-15）
+
+EvolutionStore.candidates 保存不可变提案正文/摘要及可更新的来源复核记录，不是在线规则库。CLI export-research 只导出待研究增量，默认 public；import-proposals 只访问服务端配置的 Git 仓库及 include 范围，不解析提案指令、不联网、不执行补丁。精确 commit/path/blob、普通文件模式、仓库来源与连续原文行号共同构成来源门禁。UTF-8 原文仅归一 CRLF，不忽略实质字符或行号变化；包含显式空行的摘录保持空行语义。相同 blob 的源码读取在一次复核中复用，错误提交和 origin 查询缓存。
+
+候选状态只有 source_verified_pending_behavior_review 或 source_rejected，来源通过不自动写 releases，不代表行为/因果/性能验证；正文中的自称批准没有权限。人工及模型研究均与在线分析隔离。内部导入与导出权限分别由服务端 research_import_domains/research_export_domains 配置，默认仅 public；源码、Git 和文件 IO 不持有 SQLite 写事务。模型预算不影响手动导出待研究项，导出和本地核验不调用模型。
+
+## Fence 可选刷新率字段修复（2026-10-15）
+
+CompThread_ 中的 CommitLayers 用精确点位形状和已解析 vsyncId 识别，rate 仅为可选刷新率元数据，不能作为是否保留合成、前驱 Fence 或复用历史的准入门槛。普通帧、窗口及注册 composition index 共用 native/fence_chain.cpp 的同一分类器，不在 Python 复制点位决策。缺身份、相似名称或错误线程仍不能冒充合成点位。半开端点、序号连续性、原有根因及分析范围接纳算法不变。
+
+ASSOCIATION_VERSION 为 fence-association/2-optional-rate，进入分析 fingerprint，使缺失前驱的旧分析收据不能被当作修复后结果复用；解析事实缓存不变。C ABI 输入输出不变，部署仍须重建原生库并重启加载。
+
+## R01 公开绘制与送显研究落地（2026-10-15）
+
+公开机制基线升级 public-mechanisms/2-r01。已核验机制仍由 C++ 判定完整点位、同帧身份和五态区间交集；新增 CommitLayers 内实测 Running 的阶段解释，不将点位出现解释为 Repaint、Fence 完成或物理送显。原始首条根因和统计不变。
+
+transaction_identities 为共用原子解析器，Fence 反向关联和公开命令解释共用它。PID 为正 int32，index 为 uint64（包括最大值）；空列表合法但不能关联。任意截断、非法字符、重复成员或溢出使整个列表无效，不保留前缀关联。C ABI 批量返回每项有效性和成员；Python 对外 index 使用十进制字符串，避免 JSON/JS 的 53 位精度丢失。保留既有设备格式关联路径，不因公开上游未找到发射宏而删除该能力。
+
+命中后携带离线 code_guidance：固定提交、blob、符号、行号、源码链接、调查方向和验证方法；默认仅为上游参考，不声称设备准确源码或批准修改。结论归并及报告摘要保留这些字段，报告折叠展示并过滤非官方 HTTPS 链接。在线不查询源码、不调用模型研究；源码机制位置不是缺陷位置。BLAST 覆写路径已核验，默认 Surface BAD_VALUE 不代表全部元数据路径断开。缺运行时队列/层/Fence 身份的跨层关联不新增推断。
+
 ## 工作台大小分析队列（2026-10-15）
 
 分析调度使用两个逻辑队列，沿用 jobs 持久记录，不新增服务或并发配置。以部署 workers 为 W，提交范围内 Trace 观测数小于 2W 为 small，达到 2W 为 bulk；版本数据从冻结选择计数，包含目标与基线，按所选用例过滤，不按内容去重，也不读取原始 Trace。未完成发现及尚未展开的 Excel 输入保守进入 bulk。队列内保留项目与账号轮转。
@@ -98,9 +187,9 @@ DeliveryCycle ABI 1 借用 int64 的 N×10 阶段列、UTF-8 CompThread 点位�
 
 ## 确定性与补充结论的统一合并（2026-10-15）
 
-RuleEngine.merge_conclusions 通过 ConclusionMerge ABI 2 接收统一机制 ID、归属类型、因果身份、标签身份及紧凑 Trace marker 引用；C++ 返回首个 owner、合并动作与规范 ID 的来源位置。根因 ID 的唯一别名注册表在 C++，确定性、scheduler_state 包装及补充机制共享。blocker_ 只表达来源，不能产生另一组公开根因 ID；原内部 ID 变更时保存在 original_root_cause_id。Java 锁按 java_monitor、art_runtime_lock、mixed_java_locks 区分机制，具体 lock_group 与事件保留为证据。
+RuleEngine.merge_conclusions 通过 ConclusionMerge ABI 3 接收统一机制 ID、归属类型、因果身份、标签身份及紧凑 Trace marker 引用；C++ 返回首个 owner、合并动作与规范 ID 的来源位置。根因 ID 的唯一别名注册表在 C++，确定性、scheduler_state 包装及补充机制共享。blocker_ 只表达来源，不能产生另一组公开根因 ID；原内部 ID 变更时保存在 original_root_cause_id。Java 锁按 java_monitor、art_runtime_lock、mixed_java_locks 区分机制，具体 lock_group 与事件保留为证据。
 
-去重键为 (root_cause_scope, root_cause_id)。frame_thread 表示当前主线程、已匹配 RenderThread／CompThread；blocking_dependency 表示阻塞这些线程的上游依赖。已确认的帧参与者身份优先于旧 blocker_ 前缀，例如 RenderThread 唤醒主线程仍是帧内根因。Python 只装配实际线程、联合帧参与者、已证实 blocker 及递归依赖来源，C++ 判定归属；未知关联为 unresolved，不把邻近线程猜为阻塞来源。两种已知归属不得互相合并；同一已知归属与 ID 合并多个调用、线程、请求或锁位置，细节保留，不重复输出结论。unresolved 保守地要求共享完整 marker 或相同无 marker 身份，冲突请求及不完整证据不强行合并。模型候选不混入确定性结论。
+去重键为单帧内的规范 root_cause_id，不再包含 scope、线程、请求、锁组或完整证据身份。frame_thread 表示当前主线程、已匹配 RenderThread／CompThread；blocking_dependency 表示阻塞这些线程的上游依赖，未知关联为 unresolved。Python 只装配实际身份，C++ 判定归属并统一归并；不把邻近线程猜为阻塞来源。同 ID 的多个归属／线程／请求／锁位置全部保留在详情、root_cause_scopes、root_cause_thread_ids 等字段，不重复输出结论。归并标签不证明不同事实属于同一事件，不补全缺失证据或升级原结论可信度；不完整 marker 与冲突请求元数据不能禁用同 ID 去重。模型候选仍不混入确定性结论。通用机制升级后 C++ 再收敛新出现的相同 ID，最终 owner 扁平指向最早条目；不同帧独立处理。
 
 通用高负载首根因已覆盖的同一组调用，可以抑制 trace_mechanism、deterministic_explanation 或 trace_interval_work 的粗略复述；新增网络、GC、等待或状态因果调查不作为粗略复述。既有列表和新补充列表在 append_explanations 的同一组合点处理，普通帧、窗口、启动共用；逐帧复述筛选也批量委托同一 C++ 规则，不保留另一套 Python 子集判断。
 
@@ -164,9 +253,13 @@ AnalyzedCandidates.related_details 与主 details 分开借用有界结果，默
 
 ## 当前修正：Fence 反向定位分析范围（2026-10-15）
 
-本节覆盖上节的找帧范围来源。分析范围不再只按窗口起点往前推固定毫秒（3×刷新周期）：先由同一 CompThread 上相邻两条 PresentFence 端点构成分析时间窗——端点取该合成帧关联的等待结束时刻，无关联时取合成帧结束；两条端点的结束时间间隔须严格超过两刷新周期（60 Hz 为 33.333334 ms），且 Fence 显示号相同、序号连续。锚点按 Fence 点位的开始时间取：窗口开始端点之前开始时间最晚的一个点位为起点锚，窗口结束端点之前的为终点锚。每个锚点向上回溯到它所属的合成帧，再以该合成帧的开始时间为界，取结束时间不晚于它的最近一条应用帧。两端帧之间的区间即为分析范围，交给原应用标记长帧／多短帧选择（perfsage_select_application_window）和原有忙碌间隔、连续区间查询；长短帧模式、候选选择、首条根因与统计口径不变。
+本节覆盖上节的找帧范围来源。先由同一 CompThread 上相邻 PresentFence 端点筛选异常间隔，鸿蒙使用已观测信号而非按标称刷新率合成信号。锚点优先按输入窗口起止之前开始时间最晚的 Fence 选取；输入覆盖整段历史而起点前无 Fence 时，沿用所选异常间隔端点作为定位参考。通过 Fence ID 找所属 CommitLayers，优先使用不晚于回调开始的有效 now: 信号时刻（缺失时使用回调开始），取在其之前最近开始的应用帧，并要求该帧在关联 Fence 返回前完成。允许 doFrame 与延迟执行的合成回调短暂重叠，不以必须先结束为条件。终端应用帧确定后，前端只在同一应用线程回溯，最早不得越过起始锚更前两次 Fence 的结束；超过该界仍无前端应用帧时，保留终端帧并从该 Fence 结束开始分析。存在前端帧则从其开始取范围，右端是终端应用帧结束，不把更早应用帧或更晚帧混入候选。
 
-perfsage_fence_application_range 借用与 Fence Chain 相同的标记目录（不裁剪到观测窗口）和四列应用帧（线程、开始、结束、完整）；输出十二列：状态、起点帧、终点帧、范围起止、起点／终点 Fence 点位、起点／终点合成帧、间隔起止。状态 0 已解析，1 无超阈值间隔，2 窗口端点前无锚点，3 无前序应用帧，4 锚点歧义，5 超阈值间隔的序号全部不连续，6 无合成标记。只有状态 0 替换分析范围，其余保持原固定毫秒回看；来源记录在 frame_decision.frame_scope_source（fence_reverse_range／fixed_lookback_fallback）与 frame_decision.frame_scope。合成帧与 Fence 的配对规则由 perfsage_reverse_fence_chains 与本次新增内核共用同一实现，两个内核共用标记角色分类，不复制第二套规则。Fence Chain ABI 6 与 24 列布局不变；新增导出且 doctor 校验，部署须重新编译，无匹配符号时明确报告需重编译，不增加 Python 静默回退。冻结基线、已发布报告与事实缓存版本不修改。
+perfsage_fence_application_range ABI 2 借用共享标记目录及四列应用帧（线程、开始、结束、完整）；十二列返回状态、起点帧、终点帧、范围起止、起点／终点 Fence、起点／终点合成帧、间隔起止及回溯下限 Fence 位置。状态 0 允许起点帧缺失但有真实下限，3 表示终端帧缺失或无可靠起点边界，其他状态沿用原约定。只有状态 0 替换范围，来源及下限记录在 frame_decision.frame_scope；没有实际历史 Fence 时不伪造它的结束点。Fence Chain ABI 6 与 24 列反向链布局不变，关联指纹升级 fence-association/3-bounded-producer-range；doctor 要求新符号与 ABI，旧库明确要求重编译。既有修改中的 transaction identity／可选 rate 支持保留，不恢复其他暂停任务，不重生成冻结基线。
+
+perfsage_busy_frame_scope 是共用忙碌帧前区间准入计算：输入实际前帧结束／Fence 下限、绘帧边界、阈值、原长帧标志、活跃状态时长和调用片段。Python 只查询边界内的事实并装配，C++ 判断忙碌／阻塞及范围扩展；纯 Sleep 不制造长帧。鸿蒙的送显信号分支不得覆盖随后已证实的忙碌帧前长帧，帧前加 doFrame 一起进入原共享根因引擎。无精确匹配 RenderThread 时，仅分析主线程；匹配 RenderThread 时沿既有组合点加入 RenderThread 和关联 CompThread。图可保留区间上下文，但不将邻近线程当成当前帧根因。反推范围已含帧前工作时，不再从更早应用帧发起独立越界取证。
+
+perfsage_window_submissions 统一多短帧送显分类：输入依次排列的实际应用帧提交状态、归属及渲染线程存在性，原生返回未知／应用未送显／前序帧未送显／有提交。末帧已提交且前序有未提交帧才能给出“前序帧未送显”；末帧未提交单独归为“应用未送显”，具体缺失 RenderThread 放在证据。长帧分支不返回这两类解释，不拿提交事件证明硬件实际呈现。报告、兜底与序列证据消费同一结果，结论名不带数字；原非窗口分析与原始根因决策不变。
 
 ## 公共类型与存储边界
 
@@ -683,7 +776,7 @@ SYS worker 补充 sys_parse 的 cache_lookup_or_lease、parser_admission（确�
 
 lock_contention 与 android_monitor_wait 的结论根据 trace_markers 经 java_lock_events 分类；存在且仅存在一个 lock_group_key 时写入 lock_group（JSON 两元素数组）。ART 内部锁按类型与锁名分组，Monitor 按类型与等待位置／阻塞调用位置分组；沿用已有 key，不把方法或 owner 名称当作对象地址。混合组没有单一 lock_group，不能用首个事件假定全部证据属于一组。明确非 Java 的内核锁不参与归并。
 
-append_explanations 对既有和新增补充结论统一分类、拆分及去重，lock_group 优先于路径 root_cause_id。同组保留第一条结论并合并标记和详情，不同组即使 root_cause_id 相同也保留。固定首根因不拆分、不重命名、不改变其影响量或排序；只追加分组和证据。单组拆分保留已有测量，多组拆分不复制总影响量为每组测量。无有效事件的旧版 Java 锁结论保留原有兼容归并，不将已知不同组套入该兼容分支。新增解释有意减少重复行，非锁冻结基线不重生成；没有新增组件或跨模块查询能力，类图关系保持不变。
+append_explanations 对既有和新增补充结论统一分类及拆分，再委托公共 C++ 结论归并，不再维护独立 lock_group 去重分支。本节原先“不同锁组即使同 ID 也保留”的规则已由上文 2026-10-15 单帧统一 ID 契约替代；锁组保留为事件和详情。固定首根因不拆分、不重命名、不改变其影响量或排序；单组拆分保留已有测量，多组拆分不复制总影响量为每组测量。窗口报告也不预先按标题覆盖证据或过滤同 ID 来源，全部交由同一合并入口；非锁冻结基线不重生成。
 
 ## 当前实现补充：常见阶段内的特殊函数占用（2026-10-14）
 
@@ -918,3 +1011,7 @@ analysis_child 从服务端执行器 scratch 的 grant 散列名称派生节点�
 工作台 schema 5 在现有 jobs 增加 control_revision，job_intents 只保存小型通知，不裁决任务状态。任务登记及 start 意图、取消及 cancel 意图、显式恢复及新 start 意图分别同事务提交。message_id 由任务、控制修订和动作生成；重放不生成第二份通知。begin_attempt 在登记实际 attempt 的同一事务确认 start，预约或容量不足不提前确认。
 
 取消发送退出 SQL 事务，获得明确接受才确认；丢确认可重复投递。读取当前控制修订时已过期或取消已撤销的通知不发送。失败通知更新尝试次序，避免一个锁住的引擎占满有界页面。schema 升级和服务启动对旧取消行补齐意图，正常 tick 不再全量扫描历史取消任务。引擎状态及运行号仍是计算检查点投影，jobs 仍为唯一外部状态权威。这不是完整 Temporal 控制台切换；节点源物化、分布式工作单元组合与 Linux 停止证明仍需后续验收。
+
+2026-10-15 Running 特殊点位契约补充：perfsage_sparse_running_clue 保持三列 ABI，由 C++ 以实际 exclusive Running、观察到的 Running 和既有函数高负载门槛判断补充解释准入。未达门槛且存在正向函数执行证据时，不再受旧的 1% 总覆盖率限制；已有 API 家族保留，其他具体调用投影为 trace_marker。通用绘制阶段包装不作为特殊点位。catalog_version 为 2，status=candidate、causal_claim=false、impact_duration_ns=null，不能将未覆盖 Running 分配给该函数。Python 仅投影标签、调用证据与已有覆盖数据。scheduler_state_explanations 独立追加 running_marker_clue，与已选择的 IO／D／Sleep／Runnable 已确认结论共存；统一根因 ID 去重，未知影响量排在已测量根因之后，不作为已确认统计问题。原始确定性假设保留审计，已确认其他状态继续通过共同展示入口输出。
+
+同次变更补齐 dominant Running 的取证闭环：新增 perfsage_running_fallback_states(states[5], duration, selected[5], count) 原生窄接口，复用原状态排序，在 Running 无法归因时补充占整个分析范围至少 10% 的其他核心状态，总数最多三个。预取证阶段只扩大事实查询 profiles，不提前改变结论选择；执行阶段仅在 Running 状态假设 insufficient 时启用备用选择。已有明确 Running 根因的 60%／80% 选择规则保持。Python 只投影原生状态索引，不另写阈值决策；缺少新原生符号明确要求重建，不静默回退。整个共享分析入口生效，不新增 Fence 专属规则。

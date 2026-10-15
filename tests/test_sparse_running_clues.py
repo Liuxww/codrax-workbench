@@ -37,12 +37,14 @@ def test_supported_identifier_families(name,family):
     '中文MediaCodec中文'])
 def test_generic_or_incidental_names_are_not_mechanism_evidence(name):
     row=top(name)
-    assert running_clues.observe([row],row,80_000_000,40_000,8_000_000) is None
+    clue=running_clues.observe([row],row,80_000_000,40_000,8_000_000)
+    assert clue is None or (clue['family']=='trace_marker' and clue['causal_claim'] is False)
 
 
 def test_gate_uses_all_exclusive_groups_and_absolute_running():
     row=top('MediaCodec::configure')
-    assert running_clues.observe([row,top('work',800_000)],row,80_000_000,40_000,8_000_000) is None
+    clue=running_clues.observe([row,top('work',800_000)],row,80_000_000,40_000,8_000_000)
+    assert clue['covered_running_ns']==840_000
     assert running_clues.observe([row],row,500_000,40_000,1_000_000) is None
     assert running_clues.observe([row],row,80_000_000,40_000,40_000) is None
     assert running_clues.observe([row],row,80_000_000,0,8_000_000) is None
@@ -50,6 +52,21 @@ def test_gate_uses_all_exclusive_groups_and_absolute_running():
     assert running_clues.observe([row],row,10**18,40_000,8_000_000) is None
     boundary=top('eglSwapBuffers',800_000)
     assert running_clues.observe([boundary],boundary,80_000_000,800_000,8_000_000)
+
+
+def test_below_threshold_inflate_is_a_marker_not_a_high_load_root():
+    row=top('inflate',9_000_000)
+    clue=running_clues.observe([row],row,254_000_000,9_000_000,25_400_000)
+    assert clue['family']=='trace_marker' and clue['marker']=='inflate'
+    assert clue['unexplained_running_ns']==245_000_000
+    assert clue['impact_duration_ns'] is None and clue['causal_claim'] is False
+    assert running_clues.observe([row],row,254_000_000,9_000_000,9_000_000) is None
+
+
+@pytest.mark.parametrize('name',['measure','layout','traversal','draw','doFrame','doFrame 123','Choreographer#doFrame 4','Binder transaction','H:ReceiveVsync 3','H:OnVsyncEvent'])
+def test_generic_phase_wrappers_are_not_special_markers(name):
+    row=top(name)
+    assert running_clues.observe([row],row,80_000_000,40_000,8_000_000) is None
 
 
 def blocker_case(name='MediaCodec::configure#native'):

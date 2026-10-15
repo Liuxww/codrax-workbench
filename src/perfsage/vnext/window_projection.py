@@ -1,13 +1,15 @@
 """Pure window result and evidence projection, independent of query and root rules."""
 from typing import Any, Dict, List
 
-from ..analysis.results import _hypothesis_title
+from ..analysis.results import _hypothesis_title, _display_hypothesis
 from .window_pipeline import (WindowSelection, RankedCandidates, WindowExperience,
                               WindowRequest, IntervalEvidence, AnalyzedCandidates, IntervalChartPlan,
                               overlap_ns as _overlap)
 
 
 def project_frame_detail(frame, fact, hypothesis, observation, mark_chart):
+    original=hypothesis
+    hypothesis=_display_hypothesis(dict(hypotheses=[hypothesis]))
     label=_hypothesis_title(hypothesis)
     observed_unresolved=(label=='D状态增加' or
                          label.endswith('阻塞线程根因待确认'))
@@ -20,7 +22,11 @@ def project_frame_detail(frame, fact, hypothesis, observation, mark_chart):
     if hypothesis.get('mechanism') == 'cpu_supply':
         impact_ns = max(impact_ns, int((hypothesis.get('supply_counterfactual') or {}).get(
             'impact_duration_ns') or 0))
+    if hypothesis.get('mechanism') == 'io_blocking':
+        from ..analysis.results import wait_impact_ns
+        impact_ns=max(impact_ns,wait_impact_ns(hypothesis))
     return dict(frame=frame, conclusion=title,
+                **({'original_hypothesis':original} if hypothesis is not original else {}),
                 evidence_status=hypothesis.get('status', 'insufficient'),
                 mechanism=hypothesis.get('mechanism'),
                 hypothesis=hypothesis, result=fact,
@@ -176,9 +182,11 @@ def project_window_result(selection: WindowSelection, ranked: RankedCandidates, 
             elif submission_sequence:
                 conclusion = '前序帧未送显'
                 observations.append(dict(title='前序帧送显', status='observed',
-                                         evidence='%s 未见对应 swapBuffers；%s 后首次观察到同进程 RenderThread swapBuffers' % (
+                                         evidence='前序帧 %s 未见对应 swapBuffers；末帧 %s 已观察到对应的同进程 RenderThread swapBuffers' % (
                                              '、'.join(submission_sequence['frame_ids']),
-                                             submission_sequence['first_submitted_frame_id'])))
+                                             submission_sequence.get('last_submitted_frame_id',submission_sequence['first_submitted_frame_id']))))
+            elif frame_decision.get('submission_classification')=='application_not_submitted':
+                conclusion = '应用未送显'
             elif count:
                 # Buffer submission is evidence, not a fence-gap cause.
                 conclusion = '应用已提交Buffer，送显状态待确认'
@@ -192,7 +200,7 @@ def project_window_result(selection: WindowSelection, ranked: RankedCandidates, 
                 conclusion = '应用未送显'
             elif swaps.get('status')=='no_matching_render_thread' and all(
                     frame.get('platform')=='android' for frame in selection.ownership_frames):
-                conclusion = '应用未送显（未见对应渲染帧）'
+                conclusion = '应用未送显'
             else:
                 conclusion = '多帧已绘制，提交状态待确认'
             if findings:

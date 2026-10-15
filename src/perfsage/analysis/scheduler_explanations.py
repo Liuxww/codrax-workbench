@@ -14,7 +14,7 @@ def scheduler_state_explanations(finding):
     minimum=int(float((finding.get('supplementary_policy') or {}).get('explanation_min_duration_ms',1))*1e6)
     observed=dict(finding,start_ns=finding.get('start_ns',int(float(result.get('start_time_us') or 0)*1000)),
                   end_ns=finding.get('end_ns',int(float(result.get('end_time_us') or 0)*1000)))
-    selection=select_scheduler_states(observed,result) if result.get('states_ns') else analysis
+    selection=analysis or (select_scheduler_states(observed,result) if result.get('states_ns') else {})
     triggered=core_switching_wait_states(switching,selection)
     comparison=finding.get('comparison') or {}
     relative=comparison.get('status') in ('paired','cohort')
@@ -31,6 +31,19 @@ def scheduler_state_explanations(finding):
         for state in triggered:
             if (result.get('states_ns') or {}).get(state,0)>0:
                 branches.append(analyze_observation(observed,result,constraints,selected_state=state)[0][0])
+    # Native decisions retain sub-threshold Running as non-causal evidence.
+    # Project it independently of supported state roots (in particular IO).
+    from .running_clues import describe
+    selected=set(selection.get('selected_states') or [])|set(selection.get('switching_states') or [])
+    for branch in [primary]+branches:
+        clue=branch.get('running_clue')
+        if not clue or ('selected_states' in selection and 'running' not in selected):continue
+        if 'running_marker_clue' in excluded:continue
+        causes.append(dict(root_cause_id='running_marker_clue',root_cause='Running 特殊点位解释',
+            thread_id=finding.get('thread_id'),evidence=describe(clue),
+            status='candidate',evidence_status='candidate',causal_claim=False,impact_duration_ms=None,
+            running_clue=clue))
+        break
     for branch in branches:
         if branch.get('status')!='supported':continue
         title=_hypothesis_title(branch)
@@ -56,5 +69,6 @@ def scheduler_state_explanations(finding):
             evidence='%s 占比 %.1f%%；%s' % (state,shares.get(state,(result.get('states_ns') or {}).get(state,0)/duration)*100,
                                            detail)+transition_detail,
             impact_duration_ms=impact/1e6, scheduler_state=state,
-            state_hypothesis=branch))
+            state_hypothesis=branch,
+            **({'io_detail':branch['io_detail']} if branch.get('io_detail') else {})))
     return causes

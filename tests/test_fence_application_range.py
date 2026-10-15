@@ -4,7 +4,8 @@ Discovery used to be a fixed lookback from the window start, which hides the
 frame that actually caused the gap. These tests pin the replacement rule: the
 analysis time window is bounded by two PresentFence endpoints on one CompThread,
 anchors are taken at fence start time, and each end of the analysis range is the
-AOSP frame preceding the composition behind its anchor.
+AOSP frame starting before the composition's signal behind its anchor, bounded
+by the second predecessor fence when the initial application is absent.
 """
 import random
 import re
@@ -146,25 +147,35 @@ def oracle(raw, appframes, start_ns, end_ns, threshold):
             return 4, None
         return 0, max(tied, key=lambda entry: (entry['endpoint'], entry['comp']))
 
-    status, anchor_a = anchor(previous['endpoint'])
+    status, anchor_a = anchor(start_ns)
+    if status==2:status,anchor_a=anchor(previous['endpoint'])
     if not status:
-        status, anchor_b = anchor(current['endpoint'])
+        status, anchor_b = anchor(end_ns)
+        if status==2:status,anchor_b=anchor(current['endpoint'])
     if status:
         return dict(status=status)
 
-    def preceding(comp):
+    anchor_position=next(i for i,entry in enumerate(ordered) if entry['fence']==anchor_a['fence'])
+    boundary=ordered[anchor_position-2]['endpoint'] if anchor_position>=2 else 0
+    def preceding(comp,fence,tid=None):
+        signal=re.search(r'\bnow\s*:\s*([0-9]+)',rows[comp]['name'],re.I)
+        stamp=int(signal.group(1)) if signal else -1
+        before=stamp if 0<=stamp<=rows[comp]['start_ns'] else rows[comp]['start_ns']
         found = [position for position, frame in enumerate(appframes)
-                 if frame.get('marker_complete', True) and frame['end_ns'] <= rows[comp]['start_ns']]
-        return max(found, key=lambda position: (appframes[position]['end_ns'],
-                                                appframes[position]['start_ns']),
+                 if frame.get('marker_complete', True) and frame['start_ns']<before and frame['end_ns']<=rows[fence]['end_ns']
+                 and frame['start_ns']>=boundary and (tid is None or frame['thread_id']==tid)]
+        return max(found, key=lambda position: (appframes[position]['start_ns'],
+                                                appframes[position]['end_ns']),
                    default=-1)
 
-    frame_a, frame_b = preceding(anchor_a['comp']), preceding(anchor_b['comp'])
-    if frame_a < 0 or frame_b < 0:
+    frame_b=preceding(anchor_b['comp'],anchor_b['fence'])
+    if frame_b<0:return dict(status=3)
+    frame_a=preceding(anchor_a['comp'],anchor_a['fence'],appframes[frame_b]['thread_id'])
+    if frame_a < 0 and anchor_position<2:
         return dict(status=3)
     return dict(status=0, frame_a=frame_a, frame_b=frame_b,
-                range_start_ns=min(appframes[frame_a]['start_ns'], appframes[frame_b]['start_ns']),
-                range_end_ns=max(appframes[frame_a]['end_ns'], appframes[frame_b]['end_ns']))
+                range_start_ns=boundary if frame_a<0 else min(appframes[frame_a]['start_ns'], appframes[frame_b]['start_ns']),
+                range_end_ns=appframes[frame_b]['end_ns'])
 
 
 def normalized(native, appframes):
@@ -301,3 +312,73 @@ def test_without_composition_markers_the_established_lookback_stands():
     assert decision['frame_scope_source'] == 'fixed_lookback_fallback'
     assert decision['frame_scope']['status'] == 6
     assert decision['threshold_ns'] == _THRESHOLD
+
+
+def bounded_fixture(spans=((0,5),(60,85))):
+    raw=build([(10,12,10,13,348,10,15),(20,22,20,23,349,20,25),
+               (30,32,30,33,350,30,35),(90,92,90,93,351,90,95)])
+    frames=app_frames(spans)
+    raw['functions']['10']=[dict(frame,id=900+i,parent_id=None) for i,frame in enumerate(frames)]
+    return raw,frames
+
+
+def test_missing_start_frame_uses_second_predecessor_fence_end_and_keeps_terminal_frame():
+    raw,frames=bounded_fixture()
+    scope=fence_application_range(raw,frames,35*_M,95*_M,_THRESHOLD)
+    assert scope['status']==0 and scope['frame_a'] is None
+    assert identity(scope['frame_b'])==identity(frames[-1])
+    assert scope['lookback_fence']['name'].endswith('348')
+    assert (scope['range_start_ns'],scope['range_end_ns'])==(15*_M,85*_M)
+
+
+def test_valid_start_frame_begins_the_range_instead_of_the_history_cutoff():
+    raw,frames=bounded_fixture(((20,28),(60,85)))
+    scope=fence_application_range(raw,frames,35*_M,95*_M,_THRESHOLD)
+    assert scope['status']==0 and identity(scope['frame_a'])==identity(frames[0])
+    assert scope['range_start_ns']==20*_M
+
+
+def test_commit_signal_time_locates_frame_even_when_callbacks_overlap_drawing():
+    raw,frames=bounded_fixture(((0,5),(28,91)))
+    for row in raw['functions']['30']:
+        if 'CommitLayers' in row['name']:
+            stamp=25*_M if row['start_ns']==30*_M else 70*_M if row['start_ns']==90*_M else row['start_ns']
+            row['name']=row['name'].replace('CommitLayers ','CommitLayers rate:90,now:%d,'%stamp)
+    scope=fence_application_range(raw,frames,35*_M,95*_M,_THRESHOLD)
+    assert scope['status']==0 and scope['frame_a'] is None
+    assert scope['frame_b']==frames[-1] and scope['range_start_ns']==15*_M
+
+
+@pytest.mark.parametrize('state,kind',[('running','long_frame'),('sleep','short_frames')])
+def test_guest_busy_preframe_survives_missing_render_and_missing_initial_application(state,kind):
+    raw,_=bounded_fixture();raw['_analysis_platform']='guest'
+    seen=[]
+    def query(raw,requests,backend):
+        seen.extend(requests)
+        return [dict(states_ns={state:r['frame_end_ns']-r['frame_start_ns']},functions=[]) for r in requests]
+    request=WindowRequest(dict(row=2),'fence-gap','numpy','guest',35*_M,95*_M,60,{})
+    trace=WindowTrace(Path('fixture.trace'),{},raw,{},TraceBounds(0,100*_M))
+    selected=_select_window_scope(request,trace,facts_query=query)
+    assert selected.frame_decision['kind']==kind
+    assert len(selected.frames)==1 and selected.frames[0]['start_ns']==60*_M
+    assert seen[0]['frame_start_ns']==15*_M
+    assert selected.queries[0]['_single_thread_scope']
+    assert '_frame_composition_scopes' not in selected.queries[0]
+    if kind=='long_frame':
+        assert selected.bounds==[(15*_M,85*_M)]
+        assert selected.submission_sequence is None
+
+
+@pytest.mark.parametrize('states,expected',[
+    (['render_frame_not_observed','render_frame_not_observed'],'application_not_submitted'),
+    (['render_frame_not_observed','submitted'],'preceding_not_submitted'),
+    (['submitted','render_frame_not_observed'],'application_not_submitted'),
+    (['render_identity_ambiguous','submitted'],'submitted'),
+])
+def test_terminal_submission_distinguishes_previous_missing_frames(states,expected):
+    from perfsage.analysis.fence_chain import window_submission_status
+    frames=app_frames([(1,2),(3,4)])
+    swaps=dict(attribution='same_process',markers=[{}] if 'submitted' in states else [],
+        frame_submissions=[dict(frame,status=status) for frame,status in zip(frames,states)])
+    assert window_submission_status(frames,swaps)==expected
+    assert window_submission_status(frames,swaps,long_frame=True)=='unknown'

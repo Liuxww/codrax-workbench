@@ -199,8 +199,14 @@ function versionPanel(kind,data,title,showAnalysisFields){
   function compactCauseEvidence(fact, matched, cause){
     if(!SHOW_FRAME_KEY_EVIDENCE)return "";
     const locks=groupLockEvents(Array.isArray(cause?.lock_events)?cause.lock_events:[]);
-    if(!fact&&!locks.length)return "";
+    let hypothesis=cause?.state_hypothesis||cause;
+    for(let depth=0;depth<8&&hypothesis?.sleep_detail?.root_cause;depth++)hypothesis=hypothesis.sleep_detail.root_cause;
+    const io=cause?.io_detail||hypothesis?.io_detail;
+    const files=io?.file?[io,...(Array.isArray(io.other_files)?io.other_files:[])]:[];
+    if(!fact&&!locks.length&&!files.length)return "";
     fact=fact||{};
+    if(files.length)fact={...fact,io_file:[]};
+    const ioEvidence=files.length?`<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">IO等待文件</div><div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>文件路径／dev ino</th><th>请求次数</th><th>折算影响时长</th></tr></thead><tbody>${files.map(row=>`<tr><td>${esc(row.file)}</td><td>${esc(row.count??'未提供')}</td><td>${row.impact_duration_ns!=null?`${esc(displayNumber(row.impact_duration_ns/1e6))} ms`:'未提供'}</td></tr>`).join('')}</tbody></table></div><p class="muted">按关联IO等待区间及请求次数／页权重折算，不代表文件的精确读写耗时。</p></div>`:'';
     const lockEvidence=locks.length?`<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">锁竞争</div><div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>锁类型</th><th>锁名称／等待位置</th><th>持锁线程</th><th>次数</th><th>累计等待时长</th></tr></thead><tbody>${locks.map(event=>`<tr><td>${event.lock_kind==='art_runtime_lock'?'ART 内部锁':'Java Monitor'}</td><td>${esc(event.lock_name)}${event.wait_location?`<br>${esc(event.wait_location)}`:''}${event.blocking_from?`<br>等待调用：${esc(event.blocking_from)}`:''}${event.lock_kind==='java_monitor'?'<br>锁对象标识未提供，不能确认是否为同一对象':''}</td><td>${event.owner_tid!=null?`${esc(event.owner_thread_name||'线程')}（TID ${esc(event.owner_tid)}）`:event.owner_runtime_name?`${esc(event.owner_runtime_name)}（ART 线程 ID ${esc(event.owner_runtime_id)}，Linux TID 未确认）`:'未提供'}</td><td>${event.count}</td><td>${event.wall_duration_ms!=null?`${esc(displayNumber(event.wall_duration_ms))} ms（墙钟并集）`:'未提供'}${event.count>1?`<details><summary>查看 ${event.count} 个片段</summary>${event.segments.map(segment=>`<div>${segment.start_ns!=null&&segment.end_ns!=null?`${esc(displayNumber(segment.start_ns/1e6))} ～ ${esc(displayNumber(segment.end_ns/1e6))} ms；${esc(displayNumber((segment.end_ns-segment.start_ns)/1e6))} ms（墙钟）`:'时间未提供'}</div>`).join('')}</details>`:''}</td></tr>`).join('')}</tbody></table></div></div>`:'';
     const num=v=>v==null?'未提供':displayNumber(v)+' ms';
     const labels={cnt:'调用次数',running_time:'Running',total_time:'总时长',cost:'阻塞时长',runnable_time:'Runnable',sleep_time:'Sleep',d_time:'D',io_time:'IO',caller:'caller',count:'次数',cpu_load:'等效大核运行时长'};
@@ -220,8 +226,33 @@ function versionPanel(kind,data,title,showAnalysisFields){
       return `<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">${esc(t.title)}对比</div><div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>对象</th>${metrics.map(metric=>`<th>${esc(labels[metric]||metric)}${unitFor(metric)?`（${esc(unitFor(metric))}）`:''}<small>目标 / 基线 / 差值</small></th>`).join('')}</tr></thead><tbody>${names.map(name=>`<tr><td>${esc(name)}</td>${metrics.map(metric=>`<td>${metricCell(lookup.get(`${name}\u0000${metric}`))}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`;
     }).join('');
 const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>调用次数</th><th>Running</th><th>总时长</th></tr></thead><tbody>${fact.functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(v.cnt??"未提供")}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(fact.blockers)&&fact.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞线程</th><th>阻塞</th><th>Running</th><th>Runnable</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${fact.blockers.map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(fact.io_file)&&fact.io_file.length?`<div class="table-wrap"><table><thead><tr><th>其他IO文件</th><th>次数</th><th>影响时长</th></tr></thead><tbody>${fact.io_file.map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td><td>${esc(num(v.impact_duration_ms))}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(fact.high_load_threads)&&fact.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th>${fact.high_load_threads.some(v=>v.running_time!=null)?'<th>CPU占用时长</th>':''}<th>等效大核运行时长</th></tr></thead><tbody>${fact.high_load_threads.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td>${fact.high_load_threads.some(v=>v.running_time!=null)?`<td>${esc(num(v.running_time))}</td>`:''}<td>${esc(num(v.cpu_load))}</td></tr>`).join("")}</tbody></table></div>`:""}`;
-    if(!lockEvidence&&!comparison&&!otherFunctions&&!targetOnly)return "";
-    return `<div class="root-cause-evidence"><div class="root-cause-evidence-label">关键证据</div>${lockEvidence}${comparison}${otherFunctions}${targetOnly}</div>`;
+    if(!lockEvidence&&!ioEvidence&&!comparison&&!otherFunctions&&!targetOnly)return "";
+    return `<div class="root-cause-evidence"><div class="root-cause-evidence-label">关键证据</div>${lockEvidence}${ioEvidence}${comparison}${otherFunctions}${targetOnly}</div>`;
+  }
+
+  function mergedConclusionDetails(cause){
+    const records=Array.isArray(cause?.merged_explanations)?cause.merged_explanations:[];
+    if(!records.length)return "";
+    const roles={frame_thread:'帧内线程',blocking_dependency:'上游阻塞线程',unresolved:'关联待确认'};
+    return `<details class="analysis-result-evidence"><summary>其他来源的证据</summary>${records.map(row=>{
+      const tid=row.root_cause_thread_id??row.thread_id;
+      const context=[roles[row.root_cause_scope]||'',tid!=null?`TID ${tid}`:'',
+        row.analysis_context==='pre_frame'?'帧前工作':'',
+        row.impact_duration_ms!=null?`${displayNumber(row.impact_duration_ms)} ms`:''].filter(Boolean).join(' · ');
+      return `<div><strong>${esc(context||row.root_cause||'补充证据')}</strong>${row.evidence?`<p>${esc(row.evidence)}</p>`:''}</div>`;
+    }).join('')}</details>`;
+  }
+
+  function sourceCodeGuidance(cause){
+    const guides=[cause,...(Array.isArray(cause?.merged_explanations)?cause.merged_explanations:[])]
+      .map(row=>row?.code_guidance).filter(Boolean);
+    const seen=new Set();
+    return guides.filter(guide=>{const key=JSON.stringify(guide);if(seen.has(key))return false;seen.add(key);return true;}).map(guide=>{
+      const locations=(guide.implementation_locations||[]).filter(row=>
+        /^https:\/\/(?:github\.com|android\.googlesource\.com)\//.test(row.url||''));
+      if(!locations.length)return '';
+      return `<details class="analysis-result-evidence"><summary>源码依据与调查建议</summary><p class="muted">固定上游源码参考，尚未核验为设备源码位置；机制所在位置不等于缺陷位置。</p>${locations.map(row=>`<p><a href="${esc(row.url)}" target="_blank" rel="noopener noreferrer">${esc(row.symbol||row.path)}${row.line?` · L${esc(row.line)}`:''}</a><br><small>${esc(row.path)} · ${esc((row.commit||'').slice(0,12))}</small></p>`).join('')}${guide.direction?`<p>${esc(guide.direction)}</p>`:''}${guide.verification?`<p><strong>验证：</strong>${esc(guide.verification)}</p>`:''}</details>`;
+    }).join('');
   }
 
   function analysisResultList(results, title, evidenceFacts, matched){
@@ -231,11 +262,13 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     return `<div class="analysis-result-group">
       <div class="analysis-result-group-title">${esc(title)}</div>
       <div class="analysis-result-list">
-        ${rows.map((r,idx)=>{const fact=facts.find(f=>f.root_cause_id&&f.root_cause_id===r.root_cause_id&&(f.root_cause_scope||'unresolved')===(r.root_cause_scope||'unresolved'))||facts.find(f=>Number(f.rank)===Number(r.rank??idx+1));return `<article class="analysis-result-item">
+        ${rows.map((r,idx)=>{const fact=facts.find(f=>f.root_cause_id&&f.root_cause_id===r.root_cause_id)||facts.find(f=>Number(f.rank)===Number(r.rank??idx+1));return `<article class="analysis-result-item">
           <div class="analysis-result-index">${idx+1}</div>
           <div class="analysis-result-body">
             <div class="analysis-result-root" title="${esc(r.root_cause||'')}">${esc(causeTitle(r.root_cause||"待确认"))}</div>
               ${r.evidence?`<div class="analysis-result-evidence">${esc(r.evidence)}</div>`:""}
+            ${mergedConclusionDetails(r)}
+            ${sourceCodeGuidance(r)}
             ${Array.isArray(r.priority_competitors)&&r.priority_competitors.length?`<div class="table-wrap"><table><thead><tr><th>Runnable 期间占用 CPU 的线程</th><th>线程 ID</th><th>占用时长</th></tr></thead><tbody>${r.priority_competitors.slice(0,5).map(row=>`<tr><td>${esc(row.thread_name||'未知线程')}</td><td>${esc(row.thread_id??'-')}</td><td>${esc(displayNumber(Number(row.running_ns||0)/1e6))} ms</td></tr>`).join('')}</tbody></table></div>`:""}
             ${compactCauseEvidence(fact,matched,r)}
           </div>

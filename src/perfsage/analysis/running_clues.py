@@ -5,7 +5,7 @@ from .decision_kernel import _bound, supports
 
 FAMILIES={1:('media_codec','音视频编解码'),2:('graphics_api','GPU／图形接口'),
           3:('graphics_buffer','图形缓冲区／分配'),4:('image_decode','图像解码'),
-          5:('native_audio','音频处理')}
+          5:('native_audio','音频处理'),6:('trace_marker','特殊点位')}
 
 
 def observe(leaves,top,duration,explanatory,minimum):
@@ -36,12 +36,12 @@ def project(top,duration,output):
         marker_running_ns=top['running_ns'],covered_running_ns=int(output[1]),
         observed_running_ns=duration,unexplained_running_ns=int(output[2]),
         coverage_ratio=int(output[1])/duration,status='candidate',causal_claim=False,
-        impact_duration_ns=None,catalog_version=1,
+        impact_duration_ns=None,catalog_version=2,
         limitation='点位仅提供调用机制线索，不能确定未打点区间执行内容或区分用户态、内核态及GPU耗时')
 
 
 def describe(clue):
-    return ('Running %.2f ms，函数证据覆盖 %.2f%%，未解释 %.2f ms；%s 提供%s相关 native 调用线索，'
+    return ('Running %.2f ms，函数证据覆盖 %.2f%%，未解释 %.2f ms；%s 提供%s调用线索，'
             '点位 Running %.3f ms（%d 次），不能据此定量归因或认定内核／GPU执行耗时') % (
         clue['observed_running_ns']/1e6,clue['coverage_ratio']*100,
         clue['unexplained_running_ns']/1e6,clue['marker'],clue['label'],

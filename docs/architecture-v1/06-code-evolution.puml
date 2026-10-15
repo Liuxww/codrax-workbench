@@ -49,7 +49,12 @@ class EvolutionWorkflow <<service>> {
   +request_release(candidate): ReleaseRequest
   +reserve_offline_research(packet_digest, daily_budget): Reservation
   +accept_untrusted_luna_proposal(packet, proposal): CandidateRef
+  +verify_source_provenance(proposal, configured_repositories): SourceReview
+  +export_pending_research(access_domains): ResearchPacketRef
   +review_causal_requirements(candidate, sources, counterexamples): ReviewDecision
+  +access_domain: PublicOrInternal
+  +prepare_private_implementation(candidate, frozen_core, operator_checks): PrivateImplementationTask
+  +check_private_implementation(task): OperatorCheckReport
 }
 class StrategyCandidate <<entity>> {
   +candidate_id: CandidateId
@@ -83,6 +88,43 @@ class EvaluationReport <<value>> {
   +unknown_ratio: MetricWithCoverage
   +cost: ResourceSummary
 }
+class AnalysisInvestigationIR <<value>> {
+  +schema: codrax-analysis-ir/1
+  +invocation_and_round: StableIdentity
+  +frozen_artifacts: DigestSet
+  +scopes: HalfOpenScopeSet
+  +facts: ReadOnlyContentAddressedRefs
+  +questions: AuthorizedInvestigationQuestions
+  +explanations: NamespacedExplanationDeltas
+  +fact_requests: BudgetedFactRequests
+}
+class AnalysisExtensionManifest <<value>> {
+  +schema: codrax-extension-manifest/1
+  +namespace: ExtensionNamespace
+  +binary_and_knowledge: DigestSet
+  +approved_core_digests: DigestSet
+  +hooks: NormalizeOrInvestigateOrGuidance
+  +required_facts: FactFamilySet
+  +triggers: LiteralMarkerSet
+}
+interface ExtensionHostPort <<interface>> {
+  +register_approved(manifest): ExtensionHandle
+  +investigate_batch(handle, request): AnalysisInvestigationIR
+  +cancel(invocation_id): StopProof
+  +validate_causal_reply(request, reply): ValidatedDeltas
+}
+class PrivateImplementationTask <<value>> {
+  +candidate_id: CandidateId
+  +core_snapshot: Digest
+  +private_workspace: IsolatedWorkspaceRef
+  +checks: OperatorOwnedArgvList
+  +source_review: SourceReview
+  +release_approved: FalseUntilIndependentGate
+}
+EvolutionWorkflow ..> PrivateImplementationTask : isolated agent handoff
+EvolutionWorkflow ..> AnalysisExtensionManifest : approved artifact target
+ExtensionHostPort ..> AnalysisExtensionManifest : approved registration target
+ExtensionHostPort ..> AnalysisInvestigationIR : batch request and deltas target
 CodeKnowledgeService ..|> KnowledgeReadPort : implements
 CodeKnowledgeService ..> CodeRepositoryPort : versioned source
 CodeEvidence *-- CodeVersion : 1 exact version

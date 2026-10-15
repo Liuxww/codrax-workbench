@@ -42,7 +42,7 @@ def test_weighted_count_and_time_choose_one_unusual_child_not_largest_common_wor
     primary=dict(root_cause='performTraversals高负载',root_cause_id='function_load',rank=1,
                  impact_duration_ms=30)
     output=append_explanations([primary],causes)
-    assert output[0]==primary and output[1]['root_cause_id'].startswith('phase_work_')
+    assert output[0]==primary and output[1]['root_cause_id']=='phase_function_load'
 
 
 def test_parent_nested_child_is_not_double_counted_and_outside_sibling_is_excluded():
@@ -92,7 +92,7 @@ def test_shared_pipeline_appends_without_changing_primary_and_uses_all_reference
     target=finding('target',[('specialWork',15_000_000)],count=1)
     first=deepcopy(target['hypotheses'][0])
     output=frame_mechanism_results([target]+normals([]),eligible_ids={'target'})['target']
-    assert len([row for row in output if row['root_cause_id'].startswith('phase_work_')])==1
+    assert len([row for row in output if row['root_cause_id']=='phase_function_load'])==1
     assert target['hypotheses'][0]==first
 
 
@@ -107,12 +107,12 @@ def test_prepared_report_collects_population_before_bounded_target_batches(tmp_p
     original=path.read_bytes()
     prepare(path)
     saved=list(ResultReader(asset_path(path)).iter_findings())
-    child=next(row for row in saved[0]['causes'] if row['root_cause_id'].startswith('phase_work_'))
+    child=next(row for row in saved[0]['causes'] if row['root_cause_id']=='phase_function_load')
     assert child['phase_work_detail']['reference_frames']==3
     with project_report(path) as (report,_):
         roots=list(report['frame']['items'])[0]['target']['analysis_results']
         assert roots[0]['root_cause']=='performTraversals高负载'
-        assert any(row['root_cause_id'].startswith('phase_work_') for row in roots[1:])
+        assert any(row['root_cause_id']=='phase_function_load' for row in roots[1:])
     assert path.read_bytes()==original
 
 

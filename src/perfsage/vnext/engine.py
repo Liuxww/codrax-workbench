@@ -830,6 +830,8 @@ def _source_with_conversion(source,raw,cache_hit=None):
 
 def _analysis_fingerprint(manifest,backend):
     from .target_admission import VERSION as target_admission_version
+    from ..analysis.public_mechanisms import baseline as public_mechanism_baseline
+    from ..analysis.fence_chain import ASSOCIATION_VERSION
     return stable_id('analysis-fingerprint',dict(engine=ENGINE_VERSION,backend=backend,
         sources=[(row.get('source_id'),row.get('sha256'),row.get('side'),row.get('status')) for row in manifest['sources']],
         metrics=manifest.get('metrics',[]),present_fences=manifest.get('present_fences',[]),
@@ -841,6 +843,8 @@ def _analysis_fingerprint(manifest,backend):
             frame_comparison_scope='exact-operation-population/3',
             case_execution_pipeline='local-working-set/1',
             target_admission=target_admission_version,
+            public_mechanisms=public_mechanism_baseline()['version'],
+            fence_association=ASSOCIATION_VERSION,
             trace_facts=trace_pipeline_module.TRACE_FACT_VERSION,
             trace_parser=native_trace.TRACE_PARSER_VERSION,
             trace_adapters=trace_adapters_module.TRACE_ADAPTER_VERSION,

@@ -67,7 +67,7 @@ PERFSAGE_KERNEL int perfsage_sparse_running_clue(const int64_t* running,size_t c
         covered+=running[i];
     }
     output[1]=covered;output[2]=std::max<int64_t>(0,duration-covered);
-    if (duration<1000000 || covered==0 || covered>duration/100 ||
+    if (duration<1000000 || covered==0 || covered>duration ||
             explanatory==0 || explanatory>=minimum) return 0;
     std::string lowered(name?name:"",length);
     for (auto& c:lowered) if (c>='A'&&c<='Z') c=static_cast<char>(c-'A'+'a');
@@ -82,6 +82,16 @@ PERFSAGE_KERNEL int perfsage_sparse_running_clue(const int64_t* running,size_t c
             ++position;
         }
     }
+    // Below-threshold execution is a marker lead, never a function-load root.
+    // Generic frame wrappers do not identify a special operation.
+    const auto begins=[&lowered](std::string_view prefix) {
+        return lowered.compare(0,prefix.size(),prefix)==0;
+    };
+    if (lowered.empty() || lowered=="measure" || lowered=="layout" || lowered=="traversal" ||
+        lowered=="draw" || lowered=="doframe" || begins("doframe ") ||
+        begins("choreographer#doframe") || begins("binder transaction") ||
+        begins("h:receivevsync") || begins("h:onvsyncevent")) return 0;
+    output[0]=6;
     return 0;
 } catch (...) {return 4;}
 

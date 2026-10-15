@@ -167,13 +167,14 @@ def _check_native(path):
         hasattr(library,'perfsage_rank_window_fence_impacts') and hasattr(library,'perfsage_match_application_frames'))
     capabilities['legacy_fence_scope']=hasattr(library,'perfsage_select_legacy_fence')
     capabilities['conclusion_merge']=(hasattr(library,'perfsage_conclusion_merge_abi') and
-        int(library.perfsage_conclusion_merge_abi())==2 and all(hasattr(library,name) for name in (
+        int(library.perfsage_conclusion_merge_abi())==3 and all(hasattr(library,name) for name in (
             'perfsage_merge_conclusions','perfsage_conclusion_identity')))
     capabilities['frame_composition_association']=(hasattr(library,'perfsage_frame_composition_abi') and
         int(library.perfsage_frame_composition_abi())==1 and all(hasattr(library,name) for name in (
             'perfsage_frame_composition_create','perfsage_frame_composition_query','perfsage_frame_composition_free')))
     capabilities['fence_application_range']=(fence_chain_abi==6 and
-        hasattr(library,'perfsage_fence_application_range'))
+        hasattr(library,'perfsage_fence_application_range_abi') and int(library.perfsage_fence_application_range_abi())==2 and
+        all(hasattr(library,name) for name in ('perfsage_fence_application_range','perfsage_busy_frame_scope','perfsage_window_submissions')))
     capabilities['harmony_delivery_cycles']=(hasattr(library,'perfsage_delivery_cycle_abi') and
         int(library.perfsage_delivery_cycle_abi())==1 and hasattr(library,'perfsage_delivery_cycles'))
     capabilities['problem_statistics']=all(hasattr(library,name) for name in ('perfsage_problem_impacts','perfsage_problem_totals'))

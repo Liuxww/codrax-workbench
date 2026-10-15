@@ -44,6 +44,16 @@ assert.equal((combined.match(/root-cause-evidence-label/g)||[]).length,1);
 assert(combined.includes('InternTable lock')&&combined.includes('measure'));
 const internalPolicy=context.analysisResultList([{root_cause:'test',scheduler_state_analysis:{selected_states:['sleep'],shares:{sleep:.87}}}],'test',[],false);
 assert(!internalPolicy.includes('TOP1')&&!internalPolicy.includes('按调度状态占比分析'));
+const ioCause={root_cause:'主线程IO阻塞',state_hypothesis:{io_detail:{file:'dev 123:456 ino 0x123',count:2,
+  impact_duration_ns:94e6,other_files:[{file:'dev 123:789 ino 0x456',count:1,impact_duration_ns:48e6}]}}};
+const ioHtml=context.compactCauseEvidence(null,false,ioCause);
+for(const value of ['dev 123:456 ino 0x123','dev 123:789 ino 0x456','94.00 ms','48.00 ms','折算影响时长'])assert(ioHtml.includes(value));
+assert(!ioHtml.includes('其他IO文件'));
+const merged=context.analysisResultList([{root_cause_id:'gc_pause',root_cause:'GC暂停',root_cause_scope:'frame_thread',
+  merged_explanations:[{root_cause_scope:'blocking_dependency',root_cause_thread_id:42,evidence:'Worker GC等待',impact_duration_ms:4}]}],
+  '单帧分析',[{root_cause_id:'gc_pause',root_cause_scope:'blocking_dependency',functions:[{function_name:'WaitForGc',running_time:1}]}],false);
+assert.equal((merged.match(/analysis-result-root/g)||[]).length,1);
+for(const value of ['其他来源的证据','上游阻塞线程','TID 42','Worker GC等待','WaitForGc'])assert(merged.includes(value));
 const frameBody=source.slice(source.indexOf('  function frameCard('),source.indexOf('  function renderFrames('));
 assert(!frameBody.includes('frameKeyEvidence(i)'));
 console.log('frame key evidence: hidden by feature flag; retained renderer verified');

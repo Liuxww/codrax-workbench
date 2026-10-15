@@ -868,6 +868,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             target['scheduler_threads']=_scheduler_threads(finding)
         from ..analysis.evidence_dedup import primary_function_evidence
         target['analysis_results'][0].update(primary_function_evidence(finding,hypothesis))
+        if hypothesis.get('io_detail'):
+            target['analysis_results'][0]['io_detail']=hypothesis['io_detail']
         interval = (finding.get('window_evidence') or {})
         if interval.get('explanation_coverage'):
             coverage=interval['explanation_coverage']
@@ -937,18 +939,11 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                     evidence=experience.get('evidence') or '',
                     high_load_threads=[], priority_competitors=[]))
         for work in interval.get('interval_work') or []:
-            existing = next((item for item in target['analysis_results'] if item.get(
-                'root_cause') == work['root_cause']), None)
-            if existing is not None:
-                existing['trace_markers'] = work.get('trace_markers') or []
-            else:
-                target['analysis_results'].append(dict(work, rank=len(target['analysis_results'])+1,
-                                                       high_load_threads=[], priority_competitors=[]))
+            target['analysis_results'].append(dict(work, rank=len(target['analysis_results'])+1,
+                                                   high_load_threads=[], priority_competitors=[]))
         from ..analysis.explanations import append_explanations
-        interval_ids = {work['root_cause_id'] for work in interval.get('interval_work') or []}
         target['analysis_results'] = append_explanations(target['analysis_results'],
-                                                         list(mechanism_results.get(finding['observation_id'], []))+[
-            cause for cause in interval.get('explanations') or [] if cause['root_cause_id'] not in interval_ids],
+            list(mechanism_results.get(finding['observation_id'], []))+list(interval.get('explanations') or []),
             context=dict(finding,hypotheses=[hypothesis]))
         primary=target['analysis_results'][0]
         from ..analysis.explanations import is_unresolved_placeholder

@@ -12,8 +12,11 @@
 namespace {
 std::string conclusion_mechanism(const char* name) {
     std::string value(name);
-    while(value.compare(0,8,"blocker_")==0)value.erase(0,8);
-    if(value.compare(0,10,"pre_frame:")==0)value=value.substr(10);
+    for(;;){
+        if(value.compare(0,8,"blocker_")==0)value.erase(0,8);
+        else if(value.compare(0,10,"pre_frame:")==0)value.erase(0,10);
+        else break;
+    }
     if(value=="runtime_gc_pause"||value=="runtime_pause"||value=="gc_completion_wait")return "gc_pause";
     if(value=="shader_compilation")return "shader_compile";
     if(value.compare(0,11,"phase_work_")==0)return "phase_function_load";
@@ -39,12 +42,14 @@ PERFSAGE_KERNEL int perfsage_conclusion_identity(const char* name,const char* ki
         (std::string(name).compare(0,8,"blocker_")==0||std::string(name).compare(0,22,"sparse_blocker_running_")==0?2:0);
     return 0;
 } catch(...) {return -4;}
-// One owner for each proven duplicate. Rows: causal identity, title identity,
+// One owner per public conclusion ID in this frame. Scope and causal identities
+// describe evidence provenance; they do not partition public conclusions.
+// Rows: causal identity, title identity,
 // generic function, coarse explanation, eligible, complete marker evidence, scope.
 // Markers: conclusion,thread identity,function identity,start,end. Strings and
 // integer identities are borrowed only for this call. Actions: 1 merge,2 suppress.
 // Sources identify the input supplying each surviving group's canonical root ID.
-PERFSAGE_KERNEL int perfsage_conclusion_merge_abi() {return 2;}
+PERFSAGE_KERNEL int perfsage_conclusion_merge_abi() {return 3;}
 PERFSAGE_KERNEL int perfsage_merge_conclusions(const char* const* names,const int64_t* rows,size_t n,
         const int64_t* markers,size_t m,const int64_t* identities,size_t k,int64_t* owners,int64_t* actions,int64_t* sources) try {
     if((n&&(!names||!rows||!owners||!actions||!sources))||(m&&!markers)||(k&&!identities))return 2;
@@ -72,18 +77,15 @@ PERFSAGE_KERNEL int perfsage_merge_conclusions(const char* const* names,const in
         if(!current[4])continue;
         for(size_t j=0;j<i;++j){if(selected[j]!=static_cast<int64_t>(j))continue;
             auto previous=rows+j*7;
-            if(!previous[4]||current[6]!=previous[6])continue;
+            if(!previous[4])continue;
             const bool scoped=current[6]!=0;
             bool conflict=false;
             for(const auto& identity:causal[i]){auto found=causal[j].find(identity.first);
                 if(found!=causal[j].end()&&found->second!=identity.second){conflict=true;break;}}
-            if(conflict&&!scoped)continue;
             const auto& a=evidence[j];const auto& b=evidence[i];
-            bool shared=false;
-            if(current[5]&&previous[5])for(const auto& marker:b)if(a.count(marker)){shared=true;break;}
-            bool same=mechanisms[i]==mechanisms[j]&&!mechanisms[i].empty()&&
-                (scoped||shared||(a.empty()&&b.empty()&&current[1]==previous[1]&&current[0]==previous[0]));
-            bool coarse=previous[2]&&current[3]&&current[5]&&previous[5]&&!b.empty()&&
+            bool same=mechanisms[i]==mechanisms[j]&&!mechanisms[i].empty();
+            bool coarse=current[6]==previous[6]&&(!conflict||scoped)&&
+                previous[2]&&current[3]&&current[5]&&previous[5]&&!b.empty()&&
                 std::includes(a.begin(),a.end(),b.begin(),b.end());
             if(!same&&!coarse)continue;
             selected[i]=static_cast<int64_t>(j);decisions[i]=same?1:2;
@@ -93,6 +95,19 @@ PERFSAGE_KERNEL int perfsage_merge_conclusions(const char* const* names,const in
             if(same){evidence[j].insert(b.begin(),b.end());causal[j].insert(causal[i].begin(),causal[i].end());}
             break;
         }
+    }
+    // A generic root can acquire a concrete ID after another root with that ID
+    // survived. Close those groups and flatten owners before publishing the plan.
+    std::map<std::string,int64_t> first;
+    for(size_t i=0;i<n;++i){
+        if(selected[i]!=static_cast<int64_t>(i)||!rows[i*7+4]||mechanisms[i].empty())continue;
+        auto inserted=first.emplace(mechanisms[i],static_cast<int64_t>(i));
+        if(!inserted.second){selected[i]=inserted.first->second;decisions[i]=1;}
+    }
+    for(size_t i=0;i<n;++i){
+        auto owner=selected[i];
+        while(selected[owner]!=owner)owner=selected[owner];
+        selected[i]=owner;
     }
     if(n){std::copy(selected.begin(),selected.end(),owners);std::copy(decisions.begin(),decisions.end(),actions);
         std::copy(canonical.begin(),canonical.end(),sources);}
@@ -295,6 +310,21 @@ PERFSAGE_KERNEL int perfsage_select_states(const int64_t* states, int64_t durati
 } catch (...) {return 4;}
 
 // Running precedence: supply, CPU-local interrupts, exclusive function work.
+// A dominant but unexplained Running state must not hide substantial waits.
+// Also used before querying facts, so fallback never depends on missing IO facts.
+PERFSAGE_KERNEL int perfsage_running_fallback_states(const int64_t* states,int64_t duration,
+    int64_t* selected,int64_t* count) try {
+    if (perfsage_select_states(states,duration,selected,count)) return 2;
+    std::vector<int64_t> order;
+    for(int64_t i=0;i<5;++i) if(states[i]>0 && states[i]*10>=duration) order.push_back(i);
+    std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){return states[a]>states[b];});
+    for(const auto state:order) {
+        if(*count>=3) break;
+        if(std::find(selected,selected+*count,state)==selected+*count) selected[(*count)++]=state;
+    }
+    return 0;
+} catch (...) {return 4;}
+
 PERFSAGE_KERNEL int perfsage_running_branch(int64_t supply_insufficient, int64_t paired,
     int64_t duration, int64_t interrupt_ns, int64_t interrupt_delta, int64_t* branch) {
     if (!branch || duration<0) return 2;

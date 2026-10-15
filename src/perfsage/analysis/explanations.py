@@ -145,11 +145,40 @@ def frequency_limit_records(raw,tid,start,end):
 def collect_evidence(raw,tid,start,end,query,backend,query_callback,*,limit_records=None):
     """Fetch only explicitly linked workers, with a per-query hard budget."""
     records=[];audit=[];used=0
+    from .public_lifecycle import context
+    public=context(raw)
+    public_rows=public.query(tid,start,end)
+    audit.extend(public_rows['audit'])
     limit=max(0,min(32,int(query.get('max_explanation_queries',8))))
     matched=0
     limits=frequency_limit_records(raw,tid,start,end) if limit_records is None else limit_records
     if len(limits)>=256:audit.append(dict(reason='frequency_limit_record_budget',limit=256))
-    for original in chain(raw.get('scenario_records') or [],limits):
+    def materialize(record,links,waiting_tid,wa,wb,sink):
+        nonlocal used
+        worker=record.get('worker_tid')
+        if worker is None or record.get('family') not in ('task','ipc'):return
+        try:
+            a,b=_timestamp(record['start_ns']),_timestamp(record['end_ns'])
+            spans=_intersections(links,[(a,b)])
+            remaining=limit-used
+            if len(spans)>remaining:sink.append(dict(id=record['id'],reason='explanation_query_budget',worker_tid=worker))
+            spans=spans[:remaining]
+            if not spans:return
+            used+=len(spans)
+            record['worker_results']=query_callback(raw,[dict(thread_id=worker,start_time_us=x//1000,
+                end_time_us=(y+999)//1000,analysis_depth='deep',investigation_profile='runnable',
+                _skip_scenario_evidence=True) for x,y in spans],backend)
+            record['worker_states']=[dict(start_ns=max(x,row[0]),end_ns=min(y,row[1]),state=row[2])
+                for x,y in spans for row in state_rows_in_window(raw,worker,x,y) if min(y,row[1])>max(x,row[0])]
+            if any(row['state']=='runnable' for row in record['worker_states']) and used<limit:
+                used+=1
+                waiting=query_callback(raw,[dict(thread_id=waiting_tid,start_time_us=wa//1000,
+                    end_time_us=(wb+999)//1000,analysis_depth='deep',investigation_profile='runnable',
+                    _skip_scenario_evidence=True)],backend)[0]
+                record['waiting_context']=waiting.get('resource_context') or {}
+        except (KeyError,ValueError,TypeError,OverflowError) as exc:
+            sink.append(dict(id=record.get('id'),reason='worker_query_failed',detail=str(exc)))
+    for original in chain(raw.get('scenario_records') or [],public_rows['records'],limits):
         if not isinstance(original,dict):continue
         relation=original.get('relationship') or {}
         if not isinstance(relation,dict) or relation.get('waiting_thread_id')!=tid:continue
@@ -164,44 +193,40 @@ def collect_evidence(raw,tid,start,end,query,backend,query_callback,*,limit_reco
         if matched>256:
             audit.append(dict(reason='scenario_record_budget',limit=256));break
         record['relationship']['intervals']=[dict(start_ns=a,end_ns=b) for a,b in links]
-        worker=record.get('worker_tid')
-        if worker is not None and record.get('family') in ('task','ipc'):
-            try:
-                a,b=_timestamp(record['start_ns']),_timestamp(record['end_ns'])
-                spans=_intersections(links,[(a,b)])
-                if not spans:records.append(record);continue
-                remaining=limit-used
-                if len(spans)>remaining:
-                    audit.append(dict(id=record['id'],reason='explanation_query_budget',worker_tid=worker))
-                spans=spans[:remaining]
-                if spans:
-                    used+=len(spans)
-                    # Runnable profile includes priority and supply, but does
-                    # not recursively launch wakeup/worker investigations.
-                    record['worker_results']=query_callback(raw,[dict(thread_id=worker,
-                        start_time_us=a//1000,end_time_us=(b+999)//1000,analysis_depth='deep',
-                        investigation_profile='runnable',_skip_scenario_evidence=True)
-                        for a,b in spans],backend)
-                    record['worker_states']=[dict(start_ns=max(a,row[0]),end_ns=min(b,row[1]),state=row[2])
-                        for a,b in spans for row in state_rows_in_window(raw,worker,a,b)
-                        if min(b,row[1])>max(a,row[0])]
-                    if any(row['state']=='runnable' for row in record['worker_states']) and used<limit:
-                        used+=1
-                        waiting=query_callback(raw,[dict(thread_id=tid,start_time_us=start//1000,
-                            end_time_us=(end+999)//1000,analysis_depth='deep',investigation_profile='runnable',
-                            _skip_scenario_evidence=True)],backend)[0]
-                        record['waiting_context']=waiting.get('resource_context') or {}
-            except (KeyError,ValueError,TypeError,OverflowError) as exc:
-                audit.append(dict(id=record['id'],reason='worker_query_failed',detail=str(exc)))
+        materialize(record,links,tid,start,end,audit)
         if record.get('family')=='resource_limit':
             record['target_states']=[dict(start_ns=max(start,row[0]),end_ns=min(end,row[1]),
                 state=row[2],cpu=row[5] if len(row)>5 else None)
                 for row in state_rows_in_window(raw,tid,start,end)
                 if min(end,row[1])>max(start,row[0])]
         records.append(record)
+    # Query IO remains Python orchestration. Native source queries own scope,
+    # lifetime and wait selection; this queue only materializes their bounded
+    # requests, without recursive analysis or expanding the per-query budget.
+    queue=[]
+    for record in records:
+        if record.get('family') in ('task','ipc'):
+            ancestry=(record['public_lifecycle_id'],) if record.get('lifecycle_contract')=='public-lifecycle/1' else ()
+            for result in record.get('worker_results') or []:queue.append((result,record['worker_tid'],ancestry))
+    position=0
+    while position<len(queue) and position<limit:
+        result,worker,ancestry=queue[position];position+=1
+        a=int(result['start_time_us']*1000);b=int(result['end_time_us']*1000)
+        selected=public.query(worker,a,b,ancestry)
+        nested=selected['records'];nested_audit=list(selected['audit'])
+        for record in nested:
+            if used>=limit:
+                nested_audit.append(dict(reason='explanation_query_budget',id=record['id'],worker_tid=record['worker_tid']));continue
+            materialize(record,[(v['start_ns'],v['end_ns']) for v in record['relationship']['intervals']],worker,a,b,nested_audit)
+            for child in record.get('worker_results') or []:
+                queue.append((child,record['worker_tid'],ancestry+(record['public_lifecycle_id'],)))
+        result['scenario_evidence']=dict(records=nested,audit=nested_audit,endpoint_pairs=[],
+            task_lifecycles=selected['task_lifecycles'],queries=used,max_queries=limit)
+    if position<len(queue):audit.append(dict(reason='public_lifecycle_expansion_budget',limit=limit))
     pairs=[deepcopy(pair) for pair in (raw.get('binder_pairs') or {}).get('pairs') or []
         if pair.get('sender_tid')==tid and pair['start_ns']<end and pair['end_ns']>start]
-    return dict(records=records,audit=audit,queries=used,max_queries=limit,endpoint_pairs=pairs)
+    return dict(records=records,audit=audit,queries=used,max_queries=limit,endpoint_pairs=pairs,
+        task_lifecycles=public_rows['task_lifecycles'])
 
 
 def investigate(finding,policy=None, *, include_existing=True, depth=0):
@@ -224,6 +249,19 @@ def investigate_many(jobs):
     from .public_mechanisms import explain
     return [dict(value,causes=list(value['causes'])+explain(finding,policy)) if depth==0 else value
         for (finding,policy,_,depth),value in zip(jobs,output)]
+
+
+def _project_dependency_parent(cause,parent,linked=False):
+    """Preserve an already proven leaf when flattening nested native results."""
+    previous=cause.get('investigation_parent')
+    if linked or cause.get('investigation_path'):
+        path=cause.get('investigation_path') or ([previous] if previous else [])
+        cause['investigation_path']=[parent]+path
+        cause.setdefault('investigation_parent',parent)
+        detail=dict(cause.get('investigation_detail') or {})
+        detail['dependency_path']=cause['investigation_path'];cause['investigation_detail']=detail
+    else:cause['investigation_parent']=parent
+    return cause
 
 
 def _dependent_investigation(result,key,finding,policy,*,include_existing=True,depth=0):
@@ -361,7 +399,8 @@ def _investigate_scope(finding,policy=None, *, include_existing=True, depth=0):
                         worker=_dependent_investigation(result,(0,record_index,worker_ordinal),
                             dict(finding,thread_id=record['worker_tid'],start_ns=a,end_ns=b,result=worker_result),policy)
                         for cause in worker['causes']:
-                            cause=deepcopy(cause);cause['investigation_parent']=dict(family=record['family'],id=record['id'],worker_tid=record['worker_tid'])
+                            cause=_project_dependency_parent(deepcopy(cause),dict(family=record['family'],id=record['id'],
+                                worker_tid=record['worker_tid']),record.get('lifecycle_contract')=='public-lifecycle/1')
                             causes.append(cause)
             except (KeyError,ValueError,TypeError,AttributeError,OverflowError) as exc:
                 diagnostics.append(dict(id=record.get('id'),family=record.get('family'),reason='scenario_evidence_incomplete',detail=str(exc)))
@@ -500,7 +539,8 @@ def _investigate_scope(finding,policy=None, *, include_existing=True, depth=0):
                         worker=_dependent_investigation(result,(0,record_index,worker_ordinal),
                             dict(finding,thread_id=record['worker_tid'],start_ns=a,end_ns=b,result=r),policy)
                         for cause in worker['causes']:
-                            cause=deepcopy(cause);cause['investigation_parent']=dict(family=family,id=identity,worker_tid=record['worker_tid'])
+                            cause=_project_dependency_parent(deepcopy(cause),dict(family=family,id=identity,worker_tid=record['worker_tid']),
+                                record.get('lifecycle_contract')=='public-lifecycle/1')
                             causes.append(cause)
         except (KeyError,ValueError,TypeError,AttributeError,OverflowError) as exc:
             diagnostics.append(dict(id=record.get('id'),family=record.get('family'),
@@ -520,7 +560,7 @@ def _investigate_scope(finding,policy=None, *, include_existing=True, depth=0):
                 if not cause['root_cause'].startswith('依赖线程'):cause['root_cause']='依赖线程'+cause['root_cause']
                 cause['impact_duration_ms']=min(cause['impact_duration_ms'],contribution/1e6)
                 cause['evidence']+='；阻塞贡献 %.2f ms；TID %s'%(contribution/1e6,blocker['thread_id'])
-                cause['investigation_parent']=dict(family='wakeup_dependency',worker_tid=blocker['thread_id'])
+                _project_dependency_parent(cause,dict(family='wakeup_dependency',worker_tid=blocker['thread_id']))
                 causes.append(cause)
             diagnostics.extend(nested['diagnostics'])
     elif (result.get('sleep_investigation') or {}).get('blocker_ranking'):
@@ -594,37 +634,16 @@ def is_unresolved_placeholder(title):
 
 def append_explanations(existing,causes, *, preserve_primary=True,context=None):
     """Preserve concrete primary causes; omit unknown placeholders when explained."""
-    from .lock_owners import JAVA_LOCK_KINDS, classify_java_lock_cause, split_java_lock_cause, merge_java_lock_causes
+    from .lock_owners import classify_java_lock_cause, split_java_lock_cause
     from .impact import prioritize_conclusions
     from .conclusion_merge import merge_conclusions,identify_conclusions
     existing=identify_conclusions(existing,context,normalize=False)
     causes=identify_conclusions(causes,context,normalize=False)
-    def same_scope(first,second):
-        return first.get('root_cause_scope','unresolved')==second.get('root_cause_scope','unresolved')
-    output=[]
-    existing_groups=[group for index,item in enumerate(existing)
+    output=[group for index,item in enumerate(existing)
                      for group in ([classify_java_lock_cause(item)] if preserve_primary and index==0
                                    else split_java_lock_cause(item))]
-    for item in existing_groups:
-        position=next((index for index,row in enumerate(output) if item.get('lock_group') and
-                       row.get('lock_group')==item['lock_group'] and same_scope(row,item)),None)
-        if position is None:output.append(item)
-        else:output[position]=merge_java_lock_causes(output[position],item,
-                               preserve_impact=preserve_primary and position==0)
     for cause in [group for cause in prioritize_conclusions(causes,preserve_primary=False)
                   for group in split_java_lock_cause(cause)]:
-        same_group=next((item for item in output if cause.get('lock_group') and
-                         item.get('lock_group')==cause['lock_group'] and same_scope(item,cause)),None)
-        # Compatibility for old Java conclusions whose markers have no
-        # parseable grouping evidence. Never use this fallback for known groups.
-        if same_group is None and not cause.get('lock_group') and cause['root_cause_id']=='android_monitor_wait':
-            same_group=next((item for item in output if item.get('root_cause_id')=='lock_contention'
-                            and item.get('lock_kind') in JAVA_LOCK_KINDS and not item.get('lock_group') and same_scope(item,cause)),None)
-        if same_group is not None:
-            position=output.index(same_group)
-            output[position]=merge_java_lock_causes(same_group,cause,
-                                preserve_impact=preserve_primary and position==0)
-            continue
         output.append(dict(cause,rank=len(output)+1))
     output=merge_conclusions(output,context)
     output=[classify_java_lock_cause(item) for item in output]

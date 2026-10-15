@@ -1,5 +1,97 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-15 公开生命周期与多层等待链接通
+
+新增 C++ public_lifecycle 模块，源注册／上下文关联／索引查询与 scenario 根因裁决分离。原始 Binder 事件直接构造四端点观测链，检查同步 flags、actor incarnation、目标身份、嵌套上下文与实际等待交集；支持已观测回调、非重叠事务号复用，缺失／冲突／损坏上下文不推测。保留相容显式 lifecycle，避免重复派生。服务 Sleep 时可按已证明的上游 IPC 继续查询，FFRT 等显式任务等待也复用该入口。
+
+FFRT 提交／普通及 executor 执行点采用一个共用 C++ 解码器，按 PID+进程生命周期+uint64 gid 关联分段执行，不把提交到执行间隔当排队、不把执行片段结束当完成。Python 仅装配源事实、管理句柄和预算内 IO 队列，worker 查询提取为一个 helper，复用现有原生调查树。修复原投影覆盖多层 investigation_parent 的信息丢失：新链保留完整 investigation_path 和真实上游叶子；旧无新增链的投影不变。
+
+事实 generation 拥有索引，pickle 清空运行句柄。仅打包 Binder 参与线程调度，C++ 留存可证明调用方区间；注册临时列不长期驻留，重复查询不重新序列化 Trace。调用／调度／执行段查询使用二分及前缀最大结束索引。原首条根因、原显式记录顺序与总查询额度保留；新追加调查升级 public-mechanisms/4-lifecycle 并进入既有分析身份，解析缓存不变。源码发行清单、绑定、UML、内外事实契约与内部 Agent 任务包同步。
+
+Clang C++17/O3/Werror 构建 build/perfsage-public-lifecycle-release-20261015.dll；统一 235 项通过。两份现有 ftrace 的源级探针分别关联出 44、10 条满足当前契约的观测 IPC 等待链，本轮最终并行验证时注册约 62ms、22ms；不是 54 个已确认根因。原六类公开机制的 32 个抽样范围对照一致，新生命周期与 task→IPC→数据库链由原生正反例及共用查询／调查路径验证。两份真实样本未命中 FFRT 生命周期，原有完整性警告保留。微测量输出见 outputs/public-lifecycle-release-source-probe.json，不宣称全任务性能提升或完整报告等价。
+
+收尾去除不完整 Binder 输入反复遍历活跃栈的平方路径，改为按 actor 的损坏事件有序索引并在完整链收敛时二分核验；调用方索引只留等待状态，FFRT 观察 ID 按进程／生命周期／gid 确定排序。30000 个未完成发送的合成压力样本，真实旧／新 C++ 源注册（含相同 Python 输入装配）约 7.11s→1.09s，约 6.53 倍；两边都返回 0 条等待所有者。该收益仅针对损坏输入的注册热点，不能当成正常任务或 4000 Trace 提速比例。输出见 outputs/public-lifecycle-damage-benchmark.json。
+
+未切换默认库或重启服务，未提交 Trace。驱动完成点、FFRT 单任务 ready／terminal 和缺失事件完整性证明仍不补造；源码中的聚合计数不能替代单任务时间。未完成 4000 Trace、真实 FFRT 生命周期或正式集群验证。
+
+## 2026-10-15 IO 核心分支不能被 Running 待确认遮蔽
+
+修复共享报告选择只检查 hypotheses／validation_hypotheses、忽略 state_analysis 已确认核心分支的问题。已有 supported 主根因保持原对象、名称与顺序；仅这些均未确认时展示已选中或已批准切换调查的 supported 分支，禁止未选中小状态和模型候选晋升。计算结果和原始 findings 不被改写，普通／Fence／启动消费共用 results 选择。窗口详情在必要时保存 original_hypothesis 审计，并用既有 wait_impact_ns 恢复 IO 已计影响。主根因和补充根因都传递既有 io_detail，JS 在每条 IO 结论下展示路径或 dev ino、请求次数和折算影响，不再丢失补充结论的其他文件明细。说明文字明确估计口径，不声称精确文件读写时长。
+
+根因和文件分摊仍由已有 C++ 内核负责，本次仅修复已确认结果的可见性和序列化／展示；没有新增 Python 归因规则，没有重新计算 IO 权重、余数或贡献总量，没有新增配置、原生 ABI 或组件依赖。对外已有 io_detail 字段复用，新增窗口 original_hypothesis 为可选审计字段；契约与迁移记录同步，类图关系／公开方法签名保持原样。
+
+使用当前实际原生库 `build/perfsage-public-lifecycle-final-20261015.dll` 集中验证：IO、状态组合、映射集成、分摊守恒、结论归并和报告合同共 103 passed / 1 failed，记录 `outputs/io-core-state-final-validation.xml`。唯一失败是 provisional 冻结摘要；使用修改前选择器和去掉本次 IO 明细投影的适配器在独立进程重现完全相同实际摘要 `0ae0c976...38335`，见 `outputs/io-display-before-validation.xml`，未重生成冻结基线。Node frame_key_evidence 用例通过。新增原生行为组合为 450 ms 总时长、254 ms Running、142 ms IO：无函数覆盖仍展示 supported IO；两个原始文件身份按 2／1 请求分配后贡献总和恰为 142 ms，主线程及窗口明细保留，已有 Running 首根因不变，缺少请求时不伪造文件根因。未自动打开报告、部署或重启服务，真实远端帧仍需用户提供对应 JSON 验收。
+
+## 2026-10-15 公开 IPC／FFRT 原生接通
+
+不是只保存研究候选：C++ public ABI 2 在当前分析线程内，对完整同步 FFRTex_task 点与 Running 求半开交集、并集合计，追加带上游源码位置及建议的执行贡献。C++ scenario ABI 2 接收原始 IPC flags，在原生整帧调查树中阻止单向调用被当作远端业务／回包等待；Python 仅装配字段、校验输入及投影诊断。缺 flags 的旧显式生命周期保持行为，已知 flags 的原生契约错误不静默绕过到 Python。新规则不重写首条根因；异步、提交、唤醒点及缺事件不充当执行证据。
+
+public-mechanisms/3-ipc-ffrt 绑定新增源码与编译摘要并进入现有分析身份，解析缓存不变。内部 Agent 交接包列出真实数值 ABI 与 schema 资源，private SDK 仍标明未实现。UML、契约、迁移和公开覆盖账本同步，IPC／FFRT 只标记子机制验证，不标记整个主题完成。
+
+使用 Clang C++17/O3/Werror 构建 build/perfsage-public-ipc-ffrt-final-20261015.dll，显式加载该库统一验证 158 项通过。现有 donghu.ftrace 与 donghu_tieba_frame.ftrace 各取 16 个范围，对比上一版库的原六类公开机制，32 个范围数值及标记索引一致；这些样本未命中新 FFRT 执行机制，新能力的原生正／反向与整帧路径由合成事实验证。样本存在原有 Trace 完整性警告，未掩盖或修改。探针累计 3200 次调用：旧库约 23.87ms、新库约 23.20ms，仅属有界内核微测量噪声范围，不宣称整体提速。报告在 outputs/public-ipc-ffrt-real-regression.json。
+
+本轮未切换默认库、未重启服务、未提交 Trace；新绑定需要重建并重新加载原生库。未验证 4000 Trace 整体耗时、完整报告等价、真实新增机制命中及私有插件装载。
+
+## 2026-10-15 IO 原始 dev／ino 展示
+
+核实共享 IO 引擎已有 raw_dev_ino 回退，路径未映射并不阻止原生归因。修正标签装配优先保留请求或 raw_identity 中的 ino_text，避免将 Trace 原始数字文本重新编码；旧版仅解码整数的显示兼容方式保持。缺少请求时的候选原因改为缺少可关联 IO 等待区间的原始 dev/ino 请求证据，避免误称路径转换失败。主线程／上游依赖共用既有规则、数值分摊及报告投影，TOP1 与其他文件均保留原始身份，不扩展请求时间关联范围。此次只调整输入标签及报告提示，C++ IO 分摊职责未新增或覆盖，ABI、缓存、类图接口不变。
+
+显式使用实际原生库 `build/perfsage-public-ipc-ffrt-final-20261015.dll`，原始身份专项、映射集成、分摊守恒／冻结行为对照及既有引擎回退用例共 25 passed，记录 `outputs/io-raw-identity-validation.xml`。覆盖转换未启用／未解析／失败／空映射、原始 inode 文本、主线程及依赖线程详情、其他 IO 文件表和完全缺失身份。初轮误用旧库触发 Scenario ABI 不匹配，已换当前构建后通过，未绕过 ABI 或修改冻结基线。未重启服务或修改真实 Trace。
+
+## 2026-10-15 P5/P6 内外演进契约与公开覆盖账本
+
+本轮仅修改离线研究、提案交接、准入和架构契约，不增加 Python 根因决策或恢复无关迁移。公开／内部用同一 evolution 工具、隔离配置与账本；核心、私有源码、运行资产分目录。新增 Analysis IR／manifest JSON schema、结构与授权验证、私有实现任务包和冻结命令检查入口，同步 UML。私有 Agent 只拿源核验候选，不能从 source_verified 跳过因果／行为／发布门禁。
+
+公开基石不以 R01 或仓库扫描计完成，新增 14 主题覆盖账本。IPC／FFRT 三个候选的 6 处原文在固定 AOSP16／OH6 Git 对象上核验并通过实际提案导入，候选未激活为线上规则。统一 64 项 IR、提案、预算、交接与架构测试通过；类图 114 类型引用校验通过。修复导入器不接受点分机制命名空间的问题，原有简单身份仍可导入。未执行内部 LLM、Linux 隔离编译、原生扩展加载、生产发布或真实 Trace 性能验证。原生 SDK／隔离宿主／独立验收与激活闭环仍待实现，脚本不能冒充这些能力。
+
+## 2026-10-15 donghu Fence 有界反推及帧前取证
+
+按用户真实例子修改 Fence 范围计算：输入两端按 Fence 开始时间找锚，经 ID 关联 CompThread；使用 CommitLayers 有效 now: 信号时刻找之前最近开始的应用帧，允许其与延迟的合成回调短暂重叠，但必须在关联 Fence 返回前完成。起始应用帧找不到时，不丢弃终端帧；以起始锚前两次 Fence 结束为下限。候选、帧前查询和图的左边界受该下限约束，不再另起一次越界 pre_frame 调查。FrameApplicationRange ABI 2 与关联指纹 /3 已接入 engine 现有身份装配，保留本轮之前已在工作区的可选 rate、uint64 transaction identity 改动。
+
+忙碌帧前准入局部迁入 perfsage_busy_frame_scope，Python 只查询与装配；纯 Sleep 不晋升长帧。长帧通过共用根因引擎分析主线程帧前加 doFrame，无匹配 RenderThread 时不联合 RenderThread／CompThread 根因，有精确匹配时沿原组合点加入。perfsage_window_submissions 统一终端与前序提交分类，长帧不输出应用未送显解释；短帧区分末帧未提交和末帧已提交但前序未提交。查询与图可以保留上下文事实，不能把邻近线程算作已匹配根因。结论 ID 继续由前轮共享原生注册表维护。
+
+最终实际构建 `build/perfsage-fence-signal-range-20261015.dll`。集中回归 122 passed / 13 failed，`outputs/fence-signal-validation.xml`；使用 HEAD 旧 Python 和先前原生库、配套 HEAD 机制基线在独立进程核验，旧版同样 13 failed（`outputs/fence-before-clean-validation.xml`），失败集合完全相同，没有新增失败，不改写冻结基线。这些旧失败包括已退役 decision_override 签名、旧长／多帧选择预期与旧图查询边界断言；未在本需求扩展修复。新增有界回溯、信号与回调重叠、无 Renderer 的主线程长帧、纯 Sleep 和两种提交分类用例通过。UML 04-kernel 已生成并验证。带 Python 绑定的微基准：四个 Fence 及两帧范围查询 200 次，平均 0.4878 ms；忙碌间隔 2000 次平均 0.0706 ms，不是端到端 Trace 性能。
+
+实际读取本机 `F:/Pythonproject/trace/donghu.ftrace`，输入 13762951～13762985 ms，确认锚为 350350／350351，对应合成为 475881／475883，终端应用帧 641508；起点应用帧缺失，截断于 350348 结束。范围为 13762918.574～13762973.498 ms（54.924 ms），doFrame 自身 36.027 ms，帧前 18.897 ms。实际结果命中长帧，根因为 measure高负载，主线程独立取证，无 android_frame_scope／frame_composition_scopes，无越界独立 pre_frame 分析。报告与原始窗口结果仅写入忽略的 `outputs/donghu-fence-bounded-preview/`，未提交 Trace、未自动打开或重启服务。
+
+## 2026-10-15 自演进离线提案交接门禁
+
+补齐 Python 离线 IO/研究编排职责：`evolution.review` 提供导出增量包、导入 Luna 提案、来源核验；`EvolutionStore.candidates` 按正文摘要去重保存提案和独立来源复核状态。仓库仅来自服务端配置及 include 范围，核对 commit、普通文件模式、blob、仓库来源、原文和精确连续行号。拒绝路径穿越、伪造仓库、错行/伪造摘录和内部域越权；关闭 Git 懒拉取和 replace-object，缓存已读 blob、提交可用性与 origin。源码、Git、网络 IO 均在短数据库事务外。此处不是已迁移的在线计算职责，不新增 C++ 规则或恢复其他迁移。
+
+脚本新增 export-research/import-proposals/review-candidates，导出默认仅 public，预算延迟项可供人工研究；模型研究和手工导出共用已有库存，不重复扫描源码。导入已核验状态固定为 source_verified_pending_behavior_review，不自动通过因果/行为审查、不写 releases、不热装载在线内核。内部导入/导出分别显式授权，默认不处理。原有配置与后台服务不自动启动或修改，周发布版本管理仍暂缓。
+
+18 项集中测试通过：幂等、原文/行号/摘要/来源篡改、危险路径、内部域隔离、预算延迟导出、无发布副作用、CLI 实际调用和 CRLF/空行边界；记录 `outputs/evolution-review-delivery-validation.xml`。实际导入 Luna R01 补充包 4 项/80 条证据，全部来源通过；重复导入仍为 4 条候选、0 模型调用账目、0 发布记录，位于 `outputs/evolution-review-smoke/state`。06-code-evolution UML 110 类校验通过。本轮未修改分析计算、不改变已有根因、不切换服务；仍缺独立因果/行为评测和批准发布闭环，不能标为 P6 全部完成。
+
+## 2026-10-15 原 9 项 Fence 回归失败修复
+
+9 项并非九套根因规则出错。共同原因是 `native/fence_chain.cpp::classify_marker` 将 `rate:` 错当作 CommitLayers 的必要身份字段：`CommitLayers vsyncId:98` 前驱被丢弃，导致 Fence gap 起点为 -1，窗口不生成查询；新一轮无 rate 的提交也被丢弃，导致旧应用内容复用诊断缺失。因此批量三阶段、无 RS 的直接路径、整链范围，以及 Running/Runnable/IO/阻塞/纯 Sleep 五种帧前范围断言共同失败。
+
+修复在既有 C++ 共用分类器完成：保留 CompThread_ 线程、准确点位形状及 vsyncId，rate 可选；不接纳 bookkeeping/相似名称/无身份点位。Python 不新增准入规则。ASSOCIATION_VERSION 进入分析 fingerprint 以免复用漏前驱的旧结果，解析缓存不变。`tests/test_reverse_fence_chain.py` 原有所有代码和断言保持，仅新增 18 行、5 项正反例。
+
+新原生库 `build/perfsage-fence-marker-fix-20261015.dll` 构建通过。统一回归 156 项：154 passed / 2 failed，记录 `outputs/fence-marker-fix-validation.xml`；其中 reverse_fence_chain 原 17 项（含原失败的 9 项）及新增 5 项全部通过。另外两项是 `test_frame_composition_scope::test_composition_can_supply_the_same_frames_root_and_evidence`（insufficient 而非预期 supported）与 `test_window_gap_scope::test_window_ending_in_gap_uses_next_same_thread_frame_identity`（选择 1 而非 2）；在修复前 `perfsage-r01-research-v2-20261015.dll` 也分别复现，未改其断言，不列入本次原 9 项已解决的范围。不能声称所有窗口回归已通过。
+
+500 次本机微基准：resolve 平均修复后 0.3934 ms、修复前 0.3291 ms；修复后恢复原来丢弃的前驱处理，gap_start 从 -1 恢复为 5。仅边界微测量，不宣称加速或代表真实吞吐。没有真实 Trace/4000 份验证，未切换服务默认库、未重启。
+
+## 2026-10-15 R01 绘制与送显研究落地
+
+复核 Luna 首批及补充产物，固定四个上游组件提交；`scripts/verify_r01_research.py` 检查 30 个文件 blob 和 80 段连续原文，均吻合。核验 BLAST BBQSurface 覆写和 exact frameNumber 元数据通路，纠正从 Surface 默认 BAD_VALUE 推断所有路径不通的错误。该源码事实不等于目标设备运行路径或成功送显。
+
+`native/transaction_identity.h` 为 Fence 链与公开命令解释共用的原子 PID/uint64-index 解析，不再使用正则提取有效前缀后忽略坏尾部。最大 uint64 不经 signed stoll，Python 投影为十进制字符串；截断、重复、溢出及非法成员整体不关联。`public_mechanisms.cpp` 增加 CommitLayers 任务内实测 Running 的阶段解释，保持未提供 Repaint、Fence 信号、排队身份时不推断完成或排队原因。计算在 C++，Python 只装配及投影。
+
+公开机制基线为 public-mechanisms/2-r01，加入分析 fingerprint，绑定规范化数据摘要。命中后从离线基线携带源码提交、blob、符号、行号及调查/验证建议；不在分析时联网调研或调用模型，默认仅上游参考，不批准设备代码修改。结论归并/外存摘要保留 code_guidance，报告安全过滤官方 HTTPS 链接并折叠展示。未覆盖外部 Trace，无原始数据删除、服务切换或自动打开报告。
+
+原生完整构建产物：`build/perfsage-r01-research-v2-20261015.dll`。实际绑定该库运行 R01、公开机制、共用调查及结论归并 105 passed，记录 `outputs/r01-final-validation.xml`；Node 的 r01_source_guidance 和 frame_key_evidence 两组通过，04-kernel UML 校验通过。完整 Fence 历史套件 8 passed / 9 failed；同一当前 Python 树绑定旧 `perfsage-conclusion-id-v3-20261015.dll` 仍为同样 9 项失败，未重生成冻结基线或扩大修改。需要单独排查既有窗口选择/复用诊断的回归，不能据本批测试宣称完整 Fence E2E 已通过。
+
+本地微基准（1000 次）：32 条事务批次经 Python 装配+原生解析+结果投影均值 0.3588 ms；单个阶段解释含源码指导投影均值 0.0682 ms。只是本机边界开销，不是 4000 份 Trace 吞吐或相对旧实现的加速证明。产品 ReceiveVsync/Marsh 发射源、Fence 稳定身份及卓易通桥仍缺证据，保留既有设备路径，不新增猜测关联。本轮不扩展每周版本管理设计。
+
+## 2026-10-15 单帧根因 ID 唯一
+
+按最新要求取消结论去重中的 scope、线程、锁组、请求及 marker 完整性分区，单帧同一规范 root_cause_id 只输出一条。C++ ConclusionMerge ABI 3 负责统一归并及通用根因升级后的闭包收敛；Python 装配实际归属和证据并保留多来源详情。Java 锁旧归并函数及窗口按标题／ID 预先筛选已移除，避免另一条路径丢失证据。修复规范 ID 被旧 state_hypothesis 覆盖、单条原始来源 ID 在重复合并时迟到追加的问题。报告增加折叠的来源证据，说明帧内／上游／未确认关联及实际 TID；模型候选仍单列，不把标签归并当成新增因果证明。
+
+原生构建：`PYTHONPATH=src outputs/workbench-local/venv/Scripts/python.exe -m perfsage.vnext.build_native --output build/perfsage-conclusion-id-v3-20261015.dll`。集中回归显式指定该 DLL，结论、锁组、状态、双帧、问题概览、报告资产及阶段解释共 202 passed，JUnit 为 `outputs/conclusion-id-v3-validation.xml`；三组 Node 报告用例通过，04-kernel UML 验证通过。没有重生成冻结基线。
+
+对已保存真实结果 `outputs/jr1008/workspace/review/analysis.json` 重投影，4 个问题帧、10 条结论的帧内 ID 均唯一，4 条包含合并证据。使用 HEAD 原实现和先前 ABI 2 DLL 另进程对照，四帧原第一条名称、rank 和已计影响均保持。实际原生调用 128 条混合归属同 ID、重复 2000 次，平均每批 0.0539 ms；该数值仅是归并内核微基准，不代表 Trace 分析速度。预览及核验数据位于 `outputs/conclusion-id-v3-preview/`。未部署、未切换服务默认库、未重启或自动打开报告；部署需要构建 ABI 3 库并重新生成报告。
+
 ## 2026-10-15 工作台大小分析队列
 
 新增 `analysis_queues` 窄调度策略，由 Scheduler 接入真实启动路径；worker_capacity 只从冻结输入计数。大小队列共享部署 worker 上限并互留容量，不修改已启动任务的冻结分配。尚未展开的输入保守归大队列。仅涉及 Python 接入与运行编排；根因、统计与缓存版本保持不变。验收覆盖阈值、迟到小任务、大任务防饥饿及单 worker 轮换。
@@ -4002,3 +4094,9 @@ P4 节点输入后续：runtime.source_materialization 流式交付对象源，a
 - workbench.job_intents 保存稳定任务／控制修订／动作通知，真实 jobs 继续为唯一任务权威；普通创建、恢复、取消及 attempt 认领使用同事务通知。schema 5 增加通知表及控制修订，不修改分析缓存版本。
 - 调度器删除每 tick 全历史取消扫描，改为索引有界读取；升级及启动一次性补齐旧取消意图。引擎运输在 SQL 外执行，未接受／异常保留通知并轮转，锁住的引擎不阻塞后续任务通知。
 - 集中验证 81 passed（67.81 秒），公平重投／迁移补验 7 passed（7.89 秒）；UML 02-runtime 的 109 类校验通过。冻结输出、C++ 规则与其他窗口修改保留。生产服务未重启、集群未启用；后续继续节点物化与控制器组合，不把本模块当作 P4/P5/P6 全部完成。
+
+2026-10-15：修复低覆盖 Running 只产生未确认占位且丢失具体点位解释的问题。C++ 负责低于既有高负载门槛的 marker 准入，取消旧 1% 覆盖率上限，保留 API 线索分类并增加通用具体调用线索，拒绝通用绘制包装。共用状态解释入口输出 candidate / 非因果 / 未知影响量，其他状态已确认根因独立保留。新增 inflate 仅解释 450ms 范围 2%、Running 254ms、IO 142ms 的实际原生路径行为测试；不将 9ms 点位夸大为 254ms 负载归因，不变更原始首根因审计身份。
+
+补充：启动等待入口 analyze_state_mix 同样委托 select_attribution_states，复用与普通帧／窗口相同的原生备用状态选择，避免只修复帧入口而遗漏启动。新增占比超过 60% 的未归因 Running 测试和明确 Running 根因保持原选择的对照测试。
+
+本次验证完成：显式加载 build/perfsage-running-marker-final-20261015.dll，170 项 Python 行为测试通过，覆盖特殊点位准入、450ms 混合状态报告、dominant Running 备用取证、启动等待、whole-frame 内核、统计投影及根因 ID 合并。前端 frame_key_evidence 与 frame_scheduler_table 直接执行通过（node --test 的子进程隔离在当前沙箱被 EPERM 阻止，改用直接执行同一测试文件）。结果 outputs/running-marker-final-validation.xml。原生 MediaCodec 同证据前后对照返回完全一致；微基准见 outputs/running-marker-native-performance.json，仅为小接口调用测量，不代表端到端性能。首轮新包装过滤测试发现的 Choreographer 前缀长度错误已修正，最终库复验全部通过。没有替换工作台默认动态库或重启服务，运行环境需要重建／加载包含新增原生接口的库。

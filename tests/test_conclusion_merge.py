@@ -46,6 +46,14 @@ def test_scheduler_state_wrapper_uses_the_actual_mechanism():
     assert len(output)==1 and output[0]['state_hypothesis']==extra['state_hypothesis']
 
 
+@pytest.mark.parametrize('wrapper',['paired_sleep','fence_stage:composition','pre_frame:gc_pause'])
+def test_all_path_wrappers_share_the_underlying_conclusion_id(wrapper):
+    extra=cause(wrapper,state_hypothesis=dict(mechanism='gc_pause'),thread_id=10)
+    output=append_explanations([cause(thread_id=7)],[extra],context=frame_context())
+    assert len(output)==1 and output[0]['root_cause_id']=='gc_pause'
+    assert append_explanations(output,[extra],context=frame_context())==output
+
+
 @pytest.mark.parametrize('source',['trace_mechanism','deterministic_explanation','trace_interval_work'])
 def test_generic_function_is_not_repeated_by_another_explanation_path(source):
     first=dict(root_cause='JSON.parse高负载',root_cause_id='function_load',rank=1,
@@ -58,24 +66,28 @@ def test_generic_function_is_not_repeated_by_another_explanation_path(source):
     assert output[0]['original_root_cause_id']=='function_load'
 
 
-@pytest.mark.parametrize('change',[
-    dict(trace_markers=[marker(tid=8)]),
-    dict(trace_markers=[marker(start=10_000_000)]),
-    dict(root_cause_id='jit_compile'),
-    dict(source='llm',status='candidate'),
-    dict(trace_markers=[dict(name='WaitForGcToComplete',start_ns=0,end_ns=4_000_000)]),
+@pytest.mark.parametrize('change,count',[
+    (dict(trace_markers=[marker(tid=8)]),1),
+    (dict(trace_markers=[marker(start=10_000_000)]),1),
+    (dict(root_cause_id='jit_compile'),2),
+    (dict(source='llm',status='candidate'),2),
+    (dict(trace_markers=[dict(name='WaitForGcToComplete',start_ns=0,end_ns=4_000_000)]),1),
+    (dict(status='insufficient'),1),
 ])
-def test_distinct_or_incomplete_evidence_is_not_collapsed(change):
+def test_public_id_groups_evidence_but_keeps_other_mechanisms_and_candidates_separate(change,count):
     first=cause();extra=dict(cause(),**change)
-    assert len(append_explanations([first],[extra]))==2
+    assert len(append_explanations([first],[extra]))==count
 
 
 def test_different_request_identities_are_preserved_even_at_same_callsite():
     first=cause('network_wait',network_detail=dict(request_id='one'))
     extra=cause('network_wait',network_detail=dict(request_id='two'))
-    assert len(append_explanations([first],[extra]))==2
+    output=append_explanations([first],[extra])
+    assert len(output)==1
+    assert output[0]['network_detail']==first['network_detail']
+    assert output[0]['merged_explanations'][0]['network_detail']==extra['network_detail']
     extra=cause('network_wait',request_id='two')
-    assert len(append_explanations([first],[extra]))==2
+    assert len(append_explanations([first],[extra]))==1
 
 
 def test_additional_identity_information_does_not_hide_a_proven_duplicate():
@@ -112,16 +124,17 @@ def frame_context():
         sleep_investigation=dict(blocker_ranking=[dict(thread_id=10),dict(thread_id=11)])))
 
 
-def test_same_root_id_groups_main_render_and_composition_but_keeps_blockers_separate():
+def test_same_root_id_groups_all_origins_and_preserves_scope_in_details():
     first=cause(thread_id=7);first['rank']=1
     extras=[]
     for tid in (8,9,10,11):
         item=cause('blocker_runtime_gc_pause' if tid==8 else 'runtime_gc_pause',thread_id=tid)
         item['trace_markers']=[marker(tid=tid,start=tid*10_000_000)];extras.append(item)
     output=append_explanations([first],extras,context=frame_context())
-    assert [(row['root_cause_id'],row['root_cause_scope']) for row in output]==[
-        ('gc_pause','frame_thread'),('gc_pause','blocking_dependency')]
-    assert len(output[0]['trace_markers'])==3 and len(output[1]['trace_markers'])==2
+    assert len(output)==1 and output[0]['root_cause_id']=='gc_pause'
+    assert output[0]['root_cause_scopes']==['frame_thread','blocking_dependency']
+    assert set(output[0]['root_cause_thread_ids'])=={7,8,9,10,11}
+    assert len(output[0]['trace_markers'])==5
     assert output[0]['root_cause']==first['root_cause'] and output[0]['impact_duration_ms']==4
     assert append_explanations(output,extras,context=frame_context())==output
 
@@ -148,16 +161,30 @@ def test_render_thread_waking_main_is_still_a_frame_root():
 
 def test_unrelated_thread_is_not_assumed_to_be_a_blocker():
     output=append_explanations([cause(thread_id=7)],[cause(thread_id=99)],context=frame_context())
-    assert len(output)==2 and output[1]['root_cause_scope']=='unresolved'
+    assert len(output)==1
+    assert output[0]['root_cause_scopes']==['frame_thread','unresolved']
+    assert output[0]['merged_explanations'][0]['root_cause_scope']=='unresolved'
 
 
-def test_java_same_group_in_opposite_scopes_is_not_premerged():
+def test_java_same_group_in_opposite_scopes_shares_one_public_conclusion():
     name='monitor contention with owner Worker (12) at void foo() waiters=1 blocking from foo'
     first=cause('lock_contention',thread_id=7);first['trace_markers']=[marker(name=name)]
     extra=cause('android_monitor_wait',thread_id=10);extra['trace_markers']=[marker(tid=10,name=name)]
     output=append_explanations([first],[extra],context=frame_context())
-    assert len(output)==2 and {row['root_cause_id'] for row in output}=={'java_monitor'}
-    assert {row['root_cause_scope'] for row in output}=={'frame_thread','blocking_dependency'}
+    assert len(output)==1 and output[0]['root_cause_id']=='java_monitor'
+    assert output[0]['root_cause_scopes']==['frame_thread','blocking_dependency']
+    assert len(output[0]['lock_events'])==2
+
+
+def test_primary_lock_kind_from_its_hypothesis_uses_the_same_registry_as_markers():
+    context=frame_context()
+    context['hypotheses']=[dict(mechanism='lock_contention',wait_detail=dict(lock_kind='art_runtime_lock'))]
+    first=cause('lock_contention');first.pop('trace_markers')
+    extra=cause('android_monitor_wait')
+    extra['trace_markers']=[marker(name='Lock contention on InternTable lock (owner tid: 42)')]
+    output=append_explanations([first],[extra],context=context)
+    assert len(output)==1 and output[0]['root_cause_id']=='art_runtime_lock'
+    assert output[0]['root_cause']=='lock_contention' and output[0]['impact_duration_ms']==4
 
 
 def test_same_root_collects_distinct_requests_in_details_for_known_scope():
@@ -178,16 +205,17 @@ def test_distinct_java_lock_locations_are_retained_as_events_in_one_root():
     assert 'lock_group' not in output[0]
 
 
-def test_problem_summary_keeps_frame_and_upstream_roots_distinct():
+def test_problem_summary_counts_shared_conclusion_once():
     from perfsage.vnext.problem_overview import cause_summary
     rows=append_explanations([cause(thread_id=7)],[cause('blocker_gc_pause',thread_id=10)],context=frame_context())
     summary=cause_summary(frame_context(),dict(root_cause='gc_pause',analysis_results=rows),
         dict(status='supported',mechanism='gc_pause',candidate_impact_ns=4_000_000))
-    assert len(summary)==2 and summary[0]['key']!=summary[1]['key']
+    assert len(summary)==1
 
 
 @pytest.mark.parametrize('raw,kind,expected',[
     ('blocker_runtime_gc_pause','','gc_pause'),
+    ('blocker_pre_frame:blocker_runtime_gc_pause','','gc_pause'),
     ('scheduler_repeated_art_runtime_lock_abc','art_runtime_lock','art_runtime_lock'),
     ('java_lock_abc','java_monitor','java_monitor'),
     ('pre_frame:cpu_scheduling_delay','','cpu_scheduling_delay'),
@@ -204,7 +232,9 @@ def test_native_registry_is_shared_and_canonical_ids_are_stable(raw,kind,expecte
 def test_pre_frame_activity_does_not_claim_current_frame_causality():
     extra=cause('pre_frame:gc_pause',thread_id=7,analysis_context='pre_frame')
     output=append_explanations([cause(thread_id=7)],[extra],context=frame_context())
-    assert len(output)==2 and output[1]['root_cause_scope']=='unresolved'
+    assert len(output)==1 and output[0]['root_cause_scope']=='frame_thread'
+    assert output[0]['merged_explanations'][0]['analysis_context']=='pre_frame'
+    assert output[0]['merged_explanations'][0]['root_cause_scope']=='unresolved'
 
 
 def test_supplementary_state_keeps_its_own_recursive_dependency():
@@ -223,5 +253,33 @@ def test_compact_external_summary_preserves_causal_scope_and_original_identity()
     rows=append_explanations([cause(thread_id=7)],[cause('blocker_gc_pause',thread_id=10)],context=frame_context())
     summary=_frame_summary(dict(frame_key='one',target=dict(root_cause='gc_pause',analysis_results=rows)))
     projected=summary['target']['analysis_results']
-    assert [row['root_cause_scope'] for row in projected]==['frame_thread','blocking_dependency']
-    assert projected[1]['original_root_cause_id']=='blocker_gc_pause'
+    assert len(projected)==1
+    assert projected[0]['root_cause_scopes']==['frame_thread','blocking_dependency']
+    assert 'blocker_gc_pause' in projected[0]['original_root_cause_ids']
+
+
+def test_promoted_generic_root_closes_previously_distinct_groups_and_is_idempotent():
+    from perfsage.analysis.conclusion_merge import merge_conclusions
+    first=dict(root_cause='original primary',root_cause_id='function_load',rank=1,
+        primary_function='JSON.parse',primary_function_markers=[marker(name='JSON.parse')],
+        impact_duration_ms=3,state_hypothesis=dict(mechanism='function_load'))
+    specific=cause('json_parse',network_detail=dict(request_id='different investigation'))
+    specific['trace_markers']=[marker(start=10_000_000,name='JSON.parse')]
+    promoter=cause('json_parse');promoter['trace_markers']=[marker(name='JSON.parse')]
+    output=merge_conclusions([first,specific,promoter])
+    assert len(output)==1 and output[0]['root_cause_id']=='json_parse'
+    assert output[0]['root_cause']=='original primary' and output[0]['impact_duration_ms']==3
+    assert merge_conclusions(output)==output
+
+
+def test_conflicting_request_metadata_does_not_disable_public_id_deduplication():
+    first=cause('network_wait',request_id='one',network_detail=dict(request_id='nested'))
+    extra=cause('network_wait',request_id='two')
+    output=append_explanations([first],[extra])
+    assert len(output)==1 and output[0]['request_ids']==['one','two']
+    assert output[0]['network_detail']==first['network_detail']
+
+
+def test_same_id_is_preserved_for_each_separate_frame():
+    from perfsage.analysis.conclusion_merge import merge_conclusions
+    assert len(merge_conclusions([cause()]))==len(merge_conclusions([cause()]))==1
