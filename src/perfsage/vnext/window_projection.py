@@ -136,7 +136,12 @@ def project_window_result(selection: WindowSelection, ranked: RankedCandidates, 
                            details[0]['conclusion']=='D状态增加' or
                            details[0]['conclusion'].endswith('阻塞线程根因待确认')) else
                           '帧间隔原因待确认' if interval_basis else '长帧原因待确认')
-            observations.append(dict(title='绘帧间隔' if interval_basis else '绘帧耗时',
+            if frame_decision.get('basis')=='delivery_cycles':
+                delivery=frame_decision['delivery_cycles'];cycle=delivery['frames'][delivery['selected_frame']]
+                observations.append(dict(title='鸿蒙VSync交付周期',status='observed',
+                    evidence='链路就绪前错过 %d 个已观测鸿蒙VSync；依据：%s。' %
+                    (cycle['missed_cycles'],'信号时间戳' if cycle['clock_source']=='rs_signal_timestamp' else '接收回调时刻（信号时间戳缺失）')))
+            else:observations.append(dict(title='绘帧间隔' if interval_basis else '绘帧耗时',
                                      status='observed',
                                      evidence='%.2f ms；阈值 %.2f ms；%s' % (duration,
                                                                          frame_decision['threshold_ns']/1e6,
@@ -325,17 +330,13 @@ def project_interval_chart(plan: IntervalChartPlan, tracks, truncated, long_fenc
                     if gap_ns is None:
                         continue
                     event_label = 'PresentFence 间隔超过2帧（%.2f ms）' % (gap_ns/1e6)
-                evidence_events.append(dict(id=event['id'], label=event_label, rank=1))
+                evidence_events.append(dict(id=event['id'], label=event_label))
                 found += 1
-                if found >= 4 and label != 'PresentFence 等待':
-                    break
-            if found >= 4 and label != 'PresentFence 等待':
-                break
     return dict(source_kind='fence_window_cohort', title='区间及前序关键线程时序',
                 start_ns=beginning, end_ns=end_ns,
                 duration_ms=duration, main_thread_key=str(main_tid or tids[0]), tracks=tracks,
                 focus=dict(start_ms=boundary, end_ms=duration),
-                evidence_events=evidence_events, evidence_cause='区间关键事件',
+                selection_events=evidence_events, evidence_events=[],
                 interval_regions=[dict(label='前序区间', start_ms=0, end_ms=boundary),
                                   dict(label='观测区间', start_ms=boundary, end_ms=duration)],
                 truncated=truncated)

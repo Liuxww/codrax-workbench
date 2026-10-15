@@ -174,6 +174,8 @@ def _check_native(path):
             'perfsage_frame_composition_create','perfsage_frame_composition_query','perfsage_frame_composition_free')))
     capabilities['fence_application_range']=(fence_chain_abi==6 and
         hasattr(library,'perfsage_fence_application_range'))
+    capabilities['harmony_delivery_cycles']=(hasattr(library,'perfsage_delivery_cycle_abi') and
+        int(library.perfsage_delivery_cycle_abi())==1 and hasattr(library,'perfsage_delivery_cycles'))
     capabilities['problem_statistics']=all(hasattr(library,name) for name in ('perfsage_problem_impacts','perfsage_problem_totals'))
     investigation_abi=None
     if hasattr(library,'perfsage_investigation_batch_abi'):

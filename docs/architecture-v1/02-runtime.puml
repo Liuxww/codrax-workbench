@@ -26,7 +26,9 @@ class WorkPlanner <<service>> {
   +allocate_investigation(candidates, policy, plan_revision): BudgetLedgerRef
   +local DelegationHistory incrementally replays ordered receipt headers via native counters; distributed frozen budget pending
   +coordinator.freeze_population: immutable measured-population ref fenced to all Trace commits; not candidate allocation
-  +coordinator.freeze_investigation: native ordered-prefix reservations bound to population/candidate refs; consumption pending
+  +coordinator.freeze_investigation: native ordered-prefix reservations bound to population/candidate refs
+  +InvestigationConsumption.execute(lease, observation, prepare, invoke): result ref; separate deepening task/grant required
+  +reserved -> running -> complete; uncertain outcomes require reconciliation, never automatic reinvocation
   +freeze_request(sources, prepared_ref, configuration, domain, revision): ObjectRef
   +runtime plan(task): sealed-input case WorkUnits + dependent unified-result; no Trace reads
 }

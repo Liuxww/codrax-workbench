@@ -367,7 +367,7 @@ class DurableTaskRepository:
         row=db.execute('SELECT * FROM runtime_unit WHERE unit_id=?'+self.database.row_lock,(lease.unit_id,)).fetchone()
         unit=_unit(row['descriptor'])
         grant=db.execute('SELECT state FROM runtime_grant WHERE grant_ref=?',(lease.grant_ref,)).fetchone()
-        if (task.cancel_revision is not None or task.status in ('cancelled','failed','completed')
+        if (unit.request_revision!=task.request_revision or task.cancel_revision is not None or task.status in ('cancelled','failed','completed')
                 or row['status']!='leased' or row['owner_id']!=lease.owner_id or row['fence_epoch']!=lease.fence_epoch
                 or row['grant_ref']!=lease.grant_ref or row['expires_at']<=self.clock() or not grant or grant['state']!='active'):
             raise StaleLease('consumer owner or request no longer current')
@@ -401,6 +401,7 @@ class DurableTaskRepository:
             return ObjectRef(**json.loads(row['result_ref']))
 
     def finish_investigation(self,lease,plan,observation_id,result):
+        if result.schema_version!='codrax-investigation-result/1':raise ValueError('invalid investigation result schema')
         if result.access_domain!=plan.access_domain:raise PermissionError('investigation result domain differs')
         with self.database.transaction(write=True) as db:
             self._consumer(db,lease,plan)

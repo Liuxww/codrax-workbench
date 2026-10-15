@@ -142,7 +142,7 @@
     },
     "WorkPlanner": {
       "kind": "service",
-      "implementation": "runtime.work_planner.WorkPlanner freezes source plan/2; runtime.investigation_plan.InvestigationPlans freezes native prefix reservations over population/candidate refs; consumption and baseline-only adapters pending",
+      "implementation": "runtime.work_planner.WorkPlanner freezes source plan/2; InvestigationPlans freezes native prefix reservations; InvestigationConsumption fences trusted prepare/invoke ports; executable source/model adapters and baseline-only support pending",
       "members": [
         "plan(manifest, scope): WorkUnitStream",
         "plan_measurements(manifest, authority): WorkUnitStream",
@@ -150,7 +150,9 @@
         "allocate_investigation(candidates, policy, plan_revision): BudgetLedgerRef",
         "local DelegationHistory incrementally replays ordered receipt headers via native counters; distributed frozen budget pending",
         "coordinator.freeze_population: immutable measured-population ref fenced to all Trace commits; not candidate allocation",
-        "coordinator.freeze_investigation: native ordered-prefix reservations bound to population/candidate refs; consumption pending",
+        "coordinator.freeze_investigation: native ordered-prefix reservations bound to population/candidate refs",
+        "InvestigationConsumption.execute(lease, observation, prepare, invoke): result ref; separate deepening task/grant required",
+        "reserved -> running -> complete; uncertain outcomes require reconciliation, never automatic reinvocation",
         "freeze_request(sources, prepared_ref, configuration, domain, revision): ObjectRef",
         "runtime plan(task): sealed-input case WorkUnits + dependent unified-result; no Trace reads"
       ]
@@ -447,6 +449,7 @@
         "select_application_window(raw frame markers): WindowPlan",
         "select_legacy_fence(application frames, endpoint streams): WindowPlan",
         "select_fence_application_range(marker catalogue, application frames): RangePlan",
+        "delivery_cycles(stages, Harmony RS VSync, present anchors): DeliveryCyclePlan",
         "match_application_frames(selected frames, optional chains): Associations",
         "register_frame_compositions(marker catalogue, platform): CompositionIndex",
         "match_frame_compositions(index, exact frames): OptionalThreadScopes"

@@ -34,11 +34,18 @@ vm.createContext(context);vm.runInContext(source.slice(start,end),context);
  assert.strictEqual(draft[0].version_id,'version1');
  assert.strictEqual(draft[0].query_id,'files1');assert.strictEqual(draft[0].side,'target');
  draft=context.versionSelectionDraft();assert.strictEqual(draft[0].side,'target');assert.strictEqual(draft[0].selection_id,'target-1');
+ let release;context.request=async()=>await new Promise(resolve=>{release=resolve});
+ const pending=context.loadVersionFiles(groups[0]);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.strictEqual($('version-target-1-files').children[0].tag,'p');
+ assert($('version-target-1-files').children[0].text.includes('正在读取该版本的文件清单'));
+ release({query_id:'files2',status:'found',file_count:3,trace_count:3});await pending;
+ assert($('version-target-1-files').children[0].text.includes('全部 3 个文件'));
  result={query_id:'empty',status:'not_found',file_count:0};await context.loadVersionFiles(groups[0]);
- assert.throws(()=>context.versionSelectionDraft(),/没有文件/);
+ assert.throws(()=>context.versionSelectionDraft(),/还没有读到文件清单/);
  context.request=async()=>{context.state.generation++;return {query_id:'stale',items:[{id:'wrong'}]}};
  await context.loadVersionFiles(groups[0]);assert.strictEqual(groups[0].files,null);
- assert.throws(()=>context.versionSelectionDraft(),/尚未完成/);
+ assert.throws(()=>context.versionSelectionDraft(),/还没有读到文件清单/);
 })().catch(error=>{console.error(error);process.exitCode=1});
 """
     subprocess.run([node,'-'],input=script,text=True,encoding='utf8',cwd=str(root),check=True,timeout=20)

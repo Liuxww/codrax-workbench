@@ -54,7 +54,7 @@ def select_application(request,trace,lookback_ns,fences,swaps_query,facts_query=
 def select(request,trace,base_decision,lookback_ns,fences,swaps_query,facts_query=None):
     platform=trace.raw.get('_analysis_platform',request.frame_platform)
     result=resolve(trace.raw,request.start_ns,request.end_ns,platform)
-    window_plan=select_window(result,base_decision['threshold_ns'])
+    window_plan=select_window(result,base_decision['threshold_ns'],raw=trace.raw)
     selected=set(window_plan['selected_chains'])
     chains=[chain for i,chain in enumerate(result['chains']) if i in selected]
     frames=[chain['application'] for chain in chains]

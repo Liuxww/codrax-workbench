@@ -11,8 +11,8 @@ function randomId() {
 }
 const state = {user: null, csrf: '', project: null, projects: [], datasets: [], jobs: [], profiles: [], generation: 0, jobCursor: null, datasetCursor: null, selectedJob: null, detailRevision: 0, pending: null, reruns: new Map(), polling: false, inputLimits: {}};
 const versionGroups = [
-  {id:'target-1',product:'version-product',version:'version-number'},
-  {id:'target-2',product:'version-target-2-product',version:'version-target-2-number'}
+  {id:'target-1',label:'数据组 1',product:'version-product',version:'version-number'},
+  {id:'target-2',label:'数据组 2',product:'version-target-2-product',version:'version-target-2-number'}
 ];
 let versionImportPending = null;
 async function loadVersionDatasets(generation=state.generation) {
@@ -72,14 +72,25 @@ async function loadVersionChoices(group,action) {
     $('version-status').textContent=result.items.length?'请选择产品和版本，将自动纳入该版本的全部文件。':'内部工具未返回可选数据。';
   } finally {group.loading=false;}
 }
+function loadingLine(text) {return node('p',text,'loading-line');}
 async function loadVersionFiles(group) {
   group.revision=(group.revision || 0)+1;group.files=null;
   const generation=state.generation,revision=group.revision;
   const container=$('version-'+group.id+'-files');container.replaceChildren();
   if(!$(group.version).value) return;
   if(group.versionsProduct!==$(group.product).value) throw new Error('产品已改变，请重新加载版本。');
-  const result=await request(versionQueryPath()+'summary',{method:'POST',body:{parent_query_id:group.versionsQuery,selected_id:$(group.version).value}});
+  // The provider can take seconds: show that the file list is still arriving so the
+  // version is not mistaken for ready.
+  container.append(loadingLine(`${group.label} 正在读取该版本的文件清单…`));
+  let result;
+  try {
+    result=await request(versionQueryPath()+'summary',{method:'POST',body:{parent_query_id:group.versionsQuery,selected_id:$(group.version).value}});
+  } catch(error) {
+    if(generation===state.generation && revision===group.revision) container.replaceChildren();
+    throw error;
+  }
   if(generation!==state.generation || revision!==group.revision) return;
+  container.replaceChildren();
   group.files=result;
   if(!result.file_count) {container.append(node('p',result.status==='ambiguous'?'版本数据存在歧义，请重新选择。':'该版本没有文件。'));return;}
   container.append(node('p',`已纳入该版本全部 ${result.file_count} 个文件（${result.trace_count} 份 Trace${result.test_case_count ? `，${result.test_case_count} 个用例` : ''}），无需选择文件；运行分析时自动下载。`));
@@ -91,7 +102,7 @@ function versionSelectionDraft() {
   for(const group of versionGroups) {
     const product=$(group.product).value,version=$(group.version).value;
     if(!product && !version) continue;
-    if(!product || !version || !group.files?.file_count) throw new Error(`${group.id} 的产品、版本尚未完成或没有文件；请等待版本加载、补齐或清空产品。`);
+    if(!product || !version || !group.files?.file_count) throw new Error(`${group.label} 还没有读到文件清单：请选择产品和版本，或等待数据加载完成后再创建。`);
     groups.push({selection_id:group.id,side:'target',product_id:product,version_id:version,query_id:group.files.query_id});
   }
   if(!groups.length) throw new Error('至少选择一组数据。');

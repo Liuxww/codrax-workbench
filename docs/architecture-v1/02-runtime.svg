@@ -33,26 +33,28 @@
 <!-- WorkPlanner -->
 <g id="node2" class="node">
 <title>WorkPlanner</title>
-<polygon fill="#f3f4f6" stroke="none" points="1637.49,-1826 1637.49,-1867 2478.2,-1867 2478.2,-1826 1637.49,-1826"/>
-<text xml:space="preserve" text-anchor="start" x="2029.86" y="-1850.1" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="2016.62" y="-1836.4" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">WorkPlanner</text>
-<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1806" font-family="Consolas" font-size="12.00">+plan(manifest, scope): WorkUnitStream</text>
-<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1775.6" font-family="Consolas" font-size="12.00">+plan_measurements(manifest, authority): WorkUnitStream</text>
-<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1745.2" font-family="Consolas" font-size="12.00">+admit_deep_evidence(problem_scopes, coverage): WorkUnitStream</text>
-<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1714.8" font-family="Consolas" font-size="12.00">+allocate_investigation(candidates, policy, plan_revision): BudgetLedgerRef</text>
-<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1684.4" font-family="Consolas" font-size="12.00">+local DelegationHistory incrementally replays ordered receipt headers via native counters; distributed frozen budget pending</text>
-<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1654" font-family="Consolas" font-size="12.00">+coordinator.freeze_population: immutable measured&#45;population ref fenced to all Trace commits; not candidate allocation</text>
-<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1623.6" font-family="Consolas" font-size="12.00">+coordinator.freeze_investigation: native ordered&#45;prefix reservations bound to population/candidate refs; consumption pending</text>
-<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1593.2" font-family="Consolas" font-size="12.00">+freeze_request(sources, prepared_ref, configuration, domain, revision): ObjectRef</text>
-<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1562.8" font-family="Consolas" font-size="12.00">+runtime plan(task): sealed&#45;input case WorkUnits + dependent unified&#45;result; no Trace reads</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="1636.49,-1826 1636.49,-1826 2479.2,-1826 2479.2,-1826 1636.49,-1826"/>
-<polygon fill="none" stroke="#9ca3af" points="1636.49,-1551.4 1636.49,-1868 2479.2,-1868 2479.2,-1551.4 1636.49,-1551.4"/>
+<polygon fill="#f3f4f6" stroke="none" points="1637.49,-1871.4 1637.49,-1912.4 2478.2,-1912.4 2478.2,-1871.4 1637.49,-1871.4"/>
+<text xml:space="preserve" text-anchor="start" x="2029.86" y="-1895.5" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="2016.62" y="-1881.8" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">WorkPlanner</text>
+<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1851.4" font-family="Consolas" font-size="12.00">+plan(manifest, scope): WorkUnitStream</text>
+<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1821" font-family="Consolas" font-size="12.00">+plan_measurements(manifest, authority): WorkUnitStream</text>
+<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1790.6" font-family="Consolas" font-size="12.00">+admit_deep_evidence(problem_scopes, coverage): WorkUnitStream</text>
+<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1760.2" font-family="Consolas" font-size="12.00">+allocate_investigation(candidates, policy, plan_revision): BudgetLedgerRef</text>
+<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1729.8" font-family="Consolas" font-size="12.00">+local DelegationHistory incrementally replays ordered receipt headers via native counters; distributed frozen budget pending</text>
+<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1699.4" font-family="Consolas" font-size="12.00">+coordinator.freeze_population: immutable measured&#45;population ref fenced to all Trace commits; not candidate allocation</text>
+<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1669" font-family="Consolas" font-size="12.00">+coordinator.freeze_investigation: native ordered&#45;prefix reservations bound to population/candidate refs</text>
+<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1638.6" font-family="Consolas" font-size="12.00">+InvestigationConsumption.execute(lease, observation, prepare, invoke): result ref; separate deepening task/grant required</text>
+<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1608.2" font-family="Consolas" font-size="12.00">+reserved &#45;&gt; running &#45;&gt; complete; uncertain outcomes require reconciliation, never automatic reinvocation</text>
+<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1577.8" font-family="Consolas" font-size="12.00">+freeze_request(sources, prepared_ref, configuration, domain, revision): ObjectRef</text>
+<text xml:space="preserve" text-anchor="start" x="1645.49" y="-1547.4" font-family="Consolas" font-size="12.00">+runtime plan(task): sealed&#45;input case WorkUnits + dependent unified&#45;result; no Trace reads</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="1636.49,-1871.4 1636.49,-1871.4 2479.2,-1871.4 2479.2,-1871.4 1636.49,-1871.4"/>
+<polygon fill="none" stroke="#9ca3af" points="1636.49,-1536 1636.49,-1913.4 2479.2,-1913.4 2479.2,-1536 1636.49,-1536"/>
 </g>
 <!-- AnalysisWorkflow&#45;&gt;WorkPlanner -->
 <g id="edge1" class="edge">
 <title>AnalysisWorkflow&#45;&gt;WorkPlanner</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M684.17,-1477.92C774.1,-1503.83 846.55,-1524.7 846.55,-1524.7 846.55,-1524.7 1279.31,-1590.85 1627.28,-1644.04"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="1626.69,-1646.78 1635.02,-1645.22 1627.54,-1641.24 1626.69,-1646.78"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M684.17,-1477.92C774.1,-1503.83 846.55,-1524.7 846.55,-1524.7 846.55,-1524.7 1279.31,-1596.21 1627.28,-1653.71"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="1626.67,-1656.45 1635.02,-1654.99 1627.59,-1650.93 1626.67,-1656.45"/>
 <text xml:space="preserve" text-anchor="middle" x="765.46" y="-1518.38" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">bounded stream</text>
 </g>
 <!-- ResourceScheduler -->
@@ -72,9 +74,9 @@
 <!-- AnalysisWorkflow&#45;&gt;ResourceScheduler -->
 <g id="edge3" class="edge">
 <title>AnalysisWorkflow&#45;&gt;ResourceScheduler</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M684.17,-1532.79C774.1,-1573.17 846.55,-1605.7 846.55,-1605.7 846.55,-1605.7 1636.49,-1883.7 1636.49,-1883.7 1636.49,-1883.7 2380.33,-2074.24 2740.97,-2166.63"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="2740.04,-2169.28 2748.48,-2168.55 2741.43,-2163.85 2740.04,-2169.28"/>
-<text xml:space="preserve" text-anchor="middle" x="1225.02" y="-1873.49" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">acquire / release</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M684.17,-1536.18C774.1,-1577.45 846.55,-1610.7 846.55,-1610.7 846.55,-1610.7 1636.49,-1929.7 1636.49,-1929.7 1636.49,-1929.7 2379.96,-2093.76 2740.71,-2173.37"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="2740.06,-2176.09 2748.47,-2175.08 2741.26,-2170.62 2740.06,-2176.09"/>
+<text xml:space="preserve" text-anchor="middle" x="1225.02" y="-1917.5" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">acquire / release</text>
 </g>
 <!-- WorkExecutorPort -->
 <g id="node7" class="node">
@@ -183,7 +185,7 @@
 <!-- WorkPlanner&#45;&gt;WorkUnit -->
 <g id="edge5" class="edge">
 <title>WorkPlanner&#45;&gt;WorkUnit</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M2478.86,-1751.39C2499.7,-1753.46 2512.2,-1754.7 2512.2,-1754.7 2512.2,-1754.7 3354.91,-1754.7 3354.91,-1754.7 3354.91,-1754.7 3589.18,-1641.7 3589.18,-1641.7 3589.18,-1641.7 3622.18,-1618.7 3622.18,-1618.7 3622.18,-1618.7 3644.49,-1606.17 3677.16,-1587.81"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M2478.86,-1752.49C2499.7,-1753.87 2512.2,-1754.7 2512.2,-1754.7 2512.2,-1754.7 3354.91,-1754.7 3354.91,-1754.7 3354.91,-1754.7 3589.18,-1641.7 3589.18,-1641.7 3589.18,-1641.7 3622.18,-1618.7 3622.18,-1618.7 3622.18,-1618.7 3644.49,-1606.17 3677.16,-1587.81"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="3678.29,-1590.39 3683.9,-1584.03 3675.55,-1585.5 3678.29,-1590.39"/>
 <text xml:space="preserve" text-anchor="middle" x="2933.55" y="-1758" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">produces</text>
 </g>

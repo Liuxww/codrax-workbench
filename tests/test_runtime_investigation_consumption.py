@@ -82,3 +82,19 @@ def test_cancel_during_invocation_fences_result(repository,tmp_path):
     with repository.database.transaction() as db:
         row=db.execute('SELECT state,result_ref FROM runtime_investigation_item').fetchone()
     assert row['state']=='running' and row['result_ref'] is None
+
+
+def test_wrong_source_does_not_consume_reservation(repository,tmp_path):
+    objects,source,plan,child,put=prepared(repository,tmp_path);_,lease=child('child')
+    consumer=InvestigationConsumption(repository,objects,plan)
+    wrong=objects.put(BytesIO(b'other trace'),schema_version='codrax-trace-source/1',access_domain='project')
+    with pytest.raises(PermissionError):consumer.execute(lease,'frame',lambda *args:wrong,lambda *args:pytest.fail('invoked'))
+    assert repository.investigation_result(lease,plan,'frame') is None
+
+
+def test_expired_lease_cannot_start_preparation(repository,tmp_path):
+    objects,source,plan,child,put=prepared(repository,tmp_path);_,lease=child('child')
+    consumer=InvestigationConsumption(repository,objects,plan)
+    repository.clock=lambda:lease.expires_at+1
+    from perfsage.runtime.repository import StaleLease
+    with pytest.raises(StaleLease):consumer.execute(lease,'frame',lambda *args:pytest.fail('prepared'),lambda *args:pytest.fail('invoked'))

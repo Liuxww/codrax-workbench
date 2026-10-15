@@ -207,6 +207,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     }
     const phaseBoxes=[];
     const evidence=new Map(),tone=rank=>rank===2?'#b66d00':rank===3?'#6951a5':'#c92539';
+    const selections=new Map((w.selection_events||[]).map(item=>[String(item.id),item]));
     for(const item of w.evidence_events||[]){const key=String(item.id),old=evidence.get(key);
       evidence.set(key,{label:old?old.label+'；'+item.label:item.label,
         rank:Math.min(old?.rank??3,Number(item.rank||1))});}
@@ -253,7 +254,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       }
     }
     const threadRank=key=>{const index=(w.thread_order||[]).indexOf(key);return index<0?Number.MAX_SAFE_INTEGER:index;};
-    const wakeRanks=['startup_trace_facts','fence_chain_facts'].includes(w.source_kind)?new Map():wakeupThreadRanks(w,byThread,displayedRelations);
+    const wakeRanks=['startup_trace_facts','fence_chain_facts','fence_window_cohort'].includes(w.source_kind)?new Map():wakeupThreadRanks(w,byThread,displayedRelations);
     const orderedThreads=[...byThread.entries()].sort((a,b)=>
       (a[0]===String(w.main_thread_key)?-1:0)-(b[0]===String(w.main_thread_key)?-1:0)||
       (wakeRanks.get(String(a[0]))??Number.MAX_SAFE_INTEGER)-(wakeRanks.get(String(b[0]))??Number.MAX_SAFE_INTEGER)||
@@ -274,14 +275,16 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
         track.events.forEach(e=>{
           const yy=y+(track.kind==='state'||track.kind==='wakeup'?0:(layout?layout.lanes.get(e):e.depth)*22),color=track.kind==='wakeup'?'#c92539':track.kind==='dependency'?'#9c75c3':track.kind==='slice'?'#7cabc0':e.name==='Running'?'#64ac8c':/^R/.test(e.name)?'#e0aa56':'#b5bdc9';
           const key=evidence.get(String(e.id));
+          const selection=selections.get(String(e.id));
           const outlineEvidence=key&&(!wakeupChain||(w.source_kind==='startup_trace_facts'&&w.selected_cause));
           const point=track.kind==='wakeup';
           const origin=w.axis_origin_ms||0;
-          const text=`${key?'关键证据 · '+key.label+'；':''}${fullName} · ${e.name}：${point?fmt(e.start_ms+origin)+' ms':fmt(e.start_ms+origin)+' ～ '+fmt(e.end_ms+origin)+' ms；窗口内耗时 '+fmt(e.end_ms-e.start_ms)+' ms'}${e.open_end?'；事件结束未知':e.clipped?'；事件被窗口截断':''}`;
+          const text=`${selection?'命中事件 · '+selection.label+'；':''}${key?'关键证据 · '+key.label+'；':''}${fullName} · ${e.name}：${point?fmt(e.start_ms+origin)+' ms':fmt(e.start_ms+origin)+' ～ '+fmt(e.end_ms+origin)+' ms；窗口内耗时 '+fmt(e.end_ms-e.start_ms)+' ms'}${e.open_end?'；事件结束未知':e.clipped?'；事件被窗口截断':''}`;
           const width=Math.max(.6,(e.end_ms-e.start_ms)/duration*920);
           if(point&&wakeupChain)return;
           if(e.id!=null)eventAnchors.set(String(e.id),yy+9);
-          pieces.push(`<g data-frame-trace-detail="${esc(text)}" tabindex="0" role="button" aria-label="${esc(text)}" opacity="${evidence.size && !key ? 0.48 : 1}">${point?`<circle cx="${x(e.start_ms)}" cy="${yy+9}" r="5" fill="${color}"/>`:`<rect x="${x(e.start_ms)}" y="${yy}" width="${width}" height="18" rx="2" fill="${color}" ${outlineEvidence?`stroke="${tone(key.rank)}" stroke-width="3"`:''}/>`}<title>${esc(text)}</title>${!wakeupChain&&!point&&key&&width>11?`<circle cx="${x(e.start_ms)+5}" cy="${yy+5}" r="3" fill="${tone(key.rank)}"/>`:''}${!point&&width>70?`<text x="${x(e.start_ms)+3}" y="${yy+13}" font-size="10" ${key&&wakeupChain&&!outlineEvidence?`font-weight="700" fill="${tone(key.rank)}"`:''} pointer-events="none">${esc(e.name.slice(0,Math.floor(width/7)-1))}</text>`:''}</g>`);
+          if(selection)pieces.push(`<rect data-frame-trace-selection="${esc(selection.label)}" x="${x(e.start_ms)-2}" y="${yy-3}" width="${width+4}" height="24" rx="3" fill="none" stroke="#087f8c" stroke-width="2" stroke-dasharray="5 3"><title>命中事件：${esc(selection.label)}；青色虚线与根因编号边框分别标记。</title></rect>`);
+          pieces.push(`<g data-frame-trace-detail="${esc(text)}" tabindex="0" role="button" aria-label="${esc(text)}" opacity="${evidence.size && !key && !selection ? 0.48 : 1}">${point?`<circle cx="${x(e.start_ms)}" cy="${yy+9}" r="5" fill="${color}"/>`:`<rect x="${x(e.start_ms)}" y="${yy}" width="${width}" height="18" rx="2" fill="${color}" ${outlineEvidence?`stroke="${tone(key.rank)}" stroke-width="3"`:''}/>`}<title>${esc(text)}</title>${!wakeupChain&&!point&&key&&width>11?`<circle cx="${x(e.start_ms)+5}" cy="${yy+5}" r="3" fill="${tone(key.rank)}"/>`:''}${!point&&width>70?`<text x="${x(e.start_ms)+3}" y="${yy+13}" font-size="10" ${key&&wakeupChain&&!outlineEvidence?`font-weight="700" fill="${tone(key.rank)}"`:''} pointer-events="none">${esc(e.name.slice(0,Math.floor(width/7)-1))}</text>`:''}</g>`);
         });y+=height+4;
       });
       y=Math.max(y,threadTop+nameLines.length*16+roleLines.length*14+8);
@@ -321,7 +324,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const causes=w.evidence_causes||[];
     const legend=causes.length?causes.map(item=>`<span class="frame-trace-cause"><i style="border-color:${tone(Number(item.rank))}"></i><strong>${esc(item.rank)}. ${esc(item.title)}</strong></span>`).join('')
       :`<span class="frame-trace-cause"><i></i><strong>${esc(w.evidence_cause||'关键证据')}</strong></span>`;
-    return `<details class="frame-trace-side" ${open?'open':''}><summary>${label}${w.source_kind==='startup_trace_facts'&&label==='完整时序（按需展开）'?'':' · '+(wakeupChain?'关键线程时序':w.source_kind==='fence_window_cohort'?'区间及前序关键线程时序':'关键线程时序')}${evidence.size?` <span class="frame-trace-key-count">${wakeupChain?displayedRelations.filter(r=>r.kind==='wakeup').length+' 条主要唤醒关系':evidence.size+' 处关键事件'}</span>`:''}</summary>${w.source_kind==='fence_window_cohort'?'<div class="frame-trace-key-label">前序区间　│　观测区间（浅黄）</div>':''}${evidence.size?`<div class="frame-trace-key-label">${legend}<span>${wakeupChain?'红线为逐级唤醒关系；彩色函数名对应补充根因':w.source_kind==='fence_window_cohort'?'红框标记绘帧、Buffer 提交及间隔超过2帧的 PresentFence':'彩色边框对应编号根因，其余为上下文'}</span></div>`:''}<div style="overflow:auto"><svg style="width:100%;min-width:800px" viewBox="0 0 1140 ${y}" role="img" aria-label="${label}线程等待与关联事件"><defs><marker id="${id}" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#475569"/></marker></defs>${axis}${focus}${intervalBoundary}${pieces.join('')}${arrow.join('')}${phaseBoxes.join('')}</svg></div><p>${w.source_kind==='fence_window_cohort'?'同轴展示已观测的绘帧、Buffer 提交与 PresentFence 等待；无打点不等于线程未活动。':w.relations?.length?`展示 ${displayedRelations.length} 条主要关联（已提取 ${w.relations.length} 条）；点击连线看依据。`:'未取得可验证的线程关联事件，仅展示同期轨道，不绘制阻塞箭头。'}${unavailable?' 部分关联表不可用。':''}${w.truncated||w.relations_truncated?' 达到提取上限，图中证据不完整。':''}</p></details>`;
+    return `<details class="frame-trace-side" ${open?'open':''}><summary>${label}${w.source_kind==='startup_trace_facts'&&label==='完整时序（按需展开）'?'':' · '+(wakeupChain?'关键线程时序':w.source_kind==='fence_window_cohort'?'区间及前序关键线程时序':'关键线程时序')}${evidence.size?` <span class="frame-trace-key-count">${wakeupChain?displayedRelations.filter(r=>r.kind==='wakeup').length+' 条主要唤醒关系':evidence.size+' 处关键事件'}</span>`:''}</summary>${w.source_kind==='fence_window_cohort'?'<div class="frame-trace-key-label">前序区间　│　观测区间（浅黄）</div>':''}${selections.size?'<div class="frame-trace-key-label">青色虚线：命中的应用帧和 PresentFence；编号彩色实线：结论证据。</div>':''}${evidence.size?`<div class="frame-trace-key-label">${legend}<span>${wakeupChain?'红线为逐级唤醒关系；彩色函数名对应补充根因':w.source_kind==='fence_window_cohort'?'编号彩色实线仅标记结论证据':'彩色边框对应编号根因，其余为上下文'}</span></div>`:''}<div style="overflow:auto"><svg style="width:100%;min-width:800px" viewBox="0 0 1140 ${y}" role="img" aria-label="${label}线程等待与关联事件"><defs><marker id="${id}" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="#475569"/></marker></defs>${axis}${focus}${intervalBoundary}${pieces.join('')}${arrow.join('')}${phaseBoxes.join('')}</svg></div><p>${w.source_kind==='fence_window_cohort'?'同轴展示已观测的绘帧、Buffer 提交与 PresentFence 等待；无打点不等于线程未活动。':w.relations?.length?`展示 ${displayedRelations.length} 条主要关联（已提取 ${w.relations.length} 条）；点击连线看依据。`:'未取得可验证的线程关联事件，仅展示同期轨道，不绘制阻塞箭头。'}${unavailable?' 部分关联表不可用。':''}${w.truncated||w.relations_truncated?' 达到提取上限，图中证据不完整。':''}</p></details>`;
   }
   function render(frame){const evidence=resolveEvidence(frame);if(!evidence)return '';
     if(evidence.startup)return `<section class="frame-trace-evidence"><h4>${esc(evidence.title)}</h4><div class="startup-timeline-legend"><span style="--c:#64ac8c">Running</span><span style="--c:#e0aa56">Runnable</span><span style="--c:#b5bdc9">等待</span><span style="--c:#7cabc0">函数调用栈</span><span style="--c:#c92539">关键耗时与唤醒关系</span></div>${startupView(evidence.target,evidence.single_group?'启动过程':'启动记录')}<p class="frame-trace-detail">点击函数、状态或关联线查看证据。</p></section>`;

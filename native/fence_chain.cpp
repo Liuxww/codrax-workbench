@@ -3,6 +3,7 @@
 #include <array>
 #include <cstring>
 #include <regex>
+#include <set>
 #include <map>
 #include <memory>
 #include <string>
@@ -32,7 +33,8 @@ Marker classify_marker(const FenceMarker& x,const std::regex& vsync,const std::r
         const std::regex& flag,const std::regex& fence_key) {
     Marker p;std::string name(x.name),thread(x.thread);
     p.vsync=number(name,vsync);p.frame=number(name,frame);
-    p.comp=thread.find("CompThread_")==0 && name.find("CommitLayers")!=std::string::npos;
+    static const std::regex commit(R"(\bcommitlayers\s+rate\s*:)",std::regex::icase);
+    p.comp=thread.find("CompThread_")==0 && std::regex_search(name,commit);
     p.render=thread.find("RSUniRenderThre")==0 && name.find("Render vsyncId:")!=std::string::npos;
     p.rs=name.find("ReceiveVsync name:rs")!=std::string::npos;
     p.app=name.find("ReceiveVsync name:WM_")!=std::string::npos || name.find("doFrame")!=std::string::npos;
@@ -88,6 +90,73 @@ PresentFenceLink link_present_fence(const FenceMarker* input,const std::vector<M
 }
 }
 PERFSAGE_KERNEL int perfsage_fence_chain_abi() {return 6;}
+
+// Delivery opportunities, not a fixed slice duration. Rows: application start/end,
+// renderer readiness, composition start/end, previous/current present, nominal
+// period, exact association, composition pid. Output: selected frame, then
+// observed clock kind,missed,stage-mask,period,first RS VSync,chain readiness.
+// Only observed Harmony RS signals count; never synthesize ticks from a rate.
+PERFSAGE_KERNEL int perfsage_delivery_cycle_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_delivery_cycles(const int64_t* rows,const char* const* names,
+        size_t n,const FenceMarker* markers,size_t m,int64_t* output) try {
+    if(!output||(n&&(!rows||!names))||(m&&!markers))return 2;
+    std::vector<int64_t> result(1+n*6,0);result[0]=-1;int64_t best=-1;
+    static const std::regex rate(R"(\bcommitlayers\s+rate\s*:\s*([0-9]+))",std::regex::icase);
+    static const std::regex vsync(R"(vsyncId\s*[:=]\s*([0-9]+))",std::regex::icase);
+    static const std::regex now(R"(\bnow\s*:\s*([0-9]+))",std::regex::icase);
+    struct Tick {int64_t id,time;bool timestamp;};
+    using Stream=std::pair<int64_t,int64_t>;
+    std::map<Stream,std::map<int64_t,Tick>> streams;std::set<Stream> conflicting;
+    for(size_t i=0;i<m;++i){const auto& marker=markers[i];
+        if(!marker.name||!marker.thread||marker.end<marker.start)return 2;
+        const std::string name(marker.name);
+        if(name.find("ReceiveVsync name:rs")==std::string::npos)continue;
+        auto id=number(name,vsync),stamp=number(name,now);
+        if(id<0||stamp>marker.start)continue; // missing identity or mismatched time domain
+        const Stream stream{marker.pid,marker.tid};auto& ticks=streams[stream];
+        Tick tick{id,stamp>=0?stamp:marker.start,stamp>=0};auto inserted=ticks.emplace(id,tick);
+        if(!inserted.second){auto& previous=inserted.first->second;
+            if(previous.timestamp&&tick.timestamp&&previous.time!=tick.time)conflicting.insert(stream);
+            else if(tick.timestamp&&!previous.timestamp)previous=tick;
+            else if(!tick.timestamp&&!previous.timestamp)previous.time=std::min(previous.time,tick.time);
+        }
+    }
+    for(size_t i=0;i<n;++i){const auto r=rows+10*i;
+        if(!names[i]||r[0]<0||r[1]<r[0]||r[7]<=0||r[8]<0||r[8]>1)return 2;
+        auto out=result.data()+1+6*i;int64_t period=r[7];std::cmatch match;
+        if(std::regex_search(names[i],match,rate)){
+            const auto hz=std::stoll(match[1].str());if(hz>0&&hz<=1000)period=1000000000/hz;
+        }
+        out[3]=period;
+        if(!r[8]||r[9]<0||r[5]<0||r[6]<=r[5]||r[3]<0||r[4]<r[3]||r[4]<std::max(r[1],r[2])||
+            r[4]>r[6]||r[1]>r[6]||r[2]>r[6])continue;
+        const auto id=number(std::string(names[i]),vsync);
+        const std::map<int64_t,Tick>* chosen=nullptr;bool ambiguous=false;
+        for(const auto& stream:streams)if(stream.first.first==r[9])
+            if(stream.second.count(id)&&id>=0){
+                if(chosen&&chosen!=&stream.second)ambiguous=true;
+                chosen=&stream.second;if(conflicting.count(stream.first))ambiguous=true;
+            }
+        if(!chosen||ambiguous)continue;
+        std::set<int64_t> opportunities;bool timestamps=true;
+        for(const auto& item:*chosen){const auto& tick=item.second;if(tick.time>r[5]&&tick.time<r[6]){
+            opportunities.insert(tick.time);timestamps=timestamps&&tick.timestamp;}
+        }
+        if(opportunities.empty())continue;
+        const auto first=*opportunities.begin();auto next=opportunities.begin();++next;
+        const auto second=next==opportunities.end()?INT64_MAX:*next;
+        const auto producer=std::max(r[1],r[2]),ready=std::max(producer,r[4]);
+        const auto missed=std::distance(opportunities.begin(),opportunities.lower_bound(ready));
+        int64_t mask=0;
+        if(r[0]<=first&&r[1]>second)mask|=1;
+        if(r[0]<=first&&producer>second&&producer>r[1])mask|=2;
+        if(r[3]<=first&&r[4]>second)mask|=4;
+        if(r[0]>=r[5]&&r[0]<=first&&ready>second)mask|=8;
+        out[0]=timestamps?1:2;out[1]=missed;out[2]=mask;out[4]=first;out[5]=ready;
+        if(missed>=2&&mask&&ready>best){best=ready;result[0]=static_cast<int64_t>(i);}
+    }
+    std::copy(result.begin(),result.end(),output);return 0;
+}catch(...){return 4;}
 // Output: comp,render,rs,app,draw,sf,fence,scope-start,scope-end,status,
 // followed by six thread bounds: app,draw,SF,RS-main,RS-render,composition.
 // status 0 linked segments; 1 RS missing; 2 app missing; 3 order invalid;
@@ -404,7 +473,6 @@ PERFSAGE_KERNEL int perfsage_select_fence_window(const int64_t* rows,size_t n,
     if((n&&!rows)||!output||threshold<=0)return 2;
     std::fill(output,output+4+inventory_count,int64_t(0));output[0]=-1;
     std::vector<std::pair<int64_t,int64_t>> gaps;std::unordered_map<int64_t,bool> counted;
-    int64_t best=-1,chosen=-1;
     for(size_t i=0;i<n;++i) {
         const auto* r=rows+6*i;
         if(r[0]<0 || static_cast<size_t>(r[0])>=inventory_count || r[3]<0 || r[5]<r[4])return 2;
@@ -412,8 +480,6 @@ PERFSAGE_KERNEL int perfsage_select_fence_window(const int64_t* rows,size_t n,
         if(!counted[r[0]]){gaps.emplace_back(r[2],r[3]);++output[1];counted[r[0]]=true;}
         if(r[1]>=0) {
             output[4+r[0]]=1;
-            auto work=std::max(int64_t(0),std::min(r[5],r[3])-std::max(r[4],r[2]));
-            if(work>threshold && work>best){best=work;chosen=r[1];}
         }
     }
     std::sort(gaps.begin(),gaps.end());int64_t a=-1,b=-1;
@@ -423,7 +489,9 @@ PERFSAGE_KERNEL int perfsage_select_fence_window(const int64_t* rows,size_t n,
         else {output[2]+=b-a;a=span.first;b=span.second;}
     }
     if(a>=0)output[2]+=b-a;
-    output[0]=chosen;output[3]=chosen>=0?1:output[1]?2:0;
+    // Gap inventory does not decide a long frame from a fixed slice length.
+    // perfsage_delivery_cycles is the sole delivery-deadline admission rule.
+    output[0]=-1;output[3]=output[1]?2:0;
     for(size_t i=0;i<n;++i) {
         const auto* r=rows+6*i;
         if(!output[1])output[4+r[0]]=0;

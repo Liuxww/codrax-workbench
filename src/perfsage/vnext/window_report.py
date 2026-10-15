@@ -163,6 +163,7 @@ def _window_finding(row):
                                   else 'observation_window'),
             present_fence_gap=decision.get('present_fence_gap'),
             analysis_interval=decision.get('analysis_interval'),
+            delivery_cycles=decision.get('delivery_cycles'),
             interval_work=row.get('interval_work') or [],
             explanations=row.get('explanations') or [],
             explanation_diagnostics=row.get('explanation_diagnostics') or [],
@@ -185,6 +186,9 @@ def _report_windows(windows):
     from .window_chain_projection import window_chart,causes
     for row in windows:
         decision=row.get('frame_decision') or {}
+        if ((row.get('interval_trace_evidence') or {}).get('target') or {}).get('source_kind')=='fence_window_cohort':
+            yield dict(row,explanations=causes(row.get('details') or [])) if 'reverse_chains' in decision else row
+            continue
         if decision.get('associated_chains'):
             chains=decision['associated_chains'];views=list(row.get('related_thread_analysis') or [])
             for index,chain in enumerate(chains):

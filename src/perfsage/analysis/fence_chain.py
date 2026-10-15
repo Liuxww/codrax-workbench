@@ -11,6 +11,43 @@ from .decision_kernel import _bound
 
 _MARKERS=re.compile(r'ReceiveVsync|CommitLayers|Render vsyncId|MarshRSTransactionData|RSMainThread::ProcessCommand|PresentFence_|doFrame|DrawFrames?|drawFrame|swapBuffers|presentAndGet(?:Frame|Release)Fences|setSfPresent|postComposition|onMessageRefresh|^commit$',re.I)
 
+
+def delivery_cycles(raw,frames,compositions,scope,submissions,period):
+    """Encode linked stage readiness; native owns cadence and missed-cycle tests."""
+    from ..interval_ops import native_library
+    library=native_library();ip=ctypes.POINTER(ctypes.c_int64)
+    if not hasattr(library,'perfsage_delivery_cycle_abi') or _bound(library,'perfsage_delivery_cycle_abi',())()!=1:
+        raise RuntimeError('Delivery cycle ABI unavailable; rebuild the C++ analysis library')
+    def key(row):return tuple(row.get(k) for k in ('thread_id','start_ns','end_ns'))
+    submitted={key(row):row for row in submissions.get('frame_submissions') or []}
+    rows=[];names=[]
+    for index,(frame,linked) in enumerate(zip(frames,compositions)):
+        current_scope=scope[index] if isinstance(scope,list) else scope
+        endpoint=current_scope.get('composition_b') or {};application=current_scope.get('frame_b') or {}
+        comp=linked[0] if len(linked)==1 else {}
+        submission=submitted.get(key(frame)) or {}
+        render=submission.get('render_frames') or []
+        ready=max([frame['end_ns']]+[row['end_ns'] for row in render])
+        exact=bool(current_scope.get('status')==0 and comp and key(comp)==key(endpoint) and key(frame)==key(application)
+                   and submission.get('status')!='render_identity_ambiguous')
+        rows.append((frame['start_ns'],frame['end_ns'],ready,comp.get('start_ns',-1),comp.get('end_ns',-1),
+            current_scope.get('gap_start_ns',-1),current_scope.get('gap_end_ns',-1),period,int(exact),comp.get('process_id',-1)))
+        names.append(str(comp.get('name') or '').encode())
+    packed=np.asarray(rows,dtype=np.int64).reshape(-1,10);output=np.empty(1+len(rows)*6,dtype=np.int64)
+    strings=(ctypes.c_char_p*len(names))(*names)
+    catalogue_rows,markers=_encode_catalogue(raw)
+    status=_bound(library,'perfsage_delivery_cycles',(ip,ctypes.POINTER(ctypes.c_char_p),ctypes.c_size_t,
+        ctypes.POINTER(_Marker),ctypes.c_size_t,ip))(
+        packed.ctypes.data_as(ip),strings,len(rows),markers,len(catalogue_rows),output.ctypes.data_as(ip))
+    if status:raise ValueError('Invalid delivery cycle facts')
+    return dict(selected_frame=int(output[0]),basis='harmony_observed_vsync',
+        timestamp_semantics='wait_return_upper_bound_or_composition_proxy',
+        frames=[dict(thread_id=frame['thread_id'],start_ns=frame['start_ns'],end_ns=frame['end_ns'],
+            usable=bool(row[0]),clock_source={0:'unavailable',1:'rs_signal_timestamp',2:'rs_receive_callback'}[int(row[0])],
+            missed_cycles=int(row[1]),stage_mask=int(row[2]),period_ns=int(row[3]),
+            expected_present_ns=int(row[4]),ready_ns=int(row[5]))
+            for frame,row in zip(frames,output[1:].reshape(-1,6))])
+
 class _Marker(ctypes.Structure):
     _fields_=[(name,ctypes.c_int64) for name in ('start','end','tid','pid','id','parent')]+[
         ('name',ctypes.c_char_p),('thread',ctypes.c_char_p)]
@@ -120,7 +157,7 @@ class _CompositionIndex:
         call=_bound(self.library,'perfsage_frame_composition_query',(ctypes.c_void_p,pointer,ctypes.c_size_t,pointer))
         if call(self.handle,selected.ctypes.data_as(pointer),len(frames),output.ctypes.data_as(pointer)):
             raise ValueError('Invalid frame composition association')
-        return [[dict(thread_id=self.rows[int(position)]['thread_id'],start_ns=int(a),end_ns=int(b),
+        return [[dict(self.rows[int(position)],start_ns=int(a),end_ns=int(b),
             role='composition',association='exact_application_reverse_chain')]
             if position>=0 else [] for position,a,b in output]
 
@@ -251,7 +288,7 @@ def impact_order(details,restrict_gaps=False):
     return clipped,order
 
 
-def select_window(result,threshold):
+def select_window(result,threshold,raw=None):
     """Encode the narrow selection request; native kernel selects the path."""
     from ..interval_ops import native_library
     chains=result['chains'];ledger=result['composition_inventory'];ip=ctypes.POINTER(ctypes.c_int64)
@@ -264,9 +301,17 @@ def select_window(result,threshold):
     code=_bound(native_library(),'perfsage_select_fence_window',(ip,ctypes.c_size_t,ctypes.c_int64,ip,ctypes.c_size_t))(
         packed.ctypes.data_as(ip),len(rows),int(threshold),output.ctypes.data_as(ip),len(ledger))
     if code:raise ValueError('Fence window kernel rejected selection')
-    return dict(representative_chain=int(output[0]),anomalous_gap_count=int(output[1]),
-        gap_duration_ns=int(output[2]),selection_mode={0:'unverified',1:'typical_long_frame',2:'multi_frame'}[int(output[3])],
-        selected_chains=[item['chain_index'] for item,selected in zip(ledger,output[4:]) if selected and item['chain_index']>=0])
+    frames=[chain['application'] for chain in chains] if raw is not None else []
+    scopes=[dict(status=0,frame_b=chain['application'],composition_b=chain['composition'],
+        gap_start_ns=chain['fence_gap']['start_ns'],gap_end_ns=chain['fence_gap']['end_ns']) for chain in chains] if raw is not None else []
+    delivery=delivery_cycles(raw if raw is not None else {},frames,[[chain['composition']] for chain in chains] if raw is not None else [],
+        scopes,{},max(1,int(threshold)//2))
+    chosen=delivery['selected_frame']
+    selected=[item['chain_index'] for item,selected in zip(ledger,output[4:]) if selected and item['chain_index']>=0]
+    if chosen>=0 and chosen not in selected:selected.append(chosen)
+    return dict(representative_chain=chosen,anomalous_gap_count=int(output[1]),delivery_cycles=delivery,
+        gap_duration_ns=int(output[2]),selection_mode='typical_long_frame' if chosen>=0 else {0:'unverified',2:'multi_frame'}[int(output[3])],
+        selected_chains=selected)
 
 
 def explanation_coverage(details,budget):

@@ -1,5 +1,25 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 鸿蒙 VSync 交付判定与窗口图（2026-10-15）
+
+本次用户明确要求的业务变化：卓易通按错过鸿蒙 VSync 的交付链判定，替代应用 B/E 固定两帧时长。DeliveryCycle ABI 1 在 native/fence_chain.cpp 接收应用和 RenderThread 就绪、精确匹配的 CompThread、present 锚点及只读 marker catalogue，按进程＋vsyncId 确认唯一 RS 接收流，计数实际观测的两个错过机会。`rate` 不产生虚构 VSync，Android doFrame 只用作应用帧身份；无鸿蒙时钟证据保留区间调查，不强行继承旧单帧结论。纯 AOSP 原有选择语义保留。反向链的旧按 slice 固定阈值选择长帧规则也移除，复用同一个交付内核，避免入口漏改。
+
+CompThread 只接受 `commitlayers rate:`，完整范围继续并入原共享根因查询。窗口图无论长帧还是多短帧均取完整观察区间及有界候选上下文；不再被长帧图、帧前图或链路阶段图替换成局部视图。主要线程按主线程、RenderThread、CompThread、present fence 排列，按需的因果线程随后出现。独立 selection_events 用青色虚线标出命中帧／异常 fence；红色等编号实线仅表达根因证据。报告投影保留这两个通道，原单帧根因和补充证据可以叠加在完整图上。
+
+这是范围／判定业务变化，旧的无鸿蒙 VSync、仅大毫秒数判长帧的用例不能继续作为新预期；同名 CommitLayers 辅助点位也不再组成帧。冻结 fixture 不更新，不部署或自动打开报告；服务需要使用新构建的原生库后重新分析。
+
+严格构建 build/perfsage-harmony-vsync-delivery-20261015.dll，并显式绑定该库验证：235 passed（14.82 秒）。新用例覆盖短应用帧与 CompThread 跨两个实际信号、变周期、恰好按时完成、延迟回调与 now 时间、同 vsyncId 去重和冲突拒绝、多流／进程歧义、整批原子输出、长帧与多短帧的完整窗口、四类泳道顺序、两个独立标记通道，以及 CompThread 的实际原生根因进入报告。JS 定位标记／顺序测试、既有 Trace 图交互及语法验证通过，109 类／04-kernel 图生成验证通过。结果为 outputs/harmony-delivery-verified-tests.xml。
+
+235 项集中验证排除了原有冻结报告哈希检查和一个无鸿蒙时钟却期望按大毫秒数进入单帧根因的旧测试；未修改这两项或黄金 fixture。首轮扩展中的旧反向链断言还依赖不带 rate 的 CommitLayers 或固定 slice 阈值，未作为新判定的通过依据，不能据此声称整个历史测试集合通过。新原生与报告路径以补充的业务行为测试单独验证。32 个合成交付行／三个实际 VSync、复用 catalogue 的 100 次热调用中位 1.05 ms，仅为判定绑定开销，排除解析与图查询，不代表真实 Trace 端到端耗时；记录 outputs/harmony-delivery-benchmark.json。没有真实远端数据回放、服务切换或自动打开报告。
+
+## P4 冻结调查的唯一消费（2026-10-15）
+
+InvestigationConsumption 接通已登记的调查预留与可信准备／执行窄接口。runtime_investigation_item 与方案同事务登记；独立深化单元持有当前资源 grant 才能消费。源字节在事务外校验，开始调用前原子登记 running；重复运行仅复用同执行身份的 complete 对象。确认丢失或取消保持不确定，不自动再次调用，不回收已消费调查额度。根因计算、预算排序继续使用现有 C++，本模块只处理 Python 运行编排和数据库权威。
+
+集中 SQLite／原生预算测试 8 passed（14.80 秒），临时 PostgreSQL 重放／并发／取消 3 passed（9.96 秒），数据库已停止；02-runtime 模型 109 类校验通过。第一次集中检查的 6 项有 1 项因未指定新原生库而失败，指定已构建 candidate-order-v2 后通过，未修改业务断言或冻结输出。证据 outputs/runtime-investigation-consumption-proof-v2.xml、outputs/postgres-source-verification-20261015/investigation-consumption-proof.xml。
+
+这是执行权威组件验收，不是生产模型闭环：默认节点执行器尚不支持 frame-deepening，源重获取及私有物化、受控模型进程／超时熔断、深化结果修订发布仍待接入。现有多单元模型门禁未解除，控制台未切换集群，P4 尚未完成；随后才进入 P5 智能与历史及 P6 受控演进。本次未修改分析规则、未运行真实 4000 份数据、未重启服务。
+
 ## 确定性与补充结论合并（2026-10-15）
 
 新增 ConclusionMerge ABI 2，native/decision_projection.cpp 统一维护公开根因 ID 的别名与归属判定，并负责证据子集与分组裁决；analysis/conclusion_merge.py 只编码实际线程关联、证据身份及投影。确定性与补充结论共用 (root_cause_scope, root_cause_id) 去重键；帧参与线程与上游阻塞依赖分别保留，同类型同 ID 的多线程、多请求或锁位置汇入详情，未知关联维持保守证据规则。Java 锁预合并也必须比较归属，不能先混合两类再尝试恢复。

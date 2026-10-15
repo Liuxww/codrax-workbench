@@ -783,17 +783,18 @@ def _project_frame_trace(finding, hypothesis, target, baseline, interval, primar
         if baseline_window:
             trace_evidence['baseline'] = deepcopy(baseline_window)
         chart = trace_evidence.get('target')
-        if chart and (interval.get('interval_work') or interval.get('explanations')):
+        if chart:
             chart_start = chart.get('start_ns')
             if chart_start is None:
                 chart_start = int(finding['start_ns']) - \
                     int(float((chart.get('focus') or {}).get('start_ms') or 0)*1e6)
             chart_end = chart.get('end_ns') or chart_start + \
                 int(float(chart.get('duration_ms') or 0)*1e6)
+            chart_causes=[dict(cause,trace_markers=cause.get('trace_markers') or cause.get('primary_function_markers') or []) for cause in results]
             _mark_supplementary_frame_causes(chart, dict(finding, start_ns=chart_start, end_ns=chart_end),
-                                             [cause for cause in results if cause.get('trace_markers')], primary_rank)
+                                             [cause for cause in chart_causes if cause.get('trace_markers')], primary_rank)
             trace_evidence['target'] = mark_explanations(
-                chart, chart_start, chart_end, results)
+                chart, chart_start, chart_end, chart_causes)
     _stamp_base_evidence_rank(trace_evidence.get('target') if trace_evidence else None, primary_rank)
     return trace_evidence
 

@@ -45,6 +45,7 @@ class ScopePlanner <<C++>> {
   +select_application_window(raw frame markers): WindowPlan
   +select_legacy_fence(application frames, endpoint streams): WindowPlan
   +select_fence_application_range(marker catalogue, application frames): RangePlan
+  +delivery_cycles(stages, Harmony RS VSync, present anchors): DeliveryCyclePlan
   +match_application_frames(selected frames, optional chains): Associations
   +register_frame_compositions(marker catalogue, platform): CompositionIndex
   +match_frame_compositions(index, exact frames): OptionalThreadScopes

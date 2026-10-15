@@ -1,5 +1,17 @@
 # PerfSage 接口契约与验收 V1
 
+## 鸿蒙 VSync 交付周期与完整窗口图（2026-10-15）
+
+CompThread 帧仅由 `commitlayers rate:` 完整 B/E 点位识别，大小写兼容；同名辅助 CommitLayers 点位不能成为合成帧。保持原精确应用身份和反向链路，CompThread 的完整帧范围参与共同根因规则。Python 只编码应用／RenderThread 就绪时间、匹配 CompThread、前后 present 锚点及来源 marker；DeliveryCycle ABI 1 在 C++ 判定是否跨越两个实际观测的鸿蒙 RS VSync。卓易通不以 Android 帧率或固定毫秒数判长帧，也不按 `rate` 插值缺失信号。
+
+VSync 按 CompThread 的进程和 vsyncId 确认唯一 RS 接收线程，在对应 present 锚点间收集该流实际观测。有 `now:` 时使用纳秒信号时间；否则只作为 RS 接收回调的观测时刻并明确标记 `rs_receive_callback`，不能称为硬件 VSync 时间。多流歧义、跨时钟、缺少 VSync／关联或生产者晚于消费者完成等矛盾事实不进入确定性单帧路径。候选阶段和整条交付链须在前两个机会到来时仍未就绪；已经排队的旧 Buffer 不能仅凭应用到 present 的总延迟判为应用长帧。就绪恰好等于 VSync 时不算错过该信号。present 等待返回仍是上界，时间顺序关联不提升为已证明同 Buffer 因果。输出保存来源、错过次数、阶段位及就绪时刻，结论名称不携带数字。
+
+DeliveryCycle ABI 1 借用 int64 的 N×10 阶段列、UTF-8 CompThread 点位名与 FenceMarker catalogue，返回首个代表帧索引及 N×6 的时钟类型／错过次数／阶段位／名义周期／首个机会／就绪时刻。相同 RS 流的同一 vsyncId 只计一次，优先信号时间戳；同身份的两个信号时间戳冲突时该流不准入。整批验证后才写输出，非法兄弟不写部分结果。Python 不重算这些决策，也没有静默固定时长回退；普通 AOSP 窗口仍沿用原有规则。原生 gap inventory 只描述呈现间隔，不再按某个 slice 的持续时间另行判长帧；反向链入口显式提供原始时钟事实，共用 DeliveryCycle。
+
+长帧和多短帧均取整个观测窗口，保留已选帧及前序调查的有界上下文；每个必需线程只查询同一完整范围，不复制整份 Trace。主要顺序为应用主线程、RenderThread、CompThread、present fence，其他因果线程随后按需绘制。`selection_events` 是命中应用帧和异常 present fence 的独立定位标记，前端用青色虚线；`evidence_events` 仅表示编号结论证据，使用原彩色实线。两种标记可同时出现在同一事件，不能相互替代、冒充根因编号或把正常 fence 当异常。图像来源为 `fence_window_cohort`，前端不再用唤醒关系重排这四类线程。普通帧和启动保持既有选择语义，冻结基线不更新。
+
+设计依据：[AOSP FrameTimeline](https://android.googlesource.com/platform/external/perfetto/+/refs/heads/master/docs/data-sources/frametimeline.md) 区分预期／实际交付、应用 deadline、合成 deadline 和 BufferStuffing；[AOSP BufferQueue](https://source.android.com/docs/core/graphics/arch-bq-gralloc) 描述生产者提交、消费者获取和 fence 同步。鸿蒙信号判定为本次用户指定的平台规则，不能把 Android deadline 直接移植为鸿蒙事实。
+
 ## 确定性与补充结论的统一合并（2026-10-15）
 
 RuleEngine.merge_conclusions 通过 ConclusionMerge ABI 2 接收统一机制 ID、归属类型、因果身份、标签身份及紧凑 Trace marker 引用；C++ 返回首个 owner、合并动作与规范 ID 的来源位置。根因 ID 的唯一别名注册表在 C++，确定性、scheduler_state 包装及补充机制共享。blocker_ 只表达来源，不能产生另一组公开根因 ID；原内部 ID 变更时保存在 original_root_cause_id。Java 锁按 java_monitor、art_runtime_lock、mixed_java_locks 区分机制，具体 lock_group 与事件保留为证据。
@@ -721,7 +733,11 @@ WorkerActivity 的 SDK 心跳和停止检查在复制的 contextvars 上下文�
 
 冻结预留方案（后续扩展）：coordinator.freeze_investigation 装配 InvestigationPlans，按人口快照的 unit／batch 顺序消费完整的小候选事实；同一 eligibility version／阈值必须一致。C++ DelegationOrder 排序语义候选，C++ Counter／DelegationBudget 以原有前缀人口和已预留数量计算本片额度，未用额度自然留在后续前缀；不按 worker 完成先后来领取。比例必须等于冻结请求，已启模型的旧完整分析拒绝再次预留，避免把未知既有委托当零。
 
-方案为 codrax-investigation-plan/1（8 MiB 有界），绑定 population_ref、政策及 candidate_ref，保存固定 observation／source 预留集合；runtime_investigation_plan 在 SQL 外写对象后短事务复核当前请求／取消／域及已冻结人口，任务修订内不可改策略或内容。语义预留不等于 source-ready 或已消费额度，源验证失败不自动换人；这是新冻结路径为消除时序漂移的显式预留语义，原 live delegate 行为和输出不变。原比例、先验阈值、正常排序不变，仍需另行接通输入重获取、核验和唯一消费／全局熔断，模型多单元门禁未解除。
+方案为 codrax-investigation-plan/1（8 MiB 有界），绑定 population_ref、政策及 candidate_ref，保存固定 observation／source 预留集合；runtime_investigation_plan 在 SQL 外写对象后短事务复核当前请求／取消／域及已冻结人口，任务修订内不可改策略或内容。语义预留不等于 source-ready 或已消费额度，源验证失败不自动换人；这是新冻结路径为消除时序漂移的显式预留语义，原 live delegate 行为和输出不变。原比例、先验阈值、正常排序不变；唯一消费登记见下文，输入重获取、实际执行适配和全局熔断仍待接通，模型多单元门禁未解除。
+
+调查唯一消费：保存方案时在同一短事务登记固定 observation/source 的 reserved 行。InvestigationConsumption 只接受已登记方案，执行单元须属于独立 codrax-deepening-task/1 请求，stage=frame-deepening、budget_slice_ref 与方案完全相等，并持有当前请求的有效 owner/epoch/grant。主任务取消或请求修订变化阻止后续消费和结果登记；主结果已完成不阻止独立深化。准备回调与 invoke 回调是服务端可信窄接口，不接受用户命令；准备源必须为同访问域 TraceSource/1 或 /2，SHA-256 与人口快照的源身份一致，字节校验在 SQL 外完成。
+
+开始调用前 reserved 原子转 running；完成后只允许原 owner/epoch 登记同域 codrax-investigation-result/1。重复消费仅在 execution digest（独立请求与输入引用）相同且 complete 时复用已校验对象，不再次准备或调用。running 遇到确认丢失、取消、超时或执行异常均保持不确定状态，不释放额度、不自动补选、不自动重试模型；须后续显式对账。这是 at-most-once 调用栅栏，不是跨外部工具的 exactly-once 保证，也不证明模型因果结论正确。旧方案缺少消费行保持不可消费，不自动推断或迁移。节点私有源重获取、受控模型进程、全局超时熔断和深化结果修订发布尚未接入默认执行器，因此不能解除现有模型执行门禁。
 
 独立候选事实：受控 Trace 收据交付调用 codrax_runner.delegation_candidate_facts，复用同一个 _delegation_eligibility（受控 LLM 准入，不重判 C++ 根因），记录目标丢帧的 observation／source／metric 身份、排序所需 count／窗口及原 audit。仅读取两个准入阈值，不解析可执行路径、不暂存 Trace、不启动模型、不改变 findings。policy_version=single-frame-delegation-eligibility/1；source_readiness 始终 requires_source_validation，语义 eligible 不是可直接派发。候选字段超 7 MiB 标 unavailable／records=null，不能当成没有候选，也不阻断主报告。
 
