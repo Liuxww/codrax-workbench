@@ -863,7 +863,8 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
             row['_operation_start']=operations[side][operation_key(row)]['operation_start_time_us']
             row['_operation_end']=operations[side][operation_key(row)].get('operation_end_time_us')
             row['_operation_name']=canonical_operation_name(operations[side][operation_key(row)]['operation_name'])
-    styles=render_batch_report({},[]).split('<style>',1)[1].split('</style>',1)[0]+TIMELINE_STYLE+EVIDENCE_STYLE+FRAME_TIMELINE_STYLE
+    from .reporting import scope_comparison_style
+    styles=render_batch_report({},[]).split('<style>',1)[1].split('</style>',1)[0]+TIMELINE_STYLE+EVIDENCE_STYLE+FRAME_TIMELINE_STYLE+scope_comparison_style()
     resource_script=(Path(__file__).resolve().parents[2]/'static'/'resource_tables.js').read_text(encoding='utf-8')
     timeline_script=(Path(__file__).resolve().parents[2]/'static'/'frame_timeline.js').read_text(encoding='utf-8')
     names={'application':'应用分析','test-case':'用例分析','operation':'操作分析'}
@@ -958,6 +959,7 @@ def generate_scope_previews(scenario_dir, *, raw_tables=None, analysis_results=N
         # have already passed through text()/number(), so no raw input HTML is
         # admitted here. The six-page renderer mounts this inside a Shadow DOM
         # to preserve the mature chart/table layout without leaking CSS or IDs.
+        body='<div class="scope-comparison">'+body+'</div>'
         fragments[level]=body
         nav=''.join(f'<a href="{k}.html"'+(' aria-current="page"' if k==level else '')+'>'+v+'</a>' for k,v in names.items())
         page='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+title+'</title><style>'+styles+\

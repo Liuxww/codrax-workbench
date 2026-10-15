@@ -15,20 +15,22 @@ def fixture():
     return raw,sources,scopes,metrics
 
 
-def test_complete_operation_chart_has_normal_frames_and_separate_captures():
+def test_complete_operation_chart_pairs_all_fragments_with_normal_frames():
     raw,sources,scopes,metrics=fixture();original=copy.deepcopy(raw)
     facts=project_frames(raw,sources,scopes,metrics,'frame_duration')
     assert len(facts['rows'])==6 and sum(row['is_jank'] for row in facts['rows'])==1
     assert all(row['scope']['operation_start_us']==990000 for row in facts['rows'])
     page=previews(dict(operation_frame_observations=facts,sources=sources))['pages']['operation']
-    assert page.count('class="timeline-overview"')==3
-    assert '<div class="frame-timeline">' in page
-    assert '<section class="timeline-trial" data-operation-capture="01"><h4>' in page
+    assert page.count('class="timeline-overview"')==1
+    assert '<div class="frame-timeline scope-comparison">' in page
+    assert '<section class="timeline-trial operation-execution" data-operation-capture="01"><h3>' in page
     assert '<details class="timeline-trial"' not in page
     assert 'id="application-filter"' in page and 'id="case-filter"' in page
     assert 'scope-shell' not in page
     assert 'case&lt;1&gt;' in page and 'case<1>' not in page
-    assert '不逐帧配对' in page and raw==original
+    assert '不代表已确认逐帧对应' in page and raw==original
+    assert '目标 <strong>4</strong> 帧' in page and '基线 <strong>2</strong> 帧' in page
+    assert 'target-A' in page and 'target-B' in page and 'baseline-A' in page
 
 
 def test_all_executions_are_visible_under_one_operation():
@@ -42,7 +44,7 @@ def test_all_executions_are_visible_under_one_operation():
     assert 'data-operation-capture="01" hidden' not in page
     assert page.count('<article ')==1
     assert '<h3>执行 01</h3>' in page and '<h3>执行 02</h3>' in page
-    assert page.count('class="timeline-overview"')==4
+    assert page.count('class="timeline-overview"')==2
 
 
 def test_focus_is_local_deduplicated_and_candidates_stay_unconfirmed():

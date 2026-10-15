@@ -6,6 +6,38 @@ BUSINESS_KEYS = ('test_case', 'test_case_name', 'test_scene_name', 'operation',
                  'test_case_execution_id', 'test_scene_trial_id')
 
 
+def operation_origins(records,sources):
+    """One operation origin per side, retaining offsets between source fragments."""
+    bounds={row['source_id']:float((row.get('scope') or {}).get('operation_start_us',0)) for row in records}
+    alignments={sid:(sources.get(sid,{}).get('clock_alignment') or {}) for sid in bounds}
+    aligned=all(a.get('status')=='aligned' and not a.get('uncertainty_ns',0) for a in alignments.values())
+    offsets={sid:a.get('offset_ns',0)/1000 if aligned else 0. for sid,a in alignments.items()}
+    origin=min((left+offsets[sid] for sid,left in bounds.items()),default=0.)
+    return {sid:origin-offsets[sid] for sid in bounds}
+
+
+def merge_frame_contracts(contracts):
+    """Publish case decisions intact, without recomputing frame correspondence."""
+    from collections import Counter
+    matching=[c['frame_matching'] for c in contracts if c.get('frame_matching')]
+    if not matching:return {}
+    rows={};pairs={}
+    for contract in contracts:
+        for collection,target in (((contract.get('frame_matching') or {}).get('rows',[]),rows),
+                                  (contract.get('frame_matches',[]),pairs)):
+            for row in collection:
+                key=row['target_observation_id']
+                if key in target and target[key]!=row:raise ValueError('conflicting frame correspondence across case receipts')
+                target[key]=row
+    counts=Counter(row['status'] for row in rows.values())
+    return dict(frame_matches=list(pairs.values()),frame_matching=dict(
+        schema='perfsage-vnext-frame-matching/1',algorithm='case-operation-frame-correspondence/3',
+        rows=list(rows.values()),counts={name:counts[name] for name in ('baseline_jank','baseline_normal','unmatched')},
+        target_jank_frames=len(rows),all_target_janks_attempted=all(c.get('all_target_janks_attempted') for c in matching),
+        aligned_groups=sum(c.get('aligned_groups',0) for c in matching),
+        limitations=list(dict.fromkeys(item for c in matching for item in c.get('limitations',[])))))
+
+
 def explicit_source_pairs(sources, scopes):
     """Only an unambiguous target/baseline pair permits unscoped comparison.
 
@@ -40,39 +72,50 @@ def application_frame_threads(raw, application):
     return threads if len(threads) == 1 else []
 
 
-def operation_source_pairs(sources, scopes, observations):
-    """Exact operation identity can reference normal baseline frame populations."""
+def operation_populations(sources,scopes):
+    """Resolve source-local bounds once; no Trace IO or frame decisions."""
     from .target_admission import operation_key
-    from .local_tools import _source_matches
+    from .local_tools import _index_scope_records
     from ..trace_clock import UNIX_MIN_US
+    by_id={s['source_id']:s for s in sources if s.get('status')=='observed'}
+    records,_=_index_scope_records(by_id,scopes)
+    output=[];seen=set()
+    for sid,entries in records.items():
+        source=by_id[sid]
+        for record in entries:
+            key=operation_key(record)
+            if key is None:continue
+            left,right=float(record['start_us']),float(record['end_us'])
+            domain=record.get('time_domain','unix' if left>=UNIX_MIN_US else 'trace')
+            if domain=='unix':
+                alignment=source.get('clock_alignment') or {}
+                if alignment.get('status')!='aligned' or alignment.get('uncertainty_ns',0):continue
+                left-=alignment['offset_ns']/1000;right-=alignment['offset_ns']/1000
+            elif domain!='trace':continue
+            identity=(sid,key,left,right)
+            if identity in seen:continue
+            seen.add(identity)
+            scope={field:record[field] for field in ('test_case_name','test_case_execution_id','operation_index','operation_name')}
+            scope.update(operation_start_us=left,operation_end_us=right)
+            if record.get('application_name'):scope['application']=record['application_name']
+            output.append(dict(source_id=sid,side=source['side'],operation_identity=key,scope=scope))
+    return output
+
+
+def operation_source_pairs(sources, scopes, observations, *, populations=None):
+    """Exact operation identity can reference every normal baseline fragment."""
+    from .target_admission import operation_key
+    baseline={}
+    for row in operation_populations(sources,scopes) if populations is None else populations:
+        if row['side']=='baseline':baseline.setdefault(tuple(row['operation_identity']),[]).append(row)
     targets={(row['source_id'],operation_key(row.get('scope') or {})) for row in observations
              if row.get('side')=='target' and row.get('metric_kind')=='jank'}
-    pairs=[];seen=set()
-    for target_id,key in sorted(targets,key=lambda row:repr(row)):
-        if key is None:continue
-        for source in sources:
-            if source.get('side')!='baseline' or source.get('status')!='observed':continue
-            for record in scopes:
-                if record.get('_unresolved_source') or operation_key(record)!=key or not _source_matches(record,source):continue
-                left,right=float(record['start_us']),float(record['end_us'])
-                domain=record.get('time_domain','unix' if left>=UNIX_MIN_US else 'trace')
-                if domain=='unix':
-                    alignment=source.get('clock_alignment') or {}
-                    if alignment.get('status')!='aligned' or alignment.get('uncertainty_ns',0):continue
-                    left-=alignment['offset_ns']/1000;right-=alignment['offset_ns']/1000
-                elif domain!='trace':continue
-                identity=(target_id,source['source_id'],key,left,right)
-                if identity in seen:continue
-                seen.add(identity)
-                baseline_scope={field:record[field] for field in ('test_case_name','test_case_execution_id',
-                    'operation_index','operation_name')}
-                baseline_scope.update(operation_start_us=left,operation_end_us=right)
-                pairs.append(dict(target_source_id=target_id,baseline_source_id=source['source_id'],
-                    basis='exact_case_execution_operation',operation_identity=key,baseline_scope=baseline_scope))
-    return pairs
+    return [dict(target_source_id=target,baseline_source_id=row['source_id'],
+                 basis='exact_case_execution_operation',operation_identity=key,baseline_scope=row['scope'])
+            for target,key in sorted(targets,key=repr) if key is not None for row in baseline.get(key,[])]
 
 
-def operation_members(observations, source_pairs, raw_by_source):
+def operation_members(observations, source_pairs, raw_by_source, populations=()):
     """One population per exact business identity, spanning all source fragments."""
     from .target_admission import operation_key
     from .contracts import stable_id
@@ -97,4 +140,17 @@ def operation_members(observations, source_pairs, raw_by_source):
                 members['baselines'].append(dict(observation_id=stable_id('frame-population',[sid,tid,key]),
                     source_id=sid,side='baseline',thread_id=tid,metric_kind='frame_population',
                     scope=dict(pair.get('baseline_scope') or {},application=key[1])))
+    by_operation={}
+    for key,members in groups.items():
+        if members['targets']:by_operation.setdefault(key[2],[]).append((key,members))
+    for source in populations:
+        for key,members in by_operation.get(tuple(source['operation_identity']),[]):
+            app=source['scope'].get('application')
+            if app and app!=key[1]:continue
+            side='targets' if source['side']=='target' else 'baselines'
+            if any(r['source_id']==source['source_id'] for r in members[side]):continue
+            for tid in application_frame_threads(raw_by_source.get(source['source_id']) or {},key[1]):
+                members[side].append(dict(observation_id=stable_id('frame-population',[source['source_id'],tid,key]),
+                    source_id=source['source_id'],side=source['side'],thread_id=tid,metric_kind='frame_population',
+                    scope=dict(source['scope'],application=key[1])))
     return {key:members for key,members in groups.items() if members['targets'] and members['baselines']}

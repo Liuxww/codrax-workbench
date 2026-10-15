@@ -205,6 +205,11 @@ def test_problem_operation_can_match_normal_baseline_frames(tmp_path):
     _,traces=make_run(tmp_path)
     for path in traces:
         if 'baseline' in path.parts:normal(path)
+        # A shared frame-entry name is only a locator. Supply actual business
+        # evidence for this positive normal-baseline correspondence fixture.
+        prefix=('com.example.app-10 ( 100) [000] .... 0.999000: tracing_mark_write: B|100|OperationCheckpoint\n'
+                'com.example.app-10 ( 100) [000] .... 0.999500: tracing_mark_write: E\n')
+        path.write_text(prefix+path.read_text(encoding='utf-8'),encoding='utf-8')
     run=engine.create_run([tmp_path/'target'],tmp_path/'nb',baseline=[tmp_path/'baseline'],
         workers=2,backend='python',jank_mode='frame_duration')
     manifest=engine.read_json(run/'import.json')

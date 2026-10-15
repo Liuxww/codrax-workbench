@@ -45,11 +45,24 @@ def match_population(target,baseline,selected_keys,history):
         if operation:
             from .operation_frame_matching import operation_anchors,rank_candidates
             operation_events=operation_anchors(ts,bs,segments['boundaries'],paired_events)
+            for row in at+bt:
+                row['frame']=dict(row['frame'],_matching_has_shared_anchors=bool(operation_events))
         indices=[i for i,r in enumerate(ts) if _frame_key(r) in selected_keys]
         positions,position_evidence=position_proposals(at,bt,segments,set(indices),weights,coefficients,sigma,tau/8)
         matrix=[];temporal=[];facts=[];candidates=[]
         for i in indices:
-            row=[similarity(at[i],b,weights,sigma) if segments['target_segments'][i]==segments['baseline_segments'][j] and semantic_compatible(ts[i],bs[j]) else None for j,b in enumerate(bt)]
+            gate=None
+            if operation:
+                compatible=[segments['target_segments'][i]==segments['baseline_segments'][j] and semantic_compatible(ts[i],b) for j,b in enumerate(bs)]
+                for j,b in enumerate(bs):
+                    phase_a,phase_b=ts[i].get('_lifecycle_anchor'),b.get('_lifecycle_anchor')
+                    if phase_a and phase_b and phase_a[0]!=phase_b[0]:compatible[j]=False
+                    input_a,input_b=ts[i].get('_interaction_v2'),b.get('_interaction_v2')
+                    if input_a and input_b and input_a['anchor']!=input_b['anchor'] and 'gesture' not in (input_a['anchor'][0],input_b['anchor'][0]):
+                        compatible[j]=False
+                gate,_=rank_candidates(ts[i],bs,[None]*len(bs),[True]*len(bs),compatible,sigma,operation_events)
+            row=[similarity(at[i],b,weights,sigma) if (gate[j][1] if gate is not None else
+                segments['target_segments'][i]==segments['baseline_segments'][j] and semantic_compatible(ts[i],bs[j])) else None for j,b in enumerate(bt)]
             calibrated=[]
             for j,v in enumerate(row):
                 if v is None:calibrated.append(None);continue
@@ -87,7 +100,6 @@ def match_population(target,baseline,selected_keys,history):
             native_admission=None
             if operation:
                 admission=[bool(v and (v[2]['identity_score']>=minimum or v[2].get('position_correspondence'))) for v in row]
-                compatible=[segments['target_segments'][i]==segments['baseline_segments'][j] and semantic_compatible(ts[i],b) for j,b in enumerate(bs)]
                 decisions,anchor_names=rank_candidates(ts[i],bs,row,admission,compatible,sigma,operation_events)
                 native_admission=[bool(value[1]) for value in decisions]
                 for j,value in enumerate(decisions):

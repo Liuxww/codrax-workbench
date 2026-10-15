@@ -53,7 +53,7 @@ def test_deployment_is_only_worker_setting_for_submission_reuse_and_dispatch(tmp
             with store.db(write=True) as db:db.execute("UPDATE jobs SET status='running' WHERE id=?",(job['id'],))
         monkeypatch.setattr(scheduler,'_launch',launch)
         scheduler.tick()
-        assert allocated==[32]
+        assert allocated==[31]  # 40 < 2*32: small lane leaves one bulk worker.
     with TestClient(create_app(tmp_path,hosts=('testserver',),origins=('http://testserver',),limits=dict(workers=8))):
         with store.db() as db:
             assert db.execute('SELECT request FROM jobs WHERE id=?',(job_id,)).fetchone()[0]==old['request']

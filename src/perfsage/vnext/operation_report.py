@@ -105,12 +105,13 @@ def previews(result, *, frame_items=()):
         groups[key].append(row)
     text=lambda value:escape(str(value),quote=True)
     apps=sorted({key[0] for key in groups})
-    body='<div class="scope-filters"><label>应用 <select id="application-filter">'
+    body='<div class="scope-comparison"><div class="scope-filters"><label>应用 <select id="application-filter">'
     body+=''.join('<option value="%s">%s</option>'%(text(app),text(app)) for app in apps)
     body+='</select></label><label>用例 <select id="case-filter"></select></label><span id="filter-status"></span></div>'
     body+='<div class="frame-timeline scope-comparison">'
-    body+='<section class="overview"><h2>操作帧耗时时序</h2><p>同应用、用例、执行 ID 和操作的帧汇总展示，按各自操作起点对齐；Trace 只作为来源保留，图中时间对齐不代表已确认逐帧对应。图中故障标记沿用当前故障识别方式；非帧耗时模式未关联故障的帧为未确认，不能判为正常。红色为已关联故障，蓝灰为帧耗时规则下非故障帧，黄色为未确认。</p>'
-    body+='<p>未关联帧 %d；超过展示上限省略 %d。无数据不能解释为正常。</p></section>'%(payload['unscoped'],payload['omitted'])
+    body+='<section class="overview"><h2>操作帧耗时对比</h2><p>同应用、用例、执行 ID 和操作的帧汇总展示。目标与基线分别按操作起点对齐，Trace 来源按需查看。</p>'
+    body+='<details class="operation-sources"><summary>数据覆盖与标记说明</summary><p>图中时间对齐不代表已确认逐帧对应。红色为已关联故障，蓝灰为帧耗时规则下非故障帧，黄色为未确认；非帧耗时模式下未关联故障的帧不能判为正常。</p>'
+    body+='<p>未关联帧 %d；超过展示上限省略 %d。无数据不能解释为正常。</p></details></section>'%(payload['unscoped'],payload['omitted'])
     for (app,case,ordinal,operation),members in sorted(groups.items(),key=lambda pair:str(pair[0])):
         body+='<article data-app="%s" data-case="%s" data-toc-tail="%s"><h2>%s / %s / 第%s步 %s</h2>'%tuple(text(x) for x in (app,case,operation,app,case,ordinal,operation))
         body+=_focus(frame_groups.get((app,case,ordinal,operation),{}).values(),findings)
@@ -123,12 +124,14 @@ def previews(result, *, frame_items=()):
         executions=defaultdict(lambda: {'target':[], 'baseline':[]})
         for row in members:executions[str(row['scope']['test_case_execution_id'])][row['side']].append(row)
         for execution,sides in sorted(executions.items()):
+            from .frame_comparison_scope import operation_origins
             mapped={}
             for side,frames in sides.items():
+                origins=operation_origins(frames,sources)
                 mapped[side]=[dict(frame_id=frame['source_id']+':'+str(index),
-                    frame_start_time_us=frame['start_ns']/1000-frame['scope']['operation_start_us'],
+                    frame_start_time_us=frame['start_ns']/1000-origins[frame['source_id']],
                     frame_duration_ms=(frame['end_ns']-frame['start_ns'])/1e6,
-                    _operation_start=0,_operation_end=frame['scope']['operation_end_us']-frame['scope']['operation_start_us'],
+                    _operation_start=0,_operation_end=frame['scope']['operation_end_us']-origins[frame['source_id']],
                     _jank=frame['is_jank'],function_name=frame['name'],trace_id=frame['source_id'])
                     for index,frame in enumerate(frames)]
             model=build_trial(mapped['target'],mapped['baseline'])
@@ -147,4 +150,5 @@ def previews(result, *, frame_items=()):
             body+='</section>'
         body+='</article>'
     focus_style='.operation-focus{padding:14px;background:#f8fafc;border:1px solid #dbe3ec;border-radius:8px}.operation-finding{padding:8px 0;border-top:1px solid #e2e8f0}.operation-finding small{font-weight:400;color:#64748b;margin-left:12px}'
-    return dict(styles=STYLE+focus_style,pages={'operation':body+'</div>'})
+    from ..reporting import scope_comparison_style
+    return dict(styles=STYLE+focus_style+scope_comparison_style(),pages={'operation':body+'</div></div>'})

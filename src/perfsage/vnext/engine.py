@@ -1185,7 +1185,7 @@ def attach_comparisons(observations,contract=None):
                     frame_match_reason_summary=frame_match.get('reason_summary'),
                     pair_difference=frame_match.get('pair_difference'),
                     frame_match_alternatives=list(frame_match.get('equivalent_baseline_frame_keys') or []),
-                    frame_matching_algorithm='dual_route_frame_correspondence/1')
+                    frame_matching_algorithm=((contract or {}).get('frame_matching') or {}).get('algorithm','dual_route_frame_correspondence/1'))
     # Startup samples are often repeated without a trustworthy one-to-one ID.
     # Compare cohort medians without inventing individual pairs or W/I/P moves.
     cohorts={}
@@ -2262,7 +2262,7 @@ def _prepare_run_facts(
     finally:
         if runtime is not None:fact_query_cache.compute_many=None
     apply_local_scopes(observations, sources, manifest.get('local_scopes') or [],
-                       include_bounds=parsed_sources.metric_authority is not None)
+                       include_bounds=True)
     for observation in observations:
         result=observation.get('result') or {}
         if str(result.get('thread_name') or '').strip() in ('','<...>'):
@@ -2275,10 +2275,11 @@ def _prepare_run_facts(
     contract = (comparison_contract(metrics, manifest.get('comparison_context')) if has_baseline
                 else single_dataset_contract(metrics))
     if has_baseline:
-        from .frame_comparison_scope import explicit_source_pairs, operation_source_pairs
+        from .frame_comparison_scope import explicit_source_pairs, operation_source_pairs, operation_populations
+        contract['frame_operation_populations']=operation_populations(sources,manifest.get('local_scopes') or [])
         contract['frame_source_pairs']=explicit_source_pairs(sources,scope_rows)
         contract['frame_source_pairs'].extend(operation_source_pairs(sources,
-            manifest.get('local_scopes') or [],observations))
+            manifest.get('local_scopes') or [],observations,populations=contract['frame_operation_populations']))
         _attach_baseline_frame_references(observations, raw_by_source, source_by_id,
             contract, manifest.get('provider_events'), backend, query_facts)
     # Cross-frame output is built only after concrete per-frame hypotheses are

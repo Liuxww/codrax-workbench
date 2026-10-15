@@ -52,6 +52,9 @@ class ScopePlanner <<C++>> {
 }
 class MatchingEngine <<C++>> {
   +match(target, baseline, model): MatchBatch
+  +perfsage_operation_candidates(facts12): score, admission, duration, anchors, risk
+  +perfsage_operation_marker_weights(weights, entry_flags): exclude frame locators from identity
+  +candidate scope: application + case + execution + operation; source is provenance
 }
 class RuleEngine <<C++>> {
   +evaluate(scope, facts, policy): DecisionSet

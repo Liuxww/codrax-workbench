@@ -6,6 +6,16 @@
 #include <cmath>
 #include <limits>
 
+PERFSAGE_KERNEL int perfsage_operation_marker_weights(const double* weights,
+    const int64_t* frame_entries,std::size_t count,double* output) {
+    if(count&&(!weights||!frame_entries||!output)) return 2;
+    for(std::size_t i=0;i<count;++i)
+        if(!std::isfinite(weights[i])||weights[i]<0||frame_entries[i]<0||frame_entries[i]>1) return 2;
+    // A frame boundary is a locator, never a distinctive business point.
+    for(std::size_t i=0;i<count;++i) output[i]=frame_entries[i]?0.:weights[i];
+    return 0;
+}
+
 // One row: prior score, identity, prior admission, semantic compatibility,
 // target/baseline duration ms, baseline jank, before distances us (2),
 // after distances us (2), sigma us. NaN denotes an unavailable anchor only.
@@ -20,19 +30,21 @@ PERFSAGE_KERNEL int perfsage_operation_candidates(const double* rows,std::size_t
                 if (!std::isfinite(r[j]) && !(j>=7&&j<=10&&std::isnan(r[j]))) return 2;
             if(r[4]<0||r[5]<0||r[11]<=0) return 2;
             const double duration=std::min(r[4],r[5])/std::max({r[4],r[5],.001});
-            double anchors=0.;int available=0;
+            double anchors=0.;int available=0;bool same_interval=true;
             for(std::size_t j: {std::size_t(7),std::size_t(9)}) {
                 if(std::isnan(r[j])||std::isnan(r[j+1])) continue;
                 // A candidate across this observed event is incompatible.
                 const double delta=(r[j]-r[j+1])/r[11];
+                if(r[j]<0||r[j+1]<0) same_interval=false;
                 anchors+=r[j]>=0&&r[j+1]>=0?std::exp(-.5*delta*delta):0.;
                 ++available;
             }
             if(available) anchors/=available;
             const double risk=r[6]>0?1.:std::min(1.,r[5]/std::max(16.667,r[4]*.65));
-            const bool admitted=r[3]>0&&(r[2]>0||(available&&anchors>=.7));
+            const bool admitted=r[3]>0&&same_interval&&
+                ((r[2]>0&&(!available||anchors>=.3))||(available&&anchors>=.7));
             // Slow/jank frames are a bounded supporting prior, never admission.
-            const double score=available?.63*r[0]+.25*anchors+.08*duration+.04*risk:
+            const double score=available?.38*r[0]+.50*anchors+.08*duration+.04*risk:
                                                .88*r[0]+.08*duration+.04*risk;
             out[0]=score;out[1]=admitted?1.:0.;out[2]=duration;out[3]=anchors;out[4]=risk;
         }

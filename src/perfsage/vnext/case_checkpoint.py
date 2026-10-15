@@ -177,10 +177,11 @@ def combine(receipts, manifest, excluded, *, finding_projector=None):
     fact_cache=[];investigation_cache=[];deep_ids=set();inventory={}
     evidence_names=('deep_investigation_plan','io_conversion','population_discovery','representative_plan')
     diagnostics={name:{} for name in evidence_names}
-    codrax_summary={};llm_summary={};first=None
+    codrax_summary={};llm_summary={};first=None;frame_contracts=[]
     for receipt in receipts:
         part=unpack(receipt)
         _,part_facts,part_evidence,part_investigation=part
+        frame_contracts.append({key:part_facts.contract[key] for key in ('frame_matching','frame_matches') if key in part_facts.contract})
         for name,rows in fact_lists.items():rows.extend(getattr(part_facts,name))
         for name,rows in investigation_lists.items():
             items=getattr(part_investigation,name)
@@ -216,6 +217,8 @@ def combine(receipts, manifest, excluded, *, finding_projector=None):
         row.get('side') == 'baseline' for row in manifest.get('metrics', []))
     contract = (comparison_contract(metrics, manifest.get('comparison_context')) if has_baseline
                 else single_dataset_contract(metrics))
+    from .frame_comparison_scope import merge_frame_contracts
+    contract.update(merge_frame_contracts(frame_contracts))
     findings = investigation_lists['findings']
     facts = replace(facts, sources=sources, source_by_id={row['source_id']: row for row in sources},
         metrics=metrics, contract=contract, observations=findings, has_baseline=has_baseline,

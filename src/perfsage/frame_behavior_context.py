@@ -43,7 +43,10 @@ def enrich_frames(frames, functions, *, function_index=None):
             frame['_behavior_profile'] = behavior
             # Three preceding frames at most, and no distant one-second marker.
             index = bisect_left(frame_starts, left)
-            nearby = frame_starts[max(0,index-3)] if index else left-200_000_000
+            # Until three preceding frames exist, retain the initial gap's
+            # business markers as well. An inserted short frame must not hide
+            # the event immediately preceding the first captured frame.
+            nearby = frame_starts[index-3] if index>=3 else left-200_000_000
             begin = bisect_left(starts, max(left-200_000_000, nearby))
             anchors = []
             evidence = []

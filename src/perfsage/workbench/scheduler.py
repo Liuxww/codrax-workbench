@@ -32,6 +32,7 @@ class Scheduler:
         self.wake_event=Event()
         self.guard=RLock();self.started=False;self.last_project=None;self.last_user={}
         self.observed_memory=0
+        self.last_analysis_lane=None
         from .output_sampler import OutputSizeSampler
         self.output_sampler=OutputSizeSampler(self.limits['workers'],lambda roots:_output_size(roots))
         self.process_limit=self.limits.get('max_task_processes',
@@ -323,6 +324,11 @@ class Scheduler:
         job=next(row for row in members if row['creator']==users[0])
         self.last_project=project;self.last_user[project]=job['creator'];return job
     def _launch(self,job,workers=None):
+        queue_projection={}
+        if job['kind']=='analysis':
+            from .analysis_queues import classify
+            lane,count=classify(self.store,validate_request(job),self.limits['workers'])
+            queue_projection=dict(analysis_queue=lane,analysis_trace_count=count,analysis_queue_threshold=2*self.limits['workers'])
         token=identity('gate')
         with self.store.db(write=True) as db:
             admission=dict(directory=str(self.store.root/'parse-admission'),
@@ -330,6 +336,12 @@ class Scheduler:
                 root_pid=os.getpid())
             attempt=begin_attempt(db,job['id'],job['attempt'],authorized=authorized,workers=workers,parse_admission=admission)
             if attempt is None:return
+            if queue_projection:
+                row=db.execute('SELECT projection FROM jobs WHERE id=? AND attempt=?',(job['id'],attempt)).fetchone()
+                if row:
+                    projection=json.loads(row['projection'] or '{}')
+                    projection.update(queue_projection)
+                    db.execute('UPDATE jobs SET projection=? WHERE id=? AND attempt=?',(encode(projection),job['id'],attempt))
         log=self.store.root/'logs';log.mkdir(exist_ok=True)
         try:
             tree=ProcessTree(worker_command(self.store,job['id'],attempt,token),
@@ -360,20 +372,53 @@ class Scheduler:
                 while sum(item['kind']==kind for item in self.active.values())<capacity:
                     rows=self._queue(kind)
                     if not rows:break
-                    chosen=self._fair(rows)
                     with self.store.db() as db:
                         recovery=db.execute("SELECT * FROM jobs WHERE status='recovery_required' AND pid IS NOT NULL").fetchall()
                     reserved=sum(allocated_workers(row,self.limits['workers']) for row in recovery if process_alive(row['pid'],row['start_identity']))
                     free=self.limits['workers']-reserved-sum(item.get('workers',0) for item in self.active.values())
                     if free<=0:break
+                    lane=None
+                    if kind=='analysis':
+                        from .analysis_queues import classify,available
+                        used={'bulk':0,'small':0}
+                        for item in self.active.values():
+                            if item['kind']=='analysis':used[item.get('analysis_lane','bulk')]+=item['workers']
+                        # Unknown recovery owners reserve the global budget above;
+                        # classify them conservatively without changing frozen grants.
+                        used['bulk']+=reserved
+                        grouped={'small':[],'bulk':[]};classified={}
+                        for row in rows:
+                            queue,count=classify(self.store,validate_request(row),self.limits['workers'])
+                            classified[row['id']]=(queue,count)
+                            room=min(free,available(queue,self.limits['workers'],used))
+                            if row['engine_run_id']:
+                                # A frozen resumed engine may exceed the new lane
+                                # quota. Preserve its grant, but require free capacity.
+                                room=free
+                            need=allocated_workers(row,self.limits['workers']) if row['engine_run_id'] else 1
+                            if room>=need:grouped[queue].append(row)
+                        order=['small','bulk']
+                        if self.limits['workers']==1 and self.last_analysis_lane=='small':order.reverse()
+                        lane=next((key for key in order if grouped[key]),None)
+                        if lane is None:break
+                        chosen=self._fair(grouped[lane]);_,trace_count=classified[chosen['id']]
+                        share=min(free,available(lane,self.limits['workers'],used))
+                    else:
+                        chosen=self._fair(rows)
+                        share=max(1,free//len(rows))
                     demand=(preparation_demand(self.store,chosen,self.limits['workers']) if kind=='prepare' else
                             worker_demand(self.store,chosen,validate_request(chosen),self.limits['workers']))
                     # Preparation includes slow directory/metadata IO. Share
-                    # its capacity across independent paths; ready analysis
-                    # uses available compute capacity without a queue divisor.
-                    share=max(1,free//len(rows)) if kind=='prepare' else free
+                    # its capacity across independent paths; analysis uses
+                    # the remaining capacity of its logical queue.
                     allocation=demand if chosen['engine_run_id'] else min(demand,free,share)
                     self._launch(chosen,allocation)
+                    if lane and chosen['id'] in self.active:
+                        self.active[chosen['id']]['analysis_lane']=lane
+                        self.last_analysis_lane=lane
+                        import logging
+                        logging.getLogger(__name__).info('stage=analysis_admission job=%s queue=%s trace_count=%s threshold=%s allocated_workers=%s',
+                            chosen['id'],lane,trace_count,2*self.limits['workers'],allocation)
     def stop(self):
         self.stop_event.set()
         self.wake_event.set()

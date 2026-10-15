@@ -1,5 +1,29 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-15 工作台大小分析队列
+
+新增 `analysis_queues` 窄调度策略，由 Scheduler 接入真实启动路径；worker_capacity 只从冻结输入计数。大小队列共享部署 worker 上限并互留容量，不修改已启动任务的冻结分配。尚未展开的输入保守归大队列。仅涉及 Python 接入与运行编排；根因、统计与缓存版本保持不变。验收覆盖阈值、迟到小任务、大任务防饥饿及单 worker 轮换。
+
+集中回归：analysis_queues、scheduler、worker_configuration、job_authority、write_transaction_boundaries、case_selection 六模块 93 passed；修正启动元数据同事务写入并补充单 Trace 延迟数据分配后，前五模块最终 79 passed（两次结果重叠，不相加）。记录：`outputs/workbench-analysis-queues-final-20261015.xml` 与 `outputs/workbench-analysis-queues-policy-final-20261015.xml`。命令使用 `PYTHONPATH=src;tests`、`outputs/workbench-local/venv/Scripts/python.exe -m pytest` 加上述 `tests/test_workbench_*.py`，最终调度验证使用 `--basetemp=outputs/aq15-final`。真实版本路径复核显式指定现有 `build/perfsage-operation-matching-v4-20261015.dll`，默认旧 DLL 缺少 Diagnostic counters 能力时的两项失败不能当作调度失败或删测试处理；切换匹配内核后通过。UML 仅重生成 02-runtime；未重启服务或运行真实内网数据。
+
+## 2026-10-15 操作整体帧匹配与对比页面
+
+修复匹配候选按目标／基线 Trace 隔离、首个来源完成后忽略其余来源、执行 ID 别名缺失，以及用例批次汇总丢失 frame_matching/frame_matches 的问题。完整业务身份按应用、用例、执行、操作聚合轻量帧；来源和线程先约束实际帧定位，重复帧号不能跨源命中。正常基线和正常目标片段提供上下文，一次操作只跑一次共享匹配器。操作目录用已有身份索引建立来源范围，避免原来源×全目录的重复扫描；各侧采用统一操作时钟起点，片段不能各自重新归零。重复出现在多个片段的同一操作事件合并一次，但单一来源内重名重时刻事件和冲突事件仍保留歧义。
+
+新增候选接纳与排序局部迁入 sequence_matching.cpp，Python 只装配已有行为／位置证据及帧头。原生计算前后锚点距离、帧长相似与基线风险辅助；长帧或丢帧不能单独授权匹配，已知点击／生命周期冲突仍拒绝。操作路径缺少原生符号明确失败，不新增静默回退。政策 exact-operation-population/3 进入分析 fingerprint，解析缓存版本不变，不把旧按 Trace 分组的匹配收据当作新结果复用。根因规则、第一根因及应用／用例／操作的统计人口保持原约定。
+
+补充短帧插入测试发现历史点位统计会放大 doFrame 等入口在前序上下文中的权重，导致短帧抢走对应长帧。新增原生 perfsage_operation_marker_weights 排除已观测帧入口的身份权重，保留其定位意义；使用隔离历史库并主动种入 draw 普遍出现的历史验证，不依赖开发机历史状态。新锚点策略先筛选轻量候选，再计算行为相似度；无共同锚点时保留原时间搜索界限。最终构建产物为 build/perfsage-operation-matching-v4-20261015.dll，服务默认库未切换，未部署或重启。
+
+进一步定位到共享特征查询的范围装配：第二、第三个帧之前的初始间隙被错误截在首帧起点，插入短帧会隐藏原本可见的业务锚点。保持 200 ms／最多三个前帧上限，仅修正不足三个前帧时的输入边界；历史统计＋短帧插入正向对照通过。正常基线旧正向夹具原先仅有跨 Trace 同名帧入口，按新“入口不是业务身份”规则补入实际共享业务点位，原匹配／统计断言保持不变，非冻结输出基线。最终原生匹配与展示 34 passed、1 deselected（12.14 秒），双 worker 正常基线 1 passed（16.52 秒）；见 operation-matching-release-proof.xml 和 operation-matching-normal-proof.xml。早期 v3/v4 的失败记录保留，用于记录这个发现过程。
+
+最终完整相关集合 135 passed、1 deselected（24.55 秒，outputs/operation-matching-all-complete.xml），使用上述 v4 实际原生库。最终页面重建与无头浏览器验证通过，预览入口 outputs/operation-comparison-preview/index.html；三类分析、来源展开和桌面／移动端操作图截图保留。此前已确认的两个旧测试问题不因此标为修复，也未更改其断言。
+
+操作展示改为每执行一张目标／基线图，所有来源帧按操作顺序汇总，Trace 来源折叠保存；展示并列不声称逐帧已确认。三类页面共享 scope_comparison.css，统一范围筛选、指标、表格、卡片及移动端布局，不另建统计实现。参考来源见 architecture-v1/contracts.md；权威 UML 与迁移记录同步。原有真实报告只重渲染样式，另有明确标注的合成布局和操作匹配预览，均在 outputs/operation-comparison-preview，未自动打开报告。
+
+验证：149 项组合中 144 passed；3 项因 Windows 命名管道权限失败，在限制外原断言复验 3 passed（36.86 秒）；另外 2 项既有失败在加载原 matcher 的对照中同样复现，未放宽断言或重生成冻结基线（frame_comparison_scope 的旧 scope 精确字典断言，及 operation_report 中 main 非包名线程的旧夹具）。核心及最终冒烟分别 11 passed、16 passed / 1 deselected；新增包括真实 cpp 后端端到端、语义冲突、锚点压过长帧干扰、无锚点不能只靠帧长授权、跨执行隔离、事件去重、时间起点和批次投影冲突保护。100 个合成来源片段、目标 40 个丢帧、基线 31 个丢帧的已知对应全部准确（31 个基线丢帧、9 个较长正常帧），匹配调用约 0.72 秒；这是轻量事实匹配耗时，不是解析真实 100 份 Trace 的端到端时间或真实数据准确率。
+
+证据 outputs/operation-matching-validation-final.xml、operation-matching-parallel-proof.xml、operation-matching-core-proof.xml、operation-matching-final-smoke.xml；现有操作证据／帧排序／根因导航 JS 检查通过。无头 Edge 的三类页面、移动端操作图、来源展开通过并检查截图。真实业务批次的匹配改善仍须使用该批数据重新分析，不能从合成验证或旧结果重渲染推断。
+
 ## 2026-10-15 任务按数据来源命名
 
 workbench.job_names 统一处理任务来源名称；创建任务保存名称快照，旧任务按注册元数据兼容投影。版本注册记录服务端目录中的版本显示名称，共享目录取末级名称，Excel 与原始上传保留文件名；对比角色采用分析请求覆盖。任务列表、详情、历史选择和创建响应使用 display_name，原 trace_names 语义不变，新名称可搜索。只读数据库元数据，不扫描共享目录、不请求版本工具，不影响分析内核、统计及缓存。9 项元数据／HTTP 行为测试和既有完整前端行为验证通过；没有重启或部署服务。

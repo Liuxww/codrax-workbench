@@ -142,6 +142,7 @@ def _frame_rows(raw, source, thread_ids, matching_scope, *, function_index=None)
     process = str(matching_scope["app_name"])
     duplicates = Counter((tid, str(row.get("name") or "")) for tid, row, _ in candidates)
     output = []
+    frame_entry_templates=tuple(sorted({canonicalize_dynamic_name(row.get('name'))['template'] for _,row,_ in candidates}))
     def stack_profile(tid,root):
         children=function_index.thread(tid)[4]
         stack=list(children.get(root.get("id"),[]));leaves=[]
@@ -168,6 +169,7 @@ def _frame_rows(raw, source, thread_ids, matching_scope, *, function_index=None)
             _vnext_row_id=row.get("id"), _vnext_start_ns=int(row.get("start_ns") or 0),
             _vnext_end_ns=int(row.get("end_ns") or 0), _vnext_vsync_id=vsync,
             _vnext_source_id=source.get("source_id"),
+            _frame_entry_templates=frame_entry_templates,
             _frame_platform='harmony' if receive.search(str(row.get('name') or '')) or callback.match(str(row.get('name') or '')) else 'aosp',
             _alignment_stack_profile=stack_profile(tid,row)))
     from perfsage.frame_behavior_context import enrich_frames
@@ -373,6 +375,22 @@ def _events_for_scope(provider_events, source_id, observation):
     return output
 
 
+def _merge_source_events(events):
+    """Repeated catalog events across fragments are one observed operation event.
+
+    Keep multiplicity within a source, and keep conflicting coincident events.
+    """
+    counts=Counter();seen=set();result=[]
+    for event in events:
+        key=tuple(event.get(field) for field in ('timestamp','status','type','thread_name','semantic_identity'))
+        source_key=(event.get('_source_id'),key)
+        counts[source_key]+=1
+        identity=(key,counts[source_key])
+        if identity not in seen:
+            seen.add(identity);result.append(event)
+    return sorted(result,key=lambda event:event['timestamp'])
+
+
 def plan(observations, raw_by_source, source_by_id, contract, events_by_source=None,
          provider_events=None):
     """Plan target-jank matches using only the established matcher.
@@ -385,8 +403,9 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
         if row.get("metric_id"):
             by_metric[(row.get("side"), row["metric_id"])].append(row)
     from .frame_comparison_scope import operation_members
-    groups = operation_members(observations,(contract or {}).get('frame_source_pairs',[]),raw_by_source)
-    paired_target_ids = {row['observation_id'] for members in groups.values() for row in members['targets']}
+    groups = operation_members(observations,(contract or {}).get('frame_source_pairs',[]),raw_by_source,
+                               (contract or {}).get('frame_operation_populations',[]))
+    paired_target_ids = {row['observation_id'] for members in groups.values() for row in members['targets'] if row['metric_kind']=='jank'}
     for pair in _contract_pairs(contract):
         targets = [row for row in by_metric.get(("target", pair.get("target_metric_id")), [])
                    if row.get("metric_kind") == "jank"]
@@ -467,7 +486,9 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
         return trace_events[key]
 
     def population(members,matching_scope,operation):
+        from .frame_comparison_scope import operation_origins
         frames=[];events=[]
+        origins=operation_origins(members,source_by_id) if operation else {}
         by_source=defaultdict(list)
         for member in members:by_source[member['source_id']].append(member)
         for sid,records in by_source.items():
@@ -483,7 +504,7 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
                       else _events_for_scope(provider_events,sid,records[0]))
             source_events=_provider_events(_merge_event_rows(supplied,events_for(raw,source,threads,matching_scope)),matching_scope)
             if operation:
-                origin=float(left) if left is not None else 0.
+                origin=origins[sid]
                 for frame in candidates:
                     frame['kernel_time']-=origin
                     frame['_operation_offset_us']=frame['kernel_time']
@@ -491,10 +512,10 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
                 source_events=[dict(event,timestamp=event['timestamp']-origin) for event in source_events
                                if (left is None or event['timestamp']>=float(left)) and
                                   (right is None or event['timestamp']<float(right))]
-            frames.extend(candidates);events.extend(source_events)
+            frames.extend(candidates);events.extend(dict(event,_source_id=sid) for event in source_events)
         # Physical source coordinates remain in _vnext_* for evidence queries.
         frames.sort(key=lambda f:(f['kernel_time'],f['_vnext_source_id'],f['thread_id']))
-        events=_merge_event_rows(events,[])
+        events=_merge_source_events(events)
         _annotate_provider_lifecycle(frames,events)
         for record in members:
             if record.get('metric_kind')=='jank':
@@ -520,6 +541,7 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
         observed_event_anchors+=len(target_events)+len(baseline_events)
         selected_keys = {"%s::%s" % (f['trace_path_id'],f['function_name'])
                          for observation in members['targets']
+                         if observation.get('metric_kind')=='jank'
                          for f in [_locate_observation(observation,target_frames)] if f is not None}
         bundles = matcher.match_target_frames(target_frames, baseline_frames, selected_keys,
                                               target_events, baseline_events)
@@ -537,6 +559,7 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
             if located_baseline is not None:
                 baseline_jank_frames.add(_frame_key(located_baseline))
         for target in members["targets"]:
+            if target.get('metric_kind')!='jank':continue
             located = _locate_observation(target, target_frames)
             if located is None:
                 rows.append(dict(target_observation_id=target["observation_id"], status="unmatched",
@@ -588,7 +611,7 @@ def plan(observations, raw_by_source, source_by_id, contract, events_by_source=N
                                  else "baseline_frame_population_unavailable")))
     counts = Counter(row["status"] for row in rows)
     return dict(schema="perfsage-vnext-frame-matching/1",
-        algorithm="dual_route_frame_correspondence/1",
+        algorithm="exact_operation_frame_correspondence/3" if any(key[0]=='operation' for key in groups) else "dual_route_frame_correspondence/1",
         rows=rows, baseline_references=list({row["observation_id"]: row for row in references}.values()),
         counts={name: counts[name] for name in ("baseline_jank", "baseline_normal", "unmatched")},
         target_jank_frames=len(rows), all_target_janks_attempted=True, aligned_groups=scored_groups,

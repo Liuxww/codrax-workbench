@@ -12,67 +12,67 @@
 <!-- ClusterMonitor -->
 <g id="node1" class="node">
 <title>ClusterMonitor</title>
-<polygon fill="#f3f4f6" stroke="none" points="1,-2502.4 1,-2543.4 782.33,-2543.4 782.33,-2502.4 1,-2502.4"/>
-<text xml:space="preserve" text-anchor="start" x="363.68" y="-2526.5" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="344.62" y="-2512.8" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ClusterMonitor</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-2482.4" font-family="Consolas" font-size="12.00">+snapshot(after, limit): paged node status / reserved grants / bounded work identities</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-2452" font-family="Consolas" font-size="12.00">+performance(): fixed&#45;window committed work&#45;unit throughput by stage; idempotent timing ledger, legacy gaps explicit</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-2421.6" font-family="Consolas" font-size="12.00">+single cluster console: overview efficiency, computing nodes and Agent slots; distinguish jobs, units and calls</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-2391.2" font-family="Consolas" font-size="12.00">+node heartbeat every 10s; after 45s show offline, never release grants from liveness alone</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-2360.8" font-family="Consolas" font-size="12.00">+whole&#45;host CPU / memory / network telemetry distinct from resource reservations</text>
-<text xml:space="preserve" text-anchor="start" x="9" y="-2330.4" font-family="Consolas" font-size="12.00">+console optional read&#45;only PostgreSQL attachment; no schema initialization or DSN disclosure</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="0,-2502.4 0,-2502.4 783.33,-2502.4 783.33,-2502.4 0,-2502.4"/>
-<polygon fill="none" stroke="#9ca3af" points="0,-2319 0,-2544.4 783.33,-2544.4 783.33,-2319 0,-2319"/>
+<polygon fill="#f3f4f6" stroke="none" points="1,-2509.4 1,-2550.4 782.33,-2550.4 782.33,-2509.4 1,-2509.4"/>
+<text xml:space="preserve" text-anchor="start" x="363.68" y="-2533.5" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="344.62" y="-2519.8" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ClusterMonitor</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-2489.4" font-family="Consolas" font-size="12.00">+snapshot(after, limit): paged node status / reserved grants / bounded work identities</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-2459" font-family="Consolas" font-size="12.00">+performance(): fixed&#45;window committed work&#45;unit throughput by stage; idempotent timing ledger, legacy gaps explicit</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-2428.6" font-family="Consolas" font-size="12.00">+single cluster console: overview efficiency, computing nodes and Agent slots; distinguish jobs, units and calls</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-2398.2" font-family="Consolas" font-size="12.00">+node heartbeat every 10s; after 45s show offline, never release grants from liveness alone</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-2367.8" font-family="Consolas" font-size="12.00">+whole&#45;host CPU / memory / network telemetry distinct from resource reservations</text>
+<text xml:space="preserve" text-anchor="start" x="9" y="-2337.4" font-family="Consolas" font-size="12.00">+console optional read&#45;only PostgreSQL attachment; no schema initialization or DSN disclosure</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="0,-2509.4 0,-2509.4 783.33,-2509.4 783.33,-2509.4 0,-2509.4"/>
+<polygon fill="none" stroke="#9ca3af" points="0,-2326 0,-2551.4 783.33,-2551.4 783.33,-2326 0,-2326"/>
 </g>
 <!-- TaskRepository -->
 <g id="node16" class="node">
 <title>TaskRepository</title>
-<polygon fill="#f3f4f6" stroke="none" points="989.61,-2608.8 989.61,-2649.8 1744.55,-2649.8 1744.55,-2608.8 989.61,-2608.8"/>
-<text xml:space="preserve" text-anchor="start" x="1335.44" y="-2632.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;interface&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="1319.63" y="-2619.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">TaskRepository</text>
-<text xml:space="preserve" text-anchor="start" x="997.61" y="-2588.8" font-family="Consolas" font-size="12.00">+create_idempotent(key, request_ref): TaskRef</text>
-<text xml:space="preserve" text-anchor="start" x="997.61" y="-2558.4" font-family="Consolas" font-size="12.00">+transition(task, expected_revision, status): TaskRecord</text>
-<text xml:space="preserve" text-anchor="start" x="997.61" y="-2528" font-family="Consolas" font-size="12.00">+load(task): TaskRecord</text>
-<text xml:space="preserve" text-anchor="start" x="997.61" y="-2497.6" font-family="Consolas" font-size="12.00">+request_cancel(task, expected_revision): CancelReceipt</text>
-<text xml:space="preserve" text-anchor="start" x="997.61" y="-2467.2" font-family="Consolas" font-size="12.00">+load_unit_commit(unit_key): CommitRef?</text>
-<text xml:space="preserve" text-anchor="start" x="997.61" y="-2436.8" font-family="Consolas" font-size="12.00">+commit_unit_if_current(unit_key, digest, lease, request_revision): CommitRef</text>
-<text xml:space="preserve" text-anchor="start" x="997.61" y="-2406.4" font-family="Consolas" font-size="12.00">+register_unit(unit): UnitId</text>
-<text xml:space="preserve" text-anchor="start" x="997.61" y="-2376" font-family="Consolas" font-size="12.00">+seal_plan(task, request_revision, unit_ids): PlanDigest</text>
-<text xml:space="preserve" text-anchor="start" x="997.61" y="-2345.6" font-family="Consolas" font-size="12.00">+finish_cancel_if_stopped(task): TaskRecord</text>
-<text xml:space="preserve" text-anchor="start" x="997.61" y="-2315.2" font-family="Consolas" font-size="12.00">+execution_snapshot(task, limit, timeout): indexed dependency anti&#45;join; bounded IDs + deployment dispatch_limit</text>
-<text xml:space="preserve" text-anchor="start" x="997.61" y="-2284.8" font-family="Consolas" font-size="12.00">+result_snapshot(task): single&#45;statement task revision + semantic ordered unit/commit refs; no N+1 reads</text>
-<text xml:space="preserve" text-anchor="start" x="997.61" y="-2254.4" font-family="Consolas" font-size="12.00">+fail_if_stopped(task, request_revision): TaskRecord</text>
-<text xml:space="preserve" text-anchor="start" x="997.61" y="-2224" font-family="Consolas" font-size="12.00">+workbench begin_attempt/bind_process/exit/recover/resume: attempt&#45;fenced transitions</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="988.61,-2608.8 988.61,-2608.8 1745.55,-2608.8 1745.55,-2608.8 988.61,-2608.8"/>
-<polygon fill="none" stroke="#9ca3af" points="988.61,-2212.6 988.61,-2650.8 1745.55,-2650.8 1745.55,-2212.6 988.61,-2212.6"/>
+<polygon fill="#f3f4f6" stroke="none" points="989.61,-2615.8 989.61,-2656.8 1744.55,-2656.8 1744.55,-2615.8 989.61,-2615.8"/>
+<text xml:space="preserve" text-anchor="start" x="1335.44" y="-2639.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;interface&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="1319.63" y="-2626.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">TaskRepository</text>
+<text xml:space="preserve" text-anchor="start" x="997.61" y="-2595.8" font-family="Consolas" font-size="12.00">+create_idempotent(key, request_ref): TaskRef</text>
+<text xml:space="preserve" text-anchor="start" x="997.61" y="-2565.4" font-family="Consolas" font-size="12.00">+transition(task, expected_revision, status): TaskRecord</text>
+<text xml:space="preserve" text-anchor="start" x="997.61" y="-2535" font-family="Consolas" font-size="12.00">+load(task): TaskRecord</text>
+<text xml:space="preserve" text-anchor="start" x="997.61" y="-2504.6" font-family="Consolas" font-size="12.00">+request_cancel(task, expected_revision): CancelReceipt</text>
+<text xml:space="preserve" text-anchor="start" x="997.61" y="-2474.2" font-family="Consolas" font-size="12.00">+load_unit_commit(unit_key): CommitRef?</text>
+<text xml:space="preserve" text-anchor="start" x="997.61" y="-2443.8" font-family="Consolas" font-size="12.00">+commit_unit_if_current(unit_key, digest, lease, request_revision): CommitRef</text>
+<text xml:space="preserve" text-anchor="start" x="997.61" y="-2413.4" font-family="Consolas" font-size="12.00">+register_unit(unit): UnitId</text>
+<text xml:space="preserve" text-anchor="start" x="997.61" y="-2383" font-family="Consolas" font-size="12.00">+seal_plan(task, request_revision, unit_ids): PlanDigest</text>
+<text xml:space="preserve" text-anchor="start" x="997.61" y="-2352.6" font-family="Consolas" font-size="12.00">+finish_cancel_if_stopped(task): TaskRecord</text>
+<text xml:space="preserve" text-anchor="start" x="997.61" y="-2322.2" font-family="Consolas" font-size="12.00">+execution_snapshot(task, limit, timeout): indexed dependency anti&#45;join; bounded IDs + deployment dispatch_limit</text>
+<text xml:space="preserve" text-anchor="start" x="997.61" y="-2291.8" font-family="Consolas" font-size="12.00">+result_snapshot(task): single&#45;statement task revision + semantic ordered unit/commit refs; no N+1 reads</text>
+<text xml:space="preserve" text-anchor="start" x="997.61" y="-2261.4" font-family="Consolas" font-size="12.00">+fail_if_stopped(task, request_revision): TaskRecord</text>
+<text xml:space="preserve" text-anchor="start" x="997.61" y="-2231" font-family="Consolas" font-size="12.00">+workbench begin_attempt/bind_process/exit/recover/resume: attempt&#45;fenced transitions</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="988.61,-2615.8 988.61,-2615.8 1745.55,-2615.8 1745.55,-2615.8 988.61,-2615.8"/>
+<polygon fill="none" stroke="#9ca3af" points="988.61,-2219.6 988.61,-2657.8 1745.55,-2657.8 1745.55,-2219.6 988.61,-2219.6"/>
 </g>
 <!-- ClusterMonitor&#45;&gt;TaskRepository -->
 <g id="edge1" class="edge">
 <title>ClusterMonitor&#45;&gt;TaskRepository</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M782.98,-2431.7C847.64,-2431.7 914.66,-2431.7 979.23,-2431.7"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="979.22,-2434.5 987.22,-2431.7 979.22,-2428.9 979.22,-2434.5"/>
-<text xml:space="preserve" text-anchor="middle" x="885.97" y="-2435" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">read&#45;only node/grant projection</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M782.98,-2438.7C847.64,-2438.7 914.66,-2438.7 979.23,-2438.7"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="979.22,-2441.5 987.22,-2438.7 979.22,-2435.9 979.22,-2441.5"/>
+<text xml:space="preserve" text-anchor="middle" x="885.97" y="-2442" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">read&#45;only node/grant projection</text>
 </g>
 <!-- AnalysisWorkflow -->
 <g id="node2" class="node">
 <title>AnalysisWorkflow</title>
-<polygon fill="#f3f4f6" stroke="none" points="50.48,-1831.6 50.48,-1872.6 732.85,-1872.6 732.85,-1831.6 50.48,-1831.6"/>
-<text xml:space="preserve" text-anchor="start" x="363.68" y="-1855.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="336.05" y="-1842" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">AnalysisWorkflow</text>
-<text xml:space="preserve" text-anchor="start" x="58.48" y="-1811.6" font-family="Consolas" font-size="12.00">+run(task, manifest): ResultSetRef</text>
-<text xml:space="preserve" text-anchor="start" x="58.48" y="-1781.2" font-family="Consolas" font-size="12.00">+on_cancel(reason): void</text>
-<text xml:space="preserve" text-anchor="start" x="58.48" y="-1750.8" font-family="Consolas" font-size="12.00">+resume(checkpoint): void</text>
-<text xml:space="preserve" text-anchor="start" x="58.48" y="-1720.4" font-family="Consolas" font-size="12.00">+freeze_plan(candidates_digest, plan_revision): BudgetLedgerRef</text>
-<text xml:space="preserve" text-anchor="start" x="58.48" y="-1690" font-family="Consolas" font-size="12.00">+own_parse_pool(workers): spawn; reuse across cases; drain producers before shutdown</text>
-<text xml:space="preserve" text-anchor="start" x="58.48" y="-1659.6" font-family="Consolas" font-size="12.00">+prefetch_batches(free slots, trace count): refill regardless of case identity count; ordered consume</text>
-<text xml:space="preserve" text-anchor="start" x="58.48" y="-1629.2" font-family="Consolas" font-size="12.00">+completion&#45;driven case compute leases; residency held until ordered release</text>
-<text xml:space="preserve" text-anchor="start" x="58.48" y="-1598.8" font-family="Consolas" font-size="12.00">+per&#45;source acquisition/copy/parse; shared spawn pool; pure roots prepared concurrently</text>
-<text xml:space="preserve" text-anchor="start" x="58.48" y="-1568.4" font-family="Consolas" font-size="12.00">+Temporal orchestration transports IDs only; database commits arbitrate status</text>
-<text xml:space="preserve" text-anchor="start" x="58.48" y="-1538" font-family="Consolas" font-size="12.00">+continue&#45;as&#45;new retains sealed plans and committed units; drains active handles first</text>
-<text xml:space="preserve" text-anchor="start" x="58.48" y="-1507.6" font-family="Consolas" font-size="12.00">+continuous SDK activity refill within deployment dispatch_limit; no whole&#45;page barrier</text>
-<text xml:space="preserve" text-anchor="start" x="58.48" y="-1477.2" font-family="Consolas" font-size="12.00">+cancel/failure waits sibling activity stop proofs; preserve notices arriving during inspect</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="49.48,-1831.6 49.48,-1831.6 733.85,-1831.6 733.85,-1831.6 49.48,-1831.6"/>
-<polygon fill="none" stroke="#9ca3af" points="49.48,-1465.8 49.48,-1873.6 733.85,-1873.6 733.85,-1465.8 49.48,-1465.8"/>
+<polygon fill="#f3f4f6" stroke="none" points="50.48,-1838.6 50.48,-1879.6 732.85,-1879.6 732.85,-1838.6 50.48,-1838.6"/>
+<text xml:space="preserve" text-anchor="start" x="363.68" y="-1862.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="336.05" y="-1849" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">AnalysisWorkflow</text>
+<text xml:space="preserve" text-anchor="start" x="58.48" y="-1818.6" font-family="Consolas" font-size="12.00">+run(task, manifest): ResultSetRef</text>
+<text xml:space="preserve" text-anchor="start" x="58.48" y="-1788.2" font-family="Consolas" font-size="12.00">+on_cancel(reason): void</text>
+<text xml:space="preserve" text-anchor="start" x="58.48" y="-1757.8" font-family="Consolas" font-size="12.00">+resume(checkpoint): void</text>
+<text xml:space="preserve" text-anchor="start" x="58.48" y="-1727.4" font-family="Consolas" font-size="12.00">+freeze_plan(candidates_digest, plan_revision): BudgetLedgerRef</text>
+<text xml:space="preserve" text-anchor="start" x="58.48" y="-1697" font-family="Consolas" font-size="12.00">+own_parse_pool(workers): spawn; reuse across cases; drain producers before shutdown</text>
+<text xml:space="preserve" text-anchor="start" x="58.48" y="-1666.6" font-family="Consolas" font-size="12.00">+prefetch_batches(free slots, trace count): refill regardless of case identity count; ordered consume</text>
+<text xml:space="preserve" text-anchor="start" x="58.48" y="-1636.2" font-family="Consolas" font-size="12.00">+completion&#45;driven case compute leases; residency held until ordered release</text>
+<text xml:space="preserve" text-anchor="start" x="58.48" y="-1605.8" font-family="Consolas" font-size="12.00">+per&#45;source acquisition/copy/parse; shared spawn pool; pure roots prepared concurrently</text>
+<text xml:space="preserve" text-anchor="start" x="58.48" y="-1575.4" font-family="Consolas" font-size="12.00">+Temporal orchestration transports IDs only; database commits arbitrate status</text>
+<text xml:space="preserve" text-anchor="start" x="58.48" y="-1545" font-family="Consolas" font-size="12.00">+continue&#45;as&#45;new retains sealed plans and committed units; drains active handles first</text>
+<text xml:space="preserve" text-anchor="start" x="58.48" y="-1514.6" font-family="Consolas" font-size="12.00">+continuous SDK activity refill within deployment dispatch_limit; no whole&#45;page barrier</text>
+<text xml:space="preserve" text-anchor="start" x="58.48" y="-1484.2" font-family="Consolas" font-size="12.00">+cancel/failure waits sibling activity stop proofs; preserve notices arriving during inspect</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="49.48,-1838.6 49.48,-1838.6 733.85,-1838.6 733.85,-1838.6 49.48,-1838.6"/>
+<polygon fill="none" stroke="#9ca3af" points="49.48,-1472.8 49.48,-1880.6 733.85,-1880.6 733.85,-1472.8 49.48,-1472.8"/>
 </g>
 <!-- WorkPlanner -->
 <g id="node3" class="node">
@@ -99,77 +99,79 @@
 <!-- AnalysisWorkflow&#45;&gt;WorkPlanner -->
 <g id="edge2" class="edge">
 <title>AnalysisWorkflow&#45;&gt;WorkPlanner</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M733.72,-1614.76C867.04,-1593.28 988.61,-1573.7 988.61,-1573.7 988.61,-1573.7 1418.44,-1553.03 1769.25,-1536.16"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="1769.19,-1538.96 1777.05,-1535.78 1768.92,-1533.37 1769.19,-1538.96"/>
-<text xml:space="preserve" text-anchor="middle" x="885.97" y="-1603.12" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">bounded stream</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M733.72,-1621.76C867.04,-1600.28 988.61,-1580.7 988.61,-1580.7 988.61,-1580.7 1418.44,-1557.58 1769.25,-1538.7"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="1769.21,-1541.51 1777.05,-1538.28 1768.91,-1535.92 1769.21,-1541.51"/>
+<text xml:space="preserve" text-anchor="middle" x="885.97" y="-1610.12" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">bounded stream</text>
 </g>
 <!-- ResourceScheduler -->
 <g id="node5" class="node">
 <title>ResourceScheduler</title>
-<polygon fill="#f3f4f6" stroke="none" points="2925.76,-2297.2 2925.76,-2338.2 3291.44,-2338.2 3291.44,-2297.2 2925.76,-2297.2"/>
-<text xml:space="preserve" text-anchor="start" x="3080.62" y="-2321.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="3051.05" y="-2307.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ResourceScheduler</text>
-<text xml:space="preserve" text-anchor="start" x="2933.76" y="-2277.2" font-family="Consolas" font-size="12.00">+acquire(unit, demand): WorkLease</text>
-<text xml:space="preserve" text-anchor="start" x="2933.76" y="-2246.8" font-family="Consolas" font-size="12.00">+renew(lease): WorkLease</text>
-<text xml:space="preserve" text-anchor="start" x="2933.76" y="-2216.4" font-family="Consolas" font-size="12.00">+release_compute(lease, stop_receipt): void</text>
-<text xml:space="preserve" text-anchor="start" x="2933.76" y="-2186" font-family="Consolas" font-size="12.00">+retain_residency(lease, resident_manifest): GrantRef</text>
-<text xml:space="preserve" text-anchor="start" x="2933.76" y="-2155.6" font-family="Consolas" font-size="12.00">+quarantine(worker, unresolved_grants): void</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="2924.76,-2297.2 2924.76,-2297.2 3292.44,-2297.2 3292.44,-2297.2 2924.76,-2297.2"/>
-<polygon fill="none" stroke="#9ca3af" points="2924.76,-2144.2 2924.76,-2339.2 3292.44,-2339.2 3292.44,-2144.2 2924.76,-2144.2"/>
+<polygon fill="#f3f4f6" stroke="none" points="2797.11,-2324.6 2797.11,-2365.6 3420.09,-2365.6 3420.09,-2324.6 2797.11,-2324.6"/>
+<text xml:space="preserve" text-anchor="start" x="3080.62" y="-2348.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="3051.05" y="-2335" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ResourceScheduler</text>
+<text xml:space="preserve" text-anchor="start" x="2805.11" y="-2304.6" font-family="Consolas" font-size="12.00">+acquire(unit, demand): WorkLease</text>
+<text xml:space="preserve" text-anchor="start" x="2805.11" y="-2274.2" font-family="Consolas" font-size="12.00">+renew(lease): WorkLease</text>
+<text xml:space="preserve" text-anchor="start" x="2805.11" y="-2243.8" font-family="Consolas" font-size="12.00">+release_compute(lease, stop_receipt): void</text>
+<text xml:space="preserve" text-anchor="start" x="2805.11" y="-2213.4" font-family="Consolas" font-size="12.00">+retain_residency(lease, resident_manifest): GrantRef</text>
+<text xml:space="preserve" text-anchor="start" x="2805.11" y="-2183" font-family="Consolas" font-size="12.00">+quarantine(worker, unresolved_grants): void</text>
+<text xml:space="preserve" text-anchor="start" x="2805.11" y="-2152.6" font-family="Consolas" font-size="12.00">+workbench admission: small Trace count &lt; 2*workers; bulk &gt;= 2*workers or unknown</text>
+<text xml:space="preserve" text-anchor="start" x="2805.11" y="-2122.2" font-family="Consolas" font-size="12.00">+shared worker ceiling; bulk reserves ceil(workers/4) for small; small reserves one for bulk</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="2796.11,-2324.6 2796.11,-2324.6 3421.09,-2324.6 3421.09,-2324.6 2796.11,-2324.6"/>
+<polygon fill="none" stroke="#9ca3af" points="2796.11,-2110.8 2796.11,-2366.6 3421.09,-2366.6 3421.09,-2110.8 2796.11,-2110.8"/>
 </g>
 <!-- AnalysisWorkflow&#45;&gt;ResourceScheduler -->
 <g id="edge4" class="edge">
 <title>AnalysisWorkflow&#45;&gt;ResourceScheduler</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M662.3,-1873.31C820.11,-1992.46 988.61,-2119.7 988.61,-2119.7 988.61,-2119.7 2394.49,-2200.64 2915.97,-2230.67"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="2915.44,-2233.44 2923.59,-2231.11 2915.76,-2227.85 2915.44,-2233.44"/>
-<text xml:space="preserve" text-anchor="middle" x="1367.08" y="-2165.94" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">acquire / release</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M662.3,-1880.31C820.11,-1999.46 988.61,-2126.7 988.61,-2126.7 988.61,-2126.7 2195,-2190.46 2787.25,-2221.77"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="2786.71,-2224.54 2794.85,-2222.17 2787,-2218.95 2786.71,-2224.54"/>
+<text xml:space="preserve" text-anchor="middle" x="1367.08" y="-2169.42" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">acquire / release</text>
 </g>
 <!-- WorkExecutorPort -->
 <g id="node8" class="node">
 <title>WorkExecutorPort</title>
-<polygon fill="#f3f4f6" stroke="none" points="1124.86,-1364.8 1124.86,-1405.8 1609.3,-1405.8 1609.3,-1364.8 1124.86,-1364.8"/>
-<text xml:space="preserve" text-anchor="start" x="1335.44" y="-1388.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;interface&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="1309.15" y="-1375.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">WorkExecutorPort</text>
-<text xml:space="preserve" text-anchor="start" x="1132.86" y="-1344.8" font-family="Consolas" font-size="12.00">+dispatch(unit, lease): CompletionRef</text>
-<text xml:space="preserve" text-anchor="start" x="1132.86" y="-1314.4" font-family="Consolas" font-size="12.00">+cancel(unit, epoch): void</text>
-<text xml:space="preserve" text-anchor="start" x="1132.86" y="-1284" font-family="Consolas" font-size="12.00">+runtime execute(unit, lease): ArtifactRefs; cancel(lease): StopReceipt</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="1123.86,-1364.8 1123.86,-1364.8 1610.3,-1364.8 1610.3,-1364.8 1123.86,-1364.8"/>
-<polygon fill="none" stroke="#9ca3af" points="1123.86,-1272.6 1123.86,-1406.8 1610.3,-1406.8 1610.3,-1272.6 1123.86,-1272.6"/>
+<polygon fill="#f3f4f6" stroke="none" points="1124.86,-1363.8 1124.86,-1404.8 1609.3,-1404.8 1609.3,-1363.8 1124.86,-1363.8"/>
+<text xml:space="preserve" text-anchor="start" x="1335.44" y="-1387.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;interface&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="1309.15" y="-1374.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">WorkExecutorPort</text>
+<text xml:space="preserve" text-anchor="start" x="1132.86" y="-1343.8" font-family="Consolas" font-size="12.00">+dispatch(unit, lease): CompletionRef</text>
+<text xml:space="preserve" text-anchor="start" x="1132.86" y="-1313.4" font-family="Consolas" font-size="12.00">+cancel(unit, epoch): void</text>
+<text xml:space="preserve" text-anchor="start" x="1132.86" y="-1283" font-family="Consolas" font-size="12.00">+runtime execute(unit, lease): ArtifactRefs; cancel(lease): StopReceipt</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="1123.86,-1363.8 1123.86,-1363.8 1610.3,-1363.8 1610.3,-1363.8 1123.86,-1363.8"/>
+<polygon fill="none" stroke="#9ca3af" points="1123.86,-1271.6 1123.86,-1405.8 1610.3,-1405.8 1610.3,-1271.6 1123.86,-1271.6"/>
 </g>
 <!-- AnalysisWorkflow&#45;&gt;WorkExecutorPort -->
 <g id="edge3" class="edge">
 <title>AnalysisWorkflow&#45;&gt;WorkExecutorPort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M733.64,-1504.55C782.35,-1480.96 816.33,-1464.5 816.33,-1464.5 816.33,-1464.5 970.15,-1429.58 1115.06,-1396.68"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="1115.49,-1399.46 1122.67,-1394.96 1114.25,-1394 1115.49,-1399.46"/>
-<text xml:space="preserve" text-anchor="middle" x="885.97" y="-1467.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">dispatch</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M733.64,-1505.11C782.35,-1480.6 816.33,-1463.5 816.33,-1463.5 816.33,-1463.5 970.15,-1428.58 1115.06,-1395.68"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="1115.49,-1398.46 1122.67,-1393.96 1114.25,-1393 1115.49,-1398.46"/>
+<text xml:space="preserve" text-anchor="middle" x="885.97" y="-1466.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">dispatch</text>
 </g>
 <!-- PublicationService -->
 <g id="node12" class="node">
 <title>PublicationService</title>
-<polygon fill="#f3f4f6" stroke="none" points="1039.09,-2061.2 1039.09,-2102.2 1695.07,-2102.2 1695.07,-2061.2 1039.09,-2061.2"/>
-<text xml:space="preserve" text-anchor="start" x="1339.1" y="-2085.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="1311.09" y="-2071.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">PublicationService</text>
-<text xml:space="preserve" text-anchor="start" x="1047.09" y="-2041.2" font-family="Consolas" font-size="12.00">+commit(completion, lease, request_revision): ResultSetRef</text>
-<text xml:space="preserve" text-anchor="start" x="1047.09" y="-2010.8" font-family="Consolas" font-size="12.00">+finalize_if_current(task, request_revision): ArtifactRefs</text>
-<text xml:space="preserve" text-anchor="start" x="1047.09" y="-1980.4" font-family="Consolas" font-size="12.00">+export_review(result_ref, privacy_scope): ArtifactRef</text>
-<text xml:space="preserve" text-anchor="start" x="1047.09" y="-1950" font-family="Consolas" font-size="12.00">+runtime commit(lease, request_revision, artifacts): verify IO before SQL</text>
-<text xml:space="preserve" text-anchor="start" x="1047.09" y="-1919.6" font-family="Consolas" font-size="12.00">+workbench outcome_status/outcome_progress: artifacts + attempts + jobs in one fenced transaction</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="1038.09,-2061.2 1038.09,-2061.2 1696.07,-2061.2 1696.07,-2061.2 1038.09,-2061.2"/>
-<polygon fill="none" stroke="#9ca3af" points="1038.09,-1908.2 1038.09,-2103.2 1696.07,-2103.2 1696.07,-1908.2 1038.09,-1908.2"/>
+<polygon fill="#f3f4f6" stroke="none" points="1039.09,-2068.2 1039.09,-2109.2 1695.07,-2109.2 1695.07,-2068.2 1039.09,-2068.2"/>
+<text xml:space="preserve" text-anchor="start" x="1339.1" y="-2092.3" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="1311.09" y="-2078.6" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">PublicationService</text>
+<text xml:space="preserve" text-anchor="start" x="1047.09" y="-2048.2" font-family="Consolas" font-size="12.00">+commit(completion, lease, request_revision): ResultSetRef</text>
+<text xml:space="preserve" text-anchor="start" x="1047.09" y="-2017.8" font-family="Consolas" font-size="12.00">+finalize_if_current(task, request_revision): ArtifactRefs</text>
+<text xml:space="preserve" text-anchor="start" x="1047.09" y="-1987.4" font-family="Consolas" font-size="12.00">+export_review(result_ref, privacy_scope): ArtifactRef</text>
+<text xml:space="preserve" text-anchor="start" x="1047.09" y="-1957" font-family="Consolas" font-size="12.00">+runtime commit(lease, request_revision, artifacts): verify IO before SQL</text>
+<text xml:space="preserve" text-anchor="start" x="1047.09" y="-1926.6" font-family="Consolas" font-size="12.00">+workbench outcome_status/outcome_progress: artifacts + attempts + jobs in one fenced transaction</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="1038.09,-2068.2 1038.09,-2068.2 1696.07,-2068.2 1696.07,-2068.2 1038.09,-2068.2"/>
+<polygon fill="none" stroke="#9ca3af" points="1038.09,-1915.2 1038.09,-2110.2 1696.07,-2110.2 1696.07,-1915.2 1038.09,-1915.2"/>
 </g>
 <!-- AnalysisWorkflow&#45;&gt;PublicationService -->
 <g id="edge13" class="edge">
 <title>AnalysisWorkflow&#45;&gt;PublicationService</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M733.72,-1796.75C867.04,-1846.41 988.61,-1891.7 988.61,-1891.7 988.61,-1891.7 1006.5,-1897.1 1034.5,-1905.56"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="1033.58,-1908.21 1042.05,-1907.84 1035.2,-1902.85 1033.58,-1908.21"/>
-<text xml:space="preserve" text-anchor="middle" x="885.97" y="-1879.77" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">publish</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M733.72,-1803.75C867.04,-1853.41 988.61,-1898.7 988.61,-1898.7 988.61,-1898.7 1006.5,-1904.1 1034.5,-1912.56"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="1033.58,-1915.21 1042.05,-1914.84 1035.2,-1909.85 1033.58,-1915.21"/>
+<text xml:space="preserve" text-anchor="middle" x="885.97" y="-1886.77" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">publish</text>
 </g>
 <!-- AnalysisWorkflow&#45;&gt;TaskRepository -->
 <g id="edge5" class="edge">
 <title>AnalysisWorkflow&#45;&gt;TaskRepository</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M557.68,-1873.4C676.63,-2020.25 816.33,-2192.7 816.33,-2192.7 816.33,-2192.7 888.27,-2223.98 980.11,-2263.9"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="978.92,-2266.44 987.38,-2267.06 981.16,-2261.3 978.92,-2266.44"/>
-<text xml:space="preserve" text-anchor="middle" x="885.97" y="-2253.76" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">checkpoint references</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M557.68,-1880.4C676.63,-2027.25 816.33,-2199.7 816.33,-2199.7 816.33,-2199.7 888.27,-2230.98 980.11,-2270.9"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="978.92,-2273.44 987.38,-2274.06 981.16,-2268.3 978.92,-2273.44"/>
+<text xml:space="preserve" text-anchor="middle" x="885.97" y="-2260.76" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">checkpoint references</text>
 </g>
 <!-- ParseExecution -->
 <g id="node25" class="node">
@@ -184,9 +186,9 @@
 <!-- AnalysisWorkflow&#45;&gt;ParseExecution -->
 <g id="edge28" class="edge">
 <title>AnalysisWorkflow&#45;&gt;ParseExecution</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M686.71,-1465.92C836.99,-1361.77 988.61,-1256.7 988.61,-1256.7 988.61,-1256.7 2687.24,-844.7 2687.24,-844.7 2687.24,-844.7 3457.43,-800.27 3863.96,-776.82"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M681.04,-1472.98C833.15,-1365.52 988.61,-1255.7 988.61,-1255.7 988.61,-1255.7 2687.24,-844.7 2687.24,-844.7 2687.24,-844.7 3457.43,-800.27 3863.96,-776.82"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="3863.86,-779.63 3871.68,-776.37 3863.54,-774.04 3863.86,-779.63"/>
-<text xml:space="preserve" text-anchor="middle" x="2216.4" y="-1068.25" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">run&#45;owned spawn pool</text>
+<text xml:space="preserve" text-anchor="middle" x="2216.4" y="-1067.72" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">run&#45;owned spawn pool</text>
 </g>
 <!-- WorkUnit -->
 <g id="node4" class="node">
@@ -228,9 +230,9 @@
 <!-- ResourceScheduler&#45;&gt;ResourceBudgetPort -->
 <g id="edge7" class="edge">
 <title>ResourceScheduler&#45;&gt;ResourceBudgetPort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3282.23,-2339.11C3485.92,-2454.04 3797.23,-2629.7 3797.23,-2629.7 3797.23,-2629.7 3849,-2643.5 3910.33,-2659.84"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3334.28,-2366.46C3534.88,-2480.52 3797.23,-2629.7 3797.23,-2629.7 3797.23,-2629.7 3849,-2643.5 3910.33,-2659.84"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="3909.53,-2662.52 3917.98,-2661.88 3910.97,-2657.11 3909.53,-2662.52"/>
-<text xml:space="preserve" text-anchor="middle" x="3663.59" y="-2612.31" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">atomic reserve</text>
+<text xml:space="preserve" text-anchor="middle" x="3663.59" y="-2612.16" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">atomic reserve</text>
 </g>
 <!-- WorkLease -->
 <g id="node7" class="node">
@@ -252,7 +254,7 @@
 <!-- ResourceScheduler&#45;&gt;WorkLease -->
 <g id="edge8" class="edge">
 <title>ResourceScheduler&#45;&gt;WorkLease</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3292.14,-2190.02C3405.58,-2157.91 3529.95,-2122.7 3529.95,-2122.7 3529.95,-2122.7 3562.95,-1737.5 3562.95,-1737.5 3562.95,-1737.5 3774.21,-1641.19 3933.86,-1568.41"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3420.88,-2126.14C3483.2,-2103.61 3529.95,-2086.7 3529.95,-2086.7 3529.95,-2086.7 3562.95,-1737.5 3562.95,-1737.5 3562.95,-1737.5 3774.21,-1641.19 3933.86,-1568.41"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="3934.88,-1571.02 3941,-1565.16 3932.56,-1565.93 3934.88,-1571.02"/>
 <text xml:space="preserve" text-anchor="middle" x="3663.59" y="-1740.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">grants</text>
 </g>
@@ -271,9 +273,9 @@
 <!-- ResourceScheduler&#45;&gt;ProcessTree -->
 <g id="edge21" class="edge">
 <title>ResourceScheduler&#45;&gt;ProcessTree</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3292.06,-2300.61C3495.78,-2366.38 3797.23,-2463.7 3797.23,-2463.7 3797.23,-2463.7 3836.58,-2474.18 3887.3,-2487.7"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3420.97,-2340.58C3602.98,-2400.14 3797.23,-2463.7 3797.23,-2463.7 3797.23,-2463.7 3836.58,-2474.18 3887.3,-2487.7"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="3886.3,-2490.33 3894.75,-2489.69 3887.74,-2484.92 3886.3,-2490.33"/>
-<text xml:space="preserve" text-anchor="middle" x="3663.59" y="-2455.16" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">observe USS / enforce process count</text>
+<text xml:space="preserve" text-anchor="middle" x="3663.59" y="-2455" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">observe USS / enforce process count</text>
 </g>
 <!-- ProgressWriter -->
 <g id="node23" class="node">
@@ -291,9 +293,9 @@
 <!-- ResourceScheduler&#45;&gt;ProgressWriter -->
 <g id="edge24" class="edge">
 <title>ResourceScheduler&#45;&gt;ProgressWriter</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3292.38,-2231.65C3486.07,-2221 3764.23,-2205.7 3764.23,-2205.7 3764.23,-2205.7 3797.23,-2009.7 3797.23,-2009.7 3797.23,-2009.7 3845.32,-1994.57 3903.7,-1976.2"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3420.62,-2221.6C3589.52,-2212.31 3764.23,-2202.7 3764.23,-2202.7 3764.23,-2202.7 3797.23,-2009.7 3797.23,-2009.7 3797.23,-2009.7 3845.32,-1994.57 3903.7,-1976.2"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="3904.54,-1978.87 3911.33,-1973.8 3902.86,-1973.53 3904.54,-1978.87"/>
-<text xml:space="preserve" text-anchor="middle" x="3663.59" y="-2219.64" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">monitor without SQLite writes</text>
+<text xml:space="preserve" text-anchor="middle" x="3663.59" y="-2216.64" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">monitor without SQLite writes</text>
 </g>
 <!-- JobProgressSnapshot -->
 <g id="node24" class="node">
@@ -310,9 +312,9 @@
 <!-- ResourceScheduler&#45;&gt;JobProgressSnapshot -->
 <g id="edge26" class="edge">
 <title>ResourceScheduler&#45;&gt;JobProgressSnapshot</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3292.38,-2213.22C3486.07,-2183.04 3764.23,-2139.7 3764.23,-2139.7 3764.23,-2139.7 3797.23,-1813.7 3797.23,-1813.7 3797.23,-1813.7 3847.36,-1800.34 3907.4,-1784.34"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3420.62,-2185.96C3589.52,-2157.32 3764.23,-2127.7 3764.23,-2127.7 3764.23,-2127.7 3797.23,-1813.7 3797.23,-1813.7 3797.23,-1813.7 3847.36,-1800.34 3907.4,-1784.34"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="3907.85,-1787.12 3914.86,-1782.36 3906.41,-1781.71 3907.85,-1787.12"/>
-<text xml:space="preserve" text-anchor="middle" x="3663.59" y="-2173.14" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">merge runtime telemetry</text>
+<text xml:space="preserve" text-anchor="middle" x="3663.59" y="-2163.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">merge runtime telemetry</text>
 </g>
 <!-- OutputSizeSampler -->
 <g id="node27" class="node">
@@ -329,9 +331,9 @@
 <!-- ResourceScheduler&#45;&gt;OutputSizeSampler -->
 <g id="edge31" class="edge">
 <title>ResourceScheduler&#45;&gt;OutputSizeSampler</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3292.27,-2267.11C3456.79,-2290 3699.41,-2323.76 3877.42,-2348.52"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="3876.84,-2351.27 3885.15,-2349.6 3877.61,-2345.72 3876.84,-2351.27"/>
-<text xml:space="preserve" text-anchor="middle" x="3663.59" y="-2335.07" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">optional scan outside dispatcher</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3420.93,-2282.95C3568.45,-2303.91 3741.62,-2328.53 3877.29,-2347.81"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="3876.77,-2350.56 3885.08,-2348.92 3877.56,-2345.02 3876.77,-2350.56"/>
+<text xml:space="preserve" text-anchor="middle" x="3663.59" y="-2334.02" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">optional scan outside dispatcher</text>
 </g>
 <!-- AnalysisWorker -->
 <g id="node9" class="node">
@@ -363,7 +365,7 @@
 <!-- WorkExecutorPort&#45;&gt;AnalysisWorker -->
 <g id="edge18" class="edge">
 <title>WorkExecutorPort&#45;&gt;AnalysisWorker</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1610.11,-1296.54C1699.1,-1280.67 1778.55,-1266.5 1778.55,-1266.5 1778.55,-1266.5 2289.78,-1223.88 2678.1,-1191.51"/>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1610.11,-1296.13C1699.1,-1280.47 1778.55,-1266.5 1778.55,-1266.5 1778.55,-1266.5 2289.78,-1223.88 2678.1,-1191.51"/>
 <polygon fill="#6b7280" stroke="#6b7280" points="2678.29,-1194.3 2686.03,-1190.85 2677.82,-1188.72 2678.29,-1194.3"/>
 <text xml:space="preserve" text-anchor="middle" x="2216.4" y="-1269.8" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">transport boundary</text>
 </g>
@@ -506,39 +508,39 @@
 <!-- ArtifactRepository -->
 <g id="node13" class="node">
 <title>ArtifactRepository</title>
-<polygon fill="#f3f4f6" stroke="none" points="2882.88,-2064.6 2882.88,-2105.6 3334.32,-2105.6 3334.32,-2064.6 2882.88,-2064.6"/>
-<text xml:space="preserve" text-anchor="start" x="3076.96" y="-2088.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;interface&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="3052.23" y="-2075" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ArtifactRepository</text>
-<text xml:space="preserve" text-anchor="start" x="2890.88" y="-2044.6" font-family="Consolas" font-size="12.00">+stage_manifest(completion): CommitRef</text>
-<text xml:space="preserve" text-anchor="start" x="2890.88" y="-2014.2" font-family="Consolas" font-size="12.00">+publish_if_current(commit, lease, request_revision): PublishedRef</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="2881.88,-2064.6 2881.88,-2064.6 3335.32,-2064.6 3335.32,-2064.6 2881.88,-2064.6"/>
-<polygon fill="none" stroke="#9ca3af" points="2881.88,-2002.8 2881.88,-2106.6 3335.32,-2106.6 3335.32,-2002.8 2881.88,-2002.8"/>
+<polygon fill="#f3f4f6" stroke="none" points="2882.88,-2028.6 2882.88,-2069.6 3334.32,-2069.6 3334.32,-2028.6 2882.88,-2028.6"/>
+<text xml:space="preserve" text-anchor="start" x="3076.96" y="-2052.7" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;interface&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="3052.23" y="-2039" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ArtifactRepository</text>
+<text xml:space="preserve" text-anchor="start" x="2890.88" y="-2008.6" font-family="Consolas" font-size="12.00">+stage_manifest(completion): CommitRef</text>
+<text xml:space="preserve" text-anchor="start" x="2890.88" y="-1978.2" font-family="Consolas" font-size="12.00">+publish_if_current(commit, lease, request_revision): PublishedRef</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="2881.88,-2028.6 2881.88,-2028.6 3335.32,-2028.6 3335.32,-2028.6 2881.88,-2028.6"/>
+<polygon fill="none" stroke="#9ca3af" points="2881.88,-1966.8 2881.88,-2070.6 3335.32,-2070.6 3335.32,-1966.8 2881.88,-1966.8"/>
 </g>
 <!-- PublicationService&#45;&gt;ArtifactRepository -->
 <g id="edge14" class="edge">
 <title>PublicationService&#45;&gt;ArtifactRepository</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1696.04,-2014.94C2039.14,-2024.6 2569.18,-2039.53 2872.69,-2048.08"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="2872.47,-2050.88 2880.54,-2048.3 2872.62,-2045.28 2872.47,-2050.88"/>
-<text xml:space="preserve" text-anchor="middle" x="2216.4" y="-2044.86" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">CAS owner / revision / cancel</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1696.04,-2013.83C2039.14,-2015.01 2569.18,-2016.84 2872.69,-2017.89"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="2872.53,-2020.69 2880.54,-2017.92 2872.55,-2015.09 2872.53,-2020.69"/>
+<text xml:space="preserve" text-anchor="middle" x="2216.4" y="-2020.39" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">CAS owner / revision / cancel</text>
 </g>
 <!-- ArtifactStorePort -->
 <g id="node14" class="node">
 <title>ArtifactStorePort</title>
-<polygon fill="#f3f4f6" stroke="none" points="2886.17,-1884.8 2886.17,-1925.8 3331.02,-1925.8 3331.02,-1884.8 2886.17,-1884.8"/>
-<text xml:space="preserve" text-anchor="start" x="3076.96" y="-1908.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;interface&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="3055.74" y="-1895.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ArtifactStorePort</text>
-<text xml:space="preserve" text-anchor="start" x="2894.17" y="-1864.8" font-family="Consolas" font-size="12.00">+put_immutable(stream): ObjectRef</text>
-<text xml:space="preserve" text-anchor="start" x="2894.17" y="-1834.4" font-family="Consolas" font-size="12.00">+open_read(ref): ReadLease</text>
-<text xml:space="preserve" text-anchor="start" x="2894.17" y="-1804" font-family="Consolas" font-size="12.00">+verify(ref): ObjectRef (streaming checksum; outside transaction)</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="2885.17,-1884.8 2885.17,-1884.8 3332.02,-1884.8 3332.02,-1884.8 2885.17,-1884.8"/>
-<polygon fill="none" stroke="#9ca3af" points="2885.17,-1792.6 2885.17,-1926.8 3332.02,-1926.8 3332.02,-1792.6 2885.17,-1792.6"/>
+<polygon fill="#f3f4f6" stroke="none" points="2886.17,-1865.8 2886.17,-1906.8 3331.02,-1906.8 3331.02,-1865.8 2886.17,-1865.8"/>
+<text xml:space="preserve" text-anchor="start" x="3076.96" y="-1889.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;interface&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="3055.74" y="-1876.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">ArtifactStorePort</text>
+<text xml:space="preserve" text-anchor="start" x="2894.17" y="-1845.8" font-family="Consolas" font-size="12.00">+put_immutable(stream): ObjectRef</text>
+<text xml:space="preserve" text-anchor="start" x="2894.17" y="-1815.4" font-family="Consolas" font-size="12.00">+open_read(ref): ReadLease</text>
+<text xml:space="preserve" text-anchor="start" x="2894.17" y="-1785" font-family="Consolas" font-size="12.00">+verify(ref): ObjectRef (streaming checksum; outside transaction)</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="2885.17,-1865.8 2885.17,-1865.8 3332.02,-1865.8 3332.02,-1865.8 2885.17,-1865.8"/>
+<polygon fill="none" stroke="#9ca3af" points="2885.17,-1773.6 2885.17,-1907.8 3332.02,-1907.8 3332.02,-1773.6 2885.17,-1773.6"/>
 </g>
 <!-- PublicationService&#45;&gt;ArtifactStorePort -->
 <g id="edge15" class="edge">
 <title>PublicationService&#45;&gt;ArtifactStorePort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1696.04,-1978.17C2040.36,-1949.27 2572.95,-1904.57 2875.92,-1879.15"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="2876.01,-1881.95 2883.75,-1878.49 2875.55,-1876.37 2876.01,-1881.95"/>
-<text xml:space="preserve" text-anchor="middle" x="2216.4" y="-1973.72" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">immutable artifacts</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1696.04,-1980.27C2040.36,-1946.23 2572.95,-1893.57 2875.92,-1863.61"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="2876.07,-1866.41 2883.75,-1862.83 2875.52,-1860.83 2876.07,-1866.41"/>
+<text xml:space="preserve" text-anchor="middle" x="2216.4" y="-1974.43" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">immutable artifacts</text>
 </g>
 <!-- TaskRecord -->
 <g id="node17" class="node">
@@ -559,33 +561,33 @@
 <!-- ArtifactRepository&#45;&gt;TaskRecord -->
 <g id="edge17" class="edge">
 <title>ArtifactRepository&#45;&gt;TaskRecord</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3335.07,-2077.04C3535.31,-2096.88 3820.66,-2125.16 3982.98,-2141.24"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="3982.31,-2143.99 3990.55,-2141.99 3982.86,-2138.42 3982.31,-2143.99"/>
-<text xml:space="preserve" text-anchor="middle" x="3663.59" y="-2122.15" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">valid owner / status</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M3335.07,-2049.16C3535.31,-2076.22 3820.66,-2114.78 3982.98,-2136.71"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="3982.25,-2139.44 3990.55,-2137.73 3983,-2133.89 3982.25,-2139.44"/>
+<text xml:space="preserve" text-anchor="middle" x="3663.59" y="-2109.48" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">valid owner / status</text>
 </g>
 <!-- RetentionService -->
 <g id="node15" class="node">
 <title>RetentionService</title>
-<polygon fill="#f3f4f6" stroke="none" points="1108.37,-1833.8 1108.37,-1874.8 1625.79,-1874.8 1625.79,-1833.8 1108.37,-1833.8"/>
-<text xml:space="preserve" text-anchor="start" x="1339.1" y="-1857.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
-<text xml:space="preserve" text-anchor="start" x="1316.15" y="-1844.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">RetentionService</text>
-<text xml:space="preserve" text-anchor="start" x="1116.37" y="-1813.8" font-family="Consolas" font-size="12.00">+release_managed(ref, owner): void</text>
-<text xml:space="preserve" text-anchor="start" x="1116.37" y="-1783.4" font-family="Consolas" font-size="12.00">+collect_unreferenced(policy): CleanupSummary</text>
-<text xml:space="preserve" text-anchor="start" x="1116.37" y="-1753" font-family="Consolas" font-size="12.00">+plan_completed(owner, refs): CleanupPlan</text>
-<text xml:space="preserve" text-anchor="start" x="1116.37" y="-1722.6" font-family="Consolas" font-size="12.00">+collect_completed(plan, revision): CleanupSummary</text>
-<text xml:space="preserve" text-anchor="start" x="1116.37" y="-1692.2" font-family="Consolas" font-size="12.00">+node reserve(unit, lease): owner&#45;marked workspace before launch</text>
-<text xml:space="preserve" text-anchor="start" x="1116.37" y="-1661.8" font-family="Consolas" font-size="12.00">+node release(lease): explicit boolean storage proof after process&#45;tree stop</text>
-<text xml:space="preserve" text-anchor="start" x="1116.37" y="-1631.4" font-family="Consolas" font-size="12.00">+managed create/reuse(preparation owner): immutable source ref</text>
-<text xml:space="preserve" text-anchor="start" x="1116.37" y="-1601" font-family="Consolas" font-size="12.00">+bind sealed unit pins; collect after commits and all stop proofs</text>
-<polygon fill="#9ca3af" stroke="#9ca3af" points="1107.37,-1833.8 1107.37,-1833.8 1626.79,-1833.8 1626.79,-1833.8 1107.37,-1833.8"/>
-<polygon fill="none" stroke="#9ca3af" points="1107.37,-1589.6 1107.37,-1875.8 1626.79,-1875.8 1626.79,-1589.6 1107.37,-1589.6"/>
+<polygon fill="#f3f4f6" stroke="none" points="1108.37,-1840.8 1108.37,-1881.8 1625.79,-1881.8 1625.79,-1840.8 1108.37,-1840.8"/>
+<text xml:space="preserve" text-anchor="start" x="1339.1" y="-1864.9" font-family="Microsoft YaHei" font-size="11.00">&lt;&lt;service&gt;&gt;</text>
+<text xml:space="preserve" text-anchor="start" x="1316.15" y="-1851.2" font-family="Microsoft YaHei" font-weight="bold" font-size="14.00">RetentionService</text>
+<text xml:space="preserve" text-anchor="start" x="1116.37" y="-1820.8" font-family="Consolas" font-size="12.00">+release_managed(ref, owner): void</text>
+<text xml:space="preserve" text-anchor="start" x="1116.37" y="-1790.4" font-family="Consolas" font-size="12.00">+collect_unreferenced(policy): CleanupSummary</text>
+<text xml:space="preserve" text-anchor="start" x="1116.37" y="-1760" font-family="Consolas" font-size="12.00">+plan_completed(owner, refs): CleanupPlan</text>
+<text xml:space="preserve" text-anchor="start" x="1116.37" y="-1729.6" font-family="Consolas" font-size="12.00">+collect_completed(plan, revision): CleanupSummary</text>
+<text xml:space="preserve" text-anchor="start" x="1116.37" y="-1699.2" font-family="Consolas" font-size="12.00">+node reserve(unit, lease): owner&#45;marked workspace before launch</text>
+<text xml:space="preserve" text-anchor="start" x="1116.37" y="-1668.8" font-family="Consolas" font-size="12.00">+node release(lease): explicit boolean storage proof after process&#45;tree stop</text>
+<text xml:space="preserve" text-anchor="start" x="1116.37" y="-1638.4" font-family="Consolas" font-size="12.00">+managed create/reuse(preparation owner): immutable source ref</text>
+<text xml:space="preserve" text-anchor="start" x="1116.37" y="-1608" font-family="Consolas" font-size="12.00">+bind sealed unit pins; collect after commits and all stop proofs</text>
+<polygon fill="#9ca3af" stroke="#9ca3af" points="1107.37,-1840.8 1107.37,-1840.8 1626.79,-1840.8 1626.79,-1840.8 1107.37,-1840.8"/>
+<polygon fill="none" stroke="#9ca3af" points="1107.37,-1596.6 1107.37,-1882.8 1626.79,-1882.8 1626.79,-1596.6 1107.37,-1596.6"/>
 </g>
 <!-- RetentionService&#45;&gt;ArtifactStorePort -->
 <g id="edge16" class="edge">
 <title>RetentionService&#45;&gt;ArtifactStorePort</title>
-<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1626.63,-1751.58C1964.77,-1776.26 2552.14,-1819.15 2876.25,-1842.81"/>
-<polygon fill="#6b7280" stroke="#6b7280" points="2875.59,-1845.57 2883.78,-1843.36 2876,-1839.98 2875.59,-1845.57"/>
-<text xml:space="preserve" text-anchor="middle" x="2216.4" y="-1828.94" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">managed objects only</text>
+<path fill="none" stroke="#6b7280" stroke-dasharray="5,2" d="M1626.63,-1754.71C1964.77,-1774.34 2552.14,-1808.45 2876.25,-1827.27"/>
+<polygon fill="#6b7280" stroke="#6b7280" points="2875.63,-1830.04 2883.77,-1827.7 2875.95,-1824.45 2875.63,-1830.04"/>
+<text xml:space="preserve" text-anchor="middle" x="2216.4" y="-1816.91" font-family="Microsoft YaHei" font-size="11.00" fill="#374151">managed objects only</text>
 </g>
 <!-- ProcessResourceSampler -->
 <g id="node20" class="node">

@@ -50,6 +50,7 @@ static = [
   "static/local_trace.js",
   "static/operation_evidence.js",
   "static/report.css",
+  "static/scope_comparison.css",
   "static/report.js",
   "static/resource_tables.js",
   "static/startup_navigation.js",

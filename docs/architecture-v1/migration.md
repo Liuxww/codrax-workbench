@@ -1,5 +1,15 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 2026-10-15 工作台大小分析队列
+
+`analysis_queues` 为 Python 调度准入策略；`worker_capacity.analysis_trace_count` 只统计冻结输入观测。Scheduler 沿现有 jobs、启动门与 allocated_workers 装配两个逻辑队列，不新增服务或配置。阈值为部署 workers 两倍；小任务优先但保留大任务推进容量。运行中的分配及恢复契约不变，未知输入保守归大队列。具体份额和旧满额任务限制见 contracts.md 同日章节。不涉及 C++ 内核迁移或冻结分析输出变化。
+
+## 操作整体帧匹配与基础展示（2026-10-15）
+
+本次局部迁移匹配候选接纳与新证据排序到 sequence_matching.cpp 的 perfsage_operation_candidates，Python operation_frame_matching 仅打包轻量证据、绑定和恢复标签；原特征查询、事件事实、既有相似性及单调分配继续使用共享组合点，不引入新的 Python 接纳规则或默认回退。版本／共享入口共用 case execution 里的匹配，不按 Trace 切分。同业务身份的来源片段、正常基线、未丢帧目标上下文共同纳入；修复执行 ID 别名遗漏和跨来源重复帧号定位。
+
+分析政策升级使旧匹配收据不被冒充复用，解析版本不变。修复全局 case 汇总丢失帧匹配契约；保留已作出的决定及原第一根因，不重新推理。操作页合并同操作各片段为每执行一张双侧图；三类页面共享展示样式，应用／用例／操作对比统计口径不变。真实数据的匹配改善须重新分析验证；旧保存结果可重渲染查看样式，不能据此声称新匹配效果。
+
 ## P5/P6 Luna 提案交接（2026-10-15）
 
 按最新决定暂停继续编写分析功能，先固定研究与实现边界。Codex 负责架构、研究任务包、提案核验与最终 C++ 实现；Luna 只研究版本化公开源码、补充证据和提出可证伪机制，不直接修改生产仓库或自行发布。交接文件为 `p5-p6-luna-research-plan.json`，来源目录为 `src/perfsage/knowledge/public_research_sources.json`。

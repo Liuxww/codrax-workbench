@@ -17,6 +17,31 @@ def allocated_workers(job, deployment_workers=None):
     return max(1,int(deployment_workers if deployment_workers is not None else runtime_limits()['workers']))
 
 
+def analysis_trace_count(store,request):
+    """Frozen input observations, not unique content; None means incomplete discovery."""
+    cases=selected_cases(request)
+    from .case_selection import item_case,entry_case,asset_cases
+    with store.db() as db:
+        rows=[db.execute('SELECT manifest,request FROM datasets WHERE id=?',(key,)).fetchone()
+              for key in request['dataset_ids']]
+    count=0
+    for row in rows:
+        if not row:return None
+        frozen=json.loads(row['request']);manifest=json.loads(row['manifest'] or '{}')
+        if frozen.get('version_groups'):
+            count+=sum(item['kind']=='trace' and (not cases or item_case(item) in cases)
+                       for group in frozen['version_groups'] for item in group['items'])
+        else:
+            if not manifest.get('complete'):return None
+            assets=asset_cases(frozen)
+            entries=manifest.get('entries',[])
+            traces=[entry for entry in entries if entry.get('kind','trace')=='trace' and
+                    (not cases or entry_case(entry,assets) in cases)]
+            count+=len(traces)
+            if any(entry.get('kind')=='windows' for entry in entries):return None
+    return count
+
+
 def worker_demand(store,job,request,deployment_workers=None):
     cases=selected_cases(request)
     # A resumed engine already owns a frozen worker configuration. Do not
@@ -27,6 +52,8 @@ def worker_demand(store,job,request,deployment_workers=None):
     windows=request.get('windows',[])
     if windows:
         return min(requested,max(1,len(windows)))
+    count=analysis_trace_count(store,request)
+    if count is not None and count>0:return min(requested,count)
     with store.db() as db:
         rows=[db.execute('SELECT manifest,request FROM datasets WHERE id=?',(key,)).fetchone()
               for key in request['dataset_ids']]

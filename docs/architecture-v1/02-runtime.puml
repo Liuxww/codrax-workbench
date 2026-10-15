@@ -59,6 +59,8 @@ class ResourceScheduler <<service>> {
   +release_compute(lease, stop_receipt): void
   +retain_residency(lease, resident_manifest): GrantRef
   +quarantine(worker, unresolved_grants): void
+  +workbench admission: small Trace count < 2*workers; bulk >= 2*workers or unknown
+  +shared worker ceiling; bulk reserves ceil(workers/4) for small; small reserves one for bulk
 }
 interface ResourceBudgetPort <<interface>> {
   +reserve_atomic(project, demand): GrantRef

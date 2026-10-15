@@ -187,7 +187,7 @@ def test_worker_demand_uses_deployment_not_profile(store,configured):
     assert allocated_workers(row,16)==16
 
 
-def test_old_small_profile_can_fill_deployment_capacity(store,monkeypatch):
+def test_old_small_profile_uses_deployment_bulk_share(store,monkeypatch):
     request=dict(dataset_ids=['fixture-p1'],kind='trace',configuration=dict(workers=1))
     job(store,'a',request=encode(request))
     with store.db(write=True) as db:
@@ -202,10 +202,10 @@ def test_old_small_profile_can_fill_deployment_capacity(store,monkeypatch):
         with store.db(write=True) as db:db.execute("UPDATE jobs SET status='running' WHERE id=?",(row['id'],))
     monkeypatch.setattr(scheduler,'_launch',launch)
     scheduler.tick()
-    assert allocations==[16]
+    assert allocations==[12]  # Bulk preserves four workers for arriving small jobs.
     job(store,'b',request=encode(request))
     scheduler.tick()
-    assert allocations==[16]
+    assert allocations==[12]
 
 
 def test_shared_worker_budget_allows_same_user_and_project(store,monkeypatch):
@@ -224,11 +224,12 @@ def test_shared_worker_budget_allows_same_user_and_project(store,monkeypatch):
         with store.db(write=True) as db:db.execute("UPDATE jobs SET status='running' WHERE id=?",(row['id'],))
     monkeypatch.setattr(scheduler,'_launch',launch)
     scheduler.tick()
-    assert allocations==[1]*16
-    assert not scheduler._queue('analysis')
+    assert allocations==[1]*15  # Small jobs leave one worker for bulk progress.
+    scheduler.tick()
+    assert allocations==[1]*15
     scheduler.active.pop(next(iter(scheduler.active)))
     scheduler.tick()
-    assert allocations==[1]*17
+    assert allocations==[1]*16
 
 
 def test_recovery_reserves_persisted_allocation(store,monkeypatch):

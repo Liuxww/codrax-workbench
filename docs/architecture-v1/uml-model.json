@@ -194,7 +194,9 @@
         "renew(lease): WorkLease",
         "release_compute(lease, stop_receipt): void",
         "retain_residency(lease, resident_manifest): GrantRef",
-        "quarantine(worker, unresolved_grants): void"
+        "quarantine(worker, unresolved_grants): void",
+        "workbench admission: small Trace count < 2*workers; bulk >= 2*workers or unknown",
+        "shared worker ceiling; bulk reserves ceil(workers/4) for small; small reserves one for bulk"
       ]
     },
     "ResourceBudgetPort": {
@@ -474,7 +476,10 @@
     "MatchingEngine": {
       "kind": "cpp",
       "members": [
-        "match(target, baseline, model): MatchBatch"
+        "match(target, baseline, model): MatchBatch",
+        "perfsage_operation_candidates(facts12): score, admission, duration, anchors, risk",
+        "perfsage_operation_marker_weights(weights, entry_flags): exclude frame locators from identity",
+        "candidate scope: application + case + execution + operation; source is provenance"
       ]
     },
     "RuleEngine": {

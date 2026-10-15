@@ -3,6 +3,24 @@ import ctypes
 from bisect import bisect_left, bisect_right
 
 
+def marker_weights(weights,frames):
+    """Pack observed frame-entry identities; native policy excludes locators."""
+    from .interval_ops import native_library
+    library=native_library()
+    if not hasattr(library,'perfsage_operation_marker_weights'):
+        raise RuntimeError('native operation marker kernel unavailable; rebuild the current native library')
+    entries={name for frame in frames for name in frame.get('_frame_entry_templates',())}
+    keys=list(weights);count=len(keys)
+    values=(ctypes.c_double*count)(*(weights[key] for key in keys))
+    kinds=(ctypes.c_int64*count)(*(int(key[0]=='main' and key[1] in entries) for key in keys))
+    out=(ctypes.c_double*count)()
+    pointer=ctypes.POINTER(ctypes.c_double);function=library.perfsage_operation_marker_weights
+    function.argtypes=[pointer,ctypes.POINTER(ctypes.c_int64),ctypes.c_size_t,pointer];function.restype=ctypes.c_int
+    status=function(values,kinds,count,out)
+    if status:raise RuntimeError('native operation marker weights failed: '+str(status))
+    return {key:out[i] for i,key in enumerate(keys)}
+
+
 def operation_anchors(target,baseline,boundaries,paired_events):
     anchors=dict(paired_events)
     for boundary in boundaries:
