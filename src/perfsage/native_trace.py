@@ -28,7 +28,7 @@ from .native_library import discover_native_library
 from .trace_clock import realtime_sync_point, remember_clock_sync, is_clock_sync_event
 
 LOG=logging.getLogger('perfsage.pipeline')
-TRACE_PARSER_VERSION='trace-parser/20-clock-sync-anchors'
+TRACE_PARSER_VERSION='trace-parser/21-async-endpoint-observations'
 HEADER=re.compile(r'^\s*(?P<name>.+)-(?P<tid>\d+)\s+(?:\(\s*[^)]*\)\s+)?\[(?P<cpu>\d+)\]\s+\S+\s+(?P<seconds>\d+)\.(?P<fraction>\d{1,9}):\s+(?P<kind>[\w]+):\s*(?P<body>.*)$')
 FIELD=re.compile(r'(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)=(\S+)')
 STATES={'running':'running_time_ms','runnable':'runnable_time_ms','sleep':'sleep_time_ms',
@@ -891,7 +891,7 @@ class TextTraceSession:
         self.lexer_backend=('python_gzip' if compressed else 'cpp' if lexer_backend=='cpp' or
             (lexer_backend=='auto' and trace_lexer_library(False) is not None) else 'python')
         self.names={}; self.quality=[]; self.event_count=0; self.quality_issue_count=0
-        self.clock_sync_points=[]
+        self.clock_sync_points=[];self.async_marker_endpoints=[]
         quality_log_counts=defaultdict(int);quality_logged=set()
         states=defaultdict(list); spans=defaultdict(list); wakes=defaultdict(list)
         priorities=defaultdict(list); next_info=defaultdict(list)
@@ -1121,6 +1121,13 @@ class TextTraceSession:
                             identity_text=body.split('|',2)[1]
                             if identity_text.isdigit():identity_pid=int(identity_text)
                         if identity_pid and tid:process_candidates[tid].add(int(identity_pid))
+                        # IO transport only: retain exact endpoints before any
+                        # existing span pairing can discard an unmatched End.
+                        # The shared C++ source validates payload/identity later.
+                        if body.startswith(('S|','F|')):
+                            self.async_marker_endpoints.append(dict(timestamp_ns=stamp,emitter_tid=tid,
+                                body=body,source_line=line,source_ref_kind=('decoded_event_index'
+                                    if self.source_format=='openharmony_sys' else 'physical_text_line')))
                         if native_markers is not None:continue
                         action=native_marker['action'] if native_marker else body[:1]
                         if action=='B':

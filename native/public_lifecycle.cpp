@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <vector>
@@ -20,7 +21,12 @@ struct Call {
     bool valid=true,has_receive=false,has_reply=false,complete=false;
     int64_t id=-1;
 };
-struct Task {int64_t pid,epoch;uint64_t gid;std::vector<size_t> submissions,runs,wakes;};
+struct Task {int64_t pid,epoch;uint64_t gid;std::vector<size_t> submissions,runs,wakes,blocks;};
+struct AsyncRow {
+    int64_t ordinal,kind,phase,tid,pid,epoch,start,end,cookie=0;
+    bool parsed=false;
+    std::string_view name,raw_cookie;
+};
 struct Source {
     std::vector<Call> calls;std::map<int64_t,std::vector<size_t>> callers;
     std::map<int64_t,std::vector<int64_t>> caller_ends,state_ends,worker_ends;
@@ -28,9 +34,44 @@ struct Source {
     std::vector<PerfsageLifecycleFunction> functions;
     std::vector<Task> tasks;std::map<int64_t,std::vector<std::pair<size_t,size_t>>> workers;
     std::map<size_t,std::array<int64_t,5>> task_context;
+    std::map<int64_t,std::vector<std::array<size_t,3>>> block_sites;
+    std::map<int64_t,std::vector<AsyncRow>> asynchronous;
+    std::map<int64_t,std::vector<int64_t>> asynchronous_ends;
+    int64_t endpoint_retention=0;
     std::map<int64_t,std::vector<std::pair<int64_t,int64_t>>> diagnostics;
 };
-struct Result {std::array<std::vector<int64_t>,4> columns;std::vector<int64_t> task_context;};
+struct Result {
+    std::array<std::vector<int64_t>,4> columns;
+    std::vector<int64_t> task_context,block_sites,asynchronous;
+    std::vector<std::array<std::string,2>> async_text;
+    int endpoint_retention=0;
+};
+bool signed_cookie(std::string_view text,int64_t& value) {
+    if(text.empty()||text.front()=='+')return false;
+    const auto parsed=std::from_chars(text.data(),text.data()+text.size(),value);
+    return parsed.ec==std::errc{}&&parsed.ptr==text.data()+text.size();
+}
+bool decode_endpoint(std::string_view body,AsyncRow& row) {
+    if(body.size()<4||(body[0]!='S'&&body[0]!='F')||body[1]!='|')return false;
+    const auto pid_end=body.find('|',2),last=body.rfind('|');
+    if(pid_end==std::string_view::npos||last<=pid_end)return false;
+    if(!signed_cookie(body.substr(2,pid_end-2),row.pid)||row.pid<=0)return false;
+    auto cookie_end=body.size(),cookie_begin=last;
+    const auto suffix=body.substr(last+1);
+    // HiTrace's optional level/tag trailer is metadata, never part of cookie.
+    if(!suffix.empty()&&std::string_view("DIWEFM").find(suffix.front())!=std::string_view::npos) {
+        cookie_end=last;
+        cookie_begin=body.rfind('|',last-1);
+        if(cookie_begin==std::string_view::npos||cookie_begin<=pid_end)return false;
+    }
+    row.phase=body[0]=='S'?1:2;
+    row.name=body.substr(pid_end+1,cookie_begin-pid_end-1);
+    row.raw_cookie=body.substr(cookie_begin+1,cookie_end-cookie_begin-1);
+    row.parsed=signed_cookie(row.raw_cookie,row.cookie);
+    // No inferred lifecycle generation and no cookie-to-FFRT-gid association.
+    row.epoch=-1;
+    return !row.name.empty();
+}
 bool actor(const PerfsageBinderEvent& e) {return e.tid>0 && e.incarnation>0;}
 Actor identity(const PerfsageBinderEvent& e) {return {e.tid,e.incarnation};}
 bool destination(const PerfsageBinderEvent& send,const PerfsageBinderEvent& receive) {
@@ -126,6 +167,7 @@ void resolve_binder(Source& out,const PerfsageBinderEvent* events,size_t count) 
 }
 
 PERFSAGE_KERNEL int perfsage_public_lifecycle_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_public_lifecycle_async_abi(){return 1;}
 PERFSAGE_KERNEL int perfsage_public_lifecycle_create(const PerfsageBinderEvent* events,size_t event_count,
     const PerfsageLifecycleFunction* functions,size_t function_count,const int64_t* states,size_t state_count,
     const int64_t* explicit_ipc,size_t explicit_count,void** handle) try {
@@ -178,17 +220,24 @@ PERFSAGE_KERNEL int perfsage_public_lifecycle_create(const PerfsageBinderEvent* 
         if(kind==perfsage::FfrtMarker::none)continue;
         auto key=std::make_tuple(f.pid,f.process_incarnation,gid);auto found=tasks.find(key);
         if(found==tasks.end()) {
-            const auto index=source->tasks.size();source->tasks.push_back(Task{f.pid,f.process_incarnation,gid,{},{},{}});
+            const auto index=source->tasks.size();source->tasks.push_back(Task{f.pid,f.process_incarnation,gid,{},{},{},{}});
             found=tasks.emplace(key,index).first;
         }
         auto& task=source->tasks[found->second];
         (kind==perfsage::FfrtMarker::submission?task.submissions:
-            kind==perfsage::FfrtMarker::execution?task.runs:task.wakes).push_back(i);
+            kind==perfsage::FfrtMarker::execution?task.runs:
+            kind==perfsage::FfrtMarker::wake?task.wakes:task.blocks).push_back(i);
     }
     std::stable_sort(source->tasks.begin(),source->tasks.end(),[](const auto& a,const auto& b){
         return std::tie(a.pid,a.epoch,a.gid)<std::tie(b.pid,b.epoch,b.gid);});
     for(size_t i=0;i<source->tasks.size();++i) {
         auto& task=source->tasks[i];
+        // Marker identity is admissible even when submission/execution was not
+        // captured. This is a callsite observation, not a completed lifecycle.
+        for(const auto position:task.blocks) {
+            const auto& f=source->functions[position];
+            source->block_sites[f.tid].push_back({i,position,static_cast<size_t>(perfsage::ffrt_block_site(f.name))});
+        }
         std::stable_sort(task.runs.begin(),task.runs.end(),[&](size_t a,size_t b){return source->functions[a].start<source->functions[b].start;});
         bool valid=task.submissions.size()==1 && !task.runs.empty();
         if(valid) {
@@ -222,8 +271,50 @@ PERFSAGE_KERNEL int perfsage_public_lifecycle_create(const PerfsageBinderEvent* 
         for(const auto& row:entry.second){end=std::max(end,source->functions[row.second].end);ends.push_back(end);}
     }
     for(auto& entry:source->diagnostics)std::sort(entry.second.begin(),entry.second.end());
+    for(auto& entry:source->block_sites)std::stable_sort(entry.second.begin(),entry.second.end(),[&](const auto& a,const auto& b){
+        const auto& x=source->functions[a[1]];const auto& y=source->functions[b[1]];
+        return std::tie(x.start,a[0],a[2],x.end)<std::tie(y.start,b[0],b[2],y.end);});
     *handle=source.release();return 0;
 } catch(const std::bad_alloc&){return 4;}catch(...){return 2;}
+
+PERFSAGE_KERNEL int perfsage_public_lifecycle_create_observed(const PerfsageBinderEvent* events,size_t event_count,
+    const PerfsageLifecycleFunction* functions,size_t function_count,const int64_t* states,size_t state_count,
+    const int64_t* supplied,size_t supplied_count,const PerfsageAsyncObservation* rows,size_t count,
+    int64_t retention,void** handle) try {
+    if(!handle)return 2;*handle=nullptr;
+    if((count&&!rows)||retention<0||retention>2)return 2;
+    void* base=nullptr;
+    const auto status=perfsage_public_lifecycle_create(events,event_count,functions,function_count,states,state_count,
+        supplied,supplied_count,&base);
+    if(status)return status;
+    auto source=std::unique_ptr<Source>(static_cast<Source*>(base));source->endpoint_retention=retention;
+    for(size_t i=0;i<count;++i) {
+        const auto& input=rows[i];
+        if(!input.name||input.start<0||input.start>bound||input.end<input.start||input.end>bound||
+            input.tid<=0||input.kind<0||input.kind>1)return 2;
+        AsyncRow row{static_cast<int64_t>(i),input.kind,0,input.tid,input.pid,input.incarnation,input.start,input.end,0,false,{},{}};
+        if(input.kind==0) {
+            if(input.end!=input.start||!decode_endpoint(input.name,row)) {
+                source->diagnostics[input.tid].emplace_back(input.start,8);continue;
+            }
+        } else {
+            if(input.end<=input.start)return 2;
+            row.name=input.name;row.raw_cookie=input.cookie?input.cookie:"";
+            row.parsed=signed_cookie(row.raw_cookie,row.cookie);
+        }
+        if(!row.parsed)source->diagnostics[input.tid].emplace_back(input.start,8);
+        if(input.kind==0)source->endpoint_retention=1;
+        source->asynchronous[input.tid].push_back(row);
+    }
+    for(auto& entry:source->asynchronous) {
+        auto& values=entry.second;
+        std::stable_sort(values.begin(),values.end(),[](const auto& a,const auto& b){return std::tie(a.start,a.ordinal)<std::tie(b.start,b.ordinal);});
+        int64_t end=0;
+        for(const auto& row:values){end=std::max(end,row.kind?row.end:row.start+1);source->asynchronous_ends[entry.first].push_back(end);}
+    }
+    for(auto& entry:source->diagnostics)std::sort(entry.second.begin(),entry.second.end());
+    *handle=source.release();return 0;
+}catch(const std::bad_alloc&){return 4;}catch(...){return 2;}
 
 PERFSAGE_KERNEL int perfsage_public_lifecycle_query(void* handle,int64_t tid,int64_t start,int64_t end,
     const int64_t* excluded,size_t excluded_count,size_t limit,void** result) try {
@@ -264,6 +355,31 @@ PERFSAGE_KERNEL int perfsage_public_lifecycle_query(void* handle,int64_t tid,int
         output->task_context.push_back(static_cast<int64_t>(run_id));
         output->task_context.insert(output->task_context.end(),context.begin(),context.end());
     }
+    const auto blocks=source.block_sites.find(tid);size_t block_count=0;
+    if(blocks!=source.block_sites.end()) {
+        const auto first=std::lower_bound(blocks->second.begin(),blocks->second.end(),start,[&](const auto& row,int64_t stamp){
+            return source.functions[row[1]].start<stamp;});
+        for(auto it=first;it!=blocks->second.end();++it) {
+            const auto& row=*it;const auto& f=source.functions[row[1]];
+            if(f.start>=end)break;
+            if(block_count++>=limit){output->columns[3].push_back(7);break;}
+            output->block_sites.insert(output->block_sites.end(),{static_cast<int64_t>(row[0]),static_cast<int64_t>(row[1]),
+                static_cast<int64_t>(row[2]),f.pid,f.process_incarnation});
+        }
+    }
+    const auto asynchronous=source.asynchronous.find(tid);size_t async_count=0;
+    if(asynchronous!=source.asynchronous.end()) {
+        const auto& ends=source.asynchronous_ends.at(tid);
+        for(size_t i=static_cast<size_t>(std::upper_bound(ends.begin(),ends.end(),start)-ends.begin());i<asynchronous->second.size();++i) {
+            const auto& row=asynchronous->second[i];if(row.start>=end)break;
+            if(row.kind&&row.end<=start)continue;
+            if(async_count++>=limit){output->columns[3].push_back(9);break;}
+            output->asynchronous.insert(output->asynchronous.end(),{row.ordinal,row.kind,row.phase,row.pid,row.epoch,
+                row.parsed?1:0,row.parsed?row.cookie:0,row.start,row.end});
+            output->async_text.push_back({std::string(row.name),std::string(row.raw_cookie)});
+        }
+    }
+    output->endpoint_retention=static_cast<int>(source.endpoint_retention);
     const auto diagnostics=source.diagnostics.find(tid);std::set<int64_t> reasons;
     if(diagnostics!=source.diagnostics.end())for(auto it=std::lower_bound(diagnostics->second.begin(),diagnostics->second.end(),
         std::make_pair(start,int64_t(0)));it!=diagnostics->second.end()&&it->first<end;++it)reasons.insert(it->second);
@@ -281,4 +397,23 @@ PERFSAGE_KERNEL int perfsage_public_lifecycle_task_context_columns(void* result,
     if(!result||!data||!size)return 2;
     const auto& values=static_cast<Result*>(result)->task_context;
     *data=values.data();*size=values.size();return 0;
+}
+PERFSAGE_KERNEL int perfsage_public_lifecycle_block_sites_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_public_lifecycle_block_site_columns(void* result,const int64_t** data,size_t* size) {
+    if(!result||!data||!size)return 2;
+    const auto& values=static_cast<Result*>(result)->block_sites;
+    *data=values.data();*size=values.size();return 0;
+}
+PERFSAGE_KERNEL int perfsage_public_lifecycle_async_columns(void* result,const int64_t** data,size_t* size) {
+    if(!result||!data||!size)return 2;
+    const auto& values=static_cast<Result*>(result)->asynchronous;
+    *data=values.data();*size=values.size();return 0;
+}
+PERFSAGE_KERNEL const char* perfsage_public_lifecycle_async_text(void* result,size_t row,int field) {
+    if(!result||field<0||field>1)return nullptr;
+    const auto& values=static_cast<Result*>(result)->async_text;
+    return row<values.size()?values[row][static_cast<size_t>(field)].c_str():nullptr;
+}
+PERFSAGE_KERNEL int perfsage_public_lifecycle_async_retention(void* result) {
+    return result?static_cast<Result*>(result)->endpoint_retention:-1;
 }

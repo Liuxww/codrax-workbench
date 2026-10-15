@@ -9,6 +9,8 @@ Python 解释器执行脚本；每个脚本都接受 `--request-json PATH --resu
 
 `scope_catalog.py` 按分析数据目录返回完整的操作执行序列。同一目录、同一目标/基线侧导入时只调用一次，PerfSage 根据当前数据时间区间匹配序列，不要求工具逐 Trace 判断操作归属。请求如下：
 
+返回列表必须包含目录中的全部执行 ID，保留前导零，并与用例目录身份一致。目录级操作通常不要填写 `source_id`：不能将 `sources[0].source_id` 复制到其他 Trace 或其他执行的操作记录上。只有操作确实专属于某份 Trace 时才绑定其 source_id。相同用例／执行出现在多个辅助目录时，各目录操作分别归属，不能跨目录借用。操作页展示不再使用目标故障操作白名单；正常目标也保留基础帧事实参与操作对比。
+
 ```json
 {
   "schema": "perfsage-local-tool/1",
@@ -30,7 +32,7 @@ Python 解释器执行脚本；每个脚本都接受 `--request-json PATH --resu
 
 鸿蒙文件名中 `@` 前的 14 位日期按北京时间读取，表示采集开始的墙钟时间；`@` 后的数字不当作时间，也不从中推算开机时刻。帧本来的开机累计时间不改写。转换关系为 `帧 Unix 时间 = 采集开始 Unix 时间 + (帧 Trace 时间 - 采集开始 Trace 时间)`。
 
-Trace 的 `trace_event_clock_sync` 可提供事件时间和 `realtime_ts`（Unix 毫秒）的直接配对，各 Trace 独立对齐；同步点冲突时保留不可对齐。窄事实接口也接受已核实的 `capture_start_ns`，与文件名开始时间配对，文件名只有秒精度时匹配会计入该不确定区间。默认不会将第一条事件冒充采集开始：仅有文件名与第一事件时保留 `scope_alignment.status=estimated_first_event`、近似 Unix 时间及 `scope_candidates`，不写入确定的用例/操作 `scope`，不改变根因或已确认统计。第一事件相对采集开始的延迟未知，候选不是完整覆盖证明。
+Trace 的 `trace_event_clock_sync` 可提供事件时间和 `realtime_ts`（Unix 毫秒）的直接配对，各 Trace 独立对齐；同步点冲突时保留不可对齐。窄事实接口也接受已核实的 `capture_start_ns`，与文件名开始时间配对，文件名只有秒精度时匹配会计入该不确定区间。按当前用户明确的采集约定，没有同步点和 capture_start_ns 时，将文件名北京时间与本 Trace 的 first_ns 配对，记录 origin=filename_and_first_observed_event、contract=filename-first-event/2；Trace Streamer 路径的 first_ns 来自 trace_range.start_ts，必须与帧 ts 处于同一内核时钟域。各执行与各 Trace 分别换算，不能把首周期的偏移用于后续 Trace。此处说明现有实现，本次操作覆盖修复不改变时钟规则。
 
 原生快速索引与大文件窗口模式同样保存时钟同步锚点；更新原生代码后应重新构建库（`python scripts/build_vnext_native.py`）。旧库缺少此事件时安全降级为候选，不强行归属。解析缓存版本已更新，原始 Trace 区间、查询预算和根因规则保持原口径。
 `external_jank.py` 仍可收到整轮多份 Trace 的清单。每个结果文件均使用

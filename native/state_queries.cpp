@@ -7,6 +7,43 @@
 #include <memory>
 #include <vector>
 #include <unordered_map>
+#include <map>
+
+// FileSystem rows sorted by (start, id): process, type, fd, direct path ID,
+// success, start, end. Opens publish only on completion; successful closes
+// invalidate on entry. The result is a row index, never a guessed filename.
+PERFSAGE_KERNEL int perfsage_file_descriptor_paths(const int64_t* rows,size_t count,int64_t* output) try {
+    if(count && (!rows || !output)) return 2;
+    std::map<std::pair<int64_t,int64_t>,int64_t> opened;
+    std::vector<size_t> order(count);
+    for(size_t i=0;i<count;++i) {
+        order[i]=i;
+        const auto* row=rows+i*7;
+        if(row[5]<0 || row[6]<=row[5]) return 2;
+        output[i]=row[3]>=0?static_cast<int64_t>(i):-1;
+    }
+    std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b) {
+        const auto* x=rows+a*7;const auto* y=rows+b*7;
+        return (x[1]==0?x[6]:x[5])<(y[1]==0?y[6]:y[5]);
+    });
+    for(const auto i:order) {
+        const auto* row=rows+i*7;
+        const auto key=std::make_pair(row[0],row[2]);
+        if(row[0]<0 || row[2]<0 || row[1]<0 || row[1]>3) continue;
+        if(row[1]==0) {
+            if(row[4]) {
+                // A successful open reuses the descriptor even without a path.
+                opened.erase(key);
+                if(row[3]>=0) opened[key]=static_cast<int64_t>(i);
+            }
+        } else {
+            const auto prior=opened.find(key);
+            if(output[i]<0 && prior!=opened.end()) output[i]=prior->second;
+            if(row[1]==1 && row[4]) opened.erase(key);
+        }
+    }
+    return 0;
+} catch (...) {return 4;}
 
 PERFSAGE_KERNEL int perfsage_state_totals(const std::int64_t*,const std::int64_t*,
     const std::int64_t*,const std::int64_t*,std::size_t,std::size_t,

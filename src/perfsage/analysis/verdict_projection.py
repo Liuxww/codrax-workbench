@@ -50,7 +50,10 @@ def project_state(state,evidence,initial):
             thread_name=local.get('thread_name'))
         return StateDecision('io_blocking','supported','IO文件：%s %d次，影响时长 %.2f ms'%(
             detail['file'],detail['count'],detail['impact_duration_ns']/1e6),io_detail=detail)
-    return StateDecision('io_blocking','candidate','IO状态增加，但未提取到可关联IO等待区间的文件请求，缺少原始dev/ino证据')
+    if supported:
+        return StateDecision('io_blocking','supported','IO等待 %.2f ms；当前导出未提供可关联的文件 dev/ino'%(
+            impact/1e6),candidate_impact_ns=impact)
+    return StateDecision('io_blocking','candidate','缺少有效的线程 IO 调度事实')
 
 
 def _running(evidence,initial,code,supported):
@@ -81,13 +84,16 @@ def _running(evidence,initial,code,supported):
                 top['name'],top['calls'],explanatory/1e6,share*100))
         return StateDecision('function_load','supported',reason,selected_function=top,
             other_function_details=others,supply=supply)
-    from .running_clues import project,describe
+    from .running_clues import project,describe,mechanism
     clue=project(top,int((result.get('states_ns') or {}).get('running') or 0),result._frame_running_clue)
+    lead=mechanism(loads.leaves,int((result.get('states_ns') or {}).get('running') or 0),
+        max(1,int(float(evidence.policy.get('explanation_min_duration_ms',1))*1e6)),
+        paired=evidence.comparison.get('status') in ('paired','cohort'))
     reason=('未满足供给不足判定条件；'+describe(clue) if clue else
         '未满足供给不足判定条件；%s 的 Running %.2f ms（%d 次）仅解释主要 Running 的 %.0f%%，不足以认定为根因'%(
             top['name'],explanatory/1e6,top['calls'],share*100))
     return StateDecision('unknown','insufficient',reason,supply=supply,
-        candidate_impact_ns=max(0,int(explanatory)),running_clue=clue)
+        candidate_impact_ns=max(0,int(explanatory)),running_clue=clue,running_mechanism=lead)
 
 
 def _sleep(evidence,initial,code,supported):

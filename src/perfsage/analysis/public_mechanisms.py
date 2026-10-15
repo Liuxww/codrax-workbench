@@ -105,5 +105,7 @@ def explain(finding,policy=None):
             causes[-1]['transaction_batches']=transaction_members(row.get('name','') for row in markers)
         if rule['id']=='oh_ffrt_executor_cpu':
             causes[-1]['investigation_detail']=dict(task_lifecycles=
-                (result.get('scenario_evidence') or {}).get('task_lifecycles') or [])
+                (result.get('scenario_evidence') or {}).get('task_lifecycles') or [],
+                task_block_observations=(result.get('scenario_evidence') or {}).get('task_block_observations') or [],
+                async_observations=(result.get('scenario_evidence') or {}).get('async_observations') or [])
     return causes

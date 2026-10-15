@@ -1,0 +1,26 @@
+{
+  "schema":"codrax-public-source-audit/1",
+  "topic":"F05",
+  "repository":"https://android.googlesource.com/platform/art",
+  "reference":"android-16.0.0_r1",
+  "commit":"ed6c006bd06ae060bd9698fd2cb25c4865512ec3",
+  "license":"Apache-2.0",
+  "excerpts":[
+    {"path":"runtime/monitor.cc","blob":"7aba2a4504bc7c560197d6a0b1ba05107a8b1bc1","line_range":"475-475","exact_excerpt":"      const uint32_t orig_owner_thread_id = orig_owner->GetTid();"},
+    {"path":"runtime/monitor.cc","blob":"7aba2a4504bc7c560197d6a0b1ba05107a8b1bc1","line_range":"414-414","exact_excerpt":"  oss << \"monitor contention with owner \" << owner_name << \" (\" << owner_tid << \")\";"},
+    {"path":"runtime/base/mutex.cc","blob":"9d7b20052ba69af2e8acd9b5ca0ef3b359731efa","line_range":"178-178","exact_excerpt":"      std::string msg = StringPrintf(\"Lock contention on %s (owner tid: %\" PRIu64 \")\","}
+  ],
+  "verified_interpretation":"AOSP 16 monitor trace producer supplies GetTid(), not ART GetThreadId(). Explicit ART runtime lock owner tid is the sampled mutex owner. Neither marker proves one owner holds the lock for the entire wait, nor identifies the lock object.",
+  "runtime_boundary":"Monitor numeric identity is projected as reported text with producer_version_unverified unless device component mapping is separately established; no name-based owner edge, wait duration or reuse inference is added.",
+  "native_path":"perfsage_lock_markers -> analysis.lock_owners java_lock_events/java_lock_owners -> common supplementary explanations and report projection",
+  "verification":{
+    "source_gate":"3 exact excerpts verified by evolution.SourceVerifier against local pinned Git, no lazy fetch",
+    "native_library":"build/perfsage-public-lock-markers-20261015.dll",
+    "focused_tests":"187 passed in 20.18s; outputs/public-lock-marker-accepted-validation.xml",
+    "real_trace_probe":"32 bounded existing-public-mechanism scopes unchanged; outputs/public-lock-marker-source-probe.json; not whole-report equivalence",
+    "real_lock_observations":[{"trace":"donghu.ftrace","observations":14,"explicit_owner":9,"unmapped_reported_owner":3},{"trace":"donghu_tieba_frame.ftrace","observations":84,"explicit_owner":54,"unmapped_reported_owner":0}],
+    "microbenchmark":"10000 synthetic distinct waits, same native parser: old list-based projection dedup 8.3212862s; ordered hash projection dedup 0.2054774s. Different runs and shared host; not whole-task throughput or 4000-Trace validation.",
+    "expected_change":"One old metadata assertion intentionally corrected using source evidence, not a regenerated frozen root baseline. First root/ordering/impact tests retained."
+  },
+  "release":"Source audit and native behavior validation are separate; no automatic production activation. Not a complete lock/futex mechanism implementation."
+}

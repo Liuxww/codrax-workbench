@@ -1,0 +1,106 @@
+FFRT 生命周期研究交接
+固定 FFRT 上游：resourceschedule_ffrt / OpenHarmony-6.0-Release / 8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b
+本文件与同目录 JSON 是离线研究规格，不是实现、测试通过声明或发布批准。
+
+结论
+----
+固定公开源码没有提供可直接用作通用 FFRT 生命周期协议的逐任务 ready、统一 terminal 或等待关系。
+
+- R/B/F/P 宏均发 Async End；固定 tracked tree 中没有 Begin producer。R 在一个 scheduler enqueue 入口之前；上游 unmatched End 的 Trace 导出行为需单独核验。
+- F 的位置和覆盖按 CPU、QueueTask、UV、IO 路径不同。CPU skip 后仍可能到 F，F 又早于 onTaskDone 的依赖释放；IOTask ready 完成无 F。
+- FFBK payload 只有 site tag 和当前 task gid；不含对象、目标任务、owner/waker 或 wait token。FFWK 继续只作为既有 wake observation。
+- gid 是进程内 uint64，Async API 参数为 int32；固定源码没有定义越界值编码，不能按低位连接。
+- 官方 Hitrace/TraceStreamer unmatched-End 落表行为、设备 build 开关和设备格式映射没有固定版本证据。
+
+A. 可直接实现的确定性机制
+-------------------------
+本轮没有新增 ready、终态或依赖因果正向机制。可直接依赖的是既有完整同步文本 marker 机制及其边界：
+
+1. P <gid>、FFRT<label>|<gid>、FFRTex_task|<gid>、FFWK|<gid> 按 (pid, process_incarnation, uint64 gid) 分组。同一任务可有多个执行段、跨 tid；tid 属于片段，不是 task key。
+2. 完整同步 FFWK 可作为观察上下文；多候选保留 count/ambiguity，不任选一个，不推出 ready、queue delay、waker 或依赖 owner。
+3. 提交到执行间隔只叫 observed gap；执行片段结束不是 terminal。缺点不作为反证。
+
+建议 C++ 落点：
+- native/ffrt_markers.h：现有同步全文本 marker 的严格 uint64 解析。若复核后增加点位，仅负责格式校验和类型区分。
+- native/public_lifecycle.cpp 与 native/public_lifecycle.h：继续以进程生命周期及 uint64 gid 建不可变源索引，保留多 run 与多 wake observation；不把 async cookie 塞入现有 gid 槽。
+- native/public_lifecycle.h 当前 task_context ABI 已明确不声明 ready/dependency/completion。原有列与第一条根因/统计不变；新解释只能追加。
+
+Python IO：
+- src/perfsage/analysis/public_lifecycle.py 装配现有同步 marker、pid/incarnation/tid/范围事实；不计算新因果关系。
+- 本项不需新 IR 字段。行为规格见 FFRT-NORM-001、FFRT-SCOPE-007、FFRT-PID-REUSE-008、FFRT-SEGMENT-WAKE-010、FFRT-REPEAT-WAKE-011。
+
+验收方向：
+- 同一 task 跨 tid 得到分段执行；不同进程或 incarnation 不串联；多个 wake 保留为观察；缺失或歧义不升级成 ready 或阻塞根因。
+- 此处只有验收规格，未运行测试，也没有修改代码。
+
+有条件的源码调查建议：
+- 只有实际任务延迟已由既有 Running/状态区间证明，才查看对应应用提交调用方、Qos/队列策略及同步调用点。不要因为 marker 在 FFRT scheduler 或 mutex 机制里就改系统机制。
+- 没有明确目标对象和 waker 身份时只展示 FFRT upstream 机制位置与取证要求，不生成修改建议和收益数字。
+
+B. 必须先扩展输入/事实契约的机制
+---------------------------------
+1. 异步 R/B/F/P endpoint observation
+
+必要输入：原始 action/name、raw cookie（保留原始有符号表示或原始文本）、精确时间、clock_id/单位、PID、process incarnation（若来源提供）、TID、事件位置/来源、capture loss/completeness。不能只输入配对后正时长 span。
+
+C++ 落点：扩展 native/ffrt_markers.h 的解析结果类型，并在 native/public_lifecycle.h/.cpp 建 endpoint observation 索引。endpoint 不得并入 submission/run/wake，也不得按 R/B/F/P 名称推断状态。只有显式验证的 cookie 到 full gid 映射才可建立关联。
+
+Python IO：src/perfsage/trace_streamer.py 和/或 src/perfsage/native_trace.py 仅投影上游实际保留的 raw endpoint；src/perfsage/analysis/public_lifecycle.py 只传递原始事实和捕获身份。当前输入只暴露 callstack 正 duration 行；文本解析器对无唯一 Begin 的 F 报 issue 并清候选，不能表示 endpoint。
+
+IR/接口变化：在 analysis-ir.schema.json 对齐的 facts contract 中新增有版本的 AsyncMarkerEndpoint，至少包含 action、name、raw_cookie、ts_ns、clock identity、pid、process incarnation 状态、tid、source fact ref、capture completeness。增加数据 ABI 版本或独立 accessor；旧 ABI 不静默解释为新布局。缺字段时输出 unmatched/unknown，不制造 task identity。
+
+正反例与验收：FFRT-END-002/003、FFRT-DUP-004、FFRT-COOKIE-005/006/INVALID-019、FFRT-READY-NORUN-009、FFRT-MISSING-018。无 Begin 的 endpoint 可保留但不成 span；多候选标 ambiguous；超 int32 范围不截断关联；缺进程生命周期拒绝关联。
+
+源码调查建议：不要改 Async End 宏来“补 Begin”，除非确认设备采集协议需要变更。先取得 HiTrace serializer 与固定设备事件格式，验证端点是否输出、cookie 如何编码及时间域。R 还需独立观察实际 enqueue 结果；当前点位在 EnQueue 之前。
+
+2. FFBK block-site observation
+
+必要输入：完整同步 marker span/点位、原始名、PID/incarnation、tid/incarnation、trace clock、source ref 与 completeness。当前 Python prefix admission 不含 FFBK，C++ marker parser 也不支持它。
+
+C++ 落点：native/ffrt_markers.h 增加 tag 解析和 block_site_observation 类型；native/public_lifecycle.cpp 按已验证任务身份保留 occurrence，但不生成 wait interval/edge。时间区间继续按半开语义。
+
+Python IO：src/perfsage/analysis/public_lifecycle.py 可适配 FFBK 完整 marker 的轻量事实，不按 tag 作因果决策。
+
+IR/接口变化：新增 tag 字段与 observation 源引用。只有后续获得真实 suspend/resume 及对象/target facts，才另加 typed wait relationship；不能把 tag 本身当 wait relation。
+
+正反例与验收：FFRT-BLOCK-TAG-016、FFRT-SEGMENT-WAKE-010、FFRT-REPEAT-WAKE-011、FFRT-MISSING-018。tag-only 只输出 observation；重复 tag 保留；线程阻塞路径无 tag 不可判未阻塞。
+
+源码建议：tag 对应的系统实现位置可作为离线静态代码定位资料；调查方向必须由运行时对象身份、实际 suspend 和恢复路径决定。不得将锁内机制代码直接推荐为缺陷点。
+
+3. ready、terminal、等待对象/目标和 wake edge
+
+公开固定 Trace marker 不携带足够字段。要实现这些机制，先需可信设备事实源提供：
+- 状态转换（至少 READY/ENQUEUED/POPPED/EXECUTING/FINISH/CANCELED）及状态 producer；
+- enqueue 成功/失败结果及 task identity；
+- cancel/skip 结果、executor callback 返回和 onTaskDone/依赖释放事实（如需区分这些阶段）；
+- 等待对象稳定身份、等待者 gid、目标 gid 或 owner、wait token/generation、实际 suspend/resume 时间、notify/waker 身份和唤醒结果。
+
+C++ 落点：typed lifecycle facts 与不可变索引放在 native/public_lifecycle ABI 新版本，按完整事实键判断。Python 只将可信事实映射到 IR，不构造状态机、wait edge 或最佳唤醒者。
+
+正反例与验收：FFRT-SKIP-F-012、FFRT-QUEUE-CANCEL-013、FFRT-DEPENDENCY-AFTER-F-014、FFRT-IO-COMPLETE-NO-F-015、FFRT-BLOCK-TAG-016。F 与状态/释放分别保留；缺状态不由 marker 补出；wait edge 必须有对象和两侧身份支撑。
+
+源码建议：只有实际终态或阻塞缺陷被独立运行事实证明后，才针对具体调用方和该版本机制提出修改。正常 FFRT 生命周期顺序不是缺陷证明。
+
+4. TaskEnqueue aggregate
+
+计数不是逐任务事件，不能补造 gid 或时间戳。无需把它转成逐任务 ready fact；如产品需要逐任务 ready，先取得带 task identity 的可信状态事实。
+
+C. 公开证据无法证明、暂不可实现
+-------------------------------
+1. Hitrace unmatched End sink 行为、原始输出格式、官方 TraceStreamer DB 表/字段、重复/缺失事件 parser 规则：固定本地只读缓存没有 hiviewdfx_hitrace/developtools_smartperf_host 的已解析 OH6 commit。所需资料为两仓库准确 URL、commit、serializer/parser/test 文件；分仓记录，不能用 HEAD 或其他版本替代。
+2. R 点不能证明 task 真正成功入队或可运行。R 前置于 EnQueue；TaskEnqueue 是聚合计数，固定 BUILD.gn debug level 1 下 >=2 代码不编入。需要设备版本逐任务 enqueue-success/state facts。
+3. FFBK/FFWK 不能证明锁对象、owner、被等待任务、waker、wake cause 或重复唤醒中哪条解除阻塞。需要稳定对象/任务/等待代际身份的运行事件或可信状态事实。
+4. gid 到 int32 cookie 的设备编码未证明，不能断言截断、回绕或符号变化。需要固定设备构建及对应 HiTrace ABI/格式端到端验证；超 int32 且缺映射时拒绝 join。
+5. 不能证明商业鸿蒙/厂商 FFRT 与固定公开 commit 一致，也没有设备 build 映射。源码位置和建议只能标为上游参考。
+6. 缺 marker 不能普遍证明事件未发生：FFRT_OH_TRACE_ENABLE、HITRACE_TAG_FFRT、事件路径差异、编译变体、ring buffer 截断及事件丢失影响可见性。固定 debug preset 不代表设备 preset。
+
+研究结论证据级别
+----------------
+- 源码证明：固定 commit 中宏/API、真实 callsite、控制流顺序、字段内容与编译 guard。
+- 输入/工具证明：当前 PerfSage parser 对 async S/F 的处理、SQLite adapter 正 duration 条件、当前 C++ 接受哪些同步 marker；不代表官方 TraceStreamer 行为。
+- 推断：若上游实际导出且 adapter 保留，async End 最多可作 marker callsite endpoint observation。
+- 未知：raw unmatched End 是否进入导入数据、HiTrace cookie 映射、设备开关、实际 Trace 丢失率和商业设备源码映射。
+
+交接限制
+--------
+Codex 需独立核验 excerpt/blob、ABI 与冻结输出，再决定实现。本研究没有批准机制、改变根因/统计口径、执行测试或宣告生产能力完成。

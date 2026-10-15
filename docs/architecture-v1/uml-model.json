@@ -343,7 +343,10 @@
       "members": [
         "probe(source): CapabilitySet",
         "parse(source, options): ParsedArtifactRef",
-        "iter_fact_events(index): FactEventStream"
+        "iter_fact_events(index): FactEventStream",
+          "file_io_events(index): official paths / descriptor history",
+          "native filemap ABI 1: selected SYS numeric facts -> private export table",
+          "filemap references: source byte offsets; half-open window query"
       ]
     },
     "NativeTraceAdapter": {
@@ -456,6 +459,10 @@
         "register_public_lifecycles(typed_binder, task_markers, actor_lifetimes): SourceHandle",
         "query_public_lifecycles(source, scope, ancestors, limit): LinkedWaitsAndTaskSegments",
         "read_task_context(result): PreviousExecutionAndObservedWakeNotReadiness",
+        "read_block_sites(result): BoundedCallsiteObservationsNotWaitEdges",
+        "register_async_observed(raw_prints, materialized_spans, retention): SourceHandle",
+        "read_async_observations(result): ExactNamesSignedCookiesAndSourceRefs",
+        "decode_lock_markers(names): OrderedLockFieldsAndUnverifiedReportedOwnerIds",
         "observed_threads(columns): ThreadObservationBatch",
         "capabilities(): CapabilitySet"
       ]
@@ -927,6 +934,7 @@
       "kind": "service",
       "members": [
         "project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView",
+          "operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection",
         "render(view): ArtifactRef"
       ]
     },
@@ -1010,6 +1018,8 @@
       "kind": "cpp",
       "members": [
         "sparse_running_clue(exclusive loads, observed Running, threshold, marker): non-causal lead",
+        "running_mechanism(exclusive leaves, API names, minimum): measured specific mechanism / members",
+        "file_descriptor_paths(process, fd, open/close lifetime): path source index",
         "running_fallback_states(state amounts, duration): core states, maximum three",
         "select_sparse_blocker_work(rows, scheduler facts): promote / point index",
         "select_phase_work(rows, reference frames, minimum): index"

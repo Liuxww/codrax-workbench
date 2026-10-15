@@ -16,6 +16,9 @@ class TraceStreamerAdapter <<adapter>> {
   +probe(source): CapabilitySet
   +parse(source, options): ParsedArtifactRef
   +iter_fact_events(index): FactEventStream
+  +file_io_events(index): official paths / descriptor history
+  +native filemap ABI 1: selected SYS numeric facts -> private export table
+  +filemap references: source byte offsets; half-open window query
 }
 class NativeTraceAdapter <<adapter>> {
   +probe(source): CapabilitySet

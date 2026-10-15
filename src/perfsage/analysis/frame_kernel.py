@@ -123,7 +123,9 @@ def project_aux(packet,out):
         name=packet['io_names'][int(code)];meta=packet['io_metadata'][name]
         files.append(dict(file=name,file_identity_kind=meta['file_identity_kind'],count=int(count),
             impact_duration_ns=int(impact),average_event_impact_ns=int(impact)/int(count) if count else 0,
-            estimated=True,estimation_method='io_interval_weighted_by_folio_pages' if pages else 'io_interval_equal_share_by_filemap_event',intervals=[]))
+            estimated=True,estimation_method=('io_interval_weighted_by_folio_pages' if pages else
+                'io_interval_equal_share_by_official_event' if meta['file_identity_kind']=='official_path' else
+                'io_interval_equal_share_by_filemap_event'),intervals=[]))
     for index,a,b in columns[4]:files[int(index)]['intervals'].append(dict(start_ns=int(a),end_ns=int(b)))
     return java,project_d_wait(packet['d_names'],columns[1:3]),files,int(out.runnable_branch)
 

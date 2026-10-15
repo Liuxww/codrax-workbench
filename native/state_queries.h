@@ -1,6 +1,8 @@
 #pragma once
 #include "kernel_api.h"
 #include <vector>
+// Rows: process,type,fd,path ID,success,start,end; output source-row path index.
+PERFSAGE_KERNEL int perfsage_file_descriptor_paths(const int64_t*,size_t,int64_t*);
 
 PERFSAGE_KERNEL int perfsage_running_source_abi();
 PERFSAGE_KERNEL int perfsage_running_source_packed(const std::int64_t* const*,

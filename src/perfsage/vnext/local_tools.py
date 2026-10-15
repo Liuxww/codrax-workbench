@@ -253,6 +253,8 @@ def _source_matches(record, source, *, identity=_UNSET_IDENTITY, root=None):
     if source.get('business_identity_required') and not identity:return False
     if identity:
         if record.get('side')!=source.get('side'):return False
+        if record.get('data_directory') and source.get('data_directory'):
+            if Path(record['data_directory']).resolve()!=Path(source['data_directory']).resolve():return False
         if (str(record.get('test_case_name') or '').strip(),
             str(record.get('test_case_execution_id') or record.get('execution_id') or '').strip()) != (
                 identity['test_case_name'],identity['test_case_execution_id']):return False
@@ -346,10 +348,14 @@ def apply_scopes(observations, sources, records, *, include_bounds=False):
     interval_indexes={key:_disjoint_scope_index(rows) for key,rows in by_source.items()}
     fields = ('application_name', 'test_case_name', 'test_case_execution_id',
               'operation_name', 'operation_index', 'operation_type')
-    counts=Counter()
+    counts=Counter();source_counts={};source_times={};source_wall_times={}
     diagnose=any(row.get('business_identity_required') or row.get('operation_files') for row in sources)
     def diagnostic(observation,reason,**detail):
         counts[reason]+=1
+        key=observation.get('source_id')
+        source_counts.setdefault(key,Counter())[reason]+=1
+        if observation.get('start_ns') is not None:
+            source_times.setdefault(key,(observation['start_ns'],observation.get('end_ns',observation['start_ns'])))
         if diagnose:
             observation['operation_alignment']=dict(status='matched' if reason=='matched' else 'unmatched',
                                                     reason=reason,**detail)
@@ -440,6 +446,7 @@ def apply_scopes(observations, sources, records, *, include_bounds=False):
             except (KeyError, TypeError, ValueError):
                 missing_reason='invalid_clock_or_operation'
                 continue
+        if absolute_bounds is not None:source_wall_times.setdefault(source['source_id'],absolute_bounds)
         if not candidates:
             diagnostic(observation,missing_reason,clock_status=alignment.get('status','wall_clock_anchor_missing'))
             continue
@@ -469,4 +476,23 @@ def apply_scopes(observations, sources, records, *, include_bounds=False):
                 'matched=%d unmatched=%d reasons=%s',len(observations),len(sources),len(records),
                 sum(bool(rows) for rows in by_source.values()),counts['matched'],
                 len(observations)-counts['matched'],json.dumps(dict(counts),sort_keys=True))
+    for key,reasons in source_counts.items():
+        source=by_id.get(key) or {};identity=identities.get(key) or {}
+        alignment=source.get('clock_alignment') or {};rows=by_source.get(key,[])
+        preview=source_wall_times.get(key)
+        ranges={}
+        for row in rows:
+            try:
+                left,right=float(row['start_us']),float(row['end_us'])
+                if not math.isfinite(left) or not math.isfinite(right) or right<=left:continue
+                domain=row.get('time_domain','unix' if left>=UNIX_MIN_US else 'trace')
+                old=ranges.get(domain,[left,right]);ranges[domain]=[min(left,old[0]),max(right,old[1])]
+            except (KeyError,TypeError,ValueError):continue
+        LOG.warning('stage=operation_alignment_execution source_id=%s side=%s case=%s execution=%s '
+            'observations=%d matched=%d catalog_records=%d reasons=%s clock_status=%s clock_origin=%s '
+            'first_observation_trace_ns=%s first_observation_unix_ns=%s operation_ranges=%s',
+            key,source.get('side'),identity.get('test_case_name'),identity.get('test_case_execution_id'),
+            sum(reasons.values()),reasons['matched'],len(rows),json.dumps(dict(reasons),sort_keys=True),
+            alignment.get('status'),alignment.get('origin'),source_times.get(key),preview,
+            json.dumps(ranges,sort_keys=True))
     return observations

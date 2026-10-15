@@ -221,12 +221,14 @@ def collect_evidence(raw,tid,start,end,query,backend,query_callback,*,limit_reco
             for child in record.get('worker_results') or []:
                 queue.append((child,record['worker_tid'],ancestry+(record['public_lifecycle_id'],)))
         result['scenario_evidence']=dict(records=nested,audit=nested_audit,endpoint_pairs=[],
-            task_lifecycles=selected['task_lifecycles'],queries=used,max_queries=limit)
+            task_lifecycles=selected['task_lifecycles'],task_block_observations=selected['task_block_observations'],
+            async_observations=selected['async_observations'],async_endpoint_retention=selected['async_endpoint_retention'],queries=used,max_queries=limit)
     if position<len(queue):audit.append(dict(reason='public_lifecycle_expansion_budget',limit=limit))
     pairs=[deepcopy(pair) for pair in (raw.get('binder_pairs') or {}).get('pairs') or []
         if pair.get('sender_tid')==tid and pair['start_ns']<end and pair['end_ns']>start]
     return dict(records=records,audit=audit,queries=used,max_queries=limit,endpoint_pairs=pairs,
-        task_lifecycles=public_rows['task_lifecycles'])
+        task_lifecycles=public_rows['task_lifecycles'],task_block_observations=public_rows['task_block_observations'],
+        async_observations=public_rows['async_observations'],async_endpoint_retention=public_rows['async_endpoint_retention'])
 
 
 def investigate(finding,policy=None, *, include_existing=True, depth=0):

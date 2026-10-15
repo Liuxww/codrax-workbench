@@ -89,14 +89,20 @@ def main():
             new_mechanisms=sum(row['new_mechanisms'] for row in rows),reference_native_seconds=old_time,
             candidate_native_seconds=new_time,repeats=args.repeats)
         if lifecycle is not None:
-            calls=set();segments=set();reasons=set()
-            for tid in raw['functions']:
+            calls=set();segments=set();blocks=set();asynchronous=set();reasons=set()
+            observed_tids=set(raw['functions'])|{str(row['emitter_tid']) for row in raw.get('async_marker_endpoints') or []}
+            for tid in sorted(observed_tids,key=int):
                 selected=lifecycle.query(int(tid),raw['first_ns'],raw['last_ns'])
                 calls.update(row['id'] for row in selected['records'])
                 segments.update((row['identity'],row['execution_start_ns'],row['execution_end_ns']) for row in selected['task_lifecycles'])
+                blocks.update((int(tid),row['source_function_index']) for row in selected.get('task_block_observations') or [])
+                asynchronous.update((int(tid),row['source_observation_index'],row['kind']) for row in selected.get('async_observations') or [])
                 reasons.update(row['reason'] for row in selected['audit'])
             record.update(lifecycle_registration_seconds=lifecycle_seconds,observed_ipc_waits=len(calls),
-                observed_ffrt_segments=len(segments),lifecycle_diagnostics=sorted(reasons))
+                observed_ffrt_segments=len(segments),observed_ffrt_block_sites=len(blocks),
+                observed_raw_async_endpoints=sum(kind=='raw_endpoint' for _,_,kind in asynchronous),
+                observed_materialized_async_spans=sum(kind=='materialized_span' for _,_,kind in asynchronous),
+                lifecycle_diagnostics=sorted(reasons))
         results.append(record)
     result=dict(schema='codrax-public-native-regression/1',scope='bounded public kernel, not whole-task benchmark',traces=results)
     args.output.parent.mkdir(parents=True,exist_ok=True)

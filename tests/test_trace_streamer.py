@@ -244,6 +244,19 @@ def test_shared_fact_projection_and_lazy_locator(database):
     assert 'evidence_references_are_sqlite_row_ids_not_source_lines' in facts['adapter_caveats']
 
 
+def test_official_io_wait_is_reported_when_file_payload_was_not_exported(database):
+    from perfsage.trace_pipeline_vnext import query_snapshot
+    from perfsage.analysis.pipeline import analyze_observation
+    from perfsage.analysis.results import _hypothesis_title
+    raw=_read_compact_query_facts(discovery(database),[(150,170)])
+    facts=query_snapshot(raw,[dict(thread_id=500,start_time_us=0,end_time_us=1,
+        investigation_profile='all')],'python')[0]
+    primary=analyze_observation(dict(observation_id='official-io',thread_id=500,
+        start_ns=0,end_ns=1000),facts,selected_state='io')[0][0]
+    assert primary['status']=='supported' and primary['mechanism']=='io_blocking'
+    assert 'IO' in _hypothesis_title(primary) and primary['io_detail'] is None
+
+
 def test_state_records_merge_clip_and_sort_per_thread(database):
     with sqlite3.connect(str(database)) as db:
         db.execute('DELETE FROM thread_state')

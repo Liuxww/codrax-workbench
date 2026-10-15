@@ -31,18 +31,14 @@ def scheduler_state_explanations(finding):
         for state in triggered:
             if (result.get('states_ns') or {}).get(state,0)>0:
                 branches.append(analyze_observation(observed,result,constraints,selected_state=state)[0][0])
-    # Native decisions retain sub-threshold Running as non-causal evidence.
-    # Project it independently of supported state roots (in particular IO).
-    from .running_clues import describe
+    # Promote only an explicit, measured native mechanism. Generic marker
+    # diagnostics remain in the hypothesis, never in the conclusion list.
     selected=set(selection.get('selected_states') or [])|set(selection.get('switching_states') or [])
     for branch in [primary]+branches:
-        clue=branch.get('running_clue')
-        if not clue or ('selected_states' in selection and 'running' not in selected):continue
-        if 'running_marker_clue' in excluded:continue
-        causes.append(dict(root_cause_id='running_marker_clue',root_cause='Running 特殊点位解释',
-            thread_id=finding.get('thread_id'),evidence=describe(clue),
-            status='candidate',evidence_status='candidate',causal_claim=False,impact_duration_ms=None,
-            running_clue=clue))
+        mechanism=branch.get('running_mechanism')
+        if not mechanism or ('selected_states' in selection and 'running' not in selected):continue
+        if mechanism['root_cause_id'] in excluded:continue
+        causes.append(dict(mechanism,thread_id=finding.get('thread_id'),supplementary=True))
         break
     for branch in branches:
         if branch.get('status')!='supported':continue

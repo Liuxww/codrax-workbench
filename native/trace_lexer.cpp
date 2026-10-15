@@ -581,13 +581,20 @@ EXPORT int perfsage_build_trace_index(const char* input_utf8,const char* output_
             token_equals(line.data(),kind_a,kind_b,"xacct_tracing_mark_write");
         const bool clock_marker=marker_event && row.body_length>=sizeof(clock_marker_prefix)-1 &&
             std::memcmp(line.data()+row.body_start,clock_marker_prefix,sizeof(clock_marker_prefix)-1)==0;
-        if (clock_marker || indexed_resource_kind(line.data(),kind_a,kind_b)) {
+        const bool async_endpoint=marker_event&&row.body_length>=2&&
+            (line[row.body_start]=='S'||line[row.body_start]=='F')&&line[row.body_start+1]=='|';
+        if (clock_marker || async_endpoint || indexed_resource_kind(line.data(),kind_a,kind_b)) {
             const auto kind_length=clock_marker ? sizeof(clock_kind)-1 : static_cast<std::size_t>(row.kind_length);
             const auto kind_offset=clock_marker ? intern(clock_kind,kind_length) : intern(line.data()+row.kind_start,kind_length);
             const auto body_offset=intern(line.data()+row.body_start,static_cast<std::size_t>(row.body_length));
             events.push_back({row.timestamp_ns,row.tid,row.cpu,kind_offset,body_offset,
                 static_cast<std::uint32_t>(kind_length),static_cast<std::uint32_t>(row.body_length),
                 line_number,0});
+            if(async_endpoint) {
+                constexpr char endpoint_kind[]="async_marker_endpoint";
+                auto& event=events.back();event.kind_offset=intern(endpoint_kind,sizeof(endpoint_kind)-1);
+                event.kind_length=sizeof(endpoint_kind)-1;
+            }
         }
         const auto cpu_last=last_cpu.find(row.cpu);
         if (cpu_last!=last_cpu.end() && row.timestamp_ns<cpu_last->second) {

@@ -106,3 +106,14 @@ def test_no_catalog_hit_leaves_original_result_unchanged(monkeypatch):
     expected=analyze_observation(observation,blocker_case('work'))
     monkeypatch.setattr(running_clues,'observe',lambda *args:None)
     assert analyze_observation(observation,blocker_case('work'))==expected
+
+
+def test_native_mechanism_aggregates_all_small_known_markers_not_just_top_one():
+    rows=[top('inflate',9_000_000),top('doDecode',600_000),top('SkCodec::getPixels',600_000)]
+    cause=running_clues.mechanism(rows,254_000_000,1_000_000)
+    assert cause['root_cause_id']=='image_decode' and cause['impact_duration_ms']==1.2
+    assert cause['investigation_detail']['marker_count']==2
+    assert running_clues.mechanism(rows[:1],254_000_000,1_000_000) is None
+    assert running_clues.mechanism(rows[1:2],254_000_000,1_000_000) is None
+    for row in rows:row['running_delta_ns']=-1
+    assert running_clues.mechanism(rows,254_000_000,1_000_000,paired=True) is None

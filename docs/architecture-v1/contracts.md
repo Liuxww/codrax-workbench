@@ -1,5 +1,45 @@
 # PerfSage 接口契约与验收 V1
 
+## 操作执行覆盖修复（2026-10-15）
+
+操作来源同时具备用例／执行身份及操作目录时，目录也必须一致；同侧同名执行不能跨不同辅助目录借用操作。半开区间完整覆盖、时钟优先级和歧义拒绝保持不变。
+
+操作报告与根因深查人口解耦。`problem_operations` 不再裁剪展示操作；已确认无丢帧的目标仍保留已解析基础事实至本执行批次的操作对比投影完成，随后统一释放。正常目标没有故障指标，不计划根因查询，不增加重读或大型 Trace 副本。scope 关联属于 Python 业务身份／范围装配，展示选择属于 Python 报告投影，不在 Python 重做 C++ 根因或帧对应决策。
+
+每个批次和总报告仍保留 20,000 展示帧上限，FrameDisplay 跨来源／执行／操作分享名额，保留各组的前缀，不再截断总输入的前 20,000 项。coverage 保存全部注册来源操作的 matched/displayed/omitted；即使执行未分到展示帧，其执行 ID 和缺失说明仍进入操作页。unscoped 统计全部已观测但未归属的有效帧，不受展示截断影响；缺 raw 只标记 raw_available=false，不能当作正常或零帧证明。抽样组不生成完整人口的行为比较结论。分批合并保留全部 coverage、alignment 和各批 behavior_findings，不再只继承首批的补充发现。
+
+这是操作归属和报告覆盖的有意缺陷修复，可能增加显示的执行、操作和正常目标帧，改变旧串目录输入的归属；第一根因、丢帧测量、影响统计和解析缓存不变。有操作目录的 analysis fingerprint 增加 operation_display=all-registered-executions/2，避免旧缺帧收据被当作修复后结果复用；无操作目录的指纹不变。旧报告需重新分析生成，不改写冻结基线。
+
+## 异步端点与官方配对区间观察（2026-10-15）
+
+public-mechanisms/7-async-observations 增加 async observation ABI 1 与 create_observed 窄构造入口，不改变原生命周期四列、task_context或block_sites布局。原始S/F print端点和官方callstack已配对span是不同输入种类。Python只运输原文/导出列与来源能力，C++负责语法、signed int64完整解析、点/区间合法性及范围查询；不在Python增加配对状态机。原始端点起点落入半开窗口；DB span按交集选择，返回原始导出边界而非虚构两个原始端点。重复记录保留，kind/phase分离，不把FFRT名为F的marker与外层F phase混淆。
+
+文本C++索引在原有扫描中把S/F原文登记到既有resource section，即使后续旧span配对因无Begin失败也保留该端点。没有新建二次扫描或整个Trace跨阶段打包。索引二进制布局PSIDX02不变，解析身份升为trace-parser/21-async-endpoint-observations以免误用未收录端点的缓存；官方适配升为official-sqlite/3-async-span-provenance，保留cookie、DB exact name、引用类型，compact/discovery不再置空cookie。
+
+query公共scenario_evidence.async_observations携带精确观察名称、cookie原文/解析状态、有符号值、来源协议、ns单位及未知/已提供clock身份；源内句柄已隔离Trace，缺时钟映射不跨源合并。physical_text_line与sqlite_callstack_row_id明确区分；DB不声称已知结束线程或孤立End。exact_signed_int64只验证观察字段，不能证明上游wire没有溢出/饱和；原始编码及生产者不明时保持不明。负值不转uint，无低位/时间最近FFRT gid关联，不生成ready、统一terminal、依赖释放、等待链或影响时长。
+
+新增输出九列：输入ordinal、kind(0端点/1配对span)、phase(0无/1S/2F)、PID、incarnation、cookie_valid、signed cookie、start、end；配套有界UTF8文本访问器返回精确name/raw cookie，结果释放后不可借用。原始端点不推断process incarnation；官方span若缺或跨生命周期也保持未知。源注册一次排序、前缀最大结束及二分查询，每类输出limit<=256，非法cookie/结构和预算超限有诊断。官方DB的raw_endpoints_unavailable是能力事实，不作为任务失败或新根因。
+
+跨扩展的目标边界仍是统一IR的FactRef/EvidenceRef引用；本轮只实现本地原生ABI和观察投影，不宣称在线私有扩展接通，也未发布独立异步配对器。固定HiTrace/SmartPerf源码版本位于baseline，设备实现/clock/二进制格式不据文件后缀推断；RawTrace与OHOSPROF协议差异保留。原第一根因、统计及调查预算不变，用户冻结结果不重写。
+
+## SYS 按需 filemap 原生补取（2026-10-15）
+
+官方导出缓存同源并发继续复用 StageCache 租约；Windows 存活探测使用只读进程句柄和退出码，严禁以 os.kill(pid,0) 发送 CTRL_C_EVENT。权限不足不视为已退出；非法 PID 不探测进程组。POSIX 有效 PID 原探测语义不变。
+
+`perfsage_sys_filemap_abi=1` 复用已有 SYS 容器元数据和有界 mmap Reader，但扫描原始页时不归并所有事件、不生成所有字段文本，也不向 Python 输送无关事件。只解码 `mm_filemap_add_to_page_cache` 的时间、common_pid、CPU、s_dev/dev、i_ino/ino、可选 order；C++ 返回按时间与原文件字节偏移排序的紧凑事实。kernel dev_t 按内核 MINORBITS=20 解出 major:minor，inode 保持 uint64，不能套用用户态 st_dev 编码。页边界、字段边界和预算显式验证；损坏 payload 计数并保留其他完整事件，损坏结构或超预算不得返回部分事实冒称完整结果。source_offset 是文件字节引用，绝非 SQLite 行或原始文本行。
+
+官方导出发布前，在其私有临时 DB 一次写入 perfsage_filemap 与诊断元数据，时间索引只查询获准半开窗口。复用导出时不重新扫描原文件；不生成全文文本、全事件对象缓存或额外 Trace 副本。新增这一路仍额外读取一次原文件，不冒称与官方解析融合或取代其调度/调用栈语义。现有 FS/BIO 路径与文本 dev/ino 映射规则继续共用 IO 根因。
+
+窄能力缺失、文件访问失败、格式不支持或预算不足明确记录 unavailable_reason 并发出日志，不尝试 Python 全文兜底，也不让附属文件身份提取否决已完成的官方分析。IO 状态根因不以补取成功为前提。默认补取上限为 2000 万已知事件、100 万 filemap 事实、单段 2 GiB；无 filemap 格式不扫描原始页，不推断没有 IO。官方缓存身份 `official-sqlite/2-native-filemap` 同时包含窄能力版本和可用性，修复能力后不能复用旧 unavailable 导出；事实/查询版本同步升级，不重写冻结输出基线。
+
+## FFRT 阻塞调用点观察（2026-10-15）
+
+public-mechanisms/6-ffrt-block-sites 增加 block_sites ABI 1 访问器，原生命周期四列与 task_context 列保持不变。每行五列为源内任务观察 ID、源函数索引、已核验 tag code、PID、process incarnation；依次支持 dep/chd/dat/fd/mtx/smx/slp/yld/cnd/cnt。原生严格校验完整十进制 uint64 gid、完整同步点和已观测进程/线程生命周期；未知 tag 或身份残缺不升级为机制事实。Python仅做同类输入运输和结果投影，不能在 Python 重新判 tag 或决定等待关系。
+
+按 marker 起始时间落入半开查询范围返回，零长度完整点可观测，结束时间只保留 marker 自身边界，不是等待结束。按时间/身份/tag稳定排序，重复采集身份未知时保留重复 occurrence。没有提交或执行点仍可返回带文本任务身份的 callsite observation，但不制造生命周期、ready、terminal、wait interval、target/owner/waker 或影响时长。每次最多查询 limit<=256 条，超限输出 public_ffrt_block_site_budget；不额外消费工作线程调查预算。
+
+共用 scenario_evidence.task_block_observations 将事实传入普通帧、窗口、启动和操作调用使用的公共查询；FFRT实测CPU解释只附加上下文，不凭 tag 生成锁/依赖根因。原首根因、五状态和已有执行测量不变。固定上游源码引用/中文说明写入版本化baseline，不能宣称是设备缺陷或批准修改。单独的异步 endpoint事实契约尚未实现：R/B/F/P不作为现有同步marker接纳，不按int32 cookie低位连接uint64 gid。
+
 ## FFRT 唤醒上下文补充（2026-10-15）
 
 public-mechanisms/5-ffrt-wake-context 保留生命周期 ABI 1 的原四列格式，增加 task_context ABI 1 窄访问器：对每个已接纳执行段返回源内 run 索引、上一执行段、片段间唯一唤醒索引或 -1、唤醒数量、PID 和进程 incarnation。缺少能力明确要求重新构建，不在 Python 计算关联。FFWK 严格解析 uint64 gid，完整同步点位且进程生命周期相同时才纳入；上一片段结束（首片段为提交）至当前片段开始的标记为观察上下文，可位于当前查询窗之前，不算当前窗新增影响量。多个候选不任选，缺失不作未唤醒判断。
@@ -1015,3 +1055,21 @@ analysis_child 从服务端执行器 scratch 的 grant 散列名称派生节点�
 2026-10-15 Running 特殊点位契约补充：perfsage_sparse_running_clue 保持三列 ABI，由 C++ 以实际 exclusive Running、观察到的 Running 和既有函数高负载门槛判断补充解释准入。未达门槛且存在正向函数执行证据时，不再受旧的 1% 总覆盖率限制；已有 API 家族保留，其他具体调用投影为 trace_marker。通用绘制阶段包装不作为特殊点位。catalog_version 为 2，status=candidate、causal_claim=false、impact_duration_ns=null，不能将未覆盖 Running 分配给该函数。Python 仅投影标签、调用证据与已有覆盖数据。scheduler_state_explanations 独立追加 running_marker_clue，与已选择的 IO／D／Sleep／Runnable 已确认结论共存；统一根因 ID 去重，未知影响量排在已测量根因之后，不作为已确认统计问题。原始确定性假设保留审计，已确认其他状态继续通过共同展示入口输出。
 
 同次变更补齐 dominant Running 的取证闭环：新增 perfsage_running_fallback_states(states[5], duration, selected[5], count) 原生窄接口，复用原状态排序，在 Running 无法归因时补充占整个分析范围至少 10% 的其他核心状态，总数最多三个。预取证阶段只扩大事实查询 profiles，不提前改变结论选择；执行阶段仅在 Running 状态假设 insufficient 时启用备用选择。已有明确 Running 根因的 60%／80% 选择规则保持。Python 只投影原生状态索引，不另写阈值决策；缺少新原生符号明确要求重建，不静默回退。整个共享分析入口生效，不新增 Fence 专属规则。
+
+2026-10-15 业务修正（替代同日 Running 特殊点位显示契约）：通用 running_marker_clue 不再进入报告根因列表。新增 perfsage_running_mechanism(amounts[n], names[n], name_sizes[n], n, observed_running, minimum, output[4+n])，C++ 扫描全部已量化 exclusive Running 函数组，按已有明确 API 家族聚合并选择贡献最大的一个达门槛机制，返回家族／可解释耗时／成员数／代表／成员索引。泛化 marker 家族不得成为根因；未覆盖 Running 不分摊到机制。StateDecision.running_mechanism 与假设同名可选字段保留原生选择，Python 只投影具体机制名称、贡献与成员证据，复用原根因 ID 去重及排序。既有明确函数高负载原始第一根因保持；本修正适用于未达函数高负载门槛的追加机制解释。
+
+同帧 IO 文件证据：文本原始 mm_filemap_add_to_page_cache 按半开分析范围与同线程收集，不再要求事件时间落在碎片 IO 状态内部。每个事件保留 dev／ino_text，io_association=frame_thread_filemap；io_state_match 只描述时间是否确实命中 IO 片段，不能再作为准入条件。复用原 C++ IO 分配器对完整 IO 预算按事件／folio 页权估算，不能把帧范围关联写成请求级确定因果。无 io_map 保留原始 dev/ino；无文件证据仍可输出调度证实的 IO 等待根因，不编造路径或身份。
+
+Trace Streamer 边界核实：官方 smartperf_host/trace_streamer/doc/des_tables.md 及 ide/src/doc/md/quickstart_filesystem.md、quickstart_bio.md 说明 file_system_sample 与 bio_latency_sample 属于需启用采集的 eBPF 数据，不等同于普通 ftrace 的 filemap。file_system_sample.file_id 与 bio_latency_sample.path 保存字符串字典索引，不能当作 inode；官方源码 file_system_data_parser.cpp、bio_latency_sample_table.cpp 与 file_system_sample_table.cpp 已核对。当前 PerfSage 官方 SQLite 适配器尚未接入上述 eBPF 表，不能宣称 Trace Streamer 完全没有文件 IO 能力，也不能把空结果当作 Trace 本身没有 IO。本机工具的 filemap 文本探针导出中，绘制帧存在、filemap 被计入 other/not_supported；此结论只适用于该工具版本和该数据通道。
+
+2026-10-15 Trace Streamer 文件 IO 接入（替代此前“尚未读取 eBPF IO 表”的能力说明）：TraceStreamerAdapter 通过 trace_streamer_io 解码 file_system_sample、bio_latency_sample 和 data_dict，保留同线程/半开时间范围内的原始 IO 事件与来源表。BIO 支持实际 path 或 path_id 列；FileSystem 有路径索引时直接使用，只有 fd 时由 perfsage_file_descriptor_paths 计算同进程已观测打开/关闭/复用生命周期的路径来源。原生输入每行七列 process,type,fd,path_id,success,start,end，输出来源行索引；成功 open 在结束时才发布，成功 close 在开始时失效，失败 close 不清理现有绑定；不同进程的 fd 不共享。窗口前的 open/close 历史只参与身份解析，不计入当前窗口 IO 次数。不推断未观测的 fork/dup 身份。
+
+官方事件携带 file_identity_source=trace_streamer_path、file_path、path_resolution/path_source_row（如适用），直接路径优先且不进入 io_converter；路径缺失不得冒充 dev/ino，仍保留 IO 调度根因。文本 filemap 继续以原始 dev/ino 查询 io_map，失败仍输出原始身份。原生 IO 预算分摊保持，官方文件事件估算方法标为 io_interval_equal_share_by_official_event，不将 API/BIO 整段墙钟时长当作线程 IO 等待。原始两路事实都保留，投影按同线程当前窗口优先使用有路径的 BIO，否则使用 FileSystem，避免重复计数。
+
+本业务新增原始事实与范围关联语义：TRACE_FACT_VERSION 更新为 trace-facts/19-official-file-io，TRACE_QUERY_VERSION 为 trace-query/25-frame-file-io，防止沿用旧的无文件证据事实缓存。官方原始 SQLite 导出缓存版本不变，不因读取能力更新重跑相同 Trace 的官方导出。缺少文件 IO 表/记录/路径不会取消调度 IO 根因；存在 FileSystem 数据而缺少新增内核符号时明确要求重建，不引入默认 Python 决策回退。
+
+补充 IO 来源完整性验证：BIO 优先只适用于当前线程窗口内同一已知文件路径，不会因某个文件存在 BIO 就丢弃其他文件的 FileSystem 记录；不同文件的两路证据都参与既有 IO 预算分摊。新增来源覆盖用例。原生 fd 生命周期 10000 行微基准中位 2.878ms（仅内核，不代表端到端），见 outputs/official-file-io-native-performance.json。
+
+2026-10-15 F05 锁字段局部迁移：perfsage_lock_markers(names, byte_sizes, count, rows) 每批一次调用，按原输入顺序返回十四列：类型、有效显式 Linux TID、锁名／显式 owner 原文／报告 owner 名／报告数字／等待位置／阻塞调用六组 UTF-8 字节范围。借用字符串只在同步调用期间有效；空批次允许，嵌入 NUL 拒绝。显式 owner 限 1..INT32_MAX，溢出保留原文，不转换为线程。Python 只还原字段、去重与关联既有已取证节点；不新增 owner 选择规则或默认回退。
+
+源码核验有意修正旧元数据：AOSP android-16.0.0_r1 monitor.cc 的 PrettyContentionInfo 使用 GetTid()，并非 GetThreadId()。未建立设备组件映射的 monitor 点位不再错误命名 owner_runtime_id，改为 owner_reported_id（原文）和 owner_id_semantics=producer_version_unverified，报告显示“记录 ID，线程身份待版本核实”。历史已保存的 owner_runtime 字段仅保留旧展示读取，不参与新判断。此变更不重新解释旧报告、不改变第一根因、预算、排序或影响量；不据采样 owner 断言整个等待区间持锁，不从 futex 或 Sleep 推定锁对象。固定源与字面摘录见 public_lock_owner_sources.json；未知版本不冒充 AOSP 16 已验证实现。

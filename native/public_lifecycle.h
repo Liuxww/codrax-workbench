@@ -9,11 +9,29 @@ struct PerfsageLifecycleFunction {
     int64_t start,end,tid,pid,process_incarnation,complete;
     const char* name;
 };
+// kind=0: name is the exact raw S/F print payload, cookie is unused.
+// kind=1: materialized official DB span, name/cookie are observed stored values.
+// Text storage is borrowed for the source lifetime, like function names.
+struct PerfsageAsyncObservation {
+    int64_t start,end,tid,pid,incarnation,kind;
+    const char* name;
+    const char* cookie;
+};
 // ABI 1. Actor incarnation is host-decoded observed TID lifetime, never a name.
 // Source-local output IDs identify observations, not globally unique tasks.
 PERFSAGE_KERNEL int perfsage_public_lifecycle_abi();
 PERFSAGE_KERNEL int perfsage_public_lifecycle_create(const PerfsageBinderEvent*,size_t,
     const PerfsageLifecycleFunction*,size_t,const int64_t*,size_t,const int64_t*,size_t,void**);
+PERFSAGE_KERNEL int perfsage_public_lifecycle_async_abi();
+PERFSAGE_KERNEL int perfsage_public_lifecycle_create_observed(const PerfsageBinderEvent*,size_t,
+    const PerfsageLifecycleFunction*,size_t,const int64_t*,size_t,const int64_t*,size_t,
+    const PerfsageAsyncObservation*,size_t,int64_t,void**);
+// Rows: source ordinal, kind, phase(1=S,2=F,0=span), PID, incarnation,
+// cookie parse status(1=exact signed int64,0=invalid), value, start, end.
+PERFSAGE_KERNEL int perfsage_public_lifecycle_async_columns(void*,const int64_t**,size_t*);
+// field=0 exact observed name, field=1 raw cookie text; borrowed until result_free.
+PERFSAGE_KERNEL const char* perfsage_public_lifecycle_async_text(void*,size_t,int);
+PERFSAGE_KERNEL int perfsage_public_lifecycle_async_retention(void*);
 PERFSAGE_KERNEL int perfsage_public_lifecycle_query(void*,int64_t,int64_t,int64_t,
     const int64_t*,size_t,size_t,void**);
 PERFSAGE_KERNEL int perfsage_public_lifecycle_columns(void*,const int64_t**,size_t*);
@@ -22,5 +40,9 @@ PERFSAGE_KERNEL int perfsage_public_lifecycle_columns(void*,const int64_t**,size
 // dependency or completion claim. The original four output columns are unchanged.
 PERFSAGE_KERNEL int perfsage_public_lifecycle_task_context_abi();
 PERFSAGE_KERNEL int perfsage_public_lifecycle_task_context_columns(void*,const int64_t**,size_t*);
+// Block-site observation ABI 1: task observation ID, source function index,
+// reviewed tag code, PID, process incarnation. No wait interval/owner/ready claim.
+PERFSAGE_KERNEL int perfsage_public_lifecycle_block_sites_abi();
+PERFSAGE_KERNEL int perfsage_public_lifecycle_block_site_columns(void*,const int64_t**,size_t*);
 PERFSAGE_KERNEL void perfsage_public_lifecycle_result_free(void*);
 PERFSAGE_KERNEL void perfsage_public_lifecycle_free(void*);

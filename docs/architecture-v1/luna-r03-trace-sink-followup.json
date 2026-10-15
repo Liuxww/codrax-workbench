@@ -1,0 +1,36 @@
+{
+  "schema": "codrax-research-assignment/1",
+  "title": "R03 最后输入缺口：HiTrace异步端点与TraceStreamer保留协议",
+  "prompt": "上一轮FFRT研究已收到并核验。本轮只查清它留下的HiTrace→原始Trace→官方TraceStreamer的异步端点输入协议，不重复FFRT生命周期研究，不修改生产代码。重点是无匹配Begin的Async End到底是否输出/保留，以及int32 cookie如何序列化和存储；不能从FFRT API签名猜测设备编码。不要据R/B/F/P名称建立ready/terminal/依赖关系。",
+  "provide_files": [
+    "AGENTS.md",
+    "luna-r03-ffrt-lifecycle-research/mechanisms-addendum.json",
+    "luna-r03-ffrt-lifecycle-research/observability-matrix.json",
+    "luna-r03-ffrt-lifecycle-research/native-test-vectors.json",
+    "luna-r03-ffrt-lifecycle-research/handoff.txt",
+    "src/perfsage/knowledge/public_mechanism_baseline.json",
+    "src/perfsage/native_trace.py",
+    "src/perfsage/trace_pipeline_vnext.py",
+    "src/perfsage/trace_streamer.py",
+    "native/public_lifecycle.h",
+    "src/perfsage/evolution/contracts/analysis-ir.schema.json"
+  ],
+  "official_repositories_to_resolve": [
+    "https://github.com/openharmony/hiviewdfx_hitrace.git",
+    "https://github.com/openharmony/developtools_smartperf_host.git"
+  ],
+  "version_policy": "分别核实OpenHarmony-6.0-Release或对应官方发布ref是否存在并解析到固定commit，记录文件blob；不存在或无法访问必须明确，不能使用HEAD顶替。两个仓库独立版本，不假定与FFRT提交日期一致。仅用官方源码/测试/文档。",
+  "questions": [
+    "FinishAsyncTrace(name, int32 taskId)的实际serializer如何输出action、PID/TID、name和cookie？负数及INT32边界的文本/二进制表示是什么？提供带固定源码依据的合成样例，不冒充真实采集。",
+    "没有StartAsyncTrace的FinishAsyncTrace是否仍写入原始trace_marker？哪些编译/运行开关、trace level、丢失或采集截断影响它？",
+    "官方TraceStreamer解析异步S/F端点的控制流是什么？缺Begin、重复Begin/End、同cookie不同PID如何处理？哪些表或原始事件出口保留未匹配端点，确实丢弃时也明确说明。",
+    "如果输入为.sys二进制，经官方工具后是否还有可读的端点源；与文本ftrace是否等价？未验证的格式不要宣称支持。",
+    "列出可复用的官方单测/最小合成输入，明确时间单位、时钟来源、行号或DB行ID语义；只保留endpoint需要哪些字段，哪些无法从官方DB恢复。"
+  ],
+  "deliverables": [
+    {"file":"mechanisms-addendum.json","format":"codrax-mechanism-candidates/1：仅描述端点保留/身份的可验证输入机制；每条source_evidence必须有repository、commit、path、blob、line_range、exact_excerpt。"},
+    {"file":"endpoint-input-contract.json","format":"按文本/二进制/官方DB列出字段、类型、cookie原始表示、时钟、PID/TID身份、source ref、丢失/重复策略、合成正反例、当前适配差距；每项附固定源码引用。"},
+    {"file":"handoff.txt","format":"明确可直接适配、需原始事件支持、官方工具已经丢失无法恢复三类；指出Python只做IO、C++负责身份/范围/观察裁决的落点；保留所有未知项。不自动提出设备源码补丁。"}
+  ],
+  "boundaries": "不生成插件、不改测试预期、不发布、不上传真实Trace或内部材料。即使可保留R/B/F/P端点，也不意味着ready、成功完成、依赖释放或等待所有者得到证明。"
+}

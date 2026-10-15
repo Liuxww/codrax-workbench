@@ -120,5 +120,15 @@ PERFSAGE_KERNEL int perfsage_blocked_leaves_many(const int64_t*,size_t,const int
 // Output: family (0 means none), exclusive covered Running, unexplained Running.
 PERFSAGE_KERNEL int perfsage_sparse_running_clue(const int64_t*,size_t,int64_t,int64_t,
     int64_t,const char*,size_t,int64_t*);
+// One explicit mechanism over all exclusive leaves. Output: family, amount,
+// member count, representative, then member indices; capacity 4 + leaf count.
+PERFSAGE_KERNEL int perfsage_running_mechanism(const int64_t*,const char* const*,
+    const size_t*,size_t,int64_t,int64_t,int64_t*);
 // Mechanism role and process-level business context; never a causal verdict.
 PERFSAGE_KERNEL int perfsage_thread_business(const char*,size_t,const char*,size_t,int64_t,int64_t*);
+// Batch lock-marker decoding. Fourteen int64 columns per input, same order:
+// kind (0 none,1 ART,2 monitor), explicit valid Linux TID or 0, then six
+// UTF-8 byte offset/length pairs: lock name, explicit owner, reported owner
+// name, reported numeric identity, wait location, blocking caller.
+// Reported monitor identity requires producer-version mapping before TID use.
+PERFSAGE_KERNEL int perfsage_lock_markers(const char* const*,const size_t*,size_t,int64_t*);

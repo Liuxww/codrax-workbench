@@ -852,7 +852,8 @@ def _analysis_fingerprint(manifest,backend):
             llm=llm_runner_module.LLM_INTEGRATION_VERSION,
             codrax=codrax_runner_module.CODRAX_INTEGRATION_VERSION,
             anomaly=anomaly_module.ANOMALY_VERSION,metrics=metrics_module.METRICS_VERSION,
-            jank_detection=JANK_DETECTION_VERSION)))
+            jank_detection=JANK_DETECTION_VERSION,
+            **({'operation_display':'all-registered-executions/2'} if manifest.get('local_scopes') else {}))))
 
 
 def _locations_for(metrics,source):
@@ -1567,11 +1568,11 @@ def publish_case_receipts(context,receipts,batch_count,*,excluded=()):
     with PopulationEvidence(context.run) as population_evidence:
         parsed,facts,evidence,investigation=combine(receipt_rows(),manifest,list(excluded),
             finding_projector=population_evidence.add)
+        frames=operation_frames(supplements,sources=facts.sources)
         validated=_validate_run_findings(context,parsed,investigation,facts,evidence,
             cross_frame_patterns=[row for part in supplements for row in part['cross_frame_patterns']],
-            saved_history=[part['history_reviews'] for part in supplements if part.get('history_reviews')])
-        frames=operation_frames(supplements,sources=facts.sources)
-        if frames is not None:validated.result['operation_frame_observations']=frames
+            saved_history=[part['history_reviews'] for part in supplements if part.get('history_reviews')],
+            prepared_operation_frames=frames)
         validated.result['case_batch_execution']=dict(batches=batch_count,completed=len(supplements),
             boundary='test_case_name+test_case_execution_id',external_inputs_deleted=False)
         validated.result['case_comparison_contracts']=[part['contract'] for part in supplements]
@@ -1679,7 +1680,9 @@ def _parse_problem_sources(context):
                                            else 'unconfirmed')
         if source['source_id'] in admission['empty_targets']:
             source['analysis_skipped']='target_no_jank'
-            raw=None
+            # No root queries are planned without target jank metrics. Keep
+            # parsed frame facts until operation projection and batch release.
+            if not manifest.get('local_scopes'):raw=None
         rows.append((source,raw,measurement))
     metrics=list(authority.metrics)
     if admission['needed_baselines']:
@@ -2846,7 +2849,7 @@ def _project_run_coverage(sources, metrics, associations, observations, deep_ids
 
 
 def _assemble_run_analysis(context, facts, evidence, investigation, population, grouping,
-                            status, associations, books, task_graph, application_resource_lenses):
+                            status, associations, books, task_graph, application_resource_lenses, *, prepared_operation_frames=None):
     """Assemble the existing analysis schema from computed projections, with no IO."""
     analysis_fingerprint = context.analysis_fingerprint
     codrax_summary = investigation.codrax_summary
@@ -2922,13 +2925,10 @@ def _assemble_run_analysis(context, facts, evidence, investigation, population, 
                 ledger['delta']=None;ledger['statistics_scope']='target_problem_scopes'
             result['ledgers']['normalized']=None
             result['ledgers']['normalized_by_metric_kind']={}
-    problem_operations=None
-    if any(s.get('target_detection_status') for s in sources):
-        problem_operations={operation_key(row.get('scope') or {}) for row in observations
-                            if row.get('side')=='target' and row.get('metric_kind')=='jank'}
-        problem_operations.discard(None)
-    operation_frames=project_frames(facts.raw_by_source,sources,manifest.get('local_scopes') or [],metrics,
-                                   jank_config.get('mode'),problem_operations=problem_operations)
+    operation_frames=prepared_operation_frames
+    if operation_frames is None:
+        operation_frames=project_frames(facts.raw_by_source,sources,manifest.get('local_scopes') or [],metrics,
+                                       jank_config.get('mode'))
     if operation_frames is not None:result['operation_frame_observations']=operation_frames
     return ValidatedAnalysis(result=result,groups=groups)
 
@@ -2937,7 +2937,7 @@ def _assemble_run_analysis(context, facts, evidence, investigation, population, 
 def _validate_run_findings(
         context: AnalysisContext, parsed_sources: ParsedSources,
         investigation: InvestigationResults, facts: PreparedFacts,
-        evidence: DeepEvidence, *, cross_frame_patterns=None, saved_history=None) -> ValidatedAnalysis:
+        evidence: DeepEvidence, *, cross_frame_patterns=None, saved_history=None, prepared_operation_frames=None) -> ValidatedAnalysis:
     """Compose population validation, groups, status and the unchanged result schema."""
     budgets = parsed_sources.budgets
     catalog = context.catalog
@@ -2993,7 +2993,8 @@ def _validate_run_findings(
                                 deep_investigation_plan=deep_investigation_plan,llm=llm_summary)
     status=_assess_run_status(sources,metrics,associations,contract,fence_quality,io_conversion)
     validated=_assemble_run_analysis(context,facts,evidence,investigation,population,grouping,
-                                     status,associations,books,task_graph,application_resource_lenses)
+                                     status,associations,books,task_graph,application_resource_lenses,
+                                     prepared_operation_frames=prepared_operation_frames)
     from .behavior_patterns import retrieve as retrieve_behavior_patterns
     behavior=retrieve_behavior_patterns(findings,int(budgets.get('max_behavior_candidates',128)))
     if behavior['patterns']:validated.result['behavior_analysis']=behavior

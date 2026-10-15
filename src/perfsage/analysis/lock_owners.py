@@ -1,6 +1,33 @@
 """Explicit ART owner TIDs and activity observed during the lock wait."""
 import re
 import hashlib
+import ctypes
+
+
+def _decoded_markers(markers):
+    """One batch across the native boundary; strings remain application-owned."""
+    if not markers:return []
+    from perfsage.interval_ops import native_library
+    from .decision_kernel import _bound
+    library=native_library()
+    if library is None or not hasattr(library,'perfsage_lock_markers'):
+        raise RuntimeError('Lock marker decoding requires rebuilding the C++ kernel')
+    encoded=[str(marker.get('name') or '').encode('utf8') for marker in markers]
+    if any(b'\0' in name for name in encoded):raise ValueError('NUL in lock marker')
+    count=len(encoded)
+    names=(ctypes.c_char_p*count)(*encoded)
+    sizes=(ctypes.c_size_t*count)(*map(len,encoded))
+    rows=(ctypes.c_int64*(count*14))()
+    function=_bound(library,'perfsage_lock_markers',(ctypes.POINTER(ctypes.c_char_p),
+        ctypes.POINTER(ctypes.c_size_t),ctypes.c_size_t,ctypes.POINTER(ctypes.c_int64)))
+    if function(names,sizes,count,rows):raise ValueError('Invalid native lock-marker input')
+    output=[]
+    for index,name in enumerate(encoded):
+        row=rows[index*14:(index+1)*14]
+        spans=[name[row[slot]:row[slot]+row[slot+1]].decode('utf8') if row[slot+1] else None
+               for slot in range(2,14,2)]
+        output.append((row[0],row[1],spans))
+    return output
 
 
 JAVA_LOCK_KINDS = {'java_monitor', 'art_runtime_lock', 'mixed_java_locks'}
@@ -41,31 +68,29 @@ def split_java_lock_cause(cause):
 def java_lock_events(markers):
     """Classify observed waits; method/owner names do not identify a lock object."""
     events = []
-    for marker in markers:
+    seen = set()
+    for marker,(kind,tid,spans) in zip(markers,_decoded_markers(markers)):
         name = marker.get('name') or ''
-        internal = re.search(r'\bLock contention on (.+?)\s*\(owner tid:', name, re.I)
-        monitor = re.search(r'\bmonitor contention\b', name, re.I)
-        if not internal and not monitor:
+        if not kind:
             continue
+        lock_name,owner_raw,owner_name,reported_id,location,caller=spans
         event = dict(marker= name, start_ns=marker.get('start_ns'),
                      end_ns=marker.get('end_ns'), thread_id=marker.get('thread_id'),
-                     lock_kind='art_runtime_lock' if internal else 'java_monitor',
-                     lock_name=internal.group(1) if internal else 'Java 对象 Monitor',
+                     lock_kind='art_runtime_lock' if kind==1 else 'java_monitor',
+                     lock_name=lock_name if kind==1 else 'Java 对象 Monitor',
                      lock_object_id=None)
-        owner = re.search(r'\bowner tid:\s*(\d+)\b', name, re.I)
-        if owner:
-            tid=int(owner.group(1))
-            if 0<tid<=2_147_483_647:event['owner_tid']=tid
-            else:event['owner_tid_raw']=owner.group(1)
-        runtime_owner = re.search(r'\bwith owner (.*?) \((\d+)\)', name, re.I)
-        if runtime_owner:
-            event.update(owner_runtime_name=runtime_owner.group(1),
-                         owner_runtime_id=int(runtime_owner.group(2)))
-        location = re.search(r'\bat (.*?)\s+waiters=', name)
-        caller = re.search(r'\bblocking from (.*)$', name)
-        if location:event['wait_location'] = location.group(1)
-        if caller:event['blocking_from'] = caller.group(1)
-        if event not in events:events.append(event)
+        if owner_raw:
+            if tid:event['owner_tid']=tid
+            else:event['owner_tid_raw']=owner_raw
+        if reported_id:
+            event.update(owner_reported_name=owner_name,owner_reported_id=reported_id,
+                         owner_id_semantics='producer_version_unverified')
+        if location:event['wait_location'] = location
+        if caller:event['blocking_from'] = caller
+        identity=tuple(event.items())
+        if identity not in seen:
+            seen.add(identity)
+            events.append(event)
     return events
 
 
@@ -91,12 +116,8 @@ def classify_java_lock_cause(cause):
 def java_lock_owners(finding, markers):
     segments = ((finding.get('result') or {}).get('sleep_investigation') or {}).get('segments') or []
     owners = []
-    for marker in markers:
-        match = re.search(r'\bowner tid:\s*(\d+)\b', marker.get('name') or '', re.I)
-        if not match:
-            continue
-        tid = int(match[1])
-        if not 0<tid<=2_147_483_647:continue
+    for marker,(_,tid,_) in zip(markers,_decoded_markers(markers)):
+        if not tid:continue
         record = dict(thread_id=tid, marker=marker['name'],
                       start_ns=marker.get('start_ns'), end_ns=marker.get('end_ns'),
                       activity_status='not_observed', states_ns={})

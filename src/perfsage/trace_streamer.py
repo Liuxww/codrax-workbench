@@ -20,7 +20,7 @@ import uuid
 from .parse_admission import admit as admit_parser, settings as parser_admission_settings
 
 
-VERSION = 'official-sqlite/1'
+VERSION = 'official-sqlite/3-async-span-provenance'
 
 
 def _function_name(name):
@@ -133,7 +133,8 @@ def prepare(source, digest, directory, config=None, max_bytes=None):
     timeout=float(config.get('timeout_seconds',1800))
     cache=StageCache(directory/'exports.sqlite',value_validator=valid,
                      lease_wait_seconds=timeout+120,lease_stale_seconds=timeout+120)
-    result=cache.run('official_export',VERSION,dict(source=digest,tool=identity(config)),export)
+    from .sys_filemap import identity as filemap_identity
+    result=cache.run('official_export',VERSION,dict(source=digest,tool=identity(config),filemap=filemap_identity()),export)
     return Path(result.value['path'])
 
 
@@ -158,7 +159,8 @@ def _export_admitted(source, digest, directory, config=None, max_bytes=None):
     timeout = float(config.get('timeout_seconds', 1800))
     if not 1 <= threads <= 16 or timeout <= 0:
         raise ValueError('invalid trace_streamer parser_threads or timeout_seconds')
-    key = hashlib.sha256(json.dumps([digest, identity(config)], sort_keys=True).encode()).hexdigest()
+    from .sys_filemap import identity as filemap_identity
+    key = hashlib.sha256(json.dumps([digest, identity(config),filemap_identity()], sort_keys=True).encode()).hexdigest()
     directory = Path(directory).resolve(); directory.mkdir(parents=True, exist_ok=True)
     path = directory/(key+'.db')
     temporary = directory/(key+'.'+uuid.uuid4().hex+'.tmp.db')
@@ -215,6 +217,15 @@ def _export_admitted(source, digest, directory, config=None, max_bytes=None):
                 progress.update(index=statement.split()[2])
                 database.execute(statement)
             database.commit()
+        # Supplement only payloads the official export omits. This private
+        # transaction never contends with task/progress database writers.
+        from .sys_filemap import supplement_database
+        with PhaseProgress('native_filemap',current_file=source.name,worker_pid=os.getpid()) as progress, closing(sqlite3.connect(str(temporary))) as database:
+            progress.update(**supplement_database(source,database))
+            database.commit()
+        after=source.stat()
+        if (before.st_size,before.st_mtime_ns)!=(after.st_size,after.st_mtime_ns):
+            raise ValueError('Trace changed during official filemap supplementation')
         os.replace(str(temporary), str(path))
         return path
     finally:
@@ -366,6 +377,9 @@ class TraceStreamerIndex:
                        function_name=self._semantic_name(name),start_ns=start,end_ns=start+duration,
                        owner_tid=tid,finish_tid=None if cookie is not None else tid,
                        begin_line=row_id,end_line=row_id,async_marker=cookie is not None,
+                       cookie=cookie,async_source_kind='official_callstack_materialized_span' if cookie is not None else None,
+                       async_exact_name=name if cookie is not None else None,
+                       source_ref_kind='sqlite_callstack_row_id',
                        process_id=self._processes.get(ipid))
 
     def select_functions(self, names, fallback_limit=0):
@@ -525,6 +539,14 @@ class TraceStreamerIndex:
         allowed=lambda kind: kinds is None or kind in kinds
         def event(row_id,stamp,tid,cpu,kind,body):
             return dict(source_line=row_id,timestamp_ns=stamp,emitter_tid=tid,cpu=cpu,event=kind,body=body)
+        if _typed_supply and allowed('__filemap'):
+            from .sys_filemap import events as filemap_events
+            yield from filemap_events(self)
+        if _typed_supply and allowed('__file_io'):
+            from .trace_streamer_io import events
+            for row in events(self):
+                yield dict(source_line=row['source_line'],timestamp_ns=row['timestamp_ns'],
+                    emitter_tid=row['issuer_tid'],cpu=-1,event='__file_io',_file_io_row=row)
         if allowed('__sched_priority'):
             clause,values=self._range('s.ts','s.dur')
             for row_id,stamp,tid,cpu,priority in self.db.execute(
@@ -621,14 +643,22 @@ def discovery(path, candidate_policy=None):
         raw['_thread_process_aliases']=index.thread_process_candidates()
         raw['process_names']=index.process_names()
         raw.update(first_ns=index.bounds[0],last_ns=index.bounds[1])
+        from .trace_streamer_io import capabilities
+        file_io_capabilities=capabilities(index)
+        filemap_available='perfsage_filemap' in index.tables
+        filemap_diagnostics=dict(index.db.execute('SELECT key,value FROM perfsage_filemap_meta')) if 'perfsage_filemap_meta' in index.tables else {}
     raw.update(_fact_index_kind='trace_streamer',extractor_backend='official_trace_streamer',
                scheduler_backend='official_sqlite_windowed',marker_backend='official_sqlite_windowed')
     stat=Path(path).stat();raw['_fact_index_identity']=[stat.st_size,stat.st_mtime_ns]
     raw['adapter_caveats'].extend(['evidence_references_are_sqlite_row_ids_not_source_lines',
-                                  'filemap_payload_unavailable_in_official_export',
+                                  'native_filemap_references_are_sys_byte_offsets' if filemap_available else 'filemap_payload_unavailable_in_official_export',
                                   'event_budget_uses_official_received_event_count'])
     raw['fact_capabilities']=dict(scheduler='available',functions='available',wakeup='available',
                                  blocked_caller='available_when_exported',binder='available_when_exported',
-                                 filemap='unavailable',interrupt_payload='unavailable',
-                                 async_finish_thread='unavailable')
+                                 filemap='available_when_recorded' if filemap_available else 'unavailable',interrupt_payload='unavailable',
+                                 async_finish_thread='unavailable',async_raw_endpoints='unavailable_from_callstack')
+    raw['filemap_diagnostics']=filemap_diagnostics
+    if int(filemap_diagnostics.get('malformed_events','0')):
+        raw['adapter_caveats'].append('native_filemap_malformed_records_skipped')
+    raw['fact_capabilities'].update(file_io_capabilities)
     return raw

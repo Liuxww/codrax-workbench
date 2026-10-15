@@ -71,6 +71,7 @@ class HistoryComparison <<value>> {
 }
 class ReportProjector <<service>> {
   +project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView
+  +operation coverage: all registered executions; bounded balanced display; normal target facts retained until batch projection
   +render(view): ArtifactRef
 }
 class PreparedReportFrames <<resource>> {
@@ -94,6 +95,8 @@ class PublicationService <<service>> {
   +commit(completion, lease, request_revision): ResultSetRef
   +finalize_if_current(task, request_revision): ArtifactRefs
   +export_review(result_ref, privacy_scope): ArtifactRef
+  +runtime commit(lease, request_revision, artifacts): verify IO before SQL
+  +workbench outcome_status/outcome_progress: artifacts + attempts + jobs in one fenced transaction
 }
 class FrameExplanationPipeline <<module>> {
   +frame_mechanism_results(findings, phase_work_references?): supplementary decisions
@@ -109,6 +112,10 @@ class SparseBlockerExplanation <<module>> {
   +sparse_blocker_explanations(finding, policy): encode / project supplementary causes
 }
 class SupplementaryDecision <<C++>> {
+  +sparse_running_clue(exclusive loads, observed Running, threshold, marker): non-causal lead
+  +running_mechanism(exclusive leaves, API names, minimum): measured specific mechanism / members
+  +file_descriptor_paths(process, fd, open/close lifetime): path source index
+  +running_fallback_states(state amounts, duration): core states, maximum three
   +select_sparse_blocker_work(rows, scheduler facts): promote / point index
   +select_phase_work(rows, reference frames, minimum): index
 }

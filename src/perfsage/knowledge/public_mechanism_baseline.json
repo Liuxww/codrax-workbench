@@ -1,6 +1,6 @@
 {
   "schema": "codrax-public-mechanism-baseline/1",
-  "version": "public-mechanisms/5-ffrt-wake-context",
+  "version": "public-mechanisms/7-async-observations",
   "scope": "Reviewed public source reference; not a vendor build mapping or a complete P5/P6 implementation",
   "sources": {
     "oh-ffrt":{"repository":"https://github.com/openharmony/resourceschedule_ffrt.git","reference":"OpenHarmony-6.0-Release","commit":"8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b","path":"include/dfx/trace/ffrt_trace.h","blob":"00ab510f4874f680c6f63bd7634da9453f12e9aa","license":"Apache-2.0","url":"https://github.com/openharmony/resourceschedule_ffrt/blob/8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b/include/dfx/trace/ffrt_trace.h"},
@@ -33,6 +33,25 @@
     "ffrt_identity_source":{"repository":"https://github.com/openharmony/resourceschedule_ffrt.git","commit":"8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b","path":"include/tm/task_base.h","blob":"dec67a70381760de641e190855503c235733666b","line":136},
     "ffrt_wake_source":{"repository":"https://github.com/openharmony/resourceschedule_ffrt.git","commit":"8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b","path":"src/eu/co_routine.cpp","blob":"6eaa144537bb73f13116e1e4811c129a2fd7cc9a","fast_path_line":500,"wake_line":555,"end_line":565},
     "task_context_abi":1,
+    "block_sites_abi":1,
+    "async_observations_abi":1,
+    "async_input_sources":[
+      {"repository":"https://github.com/openharmony/hiviewdfx_hitrace","commit":"0f54bbf905b0cb7323577d281f015d65e0a91487","path":"interfaces/native/innerkits/src/hitrace_meter.cpp","blob":"00bd11bb3d2835820cf709daa035bfa72047a6a7","line":682,"end_line":697,"finish_line":1072},
+      {"repository":"https://gitee.com/openharmony/developtools_smartperf_host","commit":"c21254d8454983973be49ccf67953899c41bd467","path":"smartperf_host/trace_streamer/src/filter/slice_filter.cpp","blob":"63394dce9c743ab2b4ea60ef1bcb8c6712a64da2","line":442,"end_line":503}
+    ],
+    "ffrt_block_source":{"repository":"https://github.com/openharmony/resourceschedule_ffrt.git","commit":"8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b","applicability":"upstream_reference_not_vendor_build_mapping"},
+    "ffrt_block_sites":[
+      {"tag":"dep","label":"提交依赖检查路径","path":"src/dm/sdependence_manager.cpp","blob":"7e2d58258539233c1bcf0722e0880d3311c9ea30","line":144,"end_line":153},
+      {"tag":"chd","label":"子任务等待调用路径","path":"src/dm/sdependence_manager.cpp","blob":"7e2d58258539233c1bcf0722e0880d3311c9ea30","line":155,"end_line":181},
+      {"tag":"dat","label":"数据依赖等待调用路径","path":"src/dm/sdependence_manager.cpp","blob":"7e2d58258539233c1bcf0722e0880d3311c9ea30","line":215,"end_line":238},
+      {"tag":"fd","label":"文件描述符等待调用路径","path":"src/eu/io_poller.cpp","blob":"b327846ffeaff3fdb918a9035145f2ba6e73b734","line":466,"end_line":474},
+      {"tag":"mtx","label":"互斥锁等待调用路径","path":"src/sync/mutex.cpp","blob":"0d76938d4e4a4d0c64689753f77224b4ab773ad3","line":240,"end_line":246},
+      {"tag":"smx","label":"共享锁等待调用路径","path":"src/sync/shared_mutex.cpp","blob":"9315fe130fb3d5d9c4a6dd60098c27aaeff67b1b","line":108,"end_line":115},
+      {"tag":"slp","label":"休眠调用路径","path":"src/sync/sleep.cpp","blob":"6eb5eaf18c6bfe4217a0c2c5529bc9a238700a9d","line":51,"end_line":55},
+      {"tag":"yld","label":"主动让出调用路径","path":"src/sync/sleep.cpp","blob":"6eb5eaf18c6bfe4217a0c2c5529bc9a238700a9d","line":64,"end_line":79},
+      {"tag":"cnd","label":"条件变量等待调用路径","path":"src/sync/wait_queue.cpp","blob":"e60f705b7b85d4a73c3294696252b050613e9750","line":93,"end_line":105},
+      {"tag":"cnt","label":"条件变量限时等待调用路径","path":"src/sync/wait_queue.cpp","blob":"e60f705b7b85d4a73c3294696252b050613e9750","line":148,"end_line":166}
+    ],
     "boundaries":["typed request/reply endpoints plus observed actor incarnation and actual Sleep/D/IO intersections; nested callbacks use thread transaction context, not time-nearest replies", "FFRT gid is process-local; complete execution slices do not prove readiness or task completion", "recursive source investigation shares the caller query budget and excludes ancestor observations"]
   },
   "verification": {"reviewed_on": "2026-10-15", "evidence": "Pinned Git source bodies and trace macros inspected; native positive/negative tests required for release", "runtime_llm": false}

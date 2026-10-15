@@ -247,7 +247,10 @@ def _prepare_io_allocation(io_requests) -> IOAllocation:
         file_name = (mapped.get('display_name') or mapped.get('path') or mapped.get('normalized_key') or
                      mapped.get('file_identity'))
         identity_kind = 'converted_path'
-        if conversion.get('status') != 'mapped' or not file_name:
+        if request.get('file_identity_source')=='trace_streamer_path' and request.get('file_path'):
+            file_name=request['file_path']
+            identity_kind='official_path'
+        elif conversion.get('status') != 'mapped' or not file_name:
             raw = request.get('raw_identity') or {}
             dev = request.get('dev') or raw.get('dev')
             ino = request.get('ino') if request.get('ino') is not None else raw.get('ino')
@@ -274,7 +277,7 @@ def _prepare_io_allocation(io_requests) -> IOAllocation:
             file_item = by_file.setdefault(str(file_name), dict(
                 count=0, impact_duration_ns=0, intervals=[],
                 file_identity_kind=identity_kind, has_page_weight=False))
-            # One request is one matched mm_filemap_add_to_page_cache event.
+            # One request is one retained filemap or official file IO event.
             file_item['count'] += 1
             file_item['has_page_weight'] |= page_count is not None
         for interval in intervals:
@@ -379,6 +382,7 @@ def _project_observation(observation, facts, constraints=None, policy=None, sele
     io_detail = None
     sleep_detail = None
     running_clue = None
+    running_mechanism = None
     priority_detail = None
     candidate_impact_ns = 0
     allowed_threads = constraints.get('allowed_thread_ids')
@@ -427,6 +431,7 @@ def _project_observation(observation, facts, constraints=None, policy=None, sele
             candidate_impact_ns = outcome.candidate_impact_ns
             priority_detail = outcome.priority_detail
             running_clue = outcome.running_clue
+            running_mechanism = outcome.running_mechanism
         from .thread_business import describe as describe_business
         business_contexts=[result.get('thread_business_context'),
             ((sleep_detail or {}).get('analysis_diagnostic') or {}).get('thread_business_context')]
@@ -459,6 +464,7 @@ def _project_observation(observation, facts, constraints=None, policy=None, sele
                                sleep_detail=sleep_detail,
                                supply_counterfactual=supply if dominant == 'running' else None))
         if running_clue is not None: hypotheses[-1]['running_clue']=running_clue
+        if running_mechanism is not None: hypotheses[-1]['running_mechanism']=running_mechanism
         if result.get('thread_business_context'):
             hypotheses[-1]['thread_business_context']=result['thread_business_context']
     _append_network_causes(observation, result, policy, comparison, positive_deltas,

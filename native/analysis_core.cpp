@@ -10,6 +10,8 @@
 #include <string>
 #include <string_view>
 #include <limits>
+#include <regex>
+#include <charconv>
 
 extern "C" int perfsage_exclusive_projection(const int64_t*,const int64_t*,size_t,
     const int64_t*,const int64_t*,const int64_t*,const int64_t*,size_t,
@@ -18,6 +20,44 @@ extern "C" int perfsage_select_function(const double*,size_t,int64_t,int64_t,int
 extern "C" int perfsage_running_supply(const int64_t*,const int64_t*,size_t,
     const int64_t*,const int64_t*,const double*,size_t,double,double*,int64_t*);
 extern "C" int perfsage_running_branch(int64_t,int64_t,int64_t,int64_t,int64_t,int64_t*);
+
+PERFSAGE_KERNEL int perfsage_lock_markers(const char* const* names,const size_t* sizes,
+        size_t count,int64_t* output) {
+    if (count && (!names || !sizes || !output)) return 2;
+    static const std::regex internal(R"(\bLock contention on (.+?)\s*\(owner tid:)",std::regex::icase);
+    static const std::regex monitor(R"(\bmonitor contention\b)",std::regex::icase);
+    static const std::regex explicit_owner(R"(\bowner tid:\s*([0-9]+)\b)",std::regex::icase);
+    static const std::regex reported_owner(R"(\bwith owner (.*?) \(([0-9]+)\))",std::regex::icase);
+    static const std::regex location(R"(\bat (.*?)\s+waiters=)");
+    static const std::regex caller(R"(\bblocking from (.*)$)");
+    for (size_t i=0;i<count;++i) {
+        if (!names[i] || sizes[i]>static_cast<size_t>(INT64_MAX)) return 2;
+        auto* row=output+i*14;
+        std::fill(row,row+14,0);
+        const std::string value(names[i],sizes[i]);
+        if (value.find('\0')!=std::string::npos) return 2;
+        std::smatch match;
+        const auto capture=[&](size_t slot,size_t group) {
+            row[slot]=static_cast<int64_t>(match.position(group));
+            row[slot+1]=static_cast<int64_t>(match.length(group));
+        };
+        if (std::regex_search(value,match,internal)) { row[0]=1;capture(2,1); }
+        else if (std::regex_search(value,match,monitor)) row[0]=2;
+        if (std::regex_search(value,match,explicit_owner)) {
+            capture(4,1);
+            const auto number=match.str(1);
+            int64_t tid=0;
+            const auto parsed=std::from_chars(number.data(),number.data()+number.size(),tid);
+            if (parsed.ec==std::errc() && parsed.ptr==number.data()+number.size() && tid>0 && tid<=INT32_MAX)
+                row[1]=tid;
+        }
+        if (row[0]==0) continue;
+        if (std::regex_search(value,match,reported_owner)) { capture(6,1);capture(8,2); }
+        if (std::regex_search(value,match,location)) capture(10,1);
+        if (std::regex_search(value,match,caller)) capture(12,1);
+    }
+    return 0;
+}
 
 namespace {
 // Python round uses ties-to-even; do not inherit a caller's floating round mode.
@@ -92,6 +132,37 @@ PERFSAGE_KERNEL int perfsage_sparse_running_clue(const int64_t* running,size_t c
         begins("choreographer#doframe") || begins("binder transaction") ||
         begins("h:receivevsync") || begins("h:onvsyncevent")) return 0;
     output[0]=6;
+    return 0;
+} catch (...) {return 4;}
+
+// Aggregate all measured exclusive leaves by known API mechanism. A generic
+// label (family 6) can never become a root. Unknown Running is never allocated.
+PERFSAGE_KERNEL int perfsage_running_mechanism(const int64_t* amounts,const char* const* names,
+    const size_t* sizes,size_t count,int64_t observed,int64_t minimum,int64_t* output) try {
+    if (!output || (count&&(!amounts||!names||!sizes)) || observed<0 || minimum<1) return 2;
+    std::fill(output,output+4+count,0);
+    std::array<int64_t,6> totals{};
+    std::vector<int64_t> families(count,0);
+    for(size_t i=0;i<count;++i) {
+        if(amounts[i]<-9007199254740991LL || amounts[i]>9007199254740991LL) return 2;
+        if(amounts[i]<=0) continue;
+        int64_t clue[3]{};
+        if(perfsage_sparse_running_clue(amounts+i,1,std::max<int64_t>(1000000,std::max(observed,amounts[i])),
+            amounts[i],std::numeric_limits<int64_t>::max(),names[i],sizes[i],clue)) return 2;
+        const auto family=clue[0];
+        if(family<1 || family>5) continue;
+        if(totals[family]>9007199254740991LL-amounts[i]) return 2;
+        totals[family]+=amounts[i];families[i]=family;
+    }
+    int64_t best=0;
+    for(int64_t family=1;family<=5;++family)
+        if(totals[family]>=minimum && totals[family]>totals[best]) best=family;
+    if(!best) return 0;
+    output[0]=best;output[1]=totals[best];output[3]=-1;
+    for(size_t i=0;i<count;++i) if(families[i]==best) {
+        output[4+output[2]++]=static_cast<int64_t>(i);
+        if(output[3]<0 || amounts[i]>amounts[static_cast<size_t>(output[3])]) output[3]=static_cast<int64_t>(i);
+    }
     return 0;
 } catch (...) {return 4;}
 

@@ -54,7 +54,7 @@ def test_other_io_identities_use_the_same_report_fallback():
 
 def test_missing_request_identity_is_explicit_instead_of_reporting_mapping_failure():
     root=io_hypothesis([])
-    assert root['status']=='candidate' and root.get('io_detail') is None
+    assert root['status']=='supported' and root.get('io_detail') is None
     assert 'dev/ino' in root['reason'] and '没有完成文件映射' not in root['reason']
 
 
@@ -127,7 +127,9 @@ def test_window_keeps_confirmed_io_and_original_primary_gap_for_audit():
 def test_missing_io_requests_does_not_invent_a_confirmed_file_root():
     from perfsage.analysis.results import _display_hypothesis
     finding=mixed_finding(with_requests=False)
-    assert _display_hypothesis(finding)['status']=='insufficient'
+    primary=_display_hypothesis(finding)
+    assert primary['status']=='supported' and primary['mechanism']=='io_blocking'
+    assert primary['io_detail'] is None and primary['candidate_impact_ns']==142_000_000
 
 
 def test_unselected_small_state_and_model_candidates_cannot_replace_primary_gap():
@@ -157,15 +159,13 @@ def test_small_inflate_is_supplementary_without_hiding_core_io():
     assert _display_hypothesis(finding)['mechanism']=='io_blocking'
     causes=append_explanations([],scheduler_state_explanations(finding),preserve_primary=False,context=finding)
     assert causes[0]['root_cause_id']=='io_blocking'
-    clue=next(cause for cause in causes if cause['root_cause_id']=='running_marker_clue')
-    assert clue['status']=='candidate' and clue['impact_duration_ms'] is None
-    assert 'inflate' in clue['evidence'] and clue['causal_claim'] is False
+    assert not any(cause['root_cause_id']=='running_marker_clue' for cause in causes)
     payload=adapt(_result(finding),explanation_source=lambda rows,**kw:{
         row['observation_id']:scheduler_state_explanations(row) for row in rows})
     target=payload['frame']['items'][0]['target']
     roots=target['analysis_results']
     assert roots[0]['root_cause_id']=='io_blocking'
-    assert any(row['root_cause_id']=='running_marker_clue' for row in roots)
+    assert not any(row['root_cause_id']=='running_marker_clue' for row in roots)
     assert not any('inflate高负载' in row['root_cause'] for row in roots)
     from perfsage.vnext.problem_overview import cause_summary
     problems=cause_summary(finding,target,_display_hypothesis(finding))
@@ -188,7 +188,7 @@ def test_unexplained_dominant_running_queries_and_analyzes_other_core_states():
     assert analysis['selected_states']==['running','io']
     assert _display_hypothesis(finding)['mechanism']=='io_blocking'
     causes=scheduler_state_explanations(finding)
-    assert {row['root_cause_id'] for row in causes}=={'running_marker_clue','scheduler_state_io'}
+    assert {row['root_cause_id'] for row in causes}=={'scheduler_state_io'}
     from perfsage.analysis.state_mix import analyze_state_mix
     startup_roots,selection=analyze_state_mix(finding,facts)
     assert selection['selected_states']==['running','io']
@@ -210,3 +210,26 @@ def test_native_running_fallback_remains_bounded_and_rejects_invalid_facts():
     assert running_fallback_states([61,13,12,11,3],100)==[0,1,2]
     assert running_fallback_states([90,2,0,0,8],100)==[0]
     with pytest.raises(ValueError):running_fallback_states([90,-1,0,0,11],100)
+
+
+def test_fragmented_running_yields_a_specific_mechanism_behind_io():
+    from perfsage.analysis.pipeline import analyze_observation
+    from perfsage.analysis.scheduler_explanations import scheduler_state_explanations
+    from perfsage.vnext.legacy_report_adapter import adapt
+    from test_vnext_frame_mechanisms import _result
+    finding=mixed_finding();facts=finding['result']
+    facts['functions']=[dict(id=i,parent_id=None,name=name,thread_id=10,start_ns=a,end_ns=b,
+        complete=True,scheduler_coverage_complete=True,states_ns={'running':b-a}) for i,name,a,b in [
+        (1,'inflate',0,9_000_000),(2,'doDecode',9_000_000,9_600_000),
+        (3,'SkCodec::getPixels',9_600_000,10_200_000)]]
+    finding['hypotheses']=analyze_observation(finding,facts)[0]
+    causes=scheduler_state_explanations(finding)
+    decode=next(row for row in causes if row['root_cause_id']=='image_decode')
+    assert decode['status']=='supported' and decode['impact_duration_ms']==1.2
+    assert 'doDecode' in decode['evidence'] and 'SkCodec' in decode['evidence']
+    payload=adapt(_result(finding),explanation_source=lambda rows,**kw:{
+        row['observation_id']:scheduler_state_explanations(row) for row in rows})
+    roots=payload['frame']['items'][0]['target']['analysis_results']
+    assert roots[0]['root_cause_id']=='io_blocking'
+    assert any(row['root_cause_id']=='image_decode' for row in roots)
+    assert not any(row['root_cause']=='原因待确认' or row['root_cause_id']=='running_marker_clue' for row in roots)

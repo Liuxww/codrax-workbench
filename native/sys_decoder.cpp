@@ -21,9 +21,10 @@ struct SysField { const char* name; std::int64_t offset,size; std::uint32_t flag
 struct SysSegment { std::uint64_t offset,size; };
 struct SysRow { std::uint64_t stamp,line,body_offset,body_size; std::int64_t pid,cpu; std::uint32_t id,malformed;
                 std::uint64_t values_offset,values_size; };
+struct SysFilemap { std::uint64_t stamp,offset,ino,major,minor; std::int64_t tid,cpu,order; };
 namespace {
 struct Field { std::string name; std::int64_t offset,size; std::uint32_t flags; };
-struct Format { std::vector<Field> fields; bool marker,scheduler; };
+struct Format { std::vector<Field> fields; bool marker,scheduler,filemap; };
 // Tie ordering is exactly the Python reference heap tuple, including cursor.
 using Cursor=std::tuple<std::uint64_t,std::uint64_t,std::uint64_t,std::uint64_t,std::uint64_t,std::uint64_t>;
 struct Page { std::uint64_t stamp,offset,base,cpu; };
@@ -33,6 +34,7 @@ struct Reader {
     std::priority_queue<Cursor,std::vector<Cursor>,std::greater<Cursor>> heap;
     std::unordered_map<std::uint32_t,Format> formats;
     std::vector<SysRow> rows; std::string text,error,scheduler_values;
+    std::vector<SysFilemap> filemaps;
     bool advance=false; Cursor prior;
     Reader(const unsigned char* p,std::uint64_t n,std::uint64_t budget):data(p),size(n),maximum(budget) {}
     std::uint64_t number(std::uint64_t p,std::uint64_t n) const {
@@ -140,7 +142,7 @@ SYS_API void* perfsage_sys_open(const unsigned char* data,std::uint64_t size,con
       catch(...) {delete reader;return nullptr;}
 }
 SYS_API int perfsage_sys_format(void* context,std::uint32_t id,const SysField* fields,std::uint64_t count,int marker) noexcept {
-    try {auto& r=*static_cast<Reader*>(context);Format f;f.marker=(marker&1)!=0;f.scheduler=(marker&2)!=0;
+    try {auto& r=*static_cast<Reader*>(context);Format f;f.marker=(marker&1)!=0;f.scheduler=(marker&2)!=0;f.filemap=(marker&4)!=0;
         for(std::uint64_t i=0;i<count;++i) f.fields.push_back({fields[i].name,fields[i].offset,fields[i].size,fields[i].flags});
         r.formats[id]=std::move(f);return 0;
     } catch(...) {return -1;}
@@ -171,3 +173,67 @@ SYS_API int perfsage_sys_batch(void* context,std::uint64_t capacity,const SysRow
 }
 SYS_API void perfsage_sys_close(void* context) noexcept {delete static_cast<Reader*>(context);}
 SYS_API int perfsage_sys_decoder_abi() noexcept {return 2;}
+
+// A separate narrow capability: no all-event merge, text rendering or Python
+// event objects. Source offsets are byte references, never synthetic line IDs.
+SYS_API int perfsage_sys_filemap_abi() noexcept {return 1;}
+SYS_API int perfsage_sys_filemap_scan(void* context,std::uint64_t limit,const SysFilemap** rows,
+                                    std::uint64_t* count,std::uint64_t* scanned,
+                                    std::uint64_t* malformed) noexcept {
+    auto& r=*static_cast<Reader*>(context);r.filemaps.clear();*count=0;*scanned=0;*malformed=0;*rows=nullptr;
+    try {
+        if(!r.error.empty()) throw std::runtime_error(r.error);
+        struct Plan { const Field *pid=nullptr,*dev=nullptr,*ino=nullptr,*order=nullptr; };
+        std::vector<Plan> plans(65536);std::vector<bool> known(65536,false),selected(65536,false);
+        bool any=false;
+        for(const auto& entry:r.formats) {
+            if(entry.first>=plans.size()) throw std::runtime_error("invalid HiTrace event ID");
+            known[entry.first]=true;
+            if(!entry.second.filemap) continue;
+            any=true;selected[entry.first]=true;auto& p=plans[entry.first];
+            for(const auto& f:entry.second.fields) {
+                if(f.name=="common_pid") p.pid=&f;
+                else if(f.name=="s_dev" || f.name=="dev") p.dev=&f;
+                else if(f.name=="i_ino" || f.name=="ino") p.ino=&f;
+                else if(f.name=="order") p.order=&f;
+            }
+            if(!p.pid || !p.dev || !p.ino) throw std::runtime_error("filemap format lacks pid/dev/ino");
+        }
+        if(!any) return 0;
+        for(const auto& page:r.pages) {
+            const auto end=page.offset+4096;
+            for(auto cursor=page.offset+17;cursor<=end && end-cursor>=6;) {
+                auto delta=r.number(cursor,4),length=r.number(cursor+4,2);cursor+=6;
+                if(!length) break;
+                if(length>end-cursor) throw std::runtime_error("raw event exceeds page");
+                if(length>=2) {
+                    auto id=r.number(cursor,2);
+                    if(known[id] && ++*scanned>r.maximum) throw std::runtime_error("trace event budget exceeded");
+                    if(selected[id]) {
+                        const auto& p=plans[id];
+                        try {
+                            if(delta>std::numeric_limits<std::uint64_t>::max()-page.base)
+                                throw std::runtime_error("filemap timestamp overflow");
+                            auto dev=r.integer(cursor,length,*p.dev),ino=r.integer(cursor,length,*p.ino);
+                            auto tid=static_cast<std::int64_t>(r.integer(cursor,length,*p.pid));
+                            auto order=p.order ? static_cast<std::int64_t>(r.integer(cursor,length,*p.order)) : -1;
+                            // Kernel dev_t, not the userspace encoded st_dev layout.
+                            if(dev>0xffffffffULL || order < -1 || order>30 || tid<0)
+                                throw std::runtime_error("invalid filemap identity/order");
+                            if(r.filemaps.size()>=limit) throw std::length_error("filemap row budget exceeded");
+                            r.filemaps.push_back({page.base+delta,cursor,ino,dev>>20,dev&0xfffff,tid,
+                                                 static_cast<std::int64_t>(page.cpu),order});
+                        } catch(const std::runtime_error&) {++*malformed;}
+                    }
+                }
+                cursor+=(length+3)&~std::uint64_t(3);
+            }
+        }
+        std::sort(r.filemaps.begin(),r.filemaps.end(),[](const SysFilemap& a,const SysFilemap& b) {
+            return std::tie(a.stamp,a.offset)<std::tie(b.stamp,b.offset);
+        });
+        *rows=r.filemaps.data();*count=r.filemaps.size();return 0;
+    } catch(const std::exception& e) {r.error=e.what();}
+      catch(...) {r.error="native filemap scan failure";}
+    r.filemaps.clear();return -1;
+}

@@ -75,7 +75,8 @@ def _identity(source_id,row):
 
 
 def _io_requests(result):
-    yield from ((result.get('kernel_wait_context') or {}).get('io_requests') or [])
+    yield from (row for row in ((result.get('kernel_wait_context') or {}).get('io_requests') or [])
+                if row.get('file_identity_source')!='trace_streamer_path')
     top=((result.get('sleep_investigation') or {}).get('top_blocker') or {})
     nested=top.get('result')
     if isinstance(nested,dict):yield from _io_requests(nested)

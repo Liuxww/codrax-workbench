@@ -27,6 +27,19 @@ MARKERS={'tracing_mark_write','trace_marker','print','tracing_mark_write_xacct',
 SCHEDULERS={'sched_switch','sched_wakeup','sched_wakeup_new','sched_waking'}
 
 
+def register_formats(library,handle,formats):
+    """Share binary field layout transport; native capabilities choose decoding."""
+    for event in formats.values():
+        fields=(Field*len(event.fields))(*(Field(f.name.encode('utf-8'),f.offset,f.size,
+            int(f.signed) | (2 if 'char' in f.type_name or '__data_loc' in f.type_name else 0) |
+            (4 if '__data_loc' in f.type_name else 0) |
+            (8 if f.name in ('caller','ip','parent_ip') or '*' in f.type_name else 0)) for f in event.fields))
+        mode=(int(event.name in MARKERS) | (2 if event.name in SCHEDULERS else 0) |
+              (4 if event.name=='mm_filemap_add_to_page_cache' else 0))
+        if library.perfsage_sys_format(handle,event.event_id,fields,len(fields),mode):
+            raise SysTraceError('native HiTrace format allocation failed')
+
+
 def decoder_library(required=False):
     path=discover_native_library()
     try:
@@ -69,14 +82,7 @@ def iter_records(path,max_events,max_segment_bytes,identity_context,library,batc
                 if not handle:raise SysTraceError('native HiTrace decoder allocation failed')
                 error=library.perfsage_sys_error(handle)
                 if error:raise SysTraceError(error.decode('utf-8','replace'))
-                for event in formats.values():
-                    fields=(Field*len(event.fields))(*(Field(f.name.encode('utf-8'),f.offset,f.size,
-                        int(f.signed) | (2 if 'char' in f.type_name or '__data_loc' in f.type_name else 0) |
-                        (4 if '__data_loc' in f.type_name else 0) |
-                        (8 if f.name in ('caller','ip','parent_ip') or '*' in f.type_name else 0)) for f in event.fields))
-                    mode=int(event.name in MARKERS) | (2 if event.name in SCHEDULERS else 0)
-                    if library.perfsage_sys_format(handle,event.event_id,fields,len(fields),mode):
-                        raise SysTraceError('native HiTrace format allocation failed')
+                register_formats(library,handle,formats)
                 while True:
                     rows=ctypes.POINTER(Row)();text=ctypes.c_void_p();count=ctypes.c_uint64()
                     status=library.perfsage_sys_batch(handle,batch_size,ctypes.byref(rows),ctypes.byref(text),ctypes.byref(count))

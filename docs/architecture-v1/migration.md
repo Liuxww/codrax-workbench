@@ -1,5 +1,25 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 操作多执行覆盖修复（2026-10-15）
+
+local_tools 保留既有身份和时间规则，补全已提供操作目录的隔离；operation_display 是有界报告选择器，不承担帧匹配、根因或统计计算。operation_report 与 case_checkpoint 共用该选择器及覆盖契约，正常目标的基础解析事实保留至执行批次的操作对比完成，仍跳过根因深查，再统一释放。报告保留全部执行目录而非仅保留有展示帧的执行。原生内核未改；已有计数合并继续调用原生 diagnostic_counters。详见 contracts.md 同日章节的业务变化与收据兼容边界。
+
+## Luna R03 端点补充的实际接通（2026-10-15）
+
+通过已固定的HiTrace 0f54bbf905b0cb7323577d281f015d65e0a91487和官方Gitee SmartPerf c21254d8454983973be49ccf67953899c41bd467核验3项提案36段源码，输入矩阵39段外部源码一致。核验只读取配置仓库，提案仍不自动发布。PerfSage的两项旧工作树引用单独对照，不以其旧blob证明当前代码。
+
+本轮落点：trace_lexer原有扫描保留原始S/F；官方adapter补回cookie/来源；Source输入装配交给C++ create_observed及有界异步观察查询，再进入共用scenario evidence和FFRT解释上下文。没有在Python重写配对或gid映射，也没有从callstack反推孤立F。版本化解析和分析身份分别升级，旧结果不重写。原生SDK/后台晋级、二进制端点直接提取、通用ready/terminal规则不属于本轮交付。
+
+## SYS 原生 filemap 补取与速度边界（2026-10-15）
+
+针对官方 SQLite 缺少 mm_filemap payload 的真实缺口，局部扩展现有 native/sys_decoder.cpp，不重造另一套调度、帧或根因引擎。旧解码器仍逐事件生成文本字段、全事件排序，并由 Python 构造语义对象；新窄路径仅保留文件身份事实，页遍历和排序落在 C++，Python 只装配元数据、写私有导出表和投影窗口查询。原 ABI 2 保留，新增独立 filemap ABI 1；没有静默 Python 替代实现。官方源码尚未构建验证，未修改或替换 bundled Trace Streamer。
+
+真实 SYS 验收必须同时比较选中事件的时间/线程/CPU/dev/ino/order 哈希及耗时，明确 OS 缓存未控制，官方全量导出与窄扫描工作量不同。`scripts/benchmark_sys_filemap.py` 提供隔离子进程和逐文件留证，不将补取速度冒充完整 Trace 解析或端到端报告速度。默认库和服务不自动替换。
+
+## Luna R03 补充研究的局部落地（2026-10-15）
+
+四项提案16段原文和观察矩阵25段固定源码核验一致。源码未证明新的通用ready/terminal/wait-owner协议，故不生成这些确定性根因。本次只扩展C++的FFBK调用点观察，依托现有源注册/共用查询和FFRT解释投影；原始第一根因、查询预算、状态测量及生命周期列保持，新增窄block-sites accessor与UML同步。public机制版本升为6，解析缓存不变。原始异步endpoint的保留与映射需要先固定HiTrace/TraceStreamer输出契约，不将此缺口用Python推测补齐。
+
 ## FFRT 分段执行与唤醒观察上下文（2026-10-15）
 
 沿覆盖账本 F03 增加原生任务上下文访问器，不扩大为通用扩展加载或全量迁移。FFWK 解析与执行标记共用 C++ 解析器，源注册计算进程内任务的上一执行段及片段间观察标记；Python 只投影，实际共用查询和 public CPU 解释携带该信息。多个标记保留计数而不指定一个，既有输入与第一根因不变。分析机制版本升为 5，解析缓存不变；部署需重建内核。
@@ -552,3 +572,9 @@ workbench.version_lifecycle 的全局数据集租约（settings 的 version-data
 2026-10-15 局部业务变更：Running 高负载函数不足门槛时，原生 sparse clue 扩展为具体特殊点位补充解释，不再只支持覆盖率不超过 1% 的有限 API。复用现有 whole-frame 原生调用和三列结果，未新增 Python 决策或默认回退。普通帧、窗口、启动共用 scheduler_state_explanations；补充解释不覆盖其他状态的确定性根因。该规则为有意业务变化，不更新冻结输出基线。
 
 补齐 Top1 Running 超过 60% 时的关联取证：查询计划预取占比至少 10% 的其他核心状态证据，Running 无充分函数归因才启用原生备用状态选择；最多三个状态，不提升占比约 2% 的 Runnable。新增原生 capability 为必需构建能力，不能只用旧 DLL 验证 Python。已有明确 Running 根因的选态行为保留。
+
+2026-10-15 修正上轮 Running 补充展示：移除通用特殊点位根因，新增 C++ 全部已测量函数组的明确 API 机制聚合，原始诊断与高负载第一根因保留。IO filemap 改为整帧同线程关联，原始 dev/ino 不依赖路径映射；IO 状态是否存在与文件证据是否可得分开裁决。该变更有意改变此前因 filemap 不在 IO 小区间内而无法归因的结果，不更新冻结基线。官方 eBPF IO 表能力已核实并记录，当前 SQLite 适配器的表接入仍不在已完成能力中。
+
+2026-10-15 官方文件 IO 接入完成：Python 仅负责已公开 SQLite 表结构解码、输入取证和结果投影，fd 生命周期局部迁入 C++ 并接入实际调用链。复用既有 IO 分摊及根因规则，不新增官方/文本两套根因决策。事实与查询业务缓存版本显式升级；官方导出缓存保持。能力边界与源码/行为验证见 contracts.md 的同日 Trace Streamer 文件 IO 接入说明。
+
+2026-10-15 F05：共同锁补充解释的点位分类和 owner 字段解析整批迁入 C++，删除 java_lock_events/java_lock_owners 中对应正则；Python 保留字段投影、分组及既有活动记录展示。本轮不迁移无关的缩略图布局，也未新增私有扩展或完整 futex 所有权推断。AOSP 16 源码核验纠正 monitor 数字身份的错误命名，作为明确的元数据业务变化测试，不更改冻结根因预期。

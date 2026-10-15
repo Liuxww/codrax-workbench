@@ -8,7 +8,7 @@
 
 - `trace_event_clock_sync` 的事件 Trace 时间和 `realtime_ts` Unix 毫秒可直接配对；多同步点的偏移区间冲突时不使用单一偏移。锚点只保留偏移极值，避免复制大批事件。文本、原生快速索引及按窗口加载使用共享的锚点逻辑；窗口之外的时钟锚点也会保留。
 - 窄事实接口收到已核实的 `capture_start_ns` 时，可与文件名时间配对。文件名秒精度产生不足 1 秒的不确定区间，只有整个可能帧区间均被操作包含时才写入确定 `scope`。
-- 仅有文件名及第一条观测时，保存 `estimated_first_event`、近似 Unix 时间及 `scope_candidates`；不会把第一事件冒充采集开始。第一事件延迟未知，因此候选不进入确定的用例/操作归属。近似结束时间包含文件名精度，但不声称涵盖未知采集延迟。
+- 按用户明确的采集约定，仅有文件名及 first_ns 时，当前实现以二者配对，记录 `filename_and_first_observed_event` 与 `filename-first-event/2`，不额外扩大操作窗口。Trace Streamer 接入将 `trace_range.start_ts` 作为 first_ns；需要其与帧时间同域。不同 Trace 分别建立偏移，不复用首周期偏移。本次多执行覆盖修复没有改变该时钟实现。
 - 无锚点、格式错误、跨操作边界、冲突范围不强行归属。不同来源分别对齐，不据此逐帧配对。原工具 Trace 微秒序列仍可用 `time_domain: "trace"`；北京时间转换后的 Unix 微秒用 `time_domain: "unix"`。未声明的现代 Unix 微秒自动识别，建议工具明确声明。
 
 同步事件的单位与实际封装依据 [OpenHarmony MarkClockSync 源码](https://github.com/openharmony/hiviewdfx_hitrace/blob/master/utils/common_utils.cpp#L76-L120)：函数向 trace_marker 写入 Unix 毫秒，也可能另写 parent_ts。实现兼容 `print`、`tracing_mark_write`、`trace_marker` 内的同步载荷与独立事件；仅有 parent_ts 不当作墙钟锚点。普通 B/E 函数名包含同步文字也不产生锚点。

@@ -52,7 +52,7 @@ def prepare(store,settings,candidate_id):
         analysis_ir='codrax-analysis-ir/1',checks=checks,
         contract_resources=dict(analysis_ir='perfsage.evolution.contracts/analysis-ir.schema.json',
             extension_manifest='perfsage.evolution.contracts/extension-manifest.schema.json'),
-        native_boundaries=dict(scenario_abi=2,public_mechanisms_abi=2,public_lifecycle_abi=1,public_task_context_abi=1,
+        native_boundaries=dict(scenario_abi=2,public_mechanisms_abi=2,public_lifecycle_abi=1,public_task_context_abi=1,public_block_sites_abi=1,public_async_observations_abi=1,
             private_extension_sdk='not_implemented'),
         instructions=[
             'Review the causal claim and counterexamples before implementation; reject unsupported proposals.',

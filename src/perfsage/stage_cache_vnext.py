@@ -55,7 +55,28 @@ class StageCache:
 
     @staticmethod
     def _process_alive(pid):
-        try:os.kill(int(pid),0);return True
+        try:
+            pid=int(pid)
+            if pid<=0:return False
+            if os.name=='nt':
+                # Windows signal 0 is CTRL_C_EVENT, not POSIX's read-only
+                # existence probe. Never send a signal to a lease holder.
+                import ctypes
+                from ctypes import wintypes
+                if pid>0xffffffff:return False
+                kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+                kernel.OpenProcess.argtypes=[wintypes.DWORD,wintypes.BOOL,wintypes.DWORD]
+                kernel.OpenProcess.restype=wintypes.HANDLE
+                kernel.GetExitCodeProcess.argtypes=[wintypes.HANDLE,ctypes.POINTER(wintypes.DWORD)]
+                kernel.CloseHandle.argtypes=[wintypes.HANDLE]
+                handle=kernel.OpenProcess(0x1000,False,pid)
+                if not handle:return ctypes.get_last_error()!=87  # access denied is not dead
+                try:
+                    code=wintypes.DWORD()
+                    if not kernel.GetExitCodeProcess(handle,ctypes.byref(code)):return True
+                    return code.value==259  # STILL_ACTIVE
+                finally:kernel.CloseHandle(handle)
+            os.kill(pid,0);return True
         except (OSError,ValueError,TypeError):return False
 
     def _reclaimable(self,path):

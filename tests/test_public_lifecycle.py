@@ -258,3 +258,94 @@ def test_wake_context_survives_actual_common_query_and_public_explanation_path()
     cause=next(row for row in causes if row['root_cause_id']=='oh_ffrt_executor_cpu')
     assert cause['investigation_detail']['task_lifecycles']==tasks
     assert cause['impact_duration_ms']==5
+
+
+def block_source(name='FFBKmtx|18446744073709551615',stamp=4*MS):
+    raw=ffrt_source()
+    raw['functions']['20'].append(dict(id=7,parent_id=0,name=name,start_ns=stamp,end_ns=stamp+100,
+        marker_complete=True,source_lines=[7,8]))
+    return raw
+
+
+@pytest.mark.parametrize('tag',['dep','chd','dat','fd','mtx','smx','slp','yld','cnd','cnt'])
+def test_r03_reviewed_block_site_tags_are_observations_not_waits(tag):
+    raw=block_source('H:FFBK'+tag+'|18446744073709551615')
+    before=deepcopy(raw);result=Source(raw).query(20,0,20*MS)
+    observation=result['task_block_observations'][0]
+    assert observation['tag']==tag and observation['timestamp_ns']==4*MS
+    assert observation['identity']==result['task_lifecycles'][0]['identity']
+    assert observation['source_reference']['commit']=='8b65fe29a1faf6f3dc98532e2b67929cd3e9a33b'
+    assert observation['source_reference']['applicability']=='upstream_reference_not_vendor_build_mapping'
+    assert observation['causal_claim'] is False and observation['evidence']==[7,8]
+    assert observation['semantics']=='block_site_observation_not_wait_or_dependency'
+    assert not {'wait_interval','owner_tid','target_gid','ready_ns','impact_duration_ns'}&observation.keys()
+    assert result['records']==[] and raw==before
+
+
+@pytest.mark.parametrize('name',['FFBK|1','FFBKunknown|1','FFBKmtx|-1','FFBKmtx|1x',
+    'FFBKmtx|18446744073709551616','FFBKmtx|1|2','FFBK mtx|1','notFFBKmtx|1'])
+def test_r03_bad_block_sites_never_become_task_work_or_dependency(name):
+    from perfsage.analysis.public_mechanisms import needs_states
+    result=Source(block_source(name)).query(20,0,20*MS)
+    assert result['task_block_observations']==[] and result['records']==[]
+    assert not needs_states(name)
+
+
+def test_r03_block_site_missing_submit_run_does_not_invent_lifecycle():
+    raw=block_source('FFBKdep|71');raw['functions']['10']=[]
+    raw['functions']['20']=raw['functions']['20'][-1:]
+    result=Source(raw).query(20,0,20*MS)
+    assert len(result['task_block_observations'])==1
+    assert result['task_lifecycles']==result['records']==[]
+
+
+@pytest.mark.parametrize('changes',[{'async_marker':True},{'marker_complete':False},{'complete':False}])
+def test_r03_block_site_requires_complete_synchronous_evidence(changes):
+    raw=block_source();raw['functions']['20'][-1].update(changes)
+    assert Source(raw).query(20,0,20*MS)['task_block_observations']==[]
+
+
+def test_r03_block_observation_is_half_open_bounded_and_keeps_duplicate_occurrences():
+    raw=block_source();raw['functions']['20'].append(dict(raw['functions']['20'][-1]))
+    source=Source(raw)
+    assert source.query(20,0,4*MS)['task_block_observations']==[]
+    result=source.query(20,4*MS,5*MS)
+    assert len(result['task_block_observations'])==2
+    limited=source.query(20,4*MS,5*MS,limit=1)
+    assert len(limited['task_block_observations'])==1
+    assert any(row['reason']=='public_ffrt_block_site_budget' for row in limited['audit'])
+    assert source.query(20,4*MS+1,5*MS)['task_block_observations']==[]
+
+
+def test_r03_foreign_process_block_site_does_not_attach_to_same_gid_task():
+    raw=block_source();raw['functions']['30']=[raw['functions']['20'].pop()]
+    source=Source(raw);task=source.query(20,0,20*MS)['task_lifecycles'][0]
+    site=source.query(30,0,20*MS)['task_block_observations'][0]
+    assert task['identity']!=site['identity'] and task['process_id']!=site['process_id']
+
+
+def test_r03_block_site_without_observed_actor_lifetime_is_not_admitted():
+    raw=block_source();raw['thread_lifecycles'].pop('20')
+    assert Source(raw).query(20,0,20*MS)['task_block_observations']==[]
+
+
+def test_r03_actual_query_retains_block_only_evidence_without_new_root_or_query_cost():
+    from perfsage.analysis.public_mechanisms import explain
+    raw=block_source('FFBKdep|71');raw['functions']['10']=[]
+    raw['functions']['20']=raw['functions']['20'][-1:]
+    result=query_snapshot(raw,[dict(thread_id=20,start_time_us=0,end_time_us=20_000,analysis_depth='deep')],'python')[0]
+    evidence=result['scenario_evidence']
+    assert evidence['task_block_observations'][0]['tag']=='dep'
+    assert evidence['queries']==0 and evidence['records']==[]
+    assert explain(dict(thread_id=20,start_ns=0,end_ns=20*MS,result=result))==[]
+
+
+def test_r03_block_context_survives_public_cpu_explanation_without_changing_measured_cpu():
+    from perfsage.analysis.public_mechanisms import explain
+    raw=block_source();raw['states']['20']=[[2*MS,15*MS,'running',1,2,1]]
+    result=query_snapshot(raw,[dict(thread_id=20,start_time_us=2_000,end_time_us=5_000,analysis_depth='deep')],'python')[0]
+    cause=next(row for row in explain(dict(thread_id=20,start_ns=2*MS,end_ns=5*MS,result=result))
+        if row['root_cause_id']=='oh_ffrt_executor_cpu')
+    assert cause['impact_duration_ms']==3
+    assert cause['investigation_detail']['task_block_observations'][0]['tag']=='mtx'
+    assert not any('lock' in row.get('root_cause_id','') for row in explain(dict(thread_id=20,start_ns=2*MS,end_ns=5*MS,result=result)))

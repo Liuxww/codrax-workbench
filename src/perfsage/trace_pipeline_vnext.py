@@ -34,8 +34,8 @@ from .analysis.network import network_function_kind, network_state_intervals
 from .analysis.explanations import needs_state_intervals, state_rows_in_window
 from .analysis.scheduler_patterns import scheduler_transitions
 
-TRACE_FACT_VERSION='trace-facts/18-function-process-identity'
-TRACE_QUERY_VERSION='trace-query/24-thread-business-context'
+TRACE_FACT_VERSION='trace-facts/20-native-sys-filemap'
+TRACE_QUERY_VERSION='trace-query/26-native-sys-filemap'
 STATES=tuple(native_trace.STATES)
 FRAME_TOKENS=('frame','timeline','expected','actual','jank','deadline','vsync','choreographer',
               'render','draw','traversal','measure','layout','present','gpu','surface','compose',
@@ -670,6 +670,7 @@ def snapshot(path,expected_digest,limits=None,*,immutable_identity=None):
         cpu_frequency_limits={str(cpu):rows for cpu,rows in session.cpu_frequency_limits.items()},
         blocked_reasons={str(t):rows for t,rows in session.blocked_reasons.items()},
         binder_events=session.binder_events,binder_pairs=binder,io_intervals=session.io_intervals,
+        async_marker_endpoints=session.async_marker_endpoints,
         filemap_events=session.filemap_events,
         present_signals=session.present_signals,present_fence_adapter=session.present_fence_adapter,
         interrupt_intervals=session.interrupt_intervals,cpu_idle_intervals=session.cpu_idle_intervals,
@@ -739,7 +740,7 @@ def compact_snapshot(index,source_format='text_ftrace',windows=None,*,retain_res
         owner=str(row.pop('owner_tid'));name=row.pop('function_name')
         if not row.get('process_id'):row['_process_identity_fallback']=True
         row.update(name=name,source_lines=[row.pop('begin_line'),row.pop('end_line')],
-                   marker_complete=True,cookie=None,
+                   marker_complete=True,cookie=row.get('cookie'),
                    process_id=row.get('process_id') or thread_process_ids.get(owner))
         functions[owner].append(row)
     for rows in functions.values():
@@ -750,7 +751,7 @@ def compact_snapshot(index,source_format='text_ftrace',windows=None,*,retain_res
     thread_names=index.thread_names();quality=[];quality_count=int(index.quality_issues)
     priorities=defaultdict(list);next_info=defaultdict(list)
     cpu_frequencies=defaultdict(list);cpu_frequency_limits=defaultdict(list)
-    blocked_reasons=defaultdict(list);binder_events=[];filemap_events=[];io_intervals=[]
+    blocked_reasons=defaultdict(list);binder_events=[];filemap_events=[];io_intervals=[];async_endpoints=[]
     thread_lifecycles=defaultdict(list);lifecycle_live={};lifecycle_sequence=defaultdict(int)
     cpu_idle_active={};cpu_idle_intervals=[];pending_io=defaultdict(list)
     interrupt_stacks=defaultdict(list);interrupt_intervals=[]
@@ -799,8 +800,17 @@ def compact_snapshot(index,source_format='text_ftrace',windows=None,*,retain_res
             getattr(index,'iter_fact_events',index.iter_resource_events)())
     for event in events:
         stamp=int(event['timestamp_ns']);tid=int(event['emitter_tid']);cpu=int(event['cpu'])
+        if event['event']=='async_marker_endpoint':
+            async_endpoints.append(dict(timestamp_ns=stamp,emitter_tid=tid,body=event['body'],
+                source_line=event.get('source_line'),source_ref_kind='physical_text_line'))
+            observe_time(stamp);continue
         if event['event']=='trace_event_clock_sync':
             remember_clock_sync(clock_sync_points,realtime_sync_point(stamp,event['body']))
+            continue
+        official_io=event.get('_file_io_row')
+        if official_io is not None:
+            if overlaps(int(official_io['timestamp_ns']),int(official_io['end_ns'])):
+                filemap_events.append(dict(official_io))
             continue
         if metadata is None:observe_thread(tid,stamp,event['source_line'])
         if event['event'] in ('sched_switch','__sched_next_info'):
@@ -966,7 +976,7 @@ def compact_snapshot(index,source_format='text_ftrace',windows=None,*,retain_res
         cpu_frequencies={str(k):sorted(v) for k,v in cpu_frequencies.items()},
         cpu_frequency_limits={str(k):sorted(v) for k,v in cpu_frequency_limits.items()},
         blocked_reasons={str(k):sorted(v,key=lambda row:row['timestamp_ns']) for k,v in blocked_reasons.items()},
-        binder_events=sorted(binder_events,key=lambda row:row['timestamp_ns']),
+        binder_events=sorted(binder_events,key=lambda row:row['timestamp_ns']),async_marker_endpoints=async_endpoints,
         binder_pairs=pair_binder_events(binder_events),io_intervals=sorted(io_intervals,key=lambda row:row['start_ns']),
         filemap_events=sorted(filemap_events,key=lambda row:row['timestamp_ns']),present_signals=[],
         present_fence_adapter=dict(enabled=False,event_names=[]),
@@ -1009,7 +1019,8 @@ def compact_discovery_snapshot(index,source_format='text_ftrace',fallback_functi
             name=row['function_name'],start_ns=row['start_ns'],end_ns=row['end_ns'],
             source_lines=[row['begin_line'],row['end_line']],marker_complete=True,
             process_id=row.get('process_id') or thread_process_ids.get(str(row['owner_tid'])),
-            async_marker=row['async_marker'],cookie=None,finish_tid=row['finish_tid']))
+            async_marker=row['async_marker'],cookie=row.get('cookie'),finish_tid=row['finish_tid'],
+            **{key:row[key] for key in ('async_source_kind','async_exact_name','source_ref_kind') if key in row}))
     aggregate_facts=index.global_summary()
     clock_sync_points=[]
     # Discovery must retain the source clock, not the first selected function.
@@ -1630,19 +1641,30 @@ def _collect_kernel_wait_evidence(window: QueryWindow, evidence: CollectedEviden
         # version. Block request issue/complete pairs do not identify
         # a file and therefore must not participate in attribution.
         fact_index=getattr(window.runtime,'fact_index',None) or FactQueryIndex()
-        events=fact_index.point_rows('filemap',raw.get('filemap_events',[]),int(tid),a,b,
-            threads=lambda row:(row.get('issuer_tid'),),timestamp=lambda row:int(row['timestamp_ns']))
+        events=list(fact_index.span_rows('file-io',raw.get('filemap_events',[]),int(tid),a,b,
+            threads=lambda row:(row.get('issuer_tid'),),bounds=lambda row:(int(row['timestamp_ns']),
+                int(row.get('end_ns') or int(row['timestamp_ns'])+1))))
+        # Prefer one observation channel for each known file identity. A BIO
+        # record for one file must not hide FileSystem evidence for another.
+        bio_paths={row['file_path'] for row in events
+            if row.get('event')=='bio_latency_sample' and row.get('file_path')}
+        if bio_paths:
+            events=[row for row in events if row.get('event')!='file_system_sample'
+                    or row.get('file_path') not in bio_paths]
+        elif any(row.get('event')=='file_system_sample' for row in events):
+            events=[row for row in events if row.get('event')!='bio_latency_sample']
         for event in events:
             stamp=int(event['timestamp_ns'])
-            if event.get('issuer_tid')!=int(tid) or not a<=stamp<b:continue
-            matched_io_intervals=[]
-            for left,right in io_bounds:
-                if left<=stamp<right:matched_io_intervals.append((left,right))
-            if not matched_io_intervals:continue
+            if event.get('issuer_tid')!=int(tid):continue
+            # Filemap insertion normally executes while the issuer is Running,
+            # not while it is asleep in IO. Associate within the same frame and
+            # thread; the native allocator estimates shares of its IO budget.
+            if not io_bounds:continue
             request_row=dict(event,
                 io_state_intervals=[dict(start_ns=left,end_ns=right)
-                                    for left,right in matched_io_intervals],
-                io_state_match=True)
+                                    for left,right in io_bounds],
+                io_state_match=any(left<=stamp<right for left,right in io_bounds),
+                io_association='frame_thread_file_io' if event.get('file_identity_source') else 'frame_thread_filemap')
             io_requests.append(request_row)
     evidence.kernel_wait_context.update(
         blocked_reasons=blocked,io_requests=io_requests,
@@ -1798,9 +1820,12 @@ def _collect_scenario_evidence(window: QueryWindow, evidence: CollectedEvidence)
     if query.get('_skip_scenario_evidence'):return
     from .analysis.explanations import collect_evidence,frequency_limit_records
     limits=frequency_limit_records(raw,int(tid),a,b) if raw.get('cpu_frequency_limits') else []
-    if raw.get('scenario_records') or raw.get('binder_events') or limits or any(needs_state_intervals(call.get('name')) for call in calls):
+    # Prefix admission routes this fact family; C++ validates exact producer
+    # tags, identities and completeness. A block callsite is not a wait claim.
+    if raw.get('scenario_records') or raw.get('binder_events') or raw.get('async_marker_endpoints') or limits or any(
+            call.get('async_source_kind') or str(call.get('name') or '').startswith(('FFBK','H:FFBK')) or needs_state_intervals(call.get('name')) for call in calls):
         scenario=collect_evidence(raw,int(tid),a,b,query,backend,query_snapshot,limit_records=limits)
-        if scenario['records'] or scenario['audit'] or scenario['endpoint_pairs'] or scenario.get('task_lifecycles'):
+        if scenario['records'] or scenario['audit'] or scenario['endpoint_pairs'] or scenario.get('task_lifecycles') or scenario.get('task_block_observations') or scenario.get('async_observations'):
             evidence.additional['scenario_evidence']=scenario
 
 

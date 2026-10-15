@@ -478,6 +478,35 @@ def test_d_and_io_wait_facts_remain_separate_intervals():
     assert waits['io_requests'][0]['io_state_match'] is True
 
 
+def test_filemap_identity_uses_whole_frame_and_same_thread_not_tiny_io_bounds():
+    from perfsage.analysis.pipeline import analyze_observation
+    from perfsage.analysis.results import _display_hypothesis
+    ms=1_000_000
+    raw={'states':{'10':[[0,20*ms,'io',1,2,None],[20*ms,40*ms,'running',2,3,0],
+                        [40*ms,60*ms,'io',3,4,None],[60*ms,100*ms,'running',4,5,0]]},
+         'functions':{'10':[]},'thread_names':{'10':'main'},'priorities':{},
+         'cpu_frequencies':{},'cpu_frequency_limits':{},'cpu_idle_intervals':[],
+         'blocked_reasons':{},'binder_events':[],'binder_pairs':{},'io_intervals':[],
+         'filemap_events':[dict(issuer_tid=tid,timestamp_ns=stamp*ms,dev=dev,ino=ino,ino_text=token)
+             for tid,stamp,dev,ino,token in [(10,30,'123:456',0x123,'0x123'),
+                 (10,70,'123:789',0x456,'0x456'),(10,80,'123:456',0x123,'0x123'),
+                 (11,85,'wrong:tid',1,'0x1'),(10,100,'outside:frame',2,'0x2')]],
+         'interrupt_intervals':[],'wakes':{},'quality':[],'thread_lifecycles':{},'last_ns':100*ms}
+    result=query_snapshot(raw,[dict(thread_id=10,start_time_us=0,end_time_us=100_000,
+        investigation_profile='all')],'python')[0]
+    requests=result['kernel_wait_context']['io_requests']
+    assert len(requests)==3 and all(not row['io_state_match'] for row in requests)
+    assert all(row['io_association']=='frame_thread_filemap' for row in requests)
+    assert all(len(row['io_state_intervals'])==2 for row in requests)
+    finding=dict(observation_id='frame-filemap',thread_id=10,start_ns=0,end_ns=100*ms,result=result)
+    finding['hypotheses']=analyze_observation(finding,result)[0]
+    primary=_display_hypothesis(finding)
+    assert primary['status']=='supported' and primary['mechanism']=='io_blocking'
+    files=[primary['io_detail']]+primary['io_detail']['other_files']
+    assert {row['file']:row['count'] for row in files}=={'dev 123:456 ino 0x123':2,'dev 123:789 ino 0x456':1}
+    assert sum(row['impact_duration_ns'] for row in files)==40*ms
+
+
 def test_competitor_frequency_weighting_keeps_actual_time_and_uncovered_runtime():
     from types import SimpleNamespace
     from perfsage.trace_pipeline_vnext import _collect_runnable_supply

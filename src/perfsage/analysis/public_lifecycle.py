@@ -19,6 +19,11 @@ class _Function(ctypes.Structure):
     _fields_=[(key,ctypes.c_int64) for key in ('start','end','tid','pid','process_incarnation','complete')]+[('name',ctypes.c_char_p)]
 
 
+class _Async(ctypes.Structure):
+    _fields_=[(key,ctypes.c_int64) for key in ('start','end','tid','pid','incarnation','kind')]+[
+        ('name',ctypes.c_char_p),('cookie',ctypes.c_char_p)]
+
+
 def _integer(value,default=-1):
     if value is None:return default
     if isinstance(value,bool) or not isinstance(value,(int,np.integer)):raise ValueError('invalid lifecycle integer')
@@ -32,10 +37,15 @@ class Source:
         from ..interval_ops import native_library
         from ..trace_markers import is_non_stack_marker
         self.library=native_library();self.functions=[];self.events=[];self._keep=[];self.handle=_VP()
+        self.async_clock=raw.get('timestamp_clock_id') or 'unverified_source_clock'
         if not hasattr(self.library,'perfsage_public_lifecycle_abi') or _bound(self.library,'perfsage_public_lifecycle_abi',())()!=1:
             raise RuntimeError('Public lifecycle kernel ABI 1 required; rebuild the C++ library')
         if not hasattr(self.library,'perfsage_public_lifecycle_task_context_abi') or _bound(self.library,'perfsage_public_lifecycle_task_context_abi',())()!=1:
             raise RuntimeError('Public lifecycle task context ABI 1 required; rebuild the C++ library')
+        if not hasattr(self.library,'perfsage_public_lifecycle_block_sites_abi') or _bound(self.library,'perfsage_public_lifecycle_block_sites_abi',())()!=1:
+            raise RuntimeError('Public lifecycle block sites ABI 1 required; rebuild the C++ library')
+        if not hasattr(self.library,'perfsage_public_lifecycle_async_abi') or _bound(self.library,'perfsage_public_lifecycle_async_abi',())()!=1:
+            raise RuntimeError('Public lifecycle async observation ABI 1 required; rebuild the C++ library')
         from .public_mechanisms import _verified_baseline
         self.baseline=_verified_baseline(self.library)
         lives=raw.get('thread_lifecycles') or {};owners=raw.get('thread_process_ids') or {}
@@ -58,14 +68,29 @@ class Source:
             events.append(_Binder(stamp,tid,pid(tid),incarnation(tid,stamp),_integer(event.get('reply')),
                 _integer(event.get('flags')),_integer(event.get('dest_thread')),_integer(event.get('dest_proc')),
                 identity,int(kind=='binder_transaction_received'),ordinal))
-        functions=[]
+        functions=[];asynchronous=[];self.async_inputs=[]
+        def encode_input(value):
+            text=str(value).encode('utf8')
+            if b'\0' in text:raise ValueError('NUL in async observation input')
+            self._keep.append(text);return text
+        for event in raw.get('async_marker_endpoints') or []:
+            stamp=_integer(event.get('timestamp_ns'));tid=_integer(event.get('emitter_tid'))
+            self.async_inputs.append(event)
+            asynchronous.append(_Async(stamp,stamp,tid,-1,-1,0,encode_input(event.get('body','')),None))
         for tid,rows in (raw.get('functions') or {}).items():
             tid=int(tid);owner=pid(tid)
             for row in rows:
                 name=str(row.get('name') or '')
+                if row.get('async_source_kind')=='official_callstack_materialized_span':
+                    begin=_integer(row.get('start_ns'));finish=_integer(row.get('end_ns'))
+                    self.async_inputs.append(row)
+                    epoch=incarnation(owner,begin)
+                    if epoch!=incarnation(owner,max(begin,finish-1)):epoch=-1
+                    asynchronous.append(_Async(begin,finish,tid,owner,epoch,1,
+                        encode_input(row.get('async_exact_name') or name),encode_input(row.get('cookie',''))))
                 # Admission here is only payload transport reduction; native
                 # task_marker validates the complete producer shape and identity.
-                if not name.startswith(('FFRT','H:FFRT','FFWK|','H:FFWK|','P ','H:P ','P[sq_','H:P[sq_')):continue
+                if not name.startswith(('FFRT','H:FFRT','FFWK|','H:FFWK|','FFBK','H:FFBK','P ','H:P ','P[sq_','H:P[sq_')):continue
                 begin=_integer(row.get('start_ns'));finish=_integer(row.get('end_ns'))
                 encoded=name.encode();self._keep.append(encoded);self.functions.append(row)
                 epoch=incarnation(owner,begin);last=max(begin,finish-1)
@@ -96,10 +121,13 @@ class Source:
             except (KeyError,ValueError,TypeError,AttributeError):continue
         supplied=np.ascontiguousarray(explicit,dtype=np.int64).reshape(-1,9)
         events=(_Binder*len(events))(*events);functions=(_Function*len(functions))(*functions)
-        call=_bound(self.library,'perfsage_public_lifecycle_create',(ctypes.POINTER(_Binder),ctypes.c_size_t,
-            ctypes.POINTER(_Function),ctypes.c_size_t,_IP,ctypes.c_size_t,_IP,ctypes.c_size_t,ctypes.POINTER(_VP)))
+        async_rows=(_Async*len(asynchronous))(*asynchronous)
+        call=_bound(self.library,'perfsage_public_lifecycle_create_observed',(ctypes.POINTER(_Binder),ctypes.c_size_t,
+            ctypes.POINTER(_Function),ctypes.c_size_t,_IP,ctypes.c_size_t,_IP,ctypes.c_size_t,
+            ctypes.POINTER(_Async),ctypes.c_size_t,ctypes.c_int64,ctypes.POINTER(_VP)))
+        retention=2 if (raw.get('fact_capabilities') or {}).get('async_raw_endpoints')=='unavailable_from_callstack' else 0
         status=call(events,len(events),functions,len(functions),packed.ctypes.data_as(_IP),len(packed),
-            supplied.ctypes.data_as(_IP),len(supplied),ctypes.byref(self.handle))
+            supplied.ctypes.data_as(_IP),len(supplied),async_rows,len(async_rows),retention,ctypes.byref(self.handle))
         if status:raise ValueError('Invalid public lifecycle source: '+str(status))
         free=_bound(self.library,'perfsage_public_lifecycle_free',(_VP,));free.restype=None
         self._finalizer=weakref.finalize(self,free,self.handle)
@@ -121,6 +149,46 @@ class Source:
             if context_view(handle,ctypes.byref(context_pointer),ctypes.byref(context_size)):
                 raise RuntimeError('invalid public task context output')
             contexts={int(row[0]):tuple(map(int,row[1:])) for row in borrowed_i64(context_pointer,context_size.value,6)}
+            block_pointer=_IP();block_size=ctypes.c_size_t()
+            block_view=_bound(self.library,'perfsage_public_lifecycle_block_site_columns',(_VP,ctypes.POINTER(_IP),ctypes.POINTER(ctypes.c_size_t)))
+            if block_view(handle,ctypes.byref(block_pointer),ctypes.byref(block_size)):
+                raise RuntimeError('invalid public block site output')
+            blocks=[]
+            for identity,position,code,pid,epoch in borrowed_i64(block_pointer,block_size.value,5):
+                marker=self.functions[int(position)];site=self.baseline['lifecycle']['ffrt_block_sites'][int(code)-1]
+                blocks.append(dict(identity='public-ffrt:'+str(int(identity)),process_id=int(pid),process_incarnation=int(epoch),
+                    emitter_tid=tid,tag=site['tag'],label=site['label'],marker=marker['name'],timestamp_ns=marker['start_ns'],
+                    observed_marker_end_ns=marker['end_ns'],evidence=marker.get('source_lines') or [],
+                    source_function_index=int(position),semantics='block_site_observation_not_wait_or_dependency',
+                    causal_claim=False,source_reference=dict(self.baseline['lifecycle']['ffrt_block_source'],
+                        path=site['path'],blob=site['blob'],line=site['line'],end_line=site['end_line']),
+                    required_evidence=['actual_suspend_resume','wait_object_or_target_identity','owner_or_wake_dependency']))
+            async_pointer=_IP();async_size=ctypes.c_size_t()
+            async_view=_bound(self.library,'perfsage_public_lifecycle_async_columns',(_VP,ctypes.POINTER(_IP),ctypes.POINTER(ctypes.c_size_t)))
+            if async_view(handle,ctypes.byref(async_pointer),ctypes.byref(async_size)):raise RuntimeError('invalid public async output')
+            text_view=_bound(self.library,'perfsage_public_lifecycle_async_text',(_VP,ctypes.c_size_t,ctypes.c_int))
+            text_view.restype=ctypes.c_char_p
+            observations=[]
+            for index,values in enumerate(borrowed_i64(async_pointer,async_size.value,9)):
+                ordinal,kind,phase,pid,epoch,valid,cookie,a,b=map(int,values);source=self.async_inputs[ordinal]
+                observations.append(dict(kind='raw_endpoint' if kind==0 else 'materialized_span',
+                    source_observation_index=ordinal,
+                    phase={0:None,1:'S',2:'F'}[phase],name=text_view(handle,index,0).decode('utf8'),
+                    raw_cookie=text_view(handle,index,1).decode('utf8'),cookie=cookie if valid else None,
+                    cookie_parse_status='exact_signed_int64' if valid else 'invalid_or_out_of_range',
+                    cookie_protocol='observed_signed_storage_not_full_ffrt_gid',
+                    parse_status_scope='observed_field_only_not_original_wire_validation',
+                    source_protocol='text_print_sf' if kind==0 else 'official_callstack_materialized_span',
+                    timestamp_unit='ns',timestamp_clock_id=self.async_clock,
+                    timestamp_ns=a,observed_end_ns=b,emitter_tid=tid if kind==0 else None,
+                    start_thread_id=tid if kind==1 else None,finish_thread_id=None,
+                    process_id=pid if pid>0 else None,process_incarnation=epoch if epoch>0 else None,
+                    source_ref=(dict(kind=source.get('source_ref_kind') or 'physical_text_line',value=source.get('source_line')) if kind==0 else
+                        dict(kind='sqlite_callstack_row_id',value=(source.get('source_lines') or [None])[0])),
+                    endpoint_retention='observed_endpoint_only_not_complete_capture' if kind==0 else 'raw_endpoints_unavailable_from_callstack',
+                    causal_claim=False,ffrt_gid_association='not_proven',
+                    semantics='marker_observation_not_ready_terminal_or_wait'))
+            retention=_bound(self.library,'perfsage_public_lifecycle_async_retention',(_VP,))(handle)
             intervals={}
             for identity,a,b in columns[1]:intervals.setdefault(int(identity),[]).append(dict(start_ns=int(a),end_ns=int(b)))
             records=[]
@@ -151,8 +219,11 @@ class Source:
                     readiness='unobserved',completion='unobserved',
                     interval_semantics='submission_to_execution_not_proven_queue_delay'))
             reasons={1:'public_ipc_record_budget',2:'public_ffrt_record_budget',3:'public_ipc_actor_lifetime_missing',
-                4:'public_ipc_request_flags_missing',5:'public_ipc_chain_incomplete_or_ambiguous',6:'public_ffrt_lifecycle_incomplete_or_ambiguous'}
-            return dict(records=records,task_lifecycles=tasks,audit=[dict(reason=reasons[int(code)],limit=limit)
+                4:'public_ipc_request_flags_missing',5:'public_ipc_chain_incomplete_or_ambiguous',6:'public_ffrt_lifecycle_incomplete_or_ambiguous',
+                7:'public_ffrt_block_site_budget',8:'public_async_payload_or_cookie_invalid',9:'public_async_observation_budget'}
+            return dict(records=records,task_lifecycles=tasks,task_block_observations=blocks,async_observations=observations,
+                async_endpoint_retention={0:'unknown',1:'observed_endpoints_only',2:'unavailable_from_callstack'}[retention],
+                audit=[dict(reason=reasons[int(code)],limit=limit)
                 for code in columns[3][:,0]])
         finally:free(handle)
 

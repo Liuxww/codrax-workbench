@@ -77,7 +77,7 @@ def test_missing_scope_and_cap_do_not_claim_full_coverage():
     raw,sources,scopes,metrics=fixture()
     assert project_frames(raw,sources,[],metrics,'frame_duration') is None
     facts=project_frames(raw,sources,scopes[:1],metrics,'frame_duration',limit=3)
-    assert facts['omitted']==3 and facts['unscoped']==1 and len(facts['rows'])==2
+    assert facts['omitted']==0 and facts['unscoped']==4 and len(facts['rows'])==2
 
 
 def test_local_catalog_aliases_reach_report_scope():
@@ -90,9 +90,9 @@ def test_engine_preserves_operation_frames_through_report(tmp_path):
     from report_oracle import render
     trace=tmp_path/'a.ftrace'
     trace.write_text(
-        'main-10 ( 100) [000] .... 1.000000: sched_switch: prev_pid=20 prev_state=R ==> next_pid=10\n'
-        'main-10 ( 100) [000] .... 1.000001: tracing_mark_write: B|10|Choreographer#doFrame 100\n'
-        'main-10 ( 100) [000] .... 1.120001: tracing_mark_write: E\n',encoding='utf-8')
+        'com.example.app-10 ( 10) [000] .... 1.000000: sched_switch: prev_pid=20 prev_state=R ==> next_pid=10\n'
+        'com.example.app-10 ( 10) [000] .... 1.000001: tracing_mark_write: B|10|Choreographer#doFrame 100\n'
+        'com.example.app-10 ( 10) [000] .... 1.120001: tracing_mark_write: E\n',encoding='utf-8')
     tools=tmp_path/'tools';tools.mkdir()
     (tools/'scope_catalog.py').write_text(
         'import argparse,json\n'

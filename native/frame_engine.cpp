@@ -337,8 +337,10 @@ StateWitness state_witness(const PerfsageFrameRequest& frame,size_t index,int64_
     } else if (state==3 && calculated.auxiliary_sizes[1]) {
         const auto impact=calculated.auxiliary_columns[1][1];
         if (impact>0) result={2,impact,true,true};
-    } else if (state==4 && calculated.auxiliary_sizes[3]) {
-        result={4,calculated.auxiliary_columns[3][2],true,true};
+    } else if (state==4 && state_amount(local,4)>0) {
+        // Scheduler IO is a measured wait even when a filename is unavailable.
+        // Filemap rows refine the attribution; they do not decide its existence.
+        result={4,state_amount(local,4),true,true};
     } else if (state==2) {
         if (out.wait_plan[0]==1) result={2,out.java_impact,true,true};
         else if (out.wait_plan[0]==2 && node.child>=0) {

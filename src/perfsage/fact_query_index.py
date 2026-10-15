@@ -42,7 +42,10 @@ class FactQueryIndex:
         events=raw.get('binder_events') or ()
         owners=raw.get('thread_process_ids') or self._empty_source_mapping
         supplied=raw.get('scenario_records') or ()
-        signature=(id(events),len(events),id(supplied),len(supplied),self._source_signature(states,functions,lives),tuple(owners.items()))
+        asynchronous=raw.get('async_marker_endpoints') or ()
+        signature=(id(events),len(events),id(supplied),len(supplied),id(asynchronous),len(asynchronous),
+            (raw.get('fact_capabilities') or {}).get('async_raw_endpoints'),raw.get('timestamp_clock_id'),
+            self._source_signature(states,functions,lives),tuple(owners.items()))
         with self._public_lifecycle_lock:
             entry=self._public_lifecycle_source
             if entry is None or entry[0]!=signature:

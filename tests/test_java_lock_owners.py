@@ -51,7 +51,11 @@ def test_distinct_art_locks_and_monitor_keep_observed_identity_only():
     events=java_lock_events(markers)
     assert [event['lock_kind'] for event in events]==['art_runtime_lock','java_monitor','art_runtime_lock']
     assert [event['lock_name'] for event in events]==['InternTable lock','Java 对象 Monitor','thread list lock']
-    assert events[1]['owner_runtime_id']==318
+    # Intentional source-audited correction: AOSP 16 emits GetTid(), not
+    # GetThreadId(). An unmapped capture cannot label this an ART runtime ID.
+    assert events[1]['owner_reported_id']=='318'
+    assert events[1]['owner_id_semantics']=='producer_version_unverified'
+    assert 'owner_runtime_id' not in events[1]
     assert 'owner_tid' not in events[1]
     assert events[1]['blocking_from']=='getResourceText()'
     assert 'AssetManager.java:639' in events[1]['wait_location']

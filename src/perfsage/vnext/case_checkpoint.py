@@ -152,17 +152,8 @@ def merge_diagnostics(rows):
 
 
 def operation_frames(receipts, limit=20000, sources=()):
-    payloads = [row['operation_frames'] for row in receipts if row.get('operation_frames') is not None]
-    if not payloads:
-        return None
-    rows = [row for payload in payloads for row in payload['rows']]
-    if sources:
-        order = {row['source_id']: index for index, row in enumerate(sources)}
-        rows.sort(key=lambda row: order[row['source_id']])
-    from ..analysis.diagnostic_counters import reduce,positive_difference
-    omitted,unscoped=reduce([[row['omitted'] for row in payloads]+[positive_difference(len(rows),limit)],
-                             [row['unscoped'] for row in payloads]])
-    return dict(payloads[0],rows=rows[:limit],omitted=omitted,unscoped=unscoped)
+    from .operation_display import merge_payloads
+    return merge_payloads([row.get('operation_frames') for row in receipts],limit,sources)
 
 
 def combine(receipts, manifest, excluded, *, finding_projector=None):

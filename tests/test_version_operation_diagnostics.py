@@ -47,7 +47,7 @@ def test_diagnostics_preserve_scope_decisions_and_report_reason(tmp_path,caplog,
     assert obs['operation_alignment']['reason']==reason
     assert bool(obs['scope'].get('operation_name'))==(reason=='matched')
     assert obs['start_ns']==1_010_000_000 and obs['end_ns']==1_080_000_000
-    messages=[row.getMessage() for row in caplog.records if 'stage=operation_alignment' in row.getMessage()]
+    messages=[row.getMessage() for row in caplog.records if 'stage=operation_alignment ' in row.getMessage()]
     assert len(messages)==1 and reason in messages[0]
 
 
@@ -89,13 +89,13 @@ def test_version_wall_clock_operations_reach_every_frame_in_real_pipeline(tmp_pa
     script=Path(local_tool['script'])
     script.write_text(script.read_text().replace('dict(file_path=',"dict(name='display.ftrace',file_path=")
         .replace('capture/a.ftrace','capture/music_01/hitrace/'+NAME)
-        .replace('capture/b.ftrace','capture/music_01/hitrace/'+NAME.replace('@123456','@789012')))
+        .replace('capture/b.ftrace','capture/music_02/hitrace/'+NAME.replace('@123456','@789012')))
     # The catalog display names are display.ftrace. Only the original
     # locators contain the acquisition clock; downloads are hash-named locally.
     zipped=io.BytesIO()
     with ZipFile(zipped,'w') as archive:
-        archive.writestr('music.json',json.dumps([dict(test_case_name='music',execution_id='01',
-            operation_name='scroll',start_us=WALL,end_us=WALL+1_000_000,time_domain='unix')]))
+        archive.writestr('music.json',json.dumps([dict(test_case_name='music',execution_id=execution,
+            operation_name='scroll',start_us=WALL,end_us=WALL+1_000_000,time_domain='unix') for execution in ('01','02')]))
     state['payload']=zipped.getvalue()
     # Keep the real worker's copy/cache path below Windows MAX_PATH. The tools
     # retain their fixture paths; production Linux uses the same workflow.
@@ -110,6 +110,7 @@ def test_version_wall_clock_operations_reach_every_frame_in_real_pipeline(tmp_pa
     with app.state.store.db(write=True) as db:
         db.execute('INSERT INTO profiles(id,name,config) VALUES(?,?,?)',('ops','test',json.dumps(profile)))
     response=client.post(base+'/jobs',headers=headers,json=dict(dataset_ids=datasets,profile_id='ops',
+        dataset_roles={datasets[0]:'target',datasets[1]:'baseline'},
         kind='trace',mode='frame_duration',analysis_intensity='low',request_key='analyze'))
     assert response.status_code==202,response.text
     job_id=response.json()['id']
@@ -125,6 +126,7 @@ def test_version_wall_clock_operations_reach_every_frame_in_real_pipeline(tmp_pa
     assert result['findings']
     assert {finding['side'] for finding in result['findings']}=={'target','baseline'}
     assert all(finding['scope'].get('operation_name')=='scroll' for finding in result['findings'])
+    assert {finding['scope']['test_case_execution_id'] for finding in result['findings']}=={'01','02'}
     assert all(finding['operation_alignment']['status']=='matched' for finding in result['findings'])
     assert all('filename_and_first' in s['clock_alignment']['origin'] for s in result['sources'])
     assert all(frame['atom_scene_operation']=='scroll' for frame in adapt(result)['frame']['items'])

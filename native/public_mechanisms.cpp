@@ -57,7 +57,7 @@ PERFSAGE_KERNEL int perfsage_transaction_identities(const char* const* names,siz
     std::copy(packed.begin(),packed.end(),output);return 0;
 } catch(const std::bad_alloc&){return 4;} catch(...){return 2;}
 PERFSAGE_KERNEL const char* perfsage_public_mechanisms_baseline() {
-    return "7ae3ff6fa08309baf3f50042c5d7cc4d07a50036e63267bc8d8bf817089c7fc3";
+    return "48b2bd978cef95c77903642a58870f96bfb30c00dcad7baf82486019d3cf048d";
 }
 PERFSAGE_KERNEL int perfsage_public_mechanisms(const PublicFunction* functions,size_t count,
     int64_t start,int64_t end,int64_t minimum,int64_t frame_id,int64_t main_tid,int64_t render_tid,int64_t analysis_tid,

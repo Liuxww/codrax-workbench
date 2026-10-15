@@ -30,6 +30,7 @@ class StateDecision:
     candidate_impact_ns: int = 0
     priority_detail: Optional[Dict[str, Any]] = None
     running_clue: Optional[Dict[str, Any]] = None
+    running_mechanism: Optional[Dict[str, Any]] = None
 
 
 class StateAnalyzer(Protocol):

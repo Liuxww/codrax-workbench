@@ -67,6 +67,8 @@ def supplementary_evidence(row):
              e(event['lock_name'])+('<br>'+e(event['wait_location']) if event.get('wait_location') else '')+
              ('<br>锁对象标识未提供，不能确认是否为同一对象' if event['lock_kind']=='java_monitor' else ''),
              e('TID %s' % event['owner_tid'] if event.get('owner_tid') is not None else
+               '%s（记录 ID %s，线程身份待版本核实）' % (event['owner_reported_name'],event['owner_reported_id'])
+               if event.get('owner_reported_name') else
                '%s（ART 线程 ID %s，Linux TID 未确认）' % (event['owner_runtime_name'],event['owner_runtime_id'])
                if event.get('owner_runtime_name') else '未提供')]
             for event in events])

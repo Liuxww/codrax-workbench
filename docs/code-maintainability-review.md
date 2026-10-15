@@ -1,5 +1,59 @@
 # 代码可维护性检视与改造边界
 
+## 2026-10-15 Luna 异步端点补充核验及实际原生路径
+
+3项提案36段证据、输入契约39段外部证据逐段与固定HiTrace/官方Gitee SmartPerf commit/blob核验一致；两项旧PerfSage工作树引用仅为历史上下文。沿原演进门禁登记，source_verified不等于发布。详情位于 luna-r03-ffrt-endpoint-followup/codex-implementation.json，原始三份研究未修改。
+
+C++ trace_lexer在同次扫描保留原始S/F到既有resource section，不因无Begin或旧span配对失败而丢失观察。compact与旧文本入口只运输原文，官方DB入口补回cookie/exact name/DB行引用；不把callstack行当原始行号。新增create_observed与async observation ABI 1，C++做完整signed int64解析、点/区间校验、一次注册索引及半开查询；名称/原cookie由有界结果访问器交付，句柄释放前复制完。输出观察而非新ready/terminal/等待根因，未重写Python配对规则、推断生命周期或做低位gid关联。共用scenario/FFRT上下文已接入；首根因/五状态/调查预算不变。
+
+构建 build/perfsage-public-async-observations-20261015.dll，编译摘要与public-mechanisms/7-async-observations吻合。新增端点事实需要显式升级text parser/official adapter身份，避免复用未收录或cookie被置空的旧缓存；索引布局未变。契约/UML/内部Agent ABI清单同步，114类校验通过；没有声称私有SDK已可调用。
+
+首次扩大验证448 passed/10 failed/1 skipped（166.74秒），保留 outputs/public-async-observation-validation.xml。新用例误用了不存在的functions方法，改为现有iter_functions，未改业务预期。8项旧native_trace失败以旧DLL复现：2项原进程归属/fallback字段比较、6项list/tuple调度行类型差异，见 outputs/public-async-old-library-countercheck.xml；不扩展到其他窗口的旧行为整改、不改冻结断言。另1项spawn受Windows管道权限限制，相同原断言在允许环境1 passed（4.50秒），outputs/public-async-spawn-recheck.xml。
+
+修复后相关原生/输入/调查/官方DB集中复验345 passed（160.94秒），outputs/public-async-observation-final-validation.xml。合成文本通过真实C++索引/查询保留孤立F，合成官方schema数据库通过真实适配/C++保留signed cookie和row ref。两份真实Trace的32范围原六类机制一致、IPC观察44/10，但async正向0；不能宣称真实新端点或全报告验收。30000合成端点源注册0.2579秒、1000次单点查询0.1127秒，仅有界源索引测量，不宣称整任务提速。服务/默认库未切换，后台/模型未启动，未删除真实输入。
+
+## 2026-10-15 操作页执行丢失修复
+
+修复同用例执行跨辅助目录混入候选；操作展示不再被目标故障操作集合裁剪，正常目标基础解析事实保留至本批次操作对比完成，跳过根因深查。局部与总报告共用 FrameDisplay，仍维持 20,000 帧上限，改按来源操作分享名额，全部执行保留 coverage 记录与页面占位。分批补充行为发现和对齐诊断完整合并。新增 stage=operation_execution 和 stage=operation_alignment_execution 逐来源执行日志，明确 raw 是否存在、时钟与未匹配原因。无证据不标正常，不修改首根因和统计口径；有操作目录的派生指纹更新，解析缓存版本不变。
+
+主调用链已移除 problem_operations 白名单构造和传递；project_frames 的旧关键字仅作为显式兼容参数接收，不再过滤展示。正常目标仍基础解析，无操作目录时保持既有早释放行为。分批发布直接消费已提交的操作帧与覆盖收据，不在 raw 已释放后重新投影，避免多余的零帧诊断。
+
+最终六模块集中验证 62 passed、2 skipped（Windows 不支持创建目录符号链接）；22 项时钟与半开区间边界验证通过。补强版本下载用例后，真实 HTTP／辅助工具／目标基线两执行路径与正常目标不触发根因查询的两项验证通过，与前述结果重叠，不累加。结果位于 outputs/operation-execution-fix-delivery-20261015.xml、operation-version-two-executions-20261015.xml、operation-clock-boundaries-20261015.xml。运行命令为 PYTHONPATH=src;tests，outputs/workbench-local/venv/Scripts/python.exe -m pytest，模块为 test_operation_execution_coverage、test_vnext_operation_report、test_scope_index_efficiency、test_target_admission、test_version_operation_diagnostics、test_case_execution_pipeline；时钟模块排除独立的旧 real_run 反复读取已覆盖结果测试。Windows 多进程回归在沙箱外执行，使用现有 build/perfsage-public-async-observations-20261015.dll；本次没有改动 C++。旧 fixture 的应用主线程 PID/TID 不一致与缺失新建任务 dataset_roles 已修正，未放宽业务断言或重建冻结基线。
+
+合成展示规模验证：4,000 个执行、200,000 个已匹配帧，保留 20,000 展示帧，4,000 个执行均有展示，计入 180,000 省略；开启 tracemalloc 时耗时 6.576 秒，Python 分配峰值约 24.3 MiB，仅代表报告选择器，不代表真实 Trace 解析或端到端效率。产物 outputs/operation-display-scale-20261015.json。用户内网 130 多条丢帧的原始任务尚未取得，不将合成通过宣称为该任务已全部匹配；更新后需用逐执行日志复核。未重启服务或改写历史报告。
+
+## 2026-10-15 SYS filemap 原生按需补取落地
+
+现有 sys_decoder.cpp 增加 filemap ABI 1，原 decoder ABI 2 兼容。C++ 扫描页时跳过无关 payload，仅解码并排序 filemap 数字列；Python 装配元数据、窄绑定、写私有导出表及查询窗口。官方调度/调用栈不重写，bundled Trace Streamer 未改。补取失败显式 unavailable，不启用 Python 全量兜底、不否决 IO 状态根因；导出与事实缓存身份同步升级。
+
+真实 158501497/130768750 字节 SYS 扫描 2840204/2341843 个事件，保留 137876/178961 条 filemap，时间/线程/CPU/dev/ino/order 与旧 C++ 全事件读取过滤后的哈希一致。首轮扫描装配 8.289/2.446 秒，旧全事件读取 33.097/29.340 秒；OS 缓存未控制，不能称为完整解析或报告提速倍数。158 MB 正式导出新增提取与落表 2.265 秒，137876 行及索引占 7925760 字节；复用导出不重扫。该轮官方执行 53.140 秒、原有索引 8.750 秒、总准备 65.872 秒，不与历史不同轮次直接比较。
+
+实际主线程 15356 在 [152207562000,152212268000) ns，经官方状态、补取事实、共享查询与原生根因链给出 supported io_blocking，文件 dev 260:79 ino 0x1，2 次观察，折算 IO 2894792 ns，未使用 io_map。文件观察位于 IO 等待边缘，沿用整帧同线程关联和估计标签，不称为文件精确耗时。
+
+build/perfsage-sys-filemap-20261015.dll 完整构建、实际加载；原生/IO 相关 44 项通过，增加 optional-failure 行为后新文件 7 项通过。证据 outputs/sys-filemap-tests.xml、sys-filemap-final-tests.xml、sys-filemap-benchmark-20261015/result.json、sys-filemap-real-export-20261015/result.json。默认库和服务未切换。
+
+并发模拟发现既有 Windows 缓存租约 bug：os.kill(pid,0) 会发 CTRL_C_EVENT，导致自身误中断。局部改为 OpenProcess/GetExitCodeProcess/CloseHandle 只读探测，非法 PID 不探测进程组、权限不足保守保留租约；POSIX 有效 PID 行为不变。新增 5 项行为测试通过，非分析职责留在 Python。修复后官方适配器/进程探测/缓存流式回归 59 项全部通过（148.42 秒），含同源双线程只导出一次；证据 outputs/sys-filemap-official-fixed-tests.xml。真实导出复用另以禁止再次调用 extract 的探针验证，0.089 秒完成且没有重新扫描。
+
+## 2026-10-15 Luna R03 FFRT 调研复核与调用点落地
+
+已复核4条提案16段源码及观察矩阵25段源码，固定commit/blob/原文均一致，经现有演进源码门禁登记于 outputs/evolution-luna-r03-review；仍仅表示源码核验，行为验证单独登记。固定tree的ASYNC_BEGIN只有宏定义。矩阵wake-fast的“发点后返回”描述不准确：pending为true在发点前返回，否则发FFWK后继续循环；不入队边界仍成立，不把该文字作为因果证据。
+
+C++新增FFBK十类已核验调用点观察，借现有源生命周期注册、按线程有序点索引和二分查询，追加五列block_sites ABI 1访问器，既有四列/执行上下文布局不变。完整uint64 gid和PID incarnation关联只声明同一任务身份，不能据此声称真实挂起、wait interval、锁owner或依赖。重复点保留，缺失不推断未阻塞，limit<=256超限有诊断。Python只运输同族marker、绑定/编排/投影；公共查询与FFRT CPU解释已接入，测量/首根因/预算不变。
+
+新库 build/perfsage-public-ffrt-block-sites-20261015.dll 构建通过；277 passed（17.18秒），新增27项，证据 outputs/public-ffrt-block-sites-validation.xml。两份真实Trace的32范围原六机制数值及marker索引一致，IPC观察44/10，FFRT执行和block点均0；真实正向FFRT验收仍缺，不把合成用例当作真实采集或全报告验收。二次探针增加block计数，旧探针产物保留；记录 outputs/public-ffrt-block-sites-source-probe-v2.json。两份源注册0.0395/0.0182秒；原生微调用时间为参考0.0365秒、候选0.0340秒，仅作有界验证，不宣称整任务提速。
+
+baseline升为public-mechanisms/6-ffrt-block-sites，编译摘要、契约、UML和内部交接ABI清单同步；UML114类通过。Luna四份原始研究未修改，新增 codex-implementation.json 记录接纳边界。没有扩充未被输入证明的R/B/F/P状态规则；19份研究向量并非全部已实现。剩余HiTrace/官方TraceStreamer端点保留与cookie编码问题，已形成独立小任务单 luna-r03-trace-sink-followup.json。服务、默认库、模型和后台演进未自动启动；其他窗口改动保留。
+
+## 2026-10-15 FFRT 唤醒上下文与下一轮研究
+
+public_lifecycle 新增 task_context ABI 1 访问器，原生命周期 ABI 1 四列不变。C++ 共用严格 FFRT marker 解析，以进程 incarnation/gid 对执行段关联上一片段和间隔内 FFWK 观察；多个标记不任选，不把CoWake前置点或无入队fast path当Ready。Python仅装配／投影，实际公共查询和FFRT CPU解释携带上下文，首根因及测量不变；不增加配置、在线源码研究或模型调用。
+
+Clang构建 build/perfsage-public-wake-context-20261015.dll；250 passed（16.07秒），outputs/public-wake-context-validation.xml。新增15项行为含跨进程、未知actor、格式/溢出、异步/不完整、多个唤醒、窗外上下文及实际公共查询投影。两份现有Trace的32范围原六类机制结果一致，IPC观察44/10；FFRT正样本仍缺，未据合成测试宣称真实FFRT验收。原生微调用本轮参考0.0200秒、候选0.0214秒（各100次/范围），这是噪声量级的上下文能力验证，不宣称整任务提速。源注册0.0384/0.0128秒，未做4000份吞吐测试。
+
+新增 public_ffrt_wake_candidate.json 的两段固定源码经现有 evolution.import_proposals 核验通过，记录位于 outputs/evolution-ffrt-wake-review，状态仅source_verified_pending_behavior_review、不自动发布；原生行为证据独立保存。baseline版本升为5-ffrt-wake-context，编译摘要同步，解析缓存不变。UML FactIndex同步并渲染校验114类通过。
+
+Luna下一轮交接为 docs/architecture-v1/luna-r03-lifecycle-addendum.json，含明确的16份输入文件、OH6固定源码、六个研究问题及四份交付物。逐任务ready/terminal与等待身份未知，不编造补齐。运行服务、默认库与后台研究未切换；不覆盖其他窗口暂存和修改，不提交真实Trace。
+
 ## 2026-10-15 公开生命周期与多层等待链接通
 
 新增 C++ public_lifecycle 模块，源注册／上下文关联／索引查询与 scenario 根因裁决分离。原始 Binder 事件直接构造四端点观测链，检查同步 flags、actor incarnation、目标身份、嵌套上下文与实际等待交集；支持已观测回调、非重叠事务号复用，缺失／冲突／损坏上下文不推测。保留相容显式 lifecycle，避免重复派生。服务 Sleep 时可按已证明的上游 IPC 继续查询，FFRT 等显式任务等待也复用该入口。
@@ -4100,3 +4154,22 @@ P4 节点输入后续：runtime.source_materialization 流式交付对象源，a
 补充：启动等待入口 analyze_state_mix 同样委托 select_attribution_states，复用与普通帧／窗口相同的原生备用状态选择，避免只修复帧入口而遗漏启动。新增占比超过 60% 的未归因 Running 测试和明确 Running 根因保持原选择的对照测试。
 
 本次验证完成：显式加载 build/perfsage-running-marker-final-20261015.dll，170 项 Python 行为测试通过，覆盖特殊点位准入、450ms 混合状态报告、dominant Running 备用取证、启动等待、whole-frame 内核、统计投影及根因 ID 合并。前端 frame_key_evidence 与 frame_scheduler_table 直接执行通过（node --test 的子进程隔离在当前沙箱被 EPERM 阻止，改用直接执行同一测试文件）。结果 outputs/running-marker-final-validation.xml。原生 MediaCodec 同证据前后对照返回完全一致；微基准见 outputs/running-marker-native-performance.json，仅为小接口调用测量，不代表端到端性能。首轮新包装过滤测试发现的 Choreographer 前缀长度错误已修正，最终库复验全部通过。没有替换工作台默认动态库或重启服务，运行环境需要重建／加载包含新增原生接口的库。
+
+2026-10-15 IO／细碎 Running 修正与官方 IO 文档核对完成：
+- 文本 filemap 按完整半开分析范围、同线程收集，dev/ino 不依赖 io_map；真实 IO 调度事实即使文件字段缺失也不再整体变成原因待确认。所有文件预算继续由原生分配器估算。
+- 取消 running_marker_clue 报告根因。新增原生全量已测量函数组机制聚合，仅明确 API 家族命中且累计达既有补充耗时门槛时，追加一个具体机制根因；普通 inflate 诊断不能冒充机制，未覆盖 Running 不分摊。已确认 IO 优先展示，统一根因 ID 去重。
+- 官方资料从 OpenHarmony developtools_smartperf_host 仓库 API 读取并与源码核对，留存在 outputs/trace-streamer-io-research：smartperf_host/trace_streamer/doc/des_tables.md、ide/src/doc/md/quickstart_filesystem.md、quickstart_bio.md、parser/ebpf_parser/file_system_data_parser.cpp、bio_latency_data_parser.cpp、table/ebpf/* 及官方 SqlLite.sql.ts。FileSystem/BIO 需要相应采集插件，路径为字典索引，不能把 file_id/fd/path_id 当作 inode。文档的 read/write 无路径与具体源码可带路径需按实际导出判断；当前本机 bio 表列名为 path，官方部分 UI 查询仍用 path_id，不可不检查 schema 就照抄。PerfSage 当前尚未读取这两类 eBPF 表，不能泛称官方工具没有 IO 文件能力。
+- 新原生库 build/perfsage-frame-io-mechanism-20261015.dll 已构建并显式加载验证；核心 142 项通过，官方适配针对性 2 项通过（XML 分别为 outputs/frame-io-mechanism-core-final.xml、frame-io-mechanism-official-final.xml）。全套混合运行遇到 Windows 进程管道 WinError 5 及 SQLite fixture KeyboardInterrupt，未宣称全量回归通过；独立针对性用例全部通过。没有更新冻结基线。100 个函数组机制扫描与 Python 投影微基准中位约 0.4481ms／调用，不代表端到端性能。
+- 本机官方二进制的文本 filemap 探针：绘制帧导出成功，filemap 计入 other/not_supported，无 dev/ino 字典记录；仅证明本版本的这个通道未导出，不外推到 eBPF 或其他版本。没有自动打开报告、替换默认运行库或重启服务。
+
+2026-10-15 Trace Streamer 文件 IO 接入及真实 Trace 验证：新增 trace_streamer_io.py，读取官方 FileSystem/BIO 路径字典，已知路径直接使用并跳过 io_map 工具。fd 路径绑定由 state_queries.cpp 原生内核处理同进程打开完成、关闭、复用和失败操作，不在 Python 重写该决策。直接路径/同进程跨线程/窗口前历史/跨进程隔离/关闭复用/未完成打开/BIO 两种列名/重复来源优先级/IO 根因保留共 41 项相关测试通过，显式使用 build/perfsage-official-file-io-20261015.dll；结果 outputs/official-file-io-validation.xml。
+
+真实数据证据保存在 outputs/official-file-io-real/result.json（不提交实际 Trace）。既有官方导出源由原运行 import.json 核对为 record_trace_20260929102121@141-174197374.sys，大小 158501497 字节；实际 D-IO 2833 条，累计 788555204 ns，两张 eBPF 文件明细表均 0 行。应用 TID 15356 的真实 D-IO 区间保持 supported/io_blocking，不编造文件路径。donghu.ftrace 的 Choreographer#doFrame 641508 前序加本帧范围内，同线程 348 条 filemap 得到两组原始 dev/ino（232/116 次），native 分摊 IO 总量 13.807ms，未使用 io_map；这是 selected_state_io 的文件通道验证，不宣称 IO 成为该整帧的首要根因。现有真实输入未包含 eBPF 文件明细，因此尚不能用这些真实输入证明官方文件路径正例，不能把模拟数据库测试称作真实 Trace 正例。没有重启服务、替换默认库或打开报告。
+
+最终来源完整性补充测试 outputs/official-file-io-source-validation.xml：11 项通过，同文件去重、不同文件保留。公开 iter_resource_events 的原始事件契约保持，新增文件元数据只经 iter_fact_events 类型化内部通道输出，避免给原 body 消费者注入缺 body 的记录。
+
+2026-10-15 F05 公开锁点位源码核验与局部原生迁移：官方 ART android-16.0.0_r1 commit ed6c006bd06ae060bd9698fd2cb25c4865512ec3，monitor.cc 和 base/mutex.cc 三段字面摘录通过 evolution.SourceVerifier（固定 blob／行号、禁止懒取）。发现 monitor 数字由 GetTid 生成，旧元数据却标 owner_runtime_id；有意纠正为未映射的 owner_reported_id 文本及明确身份待版本核实，不直接转 Linux TID。原始首根因／预算／排序／影响量不变；旧保存结果仅保留旧字段读取，不重新解释。
+
+新增 perfsage_lock_markers 批量 C++ 解析类型、锁名、显式 owner 和位置字段，Python 删除重复解析，仅装配／投影及关联既有活动节点，缺符号要求重建，不默认回退。锁证据原 list-membership 去重为 O(n²)，改为保持原顺序的哈希投影去重；同 10000 条独立等待的局部计时为 8.3212862s→0.2054774s，不代表整任务提速。完整模块一次集中验收187项通过，outputs/public-lock-marker-accepted-validation.xml；初次新报告测试缺 evidence 输入字段已修复，未弱化业务预期。原生库 build/perfsage-public-lock-markers-20261015.dll 构建成功并显式加载。UML114类验证通过。
+
+两份现有 Trace 的32个公共机制范围保持一致（outputs/public-lock-marker-source-probe.json）；通过实际文本解析与新内核还原锁记录分别14／84条，其中显式 owner 9／54条，未映射 monitor 数字3／0条。原质量诊断308／22保留。此验证不是完整报告等价、设备锁所有权真值或4000份吞吐验收；未补造 futex 依赖链、区间持锁或缺失版本映射。没有默认库替换、服务重启、模型调用或自动发布。F05仍为部分完成，其他窗口修改保留。

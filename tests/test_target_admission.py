@@ -224,7 +224,7 @@ def test_problem_operation_can_match_normal_baseline_frames(tmp_path):
     assert all(f['scope']['operation_name']=='open' for f in references)
 
 
-def test_operation_projection_discards_unrelated_operations_before_enrichment():
+def test_operation_projection_keeps_operations_outside_root_investigation():
     from test_vnext_operation_report import fixture
     from perfsage.vnext.operation_report import project_frames
     from perfsage.vnext.target_admission import operation_key
@@ -235,8 +235,8 @@ def test_operation_projection_discards_unrelated_operations_before_enrichment():
         second.append(dict(row,operation_index=2,operation_name='next',start_us=1100000,end_us=1300000))
     projected=project_frames(raw,sources,scopes+second,metrics,'frame_duration',
                              problem_operations={operation_key(scopes[0])})
-    assert len(projected['rows'])==3
-    assert all(r['scope']['operation_index']==1 for r in projected['rows'])
+    assert len(projected['rows'])==6
+    assert {r['scope']['operation_index'] for r in projected['rows']}=={1,2}
 
 
 def test_normal_baseline_operation_pair_requires_exact_clock_alignment():
