@@ -33,6 +33,7 @@ def investigate_pre_frame(raw,previous,selected,analysis_start,*,facts_query,fra
         high_load_threads=[],priority_competitors=[])]
     explanations.extend(dict(root_cause='帧前工作：'+_hypothesis_title(h),
         root_cause_id='pre_frame:'+str(h['mechanism']),evidence=summary+' '+wait_evidence_text(h),
+        state_hypothesis=h,
         analysis_context='pre_frame',thread_id=tid,evidence_status='supported',
         high_load_threads=[],priority_competitors=[]) for h in supported)
     chart_observation=dict(observation,end_ns=selected['end_ns'],result=chart_fact)

@@ -5,6 +5,7 @@ consume the thread scopes returned for each composition.
 """
 import ctypes
 import re
+import weakref
 import numpy as np
 from .decision_kernel import _bound
 
@@ -84,6 +85,46 @@ def match_application_frames(frames,chains):
     return [(i,int(owner)) for i,owner in enumerate(output) if owner>=0]
 
 
+def composition_scopes(raw,frames,platform):
+    """Restore CompThread identities selected by the shared native chain rules."""
+    from ..fact_query_index import FactQueryIndex
+    index=raw.get('_fact_query_index')
+    if index is None: index=raw['_fact_query_index']=FactQueryIndex()
+    rows=catalogue(raw)
+    return index.composition_index(rows,platform,lambda:_CompositionIndex(raw,platform)).query(frames)
+
+
+class _CompositionIndex:
+    """Immutable numeric associations, registered once per source generation."""
+    def __init__(self,raw,platform):
+        from ..interval_ops import native_library
+        self.library=native_library();self.pointer=ctypes.POINTER(ctypes.c_int64)
+        if self.library is None or not hasattr(self.library,'perfsage_frame_composition_abi') or _bound(
+                self.library,'perfsage_frame_composition_abi',())()!=1:
+            raise RuntimeError('Frame composition matcher unavailable; rebuild the C++ analysis library')
+        self.rows,markers=_encode_catalogue(raw);handle=ctypes.c_void_p()
+        create=_bound(self.library,'perfsage_frame_composition_create',(ctypes.POINTER(_Marker),ctypes.c_size_t,
+            ctypes.c_int64,ctypes.POINTER(ctypes.c_void_p)))
+        if create(markers,len(self.rows),{'harmony':0,'openharmony':0,'guest':3,'aosp':1,'android':1,'all':2}[platform],
+                  ctypes.byref(handle)):
+            raise ValueError('Invalid composition marker catalogue')
+        self.handle=handle
+        free=self.library.perfsage_frame_composition_free
+        free.argtypes=(ctypes.c_void_p,);free.restype=None
+        self._release=weakref.finalize(self,free,handle)
+
+    def query(self,frames):
+        pointer=self.pointer
+        selected=np.asarray([(r['thread_id'],r['start_ns'],r['end_ns']) for r in frames],dtype=np.int64).reshape(-1,3)
+        output=np.full((len(frames),3),-1,dtype=np.int64)
+        call=_bound(self.library,'perfsage_frame_composition_query',(ctypes.c_void_p,pointer,ctypes.c_size_t,pointer))
+        if call(self.handle,selected.ctypes.data_as(pointer),len(frames),output.ctypes.data_as(pointer)):
+            raise ValueError('Invalid frame composition association')
+        return [[dict(thread_id=self.rows[int(position)]['thread_id'],start_ns=int(a),end_ns=int(b),
+            role='composition',association='exact_application_reverse_chain')]
+            if position>=0 else [] for position,a,b in output]
+
+
 def fence_application_range(raw,appframes,start_ns,end_ns,threshold):
     """Locate the application frame range an over-threshold fence gap points back to.
 
@@ -125,11 +166,7 @@ def fence_application_range(raw,appframes,start_ns,end_ns,threshold):
         gap_start_ns=value[9],gap_end_ns=value[10])
 
 
-def resolve(raw,start_ns,end_ns,platform):
-    from ..interval_ops import native_library
-    library=native_library()
-    if library is None or not hasattr(library,'perfsage_reverse_fence_chains') or _bound(library,'perfsage_fence_chain_abi',())()!=6:
-        raise RuntimeError('Fence chain kernel unavailable; rebuild the C++ analysis library')
+def _encode_catalogue(raw):
     rows=catalogue(raw);encoded=[]
     # Source IDs are opaque (some fact providers use textual IDs); intern them
     # only for ancestry. The native result references the original row positions.
@@ -141,7 +178,16 @@ def resolve(raw,start_ns,end_ns,platform):
         if 'surfaceflinger' in owner.lower():thread='SurfaceFlinger:'+thread
         encoded.append(_Marker(int(row['start_ns']),int(row['end_ns']),row['thread_id'],row['process_id'],
             ids.get(str(row.get('id')),-1),ids.get(str(row.get('parent_id')),-1),name,thread.encode('utf-8')))
-    markers=(_Marker*len(encoded))(*encoded);output=np.empty((len(rows),24),dtype=np.int64);amount=ctypes.c_size_t()
+    return rows,(_Marker*len(encoded))(*encoded)
+
+
+def resolve(raw,start_ns,end_ns,platform):
+    from ..interval_ops import native_library
+    library=native_library()
+    if library is None or not hasattr(library,'perfsage_reverse_fence_chains') or _bound(library,'perfsage_fence_chain_abi',())()!=6:
+        raise RuntimeError('Fence chain kernel unavailable; rebuild the C++ analysis library')
+    rows,markers=_encode_catalogue(raw)
+    output=np.empty((len(rows),24),dtype=np.int64);amount=ctypes.c_size_t()
     ip=ctypes.POINTER(ctypes.c_int64)
     code=_bound(library,'perfsage_reverse_fence_chains',(ctypes.POINTER(_Marker),ctypes.c_size_t,
         ctypes.c_int64,ctypes.c_int64,ctypes.c_int64,ip,ctypes.c_size_t,ctypes.POINTER(ctypes.c_size_t)))(

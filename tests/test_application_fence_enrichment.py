@@ -118,9 +118,11 @@ def test_actual_fact_pipeline_keeps_joint_main_renderer_and_adds_related_threads
     assert len(result['details'])==1
     primary=result['details'][0]['result']
     assert 'android_frame_scope' in primary
-    assert {f['thread_id'] for f in primary['functions']}=={10,11}
+    assert {f['thread_id'] for f in primary['functions']}=={10,11,32}
+    assert primary['frame_composition_scopes']==[dict(thread_id=32,start_ns=210_000_000,end_ns=230_000_000,
+        role='composition',association='exact_application_reverse_chain')]
     assert not result.get('related_thread_analysis')
     payload=build_fence_window_payload(dict(windows=[result],trace_count=1))
     assert len(payload['frame']['items'])==1
     assert set(payload['frame']['items'][0]['trace_evidence']['target'].get('thread_order',
-        [t['thread_key'] for t in payload['frame']['items'][0]['trace_evidence']['target']['tracks']]))=={'10','11'}
+        [t['thread_key'] for t in payload['frame']['items'][0]['trace_evidence']['target']['tracks']]))=={'10','11','32'}

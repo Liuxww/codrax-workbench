@@ -24,6 +24,9 @@ class WorkPlanner <<service>> {
   +plan_measurements(manifest, authority): WorkUnitStream
   +admit_deep_evidence(problem_scopes, coverage): WorkUnitStream
   +allocate_investigation(candidates, policy, plan_revision): BudgetLedgerRef
+  +local DelegationHistory incrementally replays ordered receipt headers via native counters; distributed frozen budget pending
+  +coordinator.freeze_population: immutable measured-population ref fenced to all Trace commits; not candidate allocation
+  +coordinator.freeze_investigation: native ordered-prefix reservations bound to population/candidate refs; consumption pending
   +freeze_request(sources, prepared_ref, configuration, domain, revision): ObjectRef
   +runtime plan(task): sealed-input case WorkUnits + dependent unified-result; no Trace reads
 }
@@ -79,6 +82,11 @@ class AnalysisWorker <<service>> {
   +codrax-trace-unit/3 prepared-input reference -> existing scope catalog + local normalized inode maps
   +CommittedCaseResults reads self-contained committed receipt references in semantic order after node cleanup
   +result-assembly reuses publish_case_receipts / C++ statistics; descriptor-digested dependency references
+  +trace-analysis requests whole-run derived receipt through shared pack/checkpoint IO; no raw reinvestigation
+  +engine-written receipt order -> immutable bounded index ref; per-unit source population checked across shards
+  +model_population headers independent of optional delegation: measured zero vs unmeasured vs legacy not_recorded
+  +population_ref immutable small projection: first publication verifies full receipt; later budget reads do not reopen it
+  +candidates_ref preserves shared semantic eligibility audits without source IO; readiness and frozen allocation still pending
 }
 interface BatchSourceLifecycle <<interface>> {
   +residency_limit: int
@@ -131,6 +139,7 @@ interface TaskRepository <<interface>> {
   +seal_plan(task, request_revision, unit_ids): PlanDigest
   +finish_cancel_if_stopped(task): TaskRecord
   +execution_snapshot(task, limit, timeout): indexed dependency anti-join; bounded IDs + deployment dispatch_limit
+  +result_snapshot(task): single-statement task revision + semantic ordered unit/commit refs; no N+1 reads
   +fail_if_stopped(task, request_revision): TaskRecord
   +workbench begin_attempt/bind_process/exit/recover/resume: attempt-fenced transitions
 }

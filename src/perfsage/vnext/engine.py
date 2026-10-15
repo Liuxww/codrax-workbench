@@ -1281,7 +1281,8 @@ def comparison_highlight(comparison):
     return dict(kind='none')
 
 
-def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None):
+def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False):
+    if type(capture_case_receipt) is not bool:raise ValueError('derived receipt request must be boolean')
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json');config=manifest['config']
     _raise_if_cancelled(run,'analysis_start')
     workers=config.get('workers',8) if workers is None else workers;backend=backend or config.get('backend','numpy')
@@ -1301,7 +1302,8 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
     if resume and existing_path.is_file():
         existing=read_json(existing_path)
         if (not snapshot_errors and existing.get('analysis_fingerprint')==analysis_fingerprint
-                and existing.get('status')=='succeeded'):
+                and existing.get('status')=='succeeded' and (not capture_case_receipt
+                    or _has_single_case_receipt(run,analysis_fingerprint))):
             LOG.warning('run_id=%s stage=resume status=reused reason=successful_analysis_fingerprint_match',manifest['run_id'])
             append_event(run,run_id=manifest['run_id'],stage='resume',status='reused',reason='successful_analysis_fingerprint_match')
             with publication_guard():
@@ -1347,7 +1349,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
         order={row['source_id']:index for index,row in enumerate(admitted)}
         batches.sort(key=lambda batch:min(order[row['source_id']] for row in batch['sources']))
     if source_lifecycle is not None or any(batch['case_identities'] for batch in batches) or len(batches)>1:
-        return _analyze_case_batches(context,batches,excluded,resume=resume)
+        return _analyze_case_batches(context,batches,excluded,resume=resume,capture_case_receipt=capture_case_receipt)
     # Unidentified captures cannot be split by execution, but still must not
     # be parsed in-place on a shared directory.
     from .case_working_set import restore_sources
@@ -1363,8 +1365,28 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
         restore_sources(facts.sources)
     # Parsing/query ownership ends before publication. The result already owns
     # every required derived fact and operation timeline; no Trace is reopened.
+    if capture_case_receipt:
+        from .case_checkpoint import pack,write_checkpoint
+        batch_id=stable_id('case-batch',[context.analysis_fingerprint,
+            [row['source_id'] for row in context.manifest['sources']]])
+        checkpoint=dict(schema='case-checkpoint/1',batch_id=batch_id,fingerprint=context.analysis_fingerprint,
+            receipt=pack(parsed_sources,facts,evidence,investigation,validated.result),
+            reusable=all(row.get('status')=='observed' or row.get('analysis_skipped') for row in facts.sources))
+        checkpoint['candidate_facts']=codrax_runner_module.delegation_candidate_facts(investigation.findings,context.config.get('codrax'))
+        with context.publication_guard():
+            _raise_if_cancelled(run,'case_checkpoint')
+            write_checkpoint(run/'case-checkpoints'/(batch_id+'.json'),checkpoint)
+        del checkpoint
     del parsed_sources,facts,evidence,investigation
     return _persist_run_analysis(replace(context,query_runtime=None),validated)
+
+
+def _has_single_case_receipt(run,fingerprint):
+    from .case_checkpoint import read_checkpoint_header
+    paths=list((run/'case-checkpoints').glob('*.json'))
+    if len(paths)!=1:return False
+    header=read_checkpoint_header(paths[0],include_metadata=False)
+    return header.get('schema')=='case-checkpoint/1' and header.get('fingerprint')==fingerprint
 
 
 def _prepare_case_execution(context,job,workers):
@@ -1430,7 +1452,7 @@ def _case_memory_headroom(context):
     return available>0 and used<budget
 
 
-def _analyze_case_batches(context,batches,excluded,*,resume=False):
+def _analyze_case_batches(context,batches,excluded,*,resume=False,capture_case_receipt=False):
     """Prefetch within Trace slots; publish ordered independent checkpoints."""
     from .case_checkpoint import (pack,ReceiptReference,
                                   write_checkpoint,read_checkpoint_header)
@@ -1439,6 +1461,8 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
     from .case_batches import batch_metrics
     from .metric_locations import MetricLocationIndex
     receipts=[];manifest=context.manifest
+    from .delegation_history import DelegationHistory
+    delegation_history=DelegationHistory()
     LOG.warning('run_id=%s stage=case_batch status=planned cases=%d executions=%d batches=%d traces=%d',
         manifest['run_id'],len({name for batch in batches for name in batch['cases']}),
         sum(len(batch['case_identities']) for batch in batches),len(batches),
@@ -1452,7 +1476,7 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
         payload=dict(batch=position,batches=len(batches),cases=len(batch['cases']),
             executions=len(batch['case_identities']),ownership=batch['ownership'],sources=len(batch['sources']),
             **(batch['case_identities'][0] if len(batch['case_identities'])==1 else {}))
-        saved=read_checkpoint_header(checkpoint) if resume and checkpoint.is_file() else None
+        saved=read_checkpoint_header(checkpoint,include_metadata=False) if resume and checkpoint.is_file() else None
         reusable=(saved and saved.get('fingerprint')==context.analysis_fingerprint and saved.get('batch_id')==batch_id
                   and saved.get('reusable') and not any(_source_snapshot_error(row) for row in batch['sources']))
         if reusable:
@@ -1485,10 +1509,8 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
                 receipts.append(job['saved']['receipt_reference'])
             else:
                 # Task-wide budget survives execution boundaries and resume receipts.
-                prior=[row.delegation for row in receipts]
                 batch_config=dict(context.config,codrax=dict(context.config.get('codrax') or {},
-                    _prior_delegation=dict(population=sum(row.get('total_target_jank',0) for row in prior),
-                        admitted=sum(row.get('admitted',row.get('submitted',0)+row.get('cache_hits',0)) for row in prior))))
+                    _prior_delegation=delegation_history.snapshot()))
                 batch_context=replace(batch_context,config=batch_config,investigation_runtime=root_runtime)
                 parsed=working['parsed'];facts=working['facts'];evidence=working['evidence']
                 investigation=_investigate_run_evidence(batch_context,facts)
@@ -1498,12 +1520,15 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
                 checkpoint=dict(schema='case-checkpoint/1',batch_id=batch_id,
                     fingerprint=context.analysis_fingerprint,receipt=receipt,
                     reusable=all(row.get('status')=='observed' or row.get('analysis_skipped') for row in facts.sources))
+                if capture_case_receipt:
+                    checkpoint['candidate_facts']=codrax_runner_module.delegation_candidate_facts(investigation.findings,context.config.get('codrax'))
                 with context.publication_guard():
                     _raise_if_cancelled(context.run,'case_checkpoint')
                     write_checkpoint(job['checkpoint'],checkpoint)
                 receipts.append(ReceiptReference.from_checkpoint(job['checkpoint'],checkpoint))
                 del receipt,checkpoint
                 del parsed,facts,evidence,investigation,validated
+            delegation_history.record(receipts[-1].delegation)
             _close_case_execution(working)
             release_batch(context.run,batch_id,batch['sources'],batch_context.manifest)
             if context.source_lifecycle is not None:
@@ -1513,6 +1538,12 @@ def _analyze_case_batches(context,batches,excluded,*,resume=False):
             append_event(context.run,run_id=manifest['run_id'],stage='case_batch',status='completed',
                          finished=len(receipts),total=len(batches),**payload)
     # Global groups and ledgers are rebuilt from all findings/metrics, never TOP lists.
+    if capture_case_receipt:
+        index=dict(schema='case-receipt-order/1',fingerprint=context.analysis_fingerprint,
+            receipts=[dict(filename=reference.path.name,batch_id=reference.batch_id) for reference in receipts])
+        with context.publication_guard():
+            _raise_if_cancelled(context.run,'case_checkpoint')
+            write_json(context.run/'case-receipts.json',index)
     return publish_case_receipts(context,(reference.load() for reference in receipts),len(batches),excluded=excluded)
 
 
@@ -3031,13 +3062,14 @@ def _persist_run_analysis(context: AnalysisContext, validated: ValidatedAnalysis
     return result
 
 
-def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None):
+def analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False):
     """Run analysis and durably record terminal failures without caching them."""
     run=Path(run_dir).resolve();manifest=read_json(run/'import.json')
     catalog=Catalog(run.parent/'catalog.sqlite')
     if resume:_clear_cancellation(run,manifest['run_id'])
     try:
-        result=_analyze_run(run,workers=workers,backend=backend,resume=resume,publication_guard=publication_guard,source_lifecycle=source_lifecycle)
+        result=_analyze_run(run,workers=workers,backend=backend,resume=resume,publication_guard=publication_guard,source_lifecycle=source_lifecycle,
+            capture_case_receipt=capture_case_receipt)
         clean_completed_run(run,result['status'])
         return result
     except AnalysisCancelled as exc:

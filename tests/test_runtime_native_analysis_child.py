@@ -77,6 +77,10 @@ def test_real_native_analysis_delivers_result_set_without_trace_payload(tmp_path
     def release_storage(lease):
         if referenced_sources and not captured:
             node=engine_root/'node-units'/namespace(lease.grant_ref)
+            for path in (node/'e').glob('*/analysis.json'):
+                from perfsage.vnext.result_store import read_result
+                diagnostics=read_result(path,keys=('status','sources'))
+                if diagnostics['status']=='failed':print('native child failed sources:',diagnostics)
             imported_path=next((node/'e').glob('*/import.json'))
             captured['workspace']=node
             captured['imported']=json.loads(imported_path.read_text(encoding='utf8'))

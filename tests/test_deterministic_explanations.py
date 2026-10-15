@@ -205,7 +205,7 @@ def test_new_explanations_do_not_rewrite_primary_or_startup_statistics():
     frame=adapt(wrapper(f))['frame']['items'][0]
     assert frame['target']['root_cause']=='JSON.parse高负载'
     assert frame['target']['analysis_results'][0]['root_cause']=='JSON.parse高负载'
-    assert frame['target']['analysis_results'][1]['root_cause']=='JSON解析耗时'
+    assert [item['root_cause'] for item in frame['target']['analysis_results']]==['JSON.parse高负载']
     before=deepcopy(row)
     explain_startup(row,facts)
     assert row['flow_analysis']==before['flow_analysis'] and row['time_budget']==before['time_budget']

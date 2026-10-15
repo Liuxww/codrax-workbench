@@ -9,6 +9,96 @@
 #include <vector>
 #include <string>
 
+namespace {
+std::string conclusion_mechanism(const char* name) {
+    std::string value(name);
+    while(value.compare(0,8,"blocker_")==0)value.erase(0,8);
+    if(value.compare(0,10,"pre_frame:")==0)value=value.substr(10);
+    if(value=="runtime_gc_pause"||value=="runtime_pause"||value=="gc_completion_wait")return "gc_pause";
+    if(value=="shader_compilation")return "shader_compile";
+    if(value.compare(0,11,"phase_work_")==0)return "phase_function_load";
+    if(value.compare(0,22,"sparse_blocker_running_")==0)return "function_load";
+    if(value.compare(0,10,"rare_work_")==0)return "rare_function_load";
+    if(value=="android_monitor_wait"||value.compare(0,10,"java_lock_")==0)return "java_monitor";
+    return value;
+}
+}
+// Public root IDs have one registry. Scope 0 is unresolved, 1 frame participant,
+// 2 upstream dependency. A known participant wins over legacy blocker prefixes.
+PERFSAGE_KERNEL int perfsage_conclusion_identity(const char* name,const char* kind,
+        int participant,int dependency,int declared,char* out,size_t capacity,int* scope) try {
+    if(!name||!kind||!scope||participant<0||participant>1||dependency<0||dependency>1||declared<0||declared>2)return -2;
+    auto identity=conclusion_mechanism(name);
+    if(identity=="lock_contention"||identity=="java_monitor"||identity.compare(0,19,"scheduler_repeated_")==0){
+        const std::string lock(kind);
+        if(lock=="java_monitor"||lock=="art_runtime_lock"||lock=="mixed_java_locks")identity=lock;
+    }
+    if(capacity<identity.size()+1||!out)return static_cast<int>(identity.size()+1);
+    std::copy(identity.begin(),identity.end(),out);out[identity.size()]=0;
+    *scope=participant?1:dependency?2:declared?declared:
+        (std::string(name).compare(0,8,"blocker_")==0||std::string(name).compare(0,22,"sparse_blocker_running_")==0?2:0);
+    return 0;
+} catch(...) {return -4;}
+// One owner for each proven duplicate. Rows: causal identity, title identity,
+// generic function, coarse explanation, eligible, complete marker evidence, scope.
+// Markers: conclusion,thread identity,function identity,start,end. Strings and
+// integer identities are borrowed only for this call. Actions: 1 merge,2 suppress.
+// Sources identify the input supplying each surviving group's canonical root ID.
+PERFSAGE_KERNEL int perfsage_conclusion_merge_abi() {return 2;}
+PERFSAGE_KERNEL int perfsage_merge_conclusions(const char* const* names,const int64_t* rows,size_t n,
+        const int64_t* markers,size_t m,const int64_t* identities,size_t k,int64_t* owners,int64_t* actions,int64_t* sources) try {
+    if((n&&(!names||!rows||!owners||!actions||!sources))||(m&&!markers)||(k&&!identities))return 2;
+    using Marker=std::array<int64_t,4>;
+    std::vector<std::set<Marker>> evidence(n);
+    std::vector<std::map<int64_t,int64_t>> causal(n);
+    std::vector<std::string> mechanisms;mechanisms.reserve(n);
+    for(size_t i=0;i<n;++i){auto r=rows+i*7;
+        if(!names[i]||r[0]<-1||r[1]<0)return 2;
+        for(size_t j=2;j<6;++j)if(r[j]<0||r[j]>1)return 2;
+        if(r[6]<0||r[6]>2)return 2;
+        mechanisms.push_back(conclusion_mechanism(names[i]));
+    }
+    for(size_t i=0;i<m;++i){auto r=markers+i*5;
+        if(r[0]<0||static_cast<uint64_t>(r[0])>=n||r[1]<0||r[2]<0||r[4]<=r[3])return 2;
+        evidence[r[0]].insert({r[1],r[2],r[3],r[4]});
+    }
+    for(size_t i=0;i<k;++i){auto r=identities+i*3;
+        if(r[0]<0||static_cast<uint64_t>(r[0])>=n||r[1]<0||r[2]<0)return 2;
+        auto inserted=causal[r[0]].emplace(r[1],r[2]);
+        if(!inserted.second&&inserted.first->second!=r[2])return 2;
+    }
+    std::vector<int64_t> selected(n),decisions(n,0),canonical(n);
+    for(size_t i=0;i<n;++i){selected[i]=canonical[i]=static_cast<int64_t>(i);auto current=rows+i*7;
+        if(!current[4])continue;
+        for(size_t j=0;j<i;++j){if(selected[j]!=static_cast<int64_t>(j))continue;
+            auto previous=rows+j*7;
+            if(!previous[4]||current[6]!=previous[6])continue;
+            const bool scoped=current[6]!=0;
+            bool conflict=false;
+            for(const auto& identity:causal[i]){auto found=causal[j].find(identity.first);
+                if(found!=causal[j].end()&&found->second!=identity.second){conflict=true;break;}}
+            if(conflict&&!scoped)continue;
+            const auto& a=evidence[j];const auto& b=evidence[i];
+            bool shared=false;
+            if(current[5]&&previous[5])for(const auto& marker:b)if(a.count(marker)){shared=true;break;}
+            bool same=mechanisms[i]==mechanisms[j]&&!mechanisms[i].empty()&&
+                (scoped||shared||(a.empty()&&b.empty()&&current[1]==previous[1]&&current[0]==previous[0]));
+            bool coarse=previous[2]&&current[3]&&current[5]&&previous[5]&&!b.empty()&&
+                std::includes(a.begin(),a.end(),b.begin(),b.end());
+            if(!same&&!coarse)continue;
+            selected[i]=static_cast<int64_t>(j);decisions[i]=same?1:2;
+            if(coarse&&!same&&mechanisms[j]=="function_load"&&!mechanisms[i].empty()){
+                mechanisms[j]=mechanisms[i];canonical[j]=static_cast<int64_t>(i);decisions[i]=1;
+            }
+            if(same){evidence[j].insert(b.begin(),b.end());causal[j].insert(causal[i].begin(),causal[i].end());}
+            break;
+        }
+    }
+    if(n){std::copy(selected.begin(),selected.end(),owners);std::copy(decisions.begin(),decisions.end(),actions);
+        std::copy(canonical.begin(),canonical.end(),sources);}
+    return 0;
+} catch(...) {return 4;}
+
 // Exact-frame association is established by the caller. Partition the frame's
 // responsibility path, replacing main-thread postAndWait by renderer time.
 // Input rows: start,end,marker complete,exact main frame. Output rows: owner (0 main/1 render),

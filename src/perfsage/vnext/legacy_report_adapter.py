@@ -139,6 +139,7 @@ def _marked_sleep_wakeup_chain(window,finding,hypothesis):
     except (TypeError,ValueError):return None
     frame_start=int(finding.get('start_ns') or 0)
     frame_end=int(finding.get('end_ns') or frame_start)
+    frame_start,frame_end=(finding.get('result') or {}).get('frame_analysis_interval_ns') or (frame_start,frame_end)
     if frame_end<=frame_start:return None
     duration=(frame_end-frame_start)/1e6
     available_tracks=window.get('tracks') or []
@@ -320,7 +321,23 @@ def _marked_frame_trace_window(finding,hypothesis):
         main_key=str(window.get('main_thread_key') or '')
         slice_track=next((track for track in tracks if track.get('kind')=='slice'
                           and str(track.get('thread_key'))==main_key),None)
-        if slice_track and name:
+        composition_tids={str(row['thread_id']) for row in
+            (finding.get('result') or {}).get('frame_composition_scopes') or []}
+        composition_function=any(row.get('name')==name and str(row.get('thread_id')) in composition_tids
+                                 for row in all_functions)
+        if composition_function:
+            for track in tracks:
+                if track.get('kind')!='slice':continue
+                matching=[row for row in all_functions if row.get('name')==name and
+                    str(row.get('thread_id',finding.get('thread_id')))==str(track.get('thread_key'))]
+                origin=window.get('start_ns',frame_start)
+                for event in track.get('events') or []:
+                    if event.get('name')!=name:continue
+                    left=origin+round(float(event.get('start_ms',0))*1e6)
+                    right=origin+round(float(event.get('end_ms',0))*1e6)
+                    if any(min(right,row['end_ns'])>max(left,row['start_ns']) for row in matching):
+                        marked.append(dict(id=event['id'],label=name+' 调用区间'))
+        if slice_track and name and not composition_function:
             existing={str(event.get('id')) for event in slice_track.get('events') or []}
             matches=[row for row in all_functions if row.get('name')==name and
                      int(row.get('end_ns') or 0)>frame_start and
@@ -792,11 +809,13 @@ def _ordered_difference_causes(finding,profile):
 
 def _scheduler_threads(finding):
     """Project each participant's existing attributed facts without mixing threads."""
-    scope = (finding.get('result') or {}).get('android_frame_scope') or {}
+    result=finding.get('result') or {}
+    scope = result.get('android_frame_scope') or result.get('joint_frame_scope') or {}
     rows = scope.get('thread_states') or []
     projected = []
-    for role in ('main', 'render'):
-        tid = scope.get(role+'_thread_id')
+    participants=[(role,scope.get(role+'_thread_id')) for role in ('main','render')]
+    participants.extend(('composition',row['thread_id']) for row in result.get('frame_composition_scopes') or [])
+    for role,tid in participants:
         parts = [row for row in rows if tid is not None and row.get('thread_id') == tid]
         states = {}
         for part in parts:
@@ -842,7 +861,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                    high_load_threads=high_load_threads,
                                    priority_competitors=[])])
         target['frame_display_name']=_frame_display_name(finding)
-        if (finding.get('result') or {}).get('android_frame_scope'):
+        if result.get('android_frame_scope') or result.get('joint_frame_scope'):
             target['scheduler_accounting']=('main_thread_time' if 'frame_display_states_ns' in result
                                             else 'joint_thread_time')
             target['scheduler_threads']=_scheduler_threads(finding)
@@ -926,16 +945,10 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                                        high_load_threads=[], priority_competitors=[]))
         from ..analysis.explanations import append_explanations
         interval_ids = {work['root_cause_id'] for work in interval.get('interval_work') or []}
-        associated=[cause for cause in interval.get('explanations') or [] if cause.get('source')=='associated_thread']
         target['analysis_results'] = append_explanations(target['analysis_results'],
                                                          list(mechanism_results.get(finding['observation_id'], []))+[
-            cause for cause in interval.get('explanations') or [] if cause['root_cause_id'] not in interval_ids
-            and cause.get('source')!='associated_thread'])
-        seen_associated={cause.get('root_cause_id') for cause in target['analysis_results']}
-        for cause in associated:
-            if cause['root_cause_id'] in seen_associated:continue
-            seen_associated.add(cause['root_cause_id'])
-            target['analysis_results'].append(dict(cause,rank=len(target['analysis_results'])+1))
+            cause for cause in interval.get('explanations') or [] if cause['root_cause_id'] not in interval_ids],
+            context=dict(finding,hypotheses=[hypothesis]))
         primary=target['analysis_results'][0]
         from ..analysis.explanations import is_unresolved_placeholder
         if is_unresolved_placeholder(target.get('root_cause')):
@@ -996,7 +1009,8 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                            comparison_measurements=measurements,
                            difference_investigation=(comparison.get('investigation') or {}),
                            conclusion_mode=mode,
-                           key_evidence=([dict(rank=primary_rank, root_cause_id=hypothesis.get('mechanism', 'unknown'),
+                           key_evidence=([dict(rank=primary_rank, root_cause_id=primary.get('root_cause_id','unknown'),
+                                               root_cause_scope=primary.get('root_cause_scope','unresolved'),
                                                high_load_threads=high_load_threads, io_file=io_other_files,
                                                other_functions=other_functions)]
                                          if high_load_threads or io_other_files or other_functions else []),

@@ -1,10 +1,94 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## 确定性与补充结论合并（2026-10-15）
+
+新增 ConclusionMerge ABI 2，native/decision_projection.cpp 统一维护公开根因 ID 的别名与归属判定，并负责证据子集与分组裁决；analysis/conclusion_merge.py 只编码实际线程关联、证据身份及投影。确定性与补充结论共用 (root_cause_scope, root_cause_id) 去重键；帧参与线程与上游阻塞依赖分别保留，同类型同 ID 的多线程、多请求或锁位置汇入详情，未知关联维持保守证据规则。Java 锁预合并也必须比较归属，不能先混合两类再尝试恢复。
+
+append_explanations 同时清理已有列表与新增条目，原 evidence_dedup 的 Python 子集规则删除并委托共用原生计划。普通帧、Fence、启动、对比报告与问题汇总共用 ID 注册表；帧内具体补充机制保留至与首根因共同合并，不在提前抑制阶段丢失其规范 ID。原首条名称、顺序、测量和统计口径保留；公开 ID 归一为本次用户明确要求的业务变化，旧 ID 在 original_root_cause_id 可追溯。接口、类图及行为测试同步，需要重建原生库及重新分析，旧报告不会自动重算，不更新冻结基线。
+
+实际严格构建 build/perfsage-conclusion-registry-final-20261015.dll，显式绑定新库集中验证 261 passed（33.69 秒）；覆盖普通帧、启动、递归阻塞、RenderThread／CompThread 归属、Java 锁位置、对比结果、外部报告摘要、操作汇总及线程名投影。JS 语法通过；权威模型 109 类／04-kernel 图生成验证通过。32 条合成结论合并为四个“机制＋归属”组，保留全部 32 个 marker，100 次热调用中位 4.42 ms，仅代表结论组合开销，不是完整 Trace 或规模性能结果。证据为 outputs/conclusion-registry-verified-tests.xml、outputs/conclusion-scopes-benchmark.json。
+
+扩展旧批量对比测试 34 项中仍有 25 failed、7 passed、2 skipped；撤去本次 paired 投影改动的内存参考运行，逐项状态和错误首行完全一致。操作端到端测试另有既有观测列表为空失败，改用本次之前的 CompThread 库仍得到同一失败；该路径尚未产生丢帧观测，未进入结论合并。对照记录 outputs/conclusion-existing-failure-comparison.json。最终集中验证排除了这条端到端检查和原有冻结报告哈希检查，未改它们的断言或冻结 fixture，不能据此声称全项目测试已通过。服务和默认原生库未切换，未自动打开报告。
+
+## 窗口 Fence 接入 CompThread（2026-10-15）
+
+按本次需求，在既有主线程＋RenderThread 联合帧上接入精确反向关联的 CompThread。关联与歧义处理位于 native/fence_chain.cpp 的 FrameComposition ABI 1，Python 只传范围、装配共同事实并投影；不可变索引由 FactQueryIndex 持有，避免每个窗口重新扫描整源链路。窗口查询把匹配范围交给共用 frame_scope，不输出另一个独立帧或另起关联线程根因页。类图 ScopePlanner 的联合输入、注册和匹配方法同步权威模型。更新需要重新编译原生库并重新创建分析；旧报告不会自动补分析。
+
+实际构建 build/perfsage-frame-composition-session-20261015.dll；最终集中 87 passed（9.74 秒），覆盖 CompThread 成为该帧根因、无 RenderThread、独占身份、完整频率时间线、短帧多帧图片解释、原生批次原子性、并发索引复用及恢复不运输句柄。JS 分线程调度表行为与语法校验通过，109 类／04-kernel 图生成验证通过。100 帧／1200 marker 的合成匹配首次注册＋查询 43.89 ms，100 次复用查询中位 0.36 ms／批；这是关联阶段验证，不是完整 Trace 或规模性能结论。服务与默认库未切换。
+
+广泛旧窗口测试为 30 passed／38 failed；关闭本次 composition_scopes 接入的独立参考运行得到相同 68 项状态与逐项失败消息，记录 outputs/frame-composition-window-comparison.json，不更新旧断言或黄金基线。额外非栈检查中仍有既有 blocked_function_id 缺省字段断言失败，本次未改该规则。专项结果及性能分别位于 outputs/frame-composition-delivery-tests.xml 与 outputs/frame-composition-benchmark.json；不能据此声称整个历史测试集合已通过。
+
 ## 当前整模块重写 调查与裁决
+
+2026-10-15 冻结语义预留方案：coordinator.freeze_investigation 接通 InvestigationPlans，以已冻结人口和已提交小候选对象为输入。复用 C++ Counter、DelegationBudget、DelegationOrder，按原 unit／batch 次序推进前缀人口与已预留数，固定 observation／source 集合；政策、版本和域绑定。读取未知／超限候选、混合准入版本或阈值、与请求不一致比例、已经启用模型的旧完整分析均拒绝，避免未知既有委托被当零。
+
+方案为 codrax-investigation-plan/1，SQL 外写有界对象后，runtime_investigation_plan 短事务核对请求／取消／域和已冻结人口，策略或内容不能在相同修订内替换。新路径明确采用 reservation 语义：源验证失败不临时换人；与旧 live delegate 的先验证源再选择不同，不改变旧入口行为，而是未来并发的固定集合契约。当前只预留，不执行、不消费。
+
+真实原生人口／冻结／报告等 4 passed（25.03 秒）；非空候选原生顺序、前缀额度和权限／取消等 2 passed（2.62 秒），最终引用域补验 2 passed（2.45 秒）；SQLite／PostgreSQL 6 passed（11.18 秒），临时库已停止。前缀样例人口 11、9，比例 .1，第一片选两项、第二片额度零，总预留二；真实两 Trace 都已被确定性证据解释，预留为零但不伪造缺失候选。证据 runtime-investigation-plan-proof.xml、runtime-investigation-plan-contract.xml、runtime-investigation-plan-final.xml、postgres-source-verification-20261015/investigation-plan-proof.xml。
+
+未重建或更改数值库，使用既有 candidate-order-v2 实际原生调用，完整帧测量及 result 对照保持。未更新服务或缓存版本。源重获取／校验、唯一消费、全局熔断及完整工作流／控制台接通仍待；本轮没有解除多节点模型门禁，也不是完整 P4／P5／P6 交付。
+
+2026-10-15 候选排序原生接管：现有 delegate 删除 Python sort，调用 DelegationOrder ABI 1，原 count／正时长／observation ID 顺序及完全相同键的稳定性保留。通用通道处理任意宽整数及混合浮点，int64 常见路径使用 NumPy 连续列、字符串 blob＋offsets 和 C++ string_view，uint64 正差避免时间跨度溢出。空集直接早停，无默认 Python 排序回退；Doctor 能力已接通。
+
+严格构建首版 candidate-order DLL，44 passed／50.06 秒；发现含手工字符串打包的首版 2000 候选／100 次微基准 2.179 秒，慢于 Python 0.745 秒，因此没有宣称提速。随后严格构建 build/perfsage-candidate-order-20261015-v2.dll，紧凑通道集中 45 passed（47.75 秒），绑定优化后 13 passed（8.73 秒）。验证随机排序 oracle、100 位整数、浮点小数、大整数与 float 比较、Unicode、稳定同键、int64 跨度溢出边界、原比例预算／超时行为及实际新库两 Trace 汇总完整 result 不变。
+
+最终交错 7 轮、每轮 2000 候选×20 次的中位耗时：原路径 0.14542 秒、原生含装配 0.11137 秒（约原耗时 76.6%）。样本波动明显，只是排序微基准，不外推整任务；通用宽数值通道更重，但不降低精度。脚本 outputs/candidate-order-20261015/benchmark.py。证据 runtime-candidate-order-proof.xml、runtime-candidate-order-v2-proof.xml、runtime-candidate-order-binding.xml。旧冻结 JSON 未修改，预算／准入规则不变。跨节点冻结分配、源重获取、受控消费与其他 P4／P5／P6 尚未完成。
+
+本地运行交付：两次更新都经无活动任务和监听身份检查，最终已加载 v2 DLL 环境，实际监听 PID 66532，Health ok／release 810e46837737b45b7f44ff2a。最终更新仅停止旧空闲 PID 66212，不取消任务，未切换 jobs 主权威到 runtime／Temporal。UML 04-kernel 109 类验证通过。
+
+2026-10-15 独立委托候选事实：受控 receipt 交付在已有事实与调查之后复用同一 _delegation_eligibility，按原准入规则保存 audit／身份／排序字段；不改 findings、不重复 C++ 根因，不启模型或暂存源。只取两个准入阈值，不调用可执行路径解析。candidate_facts 与 schema case-candidates/1 小对象绑定完整 receipt；首次发布对照原头部，后续小对象读取验证冻结目标归属和 observation 唯一性。语义准入一律标 requires_source_validation，不承诺源可用。
+
+首轮原 Codrax 行为及实际新库原生交付等 53 passed（41.58 秒）；最终交付／篡改／恢复 27 passed（25.41 秒）；不解析 executable path 的补验 6 passed（2.32 秒）。记录 outputs/runtime-candidate-facts-proof.xml、runtime-candidate-facts-final.xml、runtime-candidate-facts-noio.xml。实际两目标 Trace 的测量、top／causal function、完整 result 与汇总前一致，小对象回读不打开大 receipt；baseline 不进入候选，政策未知和 metadata 超限不视为空成功。
+
+正常恢复只选 header 必要字段，跳过候选元数据；旧无索引格式仍为原显式读兼容。候选裸事实超 7 MiB 标 unavailable，不令主报告失败，外部对象仍限 8 MiB。未改数值库、缓存或冻结预期，未切换服务。冻结候选选择／配额、源重获取与消费、全局熔断及其他 P4／P5／P6 待完成；多节点模型门禁保留。
+
+2026-10-15 任务人口不可变快照：PopulationSnapshots 由 coordinator.freeze_population 装配，读取全部 complete 的已提交小投影，C++ Counter 汇总人口，绑定请求 ref／revision 及完整 Trace commit ID／内容摘要，写 codrax-population-snapshot/1。对象 IO 在 SQL 外，runtime_population 短事务复核封存计划、完整提交、域、取消和既有快照。子集、反序、其他请求和取消均拒绝；相同证据幂等，主报告提交不改变测量快照。再次读取只校验已保存快照的身份／SHA，不重扫分片。
+
+首轮集中 21 passed（25.44 秒）；最终 SQLite／PostgreSQL 权威与快照 21 passed（40.85 秒），临时数据库已停止；实际原生两 Trace 冻结、缓存读取、主报告完成后相同引用 1 passed（26.34 秒），完整帧 result 对照保持。对象写入期间插入取消写事务成功，随后快照发布被拒绝且无登记；源读取被限制为小对象。证据 outputs/runtime-population-snapshot-proof.xml、postgres-source-verification-20261015/population-proof.xml、runtime-population-snapshot-cache.xml。UML 02-runtime 109 类验证通过。
+
+未改数值内核、缓存版本或冻结输出，使用既有 budget-ledger 库；未切换生产调度。这只是测量人口快照，不是候选或调查额度分配；冻结候选／稳定配额／受控消费、全局超时状态和其他 P4／P5／P6 仍待，模型多单元门禁保留。
+
+2026-10-15 独立人口事实与轻量提交：case_population 从事实层 selected_target_jank_metrics 经现有 C++ Counter 归并生成 model_population，与可选 delegate 是否启用无关；旧 delegation／前缀预算保持原值。完整检测的 target_no_jank 可记录零，unconfirmed／失败／不支持保持未完整测量；旧头部缺字段为 not_recorded，不补成零，不推断未解析基线。
+
+节点额外交付 codrax-case-population/1 小对象，绑定完整 receipt ref、batch、fingerprint；首次 PublicationService 仍校验大收据 SHA 并逐字段对照人口。之后 CommittedCaseResults.populations 只读已提交 manifest、索引、小投影，核对封存目标 ID／SHA 顺序，不打开大收据或 Trace。结果／报告及缓存版本不变；此是共享预算的实际事实交付，尚无跨节点冻结分配，不解除多单元模型门禁。
+
+集中最终 56 passed／1 failed（27.49 秒），其中人口交付 33 项及实际原生两 Trace 全 result 对照通过；唯一失败为原等待链测试 spy 未转发早已存在的 _native_source_batches 参数。只补 **options 转发、保持原断言后，索引 24 passed（1.96 秒）。记录 outputs/runtime-measured-population-delivery.xml 与 runtime-population-index-final.xml；前期 29 项人口头部验证记录 runtime-measured-population-proof.xml。首次新增小投影验证期间发现并行修改把三行 investigation_session 初始化误放在 composition_index 的 return 后；只移回构造函数，保留该窗口的合成索引新增能力。没有重写冻结预期。
+
+实际 proof 阻止 ObjectStore.open 接收 codrax-case-receipt/1，预算人口仍读回两份 complete／target_jank=1；首次投影内容／域／来源篡改均拒绝。UML 02-runtime 109 类验证通过。数值内核未修改，复用已构建 budget-ledger DLL；未重启服务或切换主权威。剩余冻结分配／受控调查消费、baseline-only 测量、P4 控制台接入与 P5／P6 未完成。
+
+2026-10-15 P4 大 DAG 与结果提交快照：修复汇总单元把 2000 条依赖当作 64 KiB RPC 主体而无法登记的问题。仅 result-assembly 持久 DAG 允许 8 MiB，移除依赖后的执行主体仍限 64 KiB；其他阶段完整 64 KiB 不变，现有引用 envelope 不扩大。父依赖按 512 身份页查询任务／ordinal，维持原依赖次序的错误优先级，边以 executemany 同事务写入，PostgreSQL 使用 cursor pipeline。稳定身份、descriptor 摘要、封存和 claim 屏障不变。
+
+result_snapshot 用一条 SQL 语句冻结 task 与有序 unit／commit 引用，CommittedCaseResults 删除逐单元独立查询，避免 N+1 连接和多语句混读修订。对象 IO 仍在 SQL 之后。集中 SQLite／PostgreSQL／权威／收据 34 passed（45.99 秒），临时 PostgreSQL 已正常关闭；实际新预算库的 Trace 分片汇总和 2000 边小 envelope 等 5 passed（34.88 秒）。边界补验最终 6 passed（5.15 秒），不放宽其他阶段／主体上限，8 MiB 越界拒绝。中途两个 setup error 为 pytest 自动生成超长参数 ID，改为短 ID 后全过，未改业务断言。
+
+记录 outputs/postgres-source-verification-20261015/large-plan-proof.xml、runtime-large-plan-native-proof.xml、runtime-large-plan-limits-final.xml。2000 提交／3 次 metadata-only 对照完全相同，旧独立读取 16.5424 秒，新 snapshot 0.8779 秒（约 18.84 倍）；脚本 outputs/large-plan-20261015/benchmark.py。不将元数据基准外推到整体分析。UML 02-runtime 109 类验证通过；未改 C++ 数值代码、无需重建库，未切换生产调度权威。跨节点冻结调查预算、baseline-only 测量、控制台接入及 P5／P6 仍未完成。
+
+2026-10-15 委托预算统一数值与前缀记账：DelegationHistory 已接入 _analyze_case_batches，按消费顺序增量推进 population／admitted，不再每个批次扫描所有历史 header；恢复时重放同一头部。累计和使用原 DiagnosticCounters，delegate 的目标人口和额度接通 C++ DelegationBudget ABI 1；双精度乘法和 ceil 后做任意宽整数正差额，不收窄到 int64。比例、候选排序、缓存命中和 admitted 口径、超时熔断不变，不依据完成先后分配预算。
+
+严格 C++17／O3／Wall／Wextra／Werror 构建 build/perfsage-budget-ledger-20261015.dll，Doctor delegation_budget 能力检查通过。集中 22 passed（32.02 秒）：原比例委托、真实子进程直接 binary 交付、超时熔断、大整数／浮点次序、quota Python oracle 对照、NaN／Inf 与异常优先级、增量及恢复前缀全等、使用新库的实际两目标 Trace 分片与统一汇总完整 result 对照。记录 outputs/runtime-budget-ledger-proof.xml。类图 04-kernel 109 类验证通过。
+
+4000 receipt 元数据基准从历史重复扫描 6.0236 秒降至增量 0.1641 秒（约 36.72 倍），每个前缀结果完全一致；脚本 outputs/budget-ledger-20261015/benchmark.py。该数值只描述预算记账，不能外推整 Trace 任务收益。未重写冻结基线、未替换服务库。
+
+重要未完成项：这是本机有序预算的实际内核接通，不是跨节点完整 BudgetLedger。多工作单元模型门禁仍保留；待集中候选人口与冻结分配、持久引用、调查消费和全局熔断状态完成后再解除。不能临时平分比例或复制全部预算来宣称 P4 交付。其他 P4／P5／P6 门禁不变。
+
+随后本地空闲运行库更新：restart-chat-service.py 两次检查无活动任务、确认 workspace／8765 进程身份并保留参数及环境后，将本地监听进程更新到 budget-ledger DLL；Health ok，release 810e46837737b45b7f44ff2a，实际监听 PID 64976 的两项 native 环境路径均核对一致。停止的旧空闲服务 PID 59324，没有取消分析任务。这里仅更新现有控制台和计算库，不是把 jobs 主权威切到 runtime／Temporal；正式集群接入仍未完成。
+
+2026-10-15 P4 单元内多收据交付：引擎在实际有序消费之后保存 case-receipt-order/1，节点不按 glob 或 hash 文件名排序。多收据对象引用移入 codrax-case-receipt-index/1（4096 条／8 MiB 有界），主结果仍仅传小引用并保持 64 KiB 限制；已有 inline 单份保持原数据读取。CommittedCaseResults 按工作单元的 frozen inputs 连续切片核对全部 source ID／side／SHA-256，结束必须覆盖准确；统一报告展平有序引用、复用原 combine／C++ 统计。不拆改变业务范围，不重新解析或调查，不修改预算。
+
+集中 14 passed（64.46 秒）：实际一单元、两目标 Trace、执行 worker=1 生成两内部分片，节点删除后从引用读回，统一报告 coverage 和汇总前后帧身份、测量、top／causal function、完整 result 相同；重放不启动分析。兼验单份、无事件 Trace 和不支持格式原门禁。补验 13 passed（3.62 秒）：有序 index、跨域、混合 inline/index、重复、空索引、源反序及缺源拒绝；raw ObjectRef 对应文件不存在仍能读派生收据，未重新打开 Trace。证据 outputs/runtime-multi-receipt-proof.xml 与 runtime-multi-receipt-contract.xml。类图 109 类校验通过。C++ 数值代码未改，使用已验证 result-assembly 库；未切换生产服务。
+
+前轮多 receipt 门禁已在有新索引的受控 Trace 单元上解除；旧无顺序多文件不猜测修复，需新任务。节点写方和汇总读方应共同支持 index/1。剩余 baseline-only 基础测量、共享调查预算、控制台权威／真实集群部署等 P4 门禁以及 P5／P6 仍未完成。
+
+2026-10-15 P4 无用例整体 Trace 收据：trace-analysis 请求 capture_case_receipt，整体路径复用 pack／write_checkpoint 保存已经完成的事实与调查；普通 facade 默认不增加写入，engine-analysis 仍按原约定。成功 resume 的派生交付需要同指纹单收据；已有 case-batches 路径不变。无用例目标／基线现在可以进入原统一汇总，不重新解析、查询或运行根因。已声明但不支持的格式保持失败，不伪造成无丢帧；可读取格式但没有有效事件沿 InvalidTraceError 统计无效数量。
+
+开发验证记录：首次把 unknown_text 当作无事件 Trace 的合成测试预期不正确，随后改为分别验证不支持格式和已识别 ftrace 的无事件输入，未改变输入分类或冻结业务输出。最初集中 3 passed／2 failed；后续有效及不支持输入通过，无事件及原准备元数据入口补验 2 passed（23.81 秒）。长 Windows 工作根的原准备入口失败，短工作根通过，长路径约束未在本轮全面修复，不据此声称无条件生产验收。
+
+最终集中 3 passed（34.79 秒），记录 outputs/runtime-unassigned-receipt-delivery.xml；实际已构建 result-assembly 原生库参与分析。有效输入的汇总前后 source／observation／metric 身份、测量、top／causal function 和完整 result 全等；无事件输入覆盖 2 源且 invalid_traces=2、没有 findings；unsupported 格式没有提交，节点私有目录释放；重放只返回已有提交。类图 109 类验证通过，C++ 数值代码未改、无需重建该已验证库，未切换服务；多 receipt 单元、baseline-only 测量、共享调查预算和控制台权威等门禁仍待，P5／P6 未开始。
 
 2026-10-15 P4 工作流持续补位：删除 CodraxAnalysisWorkflow 的整页 gather 屏障，身份到 Activity handle 的有界映射在任一完成时消费、重查和补位；dispatch_limit 由部署 inspect 传入，实际集群额度仍以仓库 grant 为准。失败和取消先排空所有在途，再以停止证明终态；continue-as-new 停止接纳并排空后续接。查询期间到达的取消 notice 不清掉，信号始终只是数据库复核提示。
 
 集中真实 Temporal 服务＋两套 Worker／SQLite 调度 12 passed（92.03 秒）；SDK 竞态与续接补验 9 passed（9.01 秒）。真实执行中第 0 单元主动等待第 2 单元开始，验证后续补位确实早于慢单元结束；全 6 单元只提交一次，取消在途没有提交。记录 outputs/runtime-temporal-continuous-proof.xml、runtime-continuous-sdk-final.xml。数字计算内核未改，未重写冻结分析预期；本轮工作流命令序列变化，旧生产历史须版本化或排空，不能据新历史回放宣称旧版兼容。工作台主权威未切换，剩余 P4、P5／P6 未完成。
+
+新版本完成和取消两条真实 RPC 历史均通过 SDK Replayer，统一服务补验 1 passed（37.85 秒），证据 outputs/runtime-temporal-continuous-replay.xml。图册 02-runtime 109 类校验通过。这里验证的是持续补位的真实调度／回放；计算 fixture 为受控元数据结果，实际 C++ 计算及数值结果对照继续沿用上一轮独立验证，不能混称此测试包含真实 Trace 效率验证。
 
 2026-10-15 P4 原始对象生命周期 PostgreSQL 补验：独立临时 PostgreSQL 中运行与 SQLite 相同的回收、复用、迟到快照竞争以及 commit／stop-proof 门禁，连同提交权威共 20 passed（26.28 秒）。证据 outputs/postgres-source-verification-20261015/proof.xml；独立服务已正常关闭。此项补齐前文 PostgreSQL 未验收状态，不等于真实共享挂载文件锁已验收，也未切换工作台主调度权威。
 

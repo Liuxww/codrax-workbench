@@ -4,6 +4,7 @@
 #include <cstring>
 #include <regex>
 #include <map>
+#include <memory>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -447,24 +448,76 @@ PERFSAGE_KERNEL int perfsage_rank_window_fence_impacts(const int64_t* rows,size_
     return perfsage_rank_fence_impacts(bounded.data(),n,clipped,order);
 } catch(...) {return 4;}
 
+namespace {
+using FrameIdentity=std::tuple<int64_t,int64_t,int64_t>;
+using FrameIdentities=std::map<FrameIdentity,int64_t>;
+int index_frames(const int64_t* frames,size_t n,FrameIdentities& identities) {
+    for(size_t i=0;i<n;++i){auto r=frames+3*i;if(r[2]<=r[1])return 2;
+        auto key=std::make_tuple(r[0],r[1],r[2]);
+        auto inserted=identities.emplace(key,static_cast<int64_t>(i));
+        if(!inserted.second)inserted.first->second=-1;
+    }
+    return 0;
+}
+struct FrameCompositions {std::map<FrameIdentity,std::array<int64_t,3>> scopes;};
+}
 // Match optional chains to already selected application frames. Never admit a
 // different frame by nearest time, name, or matching numeric ID on another tid.
 PERFSAGE_KERNEL int perfsage_match_application_frames(const int64_t* frames,size_t n,
         const int64_t* apps,size_t m,int64_t* owners) try {
     if((n&&!frames)||(m&&(!apps||!owners)))return 2;
-    std::map<std::tuple<int64_t,int64_t,int64_t>,int64_t> identities;
-    for(size_t i=0;i<n;++i) {
-        auto r=frames+3*i;if(r[2]<=r[1])return 2;
-        auto key=std::make_tuple(r[0],r[1],r[2]);
-        auto found=identities.find(key);
-        if(found==identities.end())identities.emplace(key,static_cast<int64_t>(i));
-        else found->second=-1;
-    }
+    FrameIdentities identities;
+    if(index_frames(frames,n,identities))return 2;
     for(size_t i=0;i<m;++i) {
         auto r=apps+3*i;if(r[2]<=r[1])return 2;
         auto found=identities.find(std::make_tuple(r[0],r[1],r[2]));
         owners[i]=found==identities.end()?-1:found->second;
     }
+    return 0;
+} catch(...) {return 4;}
+
+// Optional participants of an already selected application frame. Reuse the
+// reverse-chain rules and exact identity matcher; an ambiguous composition is
+// not a participant. Rows returned per frame: marker position,start,end.
+PERFSAGE_KERNEL int perfsage_frame_composition_abi() {return 1;}
+PERFSAGE_KERNEL int perfsage_frame_composition_create(const FenceMarker* input,size_t count,
+        int64_t platform,void** output) try {
+    if(!output)return 2;
+    *output=nullptr;
+    if((count&&!input)||platform<0||platform>3)return 2;
+    auto index=std::make_unique<FrameCompositions>();
+    std::vector<int64_t> chains(count*24);
+    int64_t start=INT64_MAX,end=INT64_MIN;
+    for(size_t i=0;i<count;++i){start=std::min(start,input[i].start);end=std::max(end,input[i].end);}
+    if(!count){*output=index.release();return 0;}
+    if(end<=start||end==INT64_MAX)return 2;
+    ++end; // inventory completion belongs to a half-open interval
+    size_t amount=0;
+    auto code=perfsage_reverse_fence_chains(input,count,start,end,platform,chains.data(),count,&amount);
+    if(code)return code;
+    for(size_t i=0;i<amount;++i){auto r=chains.data()+i*24;
+        if(r[9]!=0&&r[9]!=5)continue;
+        const auto& app=input[r[3]];
+        auto comp=r[0];const auto& marker=input[comp];
+        auto found=index->scopes.emplace(std::make_tuple(app.tid,app.start,app.end),
+            std::array<int64_t,3>{comp,marker.start,marker.end});
+        if(!found.second&&found.first->second[0]!=comp)found.first->second={-1,-1,-1};
+    }
+    *output=index.release();return 0;
+} catch(...) {return 4;}
+PERFSAGE_KERNEL void perfsage_frame_composition_free(void* index) {delete static_cast<FrameCompositions*>(index);}
+PERFSAGE_KERNEL int perfsage_frame_composition_query(const void* handle,const int64_t* frames,
+        size_t n,int64_t* output) try {
+    if(!handle||(n&&(!frames||!output)))return 2;
+    FrameIdentities identities;
+    if(index_frames(frames,n,identities))return 2;
+    const auto& source=*static_cast<const FrameCompositions*>(handle);
+    std::vector<int64_t> result(n*3,-1);
+    for(const auto& entry:identities)if(entry.second>=0){
+        auto found=source.scopes.find(entry.first);
+        if(found!=source.scopes.end())std::copy(found->second.begin(),found->second.end(),result.begin()+entry.second*3);
+    }
+    if(n)std::copy(result.begin(),result.end(),output);
     return 0;
 } catch(...) {return 4;}
 

@@ -2086,8 +2086,11 @@ def _query_registered_snapshot(raw,queries,backend,grouped,fact_index,native_sou
                     top = (result.get('sleep_investigation') or {}).get('top_blocker') or {}
                     priority = [render_tid]+([top['thread_id']] if top.get('thread_id') is not None else [])
                     dependency_ids = list(dict.fromkeys(priority+dependency_ids))
+                compositions=result.get('frame_composition_scopes') or []
+                dependency_ids=list(dict.fromkeys([scope['thread_id'] for scope in compositions]+dependency_ids))
                 result['frame_trace_window'] = frame_trace_window(raw,int(tid),
-                    int(window.query.get('frame_start_ns',a)),int(window.query.get('frame_end_ns',b)),
+                    min([int(window.query.get('frame_start_ns',a))]+[scope['start_ns'] for scope in compositions]),
+                    max([int(window.query.get('frame_end_ns',b))]+[scope['end_ns'] for scope in compositions]),
                     evidence.functions,dependency_thread_ids=dependency_ids
                     ) if window.query.get('include_trace_window',True) else None
     return results

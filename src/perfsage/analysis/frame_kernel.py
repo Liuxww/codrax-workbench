@@ -186,7 +186,7 @@ def _prepare(observation,facts,constraints,policy,selected_state):
             waiting=top.get('waiting_thread_id',tid)
             wait=[0,int(bool(top.get('result'))),int(bool(sleep.get('segments'))),
                 0,int(top.get('contribution_ns') or 0),
-                int(bool(prepared.get('android_frame_scope'))),top.get('thread_id',-1)]
+                int(bool(prepared.get('android_frame_scope') or prepared.get('joint_frame_scope'))),top.get('thread_id',-1)]
             maximum=policy.get('max_wakeup_depth',8)
             if any(not isinstance(v,int) or abs(v)>2**53-1 for v in values+wait+[tid,waiting,maximum]+list(initial)):return None
             allowed=constraints.get('allowed_thread_ids') if not nodes else None

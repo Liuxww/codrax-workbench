@@ -115,7 +115,7 @@ function schedulerMetrics(data){
       {role:'render',available:false,metrics:[]}];
     return `<div class="thread-scheduler-grid">${columns.map(thread=>{
       const rows=thread.metrics || [];
-      const label=thread.role==='render'?'渲染线程':'主线程';
+      const label=thread.role==='render'?'渲染线程':thread.role==='composition'?'CompThread':'主线程';
       return `<div class="side-metrics"><div class="side-metrics-heading">${label}${thread.thread_id!=null?` · TID ${esc(thread.thread_id)}`:''}</div>
         ${!thread.available || !rows.length?'<div class="side-metric-row">暂无调度数据</div>':rows.map(m=>`<div class="side-metric-row ${m.degraded?'side-metric-degraded':''}">
           <span>${esc(m.name)}</span><div class="side-metric-value-wrap"><strong>${esc(m.value)}${esc(m.unit||'')}</strong>
@@ -231,7 +231,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     return `<div class="analysis-result-group">
       <div class="analysis-result-group-title">${esc(title)}</div>
       <div class="analysis-result-list">
-        ${rows.map((r,idx)=>{const fact=facts.find(f=>f.root_cause_id&&f.root_cause_id===r.root_cause_id)||facts.find(f=>Number(f.rank)===Number(r.rank??idx+1));return `<article class="analysis-result-item">
+        ${rows.map((r,idx)=>{const fact=facts.find(f=>f.root_cause_id&&f.root_cause_id===r.root_cause_id&&(f.root_cause_scope||'unresolved')===(r.root_cause_scope||'unresolved'))||facts.find(f=>Number(f.rank)===Number(r.rank??idx+1));return `<article class="analysis-result-item">
           <div class="analysis-result-index">${idx+1}</div>
           <div class="analysis-result-body">
             <div class="analysis-result-root" title="${esc(r.root_cause||'')}">${esc(causeTitle(r.root_cause||"待确认"))}</div>

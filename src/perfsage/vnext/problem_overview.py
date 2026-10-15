@@ -26,12 +26,12 @@ def cause_summary(finding,target,primary):
     """Carry compact measurements, not formatted text or model assertions."""
     results=target.get('analysis_results') or []
     head=next((cause for cause in results
-               if cause.get('root_cause_id')==primary.get('mechanism')
+               if (cause.get('original_root_cause_id') or cause.get('root_cause_id'))==primary.get('mechanism')
                and cause.get('root_cause')==target['root_cause']),None)
-    candidates=[(dict(primary,root_cause=target['root_cause'],root_cause_id=primary.get('mechanism')),
+    candidates=[(dict(primary,root_cause=target['root_cause'],root_cause_id=(head or {}).get('root_cause_id',primary.get('mechanism')),
+                     root_cause_scope=(head or {}).get('root_cause_scope','unresolved')),
                  head.get('rank') if head else None)]
-    candidates.extend((cause,cause.get('rank')) for cause in results if
-        cause.get('root_cause_id')!=primary.get('mechanism') or cause.get('root_cause')!=target['root_cause'])
+    candidates.extend((cause,cause.get('rank')) for cause in results if cause is not head)
     output=[]
     for index,(cause,source_rank) in enumerate(candidates):
         status=cause.get('status')
@@ -51,6 +51,8 @@ def cause_summary(finding,target,primary):
             label=cause.get('root_cause') or cause.get('summary') or ''
             if not label:continue
             key=canonical+':'+cause_cluster_key(label)
+        scope=cause.get('root_cause_scope','unresolved')
+        if scope!='unresolved':key=scope+':'+key
         amount=conclusion_impact_ms(cause)
         if amount is None and identity=='function_load':
             running=(cause.get('function_detail') or {}).get('exclusive_running_ns')

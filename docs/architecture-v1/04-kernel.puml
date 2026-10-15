@@ -39,13 +39,15 @@ class FactIndex <<C++>> {
 }
 class ScopePlanner <<C++>> {
   +resolve(selection): ScopeBatch
-  +joint(main, render, preframe): JointScope
+  +joint(main, render, composition, preframe): JointScope
   +select_fence_window(raw frame bounds, endpoint gaps): WindowPlan
   +select_fence_thread_intervals(previous/current markers): ThreadScopes
   +select_application_window(raw frame markers): WindowPlan
   +select_legacy_fence(application frames, endpoint streams): WindowPlan
   +select_fence_application_range(marker catalogue, application frames): RangePlan
   +match_application_frames(selected frames, optional chains): Associations
+  +register_frame_compositions(marker catalogue, platform): CompositionIndex
+  +match_frame_compositions(index, exact frames): OptionalThreadScopes
 }
 class MatchingEngine <<C++>> {
   +match(target, baseline, model): MatchBatch
@@ -55,6 +57,8 @@ class RuleEngine <<C++>> {
   +choose_priority_rows(raw_durations, policy): PriorityChoices
   +measure_scope_diagnostics(stack flags, states): DiagnosticCounts
   +evaluate_state_verdicts(nodes, exclusions): FiveStateVerdicts
+  +conclusion_identity(id, lock_kind, participant, dependency): RootIdScope
+  +merge_conclusions(mechanisms, scopes, identities, markers): ConclusionOwnersAndIds
 }
 class DependencyInvestigator <<C++>> {
   +investigate(wait_graph, budget): DependencyResult
@@ -87,6 +91,8 @@ class StatisticsProjector <<C++>> {
   +problem_impacts(compact verified contributions): ProblemMeasurements
   +problem_totals(observation memberships): RankedProblems
   +diagnostic_counters(decimal integer / ordered float groups): NumericColumns ABI 1
+  +DelegationBudget ABI 1: ceil(double population * ratio), exact admitted subtraction; local prefix bookkeeping
+  +DelegationOrder ABI 1: stable count/duration/identity ordering; exact integer and mixed float spans
   +measure_batch(scopes): RawMeasurementBatch
   +measure_pair_differences(raw_summaries): PairMeasurementBatch
   +borrow_pair_comparison_columns(functions, resource slots): PairMeasurementBatch

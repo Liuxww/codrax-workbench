@@ -41,7 +41,8 @@ def test_same_group_across_paths_preserves_first_root_and_impact(primary_root,ex
     before=deepcopy([primary,extra])
     output=append_explanations([primary],[extra])
     assert len(output)==1
-    assert output[0]['root_cause_id']==primary_root and output[0]['rank']==1
+    assert output[0]['root_cause_id']=='art_runtime_lock' and output[0]['rank']==1
+    assert output[0]['original_root_cause_id']==primary_root
     assert output[0]['impact_duration_ms']==4
     assert output[0]['lock_wait_event_count']==2
     assert len(output[0]['trace_markers'])==2
@@ -54,7 +55,7 @@ def test_existing_duplicate_groups_are_collapsed_without_new_causes():
     first=cause('lock_contention',[marker()],rank=1)
     second=cause('android_monitor_wait',[marker(start=6_000_000)],rank=2)
     output=append_explanations([first,second],[])
-    assert len(output)==1 and output[0]['root_cause_id']=='lock_contention'
+    assert len(output)==1 and output[0]['root_cause_id']=='art_runtime_lock'
     assert len(output[0]['trace_markers'])==2
     assert append_explanations(output,[])==output
 
@@ -116,5 +117,6 @@ def test_frame_mechanism_producer_and_primary_report_emit_group():
                          impact_duration_ns=20_000_000))]
     roots=adapt(_result(finding))['frame']['items'][0]['target']['analysis_results']
     assert len(roots)==1
-    assert roots[0]['root_cause_id']=='lock_contention'
+    assert roots[0]['root_cause_id']=='art_runtime_lock'
+    assert roots[0]['original_root_cause_id']=='lock_contention'
     assert roots[0]['lock_group']==produced[0]['lock_group']

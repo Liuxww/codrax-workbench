@@ -1,5 +1,23 @@
 # PerfSage 接口契约与验收 V1
 
+## 确定性与补充结论的统一合并（2026-10-15）
+
+RuleEngine.merge_conclusions 通过 ConclusionMerge ABI 2 接收统一机制 ID、归属类型、因果身份、标签身份及紧凑 Trace marker 引用；C++ 返回首个 owner、合并动作与规范 ID 的来源位置。根因 ID 的唯一别名注册表在 C++，确定性、scheduler_state 包装及补充机制共享。blocker_ 只表达来源，不能产生另一组公开根因 ID；原内部 ID 变更时保存在 original_root_cause_id。Java 锁按 java_monitor、art_runtime_lock、mixed_java_locks 区分机制，具体 lock_group 与事件保留为证据。
+
+去重键为 (root_cause_scope, root_cause_id)。frame_thread 表示当前主线程、已匹配 RenderThread／CompThread；blocking_dependency 表示阻塞这些线程的上游依赖。已确认的帧参与者身份优先于旧 blocker_ 前缀，例如 RenderThread 唤醒主线程仍是帧内根因。Python 只装配实际线程、联合帧参与者、已证实 blocker 及递归依赖来源，C++ 判定归属；未知关联为 unresolved，不把邻近线程猜为阻塞来源。两种已知归属不得互相合并；同一已知归属与 ID 合并多个调用、线程、请求或锁位置，细节保留，不重复输出结论。unresolved 保守地要求共享完整 marker 或相同无 marker 身份，冲突请求及不完整证据不强行合并。模型候选不混入确定性结论。
+
+通用高负载首根因已覆盖的同一组调用，可以抑制 trace_mechanism、deterministic_explanation 或 trace_interval_work 的粗略复述；新增网络、GC、等待或状态因果调查不作为粗略复述。既有列表和新补充列表在 append_explanations 的同一组合点处理，普通帧、窗口、启动共用；逐帧复述筛选也批量委托同一 C++ 规则，不保留另一套 Python 子集判断。
+
+Python 恢复原始条目：首条名称、顺序和已计影响不被覆盖，同一事件的多种测量不相加。公开 ID 按用户要求统一；通用 function_load 被同组确切调用的具体机制证实时可采用该机制的规范 ID，保留原始标题。合并后的证据文本、原始 marker、锁事件和引用稳定去重，额外测量、线程／请求身份及机制细节保存在 merged_explanations；重复执行必须幂等且不得修改输入。C++ 整批验证后才发布 owner／action／canonical source，非法兄弟不写任何输出。新库缺少 ABI 时要求重新构建，不增加静默规则回退或公共配置。此为用户要求的去重与公开 ID 归一变化，不重生成冻结基线，不改变内部求解分支和统计测量。
+
+## 窗口 Fence 的 CompThread 联合事实（2026-10-15）
+
+FrameComposition ABI 1 在不可变 marker catalogue 上复用原反向链路，注册应用帧到 CompThread CommitLayers 的数值关联；每帧键为 thread_id、完整 start_ns、end_ns。查询复用 ScopePlanner 的精确身份和重复输入拒绝语义，同一帧关联多个不同合成标记时不选择其一；缺失链路不猜测近邻。原生索引独立拥有数字，不借用 Python 缓冲，可并发只读；FactQueryIndex 按 catalogue 代际和平台拥有索引，恢复时重新注册，不运输句柄。无当前 ABI 时明确要求重建原生库。
+
+窗口输入把已确认的 CompThread 范围交给既有 compose_frame_scope，与主线程和 RenderThread 共用一次联合事实装配及根因规则。CompThread 取当前匹配 CommitLayers 的完整半开区间，可晚于应用绘制结束，不改变应用帧身份与页面帧数；函数和父节点继续按线程／片段命名空间隔离。线程调度、优先级、阻塞和 Binder 证据保留各自身份，设备频率在完整联合时间范围只查询和使用一份。原主线程／RenderThread 交接扣除保持，不能把 CompThread 的时间误扣为应用线程等待。
+
+这是明确新增的业务取证范围：CompThread 的工作可以参与当前帧根因选择，采用既有根因名称、顺序及阈值，不新增一套规则。全短帧窗口仍走多帧区间解释；缩略图显示匹配线程，CompThread 上的高负载标记留在其泳道，调度表分别显示参与者。普通帧、启动及未匹配窗口继续既有范围，冻结基线不重新生成。
+
 ## 当前整模块调查与裁决接口
 
 Frame Engine ABI 11 在同次完整批次计算后返回五状态 Verdict：mechanism、实测贡献、supported、known。节点输入显式携带17类机制排除标志；C++ 决定函数负载、供给、优先级、锁／IO等待和递归依赖支持状态。Python 按原生 postorder 恢复函数、线程、证据、诊断和展示文字，不再次递归分析或选择状态根因。整帧节点与输出布局已改变，更新时必须重新构建 DLL／SO；旧库不能与新绑定混用。测量绑定 ABI 5、双帧 ABI 6 的组合能力还必须通过 Frame ABI 11 校验。
@@ -687,6 +705,38 @@ WorkerActivity 的 SDK 心跳和停止检查在复制的 contextvars 上下文�
 
 ### P4 受控分析子进程与结果集交付
 
+有序委托预算增量记账：DelegationHistory 只保存前缀 population／admitted，按已经消费的收据更新，恢复时按原有顺序重放 header；不再每个用例扫描全部历史。数值归并使用 DiagnosticCounters，额度 ceil(double population×ratio) 使用 DelegationBudget ABI 1，随后任意宽整数相减及零裁剪；不收窄到 int64，保留原双精度乘法、ceil 及异常优先级。配置比例、候选排序、cache-hit／admitted 记账和超时熔断不变，不重分配预算。新库缺 ABI 显式要求重建，不以 Python 静默替代。
+
+该记账已用于本机有序批次，只为共享预算的统一数值／历史契约打基础，尚不能让多节点各自运行 delegate。P4 多工作单元启用模型的显式门禁保留；还需集中候选人口与稳定分配、持久预算引用和跨单元受控调查接通，不能用比例平分或先完成先领取来替代这些约定。
+
+独立测量人口：新 case checkpoint 的 model_population（codrax-investigation-population/1）来自事实层 selected_target_jank_metrics，数值归并仍由 C++ DiagnosticCounters 完成，与 Codrax 是否启用、是否挑中代表帧无关。包含 target source ID／SHA-256、target_jank、complete 与 unmeasured_source_ids；target_no_jank 的已完整检测可以是测量零，unconfirmed／失败／不支持不能声明完整。这里不宣称未解析基线为零，也不是全 Trace／全版本净差指标。
+
+旧 delegation 字段、前缀记账、报告结果和缓存版本不变；旧文件没有新测量字段时保持 not_recorded，不能从 disabled 的 total_target_jank=0 推断真实人口。新字段可独立读取，不解码整份 receipt。CommittedCaseResults.populations 按封存源身份及顺序读取这些受信生产者头部，未知或未完整测量不得作为完整分配分母；实际冻结预算还须与候选快照／输入修订绑定，本扩展不解除多节点模型门禁。
+
+轻量持久交付：每个有新人口的 receipt entry 增加 population_ref，指向 codrax-case-population/1 小对象（1 MiB 有界），内含 receipt ObjectRef、batch_id、fingerprint 及人口。PublicationService 首次提交时仍校验大 receipt 的完整 SHA-256，并逐字段对照人口投影；不减少首次证据验证。后续 populations 只校验已提交 manifest／index／小人口对象，核对域、receipt ref、批次、指纹和冻结 target IDs／SHA 顺序，不再次打开大 receipt 或 Trace。无 population_ref 的旧条目保持 not_recorded，不为了补数重扫大结果。人口索引与正文均是 internal，不对用户提供下载；并非客户端可自报配额，冻结分配仍由服务端权威完成。
+
+任务人口冻结：ExecutionCoordinator.freeze_population 装配 PopulationSnapshots，读取全部已提交 Trace 单元的小投影，必须均 complete；总数经 C++ Counter 按语义顺序归并。codrax-population-snapshot/1（8 MiB 有界）绑定 task／request revision／request ref／全部 Trace commit ID 及内容摘要。对象写入在 SQL 外；短写事务复核当前请求、已封存计划、全部 Trace 提交、访问域和取消状态，再按任务／请求修订幂等登记 runtime_population。不能以子集或反序覆盖现有快照。缓存读取仅检查当前请求和该不可变对象身份／SHA，不重新收集分片；主报告提交不改变相同 Trace 事实的快照。
+
+冻结的是测量人口，不是候选集合或调查额度；尚未选择代表帧、重分配配额或启用并行 delegate。未知／未测量人口拒绝冻结，旧数据需要明确重新测量。后续预算选择和消费仍须另有冻结契约，不能把人口快照当作完整分布式 BudgetLedger。
+
+冻结预留方案（后续扩展）：coordinator.freeze_investigation 装配 InvestigationPlans，按人口快照的 unit／batch 顺序消费完整的小候选事实；同一 eligibility version／阈值必须一致。C++ DelegationOrder 排序语义候选，C++ Counter／DelegationBudget 以原有前缀人口和已预留数量计算本片额度，未用额度自然留在后续前缀；不按 worker 完成先后来领取。比例必须等于冻结请求，已启模型的旧完整分析拒绝再次预留，避免把未知既有委托当零。
+
+方案为 codrax-investigation-plan/1（8 MiB 有界），绑定 population_ref、政策及 candidate_ref，保存固定 observation／source 预留集合；runtime_investigation_plan 在 SQL 外写对象后短事务复核当前请求／取消／域及已冻结人口，任务修订内不可改策略或内容。语义预留不等于 source-ready 或已消费额度，源验证失败不自动换人；这是新冻结路径为消除时序漂移的显式预留语义，原 live delegate 行为和输出不变。原比例、先验阈值、正常排序不变，仍需另行接通输入重获取、核验和唯一消费／全局熔断，模型多单元门禁未解除。
+
+独立候选事实：受控 Trace 收据交付调用 codrax_runner.delegation_candidate_facts，复用同一个 _delegation_eligibility（受控 LLM 准入，不重判 C++ 根因），记录目标丢帧的 observation／source／metric 身份、排序所需 count／窗口及原 audit。仅读取两个准入阈值，不解析可执行路径、不暂存 Trace、不启动模型、不改变 findings。policy_version=single-frame-delegation-eligibility/1；source_readiness 始终 requires_source_validation，语义 eligible 不是可直接派发。候选字段超 7 MiB 标 unavailable／records=null，不能当成没有候选，也不阻断主报告。
+
+候选排序内核 DelegationOrder ABI 1 已接入现有 delegate：保留 count 降序、max(0,end-start) 降序、observation_id 升序、完全相同键稳定的旧约定。整数时间差在 C++ 用任意宽十进制精确运算，不转 double；混合浮点窗口沿原双精度减法，并用精确整数部分／小数比较避免大整数精度塌缩，UTF-8 正常 Unicode 字符顺序与 Python 字符顺序一致。Python 只装配紧凑列及投影选中引用；空集合早停，无旧 Python 排序回退。新增 ABI 缺失需显式重建，预算比例和候选准入不变。此是冻结选择的共用数值基础，不等于跨节点完整分配／消费已经完成。
+
+常见 int64 时间戳使用 perfsage_delegation_order_i64 紧凑通道：NumPy 装配连续 count／start／end 和 UTF-8 blob／offsets／lengths，C++ 借用 string_view，不逐行复制字符串；时间正差以 uint64 表示，允许跨度超过有符号 int64 而不溢出。其他合法大整数／混合浮点继续使用同一 C++ 模块的通用精确通道，不回退 Python 排序。通道选择只按数值布局，不改变选择语义或缓存。
+
+每份新 receipt 的 candidates_ref 指向 codrax-case-candidates/1（8 MiB 有界），绑定 receipt Ref、批次、指纹；首次发布完整对照大收据中的候选事实，后续只读小对象，校验域、身份、冻结目标归属和重复 observation。旧条目无引用为 not_recorded。正常恢复只选必要 header 字段，不读取候选元数据；历史无索引 codec 仍沿已有显式读取约定。配额／候选冻结选择、输入重获取验证和跨节点调用未接通，不解除模型门禁，不新增第二套准入或根因规则。
+
+整体 Trace 单元派生交付：trace-analysis 显式请求 capture_case_receipt，未分用例的整体分析在事实、取证、调查、验证完成后通过既有 pack／write_checkpoint 保存一份同 schema 收据；不重新查询原始 Trace、运行根因或制造空统计。该选项是执行交付要求，不进入用户 configuration、事实缓存或预算身份。普通 facade 默认不增加此 IO；engine-analysis 不隐式改变历史任务。成功 resume 只有同指纹单份收据存在才能沿用该派生交付。已走 case-batches 的原有收据路径不变；仍有多份收据或未实现的输入类型时保持显式门禁，不猜测文件顺序。
+
+多收据交付扩展：受控引擎按实际有序消费后的 ReceiptReference 序列写 case-receipts.json（case-receipt-order/1），而非 glob／hash 名称推断。节点核对安全文件名、唯一性、header fingerprint／batch_id，再复制 immutable 收据；多份的引用序列保存为 codrax-case-receipt-index/1（最多 4096 条、8 MiB），结果 envelope 只含 case_receipts_ref，仍限 64 KiB；inline 单份继续可读，与 index 不可并存。索引是 internal 派生元数据，不是用户下载文件。旧多份文件没有权威顺序时不猜测补索引，需要新任务。
+
+CommittedCaseResults 按工作单元、内部收据顺序消费，逐份核对源身份／side／SHA-256 对应 frozen inputs 的连续切片，结束必须准确覆盖全部；缺源、重复、反序、跨域都拒绝。统一报告将内部分片展开为原有 combine 输入，数值归并仍复用 C++，无需重新解析。此项仅扩充 P4 交付协议，不变更分析缓存或调查预算；发布时节点写方与汇总读方需统一支持 index/1，不能将旧读方忽略未知字段当作完整验收。前段“多份显式门禁”在存在新有序索引时由本扩展取代。
+
 ProcessWorkExecutor 只接收已冻结 WorkUnit／WorkLease，通过服务端 command_for 与 owner_factory 装配，客户端不能提供可执行命令。每个 grant 的私有目录不超过一个执行器；描述和完成收据各限制 64 KiB，不运输完整 Trace。拥有者登记后才打开随机 token 启动门。取消先登记 tombstone，取消早于启动也不能随后开跑；运行超时或失去租约终止自己的进程树，不凭裸 PID 杀死未知进程。
 
 Windows Job 用 ActiveProcesses 计数核对根及后代全部停止；根退出不等于完成停止证明。POSIX 未能证明进程组消失时保持未停止，不对可能复用的 PGID 强行发送信号。本轮实测 Windows 路径，Linux cgroup／进程组真实验收仍待完成。清理只针对登记 grant 的私有 scratch，先确认解析路径、拒绝链接及 junction；不删除外部 Trace、已保存产物或共享引擎工作区。后者需要单独 release_storage 证明，默认不宣称存储释放。
@@ -712,6 +762,10 @@ resume 只允许当前失败／取消／恢复状态，保存服务端 resume_ac
 ### P4 控制台持久提交与取消意图
 
 持久调度投影：runtime_unit_schedule 保存冻结 semantic_ordinal，runtime_dependency 保存同任务先序依赖，二者与单元登记同事务；旧计划初始化时仅对缺失投影解码一次，身份、请求、预算和 descriptor 不改。execution_snapshot 用 SQL 计数及依赖 anti-join 按页返回 ready 身份，不读取整计划 descriptor，不向工作流传大型输入。claim 同样以依赖索引核对已提交屏障；已租用、未封存和取消／终态计划不再作为 ready 暴露。此为运行 metadata，不迁入 C++ 计算内核。
+
+大 DAG 补充：result-assembly 的持久 descriptor（含依赖列表）允许最多 8 MiB；删除依赖后的执行主体仍限 64 KiB，其他阶段仍沿原完整 64 KiB 限制。仅扩大服务端关系元数据，不扩大进程 envelope／RPC。依赖按 512 身份页批量查询父任务和 ordinal，逐原顺序执行原错误判定，边以 executemany 同事务写入（PostgreSQL cursor pipeline）；不逐边解码 parent descriptor 或等待逐条网络往返。稳定 unit_id／descriptor digest、依赖屏障、封存和恢复约定不变。
+
+TaskRepository.result_snapshot(task_id) 用一条 LEFT JOIN 语句同时读取权威请求修订及按 semantic_ordinal／unit_id 排序的提交引用；保留未提交项为 None，区分空计划和未知任务。CommittedCaseResults 不再对每单元独立查询提交，避免 N+1 连接，也不混读不同数据库语句时刻的请求／提交视图。对象校验与读取在 SQL 结束后进行；这是 metadata／IO 编排，不是 Python 统计或根因决策。
 
 持续补位：snapshot.dispatch_limit 是部署给出的工作流在途上限，不是用户 configuration workers。工作流保持稳定身份到 Activity handle 的映射，任一完成即消费并重新查询补位，不等待整页；排队尚未 claim 的身份不重复提交。实际跨节点 CPU／驻留总容量仍由仓库 grant 裁决。取消和失败先取消、等待所有在途 Activity 收尾，再请求有停止证明的终态。continue-as-new 提示到达时停止接纳、排空在途后续接，不丢失活动或重新分配调查预算。调度命令序列改变属于工作流版本变更，正式发布须先排空旧工作流或使用 Temporal Worker versioning；不能对旧历史宣称无条件回放兼容。当前尚未切换生产控制台。
 

@@ -161,15 +161,13 @@ def frame_mechanism_results(findings, *, eligible_ids=None, audit_out=None, mark
         if (finding.get('hypotheses') or [{}])[0].get('mechanism')=='excluded_by_constraint':continue
         if audit_out is not None and investigation['diagnostics']:
             audit_out[identity]=investigation['diagnostics']
-        output[identity]=append_explanations(output[identity],investigation['causes'],preserve_primary=False)
-        output[identity]=append_explanations(output[identity],scheduler_state_explanations(finding),preserve_primary=False)
+        output[identity]=append_explanations(output[identity],investigation['causes'],preserve_primary=False,context=finding)
+        output[identity]=append_explanations(output[identity],scheduler_state_explanations(finding),preserve_primary=False,context=finding)
         from .rare_marker_work import rare_marker_work
-        output[identity]=append_explanations(output[identity],rare_marker_work(finding,marker_history or {},policy),preserve_primary=False)
-        output[identity]=append_explanations(output[identity],phase_work_explanations(finding,phase_work_references,policy),preserve_primary=False)
-        from .evidence_dedup import primary_function_evidence, repeats_primary_evidence
-        from .results import _display_hypothesis
-        primary_evidence=primary_function_evidence(finding,_display_hypothesis(finding))
-        output[identity]=[cause for cause in output[identity] if not repeats_primary_evidence(primary_evidence,cause)]
+        output[identity]=append_explanations(output[identity],rare_marker_work(finding,marker_history or {},policy),preserve_primary=False,context=finding)
+        output[identity]=append_explanations(output[identity],phase_work_explanations(finding,phase_work_references,policy),preserve_primary=False,context=finding)
+        # Keep specific mechanism evidence until composition with the primary;
+        # the native merger can then assign both paths the same public root ID.
         # Supplementary entries follow the primary, even when no old mechanism exists.
         output[identity]=[dict(row,rank=index+2) for index,row in enumerate(output[identity])]
     return output

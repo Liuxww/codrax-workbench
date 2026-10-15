@@ -36,6 +36,14 @@ class ExecutionCoordinator:
     def ready_units(self,task_id):
         return self.repository.ready_units(task_id)
 
+    def freeze_population(self,objects,task_id,request_revision):
+        from .population_snapshot import PopulationSnapshots
+        return PopulationSnapshots(self.repository,objects).freeze(task_id,request_revision)
+
+    def freeze_investigation(self,objects,task_id,request_revision,ratio):
+        from .investigation_plan import InvestigationPlans
+        return InvestigationPlans(self.repository,objects).freeze(task_id,request_revision,ratio)
+
     def finalize(self,task_id,request_revision):
         result=self.publication.finalize_if_current(task_id,request_revision)
         if self.managed_sources is not None:

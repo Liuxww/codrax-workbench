@@ -45,8 +45,10 @@ def explain_startup(row,facts):
             hypotheses=[dict(scheduler_transitions=result.get('scheduler_transitions'))])))
     if not causes and not diagnostics:return
     from .explanations import append_explanations
-    from .evidence_dedup import repeats_primary_evidence
-    causes=[cause for cause in causes if not any(repeats_primary_evidence(primary,cause)
-                                               for primary in primary_evidence)]
-    row['supplementary_explanations']=append_explanations([],causes)
+    from .evidence_dedup import filter_primary_restatements
+    for primary in primary_evidence:causes=filter_primary_restatements(primary,causes)
+    row['supplementary_explanations']=append_explanations([],causes,context=dict(thread_id=row['thread_id'],result=dict(
+        frame_thread_facts=[dict(thread_id=track['thread_id']) for track in row.get('execution_tracks') or []
+                            if track.get('thread_role')=='render'],
+        sleep_investigation=dict(blocker_ranking=row.get('critical_dependencies') or []))))
     row['explanation_audit']=dict(queries=used,max_queries=limit,diagnostics=diagnostics)

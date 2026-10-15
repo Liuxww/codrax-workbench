@@ -14,6 +14,8 @@ def project_causes(target, charts, causes=None):
     if causes is None:
         investigation = (target.get('comparison') or {}).get('investigation') or {}
         causes = investigation.get('causes') or []
+    from ..analysis.conclusion_merge import merge_conclusions
+    causes=[dict(cause,rank=index+1) for index,cause in enumerate(merge_conclusions(causes,target))]
     for cause in causes:
         for side, field in (('target', 'trace_markers'), ('baseline', 'baseline_trace_markers')):
             window = (charts or {}).get(side)

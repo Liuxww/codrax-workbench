@@ -33,6 +33,10 @@ class _PostgresConnection:
         # Statements belong to this adapter/repository; values are always bound.
         return self.connection.execute(sql.replace('?','%s'),parameters)
 
+    def executemany(self,sql,parameters):
+        with self.connection.cursor() as cursor:
+            cursor.executemany(sql.replace('?','%s'),parameters)
+
 
 class PostgreSQLDatabase:
     dialect='postgresql'

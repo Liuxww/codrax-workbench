@@ -256,9 +256,9 @@ def test_disjoint_blocker_intervals_use_one_batch_and_keep_each_interval(monkeyp
                                    waker_tid=20, exited_state='sleep')]})
     batches = []
     original = pipeline.query_snapshot
-    def query(facts, requests, backend):
+    def query(facts, requests, backend, **options):
         batches.append([(r['start_time_us'], r['end_time_us']) for r in requests])
-        return original(facts, requests, backend)
+        return original(facts, requests, backend, **options)
     monkeypatch.setattr(pipeline, 'query_snapshot', query)
     investigation = pipeline._sleep_investigations(raw, 10, 0, 5_000_000, [], 'python', {}, {})
     assert batches == [[(0, 2000), (3000, 5000)]]

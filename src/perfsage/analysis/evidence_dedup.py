@@ -4,7 +4,8 @@
 def primary_function_evidence(finding, hypothesis):
     """Expose provenance only; do not change the primary's accounting."""
     tid = finding.get('thread_id')
-    joint = bool((finding.get('result') or {}).get('android_frame_scope')) and hypothesis.get('mechanism') != 'sleep_dependency'
+    result=finding.get('result') or {}
+    joint = bool(result.get('android_frame_scope') or result.get('joint_frame_scope')) and hypothesis.get('mechanism') != 'sleep_dependency'
     if hypothesis.get('mechanism') == 'sleep_dependency':
         detail = hypothesis.get('sleep_detail') or {}
         tid = detail.get('blocker_thread_id')
@@ -20,20 +21,12 @@ def primary_function_evidence(finding, hypothesis):
             continue
         if function.get('start_ns') is None or function.get('end_ns') is None:
             continue
-        a = max(finding['start_ns'], function['start_ns'])
-        b = min(finding['end_ns'], function['end_ns'])
+        left,right=result.get('frame_analysis_interval_ns') or (finding['start_ns'],finding['end_ns'])
+        a = max(left, function['start_ns'])
+        b = min(right, function['end_ns'])
         if b > a:
             markers.append(dict(name=name, thread_id=function.get('thread_id',tid), start_ns=a, end_ns=b))
     return dict(primary_function=name, primary_function_markers=markers)
-
-
-def _keys(markers):
-    keys = set()
-    for marker in markers:
-        if any(marker.get(key) is None for key in ('name', 'thread_id', 'start_ns', 'end_ns')):
-            return set()
-        keys.add((str(marker['thread_id']), marker['name'], marker['start_ns'], marker['end_ns']))
-    return keys
 
 
 def repeats_primary_evidence(primary, cause):
@@ -42,11 +35,13 @@ def repeats_primary_evidence(primary, cause):
     Never deduplicate on names alone, parent containment, or temporal proximity.
     Specific causal investigations remain separate even at the same callsite.
     """
-    if cause.get('source') != 'trace_mechanism':
-        return False
-    if any(cause.get(key) for key in ('network_detail', 'state_hypothesis', 'gc_detail',
-                                    'wait_detail', 'explanation_of_primary')):
-        return False
-    original = _keys(primary.get('primary_function_markers') or [])
-    supplemental = _keys(cause.get('trace_markers') or [])
-    return bool(original and supplemental and supplemental <= original)
+    from .conclusion_merge import plan
+    return plan([primary,cause])[1]==(0,2)
+
+
+def filter_primary_restatements(primary,causes):
+    """Transport one frame's candidates in the same native decision batch."""
+    if not causes or not primary.get('primary_function_markers'):return list(causes)
+    from .conclusion_merge import plan
+    decisions=plan([primary]+list(causes))[1:]
+    return [cause for cause,(owner,action) in zip(causes,decisions) if (owner,action)!=(0,2)]

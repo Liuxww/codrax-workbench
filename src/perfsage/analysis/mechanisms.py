@@ -209,10 +209,10 @@ def mechanism_label(identity):
 
 def identified_mechanism(identity,function_name=''):
     """Canonicalize existing IDs or an evidenced function, never prose titles."""
-    aliases={'shader_compilation':'shader_compile','blocker_shader_compile':'shader_compile'}
+    from .conclusion_merge import canonical_identity
     if identity=='function_load' and _SHADER.search(str(function_name or '')):
         return 'shader_compile'
-    return aliases.get(identity,identity)
+    return canonical_identity(identity)[0]
 
 
 def _candidate(identity,title,rows,minimum_ns,source,family=None,details='',mark_rows=None):

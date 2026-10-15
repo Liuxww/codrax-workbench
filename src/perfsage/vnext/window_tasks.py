@@ -217,7 +217,7 @@ def cancel_window_task(workspace,run_id):
     return window_task_status(workspace,run_id)
 
 
-def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,source_lifecycle=None,execution_workers=None):
+def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,source_lifecycle=None,execution_workers=None,capture_case_receipt=False):
     """External queue calls this synchronously; leases prevent duplicate workers.
 
     Fence checkpoints are committed per source, with successful rows retained.
@@ -226,12 +226,14 @@ def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,so
     """
     if execution_workers is not None and (type(execution_workers) is not int or not 1<=execution_workers<=64):
         raise ValueError('execution_workers must be an integer in 1..64')
+    if type(capture_case_receipt) is not bool:raise ValueError('derived receipt request must be boolean')
     catalog=_catalog(workspace);owner=uuid4().hex
     gate=PublicationGate(workspace,run_id)
     with gate.hold():
         with catalog.db(write=False) as db:
             request,status,cancelled,_=_task(db,run_id)
             lease=db.execute('SELECT lease_until FROM window_task WHERE run_id=?',(run_id,)).fetchone()[0]
+        if capture_case_receipt and request['kind']!='trace':raise ValueError('derived case receipt is only supported for Trace tasks')
         if status=='completed' or (status=='running' and lease>time()):return dict(run_id=run_id,status=status)
         if cancelled and not resume:return dict(run_id=run_id,status='cancelled')
         if status!='queued' and not resume:raise ValueError('task needs explicit resume')
@@ -302,6 +304,7 @@ def execute_window_task(workspace,run_id,*,resume=False,defer_retention=False,so
             else:
                 options=dict(source_lifecycle=source_lifecycle) if request.get('planned_sources') else {}
                 if execution_workers is not None:options['workers']=execution_workers
+                if capture_case_receipt:options['capture_case_receipt']=True
                 result=analyze_run(execution,resume=resume,publication_guard=publication_guard,**options)
         elif request['kind']=='startup':
             append_event(run,stage='startup',finished=0,unit='startups')

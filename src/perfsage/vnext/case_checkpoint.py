@@ -13,20 +13,31 @@ def checkpoint_header(checkpoint):
     if 'admitted' not in summary:delegation.pop('admitted')
     header={key:checkpoint.get(key) for key in ('schema','fingerprint','batch_id','reusable')}
     header['delegation']=delegation
+    from .case_population import measure,validate
+    population=checkpoint.get('model_population')
+    population=validate(population) if population is not None else measure(checkpoint['receipt'].get('facts'))
+    if population is not None:header['model_population']=population
+    if checkpoint.get('candidate_facts') is not None:header['candidate_facts']=checkpoint['candidate_facts']
     return header
 
 
 def write_checkpoint(path,checkpoint):
     """One indexed durable receipt, with independently selectable budget header."""
     from .result_store import write_result
-    return write_result(path,dict(checkpoint,delegation=checkpoint_header(checkpoint)['delegation']))
+    header=checkpoint_header(checkpoint)
+    saved=dict(checkpoint,delegation=header['delegation'])
+    if 'model_population' in header:saved['model_population']=header['model_population']
+    return write_result(path,saved)
 
 
-def read_checkpoint_header(path):
+def read_checkpoint_header(path,*,include_metadata=True):
     from .result_store import ResultReader
     reader=ResultReader(path)
     if reader.has_field('delegation'):
-        return reader.read(('schema','fingerprint','batch_id','reusable','delegation'))
+        keys=('schema','fingerprint','batch_id','reusable','delegation')
+        if include_metadata and reader.has_field('model_population'):keys+=('model_population',)
+        if include_metadata and reader.has_field('candidate_facts'):keys+=('candidate_facts',)
+        return reader.read(keys)
     # Historic receipt codec remains a data read, not a second writer/engine.
     return checkpoint_header(reader.read())
 
@@ -38,6 +49,7 @@ class ReceiptReference:
     fingerprint: str
     batch_id: str
     delegation: dict
+    model_population: dict=None
 
     @classmethod
     def from_checkpoint(cls,path,checkpoint):
@@ -45,7 +57,10 @@ class ReceiptReference:
 
     @classmethod
     def from_header(cls,path,header):
-        return cls(Path(path),header['fingerprint'],header['batch_id'],dict(header['delegation']))
+        from .case_population import validate
+        population=header.get('model_population')
+        return cls(Path(path),header['fingerprint'],header['batch_id'],dict(header['delegation']),
+            validate(population) if population is not None else None)
 
     def load(self):
         from .result_store import read_result

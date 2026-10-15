@@ -20,7 +20,10 @@ def supplemental(markers):
 def test_same_calls_different_wall_metric_are_not_second_conclusion():
     first=primary();before=deepcopy(first)
     extra=supplemental(first['primary_function_markers'][:1])
-    assert append_explanations([first],[extra])==[first]
+    output=append_explanations([first],[extra])
+    assert len(output)==1 and output[0]['root_cause']==first['root_cause']
+    assert output[0]['root_cause_id']=='android_rv_create' and output[0]['original_root_cause_id']=='function_load'
+    assert output[0]['impact_duration_ms']==23.34
     assert first==before and first['impact_duration_ms']==23.34
 
 

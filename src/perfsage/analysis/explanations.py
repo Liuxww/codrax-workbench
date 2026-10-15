@@ -585,40 +585,41 @@ def is_unresolved_placeholder(title):
                     '长帧原因待确认','帧间隔原因待确认','Fence关联帧原因待确认'}
 
 
-def append_explanations(existing,causes, *, preserve_primary=True):
+def append_explanations(existing,causes, *, preserve_primary=True,context=None):
     """Preserve concrete primary causes; omit unknown placeholders when explained."""
     from .lock_owners import JAVA_LOCK_KINDS, classify_java_lock_cause, split_java_lock_cause, merge_java_lock_causes
     from .impact import prioritize_conclusions
-    from .evidence_dedup import repeats_primary_evidence
+    from .conclusion_merge import merge_conclusions,identify_conclusions
+    existing=identify_conclusions(existing,context,normalize=False)
+    causes=identify_conclusions(causes,context,normalize=False)
+    def same_scope(first,second):
+        return first.get('root_cause_scope','unresolved')==second.get('root_cause_scope','unresolved')
     output=[]
     existing_groups=[group for index,item in enumerate(existing)
                      for group in ([classify_java_lock_cause(item)] if preserve_primary and index==0
                                    else split_java_lock_cause(item))]
     for item in existing_groups:
         position=next((index for index,row in enumerate(output) if item.get('lock_group') and
-                       row.get('lock_group')==item['lock_group']),None)
+                       row.get('lock_group')==item['lock_group'] and same_scope(row,item)),None)
         if position is None:output.append(item)
         else:output[position]=merge_java_lock_causes(output[position],item,
                                preserve_impact=preserve_primary and position==0)
-    seen={item.get('root_cause_id') for item in output}
     for cause in [group for cause in prioritize_conclusions(causes,preserve_primary=False)
                   for group in split_java_lock_cause(cause)]:
-        if existing and preserve_primary and repeats_primary_evidence(existing[0],cause):
-            continue
         same_group=next((item for item in output if cause.get('lock_group') and
-                         item.get('lock_group')==cause['lock_group']),None)
+                         item.get('lock_group')==cause['lock_group'] and same_scope(item,cause)),None)
         # Compatibility for old Java conclusions whose markers have no
         # parseable grouping evidence. Never use this fallback for known groups.
         if same_group is None and not cause.get('lock_group') and cause['root_cause_id']=='android_monitor_wait':
             same_group=next((item for item in output if item.get('root_cause_id')=='lock_contention'
-                            and item.get('lock_kind') in JAVA_LOCK_KINDS and not item.get('lock_group')),None)
+                            and item.get('lock_kind') in JAVA_LOCK_KINDS and not item.get('lock_group') and same_scope(item,cause)),None)
         if same_group is not None:
             position=output.index(same_group)
             output[position]=merge_java_lock_causes(same_group,cause,
                                 preserve_impact=preserve_primary and position==0)
             continue
-        if cause['root_cause_id'] in seen and not cause.get('lock_group'):continue
-        seen.add(cause['root_cause_id']);output.append(dict(cause,rank=len(output)+1))
+        output.append(dict(cause,rank=len(output)+1))
+    output=merge_conclusions(output,context)
     output=[classify_java_lock_cause(item) for item in output]
     output=prioritize_conclusions(output, preserve_primary=bool(existing) and preserve_primary)
     concrete=[item for item in output if item.get('root_cause') and

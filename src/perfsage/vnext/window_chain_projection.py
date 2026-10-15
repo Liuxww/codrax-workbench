@@ -59,6 +59,7 @@ def causes(details):
         if detail['evidence_status']!='supported' or detail['impact_ms']<1 or detail['conclusion'] in seen:continue
         seen.add(detail['conclusion']);frame=detail['frame']
         output.append(dict(root_cause=detail['conclusion'],root_cause_id='fence_stage:'+frame['role'],
+            state_hypothesis=detail['hypothesis'],
             source='fence_chain',supplementary=True,impact_duration_ms=detail['impact_ms'],
             thread_id=frame['thread_id'],start_ns=frame['start_ns'],end_ns=frame['end_ns'],
             evidence='%s；整链影响 %.2f ms（%.1f%%）；%s'%(frame.get('thread_name') or '',detail['impact_ms'],

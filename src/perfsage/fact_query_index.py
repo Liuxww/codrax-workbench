@@ -26,9 +26,19 @@ class FactQueryIndex:
         self._thread_context_lock=Lock()
         self._query_scope=local()
         self._source_query_session=None
+        self._composition_indexes={}
+        self._composition_lock=Lock()
         self._investigation_session=None
         self._investigation_session_lock=Lock()
         self._empty_source_mapping={}
+
+    def composition_index(self,rows,platform,create):
+        """Own native frame associations for one immutable marker generation."""
+        with self._composition_lock:
+            entry=self._composition_indexes.get(platform)
+            if entry is None or entry[0] is not rows or entry[1]!=len(rows):
+                entry=(rows,len(rows),create());self._composition_indexes[platform]=entry
+            return entry[2]
 
     def investigation_session(self,states,functions,wakes,graph,factory):
         """One immutable source registration, independent of the selected thread."""

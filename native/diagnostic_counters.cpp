@@ -1,9 +1,11 @@
 #include "kernel_api.h"
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
 #include <locale>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -39,9 +41,81 @@ bool real(const std::string& value,double& out) {
     return stream&&!stream.rdbuf()->in_avail()&&std::isfinite(out);
 }
 struct Counter {std::string number="0";double value=0;bool floating=false;};
+struct Duration {std::string whole="0";double fraction=0;bool infinite=false;};
+int compare(const Duration& a,const Duration& b) {
+    if(a.infinite!=b.infinite)return a.infinite?1:-1;
+    if(a.whole.size()!=b.whole.size())return a.whole.size()>b.whole.size()?1:-1;
+    if(a.whole!=b.whole)return a.whole>b.whole?1:-1;
+    if(a.fraction!=b.fraction)return a.fraction>b.fraction?1:-1;
+    return 0;
+}
 }
 
 PERFSAGE_KERNEL int perfsage_diagnostic_counters_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_delegation_budget_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_delegation_order_abi(){return 1;}
+PERFSAGE_KERNEL int perfsage_delegation_order_i64(const double* counts,const int64_t* starts,const int64_t* ends,
+        const char* text,size_t bytes,const size_t* offsets,const size_t* sizes,size_t n,int64_t* output) try {
+    if(n&&(!counts||!starts||!ends||!text||!offsets||!sizes||!output))return 2;
+    std::vector<uint64_t> spans(n);std::vector<std::string_view> names(n);std::vector<size_t> order(n);
+    for(size_t i=0;i<n;++i) {
+        if(std::isnan(counts[i])||offsets[i]>bytes||sizes[i]>bytes-offsets[i])return 2;
+        spans[i]=ends[i]>starts[i]?static_cast<uint64_t>(ends[i])-static_cast<uint64_t>(starts[i]):0;
+        names[i]=std::string_view(text+offsets[i],sizes[i]);order[i]=i;
+    }
+    std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b) {
+        if(counts[a]!=counts[b])return counts[a]>counts[b];
+        if(spans[a]!=spans[b])return spans[a]>spans[b];
+        return names[a]<names[b];
+    });
+    for(size_t i=0;i<n;++i)output[i]=static_cast<int64_t>(order[i]);return 0;
+}catch(...){return 4;}
+PERFSAGE_KERNEL int perfsage_delegation_order(const double* counts,const int64_t* floating,
+        const char* const* starts,const size_t* start_sizes,const char* const* ends,const size_t* end_sizes,
+        const char* const* ids,const size_t* id_sizes,size_t n,int64_t* output) try {
+    if(n&&(!counts||!floating||!starts||!start_sizes||!ends||!end_sizes||!ids||!id_sizes||!output))return 2;
+    std::vector<Duration> durations(n);std::vector<std::string> names(n);std::vector<size_t> order(n);
+    for(size_t i=0;i<n;++i) {
+        if(std::isnan(counts[i])||!starts[i]||!ends[i]||!ids[i])return 2;
+        const std::string a(starts[i],start_sizes[i]),b(ends[i],end_sizes[i]);auto& duration=durations[i];
+        if(floating[i]) {
+            double left=0,right=0;
+            if(!real(a,left)||!real(b,right))return 6;
+            const double span=std::max(0.0,right-left);duration.infinite=std::isinf(span);
+            if(!duration.infinite) {
+                const double whole=std::floor(span);duration.fraction=span-whole;
+                std::ostringstream stream;stream.imbue(std::locale::classic());stream<<std::fixed<<std::setprecision(0)<<whole;
+                duration.whole=stream.str();
+            }
+        } else {
+            if(!integer(a)||!integer(b))return 2;
+            duration.whole=add(b,a[0]=='-'?a.substr(1):"-"+a);
+            if(duration.whole[0]=='-')duration.whole="0";
+        }
+        names[i]=std::string(ids[i],id_sizes[i]);order[i]=i;
+    }
+    std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b) {
+        if(counts[a]!=counts[b])return counts[a]>counts[b];
+        const int span=compare(durations[a],durations[b]);
+        if(span)return span>0;
+        return names[a]<names[b];
+    });
+    for(size_t i=0;i<n;++i)output[i]=static_cast<int64_t>(order[i]);
+    return 0;
+}catch(...){return 4;}
+PERFSAGE_KERNEL int perfsage_delegation_ceiling(double population,double ratio,
+        char* output,size_t capacity,size_t* length) try {
+    if(!output||!length)return 2;
+    const double product=population*ratio;
+    if(std::isnan(product))return 5;
+    if(!std::isfinite(product))return 6;
+    const double ceiling=std::ceil(product);
+    std::ostringstream stream;stream.imbue(std::locale::classic());
+    stream<<std::fixed<<std::setprecision(0)<<(ceiling==0?0:ceiling);
+    const auto text=stream.str();
+    if(text.size()>capacity)return 3;
+    std::copy(text.begin(),text.end(),output);*length=text.size();return 0;
+}catch(...){return 4;}
 PERFSAGE_KERNEL int perfsage_counter_positive_difference(const char* a,size_t an,
         const char* b,size_t bn,char* out,size_t capacity,size_t* length) try {
     if(!a||!b||!out||!length)return 2;

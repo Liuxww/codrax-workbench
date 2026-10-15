@@ -71,7 +71,7 @@ def java_lock_events(markers):
 
 def classify_java_lock_cause(cause):
     """Add detail without changing root identity, rank or impact accounting."""
-    if (cause.get('root_cause_id') not in ('lock_contention', 'android_monitor_wait') and
+    if (cause.get('root_cause_id') not in JAVA_LOCK_KINDS|{'lock_contention', 'android_monitor_wait'} and
             not str(cause.get('root_cause_id') or '').startswith(('scheduler_repeated_','java_lock_'))):
         return cause
     if (cause.get('root_cause_id') == 'lock_contention' and cause.get('lock_kind') and

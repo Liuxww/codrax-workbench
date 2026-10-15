@@ -52,6 +52,7 @@ def scheduler_state_explanations(finding):
         detail=branch['reason'] if state=='runnable' else wait_evidence_text(branch)
         if branch['reason'] not in detail:detail+='；'+branch['reason']
         causes.append(dict(root_cause_id='scheduler_state_'+state, root_cause=title,
+            thread_id=finding.get('thread_id'),
             evidence='%s 占比 %.1f%%；%s' % (state,shares.get(state,(result.get('states_ns') or {}).get(state,0)/duration)*100,
                                            detail)+transition_detail,
             impact_duration_ms=impact/1e6, scheduler_state=state,

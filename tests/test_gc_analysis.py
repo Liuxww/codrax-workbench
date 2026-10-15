@@ -122,4 +122,5 @@ def test_startup_uses_same_gc_rule_without_rewriting_original_stages():
     raw['functions']['20'][0]['name']='Alloc young concurrent copying GC'
     explain_startup(row,facts)
     assert row['flow_analysis']==before
-    assert any(c['root_cause_id']=='gc_completion_wait' for c in row['supplementary_explanations'])
+    assert any(c['root_cause_id']=='gc_pause' and c.get('original_root_cause_id')=='gc_completion_wait'
+               for c in row['supplementary_explanations'])

@@ -65,8 +65,8 @@ def _focus(frames,findings):
                    if row.get('status')=='supported' and row.get('source') not in ('llm','codrax')}
         for conclusion in frame.get('target',{}).get('analysis_results',[]):
             title=conclusion.get('root_cause') or '原因未明确'
-            confirmed=conclusion.get('root_cause_id') in supported
-            key=(conclusion.get('root_cause_id'),title,confirmed)
+            confirmed=conclusion.get('root_cause_id') in supported or conclusion.get('original_root_cause_id') in supported
+            key=(conclusion.get('root_cause_id'),conclusion.get('root_cause_scope','unresolved'),title,confirmed)
             bucket=buckets.setdefault(key,dict(ids=set(),executions=set(),evidence=[]))
             bucket['ids'].add(identity)
             execution=finding.get('scope',{}).get('test_case_execution_id')
@@ -75,7 +75,7 @@ def _focus(frames,findings):
             if evidence and evidence not in bucket['evidence']:bucket['evidence'].append(evidence)
     html='<section class="operation-focus"><h3>重点发现</h3>'
     if not buckets:return html+'<p>当前没有已输出的目标帧结论；不能据此判断该操作正常。</p></section>'
-    for (_,title,confirmed),bucket in buckets.items():
+    for (_,_,title,confirmed),bucket in buckets.items():
         label='已取证问题' if confirmed else '待确认结论 / 候选'
         html+='<div class="operation-finding" data-problem-title="%s"><h4>%s <small>%s</small></h4><p>%d 个目标帧观测 · %d 次执行</p>'%(escape(title,quote=True),escape(title),label,len(bucket['ids']),len(bucket['executions']))
         html+='<details><summary>查看证据摘要与执行记录</summary><p>执行 ID：%s</p>'%escape('、'.join(sorted(bucket['executions'])) or '未提供')

@@ -39,6 +39,15 @@ SCHEMA=(
     'CREATE TABLE IF NOT EXISTS runtime_outbox(message_id TEXT PRIMARY KEY,task_id TEXT NOT NULL,'
     'revision BIGINT NOT NULL,action TEXT NOT NULL,payload TEXT NOT NULL,delivered BIGINT NOT NULL DEFAULT 0)',
     'CREATE INDEX IF NOT EXISTS runtime_outbox_pending ON runtime_outbox(delivered,task_id,revision,message_id)',
+    'CREATE TABLE IF NOT EXISTS runtime_population(task_id TEXT NOT NULL REFERENCES runtime_task(task_id),'
+    'request_revision BIGINT NOT NULL,source_digest TEXT NOT NULL,ref TEXT NOT NULL,PRIMARY KEY(task_id,request_revision))',
+    'CREATE TABLE IF NOT EXISTS runtime_investigation_plan(task_id TEXT NOT NULL REFERENCES runtime_task(task_id),'
+    'request_revision BIGINT NOT NULL,population_ref TEXT NOT NULL,policy_digest TEXT NOT NULL,ref TEXT NOT NULL,'
+    'PRIMARY KEY(task_id,request_revision))',
+    'CREATE INDEX IF NOT EXISTS runtime_investigation_plan_ref ON runtime_investigation_plan(ref)',
+    'CREATE TABLE IF NOT EXISTS runtime_investigation_item(plan_key TEXT NOT NULL,observation_id TEXT NOT NULL,'
+    'source_id TEXT NOT NULL,state TEXT NOT NULL,execution_digest TEXT,unit_id TEXT,owner_id TEXT,fence_epoch BIGINT,'
+    'result_ref TEXT,PRIMARY KEY(plan_key,observation_id))',
 )
 
 
@@ -80,9 +89,9 @@ class DurableTaskRepository:
     def _schedule(self,db,unit):
         db.execute('INSERT INTO runtime_unit_schedule VALUES(?,?,?) ON CONFLICT(unit_id) DO NOTHING',
             (unit.unit_id,unit.task_id,unit.semantic_ordinal))
-        for dependency in unit.dependencies:
-            db.execute('INSERT INTO runtime_dependency VALUES(?,?) ON CONFLICT(unit_id,dependency_id) DO NOTHING',
-                (unit.unit_id,dependency))
+        if unit.dependencies:
+            db.executemany('INSERT INTO runtime_dependency VALUES(?,?) ON CONFLICT(unit_id,dependency_id) DO NOTHING',
+                [(unit.unit_id,dependency) for dependency in unit.dependencies])
 
     def _read_task(self,db,task_id,lock=False):
         return db.execute('SELECT * FROM runtime_task WHERE task_id=?'+
@@ -133,8 +142,14 @@ class DurableTaskRepository:
             return task
 
     def register_unit(self,unit):
-        payload=encode(asdict(unit));digest=content_digest(asdict(unit))
-        if len(payload.encode('utf8'))>65536:raise ValueError('work descriptor exceeds 64 KiB')
+        descriptor=asdict(unit);payload=encode(descriptor);digest=content_digest(descriptor)
+        # DAG edges are durable metadata, transported separately by reference.
+        # The executable descriptor body still has the original RPC limit.
+        body=dict(descriptor,dependencies=())
+        if len(encode(body).encode('utf8'))>65536:raise ValueError('work descriptor exceeds 64 KiB')
+        if unit.stage!='result-assembly' and len(payload.encode('utf8'))>65536:
+            raise ValueError('work descriptor exceeds 64 KiB')
+        if len(payload.encode('utf8'))>8*1024*1024:raise ValueError('work dependency metadata exceeds 8 MiB')
         with self.database.transaction(write=True) as db:
             task=_task(self._read_task(db,unit.task_id,True))
             if task.cancel_revision is not None or task.status in ('completed','failed','cancelled') or unit.request_revision!=task.request_revision:
@@ -145,12 +160,18 @@ class DurableTaskRepository:
             sealed=self._read_task(db,unit.task_id)['plan_digest']
             existing=db.execute('SELECT descriptor_digest FROM runtime_unit WHERE unit_id=?',(unit.unit_id,)).fetchone()
             if sealed and existing is None:raise Conflict('work plan is sealed')
-            for dependency in unit.dependencies:
-                parent=db.execute('SELECT task_id,descriptor FROM runtime_unit WHERE unit_id=?',(dependency,)).fetchone()
-                if parent is None or parent['task_id']!=unit.task_id:
-                    raise Conflict('dependencies must be registered in the same task')
-                if _unit(parent['descriptor']).semantic_ordinal>=unit.semantic_ordinal:
-                    raise Conflict('dependencies must precede the unit in the frozen plan')
+            for offset in range(0,len(unit.dependencies),512):
+                page=unit.dependencies[offset:offset+512]
+                rows=db.execute('SELECT u.unit_id,u.task_id,s.semantic_ordinal FROM runtime_unit u '
+                    'LEFT JOIN runtime_unit_schedule s ON s.unit_id=u.unit_id WHERE u.unit_id IN ('+
+                    ','.join('?' for _ in page)+')',page).fetchall()
+                parents={row['unit_id']:row for row in rows}
+                for dependency in page:
+                    parent=parents.get(dependency)
+                    if parent is None or parent['task_id']!=unit.task_id:
+                        raise Conflict('dependencies must be registered in the same task')
+                    if parent['semantic_ordinal'] is None or parent['semantic_ordinal']>=unit.semantic_ordinal:
+                        raise Conflict('dependencies must precede the unit in the frozen plan')
             db.execute('INSERT INTO runtime_unit(unit_id,task_id,descriptor,descriptor_digest,status) '
                 'VALUES(?,?,?,?,?) ON CONFLICT(unit_id) DO NOTHING',
                 (unit.unit_id,unit.task_id,payload,digest,'ready'))
@@ -246,6 +267,148 @@ class DurableTaskRepository:
             return frozenset(row['unit_id'] for row in db.execute(
                 'SELECT c.unit_id FROM runtime_commit c JOIN runtime_unit u ON u.unit_id=c.unit_id WHERE u.task_id=?',
                 (task_id,)).fetchall())
+
+    def result_snapshot(self,task_id):
+        """One statement freezes task revision and ordered immutable commits."""
+        with self.database.transaction() as db:
+            rows=db.execute('SELECT t.*,u.descriptor,c.unit_id,c.commit_id,c.content_digest,c.artifacts '
+                'FROM runtime_task t LEFT JOIN runtime_unit u ON u.task_id=t.task_id '
+                'LEFT JOIN runtime_unit_schedule s ON s.unit_id=u.unit_id '
+                'LEFT JOIN runtime_commit c ON c.unit_id=u.unit_id WHERE t.task_id=? '
+                'ORDER BY s.semantic_ordinal,u.unit_id',(task_id,)).fetchall()
+        if not rows:raise KeyError('unknown task')
+        return _task(rows[0]),tuple((_unit(row['descriptor']),_commit(row) if row['commit_id'] is not None else None)
+            for row in rows if row['descriptor'] is not None)
+
+    def save_population_snapshot(self,task_id,request_revision,commits,ref):
+        """Fence an immutable measurement snapshot; object IO already finished."""
+        if ref.schema_version!='codrax-population-snapshot/1':raise ValueError('invalid population snapshot schema')
+        digest=content_digest(commits)
+        with self.database.transaction(write=True) as db:
+            row=self._read_task(db,task_id,True);task=_task(row)
+            if (not row['plan_digest'] or task.request_revision!=request_revision or task.cancel_revision is not None
+                    or task.status in ('cancelled','failed')):raise Conflict('population snapshot request is no longer current')
+            if ref.access_domain!=task.request_ref.access_domain:raise PermissionError('population snapshot domain differs')
+            rows=db.execute('SELECT u.unit_id,u.descriptor,c.commit_id,c.content_digest FROM runtime_unit u '
+                'JOIN runtime_unit_schedule s ON s.unit_id=u.unit_id LEFT JOIN runtime_commit c ON c.unit_id=u.unit_id '
+                'WHERE u.task_id=? ORDER BY s.semantic_ordinal,u.unit_id',(task_id,)).fetchall()
+            actual=[(value['unit_id'],value['commit_id'],value['content_digest']) for value in rows
+                if json.loads(value['descriptor'])['stage']=='trace-analysis']
+            if not actual or any(value[1] is None for value in actual) or content_digest(actual)!=digest:
+                raise Conflict('population snapshot must cover every committed Trace unit')
+            db.execute('INSERT INTO runtime_population VALUES(?,?,?,?) ON CONFLICT(task_id,request_revision) DO NOTHING',
+                (task_id,request_revision,digest,encode(asdict(ref))))
+            saved=db.execute('SELECT source_digest,ref FROM runtime_population WHERE task_id=? AND request_revision=?',
+                (task_id,request_revision)).fetchone()
+            if saved['source_digest']!=digest or json.loads(saved['ref'])!=asdict(ref):
+                raise Conflict('frozen population differs from committed snapshot')
+        return ref
+
+    def population_snapshot(self,task_id,request_revision):
+        with self.database.transaction() as db:
+            row=db.execute('SELECT t.*,p.ref AS population_ref FROM runtime_task t LEFT JOIN runtime_population p '
+                'ON p.task_id=t.task_id AND p.request_revision=t.request_revision WHERE t.task_id=?',(task_id,)).fetchone()
+        task=_task(row)
+        if task.request_revision!=request_revision or task.cancel_revision is not None or task.status in ('cancelled','failed'):
+            raise Conflict('population snapshot request is no longer current')
+        return task,ObjectRef(**json.loads(row['population_ref'])) if row['population_ref'] else None
+
+    def investigation_plan(self,task_id,request_revision,policy_digest):
+        task,population=self.population_snapshot(task_id,request_revision)
+        with self.database.transaction() as db:
+            row=db.execute('SELECT * FROM runtime_investigation_plan WHERE task_id=? AND request_revision=?',
+                (task_id,request_revision)).fetchone()
+        if row is None:return None
+        if population is None or row['policy_digest']!=policy_digest or json.loads(row['population_ref'])!=asdict(population):
+            raise Conflict('frozen investigation policy differs; use a new request')
+        return ObjectRef(**json.loads(row['ref']))
+
+    def save_investigation_plan(self,task_id,request_revision,population,policy_digest,ref,*,selected=()):
+        if ref.schema_version!='codrax-investigation-plan/1':raise ValueError('invalid investigation plan schema')
+        if len({row[0] for row in selected})!=len(selected):raise ValueError('duplicate selected observation')
+        with self.database.transaction(write=True) as db:
+            task=_task(self._read_task(db,task_id,True))
+            if task.request_revision!=request_revision or task.cancel_revision is not None or task.status in ('cancelled','failed'):
+                raise Conflict('investigation request is no longer current')
+            if ref.access_domain!=task.request_ref.access_domain:raise PermissionError('investigation plan domain differs')
+            saved=db.execute('SELECT ref FROM runtime_population WHERE task_id=? AND request_revision=?',
+                (task_id,request_revision)).fetchone()
+            if not saved or json.loads(saved['ref'])!=asdict(population):raise Conflict('investigation population is not frozen')
+            values=(task_id,request_revision,encode(asdict(population)),policy_digest,encode(asdict(ref)))
+            db.execute('INSERT INTO runtime_investigation_plan VALUES(?,?,?,?,?) '
+                'ON CONFLICT(task_id,request_revision) DO NOTHING',values)
+            row=db.execute('SELECT * FROM runtime_investigation_plan WHERE task_id=? AND request_revision=?',
+                (task_id,request_revision)).fetchone()
+            if (row['population_ref'],row['policy_digest'],row['ref'])!=values[2:]:
+                raise Conflict('frozen investigation plan differs')
+            key=content_digest(asdict(ref))
+            existing=db.execute('SELECT observation_id,source_id FROM runtime_investigation_item WHERE plan_key=? '
+                'ORDER BY observation_id',(key,)).fetchall()
+            if existing and [(row['observation_id'],row['source_id']) for row in existing]!=sorted(selected):
+                raise Conflict('frozen selected identities differ')
+            if selected:
+                db.executemany("INSERT INTO runtime_investigation_item(plan_key,observation_id,source_id,state) "
+                    "VALUES(?,?,?,'reserved') ON CONFLICT(plan_key,observation_id) DO NOTHING",
+                    [(key,observation,source) for observation,source in selected])
+        return ref
+
+    def _consumer(self,db,lease,plan):
+        row=db.execute('SELECT task_id FROM runtime_unit WHERE unit_id=?',(lease.unit_id,)).fetchone()
+        if not row:raise StaleLease('consumer unit missing')
+        parent=db.execute('SELECT task_id,request_revision FROM runtime_investigation_plan WHERE ref=?',
+            (encode(asdict(plan)),)).fetchone()
+        if not parent:raise PermissionError('investigation plan is not registered')
+        tasks={identity:_task(self._read_task(db,identity,True)) for identity in sorted({row['task_id'],parent['task_id']})}
+        task=tasks[row['task_id']];origin=tasks[parent['task_id']]
+        if origin.request_revision!=parent['request_revision'] or origin.cancel_revision is not None or origin.status in ('cancelled','failed'):
+            raise StaleLease('investigation origin no longer current')
+        if task.request_ref.schema_version!='codrax-deepening-task/1' or task.task_id==origin.task_id:
+            raise PermissionError('consumption requires a separate deepening task')
+        row=db.execute('SELECT * FROM runtime_unit WHERE unit_id=?'+self.database.row_lock,(lease.unit_id,)).fetchone()
+        unit=_unit(row['descriptor'])
+        grant=db.execute('SELECT state FROM runtime_grant WHERE grant_ref=?',(lease.grant_ref,)).fetchone()
+        if (task.cancel_revision is not None or task.status in ('cancelled','failed','completed')
+                or row['status']!='leased' or row['owner_id']!=lease.owner_id or row['fence_epoch']!=lease.fence_epoch
+                or row['grant_ref']!=lease.grant_ref or row['expires_at']<=self.clock() or not grant or grant['state']!='active'):
+            raise StaleLease('consumer owner or request no longer current')
+        if unit.stage!='frame-deepening' or unit.budget_slice_ref!=plan or plan.access_domain!=task.request_ref.access_domain:
+            raise PermissionError('consumer does not own this frozen plan')
+        return content_digest([asdict(task.request_ref),[asdict(ref) for ref in unit.input_refs]])
+
+    def begin_investigation(self,lease,plan,observation_id,source_id):
+        with self.database.transaction(write=True) as db:
+            execution=self._consumer(db,lease,plan);key=content_digest(asdict(plan))
+            row=db.execute('SELECT * FROM runtime_investigation_item WHERE plan_key=? AND observation_id=?'+
+                self.database.row_lock,(key,observation_id)).fetchone()
+            if not row or row['source_id']!=source_id:raise PermissionError('observation was not reserved')
+            if row['state']=='complete':
+                if row['execution_digest']!=execution:raise Conflict('completed investigation has different execution input')
+                return ObjectRef(**json.loads(row['result_ref']))
+            if row['state']!='reserved':raise Conflict('investigation already started; outcome requires reconciliation')
+            db.execute("UPDATE runtime_investigation_item SET state='running',execution_digest=?,unit_id=?,owner_id=?,fence_epoch=? "
+                'WHERE plan_key=? AND observation_id=?',(execution,lease.unit_id,lease.owner_id,lease.fence_epoch,key,observation_id))
+        return None
+
+    def investigation_result(self,lease,plan,observation_id):
+        with self.database.transaction(write=True) as db:
+            execution=self._consumer(db,lease,plan)
+            row=db.execute('SELECT * FROM runtime_investigation_item WHERE plan_key=? AND observation_id=?',
+                (content_digest(asdict(plan)),observation_id)).fetchone()
+            if not row:raise PermissionError('observation was not reserved')
+            if row['state']=='reserved':return None
+            if row['state']!='complete':raise Conflict('investigation outcome requires reconciliation; do not reinvoke')
+            if row['execution_digest']!=execution:raise Conflict('investigation execution input differs')
+            return ObjectRef(**json.loads(row['result_ref']))
+
+    def finish_investigation(self,lease,plan,observation_id,result):
+        if result.access_domain!=plan.access_domain:raise PermissionError('investigation result domain differs')
+        with self.database.transaction(write=True) as db:
+            self._consumer(db,lease,plan)
+            changed=db.execute("UPDATE runtime_investigation_item SET state='complete',result_ref=? WHERE plan_key=? "
+                "AND observation_id=? AND state='running' AND unit_id=? AND owner_id=? AND fence_epoch=?",
+                (encode(asdict(result)),content_digest(asdict(plan)),observation_id,lease.unit_id,lease.owner_id,lease.fence_epoch)).rowcount
+            if changed!=1:raise StaleLease('investigation owner changed')
+        return result
 
     def execution_snapshot(self,task_id,limit,unit_timeout_seconds):
         if type(limit) is not int or limit<1:raise ValueError('snapshot page must be positive')

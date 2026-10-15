@@ -201,6 +201,7 @@ def _collect_pair_candidates(packet, *, constraints=None, policy=None):
                     if status!=2:continue
                     witness=dict(function=name)
                     candidates.append(dict(root_cause=name+'执行增加',
+                        state_hypothesis=dict(mechanism='function_load',function=name),
                         _evidence_prefix=('%s：独占 Running 目标 %.2f ms / %d 次，基线 %.2f ms / %d 次；执行增量 '%(
                             name,detail.get('target_exclusive_running_ns',0)/1e6,detail.get('target_calls',0),
                             detail.get('baseline_exclusive_running_ns',0)/1e6,detail.get('baseline_calls',0))),
@@ -212,6 +213,7 @@ def _collect_pair_candidates(packet, *, constraints=None, policy=None):
             supply=view.get('_pair_baseline_supply') or {}
             basis='供给不足反事实影响' if primary==1 and supply.get('coverage_ratio',0)>=.8 else '对应状态总量上界'
             candidates.append(dict(root_cause=_root_cause_label(hypothesis)+'加重',
+                state_hypothesis=hypothesis,
                 _evidence_prefix=wait_evidence_text(hypothesis)+'；目标机制贡献 %.2f ms，基线%s %.2f ms，保守增量 '%(
                     measured/1e6,basis,bound/1e6),
                 trace_markers=_markers(target,hypothesis),baseline_trace_markers=_markers(baseline,hypothesis),
@@ -224,6 +226,7 @@ def _collect_pair_candidates(packet, *, constraints=None, policy=None):
                 if len(candidates)>=len(rows):break
                 bound=int(rows[len(candidates),3])
                 candidates.append(dict(root_cause='GC完成等待增加',
+                    state_hypothesis=dict(mechanism=cause['root_cause_id']),
                     _evidence_prefix=cause['evidence']+'；基线区间 Sleep %.2f ms，GC等待保守增量 '%(bound/1e6),
                     trace_markers=cause['trace_markers'],baseline_trace_markers=[],
                     investigation_detail=cause['investigation_detail']))
@@ -260,5 +263,7 @@ def _project_pair_candidates(packet,candidate_groups,decision):
     output['explained_ns']=int(final[1]);output['unexplained_ns']=int(final[2])
     output['status']={0:'unexplained',6:'partial',7:'explained'}.get(int(final[0]),output['status'])
     for rank,cause in enumerate(output['causes'],1):cause['rank']=rank
+    from .conclusion_merge import merge_conclusions
+    output['causes']=[dict(cause,rank=index+1) for index,cause in enumerate(merge_conclusions(output['causes'],target))]
     return output
 

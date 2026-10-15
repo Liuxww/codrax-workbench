@@ -22,6 +22,7 @@ from .cross_frame import hypothesis_impact_ns,hypothesis_signature
 LOG=logging.getLogger(__name__)
 RESULT_SCHEMA="perfsage-codrax-frame-result/1"
 CODRAX_INTEGRATION_VERSION='codrax-integration/9-direct-binary-handoff'
+CODRAX_ELIGIBILITY_VERSION='single-frame-delegation-eligibility/1'
 CODRAX_ROOT_CAUSE_SCHEMA=2
 CODRAX_CAUSAL_QUALIFIERS={'proven','frame_unproven','not_applicable'}
 CODRAX_IMPACT_CALIBERS={'effective_attribution','window_projection'}
@@ -182,6 +183,54 @@ def _delegation_eligibility(finding,config):
     if residual<float(config['min_residual_duration_ms'])*1_000_000:
         return dict(detail,reason='residual_below_minimum')
     return dict(detail,eligible=True,reason='large_unexplained_single_frame_residual')
+
+
+def delegation_candidate_facts(findings,config):
+    """Freeze the existing semantic policy; do not stage sources or invoke a model."""
+    if config is not None and not isinstance(config,dict):raise ValueError('codrax: expected object')
+    names=('max_deterministic_explained_ratio','min_residual_duration_ms')
+    policy=validate_config(dict({name:config[name] for name in names if name in (config or {})},enabled=False))
+    rules={name:policy[name] for name in ('max_deterministic_explained_ratio','min_residual_duration_ms')}
+    records=[]
+    for finding in findings:
+        if finding.get('side')!='target' or finding.get('metric_kind')!='jank':continue
+        audit=_delegation_eligibility(finding,policy)
+        records.append(dict(observation_id=finding['observation_id'],source_id=finding['source_id'],
+            metric_id=finding.get('metric_id'),count=finding.get('count') or 0,
+            start_ns=finding.get('start_ns') or 0,end_ns=finding.get('end_ns') or 0,
+            thread_id=finding.get('thread_id'),audit=audit))
+    value=dict(schema='codrax-candidate-facts/1',status='complete',policy_version=CODRAX_ELIGIBILITY_VERSION,policy=rules,
+        source_readiness='requires_source_validation',records=records)
+    if len(json.dumps(value,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode())>7*1024*1024:
+        value.update(status='unavailable',records=None,reason='candidate_metadata_limit')
+    return value
+
+
+def validate_candidate_facts(value):
+    fields={'schema','status','policy_version','policy','source_readiness','records'}
+    if not isinstance(value,dict) or set(value)-{'reason'}!=fields or value['schema']!='codrax-candidate-facts/1':
+        raise ValueError('invalid candidate facts')
+    if value['source_readiness']!='requires_source_validation' or not isinstance(value['policy_version'],str):
+        raise ValueError('invalid candidate policy identity')
+    policy=value['policy']
+    if not isinstance(policy,dict) or set(policy)!={'max_deterministic_explained_ratio','min_residual_duration_ms'}:
+        raise ValueError('invalid candidate policy')
+    validate_config(dict(policy,enabled=False))
+    if value['status']=='unavailable':
+        if value.get('reason')!='candidate_metadata_limit' or value['records'] is not None:raise ValueError('invalid unavailable candidates')
+        return value
+    if value['status']!='complete' or not isinstance(value['records'],list):raise ValueError('invalid candidate availability')
+    identities=set()
+    for row in value['records']:
+        if not isinstance(row,dict) or set(row)!={'observation_id','source_id','metric_id','count','start_ns','end_ns','thread_id','audit'}:
+            raise ValueError('invalid candidate record')
+        if any(not isinstance(row[name],str) or not row[name] for name in ('observation_id','source_id')):
+            raise ValueError('invalid candidate identity')
+        if row['observation_id'] in identities:raise ValueError('duplicate candidate observation')
+        identities.add(row['observation_id'])
+        if not isinstance(row['audit'],dict) or type(row['audit'].get('eligible')) is not bool:
+            raise ValueError('invalid candidate audit')
+    return value
 
 
 def _normalize_result(payload,request=None):
@@ -523,10 +572,11 @@ def delegate(run_dir,findings,sources,config,cancel_check=None,total_target_jank
         if row.get('side')=='target' and row.get('metric_kind')=='jank':
             key=row.get('metric_id') or row['observation_id']
             totals[key]=max(totals.get(key,0),float(row.get('count') or 1))
-    total_jank=sum(totals.values()) if total_target_jank is None else max(0,float(total_target_jank))
+    from ..analysis.diagnostic_counters import reduce,delegation_quota
+    total_jank=reduce([list(totals.values())])[0] if total_target_jank is None else max(0,float(total_target_jank))
     prior=config.get('_prior_delegation',{})
-    population=total_jank+float(prior.get('population',0))
-    quota=max(0,math.ceil(population*config['max_delegation_ratio'])-int(prior.get('admitted',0)))
+    population=reduce([[total_jank,float(prior.get('population',0))]])[0]
+    quota=delegation_quota(population,config['max_delegation_ratio'],prior.get('admitted',0))
     summary.update(total_target_jank=total_jank,delegation_limit=quota,timeout_count=0,circuit_open=False)
     by_source={row['source_id']:row for row in sources}
     eligible=[]
@@ -548,8 +598,8 @@ def delegate(run_dir,findings,sources,config,cancel_check=None,total_target_jank
         if audit['eligible']:eligible.append(finding)
         else:
             reason=audit['reason'];summary['ineligible_reasons'][reason]=summary['ineligible_reasons'].get(reason,0)+1
-    eligible.sort(key=lambda row:(-float(row.get('count') or 0),
-        -max(0,row.get('end_ns',0)-row.get('start_ns',0)),row['observation_id']))
+    from ..analysis.diagnostic_counters import delegation_order
+    eligible=delegation_order(eligible)
     summary['eligible']=len(eligible);selected=eligible[:quota]
     summary['admitted']=len(selected)
     summary['deferred']=len(eligible)-len(selected)

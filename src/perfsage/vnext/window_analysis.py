@@ -246,11 +246,20 @@ def _collect_interval_fence_gaps(raw, plan: IntervalChartPlan, lookback_ns, thre
 
 
 def _interval_trace_chart(raw, frames, swaps, fence_markers, start_ns, end_ns,
-                          lookback_ns, backend, *, threshold_ns=None, facts_query=None):
+                          lookback_ns, backend, *, threshold_ns=None, facts_query=None, composition_scopes=()):
     """Compose bounded fact collection and pure interval chart projection."""
     plan = _plan_interval_chart(raw.get('first_ns'), frames, swaps, fence_markers, start_ns, end_ns, lookback_ns)
     if plan is None:
         return None
+    if composition_scopes:
+        from dataclasses import replace
+        beginning=min([plan.beginning]+[r['start_ns'] for r in composition_scopes])
+        right=max([end_ns]+[r['end_ns'] for r in composition_scopes])
+        tids=list(dict.fromkeys(plan.tids+[r['thread_id'] for r in composition_scopes]))
+        queries=[dict(plan.queries[0],thread_id=tid,start_time_us=beginning//1000,
+            end_time_us=(right+999)//1000,frame_start_ns=beginning,frame_end_ns=right,
+            _single_thread_scope=True) for tid in tids]
+        plan=replace(plan,beginning=beginning,end_ns=right,tids=tids,queries=queries)
     query = query_snapshot if facts_query is None else facts_query
     tracks, truncated = _collect_interval_tracks(raw, plan, backend, query)
     if not tracks:
@@ -259,7 +268,11 @@ def _interval_trace_chart(raw, frames, swaps, fence_markers, start_ns, end_ns,
     highlights = ((plan.main_tid, _DOFRAME, '应用绘帧'),
                   (plan.render_tid, _SWAP, 'Buffer 提交'),
                   (plan.fence_tid, _PRESENT, 'PresentFence 等待'))
-    return project_interval_chart(plan, tracks, truncated, gaps, highlights)
+    chart=project_interval_chart(plan, tracks, truncated, gaps, highlights)
+    if composition_scopes:
+        chart['focus']['end_ms']=(end_ns-plan.beginning)/1e6
+        chart['interval_regions'][-1]['end_ms']=chart['focus']['end_ms']
+    return chart
 def _renderthread_swaps(raw, start_ns, end_ns, application_thread_ids=(),
                         application_frames=()):
     """Find submissions inside same-process RenderThread frames with matching IDs.
@@ -824,6 +837,10 @@ def _select_window_scope(request: WindowRequest, trace: WindowTrace, *, facts_qu
             analysis_depth='deep' if decision['kind']=='long_frame' else 'shallow',
             include_scheduler_transitions=True,include_frame_trace=True,max_wakeup_depth=8,max_wakeup_nodes=256,
             **({} if decision['kind']=='long_frame' else dict(investigation_profile='none'))) for r,(a,b) in zip(candidates,bounds)]
+        from ..analysis.fence_chain import composition_scopes
+        associated=composition_scopes(raw,candidates,raw.get('_analysis_platform',request.frame_platform)) if candidates else []
+        for query,scopes in zip(queries,associated):
+            if scopes:query['_frame_composition_scopes']=scopes
         decision.update(frame_search_status='found' if frames else 'not_found',frame_search_source='application_frames',
             frame_location_source='legacy_fence' if decision.get('present_fence_gap') else 'application_markers')
         return WindowSelection(interval,bounds,candidates,_fence_markers(raw,start_ns,end_ns),decision,
@@ -856,6 +873,7 @@ def _analyze_window_candidates(request: WindowRequest, selection: WindowSelectio
     details = []
     inputs=[]
     for frame, (left, right), fact in zip(candidates, bounds, facts):
+        left,right=fact.get('frame_analysis_interval_ns') or (left,right)
         observation = dict(thread_id=frame['thread_id'],
                            start_ns=left, end_ns=right, result=fact,
                            scope=dict(platform=frame.get('platform'),
@@ -1027,11 +1045,16 @@ def _collect_window_interval(request: WindowRequest, facts_query: FactsQuery, se
     explanations = []
     explanation_diagnostics = []
     if kind == 'fence-gap' and frame_decision['kind'] in ('short_frames', 'fence_frame'):
+        composition_by_owner=defaultdict(dict)
+        for query in selection.queries:
+            for scope in query.get('_frame_composition_scopes') or []:
+                composition_by_owner[query['thread_id']][(scope['thread_id'],scope['start_ns'],scope['end_ns'])]=scope
+        compositions=[scope for scopes in composition_by_owner.values() for scope in scopes.values()]
         context_fences = _fence_markers(raw, max(0, start_ns-lookback_ns), end_ns)
         interval_chart = _interval_trace_chart(raw, frames, swaps, context_fences,
                                                start_ns, end_ns, lookback_ns, backend,
                                                threshold_ns=_fence_gap_threshold_ns(request,frame_decision),
-                                               facts_query=facts_query)
+                                               facts_query=facts_query,composition_scopes=compositions)
         if interval_chart:
             interval_trace_evidence = dict(title='区间及前序 Trace 证据',
                                            description='同一时间轴对照应用主线程、同进程 RenderThread 与 PresentFence 线程；浅黄为观测区间。',
@@ -1041,14 +1064,20 @@ def _collect_window_interval(request: WindowRequest, facts_query: FactsQuery, se
         work_start = max(0, start_ns-lookback_ns)
         work_threads = list(dict.fromkeys(frame['thread_id'] for frame in ownership_frames))
         work_threads.extend(tid for tid in swaps.get('thread_ids', []) if tid not in work_threads)
-        work_facts = facts_query(raw, [dict(thread_id=tid, start_time_us=work_start//1000,
+        work_queries=[dict(thread_id=tid, start_time_us=work_start//1000,
                                             end_time_us=(end_ns+999)//1000, analysis_depth='shallow', investigation_profile='none',include_scheduler_transitions=True)
-                                       for tid in work_threads], backend) if work_threads else []
-        for tid, fact in zip(work_threads, work_facts):
+                                       for tid in work_threads]
+        work_queries.extend(dict(thread_id=scope['thread_id'],start_time_us=scope['start_ns']//1000,
+            end_time_us=(scope['end_ns']+999)//1000,_attributed_interval_ns=(scope['start_ns'],scope['end_ns']),
+            _single_thread_scope=True,analysis_depth='shallow',investigation_profile='none',
+            include_scheduler_transitions=True) for scope in compositions)
+        work_facts = facts_query(raw,work_queries,backend) if work_queries else []
+        for query, fact in zip(work_queries, work_facts):
+            tid=query['thread_id'];left,right=query.get('_attributed_interval_ns') or (work_start,end_ns)
             interval_work.extend(interval_image_work_hypotheses(dict(thread_id=tid,
-                                                                     start_ns=work_start, end_ns=end_ns, result=fact),policy))
+                                                                     start_ns=left, end_ns=right, result=fact),policy))
             from ..analysis.pipeline import investigate, scheduler_state_explanations
-            investigation = investigate(dict(thread_id=tid, start_ns=work_start, end_ns=end_ns,
+            investigation = investigate(dict(thread_id=tid, start_ns=left, end_ns=right,
                                              constraints=request.constraints,
                                              scope=dict(platform=next((frame.get('platform') for frame in ownership_frames
                                                                        if frame['thread_id'] == tid), None)), result=fact), policy)

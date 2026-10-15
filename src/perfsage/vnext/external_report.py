@@ -84,6 +84,6 @@ def _frame_summary(frame):
     summary={key:frame[key] for key in ('frame_key','baseline_match','app_name','test_scene_name','operation_ordinal','atom_scene_operation') if key in frame}
     target=frame.get('target') or {}
     summary['target']={'root_cause':target.get('root_cause'),'problem_causes':target.get('problem_causes') or [],'analysis_results':[
-        {key:cause[key] for key in ('root_cause_id','root_cause','evidence') if key in cause}
+        {key:cause[key] for key in ('root_cause_id','root_cause_scope','original_root_cause_id','root_cause','evidence') if key in cause}
         for cause in target.get('analysis_results') or []]}
     return summary

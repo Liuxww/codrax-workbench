@@ -117,6 +117,8 @@ def _check_native(path):
         counter_abi=int(library.perfsage_diagnostic_counters_abi())
     capabilities['diagnostic_counter_reduction']=counter_abi==1 and hasattr(library,'perfsage_diagnostic_counters')
     capabilities['derived_inventory_counts']=counter_abi==1 and hasattr(library,'perfsage_counter_positive_difference')
+    capabilities['delegation_budget']=hasattr(library,'perfsage_delegation_budget_abi') and library.perfsage_delegation_budget_abi()==1
+    capabilities['delegation_order']=hasattr(library,'perfsage_delegation_order_abi') and library.perfsage_delegation_order_abi()==1
     context_abi=None
     if hasattr(library,'perfsage_trace_context_abi'):
         library.perfsage_trace_context_abi.restype=ctypes.c_int
@@ -164,6 +166,12 @@ def _check_native(path):
         hasattr(library,'perfsage_select_fence_window') and hasattr(library,'perfsage_fence_explanation_coverage') and
         hasattr(library,'perfsage_rank_window_fence_impacts') and hasattr(library,'perfsage_match_application_frames'))
     capabilities['legacy_fence_scope']=hasattr(library,'perfsage_select_legacy_fence')
+    capabilities['conclusion_merge']=(hasattr(library,'perfsage_conclusion_merge_abi') and
+        int(library.perfsage_conclusion_merge_abi())==2 and all(hasattr(library,name) for name in (
+            'perfsage_merge_conclusions','perfsage_conclusion_identity')))
+    capabilities['frame_composition_association']=(hasattr(library,'perfsage_frame_composition_abi') and
+        int(library.perfsage_frame_composition_abi())==1 and all(hasattr(library,name) for name in (
+            'perfsage_frame_composition_create','perfsage_frame_composition_query','perfsage_frame_composition_free')))
     capabilities['fence_application_range']=(fence_chain_abi==6 and
         hasattr(library,'perfsage_fence_application_range'))
     capabilities['problem_statistics']=all(hasattr(library,name) for name in ('perfsage_problem_impacts','perfsage_problem_totals'))

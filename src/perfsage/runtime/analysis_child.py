@@ -49,7 +49,7 @@ def execute(unit,objects,engine_root,*,execution_workers,execution_namespace=Non
     else:raise ValueError('unsupported engine request schema')
     from ..vnext import tasks
     result=tasks.execute_task(workspace,request['run_id'],resume=request['resume'],defer_retention=True,
-        execution_workers=execution_workers)
+        execution_workers=execution_workers,capture_case_receipt=unit['stage']=='trace-analysis')
     return _deliver_result(objects,ref,workspace,request,result,execution_workers)
 
 
@@ -91,25 +91,66 @@ def deliver_assets(objects,ref,workspace,run_id,status,artifacts,execution_worke
         directory=analysis_path.parent/'case-checkpoints'
         # A planned case execution is one engine batch. Do not reorder a
         # larger legacy multi-batch task by its hashed checkpoint filenames.
+        order=analysis_path.parent/'case-receipts.json'
         paths=list(directory.glob('*.json'))
-        if len(paths)==1:
-            path=paths[0]
+        entries=None
+        if order.is_file():
+            from .source_materialization import validate_local_path
+            validate_local_path(order)
+            with order.open('rb') as stream:raw=stream.read(8*1024*1024+1)
+            if len(raw)>8*1024*1024:raise ValueError('receipt order exceeds bounded size')
+            index=json.loads(raw)
+            if set(index)!={'schema','fingerprint','receipts'} or index['schema']!='case-receipt-order/1':
+                raise ValueError('invalid engine receipt order')
+            entries=index['receipts']
+            if not isinstance(entries,list) or not 1<=len(entries)<=4096:raise ValueError('invalid receipt population')
+            names=[]
+            for entry in entries:
+                if (not isinstance(entry,dict) or set(entry)!={'filename','batch_id'} or not isinstance(entry['filename'],str)
+                        or not re.fullmatch(r'[A-Za-z0-9_-]+\.json',entry['filename'])):
+                    raise ValueError('unsafe receipt filename')
+                names.append(entry['filename'])
+            if len(set(names))!=len(names):raise ValueError('duplicate receipt in engine order')
+            paths=[directory/name for name in names]
+        elif len(paths)!=1:paths=[] # Historical tasks have no authoritative multi-shard order.
+        for ordinal,path in enumerate(paths):
             from .source_materialization import validate_local_path
             validate_local_path(path)
             header=read_checkpoint_header(path)
             if header['schema']!='case-checkpoint/1':raise ValueError('unsupported derived case receipt')
+            if entries is not None and (header['fingerprint']!=index['fingerprint'] or header['batch_id']!=entries[ordinal]['batch_id']):
+                raise ValueError('receipt differs from engine order')
             with path.open('rb') as stream:
                 saved=objects.put(stream,schema_version='codrax-case-receipt/1',access_domain=ref.access_domain)
-            case_receipts.append(dict(ref=asdict(saved),batch_id=header['batch_id'],fingerprint=header['fingerprint'],visibility='internal'))
+            entry=dict(ref=asdict(saved),batch_id=header['batch_id'],fingerprint=header['fingerprint'],visibility='internal')
+            if header.get('model_population') is not None:
+                record=dict(receipt_ref=asdict(saved),batch_id=header['batch_id'],fingerprint=header['fingerprint'],
+                    population=header['model_population'])
+                population=objects.put(BytesIO(encode(record).encode()),schema_version='codrax-case-population/1',access_domain=ref.access_domain)
+                entry['population_ref']=asdict(population)
+            if header.get('candidate_facts') is not None:
+                record=dict(receipt_ref=asdict(saved),batch_id=header['batch_id'],fingerprint=header['fingerprint'],
+                    candidates=header['candidate_facts'])
+                raw=encode(record).encode()
+                if len(raw)>8*1024*1024:raise ValueError('candidate facts exceed bounded size')
+                candidates=objects.put(BytesIO(raw),schema_version='codrax-case-candidates/1',access_domain=ref.access_domain)
+                entry['candidates_ref']=asdict(candidates)
+            case_receipts.append(entry)
     resolved=None
     if analysis_path is not None:
         with (analysis_path.parent/'import.json').open('r',encoding='utf8') as stream:configuration=json.load(stream)['config']
         raw=encode(configuration).encode()
         if len(raw)>65536:raise ValueError('resolved configuration exceeds descriptor limit')
         resolved=objects.put(BytesIO(raw),schema_version='codrax-resolved-configuration/1',access_domain=ref.access_domain)
-    receipt=encode(dict(schema='codrax-engine-result-set/1',status=status,run_id=run_id,
+    value=dict(schema='codrax-engine-result-set/1',status=status,run_id=run_id,
         execution_workers=execution_workers,members=members,case_receipts=case_receipts,
-        resolved_configuration=asdict(resolved) if resolved else None))
+        resolved_configuration=asdict(resolved) if resolved else None)
+    if len(case_receipts)>1:
+        raw=encode(case_receipts).encode()
+        if len(raw)>8*1024*1024:raise ValueError('receipt index exceeds bounded size')
+        index_ref=objects.put(BytesIO(raw),schema_version='codrax-case-receipt-index/1',access_domain=ref.access_domain)
+        value.update(case_receipts=[],case_receipts_ref=asdict(index_ref))
+    receipt=encode(value)
     if len(receipt.encode('utf8'))>65536:raise ValueError('result manifest exceeds 64 KiB')
     return objects.put(BytesIO(receipt.encode('utf8')),schema_version='codrax-engine-result-set/1',access_domain=ref.access_domain)
 
