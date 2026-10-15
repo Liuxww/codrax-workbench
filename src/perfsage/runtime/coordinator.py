@@ -44,6 +44,10 @@ class ExecutionCoordinator:
         from .investigation_plan import InvestigationPlans
         return InvestigationPlans(self.repository,objects).freeze(task_id,request_revision,ratio)
 
+    def register_deepening(self,objects,plan_ref,profile_ref):
+        from .deepening import DeepeningTasks
+        return DeepeningTasks(self.repository,objects).register(plan_ref,profile_ref)
+
     def finalize(self,task_id,request_revision):
         result=self.publication.finalize_if_current(task_id,request_revision)
         if self.managed_sources is not None:

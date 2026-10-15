@@ -38,7 +38,9 @@ def test_empty_target_skips_baseline_copy_parse_query_and_still_publishes(tmp_pa
     assert result['ledgers']['overall']['delta'] is None
     assert all(path.is_file() for path in traces)
     assert not (run/'case-caches').exists()
-    assert '未分析的基线范围不代表零丢帧' in (run/'codrax-report.html').read_text(encoding='utf-8')
+    report=(run/'codrax-report.html').read_text(encoding='utf-8')
+    assert '未分析的基线范围不代表零丢帧' not in report
+    assert '检测证据不足，不能据此判定无丢帧' not in report
     from perfsage.vnext.legacy_report_adapter import adapt
     overview=adapt(result)['overview']['version_comparison']
     assert overview['baseline_analyzed'] is False and overview['frame_count_delta'] is None

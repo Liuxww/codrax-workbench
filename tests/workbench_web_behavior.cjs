@@ -15,6 +15,7 @@ class Element {
   showModal() {this.open=true;}
   dispatchEvent(event) {if(this.listeners[event.type]) this.listeners[event.type](event);}
   focus() {}
+  get options() {return this.children;}
 }
 const nodes=new Map();
 const get=id=>{if(!nodes.has(id)) nodes.set(id,new Element());return nodes.get(id);};
@@ -217,15 +218,16 @@ async function main() {
   assert.deepEqual(get('dataset-selection').querySelectorAll('input:checked').map(x=>x.value),['data-new']);
   assert.equal(get('tab-analysis').hidden,false);assert.throws(()=>run("chooseDatasetForAnalysis('data-pending')"),/尚未准备/);
   run("state.datasets.find(data=>data.id==='data-new').test_cases=['music','camera'];state.datasets.find(data=>data.id==='data-old').test_cases=['music'];renderDatasets()");
-  assert.deepEqual(get('analysis-test-case').children.map(option=>option.value),['','camera','music']);
-  get('analysis-test-case').value='music';get('profile-select').value='profile';get('kind-select').value='startup';
-  assert.equal(run('analysisDraft().test_case_name'),'music');
+  assert.deepEqual(get('analysis-test-case').children.map(option=>option.value),['camera','music']);
+  get('analysis-test-case').children.forEach(option=>option.selected=true);get('profile-select').value='profile';get('kind-select').value='startup';
+  assert.deepEqual(Array.from(run('analysisDraft().test_case_names')),['camera','music']);
   run("document.getElementById('dataset-selection').querySelectorAll('input').find(input=>input.value==='data-old').checked=true;updateTestCases()");
-  assert.deepEqual(get('analysis-test-case').children.map(option=>option.value),['','music']);
-  assert.equal(get('analysis-test-case').value,'music');
+  assert.deepEqual(get('analysis-test-case').children.map(option=>option.value),['music']);
+  assert.equal(get('analysis-test-case').children[0].selected,true);
+  assert.deepEqual(Array.from(run('analysisDraft().test_case_names')),['music']);
   run("state.datasets.find(data=>data.id==='data-old').test_cases=['other'];updateTestCases()");
-  assert.equal(get('analysis-test-case').value,'');assert.equal(get('analysis-test-case').disabled,true);
-  assert.equal(run('analysisDraft().test_case_name'),undefined);
+  assert.equal(get('analysis-test-case').children.length,0);assert.equal(get('analysis-test-case').disabled,true);
+  assert.equal(run('analysisDraft().test_case_names'),undefined);
   run("chooseDatasetForAnalysis('data-new')");get('kind-select').value='trace';
   assert.equal(get('kind-select').children.length,2);
   run("state.datasets.push({id:'data-excel',name:'windows.xlsx',project_id:'p',status:'ready',has_excel_windows:true,assets:[]});renderDatasets();chooseDatasetForAnalysis('data-excel')");

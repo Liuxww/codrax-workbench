@@ -1,4 +1,5 @@
 """Download frozen selections in the existing prepare worker, then use common preparation."""
+from .case_selection import selected_cases
 import json
 import logging
 from .contracts import WorkbenchError,request_digest
@@ -24,8 +25,8 @@ def acquire_analysis_inputs(store,job,request,cancelled,progress):
         if frozen.get('version_abandoned') or frozen.get('version_cleanup',{}).get('status') in ('cleaning','failed','released'):
             raise WorkbenchError('version_data_cleaned',410)
         materialized=frozen.get('version_materialized_cases')
-        case=request.get('test_case_name')
-        case_ready=materialized is None or (case is not None and case in materialized)
+        cases=selected_cases(request)
+        case_ready=materialized is None or (bool(cases) and set(cases)<=set(materialized))
         if data['status']=='ready' and data['manifest'] and json.loads(data['manifest']).get('complete') and not frozen.get('version_metadata_only') and case_ready:continue
         with store.db(write=True) as db:
             current=db.execute('SELECT attempt,cancel_requested FROM jobs WHERE id=?',(job['id'],)).fetchone()
@@ -49,7 +50,7 @@ def prepare_version_dataset(store,job,cancelled,progress):
         provider_row=db.execute("SELECT value FROM settings WHERE key='version-provider'").fetchone()
     request=json.loads(dataset['request'])
     metadata_only=json.loads(job['request']).get('metadata_only',False)
-    selected_case=json.loads(job['request']).get('test_case_name') if not metadata_only else None
+    cases=selected_cases(json.loads(job['request'])) if not metadata_only else ()
     if not provider_row:raise WorkbenchError('provider_unavailable',503)
     provider=create_provider(json.loads(provider_row[0]),store.root)
     if request['version_provider']!=[provider.settings['id'],provider.settings['revision']]:
@@ -62,9 +63,9 @@ def prepare_version_dataset(store,job,cancelled,progress):
     for group in request['version_groups']:
         prefixes=set()
         for item in group['items']:
-            if selected_case and item['kind']=='trace':
+            if cases and item['kind']=='trace':
                 from .case_selection import item_case
-                if input_kind(item.get('file_path') or item['name'])=='trace' and item_case(item)!=selected_case:continue
+                if input_kind(item.get('file_path') or item['name'])=='trace' and item_case(item) not in cases:continue
             admitted_kind=item['kind']
             if item['kind']=='trace':
                 role=input_kind(item.get('file_path') or item['name'])
@@ -135,7 +136,7 @@ def prepare_version_dataset(store,job,cancelled,progress):
     if not metadata_only:
         previous=frozen.get('version_materialized_cases')
         was_full=not request.get('version_metadata_only',True) and previous is None
-        frozen['version_materialized_cases']=None if not selected_case or was_full else sorted(set(previous or [])|{selected_case})
+        frozen['version_materialized_cases']=None if not cases or was_full else sorted(set(previous or [])|set(cases))
     old=json.loads(current['manifest']) if current['manifest'] else {}
     from .inputs import _discover,_limits
     from .zip_uploads import expand

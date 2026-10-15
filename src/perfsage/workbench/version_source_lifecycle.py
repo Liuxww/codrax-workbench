@@ -1,4 +1,5 @@
 """Version acquisition owner composed into the existing bounded case pipeline."""
+from .case_selection import selected_cases
 import json
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -24,6 +25,7 @@ class VersionSourceLifecycle:
     def __init__(self,store,job,request,cancelled,progress):
         self.store,self.job,self.request=store,job,request
         self.cancelled,self.progress=cancelled,progress
+        self.cases=selected_cases(request)
         self.stop=Event();self.lock=Lock();self.done=0;self.completed=0
         allocation=json.loads(job['projection'] or '{}').get('allocated_workers',request['configuration'].get('workers',2))
         self.download_workers=max(1,int(allocation))
@@ -87,7 +89,7 @@ class VersionSourceLifecycle:
                 for item in group['items']:
                     if item['kind']!='trace' or input_kind(item.get('file_path') or item['name'])!='trace':continue
                     identity=execution_identity(item)
-                    if self.request.get('test_case_name') and (identity or {}).get('test_case_name')!=self.request['test_case_name']:continue
+                    if self.cases and (identity or {}).get('test_case_name') not in self.cases:continue
                     key=encode([group['selection_id'],item['id']]);ref=encode([data['id'],key])
                     context=encode([group['selection_id'],item.get('path_prefix','').strip('/')])
                     side=apply_role(dict(side=group['side']),self.request,data['id'])['side']

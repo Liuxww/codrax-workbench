@@ -22,7 +22,7 @@ class InvestigationConsumption:
         population=read_descriptor(objects,ObjectRef(**self.plan['population_ref']),access_domain=plan_ref.access_domain,max_bytes=8*1024*1024)
         self.sources={identity:sha for part in population['populations'] for identity,sha in part['population']['target_sources']}
 
-    def execute(self,lease,observation_id,prepare,invoke):
+    def execute(self,lease,observation_id,prepare,invoke,*,profile=None):
         if observation_id not in self.selected:raise PermissionError('observation was not frozen')
         try:cached=self.repository.investigation_result(lease,self.plan_ref,observation_id)
         except StaleLease:raise
@@ -35,7 +35,7 @@ class InvestigationConsumption:
                 or source.access_domain!=self.plan_ref.access_domain or source.checksum!=self.sources.get(row['source_id'])):
             raise PermissionError('prepared source differs from frozen observation')
         self.objects.verify(source) # Outside SQL; only selected, prepared bytes are read.
-        try:cached=self.repository.begin_investigation(lease,self.plan_ref,observation_id,row['source_id'])
+        try:cached=self.repository.begin_investigation(lease,self.plan_ref,observation_id,row['source_id'],profile=profile)
         except StaleLease:raise
         except Conflict as exc:raise InvestigationUncertain(str(exc)) from exc
         if cached is not None:self.objects.verify(cached);return cached

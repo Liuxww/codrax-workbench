@@ -71,6 +71,12 @@ def test_named_data_defaults_and_explicit_roles_are_preserved():
     assert plan({},'分析 target.ftrace 的10到12秒',context=CONTEXT)['plan']['parameters']['time_range']=={'start_ms':10000,'end_ms':12000}
 
 
+def test_multiple_named_cases_are_preserved():
+    params=plan({},'分析 target.ftrace，只分析用例 launch、camera',context=CONTEXT)['plan']['parameters']
+    assert params['test_case_names']==['camera','launch']
+    assert 'test_case_name' not in params
+
+
 def test_literal_link_can_prepare_and_analyze():
     result=plan({},'下载并分析 https://example.invalid/trace.ftrace',context=CONTEXT)
     assert result['plan']['action']=='import_links'

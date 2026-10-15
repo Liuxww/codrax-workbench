@@ -101,8 +101,18 @@ class ProcessWorkExecutor:
                 # Reject descendants that could make recursive cleanup escape.
                 if any(candidate.is_symlink() or candidate.resolve()!=candidate.absolute() for candidate in path.rglob('*')):
                     raise ValueError('executor scratch contains a link; not removed')
-                if path.exists():shutil.rmtree(path)
-                cleaned=True
+                # Windows can report Job ActiveProcesses=0 just before inherited
+                # file handles finish closing. Retry only sharing violations,
+                # after the owned tree is proven stopped; never claim release
+                # while those bytes are still present.
+                deadline=time.monotonic()+1
+                while path.exists():
+                    try:shutil.rmtree(path)
+                    except OSError as exc:
+                        if getattr(exc,'winerror',None)!=32:raise
+                        if time.monotonic()>=deadline:break
+                        time.sleep(.025)
+                cleaned=not path.exists()
             # Persistent engine workspaces need their own retention proof;
             # deleting the small launcher scratch does not release those bytes.
             storage=False

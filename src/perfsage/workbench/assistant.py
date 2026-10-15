@@ -240,7 +240,12 @@ def validate_plan(value, message, context=None):
         for intensity,words in (('low',('快速','轻量','低强度')),('high',('深入','详细分析','全面分析','高强度')),('medium',('中强度','标准分析'))):
             if any(word in message for word in words):parameters=dict(parameters,analysis_intensity=intensity)
         case=re.search(r'(?:只分析|仅分析|只跑|仅跑)\s*(?:测试)?用例\s*[:：]?\s*[`“"]?([^\s`”"，。]+)',message)
-        if case:parameters=dict(parameters,test_case_name=case.group(1))
+        if case and not parameters.get('test_case_names'):
+            names=[name for name in re.split(r'[、,，]+',case.group(1)) if name]
+            if len(names)>1:
+                parameters.pop('test_case_name',None)
+                parameters=dict(parameters,test_case_names=sorted(set(names)))
+            elif names:parameters=dict(parameters,test_case_name=names[0])
         from .contracts import analysis_threshold,duration_threshold
         # Most specific detector first: "帧间隔阈值 50ms" must not become a frame-duration threshold.
         for field,pattern,validate in (

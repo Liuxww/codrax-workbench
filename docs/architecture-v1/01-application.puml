@@ -19,7 +19,7 @@ class AnalysisRequest <<value>> {
   +request_id: RequestId
   +inputs: InputSelection
   +scope: ScopeSelection
-  +test_case_name: string? (exact case; all executions)
+  +test_case_names: string[]? (exact cases; all executions; legacy scalar accepted)
   +comparison: ComparisonSpec
   +configuration: ConfigSnapshot
 }
@@ -45,9 +45,10 @@ class MetadataPreparation <<service>> {
   +prepare_inventory(selection): ManifestRef
   +collect_operations(manifest): CaseMetadataRef
   +operation_coverage(manifest): DirectoryPreparationStatus
+  +scan_input(path, workers, cancelled, report): ordered leaf stat observations (Python IO; bounded directory threads)
 }
 class InputProgress <<service>> {
-  +report(stage, finished, total, current_file, force): void
+  +report(stage, finished, total, current_file, force, scanned_directories?, scanned_files?): void
 }
 interface MetadataProviderPort <<interface>> {
   +operations(manifest): OperationListRef
@@ -67,7 +68,8 @@ interface TaskRepository <<interface>> {
   +register_unit(unit): UnitId
   +seal_plan(task, request_revision, unit_ids): PlanDigest
   +finish_cancel_if_stopped(task): TaskRecord
-  +execution_snapshot(task, limit, timeout): bounded dispatch descriptors
+  +execution_snapshot(task, limit, timeout): indexed dependency anti-join; bounded IDs + deployment dispatch_limit
+  +result_snapshot(task): single-statement task revision + semantic ordered unit/commit refs; no N+1 reads
   +fail_if_stopped(task, request_revision): TaskRecord
   +workbench begin_attempt/bind_process/exit/recover/resume: attempt-fenced transitions
 }
@@ -83,6 +85,7 @@ class TaskRecord <<entity>> {
 class LinkInputAcquisition <<service>> {
   +validate_links(links, limits): FrozenLinks
   +prepare_link_dataset(store, job, cancel, progress): InputManifest
+  +download_url: connect <=60s; headers <= remaining total budget; body idle <=60s; streaming sink (shared with version paths)
 }
 class ConsoleIntentRouter <<module>> {
   +command_plan(message, metadata): ConsoleCommand?

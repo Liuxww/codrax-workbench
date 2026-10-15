@@ -31,7 +31,7 @@ PARAMETERS = {
     'source_comparison': ('sources','analysis_kind','mode','frame_platform','analysis_intensity'),
 }
 for _action in ('analysis','submit_analysis','import_directory','import_version','import_links','source_comparison'):
-    PARAMETERS[_action]+=('test_case_name',)
+    PARAMETERS[_action]+=('test_case_name','test_case_names')
 for _action in ('analysis','submit_analysis'):
     PARAMETERS[_action]+=('dataset_roles',)
 
@@ -205,6 +205,11 @@ def validate_parameters(action, value, message, context):
         raise ValueError('evidence must be explicitly named')
     if 'test_case_name' in value and (not isinstance(value['test_case_name'],str) or not value['test_case_name'] or len(value['test_case_name'])>256 or value['test_case_name'] not in message):
         raise ValueError('test case must be explicitly named')
+    if 'test_case_names' in value:
+        from .case_selection import selected_cases
+        try:names=selected_cases(value)
+        except WorkbenchError:raise ValueError('invalid test cases') from None
+        if any(name not in message for name in names):raise ValueError('test cases must be explicitly named')
     if 'dataset_roles' in value:
         roles=value['dataset_roles']
         if not isinstance(roles,dict) or set(roles)!=set(value.get('dataset_ids',[])) or any(side not in ('target','baseline') for side in roles.values()):raise ValueError('invalid dataset roles')

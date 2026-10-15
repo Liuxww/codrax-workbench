@@ -1,4 +1,5 @@
 """Small admission projections; never parse a Trace to decide capacity."""
+from .case_selection import selected_cases
 import json
 from .contracts import runtime_limits
 
@@ -17,6 +18,7 @@ def allocated_workers(job, deployment_workers=None):
 
 
 def worker_demand(store,job,request,deployment_workers=None):
+    cases=selected_cases(request)
     # A resumed engine already owns a frozen worker configuration. Do not
     # silently change that configuration or under-reserve its running tree.
     if job['engine_run_id']:
@@ -31,18 +33,18 @@ def worker_demand(store,job,request,deployment_workers=None):
     traces=set();unknown=False
     for row in rows:
         manifest=json.loads(row['manifest'] or '{}') if row else {}
-        if request.get('test_case_name') and row:
+        if cases and row:
             from .case_selection import item_case,entry_case,asset_cases
             frozen=json.loads(row['request'])
             if frozen.get('version_groups'):
                 for group in frozen['version_groups']:
                     for item in group['items']:
-                        if item['kind']=='trace' and item_case(item)==request['test_case_name']:
+                        if item['kind']=='trace' and item_case(item) in cases:
                             traces.add((group['selection_id'],item['id']))
                 continue
             assets=asset_cases(frozen)
             manifest=dict(manifest,entries=[entry for entry in manifest.get('entries',[])
-                if entry.get('kind')=='trace' and entry_case(entry,assets)==request['test_case_name']])
+                if entry.get('kind')=='trace' and entry_case(entry,assets) in cases])
         if not manifest.get('complete'):unknown=True
         for entry in manifest.get('entries',[]):
             if entry.get('kind','trace')=='trace':

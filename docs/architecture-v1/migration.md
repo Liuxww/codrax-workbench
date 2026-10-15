@@ -1,5 +1,29 @@
 # PerfSage 架构迁移与团队开发计划 V1
 
+## P4 独立调查执行接通（2026-10-15）
+
+新增 runtime.deepening / deepening_source / deepening_executor / deepening_child：独立任务按方案／授权配置幂等登记，一帧一工作单元；固定观察身份绑定预算。节点只复制选中源，直接索引读取已提交 analysis 的选中帧前置分析，复用已有 Codrax 请求、prompt 与结果适配；不重新解析 Trace。实际受控子进程及模型孙进程沿现有 ProcessWorkExecutor / ProcessTree 运行，取消先停止准备与进程树，再回收私有输入。原 CAS／共享源不删除。
+
+共享模型健康账本新增 profile 绑定、观察唯一执行结果和熔断表；同域／同配置跨任务累积已知结果，三个至少 1200 秒的超时且占比至少一半时，原子拒绝后续 reserved 消费。重放不重复计数、不改写历史执行结果；既有在途调用继续收尾。不将模型候选直接发布为已验证根因，也不改确定性报告或冻结输出。计算规则仍复用已有 C++；新增 Python 仅负责输入 IO、SQL 运行控制和受控工具调用，无新数值规则或原生 ABI 变化。
+
+验证：独立任务注册 3 passed（7.05 秒）；源物化／索引选择 2 passed（10.27 秒）；真实模型传输 fixture 1 passed（5.90 秒）；深化组合 8 passed（33.78 秒）；新增模型孙进程取消及原有进程测试组合 4 passed / 1 failed（24.16 秒），唯一失败为原 0.3 秒租约测试未等到启动标记，隔离重跑原断言 1 passed（4.15 秒）。取消测试首次发现 Windows Job 已停但继承日志句柄短暂未关闭，ProcessWorkExecutor 仅对 winerror 32 在已证明停止后有界重试，未删除失败时不释放存储额度。源测试首次两个失败为合成 source ID 不符合 source- 前缀契约，仅修正 fixture 未放宽规则。PostgreSQL 最终 3 passed（23.03 秒），临时服务已停止。证据 outputs/runtime-deepening-all.xml、runtime-deepening-stop-v2.xml、runtime-deepening-stop-isolated.xml，及 outputs/postgres-source-verification-20261015/deepening-execution-proof.xml。
+
+阶段边界：真实进程测试使用确定性本地端点，不是模型效果或生产数据验收。执行器目前绑定单份冻结方案，生产多任务组合、源 CAS 清理后的授权重新获取、显式熔断复位、独立盲审、因果验证及结果修订发布仍待实现；因此不启用现有多单元模型配置，不把 P4 或全部架构标为完成。P4 控制台单一权威与 Linux 实机停止证明仍需验收，随后推进 P5 历史／代码／智能、P6 受控演进。
+
+部署条件已确认：用户有现有 PostgreSQL；Temporal 与共享存储需由本项目交付部署指导。当前只做本机临时服务验证，没有获取正式凭据、连接正式数据库或更改现有服务。后续先交付可配置组合及验证，再提供统一入口的部署步骤；不能仅提供目标拓扑就宣称部署完成。原唯一消费接口收尾复验 6 passed（13.44 秒），outputs/runtime-deepening-consumption-final.xml；接口新增可选 profile 未破坏旧调用路径。02-runtime 的 109 类校验和生成通过，Fontconfig 缓存目录警告未影响生成。
+
+## 多用例选择（2026-10-15）
+
+单用例输入选择扩展为 test_case_names，selected_cases 统一解释新数组和历史标量，接入版本下载与延迟计划、覆盖缓存、共享目录筛选、worker 需求、操作／窗口过滤和详情投影。保持未指定时全量行为及旧任务兼容；新数组排序冻结以保持选择顺序无关的幂等。范围编排留在 Python，不扩充 C++ 根因规则或改变统计口径。
+
+## 大型版本映射的响应头等待（2026-10-15）
+
+共享 HTTP 下载入口增加窄 urllib HTTP/HTTPS transport handlers，在连接完成及响应头返回两个边界切换 socket 超时。修复服务端生成大型 io-map.json 超过一分钟就失败的问题；不增加用户配置，继续使用现有 download_seconds 总预算和响应体空闲保护，保持流式 sink、不整文件读入内存。
+
+## 共享目录准备 IO 优化（2026-10-15）
+
+目录发现提取到 input_scan，以准备任务已分配 workers 并发目录 IO，复用 DirEntry 属性，保留清单顺序、后续授权和身份校验。扫描进度展示已扫描目录／文件累计数，取消缺少总量依据的 ETA。不改变分析规则、缓存身份或原生 ABI；此职责属于 Python 输入接入。
+
 ## 鸿蒙 VSync 交付判定与窗口图（2026-10-15）
 
 本次用户明确要求的业务变化：卓易通按错过鸿蒙 VSync 的交付链判定，替代应用 B/E 固定两帧时长。DeliveryCycle ABI 1 在 native/fence_chain.cpp 接收应用和 RenderThread 就绪、精确匹配的 CompThread、present 锚点及只读 marker catalogue，按进程＋vsyncId 确认唯一 RS 接收流，计数实际观测的两个错过机会。`rate` 不产生虚构 VSync，Android doFrame 只用作应用帧身份；无鸿蒙时钟证据保留区间调查，不强行继承旧单帧结论。纯 AOSP 原有选择语义保留。反向链的旧按 slice 固定阈值选择长帧规则也移除，复用同一个交付内核，避免入口漏改。

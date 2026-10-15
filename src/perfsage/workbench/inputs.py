@@ -484,18 +484,19 @@ def _authorized_path(store, project_id, item):
     return resolve_relative(managed, relative), None
 
 
-def _discover(store, dataset, request, cancelled, limits, progress=None):
+def _discover(store, dataset, request, cancelled, limits, progress=None, *, workers=None):
     sources = request.get('sources')
     if not isinstance(sources, list) or not sources:
         raise WorkbenchError('invalid_input_sources')
     candidates, errors, total = [], [], 0
+    scanned_directories=scanned_files=0
     with store.db() as db:
         setting=db.execute("SELECT value FROM settings WHERE key='shared-directory-allowlist'").fetchone()
         registered_roots=[row[0] for row in db.execute('SELECT id FROM import_roots WHERE project_id=?',(dataset['project_id'],))] if not setting else []
     immutable_roots=set(json.loads(setting[0])) if setting else set(registered_roots)
     from .input_progress import InputProgress
     reporter=InputProgress(progress)
-    from perfsage.vnext.importer import IGNORED, IGNORED_FILES, directory_trace_candidate
+    from perfsage.vnext.importer import directory_trace_candidate
     from .input_inventory import input_kind
     for source in sources:
         _check_cancel(cancelled)
@@ -505,50 +506,38 @@ def _discover(store, dataset, request, cancelled, limits, progress=None):
         _selection(side, kind)
         filter_trace_entries=kind=='trace'
         try:
-            reporter.report('input_discovery',len(candidates),current_file=Path(source.get('relative_path') or source.get('name') or '输入').name,force=True)
+            reporter.report('input_discovery',len(candidates),current_file=Path(source.get('relative_path') or source.get('name') or '输入').name,force=True,
+                scanned_directories=scanned_directories,scanned_files=scanned_files)
             path, revision = _authorized_path(store, dataset['project_id'], source)
             directory_input=path.is_dir()
             root_path=None
             if source.get('root_id'):
                 with store.db() as db:
                     root_path=Path(db.execute('SELECT path FROM import_roots WHERE id=?',(source['root_id'],)).fetchone()['path']).absolute()
-            paths = [path]
-            # Iterative traversal avoids recursive stack overflow and follows no links.
-            while paths:
+            from .input_scan import scan_input
+            base_directories,base_files=scanned_directories,scanned_files
+            def scan_progress(directories,files,current):
+                reporter.report('input_discovery',len(candidates),current_file=Path(current).name,
+                    scanned_directories=base_directories+directories,scanned_files=base_files+files)
+                scan_counts[:]=[directories,files]
+            scan_counts=[0,0]
+            observations=scan_input(path,workers,cancelled,scan_progress,
+                filter_trace_entries=filter_trace_entries)
+            scanned_directories+=scan_counts[0]
+            scanned_files+=scan_counts[1]
+            for current,info in observations:
                 _check_cancel(cancelled)
-                current = paths.pop()
-                reporter.report('input_discovery',len(candidates),current_file=current.name)
-                if _linked(current):
-                    errors.append(dict(name=current.name, error_code='path_alias_forbidden'))
-                    continue
-                if current.is_dir():
-                    before = _fingerprint(current.stat())
-                    with os.scandir(current) as directory:
-                        children = []
-                        for child in directory:
-                            _check_cancel(cancelled)
-                            if filter_trace_entries and (child.name.lower() in IGNORED or child.name.lower() in IGNORED_FILES):
-                                continue
-                            # DirEntry normally has the entry type from readdir.
-                            # Reject unrelated filenames before building Paths,
-                            # checking attributes or admitting preparation work.
-                            if (filter_trace_entries and not input_kind(child.path)
-                                    and not child.is_dir(follow_symlinks=False)):
-                                continue
-                            children.append(Path(child.path))
-                    if _fingerprint(current.stat()) != before:
-                        raise WorkbenchError('input_changed', 409)
-                    paths.extend(sorted(children, key=lambda item: item.name, reverse=True))
+                if stat.S_ISLNK(info.st_mode) or bool(getattr(info,'st_file_attributes',0)&0x400):
+                    errors.append(dict(name=current.name,error_code='path_alias_forbidden'))
                     continue
                 if filter_trace_entries:
                     selected_kind=input_kind(current) if directory_input else 'trace'
                     if not selected_kind:continue
                     if selected_kind=='trace' and directory_input and not directory_trace_candidate(current):continue
                 else:selected_kind=kind
-                if not current.is_file():
+                if not stat.S_ISREG(info.st_mode):
                     errors.append(dict(name=current.name, error_code='input_not_regular'))
                     continue
-                info = current.stat()
                 external=bool(source.get('root_id'))
                 if not external:total += info.st_size
                 if len(candidates)>=limits['max_files']:
@@ -581,7 +570,8 @@ def _discover(store, dataset, request, cancelled, limits, progress=None):
             errors.append(dict(name=source.get('relative_path', 'upload'), error_code=exc.code))
         except OSError:
             raise WorkbenchError('input_unavailable',503,retryable=True) from None
-    reporter.report('input_discovery',len(candidates),len(candidates),force=True)
+    reporter.report('input_discovery',len(candidates),len(candidates),force=True,
+        scanned_directories=scanned_directories,scanned_files=scanned_files)
     return dict(schema=1, frozen=True, complete=False, entries=[], candidates=candidates, errors=errors)
 
 
@@ -620,7 +610,7 @@ def _prepare_candidate(store,dataset,candidate,limits,cancelled):
         else:detected = _format(path, candidate['kind'],dict(limits,
             max_upload_bytes=max(limits['max_upload_bytes'],candidate['size']))
             if candidate.get('root_id') else limits)
-        if _fingerprint(path.stat()) != candidate['fingerprint']:
+        if detected!='unverified_trace' and _fingerprint(path.stat()) != candidate['fingerprint']:
             raise WorkbenchError('input_changed', 409)
         return dict(candidate,sha256=sha256,format=detected),None
     except WorkbenchError as exc:
@@ -698,7 +688,7 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *
         if manifest is None:
             from .zip_uploads import expand
             sources=expand(store,dataset,request.get('sources',[]),limits,cancelled)
-            proposed = _discover(store, dataset, dict(request,sources=sources), cancelled, limits,progress=progress)
+            proposed = _discover(store, dataset, dict(request,sources=sources), cancelled, limits,progress=progress,workers=workers)
             with store.db(write=True) as db:
                 prior = db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset_id,)).fetchone()[0]
                 if prior:

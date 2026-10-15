@@ -1,5 +1,25 @@
 # PerfSage 接口契约与验收 V1
 
+## 正常剪枝不产生报告顶部提示（2026-10-15）
+
+目标完整检测后无丢帧时，继续跳过根因事实查询和无关基线解析，不因这些正常剪枝在报告顶部注入基线范围提示；混合正常／丢帧数据也不提示预期的基线范围裁剪。analysis_pruning、覆盖计数、基线未分析／不可作全量比较的统计语义仍保留，不将未知值改成零。targets_detection_unconfirmed 仍显示检测证据不足告警，不能把检测失败当成确认无丢帧。本次仅改变 Python 报告投影，不修改检测、剪枝、C++ 根因或预算。
+
+## 多用例任务范围（2026-10-15）
+
+AnalysisRequest 增加可选 test_case_names 非空字符串数组，去重前发现重复、空值、错误类型、未知名称或同时包含旧标量 test_case_name 时拒绝。服务端将数组按名称排序后冻结，选择顺序不改变幂等身份；缺少两个字段表示分析全部。历史标量任务按单元素集合解释，继续支持恢复、重跑及旧客户端。selected_cases 是输入选择共用契约，不改变 Trace 内部 test_case_name 事实或根因规则，因此仍属于 Python 输入接入和编排职责。
+
+多个数据集必须各自拥有全部所选名称；选择包含每个用例的所有执行。前端多选框只展示共同用例，不选表示全部。版本延迟下载、已有覆盖复用、VersionSourceLifecycle 计划、共享目录清单筛选、worker 配额、预备操作范围、启动／Trace／时间窗入口及任务详情均使用同一集合。辅助资源继续按原目录范围复用，未选择用例的 Trace 不下载或提交，version_materialized_cases 按集合覆盖判断而非把子集误认为全量。自然语言参数允许显式 test_case_names，并保留旧单选参数。
+
+## 版本 HTTP 大型映射下载（2026-10-15）
+
+版本路径及直接 HTTP 链接复用 version_path_downloads.download_url 的流式传输。建联（含 HTTPS 握手）最多 min(60, 下载总预算) 秒；连接完成后，等待服务端生成文件并返回响应头受剩余下载总预算约束，不受响应体 60 秒空闲限制。取得响应头后将同一 socket 切换到 min(60, 剩余总预算) 秒读取超时，持续收到响应体片段会刷新应用层空闲计时，不以文件大小或传输超过一分钟取消；总预算仍从请求开始计算。保留代理禁用、重定向拒绝、TLS 验证、取消检查、容量、长度和 SHA256 校验。此为 Python 网络接入职责，不迁入 C++。
+
+## 共享目录准备与扫描进度（2026-10-15）
+
+目录扫描属于 Python 输入 IO。`input_scan.scan_input(path, workers, cancelled, report)` 使用最多 workers 个线程并发扫描目录，清单仍按原目录字典顺序发布。复用一次不跟随链接的文件属性读取完成发现阶段的类型、大小、属性身份检查：Unix 复用 DirEntry.stat，Windows 使用一次 os.stat 取得完整设备号和文件号，不能使用缺少这些字段的 DirEntry.stat。目录下降前及枚举后验证属性，准备与分析仍重新授权路径并检查身份，不跨阶段缓存安全决策。不可变原始 Trace 身份验证后没有内容读取，不再紧接一次重复 stat；内容读取路径保留读后校验。
+
+`execution_progress` 在 input_discovery 阶段增加 scanned_directories、scanned_files，分别表示完成枚举的目录数、已访问的非忽略文件数（包含最终未接入的文件），多来源累计。回调只在协调线程触发且保持节流。发现阶段没有可信总数，前端展示累计数量，不估算剩余时间。保留取消、CIFS OSError 可重试、目录变更拒绝及未完成清单不发布约定。
+
 ## 鸿蒙 VSync 交付周期与完整窗口图（2026-10-15）
 
 CompThread 帧仅由 `commitlayers rate:` 完整 B/E 点位识别，大小写兼容；同名辅助 CommitLayers 点位不能成为合成帧。保持原精确应用身份和反向链路，CompThread 的完整帧范围参与共同根因规则。Python 只编码应用／RenderThread 就绪时间、匹配 CompThread、前后 present 锚点及来源 marker；DeliveryCycle ABI 1 在 C++ 判定是否跨越两个实际观测的鸿蒙 RS VSync。卓易通不以 Android 帧率或固定毫秒数判长帧，也不按 `rate` 插值缺失信号。
@@ -208,7 +228,7 @@ Ref 后缀不能一律替换为本机 Path。远端对象经基础设施适配�
 
 ## 应用与准备
 
-工作台数据展示提供 test_cases（确定的用例名称列表）；AnalysisRequest 可选 test_case_name，省略即原全量行为。名称以已冻结版本目录身份和准备事实确定，拒绝未知选择，不依赖显示标签猜测。所选用例包含其全部执行，多个数据集必须均包含该用例。原版本选择/输入资产不变，任务按选择筛选下载和 Trace 提交，辅助资源仍按原范围复用；部分 Trace 已下载不代表版本全量已获取，version_materialized_cases 记录覆盖以支持后续其他用例或全量获取。选择参与请求幂等、恢复和任务详情，原分析规则及统计口径不变。
+工作台数据展示提供 test_cases（确定的用例名称列表）；AnalysisRequest 可选 test_case_names（兼容旧 test_case_name），省略即原全量行为。名称以已冻结版本目录身份和准备事实确定，拒绝未知选择，不依赖显示标签猜测。所选用例包含其全部执行，多个数据集必须均包含全部所选用例。原版本选择/输入资产不变，任务按选择筛选下载和 Trace 提交，辅助资源仍按原范围复用；部分 Trace 已下载不代表版本全量已获取，version_materialized_cases 记录覆盖以支持后续其他用例或全量获取。选择参与请求幂等、恢复和任务详情，原分析规则及统计口径不变。
 
 | 接口 | 前置条件与行为 | 失败与验证 |
 | --- | --- | --- |
@@ -737,7 +757,15 @@ WorkerActivity 的 SDK 心跳和停止检查在复制的 contextvars 上下文�
 
 调查唯一消费：保存方案时在同一短事务登记固定 observation/source 的 reserved 行。InvestigationConsumption 只接受已登记方案，执行单元须属于独立 codrax-deepening-task/1 请求，stage=frame-deepening、budget_slice_ref 与方案完全相等，并持有当前请求的有效 owner/epoch/grant。主任务取消或请求修订变化阻止后续消费和结果登记；主结果已完成不阻止独立深化。准备回调与 invoke 回调是服务端可信窄接口，不接受用户命令；准备源必须为同访问域 TraceSource/1 或 /2，SHA-256 与人口快照的源身份一致，字节校验在 SQL 外完成。
 
-开始调用前 reserved 原子转 running；完成后只允许原 owner/epoch 登记同域 codrax-investigation-result/1。重复消费仅在 execution digest（独立请求与输入引用）相同且 complete 时复用已校验对象，不再次准备或调用。running 遇到确认丢失、取消、超时或执行异常均保持不确定状态，不释放额度、不自动补选、不自动重试模型；须后续显式对账。这是 at-most-once 调用栅栏，不是跨外部工具的 exactly-once 保证，也不证明模型因果结论正确。旧方案缺少消费行保持不可消费，不自动推断或迁移。节点私有源重获取、受控模型进程、全局超时熔断和深化结果修订发布尚未接入默认执行器，因此不能解除现有模型执行门禁。
+开始调用前 reserved 原子转 running；完成后只允许原 owner/epoch 登记同域 codrax-investigation-result/1。重复消费仅在 execution digest（独立请求与输入引用）相同且 complete 时复用已校验对象，不再次准备或调用。running 遇到确认丢失、取消或执行异常均保持不确定状态，不释放额度、不自动补选、不自动重试模型；须后续显式对账。这是 at-most-once 调用栅栏，不是跨外部工具的 exactly-once 保证，也不证明模型因果结论正确。旧方案缺少消费行保持不可消费，不自动推断或迁移。下述独立执行适配已接通，但生产控制台及深化结果修订发布未接通，不能解除现有多单元模型执行门禁。
+
+独立调查执行适配：coordinator.register_deepening 调用 DeepeningTasks，方案／服务端授权的 model-profile/1 引用构成幂等独立任务；按固定选择次序封存一帧一单元，stage=frame-deepening，预算引用绑定方案。执行只接受与数据库登记完全相同的单元、对应 observation/source/candidate，以及独立请求中的同一模型配置。模型配置仅由受信服务端装配，不允许模型或普通用户提交可执行命令。
+
+DeepeningSource 从冻结 part 的已提交父单元读取唯一目标源，SHA 与人口快照相等；只获取该源并复制到 grant 私有目录，原对象及共享文件不删除。已发布 analysis.json 通过 ResultReader 索引只读取选定 finding，复用原前置分析及请求构造，不解码整份分析或重新解析 Trace。前次已完成发布验证的不可变分析资产不再全文件重复 hashing；读取器仍校验文件身份。源 CAS 已被清理时明确不可用，不回退猜测共享路径；源重新获取能力仍待接入。
+
+DeepeningExecutor 通过 ProcessWorkExecutor／ProcessTree 启动 deepening_child，私有门令和 ObjectRef 跨进程，复用既有 Codrax prompt、容量门及结果适配。模型进程及孙进程归属同一拥有树；取消须同时等待宿主准备 IO 停止和子树停止，之后才清理私有输入并返回释放证明。Windows 已停 Job 的继承句柄可能短暂关闭延迟，只对 winerror=32 有界重试；字节仍在时不得归还存储额度。正常模型输出保持 status=candidate，尚未通过因果验证，不直接覆盖确定性结论。已确认的工具超时可产生独立 timeout 结果；丢失确认仍为不确定，不能伪装正常。
+
+共享超时熔断按同访问域／不可变模型 profile 聚合，而非单个任务：开始调用前的同一事务绑定 profile 并检查 opened；执行结果按 plan/observation 唯一记账，不可改写或重复计数。累计至少三次达到 1200 秒上限的超时，且占已记账执行至少一半时打开，已在途调用允许收尾，后续调用在 reserved 阶段被拒绝，不自动补选。短超时不计长超时。熔断不自动复位；当前须使用经过授权的新配置修订继续，管理端显式复位入口尚未提供。该健康账本是运行控制，不参与根因数学计算或冻结语义预算分配。
 
 独立候选事实：受控 Trace 收据交付调用 codrax_runner.delegation_candidate_facts，复用同一个 _delegation_eligibility（受控 LLM 准入，不重判 C++ 根因），记录目标丢帧的 observation／source／metric 身份、排序所需 count／窗口及原 audit。仅读取两个准入阈值，不解析可执行路径、不暂存 Trace、不启动模型、不改变 findings。policy_version=single-frame-delegation-eligibility/1；source_readiness 始终 requires_source_validation，语义 eligible 不是可直接派发。候选字段超 7 MiB 标 unavailable／records=null，不能当成没有候选，也不阻断主报告。
 

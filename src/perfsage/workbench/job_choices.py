@@ -1,4 +1,5 @@
 """Small, safe display snapshot of task creation choices, never engine config."""
+from .case_selection import selected_cases
 import json
 
 PLATFORMS={'all':'全部平台（兼容）','aosp':'安卓应用','harmony':'鸿蒙应用','guest':'卓易通应用'}
@@ -40,7 +41,7 @@ def creation_choices(db, request, kind, dataset_id=None, profile_name=None, sche
     if not analysis:
         return rows
     add('分析类型',{'trace':'丢帧分析','fence-gap':'时间窗丢帧分析','startup':'应用启动分析'}.get(request.get('kind','trace'),'未记录'))
-    if request.get('test_case_name'):add('测试用例',request['test_case_name'])
+    if selected_cases(request):add('测试用例',' / '.join(selected_cases(request)))
     sides=request.get('frame_platform_by_side') or {}
     add('分析平台',('目标：'+PLATFORMS.get(sides.get('target'),'未记录')+'；基线：'+PLATFORMS.get(sides.get('baseline'),'未记录'))
         if sides else PLATFORMS.get(request.get('frame_platform','all'),'未记录'))

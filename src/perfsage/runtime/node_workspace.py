@@ -42,7 +42,7 @@ class NodeWorkspaceStore:
         with self.guard:return self.guards.setdefault(key,Lock())
 
     def reserve(self,unit,lease):
-        if unit.unit_id!=lease.unit_id or unit.stage not in ('trace-analysis','result-assembly'):raise ValueError('invalid node residency owner')
+        if unit.unit_id!=lease.unit_id or unit.stage not in ('trace-analysis','result-assembly','frame-deepening'):raise ValueError('invalid node residency owner')
         key=namespace(lease.grant_ref)
         with self._guard(key):
             directory=self.root/key;record=self.records/(key+'.json')

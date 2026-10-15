@@ -1,4 +1,5 @@
 """Execute service-frozen requests through public input and task interfaces."""
+from .case_selection import selected_cases
 import json
 import hashlib
 from pathlib import Path
@@ -36,9 +37,7 @@ def validate_request(job):
         return request
     if job['kind']!='analysis' or request.get('kind','trace') not in TASK_KINDS:
         raise WorkbenchError('invalid_frozen_request')
-    if 'test_case_name' in request:
-        from .case_selection import validate
-        validate(request['test_case_name'])
+    selected_cases(request)
     configuration=request.get('configuration');datasets=request.get('dataset_ids')
     from ..analysis_intensity import validate_intensity
     validate_intensity(request.get('analysis_intensity','medium'))
@@ -100,6 +99,7 @@ def reconcile_mapping(store,job):
 
 
 def frozen_inputs(store,job,request,*,auxiliary_only=False):
+    cases=selected_cases(request)
     entries=[];dataset_ids=[]
     with store.db() as db:
         for dataset_id in request['dataset_ids']:
@@ -114,9 +114,9 @@ def frozen_inputs(store,job,request,*,auxiliary_only=False):
             manifest=json.loads(row['manifest'])
             if not manifest.get('complete') or not manifest.get('entries'):raise ValueError('dataset_not_ready')
             selected=[dict(entry) for entry in manifest['entries']]
-            if request.get('test_case_name'):
+            if cases:
                 from .case_selection import select_entries
-                selected=select_entries(selected,json.loads(row['request']),request['test_case_name'])
+                selected=select_entries(selected,json.loads(row['request']),list(cases))
             entries.extend(selected);dataset_ids.extend([dataset_id]*len(selected))
     # Recheck content and authorization immediately before task submission.
     from .inputs import validate_manifest_entry
@@ -165,6 +165,7 @@ def analysis_failure_summary(workspace,result):
 
 
 def submit_analysis(store,job,request,*,planned_sources=None):
+    cases=selected_cases(request)
     workspace=execution_workspace(store,job)
     entries=(frozen_inputs(store,job,request,auxiliary_only=True) if planned_sources is not None
              else frozen_inputs(store,job,request))
@@ -212,8 +213,8 @@ def submit_analysis(store,job,request,*,planned_sources=None):
         if settings.get('transport')=='local':config['local_tool_directory']=str(Path(settings['script']).parent)
     from .prepared_metadata import for_analysis
     prepared=for_analysis(store,request)
-    if prepared is not None and request.get('test_case_name'):
-        prepared=dict(prepared,scopes=[scope for scope in prepared.get('scopes',[]) if scope.get('test_case_name')==request['test_case_name']])
+    if prepared is not None and cases:
+        prepared=dict(prepared,scopes=[scope for scope in prepared.get('scopes',[]) if scope.get('test_case_name') in cases])
     if prepared is not None:config['prepared_local_tools']=prepared
     if any(context.get('io_map_prepared') for context in contexts.values()) and not (config.get('io_conversion') or {}).get('enabled'):
         config['io_conversion']=dict(enabled=True,mode='directory_map',
@@ -267,7 +268,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
     declared=request.get('windows',[])
     for window in declared:
         row=dict(window);asset=row.pop('asset_id',None)
-        if request.get('test_case_name') and asset not in by_id:continue
+        if cases and asset not in by_id:continue
         if asset not in by_id:raise ValueError('window_asset_unavailable')
         row['trace']=by_id[asset]['path'];row['side']=by_id[asset]['side'];rows.append(row)
     if not declared:
@@ -278,7 +279,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
         for entry in entries:
             if entry.get('kind')!='windows':continue
             for window in decode_windows(entry['path'],request.get('application_name'),allow_trace_sources=True):
-                if request.get('test_case_name') and window.get('test_case_name') and window['test_case_name']!=request['test_case_name']:continue
+                if cases and window.get('test_case_name') and window['test_case_name'] not in cases:continue
                 reference=str(window['trace']).replace('\\','/')
                 matches=[trace for trace in traces if reference in
                          {str(trace.get(field,'')).replace('\\','/') for field in ('path','name','relative_path')}]
@@ -286,7 +287,7 @@ def submit_analysis(store,job,request,*,planned_sources=None):
                 if matches:
                     rows.append(dict(window,trace=matches[0]['path'],side=matches[0]['side']))
                 else:
-                    if request.get('test_case_name'):continue
+                    if cases:continue
                     # The workbook is the window input catalog. Delegate local
                     # paths and URL acquisition to the original window adapter.
                     from urllib.parse import urlsplit

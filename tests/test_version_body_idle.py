@@ -56,3 +56,33 @@ def test_real_response_headers_succeed_but_stalled_body_times_out(monkeypatch,do
         downloads.download_path({'base_url':url},'capture/io-map.json',sink,lambda:False,10)
     assert caught.value.code=='timeout' and '空闲' in caught.value.message
     assert sink.size==0 and state['calls']==['/files/capture/io-map.json']
+
+
+def test_real_map_generation_can_exceed_connect_and_body_idle_limits(monkeypatch,download_server):
+    state,url=download_server
+    state['header_delay']=0.3
+    monkeypatch.setattr(downloads,'CONNECT_SECONDS',0.1)
+    monkeypatch.setattr(downloads,'BODY_IDLE_SECONDS',0.1)
+    sink=Sink()
+    downloads.download_path({'base_url':url},'capture/io-map.json',sink,lambda:False,3)
+    assert b'/data/music' in sink.data
+
+
+def test_real_header_generation_still_obeys_total_budget(download_server):
+    state,url=download_server
+    state['header_delay']=0.3
+    with pytest.raises(WorkbenchError) as caught:
+        downloads.download_path({'base_url':url},'capture/io-map.json',Sink(),lambda:False,0.1)
+    assert caught.value.code=='timeout' and caught.value.retryable
+
+
+def test_gigabyte_stream_with_continuous_progress_can_exceed_a_minute(monkeypatch):
+    block=b'x'*(1024*1024)
+    transport(monkeypatch,[(.2,block)]*1024+[(0,b'')],header_delay=120)
+    class CountingSink:
+        limits={'max_upload_bytes':2*1024**3}
+        size=0
+        def write(self,data):self.size+=len(data)
+    sink=CountingSink()
+    downloads.download_url('http://example.test/io-map.json',sink,lambda:False,3600)
+    assert sink.size==1024**3

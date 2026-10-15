@@ -706,10 +706,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     @app.post(API+'/projects/{project}/jobs',status_code=202)
     async def submit(project:str,request:Request):
         actor=user(request,True);auth.authorize(actor,project,'task.submit')
-        value=await body(request,('request_key','dataset_ids','dataset_roles','profile_id','kind','mode','windows','history_ids','application_name','frame_platform','frame_platform_by_side','scheduled_at','duration_threshold_ms','frame_interval_threshold_ms','fence_gap_threshold_ms','analysis_intensity','test_case_name'),('request_key','dataset_ids','profile_id','kind'))
-        if 'test_case_name' in value:
-            from .case_selection import validate
-            validate(value['test_case_name'])
+        value=await body(request,('request_key','dataset_ids','dataset_roles','profile_id','kind','mode','windows','history_ids','application_name','frame_platform','frame_platform_by_side','scheduled_at','duration_threshold_ms','frame_interval_threshold_ms','fence_gap_threshold_ms','analysis_intensity','test_case_name','test_case_names'),('request_key','dataset_ids','profile_id','kind'))
+        from .case_selection import selected_cases
+        cases=selected_cases(value)
+        if 'test_case_names' in value:value['test_case_names']=list(cases)
         from ..analysis_intensity import validate_intensity
         try:value['analysis_intensity']=validate_intensity(value.get('analysis_intensity','medium'))
         except ValueError:raise WorkbenchError('invalid_analysis_intensity',400,'请选择低、中或高分析强度。')
@@ -788,10 +788,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 if not db.execute('SELECT 1 FROM datasets WHERE id=? AND project_id=?',(dataset,project)).fetchone():raise WorkbenchError('not_found',404)
                 data=db.execute('SELECT status,request,error_code FROM datasets WHERE id=?',(dataset,)).fetchone()
                 dataset_request=json.loads(data['request'])
-                if value.get('test_case_name'):
+                if cases:
                     from .case_selection import choices
                     saved=db.execute('SELECT manifest FROM datasets WHERE id=?',(dataset,)).fetchone()
-                    if value['test_case_name'] not in choices(dataset_request,json.loads(saved[0] or '{}')):
+                    if not set(cases)<=set(choices(dataset_request,json.loads(saved[0] or '{}'))):
                         raise WorkbenchError('test_case_unavailable',409,message='所选用例不属于当前数据，请重新选择用例。')
                 from .version_registration import is_deferred_version
                 deferred=is_deferred_version(dataset_request) and not dataset_request.get('version_auxiliary_prepare')

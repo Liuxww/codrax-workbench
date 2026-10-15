@@ -89,3 +89,25 @@ def test_upload_hash_reports_current_file_before_read_and_reaches_public_job(env
     inputs.prepare_dataset(store,dataset,progress=progress)
     assert any(event['execution_progress']['stage']=='input_discovery' for event in events)
     assert events[-1]['execution_progress']['finished']==1
+
+
+def test_scan_counts_reach_preparation_progress_and_worker_limit(environment,monkeypatch):
+    from perfsage.workbench import input_scan
+    store,root=environment
+    (root/'case').mkdir()
+    (root/'case'/'one.sys').write_bytes(TRACE)
+    (root/'case'/'notes.txt').write_text('not a trace')
+    dataset=admit(store,[dict(root_id='root',relative_path='.')])
+    events=[]
+    original=input_scan.scan_input
+    observed=[]
+    def scan(path,workers,*args,**kwargs):
+        observed.append(workers)
+        return original(path,workers,*args,**kwargs)
+    monkeypatch.setattr(input_scan,'scan_input',scan)
+    manifest=inputs.prepare_dataset(store,dataset,workers=3,
+        progress=lambda phase,**values:events.append(values))
+    assert observed==[3] and len(manifest['entries'])==1
+    last=[event['execution_progress'] for event in events
+        if event.get('execution_progress',{}).get('stage')=='input_discovery'][-1]
+    assert last['scanned_directories']==2 and last['scanned_files']==2

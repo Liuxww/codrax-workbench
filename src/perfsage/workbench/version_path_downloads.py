@@ -1,12 +1,52 @@
 """Configured URL/path acquisition; database tools do not download these bytes."""
 import time
 import socket
+from http.client import HTTPConnection,HTTPSConnection
 from urllib.parse import urlsplit,quote,unquote
-from urllib.request import Request,build_opener,HTTPRedirectHandler,ProxyHandler
+from urllib.request import Request,build_opener,HTTPRedirectHandler,ProxyHandler,HTTPHandler,HTTPSHandler
 from urllib.error import HTTPError,URLError
 from .contracts import WorkbenchError,fields
 
 BODY_IDLE_SECONDS=60
+CONNECT_SECONDS=60
+
+
+def _download_handlers(deadline):
+    """Separate socket connection, header generation and body idle budgets."""
+    def remaining():
+        budget=deadline-time.monotonic()
+        if budget<=0:raise WorkbenchError('timeout',504,retryable=True)
+        return budget
+
+    class TransferConnection:
+        def connect(self):
+            super().connect()
+            # Generating a large inode map can precede all response headers.
+            try:self.sock.settimeout(remaining())
+            except BaseException:
+                self.close()
+                raise
+
+        def getresponse(self):
+            connection_socket=self.sock
+            response=super().getresponse()
+            try:
+                # Keep the socket reference: HTTPConnection releases its own
+                # reference for Connection: close, while response owns the file.
+                connection_socket.settimeout(min(BODY_IDLE_SECONDS,remaining()))
+            except BaseException:
+                response.close()
+                raise
+            return response
+
+    class HTTPTransfer(TransferConnection,HTTPConnection):pass
+    class HTTPSTransfer(TransferConnection,HTTPSConnection):pass
+    class HTTPDownload(HTTPHandler):
+        def http_open(self,request):return self.do_open(HTTPTransfer,request)
+    class HTTPSDownload(HTTPSHandler):
+        def https_open(self,request):
+            return self.do_open(HTTPSTransfer,request,context=self._context)
+    return HTTPDownload(),HTTPSDownload()
 
 
 def logical_path(value):
@@ -54,10 +94,8 @@ def download_url(url,sink,cancelled,seconds,expected_size=0,expected_sha256=None
     deadline=time.monotonic()+seconds
     if cancelled():raise WorkbenchError('cancelled',409)
     try:
-        opener=build_opener(ProxyHandler({}),NoRedirect())
-        # urllib applies this to response-header/body waits as well as connect.
-        # Auxiliary endpoints can generate their operation/inode data for 30s.
-        with opener.open(Request(url,headers=headers),timeout=min(BODY_IDLE_SECONDS,seconds)) as response:
+        opener=build_opener(ProxyHandler({}),NoRedirect(),*_download_handlers(deadline))
+        with opener.open(Request(url,headers=headers),timeout=min(CONNECT_SECONDS,seconds)) as response:
             declared=response.headers.get('Content-Length')
             if declared is not None:
                 if not declared.isdigit():raise WorkbenchError('version_content_changed',409)

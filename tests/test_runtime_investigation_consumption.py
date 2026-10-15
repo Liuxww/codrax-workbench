@@ -14,7 +14,7 @@ from perfsage.runtime.investigation_consumption import InvestigationConsumption,
 def repository(tmp_path):return DurableTaskRepository(SQLiteDatabase(tmp_path/'consume.sqlite')).initialize()
 
 
-def prepared(repository,tmp_path):
+def prepared(repository,tmp_path,observations=('frame',)):
     objects=LocalArtifactStore(tmp_path/'objects')
     def put(value,schema):return objects.put(BytesIO(encode(value).encode()),schema_version=schema,access_domain='project')
     source=objects.put(BytesIO(b'synthetic trace'),schema_version='codrax-trace-source/1',access_domain='project')
@@ -29,8 +29,8 @@ def prepared(repository,tmp_path):
     repository.save_population_snapshot(parent.task_id,1,[(unit.unit_id,commit.commit_id,commit.content_digest)],population)
     policy={'ratio':.1};candidate=put({},'codrax-case-candidates/1')
     plan=put(dict(task_id=parent.task_id,request_revision=1,policy=policy,population_ref=asdict(population),
-        parts=[dict(candidate_ref=asdict(candidate),selected=[dict(observation_id='frame',source_id='source')])]),'codrax-investigation-plan/1')
-    repository.save_investigation_plan(parent.task_id,1,population,content_digest(policy),plan,selected=[('frame','source')])
+        parts=[dict(candidate_ref=asdict(candidate),selected=[dict(observation_id=identity,source_id='source') for identity in observations])]),'codrax-investigation-plan/1')
+    repository.save_investigation_plan(parent.task_id,1,population,content_digest(policy),plan,selected=[(identity,'source') for identity in observations])
     child_request=put({'model':'synthetic'},'codrax-deepening-task/1')
     def child(key):
         task=repository.create_idempotent(key,child_request)

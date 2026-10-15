@@ -11,6 +11,21 @@ def validate(value):
     return value
 
 
+def selected_cases(request):
+    """One selection contract for admission, acquisition and task projections.
+
+    Empty tuple means all cases; the legacy scalar remains accepted on replay.
+    """
+    if 'test_case_names' not in request:
+        return (validate(request['test_case_name']),) if 'test_case_name' in request else ()
+    values=request['test_case_names']
+    if ('test_case_name' in request or not isinstance(values,list) or not values):
+        raise WorkbenchError('invalid_test_case')
+    names=tuple(validate(value) for value in values)
+    if len(set(names))!=len(names):raise WorkbenchError('invalid_test_case')
+    return tuple(sorted(names))
+
+
 def item_case(item):
     identity=execution_identity(item)
     return identity.get('test_case_name') if identity else None
@@ -36,10 +51,12 @@ def choices(request,manifest):
 
 
 def select_entries(entries,request,case):
+    names=selected_cases({'test_case_name':case} if isinstance(case,str) else {'test_case_names':case})
     assets=asset_cases(request)
-    selected=[entry for entry in entries if entry['kind']!='trace' or entry_case(entry,assets)==case]
-    if not any(entry['kind']=='trace' for entry in selected):
+    selected=[entry for entry in entries if entry['kind']!='trace' or entry_case(entry,assets) in names]
+    found={entry_case(entry,assets) for entry in selected if entry['kind']=='trace'}
+    if not set(names)<=found:
         raise WorkbenchError('test_case_unavailable',409,message='所选用例没有可分析的 Trace，请重新选择数据或用例。')
     if any(entry['kind']=='metrics' for entry in selected):
-        raise WorkbenchError('test_case_unavailable',409,message='整批指标文件不能用于单用例分析，请选择 Trace 数据。')
+        raise WorkbenchError('test_case_unavailable',409,message='整批指标文件不能用于指定用例分析，请选择 Trace 数据。')
     return selected

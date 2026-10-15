@@ -505,15 +505,15 @@ function renderDatasetManager() {
       (data.download_on_analysis && !data.auxiliary_preparation_required && ['registered','failed','cancelled'].includes(data.status));
   }
   function updateTestCases(){
-    const select=$('analysis-test-case'),previous=select.value;
+    const select=$('analysis-test-case'),previous=[...select.options].filter(option=>option.selected).map(option=>option.value);
     const ids=[...$('dataset-selection').querySelectorAll('input:checked')].map(input=>input.value);
     const datasets=ids.map(id=>state.datasets.find(data=>data.id===id));
     const cases=datasets.length?[...new Set(datasets[0]?.test_cases || [])].filter(name=>datasets.every(data=>(data?.test_cases || []).includes(name))).sort():[];
-    select.replaceChildren();const all=node('option','全部用例');all.value='';select.append(all);
-    for(const name of cases){const option=node('option',name);option.value=name;select.append(option);}
-    select.value=cases.includes(previous)?previous:'';select.disabled=!cases.length;
-    $('analysis-test-case-help').textContent=!ids.length?'选择数据后，可仅分析其中一个测试用例的全部执行。':
-      cases.length?'选一个用例，仅下载并分析该用例；多份数据展示共同用例。':'当前数据未提供共同的用例身份，按全部用例分析。';
+    select.replaceChildren();
+    for(const name of cases){const option=node('option',name);option.value=name;option.selected=previous.includes(name);select.append(option);}
+    select.disabled=!cases.length;
+    $('analysis-test-case-help').textContent=!ids.length?'选择数据后可多选用例，不选择时分析全部用例。':
+      cases.length?'不选择时分析全部用例；按住 Ctrl（Mac 为 Command）可多选或取消。版本数据仅下载所选用例；多份数据展示共同用例。':'当前数据未提供共同的用例身份，按全部用例分析。';
   }
   function datasetName(data) {
     return data.name || (data.assets || []).slice(0,3).map(asset=>asset.name).join('；') || data.id;
@@ -633,6 +633,7 @@ function durationText(seconds) {
 // A throughput estimate, not a deadline: the current stage's own count refines
 // the step position, and no figure is shown before the ratio means anything.
 function progressEta(job,steps,execution,progress) {
+  if(execution.stage==='input_discovery') return '';
   const resources=progress.resources || {};
   const elapsed=Number.isFinite(job.elapsed_seconds) ? job.elapsed_seconds
     : Number.isFinite(resources.elapsed_seconds) ? resources.elapsed_seconds : null;
@@ -657,7 +658,8 @@ function progressNode(job) {
   const box=node('div',undefined,'task-progress');
   const terminal=['completed','partial','failed','cancelled','recovery_required'].includes(job.status);
   if(steps) box.append(node('span',`步骤 ${steps.step_index}/${steps.step_total}${steps.step_label ? ' · '+steps.step_label : ''}`,'task-step'));
-  const stageText=`${stageLabel(stage)}${Number.isFinite(done) ? ` · ${done}${Number.isFinite(total) ? '/'+total : ''}${unit}` : ''}`;
+  const scanText=stage==='input_discovery' ? ` · 已扫描 ${execution.scanned_directories ?? 0} 个目录、${execution.scanned_files ?? 0} 个文件` : '';
+  const stageText=`${stageLabel(stage)}${scanText}${stage!=='input_discovery' && Number.isFinite(done) ? ` · ${done}${Number.isFinite(total) ? '/'+total : ''}${unit}` : ''}`;
   box.append(node('span',steps ? '本阶段 · '+stageText : stageText));
   if(stage==='download' && progress.current_file)box.append(node('span',`${progress.current_file}${Number.isFinite(progress.downloaded_bytes)?' · '+(progress.downloaded_bytes/1048576).toFixed(1)+' MiB':''}`));
   if(['input_discovery','input_identity','input_hash'].includes(stage) && progress.current_file)box.append(node('span',progress.current_file));
@@ -1083,7 +1085,7 @@ async function applyAssistantPlan(plan, generation) {
 }
 function assistantAnalysisSummary(draft) {
   const lines=['将按以下设置分析，点击“确认提交分析”后提交：'];
-  if(draft.test_case_name)lines.push(`测试用例：${draft.test_case_name}（全部执行）`);
+  if(draft.test_case_names?.length || draft.test_case_name)lines.push(`测试用例：${(draft.test_case_names || [draft.test_case_name]).join('、')}（全部执行）`);
   lines.push(`分析强度：${{low:'低',medium:'中（推荐）',high:'高'}[draft.analysis_intensity || 'medium']}；强度越高，分析速度可能越慢`);
   if(draft.scheduled_at) lines.push(`预约执行：${new Date(draft.scheduled_at).toLocaleString()}（${Intl.DateTimeFormat().resolvedOptions().timeZone}），未到时间不会开始分析`);
   for(const [index,id] of draft.dataset_ids.entries()) {
@@ -1104,7 +1106,6 @@ function assistantAnalysisSummary(draft) {
   if(draft.mode==='frame_duration' && draft.duration_threshold_ms)lines.push(`帧耗时阈值：${draft.duration_threshold_ms} ms`);
   if(draft.frame_interval_threshold_ms)lines.push(`帧间隔阈值：${draft.frame_interval_threshold_ms} ms`);
   if(draft.fence_gap_threshold_ms)lines.push(`Fence 间隔阈值（两个 Fence 结束时间之差）：${draft.fence_gap_threshold_ms} ms`);
-  if(draft.test_case_name)lines.push(`仅分析用例：${draft.test_case_name}`);
   if(draft.scheduled_at)lines.push(`预约执行：${new Date(draft.scheduled_at).toLocaleString()}`);
   return lines.join('\n');
 }
@@ -1173,7 +1174,7 @@ async function fillAssistantAnalysis(parameters) {
     state.datasetRoles ||= {};
     for(const [index,id] of parameters.dataset_ids.entries()) state.datasetRoles[id]=parameters.dataset_roles?.[id] || (parameters.dataset_ids.length===2 && index===1 ? 'baseline' : 'target');
     for(const select of $('dataset-selection').querySelectorAll('select')) select.value=state.datasetRoles[select.dataset.id] || 'target';
-    updateProfiles();$('analysis-test-case').value='';updateTestCases();
+    updateProfiles();for(const option of $('analysis-test-case').options)option.selected=false;updateTestCases();
     if(!parameters.history_ids) {state.historySelected=new Map();renderHistoryChoices();}
   }
   if(parameters.profile_id) {if(![...$('profile-select').options].some(x=>x.value===parameters.profile_id)) throw new Error('分析配置不适用于所选数据。');$('profile-select').value=parameters.profile_id;}
@@ -1188,9 +1189,11 @@ async function fillAssistantAnalysis(parameters) {
   if(parameters.history_ids) {state.historySelected=new Map(parameters.history_ids.map(id=>[id,state.jobs.find(job=>job.id===id) || {id,kind:'analysis'}]));renderHistoryChoices();}
   if(parameters.frame_platform) $('platform-select').value=parameters.frame_platform;
   if(parameters.frame_platform_by_side) $('platform-select').value=parameters.frame_platform_by_side.target==='guest' ? 'guest_vs_aosp' : 'aosp_vs_guest';
-  if(parameters.test_case_name) {
-    if(![...$('analysis-test-case').options].some(option=>option.value===parameters.test_case_name))throw new Error('指定用例不在所选数据中，请核对用例名称。');
-    $('analysis-test-case').value=parameters.test_case_name;
+  if(parameters.test_case_names || parameters.test_case_name) {
+    const names=parameters.test_case_names || [parameters.test_case_name];
+    const options=[...$('analysis-test-case').options];
+    if(!names.every(name=>options.some(option=>option.value===name)))throw new Error('指定用例不在所选数据中，请核对用例名称。');
+    for(const option of options)option.selected=names.includes(option.value);
   }
   updateAnalysisRanges();
 }
@@ -1799,10 +1802,10 @@ function analysisDraft() {
   const kind=$('kind-select').value==='startup' ? 'startup' : hasExcel || range ? 'fence-gap' : 'trace';
   const payload = {dataset_ids,profile_id:$('profile-select').value,kind,windows:[],history_ids:[...(state.historySelected || new Map()).keys()]};
   payload.dataset_roles=Object.fromEntries(dataset_ids.map(id=>[id,state.datasetRoles?.[id] || 'target']));
-  if($('analysis-test-case').value){
-    const name=$('analysis-test-case').value;
-    if(!dataset_ids.every(id=>(state.datasets.find(data=>data.id===id)?.test_cases || []).includes(name)))throw new Error('所选用例已不属于当前数据，请重新选择。');
-    payload.test_case_name=name;
+  const names=[...$('analysis-test-case').options].filter(option=>option.selected).map(option=>option.value);
+  if(names.length){
+    if(!dataset_ids.every(id=>names.every(name=>(state.datasets.find(data=>data.id===id)?.test_cases || []).includes(name))))throw new Error('所选用例已不属于当前数据，请重新选择。');
+    payload.test_case_names=names.sort();
   }
   payload.analysis_intensity=$('analysis-intensity').value || 'medium';
   if(!['low','medium','high'].includes(payload.analysis_intensity)) throw new Error('请选择低、中或高分析强度。');

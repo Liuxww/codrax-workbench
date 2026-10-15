@@ -20,7 +20,7 @@
         "request_id: RequestId",
         "inputs: InputSelection",
         "scope: ScopeSelection",
-        "test_case_name: string? (exact case; all executions)",
+        "test_case_names: string[]? (exact cases; all executions; legacy scalar accepted)",
         "comparison: ComparisonSpec",
         "configuration: ConfigSnapshot"
       ]
@@ -94,13 +94,14 @@
         "prepare(selection, actor): ManifestRef",
         "prepare_inventory(selection): ManifestRef",
         "collect_operations(manifest): CaseMetadataRef",
-        "operation_coverage(manifest): DirectoryPreparationStatus"
+        "operation_coverage(manifest): DirectoryPreparationStatus",
+        "scan_input(path, workers, cancelled, report): ordered leaf stat observations (Python IO; bounded directory threads)"
       ]
     },
     "InputProgress": {
       "kind": "service",
       "members": [
-        "report(stage, finished, total, current_file, force): void"
+        "report(stage, finished, total, current_file, force, scanned_directories?, scanned_files?): void"
       ]
     },
     "MetadataProviderPort": {
@@ -142,7 +143,7 @@
     },
     "WorkPlanner": {
       "kind": "service",
-      "implementation": "runtime.work_planner.WorkPlanner freezes source plan/2; InvestigationPlans freezes native prefix reservations; InvestigationConsumption fences trusted prepare/invoke ports; executable source/model adapters and baseline-only support pending",
+      "implementation": "WorkPlanner freezes source plan/2; InvestigationPlans reserves native ordered candidates; DeepeningTasks registers independent observation units; DeepeningSource selects indexed preanalysis and owns a source copy; DeepeningExecutor runs owned model processes; console wiring and baseline-only adapters pending",
       "members": [
         "plan(manifest, scope): WorkUnitStream",
         "plan_measurements(manifest, authority): WorkUnitStream",
@@ -153,6 +154,8 @@
         "coordinator.freeze_investigation: native ordered-prefix reservations bound to population/candidate refs",
         "InvestigationConsumption.execute(lease, observation, prepare, invoke): result ref; separate deepening task/grant required",
         "reserved -> running -> complete; uncertain outcomes require reconciliation, never automatic reinvocation",
+        "register_deepening(plan_ref, authorized_profile_ref): independent sealed task and observation units",
+        "model health: immutable per-observation outcomes; shared profile/domain long-timeout circuit checked atomically before invocation",
         "freeze_request(sources, prepared_ref, configuration, domain, revision): ObjectRef",
         "runtime plan(task): sealed-input case WorkUnits + dependent unified-result; no Trace reads"
       ]
@@ -874,7 +877,8 @@
       "kind": "service",
       "members": [
         "validate_links(links, limits): FrozenLinks",
-        "prepare_link_dataset(store, job, cancel, progress): InputManifest"
+        "prepare_link_dataset(store, job, cancel, progress): InputManifest",
+        "download_url: connect <=60s; headers <= remaining total budget; body idle <=60s; streaming sink (shared with version paths)"
       ]
     },
     "ConsoleIntentRouter": {

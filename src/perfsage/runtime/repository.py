@@ -10,6 +10,7 @@ from .contracts import (CommitRef,ObjectRef,TaskRecord,WorkLease,WorkUnit,
 
 class Conflict(RuntimeError):pass
 class StaleLease(Conflict):pass
+class ModelCircuitOpen(ValueError):pass
 
 
 SCHEMA=(
@@ -48,6 +49,12 @@ SCHEMA=(
     'CREATE TABLE IF NOT EXISTS runtime_investigation_item(plan_key TEXT NOT NULL,observation_id TEXT NOT NULL,'
     'source_id TEXT NOT NULL,state TEXT NOT NULL,execution_digest TEXT,unit_id TEXT,owner_id TEXT,fence_epoch BIGINT,'
     'result_ref TEXT,PRIMARY KEY(plan_key,observation_id))',
+    'CREATE TABLE IF NOT EXISTS runtime_model_health(profile_key TEXT PRIMARY KEY,'
+    'finished BIGINT NOT NULL DEFAULT 0,timeouts BIGINT NOT NULL DEFAULT 0,opened BIGINT NOT NULL DEFAULT 0)',
+    'CREATE TABLE IF NOT EXISTS runtime_model_outcome(plan_key TEXT NOT NULL,observation_id TEXT NOT NULL,'
+    'profile_key TEXT NOT NULL,outcome TEXT NOT NULL,PRIMARY KEY(plan_key,observation_id))',
+    'CREATE TABLE IF NOT EXISTS runtime_investigation_model(plan_key TEXT NOT NULL,observation_id TEXT NOT NULL,'
+    'profile_key TEXT NOT NULL,PRIMARY KEY(plan_key,observation_id))',
 )
 
 
@@ -375,7 +382,7 @@ class DurableTaskRepository:
             raise PermissionError('consumer does not own this frozen plan')
         return content_digest([asdict(task.request_ref),[asdict(ref) for ref in unit.input_refs]])
 
-    def begin_investigation(self,lease,plan,observation_id,source_id):
+    def begin_investigation(self,lease,plan,observation_id,source_id,*,profile=None):
         with self.database.transaction(write=True) as db:
             execution=self._consumer(db,lease,plan);key=content_digest(asdict(plan))
             row=db.execute('SELECT * FROM runtime_investigation_item WHERE plan_key=? AND observation_id=?'+
@@ -385,9 +392,43 @@ class DurableTaskRepository:
                 if row['execution_digest']!=execution:raise Conflict('completed investigation has different execution input')
                 return ObjectRef(**json.loads(row['result_ref']))
             if row['state']!='reserved':raise Conflict('investigation already started; outcome requires reconciliation')
+            if profile is not None:
+                if profile.schema_version!='codrax-model-profile/1' or profile.access_domain!=plan.access_domain:
+                    raise PermissionError('model profile schema or domain differs')
+                profile_key=content_digest(asdict(profile))
+                db.execute('INSERT INTO runtime_model_health(profile_key) VALUES(?) ON CONFLICT(profile_key) DO NOTHING',(profile_key,))
+                health=db.execute('SELECT opened FROM runtime_model_health WHERE profile_key=?'+self.database.row_lock,(profile_key,)).fetchone()
+                if health['opened']:raise ModelCircuitOpen('model timeout circuit is open; reservation remains unconsumed')
+                db.execute('INSERT INTO runtime_investigation_model VALUES(?,?,?)',(key,observation_id,profile_key))
             db.execute("UPDATE runtime_investigation_item SET state='running',execution_digest=?,unit_id=?,owner_id=?,fence_epoch=? "
                 'WHERE plan_key=? AND observation_id=?',(execution,lease.unit_id,lease.owner_id,lease.fence_epoch,key,observation_id))
         return None
+
+    def record_model_outcome(self,lease,plan,observation_id,profile,outcome):
+        if outcome not in ('completed','failed','long-timeout'):raise ValueError('invalid model outcome')
+        if profile.schema_version!='codrax-model-profile/1' or profile.access_domain!=plan.access_domain:
+            raise PermissionError('model profile schema or domain differs')
+        key=content_digest(asdict(plan));profile_key=content_digest(asdict(profile))
+        with self.database.transaction(write=True) as db:
+            self._consumer(db,lease,plan)
+            row=db.execute('SELECT * FROM runtime_investigation_item WHERE plan_key=? AND observation_id=?'+
+                self.database.row_lock,(key,observation_id)).fetchone()
+            if (not row or row['unit_id']!=lease.unit_id or row['owner_id']!=lease.owner_id or row['fence_epoch']!=lease.fence_epoch
+                    or row['state'] not in ('running','complete')):raise StaleLease('outcome has no current invocation')
+            binding=db.execute('SELECT profile_key FROM runtime_investigation_model WHERE plan_key=? AND observation_id=?',
+                (key,observation_id)).fetchone()
+            if not binding or binding['profile_key']!=profile_key:raise PermissionError('outcome profile differs from admitted invocation')
+            saved=db.execute('SELECT * FROM runtime_model_outcome WHERE plan_key=? AND observation_id=?',(key,observation_id)).fetchone()
+            if saved:
+                if saved['profile_key']!=profile_key or saved['outcome']!=outcome:raise Conflict('model outcome cannot be rewritten')
+                return
+            db.execute('INSERT INTO runtime_model_health(profile_key) VALUES(?) ON CONFLICT(profile_key) DO NOTHING',(profile_key,))
+            health=db.execute('SELECT * FROM runtime_model_health WHERE profile_key=?'+self.database.row_lock,(profile_key,)).fetchone()
+            finished=health['finished']+1;timeouts=health['timeouts']+int(outcome=='long-timeout')
+            opened=health['opened'] or (timeouts>=3 and timeouts*2>=finished)
+            db.execute('INSERT INTO runtime_model_outcome VALUES(?,?,?,?)',(key,observation_id,profile_key,outcome))
+            db.execute('UPDATE runtime_model_health SET finished=?,timeouts=?,opened=? WHERE profile_key=?',
+                (finished,timeouts,int(opened),profile_key))
 
     def investigation_result(self,lease,plan,observation_id):
         with self.database.transaction(write=True) as db:

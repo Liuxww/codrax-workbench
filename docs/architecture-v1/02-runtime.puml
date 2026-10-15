@@ -29,6 +29,8 @@ class WorkPlanner <<service>> {
   +coordinator.freeze_investigation: native ordered-prefix reservations bound to population/candidate refs
   +InvestigationConsumption.execute(lease, observation, prepare, invoke): result ref; separate deepening task/grant required
   +reserved -> running -> complete; uncertain outcomes require reconciliation, never automatic reinvocation
+  +register_deepening(plan_ref, authorized_profile_ref): independent sealed task and observation units
+  +model health: immutable per-observation outcomes; shared profile/domain long-timeout circuit checked atomically before invocation
   +freeze_request(sources, prepared_ref, configuration, domain, revision): ObjectRef
   +runtime plan(task): sealed-input case WorkUnits + dependent unified-result; no Trace reads
 }
